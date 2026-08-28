@@ -1,0 +1,7 @@
+output/
+_archive/
+bin/*.exe
+__pycache__/
+*.pyc
+.git/
+cache/

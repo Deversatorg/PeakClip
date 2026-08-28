@@ -1,0 +1,49 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+ENV/
+
+# Environments and Secrets
+.env
+.env.*
+!.env.example
+secrets.json
+
+# Generated output & Media (clips, plots, buffers)
+phase0/output/
+output/
+*.mp4
+*.m4a
+*.mkv
+*.webm
+*.part
+*.ytdl
+buffer_*.mp4
+engagement_plot.png
+
+# Large binaries & archives
+phase0/bin/*.exe
+phase0/bin/*.zip
+phase0/_archive/
+_archive/
+*.zip
+*.tar.gz
+
+# Cache & Temporary files
+phase0/cache/
+cache/
+.cache/
+tmp/
+temp/
+
+# IDE & OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
