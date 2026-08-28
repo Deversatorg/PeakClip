@@ -1,0 +1,62 @@
+import argparse
+import os
+import sys
+
+# Make the src/ modules importable regardless of where run.py is called from.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "src"))
+
+from pipeline import run_pipeline
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Peakclip: one-command runner (analyze chat -> cut clips)"
+    )
+    parser.add_argument("url", help="Twitch VOD URL")
+    parser.add_argument("--top", type=int, default=5, help="Number of clips to produce")
+    parser.add_argument("--ignore-start", type=int, default=300, help="Seconds to ignore at the start")
+    parser.add_argument("--reaction-weight", type=int, default=4, help="Weight multiplier for reactions")
+    parser.add_argument("--delay-compensation", type=int, default=15, help="Chat delay offset in seconds")
+    parser.add_argument("--max-duration", type=int, default=45, help="Max clip duration in seconds")
+    parser.add_argument("--no-asr", action="store_true",
+                        help="Disable faster-whisper phrase-boundary snapping")
+    parser.add_argument("--asr-model", default="base",
+                        help="Whisper model size: tiny/base/small/medium (default: base)")
+    parser.add_argument("--language", default=None, help="Force ASR language, e.g. 'ru' or 'en'")
+    parser.add_argument("--copy", action="store_true",
+                        help="Fast stream-copy trim instead of frame-accurate re-encode")
+    parser.add_argument("--no-subs", action="store_true", help="Don't write .srt subtitle files")
+    parser.add_argument("--burn-subs", action="store_true",
+                        help="Hardcode subtitles into the video (extra re-encode)")
+    parser.add_argument("--no-title", action="store_true",
+                        help="Don't derive clip titles from the transcript")
+    parser.add_argument("--stride", type=int, default=None,
+                        help="Chat sampling stride in seconds (default 15). Larger = faster scan")
+    parser.add_argument("--no-cache", action="store_true", help="Ignore the cached chat scan")
+    args = parser.parse_args()
+
+    try:
+        run_pipeline(
+            args.url,
+            top=args.top,
+            ignore_start=args.ignore_start,
+            reaction_weight=args.reaction_weight,
+            delay_compensation=args.delay_compensation,
+            max_duration=args.max_duration,
+            re_encode=not args.copy,
+            use_asr=not args.no_asr,
+            asr_model=args.asr_model,
+            language=args.language,
+            subtitles=not args.no_subs,
+            burn_subs=args.burn_subs,
+            auto_title=not args.no_title,
+            stride=args.stride,
+            use_cache=not args.no_cache,
+        )
+    except RuntimeError as e:
+        print(f"\n{e}")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,11 @@
+requests
+pandas
+matplotlib
+
+# Web UI (app.py) — browser front-end, replaces/complements the .bat launcher.
+fastapi
+uvicorn[standard]
+
+# Optional: enables phrase-boundary cutting (never cuts mid-sentence).
+# Without it the cutter falls back to silence detection.
+faster-whisper

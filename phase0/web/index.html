@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Peakclip</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 16px; background:#0f1115; color:#e6e6e6; }
+  h1 { font-size: 1.4rem; }
+  input[type=url] { width: 100%; padding: 10px; font-size: 1rem; box-sizing: border-box; background:#1c1f26; color:#e6e6e6; border:1px solid #333; border-radius:4px; }
+  label { display:flex; align-items:center; gap:6px; margin:12px 0; font-size:0.9rem; color:#aaa; }
+  button { padding: 10px 20px; font-size: 1rem; cursor: pointer; background:#7c5cff; color:#fff; border:none; border-radius:4px; }
+  button:disabled { background:#444; cursor: not-allowed; }
+  pre#log { background: #05070a; color: #b6f0b6; padding: 12px; border-radius: 4px; height: 320px; overflow-y: auto; white-space: pre-wrap; font-size: 0.8rem; display:none; }
+  #clips { margin-top: 16px; }
+  .clip { padding: 10px; margin-bottom: 8px; background:#1c1f26; border-radius:4px; }
+  .clip a { color:#7c5cff; }
+  .error { color: #ff6b6b; }
+</style>
+</head>
+<body>
+<h1>Peakclip</h1>
+<p>Вставь ссылку на Twitch VOD и получи нарезанные клипы.</p>
+
+<input type="url" id="url" placeholder="https://www.twitch.tv/videos/...">
+<label><input type="checkbox" id="burnSubs"> Вшить субтитры в видео (медленнее)</label>
+<div><button id="startBtn" onclick="startJob()">Запустить</button></div>
+
+<pre id="log"></pre>
+<div id="clips"></div>
+
+<script>
+let poller = null;
+
+async function startJob() {
+  const url = document.getElementById('url').value.trim();
+  if (!url) { alert('Вставь ссылку на VOD'); return; }
+
+  const btn = document.getElementById('startBtn');
+  const log = document.getElementById('log');
+  const clips = document.getElementById('clips');
+  btn.disabled = true;
+  log.style.display = 'block';
+  log.textContent = 'Запускаю...';
+  clips.innerHTML = '';
+
+  const res = await fetch('/api/jobs', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({url, burn_subs: document.getElementById('burnSubs').checked})
+  });
+  const data = await res.json();
+
+  if (!res.ok) {
+    log.innerHTML = `<span class="error">${data.detail || 'Ошибка запуска'}</span>`;
+    btn.disabled = false;
+    return;
+  }
+
+  poller = setInterval(() => pollJob(data.job_id), 1500);
+}
+
+async function pollJob(jobId) {
+  const res = await fetch(`/api/jobs/${jobId}`);
+  const data = await res.json();
+  const log = document.getElementById('log');
+  const clips = document.getElementById('clips');
+  const btn = document.getElementById('startBtn');
+
+  log.textContent = data.log;
+  log.scrollTop = log.scrollHeight;
+
+  if (data.status === 'done' || data.status === 'error') {
+    clearInterval(poller);
+    btn.disabled = false;
+
+    if (data.status === 'error') {
+      clips.innerHTML = `<div class="error">Ошибка: ${data.error}</div>`;
+      return;
+    }
+    if (data.clips.length === 0) {
+      clips.innerHTML = '<div>Не найдено подходящих моментов для нарезки.</div>';
+      return;
+    }
+    clips.innerHTML = data.clips.map(c =>
+      `<div class="clip">
+         <strong>${c.title || c.clip}</strong> (${c.duration_s}s)<br>
+         <a href="${c.url}" download>Скачать</a>
+       </div>`
+    ).join('');
+  }
+}
+</script>
+</body>
+</html>
