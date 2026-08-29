@@ -1,20 +1,42 @@
 FROM python:3.13-slim
 
-# ffmpeg provides both ffmpeg and ffprobe on Debian.
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+# Debian's ffmpeg (7.1.x) mishandles Twitch VODs containing DMCA-muted
+# segments: seeking deep into such a stream yields an EMPTY file. Verified on
+# the same VOD and time range — Debian ffmpeg produced 261 bytes, a current
+# build produced 13 MB. So use a pinned static build instead of the distro one.
+COPY --from=mwader/static-ffmpeg:9.0.1 /ffmpeg /ffprobe /usr/local/bin/
+
+# ffmpeg fetches HLS segments over HTTPS, so it needs the CA bundle.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
-COPY requirements.txt .
+COPY requirements.txt requirements-asr.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
+
+# Speech recognition is off by default: it roughly triples the image and pulls
+# a ~150 MB model at first use. Enable with:
+#   docker compose build --build-arg WITH_ASR=true
+ARG WITH_ASR=false
+RUN if [ "$WITH_ASR" = "true" ]; then \
+        pip install --no-cache-dir -r requirements-asr.txt; \
+    fi
 
 COPY app.py run.py ./
 COPY src/ ./src/
 COPY web/ ./web/
 
-# Clips/plots/logs persist here — mount a volume over it (see docker-compose.yml).
-RUN mkdir -p /app/output
+# Both are mounted as volumes in docker-compose.yml so results and the
+# (expensive) chat scan survive the container being recreated.
+RUN mkdir -p /app/output /app/cache
 
-EXPOSE 8000
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
+# Keep any downloaded speech model inside the mounted cache volume.
+ENV HF_HOME=/app/cache/huggingface
+
+ENV PEAKCLIP_PORT=8420
+EXPOSE 8420
+
+# app.py honours PEAKCLIP_PORT, so both the container and a bare `py app.py`
+# use the same port logic.
+CMD ["python", "app.py"]

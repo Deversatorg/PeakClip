@@ -43,17 +43,45 @@ phase0/
 py -m pip install -r requirements.txt
 py app.py
 ```
-Open http://localhost:8000, paste the VOD link, click "Запустить". Progress
-streams live; finished clips appear as download links. One job runs at a
-time — starting a second one while the first is still going is rejected
-with a clear message instead of corrupting both.
+Open http://localhost:8420, paste the VOD link, set the parameters (clip count,
+max length, seconds to skip at the start/end, chat delay, subtitles) and click
+"Запустить".
+
+Progress is shown as interface elements rather than a log dump: a stage bar,
+step chips, and live counters (stream length, scan coverage, current clip).
+Found moments appear in a table with their spike strength. Finished clips are
+shown as **playable video cards** right on the page (seeking works — the server
+answers range requests), each with its duration, a download link and a subtitles
+link when one exists, followed by the engagement graph. The raw log stays
+available under a collapsible section for debugging. One job runs at a time — starting a second one while the
+first is still going is rejected with a clear message instead of corrupting both.
+
+If 8420 is taken, set another port — no code change needed:
+```bash
+set PEAKCLIP_PORT=9090 && py app.py
+```
+For Docker, change only the host side of the mapping in `docker-compose.yml`
+(e.g. `"9090:8420"`).
 
 **Docker (same web UI, no local Python/ffmpeg/yt-dlp needed):**
+
+Run this **from the `phase0` folder** (that's where `docker-compose.yml` lives):
 ```bash
 docker compose up --build
 ```
-Open http://localhost:8000. Clips land in `./output/` on the host (mounted
-as a volume) so they survive the container stopping.
+Open http://localhost:8420. Clips land in `./output/` and the chat scan in
+`./cache/` on the host (both mounted as volumes), so results and the expensive
+scan survive the container being recreated.
+
+The default image has **no speech recognition** — it keeps the build small and
+fast, and clips are cut on silence instead of phrase boundaries (no `.srt`, no
+transcript-derived names). To include it:
+```bash
+docker compose build --build-arg WITH_ASR=true
+```
+
+If the page loads but a run does nothing, check http://localhost:8420/api/health —
+it lists any missing external tool. The page also shows a red banner in that case.
 
 **CLI, no terminal:** double-click `Peakclip.bat`, paste the VOD link, press Enter.
 
@@ -81,6 +109,10 @@ Clips and the engagement graph land in `output/`, either way.
 | `--no-title` | off | Don't name clips from the transcript |
 | `--stride` | 15 | Chat sampling stride (s). Larger = faster scan, less coverage |
 | `--no-cache` | off | Ignore the cached chat scan and re-download |
+| `--workers` | 5 | Parallel chat requests. Higher = faster, more rate-limit risk |
+| `--ignore-end` | 0 | Skip the last N seconds (goodbyes, raids) |
+| `--no-refine` | off | Skip high-resolution re-sampling of candidate regions |
+| `--fine-stride` | 5 | Resolution used when refining candidates |
 
 ## How the whole stream gets analyzed
 Twitch serves only ~59 chat messages per request and blocks cursor paging, so
@@ -94,8 +126,25 @@ Scores are then normalized by how much of each window was actually observed,
 so a hot window we only sampled partially isn't under-counted, and windows
 never sampled stay unknown rather than pretending to be silence.
 
-Scans are cached in `cache/chat_<vod>_s<stride>.json` (raw messages, so scoring
-can be re-tuned without re-downloading). Re-runs of the same VOD are instant.
+The scan runs on a fixed grid of offsets, so every request is independent and
+they execute in parallel (`--workers`, default 5). Measured on a 3.6h VOD:
+**full 100% coverage in ~60s**, versus ~9 minutes sequentially.
+
+Because one request returns at most ~59 messages, the *busiest* windows are the
+least completely observed — measured median coverage in the top windows was only
+60%. So after the first pass the top candidate regions are **re-sampled at 5s
+resolution**, replacing extrapolated scores with real data and sharpening the
+clip boundaries.
+
+Scans are cached in `cache/chat_<vod>.json` (raw messages, so scoring can be
+re-tuned without re-downloading). The cache is stride-independent: coarse,
+fine and refinement passes all accumulate into it, so changing a parameter
+extends the scan instead of restarting it. VOD title/duration are cached in
+`cache/meta_<vod>.json`. A fully cached re-run takes ~6s.
+The cache also records which grid points were already fetched, so a scan cut
+short by Ctrl+C, a crash, or Twitch throttling **resumes** rather than restarting.
+Scattered request failures no longer abort a scan — only ~12 failures in a row
+(a real outage) stop it, and progress is always kept.
 
 ## Subtitles & auto-titles (need faster-whisper)
 Each clip gets a matching `.srt` (clip-relative timing, wrapped to 2 short lines).

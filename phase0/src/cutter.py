@@ -6,6 +6,7 @@ import re
 import csv
 import glob
 
+import progress
 from config import FFMPEG, YT_DLP
 from utils import get_output_dir, sanitize_filename
 import speech
@@ -161,6 +162,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
         buffer_file = os.path.join(output_dir, f"buffer_{i+1}_{t.replace(':', '-')}.mp4")
         base_name = f"clip_{i+1}_{t.replace(':', '-')}"  # title may be appended later
 
+        progress.set_cutting(i + 1, len(timestamps), t, "скачиваю фрагмент")
         print(f"\n--- Processing Clip {i+1} for event at {t} ---")
         print(f"Downloading buffer {start_str} to {end_str}...")
 
@@ -176,6 +178,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
         try:
             subprocess.run(cmd_dl, check=True)
 
+            progress.set_cut_step("ищу границы")
             # Adaptive silence threshold based on this clip's own loudness.
             mean_vol = get_mean_volume(buffer_file)
             if mean_vol is not None:
@@ -247,6 +250,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                 if sub_count:
                     print(f"Subtitles: {sub_count} lines -> {os.path.basename(srt_path)}")
 
+            progress.set_cut_step("режу и кодирую")
             print(f"Trimming: start={clip_start:.2f}s end={clip_end:.2f}s "
                   f"duration={clip_end - clip_start:.2f}s "
                   f"({'re-encode' if re_encode else 'copy'})")

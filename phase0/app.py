@@ -17,22 +17,38 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "src
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from config import OUTPUT_DIR
+import progress
+from config import OUTPUT_DIR, missing_tools
 from pipeline import run_pipeline
 from utils import extract_vod_id
 
 app = FastAPI(title="Peakclip")
 app.mount("/files", StaticFiles(directory=OUTPUT_DIR), name="files")
 
+_MISSING = missing_tools()
+if _MISSING:
+    print("=" * 60)
+    print(f"WARNING: missing external tool(s): {', '.join(_MISSING)}")
+    print("The pipeline cannot download or inspect video without them.")
+    print("=" * 60)
+
 _lock = threading.Lock()
-_job = {"id": None, "status": None, "log": "", "clips": [], "error": None}
+_job = {"id": None, "status": None, "log": "", "clips": [], "error": None, "plot_url": None}
 
 
 class JobRequest(BaseModel):
+    """User-tunable run parameters, mirroring the CLI flags."""
     url: str
+    top: int = Field(5, ge=1, le=20, description="How many clips to produce")
+    max_duration: int = Field(45, ge=5, le=180, description="Max clip length, seconds")
+    ignore_start: int = Field(300, ge=0, le=7200, description="Skip N seconds at the start")
+    ignore_end: int = Field(0, ge=0, le=7200, description="Skip N seconds at the end")
+    delay_compensation: int = Field(15, ge=0, le=60, description="Chat reaction delay")
     burn_subs: bool = False
+    use_asr: bool = True
+    refine: bool = True
 
 
 class _LogCapture(io.TextIOBase):
@@ -53,17 +69,34 @@ class _LogCapture(io.TextIOBase):
         self.real_stdout.flush()
 
 
-def _run_job(url, burn_subs):
+def _run_job(req: JobRequest):
     capture = _LogCapture(sys.stdout)
     try:
         with contextlib.redirect_stdout(capture):
-            result = run_pipeline(url, burn_subs=burn_subs)
+            result = run_pipeline(
+                req.url,
+                top=req.top,
+                max_duration=req.max_duration,
+                ignore_start=req.ignore_start,
+                ignore_end=req.ignore_end,
+                delay_compensation=req.delay_compensation,
+                burn_subs=req.burn_subs,
+                use_asr=req.use_asr,
+                refine=req.refine,
+            )
         vod_folder = os.path.basename(result["output_dir"])
         for clip in result["clips"]:
             clip["url"] = f"/files/{vod_folder}/{clip['clip']}"
+            srt = os.path.splitext(clip["clip"])[0] + ".srt"
+            if os.path.exists(os.path.join(result["output_dir"], srt)):
+                clip["srt_url"] = f"/files/{vod_folder}/{srt}"
         _job["clips"] = result["clips"]
+
+        plot = os.path.join(result["output_dir"], "engagement_plot.png")
+        _job["plot_url"] = f"/files/{vod_folder}/engagement_plot.png" if os.path.exists(plot) else None
         _job["status"] = "done"
     except Exception as e:
+        progress.fail()
         _job["error"] = str(e)
         _job["status"] = "error"
 
@@ -73,8 +106,19 @@ def index():
     return FileResponse(os.path.join(os.path.dirname(__file__), "web", "index.html"))
 
 
+@app.get("/api/health")
+def health():
+    missing = missing_tools()
+    return {"ok": not missing, "missing_tools": missing}
+
+
 @app.post("/api/jobs")
 def create_job(req: JobRequest):
+    missing = missing_tools()
+    if missing:
+        raise HTTPException(503, f"Не хватает инструментов: {', '.join(missing)}. "
+                                 f"Пересоберите образ: docker compose up --build")
+
     if not re.search(r"videos/\d+", req.url):
         raise HTTPException(400, "Ссылка не похожа на Twitch VOD (нужен адрес вида "
                                   "twitch.tv/videos/12345)")
@@ -84,11 +128,12 @@ def create_job(req: JobRequest):
 
     try:
         vod_id = extract_vod_id(req.url)
-        _job.update(id=vod_id, status="running", log="", clips=[], error=None)
+        _job.update(id=vod_id, status="running", log="", clips=[], error=None, plot_url=None)
+        progress.reset()
 
         def _worker():
             try:
-                _run_job(req.url, req.burn_subs)
+                _run_job(req)
             finally:
                 _lock.release()
 
@@ -105,12 +150,18 @@ def job_status(job_id: str):
         raise HTTPException(404, "Задача не найдена")
     return {
         "status": _job["status"],
+        "progress": progress.snapshot(),
         "log": _job["log"],
         "clips": _job["clips"],
+        "plot_url": _job["plot_url"],
         "error": _job["error"],
     }
 
 
+# Override with the PEAKCLIP_PORT environment variable if 8420 is taken too.
+PORT = int(os.environ.get("PEAKCLIP_PORT", "8420"))
+
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    print(f"Peakclip UI: http://localhost:{PORT}")
+    uvicorn.run(app, host="0.0.0.0", port=PORT)

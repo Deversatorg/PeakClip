@@ -38,5 +38,18 @@ FFMPEG = _resolve_tool("ffmpeg")
 FFPROBE = _resolve_tool("ffprobe")
 YT_DLP = _resolve_tool("yt-dlp")
 
+
+def missing_tools():
+    """External tools that aren't available. Empty list means we're good.
+
+    Without these the pipeline can't read a VOD's length or download video at
+    all, so it's worth saying so loudly instead of failing deep inside a run.
+    """
+    missing = []
+    for name, path in (("ffmpeg", FFMPEG), ("ffprobe", FFPROBE), ("yt-dlp", YT_DLP)):
+        if not (os.path.exists(path) or shutil.which(name)):
+            missing.append(name)
+    return missing
+
 # Make sure the output folder always exists before anyone writes to it.
 os.makedirs(OUTPUT_DIR, exist_ok=True)

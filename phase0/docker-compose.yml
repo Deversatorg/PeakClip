@@ -1,7 +1,15 @@
 services:
   peakclip:
-    build: .
+    build:
+      context: .
+      args:
+        # Set to "true" for subtitles / auto-titles (much bigger image).
+        WITH_ASR: "false"
     ports:
-      - "8000:8000"
+      # Host port can be changed here alone, e.g. "9090:8420".
+      - "8420:8420"
     volumes:
+      # Finished clips and plots land on the host.
       - ./output:/app/output
+      # The chat scan takes minutes to build — keep it across restarts.
+      - ./cache:/app/cache

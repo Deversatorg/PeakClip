@@ -1,9 +1,10 @@
 """Helpers for naming and locating the per-VOD output folder."""
+import json
 import os
 import re
 import subprocess
 
-from config import YT_DLP, OUTPUT_DIR
+from config import YT_DLP, OUTPUT_DIR, BASE_DIR
 
 
 def extract_vod_id(url):
@@ -21,36 +22,71 @@ def sanitize_filename(name):
 
 
 def get_vod_title(url):
-    """Ask yt-dlp for the VOD title without downloading anything."""
+    """VOD title (may be empty if Twitch/yt-dlp doesn't expose one)."""
+    return get_vod_info(url)[0]
+
+
+_META_CACHE = {}
+
+
+def get_vod_info(url):
+    """(title, duration) for a VOD in ONE yt-dlp call, cached on disk.
+
+    Each yt-dlp invocation costs ~4s, and title + duration used to be two
+    separate calls made on every run — even when the chat scan itself came
+    straight from cache.
+    """
+    vod_id = extract_vod_id(url)
+    if vod_id in _META_CACHE:
+        return _META_CACHE[vod_id]
+
+    cache_dir = os.path.join(BASE_DIR, "cache")
+    cache_path = os.path.join(cache_dir, f"meta_{vod_id}.json")
+
+    if os.path.exists(cache_path):
+        try:
+            with open(cache_path, encoding="utf-8") as f:
+                info = json.load(f)
+            result = (info.get("title") or "", info.get("duration"))
+            _META_CACHE[vod_id] = result
+            return result
+        except (OSError, ValueError):
+            pass
+
+    title, duration = "", None
     try:
-        result = subprocess.run(
-            [YT_DLP, "--print", "%(title)s", "--skip-download", "--no-warnings", url],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+        proc = subprocess.run(
+            [YT_DLP, "--print", "%(title)s\t%(duration)s", "--skip-download",
+             "--no-warnings", url],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
         )
-        lines = [l for l in (result.stdout or "").splitlines() if l.strip()]
-        return lines[0].strip() if lines else ""
+        for line in (proc.stdout or "").splitlines():
+            if "\t" not in line:
+                continue
+            raw_title, _, raw_duration = line.rpartition("\t")
+            title = raw_title.strip()
+            raw_duration = raw_duration.strip()
+            if raw_duration.replace(".", "", 1).isdigit():
+                duration = float(raw_duration)
+            break
     except Exception:
-        return ""
+        pass
+
+    if duration:
+        try:
+            os.makedirs(cache_dir, exist_ok=True)
+            with open(cache_path, "w", encoding="utf-8") as f:
+                json.dump({"title": title, "duration": duration}, f)
+        except OSError:
+            pass
+
+    _META_CACHE[vod_id] = (title, duration)
+    return title, duration
 
 
 def get_vod_duration(url):
-    """Total VOD length in seconds via yt-dlp, or None if it can't be read.
-
-    Needed so chat sampling can span the whole stream instead of crawling
-    only the beginning.
-    """
-    try:
-        result = subprocess.run(
-            [YT_DLP, "--print", "%(duration)s", "--skip-download", "--no-warnings", url],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
-        )
-        for line in (result.stdout or "").splitlines():
-            line = line.strip()
-            if line and line.replace(".", "", 1).isdigit():
-                return float(line)
-    except Exception:
-        pass
-    return None
+    """Total VOD length in seconds, or None if it can't be read."""
+    return get_vod_info(url)[1]
 
 
 def get_output_dir(url):
@@ -67,7 +103,17 @@ _LOCK_FILENAME = ".peakclip.lock"
 
 
 def _pid_is_running(pid):
-    """Best-effort liveness check on Windows via tasklist (no extra deps)."""
+    """Best-effort liveness check, on both Windows and Linux (Docker)."""
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)      # signal 0 only tests for existence
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True          # exists, just owned by someone else
+        except Exception:
+            return False
     try:
         result = subprocess.run(
             ["tasklist", "/FI", f"PID eq {pid}", "/NH"],

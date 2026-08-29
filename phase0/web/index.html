@@ -2,91 +2,1147 @@
 <html lang="ru">
 <head>
 <meta charset="UTF-8">
-<title>Peakclip</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Peakclip — клипы из стрима по реакции чата</title>
+<meta name="description" content="Peakclip находит лучшие моменты Twitch-VOD по всплескам чата и режет их в готовые клипы с субтитрами — локально, на вашей машине.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Unbounded:wght@600;800&family=Manrope:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
-  body { font-family: system-ui, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 16px; background:#0f1115; color:#e6e6e6; }
-  h1 { font-size: 1.4rem; }
-  input[type=url] { width: 100%; padding: 10px; font-size: 1rem; box-sizing: border-box; background:#1c1f26; color:#e6e6e6; border:1px solid #333; border-radius:4px; }
-  label { display:flex; align-items:center; gap:6px; margin:12px 0; font-size:0.9rem; color:#aaa; }
-  button { padding: 10px 20px; font-size: 1rem; cursor: pointer; background:#7c5cff; color:#fff; border:none; border-radius:4px; }
-  button:disabled { background:#444; cursor: not-allowed; }
-  pre#log { background: #05070a; color: #b6f0b6; padding: 12px; border-radius: 4px; height: 320px; overflow-y: auto; white-space: pre-wrap; font-size: 0.8rem; display:none; }
-  #clips { margin-top: 16px; }
-  .clip { padding: 10px; margin-bottom: 8px; background:#1c1f26; border-radius:4px; }
-  .clip a { color:#7c5cff; }
-  .error { color: #ff6b6b; }
+/* ============================================================
+   PEAKCLIP — DESIGN TOKENS
+   Layer 1: primitives -> Layer 2: semantic -> Layer 3: component
+   ============================================================ */
+:root{
+  /* --- L1 primitives --------------------------------------- */
+  --ink-900:#08080a;  --ink-850:#0c0c10;  --ink-800:#101015;
+  --ink-700:#16161d;  --ink-600:#1e1e27;  --ink-500:#2b2b36;
+  --paper-100:#f4f1ea; --paper-300:#c3bfb5; --paper-500:#979489; --paper-700:#82807a;
+  --acid:#d8ff3e;     --acid-deep:#a9c92f;
+  --flare:#ff4d2e;
+  --azure:#3da9fc;
+  --punch:#ff5fc4;
+  --mint:#5df2b3;
+
+  --font-display:'Unbounded','Arial Black','Segoe UI',system-ui,sans-serif;
+  --font-ui:'Manrope',system-ui,'Segoe UI',Roboto,sans-serif;
+  --font-mono:'JetBrains Mono',ui-monospace,Consolas,'Courier New',monospace;
+
+  /* spacing scale (standard density) */
+  --s1:4px; --s2:8px; --s3:12px; --s4:16px; --s5:24px;
+  --s6:32px; --s7:48px; --s8:64px; --s9:96px; --s10:128px;
+
+  --shell:1240px;
+  --dur:180ms;
+  --ease:cubic-bezier(.2,.7,.3,1);
+
+  /* --- L2 semantic ----------------------------------------- */
+  --bg:var(--ink-900);
+  --surface:var(--ink-800);
+  --surface-alt:var(--ink-700);
+  --surface-raised:var(--ink-600);
+  --border:rgba(244,241,234,.13);
+  --border-strong:rgba(244,241,234,.38);
+  --text:var(--paper-100);
+  --text-muted:var(--paper-500);
+  --text-dim:var(--paper-700);
+  --accent:var(--acid);
+  --on-accent:var(--ink-900);
+  --signal:var(--flare);
+  --data:var(--azure);
+  --output:var(--punch);
+  --ok:var(--mint);
+  --focus:var(--acid);
+
+  /* --- L3 component ---------------------------------------- */
+  --btn-bg:var(--accent);       --btn-fg:var(--on-accent);
+  --field-bg:var(--ink-850);    --field-border:rgba(244,241,234,.40);
+  --card-bg:var(--surface);     --card-border:var(--border);
+}
+
+/* ============================================================
+   BASE
+   ============================================================ */
+*,*::before,*::after{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0; background:var(--bg); color:var(--text);
+  font-family:var(--font-ui); font-size:16px; line-height:1.55;
+  -webkit-font-smoothing:antialiased;
+  overflow-x:hidden;
+}
+h1,h2,h3{margin:0; font-family:var(--font-display); font-weight:800; line-height:.98; letter-spacing:-.02em}
+p{margin:0}
+a{color:inherit}
+img,svg,video{max-width:100%}
+::selection{background:var(--acid); color:var(--ink-900)}
+
+:focus-visible{outline:2px solid var(--focus); outline-offset:3px; border-radius:2px}
+
+.shell{width:100%; max-width:var(--shell); margin:0 auto; padding:0 clamp(20px,5vw,56px)}
+.hidden{display:none !important}
+.muted{color:var(--text-muted); font-size:.9rem}
+
+/* film grain — keeps the flat black from looking like dead pixels */
+.grain{
+  position:fixed; inset:0; z-index:90; pointer-events:none; opacity:.05;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='3'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+.skip{
+  position:absolute; left:-9999px; top:0; z-index:100;
+  background:var(--acid); color:var(--ink-900); padding:10px 16px; font-weight:700;
+}
+.skip:focus{left:12px; top:12px}
+
+/* ============================================================
+   TYPE UTILITIES
+   ============================================================ */
+.eyebrow{
+  font-family:var(--font-mono); font-size:.72rem; letter-spacing:.22em;
+  text-transform:uppercase; color:var(--text-muted);
+  display:inline-flex; align-items:center; gap:10px;
+}
+.eyebrow::before{
+  content:''; width:9px; height:9px; background:var(--accent); flex:none;
+}
+.eyebrow--signal::before{background:var(--signal)}
+.eyebrow--data::before{background:var(--data)}
+.eyebrow--out::before{background:var(--output)}
+
+.lede{font-size:clamp(1rem,1.6vw,1.15rem); color:var(--paper-300); max-width:56ch}
+.mono{font-family:var(--font-mono)}
+
+/* ============================================================
+   BUTTONS / CHIPS
+   ============================================================ */
+.btn{
+  --shadow-c:var(--signal);
+  display:inline-flex; align-items:center; justify-content:center; gap:10px;
+  min-height:48px; padding:12px 26px; border:none; cursor:pointer;
+  font-family:var(--font-ui); font-size:1rem; font-weight:700; letter-spacing:-.01em;
+  background:var(--btn-bg); color:var(--btn-fg); border-radius:2px; text-decoration:none;
+  box-shadow:0 0 0 var(--shadow-c);
+  transition:transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease),
+             background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.btn:hover{transform:translate(-3px,-3px); box-shadow:6px 6px 0 var(--shadow-c)}
+.btn:active{transform:translate(0,0); box-shadow:0 0 0 var(--shadow-c)}
+.btn:disabled{background:var(--surface-raised); color:var(--text-dim); cursor:not-allowed;
+              transform:none; box-shadow:none}
+.btn--ghost{
+  background:transparent; color:var(--text); border:1px solid var(--border-strong);
+  --shadow-c:var(--data);
+}
+.btn--ghost:hover{border-color:var(--accent); color:var(--accent)}
+.btn--sm{min-height:40px; padding:8px 18px; font-size:.9rem}
+
+.chip{
+  display:inline-flex; align-items:center; gap:8px;
+  font-family:var(--font-mono); font-size:.75rem; letter-spacing:.08em; text-transform:uppercase;
+  padding:6px 12px; border:1px solid var(--border); border-radius:99px; color:var(--text-muted);
+  background:var(--surface);
+}
+.sticker{
+  display:inline-block; background:var(--accent); color:var(--on-accent);
+  font-family:var(--font-mono); font-size:.72rem; letter-spacing:.14em; text-transform:uppercase;
+  padding:5px 11px; transform:rotate(-2.5deg);
+}
+.sticker--soon{background:transparent; color:var(--acid); border:1px dashed var(--acid)}
+
+/* ============================================================
+   TOP BAR
+   ============================================================ */
+.topbar{
+  position:sticky; top:0; z-index:50;
+  background:rgba(8,8,10,.86); backdrop-filter:blur(10px);
+  border-bottom:1px solid var(--border);
+}
+.topbar__in{display:flex; align-items:center; gap:var(--s5); min-height:68px}
+.brand{display:flex; align-items:center; gap:10px; text-decoration:none; margin-right:auto}
+.brand__mark{flex:none}
+.brand__name{font-family:var(--font-display); font-weight:800; font-size:1.05rem; letter-spacing:-.03em}
+.topnav{display:flex; gap:var(--s5)}
+.topnav a{
+  text-decoration:none; font-size:.92rem; font-weight:600; color:var(--text-muted);
+  padding:6px 0; border-bottom:2px solid transparent;
+  transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+.topnav a:hover{color:var(--text); border-bottom-color:var(--accent)}
+
+/* ============================================================
+   HERO
+   ============================================================ */
+.hero{padding:clamp(48px,8vw,110px) 0 clamp(40px,6vw,72px); position:relative}
+.hero__grid{display:grid; grid-template-columns:1.05fr .95fr; gap:clamp(32px,5vw,64px); align-items:center}
+.hero h1{
+  font-size:clamp(2.05rem,4.4vw,3.55rem); margin:var(--s4) 0 var(--s5);
+  text-wrap:balance;
+}
+.hero h1 em{font-style:normal; color:var(--accent)}
+.hero h1 .strike{
+  position:relative; color:var(--text-muted); white-space:nowrap;
+}
+.hero h1 .strike::after{
+  content:''; position:absolute; left:-1%; right:1%; top:50%; height:6px;
+  background:var(--signal); transform:rotate(-1.1deg);
+}
+.hero__cta{display:flex; flex-wrap:wrap; gap:var(--s3); margin-top:var(--s6)}
+.hero__facts{
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:var(--s4); margin-top:var(--s7); border-top:1px solid var(--border); padding-top:var(--s4);
+}
+.fact__n{font-family:var(--font-display); font-weight:800; font-size:clamp(1.35rem,2.6vw,1.9rem); letter-spacing:-.03em; white-space:nowrap}
+.fact:nth-child(1) .fact__n{color:var(--acid)}
+.fact:nth-child(2) .fact__n{color:var(--flare)}
+.fact:nth-child(3) .fact__n{color:var(--azure)}
+.fact__t{font-size:.84rem; color:var(--text-muted); line-height:1.35; margin-top:2px}
+.hero__art{width:100%; height:auto; display:block}
+
+/* ticker */
+.ticker{
+  border-top:1px solid var(--border); border-bottom:1px solid var(--border);
+  overflow:hidden; padding:14px 0; background:var(--ink-850);
+}
+.ticker__row{display:flex; width:max-content; animation:slide 38s linear infinite}
+.ticker__row span{
+  font-family:var(--font-mono); font-size:.8rem; letter-spacing:.2em; text-transform:uppercase;
+  color:var(--paper-300); padding:0 22px; display:inline-flex; align-items:center; gap:22px;
+  white-space:nowrap;
+}
+.ticker__row span::after{content:''; width:7px; height:7px; background:var(--accent); flex:none}
+.ticker__row span:nth-child(even)::after{background:var(--signal)}
+.ticker__row span:nth-child(3n)::after{background:var(--data)}
+.ticker__row span:nth-child(4n)::after{background:var(--output)}
+@keyframes slide{from{transform:translateX(0)} to{transform:translateX(-50%)}}
+
+/* ============================================================
+   SECTIONS
+   ============================================================ */
+.section{padding:clamp(56px,9vw,120px) 0; scroll-margin-top:80px}
+.section--line{border-top:1px solid var(--border)}
+.section__head{display:grid; grid-template-columns:auto 1fr; gap:var(--s5) var(--s7); align-items:end; margin-bottom:var(--s8)}
+.section__num{
+  font-family:var(--font-display); font-weight:800; font-size:clamp(2.4rem,6vw,4rem);
+  color:transparent; -webkit-text-stroke:1.5px rgba(244,241,234,.34); line-height:.8;
+}
+.section__title{font-size:clamp(1.9rem,4.4vw,3.1rem); margin-top:var(--s3); text-wrap:balance}
+
+/* steps */
+.steps-grid{display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:1px; background:var(--border)}
+.step{background:var(--bg); padding:var(--s5) var(--s5) var(--s6);
+      transition:background var(--dur) var(--ease)}
+.step:hover{background:var(--surface)}
+.step__k{font-family:var(--font-mono); font-size:.75rem; color:var(--text-dim); letter-spacing:.16em}
+.step__icon{margin:var(--s4) 0 var(--s4); display:block}
+.step h3{font-family:var(--font-ui); font-weight:700; font-size:1.05rem; letter-spacing:-.01em; margin-bottom:6px}
+.step p{font-size:.92rem; color:var(--text-muted)}
+
+/* facts row */
+.facts{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:var(--s5); margin-top:var(--s8)}
+.factcard{border:1px solid var(--card-border); background:var(--card-bg); padding:var(--s5);
+          transition:border-color var(--dur) var(--ease), transform var(--dur) var(--ease)}
+.factcard:hover{border-color:var(--border-strong); transform:translateY(-3px)}
+.factcard h3{font-family:var(--font-ui); font-weight:700; font-size:1.02rem; margin-bottom:8px}
+.factcard p{font-size:.92rem; color:var(--text-muted)}
+.factcard__bar{height:4px; width:44px; margin-bottom:var(--s4)}
+.factcard:nth-child(1) .factcard__bar{background:var(--acid)}
+.factcard:nth-child(2) .factcard__bar{background:var(--flare)}
+.factcard:nth-child(3) .factcard__bar{background:var(--azure)}
+
+/* ============================================================
+   SHORTS / VIDEO OUT
+   ============================================================ */
+.shorts__grid{display:grid; grid-template-columns:1fr 1fr; gap:clamp(32px,5vw,72px); align-items:start}
+.shorts__art{width:100%; height:auto; display:block}
+.outlist{list-style:none; margin:var(--s6) 0 0; padding:0; border-top:1px solid var(--border)}
+.outlist li{
+  display:grid; grid-template-columns:auto 1fr; gap:var(--s4);
+  padding:var(--s4) 0; border-bottom:1px solid var(--border);
+}
+.outlist b{font-weight:700; display:block; margin-bottom:2px}
+.outlist p{font-size:.92rem; color:var(--text-muted)}
+.outlist__dot{width:10px; height:10px; margin-top:9px; background:var(--output)}
+.outlist li:nth-child(2) .outlist__dot{background:var(--accent)}
+.outlist li:nth-child(3) .outlist__dot{background:var(--data)}
+.soonnote{
+  margin-top:var(--s5); display:flex; gap:var(--s3); align-items:flex-start;
+  font-size:.9rem; color:var(--text-muted);
+}
+
+/* ============================================================
+   TOOL / PANELS
+   ============================================================ */
+.panel{
+  border:1px solid var(--card-border); background:var(--card-bg);
+  padding:clamp(20px,3vw,32px); margin-bottom:var(--s5);
+}
+.panel__head{display:flex; align-items:center; justify-content:space-between; gap:var(--s4);
+             margin-bottom:var(--s5); flex-wrap:wrap}
+.panel__title{font-family:var(--font-ui); font-weight:700; font-size:1.05rem; letter-spacing:-.01em}
+
+label{display:block; font-size:.8rem; color:var(--text-muted); margin-bottom:6px; font-weight:600;
+      letter-spacing:.01em}
+input[type=url],input[type=number]{
+  width:100%; padding:13px 14px; background:var(--field-bg); color:var(--text);
+  border:1px solid var(--field-border); border-radius:2px;
+  font-family:var(--font-ui); font-size:1rem;
+  transition:border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+input[type=url]{font-family:var(--font-mono); font-size:.95rem}
+input::placeholder{color:var(--text-dim)}
+input[type=url]:hover,input[type=number]:hover{border-color:var(--border-strong)}
+input[type=url]:focus,input[type=number]:focus{outline:none; border-color:var(--accent); background:var(--ink-900);
+  box-shadow:0 0 0 3px rgba(216,255,62,.22)}
+input[type=url]:focus-visible,input[type=number]:focus-visible{outline:none}
+.hint{font-size:.78rem; color:var(--text-dim); margin-top:6px}
+
+.params{display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:var(--s4); margin-top:var(--s5)}
+.checks{display:flex; flex-wrap:wrap; gap:var(--s4); margin-top:var(--s5)}
+.checks label{
+  display:flex; align-items:center; gap:10px; margin:0; cursor:pointer;
+  font-size:.92rem; color:var(--text); font-weight:500;
+  padding:10px 14px; border:1px solid var(--border); border-radius:2px;
+  min-height:44px; transition:border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+.checks label:hover{border-color:var(--border-strong); background:var(--surface-alt)}
+.checks input[type=checkbox]{
+  width:18px; height:18px; accent-color:var(--acid); cursor:pointer; flex:none; margin:0;
+}
+.run-actions{display:flex; align-items:center; gap:var(--s4); flex-wrap:wrap; margin-top:var(--s6)}
+
+/* status */
+.stage-row{display:flex; justify-content:space-between; align-items:baseline; gap:var(--s4)}
+.stage-name{font-family:var(--font-display); font-weight:600; font-size:1.15rem; letter-spacing:-.02em}
+.stage-pct{font-family:var(--font-mono); color:var(--accent); font-size:1rem}
+.bar{height:8px; background:var(--ink-600); overflow:hidden; margin:var(--s3) 0 var(--s5)}
+.bar>div{height:100%; width:0%; background:var(--accent); transition:width .45s var(--ease)}
+.steps{display:flex; gap:var(--s2); flex-wrap:wrap; margin:0; padding:0; list-style:none}
+.steps li{
+  font-family:var(--font-mono); font-size:.74rem; letter-spacing:.06em; text-transform:uppercase;
+  padding:6px 12px; border:1px solid var(--border); color:var(--text-dim); background:var(--ink-850);
+  transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+.steps li.active{color:var(--on-accent); background:var(--accent); border-color:var(--accent)}
+.steps li.done{color:var(--ok); border-color:rgba(93,242,179,.4)}
+.stats{display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:1px;
+       background:var(--border); margin-top:var(--s5); border:1px solid var(--border)}
+.stat{background:var(--ink-850); padding:var(--s4)}
+.stat .k{font-family:var(--font-mono); font-size:.7rem; letter-spacing:.12em; text-transform:uppercase;
+         color:var(--text-dim); margin-bottom:6px}
+.stat .v{font-family:var(--font-display); font-weight:600; font-size:1.25rem; letter-spacing:-.02em}
+
+details{margin-top:var(--s5); border-top:1px solid var(--border); padding-top:var(--s4)}
+summary{cursor:pointer; font-family:var(--font-mono); font-size:.78rem; letter-spacing:.1em;
+        text-transform:uppercase; color:var(--text-muted)}
+summary:hover{color:var(--text)}
+pre#log{
+  background:var(--ink-900); color:var(--acid-deep); border:1px solid var(--border);
+  padding:var(--s4); max-height:280px; overflow-y:auto; white-space:pre-wrap;
+  font-family:var(--font-mono); font-size:.76rem; line-height:1.5; margin-top:var(--s4);
+}
+
+/* moments table */
+.table-wrap{overflow-x:auto}
+table{width:100%; border-collapse:collapse; font-size:.94rem; min-width:460px}
+th,td{text-align:left; padding:12px 14px; border-bottom:1px solid var(--border)}
+th{font-family:var(--font-mono); font-size:.7rem; letter-spacing:.14em; text-transform:uppercase;
+   color:var(--text-dim); font-weight:500}
+tbody tr{transition:background var(--dur) var(--ease)}
+tbody tr:hover{background:var(--surface-alt)}
+td:first-child{font-family:var(--font-display); font-weight:600; color:var(--accent); width:48px}
+td:nth-child(2){font-family:var(--font-mono)}
+td:nth-child(3){font-family:var(--font-mono); color:var(--signal)}
+
+/* clips */
+.clips{display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:var(--s5)}
+.clip{background:var(--ink-850); border:1px solid var(--border); overflow:hidden;
+      transition:border-color var(--dur) var(--ease), transform var(--dur) var(--ease)}
+.clip:hover{border-color:var(--border-strong); transform:translateY(-3px)}
+.clip video{width:100%; display:block; background:#000; aspect-ratio:16/9}
+.clip-meta{padding:var(--s4)}
+.clip-title{font-weight:700; font-size:.95rem; margin-bottom:8px; word-break:break-word; line-height:1.35}
+.clip-sub{font-size:.84rem; color:var(--text-muted); display:flex; gap:var(--s4); flex-wrap:wrap;
+          align-items:center; font-family:var(--font-mono)}
+.clip-sub a{color:var(--accent); text-underline-offset:3px; text-decoration-thickness:1px}
+.clip-sub a:hover{color:var(--text)}
+#plotImg{width:100%; display:block; border:1px solid var(--border); background:var(--ink-850)}
+
+/* banner */
+.banner{
+  padding:14px 16px; margin:var(--s4) 0; font-size:.94rem; font-weight:600;
+  background:rgba(255,77,46,.12); border:1px solid var(--signal); color:#ffc3b6;
+}
+
+/* ============================================================
+   FOOTER
+   ============================================================ */
+.footer{border-top:1px solid var(--border); padding:var(--s7) 0 var(--s8); margin-top:var(--s8)}
+.footer__in{display:flex; justify-content:space-between; gap:var(--s5); flex-wrap:wrap; align-items:center}
+.footer p{font-size:.86rem; color:var(--text-dim)}
+.footer a{color:var(--text-muted); text-decoration:none; border-bottom:1px solid var(--border-strong)}
+.footer a:hover{color:var(--accent); border-color:var(--accent)}
+
+/* ============================================================
+   MOTION
+   ============================================================ */
+.reveal{opacity:0; transform:translateY(14px)}
+.reveal.in{opacity:1; transform:none; transition:opacity .5s var(--ease), transform .5s var(--ease)}
+
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  *,*::before,*::after{animation-duration:.001ms !important; animation-iteration-count:1 !important;
+                       transition-duration:.001ms !important}
+  .ticker__row{animation:none}
+  .reveal{opacity:1; transform:none}
+}
+
+/* ============================================================
+   RESPONSIVE
+   ============================================================ */
+@media (max-width:1024px){
+  .steps-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .facts{grid-template-columns:1fr; gap:var(--s4)}
+}
+@media (max-width:860px){
+  .hero__grid,.shorts__grid{grid-template-columns:1fr}
+  .hero__art{max-width:520px}
+  .section__head{grid-template-columns:1fr; gap:var(--s3)}
+  .section__num{font-size:2.4rem}
+}
+@media (max-width:640px){
+  .topnav{display:none}
+  .steps-grid{grid-template-columns:1fr}
+  .hero__facts{grid-template-columns:1fr; gap:var(--s3)}
+  .fact{display:flex; align-items:baseline; gap:12px}
+  .fact__t{margin-top:0}
+  .btn{width:100%}
+  .run-actions .btn{width:auto}
+}
 </style>
 </head>
 <body>
-<h1>Peakclip</h1>
-<p>Вставь ссылку на Twitch VOD и получи нарезанные клипы.</p>
 
-<input type="url" id="url" placeholder="https://www.twitch.tv/videos/...">
-<label><input type="checkbox" id="burnSubs"> Вшить субтитры в видео (медленнее)</label>
-<div><button id="startBtn" onclick="startJob()">Запустить</button></div>
+<div class="grain" aria-hidden="true"></div>
+<a class="skip" href="#run">Перейти к запуску</a>
 
-<pre id="log"></pre>
-<div id="clips"></div>
+<!-- ================= TOP BAR ================= -->
+<header class="topbar">
+  <div class="shell topbar__in">
+    <a class="brand" href="#page-top">
+      <svg class="brand__mark" width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
+        <rect x="0" y="14" width="5" height="12" fill="#3da9fc"/>
+        <rect x="7" y="8" width="5" height="18" fill="#d8ff3e"/>
+        <rect x="14" y="0" width="5" height="26" fill="#ff4d2e"/>
+        <rect x="21" y="11" width="5" height="15" fill="#ff5fc4"/>
+      </svg>
+      <span class="brand__name">Peakclip</span>
+    </a>
+    <nav class="topnav" aria-label="Разделы страницы">
+      <a href="#how">Как работает</a>
+      <a href="#shorts">Видео на выходе</a>
+      <a href="#run">Запустить</a>
+    </nav>
+    <a class="btn btn--sm" href="#run">Вставить ссылку</a>
+  </div>
+</header>
+
+<main id="page-top">
+
+<!-- ================= HERO ================= -->
+<section class="hero">
+  <div class="shell hero__grid">
+    <div>
+      <span class="eyebrow">Chat-driven highlight engine</span>
+      <h1>Лучший момент <span class="strike">угадывать</span> <em>не нужно</em> — его уже отметил чат</h1>
+      <p class="lede">
+        Peakclip читает чат Twitch-VOD целиком и находит места, где зрителей реально прорвало:
+        всплеск уникальных сообщений, спам смайлов, волна реакций. Дальше он сам скачивает нужные
+        отрезки и режет их по паузам и границам фраз — без обрывов на полуслове. На выходе готовые
+        видеофайлы, субтитры и график, который показывает, почему выбран именно этот момент.
+      </p>
+      <div class="hero__cta">
+        <a class="btn" href="#run">Нарезать стрим</a>
+        <a class="btn btn--ghost" href="#how">Как он выбирает</a>
+      </div>
+      <div class="hero__facts">
+        <div class="fact">
+          <div class="fact__n">100%</div>
+          <div class="fact__t">чата 3,5-часового VOD — примерно за минуту сканирования</div>
+        </div>
+        <div class="fact">
+          <div class="fact__n">~6 сек</div>
+          <div class="fact__t">повторный прогон: скан лежит в кэше и не качается заново</div>
+        </div>
+        <div class="fact">
+          <div class="fact__n">0 догадок</div>
+          <div class="fact__t">момент выбирает z-score всплеска, а не пересказ транскрипта</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- flat editorial illustration: chat spike -> clip window -->
+    <svg class="hero__art" viewBox="0 0 600 420" role="img"
+         aria-label="Иллюстрация: график активности чата с ярким всплеском и окном нарезки клипа">
+      <circle cx="502" cy="112" r="58" fill="#3da9fc"/>
+      <rect x="58" y="158" width="30" height="30" fill="#ff5fc4" transform="rotate(-12 73 173)"/>
+
+      <g transform="rotate(-4 134 68)">
+        <rect x="56" y="40" width="156" height="56" rx="10" fill="#f4f1ea"/>
+        <polygon points="80,94 104,94 84,116" fill="#f4f1ea"/>
+        <rect x="74" y="58" width="112" height="8" rx="4" fill="#08080a" opacity=".8"/>
+        <rect x="74" y="74" width="72" height="8" rx="4" fill="#08080a" opacity=".55"/>
+      </g>
+
+      <g transform="rotate(3 277 128)">
+        <rect x="214" y="104" width="126" height="48" rx="10" fill="#d8ff3e"/>
+        <polygon points="238,150 262,150 242,172" fill="#d8ff3e"/>
+        <text x="277" y="135" text-anchor="middle" fill="#08080a"
+              font-family="'JetBrains Mono',monospace" font-size="17" font-weight="500">ахахах</text>
+      </g>
+
+      <g transform="rotate(-6 418 60)">
+        <rect x="356" y="36" width="124" height="48" rx="10" fill="#ff4d2e"/>
+        <polygon points="380,82 404,82 384,104" fill="#ff4d2e"/>
+        <text x="418" y="67" text-anchor="middle" fill="#08080a"
+              font-family="'JetBrains Mono',monospace" font-size="17" font-weight="500">KEKW</text>
+      </g>
+
+      <!-- clip window -->
+      <rect x="313" y="196" width="114" height="188" fill="#d8ff3e" opacity=".08"/>
+      <line x1="313" y1="196" x2="313" y2="384" stroke="#f4f1ea" stroke-width="2" stroke-dasharray="7 6"/>
+      <line x1="427" y1="196" x2="427" y2="384" stroke="#f4f1ea" stroke-width="2" stroke-dasharray="7 6"/>
+      <polygon points="306,192 320,192 313,203" fill="#f4f1ea"/>
+      <polygon points="420,192 434,192 427,203" fill="#f4f1ea"/>
+      <rect x="322" y="158" width="96" height="30" fill="#d8ff3e"/>
+      <text x="370" y="179" text-anchor="middle" fill="#08080a"
+            font-family="'JetBrains Mono',monospace" font-size="15">z = 4.8</text>
+
+      <!-- chat rate bars -->
+      <g fill="#d8ff3e">
+        <rect x="48" y="358" width="14" height="22"/>
+        <rect x="69" y="350" width="14" height="30"/>
+        <rect x="90" y="354" width="14" height="26"/>
+        <rect x="111" y="342" width="14" height="38"/>
+        <rect x="132" y="350" width="14" height="30"/>
+        <rect x="153" y="356" width="14" height="24"/>
+        <rect x="174" y="346" width="14" height="34"/>
+        <rect x="195" y="352" width="14" height="28"/>
+        <rect x="216" y="336" width="14" height="44"/>
+        <rect x="237" y="344" width="14" height="36"/>
+        <rect x="258" y="350" width="14" height="30"/>
+        <rect x="279" y="338" width="14" height="42"/>
+        <rect x="300" y="326" width="14" height="54"/>
+      </g>
+      <g fill="#ff4d2e">
+        <rect x="321" y="294" width="14" height="86"/>
+        <rect x="342" y="248" width="14" height="132"/>
+        <rect x="363" y="230" width="14" height="150"/>
+        <rect x="384" y="262" width="14" height="118"/>
+        <rect x="405" y="308" width="14" height="72"/>
+      </g>
+      <g fill="#d8ff3e">
+        <rect x="426" y="334" width="14" height="46"/>
+        <rect x="447" y="346" width="14" height="34"/>
+        <rect x="468" y="340" width="14" height="40"/>
+        <rect x="489" y="352" width="14" height="28"/>
+        <rect x="510" y="348" width="14" height="32"/>
+        <rect x="531" y="356" width="14" height="24"/>
+      </g>
+
+      <line x1="40" y1="384" x2="560" y2="384" stroke="#5f5d58" stroke-width="2"/>
+      <line x1="40" y1="352" x2="560" y2="352" stroke="#5f5d58" stroke-width="1.5" stroke-dasharray="4 8"/>
+      <circle cx="370" cy="230" r="17" fill="none" stroke="#ff4d2e" stroke-width="3"/>
+      <circle cx="370" cy="230" r="8" fill="#f4f1ea"/>
+      <text x="40" y="410" fill="#5f5d58" font-family="'JetBrains Mono',monospace" font-size="12">0:00</text>
+      <text x="560" y="410" text-anchor="end" fill="#5f5d58"
+            font-family="'JetBrains Mono',monospace" font-size="12">3:41:20</text>
+    </svg>
+  </div>
+</section>
+
+<!-- ================= TICKER ================= -->
+<div class="ticker" aria-hidden="true">
+  <div class="ticker__row">
+    <span>Peak detection</span><span>Chat-driven</span><span>Frame-accurate cuts</span>
+    <span>.srt included</span><span>Local-first</span><span>No guesswork</span>
+    <span>Peak detection</span><span>Chat-driven</span><span>Frame-accurate cuts</span>
+    <span>.srt included</span><span>Local-first</span><span>No guesswork</span>
+  </div>
+</div>
+
+<!-- ================= HOW ================= -->
+<section class="section" id="how" aria-labelledby="how-title">
+  <div class="shell">
+    <div class="section__head reveal">
+      <div class="section__num">01</div>
+      <div>
+        <span class="eyebrow">How it works</span>
+        <h2 class="section__title" id="how-title">Ссылка на входе, папка с клипами на выходе</h2>
+      </div>
+    </div>
+
+    <div class="steps-grid reveal">
+      <article class="step">
+        <div class="step__k">01</div>
+        <svg class="step__icon" width="44" height="44" viewBox="0 0 44 44" aria-hidden="true" fill="none">
+          <rect x="2" y="14" width="22" height="16" rx="8" stroke="#f4f1ea" stroke-width="2.5"/>
+          <rect x="20" y="14" width="22" height="16" rx="8" stroke="#d8ff3e" stroke-width="2.5"/>
+          <line x1="15" y1="22" x2="29" y2="22" stroke="#ff4d2e" stroke-width="2.5"/>
+        </svg>
+        <h3>Вставляете VOD</h3>
+        <p>Адрес вида twitch.tv/videos/… и пара параметров: сколько клипов и какой максимум длины.</p>
+      </article>
+
+      <article class="step">
+        <div class="step__k">02</div>
+        <svg class="step__icon" width="44" height="44" viewBox="0 0 44 44" aria-hidden="true" fill="none">
+          <circle cx="8" cy="34" r="4" fill="#d8ff3e"/>
+          <path d="M8 24a10 10 0 0 1 10 10" stroke="#f4f1ea" stroke-width="2.5"/>
+          <path d="M8 15a19 19 0 0 1 19 19" stroke="#f4f1ea" stroke-width="2.5"/>
+          <path d="M8 6a28 28 0 0 1 28 28" stroke="#ff4d2e" stroke-width="2.5"/>
+        </svg>
+        <h3>Сканирует весь чат</h3>
+        <p>Выборки идут по всей длине стрима параллельно, а не подряд с начала — покрытие доходит до 100%.</p>
+      </article>
+
+      <article class="step">
+        <div class="step__k">03</div>
+        <svg class="step__icon" width="44" height="44" viewBox="0 0 44 44" aria-hidden="true" fill="none">
+          <polyline points="2,34 10,30 16,32 22,10 28,26 34,22 42,28" stroke="#f4f1ea" stroke-width="2.5"
+                    stroke-linejoin="round" stroke-linecap="round"/>
+          <circle cx="22" cy="10" r="6" fill="#ff4d2e"/>
+          <line x1="2" y1="40" x2="42" y2="40" stroke="#d8ff3e" stroke-width="2.5"/>
+        </svg>
+        <h3>Считает всплески</h3>
+        <p>Уникальные зрители важнее спамера-одиночки, реакции весят ×4, задержка чата сдвигается назад.</p>
+      </article>
+
+      <article class="step">
+        <div class="step__k">04</div>
+        <svg class="step__icon" width="44" height="44" viewBox="0 0 44 44" aria-hidden="true" fill="none">
+          <rect x="2" y="8" width="40" height="28" stroke="#f4f1ea" stroke-width="2.5"/>
+          <rect x="6" y="12" width="6" height="6" fill="#3da9fc"/>
+          <rect x="6" y="26" width="6" height="6" fill="#3da9fc"/>
+          <rect x="32" y="12" width="6" height="6" fill="#3da9fc"/>
+          <rect x="32" y="26" width="6" height="6" fill="#3da9fc"/>
+          <line x1="22" y1="2" x2="22" y2="42" stroke="#d8ff3e" stroke-width="2.5" stroke-dasharray="5 4"/>
+        </svg>
+        <h3>Режет по фразам</h3>
+        <p>Границы снимаются с пауз или границ фраз, а перекодирование покадровое — клип не начинается с середины слова.</p>
+      </article>
+    </div>
+
+    <div class="facts">
+      <article class="factcard reveal">
+        <div class="factcard__bar"></div>
+        <h3>Не пересказ, а реакция</h3>
+        <p>Момент выбирает не языковая модель по транскрипту, а измеримый всплеск в чате. К каждому клипу
+           прилагается график: видно, на чём он взлетел.</p>
+      </article>
+      <article class="factcard reveal">
+        <div class="factcard__bar"></div>
+        <h3>Весь стрим, а не первые полчаса</h3>
+        <p>Twitch отдаёт чат кусками по ~59 сообщений, поэтому обход подряд не доходит до конца.
+           Peakclip сэмплирует всю длину VOD и уточняет лучшие участки с шагом 5 секунд.</p>
+      </article>
+      <article class="factcard reveal">
+        <div class="factcard__bar"></div>
+        <h3>Всё считается локально</h3>
+        <p>Скан, распознавание речи и рендер идут на вашей машине — в браузере, в Docker или из командной
+           строки. Ни видео, ни чат никуда не выгружаются.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ================= VIDEO OUT ================= -->
+<section class="section section--line" id="shorts" aria-labelledby="shorts-title">
+  <div class="shell">
+    <div class="section__head reveal">
+      <div class="section__num">02</div>
+      <div>
+        <span class="eyebrow eyebrow--out">Video out</span>
+        <h2 class="section__title" id="shorts-title">Генерация видео: на выходе файлы, а не таймкоды</h2>
+      </div>
+    </div>
+
+    <div class="shorts__grid">
+      <div class="reveal">
+        <p class="lede">
+          Большинство «анализаторов» отдают список секунд и оставляют вас наедине с монтажкой.
+          Peakclip доводит момент до готового ролика: качает только нужный отрезок, режет его покадрово
+          и сам решает, где клип начинается и заканчивается. Речь распознаётся тут же, локально — так
+          появляются субтитры и название файла.
+        </p>
+
+        <ul class="outlist">
+          <li>
+            <span class="outlist__dot" aria-hidden="true"></span>
+            <div>
+              <b>Готовый видеофайл</b>
+              <p>Отрезок скачивается через yt-dlp и перекодируется покадрово — начало не съезжает
+                 к ближайшему ключевому кадру. Клип сразу играется прямо на этой странице.</p>
+            </div>
+          </li>
+          <li>
+            <span class="outlist__dot" aria-hidden="true"></span>
+            <div>
+              <b>Субтитры: файлом или в кадре</b>
+              <p>Рядом с клипом ложится .srt с таймингами от нуля ролика. Галочка «вшить субтитры»
+                 запекает их в картинку — чтобы видео читалось без звука в ленте TikTok, Shorts и Reels.</p>
+            </div>
+          </li>
+          <li>
+            <span class="outlist__dot" aria-hidden="true"></span>
+            <div>
+              <b>Название из самой реплики</b>
+              <p>Файл называется фразой-панчлайном из клипа, а clips.csv собирает длительность и то,
+                 как выбраны границы — удобно выкладывать пачкой.</p>
+            </div>
+          </li>
+        </ul>
+
+        <p class="soonnote">
+          <span class="sticker sticker--soon">9:16 — скоро</span>
+          Вертикальный кадр с удержанием лица — следующий шаг. Сейчас клип сохраняет исходное
+          соотношение сторон.
+        </p>
+      </div>
+
+      <!-- flat illustration: burned-in subtitles + cut on pauses -->
+      <svg class="shorts__art reveal" viewBox="0 0 520 400" role="img"
+           aria-label="Иллюстрация: кадр клипа с вшитыми субтитрами и дорожка звука, разрезанная по паузам">
+        <rect x="16" y="20" width="400" height="225" fill="#101015" stroke="#2b2b36" stroke-width="2"/>
+        <circle cx="360" cy="66" r="26" fill="#d8ff3e"/>
+        <rect x="52" y="70" width="34" height="34" fill="#ff4d2e" transform="rotate(-14 69 87)"/>
+        <rect x="120" y="140" width="176" height="105" rx="26" fill="#3da9fc"/>
+        <circle cx="208" cy="116" r="34" fill="#f4f1ea"/>
+        <rect x="96" y="188" width="240" height="18" fill="#f4f1ea"/>
+        <rect x="136" y="212" width="160" height="18" fill="#ff5fc4"/>
+
+        <rect x="153" y="20" width="126" height="225" fill="none" stroke="#d8ff3e"
+              stroke-width="2" stroke-dasharray="9 7"/>
+        <rect x="432" y="20" width="72" height="72" fill="none" stroke="#ff5fc4" stroke-width="2"/>
+        <text x="468" y="52" text-anchor="middle" fill="#f4f1ea"
+              font-family="'JetBrains Mono',monospace" font-size="15">.srt</text>
+        <text x="468" y="72" text-anchor="middle" fill="#5f5d58"
+              font-family="'JetBrains Mono',monospace" font-size="11">00:00</text>
+
+        <text x="216" y="268" text-anchor="middle" fill="#d8ff3e"
+              font-family="'JetBrains Mono',monospace" font-size="12">9:16 · СКОРО</text>
+
+        <rect x="16" y="288" width="488" height="88" fill="#16161d" stroke="#2b2b36" stroke-width="1"/>
+        <rect x="175" y="288" width="208" height="88" fill="#d8ff3e" opacity=".07"/>
+        <g class="wf">
+          <rect x="32" y="327" width="5" height="10" rx="2.5" class="wf-dim"/>
+          <rect x="45" y="312" width="5" height="40" rx="2.5" class="wf-dim"/>
+          <rect x="58" y="323" width="5" height="18" rx="2.5" class="wf-dim"/>
+          <rect x="71" y="313" width="5" height="38" rx="2.5" class="wf-dim"/>
+          <rect x="84" y="320" width="5" height="25" rx="2.5" class="wf-dim"/>
+          <rect x="97" y="315" width="5" height="34" rx="2.5" class="wf-dim"/>
+          <rect x="110" y="316" width="5" height="31" rx="2.5" class="wf-dim"/>
+          <rect x="123" y="318" width="5" height="29" rx="2.5" class="wf-dim"/>
+          <rect x="136" y="314" width="5" height="36" rx="2.5" class="wf-dim"/>
+          <rect x="149" y="321" width="5" height="22" rx="2.5" class="wf-dim"/>
+          <rect x="162" y="329" width="5" height="6" rx="2.5" class="wf-dim"/>
+          <rect x="175" y="329" width="5" height="6" rx="2.5" class="wf-dim"/>
+          <rect x="188" y="329" width="5" height="6" rx="2.5" class="wf-dim"/>
+          <rect x="201" y="318" width="5" height="27" rx="2.5" class="wf-acid"/>
+          <rect x="214" y="306" width="5" height="53" rx="2.5" class="wf-acid"/>
+          <rect x="227" y="314" width="5" height="35" rx="2.5" class="wf-acid"/>
+          <rect x="240" y="307" width="5" height="50" rx="2.5" class="wf-acid"/>
+          <rect x="253" y="311" width="5" height="42" rx="2.5" class="wf-acid"/>
+          <rect x="266" y="309" width="5" height="46" rx="2.5" class="wf-acid"/>
+          <rect x="279" y="308" width="5" height="47" rx="2.5" class="wf-acid"/>
+          <rect x="292" y="312" width="5" height="40" rx="2.5" class="wf-acid"/>
+          <rect x="305" y="306" width="5" height="51" rx="2.5" class="wf-acid"/>
+          <rect x="318" y="316" width="5" height="33" rx="2.5" class="wf-acid"/>
+          <rect x="331" y="305" width="5" height="54" rx="2.5" class="wf-acid"/>
+          <rect x="344" y="320" width="5" height="25" rx="2.5" class="wf-acid"/>
+          <rect x="357" y="305" width="5" height="54" rx="2.5" class="wf-acid"/>
+          <rect x="370" y="329" width="5" height="6" rx="2.5" class="wf-dim"/>
+          <rect x="383" y="329" width="5" height="6" rx="2.5" class="wf-dim"/>
+          <rect x="396" y="329" width="5" height="6" rx="2.5" class="wf-dim"/>
+          <rect x="409" y="314" width="5" height="35" rx="2.5" class="wf-dim"/>
+          <rect x="422" y="317" width="5" height="30" rx="2.5" class="wf-dim"/>
+          <rect x="435" y="318" width="5" height="29" rx="2.5" class="wf-dim"/>
+          <rect x="448" y="314" width="5" height="35" rx="2.5" class="wf-dim"/>
+          <rect x="461" y="320" width="5" height="23" rx="2.5" class="wf-dim"/>
+          <rect x="474" y="313" width="5" height="38" rx="2.5" class="wf-dim"/>
+          <rect x="487" y="324" width="5" height="16" rx="2.5" class="wf-dim"/>
+        </g>
+        <line x1="177" y1="288" x2="177" y2="376" stroke="#ff4d2e" stroke-width="3"/>
+        <line x1="385" y1="288" x2="385" y2="376" stroke="#ff4d2e" stroke-width="3"/>
+        <text x="177" y="394" text-anchor="middle" fill="#ff4d2e"
+              font-family="'JetBrains Mono',monospace" font-size="11">пауза</text>
+        <text x="385" y="394" text-anchor="middle" fill="#ff4d2e"
+              font-family="'JetBrains Mono',monospace" font-size="11">пауза</text>
+      </svg>
+    </div>
+  </div>
+</section>
+
+<!-- ================= TOOL ================= -->
+<section class="section section--line" id="run" aria-labelledby="run-title">
+  <div class="shell">
+    <div class="section__head reveal">
+      <div class="section__num">03</div>
+      <div>
+        <span class="eyebrow eyebrow--data">Run it</span>
+        <h2 class="section__title" id="run-title">Запустить на своём стриме</h2>
+      </div>
+    </div>
+
+    <div id="banner" class="banner hidden" role="alert"></div>
+
+    <!-- ---------- INPUT ---------- -->
+    <div class="panel" id="form-section">
+      <div class="panel__head">
+        <span class="panel__title">Источник</span>
+        <span class="chip">один запуск за раз</span>
+      </div>
+
+      <label for="url">Ссылка на Twitch VOD</label>
+      <input type="url" id="url" placeholder="https://www.twitch.tv/videos/...">
+      <p class="hint">Нужен адрес записи стрима, а не канала: twitch.tv/videos/12345.</p>
+
+      <div class="params">
+        <div>
+          <label for="top">Количество клипов</label>
+          <input type="number" id="top" value="5" min="1" max="20">
+        </div>
+        <div>
+          <label for="maxDuration">Макс. длина клипа, с</label>
+          <input type="number" id="maxDuration" value="45" min="5" max="180">
+        </div>
+        <div>
+          <label for="ignoreStart">Пропустить с начала, с</label>
+          <input type="number" id="ignoreStart" value="300" min="0" step="30">
+        </div>
+        <div>
+          <label for="ignoreEnd">Пропустить с конца, с</label>
+          <input type="number" id="ignoreEnd" value="0" min="0" step="30">
+        </div>
+        <div>
+          <label for="delay">Задержка чата, с</label>
+          <input type="number" id="delay" value="15" min="0" max="60">
+        </div>
+      </div>
+      <p class="hint">Начало стрима обычно съедают приветствия, а чат реагирует уже после самой шутки —
+         поэтому пик сдвигается назад на эти секунды.</p>
+
+      <div class="checks">
+        <label><input type="checkbox" id="burnSubs"> Вшить субтитры в видео</label>
+        <label><input type="checkbox" id="useAsr" checked> Распознавать речь</label>
+        <label><input type="checkbox" id="refine" checked> Уточнять лучшие моменты</label>
+      </div>
+
+      <div class="run-actions">
+        <button class="btn" id="startBtn" onclick="startJob()">Запустить</button>
+        <span class="muted">Первый скан длинного VOD — около минуты, повтор из кэша — секунды.</span>
+      </div>
+    </div>
+
+    <!-- ---------- STATUS ---------- -->
+    <div class="panel hidden" id="status-section" aria-live="polite">
+      <div class="panel__head">
+        <span class="panel__title">Статус</span>
+      </div>
+
+      <div class="stage-row">
+        <span class="stage-name" id="stageName">—</span>
+        <span class="stage-pct" id="stagePct">0%</span>
+      </div>
+      <div class="bar"><div id="barFill"></div></div>
+
+      <ul class="steps" id="steps">
+        <li data-stage="resolving">Информация о стриме</li>
+        <li data-stage="scanning">Сканирование чата</li>
+        <li data-stage="scoring">Анализ активности</li>
+        <li data-stage="refining">Уточнение</li>
+        <li data-stage="cutting">Нарезка</li>
+        <li data-stage="done">Готово</li>
+      </ul>
+
+      <div class="stats" id="stats"></div>
+
+      <details>
+        <summary>Подробный журнал</summary>
+        <pre id="log"></pre>
+      </details>
+    </div>
+
+    <!-- ---------- MOMENTS ---------- -->
+    <div class="panel hidden" id="moments-section">
+      <div class="panel__head">
+        <span class="panel__title">Найденные моменты</span>
+        <span class="chip">z — сила всплеска</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>#</th><th>Время</th><th>Сила всплеска</th><th>Длина реакции</th></tr>
+          </thead>
+          <tbody id="momentsBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- ---------- RESULTS ---------- -->
+    <div class="panel hidden" id="clips-section">
+      <div class="panel__head">
+        <span class="panel__title">Готовые клипы</span>
+      </div>
+      <div class="clips" id="clipsList"></div>
+    </div>
+
+    <!-- ---------- PLOT ---------- -->
+    <div class="panel hidden" id="plot-section">
+      <div class="panel__head">
+        <span class="panel__title">График вовлечённости</span>
+        <span class="chip">почему выбраны эти моменты</span>
+      </div>
+      <img id="plotImg" alt="График активности чата по всему стриму">
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="footer">
+  <div class="shell footer__in">
+    <p>Peakclip — Phase 0. Python, ffmpeg и yt-dlp, всё локально.</p>
+    <p><a href="https://github.com/AlexandrGarkaviy/Peakclip" target="_blank" rel="noopener">GitHub</a> · MIT</p>
+  </div>
+</footer>
+
+<style>
+  .wf-acid{fill:#d8ff3e}
+  .wf-dim{fill:#3c3c47}
+</style>
 
 <script>
+const STAGE_ORDER = ['resolving','scanning','scoring','refining','moments','cutting','done'];
 let poller = null;
 
-async function startJob() {
-  const url = document.getElementById('url').value.trim();
-  if (!url) { alert('Вставь ссылку на VOD'); return; }
+function $(id) { return document.getElementById(id); }
+function show(id) { $(id).classList.remove('hidden'); }
+function hide(id) { $(id).classList.add('hidden'); }
 
-  const btn = document.getElementById('startBtn');
-  const log = document.getElementById('log');
-  const clips = document.getElementById('clips');
-  btn.disabled = true;
-  log.style.display = 'block';
-  log.textContent = 'Запускаю...';
-  clips.innerHTML = '';
+const REDUCED = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function showBanner(text) {
+  const b = $('banner');
+  b.classList.remove('hidden');
+  b.textContent = text;
+}
+function clearBanner() { $('banner').classList.add('hidden'); }
+
+// Scrolling the page over a focused number field would otherwise silently
+// change the value under the cursor.
+document.querySelectorAll('input[type=number]').forEach(el => {
+  el.addEventListener('wheel', e => { if (document.activeElement === el) el.blur(); });
+});
+
+// Landing sections fade in once as they scroll into view. A plain scroll
+// check (not IntersectionObserver) is deliberate: the fade must never be the
+// reason a block stays invisible, and this reveals on every scroll/resize
+// tick regardless of observer quirks in embedded or backgrounded views.
+(function reveals() {
+  const items = [...document.querySelectorAll('.reveal')];
+  if (REDUCED) { items.forEach(el => el.classList.add('in')); return; }
+
+  let queued = false;
+  function check() {
+    queued = false;
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (items[i].getBoundingClientRect().top < window.innerHeight * 0.92) {
+        items[i].classList.add('in');
+        items.splice(i, 1);
+      }
+    }
+    if (!items.length) {
+      window.removeEventListener('scroll', onTick);
+      window.removeEventListener('resize', onTick);
+    }
+  }
+  function onTick() { if (!queued) { queued = true; requestAnimationFrame(check); } }
+
+  window.addEventListener('scroll', onTick, { passive: true });
+  window.addEventListener('resize', onTick);
+  check();
+})();
+
+// Surface a broken environment immediately instead of letting the user
+// paste a link and watch nothing happen.
+(async function checkHealth() {
+  try {
+    const data = await (await fetch('/api/health')).json();
+    if (!data.ok) {
+      showBanner('Не хватает инструментов: ' + data.missing_tools.join(', ') +
+        '. Пересоберите образ: docker compose up --build');
+      $('startBtn').disabled = true;
+    }
+  } catch (e) { /* server not reachable yet */ }
+})();
+
+async function startJob() {
+  const url = $('url').value.trim();
+  if (!url) {
+    showBanner('Вставь ссылку на VOD — без неё запускать нечего.');
+    $('url').focus();
+    return;
+  }
+  clearBanner();
+
+  const body = {
+    url,
+    top: +$('top').value,
+    max_duration: +$('maxDuration').value,
+    ignore_start: +$('ignoreStart').value,
+    ignore_end: +$('ignoreEnd').value,
+    delay_compensation: +$('delay').value,
+    burn_subs: $('burnSubs').checked,
+    use_asr: $('useAsr').checked,
+    refine: $('refine').checked,
+  };
+
+  $('startBtn').disabled = true;
+  show('status-section');
+  hide('moments-section');
+  hide('clips-section');
+  hide('plot-section');
+  $('momentsBody').innerHTML = '';
+  $('clipsList').innerHTML = '';
+  $('log').textContent = '';
+  $('stageName').textContent = 'Запускаю…';
+  $('status-section').scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'start' });
 
   const res = await fetch('/api/jobs', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({url, burn_subs: document.getElementById('burnSubs').checked})
+    body: JSON.stringify(body)
   });
   const data = await res.json();
 
   if (!res.ok) {
-    log.innerHTML = `<span class="error">${data.detail || 'Ошибка запуска'}</span>`;
-    btn.disabled = false;
+    showBanner(data.detail || 'Ошибка запуска');
+    $('startBtn').disabled = false;
     return;
   }
 
-  poller = setInterval(() => pollJob(data.job_id), 1500);
+  poller = setInterval(() => pollJob(data.job_id), 1200);
+}
+
+function renderStats(p) {
+  const cells = [];
+  if (p.vod && p.vod.duration) {
+    const min = Math.round(p.vod.duration / 60);
+    cells.push(['Длительность стрима', min + ' мин']);
+  }
+  if (p.scan) {
+    cells.push([p.scan.phase === 'refine' ? 'Уточнено выборок' : 'Просканировано выборок',
+                p.scan.done + ' / ' + p.scan.total]);
+    cells.push(['Сообщений собрано', p.scan.messages.toLocaleString('ru')]);
+  }
+  if (p.coverage !== null && p.coverage !== undefined) {
+    cells.push(['Покрытие стрима', p.coverage + '%']);
+  }
+  // Per-clip detail is only meaningful while cutting is actually happening.
+  if (p.cutting && p.stage !== 'done') {
+    cells.push(['Клип', p.cutting.current + ' / ' + p.cutting.total]);
+    if (p.cutting.step) cells.push(['Этап', p.cutting.step]);
+  }
+  $('stats').innerHTML = cells.map(([k, v]) =>
+    `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
+}
+
+function renderSteps(stage) {
+  const currentIdx = STAGE_ORDER.indexOf(stage === 'moments' ? 'refining' : stage);
+  document.querySelectorAll('#steps li').forEach(li => {
+    const idx = STAGE_ORDER.indexOf(li.dataset.stage);
+    li.classList.remove('active', 'done');
+    if (stage === 'done') { li.classList.add('done'); return; }
+    if (idx < currentIdx) li.classList.add('done');
+    else if (idx === currentIdx) li.classList.add('active');
+  });
+}
+
+function renderMoments(moments) {
+  if (!moments || !moments.length) return;
+  show('moments-section');
+  $('momentsBody').innerHTML = moments.map(m =>
+    `<tr><td>${m.index}</td><td>${m.time}</td><td>z = ${m.z}</td><td>${m.span} с</td></tr>`
+  ).join('');
+}
+
+function esc(s) {
+  return String(s).replace(/[&<>"]/g, ch =>
+    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
+}
+
+function renderClips(clips) {
+  show('clips-section');
+  // Filenames carry Cyrillic and spaces, so the path must be encoded for
+  // both the player source and the download link.
+  $('clipsList').innerHTML = clips.map((c, i) => {
+    const src = encodeURI(c.url);
+    // #t=0.1 makes the browser seek a hair into the clip so it paints a real
+    // first frame instead of a black rectangle.
+    const poster = src + '#t=0.1';
+    const subs = c.srt_url
+      ? `<a href="${encodeURI(c.srt_url)}" download>Субтитры</a>` : '';
+    return `<div class="clip">
+      <video controls preload="metadata" src="${poster}"></video>
+      <div class="clip-meta">
+        <div class="clip-title">${i + 1}. ${esc(c.title || c.clip)}</div>
+        <div class="clip-sub">
+          <span>${c.duration_s} с</span>
+          <a href="${src}" download>Скачать</a>
+          ${subs}
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function renderPlot(url) {
+  if (!url) return;
+  show('plot-section');
+  $('plotImg').src = encodeURI(url);
 }
 
 async function pollJob(jobId) {
-  const res = await fetch(`/api/jobs/${jobId}`);
-  const data = await res.json();
-  const log = document.getElementById('log');
-  const clips = document.getElementById('clips');
-  const btn = document.getElementById('startBtn');
+  const data = await (await fetch(`/api/jobs/${jobId}`)).json();
+  const p = data.progress || {};
 
-  log.textContent = data.log;
-  log.scrollTop = log.scrollHeight;
+  $('stageName').textContent = p.label || '—';
+  $('stagePct').textContent = (p.percent || 0) + '%';
+  $('barFill').style.width = (p.percent || 0) + '%';
+  renderSteps(p.stage);
+  renderStats(p);
+  renderMoments(p.moments);
+
+  $('log').textContent = data.log || '';
+  $('log').scrollTop = $('log').scrollHeight;
 
   if (data.status === 'done' || data.status === 'error') {
     clearInterval(poller);
-    btn.disabled = false;
+    $('startBtn').disabled = false;
 
     if (data.status === 'error') {
-      clips.innerHTML = `<div class="error">Ошибка: ${data.error}</div>`;
+      showBanner('Ошибка: ' + data.error);
       return;
     }
-    if (data.clips.length === 0) {
-      clips.innerHTML = '<div>Не найдено подходящих моментов для нарезки.</div>';
+    renderPlot(data.plot_url);
+
+    if (!data.clips.length) {
+      show('clips-section');
+      $('clipsList').innerHTML = '<p class="muted">Подходящих моментов не найдено.</p>';
       return;
     }
-    clips.innerHTML = data.clips.map(c =>
-      `<div class="clip">
-         <strong>${c.title || c.clip}</strong> (${c.duration_s}s)<br>
-         <a href="${c.url}" download>Скачать</a>
-       </div>`
-    ).join('');
+    renderClips(data.clips);
   }
 }
 </script>
