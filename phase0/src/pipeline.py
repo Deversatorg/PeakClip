@@ -4,7 +4,9 @@ Used by both the CLI (run.py) and the web UI (app.py) so the two front-ends
 never drift apart. Argument parsing lives in the callers; this module only
 knows about the pipeline itself.
 """
+import progress
 from analyzer import analyze_twitch_vod
+from config import missing_tools
 from cutter import create_clips
 from utils import get_output_dir, acquire_run_lock, release_run_lock
 
@@ -12,7 +14,8 @@ from utils import get_output_dir, acquire_run_lock, release_run_lock
 def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensation=15,
                  max_duration=45, re_encode=True, use_asr=True, asr_model="base",
                  language=None, subtitles=True, burn_subs=False, auto_title=True,
-                 stride=None, use_cache=True):
+                 stride=None, use_cache=True, workers=5, ignore_end=0,
+                 refine=True, fine_stride=5):
     """Run the full pipeline for one VOD. Returns a result dict:
 
         {'output_dir': str, 'moments': [...], 'clips': [...]}
@@ -24,6 +27,15 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
     All progress is plain print() (same as the rest of the pipeline) so a
     caller can capture it uniformly with contextlib.redirect_stdout.
     """
+    missing = missing_tools()
+    if missing:
+        raise RuntimeError(
+            f"Missing required tool(s): {', '.join(missing)}.\n"
+            f"On Windows they belong in phase0/bin/ (ffmpeg.exe, ffprobe.exe, yt-dlp.exe).\n"
+            f"In Docker they come from the image — rebuild with "
+            f"'docker compose up --build'."
+        )
+
     print("=" * 60)
     print("Resolving stream title...")
     output_dir = get_output_dir(url)
@@ -43,6 +55,10 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
             output_dir=output_dir,
             stride=stride,
             use_cache=use_cache,
+            workers=workers,
+            ignore_end=ignore_end,
+            refine=refine,
+            fine_stride=fine_stride,
         )
 
         if not moments:
@@ -63,6 +79,7 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
         print(f"  {output_dir}")
         print("=" * 60)
 
+        progress.finish()
         return {'output_dir': output_dir, 'moments': moments, 'clips': clips}
     finally:
         release_run_lock(lock_path)

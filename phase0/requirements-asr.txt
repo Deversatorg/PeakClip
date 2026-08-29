@@ -1,0 +1,8 @@
+# Optional: local speech recognition.
+# Enables subtitles (.srt), transcript-derived clip titles, and cutting on
+# phrase boundaries. Without it the cutter falls back to silence detection.
+#
+#   py -m pip install -r requirements-asr.txt
+#
+# In Docker: docker compose build --build-arg WITH_ASR=true
+faster-whisper

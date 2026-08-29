@@ -33,6 +33,14 @@ def main():
     parser.add_argument("--stride", type=int, default=None,
                         help="Chat sampling stride in seconds (default 15). Larger = faster scan")
     parser.add_argument("--no-cache", action="store_true", help="Ignore the cached chat scan")
+    parser.add_argument("--workers", type=int, default=5,
+                        help="Parallel chat requests during the scan (default 5)")
+    parser.add_argument("--ignore-end", type=int, default=0,
+                        help="Seconds to ignore at the END of the stream (goodbyes, raids)")
+    parser.add_argument("--no-refine", action="store_true",
+                        help="Skip high-resolution re-sampling of candidate regions")
+    parser.add_argument("--fine-stride", type=int, default=5,
+                        help="Stride used when refining candidate regions (default 5s)")
     args = parser.parse_args()
 
     try:
@@ -52,6 +60,10 @@ def main():
             auto_title=not args.no_title,
             stride=args.stride,
             use_cache=not args.no_cache,
+            workers=args.workers,
+            ignore_end=args.ignore_end,
+            refine=not args.no_refine,
+            fine_stride=args.fine_stride,
         )
     except RuntimeError as e:
         print(f"\n{e}")

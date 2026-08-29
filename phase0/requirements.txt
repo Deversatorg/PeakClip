@@ -1,11 +1,17 @@
+# Core pipeline
 requests
 pandas
 matplotlib
+
+# Video download + trimming.
+# yt-dlp is a hard dependency: without it the VOD length can't even be read.
+# On Windows the bundled bin/yt-dlp.exe is used instead if present.
+yt-dlp
 
 # Web UI (app.py) — browser front-end, replaces/complements the .bat launcher.
 fastapi
 uvicorn[standard]
 
-# Optional: enables phrase-boundary cutting (never cuts mid-sentence).
-# Without it the cutter falls back to silence detection.
-faster-whisper
+# Optional speech recognition (subtitles, auto-titles, phrase-accurate cuts)
+# lives in requirements-asr.txt — it is large, and everything degrades
+# gracefully to silence-based cutting without it.
