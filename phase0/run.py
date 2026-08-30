@@ -41,6 +41,16 @@ def main():
                         help="Skip high-resolution re-sampling of candidate regions")
     parser.add_argument("--fine-stride", type=int, default=5,
                         help="Stride used when refining candidate regions (default 5s)")
+    parser.add_argument("--subtitle-style",
+                        choices=["tiktok_classic", "minimal_pop", "neon_drop"],
+                        default="tiktok_classic",
+                        help="Caption look for burned-in subtitles "
+                             "(see src/subtitles.py STYLES)")
+    parser.add_argument("--vertical", choices=["off", "blur", "crop", "auto"],
+                        default="off",
+                        help="Also render a 9:16 version of each clip for "
+                             "TikTok/Reels/Shorts (default: off). "
+                             "'auto' currently means blur letterbox")
     args = parser.parse_args()
 
     try:
@@ -64,6 +74,8 @@ def main():
             ignore_end=args.ignore_end,
             refine=not args.no_refine,
             fine_stride=args.fine_stride,
+            vertical_mode=args.vertical,
+            subtitle_style=args.subtitle_style,
         )
     except RuntimeError as e:
         print(f"\n{e}")

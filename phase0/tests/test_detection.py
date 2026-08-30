@@ -76,10 +76,50 @@ check("moment dict", (m['event_sec'], m['clip_start'], m['clip_end']), (585.0, 5
 check("legacy string moment", _normalize_moment("0:09:45")['event_sec'], 585.0)
 
 print("phrase snapping never cuts mid-word")
-segs = [(2.0, 9.5, 'setup'), (10.0, 18.0, 'punchline'), (19.0, 26.0, 'reaction')]
+
+
+def seg(start, end, text):
+    """A transcript segment in the shape get_speech_segments now returns:
+    dicts with word-level timings, not the old (start, end, text) tuples."""
+    words = [{"word": w, "start": start, "end": end, "probability": 0.9}
+             for w in text.split()]
+    return {"start": start, "end": end, "text": text, "words": words}
+
+
+segs = [seg(2.0, 9.5, 'setup'), seg(10.0, 18.0, 'punchline'), seg(19.0, 26.0, 'reaction')]
 check("snaps outward to phrase edges", speech.snap_to_phrases(segs, 12.0, 20.0), (10.0, 26.0))
 check("leaves boundaries in a gap alone", speech.snap_to_phrases(segs, 9.7, 18.5), (9.7, 18.5))
 check("no segments -> unchanged", speech.snap_to_phrases([], 12.0, 20.0), (12.0, 20.0))
+
+print("the subtitles module is reachable from the cutter")
+# Regression: create_clips takes a boolean parameter named `subtitles`, which
+# shadowed the module of the same name and made every write_ass call raise
+# "'bool' object has no attribute 'write_ass'" on the default path.
+import inspect
+import cutter
+check_true("cutter holds a real module, not a shadowed bool",
+           inspect.ismodule(cutter.subs), f"(got {type(cutter.subs).__name__})")
+check_true("and it exposes write_ass", hasattr(cutter.subs, "write_ass"))
+
+import tempfile
+with tempfile.TemporaryDirectory() as tmp:
+    ass_path = os.path.join(tmp, "t.ass")
+    written = cutter.subs.write_ass(segs, 10.0, 26.0, ass_path)
+    check_true("write_ass produces subtitle events", written > 0, f"(got {written})")
+    body = open(ass_path, encoding="utf-8").read()
+    check_true("ASS canvas is the 9:16 target",
+               "PlayResX: 1080" in body and "PlayResY: 1920" in body)
+
+print("subtitle burn-in survives punctuation in auto-titles")
+# A real failure: the title "Он ему поверил, и там от комментарии..." became the
+# filename, and ffmpeg read everything after the first comma as another filter.
+nasty = "clip_1_0-59-00_Он ему поверил, и там: зацеп.ass"
+safe = cutter._safe_sub_name(nasty)
+for ch in (",", ":", " ", "'"):
+    check_true(f"safe name has no {ch!r}", ch not in safe, f"(got {safe!r})")
+check("keeps the .ass extension", os.path.splitext(safe)[1], ".ass")
+check("keeps .srt when that is what was written",
+      os.path.splitext(cutter._safe_sub_name("a, b.srt"))[1], ".srt")
 
 print("filename sanitising")
 check("strips illegal chars", sanitize_filename('  Ранкед!! *топ1*? <chill>  '), 'Ранкед!! топ1 chill')
