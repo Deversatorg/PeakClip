@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import threading
+from typing import Literal
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "src"))
 
@@ -20,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 import progress
+import speech
 from config import OUTPUT_DIR, missing_tools
 from pipeline import run_pipeline
 from utils import extract_vod_id
@@ -49,6 +51,8 @@ class JobRequest(BaseModel):
     burn_subs: bool = False
     use_asr: bool = True
     refine: bool = True
+    vertical: Literal["off", "blur", "crop", "auto"] = "off"
+    subtitle_style: Literal["tiktok_classic", "minimal_pop", "neon_drop"] = "tiktok_classic"
 
 
 class _LogCapture(io.TextIOBase):
@@ -83,13 +87,21 @@ def _run_job(req: JobRequest):
                 burn_subs=req.burn_subs,
                 use_asr=req.use_asr,
                 refine=req.refine,
+                vertical_mode=req.vertical,
+                subtitle_style=req.subtitle_style,
             )
         vod_folder = os.path.basename(result["output_dir"])
         for clip in result["clips"]:
             clip["url"] = f"/files/{vod_folder}/{clip['clip']}"
-            srt = os.path.splitext(clip["clip"])[0] + ".srt"
-            if os.path.exists(os.path.join(result["output_dir"], srt)):
-                clip["srt_url"] = f"/files/{vod_folder}/{srt}"
+            # .ass is what the pipeline writes now; .srt is kept so clips from
+            # older runs still offer their subtitle file instead of a dead link.
+            for ext in (".ass", ".srt"):
+                sub = os.path.splitext(clip["clip"])[0] + ext
+                if os.path.exists(os.path.join(result["output_dir"], sub)):
+                    clip["subtitle_url"] = f"/files/{vod_folder}/{sub}"
+                    break
+            if clip.get("vertical_file"):
+                clip["vertical_url"] = f"/files/{vod_folder}/{clip['vertical_file']}"
         _job["clips"] = result["clips"]
 
         plot = os.path.join(result["output_dir"], "engagement_plot.png")
@@ -108,8 +120,13 @@ def index():
 
 @app.get("/api/health")
 def health():
+    # `asr` is reported separately from `ok`: the pipeline still runs without
+    # faster-whisper, it just silently produces no subtitles and no auto-titles
+    # (the Docker image skips it unless built with WITH_ASR=true). The page
+    # needs to know that up front instead of letting the user tick "burn
+    # subtitles" and get a clip with nothing on it.
     missing = missing_tools()
-    return {"ok": not missing, "missing_tools": missing}
+    return {"ok": not missing, "missing_tools": missing, "asr": speech.is_available()}
 
 
 @app.post("/api/jobs")

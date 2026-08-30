@@ -2,14 +2,21 @@ import subprocess
 import argparse
 import os
 import re
+import shutil
 
 import csv
 import glob
 
 import progress
+import vertical
 from config import FFMPEG, YT_DLP
 from utils import get_output_dir, sanitize_filename
 import speech
+# Aliased: create_clips takes a boolean parameter named `subtitles`, which would
+# shadow the module inside the function body and turn every call into
+# "'bool' object has no attribute ...". The alias keeps the public signature
+# (pipeline.py and app.py pass subtitles=...) while leaving the module reachable.
+import subtitles as subs
 
 # --- Level 1 tuning constants -------------------------------------------------
 PRE_ROLL = 25          # seconds downloaded before the event (room for the setup)
@@ -91,37 +98,92 @@ def _normalize_moment(item):
     return {'label': item, 'event_sec': float(parse_time(item)), 'clip_start': None, 'clip_end': None}
 
 
-def _burn_subtitles(clip_path, srt_path, output_dir):
+def _safe_sub_name(sub_path):
+    """A neutral filename for the subtitle file, used only while burning.
+
+    A filter argument is torn apart by ffmpeg on ',' (filter separator) and ':'
+    (option separator), and auto-titles routinely contain both — the title
+    "Он ему поверил, и там от комментарии..." turned everything after the first
+    comma into a filter name and failed with "Filter not found". Escaping this
+    correctly needs two levels of ffmpeg quoting; copying the file to a name
+    with nothing to escape does not.
+    """
+    return "_burn_subs" + os.path.splitext(sub_path)[1].lower()
+
+
+_BURN_FONT_NAME = "_burn_font.ttf"
+
+
+def _burn_subtitles(clip_path, sub_path, output_dir, style_id=None):
     """Hardcode subtitles into the clip (re-encode). Returns True on success.
 
     Run from output_dir with bare filenames: libass' filter syntax chokes on
     Windows drive letters and backslashes in absolute paths.
+
+    The style's font file is copied in alongside and handed to libass via
+    `fontsdir`. Family-name lookup goes through fontconfig, which has no config
+    file on Windows and no fonts at all in the container — so without this the
+    carefully chosen face is silently replaced by whatever libass falls back to.
     """
     tmp_name = "subbed_" + os.path.basename(clip_path)
-    style = ("FontName=Arial,Fontsize=18,Bold=1,PrimaryColour=&H00FFFFFF,"
-             "OutlineColour=&H00000000,Outline=2,Shadow=1,MarginV=40")
+    safe_sub = _safe_sub_name(sub_path)
+    safe_sub_path = os.path.join(output_dir, safe_sub)
+    tmp_path = os.path.join(output_dir, tmp_name)
+
+    style = subs.STYLES.get(style_id or subs.DEFAULT_STYLE_ID,
+                            subs.STYLES[subs.DEFAULT_STYLE_ID])
+    font_src, _family = subs.resolve_font(style)
+    font_path = os.path.join(output_dir, _BURN_FONT_NAME) if font_src else None
+
+    # If the file is .ass, we use the ass filter directly. Otherwise subtitles filter.
+    is_ass = safe_sub.endswith(".ass")
+    filter_expr = f"ass={safe_sub}" if is_ass else f"subtitles={safe_sub}"
+    if font_path:
+        filter_expr += ":fontsdir=."
+
     cmd = [
         FFMPEG, "-y",
         "-i", os.path.basename(clip_path),
-        "-vf", f"subtitles={os.path.basename(srt_path)}:force_style='{style}'",
+        "-vf", filter_expr,
         "-c:a", "copy",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
         tmp_name,
     ]
-    result = subprocess.run(cmd, cwd=output_dir, capture_output=True, text=True)
-    tmp_path = os.path.join(output_dir, tmp_name)
-    if result.returncode != 0 or not os.path.exists(tmp_path):
-        print(f"  Subtitle burn-in failed: {result.stderr.strip().splitlines()[-1:]}")
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
+    try:
+        shutil.copyfile(sub_path, safe_sub_path)
+        if font_path:
+            shutil.copyfile(font_src, font_path)
+        else:
+            print("  No suitable font found; libass will substitute one.")
+        # Explicit UTF-8: ffmpeg echoes the clip path back, and titles carry
+        # Cyrillic and emoji. Windows would otherwise decode that output as
+        # cp1252, blow up in subprocess' reader thread and leave us with no
+        # stderr to report when a burn actually fails.
+        result = subprocess.run(cmd, cwd=output_dir, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace")
+        if result.returncode != 0 or not os.path.exists(tmp_path):
+            print(f"  Subtitle burn-in failed: {(result.stderr or '').strip().splitlines()[-1:]}")
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+            return False
+        os.replace(tmp_path, clip_path)
+        return True
+    except OSError as e:
+        print(f"  Subtitle burn-in failed: {e}")
         return False
-    os.replace(tmp_path, clip_path)
-    return True
+    finally:
+        for leftover in (safe_sub_path, font_path):
+            if leftover and os.path.exists(leftover):
+                try:
+                    os.remove(leftover)
+                except OSError:
+                    pass
 
 
 def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=True,
                  use_asr=True, asr_model="base", language=None,
-                 subtitles=True, burn_subs=False, auto_title=True):
+                 subtitles=True, burn_subs=False, auto_title=True,
+                 vertical_mode="off", subtitle_style=None):
     yt_dlp = YT_DLP
     if not os.path.exists(yt_dlp):
         print(f"yt-dlp.exe not found at {yt_dlp}")
@@ -224,6 +286,16 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
 
             # Guard rails: cap length, and avoid absurdly short clips.
             if clip_end - clip_start > max_duration:
+                # Долгий всплеск чата растягивает окно на минуту и больше.
+                # Раньше хвост просто отрубался по max_duration, а событие часто
+                # лежит во второй половине окна — клип уезжал в раскачку, сам
+                # момент и вся речь вокруг него в кадр не попадали (у клипа с
+                # окном 10-91 с и событием на 61 с оставалось 10-45 с, то есть
+                # без события вовсе). Держим событие в кадре с небольшой
+                # раскачкой перед ним.
+                lead = min(SETUP_LEAD, max_duration / 3.0)
+                latest_start = clip_end - max_duration
+                clip_start = min(max(relative_event - lead, clip_start), latest_start)
                 clip_end = clip_start + max_duration
             if clip_end - clip_start < 5:
                 clip_end = clip_start + min(15, max_duration)
@@ -231,8 +303,11 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
             # --- D3: title from the punchline line of the transcript ---
             title = None
             if auto_title and segments:
-                # Punchline ~ where the chat reaction began (before the lead-in).
-                punchline = target_start + SETUP_LEAD
+                # Punchline ~ where the chat reaction began (before the lead-in),
+                # but never outside the window we actually kept: on long spans
+                # that point can land far from the clip and title it by a phrase
+                # the viewer never hears.
+                punchline = min(max(target_start + SETUP_LEAD, clip_start), clip_end)
                 title = speech.pick_title(segments, punchline)
                 if title:
                     print(f"Auto title: {title}")
@@ -243,12 +318,13 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
             output_file = os.path.join(output_dir, f"{base_name}.mp4")
 
             # --- D1: subtitles for the trimmed clip (clip-relative timing) ---
-            srt_path = os.path.join(output_dir, f"{base_name}.srt")
+            sub_path = os.path.join(output_dir, f"{base_name}.ass")
             sub_count = 0
             if subtitles and segments:
-                sub_count = speech.write_srt(segments, clip_start, clip_end, srt_path)
+                sub_count = subs.write_ass(segments, clip_start, clip_end, sub_path,
+                                           style_id=subtitle_style)
                 if sub_count:
-                    print(f"Subtitles: {sub_count} lines -> {os.path.basename(srt_path)}")
+                    print(f"Subtitles: {sub_count} lines -> {os.path.basename(sub_path)}")
 
             progress.set_cut_step("режу и кодирую")
             print(f"Trimming: start={clip_start:.2f}s end={clip_end:.2f}s "
@@ -281,10 +357,68 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
             subprocess.run(cmd_trim, check=True)
             print(f"Clip successfully saved to {output_file}")
 
+            # --- Vertical 9:16 twin, rendered from the CLEAN clip ---
+            # Deliberately before any subtitle burn-in: burning first would bake
+            # captions into the frame that is about to be cropped or letterboxed.
+            # A failure here must never cost us the horizontal clip, so it is
+            # caught rather than allowed to abort the moment.
+            vertical_file, vertical_used, vertical_conf = "", "", 0.0
+            if vertical_mode != "off":
+                progress.set_cut_step("собираю вертикаль")
+                print(f"Rendering vertical 9:16 version [{vertical_mode}]...")
+                try:
+                    report = vertical.render_vertical(
+                        output_file,
+                        vertical.vertical_path(output_file),
+                        mode=vertical_mode,
+                    )
+                    for note in report["fallback_from"]:
+                        print(f"  declined -> {note}")
+                    if report["out_path"]:
+                        vertical_file = os.path.basename(report["out_path"])
+                        vertical_used = report["mode_used"]
+                        vertical_conf = report["confidence"]
+                        print(f"  Vertical [{vertical_used}] -> {vertical_file} "
+                              f"({report['analysis_seconds']}s)")
+                    else:
+                        print("  No vertical version produced; horizontal clip is unaffected.")
+                except RuntimeError as e:
+                    print(f"  Vertical rendering failed: {e}")
+
             if burn_subs and sub_count:
+                # The .ass canvas is 1080x1920, so it lands correctly on the
+                # vertical file; burn there first, while it is still clean.
+                if vertical_file:
+                    print("Burning subtitles into the vertical clip...")
+                    if _burn_subtitles(os.path.join(output_dir, vertical_file),
+                                       sub_path, output_dir, subtitle_style):
+                        print("  Subtitles burned into the vertical clip.")
+
+                # The horizontal clip is a different canvas: libass would scale
+                # the vertical script down to the 16:9 frame and the caption
+                # would come out about half the intended size. Re-render the
+                # same lines against the clip's real geometry just for the burn.
+                wide_sub, wide_tmp = sub_path, None
+                try:
+                    geom = vertical.probe_geometry(output_file)
+                    if (geom.src_w, geom.src_h) != (subs.CANVAS_W, subs.CANVAS_H):
+                        wide_tmp = os.path.join(output_dir, f"_wide_{base_name}.ass")
+                        if subs.write_ass(segments, clip_start, clip_end, wide_tmp,
+                                          style_id=subtitle_style,
+                                          canvas=(geom.src_w, geom.src_h)):
+                            wide_sub = wide_tmp
+                except Exception as e:
+                    # Cosmetic step: the clip itself is already on disk, so a
+                    # failure here falls back to the vertical-canvas subtitles
+                    # instead of costing the whole run.
+                    print(f"  Could not size subtitles for this frame ({e}); "
+                          f"burning the vertical-canvas subtitles as-is.")
+
                 print("Burning subtitles into the clip...")
-                if _burn_subtitles(output_file, srt_path, output_dir):
+                if _burn_subtitles(output_file, wide_sub, output_dir, subtitle_style):
                     print("  Subtitles burned in.")
+                if wide_tmp and os.path.exists(wide_tmp):
+                    os.remove(wide_tmp)
 
             clip_records.append({
                 'clip': os.path.basename(output_file),
@@ -293,6 +427,10 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                 'title': title or "",
                 'subtitle_lines': sub_count,
                 'boundary_source': source,
+                'vertical_file': vertical_file,
+                'vertical_mode': vertical_used,
+                'vertical_confidence': vertical_conf,
+                'subtitle_style': (subtitle_style or subs.DEFAULT_STYLE_ID) if sub_count else "",
             })
 
         except subprocess.CalledProcessError as e:
@@ -335,9 +473,16 @@ if __name__ == "__main__":
                         help="Hardcode subtitles into the video (extra re-encode)")
     parser.add_argument("--no-title", action="store_true",
                         help="Don't derive clip titles from the transcript")
+    parser.add_argument("--vertical", choices=["off", "blur", "crop", "auto"],
+                        default="off",
+                        help="Also render a 9:16 version of each clip (default: off)")
+    parser.add_argument("--subtitle-style", choices=list(subs.STYLE_IDS),
+                        default=subs.DEFAULT_STYLE_ID,
+                        help="Caption look for burned-in subtitles")
 
     args = parser.parse_args()
     create_clips(args.url, args.times, args.max_duration, re_encode=not args.copy,
                  use_asr=not args.no_asr, asr_model=args.asr_model, language=args.language,
                  subtitles=not args.no_subs, burn_subs=args.burn_subs,
-                 auto_title=not args.no_title)
+                 auto_title=not args.no_title, vertical_mode=args.vertical,
+                 subtitle_style=args.subtitle_style)

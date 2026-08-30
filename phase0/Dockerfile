@@ -7,7 +7,14 @@ FROM python:3.13-slim
 COPY --from=mwader/static-ffmpeg:9.0.1 /ffmpeg /ffprobe /usr/local/bin/
 
 # ffmpeg fetches HLS segments over HTTPS, so it needs the CA bundle.
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+#
+# Fonts are required, not cosmetic: burned-in subtitles are rendered by libass,
+# the image ships no fonts at all, and the Windows faces used in local dev are
+# not redistributable. src/subtitles.py lists LiberationSans-Bold as its Linux
+# candidate and hands the file to libass through `fontsdir` — keep the package
+# and the path (/usr/share/fonts/truetype/liberation) in step with FONT_DIRS
+# there, or captions silently fall back to whatever libass can find.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates fonts-liberation fonts-noto \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

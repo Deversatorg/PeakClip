@@ -44,7 +44,7 @@ def _extract_audio(video_path, wav_path):
 
 
 def get_speech_segments(video_path, model_size="base", language=None):
-    """Transcribe a buffer; return [(start, end, text)] in buffer-relative seconds.
+    """Transcribe a buffer; return list of dicts with start, end, text, and words in buffer-relative seconds.
 
     Returns [] on any failure so the caller can fall back.
     """
@@ -60,8 +60,27 @@ def get_speech_segments(video_path, model_size="base", language=None):
             language=language,
             vad_filter=True,           # skip non-speech, keeps timings tight
             condition_on_previous_text=False,
+            word_timestamps=True,
         )
-        return [(s.start, s.end, s.text.strip()) for s in segments]
+        segments_with_words = []
+        for s in segments:
+            # s.words is a list of Word objects if word_timestamps=True
+            word_list = []
+            if getattr(s, "words", None):
+                for w in s.words:
+                    word_list.append({
+                        "word": w.word.strip(),
+                        "start": w.start,
+                        "end": w.end,
+                        "probability": w.probability
+                    })
+            segments_with_words.append({
+                "start": s.start,
+                "end": s.end,
+                "text": s.text.strip(),
+                "words": word_list
+            })
+        return segments_with_words
     except Exception as e:
         print(f"ASR unavailable for this clip ({e}); falling back to silence detection.")
         return []
@@ -85,16 +104,16 @@ def snap_to_phrases(segments, target_start, target_end, max_extend=8.0):
 
     start, end = target_start, target_end
 
-    for seg_start, seg_end, _text in segments:
+    for seg in segments:
         # Boundary falls inside this phrase -> back up to where the phrase began.
-        if seg_start < target_start < seg_end and (target_start - seg_start) <= max_extend:
-            start = seg_start
+        if seg["start"] < target_start < seg["end"] and (target_start - seg["start"]) <= max_extend:
+            start = seg["start"]
             break
 
-    for seg_start, seg_end, _text in segments:
+    for seg in segments:
         # Boundary falls inside this phrase -> run on until the phrase finishes.
-        if seg_start < target_end < seg_end and (seg_end - target_end) <= max_extend:
-            end = seg_end
+        if seg["start"] < target_end < seg["end"] and (seg["end"] - target_end) <= max_extend:
+            end = seg["end"]
             break
 
     return start, end
@@ -116,7 +135,10 @@ def write_srt(segments, clip_start, clip_end, srt_path, line_width=42):
     Returns the number of subtitle entries written (0 = nothing to write).
     """
     entries = []
-    for seg_start, seg_end, text in segments:
+    for seg in segments:
+        seg_start = seg["start"]
+        seg_end = seg["end"]
+        text = seg["text"]
         if not text or seg_end <= clip_start or seg_start >= clip_end:
             continue
         start = max(seg_start, clip_start) - clip_start
@@ -155,11 +177,11 @@ def pick_title(segments, punchline_time, max_len=60):
     window_start = punchline_time - 10.0
     window_end = punchline_time + 3.0
     candidates = [
-        (s, e, t) for (s, e, t) in segments
-        if t and t.strip() and s < window_end and e > window_start
+        (s["start"], s["end"], s["text"]) for s in segments
+        if s["text"] and s["text"].strip() and s["start"] < window_end and s["end"] > window_start
     ]
     if not candidates:
-        candidates = [(s, e, t) for (s, e, t) in segments if t and t.strip()]
+        candidates = [(s["start"], s["end"], s["text"]) for s in segments if s["text"] and s["text"].strip()]
     if not candidates:
         return None
 

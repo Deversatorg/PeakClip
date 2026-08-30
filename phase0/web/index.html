@@ -283,7 +283,7 @@ img,svg,video{max-width:100%}
 
 label{display:block; font-size:.8rem; color:var(--text-muted); margin-bottom:6px; font-weight:600;
       letter-spacing:.01em}
-input[type=url],input[type=number]{
+input[type=url],input[type=number],select{
   width:100%; padding:13px 14px; background:var(--field-bg); color:var(--text);
   border:1px solid var(--field-border); border-radius:2px;
   font-family:var(--font-ui); font-size:1rem;
@@ -291,10 +291,12 @@ input[type=url],input[type=number]{
 }
 input[type=url]{font-family:var(--font-mono); font-size:.95rem}
 input::placeholder{color:var(--text-dim)}
-input[type=url]:hover,input[type=number]:hover{border-color:var(--border-strong)}
-input[type=url]:focus,input[type=number]:focus{outline:none; border-color:var(--accent); background:var(--ink-900);
+input[type=url]:hover,input[type=number]:hover,select:hover{border-color:var(--border-strong)}
+input[type=url]:focus,input[type=number]:focus,select:focus{outline:none; border-color:var(--accent); background:var(--ink-900);
   box-shadow:0 0 0 3px rgba(216,255,62,.22)}
-input[type=url]:focus-visible,input[type=number]:focus-visible{outline:none}
+input[type=url]:focus-visible,input[type=number]:focus-visible,select:focus-visible{outline:none}
+select{appearance:none; cursor:pointer}
+select option{background:var(--ink-850); color:var(--text)}
 .hint{font-size:.78rem; color:var(--text-dim); margin-top:6px}
 
 .params{display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:var(--s4); margin-top:var(--s5)}
@@ -309,7 +311,16 @@ input[type=url]:focus-visible,input[type=number]:focus-visible{outline:none}
 .checks input[type=checkbox]{
   width:18px; height:18px; accent-color:var(--acid); cursor:pointer; flex:none; margin:0;
 }
-.run-actions{display:flex; align-items:center; gap:var(--s4); flex-wrap:wrap; margin-top:var(--s6)}
+/* Панель параметров высокая, и «Запустить» уезжала на полтора экрана вниз от
+   поля ссылки. Кнопка липнет к низу экрана, пока форма видна, чтобы её не
+   приходилось искать прокруткой. */
+.run-actions{
+  display:flex; align-items:center; gap:var(--s4); flex-wrap:wrap;
+  position:sticky; bottom:0; z-index:20;
+  margin:var(--s6) calc(-1 * clamp(20px,3vw,32px)) calc(-1 * clamp(20px,3vw,32px));
+  padding:var(--s4) clamp(20px,3vw,32px);
+  background:var(--surface); border-top:1px solid var(--border);
+}
 
 /* status */
 .stage-row{display:flex; justify-content:space-between; align-items:baseline; gap:var(--s4)}
@@ -360,6 +371,10 @@ td:nth-child(3){font-family:var(--font-mono); color:var(--signal)}
       transition:border-color var(--dur) var(--ease), transform var(--dur) var(--ease)}
 .clip:hover{border-color:var(--border-strong); transform:translateY(-3px)}
 .clip video{width:100%; display:block; background:#000; aspect-ratio:16/9}
+/* The vertical twin is a second, taller player — it must not inherit 16:9. */
+.clip-vertical{border-top:1px solid var(--border); padding:var(--s4)}
+.clip-vertical video{aspect-ratio:9/16; max-height:60vh; width:auto; max-width:100%;
+                     margin:0 auto var(--s3)}
 .clip-meta{padding:var(--s4)}
 .clip-title{font-weight:700; font-size:.95rem; margin-bottom:8px; word-break:break-word; line-height:1.35}
 .clip-sub{font-size:.84rem; color:var(--text-muted); display:flex; gap:var(--s4); flex-wrap:wrap;
@@ -382,6 +397,233 @@ td:nth-child(3){font-family:var(--font-mono); color:var(--signal)}
 .footer p{font-size:.86rem; color:var(--text-dim)}
 .footer a{color:var(--text-muted); text-decoration:none; border-bottom:1px solid var(--border-strong)}
 .footer a:hover{color:var(--accent); border-color:var(--accent)}
+
+/* ============================================================
+   STUDIO — пульт параметров (полурисованный слой)
+   Рамки и подчёркивания рисуются SVG-путями с намеренно неровными
+   контрольными точками: карандашная линия вместо ещё одного бордера.
+   ============================================================ */
+.studio{
+  /* Рамка отдаётся border-image: углы нарезаются фиксированно, тянется и
+     повторяется только середина стороны, поэтому карандашная линия держит
+     одинаковый отступ и на маленькой карточке, и на высокой. */
+  /* Рисованность живёт в углах: линии переходят друг через друга, как у
+     карандаша, который не остановился вовремя. Стороны при этом строго ровные
+     — их середину border-image растягивает, и любая волна там превратилась бы
+     в излом на стыке нарезки. */
+  --sketch:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'%3E%3Cg fill='none' stroke='%23f4f1ea' stroke-opacity='.34' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='M3.5 6.5H60'/%3E%3Cpath d='M6.5 3.5V59'/%3E%3Cpath d='M57.5 5V60.5'/%3E%3Cpath d='M4 57.5H60.5'/%3E%3C/g%3E%3C/svg%3E");
+  --sketch-on:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'%3E%3Cg fill='none' stroke='%23d8ff3e' stroke-width='2.6' stroke-linecap='round'%3E%3Cpath d='M3.5 6.5H60'/%3E%3Cpath d='M6.5 3.5V59'/%3E%3Cpath d='M57.5 5V60.5'/%3E%3Cpath d='M4 57.5H60.5'/%3E%3C/g%3E%3Cg fill='none' stroke='%23d8ff3e' stroke-opacity='.4' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M8 10H55'/%3E%3Cpath d='M10 8V54'/%3E%3C/g%3E%3C/svg%3E");
+  --brush:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 16' preserveAspectRatio='none'%3E%3Cpath d='M3 11c28-6 60 4 114-5' stroke='%23d8ff3e' stroke-opacity='.5' stroke-width='7' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
+  --circle:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 44 44'%3E%3Cpath d='M22 3.5c10.5.3 18.4 8.4 18.5 18.6C40.4 32.6 32.3 40.6 22 40.5 11.6 40.4 3.6 32.2 3.5 22 3.4 11.4 11.7 3.4 22 3.5' fill='none' stroke='%23f4f1ea' stroke-opacity='.42' stroke-width='2'/%3E%3C/svg%3E");
+  display:grid; gap:var(--s6);
+}
+.vh{position:absolute; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden;
+    clip-path:inset(50%); white-space:nowrap; border:0}
+
+/* --- ссылка + рисованная стрелка --- */
+.urlbox{position:relative}
+.urlbox input[type=url]{padding:17px 16px; font-size:1rem}
+.urlbox__cue{
+  position:absolute; right:6px; top:-14px; display:flex; align-items:flex-end; gap:6px;
+  pointer-events:none;
+}
+.urlbox__cue span{
+  font-family:var(--font-mono); font-size:.68rem; letter-spacing:.14em; text-transform:uppercase;
+  color:var(--punch); transform:rotate(-3deg); white-space:nowrap;
+}
+
+/* --- пресеты --- */
+.presets{display:flex; flex-wrap:wrap; gap:var(--s3)}
+/* stretch, а не round: при round средний кусок стороны повторяется десятки раз
+   и карандашная линия превращается в пилу с видимыми стыками. Растянутый кусок
+   даёт одну цельную линию, а углы остаются нарезанными по 22px и не зависят от
+   размера карточки. */
+.sketchy{border:3px solid transparent; border-image:var(--sketch) 22 / 22px / 0 stretch}
+.sketchy.is-on,
+.opt input:checked + .sketchy{border-image:var(--sketch-on) 22 / 22px / 0 stretch}
+
+.preset{
+  position:relative; display:flex; align-items:center; gap:12px; cursor:pointer;
+  min-height:60px; padding:10px 16px; color:var(--text); text-align:left;
+  background:transparent; font-family:var(--font-ui);
+  transition:transform var(--dur) var(--ease);
+}
+.preset:hover{transform:translateY(-3px) rotate(-.7deg)}
+.preset:active{transform:translateY(0)}
+
+.preset__ico{flex:none}
+.preset__name{display:block; font-weight:700; font-size:.94rem; line-height:1.2}
+.preset__meta{display:block; font-family:var(--font-mono); font-size:.68rem; letter-spacing:.06em;
+              color:var(--text-muted); margin-top:3px}
+.preset.is-on .preset__name{color:var(--acid)}
+
+/* --- карточки-группы --- */
+.studio__row{display:grid; grid-template-columns:1fr 1fr; gap:var(--s5); align-items:start}
+.gcard{
+  margin:0; min-width:0;
+  padding:var(--s5);
+  background:var(--ink-850);
+}
+.gcard__t{
+  font-family:var(--font-display); font-weight:600; font-size:.95rem; letter-spacing:-.02em;
+  display:inline-block; padding:0 8px 5px; margin:0 0 var(--s5);
+  background:var(--brush) left bottom/100% 9px no-repeat;
+}
+.gcard__row{display:flex; align-items:center; justify-content:space-between; gap:var(--s4);
+            flex-wrap:wrap; margin-bottom:var(--s5)}
+.gcard__row:last-child{margin-bottom:0}
+.gcard__label{font-size:.85rem; color:var(--text-muted); font-weight:600; margin:0}
+
+/* --- степперы --- */
+.stepper{display:flex; align-items:center; gap:6px}
+.stepper__btn{
+  width:44px; height:44px; flex:none; border:0; cursor:pointer; color:var(--text);
+  background:transparent var(--circle) center/38px 38px no-repeat;
+  font-family:var(--font-display); font-size:1.15rem; line-height:1; padding:0;
+  transition:color var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+.stepper__btn:hover{color:var(--acid); transform:scale(1.08)}
+.stepper__btn:active{transform:scale(.94)}
+.stepper input[type=number]{
+  width:84px; text-align:center; background:transparent; border:0; border-radius:0;
+  border-bottom:2px dashed var(--border-strong); padding:6px 2px;
+  font-family:var(--font-display); font-weight:600; font-size:1.35rem; letter-spacing:-.02em;
+}
+.stepper input[type=number]:hover{border-color:var(--accent)}
+.stepper input[type=number]:focus{border-bottom-color:var(--accent); background:transparent;
+                                  box-shadow:none; outline:none}
+.stepper input[type=number]:focus-visible{outline:2px solid var(--focus); outline-offset:4px}
+.stepper input[type=number]::-webkit-outer-spin-button,
+.stepper input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none; margin:0}
+.stepper input[type=number]{-moz-appearance:textfield}
+.stepper__unit{font-family:var(--font-mono); font-size:.72rem; color:var(--text-dim)}
+
+/* счётчик клипов рисуется полосками — сразу видно, сколько это */
+.tally{display:flex; align-items:flex-end; gap:5px; min-height:26px; margin-top:var(--s2)}
+.tally i{width:7px; height:22px; background:var(--acid); display:block; transform-origin:bottom}
+.tally i:nth-child(even){height:17px}
+.tally i.ghost{background:var(--ink-600)}
+.lenbar{height:9px; background:var(--ink-600); margin-top:var(--s2); position:relative}
+.lenbar b{position:absolute; inset:0 auto 0 0; background:var(--acid); width:25%;
+          transition:width var(--dur) var(--ease)}
+.metric{font-family:var(--font-mono); font-size:.72rem; color:var(--text-muted); margin-top:6px}
+.metric--sum{margin-top:var(--s5); padding-top:var(--s4); border-top:1px dashed var(--border);
+             color:var(--acid)}
+
+/* --- лента стрима --- */
+.strip{position:relative; display:flex; height:46px; margin-bottom:var(--s5);
+       background:var(--ink-900); border:1px dashed var(--border-strong)}
+.strip__cut{
+  background-image:repeating-linear-gradient(45deg, rgba(255,77,46,.38) 0 5px, transparent 5px 11px);
+  border-right:2px solid var(--signal); width:12%; transition:width var(--dur) var(--ease);
+}
+.strip__cut--end{border-right:0; border-left:2px solid var(--signal)}
+.strip__cut.is-zero{border-color:transparent}
+.strip__live{
+  flex:1; background-image:repeating-linear-gradient(90deg,
+    var(--acid) 0 3px, transparent 3px 10px);
+  background-size:100% 40%; background-position:center; background-repeat:repeat-x; opacity:.45;
+}
+.strip__tag{
+  position:absolute; bottom:-9px; font-family:var(--font-mono); font-size:.64rem;
+  letter-spacing:.08em; text-transform:uppercase; background:var(--ink-850); padding:0 6px;
+  color:var(--signal);
+}
+.strip__tag--a{left:8px} .strip__tag--b{right:8px}
+.strip__tag.is-zero{color:var(--text-dim)}
+
+/* --- слайдер задержки --- */
+.slider-wrap{position:relative; padding-top:26px}
+.slider-bubble{
+  position:absolute; top:0; transform:translateX(-50%);
+  font-family:var(--font-mono); font-size:.7rem; color:var(--on-accent);
+  background:var(--acid); padding:2px 7px; white-space:nowrap;
+  transition:left var(--dur) var(--ease);
+}
+.slider-bubble::after{content:''; position:absolute; left:50%; bottom:-4px; margin-left:-4px;
+  border-left:4px solid transparent; border-right:4px solid transparent; border-top:4px solid var(--acid)}
+input[type=range].slider{
+  -webkit-appearance:none; appearance:none; width:100%; background:transparent;
+  height:30px; margin:0; cursor:pointer;
+}
+input[type=range].slider::-webkit-slider-runnable-track{
+  height:6px; background:var(--ink-600);
+  background-image:repeating-linear-gradient(90deg, var(--border-strong) 0 1px, transparent 1px 16.6%);
+}
+input[type=range].slider::-moz-range-track{height:6px; background:var(--ink-600)}
+input[type=range].slider::-webkit-slider-thumb{
+  -webkit-appearance:none; width:26px; height:26px; margin-top:-10px; border-radius:50%;
+  background:var(--acid); border:3px solid var(--ink-900); cursor:grab;
+}
+input[type=range].slider::-moz-range-thumb{
+  width:26px; height:26px; border-radius:50%; background:var(--acid);
+  border:3px solid var(--ink-900); cursor:grab;
+}
+input[type=range].slider:focus{outline:none}
+input[type=range].slider:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(216,255,62,.3)}
+input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rgba(216,255,62,.3)}
+.scale{display:flex; justify-content:space-between; font-family:var(--font-mono);
+       font-size:.66rem; color:var(--text-dim); margin-top:2px}
+
+/* --- карточки выбора с мини-превью --- */
+.opts{display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:var(--s3)}
+.opt{display:block; cursor:pointer; position:relative}
+.opt__box{
+  display:block; padding:12px 12px 18px;
+  background:var(--ink-900);
+  transition:transform var(--dur) var(--ease);
+}
+.opt:hover .opt__box{transform:translateY(-3px) rotate(-.4deg)}
+
+.opt input:focus-visible + .opt__box{outline:2px solid var(--focus); outline-offset:3px}
+.opt__name{display:block; font-size:.86rem; font-weight:700; margin-top:10px}
+.opt input:checked + .opt__box .opt__name{color:var(--acid)}
+.opt__hint{display:block; font-size:.72rem; color:var(--text-muted); margin-top:2px; line-height:1.3}
+.opt__art{display:block; width:100%; height:auto}
+
+/* превью субтитров рисуем настоящим текстом — так видно, что получится */
+.subprev{
+  height:74px; background:var(--ink-700); display:flex; align-items:flex-end;
+  justify-content:center; padding:8px 6px; overflow:hidden; position:relative;
+}
+.subprev i{position:absolute; left:10px; top:10px; width:26px; height:26px; border-radius:50%;
+           background:var(--ink-500); font-style:normal}
+.subprev span{font-weight:800; font-size:.78rem; text-align:center; line-height:1.15;
+              font-family:var(--font-ui)}
+.subprev--classic span{color:#fff; text-shadow:0 1px 0 #000}
+.subprev--classic em{color:#ffd93d; font-style:normal}
+.subprev--pop span{font-size:1.1rem; text-transform:uppercase; letter-spacing:-.02em; color:#fff;
+                   -webkit-text-stroke:2px #000; paint-order:stroke fill}
+.subprev--neon span{color:var(--acid); text-shadow:0 0 8px rgba(216,255,62,.85), 0 2px 0 #000}
+.substyles{transition:opacity var(--dur) var(--ease)}
+.substyles.is-off{opacity:.58}
+.subs-warn{
+  margin-top:var(--s4); padding:10px 14px; font-size:.85rem; line-height:1.45;
+  color:#ffc9bd; background:rgba(255,77,46,.1); border-left:3px solid var(--signal);
+}
+.subs-warn code{font-family:var(--font-mono); font-size:.8rem; color:var(--acid)}
+.tgl input:disabled + .tgl__sw{opacity:.4}
+.tgl:has(input:disabled){cursor:not-allowed; color:var(--text-muted)}
+.opt input:disabled + .sketchy{opacity:.5; cursor:not-allowed}
+
+/* --- тумблеры --- */
+.toggles{display:grid; gap:var(--s3); margin-top:var(--s5)}
+.tgl{display:flex; align-items:center; gap:12px; cursor:pointer; min-height:44px;
+     font-size:.92rem; font-weight:600; color:var(--text); margin:0}
+.tgl__sw{position:relative; width:52px; height:28px; flex:none; border-radius:99px;
+         background:var(--ink-600); transition:background var(--dur) var(--ease)}
+.tgl__sw::after{content:''; position:absolute; top:3px; left:3px; width:22px; height:22px;
+  border-radius:50%; background:var(--paper-300);
+  transition:transform var(--dur) var(--ease), background var(--dur) var(--ease)}
+.tgl input:checked + .tgl__sw{background:var(--acid)}
+.tgl input:checked + .tgl__sw::after{transform:translateX(24px); background:var(--ink-900)}
+.tgl input:focus-visible + .tgl__sw{outline:2px solid var(--focus); outline-offset:3px}
+.tgl__txt small{display:block; font-weight:400; font-size:.76rem; color:var(--text-muted)}
+
+@media (max-width:860px){
+  .studio__row{grid-template-columns:1fr}
+  .urlbox__cue{display:none}
+}
 
 /* ============================================================
    MOTION
@@ -704,9 +946,9 @@ td:nth-child(3){font-family:var(--font-mono); color:var(--signal)}
         </ul>
 
         <p class="soonnote">
-          <span class="sticker sticker--soon">9:16 — скоро</span>
-          Вертикальный кадр с удержанием лица — следующий шаг. Сейчас клип сохраняет исходное
-          соотношение сторон.
+          <span class="sticker sticker--soon">Удержание лица — скоро</span>
+          Вертикальный формат 9:16 уже работает: клип вписывается в кадр, поля заполняются
+          размытой копией. Кадрирование, которое следит за лицом и действием, — следующий шаг.
         </p>
       </div>
 
@@ -725,12 +967,12 @@ td:nth-child(3){font-family:var(--font-mono); color:var(--signal)}
               stroke-width="2" stroke-dasharray="9 7"/>
         <rect x="432" y="20" width="72" height="72" fill="none" stroke="#ff5fc4" stroke-width="2"/>
         <text x="468" y="52" text-anchor="middle" fill="#f4f1ea"
-              font-family="'JetBrains Mono',monospace" font-size="15">.srt</text>
+              font-family="'JetBrains Mono',monospace" font-size="15">.ass</text>
         <text x="468" y="72" text-anchor="middle" fill="#5f5d58"
               font-family="'JetBrains Mono',monospace" font-size="11">00:00</text>
 
         <text x="216" y="268" text-anchor="middle" fill="#d8ff3e"
-              font-family="'JetBrains Mono',monospace" font-size="12">9:16 · СКОРО</text>
+              font-family="'JetBrains Mono',monospace" font-size="12">9:16 · ГОТОВО</text>
 
         <rect x="16" y="288" width="488" height="88" fill="#16161d" stroke="#2b2b36" stroke-width="1"/>
         <rect x="175" y="288" width="208" height="88" fill="#d8ff3e" opacity=".07"/>
@@ -803,39 +1045,269 @@ td:nth-child(3){font-family:var(--font-mono); color:var(--signal)}
         <span class="chip">один запуск за раз</span>
       </div>
 
-      <label for="url">Ссылка на Twitch VOD</label>
-      <input type="url" id="url" placeholder="https://www.twitch.tv/videos/...">
-      <p class="hint">Нужен адрес записи стрима, а не канала: twitch.tv/videos/12345.</p>
+      <div class="studio">
 
-      <div class="params">
-        <div>
-          <label for="top">Количество клипов</label>
-          <input type="number" id="top" value="5" min="1" max="20">
+        <!-- ---- ссылка ---- -->
+        <div class="urlbox">
+          <label for="url">Ссылка на Twitch VOD</label>
+          <div class="urlbox__cue" aria-hidden="true">
+            <span>сюда ссылку</span>
+            <svg width="46" height="32" viewBox="0 0 46 32" fill="none">
+              <path d="M4 4c15 0 27 8 33 21" stroke="#ff5fc4" stroke-width="2.5" stroke-linecap="round"/>
+              <path d="M28 22l10 4 1-10" stroke="#ff5fc4" stroke-width="2.5"
+                    stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <input type="url" id="url" placeholder="https://www.twitch.tv/videos/...">
+          <p class="hint">Нужен адрес записи стрима, а не канала: twitch.tv/videos/12345.
+             Enter запускает сразу, с параметрами ниже.</p>
         </div>
-        <div>
-          <label for="maxDuration">Макс. длина клипа, с</label>
-          <input type="number" id="maxDuration" value="45" min="5" max="180">
-        </div>
-        <div>
-          <label for="ignoreStart">Пропустить с начала, с</label>
-          <input type="number" id="ignoreStart" value="300" min="0" step="30">
-        </div>
-        <div>
-          <label for="ignoreEnd">Пропустить с конца, с</label>
-          <input type="number" id="ignoreEnd" value="0" min="0" step="30">
-        </div>
-        <div>
-          <label for="delay">Задержка чата, с</label>
-          <input type="number" id="delay" value="15" min="0" max="60">
-        </div>
-      </div>
-      <p class="hint">Начало стрима обычно съедают приветствия, а чат реагирует уже после самой шутки —
-         поэтому пик сдвигается назад на эти секунды.</p>
 
-      <div class="checks">
-        <label><input type="checkbox" id="burnSubs"> Вшить субтитры в видео</label>
-        <label><input type="checkbox" id="useAsr" checked> Распознавать речь</label>
-        <label><input type="checkbox" id="refine" checked> Уточнять лучшие моменты</label>
+        <!-- ---- пресеты ---- -->
+        <div>
+          <h3 class="gcard__t">С чего начать</h3>
+          <div class="presets" id="presets">
+            <button type="button" class="preset sketchy" data-preset="shorts" aria-pressed="false">
+              <svg class="preset__ico" width="22" height="30" viewBox="0 0 22 30" fill="none" aria-hidden="true">
+                <rect x="1.5" y="1.5" width="19" height="27" stroke="#d8ff3e" stroke-width="2"/>
+                <rect x="5" y="20" width="12" height="3" fill="#ff5fc4"/>
+                <rect x="7" y="25" width="8" height="2" fill="#f4f1ea"/>
+              </svg>
+              <span>
+                <span class="preset__name">Шортсы для ленты</span>
+                <span class="preset__meta">9:16 · субтитры в кадре · 35 с</span>
+              </span>
+            </button>
+            <button type="button" class="preset sketchy" data-preset="classic" aria-pressed="false">
+              <svg class="preset__ico" width="30" height="24" viewBox="0 0 30 24" fill="none" aria-hidden="true">
+                <rect x="1.5" y="3.5" width="27" height="17" stroke="#3da9fc" stroke-width="2"/>
+                <path d="M12 9l7 3-7 3z" fill="#f4f1ea"/>
+              </svg>
+              <span>
+                <span class="preset__name">Классические клипы</span>
+                <span class="preset__meta">16:9 · .srt рядом · 60 с</span>
+              </span>
+            </button>
+            <button type="button" class="preset sketchy" data-preset="quick" aria-pressed="false">
+              <svg class="preset__ico" width="22" height="28" viewBox="0 0 22 28" fill="none" aria-hidden="true">
+                <path d="M13 1L3 16h6l-2 11L19 11h-7z" fill="#ff4d2e"/>
+              </svg>
+              <span>
+                <span class="preset__name">Быстрый прогон</span>
+                <span class="preset__meta">3 клипа · без распознавания</span>
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <div class="studio__row">
+          <!-- ---- сколько ---- -->
+          <fieldset class="gcard sketchy">
+            <legend class="vh">Что нарезать</legend>
+            <h3 class="gcard__t" aria-hidden="true">Что нарезать</h3>
+
+            <div class="gcard__row">
+              <div>
+                <label class="gcard__label" for="top">Клипов за прогон</label>
+                <div class="tally" id="tally" aria-hidden="true"></div>
+              </div>
+              <div class="stepper">
+                <button type="button" class="stepper__btn" data-step="-1" data-target="top"
+                        aria-label="Меньше клипов">&minus;</button>
+                <input type="number" id="top" value="5" min="1" max="20">
+                <button type="button" class="stepper__btn" data-step="1" data-target="top"
+                        aria-label="Больше клипов">+</button>
+              </div>
+            </div>
+
+            <div class="gcard__row">
+              <div style="flex:1; min-width:150px">
+                <label class="gcard__label" for="maxDuration">Максимум на клип</label>
+                <div class="lenbar" aria-hidden="true"><b id="lenFill"></b></div>
+                <p class="metric" id="lenMetric">45 c — влезает в Shorts</p>
+              </div>
+              <div class="stepper">
+                <button type="button" class="stepper__btn" data-step="-5" data-target="maxDuration"
+                        aria-label="Короче клип">&minus;</button>
+                <input type="number" id="maxDuration" value="45" min="5" max="180" step="5">
+                <button type="button" class="stepper__btn" data-step="5" data-target="maxDuration"
+                        aria-label="Длиннее клип">+</button>
+              </div>
+            </div>
+
+            <p class="metric metric--sum" id="totalMetric">Итого до 3 мин 45 с готового видео</p>
+          </fieldset>
+
+          <!-- ---- где искать ---- -->
+          <fieldset class="gcard sketchy">
+            <legend class="vh">Где искать</legend>
+            <h3 class="gcard__t" aria-hidden="true">Где искать</h3>
+
+            <div class="strip" aria-hidden="true">
+              <div class="strip__cut" id="stripStart"></div>
+              <div class="strip__live"></div>
+              <div class="strip__cut strip__cut--end" id="stripEnd"></div>
+              <span class="strip__tag strip__tag--a" id="stripTagA">5 мин</span>
+              <span class="strip__tag strip__tag--b" id="stripTagB">0</span>
+            </div>
+
+            <div class="gcard__row">
+              <div>
+                <label class="gcard__label" for="ignoreStart">Пропустить с начала, сек</label>
+                <div class="stepper">
+                  <button type="button" class="stepper__btn" data-step="-30" data-target="ignoreStart"
+                          aria-label="Пропустить меньше с начала">&minus;</button>
+                  <input type="number" id="ignoreStart" value="300" min="0" max="7200" step="30">
+                  <button type="button" class="stepper__btn" data-step="30" data-target="ignoreStart"
+                          aria-label="Пропустить больше с начала">+</button>
+                </div>
+              </div>
+              <div>
+                <label class="gcard__label" for="ignoreEnd">И с конца, сек</label>
+                <div class="stepper">
+                  <button type="button" class="stepper__btn" data-step="-30" data-target="ignoreEnd"
+                          aria-label="Пропустить меньше с конца">&minus;</button>
+                  <input type="number" id="ignoreEnd" value="0" min="0" max="7200" step="30">
+                  <button type="button" class="stepper__btn" data-step="30" data-target="ignoreEnd"
+                          aria-label="Пропустить больше с конца">+</button>
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label class="gcard__label" for="delay">Задержка чата</label>
+              <div class="slider-wrap">
+                <span class="slider-bubble" id="delayBubble">15 с</span>
+                <input type="range" class="slider" id="delay" value="15" min="0" max="60" step="1"
+                       aria-describedby="delayHint">
+                <div class="scale" aria-hidden="true"><span>0</span><span>30</span><span>60</span></div>
+              </div>
+              <p class="metric" id="delayHint">Чат смеётся уже после шутки — сдвигаем пик назад.</p>
+            </div>
+          </fieldset>
+        </div>
+
+        <!-- ---- как будет выглядеть ---- -->
+        <fieldset class="gcard sketchy">
+          <legend class="vh">Как это будет выглядеть</legend>
+          <h3 class="gcard__t" aria-hidden="true">Как это будет выглядеть</h3>
+
+          <p class="gcard__label" id="vertLabel">Вертикальный формат 9:16</p>
+          <div class="opts" role="radiogroup" aria-labelledby="vertLabel">
+            <label class="opt">
+              <input type="radio" name="vertical" value="off" class="vh" checked>
+              <span class="opt__box sketchy">
+                <svg class="opt__art" viewBox="0 0 120 72" aria-hidden="true">
+                  <rect x="6" y="8" width="108" height="56" fill="#16161d"/>
+                  <circle cx="60" cy="32" r="9" fill="#f4f1ea"/>
+                  <rect x="44" y="45" width="32" height="19" rx="6" fill="#3da9fc"/>
+                </svg>
+                <span class="opt__name">Как есть</span>
+                <span class="opt__hint">Оставить кадр стрима 16:9</span>
+              </span>
+            </label>
+            <label class="opt">
+              <input type="radio" name="vertical" value="blur" class="vh">
+              <span class="opt__box sketchy">
+                <svg class="opt__art" viewBox="0 0 120 72" aria-hidden="true">
+                  <rect x="6" y="8" width="108" height="56" fill="#16161d"/>
+                  <rect x="6" y="8" width="32" height="56" fill="#3da9fc" opacity=".3"/>
+                  <rect x="82" y="8" width="32" height="56" fill="#3da9fc" opacity=".3"/>
+                  <rect x="38" y="8" width="44" height="56" fill="#0c0c10"/>
+                  <circle cx="60" cy="30" r="8" fill="#f4f1ea"/>
+                  <rect x="47" y="42" width="26" height="22" rx="6" fill="#3da9fc"/>
+                </svg>
+                <span class="opt__name">Размытые поля</span>
+                <span class="opt__hint">Кадр целиком, фон дорисован блюром</span>
+              </span>
+            </label>
+            <label class="opt">
+              <input type="radio" name="vertical" value="crop" class="vh">
+              <span class="opt__box sketchy">
+                <svg class="opt__art" viewBox="0 0 120 72" aria-hidden="true">
+                  <rect x="6" y="8" width="108" height="56" fill="#16161d" opacity=".4"/>
+                  <rect x="38" y="8" width="44" height="56" fill="#0c0c10"/>
+                  <circle cx="60" cy="30" r="8" fill="#f4f1ea"/>
+                  <rect x="47" y="42" width="26" height="22" rx="6" fill="#3da9fc"/>
+                  <path d="M38 15V9h7M82 15V9h-7M38 57v6h7M82 57v6h-7" stroke="#d8ff3e"
+                        stroke-width="2.5" fill="none"/>
+                </svg>
+                <span class="opt__name">Обрезка по центру</span>
+                <span class="opt__hint">Режем края, картинка крупнее</span>
+              </span>
+            </label>
+            <label class="opt">
+              <input type="radio" name="vertical" value="auto" class="vh">
+              <span class="opt__box sketchy">
+                <svg class="opt__art" viewBox="0 0 120 72" aria-hidden="true">
+                  <rect x="6" y="8" width="108" height="56" fill="#16161d" opacity=".4"/>
+                  <rect x="38" y="8" width="44" height="56" fill="#0c0c10"/>
+                  <circle cx="60" cy="30" r="8" fill="#f4f1ea"/>
+                  <rect x="47" y="42" width="26" height="22" rx="6" fill="#3da9fc"/>
+                  <rect x="48" y="18" width="24" height="24" fill="none" stroke="#d8ff3e"
+                        stroke-width="2" stroke-dasharray="4 3"/>
+                  <path d="M96 18l2.2 5.3 5.3 2.2-5.3 2.2L96 33l-2.2-5.3-5.3-2.2 5.3-2.2z" fill="#ff5fc4"/>
+                </svg>
+                <span class="opt__name">Автоматически</span>
+                <span class="opt__hint">Кадр едет за тем, что в центре событий</span>
+              </span>
+            </label>
+          </div>
+
+          <div class="substyles" id="substyles" style="margin-top:var(--s6)">
+            <p class="gcard__label" id="subLabel">Стиль субтитров</p>
+            <div class="opts" role="radiogroup" aria-labelledby="subLabel">
+              <label class="opt">
+                <input type="radio" name="subtitleStyle" value="tiktok_classic" class="vh" checked>
+                <span class="opt__box sketchy">
+                  <span class="subprev subprev--classic"><i></i><span>и тут он <em>промахнулся</em></span></span>
+                  <span class="opt__name">Классический</span>
+                  <span class="opt__hint">Белый текст, жёлтое ударное слово</span>
+                </span>
+              </label>
+              <label class="opt">
+                <input type="radio" name="subtitleStyle" value="minimal_pop" class="vh">
+                <span class="opt__box sketchy">
+                  <span class="subprev subprev--pop"><i></i><span>ЧТО?!</span></span>
+                  <span class="opt__name">Крупный</span>
+                  <span class="opt__hint">По одному слову, крупно по центру</span>
+                </span>
+              </label>
+              <label class="opt">
+                <input type="radio" name="subtitleStyle" value="neon_drop" class="vh">
+                <span class="opt__box sketchy">
+                  <span class="subprev subprev--neon"><i></i><span>ЛУЧШИЙ МОМЕНТ</span></span>
+                  <span class="opt__name">Неон</span>
+                  <span class="opt__hint">Свечение, заметно в ленте</span>
+                </span>
+              </label>
+            </div>
+            <p class="metric" id="subNote">Включите «вшить субтитры», чтобы стиль попал в видео.</p>
+          </div>
+
+          <p class="subs-warn hidden" id="subsWarn" role="status"></p>
+
+          <div class="toggles">
+            <label class="tgl">
+              <input type="checkbox" id="burnSubs" class="vh">
+              <span class="tgl__sw" aria-hidden="true"></span>
+              <span class="tgl__txt">Вшить субтитры в видео
+                <small>Текст запекается в картинку — видно без звука</small></span>
+            </label>
+            <label class="tgl">
+              <input type="checkbox" id="useAsr" class="vh" checked>
+              <span class="tgl__sw" aria-hidden="true"></span>
+              <span class="tgl__txt">Распознавать речь
+                <small>Даёт .srt, названия по реплике и рез по фразам</small></span>
+            </label>
+            <label class="tgl">
+              <input type="checkbox" id="refine" class="vh" checked>
+              <span class="tgl__sw" aria-hidden="true"></span>
+              <span class="tgl__txt">Уточнять лучшие моменты
+                <small>Второй проход с шагом 5 секунд — точнее пик</small></span>
+            </label>
+          </div>
+        </fieldset>
       </div>
 
       <div class="run-actions">
@@ -925,6 +1397,7 @@ td:nth-child(3){font-family:var(--font-mono); color:var(--signal)}
 <script>
 const STAGE_ORDER = ['resolving','scanning','scoring','refining','moments','cutting','done'];
 let poller = null;
+let LAST_BURN = false;   // что просили в последнем запуске, для проверки результата
 
 function $(id) { return document.getElementById(id); }
 function show(id) { $(id).classList.remove('hidden'); }
@@ -944,6 +1417,159 @@ function clearBanner() { $('banner').classList.add('hidden'); }
 document.querySelectorAll('input[type=number]').forEach(el => {
   el.addEventListener('wheel', e => { if (document.activeElement === el) el.blur(); });
 });
+
+/* ---------------- Пульт параметров ----------------
+   Каждый контрол сразу показывает последствие выбора: полоски = сколько
+   клипов, лента = что выбрасываем из стрима, превью = как ляжет текст.
+   Значения по-прежнему живут в тех же полях, что уходят в /api/jobs. */
+let ASR_OK = true;   // уточняется /api/health при загрузке страницы
+
+const PRESETS = {
+  shorts:  {top:5, maxDuration:35, ignoreStart:300, ignoreEnd:0, delay:15,
+            vertical:'blur', subtitleStyle:'minimal_pop', burnSubs:true, useAsr:true, refine:true},
+  classic: {top:5, maxDuration:60, ignoreStart:300, ignoreEnd:0, delay:15,
+            vertical:'off', subtitleStyle:'tiktok_classic', burnSubs:false, useAsr:true, refine:true},
+  quick:   {top:3, maxDuration:30, ignoreStart:300, ignoreEnd:0, delay:15,
+            vertical:'off', subtitleStyle:'tiktok_classic', burnSubs:false, useAsr:false, refine:false},
+};
+
+function radioValue(name) {
+  const el = document.querySelector(`input[name="${name}"]:checked`);
+  return el ? el.value : '';
+}
+function setRadio(name, value) {
+  const el = document.querySelector(`input[name="${name}"][value="${value}"]`);
+  if (el) el.checked = true;
+}
+function clampField(el) {
+  const min = el.min === '' ? -Infinity : +el.min;
+  const max = el.max === '' ? Infinity : +el.max;
+  el.value = Math.min(max, Math.max(min, Math.round(+el.value || 0)));
+}
+function humanSeconds(s) {
+  if (s < 60) return s + ' с';
+  const m = Math.floor(s / 60), r = s % 60;
+  return r ? `${m} мин ${r} с` : `${m} мин`;
+}
+
+function renderStudio() {
+  const n = +$('top').value || 0;
+  $('tally').innerHTML = '<i></i>'.repeat(Math.max(0, Math.min(n, 20)));
+
+  const len = +$('maxDuration').value || 0;
+  $('lenFill').style.width = Math.min(100, (len / 180) * 100) + '%';
+  $('lenMetric').textContent = len <= 60
+    ? `${humanSeconds(len)} — влезает в Shorts и Reels`
+    : `${humanSeconds(len)} — длиннее ленты, ближе к YouTube`;
+
+  // Лента показывает пропорции: сколько стрима вообще не смотрим.
+  const st = +$('ignoreStart').value || 0, en = +$('ignoreEnd').value || 0, ref = 7200;
+  const cut = v => (v ? Math.max(4, Math.min(38, (v / ref) * 100)) : 0) + '%';
+  $('stripStart').style.width = cut(st);
+  $('stripStart').classList.toggle('is-zero', !st);
+  $('stripEnd').classList.toggle('is-zero', !en);
+  $('stripEnd').style.width = cut(en);
+  $('stripTagA').textContent = st ? humanSeconds(st) : 'с начала';
+  $('stripTagB').textContent = en ? humanSeconds(en) : 'до конца';
+  $('stripTagA').classList.toggle('is-zero', !st);
+  $('stripTagB').classList.toggle('is-zero', !en);
+  $('totalMetric').textContent = `Итого до ${humanSeconds(n * len)} готового видео`;
+
+  const d = +$('delay').value || 0;
+  $('delayBubble').textContent = d + ' с';
+  $('delayBubble').style.left = `calc(${(d / 60) * 100}% + ${13 - (d / 60) * 26}px)`;
+
+  // Стиль субтитров влияет на картинку только при вшивании — говорим об этом
+  // рядом с самими карточками, а не сноской внизу формы.
+  const burn = $('burnSubs').checked;
+  $('substyles').classList.toggle('is-off', !burn);
+  $('subNote').textContent = burn
+    ? 'Этот стиль запечётся прямо в картинку.'
+    : 'Субтитры пока не вшиваются — стиль ляжет только в .srt рядом с клипом.';
+
+  document.querySelectorAll('.preset').forEach(btn => {
+    const p = PRESETS[btn.dataset.preset];
+    const on = !!p && Object.entries(p).every(([k, v]) =>
+      typeof v === 'boolean' ? $(k).checked === v
+        : (k === 'vertical' || k === 'subtitleStyle') ? radioValue(k) === v
+        : +$(k).value === v);
+    btn.classList.toggle('is-on', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+
+function applyPreset(name) {
+  const p = PRESETS[name];
+  if (!p) return;
+  Object.entries(p).forEach(([k, v]) => {
+    if (k === 'vertical' || k === 'subtitleStyle') setRadio(k, v);
+    else if (typeof v === 'boolean') $(k).checked = v;
+    else $(k).value = v;
+  });
+  // Пресет не должен включать то, чего в этой сборке физически нет.
+  if (!ASR_OK) { $('burnSubs').checked = false; $('useAsr').checked = false; }
+  renderStudio();
+}
+
+document.querySelectorAll('.stepper__btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const el = $(btn.dataset.target);
+    el.value = (+el.value || 0) + (+btn.dataset.step);
+    clampField(el);
+    renderStudio();
+  });
+});
+['top', 'maxDuration', 'ignoreStart', 'ignoreEnd'].forEach(id => {
+  $(id).addEventListener('input', renderStudio);
+  $(id).addEventListener('change', () => { clampField($(id)); renderStudio(); });
+});
+$('delay').addEventListener('input', renderStudio);
+document.querySelectorAll('input[name=vertical], input[name=subtitleStyle]')
+  .forEach(el => el.addEventListener('change', renderStudio));
+/* Субтитры собираются из распознанной речи, поэтому «вшить» без
+   «распознавать» — это молча пустой кадр. Держим пару согласованной сами и
+   говорим, что именно переключилось. */
+function noteSubs(html) {
+  const el = $('subsWarn');
+  el.innerHTML = html;   // только статические строки, без пользовательского ввода
+  el.classList.remove('hidden');
+}
+function lockSubtitles() {
+  ['burnSubs', 'useAsr'].forEach(id => { $(id).checked = false; $(id).disabled = true; });
+  document.querySelectorAll('input[name=subtitleStyle]').forEach(el => { el.disabled = true; });
+  noteSubs('Распознавание речи не установлено в этой сборке, поэтому субтитров не будет ни ' +
+           'файлом, ни в кадре.<br>Docker: <code>docker compose build --build-arg WITH_ASR=true</code>, ' +
+           'затем <code>docker compose up -d</code>.<br>Локально: <code>py -m pip install faster-whisper</code>.');
+  renderStudio();
+}
+
+['burnSubs', 'useAsr', 'refine'].forEach(id => $(id).addEventListener('change', () => {
+  if (id === 'burnSubs' && $('burnSubs').checked && !$('useAsr').checked) {
+    $('useAsr').checked = true;
+    noteSubs('Заодно включил «Распознавать речь»: текст субтитров берётся оттуда.');
+  }
+  if (id === 'useAsr' && !$('useAsr').checked && $('burnSubs').checked) {
+    $('burnSubs').checked = false;
+    noteSubs('Выключил «Вшить субтитры»: без распознавания речи их не из чего собрать.');
+  }
+  renderStudio();
+}));
+document.querySelectorAll('.preset')
+  .forEach(b => b.addEventListener('click', () => applyPreset(b.dataset.preset)));
+
+// Вставил ссылку и нажал Enter — самый частый способ запустить, а формы здесь
+// нет, поэтому вешаем руками. Ctrl+Enter работает из любого поля панели.
+$('url').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !$('startBtn').disabled) { e.preventDefault(); startJob(); }
+});
+$('form-section').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !$('startBtn').disabled) {
+    e.preventDefault();
+    startJob();
+  }
+});
+
+renderStudio();
 
 // Landing sections fade in once as they scroll into view. A plain scroll
 // check (not IntersectionObserver) is deliberate: the fade must never be the
@@ -984,6 +1610,12 @@ document.querySelectorAll('input[type=number]').forEach(el => {
         '. Пересоберите образ: docker compose up --build');
       $('startBtn').disabled = true;
     }
+    // Без faster-whisper пайплайн доходит до конца, но молча отдаёт клипы без
+    // текста: раньше об этом знал только журнал, теперь — сама форма.
+    if (data.asr === false) {
+      ASR_OK = false;
+      lockSubtitles();
+    }
   } catch (e) { /* server not reachable yet */ }
 })();
 
@@ -1006,7 +1638,10 @@ async function startJob() {
     burn_subs: $('burnSubs').checked,
     use_asr: $('useAsr').checked,
     refine: $('refine').checked,
+    vertical: radioValue('vertical'),
+    subtitle_style: radioValue('subtitleStyle'),
   };
+  LAST_BURN = body.burn_subs;
 
   $('startBtn').disabled = true;
   show('status-section');
@@ -1091,8 +1726,19 @@ function renderClips(clips) {
     // #t=0.1 makes the browser seek a hair into the clip so it paints a real
     // first frame instead of a black rectangle.
     const poster = src + '#t=0.1';
-    const subs = c.srt_url
-      ? `<a href="${encodeURI(c.srt_url)}" download>Субтитры</a>` : '';
+    const subs = c.subtitle_url
+      ? `<a href="${encodeURI(c.subtitle_url)}" download>Субтитры</a>` : '';
+    // The 9:16 twin is a separate file, so it gets its own player rather than
+    // replacing the horizontal one — both are deliverables.
+    const vertSrc = c.vertical_url ? encodeURI(c.vertical_url) : '';
+    const vertical = vertSrc ? `
+      <div class="clip-vertical">
+        <video controls preload="metadata" src="${vertSrc}#t=0.1"></video>
+        <div class="clip-sub">
+          <span>9:16${c.vertical_mode ? ' · ' + esc(c.vertical_mode) : ''}</span>
+          <a href="${vertSrc}" download>Скачать 9:16</a>
+        </div>
+      </div>` : '';
     return `<div class="clip">
       <video controls preload="metadata" src="${poster}"></video>
       <div class="clip-meta">
@@ -1103,6 +1749,7 @@ function renderClips(clips) {
           ${subs}
         </div>
       </div>
+      ${vertical}
     </div>`;
   }).join('');
 }
@@ -1143,6 +1790,14 @@ async function pollJob(jobId) {
       return;
     }
     renderClips(data.clips);
+
+    // Пайплайн не падает, если распознавание ничего не дало — клипы просто
+    // выходят без текста. Раньше это было видно только в журнале.
+    if (LAST_BURN && data.clips.every(c => !c.subtitle_lines)) {
+      showBanner('Клипы готовы, но субтитров в них нет: распознавание речи не дало текста. ' +
+                 'Чаще всего faster-whisper не установлен в этой сборке — смотри примечание ' +
+                 'под переключателями.');
+    }
   }
 }
 </script>
