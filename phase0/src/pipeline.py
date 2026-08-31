@@ -12,11 +12,11 @@ from utils import get_output_dir, acquire_run_lock, release_run_lock
 
 
 def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensation=15,
-                 max_duration=45, re_encode=True, use_asr=True, asr_model="base",
+                 max_duration=45, re_encode=True, use_asr=True, asr_model="small",
                  language=None, subtitles=True, burn_subs=False, auto_title=True,
                  stride=None, use_cache=True, workers=5, ignore_end=0,
                  refine=True, fine_stride=5, vertical_mode="off",
-                 subtitle_style=None):
+                 subtitle_style=None, audio_filter="clean+denoise"):
     """Run the full pipeline for one VOD. Returns a result dict:
 
         {'output_dir': str, 'moments': [...], 'clips': [...]}
@@ -74,7 +74,7 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                              re_encode=re_encode, use_asr=use_asr, asr_model=asr_model,
                              language=language, subtitles=subtitles, burn_subs=burn_subs,
                              auto_title=auto_title, vertical_mode=vertical_mode,
-                             subtitle_style=subtitle_style) or []
+                             subtitle_style=subtitle_style, audio_filter=audio_filter) or []
 
         print("\n" + "=" * 60)
         print(f"DONE! {len(clips)} clips are ready in:")

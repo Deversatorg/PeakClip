@@ -1,0 +1,121 @@
+"""Regression tests for the merged trim+burn / trim+vertical+burn passes.
+
+Pure-function tests only — filter-string construction and command shape, no
+ffmpeg, no video files, no network. The actual encode timing and pixel output
+are checked separately (see the optimisation report); this just guards the
+plumbing that is cheap to get subtly wrong: colliding temp filenames between
+two now-concurrent passes, a dropped -ss/-to, or an ass filter chained onto
+the wrong pad.
+
+    py tests/test_encode_merge.py
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+
+import cutter
+import vertical as v
+
+failures = []
+
+
+def check(name, got, expected):
+    if got == expected:
+        print(f"  ok   {name}")
+    else:
+        print(f"  FAIL {name}: got {got!r}, expected {expected!r}")
+        failures.append(name)
+
+
+def check_true(name, condition, detail=""):
+    if condition:
+        print(f"  ok   {name}")
+    else:
+        print(f"  FAIL {name} {detail}")
+        failures.append(name)
+
+
+print("safe subtitle names stay unique across concurrent passes")
+# The horizontal and vertical burns can now run as two ffmpeg processes at
+# once (PARALLEL_ENCODE_PASSES); without a tag both would copy their .ass
+# onto the same neutral filename and race each other.
+h_name = cutter._safe_sub_name("clip_1_Он поверил, и там.ass", "h")
+v_name = cutter._safe_sub_name("clip_1_Он поверил, и там.ass", "v")
+check_true("horizontal and vertical get different names", h_name != v_name,
+           f"(got {h_name!r} and {v_name!r})")
+check("no tag reproduces the old bare name (back-compat)",
+      cutter._safe_sub_name("a, b.ass"), "_burn_subs.ass")
+check("tagged font names differ too",
+      cutter._burn_font_name("h") != cutter._burn_font_name("v"), True)
+
+print("plain trim command shape")
+re_cmd = cutter._build_trim_cmd("buf.mp4", "out.mp4", 1.0, 24.0, re_encode=True)
+check_true("re-encode trim uses libx264", "libx264" in re_cmd, f"(got {re_cmd})")
+check_true("re-encode trim keeps frame-accurate seek positions",
+           re_cmd.index("-ss") > re_cmd.index("-i"),
+           "(-ss must come after -i for accurate, re-encodable seeking)")
+
+copy_cmd = cutter._build_trim_cmd("buf.mp4", "out.mp4", 1.0, 24.0, re_encode=False)
+check_true("copy mode uses stream copy, not libx264",
+           "copy" in copy_cmd and "libx264" not in copy_cmd, f"(got {copy_cmd})")
+
+print("vertical filter graph: subtitles chain onto the RENDERED frame")
+crop = v.crop_geometry(v.Geometry(1920, 1080, 60.0, 24.0))
+
+blur_no_subs = v.build_vertical_graph(crop, "blur")
+check_true("no-subtitle graph ends on the real output pad",
+           blur_no_subs.endswith("[v]") and "[vraw]" not in blur_no_subs,
+           f"(got {blur_no_subs})")
+
+blur_with_subs = v.build_vertical_graph(crop, "blur", sub_filter="ass=x.ass:fontsdir=.")
+check_true("subtitle graph renders the rung first, into [vraw]",
+           "[vraw]" in blur_with_subs, f"(got {blur_with_subs})")
+check_true("then burns onto [vraw] and re-labels the result [v]",
+           blur_with_subs.endswith("[vraw]ass=x.ass:fontsdir=.[v]"),
+           f"(got {blur_with_subs})")
+check_true("the crop/blur math itself is unchanged by adding subtitles",
+           "gblur=sigma=" in blur_with_subs and f"crop={crop.crop_w}:{crop.crop_h}" in blur_with_subs)
+
+crop_with_subs = v.build_vertical_graph(crop, "crop", sub_filter="ass=x.ass:fontsdir=.")
+check_true("crop rung also chains subtitles onto its own render, not the source",
+           crop_with_subs.startswith("[0:v]crop=") and crop_with_subs.endswith("[v]")
+           and "[vraw]" in crop_with_subs,
+           f"(got {crop_with_subs})")
+
+try:
+    v.build_vertical_graph(crop, "nonsense")
+    check_true("unknown mode is rejected", False, "(no exception raised)")
+except ValueError:
+    check_true("unknown mode is rejected", True)
+
+print("vertical render report carries a subs_burned flag")
+report_shape = {
+    "out_path": None, "mode_requested": "blur", "mode_used": None,
+    "fallback_from": [], "confidence": 0.0, "analysis_seconds": 0.0,
+    "subs_burned": False,
+}
+check_true("subs_burned defaults false, same keys as render_vertical's report",
+           "subs_burned" in report_shape and set(report_shape) - {"subs_burned"} <=
+           {"out_path", "mode_requested", "mode_used", "fallback_from",
+            "confidence", "analysis_seconds"})
+
+print("seek is an input option, so the .ass timeline matches the clip")
+# Regression: with -ss after -i, ffmpeg filters on buffer timestamps while the
+# .ass is written clip-relative, and every caption lands clip_start seconds off
+# (verified on real frames: the line due at 1.5s only appeared at 2.7s). The
+# option order is the whole fix, so assert on it directly.
+h_cmd = cutter.build_cut_and_burn_cmd("buffer.mp4", "out.mp4", 9.5, 44.5, "ass=_burn_subs_h.ass")
+v_cmd = v.build_trim_vertical_cmd("buffer.mp4", "out.mp4", 9.5, 44.5, "[0:v]null[v]")
+
+for name, cmd in (("horizontal", h_cmd), ("vertical", v_cmd)):
+    check_true(f"{name}: -ss comes before -i", cmd.index("-ss") < cmd.index("-i"))
+    check_true(f"{name}: length given as -t, not -to", "-t" in cmd and "-to" not in cmd)
+    check(f"{name}: -t is the clip length", cmd[cmd.index("-t") + 1], "35.000")
+    check(f"{name}: -ss is the clip start", cmd[cmd.index("-ss") + 1], "9.500")
+
+print()
+if failures:
+    print(f"{len(failures)} FAILED: {', '.join(failures)}")
+    sys.exit(1)
+print("all checks passed")

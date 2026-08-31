@@ -3,13 +3,21 @@ services:
     build:
       context: .
       args:
-        # Set to "true" for subtitles / auto-titles (much bigger image).
-        WITH_ASR: "false"
+        # Speech recognition for subtitles / auto-titles enabled by default
+        WITH_ASR: "true"
     ports:
       # Host port can be changed here alone, e.g. "9090:8420".
       - "8420:8420"
     volumes:
+      # Live reload: code and UI changes on host are immediately picked up without rebuild
+      - ./src:/app/src
+      - ./web:/app/web
+      - ./app.py:/app/app.py
+      - ./run.py:/app/run.py
       # Finished clips and plots land on the host.
       - ./output:/app/output
       # The chat scan takes minutes to build — keep it across restarts.
       - ./cache:/app/cache
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PEAKCLIP_RELOAD=true

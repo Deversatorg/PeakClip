@@ -181,7 +181,7 @@ def _run_ffmpeg(cmd, what, cwd=None):
 
 # --- Rung 0: blur letterbox ---------------------------------------------------
 
-def build_blur_filter(crop):
+def build_blur_filter(crop, out_label="v"):
     """Filter graph for rung 0: whole frame kept, side panels filled with a
     blurred copy of itself.
 
@@ -191,13 +191,17 @@ def build_blur_filter(crop):
 
     format=yuv420p is not optional — without it the output can carry a pixel
     format browsers and social platforms refuse to decode.
+
+    `out_label` names the output pad. Left at the default "v" for a
+    stand-alone render; the merged buffer-to-vertical pass renames it so an
+    ass filter can be chained onto the same graph afterwards.
     """
     return (
         "[0:v]split=2[bg][fg];"
         f"[bg]crop={crop.crop_w}:{crop.crop_h},"
         f"scale={crop.target_w}:{crop.target_h},gblur=sigma={BLUR_SIGMA}[bgb];"
         f"[fg]scale={crop.target_w}:-2[fgs];"
-        "[bgb][fgs]overlay=(W-w)/2:(H-h)/2,format=yuv420p[v]"
+        f"[bgb][fgs]overlay=(W-w)/2:(H-h)/2,format=yuv420p[{out_label}]"
     )
 
 
@@ -258,6 +262,145 @@ def render_mode(clip_path, out_path, crop, mode, x=None):
         return render_static_crop(clip_path, out_path, crop,
                                   centre_x(crop) if x is None else x)
     raise ValueError(f"Unknown vertical mode: {mode!r}")
+
+
+def build_vertical_graph(crop, mode, x=None, sub_filter=None):
+    """filter_complex text for one rung, ending in a `[v]` pad.
+
+    Shares the exact crop/blur math with render_mode's own stand-alone
+    renders (via build_blur_filter / build_crop_filter) — this is only about
+    wiring, not a second implementation of the geometry.
+
+    `sub_filter` is an optional bare filter fragment (e.g.
+    "ass=_burn_subs.ass:fontsdir=.") chained onto the *rendered* vertical
+    frame, not the source: the ass canvas is authored for the 1080x1920
+    output, and burning it before the crop/blur stage would let it get cropped
+    or blurred away like any other pixel.
+    """
+    label = "vraw" if sub_filter else "v"
+    if mode == "blur":
+        graph = build_blur_filter(crop, out_label=label)
+    elif mode == "crop":
+        cx = centre_x(crop) if x is None else clamp_x(x, crop)
+        graph = f"[0:v]{build_crop_filter(crop, cx)}[{label}]"
+    else:
+        raise ValueError(f"Unknown vertical mode: {mode!r}")
+    if sub_filter:
+        graph += f";[{label}]{sub_filter}[v]"
+    return graph
+
+
+def build_trim_vertical_cmd(in_name, out_name, clip_start, clip_end, graph):
+    """Trim + vertical render (+ optional burned captions) in one ffmpeg pass.
+
+    -ss before -i, length via -t: seeking after the input would leave the
+    filter graph on buffer timestamps while the .ass is written relative to
+    the clip, shifting every caption by clip_start. See the same note on
+    cutter.build_cut_and_burn_cmd — the two passes must agree on this.
+    """
+    return [FFMPEG, "-y", "-v", "error",
+            "-ss", f"{clip_start:.3f}",
+            "-i", in_name,
+            "-t", f"{clip_end - clip_start:.3f}",
+            "-filter_complex", graph,
+            "-map", "[v]", "-map", "0:a?",
+            *_VIDEO_ARGS, *_AUDIO_ARGS, out_name]
+
+
+def _render_trim_vertical(source_path, out_path, clip_start, clip_end, crop, mode, *,
+                          x=None, sub_filter=None, cwd=None):
+    """One ffmpeg pass: trim `source_path` to [clip_start, clip_end] and render
+    the vertical rung, optionally with subtitles burned into the same pass.
+
+    The seek is an INPUT option (-ss before -i, with -t for the length), which
+    matters as soon as `sub_filter` is in play: seeking after the input leaves
+    the filter graph looking at buffer timestamps while the .ass is written
+    relative to the clip, so captions render shifted by exactly clip_start.
+    Seeking on the input rebases timestamps to zero before filtering. Accurate
+    seek is the default when re-encoding, so the cut stays frame-accurate.
+    """
+    in_name = os.path.basename(source_path) if cwd else source_path
+    out_name = os.path.basename(out_path) if cwd else out_path
+    cmd = build_trim_vertical_cmd(
+        in_name, out_name, clip_start, clip_end,
+        build_vertical_graph(crop, mode, x=x, sub_filter=sub_filter))
+    what = "Vertical render" + (" + subtitles" if sub_filter else "")
+    _run_ffmpeg(cmd, what, cwd=cwd)
+    return out_path
+
+
+def render_vertical_from_source(source_path, out_path, clip_start, clip_end, *,
+                                mode="auto", x=None, sub_filter=None,
+                                geometry=None, cwd=None):
+    """Render a clip's vertical twin straight off an un-trimmed source (the
+    downloaded buffer), trimming to [clip_start, clip_end] and — if
+    `sub_filter` is given — burning subtitles in the SAME ffmpeg pass.
+
+    This exists so cutter.py can run the horizontal and vertical passes as two
+    independent commands, both straight off the buffer, instead of chaining
+    the vertical render off the already-cut horizontal clip (which serialises
+    the two and, worse, would burn subtitles into the frame the vertical crop
+    is about to be derived from — see the module-level warning about that).
+
+    Otherwise mirrors render_vertical(): same cascade, same verification, same
+    report shape, plus a `subs_burned` flag. If the combined render (rung +
+    subtitles) fails for a candidate, this retries that candidate WITHOUT
+    subtitles before giving up on it — a subtitle-burn glitch must not cost
+    the vertical clip, only its captions.
+    """
+    started = time.time()
+    report = {
+        "out_path": None,
+        "mode_requested": mode,
+        "mode_used": None,
+        "fallback_from": [],
+        "confidence": 0.0,
+        "analysis_seconds": 0.0,
+        "subs_burned": False,
+    }
+
+    if mode in ("off", None):
+        report["mode_used"] = "off"
+        return report
+
+    geom = geometry or probe_geometry(source_path)
+    crop = crop_geometry(geom)
+    if not crop.needed:
+        report["mode_used"] = "off"
+        report["fallback_from"].append("source is already 9:16 or taller")
+        return report
+
+    # verify_vertical checks rendered duration against this. The buffer runs
+    # far longer than the clip; comparing against ITS duration would flag
+    # every render as broken, so the window's own length is substituted in.
+    clip_geom = geom._replace(duration=clip_end - clip_start)
+
+    for candidate in _candidates_for(mode):
+        attempts = (True, False) if sub_filter else (False,)
+        for with_subs in attempts:
+            try:
+                _render_trim_vertical(source_path, out_path, clip_start, clip_end,
+                                      crop, candidate, x=x,
+                                      sub_filter=sub_filter if with_subs else None,
+                                      cwd=cwd)
+                problems = verify_vertical(out_path, source_path, clip_geom, crop)
+            except (RuntimeError, ValueError) as e:
+                tag = candidate if with_subs else f"{candidate} (no subtitles)"
+                report["fallback_from"].append(f"{tag}: {e}")
+                continue
+            if problems:
+                tag = candidate if with_subs else f"{candidate} (no subtitles)"
+                report["fallback_from"].append(f"{tag}: " + "; ".join(problems))
+                continue
+            report["out_path"] = out_path
+            report["mode_used"] = candidate
+            report["confidence"] = 1.0
+            report["subs_burned"] = with_subs
+            report["analysis_seconds"] = round(time.time() - started, 2)
+            return report
+
+    report["analysis_seconds"] = round(time.time() - started, 2)
+    return report
 
 
 # --- Rung -1: bench comparison ------------------------------------------------

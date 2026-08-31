@@ -22,10 +22,9 @@ WORKDIR /app
 COPY requirements.txt requirements-asr.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Speech recognition is off by default: it roughly triples the image and pulls
-# a ~150 MB model at first use. Enable with:
-#   docker compose build --build-arg WITH_ASR=true
-ARG WITH_ASR=false
+# Speech recognition (faster-whisper) is enabled by default.
+# Disable with: docker compose build --build-arg WITH_ASR=false
+ARG WITH_ASR=true
 RUN if [ "$WITH_ASR" = "true" ]; then \
         pip install --no-cache-dir -r requirements-asr.txt; \
     fi

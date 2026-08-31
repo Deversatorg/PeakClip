@@ -73,11 +73,9 @@ Open http://localhost:8420. Clips land in `./output/` and the chat scan in
 `./cache/` on the host (both mounted as volumes), so results and the expensive
 scan survive the container being recreated.
 
-The default image has **no speech recognition** — it keeps the build small and
-fast, and clips are cut on silence instead of phrase boundaries (no `.srt`, no
-transcript-derived names). To include it:
+The default image comes with **speech recognition enabled** (`faster-whisper` for ASR, word-level subtitles and auto-titles). To build a lightweight version without ASR:
 ```bash
-docker compose build --build-arg WITH_ASR=true
+docker compose build --build-arg WITH_ASR=false
 ```
 
 If the page loads but a run does nothing, check http://localhost:8420/api/health —
@@ -101,11 +99,12 @@ Clips and the engagement graph land in `output/`, either way.
 | `--delay-compensation` | 15 | Offset for chat reaction delay |
 | `--reaction-weight` | 4 | Weight multiplier for reaction messages |
 | `--no-asr` | off | Disable phrase-boundary cutting (use silence only) |
-| `--asr-model` | base | Whisper size: tiny/base/small/medium |
-| `--language` | auto | Force ASR language, e.g. `ru` |
+| `--asr-model` | small | Whisper size: tiny/base/small/medium |
+| `--language` | auto | Force ASR language, e.g. `ru` (auto-detected once per run otherwise) |
+| `--audio-filter` | clean+denoise | Preprocess audio before speech recognition (`raw`/`clean`/`clean+denoise`) — does not affect the clip's own sound |
 | `--copy` | off | Instant stream-copy trim instead of frame-accurate re-encode |
 | `--burn-subs` | off | Hardcode subtitles into the video (extra re-encode) |
-| `--no-subs` | off | Don't write `.srt` files |
+| `--no-subs` | off | Don't write `.ass` subtitle files |
 | `--no-title` | off | Don't name clips from the transcript |
 | `--stride` | 15 | Chat sampling stride (s). Larger = faster scan, less coverage |
 | `--no-cache` | off | Ignore the cached chat scan and re-download |

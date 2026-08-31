@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 import analyzer as a
 import speech
-from cutter import parse_time, _normalize_moment
+from cutter import parse_time, _normalize_moment, _adopt_detected_language
 from utils import sanitize_filename
 
 failures = []
@@ -120,6 +120,17 @@ for ch in (",", ":", " ", "'"):
 check("keeps the .ass extension", os.path.splitext(safe)[1], ".ass")
 check("keeps .srt when that is what was written",
       os.path.splitext(cutter._safe_sub_name("a, b.srt"))[1], ".srt")
+
+print("language pinning: auto-detect once per run, not once per clip")
+# Whisper's language ID is unreliable on a lone 15-45s buffer full of
+# game/music audio — pin whatever the FIRST clip detects and reuse it, rather
+# than re-rolling that risk on every clip.
+check("first detection is adopted", _adopt_detected_language(None, "ru"), "ru")
+check("no detection this clip leaves it unset", _adopt_detected_language(None, None), None)
+check("already-pinned language is never overwritten",
+      _adopt_detected_language("ru", "en"), "ru")
+check("a user's explicit --language is never touched by later detections",
+      _adopt_detected_language("en", "ru"), "en")
 
 print("filename sanitising")
 check("strips illegal chars", sanitize_filename('  Ранкед!! *топ1*? <chill>  '), 'Ранкед!! топ1 chill')
