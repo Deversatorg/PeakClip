@@ -69,14 +69,14 @@ pip install -r requirements.txt
 cd phase0
 python app.py
 ```
-Open [http://localhost:8000](http://localhost:8000) in your browser, paste the Twitch VOD link, toggle options, and watch live progress as clips are generated.
+Open [http://localhost:8420](http://localhost:8420) in your browser, paste the Twitch VOD link, toggle options, and watch live progress as clips are generated.
 
 ### Option B: Docker
 ```bash
 cd phase0
 docker compose up --build
 ```
-Open [http://localhost:8000](http://localhost:8000). Rendered clips are automatically saved to `./phase0/output/` on the host machine.
+Open [http://localhost:8420](http://localhost:8420). Rendered clips are automatically saved to `./phase0/output/` on the host machine.
 
 ### Option C: CLI Launcher (Windows)
 Double-click `phase0/Peakclip.bat`, paste your Twitch VOD URL, and choose subtitle settings.

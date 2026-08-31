@@ -1,10 +1,11 @@
 <!DOCTYPE html>
 <html lang="ru">
+<script src="/i18n.js"></script>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Peakclip — клипы из стрима по реакции чата</title>
-<meta name="description" content="Peakclip находит лучшие моменты Twitch-VOD по всплескам чата и режет их в готовые клипы с субтитрами — локально, на вашей машине.">
+<title data-i18n="title">Peakclip — клипы из стрима по реакции чата</title>
+<meta name="description" content="Peakclip находит лучшие моменты Twitch-VOD по всплескам чата и режет их в готовые клипы с субтитрами — локально, на вашей машине." data-i18n-content="meta_desc">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Unbounded:wght@600;800&family=Manrope:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
@@ -255,6 +256,71 @@ img,svg,video{max-width:100%}
    ============================================================ */
 .shorts__grid{display:grid; grid-template-columns:1fr 1fr; gap:clamp(32px,5vw,72px); align-items:start}
 .shorts__art{width:100%; height:auto; display:block}
+
+/* --- иллюстрация: «один кадр — много кадрирований» ------------------------
+   Смысл движения ровно один: показать, что кадр не приколочен. Рамка 9:16
+   едет за человеком, вместе с ней приходят размытые поля, подписи меняют
+   длину, дорожка дышит. Всё на transform и opacity, ничего не пересчитывает
+   layout. Анимации стоят на паузе, пока блок не показался на экране. */
+.shorts__art .an{animation-play-state:paused}
+.shorts__art.in .an{animation-play-state:running}
+
+.art-crop{animation:artCropTravel 9s cubic-bezier(.45,0,.35,1) infinite alternate}
+@keyframes artCropTravel{
+  0%{transform:translateX(-30px)}
+  55%{transform:translateX(18px)}
+  100%{transform:translateX(30px)}
+}
+/* Бегущий пунктир — язык выделения: рамка читается как активный инструмент. */
+.art-cropline{animation:artDash 2.4s linear infinite}
+@keyframes artDash{to{stroke-dashoffset:-32}}
+
+.art-figure{animation:artSway 6.5s ease-in-out infinite alternate}
+@keyframes artSway{
+  0%{transform:translate(-9px,2px)}
+  100%{transform:translate(11px,-4px)}
+}
+
+/* Поля появляются не сразу и не навсегда: кадр то «как есть», то с блюром. */
+.art-blur{opacity:0; animation:artBlurIn 11s ease-in-out infinite}
+@keyframes artBlurIn{
+  0%,14%{opacity:0}
+  30%,62%{opacity:.66}
+  78%,100%{opacity:0}
+}
+
+.art-cap{transform-box:fill-box; transform-origin:center}
+.art-cap--a{animation:artCapA 5.5s ease-in-out infinite}
+@keyframes artCapA{
+  0%,38%{transform:scaleX(1)}
+  48%,86%{transform:scaleX(.68)}
+  96%,100%{transform:scaleX(1)}
+}
+.art-cap--b{animation:artCapB 5.5s ease-in-out infinite}
+@keyframes artCapB{
+  0%,38%{transform:scaleX(1)}
+  48%,86%{transform:scaleX(1.22)}
+  96%,100%{transform:scaleX(1)}
+}
+
+.art-lamp{transform-box:fill-box; transform-origin:center;
+          animation:artLamp 4.5s ease-in-out infinite alternate}
+@keyframes artLamp{from{transform:scale(1); opacity:.9} to{transform:scale(1.08); opacity:1}}
+
+/* Дорожка дышит только на выбранном отрезке — там, где есть речь. */
+.shorts__art.in .wf-acid{transform-box:fill-box; transform-origin:center;
+                         animation:artWave 1.3s ease-in-out infinite alternate}
+.shorts__art.in .wf-acid:nth-child(3n){animation-delay:-.45s}
+.shorts__art.in .wf-acid:nth-child(3n+1){animation-delay:-.9s}
+@keyframes artWave{from{transform:scaleY(.72)} to{transform:scaleY(1.18)}}
+
+/* Без движения иллюстрация должна быть не случайной фазой, а собранным кадром:
+   рамка по центру, затемнение включено — сюжет читается и в статике. */
+@media (prefers-reduced-motion:reduce){
+  .shorts__art .art-crop{transform:none}
+  .shorts__art .art-figure{transform:translate(2px,0)}
+  .shorts__art .art-blur{opacity:.6}
+}
 .outlist{list-style:none; margin:var(--s6) 0 0; padding:0; border-top:1px solid var(--border)}
 .outlist li{
   display:grid; grid-template-columns:auto 1fr; gap:var(--s4);
@@ -324,10 +390,25 @@ select option{background:var(--ink-850); color:var(--text)}
 
 /* status */
 .stage-row{display:flex; justify-content:space-between; align-items:baseline; gap:var(--s4)}
-.stage-name{font-family:var(--font-display); font-weight:600; font-size:1.15rem; letter-spacing:-.02em}
-.stage-pct{font-family:var(--font-mono); color:var(--accent); font-size:1rem}
+.stage-name{font-family:var(--font-display); font-weight:600; font-size:1.15rem; letter-spacing:-.02em;
+            display:flex; align-items:center; gap:10px; min-width:0}
+.stage-pct{font-family:var(--font-mono); color:var(--accent); font-size:1rem; flex:none}
 .bar{height:8px; background:var(--ink-600); overflow:hidden; margin:var(--s3) 0 var(--s5)}
 .bar>div{height:100%; width:0%; background:var(--accent); transition:width .45s var(--ease)}
+
+/* Сбой: полоса заливается сигнальным цветом целиком, рядом рисованный крест.
+   Раньше об обрыве говорил только баннер наверху страницы, а сам статус
+   продолжал показывать последний процент — то есть выглядел как работающий. */
+.stage-x{display:none; flex:none}
+.stage-detail{margin:calc(-1 * var(--s3)) 0 var(--s5); font-size:.9rem; line-height:1.5;
+              color:#ffc9bd; max-width:70ch}
+.is-failed .stage-x{display:block}
+.is-failed .stage-name{color:var(--signal)}
+.is-failed .stage-pct{color:var(--signal)}
+.is-failed .bar > div{width:100% !important; background:var(--signal);
+                      transition:width .3s var(--ease), background .3s var(--ease)}
+.is-failed .steps li.active{background:var(--signal); border-color:var(--signal);
+                            color:var(--paper-100)}
 .steps{display:flex; gap:var(--s2); flex-wrap:wrap; margin:0; padding:0; list-style:none}
 .steps li{
   font-family:var(--font-mono); font-size:.74rem; letter-spacing:.06em; text-transform:uppercase;
@@ -588,14 +669,31 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
 }
 .subprev i{position:absolute; left:10px; top:10px; width:26px; height:26px; border-radius:50%;
            background:var(--ink-500); font-style:normal}
-.subprev span{font-weight:800; font-size:.78rem; text-align:center; line-height:1.15;
-              font-family:var(--font-ui)}
-.subprev--classic span{color:#fff; text-shadow:0 1px 0 #000}
-.subprev--classic em{color:#ffd93d; font-style:normal}
-.subprev--pop span{font-size:1.1rem; text-transform:uppercase; letter-spacing:-.02em; color:#fff;
-                   -webkit-text-stroke:2px #000; paint-order:stroke fill}
-.subprev--neon span{color:var(--acid); text-shadow:0 0 8px rgba(216,255,62,.85), 0 2px 0 #000}
-.substyles{transition:opacity var(--dur) var(--ease)}
+/* Превью повторяет механику .ass, а не просто показывает картинку: слова
+   идут окном по MaxWords из subtitles.py (3 у классического и неона, 1 у
+   крупного), активное слово красится HighlightColour и подрастает на
+   HighlightScale. Иначе карточка обещает одно, а клип отдаёт другое. */
+.subprev__line{display:flex; flex-wrap:wrap; gap:.28em; justify-content:center;
+               font-weight:800; font-size:.78rem; line-height:1.15; font-family:var(--font-ui)}
+.subprev__w{display:inline-block; transform-origin:center bottom;
+            transition:color 160ms var(--ease), transform 160ms var(--ease),
+                       text-shadow 160ms var(--ease)}
+.subprev__line.is-fresh{animation:subline 260ms var(--ease)}
+.subprev__line.is-idle{opacity:.4; transition:opacity 320ms var(--ease)}
+@keyframes subline{from{opacity:0; transform:translateY(6px)} to{opacity:1; transform:none}}
+.subprev--classic .subprev__line{color:#fff; text-shadow:0 1px 0 #000}
+.subprev--classic .is-hot{color:#ffd93d; transform:scale(1.06)}
+.subprev--pop{align-items:center}
+.subprev--pop .subprev__line{font-size:1.15rem; text-transform:uppercase; letter-spacing:-.02em;
+                             color:var(--acid); -webkit-text-stroke:2px #000; paint-order:stroke fill}
+.subprev--pop .is-hot{transform:scale(1.12)}
+.subprev--neon .subprev__line{color:#fff; text-shadow:0 2px 0 #000}
+.subprev--neon .is-hot{color:var(--acid); transform:scale(1.06);
+                       text-shadow:0 0 9px rgba(216,255,62,.9), 0 2px 0 #000}
+/* Переключатель вшивания живёт над стилями и не гаснет вместе с ними: он и
+   есть то, чем гашение включается. */
+.subs-lead{margin-top:var(--s6)}
+.substyles{margin-top:var(--s5); transition:opacity var(--dur) var(--ease)}
 .substyles.is-off{opacity:.58}
 .subs-warn{
   margin-top:var(--s4); padding:10px 14px; font-size:.85rem; line-height:1.45;
@@ -666,7 +764,7 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
 <body>
 
 <div class="grain" aria-hidden="true"></div>
-<a class="skip" href="#run">Перейти к запуску</a>
+<a class="skip" href="#run" data-i18n="skip_link">Перейти к запуску</a>
 
 <!-- ================= TOP BAR ================= -->
 <header class="topbar">
@@ -680,12 +778,23 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
       </svg>
       <span class="brand__name">Peakclip</span>
     </a>
-    <nav class="topnav" aria-label="Разделы страницы">
-      <a href="#how">Как работает</a>
-      <a href="#shorts">Видео на выходе</a>
-      <a href="#run">Запустить</a>
+    <nav class="topnav" aria-label="Разделы страницы" data-i18n-aria="aria_nav">
+      <a href="#how" data-i18n="nav_how">Как работает</a>
+      <a href="#shorts" data-i18n="nav_out">Видео на выходе</a>
+      <a href="#run" data-i18n="nav_run">Запустить</a>
     </nav>
-    <a class="btn btn--sm" href="#run">Вставить ссылку</a>
+
+      <select id="uiLang" class="btn btn--sm btn--ghost" onchange="setLanguage(this.value)" style="width: auto; padding: 4px 10px; margin-left: auto;">
+        <option value="en">English</option>
+        <option value="de">Deutsch</option>
+        <option value="es">Español</option>
+        <option value="fr">Français</option>
+        <option value="pl">Polski</option>
+        <option value="ru" selected>Русский</option>
+        <option value="uk">Українська</option>
+      </select>
+
+    <a class="btn btn--sm" href="#run" data-i18n="nav_btn">Вставить ссылку</a>
   </div>
 </header>
 
@@ -696,36 +805,36 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
   <div class="shell hero__grid">
     <div>
       <span class="eyebrow">Chat-driven highlight engine</span>
-      <h1>Лучший момент <span class="strike">угадывать</span> <em>не нужно</em> — его уже отметил чат</h1>
+      <h1><span data-i18n="hero_h1_1">Лучший момент </span><span class="strike" data-i18n="hero_h1_2">угадывать</span> <em data-i18n="hero_h1_3"> не нужно</em><span data-i18n="hero_h1_4"> — его уже отметил чат</span></h1>
       <p class="lede">
-        Peakclip читает чат Twitch-VOD целиком и находит места, где зрителей реально прорвало:
+        <span data-i18n="hero_lede">Peakclip читает чат Twitch-VOD целиком и находит места, где зрителей реально прорвало:
         всплеск уникальных сообщений, спам смайлов, волна реакций. Дальше он сам скачивает нужные
         отрезки и режет их по паузам и границам фраз — без обрывов на полуслове. На выходе готовые
-        видеофайлы, субтитры и график, который показывает, почему выбран именно этот момент.
+        видеофайлы, субтитры и график, который показывает, почему выбран именно этот момент.</span>
       </p>
       <div class="hero__cta">
-        <a class="btn" href="#run">Нарезать стрим</a>
-        <a class="btn btn--ghost" href="#how">Как он выбирает</a>
+        <a class="btn" href="#run" data-i18n="hero_btn_run">Нарезать стрим</a>
+        <a class="btn btn--ghost" href="#how" data-i18n="hero_btn_how">Как он выбирает</a>
       </div>
       <div class="hero__facts">
         <div class="fact">
           <div class="fact__n">100%</div>
-          <div class="fact__t">чата 3,5-часового VOD — примерно за минуту сканирования</div>
+          <div class="fact__t" data-i18n="fact1_desc">чата 3,5-часового VOD — примерно за минуту сканирования</div>
         </div>
         <div class="fact">
-          <div class="fact__n">~6 сек</div>
-          <div class="fact__t">повторный прогон: скан лежит в кэше и не качается заново</div>
+          <div class="fact__n" data-i18n="fact2_val">~6 сек</div>
+          <div class="fact__t" data-i18n="fact2_desc">повторный прогон: скан лежит в кэше и не качается заново</div>
         </div>
         <div class="fact">
-          <div class="fact__n">0 догадок</div>
-          <div class="fact__t">момент выбирает z-score всплеска, а не пересказ транскрипта</div>
+          <div class="fact__n" data-i18n="fact3_val">0 догадок</div>
+          <div class="fact__t" data-i18n="fact3_desc">момент выбирает z-score всплеска, а не пересказ транскрипта</div>
         </div>
       </div>
     </div>
 
     <!-- flat editorial illustration: chat spike -> clip window -->
     <svg class="hero__art" viewBox="0 0 600 420" role="img"
-         aria-label="Иллюстрация: график активности чата с ярким всплеском и окном нарезки клипа">
+         aria-label="Иллюстрация: график активности чата с ярким всплеском и окном нарезки клипа" data-i18n-aria="aria_ill_1">
       <circle cx="502" cy="112" r="58" fill="#3da9fc"/>
       <rect x="58" y="158" width="30" height="30" fill="#ff5fc4" transform="rotate(-12 73 173)"/>
 
@@ -740,7 +849,7 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
         <rect x="214" y="104" width="126" height="48" rx="10" fill="#d8ff3e"/>
         <polygon points="238,150 262,150 242,172" fill="#d8ff3e"/>
         <text x="277" y="135" text-anchor="middle" fill="#08080a"
-              font-family="'JetBrains Mono',monospace" font-size="17" font-weight="500">ахахах</text>
+              font-family="'JetBrains Mono',monospace" font-size="17" font-weight="500" data-i18n="svg_ahaha">ахахах</text>
       </g>
 
       <g transform="rotate(-6 418 60)">
@@ -820,7 +929,7 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
       <div class="section__num">01</div>
       <div>
         <span class="eyebrow">How it works</span>
-        <h2 class="section__title" id="how-title">Ссылка на входе, папка с клипами на выходе</h2>
+        <h2 class="section__title" id="how-title" data-i18n="how_title">Ссылка на входе, папка с клипами на выходе</h2>
       </div>
     </div>
 
@@ -832,8 +941,8 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
           <rect x="20" y="14" width="22" height="16" rx="8" stroke="#d8ff3e" stroke-width="2.5"/>
           <line x1="15" y1="22" x2="29" y2="22" stroke="#ff4d2e" stroke-width="2.5"/>
         </svg>
-        <h3>Вставляете VOD</h3>
-        <p>Адрес вида twitch.tv/videos/… и пара параметров: сколько клипов и какой максимум длины.</p>
+        <h3 data-i18n="how_step1_h">Вставляете VOD</h3>
+        <p data-i18n="how_step1_p">Адрес вида twitch.tv/videos/… и пара параметров: сколько клипов и какой максимум длины.</p>
       </article>
 
       <article class="step">
@@ -844,8 +953,8 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
           <path d="M8 15a19 19 0 0 1 19 19" stroke="#f4f1ea" stroke-width="2.5"/>
           <path d="M8 6a28 28 0 0 1 28 28" stroke="#ff4d2e" stroke-width="2.5"/>
         </svg>
-        <h3>Сканирует весь чат</h3>
-        <p>Выборки идут по всей длине стрима параллельно, а не подряд с начала — покрытие доходит до 100%.</p>
+        <h3 data-i18n="how_step2_h">Сканирует весь чат</h3>
+        <p data-i18n="how_step2_p">Выборки идут по всей длине стрима параллельно, а не подряд с начала — покрытие доходит до 100%.</p>
       </article>
 
       <article class="step">
@@ -856,8 +965,8 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
           <circle cx="22" cy="10" r="6" fill="#ff4d2e"/>
           <line x1="2" y1="40" x2="42" y2="40" stroke="#d8ff3e" stroke-width="2.5"/>
         </svg>
-        <h3>Считает всплески</h3>
-        <p>Уникальные зрители важнее спамера-одиночки, реакции весят ×4, задержка чата сдвигается назад.</p>
+        <h3 data-i18n="how_step3_h">Считает всплески</h3>
+        <p data-i18n="how_step3_p">Уникальные зрители важнее спамера-одиночки, реакции весят ×4, задержка чата сдвигается назад.</p>
       </article>
 
       <article class="step">
@@ -870,29 +979,26 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
           <rect x="32" y="26" width="6" height="6" fill="#3da9fc"/>
           <line x1="22" y1="2" x2="22" y2="42" stroke="#d8ff3e" stroke-width="2.5" stroke-dasharray="5 4"/>
         </svg>
-        <h3>Режет по фразам</h3>
-        <p>Границы снимаются с пауз или границ фраз, а перекодирование покадровое — клип не начинается с середины слова.</p>
+        <h3 data-i18n="how_step4_h">Режет по фразам</h3>
+        <p data-i18n="how_step4_p">Границы снимаются с пауз или границ фраз, а перекодирование покадровое — клип не начинается с середины слова.</p>
       </article>
     </div>
 
     <div class="facts">
       <article class="factcard reveal">
         <div class="factcard__bar"></div>
-        <h3>Не пересказ, а реакция</h3>
-        <p>Момент выбирает не языковая модель по транскрипту, а измеримый всплеск в чате. К каждому клипу
-           прилагается график: видно, на чём он взлетел.</p>
+        <h3 data-i18n="how_fact1_h">Не пересказ, а реакция</h3>
+        <p data-i18n="how_fact1_p">Момент выбирает не языковая модель по транскрипту, а измеримый всплеск в чате. К каждому клипу прилагается график: видно, на чём он взлетел.</p>
       </article>
       <article class="factcard reveal">
         <div class="factcard__bar"></div>
-        <h3>Весь стрим, а не первые полчаса</h3>
-        <p>Twitch отдаёт чат кусками по ~59 сообщений, поэтому обход подряд не доходит до конца.
-           Peakclip сэмплирует всю длину VOD и уточняет лучшие участки с шагом 5 секунд.</p>
+        <h3 data-i18n="how_fact2_h">Весь стрим, а не первые полчаса</h3>
+        <p data-i18n="how_fact2_p">Twitch отдаёт чат кусками по ~59 сообщений, поэтому обход подряд не доходит до конца. Peakclip сэмплирует всю длину VOD и уточняет лучшие участки с шагом 5 секунд.</p>
       </article>
       <article class="factcard reveal">
         <div class="factcard__bar"></div>
-        <h3>Всё считается локально</h3>
-        <p>Скан, распознавание речи и рендер идут на вашей машине — в браузере, в Docker или из командной
-           строки. Ни видео, ни чат никуда не выгружаются.</p>
+        <h3 data-i18n="how_fact3_h">Всё считается локально</h3>
+        <p data-i18n="how_fact3_p">Скан, распознавание речи и рендер идут на вашей машине — в браузере, в Docker или из командной строки. Ни видео, ни чат никуда не выгружаются.</p>
       </article>
     </div>
   </div>
@@ -905,66 +1011,81 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
       <div class="section__num">02</div>
       <div>
         <span class="eyebrow eyebrow--out">Video out</span>
-        <h2 class="section__title" id="shorts-title">Генерация видео: на выходе файлы, а не таймкоды</h2>
+        <h2 class="section__title" id="shorts-title" data-i18n="shorts_title">Генерация видео: на выходе файлы, а не таймкоды</h2>
       </div>
     </div>
 
     <div class="shorts__grid">
       <div class="reveal">
-        <p class="lede">
-          Большинство «анализаторов» отдают список секунд и оставляют вас наедине с монтажкой.
-          Peakclip доводит момент до готового ролика: качает только нужный отрезок, режет его покадрово
-          и сам решает, где клип начинается и заканчивается. Речь распознаётся тут же, локально — так
-          появляются субтитры и название файла.
-        </p>
+        <p class="lede" data-i18n="shorts_desc">Большинство «анализаторов» отдают список секунд и оставляют вас наедине с монтажкой. Peakclip доводит момент до готового ролика: качает только нужный отрезок, режет его покадрово и сам решает, где клип начинается и заканчивается. Речь распознаётся тут же, локально — так появляются субтитры и название файла.</p>
 
         <ul class="outlist">
           <li>
             <span class="outlist__dot" aria-hidden="true"></span>
             <div>
-              <b>Готовый видеофайл</b>
-              <p>Отрезок скачивается через yt-dlp и перекодируется покадрово — начало не съезжает
-                 к ближайшему ключевому кадру. Клип сразу играется прямо на этой странице.</p>
+              <b data-i18n="shorts_li1_b">Готовый видеофайл</b>
+              <p data-i18n="shorts_li1_p">Отрезок скачивается через yt-dlp и перекодируется покадрово — начало не съезжает к ближайшему ключевому кадру. Клип сразу играется прямо на этой странице.</p>
             </div>
           </li>
           <li>
             <span class="outlist__dot" aria-hidden="true"></span>
             <div>
-              <b>Субтитры: файлом или в кадре</b>
-              <p>Рядом с клипом ложится .srt с таймингами от нуля ролика. Галочка «вшить субтитры»
-                 запекает их в картинку — чтобы видео читалось без звука в ленте TikTok, Shorts и Reels.</p>
+              <b data-i18n="shorts_li2_b">Субтитры: файлом или в кадре</b>
+              <p data-i18n="shorts_li2_p">Рядом с клипом ложится .srt с таймингами от нуля ролика. Галочка «вшить субтитры» запекает их в картинку — чтобы видео читалось без звука в ленте TikTok, Shorts и Reels.</p>
             </div>
           </li>
           <li>
             <span class="outlist__dot" aria-hidden="true"></span>
             <div>
-              <b>Название из самой реплики</b>
-              <p>Файл называется фразой-панчлайном из клипа, а clips.csv собирает длительность и то,
-                 как выбраны границы — удобно выкладывать пачкой.</p>
+              <b data-i18n="shorts_li3_b">Название из самой реплики</b>
+              <p data-i18n="shorts_li3_p">Файл называется фразой-панчлайном из клипа, а clips.csv собирает длительность и то, как выбраны границы — удобно выкладывать пачкой.</p>
             </div>
           </li>
         </ul>
 
         <p class="soonnote">
-          <span class="sticker sticker--soon">Удержание лица — скоро</span>
-          Вертикальный формат 9:16 уже работает: клип вписывается в кадр, поля заполняются
-          размытой копией. Кадрирование, которое следит за лицом и действием, — следующий шаг.
+          <span class="sticker sticker--soon" data-i18n="shorts_soon_sticker">Удержание лица — скоро</span>
+          <span data-i18n="shorts_soon_desc">Вертикальный формат 9:16 уже работает: клип вписывается в кадр, поля заполняются
+          размытой копией. Кадрирование, которое следит за лицом и действием, — следующий шаг.</span>
         </p>
       </div>
 
       <!-- flat illustration: burned-in subtitles + cut on pauses -->
       <svg class="shorts__art reveal" viewBox="0 0 520 400" role="img"
-           aria-label="Иллюстрация: кадр клипа с вшитыми субтитрами и дорожка звука, разрезанная по паузам">
-        <rect x="16" y="20" width="400" height="225" fill="#101015" stroke="#2b2b36" stroke-width="2"/>
-        <circle cx="360" cy="66" r="26" fill="#d8ff3e"/>
-        <rect x="52" y="70" width="34" height="34" fill="#ff4d2e" transform="rotate(-14 69 87)"/>
-        <rect x="120" y="140" width="176" height="105" rx="26" fill="#3da9fc"/>
-        <circle cx="208" cy="116" r="34" fill="#f4f1ea"/>
-        <rect x="96" y="188" width="240" height="18" fill="#f4f1ea"/>
-        <rect x="136" y="212" width="160" height="18" fill="#ff5fc4"/>
+           aria-label="Иллюстрация: кадр клипа с вшитыми субтитрами и дорожка звука, разрезанная по паузам" data-i18n-aria="aria_ill_2">
+        <defs>
+          <clipPath id="artFrame"><rect x="16" y="20" width="400" height="225"/></clipPath>
+          <filter id="artSoft" x="-25%" y="-25%" width="150%" height="150%">
+            <feGaussianBlur stdDeviation="7"/>
+          </filter>
+        </defs>
 
-        <rect x="153" y="20" width="126" height="225" fill="none" stroke="#d8ff3e"
-              stroke-width="2" stroke-dasharray="9 7"/>
+        <rect x="16" y="20" width="400" height="225" fill="#101015" stroke="#2b2b36" stroke-width="2"/>
+
+        <g clip-path="url(#artFrame)">
+          <circle class="an art-lamp" cx="360" cy="66" r="26" fill="#d8ff3e"/>
+          <rect x="52" y="70" width="34" height="34" fill="#ff4d2e" transform="rotate(-14 69 87)"/>
+
+          <g class="an art-figure">
+            <rect x="120" y="140" width="176" height="105" rx="26" fill="#3da9fc"/>
+            <circle cx="208" cy="116" r="34" fill="#f4f1ea"/>
+          </g>
+
+          <rect class="an art-cap art-cap--a" x="96" y="188" width="240" height="18" fill="#f4f1ea"/>
+          <rect class="an art-cap art-cap--b" x="136" y="212" width="160" height="18" fill="#ff5fc4"/>
+
+          <!-- Затемнение и рамка едут вместе: это одно решение "что оставить",
+               а не два независимых украшения. Лежит поверх всей сцены, включая
+               подписи, — то, что выпадает из кадра, гаснет целиком. -->
+          <g class="an art-crop">
+            <rect class="art-blur" x="-20" y="20" width="173" height="225" fill="#08080a"
+                  filter="url(#artSoft)"/>
+            <rect class="art-blur" x="279" y="20" width="173" height="225" fill="#08080a"
+                  filter="url(#artSoft)"/>
+            <rect class="an art-cropline" x="153" y="20" width="126" height="225" fill="none"
+                  stroke="#d8ff3e" stroke-width="2" stroke-dasharray="9 7"/>
+          </g>
+        </g>
         <rect x="432" y="20" width="72" height="72" fill="none" stroke="#ff5fc4" stroke-width="2"/>
         <text x="468" y="52" text-anchor="middle" fill="#f4f1ea"
               font-family="'JetBrains Mono',monospace" font-size="15">.ass</text>
@@ -972,7 +1093,7 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
               font-family="'JetBrains Mono',monospace" font-size="11">00:00</text>
 
         <text x="216" y="268" text-anchor="middle" fill="#d8ff3e"
-              font-family="'JetBrains Mono',monospace" font-size="12">9:16 · ГОТОВО</text>
+              font-family="'JetBrains Mono',monospace" font-size="12" data-i18n="svg_ready">9:16 · ГОТОВО</text>
 
         <rect x="16" y="288" width="488" height="88" fill="#16161d" stroke="#2b2b36" stroke-width="1"/>
         <rect x="175" y="288" width="208" height="88" fill="#d8ff3e" opacity=".07"/>
@@ -1017,9 +1138,9 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
         <line x1="177" y1="288" x2="177" y2="376" stroke="#ff4d2e" stroke-width="3"/>
         <line x1="385" y1="288" x2="385" y2="376" stroke="#ff4d2e" stroke-width="3"/>
         <text x="177" y="394" text-anchor="middle" fill="#ff4d2e"
-              font-family="'JetBrains Mono',monospace" font-size="11">пауза</text>
+              font-family="'JetBrains Mono',monospace" font-size="11" data-i18n="svg_pause">пауза</text>
         <text x="385" y="394" text-anchor="middle" fill="#ff4d2e"
-              font-family="'JetBrains Mono',monospace" font-size="11">пауза</text>
+              font-family="'JetBrains Mono',monospace" font-size="11" data-i18n="svg_pause">пауза</text>
       </svg>
     </div>
   </div>
@@ -1032,7 +1153,7 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
       <div class="section__num">03</div>
       <div>
         <span class="eyebrow eyebrow--data">Run it</span>
-        <h2 class="section__title" id="run-title">Запустить на своём стриме</h2>
+        <h2 class="section__title" id="run-title" data-i18n="run_title">Запустить на своём стриме</h2>
       </div>
     </div>
 
@@ -1041,17 +1162,17 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
     <!-- ---------- INPUT ---------- -->
     <div class="panel" id="form-section">
       <div class="panel__head">
-        <span class="panel__title">Источник</span>
-        <span class="chip">один запуск за раз</span>
+        <span class="panel__title" data-i18n="panel_source">Источник</span>
+        <span class="chip" data-i18n="chip_one">один запуск за раз</span>
       </div>
 
       <div class="studio">
 
         <!-- ---- ссылка ---- -->
         <div class="urlbox">
-          <label for="url">Ссылка на Twitch VOD</label>
+          <label for="url" data-i18n="lbl_url">Ссылка на Twitch VOD</label>
           <div class="urlbox__cue" aria-hidden="true">
-            <span>сюда ссылку</span>
+            <span data-i18n="plc_url">сюда ссылку</span>
             <svg width="46" height="32" viewBox="0 0 46 32" fill="none">
               <path d="M4 4c15 0 27 8 33 21" stroke="#ff5fc4" stroke-width="2.5" stroke-linecap="round"/>
               <path d="M28 22l10 4 1-10" stroke="#ff5fc4" stroke-width="2.5"
@@ -1059,13 +1180,12 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
             </svg>
           </div>
           <input type="url" id="url" placeholder="https://www.twitch.tv/videos/...">
-          <p class="hint">Нужен адрес записи стрима, а не канала: twitch.tv/videos/12345.
-             Enter запускает сразу, с параметрами ниже.</p>
+          <p class="hint" data-i18n="hint_url">Нужен адрес записи стрима, а не канала: twitch.tv/videos/12345. Enter запускает сразу, с параметрами ниже.</p>
         </div>
 
         <!-- ---- пресеты ---- -->
         <div>
-          <h3 class="gcard__t">С чего начать</h3>
+          <h3 class="gcard__t" data-i18n="hdr_presets">С чего начать</h3>
           <div class="presets" id="presets">
             <button type="button" class="preset sketchy" data-preset="shorts" aria-pressed="false">
               <svg class="preset__ico" width="22" height="30" viewBox="0 0 22 30" fill="none" aria-hidden="true">
@@ -1074,8 +1194,8 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
                 <rect x="7" y="25" width="8" height="2" fill="#f4f1ea"/>
               </svg>
               <span>
-                <span class="preset__name">Шортсы для ленты</span>
-                <span class="preset__meta">9:16 · субтитры в кадре · 35 с</span>
+                <span class="preset__name" data-i18n="preset_1_n">Шортсы для ленты</span>
+                <span class="preset__meta" data-i18n="preset_1_m">9:16 · субтитры в кадре · 35 с</span>
               </span>
             </button>
             <button type="button" class="preset sketchy" data-preset="classic" aria-pressed="false">
@@ -1084,8 +1204,8 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
                 <path d="M12 9l7 3-7 3z" fill="#f4f1ea"/>
               </svg>
               <span>
-                <span class="preset__name">Классические клипы</span>
-                <span class="preset__meta">16:9 · .srt рядом · 60 с</span>
+                <span class="preset__name" data-i18n="preset_2_n">Классические клипы</span>
+                <span class="preset__meta" data-i18n="preset_2_m">16:9 · .srt рядом · 60 с</span>
               </span>
             </button>
             <button type="button" class="preset sketchy" data-preset="quick" aria-pressed="false">
@@ -1093,8 +1213,8 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
                 <path d="M13 1L3 16h6l-2 11L19 11h-7z" fill="#ff4d2e"/>
               </svg>
               <span>
-                <span class="preset__name">Быстрый прогон</span>
-                <span class="preset__meta">3 клипа · без распознавания</span>
+                <span class="preset__name" data-i18n="preset_3_n">Быстрый прогон</span>
+                <span class="preset__meta" data-i18n="preset_3_m">3 клипа · без распознавания</span>
               </span>
             </button>
           </div>
@@ -1103,96 +1223,109 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
         <div class="studio__row">
           <!-- ---- сколько ---- -->
           <fieldset class="gcard sketchy">
-            <legend class="vh">Что нарезать</legend>
-            <h3 class="gcard__t" aria-hidden="true">Что нарезать</h3>
+            <legend class="vh" data-i18n="hdr_what">Что нарезать</legend>
+            <h3 class="gcard__t" aria-hidden="true" data-i18n="hdr_what">Что нарезать</h3>
 
             <div class="gcard__row">
               <div>
-                <label class="gcard__label" for="top">Клипов за прогон</label>
+                <label class="gcard__label" for="top" data-i18n="lbl_clips">Клипов за прогон</label>
                 <div class="tally" id="tally" aria-hidden="true"></div>
               </div>
               <div class="stepper">
                 <button type="button" class="stepper__btn" data-step="-1" data-target="top"
-                        aria-label="Меньше клипов">&minus;</button>
+                        aria-label="Меньше клипов" data-i18n-aria="aria_less_clips">&minus;</button>
                 <input type="number" id="top" value="5" min="1" max="20">
                 <button type="button" class="stepper__btn" data-step="1" data-target="top"
-                        aria-label="Больше клипов">+</button>
+                        aria-label="Больше клипов" data-i18n-aria="aria_more_clips">+</button>
               </div>
             </div>
 
             <div class="gcard__row">
               <div style="flex:1; min-width:150px">
-                <label class="gcard__label" for="maxDuration">Максимум на клип</label>
+                
+          <div class="opt">
+            <label class="gcard__label" data-i18n="lbl_video_lang">Язык видео</label>
+            <select id="videoLang" name="language">
+              <option value="" data-i18n="opt_lang_auto">Авто</option>
+              <option value="en">English</option>
+              <option value="pl">Polski</option>
+              <option value="ru">Русский</option>
+              <option value="uk">Українська</option>
+            </select>
+            <p class="hint" data-i18n="hint_video_lang">Для Whisper</p>
+          </div>
+
+          <label class="gcard__label" for="maxDuration" data-i18n="lbl_max_dur">Максимум на клип</label>
                 <div class="lenbar" aria-hidden="true"><b id="lenFill"></b></div>
-                <p class="metric" id="lenMetric">45 c — влезает в Shorts</p>
+                <p class="metric" id="lenMetric" data-i18n="lbl_45c_shorts">45 c — влезает в Shorts</p>
               </div>
               <div class="stepper">
                 <button type="button" class="stepper__btn" data-step="-5" data-target="maxDuration"
-                        aria-label="Короче клип">&minus;</button>
+                        aria-label="Короче клип" data-i18n-aria="aria_shorter">&minus;</button>
                 <input type="number" id="maxDuration" value="45" min="5" max="180" step="5">
                 <button type="button" class="stepper__btn" data-step="5" data-target="maxDuration"
-                        aria-label="Длиннее клип">+</button>
+                        aria-label="Длиннее клип" data-i18n-aria="aria_longer">+</button>
               </div>
             </div>
 
-            <p class="metric metric--sum" id="totalMetric">Итого до 3 мин 45 с готового видео</p>
+            <p class="metric metric--sum" id="totalMetric" data-i18n="lbl_3m45s">Итого до 3 мин 45 с готового видео</p>
           </fieldset>
 
           <!-- ---- где искать ---- -->
           <fieldset class="gcard sketchy">
-            <legend class="vh">Где искать</legend>
-            <h3 class="gcard__t" aria-hidden="true">Где искать</h3>
+            <legend class="vh" data-i18n="hdr_where">Где искать</legend>
+            <h3 class="gcard__t" aria-hidden="true" data-i18n="hdr_where">Где искать</h3>
 
             <div class="strip" aria-hidden="true">
               <div class="strip__cut" id="stripStart"></div>
               <div class="strip__live"></div>
               <div class="strip__cut strip__cut--end" id="stripEnd"></div>
-              <span class="strip__tag strip__tag--a" id="stripTagA">5 мин</span>
+              <span class="strip__tag strip__tag--a" id="stripTagA" data-i18n="lbl_5min">5 мин</span>
               <span class="strip__tag strip__tag--b" id="stripTagB">0</span>
             </div>
 
             <div class="gcard__row">
               <div>
-                <label class="gcard__label" for="ignoreStart">Пропустить с начала, сек</label>
+                <label class="gcard__label" for="ignoreStart" data-i18n="lbl_ign_start">Пропустить с начала, сек</label>
                 <div class="stepper">
                   <button type="button" class="stepper__btn" data-step="-30" data-target="ignoreStart"
-                          aria-label="Пропустить меньше с начала">&minus;</button>
+                          aria-label="Пропустить меньше с начала" data-i18n-aria="aria_skip_less_start">&minus;</button>
                   <input type="number" id="ignoreStart" value="300" min="0" max="7200" step="30">
                   <button type="button" class="stepper__btn" data-step="30" data-target="ignoreStart"
-                          aria-label="Пропустить больше с начала">+</button>
+                          aria-label="Пропустить больше с начала" data-i18n-aria="aria_skip_more_start">+</button>
                 </div>
               </div>
               <div>
-                <label class="gcard__label" for="ignoreEnd">И с конца, сек</label>
+                <label class="gcard__label" for="ignoreEnd" data-i18n="lbl_ign_end">И с конца, сек</label>
                 <div class="stepper">
                   <button type="button" class="stepper__btn" data-step="-30" data-target="ignoreEnd"
-                          aria-label="Пропустить меньше с конца">&minus;</button>
+                          aria-label="Пропустить меньше с конца" data-i18n-aria="aria_skip_less_end">&minus;</button>
                   <input type="number" id="ignoreEnd" value="0" min="0" max="7200" step="30">
                   <button type="button" class="stepper__btn" data-step="30" data-target="ignoreEnd"
-                          aria-label="Пропустить больше с конца">+</button>
+                          aria-label="Пропустить больше с конца" data-i18n-aria="aria_skip_more_end">+</button>
                 </div>
               </div>
             </div>
 
             <div>
-              <label class="gcard__label" for="delay">Задержка чата</label>
+              <label class="gcard__label" for="delay" data-i18n="lbl_delay">Задержка чата</label>
               <div class="slider-wrap">
-                <span class="slider-bubble" id="delayBubble">15 с</span>
+                <span class="slider-bubble" id="delayBubble" data-i18n="lbl_15c">15 с</span>
                 <input type="range" class="slider" id="delay" value="15" min="0" max="60" step="1"
                        aria-describedby="delayHint">
                 <div class="scale" aria-hidden="true"><span>0</span><span>30</span><span>60</span></div>
               </div>
-              <p class="metric" id="delayHint">Чат смеётся уже после шутки — сдвигаем пик назад.</p>
+              <p class="metric" id="delayHint" data-i18n="hint_delay">Чат смеётся уже после шутки — сдвигаем пик назад.</p>
             </div>
           </fieldset>
         </div>
 
         <!-- ---- как будет выглядеть ---- -->
         <fieldset class="gcard sketchy">
-          <legend class="vh">Как это будет выглядеть</legend>
-          <h3 class="gcard__t" aria-hidden="true">Как это будет выглядеть</h3>
+          <legend class="vh" data-i18n="hdr_looks">Как это будет выглядеть</legend>
+          <h3 class="gcard__t" aria-hidden="true" data-i18n="hdr_looks">Как это будет выглядеть</h3>
 
-          <p class="gcard__label" id="vertLabel">Вертикальный формат 9:16</p>
+          <p class="gcard__label" id="vertLabel" data-i18n="lbl_format">Формат видео</p>
           <div class="opts" role="radiogroup" aria-labelledby="vertLabel">
             <label class="opt">
               <input type="radio" name="vertical" value="off" class="vh" checked>
@@ -1202,8 +1335,8 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
                   <circle cx="60" cy="32" r="9" fill="#f4f1ea"/>
                   <rect x="44" y="45" width="32" height="19" rx="6" fill="#3da9fc"/>
                 </svg>
-                <span class="opt__name">Как есть</span>
-                <span class="opt__hint">Оставить кадр стрима 16:9</span>
+                <span class="opt__name" data-i18n="opt_raw_n">Как есть</span>
+                <span class="opt__hint" data-i18n="opt_raw_h">16:9 — кадр стрима без изменений</span>
               </span>
             </label>
             <label class="opt">
@@ -1217,8 +1350,8 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
                   <circle cx="60" cy="30" r="8" fill="#f4f1ea"/>
                   <rect x="47" y="42" width="26" height="22" rx="6" fill="#3da9fc"/>
                 </svg>
-                <span class="opt__name">Размытые поля</span>
-                <span class="opt__hint">Кадр целиком, фон дорисован блюром</span>
+                <span class="opt__name" data-i18n="opt_blur_n">Размытые поля</span>
+                <span class="opt__hint" data-i18n="opt_blur_h">9:16 — кадр целиком, фон дорисован блюром</span>
               </span>
             </label>
             <label class="opt">
@@ -1232,8 +1365,8 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
                   <path d="M38 15V9h7M82 15V9h-7M38 57v6h7M82 57v6h-7" stroke="#d8ff3e"
                         stroke-width="2.5" fill="none"/>
                 </svg>
-                <span class="opt__name">Обрезка по центру</span>
-                <span class="opt__hint">Режем края, картинка крупнее</span>
+                <span class="opt__name" data-i18n="opt_crop_n">Обрезка по центру</span>
+                <span class="opt__hint" data-i18n="opt_crop_h">9:16 — режем края, картинка крупнее</span>
               </span>
             </label>
             <label class="opt">
@@ -1248,99 +1381,114 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
                         stroke-width="2" stroke-dasharray="4 3"/>
                   <path d="M96 18l2.2 5.3 5.3 2.2-5.3 2.2L96 33l-2.2-5.3-5.3-2.2 5.3-2.2z" fill="#ff5fc4"/>
                 </svg>
-                <span class="opt__name">Автоматически</span>
-                <span class="opt__hint">Кадр едет за тем, что в центре событий</span>
+                <span class="opt__name" data-i18n="opt_auto_n">Автоматически</span>
+                <span class="opt__hint" data-i18n="opt_auto_h">9:16 — кадр едет за тем, что в центре событий</span>
               </span>
             </label>
           </div>
 
-          <div class="substyles" id="substyles" style="margin-top:var(--s6)">
-            <p class="gcard__label" id="subLabel">Стиль субтитров</p>
+          <!-- Сначала решение "нужны ли субтитры в кадре", и только потом выбор
+               их вида: обратный порядок заставлял выбирать оформление до того,
+               как выяснится, что оно ни на что не влияет. -->
+          <div class="subs-lead">
+            <label class="tgl">
+              <input type="checkbox" id="burnSubs" class="vh">
+              <span class="tgl__sw" aria-hidden="true"></span>
+              <span class="tgl__txt"><span data-i18n="tgl_burn_n">Вшить субтитры в видео</span>
+                <small data-i18n="tgl_burn_h">Текст запекается в картинку — видно без звука</small></span>
+            </label>
+            <p class="subs-warn hidden" id="subsWarn" role="status"></p>
+          </div>
+
+          <div class="substyles" id="substyles">
+            <p class="gcard__label" id="subLabel" data-i18n="lbl_sub_style">Стиль субтитров</p>
             <div class="opts" role="radiogroup" aria-labelledby="subLabel">
               <label class="opt">
                 <input type="radio" name="subtitleStyle" value="tiktok_classic" class="vh" checked>
                 <span class="opt__box sketchy">
-                  <span class="subprev subprev--classic"><i></i><span>и тут он <em>промахнулся</em></span></span>
-                  <span class="opt__name">Классический</span>
-                  <span class="opt__hint">Белый текст, жёлтое ударное слово</span>
+                  <span class="subprev subprev--classic" aria-hidden="true"><i></i><span class="subprev__line" data-prev="tiktok_classic"></span></span>
+                  <span class="opt__name" data-i18n="opt_sub1_n">Классический</span>
+                  <span class="opt__hint" data-i18n="opt_sub1_h">Белый текст, жёлтое ударное слово</span>
                 </span>
               </label>
               <label class="opt">
                 <input type="radio" name="subtitleStyle" value="minimal_pop" class="vh">
                 <span class="opt__box sketchy">
-                  <span class="subprev subprev--pop"><i></i><span>ЧТО?!</span></span>
-                  <span class="opt__name">Крупный</span>
-                  <span class="opt__hint">По одному слову, крупно по центру</span>
+                  <span class="subprev subprev--pop" aria-hidden="true"><i></i><span class="subprev__line" data-prev="minimal_pop"></span></span>
+                  <span class="opt__name" data-i18n="opt_sub2_n">Крупный</span>
+                  <span class="opt__hint" data-i18n="opt_sub2_h">По одному слову, крупно по центру</span>
                 </span>
               </label>
               <label class="opt">
                 <input type="radio" name="subtitleStyle" value="neon_drop" class="vh">
                 <span class="opt__box sketchy">
-                  <span class="subprev subprev--neon"><i></i><span>ЛУЧШИЙ МОМЕНТ</span></span>
-                  <span class="opt__name">Неон</span>
-                  <span class="opt__hint">Свечение, заметно в ленте</span>
+                  <span class="subprev subprev--neon" aria-hidden="true"><i></i><span class="subprev__line" data-prev="neon_drop"></span></span>
+                  <span class="opt__name" data-i18n="opt_sub3_n">Неон</span>
+                  <span class="opt__hint" data-i18n="opt_sub3_h">Свечение, заметно в ленте</span>
                 </span>
               </label>
             </div>
-            <p class="metric" id="subNote">Включите «вшить субтитры», чтобы стиль попал в видео.</p>
+            <p class="metric" id="subNote" data-i18n="note_sub">Стиль применится, только если включить вшивание.</p>
           </div>
-
-          <p class="subs-warn hidden" id="subsWarn" role="status"></p>
 
           <div class="toggles">
             <label class="tgl">
-              <input type="checkbox" id="burnSubs" class="vh">
-              <span class="tgl__sw" aria-hidden="true"></span>
-              <span class="tgl__txt">Вшить субтитры в видео
-                <small>Текст запекается в картинку — видно без звука</small></span>
-            </label>
-            <label class="tgl">
               <input type="checkbox" id="useAsr" class="vh" checked>
               <span class="tgl__sw" aria-hidden="true"></span>
-              <span class="tgl__txt">Распознавать речь
-                <small>Даёт .srt, названия по реплике и рез по фразам</small></span>
+              <span class="tgl__txt"><span data-i18n="tgl_asr_n">Распознавать речь</span>
+                <small data-i18n="tgl_asr_h">Даёт файл субтитров, названия по реплике и рез по фразам</small></span>
             </label>
             <label class="tgl">
               <input type="checkbox" id="refine" class="vh" checked>
               <span class="tgl__sw" aria-hidden="true"></span>
-              <span class="tgl__txt">Уточнять лучшие моменты
-                <small>Второй проход с шагом 5 секунд — точнее пик</small></span>
+              <span class="tgl__txt"><span data-i18n="tgl_refine_n">Уточнять лучшие моменты</span>
+                <small data-i18n="tgl_refine_h">Второй проход с шагом 5 секунд — точнее пик</small></span>
             </label>
           </div>
         </fieldset>
       </div>
 
       <div class="run-actions">
-        <button class="btn" id="startBtn" onclick="startJob()">Запустить</button>
-        <span class="muted">Первый скан длинного VOD — около минуты, повтор из кэша — секунды.</span>
+        <button class="btn" id="startBtn" onclick="startJob()" data-i18n="btn_start">Запустить</button>
+        <span class="muted" data-i18n="note_start">Первый скан длинного VOD — около минуты, повтор из кэша — секунды.</span>
       </div>
     </div>
 
     <!-- ---------- STATUS ---------- -->
     <div class="panel hidden" id="status-section" aria-live="polite">
       <div class="panel__head">
-        <span class="panel__title">Статус</span>
+        <span class="panel__title" data-i18n="panel_status">Статус</span>
+        <button id="cancelBtn" class="btn btn--sm btn--ghost" onclick="cancelCurrentJob()" style="display: none; margin-left: auto; color: #ff4d2e; border: 1px solid #ff4d2e; padding: 2px 10px; border-radius: 4px; cursor: pointer;" data-i18n="btn_cancel">Остановить</button>
       </div>
 
       <div class="stage-row">
-        <span class="stage-name" id="stageName">—</span>
+        <span class="stage-name" id="stageName">
+          <svg class="stage-x" width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true">
+            <path d="M4.5 4C10 9.5 16 15.5 21.5 21.5" stroke="#ff4d2e" stroke-width="2.6"
+                  stroke-linecap="round"/>
+            <path d="M21.5 4.5C16 10 10 16 4 21.5" stroke="#ff4d2e" stroke-width="2.6"
+                  stroke-linecap="round"/>
+          </svg>
+          <span id="stageText">—</span>
+        </span>
         <span class="stage-pct" id="stagePct">0%</span>
       </div>
       <div class="bar"><div id="barFill"></div></div>
+      <p class="stage-detail hidden" id="stageDetail"></p>
 
       <ul class="steps" id="steps">
-        <li data-stage="resolving">Информация о стриме</li>
-        <li data-stage="scanning">Сканирование чата</li>
-        <li data-stage="scoring">Анализ активности</li>
-        <li data-stage="refining">Уточнение</li>
-        <li data-stage="cutting">Нарезка</li>
-        <li data-stage="done">Готово</li>
+        <li data-stage="resolving" data-i18n="step_info">Информация о стриме</li>
+        <li data-stage="scanning" data-i18n="step_scan">Сканирование чата</li>
+        <li data-stage="scoring" data-i18n="step_score">Анализ активности</li>
+        <li data-stage="refining" data-i18n="step_refine">Уточнение</li>
+        <li data-stage="cutting" data-i18n="step_cut">Нарезка</li>
+        <li data-stage="done" data-i18n="step_done">Готово</li>
       </ul>
 
       <div class="stats" id="stats"></div>
 
       <details>
-        <summary>Подробный журнал</summary>
+        <summary data-i18n="summary_log">Подробный журнал</summary>
         <pre id="log"></pre>
       </details>
     </div>
@@ -1348,13 +1496,13 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
     <!-- ---------- MOMENTS ---------- -->
     <div class="panel hidden" id="moments-section">
       <div class="panel__head">
-        <span class="panel__title">Найденные моменты</span>
-        <span class="chip">z — сила всплеска</span>
+        <span class="panel__title" data-i18n="panel_moments">Найденные моменты</span>
+        <span class="chip" data-i18n="chip_z">z — сила всплеска</span>
       </div>
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>#</th><th>Время</th><th>Сила всплеска</th><th>Длина реакции</th></tr>
+            <tr><th>#</th><th data-i18n="th_time">Время</th><th data-i18n="th_strength">Сила всплеска</th><th data-i18n="th_len">Длина реакции</th></tr>
           </thead>
           <tbody id="momentsBody"></tbody>
         </table>
@@ -1364,7 +1512,7 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
     <!-- ---------- RESULTS ---------- -->
     <div class="panel hidden" id="clips-section">
       <div class="panel__head">
-        <span class="panel__title">Готовые клипы</span>
+        <span class="panel__title" data-i18n="panel_clips">Готовые клипы</span>
       </div>
       <div class="clips" id="clipsList"></div>
     </div>
@@ -1372,10 +1520,10 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
     <!-- ---------- PLOT ---------- -->
     <div class="panel hidden" id="plot-section">
       <div class="panel__head">
-        <span class="panel__title">График вовлечённости</span>
-        <span class="chip">почему выбраны эти моменты</span>
+        <span class="panel__title" data-i18n="panel_plot">График вовлечённости</span>
+        <span class="chip" data-i18n="chip_why">почему выбраны эти моменты</span>
       </div>
-      <img id="plotImg" alt="График активности чата по всему стриму">
+      <img id="plotImg" alt="График активности чата по всему стриму" data-i18n-alt="alt_plot">
     </div>
   </div>
 </section>
@@ -1384,7 +1532,7 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
 
 <footer class="footer">
   <div class="shell footer__in">
-    <p>Peakclip — Phase 0. Python, ffmpeg и yt-dlp, всё локально.</p>
+    <p data-i18n="footer_txt">Peakclip — Phase 0. Python, ffmpeg и yt-dlp, всё локально.</p>
     <p><a href="https://github.com/AlexandrGarkaviy/Peakclip" target="_blank" rel="noopener">GitHub</a> · MIT</p>
   </div>
 </footer>
@@ -1397,6 +1545,8 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
 <script>
 const STAGE_ORDER = ['resolving','scanning','scoring','refining','moments','cutting','done'];
 let poller = null;
+let pollFails = 0;       // подряд идущие неудачные опросы, см. pollJob
+let lastLiveStage = null; // последний непровальный этап, для подсветки места сбоя
 let LAST_BURN = false;   // что просили в последнем запуске, для проверки результата
 
 function $(id) { return document.getElementById(id); }
@@ -1447,9 +1597,9 @@ function clampField(el) {
   el.value = Math.min(max, Math.max(min, Math.round(+el.value || 0)));
 }
 function humanSeconds(s) {
-  if (s < 60) return s + ' с';
+  if (s < 60) return s + ' ' + translations[localStorage.getItem('ui_lang') || 'ru']['js_sec'];
   const m = Math.floor(s / 60), r = s % 60;
-  return r ? `${m} мин ${r} с` : `${m} мин`;
+  return r ? `${m} ${translations[localStorage.getItem('ui_lang') || 'ru']['js_min']} ${r} ${translations[localStorage.getItem('ui_lang') || 'ru']['js_sec']}` : `${m} ${translations[localStorage.getItem('ui_lang') || 'ru']['js_min']}`;
 }
 
 function renderStudio() {
@@ -1459,8 +1609,8 @@ function renderStudio() {
   const len = +$('maxDuration').value || 0;
   $('lenFill').style.width = Math.min(100, (len / 180) * 100) + '%';
   $('lenMetric').textContent = len <= 60
-    ? `${humanSeconds(len)} — влезает в Shorts и Reels`
-    : `${humanSeconds(len)} — длиннее ленты, ближе к YouTube`;
+    ? `${humanSeconds(len)}${translations[localStorage.getItem('ui_lang') || 'ru']['js_len_shorts']}`
+    : `${humanSeconds(len)}${translations[localStorage.getItem('ui_lang') || 'ru']['js_len_youtube']}`;
 
   // Лента показывает пропорции: сколько стрима вообще не смотрим.
   const st = +$('ignoreStart').value || 0, en = +$('ignoreEnd').value || 0, ref = 7200;
@@ -1469,14 +1619,14 @@ function renderStudio() {
   $('stripStart').classList.toggle('is-zero', !st);
   $('stripEnd').classList.toggle('is-zero', !en);
   $('stripEnd').style.width = cut(en);
-  $('stripTagA').textContent = st ? humanSeconds(st) : 'с начала';
-  $('stripTagB').textContent = en ? humanSeconds(en) : 'до конца';
+  $('stripTagA').textContent = st ? humanSeconds(st) : translations[localStorage.getItem('ui_lang') || 'ru']['js_strip_start'];
+  $('stripTagB').textContent = en ? humanSeconds(en) : translations[localStorage.getItem('ui_lang') || 'ru']['js_strip_end'];
   $('stripTagA').classList.toggle('is-zero', !st);
   $('stripTagB').classList.toggle('is-zero', !en);
-  $('totalMetric').textContent = `Итого до ${humanSeconds(n * len)} готового видео`;
+  $('totalMetric').textContent = `${translations[localStorage.getItem('ui_lang') || 'ru']['js_total_up_to']}${humanSeconds(n * len)}${translations[localStorage.getItem('ui_lang') || 'ru']['js_ready_video']}`;
 
   const d = +$('delay').value || 0;
-  $('delayBubble').textContent = d + ' с';
+  $('delayBubble').textContent = d + ' ' + translations[localStorage.getItem('ui_lang') || 'ru']['js_sec'];
   $('delayBubble').style.left = `calc(${(d / 60) * 100}% + ${13 - (d / 60) * 26}px)`;
 
   // Стиль субтитров влияет на картинку только при вшивании — говорим об этом
@@ -1484,8 +1634,9 @@ function renderStudio() {
   const burn = $('burnSubs').checked;
   $('substyles').classList.toggle('is-off', !burn);
   $('subNote').textContent = burn
-    ? 'Этот стиль запечётся прямо в картинку.'
-    : 'Субтитры пока не вшиваются — стиль ляжет только в .srt рядом с клипом.';
+    ? translations[localStorage.getItem('ui_lang') || 'ru']['js_note_sub_burn']
+    : 'Стиль применится, только если включить вшивание выше. Сейчас субтитры ' +
+      'сохранятся файлом .ass рядом с клипом.';
 
   document.querySelectorAll('.preset').forEach(btn => {
     const p = PRESETS[btn.dataset.preset];
@@ -1538,22 +1689,106 @@ function lockSubtitles() {
   ['burnSubs', 'useAsr'].forEach(id => { $(id).checked = false; $(id).disabled = true; });
   document.querySelectorAll('input[name=subtitleStyle]').forEach(el => { el.disabled = true; });
   noteSubs('Распознавание речи не установлено в этой сборке, поэтому субтитров не будет ни ' +
-           'файлом, ни в кадре.<br>Docker: <code>docker compose build --build-arg WITH_ASR=true</code>, ' +
-           'затем <code>docker compose up -d</code>.<br>Локально: <code>py -m pip install faster-whisper</code>.');
+           'файлом, ни в кадре.<br>Docker: пересоберите образ через <code>docker compose up --build</code>.<br>' +
+           'Локально: <code>py -m pip install faster-whisper</code>.');
   renderStudio();
 }
 
 ['burnSubs', 'useAsr', 'refine'].forEach(id => $(id).addEventListener('change', () => {
   if (id === 'burnSubs' && $('burnSubs').checked && !$('useAsr').checked) {
     $('useAsr').checked = true;
-    noteSubs('Заодно включил «Распознавать речь»: текст субтитров берётся оттуда.');
+    noteSubs(translations[localStorage.getItem('ui_lang') || 'ru']['js_note_asr_on']);
   }
   if (id === 'useAsr' && !$('useAsr').checked && $('burnSubs').checked) {
     $('burnSubs').checked = false;
-    noteSubs('Выключил «Вшить субтитры»: без распознавания речи их не из чего собрать.');
+    noteSubs(translations[localStorage.getItem('ui_lang') || 'ru']['js_note_asr_off']);
   }
   renderStudio();
 }));
+/* ---------------- Живое превью субтитров ----------------
+   Одна и та же фраза бежит по всем трём карточкам, каждая — своей механикой,
+   ровно как её собрал бы subtitles.py: окно по MaxWords, активное слово в
+   HighlightColour. Смысл движения ровно один: показать, что получится в
+   кадре, до того как человек потратит десять минут на прогон.
+   Крутится только пока карточки на экране и вкладка активна. */
+Object.defineProperty(window, 'SUB_DEMO_WORDS', {
+  get: function() {
+    return (translations[localStorage.getItem('ui_lang') || 'ru']['js_demo_words'] || 'нет ты видел что он сделал').split(' ');
+  }
+});
+const SUB_DEMO_STEP = 420;      // мс на слово, примерно темп живой речи
+const SUB_DEMO_HOLD = 2;        // шаги паузы между повторами: фраза догорает
+const SUB_MAX_WORDS = { tiktok_classic: 3, minimal_pop: 1, neon_drop: 3 };
+
+const subDemo = {
+  lines: [...document.querySelectorAll('.subprev__line')],
+  timer: null,
+  step: 0,
+};
+
+function renderSubDemo(step) {
+  const total = SUB_DEMO_WORDS.length;
+  subDemo.lines.forEach(line => {
+    const size = SUB_MAX_WORDS[line.dataset.prev] || 3;
+    if (step >= total) {
+      // Пауза перед повтором. Не гасим карточку в ноль: пустой прямоугольник
+      // на полторы секунды читается как сломанный, а не как конец фразы.
+      line.classList.add('is-idle');
+      [...line.children].forEach(el => el.classList.remove('is-hot'));
+      return;
+    }
+    line.classList.remove('is-idle');
+    const chunk = Math.floor(step / size) * size;
+
+    // Слова пересобираются только при смене окна. Если дёргать innerHTML на
+    // каждом шаге, css-переходы не успевают примениться к новым узлам и
+    // подсветка скачет вместо того, чтобы перетекать.
+    if (line.dataset.chunk !== String(chunk)) {
+      line.dataset.chunk = String(chunk);
+      line.innerHTML = SUB_DEMO_WORDS.slice(chunk, chunk + size)
+        .map(w => `<span class="subprev__w">${w}</span>`).join('');
+      line.classList.remove('is-fresh');
+      void line.offsetWidth;                   // рестарт анимации появления
+      line.classList.add('is-fresh');
+    }
+    [...line.children].forEach((el, i) => el.classList.toggle('is-hot', chunk + i === step));
+  });
+}
+
+function startSubDemo() {
+  if (subDemo.timer || !subDemo.lines.length) return;
+  subDemo.timer = setInterval(() => {
+    subDemo.step = (subDemo.step + 1) % (SUB_DEMO_WORDS.length + SUB_DEMO_HOLD);
+    renderSubDemo(subDemo.step);
+  }, SUB_DEMO_STEP);
+}
+
+function stopSubDemo() {
+  clearInterval(subDemo.timer);
+  subDemo.timer = null;
+}
+
+if (subDemo.lines.length) {
+  if (REDUCED) {
+    // Просили не двигать — показываем один осмысленный кадр вместо цикла.
+    renderSubDemo(4);
+  } else {
+    renderSubDemo(0);
+    const holder = $('substyles');
+    if ('IntersectionObserver' in window) {
+      new IntersectionObserver(entries => {
+        entries.forEach(e => (e.isIntersecting ? startSubDemo() : stopSubDemo()));
+      }, { threshold: 0.25 }).observe(holder);
+    } else {
+      startSubDemo();
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) stopSubDemo();
+      else if (holder.getBoundingClientRect().top < window.innerHeight) startSubDemo();
+    });
+  }
+}
+
 document.querySelectorAll('.preset')
   .forEach(b => b.addEventListener('click', () => applyPreset(b.dataset.preset)));
 
@@ -1622,7 +1857,7 @@ renderStudio();
 async function startJob() {
   const url = $('url').value.trim();
   if (!url) {
-    showBanner('Вставь ссылку на VOD — без неё запускать нечего.');
+    showBanner(translations[localStorage.getItem('ui_lang') || 'ru']['err_no_url']);
     $('url').focus();
     return;
   }
@@ -1651,7 +1886,8 @@ async function startJob() {
   $('momentsBody').innerHTML = '';
   $('clipsList').innerHTML = '';
   $('log').textContent = '';
-  $('stageName').textContent = 'Запускаю…';
+  $('stageText').textContent = translations[localStorage.getItem('ui_lang') || 'ru']['status_running'];
+  clearStatusFailure();
   $('status-section').scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'start' });
 
   const res = await fetch('/api/jobs', {
@@ -1662,9 +1898,16 @@ async function startJob() {
   const data = await res.json();
 
   if (!res.ok) {
-    showBanner(data.detail || 'Ошибка запуска');
+    showBanner(data.detail || translations[localStorage.getItem('ui_lang') || 'ru']['err_start']);
     $('startBtn').disabled = false;
     return;
+  }
+
+  const cBtn = $('cancelBtn');
+  if (cBtn) {
+    cBtn.style.display = 'inline-block';
+    cBtn.disabled = false;
+    cBtn.textContent = translations[localStorage.getItem('ui_lang') || 'ru']['btn_cancel'] || 'Остановить';
   }
 
   poller = setInterval(() => pollJob(data.job_id), 1200);
@@ -1674,26 +1917,33 @@ function renderStats(p) {
   const cells = [];
   if (p.vod && p.vod.duration) {
     const min = Math.round(p.vod.duration / 60);
-    cells.push(['Длительность стрима', min + ' мин']);
+    cells.push([translations[localStorage.getItem('ui_lang') || 'ru']['js_stream_dur'], min + ' ' + translations[localStorage.getItem('ui_lang') || 'ru']['js_min']]);
   }
   if (p.scan) {
-    cells.push([p.scan.phase === 'refine' ? 'Уточнено выборок' : 'Просканировано выборок',
+    cells.push([p.scan.phase === 'refine' ? translations[localStorage.getItem('ui_lang') || 'ru']['js_refined'] : translations[localStorage.getItem('ui_lang') || 'ru']['js_scanned'],
                 p.scan.done + ' / ' + p.scan.total]);
-    cells.push(['Сообщений собрано', p.scan.messages.toLocaleString('ru')]);
+    cells.push([translations[localStorage.getItem('ui_lang') || 'ru']['js_msgs'], p.scan.messages.toLocaleString(localStorage.getItem('ui_lang') || 'ru')]);
   }
   if (p.coverage !== null && p.coverage !== undefined) {
-    cells.push(['Покрытие стрима', p.coverage + '%']);
+    cells.push([translations[localStorage.getItem('ui_lang') || 'ru']['js_coverage'], p.coverage + '%']);
   }
   // Per-clip detail is only meaningful while cutting is actually happening.
   if (p.cutting && p.stage !== 'done') {
-    cells.push(['Клип', p.cutting.current + ' / ' + p.cutting.total]);
-    if (p.cutting.step) cells.push(['Этап', p.cutting.step]);
+    cells.push([translations[localStorage.getItem('ui_lang') || 'ru']['js_clip'], p.cutting.current + ' / ' + p.cutting.total]);
+    if (p.cutting.step) cells.push([translations[localStorage.getItem('ui_lang') || 'ru']['js_step'], p.cutting.step]);
   }
   $('stats').innerHTML = cells.map(([k, v]) =>
     `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
 }
 
 function renderSteps(stage) {
+  // На ошибке сервер выставляет стадию "error", которой нет в списке шагов —
+  // без этого все чипы разом гасли и терялось единственное место, где видно,
+  // на чём именно всё встало. Держим последний настоящий этап и подсвечиваем
+  // его: под .is-failed он красный.
+  if (stage === 'error') stage = lastLiveStage;
+  else if (stage) lastLiveStage = stage;
+
   const currentIdx = STAGE_ORDER.indexOf(stage === 'moments' ? 'refining' : stage);
   document.querySelectorAll('#steps li').forEach(li => {
     const idx = STAGE_ORDER.indexOf(li.dataset.stage);
@@ -1727,7 +1977,7 @@ function renderClips(clips) {
     // first frame instead of a black rectangle.
     const poster = src + '#t=0.1';
     const subs = c.subtitle_url
-      ? `<a href="${encodeURI(c.subtitle_url)}" download>Субтитры</a>` : '';
+      ? `<a href="${encodeURI(c.subtitle_url)}" download>"+translations[localStorage.getItem('ui_lang') || 'ru']['js_dl_subs']+"</a>` : '';
     // The 9:16 twin is a separate file, so it gets its own player rather than
     // replacing the horizontal one — both are deliverables.
     const vertSrc = c.vertical_url ? encodeURI(c.vertical_url) : '';
@@ -1736,7 +1986,7 @@ function renderClips(clips) {
         <video controls preload="metadata" src="${vertSrc}#t=0.1"></video>
         <div class="clip-sub">
           <span>9:16${c.vertical_mode ? ' · ' + esc(c.vertical_mode) : ''}</span>
-          <a href="${vertSrc}" download>Скачать 9:16</a>
+          <a href="${vertSrc}" download>"+translations[localStorage.getItem('ui_lang') || 'ru']['js_dl_916']+"</a>
         </div>
       </div>` : '';
     return `<div class="clip">
@@ -1744,8 +1994,8 @@ function renderClips(clips) {
       <div class="clip-meta">
         <div class="clip-title">${i + 1}. ${esc(c.title || c.clip)}</div>
         <div class="clip-sub">
-          <span>${c.duration_s} с</span>
-          <a href="${src}" download>Скачать</a>
+          <span>${c.duration_s} "+translations[localStorage.getItem('ui_lang') || 'ru']['js_sec']+"</span>
+          <a href="${src}" download>"+translations[localStorage.getItem('ui_lang') || 'ru']['js_dl_169']+"</a>
           ${subs}
         </div>
       </div>
@@ -1760,11 +2010,69 @@ function renderPlot(url) {
   $('plotImg').src = encodeURI(url);
 }
 
+/* Опрос обязан пережить смерть сервера. Раньше упавший fetch оставлял
+   необработанный промис, интервал продолжал тикать, а статус так и стоял на
+   последнем проценте — со стороны неотличимо от идущей работы. */
+function failStatus(title, detail) {
+  show('status-section');
+  $('status-section').classList.add('is-failed');
+  $('stageText').textContent = title;
+  $('stagePct').textContent = '—';
+  if (detail) {
+    $('stageDetail').textContent = detail;
+    $('stageDetail').classList.remove('hidden');
+  } else {
+    $('stageDetail').classList.add('hidden');
+  }
+  if (poller) { clearInterval(poller); poller = null; }
+  $('startBtn').disabled = false;
+}
+
+function clearStatusFailure() {
+  $('status-section').classList.remove('is-failed');
+  $('stageDetail').classList.add('hidden');
+  pollFails = 0;
+}
+
+async function cancelCurrentJob() {
+  const btn = $('cancelBtn');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = translations[localStorage.getItem('ui_lang') || 'ru']['status_cancelling'] || 'Останавливаю...';
+  }
+  try {
+    await fetch('/api/jobs/cancel', { method: 'POST' });
+  } catch (e) {
+    console.error('Cancel request failed', e);
+  }
+}
+
 async function pollJob(jobId) {
-  const data = await (await fetch(`/api/jobs/${jobId}`)).json();
+  let data;
+  try {
+    const res = await fetch(`/api/jobs/${jobId}`);
+    if (res.status === 404) {
+      // Сервер жив, но этой задачи не помнит: его перезапустили посреди работы.
+      if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
+      failStatus(translations[localStorage.getItem('ui_lang') || 'ru']['err_title'], translations[localStorage.getItem('ui_lang') || 'ru']['err_restarted']);
+      return;
+    }
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    data = await res.json();
+    pollFails = 0;
+  } catch (e) {
+    // Одиночный сбой сети не повод пугать: ждём трёх подряд.
+    pollFails++;
+    if (pollFails >= 3) {
+      if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
+      failStatus(translations[localStorage.getItem('ui_lang') || 'ru']['err_title'], translations[localStorage.getItem('ui_lang') || 'ru']['err_offline']);
+    }
+    return;
+  }
+
   const p = data.progress || {};
 
-  $('stageName').textContent = p.label || '—';
+  $('stageText').textContent = p.label || '—';
   $('stagePct').textContent = (p.percent || 0) + '%';
   $('barFill').style.width = (p.percent || 0) + '%';
   renderSteps(p.stage);
@@ -1774,19 +2082,28 @@ async function pollJob(jobId) {
   $('log').textContent = data.log || '';
   $('log').scrollTop = $('log').scrollHeight;
 
+  if (data.status === 'cancelled') {
+    clearInterval(poller);
+    $('startBtn').disabled = false;
+    if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
+    failStatus(translations[localStorage.getItem('ui_lang') || 'ru']['status_cancelled'] || 'Отменено', translations[localStorage.getItem('ui_lang') || 'ru']['msg_cancelled'] || 'Задача отменена');
+    return;
+  }
+
   if (data.status === 'done' || data.status === 'error') {
     clearInterval(poller);
     $('startBtn').disabled = false;
+    if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
 
     if (data.status === 'error') {
-      showBanner('Ошибка: ' + data.error);
+      failStatus(translations[localStorage.getItem('ui_lang') || 'ru']['err_title'], translations[localStorage.getItem('ui_lang') || 'ru']['err_failed'] + (data.error || translations[localStorage.getItem('ui_lang') || 'ru']['err_unknown']));
       return;
     }
     renderPlot(data.plot_url);
 
     if (!data.clips.length) {
       show('clips-section');
-      $('clipsList').innerHTML = '<p class="muted">Подходящих моментов не найдено.</p>';
+      $('clipsList').innerHTML = '<p class="muted">' + translations[localStorage.getItem('ui_lang') || 'ru']['msg_no_moments'] + '</p>';
       return;
     }
     renderClips(data.clips);
@@ -1794,9 +2111,7 @@ async function pollJob(jobId) {
     // Пайплайн не падает, если распознавание ничего не дало — клипы просто
     // выходят без текста. Раньше это было видно только в журнале.
     if (LAST_BURN && data.clips.every(c => !c.subtitle_lines)) {
-      showBanner('Клипы готовы, но субтитров в них нет: распознавание речи не дало текста. ' +
-                 'Чаще всего faster-whisper не установлен в этой сборке — смотри примечание ' +
-                 'под переключателями.');
+      showBanner(translations[localStorage.getItem('ui_lang') || 'ru']['msg_no_subs']);
     }
   }
 }

@@ -24,6 +24,7 @@ _STAGE_RANGES = {
     "cutting": (58, 100),
     "done": (100, 100),
     "error": (0, 0),
+    "cancelled": (0, 0),
 }
 
 _STAGE_LABELS = {
@@ -36,7 +37,38 @@ _STAGE_LABELS = {
     "cutting": "Нарезаю клипы",
     "done": "Готово",
     "error": "Ошибка",
+    "cancelled": "Отменено",
 }
+
+_cancel_event = threading.Event()
+_active_proc = None
+
+
+def request_cancel():
+    """Signals all pipeline workers and active subprocesses to terminate."""
+    global _active_proc
+    _cancel_event.set()
+    with _lock:
+        if _active_proc is not None:
+            try:
+                _active_proc.terminate()
+            except Exception:
+                pass
+
+
+def is_cancelled():
+    return _cancel_event.is_set()
+
+
+def check_cancelled():
+    if _cancel_event.is_set():
+        raise InterruptedError("Job was cancelled by user")
+
+
+def set_active_process(proc):
+    global _active_proc
+    with _lock:
+        _active_proc = proc
 
 
 def _blank():
@@ -57,6 +89,7 @@ _state = _blank()
 
 def reset():
     global _state
+    _cancel_event.clear()
     with _lock:
         _state = _blank()
 

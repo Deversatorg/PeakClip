@@ -4,6 +4,9 @@ Everything here degrades gracefully: if faster-whisper isn't installed or the
 transcription fails, callers get an empty list and fall back to silence-based
 cutting. Nothing in the pipeline hard-depends on this module.
 """
+import argparse
+import csv
+import glob
 import os
 import re
 import subprocess
@@ -36,26 +39,78 @@ def _get_model(model_size="base", compute_type="int8"):
     return _model_cache[key]
 
 
-def _extract_audio(video_path, wav_path):
-    """16kHz mono wav — what Whisper wants, and fast to decode."""
-    cmd = [FFMPEG, "-y", "-i", video_path, "-vn", "-ac", "1", "-ar", "16000", wav_path]
+# --- Step 1: audio preprocessing before ASR -----------------------------------
+#
+# Presets, not raw ffmpeg strings on a call site: the whole point of Step 1 is
+# to A/B these against the bench, and a preset name is one thing to compare,
+# not a filter graph someone has to eyeball for differences.
+#
+# "raw" (None) is what the production pipeline still uses — nothing here is
+# wired into cutter.py yet. Preprocessing only stops being a guess once it is
+# measured against reviewed bench/asr/*.txt references (see bench() below);
+# until then it lives here as something to test, not something that's live.
+AUDIO_FILTER_PRESETS = {
+    # Cut sub-speech rumble (game bass, room hum) that carries no phonetic
+    # information, then even out loudness so quiet dialogue under a louder
+    # background isn't sitting near the VAD/decoder's noise floor.
+    "clean": "highpass=f=80,dynaudnorm",
+    # Adds spectral denoising ahead of normalization. Kept separate from
+    # "clean" on purpose: aggressive denoising is a known way to smear
+    # consonants and HURT recognition rather than help it, so it needs its
+    # own bench comparison rather than riding along with the safer levers.
+    "clean+denoise": "highpass=f=80,afftdn,dynaudnorm",
+}
+
+
+def build_audio_filter(preset):
+    """ffmpeg -af string for a named preprocessing preset, or None for "raw"
+    (no filter — today's production behaviour). Raises ValueError on a name
+    that isn't one of AUDIO_FILTER_PRESETS or "raw"/None.
+    """
+    if preset in (None, "raw"):
+        return None
+    if preset not in AUDIO_FILTER_PRESETS:
+        raise ValueError(f"Unknown audio filter preset: {preset!r} "
+                         f"(choices: raw, {', '.join(AUDIO_FILTER_PRESETS)})")
+    return AUDIO_FILTER_PRESETS[preset]
+
+
+def _extract_audio(video_path, wav_path, audio_filter=None):
+    """16kHz mono wav — what Whisper wants, and fast to decode.
+
+    `audio_filter` is an ffmpeg -af string (see build_audio_filter) applied
+    before Whisper ever sees the audio, e.g. loudness normalization or a
+    high-pass to strip non-speech rumble.
+    """
+    cmd = [FFMPEG, "-y", "-i", video_path, "-vn", "-ac", "1", "-ar", "16000"]
+    if audio_filter:
+        cmd += ["-af", audio_filter]
+    cmd.append(wav_path)
     subprocess.run(cmd, capture_output=True, check=True)
     return wav_path
 
 
-def get_speech_segments(video_path, model_size="base", language=None):
-    """Transcribe a buffer; return list of dicts with start, end, text, and words in buffer-relative seconds.
+def get_speech_segments(video_path, model_size="small", language=None, audio_filter=None):
+    """Transcribe a buffer. Returns (segments, detected_language).
 
-    Returns [] on any failure so the caller can fall back.
+    `segments` is a list of dicts with start, end, text, and words in
+    buffer-relative seconds. `detected_language` is what Whisper actually used
+    for this call — either `language` echoed back, or its own guess when
+    `language` was None. Callers doing several clips from the same VOD should
+    pin the first detected language and pass it in for the rest: language ID
+    on a lone 15-45s buffer full of game/music audio is unreliable, and only
+    the first call needs to take that risk.
+
+    Returns ([], None) on any failure so the caller can fall back.
     """
     if not is_available():
-        return []
+        return [], None
 
     wav_path = f"{os.path.splitext(video_path)[0]}_asr.wav"
     try:
-        _extract_audio(video_path, wav_path)
+        _extract_audio(video_path, wav_path, audio_filter)
         model = _get_model(model_size)
-        segments, _info = model.transcribe(
+        segments, info = model.transcribe(
             wav_path,
             language=language,
             vad_filter=True,           # skip non-speech, keeps timings tight
@@ -80,10 +135,10 @@ def get_speech_segments(video_path, model_size="base", language=None):
                 "text": s.text.strip(),
                 "words": word_list
             })
-        return segments_with_words
+        return segments_with_words, info.language
     except Exception as e:
         print(f"ASR unavailable for this clip ({e}); falling back to silence detection.")
-        return []
+        return [], None
     finally:
         if os.path.exists(wav_path):
             try:
@@ -196,3 +251,343 @@ def pick_title(segments, punchline_time, max_len=60):
         title = (cut or title[:max_len]).rstrip(" ,.-") + "..."
 
     return title[0].upper() + title[1:] if title else None
+
+
+# --- Step 0.5: accuracy bench ---------------------------------------------
+#
+# The ladder from the ASR-quality plan is unfalsifiable without this: every
+# later rung (audio preprocessing, VAD tuning, vocabulary biasing, a bigger
+# model) has to be judged against something, or "sounds better" is the only
+# available yardstick. This gives it a number.
+#
+# WER math is testable without a microphone (tests/test_asr_eval.py). Whether
+# a bench/asr/*.txt reference is actually what was said is NOT something this
+# code can verify — that needs a person listening to the clip. Files staged
+# as *.txt.draft (pre-filled from the model's own output, so there's less to
+# type) are skipped by bench() until a human reviews and renames them: an ASR
+# reference written by grading itself against itself would be circular.
+
+_PUNCT_RE = re.compile(r"[^\w\s]", re.UNICODE)
+_SPACE_RE = re.compile(r"\s+")
+
+
+def _normalize_for_wer(text):
+    """Lowercase, drop punctuation, collapse whitespace.
+
+    WER should reflect words actually gotten wrong, not formatting habits —
+    Whisper's own comma placement is not the thing being measured here.
+    """
+    text = _PUNCT_RE.sub(" ", text.lower())
+    return _SPACE_RE.sub(" ", text).strip()
+
+
+def word_error_rate(reference, hypothesis):
+    """Word-level WER between two strings, both normalized first.
+
+    Returns {wer, substitutions, deletions, insertions, ref_words, distance}.
+
+    wer is edit_distance / len(reference_words) — it can exceed 1.0, and that
+    is a real result, not a bug: a hallucinated sentence dropped over a silent
+    passage that had no reference speech at all must score as very bad, not
+    be clamped into a tidy 0-1 range.
+    """
+    ref = _normalize_for_wer(reference).split()
+    hyp = _normalize_for_wer(hypothesis).split()
+    n, m = len(ref), len(hyp)
+
+    # Classic Levenshtein over words instead of characters.
+    dp = [[0] * (m + 1) for _ in range(n + 1)]
+    for i in range(n + 1):
+        dp[i][0] = i
+    for j in range(m + 1):
+        dp[0][j] = j
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            if ref[i - 1] == hyp[j - 1]:
+                dp[i][j] = dp[i - 1][j - 1]
+            else:
+                dp[i][j] = 1 + min(dp[i - 1][j], dp[i][j - 1], dp[i - 1][j - 1])
+
+    # Backtrack once to split the single distance number into sub/del/ins —
+    # a bench report that only says "27% wrong" is much less actionable than
+    # one that says whether Whisper is inventing words or missing them.
+    i, j = n, m
+    subs = dels = ins = 0
+    while i > 0 or j > 0:
+        if i > 0 and j > 0 and ref[i - 1] == hyp[j - 1]:
+            i, j = i - 1, j - 1
+        elif i > 0 and j > 0 and dp[i][j] == dp[i - 1][j - 1] + 1:
+            subs += 1
+            i, j = i - 1, j - 1
+        elif i > 0 and dp[i][j] == dp[i - 1][j] + 1:
+            dels += 1
+            i -= 1
+        elif j > 0 and dp[i][j] == dp[i][j - 1] + 1:
+            ins += 1
+            j -= 1
+        else:
+            break  # dp/backtrack disagreement should be impossible; don't loop forever
+
+    distance = dp[n][m]
+    wer = (distance / n) if n else (1.0 if m else 0.0)
+    return {"wer": wer, "substitutions": subs, "deletions": dels,
+            "insertions": ins, "ref_words": n, "distance": distance}
+
+
+# --- Reference-free signals ----------------------------------------------
+#
+# WER needs a human-verified transcript — there's no way around that, it's
+# what "accuracy" means. But some failure modes are wrong regardless of what
+# was actually said, and catching those doesn't need anyone to have listened
+# to the clip first. Both were found for real on bench/asr/02_gaming_reaction:
+# "clean" produced a stray Chinese character, "raw" produced a stutter-loop.
+# These are a cheap first pass, not a replacement for the bench.
+
+# Cyrillic (Russian etc.) and Latin (brand names, English loanwords like
+# "PogChamp") are both expected in this project's transcripts. Anything
+# outside those scripts showing up in a transcript is essentially always a
+# hallucination artifact, not real content.
+_CYRILLIC_OR_LATIN = re.compile(r"[a-zA-Zа-яА-ЯёЁ]")
+_LETTER = re.compile(r"[^\W\d_]", re.UNICODE)
+
+
+def foreign_script_ratio(text):
+    """Share of letters that are in neither Cyrillic nor Latin script.
+
+    0.0 for clean text (including plain Latin loanwords); rises sharply the
+    moment the model outputs something like CJK, which no amount of "maybe
+    that's just an unusual but real word" can explain away.
+    """
+    letters = _LETTER.findall(text)
+    if not letters:
+        return 0.0
+    foreign = sum(1 for ch in letters if not _CYRILLIC_OR_LATIN.match(ch))
+    return foreign / len(letters)
+
+
+def repetition_ratio(text):
+    """How much of the text is the single most-repeated word.
+
+    Whisper's well-known stutter-loop failure ("Бля-ля-ля-ля! Бля-ля-ля-ля-
+    ля!") shows up as one token dominating the word count; ordinary speech
+    doesn't repeat any single word anywhere near that much.
+    """
+    words = _normalize_for_wer(text).split()
+    if not words:
+        return 0.0
+    counts = {}
+    for w in words:
+        counts[w] = counts.get(w, 0) + 1
+    return max(counts.values()) / len(words)
+
+
+def _avg_confidence(segments):
+    """Mean per-word probability Whisper itself reported, or None if no words.
+
+    A weak signal on its own — a model can be confidently wrong — but useful
+    alongside the two ratios above: a hallucinated run tends to also show
+    lower confidence, so agreement between the three is worth more than any
+    one of them read alone.
+    """
+    probs = [w["probability"] for s in segments for w in s.get("words", [])]
+    return sum(probs) / len(probs) if probs else None
+
+
+def compare_presets(clip_path, presets=("raw", "clean", "clean+denoise"),
+                    model_size="small", reference_model=None, language=None):
+    """Compare audio-preprocessing presets on ONE clip without a human reference.
+
+    This is not the bench. It cannot tell you true accuracy — that requires a
+    person who has listened to the clip (see bench() and bench/asr/README.md).
+    What it CAN do without anyone's ears:
+
+    - flag hallucination patterns that are wrong regardless of what was
+      actually said (foreign_script_ratio, repetition_ratio);
+    - report Whisper's own confidence in what it produced;
+    - if `reference_model` is given (e.g. "medium"), transcribe the RAW audio
+      once with that stronger model and score each preset's agreement with
+      it. This is a proxy, not ground truth: a bigger model is usually more
+      accurate, but it is still a model making its own mistakes, not a
+      verified transcript. Reported as `agreement_vs_<model>`, deliberately
+      not `wer`, so it can't be mistaken for the real thing.
+
+    Returns a list of per-preset result dicts (also printed as a table).
+    """
+    pseudo_ref = None
+    if reference_model:
+        ref_segments, _lang = get_speech_segments(clip_path, reference_model,
+                                                   language, audio_filter=None)
+        pseudo_ref = " ".join(s["text"] for s in ref_segments).strip()
+
+    rows = []
+    header = f"{'preset':<15} {'words':>6} {'conf':>6} {'foreign':>8} {'repeat':>7}"
+    if reference_model:
+        header += f"  vs_{reference_model}"
+    print(header)
+
+    for preset in presets:
+        af = build_audio_filter(preset)
+        segments, _lang = get_speech_segments(clip_path, model_size, language, af)
+        text = " ".join(s["text"] for s in segments).strip()
+        conf = _avg_confidence(segments)
+        row = {
+            "preset": preset,
+            "words": len(text.split()),
+            "confidence": round(conf, 3) if conf is not None else None,
+            "foreign_script_ratio": round(foreign_script_ratio(text), 3),
+            "repetition_ratio": round(repetition_ratio(text), 3),
+            "text": text,
+        }
+        line = (f"{preset:<15} {row['words']:>6} "
+               f"{conf if conf is not None else float('nan'):>6.2f} "
+               f"{row['foreign_script_ratio']:>8.2f} {row['repetition_ratio']:>7.2f}")
+        if reference_model:
+            agreement = word_error_rate(pseudo_ref, text)["wer"] if pseudo_ref else None
+            row[f"agreement_vs_{reference_model}"] = (
+                round(agreement, 3) if agreement is not None else None)
+            line += f"  {agreement:>8.2f}" if agreement is not None else "  n/a"
+        print(line)
+        print(f"  -> {text}")
+        rows.append(row)
+
+    return rows
+
+
+def _find_bench_pairs(bench_dir):
+    """(audio_path, ref_path, status) for every clip in a bench folder.
+
+    status is 'ready' for a plain .txt reference, 'draft' for .txt.draft
+    (needs a human before it counts), or 'missing' if neither exists yet.
+    """
+    pairs = []
+    audio_exts = (".mp4", ".wav", ".m4a", ".mkv", ".webm")
+    seen_stems = set()
+    for path in sorted(glob.glob(os.path.join(bench_dir, "*"))):
+        base, ext = os.path.splitext(path)
+        if ext.lower() not in audio_exts or base in seen_stems:
+            continue
+        seen_stems.add(base)
+        if os.path.exists(base + ".txt"):
+            pairs.append((path, base + ".txt", "ready"))
+        elif os.path.exists(base + ".txt.draft"):
+            pairs.append((path, base + ".txt.draft", "draft"))
+        else:
+            pairs.append((path, None, "missing"))
+    return pairs
+
+
+_BENCH_FIELDS = ["run_at", "clip", "wer", "substitutions", "deletions",
+                 "insertions", "ref_words", "model", "language", "audio_filter"]
+
+
+def bench(bench_dir, model_size="small", language=None, audio_filter=None):
+    """Score current ASR settings against a folder of reference clips.
+
+    Unlike analyzer.py's moments.csv (overwritten every run — one snapshot of
+    the latest state), results.csv here is APPENDED to: the entire point of
+    Step 1 is comparing presets against each other (raw vs clean vs
+    clean+denoise), which needs every run's numbers sitting side by side, not
+    just the most recent one overwriting the last.
+
+    Returns the aggregate WER for THIS run, or None if nothing scorable
+    was found.
+    """
+    from datetime import datetime, timezone
+
+    pairs = _find_bench_pairs(bench_dir)
+    if not pairs:
+        print(f"No audio files in {bench_dir} — nothing to score.")
+        return None
+
+    run_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    filter_label = audio_filter or "raw"
+    rows = []
+    for audio_path, ref_path, status in pairs:
+        name = os.path.basename(audio_path)
+        if status == "missing":
+            draft_path = os.path.splitext(audio_path)[0] + ".txt.draft"
+            segments, _lang = get_speech_segments(audio_path, model_size, language,
+                                                   audio_filter)
+            hyp = " ".join(s["text"] for s in segments).strip()
+            with open(draft_path, "w", encoding="utf-8") as f:
+                f.write(hyp + "\n")
+            print(f"  {name}: no reference yet -> wrote a draft to "
+                  f"{os.path.basename(draft_path)}. Listen to the clip, fix the "
+                  f"text, then rename it to .txt to include it in scoring.")
+            continue
+        if status == "draft":
+            print(f"  {name}: reference is still a .txt.draft -> skipped "
+                  f"(needs a human to review it before it counts)")
+            continue
+
+        reference = open(ref_path, encoding="utf-8").read().strip()
+        segments, _lang = get_speech_segments(audio_path, model_size, language,
+                                               audio_filter)
+        hypothesis = " ".join(s["text"] for s in segments).strip()
+        score = word_error_rate(reference, hypothesis)
+        rows.append({"run_at": run_at, "clip": name, "wer": round(score["wer"], 3),
+                     "substitutions": score["substitutions"],
+                     "deletions": score["deletions"],
+                     "insertions": score["insertions"],
+                     "ref_words": score["ref_words"],
+                     "model": model_size, "language": language or "auto",
+                     "audio_filter": filter_label})
+        print(f"  {name}: WER {score['wer']:.1%}  "
+              f"(sub {score['substitutions']}, del {score['deletions']}, "
+              f"ins {score['insertions']}, ref {score['ref_words']} words)")
+
+    if not rows:
+        print("\nNothing scored yet — every clip needs a reviewed .txt reference.")
+        return None
+
+    csv_path = os.path.join(bench_dir, "results.csv")
+    existing = []
+    if os.path.exists(csv_path):
+        with open(csv_path, encoding="utf-8-sig", newline="") as f:
+            existing = list(csv.DictReader(f))
+    with open(csv_path, "w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=_BENCH_FIELDS)
+        writer.writeheader()
+        writer.writerows(existing + rows)
+
+    aggregate = sum(r["wer"] * r["ref_words"] for r in rows) / sum(r["ref_words"] for r in rows)
+    print(f"\nAggregate WER: {aggregate:.1%} across {len(rows)} clip(s) "
+          f"[model={model_size}, language={language or 'auto'}, filter={filter_label}]")
+    print(f"Results appended to {csv_path}")
+    return aggregate
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(
+        description="Score current ASR settings against bench/asr/ reference clips"
+    )
+    parser.add_argument("bench_dir", nargs="?", default="bench/asr",
+                        help="Folder of <name>.<ext> + <name>.txt pairs (default: bench/asr)")
+    parser.add_argument("--asr-model", default="small",
+                        help="Whisper model size to score (default: small)")
+    parser.add_argument("--language", default=None,
+                        help="Force ASR language, e.g. 'ru' (default: auto-detect)")
+    parser.add_argument("--audio-filter", default="raw",
+                        choices=["raw", *AUDIO_FILTER_PRESETS],
+                        help="Preprocess audio before ASR (default: raw = "
+                             "today's production behaviour, no filter). "
+                             "Run once per preset to compare them in results.csv")
+    parser.add_argument("--compare",
+                        help="Compare all audio-filter presets on ONE clip "
+                             "without a human reference (hallucination "
+                             "signals + confidence). Ignores bench_dir")
+    parser.add_argument("--reference-model", default=None,
+                        help="With --compare: also score agreement against "
+                             "this (presumably stronger) model's raw-audio "
+                             "transcript, e.g. 'medium'. A proxy, not real WER")
+    args = parser.parse_args()
+
+    if not is_available():
+        raise SystemExit("faster-whisper not installed — install it with "
+                         "'py -m pip install faster-whisper' to run the bench.")
+
+    if args.compare:
+        compare_presets(args.compare, model_size=args.asr_model,
+                        reference_model=args.reference_model, language=args.language)
+    else:
+        bench(args.bench_dir, args.asr_model, args.language, args.audio_filter)

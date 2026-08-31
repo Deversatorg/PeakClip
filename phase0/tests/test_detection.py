@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 import analyzer as a
 import speech
-from cutter import parse_time, _normalize_moment
+from cutter import parse_time, _normalize_moment, _adopt_detected_language
 from utils import sanitize_filename
 
 failures = []
@@ -34,16 +34,34 @@ def check_true(name, condition, detail=""):
         failures.append(name)
 
 
-print("message_weight: real reactions still score")
-for text in ("ахахахаха", "KEKW KEKW KEKW", "ору немогу 😂😂", "ржу в голос лол", "OMEGALUL"):
+print("message_weight: real reactions still score (multilingual)")
+for text in (
+    # EN / Global
+    "ахахахаха", "KEKW KEKW KEKW", "ору немогу 😂😂", "ржу в голос лол", "OMEGALUL",
+    # ES
+    "jajajaja que bueno", "jajaja nooo 💀", "madre mia que golazo", "ostia puta",
+    # FR
+    "mdrrr c'est trop drole", "ptdrrr jpp", "ouah c'est dingue",
+    # DE
+    "hahaha wie geil", "rofl alter das ist krass", "heftig",
+    # PL
+    "ale beka xddd", "masakra co on zrobil", "kozak akcja",
+    # UK
+    "ахаха це смішно", "капець він дав", "нічого собі"
+):
     check_true(f"reaction {text!r} > 1.0", a.message_weight(text, 4) > 1.0,
                f"(got {a.message_weight(text, 4)})")
 
 print("message_weight: ordinary words must NOT count as reactions")
-# These were real false positives before word boundaries were added:
-# giant -> 'iant', молол -> 'лол', погоди -> 'ого'
-for text in ("giant robot", "молол зерно", "погоди немного", "обычный текст",
-             "a giant leap", "разговор о погоде"):
+# These were real false positives or potential collisions:
+# giant -> 'iant', молол -> 'лол', погоди -> 'ого', ja (DE yes) != jaja (ES laugh),
+# ah (generic) != ahahah, etc.
+for text in (
+    "giant robot", "молол зерно", "погоди немного", "обычный текст",
+    "a giant leap", "разговор о погоде",
+    "ja das ist gut", "ich gehe nach hause", "un beau voyage", "la maison bleue",
+    "es una casa grande", "jak sie masz dzisiaj"
+):
     check("plain %r == 1.0" % text, a.message_weight(text, 4), 1.0)
 
 print("message_weight: laughter outranks hype")
@@ -120,6 +138,17 @@ for ch in (",", ":", " ", "'"):
 check("keeps the .ass extension", os.path.splitext(safe)[1], ".ass")
 check("keeps .srt when that is what was written",
       os.path.splitext(cutter._safe_sub_name("a, b.srt"))[1], ".srt")
+
+print("language pinning: auto-detect once per run, not once per clip")
+# Whisper's language ID is unreliable on a lone 15-45s buffer full of
+# game/music audio — pin whatever the FIRST clip detects and reuse it, rather
+# than re-rolling that risk on every clip.
+check("first detection is adopted", _adopt_detected_language(None, "ru"), "ru")
+check("no detection this clip leaves it unset", _adopt_detected_language(None, None), None)
+check("already-pinned language is never overwritten",
+      _adopt_detected_language("ru", "en"), "ru")
+check("a user's explicit --language is never touched by later detections",
+      _adopt_detected_language("en", "ru"), "en")
 
 print("filename sanitising")
 check("strips illegal chars", sanitize_filename('  Ранкед!! *топ1*? <chill>  '), 'Ранкед!! топ1 chill')

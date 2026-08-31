@@ -13,7 +13,11 @@ import sys
 import threading
 from typing import Literal
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "src"))
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+SRC_DIR = os.path.join(BASE_DIR, "src")
+for _p in (BASE_DIR, SRC_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
@@ -53,6 +57,8 @@ class JobRequest(BaseModel):
     refine: bool = True
     vertical: Literal["off", "blur", "crop", "auto"] = "off"
     subtitle_style: Literal["tiktok_classic", "minimal_pop", "neon_drop"] = "tiktok_classic"
+    audio_filter: Literal["raw", "clean", "clean+denoise"] = "clean+denoise"
+    language: str | None = Field(None, description="ASR language override")
 
 
 class _LogCapture(io.TextIOBase):
@@ -89,6 +95,8 @@ def _run_job(req: JobRequest):
                 refine=req.refine,
                 vertical_mode=req.vertical,
                 subtitle_style=req.subtitle_style,
+                audio_filter=req.audio_filter,
+                language=req.language or None,
             )
         vod_folder = os.path.basename(result["output_dir"])
         for clip in result["clips"]:
@@ -107,6 +115,9 @@ def _run_job(req: JobRequest):
         plot = os.path.join(result["output_dir"], "engagement_plot.png")
         _job["plot_url"] = f"/files/{vod_folder}/engagement_plot.png" if os.path.exists(plot) else None
         _job["status"] = "done"
+    except InterruptedError:
+        _job["error"] = "Задача отменена пользователем"
+        _job["status"] = "cancelled"
     except Exception as e:
         progress.fail()
         _job["error"] = str(e)
@@ -118,6 +129,11 @@ def index():
     return FileResponse(os.path.join(os.path.dirname(__file__), "web", "index.html"))
 
 
+@app.get("/i18n.js")
+def get_i18n():
+    return FileResponse(os.path.join(os.path.dirname(__file__), "web", "i18n.js"))
+
+
 @app.get("/api/health")
 def health():
     # `asr` is reported separately from `ok`: the pipeline still runs without
@@ -127,6 +143,16 @@ def health():
     # subtitles" and get a clip with nothing on it.
     missing = missing_tools()
     return {"ok": not missing, "missing_tools": missing, "asr": speech.is_available()}
+
+
+@app.post("/api/jobs/cancel")
+def cancel_job():
+    if _job.get("status") == "running":
+        progress.request_cancel()
+        _job["status"] = "cancelled"
+        _job["error"] = "Задача отменена пользователем"
+        return {"ok": True, "status": "cancelled"}
+    return {"ok": False, "status": _job.get("status")}
 
 
 @app.post("/api/jobs")
@@ -181,4 +207,8 @@ PORT = int(os.environ.get("PEAKCLIP_PORT", "8420"))
 if __name__ == "__main__":
     import uvicorn
     print(f"Peakclip UI: http://localhost:{PORT}")
-    uvicorn.run(app, host="0.0.0.0", port=PORT)
+    reload_enabled = os.environ.get("PEAKCLIP_RELOAD", "true").lower() in ("1", "true", "yes")
+    if reload_enabled:
+        uvicorn.run("app:app", host="0.0.0.0", port=PORT, reload=True, reload_dirs=[BASE_DIR, SRC_DIR])
+    else:
+        uvicorn.run(app, host="0.0.0.0", port=PORT)
