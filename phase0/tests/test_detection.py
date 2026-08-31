@@ -34,16 +34,34 @@ def check_true(name, condition, detail=""):
         failures.append(name)
 
 
-print("message_weight: real reactions still score")
-for text in ("ахахахаха", "KEKW KEKW KEKW", "ору немогу 😂😂", "ржу в голос лол", "OMEGALUL"):
+print("message_weight: real reactions still score (multilingual)")
+for text in (
+    # EN / Global
+    "ахахахаха", "KEKW KEKW KEKW", "ору немогу 😂😂", "ржу в голос лол", "OMEGALUL",
+    # ES
+    "jajajaja que bueno", "jajaja nooo 💀", "madre mia que golazo", "ostia puta",
+    # FR
+    "mdrrr c'est trop drole", "ptdrrr jpp", "ouah c'est dingue",
+    # DE
+    "hahaha wie geil", "rofl alter das ist krass", "heftig",
+    # PL
+    "ale beka xddd", "masakra co on zrobil", "kozak akcja",
+    # UK
+    "ахаха це смішно", "капець він дав", "нічого собі"
+):
     check_true(f"reaction {text!r} > 1.0", a.message_weight(text, 4) > 1.0,
                f"(got {a.message_weight(text, 4)})")
 
 print("message_weight: ordinary words must NOT count as reactions")
-# These were real false positives before word boundaries were added:
-# giant -> 'iant', молол -> 'лол', погоди -> 'ого'
-for text in ("giant robot", "молол зерно", "погоди немного", "обычный текст",
-             "a giant leap", "разговор о погоде"):
+# These were real false positives or potential collisions:
+# giant -> 'iant', молол -> 'лол', погоди -> 'ого', ja (DE yes) != jaja (ES laugh),
+# ah (generic) != ahahah, etc.
+for text in (
+    "giant robot", "молол зерно", "погоди немного", "обычный текст",
+    "a giant leap", "разговор о погоде",
+    "ja das ist gut", "ich gehe nach hause", "un beau voyage", "la maison bleue",
+    "es una casa grande", "jak sie masz dzisiaj"
+):
     check("plain %r == 1.0" % text, a.message_weight(text, 4), 1.0)
 
 print("message_weight: laughter outranks hype")

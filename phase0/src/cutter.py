@@ -332,6 +332,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
     effective_language = language
 
     for i, moment in enumerate(timestamps):
+        progress.check_cancelled()
         m = _normalize_moment(moment)
         t = m['label']
         event_sec = m['event_sec']
@@ -364,13 +365,28 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
             "--ffmpeg-location", FFMPEG,
             "--download-sections", f"*{start_str}-{end_str}",
             "-f", "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+            "--concurrent-fragments", "4",
+            "--buffer-size", "16M",
+            "--retries", "3",
+            "--fragment-retries", "5",
+            "--no-warnings",
             "-o", buffer_file,
             url
         ]
 
         try:
-            subprocess.run(cmd_dl, check=True)
+            proc_dl = subprocess.Popen(cmd_dl)
+            progress.set_active_process(proc_dl)
+            try:
+                ret_dl = proc_dl.wait()
+                if ret_dl != 0:
+                    if progress.is_cancelled():
+                        raise InterruptedError("Cancelled by user")
+                    raise subprocess.CalledProcessError(ret_dl, cmd_dl)
+            finally:
+                progress.set_active_process(None)
 
+            progress.check_cancelled()
             progress.set_cut_step("ищу границы")
             # Adaptive silence threshold based on this clip's own loudness.
             mean_vol = get_mean_volume(buffer_file)

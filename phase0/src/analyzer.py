@@ -17,21 +17,44 @@ import progress
 from config import BASE_DIR
 from utils import get_output_dir, get_vod_info
 
-# --- Step 2: laughter / reaction lexicon --------------------------------------
-# High-value "funny" signals: laughter emotes & words (any language).
-# \b matters: without word boundaries these matched inside ordinary words —
-# "giant" scored as laughter, "молол" as "лол", "погоди" as "ого".
+# High-value "funny" signals: laughter emotes & words across supported languages
+# (EN, DE, ES, FR, PL, RU, UK).
+# \b and repeat minimums matter: single 'ja' is German for 'yes', 'ah' is generic.
+# Repeats like (?:ja){2,} or (?:ha){2,} correctly match laughter without false positives.
 _LAUGH_PATTERN = re.compile(
-    r'\b(?:kekw+|omegalul|lulw?|kekl|lmf?ao+|rofl|icant|pepelaugh|4head|xd+'
-    r'|(?:ах){2,}\w*|(?:ха){2,}\w*|(?:aha){2,}|(?:hah){2,}'
-    r'|ор+у|пха+ха*|ржу|ржак\w*|уга+р\w*|кек\w*|ло+л+|жиза|смешн\w*)\b',
+    r'\b(?:'
+    # Global / Twitch emotes
+    r'kekw+|omegalul|lulw?|kekl|lmf?ao+|rofl|rotfl|icant|pepelaugh|4head|xd+|xdd+'
+    # Latin laughter (EN/DE/FR/ES/PL)
+    r'|(?:ha){2,}\w*|(?:ah){2,}\w*|(?:ja){2,}\w*|(?:je){2,}\w*|(?:he){2,}\w*'
+    # French
+    r'|mdr+|ptdr+|xptdr+'
+    # Polish
+    r'|beka|smieszne'
+    # Cyrillic laughter (RU/UK)
+    r'|(?:ах){2,}\w*|(?:ха){2,}\w*|(?:гх){2,}\w*'
+    r'|ор+у|пха+ха*|ржу|ржак\w*|уга+р\w*|кек\w*|ло+л+|жиза|смешн\w*|смішн\w*'
+    r')\b',
     re.IGNORECASE,
 )
-_LAUGH_EMOJI = ('😂', '🤣', '💀', '☠', '😹')
+_LAUGH_EMOJI = ('😂', '🤣', '💀', '☠', '😹', '😭')
 
-# Lower-value "hype / surprise" signals: real, but not strictly *funny*.
+# Lower-value "hype / surprise" signals across languages.
 _HYPE_PATTERN = re.compile(
-    r'\b(?:pog+(?:ers|u)?|omg|wtf|о[гб]о+|ниче[сг]е\w*|ва+у|вот\s+это|пздц)\b',
+    r'\b(?:'
+    # EN / Global
+    r'pog+(?:ers|u)?|omg+|wtf+|wth+|letsgo+|sheesh+|holy\s+shit'
+    # ES
+    r'|ostia+|madre\s+mia|increible|lpm'
+    # FR
+    r'|ouah+|dingue|incroyable'
+    # DE
+    r'|krass+|wahnsinn|heftig|alter'
+    # PL
+    r'|masakra|kozak|niezle'
+    # RU / UK
+    r'|о[гб]о+|ниче[сг]е\w*|нічого\s+собі|ва+у|вот\s+это|капець|капєц|пздц'
+    r')\b',
     re.IGNORECASE,
 )
 
@@ -157,7 +180,7 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
     def worker(offset):
         # Checked inside the worker because cancelling a future does nothing
         # once the pool has already started running it.
-        if stop.is_set():
+        if stop.is_set() or progress.is_cancelled():
             return _SKIPPED
         return _fetch_page(video_id, offset)
 
@@ -165,6 +188,12 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
         futures = {pool.submit(worker, o): o for o in grid}
         try:
             for future in as_completed(futures):
+                if progress.is_cancelled():
+                    stop.set()
+                    for f in futures:
+                        f.cancel()
+                    raise InterruptedError("Chat scan cancelled by user")
+
                 offset = futures[future]
                 rows = future.result()
 

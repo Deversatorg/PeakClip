@@ -115,6 +115,9 @@ def _run_job(req: JobRequest):
         plot = os.path.join(result["output_dir"], "engagement_plot.png")
         _job["plot_url"] = f"/files/{vod_folder}/engagement_plot.png" if os.path.exists(plot) else None
         _job["status"] = "done"
+    except InterruptedError:
+        _job["error"] = "Задача отменена пользователем"
+        _job["status"] = "cancelled"
     except Exception as e:
         progress.fail()
         _job["error"] = str(e)
@@ -140,6 +143,16 @@ def health():
     # subtitles" and get a clip with nothing on it.
     missing = missing_tools()
     return {"ok": not missing, "missing_tools": missing, "asr": speech.is_available()}
+
+
+@app.post("/api/jobs/cancel")
+def cancel_job():
+    if _job.get("status") == "running":
+        progress.request_cancel()
+        _job["status"] = "cancelled"
+        _job["error"] = "Задача отменена пользователем"
+        return {"ok": True, "status": "cancelled"}
+    return {"ok": False, "status": _job.get("status")}
 
 
 @app.post("/api/jobs")

@@ -1,6 +1,10 @@
 const translations = {};
 
 translations['ru'] = {
+  "btn_cancel": "Остановить",
+  "status_cancelled": "Отменено",
+  "status_cancelling": "Останавливаю...",
+  "msg_cancelled": "Задача была отменена пользователем",
   "title": "Peakclip — клипы из стрима по реакции чата",
   "meta_desc": "Peakclip находит лучшие моменты Twitch-VOD по всплескам чата и режет их в готовые клипы с субтитрами — локально, на вашей машине.",
   "skip_link": "Перейти к запуску",
@@ -168,6 +172,10 @@ translations['ru'] = {
 };
 
 translations['en'] = {
+  "btn_cancel": "Cancel",
+  "status_cancelled": "Cancelled",
+  "status_cancelling": "Cancelling...",
+  "msg_cancelled": "Job was cancelled by user",
   "title": "Peakclip — stream clips powered by chat reactions",
   "meta_desc": "Peakclip detects highlights in Twitch VODs from chat spikes and cuts ready-to-publish clips with subtitles locally.",
   "skip_link": "Skip to launch",
@@ -335,6 +343,10 @@ translations['en'] = {
 };
 
 translations['pl'] = {
+  "btn_cancel": "Anuluj",
+  "status_cancelled": "Anulowano",
+  "status_cancelling": "Anulowanie...",
+  "msg_cancelled": "Zadanie zostało anulowane przez użytkownika",
   "title": "Peakclip — klipy ze streama na podstawie reakcji czatu",
   "meta_desc": "Peakclip wykrywa najlepsze momenty w Twitch VOD na podstawie skoków czatu i wycina gotowe klipy z napisami lokalnie.",
   "skip_link": "Przejdź do uruchomienia",
@@ -502,6 +514,10 @@ translations['pl'] = {
 };
 
 translations['uk'] = {
+  "btn_cancel": "Зупинити",
+  "status_cancelled": "Скасовано",
+  "status_cancelling": "Зупиняю...",
+  "msg_cancelled": "Завдання було скасовано користувачем",
   "title": "Peakclip — кліпи зі стріму за реакцією чату",
   "meta_desc": "Peakclip знаходить найкращі моменти Twitch-VOD за сплесками чату і ріже їх у готові кліпи з субтитрами локально.",
   "skip_link": "Перейти до запуску",
@@ -669,6 +685,10 @@ translations['uk'] = {
 };
 
 translations['de'] = {
+  "btn_cancel": "Abbrechen",
+  "status_cancelled": "Abgebrochen",
+  "status_cancelling": "Wird abgebrochen...",
+  "msg_cancelled": "Aufgabe wurde vom Benutzer abgebrochen",
   "title": "Peakclip — Stream-Clips nach Chat-Reaktionen",
   "meta_desc": "Peakclip erkennt Highlights in Twitch-VODs anhand von Chat-Spikes und schneidet fertige Clips mit Untertiteln lokal auf Ihrem Rechner.",
   "skip_link": "Zum Start springen",
@@ -836,6 +856,10 @@ translations['de'] = {
 };
 
 translations['es'] = {
+  "btn_cancel": "Cancelar",
+  "status_cancelled": "Cancelado",
+  "status_cancelling": "Cancelando...",
+  "msg_cancelled": "La tarea fue cancelada por el usuario",
   "title": "Peakclip — clips de stream según reacciones del chat",
   "meta_desc": "Peakclip detecta mejores momentos en Twitch VOD mediante picos de chat y genera clips con subtítulos localmente.",
   "skip_link": "Saltar al inicio",
@@ -1003,6 +1027,10 @@ translations['es'] = {
 };
 
 translations['fr'] = {
+  "btn_cancel": "Annuler",
+  "status_cancelled": "Annulé",
+  "status_cancelling": "Annulation...",
+  "msg_cancelled": "La tâche a été annulée par l'utilisateur",
   "title": "Peakclip — clips de stream basés sur le chat",
   "meta_desc": "Peakclip détecte les meilleurs moments des VODs Twitch via les pics d'activité du chat et génère des clips sous-titrés localement.",
   "skip_link": "Passer au lancement",

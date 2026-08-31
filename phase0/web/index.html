@@ -1458,6 +1458,7 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
     <div class="panel hidden" id="status-section" aria-live="polite">
       <div class="panel__head">
         <span class="panel__title" data-i18n="panel_status">Статус</span>
+        <button id="cancelBtn" class="btn btn--sm btn--ghost" onclick="cancelCurrentJob()" style="display: none; margin-left: auto; color: #ff4d2e; border: 1px solid #ff4d2e; padding: 2px 10px; border-radius: 4px; cursor: pointer;" data-i18n="btn_cancel">Остановить</button>
       </div>
 
       <div class="stage-row">
@@ -1902,6 +1903,13 @@ async function startJob() {
     return;
   }
 
+  const cBtn = $('cancelBtn');
+  if (cBtn) {
+    cBtn.style.display = 'inline-block';
+    cBtn.disabled = false;
+    cBtn.textContent = translations[localStorage.getItem('ui_lang') || 'ru']['btn_cancel'] || 'Остановить';
+  }
+
   poller = setInterval(() => pollJob(data.job_id), 1200);
 }
 
@@ -2026,12 +2034,26 @@ function clearStatusFailure() {
   pollFails = 0;
 }
 
+async function cancelCurrentJob() {
+  const btn = $('cancelBtn');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = translations[localStorage.getItem('ui_lang') || 'ru']['status_cancelling'] || 'Останавливаю...';
+  }
+  try {
+    await fetch('/api/jobs/cancel', { method: 'POST' });
+  } catch (e) {
+    console.error('Cancel request failed', e);
+  }
+}
+
 async function pollJob(jobId) {
   let data;
   try {
     const res = await fetch(`/api/jobs/${jobId}`);
     if (res.status === 404) {
       // Сервер жив, но этой задачи не помнит: его перезапустили посреди работы.
+      if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
       failStatus(translations[localStorage.getItem('ui_lang') || 'ru']['err_title'], translations[localStorage.getItem('ui_lang') || 'ru']['err_restarted']);
       return;
     }
@@ -2042,6 +2064,7 @@ async function pollJob(jobId) {
     // Одиночный сбой сети не повод пугать: ждём трёх подряд.
     pollFails++;
     if (pollFails >= 3) {
+      if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
       failStatus(translations[localStorage.getItem('ui_lang') || 'ru']['err_title'], translations[localStorage.getItem('ui_lang') || 'ru']['err_offline']);
     }
     return;
@@ -2059,9 +2082,18 @@ async function pollJob(jobId) {
   $('log').textContent = data.log || '';
   $('log').scrollTop = $('log').scrollHeight;
 
+  if (data.status === 'cancelled') {
+    clearInterval(poller);
+    $('startBtn').disabled = false;
+    if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
+    failStatus(translations[localStorage.getItem('ui_lang') || 'ru']['status_cancelled'] || 'Отменено', translations[localStorage.getItem('ui_lang') || 'ru']['msg_cancelled'] || 'Задача отменена');
+    return;
+  }
+
   if (data.status === 'done' || data.status === 'error') {
     clearInterval(poller);
     $('startBtn').disabled = false;
+    if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
 
     if (data.status === 'error') {
       failStatus(translations[localStorage.getItem('ui_lang') || 'ru']['err_title'], translations[localStorage.getItem('ui_lang') || 'ru']['err_failed'] + (data.error || translations[localStorage.getItem('ui_lang') || 'ru']['err_unknown']));
