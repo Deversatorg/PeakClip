@@ -10,7 +10,7 @@ import csv
 import progress
 import vertical
 from config import FFMPEG, YT_DLP
-from utils import get_output_dir, sanitize_filename
+from utils import get_output_dir, sanitize_filename, get_vod_title
 import speech
 # Aliased: create_clips takes a boolean parameter named `subtitles`, which would
 # shadow the module inside the function body and turn every call into
@@ -461,7 +461,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
             if auto_title:
                 punchline = min(max(target_start + SETUP_LEAD, clip_start), clip_end)
                 chat_msgs = m.get("chat_messages") if isinstance(m, dict) else None
-                title = speech.pick_title(segments, punchline, chat_messages=chat_msgs)
+                title = speech.pick_title(segments, punchline, chat_messages=chat_msgs, vod_title=get_vod_title(url))
                 if title:
                     print(f"Auto title: {title}")
 
