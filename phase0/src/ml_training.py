@@ -521,20 +521,34 @@ def run_ablation_suite(store=None, output_root=None, seed=42, experimental=True,
     if "mature" in modes:
         jobs.extend([("clips", "mature"), ("combined", "mature")])
     results = {}
-    for index, (features, mode) in enumerate(jobs):
+    skipped = {}
+    for features, mode in jobs:
         key = f"{features}:{mode}"
-        results[key] = run_experiment(
-            store=store, output_root=output_root, seed=seed + index,
-            experimental=experimental, include_comparison=include_comparison,
-            include_weak=include_weak, feature_set=features,
-            signal_mode=mode, register=False,
-        )
+        try:
+            results[key] = run_experiment(
+                store=store, output_root=output_root, seed=seed,
+                experimental=experimental, include_comparison=include_comparison,
+                include_weak=include_weak, feature_set=features,
+                signal_mode=mode, register=False,
+            )
+        except ValueError as exc:
+            if features in {"clips", "combined"} and " is empty for every row" in str(exc):
+                skipped[key] = str(exc)
+                continue
+            raise
 
     chat = results["chat:early"]["report"]
     selected, gates = {}, {}
     for mode in modes:
-        key = f"combined:{mode}"
-        if key not in results:
+        candidate_keys = [f"combined:{mode}"]
+        if mode == "early":
+            candidate_keys.append("media:early")
+        key = next((candidate for candidate in candidate_keys if candidate in results), None)
+        if key is None:
+            gates[mode] = {
+                "eligible": False,
+                "reason": "No context feature set has enough observed data",
+            }
             continue
         result = results[key]
         report = result["report"]
@@ -563,6 +577,7 @@ def run_ablation_suite(store=None, output_root=None, seed=42, experimental=True,
         )
         report["deployment_eligible"] = eligible
         report["activation_gate"] = {
+            "selected_feature_set": report["feature_set"],
             "beats_baseline_ndcg_and_precision": (
                 macro["ndcg_at_5"] > baseline["ndcg_at_5"]
                 and macro["precision_at_5"] > baseline["precision_at_5"]
@@ -576,8 +591,11 @@ def run_ablation_suite(store=None, output_root=None, seed=42, experimental=True,
             "worst_ndcg_drop_vs_baseline": worst_drop,
         }
         report["decision"] = (
-            f"{mode} context model passed the automatic activation gate."
-            if eligible else f"{mode} context model stays experimental; baseline remains default."
+            f"{mode} {report['feature_set']} model passed the automatic activation gate."
+            if eligible else (
+                f"{mode} {report['feature_set']} model stays experimental; "
+                "baseline remains default."
+            )
         )
         with open(os.path.join(result["experiment_dir"], "report.json"), "w", encoding="utf-8") as handle:
             json.dump(report, handle, ensure_ascii=False, indent=2)
@@ -591,6 +609,7 @@ def run_ablation_suite(store=None, output_root=None, seed=42, experimental=True,
         "schema_version": 1, "created_at": _utc_now().isoformat(),
         "selected_models": selected, "gates": gates,
         "experiments": {key: value["report"]["experiment_id"] for key, value in results.items()},
+        "skipped": skipped,
     }
     suite_path = os.path.join(os.path.dirname(output_root), "ablation_suite.json")
     os.makedirs(os.path.dirname(suite_path), exist_ok=True)

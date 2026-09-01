@@ -316,6 +316,12 @@ def prepare_training_vod(url, preview_count=10, candidate_count=20, max_duration
                 "output_dir": output_dir, "candidates": [], "clips": [], "status": "empty",
             }
 
+        for candidate in candidates:
+            start, end = preview_bounds(candidate, max_duration=max_duration)
+            candidate["analysis_window"] = {
+                "start": start, "end": end, "version": "training-preview-v1",
+            }
+
         twitch_status = {
             "requested_mode": signal_mode, "effective_mode": "early",
             "status": "disabled", "complete": False,
@@ -328,6 +334,30 @@ def prepare_training_vod(url, preview_count=10, candidate_count=20, max_duration
                 candidates, snapshot, signal_mode=signal_mode,
             )
 
+        media_cache = None
+        selection_model = selection_model or LocalCandidateRanker(
+            signal_mode=signal_mode,
+        )
+        if selection_mode == "informative" and enrich_media:
+            try:
+                selection_model_status = selection_model.status(signal_mode)
+                if (
+                    selection_model_status.get("available")
+                    and selection_model_status.get("feature_set") in {"media", "combined"}
+                ):
+                    print(
+                        "Building transcript/acoustic features for the candidate pool "
+                        "before informative selection..."
+                    )
+                    media_cache = CandidateMediaCache(
+                        url, vod_id, model_size=asr_model, language=language,
+                    )
+                    candidates = media_cache.enrich_all(
+                        candidates, max_duration=max_duration,
+                    )
+            except Exception as exc:
+                print(f"Pre-selection media enrichment skipped: {exc}")
+
         candidates, selection = select_training_candidates(
             candidates,
             preview_count=preview_count,
@@ -336,11 +366,6 @@ def prepare_training_vod(url, preview_count=10, candidate_count=20, max_duration
             selection_mode=selection_mode,
             model=selection_model,
         )
-        for candidate in candidates:
-            start, end = preview_bounds(candidate, max_duration=max_duration)
-            candidate["analysis_window"] = {
-                "start": start, "end": end, "version": "training-preview-v1",
-            }
 
         print(f"Creating {len(candidates)} cached 720p training previews...")
         clips = create_training_previews(
@@ -359,16 +384,20 @@ def prepare_training_vod(url, preview_count=10, candidate_count=20, max_duration
                 )
                 for candidate in visible_candidates
             }
-            media = CandidateMediaCache(
+            media = media_cache or CandidateMediaCache(
                 url, vod_id, model_size=asr_model, language=language,
             )
             visible_candidates = media.enrich_all(
                 visible_candidates, media_paths=media_paths, max_duration=max_duration,
             )
-        store.save_candidates(
-            run_id, visible_candidates,
-            [candidate["candidate_id"] for candidate in visible_candidates], [],
-        )
+        baseline_ids = [
+            candidate["candidate_id"]
+            for candidate in sorted(
+                visible_candidates,
+                key=lambda item: item.get("training_baseline_rank", 10 ** 9),
+            )
+        ]
+        store.save_candidates(run_id, visible_candidates, baseline_ids, [])
         roles = {row["vod_id"]: row["role"] for row in store.vod_roles()}
         if vod_id not in roles:
             store.mark_vod_role(vod_id, "training", "manual training-page VOD")
@@ -377,7 +406,6 @@ def prepare_training_vod(url, preview_count=10, candidate_count=20, max_duration
             "evaluation", "excluded",
         }:
             try:
-                from ml_inference import LocalCandidateRanker
                 model_status = LocalCandidateRanker(signal_mode="mature").status("mature")
                 if model_status.get("deployment_eligible"):
                     weak_labels = persist_twitch_weak_labels(

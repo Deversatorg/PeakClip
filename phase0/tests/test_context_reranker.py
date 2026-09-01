@@ -700,6 +700,7 @@ class TrainingCollectionTests(unittest.TestCase):
             } for item in selected]
 
         with tempfile.TemporaryDirectory() as tmp:
+            store = PeakclipStore(os.path.join(tmp, "pool.sqlite3"))
             patches = (
                 mock.patch.object(training, "missing_tools", return_value=[]),
                 mock.patch.object(training, "training_output_dir", return_value=tmp),
@@ -715,14 +716,86 @@ class TrainingCollectionTests(unittest.TestCase):
                     "https://twitch.tv/videos/123",
                     preview_count=10,
                     candidate_count=20,
-                    store=PeakclipStore(os.path.join(tmp, "pool.sqlite3")),
+                    store=store,
                     collect_twitch=False,
                     enrich_media=False,
                 )
 
-        self.assertEqual(seen["top_k"], 20)
-        self.assertEqual(seen["cut_count"], 10)
-        self.assertEqual(result["selection"]["pool_count"], 20)
+            self.assertEqual(seen["top_k"], 20)
+            self.assertEqual(seen["cut_count"], 10)
+            self.assertEqual(result["selection"]["pool_count"], 20)
+            with store.connect() as db:
+                stored_ranks = dict(db.execute(
+                    "SELECT candidate_id, baseline_rank FROM candidates",
+                ).fetchall())
+            expected = {
+                item["candidate_id"]: rank
+                for rank, item in enumerate(
+                    sorted(
+                        result["candidates"],
+                        key=lambda row: row["training_baseline_rank"],
+                    ),
+                    1,
+                )
+            }
+            self.assertEqual(stored_ranks, expected)
+
+    def test_media_model_enriches_pool_before_informative_selection(self):
+        media_calls = []
+
+        class MediaModel:
+            @staticmethod
+            def status(_mode):
+                return {
+                    "available": True, "feature_set": "media",
+                    "signal_mode": "early", "reason": "",
+                }
+
+            @staticmethod
+            def rerank(items):
+                self.assertTrue(all(item.get("acoustic") for item in items))
+                return [dict(
+                    item, ml_rank=rank, ml_score=float(len(items) - rank),
+                    model_signal_mode="early", model_feature_set="media",
+                ) for rank, item in enumerate(items, 1)]
+
+        class MediaCache:
+            @staticmethod
+            def enrich_all(items, media_paths=None, max_duration=40):
+                media_calls.append((len(items), bool(media_paths)))
+                return [dict(item, acoustic={"speech_ratio": 0.5}) for item in items]
+
+        items = [candidate(index) for index in range(20)]
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PeakclipStore(os.path.join(tmp, "media-pool.sqlite3"))
+            clips = [{
+                "candidate_id": item["candidate_id"],
+                "clip": f"{item['candidate_id']}.mp4",
+                "event_time": item["time"], "duration_s": 30,
+            } for item in items[:10]]
+            patches = (
+                mock.patch.object(training, "missing_tools", return_value=[]),
+                mock.patch.object(training, "training_output_dir", return_value=tmp),
+                mock.patch.object(training, "get_vod_info", return_value=("Test VOD", 1000)),
+                mock.patch.object(training, "analyze_twitch_vod", return_value=items),
+                mock.patch.object(training, "create_training_previews", return_value=clips),
+                mock.patch.object(training, "CandidateMediaCache", return_value=MediaCache()),
+                mock.patch.object(training, "acquire_run_lock", return_value="lock"),
+                mock.patch.object(training, "release_run_lock"),
+            )
+            with patches[0], patches[1], patches[2], patches[3], patches[4], \
+                    patches[5], patches[6], patches[7]:
+                training.prepare_training_vod(
+                    "https://twitch.tv/videos/123",
+                    preview_count=10,
+                    candidate_count=20,
+                    store=store,
+                    collect_twitch=False,
+                    enrich_media=True,
+                    selection_model=MediaModel(),
+                )
+
+        self.assertEqual(media_calls, [(20, False), (10, True)])
 
 
 class PipelineHelpersTests(unittest.TestCase):

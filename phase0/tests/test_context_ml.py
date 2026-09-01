@@ -20,7 +20,7 @@ from storage import PeakclipStore
 from twitch_clips import TwitchClipCollector, annotate_candidates, resolve_signal_mode
 from candidate_media import CandidateMediaCache, analysis_bounds, suggest_candidate_bounds
 import ml_training
-from ml_features import ContextPreprocessor, feature_names
+from ml_features import ContextPreprocessor, feature_names, value_from_payload
 from ml_inference import LocalCandidateRanker
 from weak_supervision import derive_twitch_weak_labels
 import model_comparison
@@ -243,6 +243,19 @@ class ContextMediaTests(unittest.TestCase):
 
 
 class ContextModelTests(unittest.TestCase):
+    def test_failed_twitch_collection_is_missing_not_zero(self):
+        failed = {"twitch": {
+            "collection_status": "error", "collection_complete": False,
+            "clip_count": 0,
+        }}
+        observed_zero = {"twitch": {
+            "collection_status": "ok", "collection_complete": True,
+            "clip_count": 0,
+        }}
+
+        self.assertTrue(np.isnan(value_from_payload(failed, "twitch_clip_count")))
+        self.assertEqual(value_from_payload(observed_zero, "twitch_clip_count"), 0.0)
+
     @staticmethod
     def rows():
         rows = []

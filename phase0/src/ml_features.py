@@ -106,7 +106,10 @@ def value_from_payload(payload, name):
         return _number(acoustic.get(name, transcript.get(name)))
     source = TWITCH_SOURCE_KEYS.get(name)
     if source:
-        return _number((payload.get("twitch") or {}).get(source))
+        twitch = payload.get("twitch") or {}
+        if twitch.get("collection_status") in {"error", "disabled"}:
+            return float("nan")
+        return _number(twitch.get(source))
     return float("nan")
 
 

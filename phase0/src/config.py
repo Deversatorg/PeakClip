@@ -20,7 +20,9 @@ BASE_DIR = os.path.dirname(SRC_DIR)  # the phase0 folder
 
 BIN_DIR = os.path.join(BASE_DIR, "bin")
 OUTPUT_DIR = os.path.join(BASE_DIR, "output")
-CACHE_DIR = os.path.join(BASE_DIR, "cache")
+CACHE_DIR = os.path.abspath(
+    os.environ.get("PEAKCLIP_CACHE_DIR", os.path.join(BASE_DIR, "cache"))
+)
 
 
 def _resolve_tool(name):

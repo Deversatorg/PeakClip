@@ -12,7 +12,7 @@ services:
       # Finished clips and plots land on the host.
       - ./output:/app/output
       # The chat scan takes minutes to build — keep it across restarts.
-      - ./cache:/app/cache
+      - "${PEAKCLIP_CACHE_HOST_DIR:-./cache}:/app/cache"
 
   # Start explicitly with:
   #   docker compose --profile semantic up --build peakclip-semantic ollama
@@ -30,7 +30,7 @@ services:
       OLLAMA_URL: http://ollama:11434
     volumes:
       - ./output:/app/output
-      - ./cache:/app/cache
+      - "${PEAKCLIP_CACHE_HOST_DIR:-./cache}:/app/cache"
     depends_on:
       ollama:
         condition: service_healthy
@@ -48,7 +48,7 @@ services:
       - "8420:8420"
     volumes:
       - ./output:/app/output
-      - ./cache:/app/cache
+      - "${PEAKCLIP_CACHE_HOST_DIR:-./cache}:/app/cache"
 
   ollama:
     profiles: ["semantic"]
