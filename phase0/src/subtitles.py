@@ -128,8 +128,21 @@ STYLES = {
         # accident of line-breaking rather than by the one thing meant to
         # distinguish them.
         HighlightColour=ACID,
-        BackColour="&H403EFFD8",    # acid at ~25% alpha: a halo, not a smear
-        Shadow=4,
+        # A real glow, not a coloured drop shadow: an ASS outline is a hard
+        # stroke, so a halo only exists if libass is asked for \blur.
+        GlowColour=ACID,
+        GlowBorder=8,
+        GlowBlur=9,
+        # The halo is deliberately semi-transparent: at full opacity it carries
+        # the same colour as the fill and the letterforms dissolve into it.
+        # Three variants were burned into real frames before settling here.
+        GlowAlpha="&H40&",
+        # No black outline in this profile — it fights the glow and boxes every
+        # letter. Plain words are simply white and heavy; a soft offset shadow
+        # is all that keeps them off a light background.
+        Outline=0,
+        Shadow=3,
+        BackColour="&H90000000",
     ),
 }
 
@@ -374,10 +387,32 @@ def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=No
     scale_on = f"\\fscx{scale}\\fscy{scale}" if scale != 100 else ""
     scale_off = "\\fscx100\\fscy100" if scale != 100 else ""
 
+    # Optional halo tags for the beat word (neon). Only the halo pass uses them,
+    # so nothing has to be reset afterwards.
+    glow_on = (f"\\bord{style['GlowBorder']}"
+               f"\\3a{style.get('GlowAlpha', '&H00&')}"
+               f"\\3c{_override_colour(style['GlowColour'])}"
+               f"\\blur{style['GlowBlur']}") if style.get("GlowBlur") else ""
+
     events_count = 0
     for start_time, end_time, chunk, target in chunk_events(chunks):
         ass_start = _ass_timestamp(start_time)
         ass_end = _ass_timestamp(end_time)
+
+        # Neon is drawn in two passes: a blurred halo underneath, the crisp word
+        # on top. One pass cannot do both — filling and glowing in the same
+        # colour swallows the letterforms, and the word turns into a green blob.
+        # The other words are laid out transparently in the halo pass so the
+        # line keeps its centring.
+        if glow_on:
+            halo = []
+            for j, w in enumerate(chunk):
+                if j == target:
+                    halo.append(f"{{\\c{highlight}{scale_on}{glow_on}}}{w['word']}")
+                else:
+                    halo.append(f"{{\\alpha&HFF&}}{w['word']}{{\\alpha&H00&}}")
+            lines.append(f"Dialogue: 0,{ass_start},{ass_end},{style['Name']},,0,0,0,,"
+                         f"{_join_words(halo)}")
 
         text_parts = []
         for j, w in enumerate(chunk):
@@ -388,7 +423,8 @@ def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=No
                 text_parts.append(w["word"])
 
         text_str = _join_words(text_parts)
-        lines.append(f"Dialogue: 0,{ass_start},{ass_end},{style['Name']},,0,0,0,,{text_str}")
+        layer = 1 if glow_on else 0
+        lines.append(f"Dialogue: {layer},{ass_start},{ass_end},{style['Name']},,0,0,0,,{text_str}")
         events_count += 1
 
     with open(ass_path, "w", encoding="utf-8") as f:

@@ -55,6 +55,16 @@
   --ok:var(--mint);
   --focus:var(--acid);
 
+  /* Карандашная графика. Объявлена в :root, потому что нужна не только
+     «пульту» — тем же штрихом обведён список языков в шапке. Рисованность
+     живёт в углах: линии переходят друг через друга, как у карандаша, который
+     не остановился вовремя, а стороны строго ровные — их середину border-image
+     растягивает, и любая волна там превратилась бы в излом на стыке нарезки. */
+  --sketch:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'%3E%3Cg fill='none' stroke='%23f4f1ea' stroke-opacity='.34' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='M3.5 6.5H60'/%3E%3Cpath d='M6.5 3.5V59'/%3E%3Cpath d='M57.5 5V60.5'/%3E%3Cpath d='M4 57.5H60.5'/%3E%3C/g%3E%3C/svg%3E");
+  --sketch-on:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'%3E%3Cg fill='none' stroke='%23d8ff3e' stroke-width='2.6' stroke-linecap='round'%3E%3Cpath d='M3.5 6.5H60'/%3E%3Cpath d='M6.5 3.5V59'/%3E%3Cpath d='M57.5 5V60.5'/%3E%3Cpath d='M4 57.5H60.5'/%3E%3C/g%3E%3Cg fill='none' stroke='%23d8ff3e' stroke-opacity='.4' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M8 10H55'/%3E%3Cpath d='M10 8V54'/%3E%3C/g%3E%3C/svg%3E");
+  --brush:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 16' preserveAspectRatio='none'%3E%3Cpath d='M3 11c28-6 60 4 114-5' stroke='%23d8ff3e' stroke-opacity='.5' stroke-width='7' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
+  --circle:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 44 44'%3E%3Cpath d='M22 3.5c10.5.3 18.4 8.4 18.5 18.6C40.4 32.6 32.3 40.6 22 40.5 11.6 40.4 3.6 32.2 3.5 22 3.4 11.4 11.7 3.4 22 3.5' fill='none' stroke='%23f4f1ea' stroke-opacity='.42' stroke-width='2'/%3E%3C/svg%3E");
+
   /* --- L3 component ---------------------------------------- */
   --btn-bg:var(--accent);       --btn-fg:var(--on-accent);
   --field-bg:var(--ink-850);    --field-border:rgba(244,241,234,.40);
@@ -170,6 +180,43 @@ img,svg,video{max-width:100%}
   transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease);
 }
 .topnav a:hover{color:var(--text); border-bottom-color:var(--accent)}
+
+/* --- переключатель языка --- */
+.langsel{position:relative; margin-left:auto}
+.langsel__btn{
+  display:flex; align-items:center; gap:8px; min-height:40px; padding:6px 12px;
+  background:transparent; color:var(--text); cursor:pointer;
+  border:1px solid var(--border-strong); border-radius:2px;
+  font-family:var(--font-mono); font-size:.78rem; letter-spacing:.1em;
+  transition:border-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.langsel__btn:hover{border-color:var(--accent); color:var(--accent)}
+.langsel__flag{display:flex; width:20px; height:14px; flex:none}
+.langsel__flag svg{display:block}
+.langsel__chev{transition:transform var(--dur) var(--ease)}
+.langsel__btn[aria-expanded="true"] .langsel__chev{transform:rotate(180deg)}
+
+.langsel__list{
+  position:absolute; top:calc(100% + 10px); right:0; z-index:60;
+  min-width:190px; margin:0; padding:8px; list-style:none;
+  background:var(--surface);
+}
+.langsel__list[hidden]{display:none}
+.langsel__opt{
+  display:flex; align-items:center; gap:10px; padding:8px 10px; min-height:40px;
+  cursor:pointer; font-size:.9rem; color:var(--text);
+  transition:background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.langsel__opt:hover,.langsel__opt.is-cursor{background:var(--surface-alt)}
+.langsel__opt[aria-selected="true"]{color:var(--acid); font-weight:700}
+.langsel__opt[aria-selected="true"]::after{content:''; margin-left:auto; width:7px; height:7px;
+                                           background:var(--acid); flex:none}
+.langsel__opt svg{display:block; flex:none}
+
+@media (max-width:640px){
+  .langsel__code{display:none}
+  .langsel__btn{padding:6px 10px}
+}
 
 /* ============================================================
    HERO
@@ -484,20 +531,7 @@ td:nth-child(3){font-family:var(--font-mono); color:var(--signal)}
    Рамки и подчёркивания рисуются SVG-путями с намеренно неровными
    контрольными точками: карандашная линия вместо ещё одного бордера.
    ============================================================ */
-.studio{
-  /* Рамка отдаётся border-image: углы нарезаются фиксированно, тянется и
-     повторяется только середина стороны, поэтому карандашная линия держит
-     одинаковый отступ и на маленькой карточке, и на высокой. */
-  /* Рисованность живёт в углах: линии переходят друг через друга, как у
-     карандаша, который не остановился вовремя. Стороны при этом строго ровные
-     — их середину border-image растягивает, и любая волна там превратилась бы
-     в излом на стыке нарезки. */
-  --sketch:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'%3E%3Cg fill='none' stroke='%23f4f1ea' stroke-opacity='.34' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='M3.5 6.5H60'/%3E%3Cpath d='M6.5 3.5V59'/%3E%3Cpath d='M57.5 5V60.5'/%3E%3Cpath d='M4 57.5H60.5'/%3E%3C/g%3E%3C/svg%3E");
-  --sketch-on:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'%3E%3Cg fill='none' stroke='%23d8ff3e' stroke-width='2.6' stroke-linecap='round'%3E%3Cpath d='M3.5 6.5H60'/%3E%3Cpath d='M6.5 3.5V59'/%3E%3Cpath d='M57.5 5V60.5'/%3E%3Cpath d='M4 57.5H60.5'/%3E%3C/g%3E%3Cg fill='none' stroke='%23d8ff3e' stroke-opacity='.4' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M8 10H55'/%3E%3Cpath d='M10 8V54'/%3E%3C/g%3E%3C/svg%3E");
-  --brush:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 16' preserveAspectRatio='none'%3E%3Cpath d='M3 11c28-6 60 4 114-5' stroke='%23d8ff3e' stroke-opacity='.5' stroke-width='7' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
-  --circle:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 44 44'%3E%3Cpath d='M22 3.5c10.5.3 18.4 8.4 18.5 18.6C40.4 32.6 32.3 40.6 22 40.5 11.6 40.4 3.6 32.2 3.5 22 3.4 11.4 11.7 3.4 22 3.5' fill='none' stroke='%23f4f1ea' stroke-opacity='.42' stroke-width='2'/%3E%3C/svg%3E");
-  display:grid; gap:var(--s6);
-}
+.studio{display:grid; gap:var(--s6)}
 .vh{position:absolute; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden;
     clip-path:inset(50%); white-space:nowrap; border:0}
 
@@ -687,9 +721,15 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
 .subprev--pop .subprev__line{font-size:1.15rem; text-transform:uppercase; letter-spacing:-.02em;
                              color:var(--acid); -webkit-text-stroke:2px #000; paint-order:stroke fill}
 .subprev--pop .is-hot{transform:scale(1.12)}
-.subprev--neon .subprev__line{color:#fff; text-shadow:0 2px 0 #000}
-.subprev--neon .is-hot{color:var(--acid); transform:scale(1.06);
-                       text-shadow:0 0 9px rgba(216,255,62,.9), 0 2px 0 #000}
+/* Неон: обычные слова просто белые и жирные с мягкой тенью — никакой чёрной
+   обводки, она в этом профиле спорит со свечением. Ударное слово повторяет
+   двухслойную отрисовку .ass: чёткая буква поверх полупрозрачного ореола. */
+.subprev--neon .subprev__line{color:#fff; text-shadow:0 1px 3px rgba(0,0,0,.85)}
+.subprev--neon .is-hot{
+  color:var(--acid); transform:scale(1.06);
+  text-shadow:0 0 4px rgba(216,255,62,.55), 0 0 10px rgba(216,255,62,.4),
+              0 0 20px rgba(216,255,62,.25);
+}
 /* Переключатель вшивания живёт над стилями и не гаснет вместе с ними: он и
    есть то, чем гашение включается. */
 .subs-lead{margin-top:var(--s6)}
@@ -784,15 +824,23 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
       <a href="#run" data-i18n="nav_run">Запустить</a>
     </nav>
 
-      <select id="uiLang" class="btn btn--sm btn--ghost" onchange="setLanguage(this.value)" style="width: auto; padding: 4px 10px; margin-left: auto;">
-        <option value="en">English</option>
-        <option value="de">Deutsch</option>
-        <option value="es">Español</option>
-        <option value="fr">Français</option>
-        <option value="pl">Polski</option>
-        <option value="ru" selected>Русский</option>
-        <option value="uk">Українська</option>
-      </select>
+    <!-- Свой список вместо <select>: флаги эмодзи на Windows не рисуются
+         (система подставляет буквенные пары), а нативный option не принимает
+         разметку. Флаги нарисованы теми же плоскими фигурами, что и остальная
+         графика страницы. -->
+    <div class="langsel" id="langsel">
+      <button type="button" class="langsel__btn" id="langBtn"
+              aria-haspopup="listbox" aria-expanded="false" aria-label="Язык интерфейса">
+        <span class="langsel__flag" id="langFlag"></span>
+        <span class="langsel__code" id="langCode">RU</span>
+        <svg class="langsel__chev" width="11" height="7" viewBox="0 0 11 7" fill="none" aria-hidden="true">
+          <path d="M1 1.2C2.6 2.9 4.2 4.6 5.5 5.8 6.9 4.5 8.5 2.8 10 1.4"
+                stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+      </button>
+      <ul class="langsel__list sketchy" id="langList" role="listbox"
+          aria-label="Язык интерфейса" hidden></ul>
+    </div>
 
     <a class="btn btn--sm" href="#run" data-i18n="nav_btn">Вставить ссылку</a>
   </div>
@@ -1194,8 +1242,8 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
                 <rect x="7" y="25" width="8" height="2" fill="#f4f1ea"/>
               </svg>
               <span>
-                <span class="preset__name" data-i18n="preset_1_n">Шортсы для ленты</span>
-                <span class="preset__meta" data-i18n="preset_1_m">9:16 · субтитры в кадре · 35 с</span>
+                <span class="preset__name" data-i18n="preset_1_n">Шортсы</span>
+                <span class="preset__meta" data-i18n="preset_1_m">3 шт · 45 с · 9:16</span>
               </span>
             </button>
             <button type="button" class="preset sketchy" data-preset="classic" aria-pressed="false">
@@ -1204,8 +1252,8 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
                 <path d="M12 9l7 3-7 3z" fill="#f4f1ea"/>
               </svg>
               <span>
-                <span class="preset__name" data-i18n="preset_2_n">Классические клипы</span>
-                <span class="preset__meta" data-i18n="preset_2_m">16:9 · .srt рядом · 60 с</span>
+                <span class="preset__name" data-i18n="preset_2_n">Хайлайты</span>
+                <span class="preset__meta" data-i18n="preset_2_m">5 шт · 90 с · 16:9</span>
               </span>
             </button>
             <button type="button" class="preset sketchy" data-preset="quick" aria-pressed="false">
@@ -1213,8 +1261,8 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
                 <path d="M13 1L3 16h6l-2 11L19 11h-7z" fill="#ff4d2e"/>
               </svg>
               <span>
-                <span class="preset__name" data-i18n="preset_3_n">Быстрый прогон</span>
-                <span class="preset__meta" data-i18n="preset_3_m">3 клипа · без распознавания</span>
+                <span class="preset__name" data-i18n="preset_3_n">Максимум</span>
+                <span class="preset__meta" data-i18n="preset_3_m">10 шт · 60 с · 9:16</span>
               </span>
             </button>
           </div>
@@ -1242,20 +1290,7 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
 
             <div class="gcard__row">
               <div style="flex:1; min-width:150px">
-                
-          <div class="opt">
-            <label class="gcard__label" data-i18n="lbl_video_lang">Язык видео</label>
-            <select id="videoLang" name="language">
-              <option value="" data-i18n="opt_lang_auto">Авто</option>
-              <option value="en">English</option>
-              <option value="pl">Polski</option>
-              <option value="ru">Русский</option>
-              <option value="uk">Українська</option>
-            </select>
-            <p class="hint" data-i18n="hint_video_lang">Для Whisper</p>
-          </div>
-
-          <label class="gcard__label" for="maxDuration" data-i18n="lbl_max_dur">Максимум на клип</label>
+                <label class="gcard__label" for="maxDuration" data-i18n="lbl_max_dur">Максимум на клип</label>
                 <div class="lenbar" aria-hidden="true"><b id="lenFill"></b></div>
                 <p class="metric" id="lenMetric" data-i18n="lbl_45c_shorts">45 c — влезает в Shorts</p>
               </div>
@@ -1574,13 +1609,17 @@ document.querySelectorAll('input[type=number]').forEach(el => {
    Значения по-прежнему живут в тех же полях, что уходят в /api/jobs. */
 let ASR_OK = true;   // уточняется /api/health при загрузке страницы
 
+// Numbers here MUST match what the preset cards advertise in i18n.js
+// (preset_1_m/preset_2_m/preset_3_m, all 7 locales agree: 3×45с·9:16,
+// 5×90с·16:9, 10×60с·9:16) — they had drifted apart, so a click visibly
+// did nothing when a field already happened to sit at the old value.
 const PRESETS = {
-  shorts:  {top:5, maxDuration:35, ignoreStart:300, ignoreEnd:0, delay:15,
+  shorts:  {top:3, maxDuration:45, ignoreStart:300, ignoreEnd:0, delay:15,
             vertical:'blur', subtitleStyle:'minimal_pop', burnSubs:true, useAsr:true, refine:true},
-  classic: {top:5, maxDuration:60, ignoreStart:300, ignoreEnd:0, delay:15,
+  classic: {top:5, maxDuration:90, ignoreStart:300, ignoreEnd:0, delay:15,
             vertical:'off', subtitleStyle:'tiktok_classic', burnSubs:false, useAsr:true, refine:true},
-  quick:   {top:3, maxDuration:30, ignoreStart:300, ignoreEnd:0, delay:15,
-            vertical:'off', subtitleStyle:'tiktok_classic', burnSubs:false, useAsr:false, refine:false},
+  quick:   {top:10, maxDuration:60, ignoreStart:300, ignoreEnd:0, delay:15,
+            vertical:'blur', subtitleStyle:'tiktok_classic', burnSubs:true, useAsr:true, refine:true},
 };
 
 function radioValue(name) {
@@ -1705,6 +1744,131 @@ function lockSubtitles() {
   }
   renderStudio();
 }));
+/* ---------------- Переключатель языка ----------------
+   Флаги нарисованы, а не взяты эмодзи: на Windows системный шрифт не имеет
+   цветных флагов и подставляет буквенные пары вместо картинки. SVG заодно
+   ложится в ту же плоскую графику, что и вся страница. */
+const LANG_FLAGS = {
+  en: `<svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true">
+         <rect width="20" height="14" fill="#012169"/>
+         <path d="M0 0l20 14M20 0L0 14" stroke="#fff" stroke-width="3"/>
+         <path d="M0 0l20 14M20 0L0 14" stroke="#c8102e" stroke-width="1.4"/>
+         <path d="M10 0v14M0 7h20" stroke="#fff" stroke-width="4.4"/>
+         <path d="M10 0v14M0 7h20" stroke="#c8102e" stroke-width="2.4"/>
+         <rect x=".5" y=".5" width="19" height="13" fill="none" stroke="rgba(244,241,234,.3)"/>
+       </svg>`,
+  de: `<svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true">
+         <rect width="20" height="4.67" fill="#111"/><rect y="4.67" width="20" height="4.66" fill="#dd0000"/>
+         <rect y="9.33" width="20" height="4.67" fill="#ffce00"/>
+         <rect x=".5" y=".5" width="19" height="13" fill="none" stroke="rgba(244,241,234,.3)"/>
+       </svg>`,
+  es: `<svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true">
+         <rect width="20" height="3.5" fill="#aa151b"/><rect y="3.5" width="20" height="7" fill="#f1bf00"/>
+         <rect y="10.5" width="20" height="3.5" fill="#aa151b"/>
+         <rect x=".5" y=".5" width="19" height="13" fill="none" stroke="rgba(244,241,234,.3)"/>
+       </svg>`,
+  fr: `<svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true">
+         <rect width="6.67" height="14" fill="#002395"/><rect x="6.67" width="6.66" height="14" fill="#fff"/>
+         <rect x="13.33" width="6.67" height="14" fill="#ed2939"/>
+         <rect x=".5" y=".5" width="19" height="13" fill="none" stroke="rgba(244,241,234,.3)"/>
+       </svg>`,
+  pl: `<svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true">
+         <rect width="20" height="7" fill="#fff"/><rect y="7" width="20" height="7" fill="#dc143c"/>
+         <rect x=".5" y=".5" width="19" height="13" fill="none" stroke="rgba(244,241,234,.3)"/>
+       </svg>`,
+  ru: `<svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true">
+         <rect width="20" height="4.67" fill="#fff"/><rect y="4.67" width="20" height="4.66" fill="#0039a6"/>
+         <rect y="9.33" width="20" height="4.67" fill="#d52b1e"/>
+         <rect x=".5" y=".5" width="19" height="13" fill="none" stroke="rgba(244,241,234,.3)"/>
+       </svg>`,
+  uk: `<svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true">
+         <rect width="20" height="7" fill="#0057b7"/><rect y="7" width="20" height="7" fill="#ffd700"/>
+         <rect x=".5" y=".5" width="19" height="13" fill="none" stroke="rgba(244,241,234,.3)"/>
+       </svg>`,
+};
+const LANGS = [
+  { code: 'en', name: 'English' },
+  { code: 'de', name: 'Deutsch' },
+  { code: 'es', name: 'Español' },
+  { code: 'fr', name: 'Français' },
+  { code: 'pl', name: 'Polski' },
+  { code: 'ru', name: 'Русский' },
+  { code: 'uk', name: 'Українська' },
+];
+
+function renderLangSel(active) {
+  $('langFlag').innerHTML = LANG_FLAGS[active] || LANG_FLAGS.ru;
+  $('langCode').textContent = active.toUpperCase();
+  $('langList').innerHTML = LANGS.map(l => `
+    <li class="langsel__opt" role="option" tabindex="-1" data-lang="${l.code}"
+        aria-selected="${l.code === active}">${LANG_FLAGS[l.code]}<span>${l.name}</span></li>`).join('');
+}
+
+// Фокус внутрь списка переносим только при открытии с клавиатуры: при клике
+// мышью кольцо фокуса выглядит как лишняя рамка поверх и без того выделенного
+// пункта, а клавиатурному пользователю оно, наоборот, необходимо.
+let langByKeyboard = false;
+document.addEventListener('keydown', () => { langByKeyboard = true; }, true);
+document.addEventListener('pointerdown', () => { langByKeyboard = false; }, true);
+
+function openLangList(open, focusInside = langByKeyboard) {
+  $('langList').hidden = !open;
+  $('langBtn').setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (open && focusInside) {
+    const sel = $('langList').querySelector('[aria-selected="true"]') || $('langList').firstElementChild;
+    if (sel) sel.focus();
+  }
+}
+
+function pickLang(code) {
+  setLanguage(code);          // из i18n.js: пишет localStorage и переводит страницу
+  renderLangSel(code);
+  openLangList(false);
+  $('langBtn').focus();
+}
+
+if ($('langsel')) {
+  renderLangSel(localStorage.getItem('ui_lang') || 'ru');
+
+  $('langBtn').addEventListener('click', () =>
+    openLangList($('langList').hidden));
+
+  // Стрелка вниз с кнопки открывает список и сразу ведёт в него, даже если
+  // список до этого открыли мышью.
+  $('langBtn').addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      openLangList(true, true);
+    }
+  });
+
+  $('langList').addEventListener('click', e => {
+    const opt = e.target.closest('.langsel__opt');
+    if (opt) pickLang(opt.dataset.lang);
+  });
+
+  // Клавиатура: стрелки водят по списку, Enter выбирает, Esc возвращает к кнопке.
+  $('langList').addEventListener('keydown', e => {
+    const opts = [...$('langList').children];
+    const i = opts.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const next = e.key === 'ArrowDown' ? (i + 1) % opts.length : (i - 1 + opts.length) % opts.length;
+      opts[next].focus();
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (i >= 0) pickLang(opts[i].dataset.lang);
+    } else if (e.key === 'Escape') {
+      openLangList(false);
+      $('langBtn').focus();
+    }
+  });
+
+  document.addEventListener('click', e => {
+    if (!$('langsel').contains(e.target)) openLangList(false);
+  });
+}
+
 /* ---------------- Живое превью субтитров ----------------
    Одна и та же фраза бежит по всем трём карточкам, каждая — своей механикой,
    ровно как её собрал бы subtitles.py: окно по MaxWords, активное слово в
@@ -1969,6 +2133,8 @@ function esc(s) {
 
 function renderClips(clips) {
   show('clips-section');
+  const lang = localStorage.getItem('ui_lang') || 'ru';
+  const tr = (translations[lang] || translations['ru']) || {};
   // Filenames carry Cyrillic and spaces, so the path must be encoded for
   // both the player source and the download link.
   $('clipsList').innerHTML = clips.map((c, i) => {
@@ -1977,7 +2143,7 @@ function renderClips(clips) {
     // first frame instead of a black rectangle.
     const poster = src + '#t=0.1';
     const subs = c.subtitle_url
-      ? `<a href="${encodeURI(c.subtitle_url)}" download>"+translations[localStorage.getItem('ui_lang') || 'ru']['js_dl_subs']+"</a>` : '';
+      ? `<a href="${encodeURI(c.subtitle_url)}" download>${tr['js_dl_subs'] || 'Субтитры (.srt)'}</a>` : '';
     // The 9:16 twin is a separate file, so it gets its own player rather than
     // replacing the horizontal one — both are deliverables.
     const vertSrc = c.vertical_url ? encodeURI(c.vertical_url) : '';
@@ -1986,7 +2152,7 @@ function renderClips(clips) {
         <video controls preload="metadata" src="${vertSrc}#t=0.1"></video>
         <div class="clip-sub">
           <span>9:16${c.vertical_mode ? ' · ' + esc(c.vertical_mode) : ''}</span>
-          <a href="${vertSrc}" download>"+translations[localStorage.getItem('ui_lang') || 'ru']['js_dl_916']+"</a>
+          <a href="${vertSrc}" download>${tr['js_dl_916'] || 'Скачать 9:16'}</a>
         </div>
       </div>` : '';
     return `<div class="clip">
@@ -1994,8 +2160,8 @@ function renderClips(clips) {
       <div class="clip-meta">
         <div class="clip-title">${i + 1}. ${esc(c.title || c.clip)}</div>
         <div class="clip-sub">
-          <span>${c.duration_s} "+translations[localStorage.getItem('ui_lang') || 'ru']['js_sec']+"</span>
-          <a href="${src}" download>"+translations[localStorage.getItem('ui_lang') || 'ru']['js_dl_169']+"</a>
+          <span>${c.duration_s} ${tr['js_sec'] || 'с'}</span>
+          <a href="${src}" download>${tr['js_dl_169'] || 'Скачать 16:9'}</a>
           ${subs}
         </div>
       </div>
