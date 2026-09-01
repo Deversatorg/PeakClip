@@ -22,7 +22,7 @@ def main():
                         help="Disable faster-whisper phrase-boundary snapping")
     parser.add_argument("--asr-model", default="small",
                         help="Whisper model size: tiny/base/small/medium (default: small)")
-    parser.add_argument("--language", default=None, help="Force ASR language, e.g. 'ru' or 'en'")
+    parser.add_argument("--language", default="ru", help="Force ASR language, e.g. 'ru' or 'en' (default: 'ru')")
     parser.add_argument("--copy", action="store_true",
                         help="Fast stream-copy trim instead of frame-accurate re-encode")
     parser.add_argument("--no-subs", action="store_true", help="Don't write .srt subtitle files")
@@ -51,6 +51,8 @@ def main():
                         help="Also render a 9:16 version of each clip for "
                              "TikTok/Reels/Shorts (default: off). "
                              "'auto' currently means blur letterbox")
+    parser.add_argument("--resolution", choices=["1080p", "720p", "480p"], default="1080p",
+                        help="Target output video quality (default: 1080p)")
     parser.add_argument("--audio-filter", choices=["raw", "clean", "clean+denoise"],
                         default="clean+denoise",
                         help="Preprocess audio before speech recognition only — "
@@ -82,6 +84,7 @@ def main():
             vertical_mode=args.vertical,
             subtitle_style=args.subtitle_style,
             audio_filter=args.audio_filter,
+            resolution=args.resolution,
         )
     except RuntimeError as e:
         print(f"\n{e}")

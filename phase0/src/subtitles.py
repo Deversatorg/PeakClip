@@ -117,8 +117,8 @@ STYLES = {
         HighlightScale=112,         # more room to move with a single word
     ),
 
-    # The project's own accent, with a coloured drop shadow standing in for a
-    # glow. Reads as branded rather than stock.
+    # The project's own accent as real neon: white words with a soft dark
+    # backing, the beat word glowing acid. Reads as branded rather than stock.
     "neon_drop": dict(
         _BASE_STYLE,
         Name="NeonDrop",
@@ -128,21 +128,32 @@ STYLES = {
         # accident of line-breaking rather than by the one thing meant to
         # distinguish them.
         HighlightColour=ACID,
-        # A real glow, not a coloured drop shadow: an ASS outline is a hard
-        # stroke, so a halo only exists if libass is asked for \blur.
+
+        # --- the glow -------------------------------------------------------
+        # An ASS border is a hard stroke, so a halo only exists if libass is
+        # asked for \blur. The ratio between the two is the whole look: a thick
+        # border closes the gaps between letters before the blur ever runs and
+        # the word comes out as a green highlighter slab (which is exactly what
+        # bord8/blur9 produced). A thin border blurred wide leaves the counters
+        # open and lets the light fall off, and that is what reads as neon.
         GlowColour=ACID,
-        GlowBorder=8,
-        GlowBlur=9,
-        # The halo is deliberately semi-transparent: at full opacity it carries
-        # the same colour as the fill and the letterforms dissolve into it.
-        # Three variants were burned into real frames before settling here.
-        GlowAlpha="&H40&",
+        GlowBorder=5,
+        GlowBlur=18,
+        GlowAlpha="&H20&",
+
+        # --- the dark backing ------------------------------------------------
         # No black outline in this profile — it fights the glow and boxes every
-        # letter. Plain words are simply white and heavy; a soft offset shadow
-        # is all that keeps them off a light background.
+        # letter. But with nothing behind them, white letters over a bright
+        # frame come out looking grey: the fill really is #ffffff, only the
+        # edges are not, and the eye averages the two. A blurred black shape
+        # under the whole line separates the text from the footage without
+        # drawing a stroke around anything, so the white stays white.
+        ShadeColour=BLACK,
+        ShadeBorder=6,
+        ShadeBlur=18,
+        ShadeAlpha="&H30&",
         Outline=0,
-        Shadow=3,
-        BackColour="&H90000000",
+        Shadow=0,
     ),
 }
 
@@ -453,42 +464,78 @@ def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=No
     scale_on = f"\\fscx{scale}\\fscy{scale}" if scale != 100 else ""
     scale_off = "\\fscx100\\fscy100" if scale != 100 else ""
 
-    # Optional halo tags for the beat word (neon). Only the halo pass uses them,
-    # so nothing has to be reset afterwards.
-    glow_on = (f"\\bord{style['GlowBorder']}"
-               f"\\3a{style.get('GlowAlpha', '&H00&')}"
-               f"\\3c{_override_colour(style['GlowColour'])}"
-               f"\\blur{style['GlowBlur']}") if style.get("GlowBlur") else ""
+    # Neon stacks passes over one anchor: a blurred dark backing, a blurred
+    # coloured halo, then the crisp word on top. One pass cannot do all three —
+    # a border thick enough to glow also closes the gaps between the letters,
+    # and the beat word comes out as a coloured slab instead of a glow.
+    glow_tags = shade_tags = ""
+    if style.get("GlowBlur"):
+        glow_colour = _override_colour(style["GlowColour"])
+        glow_alpha = style.get("GlowAlpha", "&H00&")
+        glow_tags = (f"\\c{glow_colour}\\3c{glow_colour}"
+                     f"\\1a{glow_alpha}\\3a{glow_alpha}\\4a&HFF&"
+                     f"\\bord{style['GlowBorder']}\\blur{style['GlowBlur']}\\shad0")
+    if style.get("ShadeBlur"):
+        shade_colour = _override_colour(style["ShadeColour"])
+        shade_alpha = style.get("ShadeAlpha", "&H60&")
+        shade_tags = (f"\\c{shade_colour}\\3c{shade_colour}"
+                      f"\\1a{shade_alpha}\\3a{shade_alpha}\\4a&HFF&"
+                      f"\\bord{style['ShadeBorder']}\\blur{style['ShadeBlur']}\\shad0")
+
+    stacked = bool(glow_tags or shade_tags)
+    # Stacked passes must not be laid out independently of each other. Two
+    # events of the same style overlapping in time are candidates for libass
+    # collision handling, which nudges one clear of the other; and any tag left
+    # open at the end of a word — the highlight's own \fscx, for one — changes
+    # the width of everything after it, so two passes centre at different x.
+    # Both showed up on real frames as a glow sitting beside its own letters.
+    # Anchoring every pass with \pos settles it: the layers land on the same
+    # point whatever each one measures. Every word additionally carries its
+    # full tag set, so nothing a previous word set can leak into the next.
+    anchor = (f"\\an{alignment}\\pos({round(canvas_w / 2)},{canvas_h - margin_v})"
+              if stacked else "")
+    scale_reset = "\\fscx100\\fscy100"
+    hidden = "\\alpha&HFF&"
+
+    def render_pass(chunk, target, on_tags, off_tags):
+        parts = []
+        for j, w in enumerate(chunk):
+            tags = (on_tags + scale_on) if j == target else (off_tags + scale_reset)
+            if not parts:
+                tags = anchor + tags
+            parts.append("{" + tags + "}" + w["word"])
+        return _join_words(parts)
+
+    crisp_on = f"\\c{highlight}\\alpha&H00&\\bord0\\blur0\\shad0"
+    crisp_off = f"\\c{primary}\\alpha&H00&\\bord0\\blur0\\shad0"
 
     for start_time, end_time, chunk, target in chunk_events(chunks):
         ass_start = _ass_timestamp(start_time)
         ass_end = _ass_timestamp(end_time)
 
-        # Neon is drawn in two passes: a blurred halo underneath, the crisp word
-        # on top. One pass cannot do both — filling and glowing in the same
-        # colour swallows the letterforms, and the word turns into a green blob.
-        # The other words are laid out transparently in the halo pass so the
-        # line keeps its centring.
-        if glow_on:
-            halo = []
+        if stacked:
+            if shade_tags:
+                # The backing sits under every word, not just the beat: it is
+                # what keeps plain white letters reading as white over bright
+                # footage now that the profile draws no outline.
+                lines.append(f"Dialogue: 0,{ass_start},{ass_end},{style['Name']},,0,0,0,,"
+                             f"{render_pass(chunk, target, shade_tags, shade_tags)}")
+            if glow_tags:
+                lines.append(f"Dialogue: 1,{ass_start},{ass_end},{style['Name']},,0,0,0,,"
+                             f"{render_pass(chunk, target, glow_tags, hidden)}")
+            text_str = render_pass(chunk, target, crisp_on, crisp_off)
+            layer = 2
+        else:
+            text_parts = []
             for j, w in enumerate(chunk):
                 if j == target:
-                    halo.append(f"{{\\c{highlight}{scale_on}{glow_on}}}{w['word']}")
+                    text_parts.append(f"{{\\c{highlight}{scale_on}}}{w['word']}"
+                                      f"{{\\c{primary}{scale_off}}}")
                 else:
-                    halo.append(f"{{\\alpha&HFF&}}{w['word']}{{\\alpha&H00&}}")
-            lines.append(f"Dialogue: 0,{ass_start},{ass_end},{style['Name']},,0,0,0,,"
-                         f"{_join_words(halo)}")
+                    text_parts.append(w["word"])
+            text_str = _join_words(text_parts)
+            layer = 0
 
-        text_parts = []
-        for j, w in enumerate(chunk):
-            if j == target:
-                text_parts.append(f"{{\\c{highlight}{scale_on}}}{w['word']}"
-                                  f"{{\\c{primary}{scale_off}}}")
-            else:
-                text_parts.append(w["word"])
-
-        text_str = _join_words(text_parts)
-        layer = 1 if glow_on else 0
         lines.append(f"Dialogue: {layer},{ass_start},{ass_end},{style['Name']},,0,0,0,,{text_str}")
         events_count += 1
 

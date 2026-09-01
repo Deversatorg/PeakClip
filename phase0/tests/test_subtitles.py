@@ -6,6 +6,7 @@ in directly, so these run instantly.
     py tests/test_subtitles.py
 """
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
@@ -179,6 +180,62 @@ with tempfile.TemporaryDirectory() as tmp:
 
     dialogues = [l for l in body.splitlines() if l.startswith("Dialogue:")]
     check("one dialogue per event", len(dialogues), n)
+
+print("neon: the stacked passes must land on top of each other")
+# Both failures this guards against were visible on burned frames: the halo
+# sitting beside its own letters, and a second, offset copy of the line.
+#   - a tag left open at the end of a word (the highlight's \fscx) widened
+#     everything after it, so the passes measured different line widths and
+#     centred at different x;
+#   - two same-style events overlapping in time are candidates for libass
+#     collision handling, which nudges one clear of the other.
+# \pos on every pass answers both, and per-word tag blocks answer the first.
+with tempfile.TemporaryDirectory() as tmp:
+    path = os.path.join(tmp, "neon.ass")
+    n = s.write_ass(segs, 0.0, 3.0, path, style_id="neon_drop")
+    body = open(path, encoding="utf-8").read()
+    neon = [l for l in body.splitlines() if l.startswith("Dialogue:")]
+
+    check("three passes per event: backing, glow, crisp word", len(neon), n * 3)
+    check("passes are layered bottom-up", sorted({l.split(",")[0] for l in neon}),
+          ["Dialogue: 0", "Dialogue: 1", "Dialogue: 2"])
+
+    check_true("every pass is anchored", all("\\pos(" in l for l in neon))
+    anchors = {re.search(r"\\pos\([^)]*\)", l).group(0) for l in neon}
+    check("all passes share one anchor", len(anchors), 1)
+
+    texts = [l.split(",,", 1)[1].split(",", 4)[-1] for l in neon]
+    tagged = [(re.findall(r"\{[^}]*\}", t),
+               re.sub(r"\{[^}]*\}", " ", t).split()) for t in texts]
+    check_true("every word carries its own tag block",
+               all(len(blocks) == len(words_) for blocks, words_ in tagged))
+    check_true("no word inherits a scale from the one before it",
+               all("\\fscx" in b for blocks, _ in tagged for b in blocks),
+               "(an open \\fscx changes the width of the rest of the line)")
+
+    crisp = [l for l in neon if l.startswith("Dialogue: 2")]
+    check_true("the crisp pass clears the blur it is drawn over",
+               all("\\bord0\\blur0" in l for l in crisp))
+    # A one-word screen is all highlight, so only the longer ones can show it.
+    plain = [l for l in crisp if l.count("{") > 1]
+    check_true("words that are not the beat stay pure white",
+               plain and all("\\c&HFFFFFF&" in l for l in plain))
+
+    st = s.STYLES["neon_drop"]
+    check_true("no outline in this profile", st["Outline"] == 0 and st["Shadow"] == 0)
+    check_true("the halo is blurred wider than it is drawn",
+               st["GlowBlur"] > st["GlowBorder"],
+               "(a border thick enough to close the gaps between letters turns "
+               "the glow into a solid slab)")
+
+print("neon's extra passes do not leak into the flat profiles")
+with tempfile.TemporaryDirectory() as tmp:
+    path = os.path.join(tmp, "classic.ass")
+    n = s.write_ass(segs, 0.0, 3.0, path, style_id="tiktok_classic")
+    body = open(path, encoding="utf-8").read()
+    flat = [l for l in body.splitlines() if l.startswith("Dialogue:")]
+    check("still one dialogue per event", len(flat), n)
+    check_true("and still laid out by alignment, not \\pos", "\\pos(" not in body)
 
 print()
 if failures:

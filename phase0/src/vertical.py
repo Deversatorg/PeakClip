@@ -20,10 +20,7 @@ from collections import namedtuple
 
 from config import FFMPEG, FFPROBE
 
-# The output frame. Every rung of the ladder renders into this size, whatever
-# the source was, so downstream (players, upload) never has to special-case.
-TARGET_W, TARGET_H = 1080, 1920
-TARGET_RATIO = TARGET_W / TARGET_H          # 0.5625
+# The output frame will be determined by the resolution parameter.
 
 # A source only a hair wider than 9:16 would yield a two-pixel crop — a full
 # re-encode that changes nothing. Treat anything this close as already vertical.
@@ -75,17 +72,21 @@ def _parse_fraction(text):
         return 0.0
 
 
-def crop_geometry(geom):
+def crop_geometry(geom, resolution="1080p"):
     """Work out the 9:16 crop window for a source frame.
 
     The window is full source height and as wide as 9:16 allows, so there is
     exactly one degree of freedom left — its horizontal position. Every rung
     above rung 0 is ultimately just a different way of choosing that x.
     """
-    src_ratio = geom.src_w / geom.src_h if geom.src_h else 0.0
-    needed = src_ratio > TARGET_RATIO + RATIO_TOLERANCE
+    res_map = {"1080p": (1080, 1920), "720p": (720, 1280), "480p": (480, 854)}
+    target_w, target_h = res_map.get(resolution, (1080, 1920))
+    target_ratio = target_w / target_h
 
-    crop_w = min(_even(geom.src_h * TARGET_RATIO), _even(geom.src_w))
+    src_ratio = geom.src_w / geom.src_h if geom.src_h else 0.0
+    needed = src_ratio > target_ratio + RATIO_TOLERANCE
+
+    crop_w = min(_even(geom.src_h * target_ratio), _even(geom.src_w))
     crop_h = geom.src_h
     x_max = max(0, geom.src_w - crop_w)
 
@@ -93,8 +94,8 @@ def crop_geometry(geom):
         crop_w=crop_w,
         crop_h=crop_h,
         x_max=x_max,
-        target_w=TARGET_W,
-        target_h=TARGET_H,
+        target_w=target_w,
+        target_h=target_h,
         needed=needed,
     )
 
@@ -331,7 +332,7 @@ def _render_trim_vertical(source_path, out_path, clip_start, clip_end, crop, mod
 
 def render_vertical_from_source(source_path, out_path, clip_start, clip_end, *,
                                 mode="auto", x=None, sub_filter=None,
-                                geometry=None, cwd=None):
+                                geometry=None, cwd=None, resolution="1080p"):
     """Render a clip's vertical twin straight off an un-trimmed source (the
     downloaded buffer), trimming to [clip_start, clip_end] and — if
     `sub_filter` is given — burning subtitles in the SAME ffmpeg pass.
@@ -364,7 +365,7 @@ def render_vertical_from_source(source_path, out_path, clip_start, clip_end, *,
         return report
 
     geom = geometry or probe_geometry(source_path)
-    crop = crop_geometry(geom)
+    crop = crop_geometry(geom, resolution=resolution)
     if not crop.needed:
         report["mode_used"] = "off"
         report["fallback_from"].append("source is already 9:16 or taller")
@@ -545,7 +546,7 @@ def _candidates_for(mode):
     return candidates
 
 
-def render_vertical(clip_path, out_path, mode="auto", *, geometry=None, x=None):
+def render_vertical(clip_path, out_path, mode="auto", *, geometry=None, x=None, resolution="1080p"):
     """Render a clip's vertical twin, walking down the cascade until one works.
 
     Returns a report rather than just a path, so callers can record *which*
@@ -567,7 +568,7 @@ def render_vertical(clip_path, out_path, mode="auto", *, geometry=None, x=None):
         return report
 
     geom = geometry or probe_geometry(clip_path)
-    crop = crop_geometry(geom)
+    crop = crop_geometry(geom, resolution=resolution)
     if not crop.needed:
         report["mode_used"] = "off"
         report["fallback_from"].append("source is already 9:16 or taller")

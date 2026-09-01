@@ -1,18 +1,19 @@
-"""Unit tests for the contextual title engine and ASS center title overlay."""
+"""Regression tests for LLM-based title generation.
+
+Pure functions only — no Ollama, no network. The functions that talk to an
+LLM (call_llm_title_api, check_llm_backend) are exercised manually against a
+real backend, the same way vertical.py's render_* and speech.py's bench()
+are: this file covers everything that doesn't need one.
+
+    py tests/test_title_engine.py
+"""
 import os
 import sys
-import tempfile
-
-for _stream in (sys.stdout, sys.stderr):
-    try:
-        _stream.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
+import config  # noqa: F401 - forces UTF-8 stdout, so Cyrillic in a failure message prints
 import title_engine as te
-import subtitles as subs
 
 failures = []
 
@@ -33,126 +34,136 @@ def check_true(name, condition, detail=""):
         failures.append(name)
 
 
-def test_chat_extraction():
-    print("chat_context: extraction of streamer names and action keywords")
-    chat = [
-        {"time": 100.0, "text": "ахаха бустер и эвелон устроили заезд!"},
-        {"time": 102.0, "text": "жесть гонка на машинах Бустер тащи"},
-        {"time": 104.0, "text": "эвелон ппц улетел"},
-    ]
-    ctx = te._extract_chat_context(chat, punchline_time=102.0)
-    check("streamers found", set(ctx["streamers"]), {"Бустер", "Эвелон"})
-    check_true("action keyword found", any("заезд" in a.lower() for a in ctx["actions"]))
+print("generate_clip_title: llm_available=False never attempts a call")
+# The whole point of the health-check-once design (see check_llm_backend):
+# when it says no, generate_clip_title must not even try — no timeout cost.
+result = te.generate_clip_title(
+    [{"start": 0, "end": 2, "text": "тест", "words": []}], 1.0,
+    llm_available=False)
+check("returns None without touching the network", result, None)
 
+print("chat cleaning: emote spam is noise, real reactions are not")
+check("pure laughter is dropped", te._clean_chat_messages([{"text": "ахахаха"}]), [])
+check("pure punctuation is dropped", te._clean_chat_messages([{"text": "!!!"}]), [])
+check("short fragments are dropped", te._clean_chat_messages([{"text": "ога"}]), [])
+kept = te._clean_chat_messages([{"text": "он серьёзно так думает?"}])
+check("a real reaction survives", kept, ["он серьёзно так думает?"])
 
-def test_offline_title_generation():
-    print("title_engine: offline title synthesis")
-    chat = [
-        {"time": 100.0, "text": "бустер и эвелон заезд!!"},
-        {"time": 101.0, "text": "гонка огонь"},
-    ]
-    title = te.generate_clip_title(segments=[], punchline_time=100.0, chat_messages=chat, provider="offline")
-    check_true("title mentions action and streamers", "Бустер" in title and any(w in title.lower() for w in ("заезд", "гонка")), f"got {title!r}")
+print("punchline extraction: the line spoken AT the reaction point wins")
+segs = [
+    {"start": 0.0, "end": 3.0, "text": "было тихо"},
+    {"start": 9.0, "end": 12.0, "text": "а вот тут понеслась жара"},
+    {"start": 40.0, "end": 43.0, "text": "это было давно и неправда"},
+]
+check("picks the segment nearest the punchline",
+      te._get_punchline_phrase(segs, 10.0), "а вот тут понеслась жара")
+check("no segments -> nothing to extract", te._get_punchline_phrase([], 10.0), "")
+check("nothing close enough -> empty",
+      te._get_punchline_phrase([{"start": 0, "end": 1, "text": "далеко от момента"}], 500.0), "")
 
-    # Fallback to transcript
-    segs = [{"start": 95.0, "end": 98.0, "text": "Погнали быстрее на финиш"}]
-    title_fallback = te.generate_clip_title(segments=segs, punchline_time=96.0, chat_messages=[], provider="offline")
-    check("transcript fallback", title_fallback, "Погнали быстрее на финиш")
+print("anti-duplicate: titles must not repeat across clips in one run")
+check_true("identical title is a duplicate",
+           te._is_too_similar("Спалился на комментах", ["Спалился на комментах"]))
+check_true("heavy word overlap counts as a duplicate",
+           te._is_too_similar("Спалился на комментах чата", ["Спалился на комментах"]))
+check_true("unrelated title is not a duplicate",
+           not te._is_too_similar("Забыл текст песни", ["Спалился на комментах"]))
+check_true("empty used list never blocks anything",
+           not te._is_too_similar("Что угодно", []))
+check_true("empty candidate is never a match", not te._is_too_similar("", ["Что-то"]))
 
+print("prompt assembly: the LLM sees the fields it needs, nothing more")
+prompt = te._build_user_prompt({
+    "vod_title": "Стрим по CS2",
+    "punchline_phrase": "Вот это попадание",
+    "transcript_text": "Куда он делся вот это попадание",
+    "chat_sample": ["ХАХАХА", "красава"],
+    "used_titles": ["Уже было такое"],
+})
+check_true("carries the punchline", "Вот это попадание" in prompt)
+check_true("carries the chat sample", "ХАХАХА" in prompt and "красава" in prompt)
+check_true("warns off already-used titles", "Уже было такое" in prompt)
+no_history = te._build_user_prompt({"vod_title": "", "punchline_phrase": "", "chat_sample": []})
+check_true("no used_titles -> no dangling section header",
+           "Уже использованные" not in no_history)
 
-def test_title_formatting():
-    print("subtitles: title text formatting and line balancing")
-    short_t = "Заезд Бустера"
-    check("short title uppercase", subs.format_title_for_overlay(short_t), "ЗАЕЗД БУСТЕРА")
+print("mixed-language ratio: a lone loanword is fine, several bare words are not")
+check("no latin at all", te._latin_word_ratio("он ему поверил и там зацепил"), 0.0)
+check_true("one loanword among many is a low ratio",
+           te._latin_word_ratio("это же PogChamp момент чистый") <= 0.3,
+           f"(got {te._latin_word_ratio('это же PogChamp момент чистый')})")
+check_true("half-latin word salad is a high ratio",
+           te._latin_word_ratio("Что hago, что hago, что happen") > 0.3,
+           f"(got {te._latin_word_ratio('Что hago, что hago, что happen')})")
+check("empty text", te._latin_word_ratio(""), 0.0)
 
-    long_t = "Мелстрой теперь покоряет нарезки твича"
-    formatted = subs.format_title_for_overlay(long_t)
-    check_true("contains \\N line split", "\\N" in formatted, f"got {formatted!r}")
-    check_true("all uppercase", formatted == formatted.upper())
+print("transcript cleaning: an ASR hallucination must not reach the prompt")
+# Real failure: a clip's transcript came back as "Что hago, что hago, что
+# happen" — Whisper garbling a noisy passage into mixed-language nonsense.
+segs = [
+    {"text": "он ему поверил и там зацепил"},
+    {"text": "Что hago, что hago, что happen"},
+    {"text": "ну что, дальше двигаем"},
+]
+cleaned = te._clean_transcript_segments(segs)
+check("keeps the two real segments", cleaned,
+      ["он ему поверил и там зацепил", "ну что, дальше двигаем"])
+check("empty segment list -> nothing", te._clean_transcript_segments([]), [])
+check("blank text is dropped", te._clean_transcript_segments([{"text": "   "}]), [])
+loop = te._clean_transcript_segments([{"text": "бля ля ля ля ля ля ля ля"}])
+check_true("a stutter-loop segment is dropped", loop == [], f"(got {loop})")
 
+print("punchline extraction skips a garbled candidate segment")
+mixed = [
+    {"start": 9.0, "end": 12.0, "text": "Что hago, что happen сейчас"},
+    {"start": 40.0, "end": 43.0, "text": "это было очень давно"},
+]
+check_true("does not hand back the garbled segment even though it's closer",
+           "hago" not in te._get_punchline_phrase(mixed, 10.0))
 
-def test_ass_title_overlay():
-    print("subtitles: ASS center title overlay generation across styles")
-    for style_name in ("tiktok_classic", "neon_drop", "minimal_pop"):
-        with tempfile.NamedTemporaryFile(suffix=".ass", delete=False) as f:
-            ass_path = f.name
+print("title quality: hard problems block a candidate, soft ones don't")
+check("clean title has no problems", te._title_problems("Спалился на комментах"), ([], []))
+h, s = te._title_problems("Скромники")
+check_true("a single word is a hard problem", h == ["меньше 2 слов"], f"(got {h})")
+h, s = te._title_problems("Скромный領袖")
+check_true("foreign script is a hard problem", any("алфавит" in x for x in h), f"(got {h})")
+h, s = te._title_problems("бля ля ля ля ля ля ля")
+check_true("a stutter-loop is a hard problem", any("зацикливание" in x for x in h), f"(got {h})")
+h, s = te._title_problems("Полная ржомба на стриме")
+check_true("a banned word is only a SOFT problem", h == [] and any("штамп" in x for x in s),
+           f"(got hard={h}, soft={s})")
+h, s = te._title_problems("")
+check("empty title", h, ["пусто"])
 
-        try:
-            count = subs.write_ass(
-                segments=[],
-                clip_start=0.0,
-                clip_end=10.0,
-                ass_path=ass_path,
-                style_id=style_name,
-                title_text="Мелстрой теперь покоряет нарезки твича",
-                title_duration=2.5
-            )
-            check_true(f"{style_name}: events written", count > 0)
-            with open(ass_path, "r", encoding="utf-8") as file:
-                content = file.read()
+print("prompt-echo stripping: the model sometimes answers its own cue back")
+# Real, shipped-before-this-existed failure: a clip's title was literally
+# "Название: Что это блин!" — the model echoed the prompt's trailing cue.
+check("strips the leaked cue", te._strip_prompt_echo("Название: Что это блин!"),
+      "Что это блин!")
+check("case/dash insensitive", te._strip_prompt_echo("название - Стена и враг"),
+      "Стена и враг")
+check("leaves a normal answer alone", te._strip_prompt_echo("Сомнительный харизматик"),
+      "Сомнительный харизматик")
+best, notes = te._best_of(["Название: Что это блин!"], [])
+check("best_of returns the cleaned title, not the raw echo", best, "Что это блин!")
 
-            check_true(f"{style_name}: TitleOverlay style present", "Style: TitleOverlay" in content)
-            check_true(f"{style_name}: Alignment 5 (center)", ",5," in [l for l in content.splitlines() if l.startswith("Style: TitleOverlay")][0])
-            check_true(f"{style_name}: Title dialogue event present", "TitleOverlay" in content and "Dialogue:" in content)
-            check_true(f"{style_name}: Fade animation tag present", "\\fad(150,300)" in content)
-            check_true(f"{style_name}: Title text in uppercase and split", "МЕЛСТРОЙ" in content)
+print("best-of selection: picks the cleanest candidate, never a duplicate")
+best, notes = te._best_of(["Скромники", "Сомнительный харизматик"], [])
+check("prefers the grammatical phrase over the single word", best, "Сомнительный харизматик")
 
-        finally:
-            if os.path.exists(ass_path):
-                os.remove(ass_path)
+best, notes = te._best_of(["Полная ржомба момент", "Спалился на деталях"], [])
+check("prefers zero soft problems over one", best, "Спалился на деталях")
 
+best, notes = te._best_of(["Спалился на комментах"], ["Спалился на комментах"])
+check_true("a duplicate of an already-used title is rejected", best is None)
+check_true("explains why", any("повтор" in n for n in notes), f"(got {notes})")
 
-def test_title_uniqueness_across_clips():
-    print("title_engine: per-moment uniqueness across clips from the same VOD")
-    vod_title = "ОФФ-РОУД НА НИВАХ С ПАЦАНАМИ"
-    used_titles = []
+best, notes = te._best_of(["Скромники", "領袖 текст"], [])
+check_true("all-hard-reject list returns nothing usable", best is None)
+check("two candidates, two explanations", len(notes), 2)
 
-    # Clip 1: TeamSpeak question
-    segs_1 = [{"start": 98.0, "end": 103.0, "text": "А как ты вот у меня спрашивает друг мой в TeamSpeak"}]
-    chat_1 = [{"time": 101.0, "text": "ахаха спросил в тимспике"}, {"time": 102.0, "text": "бустер орет"}]
-    t1 = te.generate_clip_title(segs_1, 101.0, chat_messages=chat_1, vod_title=vod_title, used_titles=used_titles, provider="offline")
-    used_titles.append(t1)
-
-    # Clip 2: Beatbox drop
-    segs_2 = [{"start": 198.0, "end": 202.0, "text": "И че, можно? Давай битбокс!"}]
-    chat_2 = [{"time": 200.0, "text": "дикий битбокс"}, {"time": 201.0, "text": "бустер разнос"}]
-    t2 = te.generate_clip_title(segs_2, 200.0, chat_messages=chat_2, vod_title=vod_title, used_titles=used_titles, provider="offline")
-    used_titles.append(t2)
-
-    # Clip 3: Hand off wheel
-    segs_3 = [{"start": 298.0, "end": 302.0, "text": "Руки на руле держи!"}]
-    chat_3 = [{"time": 300.0, "text": "руль отпустил"}, {"time": 301.0, "text": "бустер авария"}]
-    t3 = te.generate_clip_title(segs_3, 300.0, chat_messages=chat_3, vod_title=vod_title, used_titles=used_titles, provider="offline")
-    used_titles.append(t3)
-
-    # Clip 4: Stuck in ditch/mud
-    segs_4 = [{"start": 398.0, "end": 402.0, "text": "Хорошо, и налево в яму заехали"}]
-    chat_4 = [{"time": 400.0, "text": "налево застряли в грязи"}, {"time": 401.0, "text": "бустер яма"}]
-    t4 = te.generate_clip_title(segs_4, 400.0, chat_messages=chat_4, vod_title=vod_title, used_titles=used_titles, provider="offline")
-    used_titles.append(t4)
-
-    print("  Generated titles for 4 clips from 1 stream:")
-    for idx, t in enumerate(used_titles, 1):
-        print(f"    Clip {idx}: {t}")
-
-    check("all 4 titles are completely unique", len(set(used_titles)), 4)
-    check_true("t1 is specific to teamspeak/voice", "тимспик" in t1.lower() or "разговор" in t1.lower() or "спросил" in t1.lower() or "teamspeak" in t1.lower(), f"got {t1!r}")
-    check_true("t2 is specific to beatbox", "битбокс" in t2.lower() or "бит" in t2.lower(), f"got {t2!r}")
-    check_true("t3 is specific to steering wheel", "рул" in t3.lower(), f"got {t3!r}")
-    check_true("t4 is specific to turn/stuck", "повернул" in t4.lower() or "налев" in t4.lower() or "ям" in t4.lower() or "гряз" in t4.lower() or "офф-роуд" in t4.lower(), f"got {t4!r}")
-
-
-if __name__ == "__main__":
-    test_chat_extraction()
-    test_offline_title_generation()
-    test_title_formatting()
-    test_ass_title_overlay()
-    test_title_uniqueness_across_clips()
-
-    if failures:
-        print(f"\n{len(failures)} checks failed:")
-        for f in failures:
-            print(f"  - {f}")
-        sys.exit(1)
-    else:
-        print("\nall checks passed")
+print()
+if failures:
+    print(f"{len(failures)} FAILED: {', '.join(failures)}")
+    sys.exit(1)
+print("all checks passed")

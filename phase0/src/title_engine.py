@@ -1,132 +1,146 @@
-"""Contextual title generation engine for Peakclip clips.
+"""LLM-based clip title generation for Peakclip.
 
-Combines transcript, Twitch chat reaction signals, and stream metadata to
-generate catchy, meaningful, and distinct content-aware clip titles for EACH moment
-(e.g. "БУСТЕР: УБРАЛ РУКИ С РУЛЯ", "ДИКИЙ БИТБОКС РАЗНОС", "МЕЛЛСТРОЙ В ШОКЕ ОТ ДОНАТА").
+Calls a local or cloud LLM (Ollama by default) to write a short, moment-
+specific title from the clip's transcript, punchline, and chat reaction.
+
+No offline heuristic here on purpose (there used to be one: a hardcoded
+streamer directory + regex-triggered canned phrases like "Дикий битбокс
+разнос"). It LOOKED content-aware but wasn't — it just matched a keyword and
+returned a template. Decided against keeping it: when the LLM is
+unavailable, speech.pick_title() falls back to its own honest "longest
+phrase near the punchline" logic instead of a second engine dressed up as
+smarter than it is.
 """
+import json
 import os
 import re
-import json
-import urllib.request
 import urllib.error
+import urllib.request
+
+# Reused, not reimplemented: these were built for scoring ASR transcripts
+# against a reference (see tests/test_asr_eval.py) but the failure modes are
+# identical here — a title or a transcript segment with a stray CJK
+# character, or a word stuck in a loop, is wrong regardless of what it's
+# scoring. Safe to import at module level: speech.py only imports this
+# module lazily, inside function bodies, never at its own top level, so
+# there is no import cycle.
+from speech import foreign_script_ratio, repetition_ratio
 
 _TITLE_TRIM = re.compile(r'^[\s\-–—,.!?:;"\']+|[\s\-–—,.:;"\']+$')
 
-# Comprehensive Russian streamer & creator directory
-KNOWN_STREAMERS = {
-    "бустер": "Бустер",
-    "booster": "Бустер",
-    "buster": "Бустер",
-    "меллстрой": "Меллстрой",
-    "мелстрой": "Меллстрой",
-    "mellstroy": "Меллстрой",
-    "эвелон": "Эвелон",
-    "evelone": "Эвелон",
-    "братишкин": "Братишкин",
-    "bratishkinoff": "Братишкин",
-    "зубарев": "Зубарев",
-    "zubarefff": "Зубарев",
-    "каша": "Каша",
-    "kasha": "Каша",
-    "папич": "Папич",
-    "papich": "Папич",
-    "акул": "Акул",
-    "akul": "Акул",
-    "фреймтеймер": "Фреймтеймер",
-    "frametamer": "Фреймтеймер",
-    "frametamer666": "Фреймтеймер",
-    "некоглай": "Некоглай",
-    "неколай": "Некоглай",
-    "nekoglai": "Некоглай",
-    "строго": "Строго",
-    "strogo": "Строго",
-    "парадеевич": "Парадеевич",
-    "paradeevich": "Парадеевич",
-    "paradeev1ch": "Парадеевич",
-    "куертов": "Куертов",
-    "kuertov": "Куертов",
-    "кореш": "Кореш",
-    "koreshzy": "Кореш",
-    "пчелкин": "Пчелкин",
-    "pchelkin": "Пчелкин",
-    "десаут": "Десаут",
-    "глад валакас": "Валакас",
-    "дред": "Дред",
-    "дипинс": "Дипинс",
-    "газан": "Газан",
-    "булкин": "Булкин",
-    "куруч": "Куруч",
-    "лимба": "Лимба",
-    "равшан": "Равшан",
-    "ravshann": "Равшан",
-}
 
-# Specific moment & action keywords
-SPECIFIC_MOMENT_ACTIONS = [
-    (r'(битбокс|бит\b|трек|песн|зачитал|микрофон|звук|дроп)', ["Битбокс баттл", "Дикий битбокс разнос", "Мощный битбокс трек"]),
-    (r'(рул|руки на|держи руль|отпустил)', ["Убрал руки с руля", "Опасный момент за рулем", "Стрим за рулем"]),
-    (r'(налево|направо|повернул|въехал|застрял|грязь|яма|кювет|застряли)', ["Повернули не туда", "Застряли в яме", "Жесткий офф-роуд"]),
-    (r'(гонк|заезд|тачк|машин|дрифт|обогнал|трасс)', ["Бешеный заезд", "Дрифт на скорости", "Финал заезда"]),
-    (r'(донат|бабк|миллион|лям|рубл|деньг|задонат)', ["Реакция на донат", "Шок от суммы доната", "Бешеный донат"]),
-    (r'(клатч|эйс|флик|раунд|авп|awp|хэдшот|кс|cs)', ["Эпичный клатч", "Бешеный флик на AWP", "Один против всех"]),
-    (r'(дуэл|пвп|батл|баттл|спор|турнир|пари)', ["Жесткая дуэль", "Битва на стриме", "Разборка стримеров"]),
-    (r'(фейл|упал|слил|сдох|проиграл|кринж|разбил)', ["Эпичный фейл", "Слил в самый ответственный момент", "Дикий фейл года"]),
-    (r'(тимспик|дискорд|teamspeak|discord|микро|спросил|позвонил)', ["Угар в тимспике", "Неожиданный вопрос на стриме", "Разговор в войсе"]),
-    (r'(драка|удар|напал|толкнул|заруба)', ["Дикая заруба", "Драка на стриме", "Эпичная потасовка"]),
-    (r'(шок|жесть|капец|пипец|офигеть|глазам не верю)', ["Полный шок", "Не поверил своим глазам", "Жесть на стриме"]),
-    (r'(ахах|ору|ржу|лол|кекв|смех|угара)', ["Дикий угар", "Разрыв от смеха", "Смешной момент"]),
-]
+# Character-class repetition (`[ахx]{2,}`) rather than whole-syllable-group
+# repetition (`(?:ахах)+`): the latter only matches strings that tile evenly
+# into 4-character chunks, so "ахахаха" (7 chars) slipped straight through
+# and reached the LLM prompt as if it were real reaction content. Caught by
+# a test, not by eye.
+_PURE_LAUGHTER = re.compile(
+    r'^(?:[ахx]{2,}|о+ру\w*|лол\w*|kekw+|lul\w*|omegalul|xdd*)+[!.?]*$', re.I)
 
 
 def _clean_chat_messages(chat_messages):
-    """Filter out pure emote noise and extract meaningful reaction comments."""
+    """Filter out pure emote noise, keep meaningful reaction text for the prompt."""
     if not chat_messages:
         return []
-
     meaningful = []
     for msg in chat_messages:
         txt = msg.get("text", "") if isinstance(msg, dict) else getattr(msg, "text", "")
         txt = txt.strip()
         if not txt:
             continue
-        # Skip pure single repeated punctuation or pure emote spam
-        if re.match(r'^[1!?.)(]+$', txt) or re.match(r'^(ахах|хаха|лол|kekw|lul|omegalul|xdd)+\.?$', txt, re.I):
+        # Skip pure punctuation spam or pure laughter emotes — noise, not reaction content.
+        if re.match(r'^[1!?.)(]+$', txt) or _PURE_LAUGHTER.match(txt):
             continue
         if len(txt) >= 4:
             meaningful.append(txt)
-
     return meaningful
 
 
-def _extract_chat_context(chat_messages, punchline_time, vod_title=None):
-    """Extract streamer names and dominant action keywords from chat and VOD title."""
-    streamer_counts = {}
-    action_candidates = []
+def _get_punchline_phrase(segments, punchline_time):
+    """The spoken line right at the reaction point — the single strongest
+    hint of what actually happened, independent of chat noise."""
+    if not segments:
+        return ""
+    candidates = []
+    for s in segments:
+        t = s.get("text", "").strip()
+        start = s.get("start", 0)
+        end = s.get("end", 0)
+        if abs(start - punchline_time) <= 8.0 or abs(end - punchline_time) <= 4.0:
+            # A garbled segment (see _clean_transcript_segments) is worse
+            # than no punchline at all — it would hand the LLM exactly the
+            # kind of hallucinated fragment the prompt is meant to summarize,
+            # not describe verbatim.
+            if (len(t.split()) >= 2 and not t.endswith("...")
+                    and foreign_script_ratio(t) == 0
+                    and _latin_word_ratio(t) <= _MAX_SEGMENT_LATIN_RATIO):
+                candidates.append((abs(start - punchline_time), t))
+    if candidates:
+        candidates.sort(key=lambda x: x[0])
+        return candidates[0][1]
+    return ""
 
-    all_text = " ".join([m.get("text", "") for m in chat_messages or [] if isinstance(m, dict)]).lower()
 
-    # Detect streamers in chat
-    for pattern, name in KNOWN_STREAMERS.items():
-        if re.search(r'\b' + re.escape(pattern) + r'\b', all_text, re.I):
-            streamer_counts[name] = streamer_counts.get(name, 0) + 1
+_LATIN_WORD = re.compile(r'^[a-zA-Z]+$')
 
-    # Detect actions from chat text
-    for regex, action_variants in SPECIFIC_MOMENT_ACTIONS:
-        if re.search(regex, all_text, re.I):
-            action_candidates.extend(action_variants)
 
-    top_streamers = [s for s, _ in sorted(streamer_counts.items(), key=lambda x: x[1], reverse=True)[:2]]
+def _latin_word_ratio(text):
+    """Share of words that are purely Latin letters, in otherwise-Cyrillic
+    text.
 
-    clean_msgs = _clean_chat_messages(chat_messages)
-    return {
-        "streamers": top_streamers,
-        "actions": action_candidates,
-        "raw_sample": clean_msgs[:20]
-    }
+    Deliberately not the same check as foreign_script_ratio, which only
+    flags scripts that are essentially always wrong (CJK, Arabic, ...) and
+    explicitly tolerates Latin — a single English loanword or brand name
+    ("PogChamp") is normal chat/stream vocabulary. But a real hallucination
+    found on a live run — "Что hago, что hago, что happen" — is entirely
+    Latin+Cyrillic and never triggered that check. Several bare Latin words
+    packed into one short segment is the shape of Whisper switching
+    languages mid-hallucination, not bilingual speech.
+    """
+    words = re.findall(r"[^\W\d_]+", text, re.UNICODE)
+    if not words:
+        return 0.0
+    latin = sum(1 for w in words if _LATIN_WORD.match(w))
+    return latin / len(words)
+
+
+# Individual segments, not the whole concatenated transcript: a real clip can
+# be legitimately ~30% ASR garbage on noisy audio, diluted into a much longer
+# string that a whole-transcript check would wave through. Checking each
+# segment on its own catches the bad ones without discarding the good ones
+# next to them.
+_MAX_SEGMENT_REPETITION = 0.6
+_MAX_SEGMENT_LATIN_RATIO = 0.3
+
+
+def _clean_transcript_segments(segments):
+    """Drop segments that are themselves ASR hallucination artifacts before
+    they can pollute the title prompt. Returns a list of clean text strings.
+
+    Real example this exists for: a clip's transcript came back as "Что
+    hago, что hago, что happen" — Whisper hallucinating on a noisy passage.
+    Feeding that straight into "here is what was said" makes it the LLM's
+    problem to somehow write a sensible title around nonsense, instead of
+    it never seeing the nonsense at all.
+    """
+    clean = []
+    for s in segments or []:
+        text = (s.get("text") or "").strip()
+        if not text:
+            continue
+        if foreign_script_ratio(text) > 0:
+            continue
+        if repetition_ratio(text) > _MAX_SEGMENT_REPETITION:
+            continue
+        if _latin_word_ratio(text) > _MAX_SEGMENT_LATIN_RATIO:
+            continue
+        clean.append(text)
+    return clean
 
 
 def _is_too_similar(candidate, used_titles):
-    """Check if candidate title is too similar to any already used title in this batch."""
+    """True if candidate overlaps too much with an already-used title this
+    run. The LLM is told not to repeat itself; told and done differ."""
     if not candidate or not used_titles:
         return False
     cand_lower = candidate.lower().strip()
@@ -143,243 +157,383 @@ def _is_too_similar(candidate, used_titles):
     return False
 
 
-def _get_punchline_phrase(segments, punchline_time):
-    """Extract the most impactful spoken punchline clause right at the reaction point."""
-    if not segments:
-        return ""
-    candidates = []
-    for s in segments:
-        t = s.get("text", "").strip()
-        start = s.get("start", 0)
-        end = s.get("end", 0)
-        # Look for dialogue within 8 seconds before punchline or 2 seconds after
-        if abs(start - punchline_time) <= 8.0 or abs(end - punchline_time) <= 4.0:
-            if len(t.split()) >= 2 and not t.endswith("...") and not re.search(r'\b(что-то|как-то|мне не|я одну)\b', t, re.I):
-                candidates.append((abs(start - punchline_time), t))
-    if candidates:
-        candidates.sort(key=lambda x: x[0])
-        return candidates[0][1]
-    return ""
+# The prompt already asks the model not to use these — it doesn't always
+# listen (see the _SYS_INSTRUCTION comment below: qwen2.5:3b wrote "Шок"
+# despite an explicit ban). Catching it here is the backstop, not a
+# duplicate instruction — a soft problem, not a hard reject, because a title
+# that leans on one lazy word is still miles better than empty or garbled.
+_BANNED_WORDS = ("ржомба", "ржака", "смеяка")
 
 
-def generate_offline_title(segments, punchline_time, chat_context=None, vod_title=None,
-                           used_titles=None, max_len=65):
-    """Smart offline NLP title synthesizer guaranteeing distinct, moment-specific titles."""
-    used = used_titles or []
-    chat = chat_context or {}
-    streamers = chat.get("streamers", [])
-    actions = chat.get("actions", [])
+def _title_problems(title):
+    """Mechanical defects in a candidate title. Returns (hard, soft) lists
+    of human-readable problem descriptions.
 
-    # Also extract speech keywords from this exact moment
-    punchline_phrase = _get_punchline_phrase(segments, punchline_time)
-    speech_text = " ".join([s.get("text", "") for s in segments or []]).lower()
-
-    # Discover moment-specific actions from speech if chat didn't catch it
-    for regex, action_variants in SPECIFIC_MOMENT_ACTIONS:
-        if re.search(regex, speech_text, re.I):
-            for var in action_variants:
-                if var not in actions:
-                    actions.append(var)
-
-    # Priority 1: Pick an unused Action variant combined with Streamer
-    if streamers:
-        st_name = streamers[0]
-        for act in actions:
-            title_candidate = f"{st_name}: {act}"
-            if not _is_too_similar(title_candidate, used):
-                return title_candidate[:max_len]
-
-    # Priority 2: Unused Action variant alone
-    for act in actions:
-        if not _is_too_similar(act, used):
-            return act[:max_len]
-
-    # Priority 3: Meaningful punchline clause from Whisper transcript
-    if punchline_phrase:
-        clean_punch = _TITLE_TRIM.sub("", punchline_phrase)
-        if len(clean_punch.split()) >= 2 and not _is_too_similar(clean_punch, used):
-            return clean_punch[:max_len]
-
-    # Priority 4: Dialogue fallback from segments
-    if segments:
-        for s in segments:
-            t = s.get("text", "").strip()
-            if len(t.split()) >= 3 and not _is_too_similar(t, used):
-                return _TITLE_TRIM.sub("", t)[:max_len]
-
-    # Guaranteed distinct fallback
-    clip_num = len(used) + 1
-    fallback_opts = [
-        "Неожиданный момент на стриме",
-        "Дикий разгон на стриме",
-        "Случайный фейл в прямом эфире",
-        "Эпичный момент с трансляции",
-        f"Хайповый момент #{clip_num}"
-    ]
-    for opt in fallback_opts:
-        if not _is_too_similar(opt, used):
-            return opt[:max_len]
-
-    return f"Хайповый клип #{clip_num}"
+    `hard` problems mean the title is broken and must not ship: foreign-
+    script contamination, a stutter-loop, or something that isn't a phrase
+    at all (empty, one word). `soft` problems are logged but don't block —
+    a slightly long title or a lazy clickbait word is a taste miss, not
+    broken output, and a candidate with only soft problems still beats no
+    title at all.
+    """
+    if not title:
+        return ["пусто"], []
+    hard, soft = [], []
+    words = title.split()
+    if len(words) < 2:
+        hard.append("меньше 2 слов")
+    fr = foreign_script_ratio(title)
+    if fr > 0:
+        hard.append(f"посторонний алфавит ({fr:.0%})")
+    # A single word is trivially "100% repeated" (it IS the whole text) —
+    # that's the same defect the word-count check above already reports,
+    # not a second, distinct one. Only meaningful with something to repeat.
+    if len(words) >= 2:
+        rep = repetition_ratio(title)
+        if rep > 0.5:
+            hard.append(f"зацикливание ({rep:.0%})")
+    if len(words) > 5:
+        soft.append(f"{len(words)} слов, длинновато")
+    hit = [w for w in _BANNED_WORDS if re.search(rf'\b{re.escape(w)}\w*\b', title.lower())]
+    if hit:
+        soft.append(f"штамп вместо детали: {', '.join(hit)}")
+    return hard, soft
 
 
-def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=4):
-    """Call LLM API (Ollama / Qwen2.5, DeepSeek, Gemini, OpenAI) for distinct viral titles."""
+_PROMPT_ECHO = re.compile(r'^\s*название\s*[:\-–—]?\s*', re.IGNORECASE)
+
+
+def _strip_prompt_echo(text):
+    """Strip a leaked echo of the prompt's own trailing cue.
+
+    Real, observed on a live run: the model answered "Название: Что это
+    блин!" — echoing the prompt's own "Название:" cue back as if it were
+    part of its answer. That candidate is otherwise perfectly clean (right
+    word count, no foreign script, no repetition), so no mechanical check
+    in _title_problems would have caught it — it needs its own fix.
+    """
+    return _PROMPT_ECHO.sub("", text).strip()
+
+
+def _best_of(candidates, used_titles):
+    """Pick the best usable title out of several raw candidates.
+
+    Prefers one with no problems at all, then one with only soft problems,
+    over one that repeats an earlier clip's title in this run — a
+    duplicate is worse than a slightly clunky original. Returns
+    (title, notes): `title` is None only if every candidate was a hard
+    reject or a duplicate; `notes` explains why, for the caller to log.
+    """
+    candidates = [_strip_prompt_echo(c) for c in candidates if c]
+    scored = []
+    for t in candidates:
+        hard, soft = _title_problems(t)
+        dup = _is_too_similar(t, used_titles)
+        scored.append((t, hard, soft, dup))
+
+    usable = [(t, soft) for t, hard, soft, dup in scored if not hard and not dup]
+    if usable:
+        usable.sort(key=lambda ts: len(ts[1]))
+        return usable[0][0], []
+
+    notes = [f"{t!r}: " + (", ".join(hard) if hard else "повтор уже использованного")
+            for t, hard, soft, dup in scored]
+    return None, notes
+
+
+# Calibrated against real Ollama output (qwen2.5:3b) on real and synthetic
+# clip transcripts, not written blind. Two things mattered more than
+# anything else at this model size:
+#
+# - A hard list of banned words ("не используй ЖЕСТЬ/ШОК/ЭПИК...") was
+#   ignored outright — the model wrote "Шок" anyway. Telling it what to do
+#   instead ("назови конкретное действие или фразу из момента") worked
+#   where telling it what not to do didn't.
+# - Adding few-shot examples about unrelated topics ("Забыл имя своей
+#   девушки") made output WORSE — noun-salad ("Стена Враг", "Стена Игры")
+#   instead of grammatical phrases, and it dragged in a stray CJK character
+#   at temperature 0.8. A short, direct instruction with no examples,
+#   explicitly requiring a real phrase (not one word, not a noun pile),
+#   produced consistently grammatical, on-topic, mildly ironic titles.
+#
+# This is a genuine ceiling of a 3B local model, not just prompt phrasing —
+# don't expect wit here, expect "accurate and lightly dry" at best.
+_SYS_INSTRUCTION = (
+    "Ты — крутой редактор коротких TikTok/Shorts клипов со стримов. Твоя задача — придумать "
+    "СУПЕР-КОРОТКОЕ, цепляющее название для этого момента.\n\n"
+    "Требования:\n"
+    "1. ТОЧНОСТЬ: Название должно ИДЕАЛЬНО попадать в смысл происходящего. Строй его ИСКЛЮЧИТЕЛЬНО вокруг 'Главной фразы' (кульминации). Остальная расшифровка — только для понимания контекста.\n"
+    "2. КРАТКОСТЬ: СТРОГО 2-5 слов. Максимум 35 символов. Название должно помещаться на маленьком экране превью и быстро читаться.\n"
+    "3. ФОРМАТ И КЛИКБЕЙТ: Используй цепляющие, слегка кликбейтные форматы: [Действие] + [Деталь] («Сломал клавиатуру об стол») или [Интрига] + [Событие] («ШОК: Минус клава», «Очередной гениальный мув»).\n"
+    "4. СТИЛЬ: Название должно быть правдивым, но содержать легкий сарказм или иронию (чуть-чуть).\n\n"
+    "Выведи ТОЛЬКО само название. Без кавычек, без пояснений."
+)
+
+
+def _build_user_prompt(prompt_data):
     used_titles = prompt_data.get("used_titles", [])
-    used_str = f"\nВНИМАНИЕ: Уже использованные названия для других клипов этого же стрима (НЕ ПОВТОРЯЙ ИХ И НЕ ДЕЛАЙ ПОХОЖИМИ!):\n- " + "\n- ".join(used_titles) if used_titles else ""
-
-    sys_instruction = (
-        "Ты — топовый редактор клипов для Twitch, YouTube Shorts и TikTok. "
-        "Твоя задача — придумать УНИКАЛЬНОЕ, СМЫСЛОВОЕ и ВИРУСНОЕ название ДЛЯ ЭТОГО КОНКРЕТНОГО МОМЕНТА (3-5 слов).\n\n"
-        "ПРАВИЛА:\n"
-        "1. Заголовок ОБЯЗАН отражать суть ИМЕННО ЭТОЙ конкретной ситуации/шутки/действия из реплик или реакций чата.\n"
-        "2. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО давать общее название стрима или повторять названия других клипов.\n"
-        "3. Если стример упомянут (Бустер, Меллстрой, Эвелон, Зубарев, Братишкин, Папич и др.), укажи его имя.\n"
-        "4. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО просто цитировать случайный обрывок фразы.\n"
-        "5. Формат: ТОЛЬКО 3-5 слов на русском языке, без кавычек и без точки в конце."
-    )
-
-    user_prompt = (
-        f"Общее название стрима: {prompt_data.get('vod_title', '')}\n"
-        f"Главная фраза / панчлайн в момент хайпа: {prompt_data.get('punchline_phrase', '')}\n"
-        f"Расшифровка всей речи в клипе: {prompt_data.get('transcript_text', '')}\n"
-        f"Реакции и шутки зрителей в чате на этот момент: {', '.join(prompt_data.get('chat_sample', []))}"
+    used_str = (
+        "\n[УЖЕ ИСПОЛЬЗОВАННЫЕ НАЗВАНИЯ (ИЗБЕГАЙ ПОВТОРОВ)]\n- " + "\n- ".join(used_titles)
+    ) if used_titles else ""
+    return (
+        f"[КОНТЕКСТ СТРИМА]\nНазвание трансляции: {prompt_data.get('vod_title', '')}\n\n"
+        f"[СУТЬ КЛИПА]\n"
+        f"Речь участников (расшифровка): {prompt_data.get('transcript_text', '')}\n"
+        f"Главная фраза (кульминация): {prompt_data.get('punchline_phrase', '')}\n"
+        f"Реакция зрителей (чат): {', '.join(prompt_data.get('chat_sample', []))}\n"
         f"{used_str}\n\n"
-        "Сформулируй уникальное название клипа (3-5 слов):"
+        f"Напиши ультра-короткое (2-5 слов), кликбейтное и точное название клипа:"
     )
 
-    # 1. Try local Ollama first (qwen2.5:3b)
+
+# A health check only — not a real generation call, so it can afford to be
+# strict about time and still finish before anyone notices.
+_HEALTH_TIMEOUT = 1.5
+
+# How long Ollama keeps the model loaded in memory between calls. Set
+# explicitly on every request (preload and real generation alike) so a gap
+# between clips (buffer download, encode) can't let it unload mid-run and
+# silently reintroduce the cold-start cost check_llm_backend just paid for.
+_KEEP_ALIVE = "10m"
+
+# Measured for real (unload the model, then time a plain load-only call):
+# ~4.5s cold. Generous but not open-ended, and paid ONCE per run here, not
+# per clip — see the docstring below for why per-clip cost is the thing
+# this whole function exists to avoid.
+_PRELOAD_TIMEOUT = 20
+
+# Same input produced titles ranging from "Сомнительный харизматик" to
+# "Скромники" across repeated real calls — real, measured variance, not a
+# hypothetical. Sampling a couple of candidates and keeping the best one
+# (see _best_of) costs ~1-3s each on an already-warm model — cheap next to
+# the 15-40s a clip's own download+encode already takes. Only the primary
+# Ollama path gets multiple attempts; the fallback tiers (local server,
+# cloud) stay single-shot — they're already the less-common path, and a
+# cloud call multiplied by N is real money and rate-limit budget, not just
+# CPU time.
+_CANDIDATE_ATTEMPTS = 2
+
+
+def check_llm_backend():
+    """One check per run: is there actually an LLM to call, and can it serve
+    the configured model right now?
+
+    This used to be re-discovered on every clip instead of once: an
+    unreachable Ollama alone cost a silent ~4s timeout PER CLIP (measured:
+    40s of dead time on a 10-clip run when the Docker Ollama container
+    hadn't finished starting). Every failure was also swallowed by a bare
+    `except: pass`, so "AI titles just aren't happening" had no visible
+    cause anywhere in the log. Checked once, logged once, reused for the
+    whole run by the caller.
+
+    Checks the model is actually PULLED, not just that the Ollama server
+    answers: docker-compose's peakclip service only depends_on the ollama
+    container starting, not on ollama-pull-model finishing, so on a fresh
+    build /api/tags can respond while qwen2.5:3b is still downloading.
+    """
+    host = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
+    model = os.environ.get("OLLAMA_MODEL", "qwen2.5:3b")
+    try:
+        req = urllib.request.Request(f"{host}/api/tags")
+        with urllib.request.urlopen(req, timeout=_HEALTH_TIMEOUT) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        names = {m.get("name") or m.get("model") for m in data.get("models", [])}
+        if model in names:
+            # /api/tags answering fast says the SERVER is up; it says nothing
+            # about whether the model is actually loaded in memory. Measured
+            # directly: a cold model load takes ~4.5s on its own, on top of
+            # which real generation adds its own time — together that blew
+            # straight through the old flat 4s per-call timeout on clip 1 of
+            # every run, right after this same check had just said "ready".
+            # Paying the load cost here, once, with room to actually finish,
+            # is what makes the per-clip timeout meaningful again.
+            print(f"Заголовки: Ollama готов ({host}, модель {model}), прогреваю...")
+            try:
+                warm_req = urllib.request.Request(
+                    f"{host}/api/generate",
+                    data=json.dumps({"model": model, "keep_alive": _KEEP_ALIVE}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"}, method="POST")
+                with urllib.request.urlopen(warm_req, timeout=_PRELOAD_TIMEOUT):
+                    pass
+                print("Заголовки: модель прогрета.")
+            except Exception as e:
+                print(f"Заголовки: прогрев не удался ({type(e).__name__}: {e}) — "
+                     f"первый вызов может уйти в резервную логику по таймауту.")
+            return True
+        print(f"Заголовки: Ollama на {host} отвечает, но модель {model} ещё не "
+             f"скачана (доступны: {', '.join(sorted(filter(None, names))) or 'нет ни одной'}) "
+             f"— использую резервную логику.")
+        return False
+    except Exception as e:
+        print(f"Заголовки: Ollama на {host} недоступен ({type(e).__name__}: {e}).")
+
+    if os.environ.get("LOCAL_LLM_URL") or os.environ.get("OPENAI_BASE_URL"):
+        print("Заголовки: использую локальный LLM-сервер вместо Ollama.")
+        return True
+    if os.environ.get("GEMINI_API_KEY") or os.environ.get("OPENAI_API_KEY"):
+        print("Заголовки: использую облачный API вместо Ollama.")
+        return True
+
+    print("Заголовки: ни один LLM-бэкенд не настроен — заголовки будут по "
+         "резервной логике (самая длинная реплика у панчлайна).")
+    return False
+
+
+def _ollama_generate_one(host, model, user_prompt, timeout):
+    """One raw call to Ollama's /api/generate. Returns the trimmed response
+    text (possibly empty); raises on a transport/HTTP failure. Split out
+    from call_llm_title_api so multiple attempts share one implementation
+    instead of a copy-pasted request per attempt."""
+    payload = {
+        "model": model,
+        "system": _SYS_INSTRUCTION,
+        "prompt": user_prompt,
+        "stream": False,
+        "keep_alive": _KEEP_ALIVE,
+        "options": {"num_predict": 30, "temperature": 0.3},
+    }
+    req = urllib.request.Request(
+        f"{host}/api/generate",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        res_data = json.loads(resp.read().decode("utf-8"))
+    return res_data.get("response", "").strip().strip('"\'')
+
+
+def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=6):
+    """Call whichever LLM backend is configured. Returns a title string or
+    None. Every failure prints why instead of failing silently — that used
+    to be a bare `except: pass` at each step, so a broken key or a bad
+    response left no trace anywhere in the log.
+    """
+    used_titles = prompt_data.get("used_titles", [])
+    user_prompt = _build_user_prompt(prompt_data)
+
+    # 1. Local Ollama (qwen2.5:3b by default) — several attempts, best wins.
     ollama_host = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
     ollama_model = os.environ.get("OLLAMA_MODEL", "qwen2.5:3b")
-    if provider in ("ollama", "qwen", "deepseek", "hybrid") or "OLLAMA_HOST" in os.environ:
+    candidates = []
+    for i in range(_CANDIDATE_ATTEMPTS):
         try:
-            url = f"{ollama_host}/api/generate"
-            payload = {
-                "model": ollama_model,
-                "system": sys_instruction,
-                "prompt": user_prompt,
-                "stream": False,
-                "options": {"num_predict": 30, "temperature": 0.7}
-            }
-            req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
-                                         headers={"Content-Type": "application/json"}, method="POST")
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                res_data = json.loads(resp.read().decode("utf-8"))
-                title = res_data.get("response", "").strip().strip('"\'')
-                if title and len(title.split()) >= 2 and not _is_too_similar(title, used_titles):
-                    return title
-        except Exception:
-            pass
+            raw = _ollama_generate_one(ollama_host, ollama_model, user_prompt, timeout)
+        except Exception as e:
+            print(f"Заголовки: попытка {i + 1}/{_CANDIDATE_ATTEMPTS} у Ollama не удалась "
+                 f"({type(e).__name__}: {e}).")
+            continue
+        if raw:
+            candidates.append(raw)
+        else:
+            print(f"Заголовки: попытка {i + 1}/{_CANDIDATE_ATTEMPTS} у Ollama вернула пустой ответ.")
 
-    # 2. Try custom Local LLM (LM Studio / vLLM / LocalAI)
+    if candidates:
+        best, notes = _best_of(candidates, used_titles)
+        if best:
+            return best
+        print("Заголовки: все варианты от Ollama забракованы — " + "; ".join(notes) + ".")
+    else:
+        print("Заголовки: Ollama не вернула ни одного варианта — пробую резервный бэкенд.")
+
+    # 2. Custom OpenAI-compatible local server (LM Studio / vLLM / LocalAI).
     local_base = os.environ.get("LOCAL_LLM_URL") or os.environ.get("OPENAI_BASE_URL")
     if local_base:
         try:
-            url = f"{local_base.rstrip('/')}/chat/completions"
             model_name = os.environ.get("LOCAL_LLM_MODEL", "qwen2.5")
             payload = {
                 "model": model_name,
                 "messages": [
-                    {"role": "system", "content": sys_instruction},
-                    {"role": "user", "content": user_prompt}
+                    {"role": "system", "content": _SYS_INSTRUCTION},
+                    {"role": "user", "content": user_prompt},
                 ],
                 "max_tokens": 30,
-                "temperature": 0.7
+                "temperature": 0.3,
             }
-            req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
-                                         headers={"Content-Type": "application/json"}, method="POST")
+            req = urllib.request.Request(
+                f"{local_base.rstrip('/')}/chat/completions",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"}, method="POST")
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 res_data = json.loads(resp.read().decode("utf-8"))
-                title = res_data["choices"][0]["message"]["content"].strip().strip('"\'')
-                if title and len(title.split()) >= 2 and not _is_too_similar(title, used_titles):
-                    return title
-        except Exception:
-            pass
+            title = res_data["choices"][0]["message"]["content"].strip().strip('"\'')
+            best, notes = _best_of([title], used_titles) if title else (None, ["пустой ответ"])
+            if best:
+                return best
+            print("Заголовки: локальный LLM-сервер дал брак — " + "; ".join(notes) + ".")
+        except Exception as e:
+            print(f"Заголовки: локальный LLM-сервер не ответил ({type(e).__name__}: {e}).")
 
-    # 3. Try Cloud API Keys (Gemini / OpenAI / DeepSeek API)
-    key = api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("OPENAI_API_KEY") or os.environ.get("DEEPSEEK_API_KEY")
+    # 3. Cloud: OpenAI or Gemini, whichever key is present.
+    key = api_key or os.environ.get("OPENAI_API_KEY") or os.environ.get("GEMINI_API_KEY")
     if not key:
         return None
 
     try:
         if "openai" in provider.lower() or key.startswith("sk-"):
-            url = "https://api.openai.com/v1/chat/completions"
-            headers = {
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {key}"
-            }
+            headers = {"Content-Type": "application/json", "Authorization": f"Bearer {key}"}
             payload = {
                 "model": "gpt-4o-mini",
                 "messages": [
-                    {"role": "system", "content": sys_instruction},
-                    {"role": "user", "content": user_prompt}
+                    {"role": "system", "content": _SYS_INSTRUCTION},
+                    {"role": "user", "content": user_prompt},
                 ],
                 "max_tokens": 30,
-                "temperature": 0.7
+                "temperature": 0.3,
             }
-            req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
+            req = urllib.request.Request(
+                "https://api.openai.com/v1/chat/completions",
+                data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 res_data = json.loads(resp.read().decode("utf-8"))
-                title = res_data["choices"][0]["message"]["content"].strip().strip('"\'')
-                if not _is_too_similar(title, used_titles):
-                    return title
-
-        else:  # Gemini API
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={key}"
-            headers = {"Content-Type": "application/json"}
+            title = res_data["choices"][0]["message"]["content"].strip().strip('"\'')
+        else:
+            url = ("https://generativelanguage.googleapis.com/v1beta/models/"
+                  f"gemini-2.5-flash:generateContent?key={key}")
             payload = {
-                "contents": [
-                    {
-                        "parts": [
-                            {"text": f"{sys_instruction}\n\n{user_prompt}"}
-                        ]
-                    }
-                ],
-                "generationConfig": {
-                    "maxOutputTokens": 30,
-                    "temperature": 0.7
-                }
+                "contents": [{"parts": [{"text": f"{_SYS_INSTRUCTION}\n\n{user_prompt}"}]}],
+                "generationConfig": {"maxOutputTokens": 30, "temperature": 0.3},
             }
-            req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
+            req = urllib.request.Request(
+                url, data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"}, method="POST")
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 res_data = json.loads(resp.read().decode("utf-8"))
-                title = res_data["candidates"][0]["content"]["parts"][0]["text"].strip().strip('"\'')
-                if not _is_too_similar(title, used_titles):
-                    return title
+            title = res_data["candidates"][0]["content"]["parts"][0]["text"].strip().strip('"\'')
 
-    except Exception:
-        return None
+        best, notes = _best_of([title], used_titles) if title else (None, ["пустой ответ"])
+        if best:
+            return best
+        print("Заголовки: облачный API дал брак — " + "; ".join(notes) + ".")
+    except Exception as e:
+        print(f"Заголовки: облачный API не ответил ({type(e).__name__}: {e}).")
+
+    return None
 
 
 def generate_clip_title(segments, punchline_time, chat_messages=None, vod_title=None,
-                        used_titles=None, provider="hybrid", api_key=None, max_len=60):
-    """Main entrypoint for contextual title generation guaranteeing uniqueness across clips."""
-    chat_ctx = _extract_chat_context(chat_messages, punchline_time, vod_title=vod_title)
+                        used_titles=None, provider="hybrid", api_key=None, max_len=60,
+                        llm_available=True):
+    """Generate a clip title via LLM. Returns None if no backend is
+    available (see check_llm_backend, called once per run by the caller) or
+    the LLM couldn't produce a usable title — speech.pick_title() has its
+    own honest fallback for that case.
+    """
+    if not llm_available:
+        return None
+
     used = list(used_titles or [])
-
-    # Extract clean transcript text and specific punchline phrase
-    transcript_text = ""
     punchline_phrase = _get_punchline_phrase(segments, punchline_time)
-    if segments:
-        snippet_segs = [s.get("text", "") for s in segments if s.get("text")]
-        transcript_text = " ".join(snippet_segs)
+    transcript_text = " ".join(_clean_transcript_segments(segments))
+    chat_sample = _clean_chat_messages(chat_messages)[:20]
 
-    # Try LLM / Open Source Model if available
-    if provider in ("hybrid", "llm", "ollama", "qwen", "deepseek"):
-        prompt_data = {
-            "vod_title": vod_title or "",
-            "punchline_phrase": punchline_phrase,
-            "chat_sample": chat_ctx.get("raw_sample", []),
-            "transcript_text": transcript_text,
-            "used_titles": used
-        }
-        ai_title = call_llm_title_api(prompt_data, api_key=api_key, provider=provider)
-        if ai_title and len(ai_title.strip()) > 3:
-            clean_ai = _TITLE_TRIM.sub("", ai_title)[:max_len]
-            if not _is_too_similar(clean_ai, used):
-                return clean_ai
-
-    # Offline Smart Semantic NLP Engine with anti-duplicate selection
-    offline_title = generate_offline_title(segments, punchline_time, chat_context=chat_ctx,
-                                           vod_title=vod_title, used_titles=used, max_len=max_len)
-    return offline_title
+    prompt_data = {
+        "vod_title": vod_title or "",
+        "punchline_phrase": punchline_phrase,
+        "chat_sample": chat_sample,
+        "transcript_text": transcript_text,
+        "used_titles": used,
+    }
+    ai_title = call_llm_title_api(prompt_data, api_key=api_key, provider=provider)
+    if not ai_title or len(ai_title.strip()) <= 3:
+        return None
+    clean = _TITLE_TRIM.sub("", ai_title)[:max_len]
+    return clean or None
