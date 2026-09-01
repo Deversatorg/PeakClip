@@ -18,13 +18,16 @@ from analyzer import analyze_twitch_vod
 from candidate_media import CandidateMediaCache
 from config import FFMPEG, OUTPUT_DIR, YT_DLP, missing_tools
 from cutter import format_time_int
+from ml_inference import LocalCandidateRanker
+from reranker import HeuristicReranker, RerankContext
 from storage import PeakclipStore
 from twitch_clips import TwitchClipCollector, annotate_candidates
 from utils import acquire_run_lock, extract_vod_id, get_vod_info, release_run_lock
 from weak_supervision import persist_twitch_weak_labels
 
-TRAINING_ALGORITHM_VERSION = "training-context-v2"
+TRAINING_ALGORITHM_VERSION = "training-active-selection-v1"
 PREVIEW_HEIGHT = 720
+TRAINING_SELECTION_VERSION = "informative-v1"
 
 
 def training_output_dir(vod_id):
@@ -114,18 +117,152 @@ def create_training_previews(url, candidates, output_dir, max_duration=40, runne
     return records
 
 
-def prepare_training_vod(url, preview_count=12, max_duration=40,
+def select_training_candidates(candidates, preview_count=10, vod_id="",
+                               signal_mode="auto", selection_mode="informative",
+                               model=None):
+    """Choose a small, diverse labeling batch from a larger candidate pool.
+
+    The selection is intentionally deterministic. It combines strong heuristic
+    examples with the current model's choices and hard rank disagreements. If a
+    model cannot be loaded, useful baseline and middle-of-the-list examples are
+    selected instead, so dataset collection never depends on ML availability.
+    """
+    if selection_mode not in {"informative", "baseline"}:
+        raise ValueError("selection_mode must be informative or baseline")
+    pool = [dict(candidate) for candidate in candidates]
+    for rank, candidate in enumerate(pool, 1):
+        candidate["training_baseline_rank"] = rank
+
+    target = min(int(preview_count), len(pool))
+    if selection_mode == "baseline":
+        selected = pool[:target]
+        for rank, candidate in enumerate(selected, 1):
+            candidate["training_selection_rank"] = rank
+            candidate["selection_reason"] = "baseline_top"
+        return selected, {
+            "version": TRAINING_SELECTION_VERSION,
+            "mode": "baseline",
+            "pool_count": len(pool),
+            "selected_count": len(selected),
+            "model_available": False,
+            "model_feature_set": None,
+            "reason_counts": {"baseline_top": len(selected)},
+        }
+
+    context = RerankContext(vod_id=str(vod_id), metadata={"purpose": "training"})
+    heuristic_ranked = HeuristicReranker().rerank(pool, context)
+    by_id = {candidate["candidate_id"]: candidate for candidate in pool}
+    for rank, candidate in enumerate(heuristic_ranked, 1):
+        original = by_id[candidate["candidate_id"]]
+        original["heuristic_rank"] = rank
+        original["heuristic_score"] = candidate["rerank"]["final_score"]
+
+    model_status = {"available": False, "reason": "model unavailable"}
+    model_ranked = []
+    try:
+        model = model or LocalCandidateRanker(signal_mode=signal_mode)
+        model_status = model.status(signal_mode)
+        if model_status.get("available"):
+            model_ranked = model.rerank(pool)
+            for candidate in model_ranked:
+                original = by_id[candidate["candidate_id"]]
+                original["ml_rank"] = candidate["ml_rank"]
+                original["ml_score"] = candidate["ml_score"]
+                original["model_signal_mode"] = candidate.get("model_signal_mode")
+                original["model_feature_set"] = candidate.get("model_feature_set")
+    except Exception as exc:
+        model_status = {"available": False, "reason": str(exc)}
+        model_ranked = []
+
+    selected = []
+    selected_ids = set()
+
+    def add(candidate_id, reason):
+        if len(selected) >= target or candidate_id in selected_ids:
+            return False
+        candidate = by_id[candidate_id]
+        candidate["selection_reason"] = reason
+        if candidate.get("ml_rank") is not None:
+            candidate["selection_disagreement"] = abs(
+                int(candidate["heuristic_rank"]) - int(candidate["ml_rank"])
+            )
+        selected.append(candidate)
+        selected_ids.add(candidate_id)
+        return True
+
+    for candidate in heuristic_ranked[:3]:
+        add(candidate["candidate_id"], "heuristic_top")
+
+    if model_ranked:
+        added = 0
+        for candidate in model_ranked:
+            if add(candidate["candidate_id"], "model_top"):
+                added += 1
+            if added == 3:
+                break
+        disagreement = sorted(
+            pool,
+            key=lambda candidate: (
+                -abs(int(candidate["heuristic_rank"]) - int(candidate["ml_rank"])),
+                int(candidate["training_baseline_rank"]),
+            ),
+        )
+        for candidate in disagreement:
+            add(candidate["candidate_id"], "rank_disagreement")
+    else:
+        added = 0
+        for candidate in pool:
+            if add(candidate["candidate_id"], "baseline_top"):
+                added += 1
+            if added == 3:
+                break
+
+    midpoint = (len(pool) + 1) / 2.0
+    middle = sorted(
+        pool,
+        key=lambda candidate: (
+            abs(float(candidate["training_baseline_rank"]) - midpoint),
+            int(candidate["training_baseline_rank"]),
+        ),
+    )
+    for candidate in middle:
+        add(candidate["candidate_id"], "middle_example")
+    for candidate in pool:
+        add(candidate["candidate_id"], "stable_fill")
+
+    reason_counts = {}
+    for rank, candidate in enumerate(selected, 1):
+        candidate["training_selection_rank"] = rank
+        reason = candidate["selection_reason"]
+        reason_counts[reason] = reason_counts.get(reason, 0) + 1
+    return selected, {
+        "version": TRAINING_SELECTION_VERSION,
+        "mode": "informative",
+        "pool_count": len(pool),
+        "selected_count": len(selected),
+        "model_available": bool(model_ranked),
+        "model_feature_set": model_status.get("feature_set"),
+        "model_signal_mode": model_status.get("signal_mode"),
+        "model_reason": model_status.get("reason", ""),
+        "reason_counts": reason_counts,
+    }
+
+
+def prepare_training_vod(url, preview_count=10, candidate_count=20, max_duration=40,
                          ignore_start=300, ignore_end=0, reaction_weight=4,
                          delay_compensation=15, use_cache=True, workers=5,
                          refine=True, fine_stride=5, store=None, job_id=None,
                          signal_mode="auto", collect_twitch=True, enrich_media=True,
-                         asr_model="base", language=None, clip_collector=None):
-    """Analyze one VOD and return 10-15 baseline-selected review previews."""
+                         asr_model="base", language=None, clip_collector=None,
+                         selection_mode="informative", selection_model=None):
+    """Analyze one VOD and return a compact human-labeling batch."""
     missing = missing_tools()
     if missing:
         raise RuntimeError(f"Missing required tool(s): {', '.join(missing)}")
-    if not 10 <= preview_count <= 15:
-        raise ValueError("preview_count must be between 10 and 15")
+    if not 8 <= preview_count <= 15:
+        raise ValueError("preview_count must be between 8 and 15")
+    if not preview_count <= candidate_count <= 60:
+        raise ValueError("candidate_count must be between preview_count and 60")
 
     vod_id = extract_vod_id(url)
     output_dir = training_output_dir(vod_id)
@@ -135,6 +272,8 @@ def prepare_training_vod(url, preview_count=12, max_duration=40,
     params = {
         "mode": "training",
         "preview_count": preview_count,
+        "candidate_count": candidate_count,
+        "selection_mode": selection_mode,
         "max_duration": max_duration,
         "ignore_start": ignore_start,
         "ignore_end": ignore_end,
@@ -150,10 +289,13 @@ def prepare_training_vod(url, preview_count=12, max_duration=40,
     try:
         store.start_run(run_id, job_id or run_id, vod_id, params,
                         TRAINING_ALGORITHM_VERSION)
-        print(f"Training VOD {vod_id}: selecting {preview_count} chat moments...")
+        print(
+            f"Training VOD {vod_id}: finding {candidate_count} candidates "
+            f"for {preview_count} review previews..."
+        )
         candidates = analyze_twitch_vod(
             url,
-            top_k=preview_count,
+            top_k=candidate_count,
             ignore_start=ignore_start,
             reaction_weight=reaction_weight,
             delay_compensation=delay_compensation,
@@ -163,14 +305,8 @@ def prepare_training_vod(url, preview_count=12, max_duration=40,
             ignore_end=ignore_end,
             refine=refine,
             fine_stride=fine_stride,
-            refinement_count=min(15, preview_count),
+            refinement_count=min(15, candidate_count),
         ) or []
-        for rank, candidate in enumerate(candidates, 1):
-            candidate["training_selection_rank"] = rank
-            start, end = preview_bounds(candidate, max_duration=max_duration)
-            candidate["analysis_window"] = {
-                "start": start, "end": end, "version": "training-preview-v1",
-            }
 
         if not candidates:
             store.finish_run(run_id, "empty")
@@ -191,6 +327,20 @@ def prepare_training_vod(url, preview_count=12, max_duration=40,
             candidates, twitch_status = annotate_candidates(
                 candidates, snapshot, signal_mode=signal_mode,
             )
+
+        candidates, selection = select_training_candidates(
+            candidates,
+            preview_count=preview_count,
+            vod_id=vod_id,
+            signal_mode=signal_mode,
+            selection_mode=selection_mode,
+            model=selection_model,
+        )
+        for candidate in candidates:
+            start, end = preview_bounds(candidate, max_duration=max_duration)
+            candidate["analysis_window"] = {
+                "start": start, "end": end, "version": "training-preview-v1",
+            }
 
         print(f"Creating {len(candidates)} cached 720p training previews...")
         clips = create_training_previews(
@@ -245,6 +395,7 @@ def prepare_training_vod(url, preview_count=12, max_duration=40,
             "title": title,
             "algorithm_version": TRAINING_ALGORITHM_VERSION,
             "preview_count": len(clips),
+            "selection": selection,
             "context": {
                 "twitch": twitch_status,
                 "media_enabled": bool(enrich_media),
@@ -261,6 +412,7 @@ def prepare_training_vod(url, preview_count=12, max_duration=40,
             "output_dir": output_dir, "candidates": visible_candidates, "clips": clips,
             "status": status,
             "context": manifest["context"],
+            "selection": selection,
         }
     except Exception:
         store.finish_run(run_id, "error")

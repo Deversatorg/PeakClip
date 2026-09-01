@@ -561,6 +561,9 @@ class TrainingCollectionTests(unittest.TestCase):
         self.assertIn("/api/training/runs/", training_page)
         self.assertIn("value=\"approve\"", training_page)
         self.assertIn("aspect-ratio:16/9", training_page)
+        self.assertIn('id="candidateCount"', training_page)
+        self.assertIn("Информативный отбор", training_page)
+        self.assertIn("Расхождение алгоритмов", training_page)
 
     def test_preview_bounds_are_readable_and_bounded(self):
         start, end = training.preview_bounds(
@@ -594,6 +597,59 @@ class TrainingCollectionTests(unittest.TestCase):
         self.assertTrue(second[0]["cached"])
         self.assertEqual(second[0]["quality_height"], 720)
 
+    def test_informative_selection_combines_two_rankings_and_disagreements(self):
+        class ReverseModel:
+            @staticmethod
+            def status(_mode):
+                return {
+                    "available": True, "feature_set": "chat",
+                    "signal_mode": "early", "reason": "",
+                }
+
+            @staticmethod
+            def rerank(items):
+                return [dict(
+                    item,
+                    ml_rank=rank,
+                    ml_score=float(len(items) - rank),
+                    model_signal_mode="early",
+                    model_feature_set="chat",
+                ) for rank, item in enumerate(reversed(items), 1)]
+
+        selected, metadata = training.select_training_candidates(
+            [candidate(index) for index in range(20)],
+            preview_count=10,
+            vod_id="123",
+            model=ReverseModel(),
+        )
+
+        ids = [item["candidate_id"] for item in selected]
+        self.assertEqual(len(ids), 10)
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertEqual(ids[:3], ["candidate-0", "candidate-1", "candidate-2"])
+        self.assertEqual(ids[3:6], ["candidate-19", "candidate-18", "candidate-17"])
+        self.assertEqual(metadata["pool_count"], 20)
+        self.assertEqual(metadata["reason_counts"]["heuristic_top"], 3)
+        self.assertEqual(metadata["reason_counts"]["model_top"], 3)
+        self.assertEqual(metadata["reason_counts"]["rank_disagreement"], 4)
+
+    def test_informative_selection_falls_back_without_model(self):
+        class MissingModel:
+            @staticmethod
+            def status(_mode):
+                return {"available": False, "reason": "not installed"}
+
+        selected, metadata = training.select_training_candidates(
+            [candidate(index) for index in range(20)],
+            preview_count=8,
+            model=MissingModel(),
+        )
+
+        self.assertEqual(len(selected), 8)
+        self.assertFalse(metadata["model_available"])
+        self.assertIn("middle_example", metadata["reason_counts"])
+        self.assertTrue(all(item.get("training_selection_rank") for item in selected))
+
     def test_training_pipeline_keeps_only_successful_previews(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = PeakclipStore(os.path.join(tmp, "training.sqlite3"))
@@ -626,6 +682,47 @@ class TrainingCollectionTests(unittest.TestCase):
                     "SELECT COUNT(*) FROM candidates WHERE run_id=?", (result["run_id"],)
                 ).fetchone()[0]
             self.assertEqual(stored, 10)
+
+    def test_training_pipeline_searches_larger_pool_than_it_cuts(self):
+        seen = {}
+        candidates = [candidate(index) for index in range(20)]
+
+        def fake_analyze(_url, **kwargs):
+            seen.update(kwargs)
+            return candidates
+
+        def fake_previews(_url, selected, _output_dir, max_duration):
+            seen["cut_count"] = len(selected)
+            return [{
+                "candidate_id": item["candidate_id"],
+                "clip": f"{item['candidate_id']}.mp4",
+                "event_time": item["time"], "duration_s": 30,
+            } for item in selected]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            patches = (
+                mock.patch.object(training, "missing_tools", return_value=[]),
+                mock.patch.object(training, "training_output_dir", return_value=tmp),
+                mock.patch.object(training, "get_vod_info", return_value=("Test VOD", 1000)),
+                mock.patch.object(training, "analyze_twitch_vod", side_effect=fake_analyze),
+                mock.patch.object(training, "create_training_previews", side_effect=fake_previews),
+                mock.patch.object(training, "acquire_run_lock", return_value="lock"),
+                mock.patch.object(training, "release_run_lock"),
+            )
+            with patches[0], patches[1], patches[2], patches[3], patches[4], \
+                    patches[5], patches[6]:
+                result = training.prepare_training_vod(
+                    "https://twitch.tv/videos/123",
+                    preview_count=10,
+                    candidate_count=20,
+                    store=PeakclipStore(os.path.join(tmp, "pool.sqlite3")),
+                    collect_twitch=False,
+                    enrich_media=False,
+                )
+
+        self.assertEqual(seen["top_k"], 20)
+        self.assertEqual(seen["cut_count"], 10)
+        self.assertEqual(result["selection"]["pool_count"], 20)
 
 
 class PipelineHelpersTests(unittest.TestCase):

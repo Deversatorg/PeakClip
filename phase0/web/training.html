@@ -49,7 +49,7 @@ main{padding:34px 0 100px}
 .panel__head{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;margin-bottom:22px}
 .panel h2{font:700 1.18rem/1.25 var(--font-display);margin:0}.panel__head p{color:var(--muted);font-size:.86rem;margin:7px 0 0;max-width:64ch}
 .chip{display:inline-flex;align-items:center;min-height:32px;padding:5px 11px;border:1px solid var(--border);border-radius:99px;color:var(--muted);font:.7rem var(--font-mono);white-space:nowrap}
-.form-grid{display:grid;grid-template-columns:minmax(0,1fr) 160px 170px 190px;gap:16px;align-items:end}
+.form-grid{display:grid;grid-template-columns:minmax(300px,1fr) repeat(4,minmax(135px,170px));gap:16px;align-items:end}
 label{display:block;color:var(--muted);font-size:.79rem;font-weight:700;margin-bottom:6px}
 textarea,input[type=number],select{width:100%;color:var(--text);background:#0c0c10;border:1px solid var(--border-strong);border-radius:2px;padding:12px 13px}
 textarea{min-height:132px;resize:vertical;font-family:var(--font-mono);font-size:.88rem;line-height:1.55}
@@ -78,8 +78,10 @@ pre{max-height:240px;overflow:auto;white-space:pre-wrap;background:#050506;borde
 .clip-card{min-width:0;background:var(--surface);border:1px solid var(--border);transition:border-color var(--dur);scroll-margin-top:86px}
 .clip-card:hover{border-color:var(--border-strong)}.clip-card.is-active{border-color:var(--data)}
 .clip-card video{display:block;width:100%;aspect-ratio:16/9;background:#000;object-fit:contain}
-.clip-meta{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 14px;border-bottom:1px solid var(--border);font:.73rem var(--font-mono);color:var(--muted)}
+.clip-meta{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:11px 14px;border-bottom:1px solid var(--border);font:.73rem var(--font-mono);color:var(--muted)}
 .clip-meta b{color:var(--text);font-weight:500}.clip-body{padding:14px}
+.selection-badge{display:inline-flex;align-items:center;min-height:28px;padding:4px 8px;border:1px solid var(--border-strong);color:#d7d3c9;font:.67rem var(--font-mono);letter-spacing:.02em}
+.selection-badge--difference{border-color:rgba(255,77,46,.7);color:#ffb5a7}.selection-badge--middle{border-color:rgba(61,169,252,.65);color:#b5dfff}
 .question{font-size:.9rem;font-weight:800;margin-bottom:9px}
 .verdicts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 .verdicts label{margin:0;min-width:0}.verdicts span{display:flex;align-items:center;justify-content:center;min-height:48px;padding:8px;border:1px solid var(--border-strong);color:#c3bfb5;text-align:center;font-size:.78rem;transition:border-color var(--dur),background var(--dur),color var(--dur)}
@@ -119,7 +121,7 @@ pre{max-height:240px;overflow:auto;white-space:pre-wrap;background:#050506;borde
     <div>
       <span class="eyebrow">Dataset workspace</span>
       <h1>Научи Peakclip <em>своему выбору</em></h1>
-      <p>Добавь Twitch VOD-ссылки. Текущий chat-алгоритм выберет 10–15 сильнейших моментов, а ты отметишь, какие действительно стоят клипа. Разметка сохраняется локально.</p>
+      <p>Добавь Twitch VOD-ссылки. Peakclip найдёт 20 кандидатов, но покажет только 8–10 самых полезных для обучения: сильные моменты, расхождения алгоритмов и пограничные примеры. Разметка сохраняется локально.</p>
     </div>
     <div class="stats" aria-label="Состояние датасета">
       <div class="stat"><b id="statLabels">0</b><span>approve/reject меток</span></div>
@@ -143,7 +145,11 @@ pre{max-height:240px;overflow:auto;white-space:pre-wrap;background:#050506;borde
       </div>
       <div>
         <label for="previewCount">Превью со стрима</label>
-        <select id="previewCount"><option value="10">10 клипов</option><option value="12" selected>12 клипов</option><option value="15">15 клипов</option></select>
+        <select id="previewCount"><option value="8">8 клипов</option><option value="10" selected>10 клипов</option></select>
+      </div>
+      <div>
+        <label for="candidateCount">Пул поиска</label>
+        <select id="candidateCount"><option value="20" selected>20 кандидатов</option><option value="30">30 кандидатов</option></select>
       </div>
       <div>
         <label for="maxDuration">Длина превью</label>
@@ -160,7 +166,7 @@ pre{max-height:240px;overflow:auto;white-space:pre-wrap;background:#050506;borde
     </div>
     <div class="notice">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
-      <p>Превью сохраняют картинку до 720p и оригинальный звук. После нарезки локально считаются акустика и, если установлен faster-whisper, транскрипт. Повторный запуск использует кэш.</p>
+      <p><strong>Информативный отбор:</strong> до трёх лидеров heuristic, до трёх отдельных кандидатов ML и самые большие расхождения между их рейтингами. На карточке не показывается, кто за неё голосовал, чтобы не влиять на твою оценку. Превью остаются 720p и повторно используются из кэша.</p>
     </div>
     <p class="error hidden" id="formError" role="alert"></p>
   </section>
@@ -200,7 +206,7 @@ async function startTraining(){
   if(!urls.length){$('formError').textContent='Добавь хотя бы одну Twitch VOD-ссылку.';show('formError');$('vodUrls').focus();return;}
   if(urls.length>10){$('formError').textContent='За один запуск можно добавить не больше 10 VOD.';show('formError');return;}
   $('startBtn').disabled=true;$('startBtn').textContent='Запускаю…';$('vodResults').innerHTML='';renderedRuns.clear();states.clear();
-  const response=await fetch('/api/training/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({urls,preview_count:+$('previewCount').value,max_duration:+$('maxDuration').value,refine:$('refine').checked,signal_mode:$('signalMode').value})});
+  const response=await fetch('/api/training/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({urls,preview_count:+$('previewCount').value,candidate_count:+$('candidateCount').value,max_duration:+$('maxDuration').value,refine:$('refine').checked,signal_mode:$('signalMode').value,selection_mode:'informative'})});
   const body=await response.json();
   if(!response.ok){$('formError').textContent=body.detail||'Не удалось начать подготовку.';show('formError');$('startBtn').disabled=false;$('startBtn').textContent='Подготовить превью';return;}
   jobId=body.job_id;sessionStorage.setItem('peakclipTrainingJob',jobId);
@@ -239,13 +245,15 @@ function renderVod(vod){
   (vod.labels||[]).forEach(label=>Object.assign(stateFor(vod.run_id,label.candidate_id),label));
   const section=document.createElement('section');section.className='vod-section';section.id=`run-${vod.run_id}`;
   const context=vod.context?.twitch||{};const contextText=context.status==='disabled'?'контекст выключен':`${context.effective_mode||'early'} · Twitch ${context.complete?'полный':'частичный'}`;
-  section.innerHTML=`<div class="vod-head"><div><span class="vod-kicker">VOD ${esc(vod.vod_id)} · текущий алгоритм · top-${clips.length} · ${esc(contextText)}</span><h2>${esc(vod.title)}</h2></div><div class="vod-progress"><b id="count-${vod.run_id}">0 из ${clips.length}</b><span>моментов оценено · клавиши 1 / 2 / 3</span></div></div><div class="clip-grid">${clips.map((clip,index)=>clipCard(vod,clip,index)).join('')}</div><div class="save-row"><p id="saveText-${vod.run_id}">Оцени каждый момент. Если не уверен — это отдельный честный ответ.</p><button class="btn" id="save-${vod.run_id}" disabled>Сохранить разметку VOD</button></div>`;
+  const selection=vod.selection||{};const selectionText=selection.mode==='informative'?`информативный отбор ${clips.length} из ${selection.pool_count||clips.length}`:`обычный top-${clips.length}`;
+  section.innerHTML=`<div class="vod-head"><div><span class="vod-kicker">VOD ${esc(vod.vod_id)} · ${esc(selectionText)} · ${esc(contextText)}</span><h2>${esc(vod.title)}</h2></div><div class="vod-progress"><b id="count-${vod.run_id}">0 из ${clips.length}</b><span>моментов оценено · клавиши 1 / 2 / 3</span></div></div><div class="clip-grid">${clips.map((clip,index)=>clipCard(vod,clip,index)).join('')}</div><div class="save-row"><p id="saveText-${vod.run_id}">Оцени каждый момент. Если не уверен — это отдельный честный ответ.</p><button class="btn" id="save-${vod.run_id}" disabled>Сохранить разметку VOD</button></div>`;
   $('vodResults').appendChild(section);bindVod(vod);
 }
 
 function clipCard(vod,clip,index){
   const c=(vod.candidates||{})[clip.candidate_id]||{};const id=`${vod.run_id}-${index}`;
-  return `<article class="clip-card" data-run="${esc(vod.run_id)}" data-candidate="${esc(clip.candidate_id)}" tabindex="-1"><video controls preload="metadata" src="${encodeURI(clip.url)}#t=0.1" aria-label="Превью ${index+1}: таймкод ${esc(c.time||clip.event_time)}"></video><div class="clip-meta"><b>#${index+1} · ${esc(c.time||clip.event_time)}</b><span>${esc(clip.duration_s)} с · 720p · chat ${Math.round(100*(c.rank_percentile||0))}%</span></div><div class="clip-body"><div class="question">Оставил бы этот момент для клипа?</div><div class="verdicts" role="radiogroup" aria-label="Оценка момента ${esc(c.time||clip.event_time)}"><label><input class="vh" type="radio" name="verdict-${esc(id)}" value="approve"><span>Хороший</span></label><label><input class="vh" type="radio" name="verdict-${esc(id)}" value="reject"><span>Плохой</span></label><label><input class="vh" type="radio" name="verdict-${esc(id)}" value="skip"><span>Не уверен</span></label></div><p class="rating-hint">Если момент хороший, но плохо начинается или заканчивается — выбери «Хороший» и поправь границы ниже.</p><details class="clip-details"><summary>Границы и заметка</summary><div class="edit-grid"><div><label>Начало, ±с</label><input type="number" min="-30" max="30" value="0" data-field="start_delta"></div><div><label>Конец, ±с</label><input type="number" min="-30" max="30" value="0" data-field="end_delta"></div><div><label>Заметка</label><input type="text" maxlength="2000" placeholder="Почему хороший или плохой" data-field="note"></div></div></details></div></article>`;
+  const badges={heuristic_top:['Сильный кандидат',''],model_top:['Альтернативный кандидат',''],rank_disagreement:['Расхождение алгоритмов','selection-badge--difference'],middle_example:['Пограничный пример','selection-badge--middle'],baseline_top:['Контрольный пример',''],stable_fill:['Дополнительный пример','']};const badge=badges[c.selection_reason]||['Учебный пример',''];
+  return `<article class="clip-card" data-run="${esc(vod.run_id)}" data-candidate="${esc(clip.candidate_id)}" tabindex="-1"><video controls preload="metadata" src="${encodeURI(clip.url)}#t=0.1" aria-label="Превью ${index+1}: таймкод ${esc(c.time||clip.event_time)}"></video><div class="clip-meta"><b>#${index+1} · ${esc(c.time||clip.event_time)}</b><span class="selection-badge ${badge[1]}">${badge[0]}</span><span>${esc(clip.duration_s)} с · 720p · chat ${Math.round(100*(c.rank_percentile||0))}%</span></div><div class="clip-body"><div class="question">Оставил бы этот момент для клипа?</div><div class="verdicts" role="radiogroup" aria-label="Оценка момента ${esc(c.time||clip.event_time)}"><label><input class="vh" type="radio" name="verdict-${esc(id)}" value="approve"><span>Хороший</span></label><label><input class="vh" type="radio" name="verdict-${esc(id)}" value="reject"><span>Плохой</span></label><label><input class="vh" type="radio" name="verdict-${esc(id)}" value="skip"><span>Не уверен</span></label></div><p class="rating-hint">Если момент хороший, но плохо начинается или заканчивается — выбери «Хороший» и поправь границы ниже.</p><details class="clip-details"><summary>Границы и заметка</summary><div class="edit-grid"><div><label>Начало, ±с</label><input type="number" min="-30" max="30" value="0" data-field="start_delta"></div><div><label>Конец, ±с</label><input type="number" min="-30" max="30" value="0" data-field="end_delta"></div><div><label>Заметка</label><input type="text" maxlength="2000" placeholder="Почему хороший или плохой" data-field="note"></div></div></details></div></article>`;
 }
 
 function bindVod(vod){

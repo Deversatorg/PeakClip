@@ -88,12 +88,14 @@ class FeedbackRequest(BaseModel):
 
 class TrainingJobRequest(BaseModel):
     urls: list[str]
-    preview_count: int = Field(12, ge=10, le=15)
+    preview_count: int = Field(10, ge=8, le=15)
+    candidate_count: int = Field(20, ge=10, le=60)
     max_duration: int = Field(40, ge=20, le=60)
     ignore_start: int = Field(300, ge=0, le=7200)
     ignore_end: int = Field(0, ge=0, le=7200)
     refine: bool = True
     signal_mode: Literal["auto", "early", "mature"] = "auto"
+    selection_mode: Literal["informative", "baseline"] = "informative"
 
 
 class TrainingLabelsRequest(BaseModel):
@@ -183,7 +185,9 @@ def _training_public_vod(result):
             "candidate_id", "time", "event_seconds", "clip_start", "clip_end",
             "raw_score", "z_score", "rank_score", "rank_percentile", "coverage",
             "local_baseline", "unique_chatters", "reaction_users", "reaction_share",
-            "training_selection_rank",
+            "training_selection_rank", "training_baseline_rank", "selection_reason",
+            "selection_disagreement", "heuristic_rank", "heuristic_score",
+            "ml_rank", "ml_score", "model_signal_mode", "model_feature_set",
         )
     } for candidate in result.get("candidates", [])}
     clips = []
@@ -202,6 +206,7 @@ def _training_public_vod(result):
         "labels": labels,
         "labels_submitted": bool(labels),
         "context": result.get("context", {}),
+        "selection": result.get("selection", {}),
     }
 
 
@@ -217,6 +222,7 @@ def _run_training_batch(req: TrainingJobRequest):
                     result = prepare_training_vod(
                         url,
                         preview_count=req.preview_count,
+                        candidate_count=req.candidate_count,
                         max_duration=req.max_duration,
                         ignore_start=req.ignore_start,
                         ignore_end=req.ignore_end,
@@ -224,6 +230,7 @@ def _run_training_batch(req: TrainingJobRequest):
                         store=_store,
                         job_id=_training_job["id"],
                         signal_mode=req.signal_mode,
+                        selection_mode=req.selection_mode,
                     )
                     _training_job["vods"].append(_training_public_vod(result))
                 except Exception as exc:
@@ -398,6 +405,8 @@ def create_training_job(req: TrainingJobRequest):
     if invalid:
         raise HTTPException(400, "Все строки должны быть Twitch VOD-ссылками вида "
                                   "twitch.tv/videos/12345")
+    if req.candidate_count < req.preview_count:
+        raise HTTPException(400, "Пул кандидатов не может быть меньше числа превью")
     req.urls = urls
 
     if not _lock.acquire(blocking=False):
