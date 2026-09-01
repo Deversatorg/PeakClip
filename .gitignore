@@ -39,6 +39,7 @@ _archive/
 phase0/cache/
 cache/
 .cache/
+.worktrees/
 tmp/
 temp/
 
