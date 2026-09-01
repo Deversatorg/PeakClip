@@ -172,6 +172,14 @@ def annotate_candidates(candidates, snapshot, signal_mode="auto", now=None):
             "views_used": effective_mode == "mature" and collection_available,
             "matched_clip_ids": [str(clip.get("id") or clip.get("slug") or "")
                                  for clip, _overlap, _distance in matches],
+            "matched_intervals": [
+                {
+                    "start": float(clip.get("video_offset_seconds") or 0.0),
+                    "end": float(clip.get("video_offset_seconds") or 0.0)
+                           + max(0.0, float(clip.get("duration_seconds") or 0.0)),
+                }
+                for clip, _overlap, _distance in matches
+            ],
         }
         item["twitch"] = feature
         item["signal_mode"] = effective_mode

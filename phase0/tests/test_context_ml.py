@@ -7,13 +7,18 @@ import os
 import sys
 import tempfile
 import unittest
+import wave
 from datetime import datetime, timedelta, timezone
+from unittest import mock
+
+import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 
 from storage import PeakclipStore
 from twitch_clips import TwitchClipCollector, annotate_candidates, resolve_signal_mode
+from candidate_media import CandidateMediaCache, analysis_bounds, suggest_candidate_bounds
 
 
 def candidate(index, **overrides):
@@ -143,6 +148,73 @@ class WeakLabelStorageTests(unittest.TestCase):
             store = PeakclipStore(os.path.join(tmp, "db.sqlite3"))
             store.mark_vod_role("123", "evaluation", "locked test")
             self.assertEqual(store.vod_roles()[0]["role"], "evaluation")
+
+
+class ContextMediaTests(unittest.TestCase):
+    @staticmethod
+    def write_wav(path):
+        samples = np.zeros(16000, dtype=np.int16)
+        with wave.open(path, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(16000)
+            wav.writeframes(samples.tobytes())
+
+    def test_bounds_version_invalidates_media_cache(self):
+        calls = {"download": 0, "transcribe": 0}
+
+        def download(_start, _end, path):
+            calls["download"] += 1
+            self.write_wav(path)
+
+        def transcribe(_path):
+            calls["transcribe"] += 1
+            return [{"start": 0, "end": 1, "text": "Привет!", "words": []}]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = CandidateMediaCache(
+                "https://twitch.tv/videos/123", "123", cache_root=tmp,
+                downloader=download, transcriber=transcribe,
+            )
+            first = cache.enrich(candidate(1), bounds=(50, 80))
+            cache.enrich(candidate(1), bounds=(50, 80))
+            second_bounds = cache.enrich(candidate(1), bounds=(51, 81))
+        self.assertEqual(calls, {"download": 2, "transcribe": 2})
+        self.assertEqual(first["transcript_features"]["exclamation_count"], 1)
+        self.assertNotEqual(first["audio_cache"], second_bounds["audio_cache"])
+
+    def test_existing_preview_is_used_without_downloading_vod(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            preview = os.path.join(tmp, "preview.mp4")
+            with open(preview, "wb") as handle:
+                handle.write(b"preview")
+            cache = CandidateMediaCache(
+                "https://twitch.tv/videos/123", "123",
+                cache_root=os.path.join(tmp, "cache"),
+                downloader=lambda *_args: self.fail("VOD downloader must not be called"),
+                transcriber=lambda _path: [],
+            )
+            with mock.patch.object(
+                CandidateMediaCache, "_audio_from_media",
+                side_effect=lambda _source, target: self.write_wav(target),
+            ) as extract:
+                result = cache.enrich(candidate(1), media_path=preview)
+        extract.assert_called_once()
+        self.assertIn(result["media_status"], {"no_speech", "ok"})
+
+    def test_suggested_bounds_are_readable_and_use_context_sources(self):
+        item = candidate(
+            1, event_seconds=61, clip_start=58, clip_end=65,
+            analysis_window={"start": 50, "end": 90},
+            transcript=[{"start": 6, "end": 18, "text": "setup"}],
+            twitch={"matched_intervals": [{"start": 54, "end": 72}]},
+        )
+        bounds = suggest_candidate_bounds(item)
+        self.assertGreaterEqual(bounds["end"] - bounds["start"], 12)
+        self.assertLessEqual(bounds["end"] - bounds["start"], 40)
+        self.assertTrue(bounds["sources"]["speech"])
+        self.assertTrue(bounds["sources"]["twitch"])
+        self.assertEqual(analysis_bounds(candidate(1, clip_start=0, clip_end=100))[1], 91.0)
 
 
 if __name__ == "__main__":

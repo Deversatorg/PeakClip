@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import glob
+import hashlib
 import json
 import math
 import os
+import re
 import subprocess
 import wave
 
@@ -13,7 +15,123 @@ import speech
 from config import CACHE_DIR, FFMPEG, YT_DLP
 from cutter import format_time_int
 
-ANALYSIS_RADIUS_SECONDS = 45
+MEDIA_CACHE_VERSION = "candidate-media-v2"
+DEFAULT_MAX_DURATION = 40
+BOUNDARY_VERSION = "context-boundaries-v1"
+
+
+def analysis_bounds(candidate, max_duration=DEFAULT_MAX_DURATION):
+    """Return the exact 12-40 second window that a reviewer can inspect."""
+    event = float(candidate.get("event_seconds", 0.0))
+    window = candidate.get("analysis_window") or {}
+    start = window.get("start", candidate.get("preview_start", candidate.get("clip_start")))
+    end = window.get("end", candidate.get("preview_end", candidate.get("clip_end")))
+    start = max(0.0, float(start) - 8.0) if start is not None else max(0.0, event - 12.0)
+    end = float(end) + 3.0 if end is not None else event + 20.0
+    if window or candidate.get("preview_start") is not None:
+        # Explicit preview bounds already contain the lead/tail padding.
+        start = max(0.0, float(window.get("start", candidate.get("preview_start", start))))
+        end = float(window.get("end", candidate.get("preview_end", end)))
+
+    max_duration = min(DEFAULT_MAX_DURATION, max(12.0, float(max_duration)))
+    if end - start > max_duration:
+        start = max(0.0, event - min(10.0, max_duration / 3.0))
+        end = start + max_duration
+    if end - start < 12.0:
+        missing = 12.0 - (end - start)
+        start = max(0.0, start - missing / 2.0)
+        end = start + 12.0
+    duration = candidate.get("vod_duration")
+    if duration:
+        end = min(float(duration), end)
+        start = max(0.0, min(start, end - min(5.0, end)))
+    return round(start, 3), round(end, 3)
+
+
+def transcript_features(transcript):
+    segments = transcript or []
+    text = " ".join(str(segment.get("text", "")).strip() for segment in segments).strip()
+    words = re.findall(r"[\w'-]+", text.casefold(), flags=re.UNICODE)
+    gaps = []
+    ordered = sorted(segments, key=lambda segment: float(segment.get("start", 0.0)))
+    for left, right in zip(ordered, ordered[1:]):
+        gap = float(right.get("start", 0.0)) - float(left.get("end", 0.0))
+        if gap >= 0.25:
+            gaps.append(gap)
+    laughter = sum(bool(re.search(r"(ха){2,}|kekw|omegalul|лол|ору|ржу", word))
+                   for word in words)
+    return {
+        "segment_count": len(segments),
+        "word_count": len(words),
+        "unique_word_ratio": round(len(set(words)) / len(words), 6) if words else 0.0,
+        "question_count": text.count("?"),
+        "exclamation_count": text.count("!"),
+        "laughter_token_ratio": round(laughter / len(words), 6) if words else 0.0,
+        "pause_count": len(gaps),
+        "mean_pause_seconds": round(float(np.mean(gaps)), 6) if gaps else 0.0,
+        "max_pause_seconds": round(max(gaps), 6) if gaps else 0.0,
+    }
+
+
+def suggest_candidate_bounds(candidate, min_duration=12, max_duration=40):
+    """Suggest readable bounds from chat, speech edges and Twitch consensus."""
+    event = float(candidate.get("event_seconds", 0.0))
+    window = candidate.get("analysis_window") or {}
+    window_start = float(window.get("start", max(0.0, event - 12.0)))
+    window_end = float(window.get("end", event + 20.0))
+    start = float(candidate.get("clip_start", window_start))
+    end = float(candidate.get("clip_end", window_end))
+
+    intervals = (candidate.get("twitch") or {}).get("matched_intervals") or []
+    if intervals:
+        start = min(start, min(float(item["start"]) for item in intervals))
+        end = max(end, max(float(item["end"]) for item in intervals))
+
+    absolute_segments = [
+        {
+            "start": window_start + float(segment.get("start", 0.0)),
+            "end": window_start + float(segment.get("end", 0.0)),
+        }
+        for segment in candidate.get("transcript") or []
+        if float(segment.get("end", 0.0)) > float(segment.get("start", 0.0))
+    ]
+    relevant = [
+        segment for segment in absolute_segments
+        if segment["end"] >= start - 1.0 and segment["start"] <= end + 1.0
+    ]
+    if relevant:
+        start = min(start, relevant[0]["start"])
+        end = max(end, relevant[-1]["end"])
+
+    # Keep the reaction away from both hard edges and bound expensive previews.
+    start = min(start, event - 2.0)
+    end = max(end, event + 2.0)
+    start = max(window_start, start)
+    end = min(window_end, end)
+    if end - start > max_duration:
+        start = max(window_start, event - min(10.0, max_duration / 3.0))
+        end = min(window_end, start + max_duration)
+        start = max(window_start, end - max_duration)
+    if end - start < min_duration:
+        missing = min_duration - (end - start)
+        start = max(window_start, start - missing / 2.0)
+        end = min(window_end, end + missing / 2.0)
+        if end - start < min_duration:
+            start = max(window_start, end - min_duration)
+            end = min(window_end, start + min_duration)
+    vod_duration = candidate.get("vod_duration")
+    if vod_duration:
+        end = min(float(vod_duration), end)
+    return {
+        "start": round(max(0.0, start), 3),
+        "end": round(max(0.0, end), 3),
+        "version": BOUNDARY_VERSION,
+        "sources": {
+            "chat": True,
+            "speech": bool(relevant),
+            "twitch": bool(intervals),
+        },
+    }
 
 
 def _db(value):
@@ -75,7 +193,7 @@ def acoustic_features(wav_path, transcript=None, event_offset=None):
     word_count = sum(len(str(segment.get("text", "")).split()) for segment in transcript)
     speech_rate = (word_count / speech_seconds * 60.0) if speech_seconds > 0 else 0.0
 
-    return {
+    result = {
         "mean_rms_db": round(mean_db, 4),
         "peak_rms_db": round(peak_db, 4),
         "event_loudness_delta": round(event_db - mean_db, 4),
@@ -85,22 +203,33 @@ def acoustic_features(wav_path, transcript=None, event_offset=None):
         "speech_ratio": round(float(speech_ratio), 6),
         "speech_rate": round(float(speech_rate), 4),
     }
+    result.update(transcript_features(transcript))
+    return result
 
 
 class CandidateMediaCache:
     def __init__(self, url, vod_id, model_size="base", language=None,
-                 downloader=None, transcriber=None):
+                 downloader=None, transcriber=None, cache_root=None):
         self.url = url
         self.vod_id = str(vod_id)
         self.model_size = model_size
         self.language = language
-        self.root = os.path.join(CACHE_DIR, "candidates", self.vod_id)
+        self.root = cache_root or os.path.join(CACHE_DIR, "candidates", self.vod_id)
         self.downloader = downloader or self._download_audio
+        self.uses_default_transcriber = transcriber is None
         self.transcriber = transcriber or self._transcribe
 
-    def _paths(self, candidate_id):
+    def _paths(self, candidate_id, start, end):
         folder = os.path.join(self.root, candidate_id)
-        return folder, os.path.join(folder, "audio.wav"), os.path.join(folder, "transcript.json")
+        digest = hashlib.sha1(
+            f"{MEDIA_CACHE_VERSION}:{start:.3f}:{end:.3f}:{self.model_size}:"
+            f"{self.language or 'auto'}".encode()
+        ).hexdigest()[:12]
+        return (
+            folder,
+            os.path.join(folder, f"audio_{digest}.wav"),
+            os.path.join(folder, f"transcript_{digest}.json"),
+        )
 
     def _download_audio(self, start, end, wav_path):
         folder = os.path.dirname(wav_path)
@@ -130,19 +259,29 @@ class CandidateMediaCache:
     def _transcribe(self, wav_path):
         return speech.get_speech_segments(wav_path, self.model_size, self.language)
 
-    def enrich(self, candidate):
+    @staticmethod
+    def _audio_from_media(media_path, wav_path):
+        subprocess.run(
+            [FFMPEG, "-y", "-i", media_path, "-vn", "-ac", "1", "-ar", "16000", wav_path],
+            check=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+
+    def enrich(self, candidate, media_path=None, bounds=None, max_duration=DEFAULT_MAX_DURATION):
         enriched = dict(candidate)
         cid = candidate["candidate_id"]
-        folder, wav_path, transcript_path = self._paths(cid)
+        start, end = bounds or analysis_bounds(candidate, max_duration=max_duration)
+        folder, wav_path, transcript_path = self._paths(cid, start, end)
         os.makedirs(folder, exist_ok=True)
-        duration = float(candidate.get("vod_duration") or float("inf"))
-        start = max(0.0, float(candidate["event_seconds"]) - ANALYSIS_RADIUS_SECONDS)
-        end = min(duration, float(candidate["event_seconds"]) + ANALYSIS_RADIUS_SECONDS)
-        enriched["analysis_window"] = {"start": start, "end": end}
+        enriched["analysis_window"] = {
+            "start": start, "end": end, "version": MEDIA_CACHE_VERSION,
+        }
 
         try:
             if not os.path.exists(wav_path):
-                self.downloader(start, end, wav_path)
+                if media_path and os.path.exists(media_path):
+                    self._audio_from_media(media_path, wav_path)
+                else:
+                    self.downloader(start, end, wav_path)
             enriched["audio_cache"] = wav_path
         except Exception as exc:
             print(f"Audio unavailable for {cid}: {exc}")
@@ -153,17 +292,28 @@ class CandidateMediaCache:
         if os.path.exists(transcript_path):
             try:
                 with open(transcript_path, encoding="utf-8") as handle:
-                    transcript = json.load(handle)
+                    payload = json.load(handle)
+                    transcript = payload.get("segments", []) if isinstance(payload, dict) else payload
             except (OSError, ValueError, TypeError):
                 transcript = None
         if transcript is None:
-            try:
-                transcript = self.transcriber(wav_path) or []
-                with open(transcript_path, "w", encoding="utf-8") as handle:
-                    json.dump(transcript, handle, ensure_ascii=False, indent=2)
-            except Exception as exc:
-                print(f"Transcript unavailable for {cid}: {exc}")
+            if self.uses_default_transcriber and not speech.is_available():
                 transcript = []
+            else:
+                try:
+                    transcript = self.transcriber(wav_path) or []
+                    with open(transcript_path, "w", encoding="utf-8") as handle:
+                        json.dump({
+                            "schema_version": 2,
+                            "media_cache_version": MEDIA_CACHE_VERSION,
+                            "model_size": self.model_size,
+                            "language": self.language,
+                            "analysis_window": {"start": start, "end": end},
+                            "segments": transcript,
+                        }, handle, ensure_ascii=False, indent=2)
+                except Exception as exc:
+                    print(f"Transcript unavailable for {cid}: {exc}")
+                    transcript = []
 
         enriched["transcript"] = transcript
         enriched["transcript_text"] = " ".join(
@@ -177,8 +327,24 @@ class CandidateMediaCache:
         except Exception as exc:
             print(f"Acoustic analysis unavailable for {cid}: {exc}")
             enriched["acoustic"] = {}
-        enriched["media_status"] = "ok" if transcript else "no_transcript"
+        enriched["transcript_features"] = transcript_features(transcript)
+        if transcript:
+            enriched["media_status"] = "ok"
+        elif self.uses_default_transcriber and not speech.is_available():
+            enriched["media_status"] = "asr_unavailable"
+        else:
+            enriched["media_status"] = "no_speech"
+        enriched["media_feature_version"] = MEDIA_CACHE_VERSION
+        enriched["suggested_bounds"] = suggest_candidate_bounds(enriched)
         return enriched
 
-    def enrich_all(self, candidates):
-        return [self.enrich(candidate) for candidate in candidates]
+    def enrich_all(self, candidates, media_paths=None, max_duration=DEFAULT_MAX_DURATION):
+        media_paths = media_paths or {}
+        return [
+            self.enrich(
+                candidate,
+                media_path=media_paths.get(candidate["candidate_id"]),
+                max_duration=max_duration,
+            )
+            for candidate in candidates
+        ]
