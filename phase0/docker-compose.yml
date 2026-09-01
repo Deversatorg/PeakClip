@@ -21,3 +21,33 @@ services:
     environment:
       - PYTHONUNBUFFERED=1
       - PEAKCLIP_RELOAD=true
+      - OLLAMA_HOST=http://ollama:11434
+      - OLLAMA_MODEL=qwen2.5:3b
+    depends_on:
+      - ollama
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: peakclip_ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_storage:/root/.ollama
+    restart: unless-stopped
+
+  ollama-pull-model:
+    image: curlimages/curl:latest
+    container_name: peakclip_ollama_puller
+    depends_on:
+      - ollama
+    entrypoint: >
+      /bin/sh -c "
+      echo 'Waiting for Ollama container to be ready...';
+      until curl -s http://ollama:11434/api/tags > /dev/null; do sleep 2; done;
+      echo 'Ollama is ready. Auto-downloading qwen2.5:3b model...';
+      curl -s http://ollama:11434/api/pull -d '{\"name\": \"qwen2.5:3b\"}';
+      echo 'Model qwen2.5:3b ready!';
+      "
+
+volumes:
+  ollama_storage:
