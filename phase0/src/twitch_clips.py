@@ -19,6 +19,7 @@ import requests
 from config import CACHE_DIR
 
 GQL_URL = "https://gql.twitch.tv/gql"
+INTEGRITY_URL = "https://gql.twitch.tv/integrity"
 GQL_HEADERS = {"Client-Id": "kimne78kx3ncx6brgo4mv6wki5h1ko"}
 CLIP_SNAPSHOT_VERSION = 1
 TWITCH_FEATURE_VERSION = "twitch-clips-v1"
@@ -215,6 +216,38 @@ class TwitchClipCollector:
         self.session = session or requests.Session()
         self.page_size = int(page_size)
         self.max_pages = int(max_pages)
+        self._integrity_token = None
+        self._integrity_expires_at = 0.0
+
+    def _refresh_integrity(self):
+        """Fetch Twitch's anonymous short-lived anti-bot token in memory."""
+        response = self.session.post(
+            INTEGRITY_URL, headers=GQL_HEADERS, data=b"", timeout=30,
+        )
+        response.raise_for_status()
+        body = response.json()
+        token = str(body.get("token") or "")
+        if not token:
+            raise RuntimeError("Twitch integrity endpoint returned no token")
+        expiration = float(body.get("expiration") or 0.0)
+        if expiration > 10_000_000_000:  # Twitch currently returns milliseconds.
+            expiration /= 1000.0
+        self._integrity_token = token
+        self._integrity_expires_at = expiration
+
+    @staticmethod
+    def _needs_integrity(errors):
+        return any(
+            (error.get("extensions") or {}).get("code") == "IntegrityCheckFailed"
+            or "failed integrity check" in str(error.get("message", "")).casefold()
+            for error in (errors or [])
+        )
+
+    def _headers(self):
+        headers = dict(GQL_HEADERS)
+        if self._integrity_token and self._integrity_expires_at > time.time() + 30:
+            headers["Client-Integrity"] = self._integrity_token
+        return headers
 
     def cache_path(self, vod_id):
         return os.path.join(self.cache_root, f"{vod_id}.json")
@@ -249,12 +282,17 @@ class TwitchClipCollector:
         for attempt in range(3):
             try:
                 response = self.session.post(
-                    GQL_URL, headers=GQL_HEADERS, json=payload, timeout=30,
+                    GQL_URL, headers=self._headers(), json=payload, timeout=30,
                 )
                 response.raise_for_status()
                 body = response.json()
-                if body.get("errors"):
-                    raise RuntimeError(str(body["errors"]))
+                errors = body.get("errors")
+                if errors:
+                    if self._needs_integrity(errors):
+                        self._refresh_integrity()
+                        last_error = RuntimeError(str(errors))
+                        continue
+                    raise RuntimeError(str(errors))
                 return body
             except (requests.RequestException, ValueError, RuntimeError) as exc:
                 last_error = exc

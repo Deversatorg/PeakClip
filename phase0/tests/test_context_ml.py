@@ -57,7 +57,8 @@ class FakeSession:
         self.calls = []
 
     def post(self, _url, **kwargs):
-        self.calls.append(kwargs["json"])
+        self.calls.append({"url": _url, "payload": kwargs.get("json"),
+                           "headers": kwargs.get("headers", {})})
         value = self.bodies.pop(0)
         if isinstance(value, Exception):
             raise value
@@ -94,7 +95,25 @@ class TwitchClipTests(unittest.TestCase):
         self.assertEqual([item["id"] for item in snapshot["clips"]], ["a", "b"])
         self.assertEqual(cached["status"], "cached")
         self.assertEqual(len(session.calls), 2)
-        self.assertEqual(session.calls[1]["variables"]["after"], "one")
+        self.assertEqual(session.calls[1]["payload"]["variables"]["after"], "one")
+
+    def test_integrity_failure_fetches_anonymous_token_and_retries(self):
+        session = FakeSession([
+            {"errors": [{"message": "failed integrity check",
+                         "extensions": {"code": "IntegrityCheckFailed"}}]},
+            {"token": "anonymous-token", "expiration": 4_000_000_000_000},
+            gql_page([clip_edge("a", 50, "one")], False),
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            snapshot = TwitchClipCollector(cache_root=tmp, session=session).get(
+                "123", force=True,
+            )
+        self.assertTrue(snapshot["complete"])
+        self.assertEqual(len(session.calls), 3)
+        self.assertEqual(session.calls[1]["url"], "https://gql.twitch.tv/integrity")
+        self.assertEqual(
+            session.calls[2]["headers"]["Client-Integrity"], "anonymous-token",
+        )
 
     def test_matching_and_auto_modes_keep_missing_distinct_from_zero(self):
         now = datetime(2026, 9, 1, 12, tzinfo=timezone.utc)
