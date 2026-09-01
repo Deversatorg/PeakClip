@@ -102,11 +102,52 @@ def test_ass_title_overlay():
                 os.remove(ass_path)
 
 
+def test_title_uniqueness_across_clips():
+    print("title_engine: per-moment uniqueness across clips from the same VOD")
+    vod_title = "ОФФ-РОУД НА НИВАХ С ПАЦАНАМИ"
+    used_titles = []
+
+    # Clip 1: TeamSpeak question
+    segs_1 = [{"start": 98.0, "end": 103.0, "text": "А как ты вот у меня спрашивает друг мой в TeamSpeak"}]
+    chat_1 = [{"time": 101.0, "text": "ахаха спросил в тимспике"}, {"time": 102.0, "text": "бустер орет"}]
+    t1 = te.generate_clip_title(segs_1, 101.0, chat_messages=chat_1, vod_title=vod_title, used_titles=used_titles, provider="offline")
+    used_titles.append(t1)
+
+    # Clip 2: Beatbox drop
+    segs_2 = [{"start": 198.0, "end": 202.0, "text": "И че, можно? Давай битбокс!"}]
+    chat_2 = [{"time": 200.0, "text": "дикий битбокс"}, {"time": 201.0, "text": "бустер разнос"}]
+    t2 = te.generate_clip_title(segs_2, 200.0, chat_messages=chat_2, vod_title=vod_title, used_titles=used_titles, provider="offline")
+    used_titles.append(t2)
+
+    # Clip 3: Hand off wheel
+    segs_3 = [{"start": 298.0, "end": 302.0, "text": "Руки на руле держи!"}]
+    chat_3 = [{"time": 300.0, "text": "руль отпустил"}, {"time": 301.0, "text": "бустер авария"}]
+    t3 = te.generate_clip_title(segs_3, 300.0, chat_messages=chat_3, vod_title=vod_title, used_titles=used_titles, provider="offline")
+    used_titles.append(t3)
+
+    # Clip 4: Stuck in ditch/mud
+    segs_4 = [{"start": 398.0, "end": 402.0, "text": "Хорошо, и налево в яму заехали"}]
+    chat_4 = [{"time": 400.0, "text": "налево застряли в грязи"}, {"time": 401.0, "text": "бустер яма"}]
+    t4 = te.generate_clip_title(segs_4, 400.0, chat_messages=chat_4, vod_title=vod_title, used_titles=used_titles, provider="offline")
+    used_titles.append(t4)
+
+    print("  Generated titles for 4 clips from 1 stream:")
+    for idx, t in enumerate(used_titles, 1):
+        print(f"    Clip {idx}: {t}")
+
+    check("all 4 titles are completely unique", len(set(used_titles)), 4)
+    check_true("t1 is specific to teamspeak/voice", "тимспик" in t1.lower() or "разговор" in t1.lower() or "спросил" in t1.lower() or "teamspeak" in t1.lower(), f"got {t1!r}")
+    check_true("t2 is specific to beatbox", "битбокс" in t2.lower() or "бит" in t2.lower(), f"got {t2!r}")
+    check_true("t3 is specific to steering wheel", "рул" in t3.lower(), f"got {t3!r}")
+    check_true("t4 is specific to turn/stuck", "повернул" in t4.lower() or "налев" in t4.lower() or "ям" in t4.lower() or "гряз" in t4.lower() or "офф-роуд" in t4.lower(), f"got {t4!r}")
+
+
 if __name__ == "__main__":
     test_chat_extraction()
     test_offline_title_generation()
     test_title_formatting()
     test_ass_title_overlay()
+    test_title_uniqueness_across_clips()
 
     if failures:
         print(f"\n{len(failures)} checks failed:")

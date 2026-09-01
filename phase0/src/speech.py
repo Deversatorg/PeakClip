@@ -219,13 +219,14 @@ def write_srt(segments, clip_start, clip_end, srt_path, line_width=42):
 _TITLE_TRIM = re.compile(r'^[\s\-–—,.!?:;"\']+|[\s\-–—,.:;"\']+$')
 
 
-def pick_title(segments, punchline_time, max_len=60, chat_messages=None, vod_title=None):
+def pick_title(segments, punchline_time, max_len=60, chat_messages=None, vod_title=None, used_titles=None):
     """Pick or generate a clip title using contextual AI & chat NLP engine."""
     try:
         import title_engine
         title = title_engine.generate_clip_title(segments, punchline_time,
                                                   chat_messages=chat_messages,
                                                   vod_title=vod_title,
+                                                  used_titles=used_titles,
                                                   max_len=max_len)
         if title:
             return title

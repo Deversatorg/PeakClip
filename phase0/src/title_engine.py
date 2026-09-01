@@ -1,8 +1,8 @@
 """Contextual title generation engine for Peakclip clips.
 
 Combines transcript, Twitch chat reaction signals, and stream metadata to
-generate catchy, meaningful, and content-aware clip titles (e.g. "БУСТЕР: БЕШЕНЫЙ ЗАЕЗД",
-"МЕЛЛСТРОЙ В ШОКЕ ОТ ДОНАТА", "ЭПИЧНЫЙ БИТБОКС ФЕЙЛ").
+generate catchy, meaningful, and distinct content-aware clip titles for EACH moment
+(e.g. "БУСТЕР: УБРАЛ РУКИ С РУЛЯ", "ДИКИЙ БИТБОКС РАЗНОС", "МЕЛЛСТРОЙ В ШОКЕ ОТ ДОНАТА").
 """
 import os
 import re
@@ -61,17 +61,20 @@ KNOWN_STREAMERS = {
     "ravshann": "Равшан",
 }
 
-# Core action / event topic detectors
-ACTION_MAP = [
-    (r'(битбокс|рэп|трек|песн|музык|микро|звук)', "Битбокс баттл"),
-    (r'(гонк|заезд|машин|тачк|нив|дрифт|офф-?роуд|мото|байк|рул)', "Бешеный заезд"),
-    (r'(донат|бабк|миллион|лям|рубл|деньг|задонат)', "Реакция на донат"),
-    (r'(клатч|эйс|флик|раунд|авп|awp|хэдшот|кс|cs)', "Эпичный клатч"),
-    (r'(дуэл|пвп|батл|баттл|спор|турнир)', "Жесткая дуэль"),
-    (r'(фейл|упал|слил|сдох|проиграл|кринж|разбил)', "Эпичный фейл"),
-    (r'(драка|удар|напал|толкнул|заруба)', "Дикая заруба"),
-    (r'(шок|жесть|капец|пипец|офигеть|глазам не верю)', "Полный шок"),
-    (r'(ахах|ору|ржу|лол|кекв|смех|угара)', "Дикий угар"),
+# Specific moment & action keywords
+SPECIFIC_MOMENT_ACTIONS = [
+    (r'(битбокс|бит\b|трек|песн|зачитал|микрофон|звук|дроп)', ["Битбокс баттл", "Дикий битбокс разнос", "Мощный битбокс трек"]),
+    (r'(рул|руки на|держи руль|отпустил)', ["Убрал руки с руля", "Опасный момент за рулем", "Стрим за рулем"]),
+    (r'(налево|направо|повернул|въехал|застрял|грязь|яма|кювет|застряли)', ["Повернули не туда", "Застряли в яме", "Жесткий офф-роуд"]),
+    (r'(гонк|заезд|тачк|машин|дрифт|обогнал|трасс)', ["Бешеный заезд", "Дрифт на скорости", "Финал заезда"]),
+    (r'(донат|бабк|миллион|лям|рубл|деньг|задонат)', ["Реакция на донат", "Шок от суммы доната", "Бешеный донат"]),
+    (r'(клатч|эйс|флик|раунд|авп|awp|хэдшот|кс|cs)', ["Эпичный клатч", "Бешеный флик на AWP", "Один против всех"]),
+    (r'(дуэл|пвп|батл|баттл|спор|турнир|пари)', ["Жесткая дуэль", "Битва на стриме", "Разборка стримеров"]),
+    (r'(фейл|упал|слил|сдох|проиграл|кринж|разбил)', ["Эпичный фейл", "Слил в самый ответственный момент", "Дикий фейл года"]),
+    (r'(тимспик|дискорд|teamspeak|discord|микро|спросил|позвонил)', ["Угар в тимспике", "Неожиданный вопрос на стриме", "Разговор в войсе"]),
+    (r'(драка|удар|напал|толкнул|заруба)', ["Дикая заруба", "Драка на стриме", "Эпичная потасовка"]),
+    (r'(шок|жесть|капец|пипец|офигеть|глазам не верю)', ["Полный шок", "Не поверил своим глазам", "Жесть на стриме"]),
+    (r'(ахах|ору|ржу|лол|кекв|смех|угара)', ["Дикий угар", "Разрыв от смеха", "Смешной момент"]),
 ]
 
 
@@ -98,93 +101,151 @@ def _clean_chat_messages(chat_messages):
 def _extract_chat_context(chat_messages, punchline_time, vod_title=None):
     """Extract streamer names and dominant action keywords from chat and VOD title."""
     streamer_counts = {}
-    action_counts = {}
+    action_candidates = []
 
     all_text = " ".join([m.get("text", "") for m in chat_messages or [] if isinstance(m, dict)]).lower()
-    if vod_title:
-        all_text += " " + str(vod_title).lower()
 
-    # Detect streamers
+    # Detect streamers in chat
     for pattern, name in KNOWN_STREAMERS.items():
         if re.search(r'\b' + re.escape(pattern) + r'\b', all_text, re.I):
             streamer_counts[name] = streamer_counts.get(name, 0) + 1
 
-    # Detect actions
-    for regex, action_name in ACTION_MAP:
+    # Detect actions from chat text
+    for regex, action_variants in SPECIFIC_MOMENT_ACTIONS:
         if re.search(regex, all_text, re.I):
-            action_counts[action_name] = action_counts.get(action_name, 0) + 1
+            action_candidates.extend(action_variants)
 
     top_streamers = [s for s, _ in sorted(streamer_counts.items(), key=lambda x: x[1], reverse=True)[:2]]
-    top_actions = [a for a, _ in sorted(action_counts.items(), key=lambda x: x[1], reverse=True)]
 
     clean_msgs = _clean_chat_messages(chat_messages)
     return {
         "streamers": top_streamers,
-        "actions": top_actions,
+        "actions": action_candidates,
         "raw_sample": clean_msgs[:20]
     }
 
 
-def generate_offline_title(segments, punchline_time, chat_context=None, vod_title=None, max_len=65):
-    """Smart offline NLP title synthesizer that generates meaningful, event-based titles."""
+def _is_too_similar(candidate, used_titles):
+    """Check if candidate title is too similar to any already used title in this batch."""
+    if not candidate or not used_titles:
+        return False
+    cand_lower = candidate.lower().strip()
+    cand_words = set(re.findall(r'\w+', cand_lower))
+    for ut in used_titles:
+        ut_lower = ut.lower().strip()
+        if cand_lower == ut_lower:
+            return True
+        ut_words = set(re.findall(r'\w+', ut_lower))
+        if cand_words and ut_words:
+            overlap = len(cand_words & ut_words) / min(len(cand_words), len(ut_words))
+            if overlap >= 0.75:
+                return True
+    return False
+
+
+def _get_punchline_phrase(segments, punchline_time):
+    """Extract the most impactful spoken punchline clause right at the reaction point."""
+    if not segments:
+        return ""
+    candidates = []
+    for s in segments:
+        t = s.get("text", "").strip()
+        start = s.get("start", 0)
+        end = s.get("end", 0)
+        # Look for dialogue within 8 seconds before punchline or 2 seconds after
+        if abs(start - punchline_time) <= 8.0 or abs(end - punchline_time) <= 4.0:
+            if len(t.split()) >= 2 and not t.endswith("...") and not re.search(r'\b(что-то|как-то|мне не|я одну)\b', t, re.I):
+                candidates.append((abs(start - punchline_time), t))
+    if candidates:
+        candidates.sort(key=lambda x: x[0])
+        return candidates[0][1]
+    return ""
+
+
+def generate_offline_title(segments, punchline_time, chat_context=None, vod_title=None,
+                           used_titles=None, max_len=65):
+    """Smart offline NLP title synthesizer guaranteeing distinct, moment-specific titles."""
+    used = used_titles or []
     chat = chat_context or {}
     streamers = chat.get("streamers", [])
     actions = chat.get("actions", [])
 
-    # Priority 1: Streamer + Action (e.g. "БУСТЕР: БЕШЕНЫЙ ЗАЕЗД")
-    if streamers and actions:
-        if len(streamers) >= 2:
-            return f"{streamers[0]} и {streamers[1]}: {actions[0]}"[:max_len]
-        return f"{streamers[0]}: {actions[0]}"[:max_len]
+    # Also extract speech keywords from this exact moment
+    punchline_phrase = _get_punchline_phrase(segments, punchline_time)
+    speech_text = " ".join([s.get("text", "") for s in segments or []]).lower()
 
-    # Priority 2: Streamer + VOD title context
-    if streamers and vod_title:
-        clean_vod = re.sub(r'[^\w\sа-яА-ЯёЁ–-]', '', str(vod_title)).strip()
-        vod_words = [w for w in clean_vod.split() if len(w) > 3][:3]
-        if vod_words:
-            return f"{streamers[0]}: {' '.join(vod_words)}"[:max_len]
-        return f"{streamers[0]}: Дикий угар"
+    # Discover moment-specific actions from speech if chat didn't catch it
+    for regex, action_variants in SPECIFIC_MOMENT_ACTIONS:
+        if re.search(regex, speech_text, re.I):
+            for var in action_variants:
+                if var not in actions:
+                    actions.append(var)
 
-    # Priority 3: Action + VOD Context
-    if actions:
-        if vod_title:
-            short_vod = " ".join(str(vod_title).split()[:2])
-            return f"{actions[0]} на стриме"[:max_len]
-        return f"{actions[0]}"
+    # Priority 1: Pick an unused Action variant combined with Streamer
+    if streamers:
+        st_name = streamers[0]
+        for act in actions:
+            title_candidate = f"{st_name}: {act}"
+            if not _is_too_similar(title_candidate, used):
+                return title_candidate[:max_len]
 
-    # Priority 4: Meaningful phrase extracted from Whisper transcript (clean, without chopped words)
+    # Priority 2: Unused Action variant alone
+    for act in actions:
+        if not _is_too_similar(act, used):
+            return act[:max_len]
+
+    # Priority 3: Meaningful punchline clause from Whisper transcript
+    if punchline_phrase:
+        clean_punch = _TITLE_TRIM.sub("", punchline_phrase)
+        if len(clean_punch.split()) >= 2 and not _is_too_similar(clean_punch, used):
+            return clean_punch[:max_len]
+
+    # Priority 4: Dialogue fallback from segments
     if segments:
-        meaningful_phrases = []
         for s in segments:
             t = s.get("text", "").strip()
-            # Must be a substantial complete clause (at least 3 words, not cut off)
-            if len(t.split()) >= 3 and not t.endswith("...") and not re.search(r'\b(что-то|как-то|мне не|я одну)\b', t, re.I):
-                meaningful_phrases.append(t)
-        if meaningful_phrases:
-            best_phrase = _TITLE_TRIM.sub("", max(meaningful_phrases, key=len))
-            return best_phrase[:max_len]
+            if len(t.split()) >= 3 and not _is_too_similar(t, used):
+                return _TITLE_TRIM.sub("", t)[:max_len]
 
-    # Final guaranteed fallback
-    return "Эпичный момент на стриме"
+    # Guaranteed distinct fallback
+    clip_num = len(used) + 1
+    fallback_opts = [
+        "Неожиданный момент на стриме",
+        "Дикий разгон на стриме",
+        "Случайный фейл в прямом эфире",
+        "Эпичный момент с трансляции",
+        f"Хайповый момент #{clip_num}"
+    ]
+    for opt in fallback_opts:
+        if not _is_too_similar(opt, used):
+            return opt[:max_len]
+
+    return f"Хайповый клип #{clip_num}"
 
 
 def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=4):
-    """Call LLM API (Ollama / Qwen2.5, DeepSeek, Gemini, OpenAI) for viral clip titles."""
+    """Call LLM API (Ollama / Qwen2.5, DeepSeek, Gemini, OpenAI) for distinct viral titles."""
+    used_titles = prompt_data.get("used_titles", [])
+    used_str = f"\nВНИМАНИЕ: Уже использованные названия для других клипов этого же стрима (НЕ ПОВТОРЯЙ ИХ И НЕ ДЕЛАЙ ПОХОЖИМИ!):\n- " + "\n- ".join(used_titles) if used_titles else ""
+
     sys_instruction = (
-        "Ты — топовый редактор клипов для Twitch, Shorts и TikTok. "
-        "Придумай ВИРУСНОЕ, СМЫСЛОВОЕ и ЦЕПЛЯЮЩЕЕ название для клипа на русском языке (от 3 до 5 слов).\n\n"
+        "Ты — топовый редактор клипов для Twitch, YouTube Shorts и TikTok. "
+        "Твоя задача — придумать УНИКАЛЬНОЕ, СМЫСЛОВОЕ и ВИРУСНОЕ название ДЛЯ ЭТОГО КОНКРЕТНОГО МОМЕНТА (3-5 слов).\n\n"
         "ПРАВИЛА:\n"
-        "1. Название ОБЯЗАНО описывать СОБЫТИЕ (что произошло: фейл, победа, реакция, спор, донат, заезд, клатч, угарный момент).\n"
-        "2. Если в контексте упоминаются стримеры (Бустер, Меллстрой, Эвелон, Зубарев, Братишкин, Папич и др.), ОБЯЗАТЕЛЬНО назови их имя!\n"
-        "3. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО просто цитировать случайный обрывок фразы стримера.\n"
-        "4. Верни ТОЛЬКО текст заголовка, без кавычек, без точки в конце и без пояснений."
+        "1. Заголовок ОБЯЗАН отражать суть ИМЕННО ЭТОЙ конкретной ситуации/шутки/действия из реплик или реакций чата.\n"
+        "2. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО давать общее название стрима или повторять названия других клипов.\n"
+        "3. Если стример упомянут (Бустер, Меллстрой, Эвелон, Зубарев, Братишкин, Папич и др.), укажи его имя.\n"
+        "4. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО просто цитировать случайный обрывок фразы.\n"
+        "5. Формат: ТОЛЬКО 3-5 слов на русском языке, без кавычек и без точки в конце."
     )
 
     user_prompt = (
-        f"Название стрима: {prompt_data.get('vod_title', '')}\n"
-        f"Реакции и комментарии зрителей в чате: {', '.join(prompt_data.get('chat_sample', []))}\n"
-        f"Расшифровка речи в клипе: {prompt_data.get('transcript_text', '')}\n\n"
-        "Сформулируй цепляющее название клипа (3-5 слов):"
+        f"Общее название стрима: {prompt_data.get('vod_title', '')}\n"
+        f"Главная фраза / панчлайн в момент хайпа: {prompt_data.get('punchline_phrase', '')}\n"
+        f"Расшифровка всей речи в клипе: {prompt_data.get('transcript_text', '')}\n"
+        f"Реакции и шутки зрителей в чате на этот момент: {', '.join(prompt_data.get('chat_sample', []))}"
+        f"{used_str}\n\n"
+        "Сформулируй уникальное название клипа (3-5 слов):"
     )
 
     # 1. Try local Ollama first (qwen2.5:3b)
@@ -198,14 +259,14 @@ def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=4):
                 "system": sys_instruction,
                 "prompt": user_prompt,
                 "stream": False,
-                "options": {"num_predict": 30, "temperature": 0.6}
+                "options": {"num_predict": 30, "temperature": 0.7}
             }
             req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
                                          headers={"Content-Type": "application/json"}, method="POST")
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 res_data = json.loads(resp.read().decode("utf-8"))
                 title = res_data.get("response", "").strip().strip('"\'')
-                if title and len(title.split()) >= 2:
+                if title and len(title.split()) >= 2 and not _is_too_similar(title, used_titles):
                     return title
         except Exception:
             pass
@@ -223,14 +284,14 @@ def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=4):
                     {"role": "user", "content": user_prompt}
                 ],
                 "max_tokens": 30,
-                "temperature": 0.6
+                "temperature": 0.7
             }
             req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
                                          headers={"Content-Type": "application/json"}, method="POST")
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 res_data = json.loads(resp.read().decode("utf-8"))
                 title = res_data["choices"][0]["message"]["content"].strip().strip('"\'')
-                if title and len(title.split()) >= 2:
+                if title and len(title.split()) >= 2 and not _is_too_similar(title, used_titles):
                     return title
         except Exception:
             pass
@@ -254,13 +315,14 @@ def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=4):
                     {"role": "user", "content": user_prompt}
                 ],
                 "max_tokens": 30,
-                "temperature": 0.6
+                "temperature": 0.7
             }
             req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 res_data = json.loads(resp.read().decode("utf-8"))
                 title = res_data["choices"][0]["message"]["content"].strip().strip('"\'')
-                return title
+                if not _is_too_similar(title, used_titles):
+                    return title
 
         else:  # Gemini API
             url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={key}"
@@ -275,26 +337,29 @@ def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=4):
                 ],
                 "generationConfig": {
                     "maxOutputTokens": 30,
-                    "temperature": 0.6
+                    "temperature": 0.7
                 }
             }
             req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 res_data = json.loads(resp.read().decode("utf-8"))
                 title = res_data["candidates"][0]["content"]["parts"][0]["text"].strip().strip('"\'')
-                return title
+                if not _is_too_similar(title, used_titles):
+                    return title
 
     except Exception:
         return None
 
 
 def generate_clip_title(segments, punchline_time, chat_messages=None, vod_title=None,
-                        provider="hybrid", api_key=None, max_len=60):
-    """Main entrypoint for contextual title generation."""
+                        used_titles=None, provider="hybrid", api_key=None, max_len=60):
+    """Main entrypoint for contextual title generation guaranteeing uniqueness across clips."""
     chat_ctx = _extract_chat_context(chat_messages, punchline_time, vod_title=vod_title)
+    used = list(used_titles or [])
 
-    # Extract clean transcript text across the clip
+    # Extract clean transcript text and specific punchline phrase
     transcript_text = ""
+    punchline_phrase = _get_punchline_phrase(segments, punchline_time)
     if segments:
         snippet_segs = [s.get("text", "") for s in segments if s.get("text")]
         transcript_text = " ".join(snippet_segs)
@@ -303,14 +368,18 @@ def generate_clip_title(segments, punchline_time, chat_messages=None, vod_title=
     if provider in ("hybrid", "llm", "ollama", "qwen", "deepseek"):
         prompt_data = {
             "vod_title": vod_title or "",
+            "punchline_phrase": punchline_phrase,
             "chat_sample": chat_ctx.get("raw_sample", []),
-            "transcript_text": transcript_text
+            "transcript_text": transcript_text,
+            "used_titles": used
         }
         ai_title = call_llm_title_api(prompt_data, api_key=api_key, provider=provider)
         if ai_title and len(ai_title.strip()) > 3:
-            return _TITLE_TRIM.sub("", ai_title)[:max_len]
+            clean_ai = _TITLE_TRIM.sub("", ai_title)[:max_len]
+            if not _is_too_similar(clean_ai, used):
+                return clean_ai
 
-    # Offline Smart Semantic NLP Engine
+    # Offline Smart Semantic NLP Engine with anti-duplicate selection
     offline_title = generate_offline_title(segments, punchline_time, chat_context=chat_ctx,
-                                           vod_title=vod_title, max_len=max_len)
+                                           vod_title=vod_title, used_titles=used, max_len=max_len)
     return offline_title

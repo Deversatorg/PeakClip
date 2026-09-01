@@ -326,6 +326,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
               "      Install with:  py -m pip install faster-whisper")
 
     clip_records = []
+    session_titles = []
 
     # Pinned across the loop once ASR detects it for the first clip (see
     # _adopt_detected_language). Stays as the user's own --language if given.
@@ -461,8 +462,13 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
             if auto_title:
                 punchline = min(max(target_start + SETUP_LEAD, clip_start), clip_end)
                 chat_msgs = m.get("chat_messages") if isinstance(m, dict) else None
-                title = speech.pick_title(segments, punchline, chat_messages=chat_msgs, vod_title=get_vod_title(url))
+                clip_segments = [s for s in (segments or []) if s.get("end", 0) >= clip_start and s.get("start", 0) <= clip_end]
+                title = speech.pick_title(clip_segments or segments, punchline,
+                                          chat_messages=chat_msgs,
+                                          vod_title=get_vod_title(url),
+                                          used_titles=session_titles)
                 if title:
+                    session_titles.append(title)
                     print(f"Auto title: {title}")
 
             safe_title = sanitize_filename(title)[:50].rstrip(" .") if title else ""
