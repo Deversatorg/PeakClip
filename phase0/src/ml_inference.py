@@ -1,28 +1,27 @@
-"""Load the latest local LightGBM experiment and rerank chat candidates."""
+"""Load a versioned early/mature LightGBM bundle and rerank candidates."""
 from __future__ import annotations
 
 import json
 import math
 import os
 
-import numpy as np
-
 from config import CACHE_DIR
-from ml_training import FEATURE_NAMES
+from ml_features import CHAT_FEATURES, ContextPreprocessor
 
 try:
+    import joblib
     import lightgbm as lgb
 except ImportError:  # The normal non-ML installation must still start.
+    joblib = None
     lgb = None
 
 
 class ModelUnavailableError(RuntimeError):
-    """Raised when no usable local experiment is registered."""
+    pass
 
 
 def registry_path(ml_root=None):
-    root = ml_root or os.path.join(CACHE_DIR, "ml")
-    return os.path.join(root, "model_registry.json")
+    return os.path.join(ml_root or os.path.join(CACHE_DIR, "ml"), "model_registry.json")
 
 
 def read_registry(ml_root=None):
@@ -35,110 +34,174 @@ def read_registry(ml_root=None):
     return registry
 
 
-def _number(candidate, name):
-    if name == "duration":
-        start = candidate.get("clip_start")
-        end = candidate.get("clip_end")
-        if start is not None and end is not None:
-            return max(0.0, float(end) - float(start))
-    value = candidate.get(name)
-    if value is None or value == "":
-        return float("nan")
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return float("nan")
-
-
 class LocalCandidateRanker:
-    """Thin inference wrapper around an experimental LightGBM Booster."""
+    """Inference wrapper with explicit model-mode selection and safe fallback."""
 
-    def __init__(self, ml_root=None, booster=None):
+    def __init__(self, ml_root=None, booster=None, preprocessor=None, signal_mode="auto"):
         self.ml_root = ml_root or os.path.join(CACHE_DIR, "ml")
         self.registry = read_registry(self.ml_root)
         self._booster = booster
+        self._preprocessor = preprocessor
+        self._injected_booster = booster is not None
+        self._injected_preprocessor = preprocessor is not None
+        self.requested_mode = signal_mode
+        self.effective_mode = None
+        self._loaded_entry_id = None
 
-    def status(self):
+    def _models(self):
+        if not self.registry:
+            return {}
+        models = self.registry.get("models")
+        if models:
+            return models
+        # Schema v1 had one chat-only model mirrored at the root.
+        return {"early": self.registry}
+
+    def select_mode(self, signal_mode=None, candidates=None):
+        requested = signal_mode or self.requested_mode
+        if requested not in {"auto", "early", "mature"}:
+            raise ValueError("signal_mode must be auto, early, or mature")
+        if requested == "auto":
+            observed = {item.get("signal_mode") for item in (candidates or [])}
+            requested = "mature" if observed == {"mature"} else "early"
+        models = self._models()
+        effective = requested if requested in models else ("early" if "early" in models else requested)
+        self.effective_mode = effective
+        return effective
+
+    def _entry(self, signal_mode=None, candidates=None):
+        mode = self.select_mode(signal_mode, candidates=candidates)
+        return self._models().get(mode), mode
+
+    def status(self, signal_mode=None):
         if lgb is None and self._booster is None:
             return {
                 "available": False,
-                "reason": "LightGBM не установлен: установите requirements-ml.txt",
-                "trained_vod_ids": [],
+                "reason": "ML-зависимости не установлены: установите requirements-ml.txt",
+                "trained_vod_ids": [], "modes": {},
             }
         if not self.registry:
             return {
                 "available": False,
                 "reason": "Нет зарегистрированной модели. Запустите train_ranker.py.",
-                "trained_vod_ids": [],
+                "trained_vod_ids": [], "modes": {},
             }
-        model_path = self.model_path
-        if self._booster is None and not os.path.exists(model_path):
+        entry, mode = self._entry(signal_mode)
+        if not entry:
+            return {
+                "available": False, "reason": f"Нет модели для режима {mode}",
+                "trained_vod_ids": [], "modes": self._mode_summaries(),
+            }
+        if entry.get("preprocessor_path") and joblib is None and self._preprocessor is None:
             return {
                 "available": False,
-                "reason": f"Файл модели не найден: {model_path}",
-                "trained_vod_ids": self.registry.get("trained_vod_ids", []),
+                "reason": "joblib не установлен: установите requirements-ml.txt",
+                "trained_vod_ids": entry.get("trained_vod_ids", []),
+                "modes": self._mode_summaries(),
+            }
+        model_path = self._path(entry.get("model_path", ""))
+        preprocessor_path = self._path(entry.get("preprocessor_path", ""))
+        if self._booster is None and not os.path.exists(model_path):
+            return {
+                "available": False, "reason": f"Файл модели не найден: {model_path}",
+                "trained_vod_ids": entry.get("trained_vod_ids", []),
+                "modes": self._mode_summaries(),
+            }
+        if (
+            entry.get("preprocessor_path") and self._preprocessor is None
+            and not os.path.exists(preprocessor_path)
+        ):
+            return {
+                "available": False,
+                "reason": f"Препроцессор модели не найден: {preprocessor_path}",
+                "trained_vod_ids": entry.get("trained_vod_ids", []),
+                "modes": self._mode_summaries(),
             }
         return {
-            "available": True,
-            "reason": "",
-            "experiment_id": self.registry.get("active_experiment_id", ""),
-            "created_at": self.registry.get("created_at", ""),
-            "dataset_sha256": self.registry.get("dataset_sha256", ""),
-            "binary_labels": int(self.registry.get("binary_labels", 0)),
-            "vod_count": len(self.registry.get("trained_vod_ids", [])),
-            "trained_vod_ids": list(self.registry.get("trained_vod_ids", [])),
-            "deployment_eligible": bool(
-                self.registry.get("deployment_eligible", False)
+            "available": True, "reason": "", "signal_mode": mode,
+            "requested_signal_mode": signal_mode or self.requested_mode,
+            "feature_set": entry.get("feature_set", "chat"),
+            "experiment_id": entry.get("active_experiment_id", ""),
+            "created_at": entry.get("created_at", ""),
+            "dataset_sha256": entry.get("dataset_sha256", ""),
+            "binary_labels": int(entry.get("binary_labels", 0)),
+            "weak_labels": int(entry.get("weak_labels", 0)),
+            "vod_count": len(entry.get("trained_vod_ids", [])),
+            "trained_vod_ids": list(entry.get("trained_vod_ids", [])),
+            "evaluation_vod_ids": list(
+                self.registry.get("evaluation_vod_ids", entry.get("evaluation_vod_ids", []))
             ),
+            "deployment_eligible": bool(entry.get("deployment_eligible", False)),
+            "modes": self._mode_summaries(),
         }
+
+    def _mode_summaries(self):
+        return {
+            mode: {
+                "experiment_id": entry.get("active_experiment_id", ""),
+                "feature_set": entry.get("feature_set", "chat"),
+                "deployment_eligible": bool(entry.get("deployment_eligible", False)),
+                "created_at": entry.get("created_at", ""),
+            }
+            for mode, entry in self._models().items()
+        }
+
+    def _path(self, relative):
+        return os.path.normpath(os.path.join(self.ml_root, relative)) if relative else ""
 
     @property
     def model_path(self):
-        if not self.registry:
-            return ""
-        relative = self.registry.get("model_path", "")
-        return os.path.normpath(os.path.join(self.ml_root, relative))
+        entry, _mode = self._entry()
+        return self._path(entry.get("model_path", "")) if entry else ""
 
     def has_seen(self, vod_id):
-        known = (
-            set(self.registry.get("trained_vod_ids", []))
-            if self.registry else set()
-        )
+        known = {
+            str(item)
+            for entry in self._models().values()
+            for item in entry.get("trained_vod_ids", [])
+        }
         return str(vod_id) in known
 
-    def _load(self):
-        status = self.status()
+    def is_evaluation_vod(self, vod_id):
+        known = set(self.registry.get("evaluation_vod_ids", [])) if self.registry else set()
+        return str(vod_id) in known
+
+    def _load(self, candidates):
+        entry, mode = self._entry(candidates=candidates)
+        status = self.status(mode)
         if not status["available"]:
             raise ModelUnavailableError(status["reason"])
-        if self._booster is None:
-            self._booster = lgb.Booster(model_file=self.model_path)
+        entry_id = entry.get("active_experiment_id", mode)
+        if self._loaded_entry_id != entry_id:
+            if not self._injected_booster:
+                self._booster = lgb.Booster(model_file=self._path(entry["model_path"]))
+            if not self._injected_preprocessor:
+                if entry.get("preprocessor_path"):
+                    self._preprocessor = joblib.load(self._path(entry["preprocessor_path"]))
+                else:
+                    self._preprocessor = ContextPreprocessor(CHAT_FEATURES)
+            self._loaded_entry_id = entry_id
         model_features = list(self._booster.feature_name())
-        if model_features != FEATURE_NAMES:
-            raise ModelUnavailableError(
-                "Схема признаков модели не совпадает с текущим приложением"
-            )
-        return self._booster
+        if model_features != self._preprocessor.output_names():
+            raise ModelUnavailableError("Схема признаков model bundle не совпадает с моделью")
+        return self._booster, self._preprocessor, status
 
     def rerank(self, candidates):
         if not candidates:
             return []
-        booster = self._load()
-        matrix = np.asarray(
-            [[_number(candidate, name) for name in FEATURE_NAMES]
-             for candidate in candidates],
-            dtype=np.float64,
-        )
-        predictions = booster.predict(matrix)
+        booster, preprocessor, status = self._load(candidates)
+        predictions = booster.predict(preprocessor.transform(candidates))
         ranked = []
         for baseline_rank, (candidate, score) in enumerate(
-            zip(candidates, predictions, strict=True),
-            1,
+            zip(candidates, predictions, strict=True), 1,
         ):
             if not math.isfinite(float(score)):
                 raise ModelUnavailableError("Модель вернула некорректный score")
             item = dict(candidate)
             item["baseline_rank"] = baseline_rank
             item["ml_score"] = float(score)
+            item["model_signal_mode"] = status["signal_mode"]
+            item["model_feature_set"] = status["feature_set"]
             ranked.append(item)
         ranked.sort(key=lambda item: (-item["ml_score"], item["baseline_rank"]))
         for ml_rank, item in enumerate(ranked, 1):

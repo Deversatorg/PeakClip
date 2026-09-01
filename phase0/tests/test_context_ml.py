@@ -19,6 +19,10 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 from storage import PeakclipStore
 from twitch_clips import TwitchClipCollector, annotate_candidates, resolve_signal_mode
 from candidate_media import CandidateMediaCache, analysis_bounds, suggest_candidate_bounds
+import ml_training
+from ml_features import ContextPreprocessor, feature_names
+from ml_inference import LocalCandidateRanker
+from weak_supervision import derive_twitch_weak_labels
 
 
 def candidate(index, **overrides):
@@ -215,6 +219,99 @@ class ContextMediaTests(unittest.TestCase):
         self.assertTrue(bounds["sources"]["speech"])
         self.assertTrue(bounds["sources"]["twitch"])
         self.assertEqual(analysis_bounds(candidate(1, clip_start=0, clip_end=100))[1], 91.0)
+
+
+class ContextModelTests(unittest.TestCase):
+    @staticmethod
+    def rows():
+        rows = []
+        for vod in ("one", "two", "three"):
+            for label in (0, 1):
+                payload = candidate(label + 1)
+                payload["transcript_text"] = f"secret phrase {vod} label {label}"
+                rows.append({
+                    "run_id": f"run-{vod}", "vod_id": vod,
+                    "candidate_id": f"{vod}-{label}", "label": label,
+                    "label_source": "training", "sample_weight": 1.0,
+                    "baseline_rank": 2 - label, "feature_payload": payload,
+                    "features": {name: float(label + 1) for name in ml_training.FEATURE_NAMES},
+                    "transcript_text": payload["transcript_text"],
+                })
+        return rows
+
+    def test_feature_sets_separate_early_and_mature_views(self):
+        early = feature_names("combined", "early")
+        mature = feature_names("combined", "mature")
+        self.assertNotIn("twitch_views_sum_log", early)
+        self.assertIn("twitch_views_sum_log", mature)
+        self.assertIn("speech_ratio", early)
+
+    def test_text_preprocessor_is_fit_without_held_out_vod(self):
+        class FakeModel:
+            @staticmethod
+            def predict(matrix):
+                return np.zeros(len(matrix))
+
+        def fake_fit(rows, seed, numeric_names=None, include_text=False):
+            prep = ContextPreprocessor(
+                numeric_names or ml_training.FEATURE_NAMES,
+                include_text=include_text, seed=seed,
+            ).fit(rows)
+            return FakeModel(), prep
+
+        with mock.patch.object(ml_training, "_fit_ranker", side_effect=fake_fit):
+            _predictions, folds = ml_training.leave_one_vod_out(
+                self.rows(), include_text=True,
+            )
+        for fold in folds:
+            self.assertNotIn(fold["held_out_vod"], fold["text_preprocessor_vods"])
+
+    def test_weak_negatives_require_complete_mature_snapshot(self):
+        positive = candidate(1, twitch={
+            "collection_complete": True, "clip_count": 1,
+            "distinct_curators": 1, "views_used": False,
+        })
+        empty = candidate(2, twitch={
+            "collection_complete": True, "clip_count": 0,
+            "distinct_curators": 0, "views_used": True,
+        })
+        early = derive_twitch_weak_labels([positive, empty], "early")
+        mature = derive_twitch_weak_labels([positive, empty], "mature")
+        self.assertEqual([row["label"] for row in early], [1])
+        self.assertEqual([row["label"] for row in mature], [1, 0])
+
+    def test_mode_registry_drives_inference_bundle(self):
+        class FakeBooster:
+            @staticmethod
+            def feature_name():
+                return ml_training.FEATURE_NAMES
+
+            @staticmethod
+            def predict(matrix):
+                return np.arange(len(matrix), dtype=float)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            entry = {
+                "active_experiment_id": "mature-exp", "feature_set": "chat",
+                "signal_mode": "mature", "model_path": "model.txt",
+                "preprocessor_path": "prep.joblib", "binary_labels": 10,
+                "trained_vod_ids": ["123"], "deployment_eligible": False,
+            }
+            with open(os.path.join(tmp, "model_registry.json"), "w", encoding="utf-8") as handle:
+                json.dump({
+                    "schema_version": 2, "models": {"mature": entry},
+                    "evaluation_vod_ids": ["999"],
+                }, handle)
+            ranker = LocalCandidateRanker(
+                ml_root=tmp, booster=FakeBooster(),
+                preprocessor=ContextPreprocessor(ml_training.FEATURE_NAMES),
+                signal_mode="mature",
+            )
+            ranked = ranker.rerank([candidate(1), candidate(2)])
+        self.assertEqual(ranked[0]["candidate_id"], "candidate-2")
+        self.assertEqual(ranked[0]["model_signal_mode"], "mature")
+        self.assertTrue(ranker.has_seen("123"))
+        self.assertTrue(ranker.is_evaluation_vod("999"))
 
 
 if __name__ == "__main__":

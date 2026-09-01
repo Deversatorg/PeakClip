@@ -486,7 +486,10 @@ class PeakclipStore:
             ).fetchall()
         acoustic_fields = ["mean_rms_db", "peak_rms_db", "event_loudness_delta",
                            "energy_variance", "silence_count", "silence_ratio",
-                           "speech_ratio", "speech_rate"]
+                           "speech_ratio", "speech_rate", "segment_count", "word_count",
+                           "unique_word_ratio", "question_count", "exclamation_count",
+                           "laughter_token_ratio", "pause_count", "mean_pause_seconds",
+                           "max_pause_seconds"]
         editorial_fields = ["hook", "payoff", "standalone_clarity", "emotional_intensity",
                             "novelty", "lore_relevance", "context_dependency"]
         fields = [
