@@ -456,15 +456,12 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
             if clip_end - clip_start < 5:
                 clip_end = clip_start + min(15, max_duration)
 
-            # --- D3: title from the punchline line of the transcript ---
+            # --- D3: title from contextual engine (chat + ASR transcript) ---
             title = None
-            if auto_title and segments:
-                # Punchline ~ where the chat reaction began (before the lead-in),
-                # but never outside the window we actually kept: on long spans
-                # that point can land far from the clip and title it by a phrase
-                # the viewer never hears.
+            if auto_title:
                 punchline = min(max(target_start + SETUP_LEAD, clip_start), clip_end)
-                title = speech.pick_title(segments, punchline)
+                chat_msgs = m.get("chat_messages") if isinstance(m, dict) else None
+                title = speech.pick_title(segments, punchline, chat_messages=chat_msgs)
                 if title:
                     print(f"Auto title: {title}")
 
@@ -473,12 +470,12 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                 base_name = f"{base_name}_{safe_title}"
             output_file = os.path.join(output_dir, f"{base_name}.mp4")
 
-            # --- D1: subtitles for the trimmed clip (clip-relative timing) ---
+            # --- D1: subtitles and center title overlay for trimmed clip ---
             sub_path = os.path.join(output_dir, f"{base_name}.ass")
             sub_count = 0
-            if subtitles and segments:
+            if (subtitles and segments) or title:
                 sub_count = subs.write_ass(segments, clip_start, clip_end, sub_path,
-                                           style_id=subtitle_style)
+                                           style_id=subtitle_style, title_text=title)
                 if sub_count:
                     print(f"Subtitles: {sub_count} lines -> {os.path.basename(sub_path)}")
 

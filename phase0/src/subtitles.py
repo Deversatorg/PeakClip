@@ -301,7 +301,8 @@ def _override_colour(ass_colour):
     return f"&H{value.upper()}&"
 
 
-def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=None):
+def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=None,
+              title_text=None, title_duration=2.5):
     """Write clip-relative dynamic subtitles in ASS format.
 
     `canvas` is the (width, height) the captions are laid out for; it defaults
@@ -310,6 +311,9 @@ def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=No
     clip renders the caption at roughly half its intended size. Passing the
     clip's real geometry scales the style with the frame width instead, so the
     caption takes up the same share of the picture in both aspect ratios.
+
+    `title_text`: Optional clip title rendered in the center of the video frame
+    during the first `title_duration` seconds (0-2.5s) with fade-in/fade-out.
     """
     style = STYLES.get(style_id or DEFAULT_STYLE_ID, STYLES[DEFAULT_STYLE_ID])
     canvas_w, canvas_h = canvas or (CANVAS_W, CANVAS_H)
@@ -320,24 +324,23 @@ def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=No
     
     # Extract all valid words in the clip window
     all_words = []
-    for seg in segments:
-        for w in seg.get("words", []):
-            start = max(w["start"], clip_start) - clip_start
-            end = min(w["end"], clip_end) - clip_start
-            if end > start:
-                all_words.append({
-                    "word": w["word"],
-                    "start": start,
-                    "end": end
-                })
+    if segments:
+        for seg in segments:
+            for w in seg.get("words", []):
+                start = max(w["start"], clip_start) - clip_start
+                end = min(w["end"], clip_end) - clip_start
+                if end > start:
+                    all_words.append({
+                        "word": w["word"],
+                        "start": start,
+                        "end": end
+                    })
                 
-    if not all_words:
+    if not all_words and not title_text:
         return 0
         
     chunks = group_words_into_chunks(all_words,
-                                     max_words=style.get("MaxWords", DEFAULT_MAX_WORDS))
-    if not chunks:
-        return 0
+                                     max_words=style.get("MaxWords", DEFAULT_MAX_WORDS)) if all_words else []
 
     _font_path, family = resolve_font(style)
     alignment, margin_v = resolve_position(style)
@@ -371,12 +374,29 @@ def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=No
                   f"{outline},{shadow},{alignment},"
                   f"{margin_h},{margin_h},{margin_v},1")
     lines.append(style_line)
+
+    # TitleOverlay style: center of screen (Alignment 5), bold, prominent
+    title_font_size = round(style["Fontsize"] * 1.1 * k)
+    title_style_line = (f"Style: TitleOverlay,{family},{title_font_size},"
+                        f"&H00FFFFFF,&H000000FF,&H00000000,"
+                        f"&H90000000,1,0,0,0,100,100,0,0,1,"
+                        f"{outline + 2},{shadow + 2},5,"
+                        f"{margin_h},{margin_h},0,1")
+    lines.append(title_style_line)
     lines.append("")
     
     # Events
     lines.append("[Events]")
     lines.append("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text")
     
+    events_count = 0
+
+    # Inhibit title overlay event if title_text provided
+    if title_text:
+        t_end = _ass_timestamp(title_duration)
+        lines.append(f"Dialogue: 2,00:00:00.00,{t_end},TitleOverlay,,0,0,0,,{{\\fad(200,400)}}{title_text}")
+        events_count += 1
+
     # One event per word: the chunk stays on screen, the highlight moves across
     # it. Timings come from chunk_events so there is no blank frame mid-phrase.
     highlight = _override_colour(style["HighlightColour"])
@@ -394,7 +414,6 @@ def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=No
                f"\\3c{_override_colour(style['GlowColour'])}"
                f"\\blur{style['GlowBlur']}") if style.get("GlowBlur") else ""
 
-    events_count = 0
     for start_time, end_time, chunk, target in chunk_events(chunks):
         ass_start = _ass_timestamp(start_time)
         ass_end = _ass_timestamp(end_time)

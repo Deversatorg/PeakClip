@@ -219,13 +219,19 @@ def write_srt(segments, clip_start, clip_end, srt_path, line_width=42):
 _TITLE_TRIM = re.compile(r'^[\s\-–—,.!?:;"\']+|[\s\-–—,.:;"\']+$')
 
 
-def pick_title(segments, punchline_time, max_len=60):
-    """Pick a clip title from the transcript, favouring the punchline line.
+def pick_title(segments, punchline_time, max_len=60, chat_messages=None, vod_title=None):
+    """Pick or generate a clip title using contextual AI & chat NLP engine."""
+    try:
+        import title_engine
+        title = title_engine.generate_clip_title(segments, punchline_time,
+                                                  chat_messages=chat_messages,
+                                                  vod_title=vod_title,
+                                                  max_len=max_len)
+        if title:
+            return title
+    except Exception as e:
+        print(f"Title engine warning: {e}")
 
-    The funniest line is usually the one spoken right before the chat erupted,
-    so we look in a window ending just after the punchline and take the most
-    substantial phrase there.
-    """
     if not segments:
         return None
 
@@ -233,10 +239,10 @@ def pick_title(segments, punchline_time, max_len=60):
     window_end = punchline_time + 3.0
     candidates = [
         (s["start"], s["end"], s["text"]) for s in segments
-        if s["text"] and s["text"].strip() and s["start"] < window_end and s["end"] > window_start
+        if s.get("text") and s["text"].strip() and s["start"] < window_end and s["end"] > window_start
     ]
     if not candidates:
-        candidates = [(s["start"], s["end"], s["text"]) for s in segments if s["text"] and s["text"].strip()]
+        candidates = [(s["start"], s["end"], s["text"]) for s in segments if s.get("text") and s["text"].strip()]
     if not candidates:
         return None
 
