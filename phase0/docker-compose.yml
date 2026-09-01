@@ -35,14 +35,14 @@ services:
       ollama:
         condition: service_healthy
 
-  # Local trained-ranker inspection without Whisper or Ollama:
+  # Local context backfill/training and trained-ranker inspection without Ollama:
   #   docker compose --profile ml up --build peakclip-ml
   peakclip-ml:
     profiles: ["ml"]
     build:
       context: .
       args:
-        WITH_ASR: "false"
+        WITH_ASR: "true"
         WITH_ML: "true"
     ports:
       - "8420:8420"

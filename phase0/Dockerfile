@@ -8,16 +8,6 @@ COPY --from=mwader/static-ffmpeg:9.0.1 /ffmpeg /ffprobe /usr/local/bin/
 
 # ffmpeg fetches HLS segments over HTTPS, so it needs the CA bundle.
 #
-FROM python:3.13-slim
-
-# Debian's ffmpeg (7.1.x) mishandles Twitch VODs containing DMCA-muted
-# segments: seeking deep into such a stream yields an EMPTY file. Verified on
-# the same VOD and time range — Debian ffmpeg produced 261 bytes, a current
-# build produced 13 MB. So use a pinned static build instead of the distro one.
-COPY --from=mwader/static-ffmpeg:9.0.1 /ffmpeg /ffprobe /usr/local/bin/
-
-# ffmpeg fetches HLS segments over HTTPS, so it needs the CA bundle.
-#
 # Fonts are required, not cosmetic: burned-in subtitles are rendered by libass,
 # the image ships no fonts at all, and the Windows faces used in local dev are
 # not redistributable. src/subtitles.py lists LiberationSans-Bold as its Linux
@@ -47,7 +37,7 @@ RUN if [ "$WITH_ASR" = "true" ]; then \
         pip install --no-cache-dir -r requirements-asr.txt; \
     fi
 
-COPY app.py run.py export_training.py train_ranker.py ./
+COPY app.py run.py export_training.py train_ranker.py enrich_dataset.py ./
 COPY src/ ./src/
 COPY web/ ./web/
 
