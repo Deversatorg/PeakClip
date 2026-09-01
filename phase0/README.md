@@ -325,9 +325,22 @@ python -m pip install -r requirements-asr.txt  # optional but recommended
 python enrich_dataset.py
 ```
 
+The same workflow is available in Docker without Ollama. The explicit `ml`
+profile includes ffmpeg/ffprobe, faster-whisper and LightGBM:
+
+```bash
+docker compose --profile ml build peakclip-ml
+docker compose --profile ml run --rm peakclip-ml python enrich_dataset.py
+docker compose --profile ml run --rm peakclip-ml python train_ranker.py --experimental --feature-set all --signal-mode both
+```
+
 Without faster-whisper the command still stores acoustic features and marks ASR
 as unavailable. Twitch failures preserve the previous snapshot and never turn
 missing data into a reject label.
+
+Public Twitch GraphQL may request a short-lived anonymous integrity token. The
+collector obtains it from Twitch's public integrity endpoint only after that
+specific response, keeps it in memory, and never requests account credentials.
 
 An explicitly experimental run is available before that production gate:
 
@@ -374,6 +387,13 @@ approve, 68 reject; 20 skips excluded). Macro leave-one-VOD-out NDCG@5 was
 the model remains disconnected from the live pipeline; this result is evidence
 that the current small chat-only feature set is not yet universal enough, not a
 reason to replace the heuristic.
+
+The first real context backfill reused all 135 previews: 127 produced
+transcripts (8080 words) and 8 were marked `no_speech`. Chat+acoustic reached
+`0.493` NDCG@5; adding fold-local transcript TF-IDF/SVD reached `0.463`. Both
+remain below baseline and heuristic, so neither is activated. Twitch GraphQL
+was incomplete due intermittent `IntegrityCheckFailed`; Twitch/combined runs
+were deliberately skipped instead of treating unavailable data as zero.
 
 ### Visual baseline versus model comparison
 
