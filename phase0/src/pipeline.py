@@ -16,7 +16,8 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                  language=None, subtitles=True, burn_subs=False, auto_title=True,
                  stride=None, use_cache=True, workers=5, ignore_end=0,
                  refine=True, fine_stride=5, vertical_mode="off",
-                 subtitle_style=None, audio_filter="clean+denoise"):
+                 subtitle_style=None, audio_filter="clean+denoise",
+                 resolution="1080p"):
     """Run the full pipeline for one VOD. Returns a result dict:
 
         {'output_dir': str, 'moments': [...], 'clips': [...]}
@@ -74,7 +75,8 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                              re_encode=re_encode, use_asr=use_asr, asr_model=asr_model,
                              language=language, subtitles=subtitles, burn_subs=burn_subs,
                              auto_title=auto_title, vertical_mode=vertical_mode,
-                             subtitle_style=subtitle_style, audio_filter=audio_filter) or []
+                             subtitle_style=subtitle_style, audio_filter=audio_filter,
+                             resolution=resolution) or []
 
         print("\n" + "=" * 60)
         print(f"DONE! {len(clips)} clips are ready in:")

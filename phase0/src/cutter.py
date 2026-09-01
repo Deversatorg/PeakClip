@@ -10,7 +10,7 @@ import csv
 import progress
 import vertical
 from config import FFMPEG, YT_DLP
-from utils import get_output_dir, sanitize_filename
+from utils import get_output_dir, sanitize_filename, get_vod_title
 import speech
 # Aliased: create_clips takes a boolean parameter named `subtitles`, which would
 # shadow the module inside the function body and turn every call into
@@ -167,22 +167,29 @@ def _cleanup_burn_assets(paths):
                 pass
 
 
-def _build_trim_cmd(buffer_file, output_file, clip_start, clip_end, re_encode):
+def _build_trim_cmd(buffer_file, output_file, clip_start, clip_end, re_encode, resolution="1080p"):
     """The plain trim (no subtitles): buffer -> clip. Used as-is when no burn
     is requested, and as the safe fallback when a combined trim+burn pass
     fails — the clip must survive even if its captions don't.
     """
     if re_encode:
         # -ss/-to AFTER -i = frame-accurate; re-encode = cut anywhere, no keyframe snap.
-        return [
+        cmd = [
             FFMPEG, "-y",
             "-i", buffer_file,
             "-ss", f"{clip_start:.3f}", "-to", f"{clip_end:.3f}",
+        ]
+        res_map = {"1080p": "1920:1080", "720p": "1280:720", "480p": "854:480"}
+        scale = res_map.get(resolution)
+        if scale:
+            cmd.extend(["-vf", f"scale={scale}"])
+        cmd.extend([
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
             "-c:a", "aac", "-b:a", "160k",
             "-movflags", "+faststart",
             output_file,
-        ]
+        ])
+        return cmd
     # Fast path: stream copy (instant) but boundaries snap to keyframes.
     return [
         FFMPEG, "-y",
@@ -193,7 +200,7 @@ def _build_trim_cmd(buffer_file, output_file, clip_start, clip_end, re_encode):
     ]
 
 
-def build_cut_and_burn_cmd(in_name, out_name, clip_start, clip_end, filter_expr):
+def build_cut_and_burn_cmd(in_name, out_name, clip_start, clip_end, filter_expr, resolution="1080p"):
     """Trim + burn in one pass, run with cwd=output_dir so names stay bare.
 
     The seek is an INPUT option (-ss before -i, length via -t), and that
@@ -206,6 +213,11 @@ def build_cut_and_burn_cmd(in_name, out_name, clip_start, clip_end, filter_expr)
     re-encoding, so the cut itself stays frame-accurate (verified: frame 0 of
     the clip is the buffer's frame at clip_start).
     """
+    res_map = {"1080p": "1920:1080", "720p": "1280:720", "480p": "854:480"}
+    scale = res_map.get(resolution)
+    if scale:
+        filter_expr += f",scale={scale}"
+        
     return [
         FFMPEG, "-y",
         "-ss", f"{clip_start:.3f}",
@@ -220,7 +232,7 @@ def build_cut_and_burn_cmd(in_name, out_name, clip_start, clip_end, filter_expr)
 
 
 def _cut_and_burn_horizontal(buffer_file, output_file, clip_start, clip_end, sub_path,
-                             output_dir, style_id):
+                             output_dir, style_id, resolution="1080p"):
     """Trim the buffer straight into a subtitle-burned clip, one ffmpeg pass.
 
     Replaces what used to be cmd_trim followed by a separate _burn_subtitles
@@ -237,7 +249,7 @@ def _cut_and_burn_horizontal(buffer_file, output_file, clip_start, clip_end, sub
         return False
 
     cmd = build_cut_and_burn_cmd(os.path.basename(buffer_file), tmp_name,
-                                 clip_start, clip_end, filter_expr)
+                                 clip_start, clip_end, filter_expr, resolution=resolution)
     try:
         # Explicit UTF-8: ffmpeg echoes the clip path back, and titles carry
         # Cyrillic and emoji. Windows would otherwise decode that output as
@@ -310,7 +322,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                  use_asr=True, asr_model="small", language=None,
                  subtitles=True, burn_subs=False, auto_title=True,
                  vertical_mode="off", subtitle_style=None,
-                 audio_filter="clean+denoise"):
+                 audio_filter="clean+denoise", resolution="1080p"):
     yt_dlp = YT_DLP
     if not os.path.exists(yt_dlp):
         print(f"yt-dlp.exe not found at {yt_dlp}")
@@ -326,10 +338,16 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
               "      Install with:  py -m pip install faster-whisper")
 
     clip_records = []
+    session_titles = []
 
     # Pinned across the loop once ASR detects it for the first clip (see
     # _adopt_detected_language). Stays as the user's own --language if given.
     effective_language = language
+
+    # Checked ONCE per run, not per clip: an unreachable Ollama used to cost
+    # a silent ~4s timeout on every single clip (40s of dead time on a
+    # 10-clip run). See speech.check_llm_backend / title_engine.check_llm_backend.
+    llm_available = speech.check_llm_backend() if (auto_title and asr_on) else False
 
     for i, moment in enumerate(timestamps):
         progress.check_cancelled()
@@ -456,16 +474,19 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
             if clip_end - clip_start < 5:
                 clip_end = clip_start + min(15, max_duration)
 
-            # --- D3: title from the punchline line of the transcript ---
+            # --- D3: title from contextual engine (chat + ASR transcript) ---
             title = None
-            if auto_title and segments:
-                # Punchline ~ where the chat reaction began (before the lead-in),
-                # but never outside the window we actually kept: on long spans
-                # that point can land far from the clip and title it by a phrase
-                # the viewer never hears.
+            if auto_title:
                 punchline = min(max(target_start + SETUP_LEAD, clip_start), clip_end)
-                title = speech.pick_title(segments, punchline)
+                chat_msgs = m.get("chat_messages") if isinstance(m, dict) else None
+                clip_segments = [s for s in (segments or []) if s.get("end", 0) >= clip_start and s.get("start", 0) <= clip_end]
+                title = speech.pick_title(clip_segments or segments, punchline,
+                                          chat_messages=chat_msgs,
+                                          vod_title=get_vod_title(url),
+                                          used_titles=session_titles,
+                                          llm_available=llm_available)
                 if title:
+                    session_titles.append(title)
                     print(f"Auto title: {title}")
 
             safe_title = sanitize_filename(title)[:50].rstrip(" .") if title else ""
@@ -473,12 +494,12 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                 base_name = f"{base_name}_{safe_title}"
             output_file = os.path.join(output_dir, f"{base_name}.mp4")
 
-            # --- D1: subtitles for the trimmed clip (clip-relative timing) ---
+            # --- D1: subtitles and center title overlay for trimmed clip ---
             sub_path = os.path.join(output_dir, f"{base_name}.ass")
             sub_count = 0
-            if subtitles and segments:
+            if (subtitles and segments) or title:
                 sub_count = subs.write_ass(segments, clip_start, clip_end, sub_path,
-                                           style_id=subtitle_style)
+                                           style_id=subtitle_style, title_text=title)
                 if sub_count:
                     print(f"Subtitles: {sub_count} lines -> {os.path.basename(sub_path)}")
 
@@ -538,14 +559,14 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                     print("Trimming + burning subtitles into the clip (single pass)...")
                     burned = _cut_and_burn_horizontal(
                         buffer_file, output_file, clip_start, clip_end,
-                        wide_sub_path, output_dir, subtitle_style)
+                        wide_sub_path, output_dir, subtitle_style, resolution=resolution)
                     if burned:
                         print("  Subtitles burned in.")
                     else:
                         print("  Combined trim+burn failed; falling back to a plain trim.")
                 if not burned:
                     subprocess.run(_build_trim_cmd(buffer_file, output_file, clip_start,
-                                                    clip_end, re_encode), check=True)
+                                                    clip_end, re_encode, resolution=resolution), check=True)
                 print(f"Clip successfully saved to {output_file}")
 
             vertical_file, vertical_used, vertical_conf = "", "", 0.0
@@ -567,6 +588,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                         buffer_file, vertical.vertical_path(output_file),
                         clip_start, clip_end, mode=vertical_mode,
                         sub_filter=sub_filter, geometry=buf_geom, cwd=output_dir,
+                        resolution=resolution,
                     )
                     for note in report["fallback_from"]:
                         print(f"  declined -> {note}")
@@ -674,4 +696,5 @@ if __name__ == "__main__":
                  use_asr=not args.no_asr, asr_model=args.asr_model, language=args.language,
                  subtitles=not args.no_subs, burn_subs=args.burn_subs,
                  auto_title=not args.no_title, vertical_mode=args.vertical,
-                 subtitle_style=args.subtitle_style, audio_filter=args.audio_filter)
+                 subtitle_style=args.subtitle_style, audio_filter=args.audio_filter,
+                 resolution=args.resolution)

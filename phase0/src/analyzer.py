@@ -650,15 +650,30 @@ def analyze_twitch_vod(url, window_seconds=15, top_k=5, ignore_start=300, reacti
         total_seconds = int(p['event_td'].total_seconds())
         time_str = str(timedelta(seconds=total_seconds))
         span = p['clip_end'] - p['clip_start']
+
+        # Collect real audience chat reaction messages around the spike
+        spike_msgs = []
+        if cache and cache.messages:
+            s_start = p['spike_start_chat'] - 10
+            s_end = p['spike_end_chat'] + 10
+            for m_row in cache.messages.values():
+                t_msg = m_row.get('t', 0) if isinstance(m_row, dict) else getattr(m_row, 't', 0)
+                txt = m_row.get('text', '') if isinstance(m_row, dict) else getattr(m_row, 'text', '')
+                if s_start <= t_msg <= s_end and txt:
+                    spike_msgs.append({'time': t_msg, 'text': txt})
+                    if len(spike_msgs) >= 60:
+                        break
+
         moments.append({
             'time': time_str,
             'event_seconds': p['event_seconds'],
             'clip_start': p['clip_start'],
             'clip_end': p['clip_end'],
             'z': p['z'],
+            'chat_messages': spike_msgs,
         })
         print(f"{i}. Event {time_str} | spike z={p['z']:.1f} | raw={p['raw']:.0f} "
-              f"| reaction span {span:.0f}s "
+              f"| reaction span {span:.0f}s ({len(spike_msgs)} chat msgs) "
               f"({str(timedelta(seconds=int(p['clip_start'])))} -> "
               f"{str(timedelta(seconds=int(p['clip_end'])))})")
         

@@ -110,12 +110,18 @@ def get_speech_segments(video_path, model_size="small", language=None, audio_fil
     try:
         _extract_audio(video_path, wav_path, audio_filter)
         model = _get_model(model_size)
+        
+        # Prevent hallucinations (Latin gibberish for Russian speech) by providing
+        # a strong prior for conversational Russian.
+        initial_prompt = "Продолжай на русском языке. Это запись трансляции, стрим." if language == "ru" else None
+
         segments, info = model.transcribe(
             wav_path,
             language=language,
             vad_filter=True,           # skip non-speech, keeps timings tight
             condition_on_previous_text=False,
             word_timestamps=True,
+            initial_prompt=initial_prompt,
         )
         segments_with_words = []
         for s in segments:
@@ -219,13 +225,40 @@ def write_srt(segments, clip_start, clip_end, srt_path, line_width=42):
 _TITLE_TRIM = re.compile(r'^[\s\-–—,.!?:;"\']+|[\s\-–—,.:;"\']+$')
 
 
-def pick_title(segments, punchline_time, max_len=60):
-    """Pick a clip title from the transcript, favouring the punchline line.
-
-    The funniest line is usually the one spoken right before the chat erupted,
-    so we look in a window ending just after the punchline and take the most
-    substantial phrase there.
+def check_llm_backend():
+    """One-time (per run) check for whether title generation has an LLM to
+    call — see title_engine.check_llm_backend for what it actually checks
+    and why doing this once instead of per-clip matters. Callers compute
+    this ONCE before their clip loop and pass the result into pick_title,
+    the same way effective_language is pinned after the first clip.
     """
+    try:
+        import title_engine
+        return title_engine.check_llm_backend()
+    except Exception as e:
+        print(f"Title engine unavailable ({e}); titles will use the fallback phrase picker.")
+        return False
+
+
+def pick_title(segments, punchline_time, max_len=60, chat_messages=None, vod_title=None,
+               used_titles=None, llm_available=False):
+    """Pick or generate a clip title. Tries the LLM title engine first (only
+    if llm_available — see check_llm_backend), falls back to the longest
+    phrase near the punchline if it's unavailable or returns nothing."""
+    if llm_available:
+        try:
+            import title_engine
+            title = title_engine.generate_clip_title(segments, punchline_time,
+                                                      chat_messages=chat_messages,
+                                                      vod_title=vod_title,
+                                                      used_titles=used_titles,
+                                                      max_len=max_len,
+                                                      llm_available=True)
+            if title:
+                return title
+        except Exception as e:
+            print(f"Title engine warning: {e}")
+
     if not segments:
         return None
 
@@ -233,10 +266,10 @@ def pick_title(segments, punchline_time, max_len=60):
     window_end = punchline_time + 3.0
     candidates = [
         (s["start"], s["end"], s["text"]) for s in segments
-        if s["text"] and s["text"].strip() and s["start"] < window_end and s["end"] > window_start
+        if s.get("text") and s["text"].strip() and s["start"] < window_end and s["end"] > window_start
     ]
     if not candidates:
-        candidates = [(s["start"], s["end"], s["text"]) for s in segments if s["text"] and s["text"].strip()]
+        candidates = [(s["start"], s["end"], s["text"]) for s in segments if s.get("text") and s["text"].strip()]
     if not candidates:
         return None
 

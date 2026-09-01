@@ -117,8 +117,8 @@ STYLES = {
         HighlightScale=112,         # more room to move with a single word
     ),
 
-    # The project's own accent, with a coloured drop shadow standing in for a
-    # glow. Reads as branded rather than stock.
+    # The project's own accent as real neon: white words with a soft dark
+    # backing, the beat word glowing acid. Reads as branded rather than stock.
     "neon_drop": dict(
         _BASE_STYLE,
         Name="NeonDrop",
@@ -128,8 +128,32 @@ STYLES = {
         # accident of line-breaking rather than by the one thing meant to
         # distinguish them.
         HighlightColour=ACID,
-        BackColour="&H403EFFD8",    # acid at ~25% alpha: a halo, not a smear
-        Shadow=4,
+
+        # --- the glow -------------------------------------------------------
+        # An ASS border is a hard stroke, so a halo only exists if libass is
+        # asked for \blur. The ratio between the two is the whole look: a thick
+        # border closes the gaps between letters before the blur ever runs and
+        # the word comes out as a green highlighter slab (which is exactly what
+        # bord8/blur9 produced). A thin border blurred wide leaves the counters
+        # open and lets the light fall off, and that is what reads as neon.
+        GlowColour=ACID,
+        GlowBorder=5,
+        GlowBlur=18,
+        GlowAlpha="&H20&",
+
+        # --- the dark backing ------------------------------------------------
+        # No black outline in this profile — it fights the glow and boxes every
+        # letter. But with nothing behind them, white letters over a bright
+        # frame come out looking grey: the fill really is #ffffff, only the
+        # edges are not, and the eye averages the two. A blurred black shape
+        # under the whole line separates the text from the footage without
+        # drawing a stroke around anything, so the white stays white.
+        ShadeColour=BLACK,
+        ShadeBorder=6,
+        ShadeBlur=18,
+        ShadeAlpha="&H30&",
+        Outline=0,
+        Shadow=0,
     ),
 }
 
@@ -288,7 +312,36 @@ def _override_colour(ass_colour):
     return f"&H{value.upper()}&"
 
 
-def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=None):
+def format_title_for_overlay(title_text, max_line_len=22):
+    """Format title for center overlay: UPPERCASE, split into balanced lines with \\N."""
+    if not title_text:
+        return ""
+    words = title_text.strip().upper().split()
+    if not words:
+        return ""
+    if len(words) <= 3 and len(title_text) <= max_line_len:
+        return " ".join(words)
+
+    # Balance words across 2 lines
+    total_len = sum(len(w) for w in words) + len(words) - 1
+    mid_target = total_len / 2.0
+    best_idx = 1
+    best_diff = float("inf")
+    cur_len = 0
+    for i in range(len(words) - 1):
+        cur_len += len(words[i]) + (1 if i > 0 else 0)
+        diff = abs(cur_len - mid_target)
+        if diff < best_diff:
+            best_diff = diff
+            best_idx = i + 1
+
+    line1 = " ".join(words[:best_idx])
+    line2 = " ".join(words[best_idx:])
+    return f"{line1}\\N{line2}"
+
+
+def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=None,
+              title_text=None, title_duration=2.5):
     """Write clip-relative dynamic subtitles in ASS format.
 
     `canvas` is the (width, height) the captions are laid out for; it defaults
@@ -297,8 +350,12 @@ def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=No
     clip renders the caption at roughly half its intended size. Passing the
     clip's real geometry scales the style with the frame width instead, so the
     caption takes up the same share of the picture in both aspect ratios.
+
+    `title_text`: Optional clip title rendered in the center of the video frame
+    during the first `title_duration` seconds (0-2.5s) with fade-in/fade-out.
     """
-    style = STYLES.get(style_id or DEFAULT_STYLE_ID, STYLES[DEFAULT_STYLE_ID])
+    style_key = style_id or DEFAULT_STYLE_ID
+    style = STYLES.get(style_key, STYLES[DEFAULT_STYLE_ID])
     canvas_w, canvas_h = canvas or (CANVAS_W, CANVAS_H)
     # Type size follows the frame width (that is what makes a caption read as
     # "big" on screen), the vertical offset follows the frame height.
@@ -307,24 +364,23 @@ def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=No
     
     # Extract all valid words in the clip window
     all_words = []
-    for seg in segments:
-        for w in seg.get("words", []):
-            start = max(w["start"], clip_start) - clip_start
-            end = min(w["end"], clip_end) - clip_start
-            if end > start:
-                all_words.append({
-                    "word": w["word"],
-                    "start": start,
-                    "end": end
-                })
+    if segments:
+        for seg in segments:
+            for w in seg.get("words", []):
+                start = max(w["start"], clip_start) - clip_start
+                end = min(w["end"], clip_end) - clip_start
+                if end > start:
+                    all_words.append({
+                        "word": w["word"],
+                        "start": start,
+                        "end": end
+                    })
                 
-    if not all_words:
+    if not all_words and not title_text:
         return 0
         
     chunks = group_words_into_chunks(all_words,
-                                     max_words=style.get("MaxWords", DEFAULT_MAX_WORDS))
-    if not chunks:
-        return 0
+                                     max_words=style.get("MaxWords", DEFAULT_MAX_WORDS)) if all_words else []
 
     _font_path, family = resolve_font(style)
     alignment, margin_v = resolve_position(style)
@@ -358,12 +414,46 @@ def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=No
                   f"{outline},{shadow},{alignment},"
                   f"{margin_h},{margin_h},{margin_v},1")
     lines.append(style_line)
+
+    # TitleOverlay style: center of screen (Alignment 5), style-specific matching
+    title_font_size = round(style["Fontsize"] * 1.08 * k)
+    if style_key == "neon_drop":
+        t_primary = ACID
+        t_outline = round(4 * k, 1)
+        t_shadow = round(4 * k, 1)
+        t_back = "&H403EFFD8"
+    elif style_key == "minimal_pop":
+        t_primary = WHITE
+        t_outline = round((style["Outline"] + 2) * k, 1)
+        t_shadow = 0
+        t_back = "&H80000000"
+    else:  # tiktok_classic (Matches screenshot: bright yellow text on bold black stroke)
+        t_primary = YELLOW
+        t_outline = round(8 * k, 1)
+        t_shadow = round(3 * k, 1)
+        t_back = "&H90000000"
+
+    title_style_line = (f"Style: TitleOverlay,{family},{title_font_size},"
+                        f"{t_primary},&H000000FF,{BLACK},"
+                        f"{t_back},1,0,0,0,100,100,0,0,1,"
+                        f"{t_outline},{t_shadow},5,"
+                        f"{margin_h},{margin_h},0,1")
+    lines.append(title_style_line)
     lines.append("")
     
     # Events
     lines.append("[Events]")
     lines.append("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text")
     
+    events_count = 0
+
+    # Inhibit title overlay event if title_text provided
+    if title_text:
+        formatted_title = format_title_for_overlay(title_text)
+        t_end = _ass_timestamp(title_duration)
+        lines.append(f"Dialogue: 2,0:00:00.00,{t_end},TitleOverlay,,0,0,0,,{{\\fad(150,300)}}{formatted_title}")
+        events_count += 1
+
     # One event per word: the chunk stays on screen, the highlight moves across
     # it. Timings come from chunk_events so there is no blank frame mid-phrase.
     highlight = _override_colour(style["HighlightColour"])
@@ -374,21 +464,79 @@ def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=No
     scale_on = f"\\fscx{scale}\\fscy{scale}" if scale != 100 else ""
     scale_off = "\\fscx100\\fscy100" if scale != 100 else ""
 
-    events_count = 0
+    # Neon stacks passes over one anchor: a blurred dark backing, a blurred
+    # coloured halo, then the crisp word on top. One pass cannot do all three —
+    # a border thick enough to glow also closes the gaps between the letters,
+    # and the beat word comes out as a coloured slab instead of a glow.
+    glow_tags = shade_tags = ""
+    if style.get("GlowBlur"):
+        glow_colour = _override_colour(style["GlowColour"])
+        glow_alpha = style.get("GlowAlpha", "&H00&")
+        glow_tags = (f"\\c{glow_colour}\\3c{glow_colour}"
+                     f"\\1a{glow_alpha}\\3a{glow_alpha}\\4a&HFF&"
+                     f"\\bord{style['GlowBorder']}\\blur{style['GlowBlur']}\\shad0")
+    if style.get("ShadeBlur"):
+        shade_colour = _override_colour(style["ShadeColour"])
+        shade_alpha = style.get("ShadeAlpha", "&H60&")
+        shade_tags = (f"\\c{shade_colour}\\3c{shade_colour}"
+                      f"\\1a{shade_alpha}\\3a{shade_alpha}\\4a&HFF&"
+                      f"\\bord{style['ShadeBorder']}\\blur{style['ShadeBlur']}\\shad0")
+
+    stacked = bool(glow_tags or shade_tags)
+    # Stacked passes must not be laid out independently of each other. Two
+    # events of the same style overlapping in time are candidates for libass
+    # collision handling, which nudges one clear of the other; and any tag left
+    # open at the end of a word — the highlight's own \fscx, for one — changes
+    # the width of everything after it, so two passes centre at different x.
+    # Both showed up on real frames as a glow sitting beside its own letters.
+    # Anchoring every pass with \pos settles it: the layers land on the same
+    # point whatever each one measures. Every word additionally carries its
+    # full tag set, so nothing a previous word set can leak into the next.
+    anchor = (f"\\an{alignment}\\pos({round(canvas_w / 2)},{canvas_h - margin_v})"
+              if stacked else "")
+    scale_reset = "\\fscx100\\fscy100"
+    hidden = "\\alpha&HFF&"
+
+    def render_pass(chunk, target, on_tags, off_tags):
+        parts = []
+        for j, w in enumerate(chunk):
+            tags = (on_tags + scale_on) if j == target else (off_tags + scale_reset)
+            if not parts:
+                tags = anchor + tags
+            parts.append("{" + tags + "}" + w["word"])
+        return _join_words(parts)
+
+    crisp_on = f"\\c{highlight}\\alpha&H00&\\bord0\\blur0\\shad0"
+    crisp_off = f"\\c{primary}\\alpha&H00&\\bord0\\blur0\\shad0"
+
     for start_time, end_time, chunk, target in chunk_events(chunks):
         ass_start = _ass_timestamp(start_time)
         ass_end = _ass_timestamp(end_time)
 
-        text_parts = []
-        for j, w in enumerate(chunk):
-            if j == target:
-                text_parts.append(f"{{\\c{highlight}{scale_on}}}{w['word']}"
-                                  f"{{\\c{primary}{scale_off}}}")
-            else:
-                text_parts.append(w["word"])
+        if stacked:
+            if shade_tags:
+                # The backing sits under every word, not just the beat: it is
+                # what keeps plain white letters reading as white over bright
+                # footage now that the profile draws no outline.
+                lines.append(f"Dialogue: 0,{ass_start},{ass_end},{style['Name']},,0,0,0,,"
+                             f"{render_pass(chunk, target, shade_tags, shade_tags)}")
+            if glow_tags:
+                lines.append(f"Dialogue: 1,{ass_start},{ass_end},{style['Name']},,0,0,0,,"
+                             f"{render_pass(chunk, target, glow_tags, hidden)}")
+            text_str = render_pass(chunk, target, crisp_on, crisp_off)
+            layer = 2
+        else:
+            text_parts = []
+            for j, w in enumerate(chunk):
+                if j == target:
+                    text_parts.append(f"{{\\c{highlight}{scale_on}}}{w['word']}"
+                                      f"{{\\c{primary}{scale_off}}}")
+                else:
+                    text_parts.append(w["word"])
+            text_str = _join_words(text_parts)
+            layer = 0
 
-        text_str = _join_words(text_parts)
-        lines.append(f"Dialogue: 0,{ass_start},{ass_end},{style['Name']},,0,0,0,,{text_str}")
+        lines.append(f"Dialogue: {layer},{ass_start},{ass_end},{style['Name']},,0,0,0,,{text_str}")
         events_count += 1
 
     with open(ass_path, "w", encoding="utf-8") as f:

@@ -56,9 +56,10 @@ class JobRequest(BaseModel):
     use_asr: bool = True
     refine: bool = True
     vertical: Literal["off", "blur", "crop", "auto"] = "off"
+    resolution: Literal["1080p", "720p", "480p"] = "1080p"
     subtitle_style: Literal["tiktok_classic", "minimal_pop", "neon_drop"] = "tiktok_classic"
     audio_filter: Literal["raw", "clean", "clean+denoise"] = "clean+denoise"
-    language: str | None = Field(None, description="ASR language override")
+    language: str | None = Field("ru", description="ASR language override")
 
 
 class _LogCapture(io.TextIOBase):
@@ -97,6 +98,7 @@ def _run_job(req: JobRequest):
                 subtitle_style=req.subtitle_style,
                 audio_filter=req.audio_filter,
                 language=req.language or None,
+                resolution=req.resolution,
             )
         vod_folder = os.path.basename(result["output_dir"])
         for clip in result["clips"]:
