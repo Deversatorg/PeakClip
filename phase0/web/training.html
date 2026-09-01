@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Peakclip Training — разметка моментов</title>
+<meta name="description" content="Локальная разметка Twitch-моментов для обучения Peakclip.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Unbounded:wght@600;800&family=Manrope:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+:root{
+  --bg:#08080a;--surface:#101015;--surface-2:#16161d;--raised:#1e1e27;
+  --border:rgba(244,241,234,.14);--border-strong:rgba(244,241,234,.38);
+  --text:#f4f1ea;--muted:#a7a49b;--dim:#82807a;--acid:#d8ff3e;
+  --signal:#ff4d2e;--data:#3da9fc;--ok:#5df2b3;--on-acid:#08080a;
+  --font-display:'Unbounded','Arial Black',sans-serif;
+  --font-ui:'Manrope',system-ui,'Segoe UI',sans-serif;
+  --font-mono:'JetBrains Mono',Consolas,monospace;
+  --shell:1320px;--dur:180ms;--ease:cubic-bezier(.2,.7,.3,1);
+}
+*,*::before,*::after{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 var(--font-ui);overflow-x:hidden}
+button,input,textarea,select{font:inherit}
+a{color:inherit}button,label,summary{cursor:pointer}
+video{max-width:100%}
+:focus-visible{outline:2px solid var(--acid);outline-offset:3px}
+.hidden{display:none!important}.vh{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.shell{width:100%;max-width:var(--shell);margin:auto;padding:0 clamp(18px,4vw,52px)}
+.topbar{position:sticky;top:0;z-index:30;background:rgba(8,8,10,.9);backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
+.topbar__in{min-height:68px;display:flex;align-items:center;gap:24px}
+.brand{display:flex;align-items:center;gap:10px;text-decoration:none;margin-right:auto}
+.brand__name{font:800 1.04rem var(--font-display)}
+.nav{display:flex;align-items:center;gap:8px}
+.nav a{min-height:44px;display:flex;align-items:center;padding:8px 13px;text-decoration:none;color:var(--muted);font-weight:700;font-size:.88rem;border:1px solid transparent}
+.nav a:hover{color:var(--text);border-color:var(--border)}.nav a.active{color:var(--acid);border-color:rgba(216,255,62,.35)}
+.hero{padding:clamp(44px,7vw,88px) 0 36px;border-bottom:1px solid var(--border)}
+.eyebrow{font:.72rem var(--font-mono);letter-spacing:.19em;text-transform:uppercase;color:var(--data)}
+.hero h1{font:800 clamp(2rem,5vw,4rem)/1 var(--font-display);letter-spacing:-.04em;max-width:13ch;margin:16px 0 18px}
+.hero h1 em{font-style:normal;color:var(--acid)}
+.hero__row{display:grid;grid-template-columns:1.2fr .8fr;gap:40px;align-items:end}
+.hero p{max-width:66ch;color:#c3bfb5;font-size:1.02rem}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;background:var(--border);border:1px solid var(--border)}
+.stat{background:var(--surface);padding:15px}.stat b{display:block;font:600 1.35rem var(--font-display);color:var(--acid)}
+.stat span{display:block;margin-top:3px;color:var(--muted);font-size:.74rem}
+main{padding:34px 0 100px}
+.panel{background:var(--surface);border:1px solid var(--border);padding:clamp(18px,3vw,30px);margin-bottom:24px}
+.panel__head{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;margin-bottom:22px}
+.panel h2{font:700 1.18rem/1.25 var(--font-display);margin:0}.panel__head p{color:var(--muted);font-size:.86rem;margin:7px 0 0;max-width:64ch}
+.chip{display:inline-flex;align-items:center;min-height:32px;padding:5px 11px;border:1px solid var(--border);border-radius:99px;color:var(--muted);font:.7rem var(--font-mono);white-space:nowrap}
+.form-grid{display:grid;grid-template-columns:minmax(0,1fr) 180px 180px;gap:16px;align-items:end}
+label{display:block;color:var(--muted);font-size:.79rem;font-weight:700;margin-bottom:6px}
+textarea,input[type=number],select{width:100%;color:var(--text);background:#0c0c10;border:1px solid var(--border-strong);border-radius:2px;padding:12px 13px}
+textarea{min-height:132px;resize:vertical;font-family:var(--font-mono);font-size:.88rem;line-height:1.55}
+textarea:hover,input:hover,select:hover{border-color:var(--text)}
+textarea:focus,input:focus,select:focus{outline:none;border-color:var(--acid);box-shadow:0 0 0 3px rgba(216,255,62,.18)}
+.helper{margin-top:7px;color:var(--dim);font-size:.75rem}
+.options-row{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-top:18px;padding-top:18px;border-top:1px solid var(--border)}
+.toggle{display:flex;align-items:center;gap:10px;min-height:44px;margin:0;color:var(--text);font-size:.88rem}
+.toggle input{width:19px;height:19px;accent-color:var(--acid)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:9px;min-height:48px;padding:12px 22px;border:0;border-radius:2px;background:var(--acid);color:var(--on-acid);font-weight:800;transition:background var(--dur),color var(--dur);cursor:pointer}
+.btn:hover{background:#efffa9}.btn:disabled{background:var(--raised);color:var(--dim);cursor:not-allowed}
+.btn--ghost{background:transparent;color:var(--text);border:1px solid var(--border-strong)}.btn--ghost:hover{background:var(--raised);color:var(--acid)}
+.notice{display:flex;gap:12px;align-items:flex-start;padding:13px 15px;border-left:3px solid var(--data);background:rgba(61,169,252,.08);color:#cceaff;font-size:.84rem;margin-top:18px}
+.notice svg{flex:none;margin-top:2px}
+.error{padding:12px 14px;border-left:3px solid var(--signal);background:rgba(255,77,46,.1);color:#ffc9bd;margin-top:14px;font-size:.86rem}
+.progress-row{display:flex;align-items:baseline;justify-content:space-between;gap:16px}.progress-row b{font-size:1rem}.progress-row span{font:500 .82rem var(--font-mono);color:var(--acid)}
+.bar{height:9px;background:var(--raised);overflow:hidden;margin:12px 0}.bar div{height:100%;width:0;background:var(--acid);transition:width .35s var(--ease)}
+.stage{color:var(--muted);font-size:.84rem}.stage strong{color:var(--text)}
+details.log{margin-top:17px;border-top:1px solid var(--border);padding-top:13px}details.log summary{font:.72rem var(--font-mono);text-transform:uppercase;letter-spacing:.1em;color:var(--muted)}
+pre{max-height:240px;overflow:auto;white-space:pre-wrap;background:#050506;border:1px solid var(--border);padding:13px;color:#bdd65c;font:.72rem/1.5 var(--font-mono)}
+.vod-section{margin-top:34px;scroll-margin-top:82px}
+.vod-head{display:flex;align-items:flex-end;justify-content:space-between;gap:18px;margin-bottom:15px;padding-bottom:15px;border-bottom:1px solid var(--border)}
+.vod-head h2{font:700 clamp(1.12rem,2vw,1.45rem)/1.25 var(--font-display);margin:5px 0 0}.vod-kicker{font:.7rem var(--font-mono);color:var(--data);text-transform:uppercase;letter-spacing:.13em}
+.vod-progress{text-align:right}.vod-progress b{display:block;font:500 .84rem var(--font-mono);color:var(--acid)}.vod-progress span{font-size:.73rem;color:var(--muted)}
+.clip-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+.clip-card{min-width:0;background:var(--surface);border:1px solid var(--border);transition:border-color var(--dur);scroll-margin-top:86px}
+.clip-card:hover{border-color:var(--border-strong)}.clip-card.is-active{border-color:var(--data)}
+.clip-card video{display:block;width:100%;aspect-ratio:16/9;background:#000;object-fit:contain}
+.clip-meta{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 14px;border-bottom:1px solid var(--border);font:.73rem var(--font-mono);color:var(--muted)}
+.clip-meta b{color:var(--text);font-weight:500}.clip-body{padding:14px}
+.question{font-size:.9rem;font-weight:800;margin-bottom:9px}
+.verdicts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.verdicts label{margin:0;min-width:0}.verdicts span{display:flex;align-items:center;justify-content:center;min-height:48px;padding:8px;border:1px solid var(--border-strong);color:#c3bfb5;text-align:center;font-size:.78rem;transition:border-color var(--dur),background var(--dur),color var(--dur)}
+.verdicts label:hover span{border-color:var(--text)}.verdicts input:focus-visible+span{outline:2px solid var(--acid);outline-offset:2px}
+.verdicts input[value=approve]:checked+span{border-color:var(--ok);background:rgba(93,242,179,.12);color:var(--ok)}
+.verdicts input[value=reject]:checked+span{border-color:var(--signal);background:rgba(255,77,46,.12);color:#ffad9d}
+.verdicts input[value=skip]:checked+span{border-color:var(--data);background:rgba(61,169,252,.11);color:#a9dcff}
+.rating-hint{margin:9px 0 0;color:var(--dim);font-size:.72rem;line-height:1.45}
+.clip-details{margin-top:11px;border-top:1px solid var(--border);padding-top:10px}.clip-details summary{color:var(--muted);font-size:.76rem}.edit-grid{display:grid;grid-template-columns:90px 90px 1fr;gap:9px;margin-top:11px}.edit-grid input{min-height:44px;padding:9px;background:#0c0c10;color:var(--text);border:1px solid var(--border-strong);width:100%}
+.save-row{position:sticky;bottom:0;z-index:10;display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:18px;padding:14px 16px;background:rgba(16,16,21,.94);backdrop-filter:blur(10px);border:1px solid var(--border-strong)}
+.save-row p{font-size:.82rem;color:var(--muted)}.save-row p b{color:var(--acid)}
+.saved{color:var(--ok)!important}.empty{padding:20px;border:1px dashed var(--border-strong);color:var(--muted)}
+.footer{padding:28px 0;border-top:1px solid var(--border);color:var(--muted);font-size:.8rem}
+@media(max-width:900px){.hero__row{grid-template-columns:1fr}.form-grid{grid-template-columns:1fr 1fr}.form-grid>div:first-child{grid-column:1/-1}.stats{max-width:620px}}
+@media(max-width:720px){.clip-grid{grid-template-columns:1fr}.nav a{padding:8px}.nav a span{display:none}.hero h1{max-width:none}.vod-head{align-items:flex-start}.verdicts{grid-template-columns:1fr 1fr 1fr}}
+@media(max-width:520px){.shell{padding:0 14px}.topbar__in{gap:10px}.brand__name{font-size:.9rem}.form-grid{grid-template-columns:1fr}.form-grid>div:first-child{grid-column:auto}.stats{grid-template-columns:1fr}.stat{display:flex;align-items:baseline;justify-content:space-between}.panel{padding:16px}.panel__head,.vod-head{display:block}.chip,.vod-progress{margin-top:11px;text-align:left}.verdicts{grid-template-columns:1fr}.edit-grid{grid-template-columns:1fr 1fr}.edit-grid>div:last-child{grid-column:1/-1}.save-row{align-items:stretch;flex-direction:column}.save-row .btn{width:100%}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition-duration:.001ms!important}}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="shell topbar__in">
+    <a class="brand" href="/">
+      <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><rect y="14" width="5" height="12" fill="#3da9fc"/><rect x="7" y="8" width="5" height="18" fill="#d8ff3e"/><rect x="14" width="5" height="26" fill="#ff4d2e"/><rect x="21" y="11" width="5" height="15" fill="#ff5fc4"/></svg>
+      <span class="brand__name">Peakclip</span>
+    </a>
+    <nav class="nav" aria-label="Разделы Peakclip">
+      <a href="/"><span>Нарезка</span></a>
+      <a class="active" href="/training" aria-current="page">Обучение</a>
+      <a href="/compare">Сравнение</a>
+    </nav>
+  </div>
+</header>
+
+<section class="hero">
+  <div class="shell hero__row">
+    <div>
+      <span class="eyebrow">Dataset workspace</span>
+      <h1>Научи Peakclip <em>своему выбору</em></h1>
+      <p>Добавь Twitch VOD-ссылки. Текущий chat-алгоритм выберет 10–15 сильнейших моментов, а ты отметишь, какие действительно стоят клипа. Разметка сохраняется локально.</p>
+    </div>
+    <div class="stats" aria-label="Состояние датасета">
+      <div class="stat"><b id="statLabels">0</b><span>approve/reject меток</span></div>
+      <div class="stat"><b id="statVods">0</b><span>разных VOD</span></div>
+      <div class="stat"><b id="statRejects">0</b><span>полезных reject</span></div>
+    </div>
+  </div>
+</section>
+
+<main class="shell">
+  <section class="panel" aria-labelledby="addTitle">
+    <div class="panel__head">
+      <div><h2 id="addTitle">Добавить стримы в разметку</h2><p>Ссылки обрабатываются по очереди. Готовый VOD появится ниже, пока остальные продолжают готовиться.</p></div>
+      <span class="chip">всё локально</span>
+    </div>
+    <div class="form-grid">
+      <div>
+        <label for="vodUrls">Twitch VOD-ссылки — по одной на строку</label>
+        <textarea id="vodUrls" placeholder="https://www.twitch.tv/videos/1234567890&#10;https://www.twitch.tv/videos/0987654321" spellcheck="false"></textarea>
+        <p class="helper">За один запуск — до 10 стримов.</p>
+      </div>
+      <div>
+        <label for="previewCount">Превью со стрима</label>
+        <select id="previewCount"><option value="10">10 клипов</option><option value="12" selected>12 клипов</option><option value="15">15 клипов</option></select>
+      </div>
+      <div>
+        <label for="maxDuration">Длина превью</label>
+        <select id="maxDuration"><option value="30">до 30 секунд</option><option value="40" selected>до 40 секунд</option><option value="50">до 50 секунд</option></select>
+      </div>
+    </div>
+    <div class="options-row">
+      <label class="toggle"><input type="checkbox" id="refine" checked> Уточнять лучшие области вторым проходом</label>
+      <button class="btn" id="startBtn" type="button">Подготовить превью</button>
+    </div>
+    <div class="notice">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
+      <p>Превью сохраняют картинку до 720p и оригинальный звук. Для скорости здесь нет Whisper, субтитров, вертикали и финального рендера. Повторный запуск использует кэш.</p>
+    </div>
+    <p class="error hidden" id="formError" role="alert"></p>
+  </section>
+
+  <section class="panel hidden" id="statusPanel" aria-live="polite">
+    <div class="progress-row"><b id="statusTitle">Подготавливаю датасет</b><span id="statusPercent">0%</span></div>
+    <div class="bar"><div id="statusBar"></div></div>
+    <p class="stage" id="statusText">Запуск…</p>
+    <details class="log"><summary>Технический журнал</summary><pre id="log"></pre></details>
+  </section>
+
+  <div id="vodResults"></div>
+</main>
+
+<footer class="footer"><div class="shell">Разметка хранится в <span style="font-family:var(--font-mono)">cache/peakclip.sqlite3</span> и экспортируется через <span style="font-family:var(--font-mono)">export_training.py</span>.</div></footer>
+
+<script>
+const $ = id => document.getElementById(id);
+const states = new Map();
+const renderedRuns = new Set();
+let jobId = null;
+let poller = null;
+let activeCard = null;
+
+function esc(value){return String(value ?? '').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));}
+function show(id){$(id).classList.remove('hidden');}function hide(id){$(id).classList.add('hidden');}
+function setStats(stats={}){$('statLabels').textContent=stats.labels||0;$('statVods').textContent=stats.vods||0;$('statRejects').textContent=stats.negatives||0;}
+function keyFor(runId,cid){return `${runId}:${cid}`;}
+function stateFor(runId,cid){const key=keyFor(runId,cid);if(!states.has(key))states.set(key,{verdict:'',start_delta:0,end_delta:0,note:''});return states.get(key);}
+
+async function loadStats(){try{setStats(await (await fetch('/api/training/stats')).json());}catch(_error){}}
+
+function parseUrls(){return [...new Set($('vodUrls').value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean))];}
+
+async function startTraining(){
+  const urls=parseUrls();hide('formError');
+  if(!urls.length){$('formError').textContent='Добавь хотя бы одну Twitch VOD-ссылку.';show('formError');$('vodUrls').focus();return;}
+  if(urls.length>10){$('formError').textContent='За один запуск можно добавить не больше 10 VOD.';show('formError');return;}
+  $('startBtn').disabled=true;$('startBtn').textContent='Запускаю…';$('vodResults').innerHTML='';renderedRuns.clear();states.clear();
+  const response=await fetch('/api/training/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({urls,preview_count:+$('previewCount').value,max_duration:+$('maxDuration').value,refine:$('refine').checked})});
+  const body=await response.json();
+  if(!response.ok){$('formError').textContent=body.detail||'Не удалось начать подготовку.';show('formError');$('startBtn').disabled=false;$('startBtn').textContent='Подготовить превью';return;}
+  jobId=body.job_id;sessionStorage.setItem('peakclipTrainingJob',jobId);
+  show('statusPanel');poller=setInterval(pollTraining,1000);await pollTraining();
+}
+
+function updateStatus(data){
+  const p=data.progress||{};const total=Math.max(1,data.total||1);const current=Math.max(1,data.current_index||1);
+  const overall=data.status==='done'?100:Math.min(99,Math.round(((current-1)+(p.percent||0)/100)/total*100));
+  $('statusPercent').textContent=`${overall}%`;$('statusBar').style.width=`${overall}%`;
+  $('statusTitle').textContent=data.status==='done'?'Превью готовы':`Обрабатываю стрим ${current} из ${total}`;
+  const cutting=p.cutting||{};
+  $('statusText').innerHTML=`<strong>${esc(p.label||'Подготовка')}</strong>${cutting.total?` · превью ${cutting.current||0} из ${cutting.total}`:''}`;
+  $('log').textContent=data.log||'';$('log').scrollTop=$('log').scrollHeight;
+}
+
+async function pollTraining(){
+  let response,data;
+  try{response=await fetch(`/api/training/jobs/${jobId}`);data=await response.json();}
+  catch(_error){$('formError').textContent='Сервер временно недоступен. Повторю проверку автоматически.';show('formError');return;}
+  if(!response.ok){clearInterval(poller);sessionStorage.removeItem('peakclipTrainingJob');$('startBtn').disabled=false;$('startBtn').textContent='Подготовить превью';$('formError').textContent=data.detail||'Не удалось получить статус.';show('formError');return;}
+  hide('formError');
+  updateStatus(data);setStats(data.dataset);
+  (data.vods||[]).forEach(renderVod);
+  if(data.status==='done'||data.status==='error'){
+    clearInterval(poller);$('startBtn').disabled=false;$('startBtn').textContent='Подготовить ещё превью';
+    if(data.error){$('formError').textContent=data.error;show('formError');}
+  }
+}
+
+function renderVod(vod){
+  const identity=vod.run_id||`error-${vod.vod_id}`;if(renderedRuns.has(identity))return;renderedRuns.add(identity);
+  if(vod.status==='error'){$('vodResults').insertAdjacentHTML('beforeend',`<section class="vod-section"><div class="empty"><b>${esc(vod.title)}</b><br>${esc(vod.error||'Не удалось подготовить VOD')}</div></section>`);return;}
+  const clips=vod.clips||[];
+  if(!clips.length){$('vodResults').insertAdjacentHTML('beforeend',`<section class="vod-section"><div class="empty"><b>${esc(vod.title)}</b><br>Алгоритм не нашёл моментов, пригодных для превью.</div></section>`);return;}
+  (vod.labels||[]).forEach(label=>Object.assign(stateFor(vod.run_id,label.candidate_id),label));
+  const section=document.createElement('section');section.className='vod-section';section.id=`run-${vod.run_id}`;
+  section.innerHTML=`<div class="vod-head"><div><span class="vod-kicker">VOD ${esc(vod.vod_id)} · текущий алгоритм · top-${clips.length}</span><h2>${esc(vod.title)}</h2></div><div class="vod-progress"><b id="count-${vod.run_id}">0 из ${clips.length}</b><span>моментов оценено · клавиши 1 / 2 / 3</span></div></div><div class="clip-grid">${clips.map((clip,index)=>clipCard(vod,clip,index)).join('')}</div><div class="save-row"><p id="saveText-${vod.run_id}">Оцени каждый момент. Если не уверен — это отдельный честный ответ.</p><button class="btn" id="save-${vod.run_id}" disabled>Сохранить разметку VOD</button></div>`;
+  $('vodResults').appendChild(section);bindVod(vod);
+}
+
+function clipCard(vod,clip,index){
+  const c=(vod.candidates||{})[clip.candidate_id]||{};const id=`${vod.run_id}-${index}`;
+  return `<article class="clip-card" data-run="${esc(vod.run_id)}" data-candidate="${esc(clip.candidate_id)}" tabindex="-1"><video controls preload="metadata" src="${encodeURI(clip.url)}#t=0.1" aria-label="Превью ${index+1}: таймкод ${esc(c.time||clip.event_time)}"></video><div class="clip-meta"><b>#${index+1} · ${esc(c.time||clip.event_time)}</b><span>${esc(clip.duration_s)} с · 720p · chat ${Math.round(100*(c.rank_percentile||0))}%</span></div><div class="clip-body"><div class="question">Оставил бы этот момент для клипа?</div><div class="verdicts" role="radiogroup" aria-label="Оценка момента ${esc(c.time||clip.event_time)}"><label><input class="vh" type="radio" name="verdict-${esc(id)}" value="approve"><span>Хороший</span></label><label><input class="vh" type="radio" name="verdict-${esc(id)}" value="reject"><span>Плохой</span></label><label><input class="vh" type="radio" name="verdict-${esc(id)}" value="skip"><span>Не уверен</span></label></div><p class="rating-hint">Если момент хороший, но плохо начинается или заканчивается — выбери «Хороший» и поправь границы ниже.</p><details class="clip-details"><summary>Границы и заметка</summary><div class="edit-grid"><div><label>Начало, ±с</label><input type="number" min="-30" max="30" value="0" data-field="start_delta"></div><div><label>Конец, ±с</label><input type="number" min="-30" max="30" value="0" data-field="end_delta"></div><div><label>Заметка</label><input type="text" maxlength="2000" placeholder="Почему хороший или плохой" data-field="note"></div></div></details></div></article>`;
+}
+
+function bindVod(vod){
+  const section=$(`run-${vod.run_id}`);const cards=[...section.querySelectorAll('.clip-card')];
+  cards.forEach(card=>{
+    const cid=card.dataset.candidate;const state=stateFor(vod.run_id,cid);
+    if(state.verdict){const radio=card.querySelector(`input[value="${state.verdict}"]`);if(radio)radio.checked=true;}
+    card.querySelectorAll('[data-field]').forEach(input=>{input.value=state[input.dataset.field]??'';});
+    card.addEventListener('pointerdown',()=>setActive(card));card.addEventListener('focusin',()=>setActive(card));
+    card.querySelectorAll('input[type=radio]').forEach(input=>input.addEventListener('change',()=>{state.verdict=input.value;updateVod(vod,cards);}));
+    card.querySelectorAll('[data-field]').forEach(input=>input.addEventListener('input',()=>{const field=input.dataset.field;state[field]=field==='note'?input.value:(+input.value||0);}));
+  });
+  $(`save-${vod.run_id}`).onclick=()=>saveVod(vod,cards);if(cards.length)setActive(cards[0]);updateVod(vod,cards);
+  if(vod.labels_submitted){const text=$(`saveText-${vod.run_id}`);text.textContent='Разметка уже сохранена. Ответы можно исправить и сохранить ещё раз.';text.classList.add('saved');$(`save-${vod.run_id}`).textContent='Обновить разметку';}
+}
+
+function setActive(card){document.querySelectorAll('.clip-card.is-active').forEach(x=>x.classList.remove('is-active'));activeCard=card;card.classList.add('is-active');}
+function updateVod(vod,cards){const rated=cards.filter(card=>stateFor(vod.run_id,card.dataset.candidate).verdict).length;$(`count-${vod.run_id}`).textContent=`${rated} из ${cards.length}`;$(`save-${vod.run_id}`).disabled=rated!==cards.length;}
+
+async function saveVod(vod,cards){
+  const button=$(`save-${vod.run_id}`);button.disabled=true;button.textContent='Сохраняю…';
+  const ratings=cards.map(card=>({candidate_id:card.dataset.candidate,...stateFor(vod.run_id,card.dataset.candidate)}));
+  const response=await fetch(`/api/training/runs/${vod.run_id}/labels`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ratings})});const body=await response.json();
+  if(!response.ok){button.disabled=false;button.textContent='Повторить сохранение';$(`saveText-${vod.run_id}`).textContent=body.detail||'Не удалось сохранить.';return;}
+  setStats(body.dataset);button.textContent='Обновить разметку';button.disabled=false;const text=$(`saveText-${vod.run_id}`);text.textContent=`Сохранено ${body.saved} оценок. Можно исправить ответы и сохранить ещё раз.`;text.classList.add('saved');
+}
+
+document.addEventListener('keydown',event=>{
+  if(!activeCard||['INPUT','TEXTAREA','SELECT','VIDEO'].includes(document.activeElement?.tagName))return;
+  const verdict={Digit1:'approve',Digit2:'reject',Digit3:'skip'}[event.code];if(!verdict)return;event.preventDefault();
+  const runId=activeCard.dataset.run,cid=activeCard.dataset.candidate;const input=activeCard.querySelector(`input[value="${verdict}"]`);input.checked=true;input.dispatchEvent(new Event('change',{bubbles:true}));
+  const cards=[...$(`run-${runId}`).querySelectorAll('.clip-card')];const next=cards[cards.indexOf(activeCard)+1];if(next){setActive(next);next.scrollIntoView({behavior:'smooth',block:'center'});}
+});
+
+$('startBtn').addEventListener('click',startTraining);loadStats();
+const savedJob=sessionStorage.getItem('peakclipTrainingJob');
+if(savedJob){jobId=savedJob;show('statusPanel');$('startBtn').disabled=true;$('startBtn').textContent='Подготовка идёт…';poller=setInterval(pollTraining,1000);pollTraining();}
+</script>
+</body>
+</html>

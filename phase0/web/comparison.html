@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Peakclip — алгоритм против модели</title>
+<meta name="description" content="Наглядное локальное сравнение baseline и экспериментальной LightGBM-модели.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Unbounded:wght@600;800&family=Manrope:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap">
+<style>
+:root{
+  --bg:#08080a;--surface:#101015;--surface-2:#16161d;--raised:#1e1e27;
+  --border:rgba(244,241,234,.14);--border-strong:rgba(244,241,234,.36);
+  --text:#f4f1ea;--muted:#aaa79f;--dim:#84817a;--acid:#d8ff3e;
+  --data:#3da9fc;--signal:#ff6247;--ok:#5df2b3;--violet:#b999ff;
+  --font-display:'Unbounded','Arial Black',sans-serif;
+  --font-ui:'Manrope',system-ui,'Segoe UI',sans-serif;
+  --font-mono:'JetBrains Mono',Consolas,monospace;
+  --shell:1500px;--dur:180ms;--ease:cubic-bezier(.2,.7,.3,1);
+}
+*,*::before,*::after{box-sizing:border-box}
+html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 var(--font-ui);overflow-x:hidden}
+button,input,select{font:inherit}a{color:inherit}button,a,summary{cursor:pointer}video{max-width:100%}
+:focus-visible{outline:2px solid var(--acid);outline-offset:3px}.hidden{display:none!important}
+.shell{width:min(100%,var(--shell));margin:0 auto;padding:0 28px}
+.topbar{position:sticky;top:0;z-index:20;background:rgba(8,8,10,.92);backdrop-filter:blur(14px);border-bottom:1px solid var(--border)}
+.topbar__in{min-height:66px;display:flex;align-items:center;justify-content:space-between;gap:22px}
+.brand{display:flex;align-items:center;gap:11px;text-decoration:none}.brand__name{font:800 1rem var(--font-display);letter-spacing:-.04em}
+.nav{display:flex;align-items:center;gap:5px}.nav a{min-height:44px;display:flex;align-items:center;padding:8px 13px;color:var(--muted);text-decoration:none;font-size:.82rem;border:1px solid transparent;transition:color var(--dur),border-color var(--dur),background var(--dur)}
+.nav a:hover{color:var(--text);background:var(--surface)}.nav a.active{color:var(--acid);border-color:var(--border-strong)}
+.hero{padding:58px 0 38px;border-bottom:1px solid var(--border);background:radial-gradient(circle at 78% 20%,rgba(185,153,255,.12),transparent 31%)}
+.hero__grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(330px,.75fr);gap:48px;align-items:end}
+.eyebrow,.kicker{font:600 .7rem var(--font-mono);text-transform:uppercase;letter-spacing:.16em;color:var(--data)}
+h1{max-width:840px;margin:12px 0 17px;font:800 clamp(2rem,5vw,4.5rem)/.98 var(--font-display);letter-spacing:-.055em}
+h1 em{font-style:normal;color:var(--acid)}.hero p{max-width:760px;margin:0;color:var(--muted);font-size:1.02rem}
+.model-card{background:var(--surface);border:1px solid var(--border-strong);padding:20px;min-height:190px}.model-card__top{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.status-dot{display:inline-flex;align-items:center;gap:8px;font:500 .72rem var(--font-mono);color:var(--muted)}.status-dot::before{content:'';width:9px;height:9px;border-radius:50%;background:var(--dim)}.status-dot.ready::before{background:var(--ok);box-shadow:0 0 13px rgba(93,242,179,.45)}
+.model-card h2{margin:13px 0 4px;font:700 1rem var(--font-display)}.model-id{overflow-wrap:anywhere;color:var(--violet);font:.75rem/1.45 var(--font-mono)}
+.model-stats{display:grid;grid-template-columns:repeat(2,1fr);gap:1px;margin-top:16px;background:var(--border)}.model-stat{background:var(--surface-2);padding:11px}.model-stat b{display:block;font:600 1.05rem var(--font-mono)}.model-stat span{color:var(--muted);font-size:.68rem}
+.registry{margin-top:12px}.registry summary{color:var(--muted);font-size:.72rem}.registry__ids{display:flex;flex-wrap:wrap;gap:5px;margin-top:9px}.registry__ids code{padding:4px 6px;background:#09090b;color:#cfcbd7;font:.64rem var(--font-mono)}
+main{padding:32px 0 60px}.panel{background:var(--surface);border:1px solid var(--border);padding:22px;margin-bottom:22px}.panel__head{display:flex;align-items:flex-start;justify-content:space-between;gap:24px;margin-bottom:18px}.panel h2{margin:0 0 5px;font:700 1.08rem var(--font-display)}.panel p{margin:0;color:var(--muted)}
+.flow{display:grid;grid-template-columns:1fr auto 1fr auto 1fr;align-items:center;gap:12px;padding:15px;background:#0b0b0e;border:1px solid var(--border);margin-bottom:20px}.flow__step{min-height:68px;padding:11px 13px;background:var(--surface-2)}.flow__step b{display:block;font-size:.82rem}.flow__step span{display:block;margin-top:3px;color:var(--muted);font-size:.72rem}.flow svg{color:var(--dim)}
+.form-grid{display:grid;grid-template-columns:minmax(320px,1fr) 150px 170px;gap:14px;align-items:end}label{display:block;margin:0 0 7px;font-weight:700;font-size:.78rem}
+input,select{width:100%;min-height:48px;border:1px solid var(--border-strong);background:#0b0b0e;color:var(--text);padding:11px 12px;border-radius:0}input::placeholder{color:var(--dim)}
+.form-actions{display:flex;align-items:center;justify-content:space-between;gap:18px;margin-top:15px}.toggle{display:flex;align-items:center;gap:10px;margin:0;color:var(--muted);font-weight:500}.toggle input{width:19px;min-height:19px;accent-color:var(--acid)}
+.btn{min-height:48px;display:inline-flex;align-items:center;justify-content:center;gap:9px;border:0;padding:11px 22px;background:var(--acid);color:#08080a;font-weight:800;transition:background var(--dur),color var(--dur);cursor:pointer}.btn:hover{background:#eeffa4}.btn:disabled{background:var(--raised);color:var(--dim);cursor:not-allowed}
+.hint{margin-top:12px!important;font-size:.78rem}.notice,.error{display:flex;gap:10px;align-items:flex-start;margin-top:15px;padding:12px 14px;border-left:3px solid var(--data);background:rgba(61,169,252,.08);color:#cdeaff;font-size:.82rem}.notice.warning{border-color:#ffba52;background:rgba(255,186,82,.09);color:#ffe0ad}.error{border-color:var(--signal);background:rgba(255,98,71,.1);color:#ffd0c8}
+.progress-row{display:flex;align-items:baseline;justify-content:space-between;gap:15px}.progress-row b{font:600 .98rem var(--font-display)}.progress-row span{font:600 .8rem var(--font-mono);color:var(--acid)}.bar{height:9px;background:var(--raised);margin:13px 0}.bar div{height:100%;width:0;background:var(--acid);transition:width .35s var(--ease)}
+details.log{margin-top:14px;border-top:1px solid var(--border);padding-top:12px}details.log summary{font:.7rem var(--font-mono);text-transform:uppercase;letter-spacing:.1em;color:var(--muted)}pre{max-height:240px;overflow:auto;white-space:pre-wrap;background:#050506;border:1px solid var(--border);padding:12px;color:#c7dc75;font:.72rem/1.5 var(--font-mono)}
+.result-head{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;margin:34px 0 18px}.result-head h2{margin:5px 0 0;font:700 clamp(1.25rem,2vw,1.7rem) var(--font-display)}.summary{display:flex;gap:8px;flex-wrap:wrap}.chip{padding:7px 10px;border:1px solid var(--border-strong);font:.7rem var(--font-mono);color:var(--muted)}.chip strong{color:var(--text)}
+.train-warning{margin:0 0 18px;padding:16px;border:1px solid #b97720;background:rgba(185,119,32,.1)}.train-warning b{display:block;color:#ffd28b;margin-bottom:4px}.train-warning p{font-size:.84rem}
+.compare-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px;align-items:start}.column{min-width:0;border:1px solid var(--border);background:#0c0c0f}.column__head{position:sticky;top:66px;z-index:10;display:flex;align-items:center;justify-content:space-between;gap:15px;padding:16px 18px;background:rgba(16,16,21,.96);backdrop-filter:blur(10px);border-bottom:1px solid var(--border)}.column__head h3{margin:0;font:700 .95rem var(--font-display)}.column__head span{font:.68rem var(--font-mono);color:var(--muted)}
+.cards{display:grid;gap:16px;padding:16px}.clip{min-width:0;background:var(--surface);border:1px solid var(--border);transition:border-color var(--dur)}.clip:hover{border-color:var(--border-strong)}.clip.is-overlap{border-left:3px solid var(--ok)}.clip video{display:block;width:100%;aspect-ratio:16/9;object-fit:contain;background:#000}
+.clip__head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 13px;border-bottom:1px solid var(--border)}.rank{font:700 .79rem var(--font-mono)}.overlap{color:var(--ok);font:600 .66rem var(--font-mono);text-transform:uppercase;letter-spacing:.08em}.only{color:var(--muted);font:.66rem var(--font-mono)}
+.clip__body{padding:12px 13px}.clip__time{font:600 .9rem var(--font-mono)}.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin-top:10px}.metric{min-width:0;background:var(--surface-2);padding:8px}.metric b{display:block;overflow:hidden;text-overflow:ellipsis;font:600 .73rem var(--font-mono)}.metric span{display:block;color:var(--muted);font-size:.62rem}.move{margin-top:10px;color:var(--muted);font-size:.73rem}.move strong{color:var(--violet)}
+.empty{padding:22px;border:1px dashed var(--border-strong);color:var(--muted)}
+@media(max-width:1050px){.hero__grid{grid-template-columns:1fr}.model-card{max-width:650px}.form-grid{grid-template-columns:1fr 1fr}.form-grid>div:first-child{grid-column:1/-1}.flow{grid-template-columns:1fr}.flow svg{transform:rotate(90deg);justify-self:center}.compare-grid{grid-template-columns:1fr}.column__head{top:66px}}
+@media(max-width:650px){.shell{padding:0 14px}.nav a{padding:8px}.nav a span{display:none}.hero{padding-top:36px}.form-grid{grid-template-columns:1fr}.form-grid>div:first-child{grid-column:auto}.form-actions,.result-head{align-items:stretch;flex-direction:column}.btn{width:100%}.panel{padding:16px}.metrics{grid-template-columns:1fr 1fr}.column__head{position:static}.cards{padding:10px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition-duration:.001ms!important}}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="shell topbar__in">
+    <a class="brand" href="/">
+      <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><rect y="14" width="5" height="12" fill="#3da9fc"/><rect x="7" y="8" width="5" height="18" fill="#d8ff3e"/><rect x="14" width="5" height="26" fill="#ff6247"/><rect x="21" y="11" width="5" height="15" fill="#b999ff"/></svg>
+      <span class="brand__name">Peakclip</span>
+    </a>
+    <nav class="nav" aria-label="Разделы Peakclip">
+      <a href="/"><span>Нарезка</span></a>
+      <a href="/training"><span>Обучение</span></a>
+      <a class="active" href="/compare" aria-current="page">Сравнение</a>
+    </nav>
+  </div>
+</header>
+
+<section class="hero">
+  <div class="shell hero__grid">
+    <div>
+      <span class="eyebrow">Model inspection</span>
+      <h1>Алгоритм против <em>модели</em></h1>
+      <p>Один и тот же пул моментов сортируется двумя способами. Слева — текущий порядок по чату, справа — экспериментальная LightGBM-модель. Совпавший момент скачивается только один раз.</p>
+    </div>
+    <aside class="model-card" aria-live="polite">
+      <div class="model-card__top"><span class="kicker">Активный эксперимент</span><span class="status-dot" id="modelDot">проверка</span></div>
+      <h2 id="modelTitle">Загружаю модель</h2>
+      <div class="model-id" id="modelId">—</div>
+      <div class="model-stats"><div class="model-stat"><b id="modelLabels">—</b><span>бинарных оценок</span></div><div class="model-stat"><b id="modelVods">—</b><span>обучающих VOD</span></div></div>
+      <details class="registry"><summary>Показать ID стримов в модели</summary><div class="registry__ids" id="modelVodIds"></div></details>
+    </aside>
+  </div>
+</section>
+
+<main class="shell">
+  <section class="panel" aria-labelledby="runTitle">
+    <div class="panel__head"><div><h2 id="runTitle">Подготовить визуальное сравнение</h2><p>Для честной проверки лучше вставить новый VOD, которого не было в обучении.</p></div></div>
+    <div class="flow" aria-label="Как строится сравнение">
+      <div class="flow__step"><b>Один VOD</b><span>чат создаёт общий пул кандидатов</span></div><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+      <div class="flow__step"><b>Две сортировки</b><span>baseline по чату и ML по сохранённой модели</span></div><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+      <div class="flow__step"><b>Два top-набора</b><span>до 20 уникальных 720p-превью</span></div>
+    </div>
+    <div class="form-grid">
+      <div><label for="vodUrl">Twitch VOD-ссылка</label><input id="vodUrl" type="url" placeholder="https://www.twitch.tv/videos/1234567890" autocomplete="off" spellcheck="false"></div>
+      <div><label for="outputCount">В каждой колонке</label><select id="outputCount"><option value="5">5 клипов</option><option value="10" selected>10 клипов</option></select></div>
+      <div><label for="candidateCount">Общий пул</label><select id="candidateCount"><option value="20" selected>20 кандидатов</option><option value="30">30 кандидатов</option><option value="40">40 кандидатов</option></select></div>
+    </div>
+    <div class="form-actions"><label class="toggle"><input type="checkbox" id="refine" checked> Уточнять сильные области вторым проходом</label><button class="btn" id="startBtn" type="button">Сравнить top-10</button></div>
+    <p class="hint">Модель не сканирует видео вместо основного алгоритма: она только меняет порядок в общем пуле. Поэтому сравнение показывает качество реранжирования.</p>
+    <div class="notice warning hidden" id="seenNotice" role="status"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 9v4m0 4h.01M10.3 3.7 2.5 17.2A2 2 0 0 0 4.2 20h15.6a2 2 0 0 0 1.7-2.8L13.7 3.7a2 2 0 0 0-3.4 0Z"/></svg><span>Этот VOD участвовал в обучении. Посмотреть результат можно, но это демонстрация на знакомом материале, а не честная проверка обобщения.</span></div>
+    <p class="error hidden" id="formError" role="alert"></p>
+  </section>
+
+  <section class="panel hidden" id="statusPanel" aria-live="polite">
+    <div class="progress-row"><b id="statusTitle">Анализирую общий пул</b><span id="statusPercent">0%</span></div>
+    <div class="bar"><div id="statusBar"></div></div><p id="statusText">Запуск…</p>
+    <details class="log"><summary>Технический журнал</summary><pre id="log"></pre></details>
+  </section>
+
+  <section class="hidden" id="results" aria-live="polite">
+    <div class="result-head"><div><span class="kicker" id="resultVod">Результат</span><h2 id="resultTitle">Сравнение готово</h2></div><div class="summary"><span class="chip"><strong id="overlapCount">0</strong> совпадений</span><span class="chip"><strong id="uniqueCount">0</strong> уникальных превью</span></div></div>
+    <div class="train-warning hidden" id="resultWarning"><b>Модель уже видела этот стрим</b><p>Не делай по этому сравнению вывод о качестве на новых эфирах. Для честного теста запусти VOD, ID которого отсутствует в обучающем реестре.</p></div>
+    <div class="compare-grid">
+      <section class="column" aria-labelledby="baselineTitle"><div class="column__head"><h3 id="baselineTitle">Текущий алгоритм</h3><span>порядок по реакции чата</span></div><div class="cards" id="baselineCards"></div></section>
+      <section class="column" aria-labelledby="modelColumnTitle"><div class="column__head"><h3 id="modelColumnTitle">LightGBM-модель</h3><span>пересортировка того же пула</span></div><div class="cards" id="modelCards"></div></section>
+    </div>
+  </section>
+</main>
+
+<script>
+const $=id=>document.getElementById(id);let modelStatus=null;let jobId=null;let poller=null;
+const esc=value=>String(value??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+const show=id=>$(id).classList.remove('hidden');const hide=id=>$(id).classList.add('hidden');
+function vodId(value){const match=String(value).match(/videos\/(\d+)/);return match?match[1]:'';}
+function updateSeen(){const id=vodId($('vodUrl').value);const seen=!!id&&new Set(modelStatus?.trained_vod_ids||[]).has(id);$('seenNotice').classList.toggle('hidden',!seen);return seen;}
+async function loadModel(){try{modelStatus=await(await fetch('/api/model/status')).json();}catch(_error){modelStatus={available:false,reason:'Сервер недоступен',trained_vod_ids:[]};}
+  if(modelStatus.available){$('modelDot').textContent='готова';$('modelDot').classList.add('ready');$('modelTitle').textContent='Экспериментальная LightGBM';$('modelId').textContent=modelStatus.experiment_id||'без ID';$('modelLabels').textContent=modelStatus.binary_labels||0;$('modelVods').textContent=modelStatus.vod_count||0;$('modelVodIds').innerHTML=(modelStatus.trained_vod_ids||[]).map(id=>`<code>${esc(id)}</code>`).join('');$('startBtn').disabled=false;}
+  else{$('modelDot').textContent='недоступна';$('modelTitle').textContent='Модель не готова';$('modelId').textContent=modelStatus.reason||'Неизвестная ошибка';$('modelLabels').textContent='—';$('modelVods').textContent='—';$('startBtn').disabled=true;}
+  updateSeen();
+}
+async function start(){hide('formError');hide('results');const url=$('vodUrl').value.trim();if(!vodId(url)){$('formError').textContent='Вставь Twitch VOD-ссылку вида twitch.tv/videos/12345.';show('formError');$('vodUrl').focus();return;}
+  $('startBtn').disabled=true;$('startBtn').textContent='Запускаю…';show('statusPanel');$('statusPanel').scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
+  let response,body;try{response=await fetch('/api/model-comparison/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,output_count:+$('outputCount').value,candidate_count:+$('candidateCount').value,max_duration:40,refine:$('refine').checked})});body=await response.json();}catch(_error){body={detail:'Сервер недоступен'};response={ok:false};}
+  if(!response.ok){$('formError').textContent=body.detail||'Не удалось запустить сравнение.';show('formError');hide('statusPanel');$('startBtn').disabled=!modelStatus?.available;$('startBtn').textContent=`Сравнить top-${$('outputCount').value}`;return;}
+  jobId=body.job_id;sessionStorage.setItem('peakclipModelComparisonJob',jobId);poller=setInterval(poll,1000);await poll();
+}
+function updateProgress(data){const p=data.progress||{};const pct=data.status==='done'?100:Math.min(99,Math.max(2,p.percent||0));$('statusPercent').textContent=`${Math.round(pct)}%`;$('statusBar').style.width=`${pct}%`;$('statusTitle').textContent=data.status==='done'?'Сравнение готово':(p.label||'Анализирую общий пул');const cutting=p.cutting||{};$('statusText').textContent=cutting.total?`Готовлю уникальное превью ${cutting.current||0} из ${cutting.total}`:'Ищу и сортирую моменты';$('log').textContent=data.log||'';$('log').scrollTop=$('log').scrollHeight;}
+async function poll(){let response,data;try{response=await fetch(`/api/model-comparison/jobs/${jobId}`);data=await response.json();}catch(_error){return;}if(!response.ok){clearInterval(poller);return;}updateProgress(data);if(data.status==='done'||data.status==='error'){clearInterval(poller);sessionStorage.removeItem('peakclipModelComparisonJob');$('startBtn').disabled=!modelStatus?.available;$('startBtn').textContent=`Сравнить top-${$('outputCount').value}`;if(data.status==='error'){$('formError').textContent=data.error||'Сравнение завершилось с ошибкой.';show('formError');return;}render(data.result);}}
+function fmtScore(value){return Number.isFinite(+value)?(+value).toFixed(3):'—';}
+function card(item,index,side,overlap){const clip=item.clip||{};const isOverlap=overlap.has(item.candidate_id);const move=(item.baseline_rank&&item.ml_rank)?`Chat #${item.baseline_rank} → ML #${item.ml_rank}`:'—';return `<article class="clip ${isOverlap?'is-overlap':''}"><div class="clip__head"><span class="rank">#${index+1} в наборе</span><span class="${isOverlap?'overlap':'only'}">${isOverlap?'есть в обоих':side==='baseline'?'только baseline top':'только ML top'}</span></div><video controls preload="metadata" src="${encodeURI(clip.url||'')}#t=0.1" aria-label="Клип ${index+1}, таймкод ${esc(item.time||clip.event_time)}"></video><div class="clip__body"><div class="clip__time">${esc(item.time||clip.event_time||'—')} · ${esc(clip.duration_s||'—')} с</div><div class="metrics"><div class="metric"><b>#${esc(item.baseline_rank||'—')}</b><span>chat rank</span></div><div class="metric"><b>#${esc(item.ml_rank||'—')}</b><span>ML rank</span></div><div class="metric"><b>${fmtScore(item.ml_score)}</b><span>ML score</span></div></div><div class="move">Сдвиг позиции: <strong>${esc(move)}</strong></div></div></article>`;}
+function render(result){hide('formError');show('results');$('resultVod').textContent=`VOD ${result.vod_id}`;$('resultTitle').textContent=result.title||`Twitch VOD ${result.vod_id}`;$('overlapCount').textContent=(result.overlap_ids||[]).length;$('uniqueCount').textContent=result.unique_preview_count||0;$('resultWarning').classList.toggle('hidden',!result.seen_in_training);const overlap=new Set(result.overlap_ids||[]);$('baselineCards').innerHTML=(result.baseline||[]).map((item,index)=>card(item,index,'baseline',overlap)).join('')||'<div class="empty">Нет доступных baseline-превью.</div>';$('modelCards').innerHTML=(result.model_top||[]).map((item,index)=>card(item,index,'model',overlap)).join('')||'<div class="empty">Нет доступных ML-превью.</div>';$('results').scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'});}
+$('vodUrl').addEventListener('input',updateSeen);$('outputCount').addEventListener('change',()=>{$('startBtn').textContent=`Сравнить top-${$('outputCount').value}`;});$('startBtn').addEventListener('click',start);loadModel();const saved=sessionStorage.getItem('peakclipModelComparisonJob');if(saved){jobId=saved;show('statusPanel');poller=setInterval(poll,1000);poll();}
+</script>
+</body>
+</html>

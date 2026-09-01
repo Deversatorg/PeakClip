@@ -14,6 +14,14 @@ def main():
     )
     parser.add_argument("url", help="Twitch VOD URL")
     parser.add_argument("--top", type=int, default=5, help="Number of clips to produce")
+    parser.add_argument("--candidates", type=int, default=20,
+                        help="Chat candidates passed to the reranker (default 20)")
+    parser.add_argument("--reranker", choices=["off", "heuristic", "ollama"], default="off",
+                        help="Candidate reranker; off preserves baseline ordering")
+    parser.add_argument("--compare", action="store_true",
+                        help="Create a blind baseline-vs-reranked A/B bundle")
+    parser.add_argument("--refinement-regions", type=int, default=15,
+                        help="How many chat regions to resample at fine resolution")
     parser.add_argument("--ignore-start", type=int, default=300, help="Seconds to ignore at the start")
     parser.add_argument("--reaction-weight", type=int, default=4, help="Weight multiplier for reactions")
     parser.add_argument("--delay-compensation", type=int, default=15, help="Chat delay offset in seconds")
@@ -52,11 +60,19 @@ def main():
                              "TikTok/Reels/Shorts (default: off). "
                              "'auto' currently means blur letterbox")
     args = parser.parse_args()
+    if args.candidates < args.top:
+        parser.error("--candidates must be greater than or equal to --top")
+    if args.refinement_regions < 1:
+        parser.error("--refinement-regions must be at least 1")
 
     try:
         run_pipeline(
             args.url,
             top=args.top,
+            candidate_count=args.candidates,
+            reranker=args.reranker,
+            comparison_mode=args.compare,
+            refinement_count=args.refinement_regions,
             ignore_start=args.ignore_start,
             reaction_weight=args.reaction_weight,
             delay_compensation=args.delay_compensation,

@@ -1,22 +1,22 @@
-import subprocess
 import argparse
+import csv
+import glob
 import os
 import re
 import shutil
-
-import csv
-import glob
+import subprocess
 
 import progress
-import vertical
-from config import FFMPEG, YT_DLP
-from utils import get_output_dir, sanitize_filename
 import speech
+
 # Aliased: create_clips takes a boolean parameter named `subtitles`, which would
 # shadow the module inside the function body and turn every call into
 # "'bool' object has no attribute ...". The alias keeps the public signature
 # (pipeline.py and app.py pass subtitles=...) while leaving the module reachable.
 import subtitles as subs
+import vertical
+from config import FFMPEG, YT_DLP
+from utils import get_output_dir, sanitize_filename
 
 # --- Level 1 tuning constants -------------------------------------------------
 PRE_ROLL = 25          # seconds downloaded before the event (room for the setup)
@@ -90,12 +90,14 @@ def _normalize_moment(item):
         if event_sec is None:
             event_sec = parse_time(item['time'])
         return {
+            'candidate_id': item.get('candidate_id', ''),
             'label': item.get('time') or format_time_int(event_sec),
             'event_sec': float(event_sec),
             'clip_start': item.get('clip_start'),
             'clip_end': item.get('clip_end'),
         }
-    return {'label': item, 'event_sec': float(parse_time(item)), 'clip_start': None, 'clip_end': None}
+    return {'candidate_id': '', 'label': item, 'event_sec': float(parse_time(item)),
+            'clip_start': None, 'clip_end': None}
 
 
 def _safe_sub_name(sub_path):
@@ -183,7 +185,8 @@ def _burn_subtitles(clip_path, sub_path, output_dir, style_id=None):
 def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=True,
                  use_asr=True, asr_model="base", language=None,
                  subtitles=True, burn_subs=False, auto_title=True,
-                 vertical_mode="off", subtitle_style=None):
+                 vertical_mode="off", subtitle_style=None,
+                 neutral_filenames=False):
     yt_dlp = YT_DLP
     if not os.path.exists(yt_dlp):
         print(f"yt-dlp.exe not found at {yt_dlp}")
@@ -204,6 +207,9 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
         m = _normalize_moment(moment)
         t = m['label']
         event_sec = m['event_sec']
+        file_token = str(i + 1)
+        if neutral_filenames and m['candidate_id']:
+            file_token = sanitize_filename(m['candidate_id'])[:20]
 
         # --- Level 2: target window = the measured chat reaction span ---
         if m['clip_start'] is not None and m['clip_end'] is not None:
@@ -221,8 +227,8 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
         start_str = format_time_int(buffer_start_sec)
         end_str = format_time_int(buffer_end_sec)
 
-        buffer_file = os.path.join(output_dir, f"buffer_{i+1}_{t.replace(':', '-')}.mp4")
-        base_name = f"clip_{i+1}_{t.replace(':', '-')}"  # title may be appended later
+        buffer_file = os.path.join(output_dir, f"buffer_{file_token}_{t.replace(':', '-')}.mp4")
+        base_name = f"clip_{file_token}_{t.replace(':', '-')}"  # title may be appended later
 
         progress.set_cutting(i + 1, len(timestamps), t, "скачиваю фрагмент")
         print(f"\n--- Processing Clip {i+1} for event at {t} ---")
@@ -421,6 +427,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                     os.remove(wide_tmp)
 
             clip_records.append({
+                'candidate_id': m['candidate_id'],
                 'clip': os.path.basename(output_file),
                 'event_time': t,
                 'duration_s': round(clip_end - clip_start, 1),

@@ -20,6 +20,7 @@ BASE_DIR = os.path.dirname(SRC_DIR)  # the phase0 folder
 
 BIN_DIR = os.path.join(BASE_DIR, "bin")
 OUTPUT_DIR = os.path.join(BASE_DIR, "output")
+CACHE_DIR = os.path.join(BASE_DIR, "cache")
 
 
 def _resolve_tool(name):
@@ -28,6 +29,13 @@ def _resolve_tool(name):
     bundled = os.path.join(BIN_DIR, f"{name}.exe")
     if os.path.exists(bundled):
         return bundled
+    # A venv-installed yt-dlp lives beside the active Python executable. A
+    # launcher that calls `.venv\\Scripts\\python.exe app.py` directly does not
+    # necessarily prepend that Scripts directory to PATH.
+    runtime_name = f"{name}.exe" if os.name == "nt" else name
+    runtime_tool = os.path.join(os.path.dirname(sys.executable), runtime_name)
+    if os.path.exists(runtime_tool):
+        return runtime_tool
     found = shutil.which(name)
     if found:
         return found
@@ -53,3 +61,4 @@ def missing_tools():
 
 # Make sure the output folder always exists before anyone writes to it.
 os.makedirs(OUTPUT_DIR, exist_ok=True)
+os.makedirs(CACHE_DIR, exist_ok=True)

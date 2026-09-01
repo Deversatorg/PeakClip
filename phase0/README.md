@@ -4,12 +4,47 @@ Finds the most engaging moments in a Twitch VOD using **chat engagement**
 (spikes of unique viewers + weighted reactions) and cuts them into clips
 aligned to speech pauses. Three ways to run it: browser UI, Docker, or CLI.
 
+The contextual path is implemented as an optional second stage. Dataset
+collection now has its own faster path and page:
+
+```text
+Twitch VOD -> 20 chat candidates -> transcript + acoustics -> local lore
+           -> off / heuristic / Ollama reranker -> blind A/B -> manual labels
+
+/training -> Twitch VOD(s) -> baseline top-10..15 -> cached 720p previews
+          -> approve / reject / skip -> local SQLite dataset
+```
+
+`reranker=off` remains the default and preserves the baseline order. The
+heuristic provider is a deterministic architecture check, not AI and not a
+"virality probability". The Ollama provider is local-only; transcript and lore
+are never sent to a cloud LLM.
+
+The full Russian design/status document is
+[`docs/contextual-reranker.md`](../docs/contextual-reranker.md). It includes a
+plain-language explanation of the current detector, exact scoring formulas,
+implemented work, limitations and the deferred pilot checklist.
+
+### Current pilot status and running without Ollama
+
+The real VOD/TG pilot is intentionally postponed until links are supplied.
+Ollama is **not required** to collect the training dataset, validate the chat
+detector, run the `heuristic` provider, persist feedback or ingest Telegram
+pages. It is required for automatic lore fact extraction, embedding retrieval
+and semantic ranking quality.
+
+At present, transcript/acoustic preparation is entered only by a healthy
+`reranker=ollama` run. The `heuristic` provider remains deliberately chat-only;
+it does not silently claim to use semantic context. See the status document for
+the exact no-Ollama test boundary and next steps.
+
 ## Folder structure
 
 ```
 phase0/
 ├── app.py              # Web UI (FastAPI): paste a link, watch progress, get clips
-├── web/index.html       # The single page app.py serves
+├── web/index.html       # Production clipping page (no labeling controls)
+├── web/training.html    # Dedicated multi-VOD dataset labeling workspace
 ├── Dockerfile / docker-compose.yml   # Containerized version of the web UI
 ├── Peakclip.bat        # Double-click CLI launcher: paste a link, get clips
 ├── run.py              # CLI entry point (thin wrapper over src/pipeline.py)
@@ -20,6 +55,11 @@ phase0/
 │   │                   # or system PATH (Docker/Linux) automatically
 │   ├── pipeline.py      # Shared orchestration used by both run.py and app.py
 │   ├── analyzer.py     # Twitch chat -> spike peaks + reaction spans -> moments + plot
+│   ├── reranker.py     # off / heuristic / Ollama providers and score formula
+│   ├── candidate_media.py # cached 90s audio, transcript and acoustic features
+│   ├── lore.py         # public t.me/s ingestion + exact/embedding retrieval
+│   ├── storage.py      # SQLite runs, candidates, comparisons, lore and feedback
+│   ├── training.py     # baseline top-10..15 -> cached 720p review previews
 │   ├── cutter.py       # Moments -> buffer -> chat span + ASR/silence -> clips
 │   ├── speech.py       # Optional faster-whisper ASR (phrase-boundary cutting)
 │   └── utils.py        # VOD title -> safe output folder name, run-lock
@@ -46,6 +86,23 @@ py app.py
 Open http://localhost:8420, paste the VOD link, set the parameters (clip count,
 max length, seconds to skip at the start/end, chat delay, subtitles) and click
 "Запустить".
+
+The main page is for producing clips only. It has no rating or dataset controls.
+Choose `Проверочная формула` or `Локальная Qwen` there only when that provider
+should determine the final clip order.
+
+Open http://localhost:8420/training for dataset collection. Paste 1–10 Twitch
+VOD links, one per line, and choose 10, 12 or 15 previews per stream. Peakclip
+processes the streams sequentially, selects the strongest moments with the
+current baseline detector, and creates cached horizontal previews at up to
+720p with original audio. This review path deliberately skips Whisper,
+subtitles, vertical output and the final production render.
+
+Every preview has `Хороший` / `Плохой` / `Не уверен`, optional boundary deltas
+and a note. All previews from one VOD must have a verdict before its labels can
+be saved. Keys `1`, `2`, `3` select the three verdicts and move to the next
+card. Saved labels can be reopened and updated while the current server task is
+still available.
 
 Progress is shown as interface elements rather than a log dump: a stage bar,
 step chips, and live counters (stream length, scan coverage, current clip).
@@ -80,6 +137,21 @@ transcript-derived names). To include it:
 docker compose build --build-arg WITH_ASR=true
 ```
 
+### Semantic Docker profile (ASR + local Ollama)
+
+Stop the lightweight service first if it is using port 8420, then run:
+
+```bash
+docker compose --profile semantic up -d ollama
+docker compose --profile semantic exec ollama ollama pull qwen3.5:4b
+docker compose --profile semantic exec ollama ollama pull qwen3-embedding:0.6b
+docker compose --profile semantic up --build peakclip-semantic ollama
+```
+
+Ollama has no host port in this profile. The app reaches it over the internal
+Docker network, models persist in `ollama-data`, and chat/SQLite/Whisper/audio
+persist in `./cache`.
+
 If the page loads but a run does nothing, check http://localhost:8420/api/health —
 it lists any missing external tool. The page also shows a red banner in that case.
 
@@ -96,6 +168,10 @@ Clips and the engagement graph land in `output/`, either way.
 | Flag | Default | Meaning |
 |------|---------|---------|
 | `--top` | 5 | Number of clips to produce |
+| `--candidates` | 20 | Number of chat candidates passed to the reranker |
+| `--reranker` | off | `off`, deterministic `heuristic`, or local `ollama` |
+| `--compare` | off | Create the blind baseline/reranked A/B bundle |
+| `--refinement-regions` | 15 | Number of regions re-sampled at fine resolution |
 | `--max-duration` | 45 | Max clip length (seconds) |
 | `--ignore-start` | 300 | Skip the first N seconds of the stream |
 | `--delay-compensation` | 15 | Offset for chat reaction delay |
@@ -145,6 +221,182 @@ The cache also records which grid points were already fetched, so a scan cut
 short by Ctrl+C, a crash, or Twitch throttling **resumes** rather than restarting.
 Scattered request failures no longer abort a scan — only ~12 failures in a row
 (a real outage) stop it, and progress is always kept.
+
+Only successful Twitch responses are marked complete. A transient failed
+offset is retried on the next run. Aggregation windows are anchored to the
+exact `ignore_start`, including values that are not divisible by 15.
+
+## Contextual reranking
+
+Every candidate has a stable `candidate_id` plus raw chat score, z-score,
+ranking score/percentile, coverage, local baseline, unique chatters, reaction
+users and reaction share. Expensive refinement count, candidate count and final
+output count are independent.
+
+For Ollama runs, Peakclip caches a 45-second-before/45-second-after mono 16 kHz
+audio window under `cache/candidates/<vod>/<candidate_id>/`. The transcript
+keeps segment and word timestamps. Acoustic analysis is transparent and stores
+RMS, event loudness delta, energy variance, silence count/ratio, speech ratio
+and speech rate. One candidate failing audio or ASR does not stop the VOD.
+
+The model emits bounded editorial components and suggested boundaries. Peakclip,
+not the model, computes the final versioned score. Invalid structured JSON is
+retried once, then that candidate falls back to the heuristic. If Ollama or the
+configured model is unavailable, the job completes as `degraded` in baseline
+order and skips the expensive semantic media pass.
+
+Each output folder contains:
+
+```text
+candidates.json       all candidates and available features
+rerank_bundle.json    stable provider-neutral semantic input
+comparison.json       baseline/reranked IDs and the persisted blind mapping
+moments.csv           human-readable chat candidate report
+```
+
+## Local lore
+
+Create `cache/lore_sources.json` with 3–5 public sources. Private channels,
+credentials, comments and media are deliberately unsupported:
+
+```json
+[
+  {"url":"https://t.me/s/example_official","type":"official","weight":1.0},
+  {"url":"https://t.me/s/example_news","type":"news","weight":0.9},
+  {"url":"https://t.me/s/example_fans","type":"fan","weight":0.6}
+]
+```
+
+Alternatively set `PEAKCLIP_LORE_SOURCES` to the same JSON. Fresh public pages
+are checked at most every six hours; ingestion is incremental by Telegram
+message ID. A fetch or HTML parse failure keeps existing facts and never blocks
+clipping. Facts live in `cache/peakclip.sqlite3`, use type-specific TTLs, and
+automatic facts never become permanent until manually pinned in SQLite/API code.
+Retrieval first matches aliases, then uses `qwen3-embedding:0.6b`, freshness,
+source trust and corroboration; only top-5 facts reach the editorial prompt.
+
+API endpoints:
+
+```text
+GET  /api/jobs/{job_id}
+POST /api/jobs/{job_id}/feedback
+GET  /api/lore/status
+POST /api/lore/refresh
+```
+
+## Windows semantic setup
+
+Python 3.13 is the reference environment (3.14 is not the only supported/test
+target). Create an isolated environment and install ASR separately:
+
+```powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements-asr.txt
+```
+
+Install Ollama, then download models once:
+
+```powershell
+ollama pull qwen3.5:4b
+ollama pull qwen3-embedding:0.6b
+.\.venv\Scripts\python.exe app.py
+```
+
+The default local endpoint is `http://127.0.0.1:11434`; override it with
+`OLLAMA_URL`. Model files remain in Ollama's own local storage and never enter Git.
+
+## Training dataset export and future ML
+
+Dedicated training-page labels and legacy blind A/B labels use the same export.
+Approve/reject/skip, boundary deltas and notes are stored together with VOD/run
+IDs, algorithm version, run parameters and the full feature payload. Export:
+
+```bash
+python export_training.py --output cache/training_feedback.csv
+```
+
+The exporter does not train a model. The gate remains 500 labeled candidates
+across at least 20 VODs; the first model should be a VOD-grouped LightGBM ranker
+evaluated with NDCG@5, Recall@5, MRR and a held-out blind A/B.
+
+An explicitly experimental run is available before that production gate:
+
+```bash
+python -m pip install -r requirements-ml.txt
+python train_ranker.py --experimental
+```
+
+It freezes `dataset.csv`, excludes `skip` and legacy comparison labels by
+default, and performs leave-one-VOD-out evaluation: a prediction for a VOD is
+always made by a model that never saw labels from that VOD. Human notes,
+verdicts and boundary corrections are audit/target data and are not model
+features. The run writes the following local, Git-ignored artifacts under
+`cache/ml/experiments/<experiment-id>/`:
+
+```text
+dataset.csv          exact training snapshot
+oof_predictions.csv baseline/heuristic/out-of-fold ML ranks
+model.txt            final experimental model fitted on the full snapshot
+report.json          parameters, package versions, folds and exact metrics
+report.md            readable experiment summary
+```
+
+The successful run also updates `cache/ml/model_registry.json`. It records the
+active experiment, exact dataset hash, model path and every VOD ID used for
+training. A repeated `(vod_id, candidate_id)` keeps only its newest answer when
+the next snapshot is loaded, so reviewing the same deterministic candidate
+again does not give it double weight.
+
+Without `--experimental`, training refuses to start before the normal
+500-label/20-VOD volume gate. Even after that gate, saving a model does not make
+it production-ready: integration requires a held-out NDCG@5 gain and blind A/B.
+
+The first frozen Booster experiment used 115 binary labels from 9 VODs (47
+approve, 68 reject; 20 skips excluded). Macro leave-one-VOD-out NDCG@5 was
+`0.530` for baseline, `0.580` for heuristic and `0.508` for LightGBM. Therefore
+the model remains disconnected from the live pipeline; this result is evidence
+that the current small chat-only feature set is not yet universal enough, not a
+reason to replace the heuristic.
+
+### Visual baseline versus model comparison
+
+After restarting the app, open:
+
+```text
+http://localhost:8420/compare
+```
+
+Paste one Twitch VOD and keep the default top-10. Peakclip analyzes one common
+candidate pool, keeps the baseline chat order for the left column and reranks
+the same candidates with the registered LightGBM model for the right column.
+The union contains at most 20 unique clips, and an overlap is downloaded only
+once. This is a reranker comparison: the ML model does not scan the full stream
+instead of the chat detector.
+
+The page checks the registry before and after a run. If the VOD was used to fit
+the active model, it displays a prominent warning: the result is useful as a
+demo but is not an honest generalization test. Use a new VOD for that.
+
+Docker can run this without Ollama through the dedicated profile:
+
+```bash
+docker compose --profile ml up --build peakclip-ml
+```
+
+Do not start `peakclip`, `peakclip-ml` and `peakclip-semantic` together because
+they intentionally expose the same local port.
+
+## Tests
+
+```bash
+python tests/test_detection.py
+python tests/test_subtitles.py
+python tests/test_vertical.py
+python tests/test_context_reranker.py
+docker compose config
+docker compose --profile semantic config
+```
 
 ## Subtitles & auto-titles (need faster-whisper)
 Each clip gets a matching `.srt` (clip-relative timing, wrapped to 2 short lines).

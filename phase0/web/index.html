@@ -684,6 +684,8 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
       <a href="#how">Как работает</a>
       <a href="#shorts">Видео на выходе</a>
       <a href="#run">Запустить</a>
+      <a href="/training">Обучение</a>
+      <a href="/compare">Сравнение</a>
     </nav>
     <a class="btn btn--sm" href="#run">Вставить ссылку</a>
   </div>
@@ -1187,6 +1189,38 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
           </fieldset>
         </div>
 
+        <!-- ---- как выбирать моменты ---- -->
+        <fieldset class="gcard sketchy">
+          <legend class="vh">Контекстный реранкер</legend>
+          <div class="panel__head">
+            <div>
+              <h3 class="gcard__t" aria-hidden="true">Как выбирать моменты</h3>
+              <p class="metric">Выбранный реранкер определяет итоговый порядок клипов.</p>
+            </div>
+            <span class="chip" id="ollamaStatus">Ollama: проверяю</span>
+          </div>
+          <div class="params">
+            <div>
+              <label for="reranker">Реранкер</label>
+              <select id="reranker">
+                <option value="off">Выключен — текущий порядок</option>
+                <option value="heuristic">Проверочная формула</option>
+                <option value="ollama">Локальная Qwen через Ollama</option>
+              </select>
+              <p class="hint">Heuristic проверяет архитектуру; это не AI и не прогноз вирусности.</p>
+            </div>
+            <div>
+              <label for="candidateCount">Кандидатов на входе</label>
+              <input type="number" id="candidateCount" value="20" min="5" max="60">
+              <p class="hint">Реранкер пересортирует этот пул, затем нарежется указанное число клипов.</p>
+            </div>
+          </div>
+          <div class="lore-line">
+            <span class="muted" id="loreStatus">Лор: источники ещё не проверены</span>
+            <button type="button" class="btn btn--ghost btn--sm" id="refreshLore">Обновить лор</button>
+          </div>
+        </fieldset>
+
         <!-- ---- как будет выглядеть ---- -->
         <fieldset class="gcard sketchy">
           <legend class="vh">Как это будет выглядеть</legend>
@@ -1392,12 +1426,16 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
 <style>
   .wf-acid{fill:#d8ff3e}
   .wf-dim{fill:#3c3c47}
+  .lore-line{display:flex;align-items:center;justify-content:space-between;gap:16px;
+             margin-top:20px;padding-top:16px;border-top:1px solid var(--border)}
+  @media(max-width:760px){.lore-line{align-items:flex-start;flex-direction:column}}
 </style>
 
 <script>
 const STAGE_ORDER = ['resolving','scanning','scoring','refining','moments','cutting','done'];
 let poller = null;
 let LAST_BURN = false;   // что просили в последнем запуске, для проверки результата
+let CURRENT_JOB = null;
 
 function $(id) { return document.getElementById(id); }
 function show(id) { $(id).classList.remove('hidden'); }
@@ -1519,7 +1557,7 @@ document.querySelectorAll('.stepper__btn').forEach(btn => {
     renderStudio();
   });
 });
-['top', 'maxDuration', 'ignoreStart', 'ignoreEnd'].forEach(id => {
+['top', 'candidateCount', 'maxDuration', 'ignoreStart', 'ignoreEnd'].forEach(id => {
   $(id).addEventListener('input', renderStudio);
   $(id).addEventListener('change', () => { clampField($(id)); renderStudio(); });
 });
@@ -1556,6 +1594,19 @@ function lockSubtitles() {
 }));
 document.querySelectorAll('.preset')
   .forEach(b => b.addEventListener('click', () => applyPreset(b.dataset.preset)));
+
+$('refreshLore').addEventListener('click', async () => {
+  const button = $('refreshLore');
+  button.disabled = true;
+  $('loreStatus').textContent = 'Лор: обновляю публичные источники…';
+  try {
+    const response = await fetch('/api/lore/refresh', {method:'POST'});
+    const data = await response.json();
+    $('loreStatus').textContent = `Лор: ${data.post_count || 0} постов, ${data.fact_count || 0} фактов`;
+  } catch (e) {
+    $('loreStatus').textContent = 'Лор: обновление не удалось, старый кэш сохранён';
+  } finally { button.disabled = false; }
+});
 
 // Вставил ссылку и нажал Enter — самый частый способ запустить, а формы здесь
 // нет, поэтому вешаем руками. Ctrl+Enter работает из любого поля панели.
@@ -1616,6 +1667,15 @@ renderStudio();
       ASR_OK = false;
       lockSubtitles();
     }
+    const ollama = data.reranker || {};
+    $('ollamaStatus').textContent = ollama.reachable
+      ? `Ollama: ${ollama.model_available ? 'готов' : 'нет модели'}`
+      : 'Ollama: недоступен';
+    if (!ollama.reachable) $('ollamaStatus').style.borderColor = 'var(--signal)';
+    try {
+      const lore = await (await fetch('/api/lore/status')).json();
+      $('loreStatus').textContent = `Лор: ${lore.post_count || 0} постов, ${lore.fact_count || 0} фактов`;
+    } catch (e) { /* lore is optional */ }
   } catch (e) { /* server not reachable yet */ }
 })();
 
@@ -1628,9 +1688,18 @@ async function startJob() {
   }
   clearBanner();
 
+  if (+$('candidateCount').value < +$('top').value) {
+    showBanner('Кандидатов должно быть не меньше, чем клипов в результате.');
+    $('candidateCount').focus();
+    return;
+  }
+
   const body = {
     url,
     top: +$('top').value,
+    candidate_count: +$('candidateCount').value,
+    reranker: $('reranker').value,
+    comparison_mode: false,
     max_duration: +$('maxDuration').value,
     ignore_start: +$('ignoreStart').value,
     ignore_end: +$('ignoreEnd').value,
@@ -1667,6 +1736,7 @@ async function startJob() {
     return;
   }
 
+  CURRENT_JOB = data.job_id;
   poller = setInterval(() => pollJob(data.job_id), 1200);
 }
 

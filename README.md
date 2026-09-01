@@ -4,6 +4,18 @@
 > 
 > Peakclip finds the best, funniest, and most viral moments in long video streams (Twitch VODs) by analyzing **real audience engagement signals** (chat spikes, unique chatters velocity, reaction keywords) and cuts them cleanly with **speech and silence boundary alignment**.
 
+> [!NOTE]
+> В проекте реализован каркас контекстного реранкера: 20 chat-кандидатов,
+> локальные transcript/acoustic/lore features, режимы off/heuristic/Ollama,
+> слепой A/B и сбор ручной разметки. Разметка вынесена на отдельную страницу
+> `/training`: 10–15 крупных 720p-превью с каждого VOD и оценка каждого момента;
+> на главной странице оценок больше нет. Добавлен воспроизводимый локальный
+> LightGBM-эксперимент с проверкой на целиком отложенных VOD; первая модель пока
+> не превзошла heuristic и в рабочий pipeline не включена. Точный статус,
+> результаты и описание алгоритма,
+> ограничения проверки без Ollama и план пилота собраны в
+> [docs/contextual-reranker.md](docs/contextual-reranker.md).
+
 ---
 
 ## ⚡ Key Highlights
@@ -12,6 +24,7 @@
 - 🎙️ **Smart Boundary Snapping (No Mid-Word Cuts):** Uses `ffmpeg silencedetect` and optional `faster-whisper` ASR to start and end clips precisely on natural phrase and sentence boundaries.
 - 💬 **Subtitles & Auto-Titles:** Automatically creates synchronized `.srt` subtitles and can burn them directly into clips (`--burn-subs`) for TikTok, YouTube Shorts, and Reels.
 - 🌐 **Multiple Run Modes:** Modern Web UI (FastAPI), Dockerized container, or double-click CLI (`Peakclip.bat`).
+- 🧪 **Dedicated Dataset Workspace:** Queue 1–10 Twitch VODs, review cached 720p previews, and save approve/reject/skip labels locally.
 - ⚡ **Full-Stream Adaptive Sampling:** Overcomes Twitch pagination limits by sampling across the entire VOD timeline, enabling fast processing of multi-hour streams with caching.
 
 ---
@@ -22,18 +35,24 @@
 Peakclip/
 ├── phase0/
 │   ├── app.py              # FastAPI Web Application & API
-│   ├── web/index.html      # Responsive Single-Page Web UI
+│   ├── web/index.html      # Production clipping UI (no rating controls)
+│   ├── web/training.html   # Multi-VOD dataset labeling UI
 │   ├── Dockerfile          # Container definition
 │   ├── docker-compose.yml  # Docker Compose configuration
 │   ├── Peakclip.bat        # Windows 1-click batch launcher
 │   ├── run.py              # CLI entrypoint
 │   ├── requirements.txt    # Python dependencies
+│   ├── requirements-ml.txt # Isolated experimental training dependencies
+│   ├── train_ranker.py     # Grouped LightGBM experiment (not production)
 │   │
 │   ├── src/                # Core pipeline modules
 │   │   ├── analyzer.py     # Twitch chat analysis & peak engagement detection
 │   │   ├── cutter.py       # Smart segment download & silence/ASR boundary cutting
 │   │   ├── speech.py       # Whisper ASR integration & subtitle generation
 │   │   ├── pipeline.py     # End-to-end orchestration
+│   │   ├── training.py     # Top-10..15 selection and cached 720p previews
+│   │   ├── storage.py      # SQLite labels and reproducible dataset export
+│   │   ├── ml_training.py  # Dataset snapshot, LOOV evaluation and report
 │   │   ├── config.py       # Paths, binary resolution, and presets
 │   │   └── utils.py        # Helpers, sanitized folder naming, run locking
 │   │
@@ -69,14 +88,19 @@ pip install -r requirements.txt
 cd phase0
 python app.py
 ```
-Open [http://localhost:8000](http://localhost:8000) in your browser, paste the Twitch VOD link, toggle options, and watch live progress as clips are generated.
+Open [http://localhost:8420](http://localhost:8420) for normal clipping. Open
+[http://localhost:8420/training](http://localhost:8420/training) to paste 1–10
+VOD links and label 10, 12 or 15 baseline-selected previews from each stream.
+Open [http://localhost:8420/compare](http://localhost:8420/compare) to compare
+the baseline top-10 with the current experimental LightGBM top-10. Both lists
+reuse one shared set of cached 720p previews.
 
 ### Option B: Docker
 ```bash
 cd phase0
 docker compose up --build
 ```
-Open [http://localhost:8000](http://localhost:8000). Rendered clips are automatically saved to `./phase0/output/` on the host machine.
+Open [http://localhost:8420](http://localhost:8420). Rendered clips and training previews are automatically saved to `./phase0/output/` on the host machine.
 
 ### Option C: CLI Launcher (Windows)
 Double-click `phase0/Peakclip.bat`, paste your Twitch VOD URL, and choose subtitle settings.

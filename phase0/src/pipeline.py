@@ -1,14 +1,48 @@
-"""Shared orchestration: analyze chat -> cut clips.
+"""Shared orchestration: chat candidates -> context rerank -> unique clips."""
+from __future__ import annotations
 
-Used by both the CLI (run.py) and the web UI (app.py) so the two front-ends
-never drift apart. Argument parsing lives in the callers; this module only
-knows about the pipeline itself.
-"""
+import json
+import os
+import uuid
+
 import progress
 from analyzer import analyze_twitch_vod
+from candidate_media import CandidateMediaCache
 from config import missing_tools
 from cutter import create_clips
-from utils import get_output_dir, acquire_run_lock, release_run_lock
+from lore import LoreService
+from reranker import (
+    ALGORITHM_VERSION,
+    DEFAULT_EMBEDDING_MODEL,
+    DEFAULT_MODEL,
+    OUTPUT_SCHEMA,
+    PROMPT_VERSION,
+    OllamaClient,
+    OllamaReranker,
+    RerankContext,
+    build_reranker,
+    candidate_prompt_payload,
+)
+from storage import PeakclipStore
+from utils import acquire_run_lock, extract_vod_id, get_output_dir, release_run_lock
+
+
+def _write_json(path, payload):
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+
+
+def unique_candidates(*groups):
+    """Stable union: one candidate is physically cut at most once."""
+    seen = set()
+    result = []
+    for group in groups:
+        for candidate in group:
+            cid = candidate["candidate_id"]
+            if cid not in seen:
+                seen.add(cid)
+                result.append(candidate)
+    return result
 
 
 def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensation=15,
@@ -16,26 +50,20 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                  language=None, subtitles=True, burn_subs=False, auto_title=True,
                  stride=None, use_cache=True, workers=5, ignore_end=0,
                  refine=True, fine_stride=5, vertical_mode="off",
-                 subtitle_style=None):
-    """Run the full pipeline for one VOD. Returns a result dict:
-
-        {'output_dir': str, 'moments': [...], 'clips': [...]}
-
-    `clips` is [] if no moments were found; each clip dict matches the rows
-    written to clips.csv. Raises RuntimeError if another run already holds
-    the lock for this VOD's output folder.
-
-    All progress is plain print() (same as the rest of the pipeline) so a
-    caller can capture it uniformly with contextlib.redirect_stdout.
-    """
+                 subtitle_style=None, reranker="off", candidate_count=20,
+                 comparison_mode=False, refinement_count=15, job_id=None,
+                 ollama_url=None, ollama_model=DEFAULT_MODEL,
+                 embedding_model=DEFAULT_EMBEDDING_MODEL):
+    """Run one local VOD job with optional heuristic/Ollama reranking."""
     missing = missing_tools()
     if missing:
         raise RuntimeError(
             f"Missing required tool(s): {', '.join(missing)}.\n"
             f"On Windows they belong in phase0/bin/ (ffmpeg.exe, ffprobe.exe, yt-dlp.exe).\n"
-            f"In Docker they come from the image — rebuild with "
-            f"'docker compose up --build'."
+            f"In Docker they come from the image — rebuild with 'docker compose up --build'."
         )
+    if top < 1 or candidate_count < top:
+        raise ValueError("candidate_count must be greater than or equal to output_count")
 
     print("=" * 60)
     print("Resolving stream title...")
@@ -43,13 +71,29 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
     print(f"Output folder: {output_dir}")
     print("=" * 60)
 
-    lock_path = acquire_run_lock(output_dir)  # raises RuntimeError if busy
+    vod_id = extract_vod_id(url)
+    run_id = f"{vod_id}-{uuid.uuid4().hex[:12]}"
+    job_id = job_id or run_id
+    store = PeakclipStore()
+    client = OllamaClient(ollama_url, ollama_model, embedding_model)
+    params = {
+        "output_count": top, "candidate_count": candidate_count,
+        "refinement_count": refinement_count, "reranker": reranker,
+        "comparison_mode": comparison_mode, "ignore_start": ignore_start,
+        "ignore_end": ignore_end, "delay_compensation": delay_compensation,
+        "reaction_weight": reaction_weight,
+    }
+    lock_path = acquire_run_lock(output_dir)
     try:
-        print("STEP 1/2: Analyzing chat engagement...")
+        store.start_run(run_id, job_id, vod_id, params, ALGORITHM_VERSION,
+                        ollama_model if reranker == "ollama" else None,
+                        embedding_model if reranker == "ollama" else None,
+                        PROMPT_VERSION if reranker == "ollama" else None)
+        print("STEP 1/3: Analyzing chat engagement...")
         print("=" * 60)
-        moments = analyze_twitch_vod(
+        candidates = analyze_twitch_vod(
             url,
-            top_k=top,
+            top_k=candidate_count,
             ignore_start=ignore_start,
             reaction_weight=reaction_weight,
             delay_compensation=delay_compensation,
@@ -60,28 +104,121 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
             ignore_end=ignore_end,
             refine=refine,
             fine_stride=fine_stride,
+            refinement_count=refinement_count,
+        ) or []
+
+        if not candidates:
+            print("\nNo clippable moments found. Nothing to cut. Aborting.")
+            store.finish_run(run_id, "empty")
+            return {"output_dir": output_dir, "moments": [], "candidates": [],
+                    "clips": [], "status": "empty", "run_id": run_id}
+
+        baseline = candidates[:top]
+        ollama_health = client.health() if reranker == "ollama" else None
+        if reranker == "ollama" and ollama_health["reachable"] and ollama_health["model_available"]:
+            print("\nSTEP 2/3: Building local semantic context...")
+            lore_service = LoreService(store=store, ollama=client)
+            refresh = lore_service.refresh(force=False)
+            if refresh["sources"]:
+                print(f"Lore cache: {refresh['post_count']} posts, {refresh['fact_count']} facts")
+            transcriber = None if use_asr else (lambda _path: [])
+            media = CandidateMediaCache(url, vod_id, asr_model, language,
+                                        transcriber=transcriber)
+            candidates = media.enrich_all(candidates)
+            for candidate in candidates:
+                candidate["lore"] = lore_service.retrieve(candidate.get("transcript_text", ""), 5)
+                store.save_lore_hits(run_id, candidate["candidate_id"], candidate["lore"])
+        elif reranker == "ollama":
+            print("\nOllama or the configured model is unavailable; semantic media work is skipped.")
+        baseline = candidates[:top]
+
+        context = RerankContext(
+            vod_id=vod_id, run_id=run_id, output_dir=output_dir,
+            model=ollama_model, embedding_model=embedding_model,
+            metadata=params,
+        )
+        bundle = {
+            "schema_version": 1,
+            "algorithm_version": ALGORITHM_VERSION,
+            "prompt_version": PROMPT_VERSION,
+            "provider": reranker,
+            "system_prompt": OllamaReranker.system_prompt,
+            "output_schema": OUTPUT_SCHEMA,
+            "context": {"vod_id": vod_id, "run_id": run_id},
+            "candidates": [candidate_prompt_payload(candidate) for candidate in candidates],
+        }
+        _write_json(os.path.join(output_dir, "rerank_bundle.json"), bundle)
+        _write_json(os.path.join(output_dir, "candidates.json"), candidates)
+
+        provider = build_reranker(reranker, client=client if reranker == "ollama" else None)
+        reranked = provider.rerank(candidates, context)
+        reranked_top = reranked[:top]
+        status = "degraded" if provider.degraded else "ok"
+        if provider.degraded:
+            print(f"Reranker degraded ({provider.degradation_reason}); using baseline order.")
+
+        comparison = None
+        if comparison_mode and reranker != "off":
+            comparison = store.create_comparison(
+                run_id,
+                [candidate["candidate_id"] for candidate in baseline],
+                [candidate["candidate_id"] for candidate in reranked_top],
+            )
+            selected = unique_candidates(baseline, reranked_top)
+        elif reranker == "off":
+            selected = baseline
+        else:
+            selected = reranked_top
+
+        comparison_artifact = {
+            "run_id": run_id,
+            "comparison_id": comparison["comparison_id"] if comparison else None,
+            "baseline": [candidate["candidate_id"] for candidate in baseline],
+            "reranked": [candidate["candidate_id"] for candidate in reranked_top],
+            "set_a": comparison["set_a"] if comparison else [],
+            "set_b": comparison["set_b"] if comparison else [],
+            "hidden_mapping": comparison["mapping"] if comparison else {},
+            "unique_preview_count": len(selected),
+        }
+        _write_json(os.path.join(output_dir, "comparison.json"), comparison_artifact)
+        store.save_candidates(
+            run_id, unique_candidates(reranked, candidates),
+            comparison_artifact["baseline"], comparison_artifact["reranked"],
         )
 
-        if not moments:
-            print("\nNo clippable moments found. Nothing to cut. Aborting.")
-            return {'output_dir': output_dir, 'moments': [], 'clips': []}
+        progress.set_moments(selected)
+        print("\n" + "=" * 60)
+        print(f"STEP 3/3: Cutting {len(selected)} unique preview(s) at: "
+              f"{', '.join(moment['time'] for moment in selected)}")
+        print("=" * 60)
+        clips = create_clips(
+            url, selected, max_duration, output_dir=output_dir,
+            re_encode=re_encode, use_asr=use_asr, asr_model=asr_model,
+            language=language, subtitles=subtitles, burn_subs=burn_subs,
+            auto_title=auto_title, vertical_mode=vertical_mode,
+            subtitle_style=subtitle_style, neutral_filenames=comparison is not None,
+        ) or []
 
         print("\n" + "=" * 60)
-        print(f"STEP 2/2: Cutting {len(moments)} clips at: "
-              f"{', '.join(m['time'] for m in moments)}")
+        print(f"DONE! {len(clips)} unique clips are ready in:\n  {output_dir}")
         print("=" * 60)
-        clips = create_clips(url, moments, max_duration, output_dir=output_dir,
-                             re_encode=re_encode, use_asr=use_asr, asr_model=asr_model,
-                             language=language, subtitles=subtitles, burn_subs=burn_subs,
-                             auto_title=auto_title, vertical_mode=vertical_mode,
-                             subtitle_style=subtitle_style) or []
-
-        print("\n" + "=" * 60)
-        print(f"DONE! {len(clips)} clips are ready in:")
-        print(f"  {output_dir}")
-        print("=" * 60)
-
         progress.finish()
-        return {'output_dir': output_dir, 'moments': moments, 'clips': clips}
+        store.finish_run(run_id, status)
+        return {
+            "output_dir": output_dir,
+            "moments": selected,
+            "candidates": candidates,
+            "baseline": baseline,
+            "reranked": reranked_top,
+            "reranked_all": reranked,
+            "clips": clips,
+            "comparison": comparison,
+            "status": status,
+            "degradation_reason": provider.degradation_reason,
+            "run_id": run_id,
+        }
+    except Exception:
+        store.finish_run(run_id, "error")
+        raise
     finally:
         release_run_lock(lock_path)
