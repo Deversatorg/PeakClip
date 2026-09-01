@@ -171,6 +171,7 @@ Clips and the engagement graph land in `output/`, either way.
 | `--candidates` | 20 | Number of chat candidates passed to the reranker |
 | `--reranker` | off | `off`, deterministic `heuristic`, or local `ollama` |
 | `--compare` | off | Create the blind baseline/reranked A/B bundle |
+| `--signal-mode` | auto | Context model/signals: `auto`, `early`, or `mature` |
 | `--refinement-regions` | 15 | Number of regions re-sampled at fine resolution |
 | `--max-duration` | 45 | Max clip length (seconds) |
 | `--ignore-start` | 300 | Skip the first N seconds of the stream |
@@ -306,7 +307,7 @@ ollama pull qwen3-embedding:0.6b
 The default local endpoint is `http://127.0.0.1:11434`; override it with
 `OLLAMA_URL`. Model files remain in Ollama's own local storage and never enter Git.
 
-## Training dataset export and future ML
+## Context dataset and local ML
 
 Dedicated training-page labels and legacy blind A/B labels use the same export.
 Approve/reject/skip, boundary deltas and notes are stored together with VOD/run
@@ -316,20 +317,30 @@ IDs, algorithm version, run parameters and the full feature payload. Export:
 python export_training.py --output cache/training_feedback.csv
 ```
 
-The exporter does not train a model. The gate remains 500 labeled candidates
-across at least 20 VODs; the first model should be a VOD-grouped LightGBM ranker
-evaluated with NDCG@5, Recall@5, MRR and a held-out blind A/B.
+Before retraining, enrich the existing previews. This reuses local MP4 files and
+does not download their VOD windows again:
+
+```bash
+python -m pip install -r requirements-asr.txt  # optional but recommended
+python enrich_dataset.py
+```
+
+Without faster-whisper the command still stores acoustic features and marks ASR
+as unavailable. Twitch failures preserve the previous snapshot and never turn
+missing data into a reject label.
 
 An explicitly experimental run is available before that production gate:
 
 ```bash
 python -m pip install -r requirements-ml.txt
-python train_ranker.py --experimental
+python train_ranker.py --experimental --feature-set all --signal-mode both
 ```
 
-It freezes `dataset.csv`, excludes `skip` and legacy comparison labels by
-default, and performs leave-one-VOD-out evaluation: a prediction for a VOD is
-always made by a model that never saw labels from that VOD. Human notes,
+The suite evaluates chat-only, chat+Twitch, chat+media and combined variants.
+It freezes `dataset.csv`, excludes `skip`, weak labels and legacy comparison
+labels by default, and performs leave-one-VOD-out evaluation: a prediction for
+a VOD is always made by a model whose LightGBM and TF-IDF/SVD preprocessors
+never saw that VOD. Human notes,
 verdicts and boundary corrections are audit/target data and are not model
 features. The run writes the following local, Git-ignored artifacts under
 `cache/ml/experiments/<experiment-id>/`:
@@ -338,21 +349,26 @@ features. The run writes the following local, Git-ignored artifacts under
 dataset.csv          exact training snapshot
 oof_predictions.csv baseline/heuristic/out-of-fold ML ranks
 model.txt            final experimental model fitted on the full snapshot
+preprocessor.joblib  numeric and local TF-IDF/SVD transformation
+feature_schema.json  exact ordered model feature contract
 report.json          parameters, package versions, folds and exact metrics
 report.md            readable experiment summary
 ```
 
-The successful run also updates `cache/ml/model_registry.json`. It records the
-active experiment, exact dataset hash, model path and every VOD ID used for
-training. A repeated `(vod_id, candidate_id)` keeps only its newest answer when
+The successful suite updates `cache/ml/model_registry.json` with separate
+`early` and `mature` entries. It records the active experiment, exact dataset
+hash, bundle paths, training VOD IDs and locked evaluation VOD IDs. A repeated
+`(vod_id, candidate_id)` keeps only its newest manual answer when
 the next snapshot is loaded, so reviewing the same deterministic candidate
 again does not give it double weight.
 
-Without `--experimental`, training refuses to start before the normal
-500-label/20-VOD volume gate. Even after that gate, saving a model does not make
-it production-ready: integration requires a held-out NDCG@5 gain and blind A/B.
+Without `--experimental`, training keeps the conservative 500-label/20-VOD
+volume gate. Context activation additionally requires gains over both baseline
+and chat-only ML in NDCG@5 and Precision@5, wins/ties on at least 6 of 9 VODs,
+and no per-VOD NDCG@5 regression worse than 0.20. Baseline stays default if the
+gate fails.
 
-The first frozen Booster experiment used 115 binary labels from 9 VODs (47
+The first frozen **chat-only** Booster experiment used 115 binary labels from 9 VODs (47
 approve, 68 reject; 20 skips excluded). Macro leave-one-VOD-out NDCG@5 was
 `0.530` for baseline, `0.580` for heuristic and `0.508` for LightGBM. Therefore
 the model remains disconnected from the live pipeline; this result is evidence
@@ -374,6 +390,10 @@ The union contains at most 20 unique clips, and an overlap is downloaded only
 once. This is a reranker comparison: the ML model does not scan the full stream
 instead of the chat detector.
 
+Select `auto`, `early` or `mature`. Auto uses mature only after six hours when a
+fresh complete Twitch snapshot exists. Candidate cards show Twitch completeness,
+independent curators and ASR/acoustic availability.
+
 The page checks the registry before and after a run. If the VOD was used to fit
 the active model, it displays a prominent warning: the result is useful as a
 demo but is not an honest generalization test. Use a new VOD for that.
@@ -394,6 +414,7 @@ python tests/test_detection.py
 python tests/test_subtitles.py
 python tests/test_vertical.py
 python tests/test_context_reranker.py
+python -m unittest tests.test_context_ml
 docker compose config
 docker compose --profile semantic config
 ```

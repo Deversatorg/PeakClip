@@ -5,13 +5,15 @@
 > Peakclip finds the best, funniest, and most viral moments in long video streams (Twitch VODs) by analyzing **real audience engagement signals** (chat spikes, unique chatters velocity, reaction keywords) and cuts them cleanly with **speech and silence boundary alignment**.
 
 > [!NOTE]
-> В проекте реализован каркас контекстного реранкера: 20 chat-кандидатов,
-> локальные transcript/acoustic/lore features, режимы off/heuristic/Ollama,
+> В проекте реализован контекстный ML-контур: chat-кандидаты,
+> публичные Twitch Clips, локальные transcript/acoustic features, отдельные
+> early/mature LightGBM bundles и режимы off/heuristic/Ollama,
 > слепой A/B и сбор ручной разметки. Разметка вынесена на отдельную страницу
 > `/training`: 10–15 крупных 720p-превью с каждого VOD и оценка каждого момента;
 > на главной странице оценок больше нет. Добавлен воспроизводимый локальный
-> LightGBM-эксперимент с проверкой на целиком отложенных VOD; первая модель пока
-> не превзошла heuristic и в рабочий pipeline не включена. Точный статус,
+> LightGBM-эксперимент с проверкой на целиком отложенных VOD. Первая chat-only
+> модель пока не превзошла heuristic; новая context-модель включается только
+> после формального gate. Точный статус,
 > результаты и описание алгоритма,
 > ограничения проверки без Ollama и план пилота собраны в
 > [docs/contextual-reranker.md](docs/contextual-reranker.md).
@@ -25,6 +27,7 @@
 - 💬 **Subtitles & Auto-Titles:** Automatically creates synchronized `.srt` subtitles and can burn them directly into clips (`--burn-subs`) for TikTok, YouTube Shorts, and Reels.
 - 🌐 **Multiple Run Modes:** Modern Web UI (FastAPI), Dockerized container, or double-click CLI (`Peakclip.bat`).
 - 🧪 **Dedicated Dataset Workspace:** Queue 1–10 Twitch VODs, review cached 720p previews, and save approve/reject/skip labels locally.
+- 🧠 **Free Local Context Signals:** Reuses preview audio for acoustic/Whisper features and public Twitch Clips for early/mature ranking; no cloud LLM is required.
 - ⚡ **Full-Stream Adaptive Sampling:** Overcomes Twitch pagination limits by sampling across the entire VOD timeline, enabling fast processing of multi-hour streams with caching.
 
 ---
@@ -44,6 +47,7 @@ Peakclip/
 │   ├── requirements.txt    # Python dependencies
 │   ├── requirements-ml.txt # Isolated experimental training dependencies
 │   ├── train_ranker.py     # Grouped LightGBM experiment (not production)
+│   ├── enrich_dataset.py   # Resumable ASR/acoustic/Twitch backfill
 │   │
 │   ├── src/                # Core pipeline modules
 │   │   ├── analyzer.py     # Twitch chat analysis & peak engagement detection
@@ -53,6 +57,8 @@ Peakclip/
 │   │   ├── training.py     # Top-10..15 selection and cached 720p previews
 │   │   ├── storage.py      # SQLite labels and reproducible dataset export
 │   │   ├── ml_training.py  # Dataset snapshot, LOOV evaluation and report
+│   │   ├── ml_features.py  # Versioned numeric + fold-local TF-IDF/SVD features
+│   │   ├── twitch_clips.py # Public paginated Twitch Clips snapshots
 │   │   ├── config.py       # Paths, binary resolution, and presets
 │   │   └── utils.py        # Helpers, sanitized folder naming, run locking
 │   │
@@ -118,6 +124,10 @@ python run.py "https://www.twitch.tv/videos/VOD_ID" --burn-subs
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--top` | `5` | Number of highlight clips to generate |
+| `--candidates` | `20` | Number of chat candidates passed to the reranker |
+| `--reranker` | `off` | `off`, deterministic `heuristic`, or local `ollama` |
+| `--compare` | `off` | Build a baseline/reranked comparison bundle |
+| `--signal-mode` | `auto` | Context mode: `auto`, `early`, or `mature` |
 | `--max-duration` | `45` | Maximum clip duration (in seconds) |
 | `--ignore-start` | `300` | Skip first $N$ seconds of the stream (ignores start-of-stream noise) |
 | `--delay-compensation` | `15` | Offset in seconds to compensate for audience reaction delay |
