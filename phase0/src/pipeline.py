@@ -53,7 +53,8 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                  subtitle_style=None, reranker="off", candidate_count=20,
                  comparison_mode=False, refinement_count=15, job_id=None,
                  ollama_url=None, ollama_model=DEFAULT_MODEL,
-                 embedding_model=DEFAULT_EMBEDDING_MODEL):
+                 embedding_model=DEFAULT_EMBEDDING_MODEL,
+                 signal_mode="auto"):
     """Run one local VOD job with optional heuristic/Ollama reranking."""
     missing = missing_tools()
     if missing:
@@ -64,6 +65,8 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
         )
     if top < 1 or candidate_count < top:
         raise ValueError("candidate_count must be greater than or equal to output_count")
+    if signal_mode not in {"auto", "early", "mature"}:
+        raise ValueError("signal_mode must be auto, early, or mature")
 
     print("=" * 60)
     print("Resolving stream title...")
@@ -82,6 +85,7 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
         "comparison_mode": comparison_mode, "ignore_start": ignore_start,
         "ignore_end": ignore_end, "delay_compensation": delay_compensation,
         "reaction_weight": reaction_weight,
+        "signal_mode": signal_mode,
     }
     lock_path = acquire_run_lock(output_dir)
     try:

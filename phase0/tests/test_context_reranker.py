@@ -524,6 +524,9 @@ class ModelComparisonTests(unittest.TestCase):
                     output_count=5,
                     candidate_count=20,
                     model=FakeModel(),
+                    store=PeakclipStore(os.path.join(tmp, "comparison.sqlite3")),
+                    collect_twitch=False,
+                    enrich_media=False,
                 )
 
         self.assertTrue(result["seen_in_training"])
@@ -614,6 +617,7 @@ class TrainingCollectionTests(unittest.TestCase):
             with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
                 result = training.prepare_training_vod(
                     "https://twitch.tv/videos/123", preview_count=12, store=store,
+                    collect_twitch=False, enrich_media=False,
                 )
             self.assertEqual(result["status"], "partial")
             self.assertEqual(len(result["candidates"]), 10)

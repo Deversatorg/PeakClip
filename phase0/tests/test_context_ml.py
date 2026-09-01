@@ -23,12 +23,14 @@ import ml_training
 from ml_features import ContextPreprocessor, feature_names
 from ml_inference import LocalCandidateRanker
 from weak_supervision import derive_twitch_weak_labels
+import model_comparison
 
 
 def candidate(index, **overrides):
     value = {
         "candidate_id": f"candidate-{index}", "vod_id": "123",
         "event_seconds": 60 + index, "clip_start": 50 + index,
+        "time": f"0:01:{index:02d}",
         "clip_end": 90 + index, "raw_score": 10 + index,
         "z_score": 2.0, "rank_score": 5.0, "rank_percentile": 0.8,
         "coverage": 0.7, "local_baseline": 2.0, "unique_chatters": 8,
@@ -312,6 +314,95 @@ class ContextModelTests(unittest.TestCase):
         self.assertEqual(ranked[0]["model_signal_mode"], "mature")
         self.assertTrue(ranker.has_seen("123"))
         self.assertTrue(ranker.is_evaluation_vod("999"))
+
+
+class ContextIntegrationTests(unittest.TestCase):
+    def test_comparison_uses_effective_twitch_mode_and_persists_features(self):
+        now = datetime.now(timezone.utc)
+        snapshot = {
+            "status": "ok", "complete": True,
+            "vod_created_at": (now - timedelta(hours=8)).isoformat(),
+            "fetched_at": now.isoformat(),
+            "clips": [{
+                "id": "clip-1", "video_offset_seconds": 50,
+                "duration_seconds": 30, "view_count": 100, "curator": "viewer",
+            }],
+        }
+
+        class Collector:
+            @staticmethod
+            def get(_vod_id, use_cache=True):
+                return snapshot
+
+        class Model:
+            def __init__(self):
+                self.selected = None
+
+            @staticmethod
+            def status(*_args):
+                return {"available": True, "experiment_id": "context"}
+
+            @staticmethod
+            def has_seen(_vod_id):
+                return False
+
+            @staticmethod
+            def is_evaluation_vod(_vod_id):
+                return True
+
+            def select_mode(self, mode, candidates=None):
+                self.selected = mode
+
+            @staticmethod
+            def rerank(items):
+                result = []
+                for rank, item in enumerate(items, 1):
+                    copy = dict(item)
+                    copy.update(ml_rank=rank, ml_score=float(100 - rank))
+                    result.append(copy)
+                return result
+
+        model = Model()
+        items = [candidate(index) for index in range(10)]
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PeakclipStore(os.path.join(tmp, "db.sqlite3"))
+            patches = (
+                mock.patch.object(model_comparison, "missing_tools", return_value=[]),
+                mock.patch.object(model_comparison, "comparison_output_dir", return_value=tmp),
+                mock.patch.object(model_comparison, "get_vod_info", return_value=("Test", 1000)),
+                mock.patch.object(model_comparison, "analyze_twitch_vod", return_value=items),
+                mock.patch.object(model_comparison, "create_training_previews", side_effect=lambda _u, values, _o, max_duration: [{"candidate_id": value["candidate_id"], "clip": f"{value['candidate_id']}.mp4", "event_time": value["time"], "duration_s": 30} for value in values]),
+                mock.patch.object(model_comparison, "acquire_run_lock", return_value="lock"),
+                mock.patch.object(model_comparison, "release_run_lock"),
+            )
+            with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
+                result = model_comparison.prepare_model_comparison(
+                    "https://twitch.tv/videos/123", output_count=3,
+                    candidate_count=10, model=model, store=store,
+                    clip_collector=Collector(), enrich_media=False,
+                    signal_mode="auto",
+                )
+            with store.connect() as db:
+                payload = json.loads(db.execute(
+                    "SELECT features_json FROM candidates LIMIT 1"
+                ).fetchone()[0])
+        self.assertEqual(model.selected, "mature")
+        self.assertEqual(result["context"]["twitch"]["effective_mode"], "mature")
+        self.assertTrue(result["evaluation_vod"])
+        self.assertIn("twitch", payload)
+        self.assertLessEqual(len(result["key_disagreement_ids"]), 6)
+
+    def test_context_controls_are_visible_without_main_page_ratings(self):
+        with open(os.path.join(ROOT, "web", "comparison.html"), encoding="utf-8") as handle:
+            comparison_page = handle.read()
+        with open(os.path.join(ROOT, "web", "training.html"), encoding="utf-8") as handle:
+            training_page = handle.read()
+        with open(os.path.join(ROOT, "web", "index.html"), encoding="utf-8") as handle:
+            main_page = handle.read()
+        self.assertIn('id="signalMode"', comparison_page)
+        self.assertIn('id="contextAvailability"', comparison_page)
+        self.assertIn('id="signalMode"', training_page)
+        self.assertNotIn('value="approve"', main_page)
 
 
 if __name__ == "__main__":

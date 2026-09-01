@@ -20,6 +20,10 @@ def main():
                         help="Candidate reranker; off preserves baseline ordering")
     parser.add_argument("--compare", action="store_true",
                         help="Create a blind baseline-vs-reranked A/B bundle")
+    parser.add_argument(
+        "--signal-mode", choices=["auto", "early", "mature"], default="auto",
+        help="Context horizon for registered ML models and artifacts",
+    )
     parser.add_argument("--refinement-regions", type=int, default=15,
                         help="How many chat regions to resample at fine resolution")
     parser.add_argument("--ignore-start", type=int, default=300, help="Seconds to ignore at the start")
@@ -92,6 +96,7 @@ def main():
             fine_stride=args.fine_stride,
             vertical_mode=args.vertical,
             subtitle_style=args.subtitle_style,
+            signal_mode=args.signal_mode,
         )
     except RuntimeError as e:
         print(f"\n{e}")

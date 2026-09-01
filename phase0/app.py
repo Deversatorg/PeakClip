@@ -70,6 +70,7 @@ class JobRequest(BaseModel):
     refine: bool = True
     vertical: Literal["off", "blur", "crop", "auto"] = "off"
     subtitle_style: Literal["tiktok_classic", "minimal_pop", "neon_drop"] = "tiktok_classic"
+    signal_mode: Literal["auto", "early", "mature"] = "auto"
 
 
 class CandidateFeedback(BaseModel):
@@ -92,6 +93,7 @@ class TrainingJobRequest(BaseModel):
     ignore_start: int = Field(300, ge=0, le=7200)
     ignore_end: int = Field(0, ge=0, le=7200)
     refine: bool = True
+    signal_mode: Literal["auto", "early", "mature"] = "auto"
 
 
 class TrainingLabelsRequest(BaseModel):
@@ -106,6 +108,7 @@ class ModelComparisonRequest(BaseModel):
     ignore_start: int = Field(300, ge=0, le=7200)
     ignore_end: int = Field(0, ge=0, le=7200)
     refine: bool = True
+    signal_mode: Literal["auto", "early", "mature"] = "auto"
 
 
 class _LogCapture(io.TextIOBase):
@@ -147,6 +150,7 @@ def _run_job(req: JobRequest):
                 refine=req.refine,
                 vertical_mode=req.vertical,
                 subtitle_style=req.subtitle_style,
+                signal_mode=req.signal_mode,
             )
         vod_folder = os.path.basename(result["output_dir"])
         for clip in result["clips"]:
@@ -197,6 +201,7 @@ def _training_public_vod(result):
         "candidates": candidates,
         "labels": labels,
         "labels_submitted": bool(labels),
+        "context": result.get("context", {}),
     }
 
 
@@ -218,6 +223,7 @@ def _run_training_batch(req: TrainingJobRequest):
                         refine=req.refine,
                         store=_store,
                         job_id=_training_job["id"],
+                        signal_mode=req.signal_mode,
                     )
                     _training_job["vods"].append(_training_public_vod(result))
                 except Exception as exc:
@@ -252,6 +258,8 @@ def _comparison_public_result(result):
         "raw_score", "z_score", "rank_score", "rank_percentile", "coverage",
         "unique_chatters", "reaction_users", "reaction_share", "baseline_rank",
         "ml_rank", "ml_score",
+        "signal_mode", "media_status", "twitch", "model_signal_mode",
+        "model_feature_set", "suggested_bounds",
     )
 
     def public_group(items):
@@ -271,9 +279,12 @@ def _comparison_public_result(result):
         "status": result["status"],
         "model": result["model"],
         "seen_in_training": result["seen_in_training"],
+        "evaluation_vod": result.get("evaluation_vod", False),
+        "context": result.get("context", {}),
         "output_count": result["output_count"],
         "candidate_count": result["candidate_count"],
         "overlap_ids": result["overlap_ids"],
+        "key_disagreement_ids": result.get("key_disagreement_ids", []),
         "unique_preview_count": result["unique_preview_count"],
         "baseline": public_group(result["baseline"]),
         "model_top": public_group(result["model_top"]),
@@ -292,6 +303,7 @@ def _run_model_comparison(req: ModelComparisonRequest):
                 ignore_start=req.ignore_start,
                 ignore_end=req.ignore_end,
                 refine=req.refine,
+                signal_mode=req.signal_mode,
             )
         _model_comparison_job["result"] = _comparison_public_result(result)
         _model_comparison_job["status"] = "done"
@@ -326,8 +338,16 @@ def health():
     # subtitles" and get a clip with nothing on it.
     missing = missing_tools()
     ollama = OllamaClient().health()
-    return {"ok": not missing, "missing_tools": missing, "asr": speech.is_available(),
-            "reranker": ollama}
+    model = LocalCandidateRanker().status()
+    return {
+        "ok": not missing, "missing_tools": missing, "asr": speech.is_available(),
+        "reranker": ollama,
+        "context": {
+            "asr_available": speech.is_available(),
+            "twitch_clips": "public_graphql",
+            "model_modes": model.get("modes", {}),
+        },
+    }
 
 
 @app.post("/api/jobs")

@@ -15,12 +15,15 @@ import uuid
 
 import progress
 from analyzer import analyze_twitch_vod
+from candidate_media import CandidateMediaCache
 from config import FFMPEG, OUTPUT_DIR, YT_DLP, missing_tools
 from cutter import format_time_int
 from storage import PeakclipStore
+from twitch_clips import TwitchClipCollector, annotate_candidates
 from utils import acquire_run_lock, extract_vod_id, get_vod_info, release_run_lock
+from weak_supervision import persist_twitch_weak_labels
 
-TRAINING_ALGORITHM_VERSION = "training-baseline-v1"
+TRAINING_ALGORITHM_VERSION = "training-context-v2"
 PREVIEW_HEIGHT = 720
 
 
@@ -32,6 +35,11 @@ def training_output_dir(vod_id):
 
 def preview_bounds(candidate, max_duration=40):
     """Readable rough bounds around the chat event, in absolute VOD seconds."""
+    suggested = candidate.get("suggested_bounds") or {}
+    if suggested.get("start") is not None and suggested.get("end") is not None:
+        start, end = float(suggested["start"]), float(suggested["end"])
+        if 5 <= end - start <= max_duration:
+            return round(start, 3), round(end, 3)
     event = float(candidate.get("event_seconds", 0))
     start = candidate.get("clip_start")
     end = candidate.get("clip_end")
@@ -109,7 +117,9 @@ def create_training_previews(url, candidates, output_dir, max_duration=40, runne
 def prepare_training_vod(url, preview_count=12, max_duration=40,
                          ignore_start=300, ignore_end=0, reaction_weight=4,
                          delay_compensation=15, use_cache=True, workers=5,
-                         refine=True, fine_stride=5, store=None, job_id=None):
+                         refine=True, fine_stride=5, store=None, job_id=None,
+                         signal_mode="auto", collect_twitch=True, enrich_media=True,
+                         asr_model="base", language=None, clip_collector=None):
     """Analyze one VOD and return 10-15 baseline-selected review previews."""
     missing = missing_tools()
     if missing:
@@ -131,6 +141,9 @@ def prepare_training_vod(url, preview_count=12, max_duration=40,
         "reaction_weight": reaction_weight,
         "delay_compensation": delay_compensation,
         "refine": refine,
+        "signal_mode": signal_mode,
+        "collect_twitch": bool(collect_twitch),
+        "enrich_media": bool(enrich_media),
     }
 
     lock_path = acquire_run_lock(output_dir)
@@ -154,6 +167,10 @@ def prepare_training_vod(url, preview_count=12, max_duration=40,
         ) or []
         for rank, candidate in enumerate(candidates, 1):
             candidate["training_selection_rank"] = rank
+            start, end = preview_bounds(candidate, max_duration=max_duration)
+            candidate["analysis_window"] = {
+                "start": start, "end": end, "version": "training-preview-v1",
+            }
 
         if not candidates:
             store.finish_run(run_id, "empty")
@@ -163,6 +180,18 @@ def prepare_training_vod(url, preview_count=12, max_duration=40,
                 "output_dir": output_dir, "candidates": [], "clips": [], "status": "empty",
             }
 
+        twitch_status = {
+            "requested_mode": signal_mode, "effective_mode": "early",
+            "status": "disabled", "complete": False,
+        }
+        if collect_twitch:
+            print("Collecting public Twitch Clips context...")
+            clip_collector = clip_collector or TwitchClipCollector()
+            snapshot = clip_collector.get(vod_id, use_cache=use_cache)
+            candidates, twitch_status = annotate_candidates(
+                candidates, snapshot, signal_mode=signal_mode,
+            )
+
         print(f"Creating {len(candidates)} cached 720p training previews...")
         clips = create_training_previews(
             url, candidates, output_dir, max_duration=max_duration,
@@ -171,20 +200,57 @@ def prepare_training_vod(url, preview_count=12, max_duration=40,
         visible_candidates = [
             candidate for candidate in candidates if candidate["candidate_id"] in visible_ids
         ]
+        if enrich_media and visible_candidates:
+            print("Extracting acoustic and local transcript features from cached previews...")
+            clip_lookup = {clip["candidate_id"]: clip for clip in clips}
+            media_paths = {
+                candidate["candidate_id"]: os.path.join(
+                    output_dir, clip_lookup[candidate["candidate_id"]]["clip"],
+                )
+                for candidate in visible_candidates
+            }
+            media = CandidateMediaCache(
+                url, vod_id, model_size=asr_model, language=language,
+            )
+            visible_candidates = media.enrich_all(
+                visible_candidates, media_paths=media_paths, max_duration=max_duration,
+            )
         store.save_candidates(
             run_id, visible_candidates,
             [candidate["candidate_id"] for candidate in visible_candidates], [],
         )
+        roles = {row["vod_id"]: row["role"] for row in store.vod_roles()}
+        if vod_id not in roles:
+            store.mark_vod_role(vod_id, "training", "manual training-page VOD")
+        weak_labels = []
+        if twitch_status.get("effective_mode") == "mature" and roles.get(vod_id) not in {
+            "evaluation", "excluded",
+        }:
+            try:
+                from ml_inference import LocalCandidateRanker
+                model_status = LocalCandidateRanker(signal_mode="mature").status("mature")
+                if model_status.get("deployment_eligible"):
+                    weak_labels = persist_twitch_weak_labels(
+                        store, vod_id, visible_candidates, "mature",
+                    )
+            except Exception as exc:
+                print(f"Weak labels skipped: {exc}")
         status = "ok" if len(clips) == len(candidates) else "partial"
         store.finish_run(run_id, status)
         progress.finish()
         manifest = {
-            "schema_version": 1,
+            "schema_version": 2,
             "run_id": run_id,
             "vod_id": vod_id,
             "title": title,
             "algorithm_version": TRAINING_ALGORITHM_VERSION,
             "preview_count": len(clips),
+            "context": {
+                "twitch": twitch_status,
+                "media_enabled": bool(enrich_media),
+                "asr_model": asr_model if enrich_media else None,
+                "weak_label_count": len(weak_labels),
+            },
             "candidates": visible_candidates,
             "clips": clips,
         }
@@ -194,6 +260,7 @@ def prepare_training_vod(url, preview_count=12, max_duration=40,
             "run_id": run_id, "vod_id": vod_id, "title": title,
             "output_dir": output_dir, "candidates": visible_candidates, "clips": clips,
             "status": status,
+            "context": manifest["context"],
         }
     except Exception:
         store.finish_run(run_id, "error")
