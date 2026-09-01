@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 
 from config import CACHE_DIR
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def utc_now():
@@ -148,11 +148,35 @@ class PeakclipStore:
                     FOREIGN KEY(run_id, candidate_id)
                         REFERENCES candidates(run_id, candidate_id) ON DELETE CASCADE
                 );
+                CREATE TABLE IF NOT EXISTS dataset_vods (
+                    vod_id TEXT PRIMARY KEY,
+                    role TEXT NOT NULL,
+                    note TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS weak_labels (
+                    vod_id TEXT NOT NULL,
+                    candidate_id TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    signal_mode TEXT NOT NULL,
+                    label INTEGER NOT NULL,
+                    weight REAL NOT NULL,
+                    evidence_json TEXT NOT NULL,
+                    feature_version TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY(vod_id, candidate_id, source, feature_version)
+                );
                 CREATE INDEX IF NOT EXISTS idx_lore_posts_source ON lore_posts(source_id, message_id);
                 CREATE INDEX IF NOT EXISTS idx_lore_facts_expiry ON lore_facts(expires_at, pinned);
                 CREATE INDEX IF NOT EXISTS idx_feedback_comparison ON feedback(comparison_id);
                 CREATE INDEX IF NOT EXISTS idx_training_labels_verdict
                     ON training_labels(verdict, run_id);
+                CREATE INDEX IF NOT EXISTS idx_dataset_vods_role
+                    ON dataset_vods(role, vod_id);
+                CREATE INDEX IF NOT EXISTS idx_weak_labels_source
+                    ON weak_labels(source, signal_mode, vod_id);
                 """
             )
             db.execute(
@@ -194,6 +218,91 @@ class PeakclipStore:
                      json.dumps(candidate, ensure_ascii=False),
                      json.dumps(scores, ensure_ascii=False)),
                 )
+
+    def update_candidate_features(self, run_id, candidate_id, patch):
+        """Merge a reproducible enrichment patch into one stored candidate."""
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT features_json FROM candidates WHERE run_id=? AND candidate_id=?",
+                (run_id, candidate_id),
+            ).fetchone()
+            if not row:
+                raise KeyError((run_id, candidate_id))
+            features = json.loads(row["features_json"] or "{}")
+            features.update(patch)
+            db.execute(
+                "UPDATE candidates SET features_json=? WHERE run_id=? AND candidate_id=?",
+                (json.dumps(features, ensure_ascii=False), run_id, candidate_id),
+            )
+        return features
+
+    def mark_vod_role(self, vod_id, role, note=""):
+        if role not in {"training", "evaluation", "excluded"}:
+            raise ValueError("role must be training, evaluation, or excluded")
+        now = utc_now()
+        with self.connect() as db:
+            db.execute(
+                """INSERT INTO dataset_vods(vod_id, role, note, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(vod_id) DO UPDATE SET
+                     role=excluded.role, note=excluded.note, updated_at=excluded.updated_at""",
+                (str(vod_id), role, str(note)[:2000], now, now),
+            )
+
+    def vod_roles(self):
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT vod_id, role, note, updated_at FROM dataset_vods ORDER BY vod_id"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def save_weak_labels(self, vod_id, labels, source="twitch_clips",
+                         feature_version="twitch-clips-v1"):
+        """Upsert low-weight automatic labels without touching manual truth."""
+        now = utc_now()
+        with self.connect() as db:
+            for item in labels:
+                label = int(item["label"])
+                weight = float(item.get("weight", 0.2))
+                signal_mode = str(item.get("signal_mode", "mature"))
+                if label not in {0, 1}:
+                    raise ValueError("weak label must be 0 or 1")
+                if not (0 < weight <= 1):
+                    raise ValueError("weak label weight must be within (0, 1]")
+                if signal_mode not in {"early", "mature"}:
+                    raise ValueError("weak label signal_mode must be early or mature")
+                db.execute(
+                    """INSERT INTO weak_labels
+                       (vod_id, candidate_id, source, signal_mode, label, weight,
+                        evidence_json, feature_version, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(vod_id, candidate_id, source, feature_version)
+                       DO UPDATE SET signal_mode=excluded.signal_mode,
+                         label=excluded.label, weight=excluded.weight,
+                         evidence_json=excluded.evidence_json,
+                         updated_at=excluded.updated_at""",
+                    (str(vod_id), str(item["candidate_id"]), source, signal_mode,
+                     label, weight,
+                     json.dumps(item.get("evidence", {}), ensure_ascii=False),
+                     feature_version, now, now),
+                )
+        return len(labels)
+
+    def weak_labels(self, signal_mode=None):
+        query = "SELECT * FROM weak_labels"
+        params = ()
+        if signal_mode:
+            query += " WHERE signal_mode=?"
+            params = (signal_mode,)
+        query += " ORDER BY vod_id, candidate_id"
+        with self.connect() as db:
+            rows = db.execute(query, params).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["evidence"] = json.loads(item.pop("evidence_json") or "{}")
+            result.append(item)
+        return result
 
     def save_lore_hits(self, run_id, candidate_id, hits):
         with self.connect() as db:
@@ -383,13 +492,20 @@ class PeakclipStore:
         fields = [
             "run_id", "vod_id", "algorithm_version", "model", "prompt_version",
             "run_params_json", "candidate_id", "baseline_rank", "rerank_rank",
-            "verdict", "label", "label_source", "start_delta", "end_delta",
-            "overall_choice", "note",
+            "verdict", "label", "label_source", "sample_weight", "signal_mode",
+            "evidence_json", "start_delta", "end_delta", "overall_choice", "note",
             "raw_score", "z_score", "rank_score", "rank_percentile", "coverage",
             "local_baseline", "unique_chatters", "reaction_users", "reaction_share",
             *acoustic_fields, "lore_hit_count", "lore_top_score", *editorial_fields,
             "final_score", "editorial_score", "acoustic_score", "clip_start", "clip_end",
-            "duration", "moment_type", "features_json", "scores_json",
+            "duration", "moment_type", "transcript_text", "media_status",
+            "twitch_clip_count", "twitch_distinct_curators",
+            "twitch_views_sum_log", "twitch_views_max_log", "twitch_overlap_score",
+            "twitch_best_distance", "twitch_clip_count_percentile",
+            "twitch_distinct_curators_percentile", "twitch_views_sum_percentile",
+            "twitch_views_max_percentile", "twitch_overlap_percentile",
+            "twitch_collection_complete", "twitch_views_used",
+            "features_json", "scores_json",
         ]
         with open(path, "w", encoding="utf-8-sig", newline="") as handle:
             writer = csv.DictWriter(handle, fieldnames=fields)
@@ -409,6 +525,9 @@ class PeakclipStore:
                 output["label"] = 1 if row["verdict"] == "approve" else (
                     0 if row["verdict"] == "reject" else ""
                 )
+                output["sample_weight"] = 1.0
+                output["signal_mode"] = features.get("signal_mode", "")
+                output["evidence_json"] = ""
                 for key in ("raw_score", "z_score", "rank_score", "rank_percentile",
                             "coverage", "local_baseline", "unique_chatters",
                             "reaction_users", "reaction_share", "clip_start", "clip_end"):
@@ -429,8 +548,98 @@ class PeakclipStore:
                 output["moment_type"] = editorial.get("moment_type", "")
                 for key in ("final_score", "editorial_score", "acoustic_score"):
                     output[key] = scores.get(key)
+                output["transcript_text"] = features.get("transcript_text", "")
+                output["media_status"] = features.get("media_status", "")
+                twitch = features.get("twitch", {})
+                for output_key, source_key in (
+                    ("twitch_clip_count", "clip_count"),
+                    ("twitch_distinct_curators", "distinct_curators"),
+                    ("twitch_views_sum_log", "views_sum_log"),
+                    ("twitch_views_max_log", "views_max_log"),
+                    ("twitch_overlap_score", "overlap_score"),
+                    ("twitch_best_distance", "best_distance"),
+                    ("twitch_clip_count_percentile", "clip_count_percentile"),
+                    ("twitch_distinct_curators_percentile", "distinct_curators_percentile"),
+                    ("twitch_views_sum_percentile", "views_sum_percentile"),
+                    ("twitch_views_max_percentile", "views_max_percentile"),
+                    ("twitch_overlap_percentile", "overlap_percentile"),
+                    ("twitch_collection_complete", "collection_complete"),
+                    ("twitch_views_used", "views_used"),
+                ):
+                    output[output_key] = twitch.get(source_key)
                 writer.writerow(output)
-        return len(rows)
+
+            # Weak labels are deliberately exported after manual rows and keep
+            # their lower sample weight.  The latest stored occurrence of the
+            # deterministic candidate supplies the feature snapshot.
+            with self.connect() as db:
+                weak_rows = db.execute(
+                    """SELECT w.*, r.run_id, r.algorithm_version, r.model,
+                              r.prompt_version, r.params_json,
+                              c.baseline_rank, c.rerank_rank,
+                              c.features_json, c.scores_json
+                       FROM weak_labels w
+                       JOIN candidate_runs r ON r.rowid=(
+                         SELECT r2.rowid FROM candidate_runs r2
+                         JOIN candidates c2 ON c2.run_id=r2.run_id
+                         WHERE r2.vod_id=w.vod_id AND c2.candidate_id=w.candidate_id
+                         ORDER BY r2.started_at DESC, r2.rowid DESC LIMIT 1
+                       )
+                       JOIN candidates c ON c.run_id=r.run_id
+                         AND c.candidate_id=w.candidate_id
+                       ORDER BY w.vod_id, w.candidate_id"""
+                ).fetchall()
+            for row in weak_rows:
+                features = json.loads(row["features_json"] or "{}")
+                scores = json.loads(row["scores_json"] or "{}")
+                acoustic = features.get("acoustic", {})
+                twitch = features.get("twitch", {})
+                output = {key: "" for key in fields}
+                output.update({
+                    "run_id": row["run_id"], "vod_id": row["vod_id"],
+                    "algorithm_version": row["algorithm_version"], "model": row["model"],
+                    "prompt_version": row["prompt_version"],
+                    "run_params_json": row["params_json"],
+                    "candidate_id": row["candidate_id"],
+                    "baseline_rank": row["baseline_rank"],
+                    "rerank_rank": row["rerank_rank"],
+                    "verdict": "approve" if row["label"] else "reject",
+                    "label": row["label"], "label_source": row["source"],
+                    "sample_weight": row["weight"], "signal_mode": row["signal_mode"],
+                    "evidence_json": row["evidence_json"],
+                    "features_json": row["features_json"], "scores_json": row["scores_json"],
+                    "transcript_text": features.get("transcript_text", ""),
+                    "media_status": features.get("media_status", ""),
+                })
+                for key in ("raw_score", "z_score", "rank_score", "rank_percentile",
+                            "coverage", "local_baseline", "unique_chatters",
+                            "reaction_users", "reaction_share", "clip_start", "clip_end"):
+                    output[key] = features.get(key)
+                output["duration"] = (
+                    float(features.get("clip_end", 0)) - float(features.get("clip_start", 0))
+                    if features.get("clip_end") is not None and features.get("clip_start") is not None
+                    else None
+                )
+                for key in acoustic_fields:
+                    output[key] = acoustic.get(key)
+                for output_key, source_key in (
+                    ("twitch_clip_count", "clip_count"),
+                    ("twitch_distinct_curators", "distinct_curators"),
+                    ("twitch_views_sum_log", "views_sum_log"),
+                    ("twitch_views_max_log", "views_max_log"),
+                    ("twitch_overlap_score", "overlap_score"),
+                    ("twitch_best_distance", "best_distance"),
+                    ("twitch_clip_count_percentile", "clip_count_percentile"),
+                    ("twitch_distinct_curators_percentile", "distinct_curators_percentile"),
+                    ("twitch_views_sum_percentile", "views_sum_percentile"),
+                    ("twitch_views_max_percentile", "views_max_percentile"),
+                    ("twitch_overlap_percentile", "overlap_percentile"),
+                    ("twitch_collection_complete", "collection_complete"),
+                    ("twitch_views_used", "views_used"),
+                ):
+                    output[output_key] = twitch.get(source_key)
+                writer.writerow(output)
+        return len(rows) + len(weak_rows)
 
     def training_stats(self):
         with self.connect() as db:
