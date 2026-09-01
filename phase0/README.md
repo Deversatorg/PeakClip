@@ -11,7 +11,8 @@ collection now has its own faster path and page:
 Twitch VOD -> 20 chat candidates -> transcript + acoustics -> local lore
            -> off / heuristic / Ollama reranker -> blind A/B -> manual labels
 
-/training -> Twitch VOD(s) -> baseline top-10..15 -> cached 720p previews
+/training -> Twitch VOD(s) -> pool of 20 chat candidates
+          -> 8..10 informative examples -> cached 720p previews
           -> approve / reject / skip -> local SQLite dataset
 ```
 
@@ -24,19 +25,20 @@ The full Russian design/status document is
 [`docs/contextual-reranker.md`](../docs/contextual-reranker.md). It includes a
 plain-language explanation of the current detector, exact scoring formulas,
 implemented work, limitations and the deferred pilot checklist.
+The five verified VODs for the next active-learning batch are recorded in
+[`docs/next-training-batch.md`](../docs/next-training-batch.md).
 
 ### Current pilot status and running without Ollama
 
-The real VOD/TG pilot is intentionally postponed until links are supplied.
 Ollama is **not required** to collect the training dataset, validate the chat
 detector, run the `heuristic` provider, persist feedback or ingest Telegram
 pages. It is required for automatic lore fact extraction, embedding retrieval
 and semantic ranking quality.
 
-At present, transcript/acoustic preparation is entered only by a healthy
-`reranker=ollama` run. The `heuristic` provider remains deliberately chat-only;
-it does not silently claim to use semantic context. See the status document for
-the exact no-Ollama test boundary and next steps.
+Training previews can be transcribed and acoustically analyzed without Ollama.
+The `heuristic` provider remains deliberately chat-only; it does not silently
+claim to use semantic context. See the status document for the exact no-Ollama
+test boundary and current experiment results.
 
 ## Folder structure
 
@@ -59,7 +61,7 @@ phase0/
 │   ├── candidate_media.py # cached 90s audio, transcript and acoustic features
 │   ├── lore.py         # public t.me/s ingestion + exact/embedding retrieval
 │   ├── storage.py      # SQLite runs, candidates, comparisons, lore and feedback
-│   ├── training.py     # baseline top-10..15 -> cached 720p review previews
+│   ├── training.py     # pool -> informative 8..10 -> cached 720p previews
 │   ├── cutter.py       # Moments -> buffer -> chat span + ASR/silence -> clips
 │   ├── speech.py       # Optional faster-whisper ASR (phrase-boundary cutting)
 │   └── utils.py        # VOD title -> safe output folder name, run-lock
@@ -92,11 +94,12 @@ Choose `Проверочная формула` or `Локальная Qwen` ther
 should determine the final clip order.
 
 Open http://localhost:8420/training for dataset collection. Paste 1–10 Twitch
-VOD links, one per line, and choose 10, 12 or 15 previews per stream. Peakclip
-processes the streams sequentially, selects the strongest moments with the
-current baseline detector, and creates cached horizontal previews at up to
-720p with original audio. This review path deliberately skips Whisper,
-subtitles, vertical output and the final production render.
+VOD links, one per line, and choose 8 or 10 previews per stream. Peakclip first
+builds a pool of 20 or 30 chat candidates, then chooses a compact labeling batch:
+up to three heuristic leaders, up to three separate ML choices and the largest
+rank disagreements. If the model is unavailable, baseline and middle examples
+form a deterministic fallback. Only the selected candidates become cached 720p
+previews; transcript and acoustic enrichment reuse those MP4 files.
 
 Every preview has `Хороший` / `Плохой` / `Не уверен`, optional boundary deltas
 and a note. All previews from one VOD must have a verdict before its labels can

@@ -9,7 +9,7 @@
 > публичные Twitch Clips, локальные transcript/acoustic features, отдельные
 > early/mature LightGBM bundles и режимы off/heuristic/Ollama,
 > слепой A/B и сбор ручной разметки. Разметка вынесена на отдельную страницу
-> `/training`: 10–15 крупных 720p-превью с каждого VOD и оценка каждого момента;
+> `/training`: 8–10 информативных 720p-превью из пула 20–30 кандидатов;
 > на главной странице оценок больше нет. Добавлен воспроизводимый локальный
 > LightGBM-эксперимент с проверкой на целиком отложенных VOD. Первая chat-only
 > модель пока не превзошла heuristic; новая context-модель включается только
@@ -54,7 +54,7 @@ Peakclip/
 │   │   ├── cutter.py       # Smart segment download & silence/ASR boundary cutting
 │   │   ├── speech.py       # Whisper ASR integration & subtitle generation
 │   │   ├── pipeline.py     # End-to-end orchestration
-│   │   ├── training.py     # Top-10..15 selection and cached 720p previews
+│   │   ├── training.py     # Informative 8..10 selection and cached previews
 │   │   ├── storage.py      # SQLite labels and reproducible dataset export
 │   │   ├── ml_training.py  # Dataset snapshot, LOOV evaluation and report
 │   │   ├── ml_features.py  # Versioned numeric + fold-local TF-IDF/SVD features
