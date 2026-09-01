@@ -130,12 +130,14 @@ def generate_offline_title(segments, punchline_time, chat_context=None, max_len=
     return raw_title[0].upper() + raw_title[1:] if raw_title else None
 
 
-def call_llm_title_api(prompt_data, api_key=None, provider="gemini", timeout=4):
-    """Call LLM API (Gemini or OpenAI) to generate a creative 3-6 word title in Russian."""
-    key = api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("OPENAI_API_KEY")
-    if not key:
-        return None
+def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=4):
+    """Call LLM API (Ollama / Local Open-Source Models, Gemini, or OpenAI) for titles.
 
+    Supports:
+    - Ollama (Local Open Source: Qwen 2.5, DeepSeek, Llama 3) via http://localhost:11434
+    - Local OpenAI-compatible endpoints (vLLM, LM Studio, Jan) via LOCAL_LLM_URL / OPENAI_BASE_URL
+    - Cloud APIs (Gemini / OpenAI / DeepSeek / OpenRouter) via API keys
+    """
     sys_instruction = (
         "Ты — топовый редактор клипов для Twitch/YouTube Shorts. "
         "Придумай яркий, виральный заголовок для клипа на русском языке (от 3 до 6 слов). "
@@ -148,6 +150,59 @@ def call_llm_title_api(prompt_data, api_key=None, provider="gemini", timeout=4):
         f"Расшифровка речи: {prompt_data.get('transcript_text', '')}\n"
         "Сгенерируй название клипа:"
     )
+
+    # 1. Try local Ollama first if running or explicitly requested
+    ollama_host = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
+    ollama_model = os.environ.get("OLLAMA_MODEL", "qwen2.5:3b")
+    if provider in ("ollama", "qwen", "deepseek") or "OLLAMA_HOST" in os.environ:
+        try:
+            url = f"{ollama_host}/api/generate"
+            payload = {
+                "model": ollama_model,
+                "system": sys_instruction,
+                "prompt": user_prompt,
+                "stream": False,
+                "options": {"num_predict": 40, "temperature": 0.7}
+            }
+            req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
+                                         headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                res_data = json.loads(resp.read().decode("utf-8"))
+                title = res_data.get("response", "").strip().strip('"\'')
+                if title:
+                    return title
+        except Exception:
+            pass
+
+    # 2. Try custom Local LLM (LM Studio / vLLM / LocalAI) if base URL specified
+    local_base = os.environ.get("LOCAL_LLM_URL") or os.environ.get("OPENAI_BASE_URL")
+    if local_base:
+        try:
+            url = f"{local_base.rstrip('/')}/chat/completions"
+            model_name = os.environ.get("LOCAL_LLM_MODEL", "qwen2.5")
+            payload = {
+                "model": model_name,
+                "messages": [
+                    {"role": "system", "content": sys_instruction},
+                    {"role": "user", "content": user_prompt}
+                ],
+                "max_tokens": 40,
+                "temperature": 0.7
+            }
+            req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
+                                         headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                res_data = json.loads(resp.read().decode("utf-8"))
+                title = res_data["choices"][0]["message"]["content"].strip().strip('"\'')
+                if title:
+                    return title
+        except Exception:
+            pass
+
+    # 3. Try Cloud API Keys (Gemini / OpenAI / DeepSeek API)
+    key = api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("OPENAI_API_KEY") or os.environ.get("DEEPSEEK_API_KEY")
+    if not key:
+        return None
 
     try:
         if "openai" in provider.lower() or key.startswith("sk-"):
@@ -209,8 +264,8 @@ def generate_clip_title(segments, punchline_time, chat_messages=None, vod_title=
         snippet_segs = [s.get("text", "") for s in segments if abs(s.get("start", 0) - punchline_time) < 10]
         transcript_text = " ".join(snippet_segs)
 
-    # Try LLM if requested or key present
-    if provider in ("hybrid", "llm"):
+    # Try LLM / Open Source Model if requested or available
+    if provider in ("hybrid", "llm", "ollama", "qwen", "deepseek"):
         prompt_data = {
             "vod_title": vod_title or "",
             "chat_sample": chat_ctx.get("raw_sample", []),
@@ -220,6 +275,6 @@ def generate_clip_title(segments, punchline_time, chat_messages=None, vod_title=
         if ai_title:
             return _TITLE_TRIM.sub("", ai_title)[:max_len]
 
-    # Offline NLP generation
+    # Offline Chat & Speech NLP fallback (100% free, 0MB RAM, zero API)
     offline_title = generate_offline_title(segments, punchline_time, chat_context=chat_ctx, max_len=max_len)
     return offline_title
