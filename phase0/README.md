@@ -133,6 +133,12 @@ Open http://localhost:8420. Clips land in `./output/` and the chat scan in
 `./cache/` on the host (both mounted as volumes), so results and the expensive
 scan survive the container being recreated.
 
+For an isolated Git worktree, set `PEAKCLIP_CACHE_HOST_DIR` in `phase0/.env` to
+the canonical host cache (for example `C:/projects/PeakClip/phase0/cache`). The
+Compose file then mounts that directory at `/app/cache`, so labels and trained
+models do not split between worktrees. Native Python can use the equivalent
+`PEAKCLIP_CACHE_DIR` environment variable.
+
 The default image has **no speech recognition** — it keeps the build small and
 fast, and clips are cut on silence instead of phrase boundaries (no `.srt`, no
 transcript-derived names). To include it:
