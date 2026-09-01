@@ -315,6 +315,80 @@ class ContextModelTests(unittest.TestCase):
         self.assertTrue(ranker.has_seen("123"))
         self.assertTrue(ranker.is_evaluation_vod("999"))
 
+    @unittest.skipIf(ml_training.lgb is None, "requirements-ml are not installed")
+    def test_real_context_bundle_round_trip(self):
+        """Train, register and load the complete model/preprocessor bundle."""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PeakclipStore(os.path.join(tmp, "dataset.sqlite3"))
+            inference_candidates = []
+            for vod_index in range(5):
+                vod_id = f"vod-{vod_index}"
+                run_id = f"run-{vod_index}"
+                store.start_run(run_id, run_id, vod_id, {}, "context-test-v1")
+                items, ratings = [], []
+                for label in (0, 1):
+                    item = candidate(
+                        vod_index * 2 + label,
+                        candidate_id=f"{vod_id}-{label}", vod_id=vod_id,
+                        rank_percentile=0.2 + 0.6 * label,
+                        reaction_share=0.1 + 0.6 * label,
+                    )
+                    item["transcript_text"] = (
+                        f"стрим {vod_index} "
+                        + ("яркая смешная реакция" if label else "обычный разговор")
+                    )
+                    item["acoustic"] = {
+                        name: float(label + 1) for name in ml_training.feature_names(
+                            "media", "early"
+                        ) if name not in ml_training.FEATURE_NAMES
+                    }
+                    item["twitch"] = {
+                        "clip_count": label + 1,
+                        "distinct_curators": label + 1,
+                        "overlap_score": 0.5 + 0.4 * label,
+                        "best_distance": float(1 - label),
+                        "clip_count_percentile": 0.3 + 0.6 * label,
+                        "distinct_curators_percentile": 0.3 + 0.6 * label,
+                        "overlap_percentile": 0.3 + 0.6 * label,
+                        "collection_complete": True,
+                    }
+                    items.append(item)
+                    ratings.append({
+                        "candidate_id": item["candidate_id"],
+                        "verdict": "approve" if label else "reject",
+                    })
+                store.save_candidates(
+                    run_id, items,
+                    [item["candidate_id"] for item in items], [],
+                )
+                store.save_training_labels(run_id, ratings)
+                inference_candidates.extend(items)
+
+            output_root = os.path.join(tmp, "ml", "experiments")
+            with mock.patch.object(ml_training, "EXPERIMENTAL_MIN_LABELS", 10):
+                result = ml_training.run_experiment(
+                    store=store, output_root=output_root, experimental=True,
+                    feature_set="combined", signal_mode="early", register=True,
+                )
+
+            for artifact in (
+                "model.txt", "preprocessor.joblib", "feature_schema.json",
+                "dataset.csv", "oof_predictions.csv", "report.json",
+            ):
+                self.assertTrue(os.path.exists(os.path.join(result["experiment_dir"], artifact)))
+
+            ranker = LocalCandidateRanker(
+                ml_root=os.path.join(tmp, "ml"), signal_mode="early",
+            )
+            status = ranker.status()
+            ranked = ranker.rerank(inference_candidates[:4])
+
+        self.assertTrue(status["available"])
+        self.assertEqual(status["feature_set"], "combined")
+        self.assertEqual(status["signal_mode"], "early")
+        self.assertEqual(len(ranked), 4)
+        self.assertTrue(all("ml_score" in item for item in ranked))
+
 
 class ContextIntegrationTests(unittest.TestCase):
     def test_comparison_uses_effective_twitch_mode_and_persists_features(self):
