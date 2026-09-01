@@ -54,37 +54,52 @@ def test_offline_title_generation():
     check("transcript fallback", title_fallback, "Погнали быстрее на финиш")
 
 
+def test_title_formatting():
+    print("subtitles: title text formatting and line balancing")
+    short_t = "Заезд Бустера"
+    check("short title uppercase", subs.format_title_for_overlay(short_t), "ЗАЕЗД БУСТЕРА")
+
+    long_t = "Мелстрой теперь покоряет нарезки твича"
+    formatted = subs.format_title_for_overlay(long_t)
+    check_true("contains \\N line split", "\\N" in formatted, f"got {formatted!r}")
+    check_true("all uppercase", formatted == formatted.upper())
+
+
 def test_ass_title_overlay():
-    print("subtitles: ASS center title overlay generation")
-    with tempfile.NamedTemporaryFile(suffix=".ass", delete=False) as f:
-        ass_path = f.name
+    print("subtitles: ASS center title overlay generation across styles")
+    for style_name in ("tiktok_classic", "neon_drop", "minimal_pop"):
+        with tempfile.NamedTemporaryFile(suffix=".ass", delete=False) as f:
+            ass_path = f.name
 
-    try:
-        count = subs.write_ass(
-            segments=[],
-            clip_start=0.0,
-            clip_end=10.0,
-            ass_path=ass_path,
-            title_text="Заезд Бустера и Эвелона",
-            title_duration=2.5
-        )
-        check_true("events written", count > 0)
-        with open(ass_path, "r", encoding="utf-8") as file:
-            content = file.read()
+        try:
+            count = subs.write_ass(
+                segments=[],
+                clip_start=0.0,
+                clip_end=10.0,
+                ass_path=ass_path,
+                style_id=style_name,
+                title_text="Мелстрой теперь покоряет нарезки твича",
+                title_duration=2.5
+            )
+            check_true(f"{style_name}: events written", count > 0)
+            with open(ass_path, "r", encoding="utf-8") as file:
+                content = file.read()
 
-        check_true("TitleOverlay style present", "Style: TitleOverlay" in content)
-        check_true("Title dialogue event present", "TitleOverlay" in content and "Dialogue:" in content)
-        check_true("Fade animation tag present", "\\fad(200,400)" in content)
-        check_true("Title text present in event", "Заезд Бустера и Эвелона" in content)
+            check_true(f"{style_name}: TitleOverlay style present", "Style: TitleOverlay" in content)
+            check_true(f"{style_name}: Alignment 5 (center)", ",5," in [l for l in content.splitlines() if l.startswith("Style: TitleOverlay")][0])
+            check_true(f"{style_name}: Title dialogue event present", "TitleOverlay" in content and "Dialogue:" in content)
+            check_true(f"{style_name}: Fade animation tag present", "\\fad(150,300)" in content)
+            check_true(f"{style_name}: Title text in uppercase and split", "МЕЛСТРОЙ" in content)
 
-    finally:
-        if os.path.exists(ass_path):
-            os.remove(ass_path)
+        finally:
+            if os.path.exists(ass_path):
+                os.remove(ass_path)
 
 
 if __name__ == "__main__":
     test_chat_extraction()
     test_offline_title_generation()
+    test_title_formatting()
     test_ass_title_overlay()
 
     if failures:

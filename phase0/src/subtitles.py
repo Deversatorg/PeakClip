@@ -301,6 +301,34 @@ def _override_colour(ass_colour):
     return f"&H{value.upper()}&"
 
 
+def format_title_for_overlay(title_text, max_line_len=22):
+    """Format title for center overlay: UPPERCASE, split into balanced lines with \\N."""
+    if not title_text:
+        return ""
+    words = title_text.strip().upper().split()
+    if not words:
+        return ""
+    if len(words) <= 3 and len(title_text) <= max_line_len:
+        return " ".join(words)
+
+    # Balance words across 2 lines
+    total_len = sum(len(w) for w in words) + len(words) - 1
+    mid_target = total_len / 2.0
+    best_idx = 1
+    best_diff = float("inf")
+    cur_len = 0
+    for i in range(len(words) - 1):
+        cur_len += len(words[i]) + (1 if i > 0 else 0)
+        diff = abs(cur_len - mid_target)
+        if diff < best_diff:
+            best_diff = diff
+            best_idx = i + 1
+
+    line1 = " ".join(words[:best_idx])
+    line2 = " ".join(words[best_idx:])
+    return f"{line1}\\N{line2}"
+
+
 def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=None,
               title_text=None, title_duration=2.5):
     """Write clip-relative dynamic subtitles in ASS format.
@@ -315,7 +343,8 @@ def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=No
     `title_text`: Optional clip title rendered in the center of the video frame
     during the first `title_duration` seconds (0-2.5s) with fade-in/fade-out.
     """
-    style = STYLES.get(style_id or DEFAULT_STYLE_ID, STYLES[DEFAULT_STYLE_ID])
+    style_key = style_id or DEFAULT_STYLE_ID
+    style = STYLES.get(style_key, STYLES[DEFAULT_STYLE_ID])
     canvas_w, canvas_h = canvas or (CANVAS_W, CANVAS_H)
     # Type size follows the frame width (that is what makes a caption read as
     # "big" on screen), the vertical offset follows the frame height.
@@ -375,12 +404,28 @@ def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=No
                   f"{margin_h},{margin_h},{margin_v},1")
     lines.append(style_line)
 
-    # TitleOverlay style: center of screen (Alignment 5), bold, prominent
-    title_font_size = round(style["Fontsize"] * 1.1 * k)
+    # TitleOverlay style: center of screen (Alignment 5), style-specific matching
+    title_font_size = round(style["Fontsize"] * 1.08 * k)
+    if style_key == "neon_drop":
+        t_primary = ACID
+        t_outline = round(4 * k, 1)
+        t_shadow = round(4 * k, 1)
+        t_back = "&H403EFFD8"
+    elif style_key == "minimal_pop":
+        t_primary = WHITE
+        t_outline = round((style["Outline"] + 2) * k, 1)
+        t_shadow = 0
+        t_back = "&H80000000"
+    else:  # tiktok_classic (Matches screenshot: bright yellow text on bold black stroke)
+        t_primary = YELLOW
+        t_outline = round(8 * k, 1)
+        t_shadow = round(3 * k, 1)
+        t_back = "&H90000000"
+
     title_style_line = (f"Style: TitleOverlay,{family},{title_font_size},"
-                        f"&H00FFFFFF,&H000000FF,&H00000000,"
-                        f"&H90000000,1,0,0,0,100,100,0,0,1,"
-                        f"{outline + 2},{shadow + 2},5,"
+                        f"{t_primary},&H000000FF,{BLACK},"
+                        f"{t_back},1,0,0,0,100,100,0,0,1,"
+                        f"{t_outline},{t_shadow},5,"
                         f"{margin_h},{margin_h},0,1")
     lines.append(title_style_line)
     lines.append("")
@@ -393,8 +438,9 @@ def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=No
 
     # Inhibit title overlay event if title_text provided
     if title_text:
+        formatted_title = format_title_for_overlay(title_text)
         t_end = _ass_timestamp(title_duration)
-        lines.append(f"Dialogue: 2,00:00:00.00,{t_end},TitleOverlay,,0,0,0,,{{\\fad(200,400)}}{title_text}")
+        lines.append(f"Dialogue: 2,0:00:00.00,{t_end},TitleOverlay,,0,0,0,,{{\\fad(150,300)}}{formatted_title}")
         events_count += 1
 
     # One event per word: the chunk stays on screen, the highlight moves across
