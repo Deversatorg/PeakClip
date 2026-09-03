@@ -64,7 +64,8 @@ def preview_bounds(candidate, max_duration=40):
     return round(start, 3), round(end, 3)
 
 
-def create_training_previews(url, candidates, output_dir, max_duration=40, runner=None):
+def create_training_previews(url, candidates, output_dir, max_duration=40, runner=None,
+                             on_result=None):
     """Create or reuse review-only MP4s at up to 720p."""
     runner = runner or subprocess.run
     records = []
@@ -102,9 +103,11 @@ def create_training_previews(url, candidates, output_dir, max_duration=40, runne
                         os.remove(leftover)
                     except OSError:
                         pass
+                if on_result:
+                    on_result(candidate, None, str(exc))
                 continue
 
-        records.append({
+        record = {
             "candidate_id": cid,
             "clip": filename,
             "event_time": candidate["time"],
@@ -113,7 +116,10 @@ def create_training_previews(url, candidates, output_dir, max_duration=40, runne
             "preview_end": end,
             "quality_height": PREVIEW_HEIGHT,
             "cached": cached,
-        })
+        }
+        records.append(record)
+        if on_result:
+            on_result(candidate, dict(record), None)
     return records
 
 

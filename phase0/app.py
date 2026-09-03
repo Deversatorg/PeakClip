@@ -23,10 +23,12 @@ from pydantic import BaseModel, Field
 
 import progress
 import speech
-from config import OUTPUT_DIR, missing_tools
+from config import CACHE_DIR, OUTPUT_DIR, missing_tools
+from graded_evaluation import build_review_report, build_validation_summary
 from lore import LoreService
-from ml_inference import LocalCandidateRanker
-from model_comparison import prepare_model_comparison
+from ml_inference import LocalCandidateRanker, registry_path
+from ml_training import finalize_graded_v3_test
+from model_comparison import prepare_model_comparison, resume_model_comparison_previews
 from pipeline import run_pipeline
 from reranker import OllamaClient
 from storage import PeakclipStore
@@ -35,6 +37,11 @@ from utils import extract_vod_id
 
 app = FastAPI(title="Peakclip")
 app.mount("/files", StaticFiles(directory=OUTPUT_DIR), name="files")
+app.mount(
+    "/assets",
+    StaticFiles(directory=os.path.join(os.path.dirname(__file__), "web")),
+    name="assets",
+)
 
 _MISSING = missing_tools()
 if _MISSING:
@@ -50,6 +57,7 @@ _training_job = {"id": None, "status": None, "log": "", "error": None,
                  "current_index": 0, "total": 0, "vods": []}
 _model_comparison_job = {
     "id": None, "status": None, "log": "", "error": None, "result": None,
+    "run_id": None,
 }
 _store = PeakclipStore()
 
@@ -105,12 +113,48 @@ class TrainingLabelsRequest(BaseModel):
 class ModelComparisonRequest(BaseModel):
     url: str
     output_count: int = Field(10, ge=1, le=10)
-    candidate_count: int = Field(20, ge=10, le=60)
+    candidate_count: int = Field(40, ge=10, le=60)
     max_duration: int = Field(40, ge=20, le=60)
     ignore_start: int = Field(300, ge=0, le=7200)
     ignore_end: int = Field(0, ge=0, le=7200)
     refine: bool = True
-    signal_mode: Literal["auto", "early", "mature"] = "auto"
+    signal_mode: Literal["auto", "early", "mature"] = "early"
+    review_all: bool = True
+    streamer_id: str = Field("buster", min_length=1, max_length=100)
+    label_source: Literal["training", "validation", "test"] = "validation"
+
+
+class GradedCandidateRating(BaseModel):
+    candidate_id: str
+    relevance: int | None = Field(None, ge=0, le=3)
+    review_status: Literal["graded", "invalid"] = "graded"
+    moment_types: list[str] = Field(default_factory=list)
+    issue_tags: list[str] = Field(default_factory=list)
+    known_viral: bool = False
+    external_url: str = Field("", max_length=2000)
+    start_delta: float = Field(0, ge=-30, le=30)
+    end_delta: float = Field(0, ge=-30, le=30)
+    note: str = Field("", max_length=2000)
+
+
+class ReviewDraftRequest(BaseModel):
+    ratings: list[GradedCandidateRating]
+
+
+class ReviewSubmitRequest(BaseModel):
+    overall_choice: Literal["A", "B", "tie"]
+    ratings: list[GradedCandidateRating]
+
+
+class ManualMomentRequest(BaseModel):
+    event_seconds: float = Field(ge=0)
+    start_seconds: float | None = Field(None, ge=0)
+    end_seconds: float | None = Field(None, ge=0)
+    relevance: int = Field(2, ge=2, le=3)
+    moment_types: list[str] = Field(default_factory=list)
+    known_viral: bool = False
+    external_url: str = Field("", max_length=2000)
+    note: str = Field("", max_length=2000)
 
 
 class _LogCapture(io.TextIOBase):
@@ -252,56 +296,108 @@ def _run_training_batch(req: TrainingJobRequest):
         _training_job["status"] = "error"
 
 
-def _comparison_public_result(result):
-    folder = os.path.relpath(result["output_dir"], OUTPUT_DIR).replace(os.sep, "/")
-    clips = {}
-    for clip in result.get("clips", []):
-        public = dict(clip)
-        public["url"] = f"/files/{folder}/{clip['clip']}"
-        clips[clip["candidate_id"]] = public
+def _review_public_payload(run_id, reveal=False):
+    session = _store.review_session(run_id, reveal=reveal)
+    run = _store.run(run_id)
+    if not session or not run:
+        return None
+    reveal = bool(reveal and session["submitted"])
+    candidates = {item["candidate_id"]: item for item in _store.run_candidates(run_id)}
+    previews = {item["candidate_id"]: item for item in _store.review_previews(run_id)}
+    folder = f"model-comparison/{run['vod_id']}"
 
-    fields = (
-        "candidate_id", "time", "event_seconds", "clip_start", "clip_end",
-        "raw_score", "z_score", "rank_score", "rank_percentile", "coverage",
-        "unique_chatters", "reaction_users", "reaction_share", "baseline_rank",
-        "ml_rank", "ml_score",
-        "signal_mode", "media_status", "twitch", "model_signal_mode",
-        "model_feature_set", "suggested_bounds",
-    )
+    def public_candidate(candidate_id):
+        source = candidates.get(candidate_id, {})
+        preview = previews.get(candidate_id, {})
+        clip = dict(preview.get("clip") or {})
+        if clip.get("clip"):
+            clip["url"] = f"/files/{folder}/{clip['clip']}"
+        public = {
+            "candidate_id": candidate_id,
+            "time": source.get("time") or clip.get("event_time"),
+            "event_seconds": source.get("event_seconds"),
+            "clip": clip,
+            "preview_status": preview.get("status", "pending"),
+            "preview_error": preview.get("error", ""),
+            "media_status": source.get("media_status", ""),
+        }
+        if reveal:
+            public.update({key: source.get(key) for key in (
+                "clip_start", "clip_end", "raw_score", "z_score", "rank_score",
+                "rank_percentile", "coverage", "unique_chatters", "reaction_users",
+                "reaction_share", "baseline_rank", "ml_rank", "ml_score",
+                "signal_mode", "twitch", "model_signal_mode", "model_feature_set",
+                "suggested_bounds",
+            )})
+        return public
 
-    def public_group(items):
-        output = []
-        for item in items:
-            if item["candidate_id"] not in clips:
-                continue
-            candidate = {key: item.get(key) for key in fields}
-            candidate["clip"] = clips[item["candidate_id"]]
-            output.append(candidate)
-        return output
-
-    return {
-        "run_id": result["run_id"],
-        "vod_id": result["vod_id"],
-        "title": result["title"],
-        "status": result["status"],
-        "model": result["model"],
-        "seen_in_training": result["seen_in_training"],
-        "evaluation_vod": result.get("evaluation_vod", False),
-        "context": result.get("context", {}),
-        "output_count": result["output_count"],
-        "candidate_count": result["candidate_count"],
-        "overlap_ids": result["overlap_ids"],
-        "key_disagreement_ids": result.get("key_disagreement_ids", []),
-        "unique_preview_count": result["unique_preview_count"],
-        "baseline": public_group(result["baseline"]),
-        "model_top": public_group(result["model_top"]),
+    display_order = list(session["display_order"])
+    ready_ids = [cid for cid in display_order
+                 if previews.get(cid, {}).get("status") == "ready"]
+    comparison = session.get("comparison") or {}
+    set_a = [public_candidate(cid) for cid in comparison.get("set_a", [])
+             if previews.get(cid, {}).get("status") == "ready"]
+    set_b = [public_candidate(cid) for cid in comparison.get("set_b", [])
+             if previews.get(cid, {}).get("status") == "ready"]
+    result = {
+        "run_id": run_id,
+        "comparison_id": session["comparison_id"],
+        "vod_id": run["vod_id"],
+        "title": run["params"].get("title") or f"Twitch VOD {run['vod_id']}",
+        "status": run["status"],
+        "streamer_id": session["streamer_id"],
+        "label_source": session["label_source"],
+        "submitted": session["submitted"],
+        "ready_count": len(ready_ids),
+        "review_count": len(session["review_ids"]),
+        "display_order": display_order,
+        "candidates": [public_candidate(cid) for cid in display_order],
+        "set_a": set_a,
+        "set_b": set_b,
+        "preview_failures": session["preview_failures"],
+        "draft": session["draft"],
+        "draft_updated_at": session["draft_updated_at"],
+        "overall_choice": session["overall_choice"],
+        "manual_moments": _store.manual_moments(run_id),
     }
+    if reveal:
+        mapping = comparison.get("mapping", {})
+        result.update({
+            "mapping": mapping,
+            "model": LocalCandidateRanker(
+                model_track=run["params"].get("model_track", "active"),
+            ).status(),
+            "baseline": [public_candidate(cid) for cid in (
+                comparison.get("set_a", []) if mapping.get("A") == "baseline"
+                else comparison.get("set_b", [])
+            )],
+            "model_top": [public_candidate(cid) for cid in (
+                comparison.get("set_a", []) if mapping.get("A") == "reranked"
+                else comparison.get("set_b", [])
+            )],
+        })
+        result["overlap_ids"] = sorted(
+            {item["candidate_id"] for item in result["baseline"]}
+            & {item["candidate_id"] for item in result["model_top"]}
+        )
+        result["report"] = build_review_report(_store, run_id)
+    return result
+
+
+def _comparison_public_result(result):
+    return _review_public_payload(
+        result["run_id"], reveal=bool(result.get("submitted", False)),
+    )
 
 
 def _run_model_comparison(req: ModelComparisonRequest):
     capture = _LogCapture(sys.stdout, _model_comparison_job)
     try:
+        def on_preview(event):
+            _model_comparison_job["run_id"] = event["run_id"]
+
         with contextlib.redirect_stdout(capture):
+            model_track = "staged_v3" if req.label_source == "test" else "active"
             result = prepare_model_comparison(
                 req.url,
                 output_count=req.output_count,
@@ -311,7 +407,17 @@ def _run_model_comparison(req: ModelComparisonRequest):
                 ignore_end=req.ignore_end,
                 refine=req.refine,
                 signal_mode=req.signal_mode,
+                collect_twitch=False,
+                store=_store,
+                review_all=req.review_all,
+                streamer_id=req.streamer_id,
+                label_source=req.label_source,
+                preview_callback=on_preview,
+                model=LocalCandidateRanker(
+                    signal_mode=req.signal_mode, model_track=model_track,
+                ),
             )
+        _model_comparison_job["run_id"] = result["run_id"]
         _model_comparison_job["result"] = _comparison_public_result(result)
         _model_comparison_job["status"] = "done"
     except Exception as exc:
@@ -475,8 +581,8 @@ def training_stats():
 
 
 @app.get("/api/model/status")
-def model_status():
-    return LocalCandidateRanker().status()
+def model_status(track: Literal["active", "staged_v3"] = "active"):
+    return LocalCandidateRanker(model_track=track).status()
 
 
 @app.post("/api/model-comparison/jobs")
@@ -491,10 +597,35 @@ def create_model_comparison_job(req: ModelComparisonRequest):
         )
     if req.candidate_count < req.output_count:
         raise HTTPException(400, "Пул кандидатов не может быть меньше top")
-    model = LocalCandidateRanker()
+    model_track = "staged_v3" if req.label_source == "test" else "active"
+    model = LocalCandidateRanker(signal_mode=req.signal_mode, model_track=model_track)
     status = model.status()
     if not status["available"]:
         raise HTTPException(409, status["reason"])
+    if req.label_source == "test":
+        if not status.get("eligible_for_test"):
+            raise HTTPException(409, "Graded v3 ещё не прошла validation gate")
+        vod_id = extract_vod_id(req.url)
+        protected = {
+            *map(str, status.get("trained_vod_ids", [])),
+            *map(str, status.get("validation_vod_ids", [])),
+        }
+        if vod_id in protected:
+            raise HTTPException(409, "Этот VOD уже участвовал в training или validation")
+        with _store.connect() as db:
+            previous_test = db.execute(
+                """SELECT s.run_id, s.submitted
+                   FROM review_sessions s
+                   WHERE s.label_source='test'
+                   ORDER BY s.created_at LIMIT 1"""
+            ).fetchone()
+        if previous_test:
+            detail = (
+                "Одноразовый test уже использован"
+                if previous_test["submitted"]
+                else f"Test уже начат; продолжите run {previous_test['run_id']}"
+            )
+            raise HTTPException(409, detail)
     if not _lock.acquire(blocking=False):
         raise HTTPException(409, "Уже выполняется другой запуск")
     try:
@@ -506,6 +637,7 @@ def create_model_comparison_job(req: ModelComparisonRequest):
             log="",
             error=None,
             result=None,
+            run_id=None,
         )
         progress.reset()
 
@@ -526,13 +658,145 @@ def create_model_comparison_job(req: ModelComparisonRequest):
 def model_comparison_job_status(job_id: str):
     if _model_comparison_job["id"] != job_id:
         raise HTTPException(404, "Сравнение не найдено")
+    live_result = _model_comparison_job["result"]
+    run_id = _model_comparison_job.get("run_id")
+    if run_id:
+        live_result = _review_public_payload(run_id, reveal=False)
     return {
         "status": _model_comparison_job["status"],
         "error": _model_comparison_job["error"],
         "log": _model_comparison_job["log"],
         "progress": progress.snapshot(),
-        "result": _model_comparison_job["result"],
+        "result": live_result,
     }
+
+
+@app.get("/api/model-comparison/runs/{run_id}")
+def model_comparison_run(run_id: str):
+    session = _store.review_session(run_id)
+    if not session:
+        raise HTTPException(404, "Review-запуск не найден")
+    return _review_public_payload(run_id, reveal=session["submitted"])
+
+
+@app.post("/api/model-comparison/runs/{run_id}/resume")
+def resume_model_comparison_run(run_id: str):
+    session = _store.review_session(run_id)
+    if not session:
+        raise HTTPException(404, "Review-запуск не найден")
+    if session["submitted"]:
+        raise HTTPException(409, "Review уже отправлен")
+    if (
+        _model_comparison_job.get("run_id") == run_id
+        and _model_comparison_job.get("status") == "running"
+    ):
+        return {"job_id": _model_comparison_job["id"], "already_running": True}
+    if not _lock.acquire(blocking=False):
+        raise HTTPException(409, "Уже выполняется другая тяжёлая задача")
+    job_id = f"resume-{run_id}-{uuid.uuid4().hex[:8]}"
+    _model_comparison_job.update(
+        id=job_id, status="running", log="", error=None, result=None, run_id=run_id,
+    )
+
+    def worker():
+        capture = _LogCapture(sys.stdout, _model_comparison_job)
+        try:
+            with contextlib.redirect_stdout(capture):
+                resume_model_comparison_previews(run_id, store=_store)
+            _model_comparison_job["result"] = _review_public_payload(run_id)
+            _model_comparison_job["status"] = "done"
+        except Exception as exc:
+            _model_comparison_job["error"] = str(exc)
+            _model_comparison_job["status"] = "error"
+        finally:
+            _lock.release()
+
+    threading.Thread(target=worker, daemon=True).start()
+    return {"job_id": job_id, "already_running": False}
+
+
+@app.put("/api/model-comparison/runs/{run_id}/draft")
+def save_model_comparison_draft(run_id: str, payload: ReviewDraftRequest):
+    try:
+        result = _store.save_review_draft(
+            run_id,
+            [rating.model_dump() if hasattr(rating, "model_dump") else rating.dict()
+             for rating in payload.ratings],
+        )
+    except KeyError as exc:
+        raise HTTPException(404, "Review-запуск не найден") from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, **result}
+
+
+@app.post("/api/model-comparison/runs/{run_id}/submit")
+def submit_model_comparison(run_id: str, payload: ReviewSubmitRequest):
+    run = _store.run(run_id)
+    if not run:
+        raise HTTPException(404, "Review-запуск не найден")
+    if run["status"] == "running":
+        raise HTTPException(409, "Дождитесь подготовки всех превью")
+    try:
+        _store.submit_review(
+            run_id, payload.overall_choice,
+            [rating.model_dump() if hasattr(rating, "model_dump") else rating.dict()
+             for rating in payload.ratings],
+        )
+    except KeyError as exc:
+        raise HTTPException(404, "Review-запуск не найден") from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    result = _review_public_payload(run_id, reveal=True)
+    session = _store.review_session(run_id)
+    if session and session["label_source"] == "test":
+        try:
+            result["frozen_test"] = finalize_graded_v3_test(_store, run_id)
+        except ValueError as exc:
+            # The annotations were already committed atomically. Preserve that
+            # user work even if the registry changed during a long review.
+            result["frozen_test"] = {"status": "error", "error": str(exc)}
+    return {"ok": True, "result": result}
+
+
+@app.post("/api/model-comparison/runs/{run_id}/missed-moments")
+def save_missed_moment(run_id: str, payload: ManualMomentRequest):
+    data = payload.model_dump() if hasattr(payload, "model_dump") else payload.dict()
+    if data.get("start_seconds") is not None and data.get("end_seconds") is not None:
+        if data["end_seconds"] <= data["start_seconds"]:
+            raise HTTPException(400, "Конец момента должен быть позже начала")
+    try:
+        return {"ok": True, "moment": _store.save_manual_moment(run_id, data)}
+    except KeyError as exc:
+        raise HTTPException(404, "Review-запуск не найден") from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/data/status")
+def data_status():
+    model = LocalCandidateRanker().status()
+    alternate = os.path.abspath(os.path.join(
+        os.path.dirname(__file__), "cache", "peakclip.sqlite3",
+    ))
+    alternate_nonempty = (
+        os.path.normcase(alternate) != os.path.normcase(_store.path)
+        and os.path.exists(alternate) and os.path.getsize(alternate) > 0
+    )
+    return {
+        "cache_dir": CACHE_DIR,
+        "database_path": _store.path,
+        "model_registry_path": registry_path(),
+        "active_experiment_id": model.get("experiment_id"),
+        "stats": _store.annotation_stats(),
+        "alternate_cache": alternate if alternate_nonempty else None,
+        "warning": "Найдена вторая непустая база" if alternate_nonempty else "",
+    }
+
+
+@app.get("/api/model-comparison/validation-report")
+def validation_report():
+    return build_validation_summary(_store)
 
 
 @app.get("/api/jobs/{job_id}")
