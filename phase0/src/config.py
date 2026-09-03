@@ -20,8 +20,24 @@ BASE_DIR = os.path.dirname(SRC_DIR)  # the phase0 folder
 
 BIN_DIR = os.path.join(BASE_DIR, "bin")
 OUTPUT_DIR = os.path.join(BASE_DIR, "output")
+
+
+def _default_cache_dir():
+    """Keep nested Git worktrees on the primary checkout's persistent cache."""
+    normalized = os.path.normcase(os.path.abspath(BASE_DIR))
+    marker = os.path.normcase(f"{os.sep}.worktrees{os.sep}")
+    if marker in normalized:
+        repository_root = os.path.abspath(BASE_DIR).split(
+            f"{os.sep}.worktrees{os.sep}", 1
+        )[0]
+        canonical = os.path.join(repository_root, "phase0", "cache")
+        if os.path.isdir(os.path.join(repository_root, ".git")):
+            return canonical
+    return os.path.join(BASE_DIR, "cache")
+
+
 CACHE_DIR = os.path.abspath(
-    os.environ.get("PEAKCLIP_CACHE_DIR", os.path.join(BASE_DIR, "cache"))
+    os.environ.get("PEAKCLIP_CACHE_DIR", _default_cache_dir())
 )
 
 

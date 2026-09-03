@@ -6,12 +6,25 @@ import json
 import os
 import secrets
 import sqlite3
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from config import CACHE_DIR
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
+
+LABEL_SOURCES = {"training", "validation", "test"}
+REVIEW_STATUSES = {"graded", "invalid"}
+MOMENT_TYPES = {
+    "humor", "reaction", "fail", "gameplay_skill", "story",
+    "music_performance", "relationship_drama", "other",
+}
+ISSUE_TAGS = {
+    "bad_start", "bad_end", "no_audio", "weak_visual", "needs_context",
+    "duplicate", "technical_error",
+}
+LABEL_SCHEMA_VERSION = "relevance-v2"
 
 
 def utc_now():
@@ -168,6 +181,81 @@ class PeakclipStore:
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY(vod_id, candidate_id, source, feature_version)
                 );
+                CREATE TABLE IF NOT EXISTS candidate_annotations (
+                    run_id TEXT NOT NULL,
+                    candidate_id TEXT NOT NULL,
+                    streamer_id TEXT NOT NULL DEFAULT '',
+                    label_source TEXT NOT NULL,
+                    relevance INTEGER,
+                    review_status TEXT NOT NULL,
+                    moment_types_json TEXT NOT NULL DEFAULT '[]',
+                    issue_tags_json TEXT NOT NULL DEFAULT '[]',
+                    known_viral INTEGER NOT NULL DEFAULT 0,
+                    external_url TEXT NOT NULL DEFAULT '',
+                    start_delta REAL NOT NULL DEFAULT 0,
+                    end_delta REAL NOT NULL DEFAULT 0,
+                    note TEXT NOT NULL DEFAULT '',
+                    sample_weight REAL NOT NULL DEFAULT 1.0,
+                    label_schema_version TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY(run_id, candidate_id),
+                    FOREIGN KEY(run_id, candidate_id)
+                        REFERENCES candidates(run_id, candidate_id) ON DELETE CASCADE
+                );
+                CREATE TABLE IF NOT EXISTS comparison_feedback (
+                    comparison_id TEXT PRIMARY KEY
+                        REFERENCES comparisons(comparison_id) ON DELETE CASCADE,
+                    overall_choice TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS review_sessions (
+                    run_id TEXT PRIMARY KEY
+                        REFERENCES candidate_runs(run_id) ON DELETE CASCADE,
+                    comparison_id TEXT NOT NULL UNIQUE
+                        REFERENCES comparisons(comparison_id) ON DELETE CASCADE,
+                    streamer_id TEXT NOT NULL DEFAULT '',
+                    label_source TEXT NOT NULL,
+                    review_ids_json TEXT NOT NULL,
+                    display_order_json TEXT NOT NULL,
+                    preview_failures_json TEXT NOT NULL DEFAULT '[]',
+                    submitted INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS review_drafts (
+                    run_id TEXT PRIMARY KEY
+                        REFERENCES review_sessions(run_id) ON DELETE CASCADE,
+                    ratings_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS review_previews (
+                    run_id TEXT NOT NULL REFERENCES review_sessions(run_id) ON DELETE CASCADE,
+                    candidate_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    clip_json TEXT NOT NULL DEFAULT '{}',
+                    error TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY(run_id, candidate_id)
+                );
+                CREATE TABLE IF NOT EXISTS manual_moments (
+                    id TEXT PRIMARY KEY,
+                    run_id TEXT NOT NULL REFERENCES review_sessions(run_id) ON DELETE CASCADE,
+                    vod_id TEXT NOT NULL,
+                    event_seconds REAL NOT NULL,
+                    start_seconds REAL,
+                    end_seconds REAL,
+                    relevance INTEGER NOT NULL,
+                    moment_types_json TEXT NOT NULL DEFAULT '[]',
+                    known_viral INTEGER NOT NULL DEFAULT 0,
+                    external_url TEXT NOT NULL DEFAULT '',
+                    note TEXT NOT NULL DEFAULT '',
+                    matched_candidate_id TEXT,
+                    match_distance REAL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 CREATE INDEX IF NOT EXISTS idx_lore_posts_source ON lore_posts(source_id, message_id);
                 CREATE INDEX IF NOT EXISTS idx_lore_facts_expiry ON lore_facts(expires_at, pinned);
                 CREATE INDEX IF NOT EXISTS idx_feedback_comparison ON feedback(comparison_id);
@@ -177,7 +265,30 @@ class PeakclipStore:
                     ON dataset_vods(role, vod_id);
                 CREATE INDEX IF NOT EXISTS idx_weak_labels_source
                     ON weak_labels(source, signal_mode, vod_id);
+                CREATE INDEX IF NOT EXISTS idx_candidate_annotations_source
+                    ON candidate_annotations(label_source, relevance, run_id);
+                CREATE INDEX IF NOT EXISTS idx_manual_moments_vod
+                    ON manual_moments(vod_id, relevance);
                 """
+            )
+            # Preserve old binary truth without pretending it had graded detail.
+            # Skips remain in the legacy table for audit, but are not trainable.
+            db.execute(
+                """INSERT OR IGNORE INTO candidate_annotations
+                   (run_id, candidate_id, streamer_id, label_source, relevance,
+                    review_status, moment_types_json, issue_tags_json, known_viral,
+                    external_url, start_delta, end_delta, note, sample_weight,
+                    label_schema_version, created_at, updated_at)
+                   SELECT t.run_id, t.candidate_id, 'buster',
+                          CASE WHEN d.role IN ('validation', 'test') THEN d.role
+                               ELSE 'training' END,
+                          CASE t.verdict WHEN 'approve' THEN 2 ELSE 0 END,
+                          'graded', '[]', '[]', 0, '', t.start_delta, t.end_delta,
+                          t.note, 0.5, 'legacy-binary-v1', t.created_at, t.updated_at
+                   FROM training_labels t
+                   JOIN candidate_runs r ON r.run_id=t.run_id
+                   LEFT JOIN dataset_vods d ON d.vod_id=r.vod_id
+                   WHERE t.verdict IN ('approve', 'reject')"""
             )
             db.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
@@ -202,6 +313,37 @@ class PeakclipStore:
                 "UPDATE candidate_runs SET completed_at=?, status=? WHERE run_id=?",
                 (utc_now(), status, run_id),
             )
+
+    def run(self, run_id):
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT * FROM candidate_runs WHERE run_id=?", (run_id,),
+            ).fetchone()
+        if not row:
+            return None
+        result = dict(row)
+        result["params"] = json.loads(result.pop("params_json") or "{}")
+        return result
+
+    def run_candidates(self, run_id):
+        with self.connect() as db:
+            rows = db.execute(
+                """SELECT candidate_id, baseline_rank, rerank_rank,
+                          features_json, scores_json FROM candidates
+                   WHERE run_id=? ORDER BY COALESCE(baseline_rank, 999999), candidate_id""",
+                (run_id,),
+            ).fetchall()
+        output = []
+        for row in rows:
+            item = json.loads(row["features_json"] or "{}")
+            item["candidate_id"] = row["candidate_id"]
+            item["baseline_rank"] = row["baseline_rank"]
+            item["ml_rank"] = row["rerank_rank"]
+            scores = json.loads(row["scores_json"] or "{}")
+            if scores:
+                item["rerank"] = scores
+            output.append(item)
+        return output
 
     def save_candidates(self, run_id, candidates, baseline_ids, reranked_ids):
         baseline_rank = {cid: i + 1 for i, cid in enumerate(baseline_ids)}
@@ -237,8 +379,8 @@ class PeakclipStore:
         return features
 
     def mark_vod_role(self, vod_id, role, note=""):
-        if role not in {"training", "evaluation", "excluded"}:
-            raise ValueError("role must be training, evaluation, or excluded")
+        if role not in {"training", "validation", "test", "evaluation", "excluded"}:
+            raise ValueError("role must be training, validation, test, evaluation, or excluded")
         now = utc_now()
         with self.connect() as db:
             db.execute(
@@ -248,6 +390,14 @@ class PeakclipStore:
                      role=excluded.role, note=excluded.note, updated_at=excluded.updated_at""",
                 (str(vod_id), role, str(note)[:2000], now, now),
             )
+            if role in LABEL_SOURCES:
+                db.execute(
+                    """UPDATE candidate_annotations SET label_source=?, updated_at=?
+                       WHERE run_id IN (
+                         SELECT run_id FROM candidate_runs WHERE vod_id=?
+                       )""",
+                    (role, now, str(vod_id)),
+                )
 
     def vod_roles(self):
         with self.connect() as db:
@@ -255,6 +405,352 @@ class PeakclipStore:
                 "SELECT vod_id, role, note, updated_at FROM dataset_vods ORDER BY vod_id"
             ).fetchall()
         return [dict(row) for row in rows]
+
+    @staticmethod
+    def _validate_tags(values, allowed, field):
+        values = list(dict.fromkeys(str(value) for value in (values or [])))
+        invalid = sorted(set(values) - allowed)
+        if invalid:
+            raise ValueError(f"unknown {field}: {', '.join(invalid)}")
+        return values
+
+    @classmethod
+    def _normalize_annotation(cls, rating, *, default_source="training",
+                              default_streamer="buster", default_weight=1.0):
+        status = str(rating.get("review_status") or "graded")
+        if status not in REVIEW_STATUSES:
+            raise ValueError("review_status must be graded or invalid")
+        relevance = rating.get("relevance")
+        if status == "graded":
+            try:
+                relevance = int(relevance)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("graded candidate requires relevance 0..3") from exc
+            if relevance not in {0, 1, 2, 3}:
+                raise ValueError("relevance must be within 0..3")
+        else:
+            relevance = None
+        source = str(rating.get("label_source") or default_source)
+        if source not in LABEL_SOURCES:
+            raise ValueError("label_source must be training, validation, or test")
+        start_delta = float(rating.get("start_delta", 0))
+        end_delta = float(rating.get("end_delta", 0))
+        if not (-30 <= start_delta <= 30 and -30 <= end_delta <= 30):
+            raise ValueError("boundary deltas must be within -30..30 seconds")
+        moment_types = cls._validate_tags(
+            rating.get("moment_types"), MOMENT_TYPES, "moment type",
+        )
+        issue_tags = cls._validate_tags(
+            rating.get("issue_tags"), ISSUE_TAGS, "issue tag",
+        )
+        if status == "invalid" and not issue_tags:
+            issue_tags = ["technical_error"]
+        return {
+            "candidate_id": str(rating.get("candidate_id", "")),
+            "streamer_id": str(rating.get("streamer_id") or default_streamer)[:100],
+            "label_source": source,
+            "relevance": relevance,
+            "review_status": status,
+            "moment_types": moment_types,
+            "issue_tags": issue_tags,
+            "known_viral": bool(rating.get("known_viral", False)),
+            "external_url": str(rating.get("external_url") or "")[:2000],
+            "start_delta": start_delta,
+            "end_delta": end_delta,
+            "note": str(rating.get("note") or "")[:2000],
+            "sample_weight": float(rating.get("sample_weight", default_weight)),
+            "label_schema_version": str(
+                rating.get("label_schema_version") or LABEL_SCHEMA_VERSION
+            ),
+        }
+
+    def create_review_session(self, run_id, comparison_id, review_ids,
+                              display_order, streamer_id="buster",
+                              label_source="validation", preview_failures=None):
+        if label_source not in LABEL_SOURCES:
+            raise ValueError("invalid review label_source")
+        review_ids = list(dict.fromkeys(map(str, review_ids)))
+        display_order = list(dict.fromkeys(map(str, display_order)))
+        if set(review_ids) != set(display_order):
+            raise ValueError("display order must contain every review candidate exactly once")
+        now = utc_now()
+        with self.connect() as db:
+            db.execute(
+                """INSERT INTO review_sessions
+                   (run_id, comparison_id, streamer_id, label_source,
+                    review_ids_json, display_order_json, preview_failures_json,
+                    submitted, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                   ON CONFLICT(run_id) DO UPDATE SET
+                     comparison_id=excluded.comparison_id,
+                     streamer_id=excluded.streamer_id,
+                     label_source=excluded.label_source,
+                     review_ids_json=excluded.review_ids_json,
+                     display_order_json=excluded.display_order_json,
+                     preview_failures_json=excluded.preview_failures_json,
+                     updated_at=excluded.updated_at""",
+                (run_id, comparison_id, streamer_id, label_source,
+                 json.dumps(review_ids), json.dumps(display_order),
+                 json.dumps(preview_failures or [], ensure_ascii=False), now, now),
+            )
+        return self.review_session(run_id)
+
+    def update_review_previews(self, run_id, review_ids, display_order=None,
+                               preview_failures=None):
+        review_ids = list(dict.fromkeys(map(str, review_ids)))
+        display_order = list(display_order or review_ids)
+        display_order = [cid for cid in display_order if cid in set(review_ids)]
+        if set(display_order) != set(review_ids):
+            display_order.extend(cid for cid in review_ids if cid not in display_order)
+        with self.connect() as db:
+            db.execute(
+                """UPDATE review_sessions SET review_ids_json=?, display_order_json=?,
+                          preview_failures_json=?, updated_at=? WHERE run_id=?""",
+                (json.dumps(review_ids), json.dumps(display_order),
+                 json.dumps(preview_failures or [], ensure_ascii=False), utc_now(), run_id),
+            )
+
+    def save_review_preview(self, run_id, candidate_id, record=None, error=""):
+        status = "ready" if record else "error"
+        with self.connect() as db:
+            db.execute(
+                """INSERT INTO review_previews
+                   (run_id, candidate_id, status, clip_json, error, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(run_id, candidate_id) DO UPDATE SET
+                     status=excluded.status, clip_json=excluded.clip_json,
+                     error=excluded.error, updated_at=excluded.updated_at""",
+                (run_id, str(candidate_id), status,
+                 json.dumps(record or {}, ensure_ascii=False), str(error or "")[:2000],
+                 utc_now()),
+            )
+
+    def review_previews(self, run_id):
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT * FROM review_previews WHERE run_id=? ORDER BY updated_at", (run_id,),
+            ).fetchall()
+        return [{
+            "candidate_id": row["candidate_id"], "status": row["status"],
+            "clip": json.loads(row["clip_json"] or "{}"), "error": row["error"],
+            "updated_at": row["updated_at"],
+        } for row in rows]
+
+    def review_session(self, run_id, reveal=False):
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT * FROM review_sessions WHERE run_id=?", (run_id,),
+            ).fetchone()
+            if not row:
+                return None
+            draft = db.execute(
+                "SELECT ratings_json, updated_at FROM review_drafts WHERE run_id=?", (run_id,),
+            ).fetchone()
+            overall = db.execute(
+                "SELECT * FROM comparison_feedback WHERE comparison_id=?",
+                (row["comparison_id"],),
+            ).fetchone()
+        comparison = self.comparison(row["comparison_id"], reveal=reveal)
+        result = dict(row)
+        for key in ("review_ids_json", "display_order_json", "preview_failures_json"):
+            result[key.removesuffix("_json")] = json.loads(result.pop(key) or "[]")
+        result["submitted"] = bool(result["submitted"])
+        result["comparison"] = comparison
+        result["draft"] = json.loads(draft["ratings_json"]) if draft else []
+        result["draft_updated_at"] = draft["updated_at"] if draft else None
+        result["overall_choice"] = overall["overall_choice"] if overall else None
+        return result
+
+    def save_review_draft(self, run_id, ratings):
+        session = self.review_session(run_id)
+        if not session:
+            raise KeyError(run_id)
+        if session["submitted"]:
+            raise ValueError("review is already submitted")
+        valid_ids = set(session["review_ids"])
+        normalized = []
+        seen = set()
+        for rating in ratings:
+            candidate_id = str(rating.get("candidate_id", ""))
+            if not candidate_id or candidate_id not in valid_ids or candidate_id in seen:
+                raise ValueError("draft contains an unknown or duplicate candidate")
+            seen.add(candidate_id)
+            normalized.append(dict(rating, candidate_id=candidate_id))
+        with self.connect() as db:
+            db.execute(
+                """INSERT INTO review_drafts(run_id, ratings_json, updated_at)
+                   VALUES (?, ?, ?) ON CONFLICT(run_id) DO UPDATE SET
+                     ratings_json=excluded.ratings_json, updated_at=excluded.updated_at""",
+                (run_id, json.dumps(normalized, ensure_ascii=False), utc_now()),
+            )
+        return {"run_id": run_id, "saved": len(normalized)}
+
+    def submit_review(self, run_id, overall_choice, ratings):
+        if overall_choice not in {"A", "B", "tie"}:
+            raise ValueError("overall_choice must be A, B, or tie")
+        session = self.review_session(run_id)
+        if not session:
+            raise KeyError(run_id)
+        valid_ids = set(session["review_ids"])
+        normalized = [self._normalize_annotation(
+            rating,
+            default_source=session["label_source"],
+            default_streamer=session["streamer_id"],
+        ) for rating in ratings]
+        submitted_ids = [rating["candidate_id"] for rating in normalized]
+        if len(set(submitted_ids)) != len(submitted_ids):
+            raise ValueError("each candidate must be rated exactly once")
+        if set(submitted_ids) != valid_ids:
+            raise ValueError("every available preview must be rated")
+        preview_status = {
+            item["candidate_id"]: item["status"]
+            for item in self.review_previews(run_id)
+        }
+        for rating in normalized:
+            if (
+                preview_status.get(rating["candidate_id"]) == "error"
+                and rating["review_status"] != "invalid"
+            ):
+                raise ValueError("failed preview must be marked invalid")
+        now = utc_now()
+        with self.connect() as db:
+            for rating in normalized:
+                db.execute(
+                    """INSERT INTO candidate_annotations
+                       (run_id, candidate_id, streamer_id, label_source, relevance,
+                        review_status, moment_types_json, issue_tags_json, known_viral,
+                        external_url, start_delta, end_delta, note, sample_weight,
+                        label_schema_version, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(run_id, candidate_id) DO UPDATE SET
+                         streamer_id=excluded.streamer_id,
+                         label_source=excluded.label_source,
+                         relevance=excluded.relevance,
+                         review_status=excluded.review_status,
+                         moment_types_json=excluded.moment_types_json,
+                         issue_tags_json=excluded.issue_tags_json,
+                         known_viral=excluded.known_viral,
+                         external_url=excluded.external_url,
+                         start_delta=excluded.start_delta,
+                         end_delta=excluded.end_delta,
+                         note=excluded.note,
+                         sample_weight=excluded.sample_weight,
+                         label_schema_version=excluded.label_schema_version,
+                         updated_at=excluded.updated_at""",
+                    (run_id, rating["candidate_id"], rating["streamer_id"],
+                     rating["label_source"], rating["relevance"], rating["review_status"],
+                     json.dumps(rating["moment_types"]), json.dumps(rating["issue_tags"]),
+                     int(rating["known_viral"]), rating["external_url"],
+                     rating["start_delta"], rating["end_delta"], rating["note"],
+                     rating["sample_weight"], rating["label_schema_version"], now, now),
+                )
+            db.execute(
+                """INSERT INTO comparison_feedback
+                   (comparison_id, overall_choice, created_at, updated_at)
+                   VALUES (?, ?, ?, ?) ON CONFLICT(comparison_id) DO UPDATE SET
+                     overall_choice=excluded.overall_choice, updated_at=excluded.updated_at""",
+                (session["comparison_id"], overall_choice, now, now),
+            )
+            db.execute(
+                "UPDATE comparisons SET revealed=1 WHERE comparison_id=?",
+                (session["comparison_id"],),
+            )
+            db.execute(
+                "UPDATE review_sessions SET submitted=1, updated_at=? WHERE run_id=?",
+                (now, run_id),
+            )
+            db.execute("DELETE FROM review_drafts WHERE run_id=?", (run_id,))
+        return self.review_session(run_id, reveal=True)
+
+    def annotations(self, run_id=None, sources=None):
+        query = "SELECT * FROM candidate_annotations"
+        clauses, params = [], []
+        if run_id:
+            clauses.append("run_id=?")
+            params.append(run_id)
+        if sources:
+            placeholders = ",".join("?" for _ in sources)
+            clauses.append(f"label_source IN ({placeholders})")
+            params.extend(sources)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY run_id, candidate_id"
+        with self.connect() as db:
+            rows = db.execute(query, params).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["moment_types"] = json.loads(item.pop("moment_types_json") or "[]")
+            item["issue_tags"] = json.loads(item.pop("issue_tags_json") or "[]")
+            item["known_viral"] = bool(item["known_viral"])
+            result.append(item)
+        return result
+
+    def save_manual_moment(self, run_id, moment):
+        session = self.review_session(run_id)
+        if not session:
+            raise KeyError(run_id)
+        event_seconds = float(moment["event_seconds"])
+        relevance = int(moment.get("relevance", 2))
+        if relevance not in {2, 3}:
+            raise ValueError("manual moment relevance must be 2 or 3")
+        moment_types = self._validate_tags(
+            moment.get("moment_types"), MOMENT_TYPES, "moment type",
+        )
+        with self.connect() as db:
+            run = db.execute(
+                "SELECT vod_id FROM candidate_runs WHERE run_id=?", (run_id,),
+            ).fetchone()
+            candidates = db.execute(
+                "SELECT candidate_id, features_json FROM candidates WHERE run_id=?", (run_id,),
+            ).fetchall()
+            if not run:
+                raise KeyError(run_id)
+            matched_id, matched_distance = None, None
+            for candidate in candidates:
+                features = json.loads(candidate["features_json"] or "{}")
+                start = features.get("clip_start")
+                end = features.get("clip_end")
+                event = float(features.get("event_seconds", 0))
+                distance = abs(event - event_seconds)
+                overlaps = start is not None and end is not None and float(start) <= event_seconds <= float(end)
+                if overlaps:
+                    distance = 0.0
+                if distance <= 30 and (matched_distance is None or distance < matched_distance):
+                    matched_id, matched_distance = candidate["candidate_id"], distance
+            now = utc_now()
+            moment_id = str(moment.get("id") or f"manual-{uuid.uuid4().hex}")
+            db.execute(
+                """INSERT INTO manual_moments
+                   (id, run_id, vod_id, event_seconds, start_seconds, end_seconds,
+                    relevance, moment_types_json, known_viral, external_url, note,
+                    matched_candidate_id, match_distance, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (moment_id, run_id, run["vod_id"], event_seconds,
+                 moment.get("start_seconds"), moment.get("end_seconds"), relevance,
+                 json.dumps(moment_types), int(bool(moment.get("known_viral", False))),
+                 str(moment.get("external_url") or "")[:2000],
+                 str(moment.get("note") or "")[:2000], matched_id, matched_distance,
+                 now, now),
+            )
+        return {"id": moment_id, "matched_candidate_id": matched_id,
+                "match_distance": matched_distance,
+                "kind": "ranking_miss" if matched_id else "candidate_miss"}
+
+    def manual_moments(self, run_id=None):
+        query, params = "SELECT * FROM manual_moments", ()
+        if run_id:
+            query += " WHERE run_id=?"
+            params = (run_id,)
+        query += " ORDER BY created_at"
+        with self.connect() as db:
+            rows = db.execute(query, params).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["moment_types"] = json.loads(item.pop("moment_types_json") or "[]")
+            item["known_viral"] = bool(item["known_viral"])
+            result.append(item)
+        return result
 
     def save_weak_labels(self, vod_id, labels, source="twitch_clips",
                          feature_version="twitch-clips-v1"):
@@ -446,6 +942,25 @@ class PeakclipStore:
                     (run_id, rating["candidate_id"], verdict, start_delta, end_delta,
                      str(rating.get("note", ""))[:2000], now, now),
                 )
+                if verdict in {"approve", "reject"}:
+                    relevance = 2 if verdict == "approve" else 0
+                    db.execute(
+                        """INSERT INTO candidate_annotations
+                           (run_id, candidate_id, streamer_id, label_source, relevance,
+                            review_status, moment_types_json, issue_tags_json, known_viral,
+                            external_url, start_delta, end_delta, note, sample_weight,
+                            label_schema_version, created_at, updated_at)
+                           VALUES (?, ?, 'buster', 'training', ?, 'graded', '[]', '[]',
+                                   0, '', ?, ?, ?, 0.5, 'legacy-binary-v1', ?, ?)
+                           ON CONFLICT(run_id, candidate_id) DO UPDATE SET
+                             relevance=excluded.relevance,
+                             start_delta=excluded.start_delta,
+                             end_delta=excluded.end_delta,
+                             note=excluded.note,
+                             updated_at=excluded.updated_at""",
+                        (run_id, rating["candidate_id"], relevance, start_delta,
+                         end_delta, str(rating.get("note", ""))[:2000], now, now),
+                    )
         return {"run_id": run_id, "saved": len(ratings)}
 
     def training_labels(self, run_id):
@@ -644,6 +1159,55 @@ class PeakclipStore:
                 writer.writerow(output)
         return len(rows) + len(weak_rows)
 
+    def export_graded_csv(self, path):
+        """Export the v3 truth table, retaining protected and invalid rows for audit."""
+        with self.connect() as db:
+            rows = db.execute(
+                """SELECT r.run_id, r.vod_id, r.algorithm_version, r.model,
+                          r.prompt_version, r.params_json,
+                          c.candidate_id, c.baseline_rank, c.rerank_rank,
+                          c.features_json, c.scores_json,
+                          a.streamer_id, a.label_source, a.relevance,
+                          a.review_status, a.moment_types_json, a.issue_tags_json,
+                          a.known_viral, a.external_url, a.start_delta, a.end_delta,
+                          a.note, a.sample_weight, a.label_schema_version,
+                          a.created_at, a.updated_at
+                   FROM candidate_annotations a
+                   JOIN candidate_runs r ON r.run_id=a.run_id
+                   JOIN candidates c ON c.run_id=a.run_id
+                     AND c.candidate_id=a.candidate_id
+                   ORDER BY r.vod_id, a.run_id, c.candidate_id"""
+            ).fetchall()
+        fields = [
+            "run_id", "vod_id", "algorithm_version", "model", "prompt_version",
+            "run_params_json", "candidate_id", "baseline_rank", "rerank_rank",
+            "streamer_id", "label_source", "relevance", "label", "verdict",
+            "review_status", "moment_types_json", "issue_tags_json", "known_viral",
+            "external_url", "start_delta", "end_delta", "note", "sample_weight",
+            "label_schema_version", "created_at", "updated_at", "signal_mode",
+            "transcript_text", "media_status", "features_json", "scores_json",
+        ]
+        with open(path, "w", encoding="utf-8-sig", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=fields)
+            writer.writeheader()
+            for row in rows:
+                features = json.loads(row["features_json"] or "{}")
+                relevance = row["relevance"]
+                output = {key: row[key] for key in fields if key in row.keys()}
+                output.update({
+                    "run_params_json": row["params_json"],
+                    "label": relevance if relevance is not None else "",
+                    "verdict": (
+                        "approve" if relevance is not None and relevance >= 2
+                        else "reject" if relevance is not None else "skip"
+                    ),
+                    "signal_mode": features.get("signal_mode", ""),
+                    "transcript_text": features.get("transcript_text", ""),
+                    "media_status": features.get("media_status", ""),
+                })
+                writer.writerow(output)
+        return len(rows)
+
     def training_stats(self):
         with self.connect() as db:
             row = db.execute(
@@ -666,3 +1230,40 @@ class PeakclipStore:
             ).fetchone()
         return {"labels": int(row["labels"] or 0), "vods": int(row["vods"] or 0),
                 "negatives": int(row["negatives"] or 0)}
+
+    def annotation_stats(self):
+        with self.connect() as db:
+            summary = db.execute(
+                """SELECT COUNT(*) AS annotations,
+                          COUNT(DISTINCT r.vod_id) AS vods,
+                          SUM(CASE WHEN a.review_status='invalid' THEN 1 ELSE 0 END) AS invalid,
+                          SUM(CASE WHEN a.known_viral=1 THEN 1 ELSE 0 END) AS known_viral
+                   FROM candidate_annotations a
+                   JOIN candidate_runs r ON r.run_id=a.run_id"""
+            ).fetchone()
+            grades = db.execute(
+                """SELECT relevance, COUNT(*) AS count FROM candidate_annotations
+                   WHERE review_status='graded' GROUP BY relevance ORDER BY relevance"""
+            ).fetchall()
+            sources = db.execute(
+                """SELECT label_source, COUNT(*) AS count FROM candidate_annotations
+                   GROUP BY label_source ORDER BY label_source"""
+            ).fetchall()
+            legacy = db.execute(
+                """SELECT verdict, COUNT(*) AS count FROM training_labels
+                   GROUP BY verdict ORDER BY verdict"""
+            ).fetchall()
+            runs = db.execute("SELECT COUNT(*) FROM candidate_runs").fetchone()[0]
+            candidates = db.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+            manual = db.execute("SELECT COUNT(*) FROM manual_moments").fetchone()[0]
+        return {
+            "annotations": int(summary["annotations"] or 0),
+            "vods": int(summary["vods"] or 0),
+            "invalid": int(summary["invalid"] or 0),
+            "known_viral": int(summary["known_viral"] or 0),
+            "grades": {str(row["relevance"]): int(row["count"]) for row in grades},
+            "sources": {row["label_source"]: int(row["count"]) for row in sources},
+            "legacy": {row["verdict"]: int(row["count"]) for row in legacy},
+            "runs": int(runs), "candidates": int(candidates),
+            "manual_moments": int(manual),
+        }
