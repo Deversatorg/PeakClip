@@ -7,6 +7,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "src"))
 
 from ml_training import (
+    finalize_graded_v3_validation,
     finalize_graded_v3_test,
     run_ablation_suite,
     run_experiment,
@@ -52,10 +53,18 @@ def main():
         help="Train graded media/early v3 and apply the protected validation gate",
     )
     parser.add_argument(
+        "--finalize-validation", action="store_true",
+        help="Recompute the staged v3 gate from its three blind validation votes",
+    )
+    parser.add_argument(
         "--finalize-test", metavar="RUN_ID",
         help="Evaluate one submitted test run with the frozen staged_v3 bundle",
     )
     args = parser.parse_args()
+    if args.finalize_validation:
+        result = finalize_graded_v3_validation(PeakclipStore())
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return
     if args.finalize_test:
         result = finalize_graded_v3_test(PeakclipStore(), args.finalize_test)
         print(json.dumps(result, ensure_ascii=False, indent=2))

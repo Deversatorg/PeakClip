@@ -178,6 +178,132 @@ class GradedPrivacyTests(unittest.TestCase):
             self.assertIn("mapping", revealed)
             self.assertIn("baseline_rank", json.dumps(revealed))
 
+    def test_v3_validation_reuses_previews_and_hides_mapping_until_vote(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = prepared_store(os.path.join(tmp, "db.sqlite3"))
+            rankings = {
+                f"candidate-{index}": {
+                    "baseline_rank": index + 1,
+                    "v3_rank": 4 - index,
+                    "v3_score": index / 10,
+                }
+                for index in range(4)
+            }
+            comparison = store.create_v3_validation_comparison(
+                "v3-test", "run-1", "123",
+                ["candidate-0", "candidate-1"],
+                ["candidate-3", "candidate-2"], rankings,
+            )
+            again = store.create_v3_validation_comparison(
+                "v3-test", "run-1", "123",
+                ["candidate-1"], ["candidate-2"], rankings,
+            )
+            self.assertEqual(comparison["comparison_id"], again["comparison_id"])
+            hidden = store.v3_validation_comparisons("v3-test")[0]
+            self.assertNotIn("mapping", hidden)
+            self.assertNotIn("rankings", hidden)
+            self.assertEqual(len(store.annotations()), 0)
+            registry = {
+                "staged_v3": {
+                    "experiment_id": "v3-test", "status": "awaiting_blind_validation",
+                    "numeric_gate_passed": True, "eligible_for_test": False,
+                },
+            }
+            with mock.patch.object(webapp, "_store", store), \
+                    mock.patch.object(webapp, "read_registry", return_value=registry):
+                public = webapp._v3_validation_public_payload()
+            encoded = json.dumps(public)
+            self.assertNotIn('"mapping"', encoded)
+            self.assertNotIn('"v3_rank"', encoded)
+            internal = store.v3_validation_comparisons("v3-test", reveal=True)[0]
+            v3_letter = next(
+                letter for letter, algorithm in internal["mapping"].items()
+                if algorithm == "v3"
+            )
+            store.save_v3_validation_feedback(comparison["comparison_id"], v3_letter)
+            revealed = store.v3_validation_comparisons("v3-test")[0]
+            self.assertEqual(revealed["mapping"][v3_letter], "v3")
+            self.assertIn("rankings", revealed)
+            with self.assertRaisesRegex(ValueError, "already submitted"):
+                store.save_v3_validation_feedback(comparison["comparison_id"], "tie")
+
+
+class V3BlindGateTests(unittest.TestCase):
+    @staticmethod
+    def _add_comparison(store, experiment_id, vod_id):
+        run_id = f"run-{vod_id}"
+        store.start_run(run_id, run_id, vod_id, {"title": f"VOD {vod_id}"}, "v3")
+        items = [dict(candidate(index), vod_id=vod_id) for index in range(4)]
+        ids = [item["candidate_id"] for item in items]
+        store.save_candidates(run_id, items, ids, list(reversed(ids)))
+        old = store.create_comparison(run_id, ids[:2], ids[-2:])
+        store.create_review_session(run_id, old["comparison_id"], ids, ids)
+        for item in items:
+            store.save_review_preview(run_id, item["candidate_id"], {
+                "candidate_id": item["candidate_id"],
+                "clip": f"{vod_id}-{item['candidate_id']}.mp4",
+            })
+        store.finish_run(run_id, "ok")
+        rankings = {
+            item["candidate_id"]: {
+                "baseline_rank": index + 1, "v3_rank": 4 - index,
+                "v3_score": index / 10,
+            }
+            for index, item in enumerate(items)
+        }
+        return store.create_v3_validation_comparison(
+            experiment_id, run_id, vod_id, ids[:2], list(reversed(ids[-2:])), rankings,
+        )
+
+    def test_gate_waits_for_exact_new_votes_then_passes_two_wins_and_tie(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PeakclipStore(os.path.join(tmp, "db.sqlite3"))
+            experiment_id = "v3-blind"
+            comparisons = [
+                self._add_comparison(store, experiment_id, str(100 + index))
+                for index in range(3)
+            ]
+            model_dir = os.path.join(tmp, "ml", "graded-v3", experiment_id)
+            os.makedirs(model_dir)
+            with open(os.path.join(model_dir, "model.txt"), "w", encoding="utf-8") as handle:
+                handle.write("model")
+            with open(os.path.join(model_dir, "report.json"), "w", encoding="utf-8") as handle:
+                json.dump({"status": "awaiting_blind_validation", "gate": {}}, handle)
+            registry_path = os.path.join(tmp, "ml", "model_registry.json")
+            with open(registry_path, "w", encoding="utf-8") as handle:
+                json.dump({"staged_v3": {
+                    "experiment_id": experiment_id,
+                    "numeric_gate_passed": True,
+                    "eligible_for_test": False,
+                    "model_path": f"graded-v3/{experiment_id}/model.txt",
+                }}, handle)
+            for comparison in comparisons[:2]:
+                internal = next(
+                    item for item in store.v3_validation_comparisons(
+                        experiment_id, reveal=True,
+                    ) if item["comparison_id"] == comparison["comparison_id"]
+                )
+                v3_letter = next(
+                    letter for letter, value in internal["mapping"].items()
+                    if value == "v3"
+                )
+                store.save_v3_validation_feedback(comparison["comparison_id"], v3_letter)
+            pending = ml_training.finalize_graded_v3_validation(
+                store, registry_file=registry_path,
+            )
+            self.assertEqual(pending["status"], "awaiting_blind_validation")
+            self.assertFalse(pending["eligible_for_test"])
+            store.save_v3_validation_feedback(comparisons[2]["comparison_id"], "tie")
+            passed = ml_training.finalize_graded_v3_validation(
+                store, registry_file=registry_path,
+            )
+            with open(registry_path, encoding="utf-8") as handle:
+                staged = json.load(handle)["staged_v3"]
+        self.assertEqual(passed["status"], "ready_for_test")
+        self.assertTrue(passed["eligible_for_test"])
+        self.assertEqual(passed["blind_validation"]["v3_wins"], 2)
+        self.assertTrue(staged["eligible_for_test"])
+
 
 class FullPoolTests(unittest.TestCase):
     def test_staged_bundle_is_selected_and_one_shot_test_is_finalized(self):
@@ -235,6 +361,7 @@ class FullPoolTests(unittest.TestCase):
                 updated = json.load(handle)
         self.assertTrue(status["available"])
         self.assertEqual(status["experiment_id"], "v3-frozen")
+        self.assertEqual(status["trained_vod_ids"], ["900"])
         self.assertTrue(report["passed"])
         self.assertEqual(updated["staged_v3"]["status"], "test_passed")
         self.assertEqual(updated["staged_v3"]["test_vod_ids"], ["123"])
@@ -317,6 +444,8 @@ class FullPoolTests(unittest.TestCase):
         self.assertIn("staged_v3", registered)
         self.assertNotIn("models", registered)
         self.assertEqual(result["report"]["dataset"]["validation_labels"], 12)
+        self.assertEqual(result["report"]["ab"]["submitted"], 0)
+        self.assertFalse(registered["staged_v3"]["eligible_for_test"])
 
     def test_interrupted_preview_run_resumes_only_missing_items(self):
         with tempfile.TemporaryDirectory() as tmp:

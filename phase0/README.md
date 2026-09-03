@@ -10,11 +10,13 @@ Peakclip находит кандидатов по реакции чата, ре�
 VOD Бустера → 40 чатовых кандидатов → transcript + acoustics
 → 40 кэшируемых 720p-превью → слепые оценки 0–3/invalid
 → слепой top-10 A/B → reveal → graded LightGBM v3
+→ числовой gate → отдельный слепой baseline-v3 gate на готовых preview
 ```
 
 Twitch Clips, Ollama и Telegram-лор в graded v3 не участвуют. Validation и test
 защищены от попадания в обучение на уровне loader-а. Новая модель сохраняется
-как staged и не заменяет production baseline автоматически.
+как staged и не заменяет production baseline автоматически. Старые A/B-голоса
+относятся к предыдущей active-модели и не допускают новую v3 к test.
 
 Фактические числа, роли VOD, схема разметки, API, gate модели и команды находятся
 в единственном подробном документе: [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md).

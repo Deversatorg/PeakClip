@@ -36,6 +36,7 @@ def _counts(path):
             "candidate_runs", "candidates", "training_labels", "candidate_annotations",
             "comparisons", "feedback", "comparison_feedback", "review_sessions",
             "review_previews", "manual_moments", "dataset_vods", "weak_labels",
+            "v3_validation_comparisons", "v3_validation_feedback",
         ):
             output[table] = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] if table in tables else 0
     return output
@@ -165,6 +166,11 @@ def _merge_database(canonical_db, secondary_db):
                 "moment_types_json", "known_viral", "external_url", "note",
                 "matched_candidate_id", "match_distance", "updated_at",
             ), "updated_at")
+            merge("v3_validation_comparisons", ("comparison_id",), (
+                "set_a_json", "set_b_json", "mapping_json", "rankings_json",
+                "revealed", "updated_at",
+            ), "updated_at")
+            merge("v3_validation_feedback", ("comparison_id",))
             target.commit()
     canonical = PeakclipStore(canonical_db)
     for vod_id in PROTECTED_VALIDATION_VODS:

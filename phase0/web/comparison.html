@@ -21,6 +21,19 @@
       <ol class="steps" aria-label="Этапы проверки"><li data-step="prepare" class="is-active"><b>01</b><span>Подготовка</span></li><li data-step="review"><b>02</b><span>Оценка 0–3</span></li><li data-step="compare"><b>03</b><span>Наборы A/B</span></li><li data-step="reveal"><b>04</b><span>Результат</span></li></ol>
     </section>
 
+    <section class="panel validation-gate hidden" id="v3ValidationPanel" aria-labelledby="v3ValidationTitle">
+      <div class="section-head"><div><span class="eyebrow">Новая модель · отдельный gate</span><h2 id="v3ValidationTitle">Сравнить baseline и v3</h2><p id="v3ValidationIntro">Оценки 0–3 уже сохранены. Здесь нужно только вслепую выбрать лучший top-10 — без повторной нарезки и разметки.</p></div><span class="gate-pill" id="v3ValidationStatus">Проверяю…</span></div>
+      <div class="gate-progress" aria-label="Прогресс слепой проверки"><span id="v3ValidationCounter">0 из 3</span><i><b id="v3ValidationBar"></b></i></div>
+      <div id="v3ValidationWork" class="hidden">
+        <div class="validation-vod"><div><span class="eyebrow">Слепой validation</span><h3 id="v3ValidationVod">VOD</h3></div><p>Смотрите именно на качество всей подборки. До голоса названия и позиции алгоритмов не передаются браузеру.</p></div>
+        <div class="sets validation-sets"><section class="set"><h3 id="v3SetATitle">Набор A</h3><div id="v3SetA" class="set__grid"></div></section><section class="set"><h3 id="v3SetBTitle">Набор B</h3><div id="v3SetB" class="set__grid"></div></section></div>
+        <fieldset class="choice" id="v3Choice"><legend>Какой top-10 получился лучше?</legend><label><input type="radio" name="v3Overall" value="A"><span>A лучше</span></label><label><input type="radio" name="v3Overall" value="tie"><span>Примерно одинаково</span></label><label><input type="radio" name="v3Overall" value="B"><span>B лучше</span></label></fieldset>
+        <div class="gate-result hidden" id="v3GateReveal" aria-live="polite"></div>
+        <div class="submit-row"><button class="button button--primary" id="v3SubmitBtn" type="button" disabled>Зафиксировать выбор</button><button class="button hidden" id="v3NextBtn" type="button">Следующий VOD</button></div><p class="error hidden" id="v3ValidationError" role="alert"></p>
+      </div>
+      <div class="gate-result hidden" id="v3GateSummary" aria-live="polite"></div>
+    </section>
+
     <section class="panel setup" id="setupPanel" aria-labelledby="setupTitle">
       <div class="section-head"><div><span class="eyebrow">Новая проверка</span><h2 id="setupTitle">Подготовить полный пул</h2></div><span class="model-pill" id="modelPill">Проверяю модель…</span></div>
       <div class="setup-grid">

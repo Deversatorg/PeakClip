@@ -1,7 +1,7 @@
 const $ = id => document.getElementById(id);
 const TYPES = {humor:'Юмор',reaction:'Реакция',fail:'Фейл',gameplay_skill:'Скилл',story:'История',music_performance:'Музыка / перформанс',relationship_drama:'Отношения / драма',other:'Другое'};
 const ISSUES = {bad_start:'Плохое начало',bad_end:'Плохой конец',no_audio:'Нет звука',weak_visual:'Слабый видеоряд',needs_context:'Нужен контекст',duplicate:'Дубликат',technical_error:'Техническая ошибка'};
-const state = {jobId:null,runId:null,data:null,ratings:new Map(),cards:new Map(),poller:null,saveTimer:null,currentId:null,jobDone:false};
+const state = {jobId:null,runId:null,data:null,ratings:new Map(),cards:new Map(),poller:null,saveTimer:null,currentId:null,jobDone:false,v3Validation:null,v3ComparisonId:null};
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const show = id => $(id).classList.remove('hidden');
 const hide = id => $(id).classList.add('hidden');
@@ -22,6 +22,33 @@ async function loadModel(){
   try{const model=await jsonFetch(`/api/model/status?track=${track}`);const ready=model.available&&(!isTest||model.eligible_for_test);$('modelPill').textContent=ready?`${isTest?'Frozen v3':'Модель'} готова · ${model.experiment_id||track}`:(isTest&&model.available?'v3 ещё не прошла validation gate':(model.reason||'Модель недоступна'));$('modelPill').classList.toggle('is-ready',!!ready);$('startBtn').disabled=!ready;}
   catch(error){$('modelPill').textContent=error.message;$('startBtn').disabled=true;}
 }
+function v3MiniCard(item,index,revealed=false){
+  const source=item.clip?.url?`<video controls preload="metadata" src="${encodeURI(item.clip.url)}#t=0.1"></video>`:`<div class="video-frame"><div class="video-state" style="display:grid">Превью недоступно</div></div>`;
+  const ranks=revealed?`<span class="rank-line">baseline #${escapeHtml(item.baseline_rank||'—')} · v3 #${escapeHtml(item.v3_rank||'—')}</span>`:'';
+  return `<article class="mini-card">${source}<div><b>#${index+1}</b><span>${escapeHtml(item.time||'—')}</span>${ranks}</div></article>`;
+}
+function v3ChoiceResult(comparison){
+  if(!comparison?.submitted||!comparison.mapping)return '';
+  if(comparison.overall_choice==='tie')return 'Вы выбрали: примерно одинаково.';
+  const algorithm=comparison.mapping[comparison.overall_choice];
+  return `Вы выбрали набор ${comparison.overall_choice}: это ${algorithm==='v3'?'новая ML v3':'baseline'}.`;
+}
+function renderV3Validation(data,preferredId=null){
+  state.v3Validation=data;if(!data.available){hide('v3ValidationPanel');return;}
+  show('v3ValidationPanel');const comparisons=data.comparisons||[];const blind=data.blind_validation||{};const submitted=comparisons.filter(item=>item.submitted).length;const required=blind.required||3;
+  $('v3ValidationCounter').textContent=`${submitted} из ${required}`;$('v3ValidationBar').style.width=`${Math.min(100,submitted/Math.max(1,required)*100)}%`;$('v3ValidationStatus').classList.toggle('is-ready',!!data.numeric_gate_passed);
+  const statusLabels={awaiting_blind_validation:'Нужен слепой A/B',ready_for_test:'Gate пройден',blind_validation_failed:'Gate не пройден',numeric_validation_failed:'Числовой gate не пройден'};$('v3ValidationStatus').textContent=statusLabels[data.status]||data.status||'Статус неизвестен';
+  hide('v3GateSummary');$('v3GateSummary').className='gate-result hidden';
+  if(!data.numeric_gate_passed){hide('v3ValidationWork');show('v3GateSummary');$('v3GateSummary').classList.add('is-failed');$('v3GateSummary').textContent='Новая модель не прошла числовую проверку по сохранённым оценкам. Слепое сравнение не открывается и test остаётся заблокирован.';return;}
+  if(!comparisons.length){hide('v3ValidationWork');show('v3GateSummary');$('v3GateSummary').textContent='Числовая проверка пройдена, но наборы сравнения ещё не подготовлены.';return;}
+  let comparison=comparisons.find(item=>item.comparison_id===preferredId);if(!comparison)comparison=comparisons.find(item=>!item.submitted)||comparisons[comparisons.length-1];state.v3ComparisonId=comparison.comparison_id;show('v3ValidationWork');$('v3ValidationVod').textContent=`VOD ${comparison.vod_id}`;$('v3SetA').innerHTML=comparison.set_a.map((item,index)=>v3MiniCard(item,index,comparison.revealed)).join('');$('v3SetB').innerHTML=comparison.set_b.map((item,index)=>v3MiniCard(item,index,comparison.revealed)).join('');
+  document.querySelectorAll('input[name="v3Overall"]').forEach(input=>{input.checked=false;input.disabled=comparison.submitted;});$('v3SubmitBtn').disabled=true;hide('v3NextBtn');hide('v3GateReveal');hide('v3ValidationError');
+  if(comparison.revealed){const mapping=comparison.mapping||{};$('v3SetATitle').textContent=`Набор A · ${mapping.A==='v3'?'ML v3':'baseline'}`;$('v3SetBTitle').textContent=`Набор B · ${mapping.B==='v3'?'ML v3':'baseline'}`;show('v3GateReveal');$('v3GateReveal').textContent=v3ChoiceResult(comparison);const next=comparisons.find(item=>!item.submitted);if(next){show('v3NextBtn');$('v3NextBtn').dataset.nextId=next.comparison_id;}}
+  else{$('v3SetATitle').textContent='Набор A';$('v3SetBTitle').textContent='Набор B';}
+  if(submitted===required){show('v3GateSummary');const passed=!!data.eligible_for_test;$('v3GateSummary').classList.add(passed?'is-success':'is-failed');$('v3GateSummary').textContent=passed?`Gate пройден: v3 победила ${blind.v3_wins||0} раз, baseline — ${blind.baseline_wins||0}. Теперь доступен один новый test VOD.`:`Gate не пройден: v3 — ${blind.v3_wins||0}, baseline — ${blind.baseline_wins||0}, ничьи — ${blind.ties||0}. Модель не допускается к test.`;}
+}
+async function loadV3Validation(){try{renderV3Validation(await jsonFetch('/api/graded-v3/validation'));}catch(_error){hide('v3ValidationPanel');}}
+async function submitV3Validation(){const choice=document.querySelector('input[name="v3Overall"]:checked')?.value;if(!choice||!state.v3ComparisonId)return;$('v3SubmitBtn').disabled=true;$('v3SubmitBtn').textContent='Фиксирую…';hide('v3ValidationError');try{const response=await jsonFetch(`/api/graded-v3/validation/${state.v3ComparisonId}/feedback`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({overall_choice:choice})});renderV3Validation(response.result,response.submitted_comparison_id);}catch(error){$('v3ValidationError').textContent=error.message;show('v3ValidationError');$('v3SubmitBtn').disabled=false;}finally{$('v3SubmitBtn').textContent='Зафиксировать выбор';}}
 async function startRun(){
   hide('formError'); const url=$('vodUrl').value.trim();
   if(!vodId(url)){$('formError').textContent='Нужна ссылка вида twitch.tv/videos/12345';show('formError');$('vodUrl').focus();return;}
@@ -129,5 +156,5 @@ async function saveMissed(){
   catch(error){$('missedResult').textContent=error.message;show('missedResult');}
 }
 document.addEventListener('keydown',event=>{if(event.ctrlKey||event.metaKey||event.altKey||['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName))return;if(!state.currentId)return;const key=event.key.toLowerCase();if(['0','1','2','3'].includes(key)){event.preventDefault();rate(state.currentId,key);}else if(key==='i'){event.preventDefault();rate(state.currentId,'invalid');}});
-$('startBtn').addEventListener('click',startRun);$('labelSource').addEventListener('change',loadModel);$('toCompareBtn').addEventListener('click',openComparison);$('backToReviewBtn').addEventListener('click',()=>{hide('compareSection');show('reviewSection');setStep('review');scrollTo('reviewSection');});document.querySelectorAll('input[name="overall"]').forEach(input=>input.addEventListener('change',()=>{$('submitBtn').disabled=false;}));$('submitBtn').addEventListener('click',submitReview);$('saveMissedBtn').addEventListener('click',saveMissed);$('newRunBtn').addEventListener('click',()=>{localStorage.removeItem('peakclipReviewRun');location.reload();});
-loadModel();const savedJob=sessionStorage.getItem('peakclipReviewJob');const savedRun=localStorage.getItem('peakclipReviewRun');if(savedJob){state.jobId=savedJob;show('progressPanel');pollJob();state.poller=setInterval(pollJob,1200);}else if(savedRun){restoreRun(savedRun);}
+$('startBtn').addEventListener('click',startRun);$('labelSource').addEventListener('change',loadModel);$('toCompareBtn').addEventListener('click',openComparison);$('backToReviewBtn').addEventListener('click',()=>{hide('compareSection');show('reviewSection');setStep('review');scrollTo('reviewSection');});document.querySelectorAll('input[name="overall"]').forEach(input=>input.addEventListener('change',()=>{$('submitBtn').disabled=false;}));$('submitBtn').addEventListener('click',submitReview);$('saveMissedBtn').addEventListener('click',saveMissed);$('newRunBtn').addEventListener('click',()=>{localStorage.removeItem('peakclipReviewRun');location.reload();});document.querySelectorAll('input[name="v3Overall"]').forEach(input=>input.addEventListener('change',()=>{$('v3SubmitBtn').disabled=false;}));$('v3SubmitBtn').addEventListener('click',submitV3Validation);$('v3NextBtn').addEventListener('click',event=>renderV3Validation(state.v3Validation,event.currentTarget.dataset.nextId));
+loadModel();loadV3Validation();const savedJob=sessionStorage.getItem('peakclipReviewJob');const savedRun=localStorage.getItem('peakclipReviewRun');if(savedJob){state.jobId=savedJob;show('progressPanel');pollJob();state.poller=setInterval(pollJob,1200);}else if(savedRun){restoreRun(savedRun);}

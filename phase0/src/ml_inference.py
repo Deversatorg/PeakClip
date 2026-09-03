@@ -71,6 +71,10 @@ class LocalCandidateRanker:
         # Schema v1 had one chat-only model mirrored at the root.
         return {"early": self.registry}
 
+    @staticmethod
+    def _trained_vods(entry):
+        return list(entry.get("trained_vod_ids", entry.get("training_vod_ids", [])))
+
     def select_mode(self, signal_mode=None, candidates=None):
         requested = signal_mode or self.requested_mode
         if requested not in {"auto", "early", "mature"}:
@@ -110,7 +114,7 @@ class LocalCandidateRanker:
             return {
                 "available": False,
                 "reason": "joblib не установлен: установите requirements-ml.txt",
-                "trained_vod_ids": entry.get("trained_vod_ids", []),
+                "trained_vod_ids": self._trained_vods(entry),
                 "modes": self._mode_summaries(),
             }
         model_path = self._path(entry.get("model_path", ""))
@@ -118,7 +122,7 @@ class LocalCandidateRanker:
         if self._booster is None and not os.path.exists(model_path):
             return {
                 "available": False, "reason": f"Файл модели не найден: {model_path}",
-                "trained_vod_ids": entry.get("trained_vod_ids", []),
+                "trained_vod_ids": self._trained_vods(entry),
                 "modes": self._mode_summaries(),
             }
         if (
@@ -128,7 +132,7 @@ class LocalCandidateRanker:
             return {
                 "available": False,
                 "reason": f"Препроцессор модели не найден: {preprocessor_path}",
-                "trained_vod_ids": entry.get("trained_vod_ids", []),
+                "trained_vod_ids": self._trained_vods(entry),
                 "modes": self._mode_summaries(),
             }
         return {
@@ -141,8 +145,8 @@ class LocalCandidateRanker:
             "binary_labels": int(entry.get("binary_labels", 0)),
             "graded_labels": int(entry.get("graded_labels", entry.get("binary_labels", 0))),
             "weak_labels": int(entry.get("weak_labels", 0)),
-            "vod_count": len(entry.get("trained_vod_ids", [])),
-            "trained_vod_ids": list(entry.get("trained_vod_ids", [])),
+            "vod_count": len(self._trained_vods(entry)),
+            "trained_vod_ids": self._trained_vods(entry),
             "evaluation_vod_ids": list(
                 self.registry.get("evaluation_vod_ids", entry.get("evaluation_vod_ids", []))
             ),
@@ -154,6 +158,9 @@ class LocalCandidateRanker:
             ),
             "deployment_eligible": bool(entry.get("deployment_eligible", False)),
             "eligible_for_test": bool(entry.get("eligible_for_test", False)),
+            "status": entry.get("status", ""),
+            "numeric_gate_passed": bool(entry.get("numeric_gate_passed", False)),
+            "blind_validation": entry.get("blind_validation", {}),
             "model_track": self.model_track,
             "modes": self._mode_summaries(),
         }
@@ -181,7 +188,7 @@ class LocalCandidateRanker:
         known = {
             str(item)
             for entry in self._models().values()
-            for item in entry.get("trained_vod_ids", [])
+            for item in self._trained_vods(entry)
         }
         return str(vod_id) in known
 

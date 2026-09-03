@@ -581,22 +581,51 @@ def _score_rows(model, preprocessor, rows):
     return scored
 
 
-def _manual_validation_choices(store):
-    output = {}
-    with store.connect() as db:
-        rows = db.execute(
-            """SELECT r.vod_id, s.comparison_id, f.overall_choice
-               FROM review_sessions s
-               JOIN candidate_runs r ON r.run_id=s.run_id
-               JOIN comparison_feedback f ON f.comparison_id=s.comparison_id
-               WHERE s.submitted=1 AND s.label_source='validation'"""
-        ).fetchall()
-    for row in rows:
-        comparison = store.comparison(row["comparison_id"], reveal=True)
-        choice = row["overall_choice"]
-        output[str(row["vod_id"])] = (
-            "tie" if choice == "tie" else comparison["mapping"].get(choice, "unknown")
-        )
+def _write_json_atomic(path, payload):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    temporary = f"{path}.{uuid.uuid4().hex}.tmp"
+    with open(temporary, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+    os.replace(temporary, path)
+
+
+def _validation_comparison_specs(rows, output_count=10):
+    """Build top lists for the exact source runs represented by graded truth."""
+    output = []
+    for vod_id, vod_rows in sorted(grouped_rows(rows).items()):
+        by_run = defaultdict(list)
+        for row in vod_rows:
+            by_run[row["run_id"]].append(row)
+        if len(by_run) != 1:
+            counts = {run_id: len(items) for run_id, items in by_run.items()}
+            raise ValueError(
+                f"validation VOD {vod_id} must have one graded source run, found {counts}"
+            )
+        source_run_id, source_rows = next(iter(by_run.items()))
+        baseline = sorted(
+            source_rows, key=lambda row: (row["baseline_rank"], row["candidate_id"]),
+        )[:output_count]
+        model = sorted(
+            source_rows, key=lambda row: (row["ml_oof_rank"], row["baseline_rank"]),
+        )[:output_count]
+        comparison_ids = {
+            row["candidate_id"] for row in baseline
+        } | {row["candidate_id"] for row in model}
+        rankings = {
+            row["candidate_id"]: {
+                "baseline_rank": row["baseline_rank"],
+                "v3_rank": row["ml_oof_rank"],
+                "v3_score": row["ml_score"],
+            }
+            for row in source_rows if row["candidate_id"] in comparison_ids
+        }
+        output.append({
+            "vod_id": vod_id,
+            "source_run_id": source_run_id,
+            "baseline_ids": [row["candidate_id"] for row in baseline],
+            "v3_ids": [row["candidate_id"] for row in model],
+            "rankings": rankings,
+        })
     return output
 
 
@@ -649,10 +678,6 @@ def run_graded_v3(store=None, output_root=None, seed=42, experimental=True,
     _assign_method_ranks(scored, "heuristic_score", "heuristic_rank")
     _assign_method_ranks(scored, "ml_score", "ml_oof_rank")
     macro, per_vod = _method_metrics(scored)
-    choices = _manual_validation_choices(store)
-    reviewed_choices = {vod: choices.get(vod) for vod in validation_vods}
-    ml_wins = sum(choice == "reranked" for choice in reviewed_choices.values())
-    ml_losses = sum(choice == "baseline" for choice in reviewed_choices.values())
     worst_drop = min(
         per_vod[vod]["ml_oof"]["ndcg_at_10"]
         - per_vod[vod]["baseline"]["ndcg_at_10"]
@@ -663,7 +688,7 @@ def run_graded_v3(store=None, output_root=None, seed=42, experimental=True,
     viral_ok = baseline_viral is None or (
         model_viral is not None and model_viral >= baseline_viral - 1e-12
     )
-    gate_checks = {
+    numeric_checks = {
         "mean_ndcg_at_10_margin": (
             macro["ml_oof"]["ndcg_at_10"] >= macro["baseline"]["ndcg_at_10"] + 0.05
         ),
@@ -676,10 +701,10 @@ def run_graded_v3(store=None, output_root=None, seed=42, experimental=True,
         ),
         "known_viral_recall_not_lower": viral_ok,
         "worst_vod_drop_within_limit": worst_drop >= -0.10,
-        "wins_two_ab_and_loses_none": ml_wins >= 2 and ml_losses == 0,
         "three_validation_vods": len(validation_vods) == 3,
     }
-    eligible_for_test = all(gate_checks.values())
+    numeric_gate_passed = all(numeric_checks.values())
+    eligible_for_test = False
     model_path = os.path.join(experiment_dir, "model.txt")
     preprocessor_path = os.path.join(experiment_dir, "preprocessor.joblib")
     schema_path = os.path.join(experiment_dir, "feature_schema.json")
@@ -691,10 +716,31 @@ def run_graded_v3(store=None, output_root=None, seed=42, experimental=True,
             "label_gain": [0, 1, 3, 7], "model_features": preprocessor.output_names(),
             "streamer_id": "buster",
         }, handle, ensure_ascii=False, indent=2)
+    comparison_count = 0
+    if numeric_gate_passed:
+        specs = _validation_comparison_specs(scored, output_count=10)
+        for spec in specs:
+            ready_ids = {
+                item["candidate_id"] for item in store.review_previews(
+                    spec["source_run_id"],
+                ) if item["status"] == "ready"
+            }
+            required_ids = set(spec["baseline_ids"]) | set(spec["v3_ids"])
+            if not required_ids <= ready_ids:
+                missing = sorted(required_ids - ready_ids)
+                raise ValueError(
+                    f"validation previews are missing for {spec['vod_id']}: {missing}"
+                )
+            store.create_v3_validation_comparison(
+                experiment_id, spec["source_run_id"], spec["vod_id"],
+                spec["baseline_ids"], spec["v3_ids"], spec["rankings"],
+            )
+        comparison_count = len(specs)
+    status = "awaiting_blind_validation" if numeric_gate_passed else "numeric_validation_failed"
     report = {
         "schema_version": 3, "experiment_version": EXPERIMENT_VERSION,
         "experiment_id": experiment_id, "created_at": created.isoformat(),
-        "status": "ready_for_test" if eligible_for_test else "validation_gate_failed",
+        "status": status,
         "eligible_for_test": eligible_for_test, "feature_set": "media",
         "signal_mode": "early", "streamer_id": "buster", "seed": seed,
         "dataset": {
@@ -705,15 +751,29 @@ def run_graded_v3(store=None, output_root=None, seed=42, experimental=True,
         },
         "metrics": {"macro": macro, "per_vod": per_vod,
                     "known_viral": {"baseline": baseline_viral, "ml": model_viral}},
-        "ab": {"per_vod": reviewed_choices, "ml_wins": ml_wins, "ml_losses": ml_losses},
-        "gate": {"checks": gate_checks, "worst_ndcg_at_10_drop": worst_drop},
+        "ab": {
+            "status": "pending" if numeric_gate_passed else "not_applicable",
+            "required": 3, "submitted": 0, "per_vod": {},
+            "v3_wins": 0, "baseline_wins": 0, "ties": 0,
+        },
+        "gate": {
+            "checks": numeric_checks,
+            "numeric": {"checks": numeric_checks, "passed": numeric_gate_passed},
+            "blind": {
+                "status": "pending" if numeric_gate_passed else "not_applicable",
+                "required": 3, "submitted": 0,
+                "checks": {"three_blind_comparisons": False,
+                           "wins_two_and_loses_none": False},
+                "passed": False,
+            },
+            "worst_ndcg_at_10_drop": worst_drop,
+        },
         "ranker_params": RANKER_PARAMS, "packages": _package_versions(),
         "model_path": "model.txt", "preprocessor_path": "preprocessor.joblib",
         "feature_schema_path": "feature_schema.json",
     }
     _write_predictions(os.path.join(experiment_dir, "validation_predictions.csv"), scored, numeric_names)
-    with open(os.path.join(experiment_dir, "report.json"), "w", encoding="utf-8") as handle:
-        json.dump(report, handle, ensure_ascii=False, indent=2)
+    _write_json_atomic(os.path.join(experiment_dir, "report.json"), report)
     registry_file = registry_file or os.path.join(CACHE_DIR, "ml", "model_registry.json")
     registry = {}
     if os.path.exists(registry_file):
@@ -722,18 +782,93 @@ def run_graded_v3(store=None, output_root=None, seed=42, experimental=True,
     registry["staged_v3"] = {
         "experiment_id": experiment_id, "status": report["status"],
         "eligible_for_test": eligible_for_test,
+        "numeric_gate_passed": numeric_gate_passed,
+        "validation_comparison_count": comparison_count,
+        "created_at": created.isoformat(), "feature_set": "media",
+        "signal_mode": "early", "graded_labels": len(train_rows),
         "model_path": os.path.relpath(model_path, os.path.dirname(registry_file)).replace(os.sep, "/"),
         "preprocessor_path": os.path.relpath(preprocessor_path, os.path.dirname(registry_file)).replace(os.sep, "/"),
         "feature_schema_path": os.path.relpath(schema_path, os.path.dirname(registry_file)).replace(os.sep, "/"),
-        "training_vod_ids": train_vods, "validation_vod_ids": validation_vods,
+        "training_vod_ids": train_vods, "trained_vod_ids": train_vods,
+        "validation_vod_ids": validation_vods,
         "test_vod_ids": [], "dataset_sha256": report["dataset"]["sha256"],
     }
-    os.makedirs(os.path.dirname(registry_file), exist_ok=True)
-    temporary = f"{registry_file}.{uuid.uuid4().hex}.tmp"
-    with open(temporary, "w", encoding="utf-8") as handle:
-        json.dump(registry, handle, ensure_ascii=False, indent=2)
-    os.replace(temporary, registry_file)
+    _write_json_atomic(registry_file, registry)
     return {"experiment_dir": experiment_dir, "report": report}
+
+
+def finalize_graded_v3_validation(store=None, registry_file=None):
+    """Apply only the new baseline-v3 blind votes after the numeric pre-gate."""
+    store = store or PeakclipStore()
+    registry_file = registry_file or os.path.join(CACHE_DIR, "ml", "model_registry.json")
+    if not os.path.exists(registry_file):
+        raise ValueError("Model registry не найден")
+    with open(registry_file, encoding="utf-8") as handle:
+        registry = json.load(handle)
+    staged = registry.get("staged_v3")
+    if not staged:
+        raise ValueError("Graded v3 ещё не обучена")
+    if not staged.get("numeric_gate_passed"):
+        raise ValueError("Graded v3 не прошла числовой validation gate")
+    experiment_id = staged.get("experiment_id")
+    comparisons = store.v3_validation_comparisons(experiment_id)
+    per_vod = {}
+    for item in comparisons:
+        if not item["submitted"]:
+            per_vod[item["vod_id"]] = None
+            continue
+        choice = item["overall_choice"]
+        per_vod[item["vod_id"]] = (
+            "tie" if choice == "tie" else item["mapping"].get(choice, "unknown")
+        )
+    submitted = sum(choice is not None for choice in per_vod.values())
+    v3_wins = sum(choice == "v3" for choice in per_vod.values())
+    baseline_wins = sum(choice == "baseline" for choice in per_vod.values())
+    ties = sum(choice == "tie" for choice in per_vod.values())
+    blind_checks = {
+        "three_blind_comparisons": len(comparisons) == 3 and submitted == 3,
+        "wins_two_and_loses_none": v3_wins >= 2 and baseline_wins == 0,
+    }
+    blind_passed = all(blind_checks.values())
+    if submitted < 3:
+        status = "awaiting_blind_validation"
+    elif blind_passed:
+        status = "ready_for_test"
+    else:
+        status = "blind_validation_failed"
+    blind = {
+        "status": "passed" if blind_passed else "pending" if submitted < 3 else "failed",
+        "required": 3, "submitted": submitted, "per_vod": per_vod,
+        "v3_wins": v3_wins, "baseline_wins": baseline_wins, "ties": ties,
+        "checks": blind_checks, "passed": blind_passed,
+    }
+    staged.update({
+        "status": status,
+        "eligible_for_test": blind_passed,
+        "blind_validation": blind,
+    })
+    registry["staged_v3"] = staged
+    _write_json_atomic(registry_file, registry)
+
+    model_path = os.path.normpath(os.path.join(
+        os.path.dirname(registry_file), staged.get("model_path", ""),
+    ))
+    report_path = os.path.join(os.path.dirname(model_path), "report.json")
+    if os.path.exists(report_path):
+        with open(report_path, encoding="utf-8") as handle:
+            report = json.load(handle)
+        report["status"] = status
+        report["eligible_for_test"] = blind_passed
+        report["ab"] = blind
+        report.setdefault("gate", {})["blind"] = blind
+        _write_json_atomic(report_path, report)
+    return {
+        "experiment_id": experiment_id,
+        "status": status,
+        "eligible_for_test": blind_passed,
+        "numeric_gate_passed": True,
+        "blind_validation": blind,
+    }
 
 
 def finalize_graded_v3_test(store, run_id, registry_file=None):

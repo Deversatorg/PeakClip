@@ -26,8 +26,8 @@ import speech
 from config import CACHE_DIR, OUTPUT_DIR, missing_tools
 from graded_evaluation import build_review_report, build_validation_summary
 from lore import LoreService
-from ml_inference import LocalCandidateRanker, registry_path
-from ml_training import finalize_graded_v3_test
+from ml_inference import LocalCandidateRanker, read_registry, registry_path
+from ml_training import finalize_graded_v3_test, finalize_graded_v3_validation
 from model_comparison import prepare_model_comparison, resume_model_comparison_previews
 from pipeline import run_pipeline
 from reranker import OllamaClient
@@ -144,6 +144,10 @@ class ReviewDraftRequest(BaseModel):
 class ReviewSubmitRequest(BaseModel):
     overall_choice: Literal["A", "B", "tie"]
     ratings: list[GradedCandidateRating]
+
+
+class V3ValidationFeedbackRequest(BaseModel):
+    overall_choice: Literal["A", "B", "tie"]
 
 
 class ManualMomentRequest(BaseModel):
@@ -390,6 +394,74 @@ def _comparison_public_result(result):
     )
 
 
+def _v3_validation_public_payload():
+    registry = read_registry() or {}
+    staged = registry.get("staged_v3")
+    if not staged:
+        return {
+            "available": False, "status": "not_trained",
+            "reason": "Graded v3 ещё не обучена", "comparisons": [],
+        }
+    experiment_id = staged.get("experiment_id", "")
+    comparisons = _store.v3_validation_comparisons(experiment_id)
+
+    def public_comparison(comparison):
+        run = _store.run(comparison["source_run_id"])
+        candidates = {
+            item["candidate_id"]: item
+            for item in _store.run_candidates(comparison["source_run_id"])
+        }
+        previews = {
+            item["candidate_id"]: item
+            for item in _store.review_previews(comparison["source_run_id"])
+        }
+        folder = f"model-comparison/{comparison['vod_id']}"
+
+        def public_candidate(candidate_id):
+            source = candidates.get(candidate_id, {})
+            preview = previews.get(candidate_id, {})
+            clip = dict(preview.get("clip") or {})
+            if clip.get("clip"):
+                clip["url"] = f"/files/{folder}/{clip['clip']}"
+            result = {
+                "candidate_id": candidate_id,
+                "time": source.get("time") or clip.get("event_time"),
+                "clip": clip,
+                "preview_status": preview.get("status", "missing"),
+            }
+            if comparison["revealed"]:
+                result.update(comparison.get("rankings", {}).get(candidate_id, {}))
+            return result
+
+        result = {
+            "comparison_id": comparison["comparison_id"],
+            "vod_id": comparison["vod_id"],
+            "title": (run or {}).get("params", {}).get("title")
+                     or f"Twitch VOD {comparison['vod_id']}",
+            "set_a": [public_candidate(cid) for cid in comparison["set_a"]],
+            "set_b": [public_candidate(cid) for cid in comparison["set_b"]],
+            "submitted": comparison["submitted"],
+            "revealed": comparison["revealed"],
+            "overall_choice": comparison["overall_choice"],
+        }
+        if comparison["revealed"]:
+            result["mapping"] = comparison.get("mapping", {})
+        return result
+
+    return {
+        "available": True,
+        "experiment_id": experiment_id,
+        "status": staged.get("status", ""),
+        "numeric_gate_passed": bool(staged.get("numeric_gate_passed")),
+        "eligible_for_test": bool(staged.get("eligible_for_test")),
+        "blind_validation": staged.get("blind_validation", {
+            "required": 3,
+            "submitted": sum(item["submitted"] for item in comparisons),
+        }),
+        "comparisons": [public_comparison(item) for item in comparisons],
+    }
+
+
 def _run_model_comparison(req: ModelComparisonRequest):
     capture = _LogCapture(sys.stdout, _model_comparison_job)
     try:
@@ -583,6 +655,36 @@ def training_stats():
 @app.get("/api/model/status")
 def model_status(track: Literal["active", "staged_v3"] = "active"):
     return LocalCandidateRanker(model_track=track).status()
+
+
+@app.get("/api/graded-v3/validation")
+def graded_v3_validation():
+    return _v3_validation_public_payload()
+
+
+@app.post("/api/graded-v3/validation/{comparison_id}/feedback")
+def save_graded_v3_validation_feedback(
+    comparison_id: str, payload: V3ValidationFeedbackRequest,
+):
+    current = _v3_validation_public_payload()
+    current_ids = {
+        item["comparison_id"] for item in current.get("comparisons", [])
+    }
+    if comparison_id not in current_ids:
+        raise HTTPException(404, "Слепое v3-сравнение не найдено для текущей модели")
+    try:
+        _store.save_v3_validation_feedback(comparison_id, payload.overall_choice)
+        gate = finalize_graded_v3_validation(_store)
+    except KeyError as exc:
+        raise HTTPException(404, "Слепое v3-сравнение не найдено") from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {
+        "ok": True,
+        "submitted_comparison_id": comparison_id,
+        "gate": gate,
+        "result": _v3_validation_public_payload(),
+    }
 
 
 @app.post("/api/model-comparison/jobs")

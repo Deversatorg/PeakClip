@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 
 from config import CACHE_DIR
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 LABEL_SOURCES = {"training", "validation", "test"}
 REVIEW_STATUSES = {"graded", "invalid"}
@@ -256,6 +256,28 @@ class PeakclipStore:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS v3_validation_comparisons (
+                    comparison_id TEXT PRIMARY KEY,
+                    experiment_id TEXT NOT NULL,
+                    source_run_id TEXT NOT NULL
+                        REFERENCES candidate_runs(run_id) ON DELETE CASCADE,
+                    vod_id TEXT NOT NULL,
+                    set_a_json TEXT NOT NULL,
+                    set_b_json TEXT NOT NULL,
+                    mapping_json TEXT NOT NULL,
+                    rankings_json TEXT NOT NULL,
+                    revealed INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(experiment_id, vod_id)
+                );
+                CREATE TABLE IF NOT EXISTS v3_validation_feedback (
+                    comparison_id TEXT PRIMARY KEY
+                        REFERENCES v3_validation_comparisons(comparison_id)
+                        ON DELETE CASCADE,
+                    overall_choice TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
                 CREATE INDEX IF NOT EXISTS idx_lore_posts_source ON lore_posts(source_id, message_id);
                 CREATE INDEX IF NOT EXISTS idx_lore_facts_expiry ON lore_facts(expires_at, pinned);
                 CREATE INDEX IF NOT EXISTS idx_feedback_comparison ON feedback(comparison_id);
@@ -269,6 +291,8 @@ class PeakclipStore:
                     ON candidate_annotations(label_source, relevance, run_id);
                 CREATE INDEX IF NOT EXISTS idx_manual_moments_vod
                     ON manual_moments(vod_id, relevance);
+                CREATE INDEX IF NOT EXISTS idx_v3_validation_experiment
+                    ON v3_validation_comparisons(experiment_id, vod_id);
                 """
             )
             # Preserve old binary truth without pretending it had graded detail.
@@ -866,6 +890,139 @@ class PeakclipStore:
         if not (reveal or result["revealed"]):
             result.pop("mapping", None)
         return result
+
+    @staticmethod
+    def _v3_validation_comparison_row(row, reveal=False):
+        result = {
+            "comparison_id": row["comparison_id"],
+            "experiment_id": row["experiment_id"],
+            "source_run_id": row["source_run_id"],
+            "vod_id": row["vod_id"],
+            "set_a": json.loads(row["set_a_json"]),
+            "set_b": json.loads(row["set_b_json"]),
+            "revealed": bool(row["revealed"]),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+        if reveal or result["revealed"]:
+            result["mapping"] = json.loads(row["mapping_json"])
+            result["rankings"] = json.loads(row["rankings_json"])
+        return result
+
+    def create_v3_validation_comparison(
+        self, experiment_id, source_run_id, vod_id, baseline_ids, v3_ids,
+        rankings,
+    ):
+        """Persist one stable blind baseline-v3 comparison without recutting media."""
+        baseline_ids = list(dict.fromkeys(map(str, baseline_ids)))
+        v3_ids = list(dict.fromkeys(map(str, v3_ids)))
+        if not baseline_ids or not v3_ids:
+            raise ValueError("validation comparison requires two non-empty sets")
+        candidate_ids = set(baseline_ids) | set(v3_ids)
+        with self.connect() as db:
+            existing = db.execute(
+                """SELECT * FROM v3_validation_comparisons
+                   WHERE experiment_id=? AND vod_id=?""",
+                (str(experiment_id), str(vod_id)),
+            ).fetchone()
+            if existing:
+                return self._v3_validation_comparison_row(existing)
+            known = {
+                row["candidate_id"] for row in db.execute(
+                    "SELECT candidate_id FROM candidates WHERE run_id=?",
+                    (str(source_run_id),),
+                ).fetchall()
+            }
+            if not candidate_ids <= known:
+                raise ValueError("validation comparison contains unknown candidates")
+            baseline_is_a = bool(secrets.randbits(1))
+            set_a = baseline_ids if baseline_is_a else v3_ids
+            set_b = v3_ids if baseline_is_a else baseline_ids
+            mapping = {
+                "A": "baseline" if baseline_is_a else "v3",
+                "B": "v3" if baseline_is_a else "baseline",
+            }
+            normalized_rankings = {
+                str(candidate_id): {
+                    "baseline_rank": int(values["baseline_rank"]),
+                    "v3_rank": int(values["v3_rank"]),
+                    "v3_score": float(values["v3_score"]),
+                }
+                for candidate_id, values in rankings.items()
+                if str(candidate_id) in candidate_ids
+            }
+            if set(normalized_rankings) != candidate_ids:
+                raise ValueError("validation comparison rankings are incomplete")
+            now = utc_now()
+            comparison_id = f"v3cmp-{experiment_id}-{vod_id}"
+            db.execute(
+                """INSERT INTO v3_validation_comparisons
+                   (comparison_id, experiment_id, source_run_id, vod_id,
+                    set_a_json, set_b_json, mapping_json, rankings_json,
+                    revealed, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)""",
+                (
+                    comparison_id, str(experiment_id), str(source_run_id),
+                    str(vod_id), json.dumps(set_a), json.dumps(set_b),
+                    json.dumps(mapping), json.dumps(normalized_rankings), now, now,
+                ),
+            )
+            row = db.execute(
+                "SELECT * FROM v3_validation_comparisons WHERE comparison_id=?",
+                (comparison_id,),
+            ).fetchone()
+        return self._v3_validation_comparison_row(row)
+
+    def v3_validation_comparisons(self, experiment_id, reveal=False):
+        with self.connect() as db:
+            rows = db.execute(
+                """SELECT c.*, f.overall_choice
+                   FROM v3_validation_comparisons c
+                   LEFT JOIN v3_validation_feedback f
+                     ON f.comparison_id=c.comparison_id
+                   WHERE c.experiment_id=? ORDER BY c.vod_id""",
+                (str(experiment_id),),
+            ).fetchall()
+        output = []
+        for row in rows:
+            item = self._v3_validation_comparison_row(row, reveal=reveal)
+            item["submitted"] = row["overall_choice"] is not None
+            item["overall_choice"] = row["overall_choice"]
+            output.append(item)
+        return output
+
+    def save_v3_validation_feedback(self, comparison_id, overall_choice):
+        if overall_choice not in {"A", "B", "tie"}:
+            raise ValueError("overall_choice must be A, B, or tie")
+        now = utc_now()
+        with self.connect() as db:
+            comparison = db.execute(
+                "SELECT * FROM v3_validation_comparisons WHERE comparison_id=?",
+                (str(comparison_id),),
+            ).fetchone()
+            if not comparison:
+                raise KeyError(comparison_id)
+            previous = db.execute(
+                "SELECT overall_choice FROM v3_validation_feedback WHERE comparison_id=?",
+                (str(comparison_id),),
+            ).fetchone()
+            if previous:
+                raise ValueError("blind validation choice is already submitted")
+            db.execute(
+                """INSERT INTO v3_validation_feedback
+                   (comparison_id, overall_choice, created_at) VALUES (?, ?, ?)""",
+                (str(comparison_id), overall_choice, now),
+            )
+            db.execute(
+                """UPDATE v3_validation_comparisons
+                   SET revealed=1, updated_at=? WHERE comparison_id=?""",
+                (now, str(comparison_id)),
+            )
+            experiment_id = comparison["experiment_id"]
+        return next(
+            item for item in self.v3_validation_comparisons(experiment_id)
+            if item["comparison_id"] == comparison_id
+        )
 
     def save_feedback(self, comparison_id, overall_choice, ratings):
         if overall_choice not in {"A", "B", "tie"}:

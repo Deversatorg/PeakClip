@@ -24,8 +24,11 @@ def _latest_report(ml_root):
     try:
         with open(path, encoding="utf-8") as handle:
             report = json.load(handle)
-        return {"path": path, "experiment_id": report.get("experiment_id"),
-                "status": report.get("status"), "metrics": report.get("metrics", {})}
+        return {
+            "path": path, "experiment_id": report.get("experiment_id"),
+            "status": report.get("status"), "metrics": report.get("metrics", {}),
+            "dataset": report.get("dataset", {}), "gate": report.get("gate", {}),
+        }
     except (OSError, ValueError):
         return {"path": path, "error": "unreadable report"}
 
@@ -131,6 +134,36 @@ def audit_markdown(audit):
             else "- Graded v3 ещё не обучена: сначала нужны полные validation-аннотации."
         )
     )
+    latest = audit["models"].get("latest_report") or {}
+    staged_macro = (latest.get("metrics") or {}).get("macro") or {}
+    if staged and latest.get("experiment_id") == staged.get("experiment_id"):
+        numeric = (latest.get("gate") or {}).get("numeric", {})
+        dataset = latest.get("dataset") or {}
+        lines.extend([
+            "", "### Последняя graded v3", "",
+            f"- Training labels: {dataset.get('training_labels', '—')}; validation labels: "
+            f"{dataset.get('validation_labels', '—')}.",
+            f"- Числовой gate: `{numeric.get('passed')}`; проверки: "
+            f"`{json.dumps(numeric.get('checks', {}), ensure_ascii=False)}`.",
+            f"- Known-viral Recall@10 baseline/v3: "
+            f"`{(latest.get('metrics') or {}).get('known_viral', {}).get('baseline')}` / "
+            f"`{(latest.get('metrics') or {}).get('known_viral', {}).get('ml')}`; "
+            f"худшая per-VOD потеря NDCG@10: "
+            f"`{(latest.get('gate') or {}).get('worst_ndcg_at_10_drop')}`.",
+        ])
+        if staged_macro:
+            lines.extend([
+                "", "| Метод | NDCG@5 | NDCG@10 | Precision@10 | Recall@10 |",
+                "|---|---:|---:|---:|---:|",
+            ])
+            for method in ("baseline", "heuristic", "ml_oof"):
+                metrics = staged_macro.get(method, {})
+                lines.append(
+                    f"| {method} | {metrics.get('ndcg_at_5', 0):.3f} | "
+                    f"{metrics.get('ndcg_at_10', 0):.3f} | "
+                    f"{metrics.get('precision_at_10_strong', 0):.3f} | "
+                    f"{metrics.get('recall_at_10', 0):.3f} |"
+                )
     lines.extend(["", "## Зафиксированный validation-отчёт", ""])
     if validation["validation_vod_count"]:
         lines.extend([
@@ -158,7 +191,29 @@ def audit_markdown(audit):
     lines.extend(["", "## Намеренно не участвует в graded v3", ""])
     lines.extend(f"- {item}" for item in audit["not_used_in_graded_v3"])
     lines.extend(["", "## Следующий проверяемый шаг", ""])
-    if validation["complete_for_v3"]:
+    if staged and staged.get("status") == "awaiting_blind_validation":
+        lines.extend([
+            "1. Числовой gate v3 пройден; старые A/B-голоса не засчитываются.",
+            "2. На `/compare` вслепую сравнить baseline и v3 на трёх validation VOD — без повторной оценки 0–3.",
+            "3. После третьего голоса gate пересчитается автоматически.",
+            "4. Только при двух победах v3 и отсутствии поражений использовать один новый VOD как test.",
+        ])
+    elif staged and staged.get("status") == "ready_for_test":
+        lines.extend([
+            "1. Числовой и новый слепой validation gate пройдены.",
+            "2. Заморозить bundle и один раз проверить его на полностью новом VOD с ролью `test`.",
+            "3. Не переносить validation/test в обучение и не заменять production baseline автоматически.",
+        ])
+    elif staged and staged.get("status") in {
+        "numeric_validation_failed", "blind_validation_failed",
+    }:
+        lines.extend([
+            f"1. Текущая v3 имеет статус `{staged.get('status')}` и не допускается к test.",
+            "2. Разобрать per-VOD ошибки, известные вирусные моменты и дефицит оценок 3.",
+            "3. Зафиксировать следующую гипотезу до нового обучения; не подбирать модель по test.",
+            "4. Production baseline и active early-модель оставить без изменений.",
+        ])
+    elif validation["complete_for_v3"]:
         lines.extend([
             "1. Validation зафиксирована и не переносится в training.",
             "2. Разметить по 40 кандидатов на трёх новых VOD с ролью `training`.",
@@ -200,9 +255,12 @@ def audit_markdown(audit):
         "- Twitch Clips, weak labels, Ollama, lore, заметки и URL не входят в v3.",
         "- Bundle содержит LightGBM, препроцессор и версионированную схему признаков.",
         "- Обученная v3 сохраняется как `staged_v3`; active early-модель не заменяется.",
-        "", "Validation gate одновременно требует: +0.05 среднего NDCG@10 к baseline; "
-        "NDCG@10 выше heuristic; Precision@10 и known-viral Recall@10 не ниже baseline; "
-        "худшая потеря одного VOD не ниже -0.10; минимум две A/B победы ML и ни одного поражения.",
+        "", "Validation gate состоит из двух независимых ступеней. Сначала числовая: +0.05 "
+        "среднего NDCG@10 к baseline; NDCG@10 выше heuristic; Precision@10 и "
+        "known-viral Recall@10 не ниже baseline; худшая потеря одного VOD не ниже -0.10. "
+        "Только после неё создаются три новые слепые baseline-v3 пары из уже готовых preview; "
+        "финальный gate требует минимум две победы v3 и ни одного поражения. Старые A/B "
+        "между baseline и предыдущей active-моделью не используются.",
         "", "## Команды", "",
         "Из каталога `phase0`:", "",
         "```powershell",
@@ -214,6 +272,8 @@ def audit_markdown(audit):
         "python scripts/audit_project.py",
         "# После полной разметки validation и training",
         "python train_ranker.py --graded-v3 --experimental",
+        "# Ручной пересчёт gate (API делает это после каждого нового голоса)",
+        "python train_ranker.py --finalize-validation",
         "# Ручной повтор финализации уже отправленного одноразового test",
         "python train_ranker.py --finalize-test RUN_ID",
         "```", "",
@@ -226,6 +286,8 @@ def audit_markdown(audit):
         "- `PUT /api/model-comparison/runs/{run_id}/draft` — autosave.",
         "- `POST /api/model-comparison/runs/{run_id}/submit` — атомарная разметка и reveal.",
         "- `POST /api/model-comparison/runs/{run_id}/missed-moments` — candidate-recall аудит.",
+        "- `GET /api/graded-v3/validation` — новые слепые baseline-v3 пары без mapping/ranks.",
+        "- `POST /api/graded-v3/validation/{comparison_id}/feedback` — неизменяемый A/B/tie и пересчёт gate.",
         "- `GET /api/data/status` — реальные пути и счётчики единого хранилища.",
         "",
     ])
