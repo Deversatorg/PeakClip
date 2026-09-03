@@ -32,7 +32,7 @@ except ImportError:  # Dataset inspection remains available in lightweight insta
     joblib = None
     lgb = None
 
-EXPERIMENT_VERSION = "booster-context-ranker-exp-v2"
+EXPERIMENT_VERSION = "booster-context-ranker-graded-v3"
 PRODUCTION_MIN_LABELS = 500
 PRODUCTION_MIN_VODS = 20
 EXPERIMENTAL_MIN_LABELS = 50
@@ -46,6 +46,7 @@ RANKER_PARAMS = {
     "min_child_samples": 8, "reg_alpha": 0.5, "reg_lambda": 2.0,
     "subsample": 0.9, "colsample_bytree": 0.9, "importance_type": "gain",
     "verbosity": -1, "deterministic": True, "force_col_wise": True, "n_jobs": 1,
+    "label_gain": [0, 1, 3, 7],
 }
 
 
@@ -71,16 +72,17 @@ def _sha256(path):
 
 
 def _is_weak(source):
-    return source not in {"training", "comparison"}
+    return source not in {"training", "validation", "test", "comparison"}
 
 
 def load_labeled_rows(path, include_comparison=False, include_weak=False,
-                      evaluation_vod_ids=None):
+                      evaluation_vod_ids=None, include_protected=False):
     """Read labels while keeping manual truth separate from weak supervision."""
     evaluation_vod_ids = {str(value) for value in (evaluation_vod_ids or [])}
     audit = {
         "snapshot_rows": 0, "skipped": 0, "comparison_excluded": 0,
         "weak_excluded": 0, "evaluation_excluded": 0,
+        "protected_excluded": 0, "invalid_excluded": 0,
         "duplicate_labels_replaced": 0,
     }
     latest = {}
@@ -94,6 +96,9 @@ def load_labeled_rows(path, include_comparison=False, include_weak=False,
                 continue
             if _is_weak(source) and not include_weak:
                 audit["weak_excluded"] += 1
+                continue
+            if source in {"validation", "test"} and not include_protected:
+                audit["protected_excluded"] += 1
                 continue
             vod_id = str(raw.get("vod_id", ""))
             if vod_id in evaluation_vod_ids:
@@ -110,7 +115,26 @@ def load_labeled_rows(path, include_comparison=False, include_weak=False,
 
     rows = []
     for raw in latest.values():
-        verdict = raw.get("verdict")
+        if raw.get("review_status") == "invalid":
+            audit["invalid_excluded"] += 1
+            continue
+        relevance = raw.get("relevance")
+        if relevance not in {None, ""}:
+            try:
+                label = int(relevance)
+            except (TypeError, ValueError):
+                audit["skipped"] += 1
+                continue
+            if label not in {0, 1, 2, 3}:
+                audit["skipped"] += 1
+                continue
+            verdict = raw.get("verdict") or ("approve" if label >= 2 else "reject")
+        else:
+            verdict = raw.get("verdict")
+            if verdict not in {"approve", "reject"}:
+                audit["skipped"] += 1
+                continue
+            label = 1 if verdict == "approve" else 0
         if verdict not in {"approve", "reject"}:
             audit["skipped"] += 1
             continue
@@ -124,7 +148,13 @@ def load_labeled_rows(path, include_comparison=False, include_weak=False,
             "candidate_id": raw.get("candidate_id", ""),
             "time": payload.get("time", ""),
             "verdict": verdict,
-            "label": 1 if verdict == "approve" else 0,
+            "label": label,
+            "relevance": label,
+            "review_status": raw.get("review_status") or "graded",
+            "streamer_id": raw.get("streamer_id", ""),
+            "moment_types": json.loads(raw.get("moment_types_json") or "[]"),
+            "issue_tags": json.loads(raw.get("issue_tags_json") or "[]"),
+            "known_viral": str(raw.get("known_viral", "")).lower() in {"1", "true", "yes"},
             "label_source": raw.get("label_source", ""),
             "sample_weight": _float(raw.get("sample_weight"), 1.0),
             "signal_mode": raw.get("signal_mode") or payload.get("signal_mode", ""),
@@ -143,13 +173,13 @@ def validate_dataset(rows, min_labels, min_vods, numeric_names=None):
     vods = sorted({row["vod_id"] for row in manual})
     errors = []
     if len(manual) < min_labels:
-        errors.append(f"need at least {min_labels} manual binary labels, found {len(manual)}")
+        errors.append(f"need at least {min_labels} manual labels, found {len(manual)}")
     if len(vods) < min_vods:
         errors.append(f"need at least {min_vods} manual VODs, found {len(vods)}")
     for vod_id in vods:
         labels_in_vod = {row["label"] for row in manual if row["vod_id"] == vod_id}
-        if labels_in_vod != {0, 1}:
-            errors.append(f"VOD {vod_id} must contain both approve and reject labels")
+        if len(labels_in_vod) < 2:
+            errors.append(f"VOD {vod_id} must contain at least two relevance levels")
     for name in numeric_names:
         present = sum(
             math.isfinite(value_from_payload(row_payload(row), name))
@@ -187,18 +217,32 @@ def heuristic_score(row):
 def ranking_metrics(rows, score_key, k=5):
     ordered = sorted(rows, key=lambda row: (-float(row[score_key]), row["baseline_rank"]))
     top = ordered[:k]
-    relevant = sum(row["label"] for row in rows)
-    hits = sum(row["label"] for row in top)
+    strong_threshold = 2 if any(row["label"] > 1 for row in rows) else 1
+    relevant = sum(row["label"] >= strong_threshold for row in rows)
+    hits = sum(row["label"] >= strong_threshold for row in top)
     precision = hits / max(1, min(k, len(rows)))
     recall = hits / relevant if relevant else 0.0
     top10 = ordered[:10]
-    recall10 = sum(row["label"] for row in top10) / relevant if relevant else 0.0
-    dcg = sum(row["label"] / math.log2(index + 2) for index, row in enumerate(top))
-    ideal = sum(1 / math.log2(index + 2) for index in range(min(k, relevant)))
-    first = next((index + 1 for index, row in enumerate(ordered) if row["label"]), None)
+    hits10 = sum(row["label"] >= strong_threshold for row in top10)
+    recall10 = hits10 / relevant if relevant else 0.0
+    gain = lambda value: (0, 1, 3, 7)[int(value)]
+    dcg = sum(gain(row["label"]) / math.log2(index + 2) for index, row in enumerate(top))
+    ideal_labels = sorted((row["label"] for row in rows), reverse=True)
+    ideal = sum(gain(value) / math.log2(index + 2) for index, value in enumerate(ideal_labels[:k]))
+    dcg10 = sum(gain(row["label"]) / math.log2(index + 2) for index, row in enumerate(top10))
+    ideal10 = sum(gain(value) / math.log2(index + 2) for index, value in enumerate(ideal_labels[:10]))
+    first = next((index + 1 for index, row in enumerate(ordered)
+                  if row["label"] >= strong_threshold), None)
+    viral = {row["candidate_id"] for row in rows if row.get("known_viral")}
     return {
         "precision_at_5": precision, "recall_at_5": recall,
         "recall_at_10": recall10, "ndcg_at_5": dcg / ideal if ideal else 0.0,
+        "precision_at_10_strong": hits10 / max(1, min(10, len(rows))),
+        "ndcg_at_10": dcg10 / ideal10 if ideal10 else 0.0,
+        "recall_at_10_known_viral": (
+            len(viral & {row["candidate_id"] for row in top10}) / len(viral)
+            if viral else None
+        ),
         "mrr": 1.0 / first if first else 0.0,
         "top_candidate_ids": [row["candidate_id"] for row in top],
     }
@@ -270,7 +314,10 @@ def _method_metrics(rows):
         vod_id: {method: ranking_metrics(vod_rows, key) for method, key in methods.items()}
         for vod_id, vod_rows in sorted(grouped_rows(rows).items())
     }
-    metric_names = ("precision_at_5", "recall_at_5", "recall_at_10", "ndcg_at_5", "mrr")
+    metric_names = (
+        "precision_at_5", "recall_at_5", "recall_at_10", "ndcg_at_5",
+        "ndcg_at_10", "precision_at_10_strong", "mrr",
+    )
     macro = {
         method: {metric: float(np.mean([
             per_vod[vod_id][method][metric] for vod_id in per_vod
@@ -364,9 +411,14 @@ def _registry_entry(experiment_dir, report, registry_dir):
         "feature_schema_path": relative(report["feature_schema_path"]),
         "dataset_sha256": report["dataset"]["sha256"],
         "binary_labels": report["dataset"]["manual_binary_labels"],
+        "graded_labels": report["dataset"].get(
+            "manual_graded_labels", report["dataset"]["manual_binary_labels"],
+        ),
         "weak_labels": report["dataset"]["weak_labels"],
         "trained_vod_ids": report["dataset"]["vod_ids"],
         "evaluation_vod_ids": report["dataset"]["evaluation_vod_ids"],
+        "validation_vod_ids": report["dataset"].get("validation_vod_ids", []),
+        "test_vod_ids": report["dataset"].get("test_vod_ids", []),
         "feature_names": report["model_features"],
         "deployment_eligible": report["deployment_eligible"],
     }
@@ -387,8 +439,10 @@ def write_model_registry(experiment_dir, report, registry_path=None):
     entry = _registry_entry(experiment_dir, report, registry_dir)
     models[report["signal_mode"]] = entry
     registry = {
-        "schema_version": 2, "models": models,
+        "schema_version": 3, "models": models,
         "evaluation_vod_ids": report["dataset"]["evaluation_vod_ids"],
+        "validation_vod_ids": report["dataset"].get("validation_vod_ids", []),
+        "test_vod_ids": report["dataset"].get("test_vod_ids", []),
         **entry,
     }
     os.makedirs(registry_dir, exist_ok=True)
@@ -404,10 +458,14 @@ def run_experiment(store=None, output_root=None, seed=42, experimental=False,
                    feature_set="chat", signal_mode="early", register=True):
     store = store or PeakclipStore()
     for vod_id in DEFAULT_EVALUATION_VOD_IDS:
-        store.mark_vod_role(vod_id, "evaluation", "locked qualitative comparison VOD")
-    evaluation_ids = sorted(
-        row["vod_id"] for row in store.vod_roles() if row["role"] == "evaluation"
+        store.mark_vod_role(vod_id, "validation", "protected graded validation VOD")
+    role_rows = store.vod_roles()
+    validation_ids = sorted(
+        row["vod_id"] for row in role_rows
+        if row["role"] in {"validation", "evaluation"}
     )
+    test_ids = sorted(row["vod_id"] for row in role_rows if row["role"] == "test")
+    evaluation_ids = sorted(set(validation_ids + test_ids))
     numeric_names = feature_names(feature_set, signal_mode)
     output_root = output_root or os.path.join(CACHE_DIR, "ml", "experiments")
     created = _utc_now()
@@ -418,7 +476,7 @@ def run_experiment(store=None, output_root=None, seed=42, experimental=False,
     experiment_dir = os.path.join(output_root, experiment_id)
     os.makedirs(experiment_dir, exist_ok=False)
     snapshot_path = os.path.join(experiment_dir, "dataset.csv")
-    store.export_training_csv(snapshot_path)
+    store.export_graded_csv(snapshot_path)
     rows, audit = load_labeled_rows(
         snapshot_path, include_comparison=include_comparison,
         include_weak=include_weak, evaluation_vod_ids=evaluation_ids,
@@ -479,11 +537,14 @@ def run_experiment(store=None, output_root=None, seed=42, experimental=False,
         "dataset": {
             **audit, "binary_labels": len(manual_rows),
             "manual_binary_labels": len(manual_rows),
+            "manual_graded_labels": len(manual_rows),
             "weak_labels": len(rows) - len(manual_rows),
-            "approve": sum(row["label"] for row in manual_rows),
-            "reject": sum(1 - row["label"] for row in manual_rows),
+            "approve": sum(row["label"] >= 2 for row in manual_rows),
+            "reject": sum(row["label"] < 2 for row in manual_rows),
             "vods": len(vods), "vod_ids": vods,
             "evaluation_vod_ids": evaluation_ids,
+            "validation_vod_ids": validation_ids,
+            "test_vod_ids": test_ids,
             "sha256": _sha256(snapshot_path), "path": "dataset.csv",
         },
         "features": numeric_names, "model_features": preprocessor.output_names(),
@@ -508,6 +569,253 @@ def run_experiment(store=None, output_root=None, seed=42, experimental=False,
     if register:
         write_model_registry(experiment_dir, report)
     return {"experiment_dir": experiment_dir, "report": report}
+
+
+def _score_rows(model, preprocessor, rows):
+    scored = [dict(row) for row in rows]
+    predictions = model.predict(preprocessor.transform(scored))
+    for row, score in zip(scored, predictions, strict=True):
+        row["baseline_score"] = -float(row["baseline_rank"])
+        row["heuristic_score"] = heuristic_score(row)
+        row["ml_score"] = float(score)
+    return scored
+
+
+def _manual_validation_choices(store):
+    output = {}
+    with store.connect() as db:
+        rows = db.execute(
+            """SELECT r.vod_id, s.comparison_id, f.overall_choice
+               FROM review_sessions s
+               JOIN candidate_runs r ON r.run_id=s.run_id
+               JOIN comparison_feedback f ON f.comparison_id=s.comparison_id
+               WHERE s.submitted=1 AND s.label_source='validation'"""
+        ).fetchall()
+    for row in rows:
+        comparison = store.comparison(row["comparison_id"], reveal=True)
+        choice = row["overall_choice"]
+        output[str(row["vod_id"])] = (
+            "tie" if choice == "tie" else comparison["mapping"].get(choice, "unknown")
+        )
+    return output
+
+
+def _known_viral_macro(per_vod, method):
+    values = [
+        metrics[method]["recall_at_10_known_viral"]
+        for metrics in per_vod.values()
+        if metrics[method]["recall_at_10_known_viral"] is not None
+    ]
+    return float(np.mean(values)) if values else None
+
+
+def run_graded_v3(store=None, output_root=None, seed=42, experimental=True,
+                  registry_file=None):
+    """Train on training-role rows and evaluate once on protected validation rows.
+
+    The resulting bundle is staged in the registry; it never replaces the
+    active early/mature model used by the comparison pipeline or main page.
+    """
+    store = store or PeakclipStore()
+    for vod_id in DEFAULT_EVALUATION_VOD_IDS:
+        store.mark_vod_role(vod_id, "validation", "protected graded validation VOD")
+    output_root = output_root or os.path.join(CACHE_DIR, "ml", "graded-v3")
+    created = _utc_now()
+    experiment_id = f"{created.strftime('%Y%m%dT%H%M%SZ')}-media-early-v3-{uuid.uuid4().hex[:8]}"
+    experiment_dir = os.path.join(output_root, experiment_id)
+    os.makedirs(experiment_dir, exist_ok=False)
+    snapshot_path = os.path.join(experiment_dir, "dataset.csv")
+    store.export_graded_csv(snapshot_path)
+    all_rows, audit = load_labeled_rows(
+        snapshot_path, include_comparison=False, include_weak=False,
+        include_protected=True,
+    )
+    train_rows = [row for row in all_rows if row["label_source"] == "training"]
+    validation_rows = [row for row in all_rows if row["label_source"] == "validation"]
+    test_rows = [row for row in all_rows if row["label_source"] == "test"]
+    numeric_names = feature_names("media", "early")
+    min_labels = EXPERIMENTAL_MIN_LABELS if experimental else PRODUCTION_MIN_LABELS
+    min_vods = EXPERIMENTAL_MIN_VODS if experimental else PRODUCTION_MIN_VODS
+    train_vods = validate_dataset(train_rows, min_labels, min_vods, numeric_names=numeric_names)
+    validation_vods = sorted({row["vod_id"] for row in validation_rows})
+    if len(validation_vods) < 3:
+        raise ValueError(
+            f"need three fully graded validation VODs, found {len(validation_vods)}"
+        )
+    model, preprocessor = _fit_ranker(
+        train_rows, seed=seed, numeric_names=numeric_names, include_text=True,
+    )
+    scored = _score_rows(model, preprocessor, validation_rows)
+    _assign_method_ranks(scored, "heuristic_score", "heuristic_rank")
+    _assign_method_ranks(scored, "ml_score", "ml_oof_rank")
+    macro, per_vod = _method_metrics(scored)
+    choices = _manual_validation_choices(store)
+    reviewed_choices = {vod: choices.get(vod) for vod in validation_vods}
+    ml_wins = sum(choice == "reranked" for choice in reviewed_choices.values())
+    ml_losses = sum(choice == "baseline" for choice in reviewed_choices.values())
+    worst_drop = min(
+        per_vod[vod]["ml_oof"]["ndcg_at_10"]
+        - per_vod[vod]["baseline"]["ndcg_at_10"]
+        for vod in validation_vods
+    )
+    baseline_viral = _known_viral_macro(per_vod, "baseline")
+    model_viral = _known_viral_macro(per_vod, "ml_oof")
+    viral_ok = baseline_viral is None or (
+        model_viral is not None and model_viral >= baseline_viral - 1e-12
+    )
+    gate_checks = {
+        "mean_ndcg_at_10_margin": (
+            macro["ml_oof"]["ndcg_at_10"] >= macro["baseline"]["ndcg_at_10"] + 0.05
+        ),
+        "beats_heuristic_ndcg_at_10": (
+            macro["ml_oof"]["ndcg_at_10"] > macro["heuristic"]["ndcg_at_10"]
+        ),
+        "precision_at_10_not_lower": (
+            macro["ml_oof"]["precision_at_10_strong"]
+            >= macro["baseline"]["precision_at_10_strong"]
+        ),
+        "known_viral_recall_not_lower": viral_ok,
+        "worst_vod_drop_within_limit": worst_drop >= -0.10,
+        "wins_two_ab_and_loses_none": ml_wins >= 2 and ml_losses == 0,
+        "three_validation_vods": len(validation_vods) == 3,
+    }
+    eligible_for_test = all(gate_checks.values())
+    model_path = os.path.join(experiment_dir, "model.txt")
+    preprocessor_path = os.path.join(experiment_dir, "preprocessor.joblib")
+    schema_path = os.path.join(experiment_dir, "feature_schema.json")
+    model.booster_.save_model(model_path)
+    joblib.dump(preprocessor, preprocessor_path)
+    with open(schema_path, "w", encoding="utf-8") as handle:
+        json.dump({
+            **preprocessor.schema(), "feature_set": "media", "signal_mode": "early",
+            "label_gain": [0, 1, 3, 7], "model_features": preprocessor.output_names(),
+            "streamer_id": "buster",
+        }, handle, ensure_ascii=False, indent=2)
+    report = {
+        "schema_version": 3, "experiment_version": EXPERIMENT_VERSION,
+        "experiment_id": experiment_id, "created_at": created.isoformat(),
+        "status": "ready_for_test" if eligible_for_test else "validation_gate_failed",
+        "eligible_for_test": eligible_for_test, "feature_set": "media",
+        "signal_mode": "early", "streamer_id": "buster", "seed": seed,
+        "dataset": {
+            **audit, "sha256": _sha256(snapshot_path), "training_labels": len(train_rows),
+            "validation_labels": len(validation_rows), "test_labels_excluded": len(test_rows),
+            "training_vod_ids": train_vods, "validation_vod_ids": validation_vods,
+            "test_vod_ids": sorted({row["vod_id"] for row in test_rows}),
+        },
+        "metrics": {"macro": macro, "per_vod": per_vod,
+                    "known_viral": {"baseline": baseline_viral, "ml": model_viral}},
+        "ab": {"per_vod": reviewed_choices, "ml_wins": ml_wins, "ml_losses": ml_losses},
+        "gate": {"checks": gate_checks, "worst_ndcg_at_10_drop": worst_drop},
+        "ranker_params": RANKER_PARAMS, "packages": _package_versions(),
+        "model_path": "model.txt", "preprocessor_path": "preprocessor.joblib",
+        "feature_schema_path": "feature_schema.json",
+    }
+    _write_predictions(os.path.join(experiment_dir, "validation_predictions.csv"), scored, numeric_names)
+    with open(os.path.join(experiment_dir, "report.json"), "w", encoding="utf-8") as handle:
+        json.dump(report, handle, ensure_ascii=False, indent=2)
+    registry_file = registry_file or os.path.join(CACHE_DIR, "ml", "model_registry.json")
+    registry = {}
+    if os.path.exists(registry_file):
+        with open(registry_file, encoding="utf-8") as handle:
+            registry = json.load(handle)
+    registry["staged_v3"] = {
+        "experiment_id": experiment_id, "status": report["status"],
+        "eligible_for_test": eligible_for_test,
+        "model_path": os.path.relpath(model_path, os.path.dirname(registry_file)).replace(os.sep, "/"),
+        "preprocessor_path": os.path.relpath(preprocessor_path, os.path.dirname(registry_file)).replace(os.sep, "/"),
+        "feature_schema_path": os.path.relpath(schema_path, os.path.dirname(registry_file)).replace(os.sep, "/"),
+        "training_vod_ids": train_vods, "validation_vod_ids": validation_vods,
+        "test_vod_ids": [], "dataset_sha256": report["dataset"]["sha256"],
+    }
+    os.makedirs(os.path.dirname(registry_file), exist_ok=True)
+    temporary = f"{registry_file}.{uuid.uuid4().hex}.tmp"
+    with open(temporary, "w", encoding="utf-8") as handle:
+        json.dump(registry, handle, ensure_ascii=False, indent=2)
+    os.replace(temporary, registry_file)
+    return {"experiment_dir": experiment_dir, "report": report}
+
+
+def finalize_graded_v3_test(store, run_id, registry_file=None):
+    """Evaluate a submitted one-shot test without refitting the staged model."""
+    from graded_evaluation import build_review_report
+
+    session = store.review_session(run_id, reveal=True)
+    run = store.run(run_id)
+    if not session or not run:
+        raise ValueError("Test review не найден")
+    if not session["submitted"] or session["label_source"] != "test":
+        raise ValueError("Нужен полностью отправленный review с ролью test")
+    if run["params"].get("model_track") != "staged_v3":
+        raise ValueError("Test должен быть рассчитан замороженной staged_v3 моделью")
+
+    registry_file = registry_file or os.path.join(CACHE_DIR, "ml", "model_registry.json")
+    if not os.path.exists(registry_file):
+        raise ValueError("Model registry не найден")
+    with open(registry_file, encoding="utf-8") as handle:
+        registry = json.load(handle)
+    staged = registry.get("staged_v3")
+    if not staged or not staged.get("eligible_for_test"):
+        raise ValueError("Graded v3 ещё не прошла validation gate")
+
+    vod_id = str(run["vod_id"])
+    protected = {
+        str(item) for item in (
+            list(staged.get("training_vod_ids", []))
+            + list(staged.get("validation_vod_ids", []))
+        )
+    }
+    if vod_id in protected:
+        raise ValueError("Test VOD уже участвовал в training или validation")
+    previous_tests = {str(item) for item in staged.get("test_vod_ids", [])}
+    if previous_tests and vod_id not in previous_tests:
+        raise ValueError("Одноразовый test уже использован на другом VOD")
+
+    review = build_review_report(store, run_id)
+    if not review:
+        raise ValueError("Test report нельзя построить до отправки всех оценок")
+    baseline = review["metrics"]["baseline"]
+    model = review["metrics"]["ml"]
+    baseline_viral = set(baseline["known_viral_top_10_ids"])
+    model_viral = set(model["known_viral_top_10_ids"])
+    checks = {
+        "ab_not_lost": review["preferred_algorithm"] in {"reranked", "tie"},
+        "ndcg_at_10_not_lower": model["ndcg_at_10"] >= baseline["ndcg_at_10"],
+        "no_baseline_viral_lost": baseline_viral <= model_viral,
+        "single_unseen_test_vod": not previous_tests or previous_tests == {vod_id},
+    }
+    passed = all(checks.values())
+    test_report = {
+        "schema_version": 1,
+        "experiment_id": staged.get("experiment_id"),
+        "run_id": run_id,
+        "vod_id": vod_id,
+        "evaluated_at": _utc_now().isoformat(),
+        "status": "test_passed" if passed else "test_failed",
+        "passed": passed,
+        "checks": checks,
+        "preferred_algorithm": review["preferred_algorithm"],
+        "metrics": {"baseline": baseline, "ml": model},
+    }
+    staged["status"] = test_report["status"]
+    staged["test_vod_ids"] = [vod_id]
+    staged["test_report"] = test_report
+    registry["staged_v3"] = staged
+    registry["test_vod_ids"] = sorted(
+        {str(item) for item in registry.get("test_vod_ids", [])} | {vod_id}
+    )
+    temporary = f"{registry_file}.{uuid.uuid4().hex}.tmp"
+    with open(temporary, "w", encoding="utf-8") as handle:
+        json.dump(registry, handle, ensure_ascii=False, indent=2)
+    os.replace(temporary, registry_file)
+
+    model_path = os.path.normpath(os.path.join(
+        os.path.dirname(registry_file), staged.get("model_path", ""),
+    ))
+    report_path = os.path.join(os.path.dirname(model_path), "test_report.json")
+    with open(report_path, "w", encoding="utf-8") as handle:
+        json.dump(test_report, handle, ensure_ascii=False, indent=2)
+    return test_report
 
 
 def run_ablation_suite(store=None, output_root=None, seed=42, experimental=True,

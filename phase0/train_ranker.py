@@ -6,7 +6,13 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "src"))
 
-from ml_training import run_ablation_suite, run_experiment
+from ml_training import (
+    finalize_graded_v3_test,
+    run_ablation_suite,
+    run_experiment,
+    run_graded_v3,
+)
+from storage import PeakclipStore
 
 
 def main():
@@ -41,7 +47,28 @@ def main():
         default=None,
         help="Experiment parent folder; defaults to cache/ml/experiments",
     )
+    parser.add_argument(
+        "--graded-v3", action="store_true",
+        help="Train graded media/early v3 and apply the protected validation gate",
+    )
+    parser.add_argument(
+        "--finalize-test", metavar="RUN_ID",
+        help="Evaluate one submitted test run with the frozen staged_v3 bundle",
+    )
     args = parser.parse_args()
+    if args.finalize_test:
+        result = finalize_graded_v3_test(PeakclipStore(), args.finalize_test)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return
+    if args.graded_v3:
+        result = run_graded_v3(
+            output_root=args.output_root, seed=args.seed,
+            experimental=args.experimental,
+        )
+        print(f"Experiment: {result['experiment_dir']}")
+        print(json.dumps(result["report"]["gate"], ensure_ascii=False, indent=2))
+        print(result["report"]["status"])
+        return
     modes = ("early", "mature") if args.signal_mode == "both" else (args.signal_mode,)
     if args.feature_set == "all":
         result = run_ablation_suite(

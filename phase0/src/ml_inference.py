@@ -37,7 +37,10 @@ def read_registry(ml_root=None):
 class LocalCandidateRanker:
     """Inference wrapper with explicit model-mode selection and safe fallback."""
 
-    def __init__(self, ml_root=None, booster=None, preprocessor=None, signal_mode="auto"):
+    def __init__(self, ml_root=None, booster=None, preprocessor=None, signal_mode="auto",
+                 model_track="active"):
+        if model_track not in {"active", "staged_v3"}:
+            raise ValueError("model_track must be active or staged_v3")
         self.ml_root = ml_root or os.path.join(CACHE_DIR, "ml")
         self.registry = read_registry(self.ml_root)
         self._booster = booster
@@ -45,12 +48,23 @@ class LocalCandidateRanker:
         self._injected_booster = booster is not None
         self._injected_preprocessor = preprocessor is not None
         self.requested_mode = signal_mode
+        self.model_track = model_track
         self.effective_mode = None
         self._loaded_entry_id = None
 
     def _models(self):
         if not self.registry:
             return {}
+        if self.model_track == "staged_v3":
+            staged = self.registry.get("staged_v3")
+            if not staged:
+                return {}
+            entry = dict(staged)
+            entry.setdefault("active_experiment_id", entry.get("experiment_id", ""))
+            entry.setdefault("feature_set", "media")
+            entry.setdefault("signal_mode", "early")
+            entry.setdefault("deployment_eligible", bool(entry.get("eligible_for_test")))
+            return {"early": entry}
         models = self.registry.get("models")
         if models:
             return models
@@ -125,13 +139,22 @@ class LocalCandidateRanker:
             "created_at": entry.get("created_at", ""),
             "dataset_sha256": entry.get("dataset_sha256", ""),
             "binary_labels": int(entry.get("binary_labels", 0)),
+            "graded_labels": int(entry.get("graded_labels", entry.get("binary_labels", 0))),
             "weak_labels": int(entry.get("weak_labels", 0)),
             "vod_count": len(entry.get("trained_vod_ids", [])),
             "trained_vod_ids": list(entry.get("trained_vod_ids", [])),
             "evaluation_vod_ids": list(
                 self.registry.get("evaluation_vod_ids", entry.get("evaluation_vod_ids", []))
             ),
+            "validation_vod_ids": list(
+                self.registry.get("validation_vod_ids", entry.get("validation_vod_ids", []))
+            ),
+            "test_vod_ids": list(
+                self.registry.get("test_vod_ids", entry.get("test_vod_ids", []))
+            ),
             "deployment_eligible": bool(entry.get("deployment_eligible", False)),
+            "eligible_for_test": bool(entry.get("eligible_for_test", False)),
+            "model_track": self.model_track,
             "modes": self._mode_summaries(),
         }
 
@@ -163,7 +186,11 @@ class LocalCandidateRanker:
         return str(vod_id) in known
 
     def is_evaluation_vod(self, vod_id):
-        known = set(self.registry.get("evaluation_vod_ids", [])) if self.registry else set()
+        known = set()
+        if self.registry:
+            known.update(self.registry.get("evaluation_vod_ids", []))
+            known.update(self.registry.get("validation_vod_ids", []))
+            known.update(self.registry.get("test_vod_ids", []))
         return str(vod_id) in known
 
     def _load(self, candidates):
