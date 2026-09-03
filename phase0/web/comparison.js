@@ -15,7 +15,7 @@ function setStep(active){
 async function jsonFetch(url, options={}){
   const response=await fetch(url,options); let body={};
   try{body=await response.json();}catch(_error){body={detail:'Сервер вернул пустой ответ'};}
-  if(!response.ok) throw new Error(body.detail||'Ошибка запроса'); return body;
+  if(!response.ok){const detail=body.detail;const message=Array.isArray(detail)?detail.map(item=>item?.msg||String(item)).join('; '):(detail&&typeof detail==='object'?(detail.msg||JSON.stringify(detail)):detail);throw new Error(message||'Ошибка запроса');} return body;
 }
 async function loadModel(){
   const isTest=$('labelSource').value==='test';const track=isTest?'staged_v3':'active';

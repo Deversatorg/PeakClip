@@ -152,6 +152,14 @@ class GradedPrivacyTests(unittest.TestCase):
         )
         self.assertEqual(request.label_source, "training")
 
+    def test_comparison_ui_formats_structured_api_errors(self):
+        with open(
+            os.path.join(ROOT, "web", "comparison.js"), encoding="utf-8",
+        ) as handle:
+            script = handle.read()
+        self.assertIn("Array.isArray(detail)", script)
+        self.assertNotIn("new Error(body.detail", script)
+
     def test_public_api_hides_algorithms_until_submit(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = prepared_store(os.path.join(tmp, "db.sqlite3"))
