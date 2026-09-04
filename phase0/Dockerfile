@@ -19,7 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 
 WORKDIR /app
 
-COPY requirements.txt requirements-asr.txt ./
+COPY requirements.txt requirements-asr.txt requirements-cv.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Speech recognition (faster-whisper) is enabled by default.
@@ -27,6 +27,17 @@ RUN pip install --no-cache-dir -r requirements.txt
 ARG WITH_ASR=true
 RUN if [ "$WITH_ASR" = "true" ]; then \
         pip install --no-cache-dir -r requirements-asr.txt; \
+    fi
+
+# Face detection for vertical framing (rung 2b), on by default like ASR.
+# Disable with: docker compose build --build-arg WITH_CV=false
+# The YuNet model is NOT installed by pip — see requirements-cv.txt. In
+# compose it is mounted from bin/models; without it (or without opencv) the
+# framing degrades to rung 2a and says so in the run report, instead of
+# failing, and the form tells the user which half is missing.
+ARG WITH_CV=true
+RUN if [ "$WITH_CV" = "true" ]; then \
+        pip install --no-cache-dir -r requirements-cv.txt; \
     fi
 
 COPY app.py run.py ./

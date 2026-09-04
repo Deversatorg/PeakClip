@@ -12,6 +12,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
+import framing
 import vertical as v
 
 failures = []
@@ -148,13 +149,236 @@ check_true("a single panel needs no stacking",
 print("cascade: what auto is allowed to pick")
 check("auto falls back to blur last", v._candidates_for("auto")[-1], "blur")
 check_true("centre crop is never picked automatically",
-           "crop" not in v.AUTO_CASCADE,
+           "crop" not in v.AUTO_CASCADE_WITH_FACES
+           and "crop" not in v.AUTO_CASCADE_PLAIN,
            "(the bench showed it cuts people out of frame — it is a measurement "
            "baseline, not a default)")
+
+# Ступени по карте важности включаются в auto только с детекцией лиц. Без неё
+# эталон показал регресс: анимированные баннеры у края перетягивают карту
+# движения, и рамка уезжает от человека. Явный выбор человека при этом
+# уважается — подменять его молча нельзя.
+_real = framing.faces_available
+framing.faces_available = lambda: False
+try:
+    check("без лиц auto сводится к блюру", v._candidates_for("auto"), ["blur"])
+    check("но явный smart всё равно работает",
+          v._candidates_for("smart"), ["smart", "blur"])
+finally:
+    framing.faces_available = _real
+check_true("с лицами auto пробует ступени сверху вниз",
+           len(v.AUTO_CASCADE_WITH_FACES) > 1
+           and v.AUTO_CASCADE_WITH_FACES[-1] == v.TERMINAL_MODE)
 check("an explicit rung still degrades to blur",
       v._candidates_for("crop"), ["crop", "blur"])
 check("blur is not chained after itself", v._candidates_for("blur"), ["blur"])
 check("off renders nothing", v._candidates_for("off"), [])
+
+print("файл команд для sendcmd")
+# Время в файле — секунды от начала ОБРЕЗАННОГО клипа: ключ -ss стоит до -i,
+# и таймлайн для фильтров начинается с нуля. Ошибка здесь сдвинула бы всю
+# траекторию на clip_start секунд — тот же класс бага, что уже был у субтитров.
+def _commands(text):
+    """[(секунда, аргумент), ...] из текста файла команд."""
+    out = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        when, target, command, argument = line.rstrip(";").split(" ", 3)
+        assert (target, command) == ("crop", "x"), line
+        out.append((float(when), argument))
+    return out
+
+
+def _position(text, t):
+    """Где стоит рамка в секунду t: последняя поданная команда, вычисленная
+    так же, как её вычислит crop — выражение зависит только от t."""
+    current = None
+    for when, argument in _commands(text):
+        if when <= t + 1e-9:
+            current = argument
+    if current is None:
+        return None
+    return float(eval(current, {"__builtins__": {}}, {"t": t}))
+
+
+def _trajectory(text, t_end, fps=60):
+    """Положения на каждом кадре источника с частотой `fps` до секунды t_end."""
+    return [_position(text, k / fps) for k in range(int(t_end * fps) + 1)]
+
+
+path = [(0, 100), (1, 100), (2, 300), (3, 300), (4, 520)]
+text = v.build_sendcmd(path, c, fps=4)
+lines = [l for l in text.splitlines() if l.strip()]
+check_true("первая команда стоит в нуле", lines[0].startswith("0.000 crop x "),
+           f"(получено {lines[0]!r})")
+check_true("переезд начинается на четверти секунды (сэмпл 1 при 4 fps)",
+           lines[1].startswith("0.250 crop x "), f"(получено {lines[1]!r})")
+check_true("каждая команда закрыта точкой с запятой",
+           all(l.rstrip().endswith(";") for l in lines), f"(получено {lines})")
+# Аргумент sendcmd разбирается до первого пробела или запятой: выражение с
+# ними ffmpeg молча обрежет, и рамка встанет в непонятном месте.
+check_true("в аргументах нет пробелов и запятых",
+           all(" " not in a and "," not in a for _, a in _commands(text)),
+           f"(получено {lines})")
+# Там, где рамка стоит, число, а не выражение: в файле это видно глазами,
+# а ffmpeg не считает кубику ради константы.
+check("стоянки записаны числом", [a for _, a in _commands(text) if a.isdigit()],
+      ["100", "300", "520"])
+check("и в ключевые моменты рамка стоит ровно там, где измерено",
+      [round(_position(text, i / 4)) for i, _ in path], [100, 100, 300, 300, 520])
+
+# Нечётное или вылезшее за кадр смещение ffmpeg не сообщит как ошибку: libx264
+# с yuv420p отвергнет нечётные размеры, а окно за краем отрисуется чёрной
+# полосой. Поэтому ключевые положения зажимаются здесь, а не в надежде на
+# фильтр; промежуточные между двумя допустимыми монотонный сплайн не выведет.
+wild = v.build_sendcmd([(0, -500), (1, 99999), (2, 101)], c, fps=4)
+keys = [round(_position(wild, i / 4)) for i in range(3)]
+check_true("ключевые положения не выходят за пределы кадра",
+           all(0 <= x <= c.x_max for x in keys), f"(получено {keys})")
+check_true("и все чётные", all(x % 2 == 0 for x in keys), f"(получено {keys})")
+between = _trajectory(wild, 0.5)
+check_true("промежуточные тоже внутри кадра",
+           all(0 <= x <= c.x_max for x in between),
+           f"(диапазон {min(between):.0f}..{max(between):.0f})")
+check("пустая траектория даёт пустой файл", v.build_sendcmd([], c), "")
+
+# Граф ступени 2a обязан требовать файл команд: без него sendcmd молча
+# отсутствует, и рамка стоит на месте, притворяясь динамической.
+try:
+    v.build_vertical_graph(c, "smart", x=0)
+    check_true("smart без файла команд отвергается", False, "(исключения не было)")
+except ValueError:
+    check_true("smart без файла команд отвергается", True)
+graph = v.build_vertical_graph(c, "smart", x=0, commands_file="cmds.txt")
+check_true("имя файла подаётся голым, без пути",
+           "sendcmd=f=cmds.txt" in graph and ":/" not in graph, f"(получено {graph})")
+
+
+print("плавность там, где движение, и мгновенность там, где склейка")
+# Жалоба: «движение камеры очень рваное». Причина не в траектории, а в частоте
+# её применения: 4 положения в секунду означают, что кадр стоит 250 мс и
+# прыгает. Теперь положение — выражение от времени, и crop считает его на
+# каждом кадре; здесь оно оценивается той же формулой на 60 fps.
+
+
+def _steps(xs):
+    return max(abs(b - a) for a, b in zip(xs, xs[1:])) if len(xs) > 1 else 0
+
+
+# Равномерный переезд: 40 px за сэмпл, 160 px/с. На 60 кадрах в секунду это
+# 2.7 px на кадр — и ровно столько рамка и должна делать за кадр, без стояния.
+ramp = [(i, int(i * 40)) for i in range(8)]
+soft = _trajectory(v.build_sendcmd(ramp, c), 7 / 4)
+check_true("шаг за кадр — доли ключевого шага, а не весь шаг разом",
+           _steps(soft) < 40 / 6, f"(максимальный шаг {_steps(soft):.1f}px из 40)")
+check_true("рамка не стоит между сэмплами",
+           min(abs(b - a) for a, b in zip(soft[1:-1], soft[2:-1])) > 0.5,
+           "(на равномерном движении нет кадра без смещения)")
+check("начало траектории не меняется", round(soft[0]), 0)
+check("и конец тоже", round(soft[-1]), 280)
+check_true("движение монотонно, без осцилляции",
+           all(b >= a - 1e-6 for a, b in zip(soft, soft[1:])))
+# Скорость не рвётся на ключевых сэмплах: у линейной интерполяции она
+# постоянна внутри шага и скачет на границе, и глаз читал это как рывок.
+speeds = [b - a for a, b in zip(soft, soft[1:])]
+check_true("скорость не скачет на ключевых сэмплах",
+           max(abs(b - a) for a, b in zip(speeds, speeds[1:])) < 0.5,
+           f"(максимальный скачок скорости {max(abs(b - a) for a, b in zip(speeds, speeds[1:])):.2f}px/кадр)")
+
+# Переезд из покоя в покой: ease-in-out. Скорость ноль на концах и максимум
+# посередине — вместо мгновенного старта и мгновенной остановки.
+move = [(0, 0), (1, 0), (2, 0), (3, 200), (4, 400), (5, 600), (6, 600), (7, 600)]
+xs = _trajectory(v.build_sendcmd(move, c), 7 / 4)
+speeds = [b - a for a, b in zip(xs, xs[1:])]
+start, end = 2 * 15, 5 * 15          # кадры 60 fps, где движение начинается и кончается
+check_true("разгон плавный: первые кадры движения медленнее середины",
+           speeds[start] < speeds[(start + end) // 2] / 3,
+           f"({speeds[start]:.2f} против {speeds[(start + end) // 2]:.2f}px/кадр)")
+check_true("торможение тоже", speeds[end - 1] < speeds[(start + end) // 2] / 3,
+           f"({speeds[end - 1]:.2f} против {speeds[(start + end) // 2]:.2f}px/кадр)")
+check_true("а в середине переезда скорость равномерная, не пульсирует",
+           max(speeds[start + 20:end - 20]) < 1.5 * min(speeds[start + 20:end - 20]),
+           f"({min(speeds[start + 20:end - 20]):.2f}..{max(speeds[start + 20:end - 20]):.2f}px/кадр)")
+check_true("и рамка не перелетает точку остановки", max(xs) <= 600 + 1e-6,
+           f"(максимум {max(xs):.1f})")
+check("в момент каждого сэмпла рамка ровно там, где измерено",
+      [round(_position(v.build_sendcmd(move, c), i / 4)) for i, _ in move],
+      [x for _, x in move])
+
+# А склейку сглаживать нельзя: она обязана остаться мгновенной, иначе
+# превращается в ту самую панораму, от которой уходим. Границы задаются
+# списком отрезков — теми же, что у detect_shots и speaker_segments.
+cuts = [(i, 0 if i < 5 else 900) for i in range(10)]
+cut_text = v.build_sendcmd(cuts, c, shots=[(0, 5), (5, 10)])
+check("склейка — ровно две команды", len(_commands(cut_text)), 2)
+check_true("и переход одним скачком", _steps(_trajectory(cut_text, 9 / 4)) > 800,
+           f"(шаг {_steps(_trajectory(cut_text, 9 / 4))}px)")
+# Тот же скачок без границы — это движение объекта, и его надо сгладить.
+# Именно поэтому монтаж по говорящему обязан передавать свои границы явно.
+walked = _trajectory(v.build_sendcmd(cuts, c), 9 / 4)
+check_true("без границы тот же скачок разбирается на кадры",
+           _steps(walked) < 100, f"(шаг {_steps(walked):.0f}px)")
+
+# Внутри реплики рамка ведёт идущего человека плавно, а на смене реплики —
+# режет. Оба поведения из одного файла команд.
+follow_then_cut = ([(i, 100 + i * 30) for i in range(6)]
+                   + [(i, 1200) for i in range(6, 12)])
+both = v.build_sendcmd(follow_then_cut, c, shots=[(0, 6), (6, 12)])
+xs = _trajectory(both, 11 / 4)
+inside = _steps(xs[:5 * 15 + 1])
+check_true("следование за человеком плавное", inside < 30 / 6,
+           f"(шаг {inside:.1f}px из 30)")
+check_true("а склейка на смене реплики мгновенная",
+           abs(xs[6 * 15] - xs[6 * 15 - 1]) > 800,
+           f"(шаг {abs(xs[6 * 15] - xs[6 * 15 - 1]):.0f}px)")
+
+
+print("ступень монтажа по говорящему")
+check_true("speakers стоит выше панорамы в каскаде",
+           v.AUTO_CASCADE_WITH_FACES.index("speakers")
+           < v.AUTO_CASCADE_WITH_FACES.index("smart"))
+check_true("и требует анализа кадра", "speakers" in v.ANALYSED_MODES)
+graph = v.build_vertical_graph(c, "speakers", x=0, commands_file="cmds.txt")
+check_true("рендерится тем же sendcmd, что и панорама",
+           "sendcmd=f=cmds.txt" in graph, f"(получено {graph})")
+try:
+    v.build_vertical_graph(c, "speakers", x=0)
+    check_true("без файла команд ступень отвергается", False, "(исключения не было)")
+except ValueError:
+    check_true("без файла команд ступень отвергается", True)
+
+
+class _Fake:
+    """Разбор кадра с заданным исходом — чтобы проверить условия отказа."""
+    def __init__(self, tracks, cuts, path, clarity=1.0):
+        self.ok = True
+        self.tracks, self.speaker_cuts, self.speaker_path = tracks, cuts, path
+        self.speaker_shots = [(0, len(path))]
+        self.speaker_clarity = clarity
+
+
+# Отказ — обычный исход ступени, а не ошибка: каскад тогда идёт ниже.
+one_person = _Fake([object()], 3, [(0, 0)])
+_, _, refusal = v._prepare_candidate("speakers", one_person, c, None)
+check_true("один человек — переключать не между кем", bool(refusal), f"({refusal})")
+
+silent = _Fake([object(), object()], 0, [(0, 0), (1, 900)])
+_, _, refusal = v._prepare_candidate("speakers", silent, c, None)
+check_true("никто не перехватывает слово — склеек нет", bool(refusal), f"({refusal})")
+
+# Люди, помещающиеся в одно окно, склейки не заслуживают: это движение ради
+# движения, а не монтаж.
+crowded = _Fake([object(), object()], 3, [(0, 100), (1, 140)])
+_, _, refusal = v._prepare_candidate("speakers", crowded, c, None)
+check_true("тесно сидящие в один кадр — не повод резать", bool(refusal), f"({refusal})")
+
+# Сигнал, не разделяющий людей, — тоже отказ. Размеченный эталон показал, что
+# без этой проверки ступень проигрывает неподвижной рамке: 50% против 65%.
+murky = _Fake([object(), object()], 3, [(0, 0), (1, 900)], clarity=0.2)
+_, _, refusal = v._prepare_candidate("speakers", murky, c, None)
+check_true("по мутному сигналу говорящего не угадывают", bool(refusal), f"({refusal})")
+
 
 print("mode dispatch")
 try:
@@ -162,9 +386,20 @@ try:
     check_true("unknown mode is rejected", False, "(no exception raised)")
 except ValueError:
     check_true("unknown mode is rejected", True)
-check_true("every bench mode is dispatchable",
-           all(m in ("blur", "crop") for m in v.BENCH_MODES),
-           f"(got {v.BENCH_MODES})")
+# Раньше здесь стоял список известных имён, и добавление ступени роняло тест,
+# ничего не проверив по существу. Спрашиваем настоящее свойство: каждая ступень
+# из набора сравнения обязана собираться в граф фильтров.
+for mode in v.BENCH_MODES:
+    try:
+        v.build_vertical_graph(c, mode, x=0, commands_file="cmds.txt")
+        check_true(f"{mode} собирается в граф", True)
+    except ValueError as e:
+        check_true(f"{mode} собирается в граф", False, f"({e})")
+
+
+check_true("ступени, которым нужен анализ, названы явно",
+           set(v.ANALYSED_MODES) <= set(v.BENCH_MODES),
+           f"(получено {v.ANALYSED_MODES})")
 
 print()
 if failures:

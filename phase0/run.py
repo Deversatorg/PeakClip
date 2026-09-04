@@ -58,6 +58,16 @@ def main():
                         help="Preprocess audio before speech recognition only — "
                              "does not touch the clip's own sound (default: "
                              "clean+denoise, see src/speech.py compare_presets)")
+    parser.add_argument("--platform", choices=["twitch", "youtube"], default="twitch",
+                        help="Platform to fetch video from (default: twitch)")
+    parser.add_argument("--mode", choices=["highlights", "sequential"], default="highlights",
+                        help="Slicing mode: 'highlights' or 'sequential' (default: highlights)")
+    parser.add_argument("--seq-start", type=int, default=0,
+                        help="Start time in seconds for sequential mode (default: 0)")
+    parser.add_argument("--dynamic-duration", action="store_true",
+                        help="Sequential mode only: let a clip run a bit past "
+                             "--max-duration to finish the sentence instead of "
+                             "cutting it off mid-phrase")
     args = parser.parse_args()
 
     try:
@@ -85,6 +95,10 @@ def main():
             subtitle_style=args.subtitle_style,
             audio_filter=args.audio_filter,
             resolution=args.resolution,
+            platform=args.platform,
+            mode=args.mode,
+            seq_start=args.seq_start,
+            dynamic_duration=args.dynamic_duration,
         )
     except RuntimeError as e:
         print(f"\n{e}")

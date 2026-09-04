@@ -30,6 +30,9 @@ engagement_plot.png
 # Large binaries & archives
 phase0/bin/*.exe
 phase0/bin/*.zip
+# Модель детекции лиц (YuNet, ~230 КБ) — необязательная, качается отдельно.
+# Откуда и с какой контрольной суммой — в requirements-cv.txt.
+phase0/bin/models/
 phase0/_archive/
 _archive/
 *.zip
@@ -47,3 +50,4 @@ temp/
 .idea/
 .DS_Store
 Thumbs.db
+.playwright-mcp/

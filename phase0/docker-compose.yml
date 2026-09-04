@@ -5,6 +5,12 @@ services:
       args:
         # Speech recognition for subtitles / auto-titles enabled by default
         WITH_ASR: "true"
+        # Face detection for the "Smart 9:16" framing, enabled by default like
+        # ASR: a plain `docker compose up --build` should give a working tool,
+        # not one silently missing a mode the form offers. Costs ~40 MB of
+        # image. Disable with: docker compose build --build-arg WITH_CV=false
+        # The YuNet model itself is mounted from bin/models below, not baked in.
+        WITH_CV: "true"
     ports:
       # Host port can be changed here alone, e.g. "9090:8420".
       - "8420:8420"
@@ -18,6 +24,11 @@ services:
       - ./output:/app/output
       # The chat scan takes minutes to build — keep it across restarts.
       - ./cache:/app/cache
+      # The YuNet model is optional and gitignored, so it is mounted rather
+      # than baked in: dropping the file into bin/models is enough, no rebuild.
+      # Missing folder is fine — the code reports faces as unavailable instead
+      # of failing.
+      - ./bin/models:/app/bin/models:ro
     environment:
       - PYTHONUNBUFFERED=1
       - PEAKCLIP_RELOAD=true

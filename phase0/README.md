@@ -112,6 +112,7 @@ Clips and the engagement graph land in `output/`, either way.
 | `--ignore-end` | 0 | Skip the last N seconds (goodbyes, raids) |
 | `--no-refine` | off | Skip high-resolution re-sampling of candidate regions |
 | `--fine-stride` | 5 | Resolution used when refining candidates |
+| `--dynamic-duration` | off | Sequential mode only: let a clip run a bit past `--max-duration` to finish the sentence instead of cutting it off mid-phrase |
 
 ## How the whole stream gets analyzed
 Twitch serves only ~59 chat messages per request and blocks cursor paging, so
