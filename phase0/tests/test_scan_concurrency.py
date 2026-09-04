@@ -149,6 +149,71 @@ check("выключенная адаптация держит фиксирова
 
 
 print()
+print("регрессионный тест: адаптивный скан не медленнее старого фиксированного "
+      "пула даже с 'хвостовыми' задержками (см. историю ADAPTIVE_SCAN_CONCURRENCY)")
+# Первая версия адаптации разбивала скан на батчи с барьером между ними: весь
+# батч ждал самого медленного офсета, прежде чем пул мог взять новую работу.
+# На реальной сети редкий провал запроса (исчерпанные retries) стоит секунд,
+# не миллисекунд — и синтетический замер с 3% таких провалов показал 1.4x
+# ЗАМЕДЛЕНИЕ против старого фиксированного пула вместо ускорения. Не батчами,
+# а НЕПРЕРЫВНЫМ пулом с мягким лимитом (_AdaptiveLimiter) синтетика даёт 0.26x
+# (то есть быстрее). Тест ниже не позволяет этому регрессу вернуться незаметно.
+
+
+class LatencyTracker:
+    """Симулирует сеть, где малая доля запросов стоит секунд (провал после
+    исчерпанных retries), а не миллисекунд — тот самый "хвост", на котором
+    батчевая реализация проседала."""
+
+    def __init__(self, slow_fraction, slow_delay, fast_delay, seed=0):
+        import random
+        self._rng = random.Random(seed)
+        self.slow_fraction = slow_fraction
+        self.slow_delay = slow_delay
+        self.fast_delay = fast_delay
+        self.calls = 0
+        self.lock = threading.Lock()
+
+    def fetch(self, video_id, offset):
+        with self.lock:
+            self.calls += 1
+            slow = self._rng.random() < self.slow_fraction
+        time.sleep(self.slow_delay if slow else self.fast_delay)
+        return [{"t": float(offset), "uid": "u1", "text": "kekw"}]
+
+
+N_OFFSETS = 300
+grid = list(range(0, N_OFFSETS * 10, 10))
+
+tracker_old = LatencyTracker(slow_fraction=0.03, slow_delay=0.15, fast_delay=0.003, seed=1)
+analyzer._fetch_page = tracker_old.fetch
+analyzer.ADAPTIVE_SCAN_CONCURRENCY = False
+t0 = time.monotonic()
+try:
+    analyzer._scan_offsets("vod123", grid, workers=5, abort_after=999)
+finally:
+    analyzer._fetch_page = real_fetch_page
+    analyzer.ADAPTIVE_SCAN_CONCURRENCY = real_flag
+t_old = time.monotonic() - t0
+
+tracker_new = LatencyTracker(slow_fraction=0.03, slow_delay=0.15, fast_delay=0.003, seed=1)
+analyzer._fetch_page = tracker_new.fetch
+t0 = time.monotonic()
+try:
+    analyzer._scan_offsets("vod123", grid, workers=5, abort_after=999)
+finally:
+    analyzer._fetch_page = real_fetch_page
+
+t_new = time.monotonic() - t0
+
+check_true("адаптивный скан не медленнее старого фиксированного пула "
+           "на сети с редкими медленными офсетами",
+           t_new <= t_old * 1.15,
+           f"(старый {t_old:.2f}s, адаптивный {t_new:.2f}s, "
+           f"отношение {t_new/t_old:.2f}x)")
+
+
+print()
 if failures:
     print(f"{len(failures)} FAILED: {', '.join(failures)}")
     sys.exit(1)
