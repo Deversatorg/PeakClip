@@ -138,6 +138,8 @@ def set_moments(moments):
             "time": m["time"],
             "z": round(m.get("z", 0), 1),
             "span": round(m.get("clip_end", 0) - m.get("clip_start", 0)),
+            "chapter_title": m.get("chapter_title"),
+            "mode": m.get("mode"),
         } for i, m in enumerate(moments)]
         _state["stage"] = "moments"
         _state["label"] = _STAGE_LABELS["moments"]

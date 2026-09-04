@@ -93,12 +93,15 @@ print("vertical render report carries a subs_burned flag")
 report_shape = {
     "out_path": None, "mode_requested": "blur", "mode_used": None,
     "fallback_from": [], "confidence": 0.0, "analysis_seconds": 0.0,
-    "subs_burned": False,
+    "subs_burned": False, "faces_used": False,
 }
 check_true("subs_burned defaults false, same keys as render_vertical's report",
            "subs_burned" in report_shape and set(report_shape) - {"subs_burned"} <=
            {"out_path", "mode_requested", "mode_used", "fallback_from",
-            "confidence", "analysis_seconds"})
+            "confidence", "analysis_seconds", "faces_used"})
+# Молчаливая деградация — это то, из-за чего автоматическому режиму перестают
+# доверять. Если детекции лиц не было, прогон обязан сказать об этом сам.
+check_true("отчёт сообщает, был ли сигнал лиц", "faces_used" in report_shape)
 
 print("seek is an input option, so the .ass timeline matches the clip")
 # Regression: with -ss after -i, ffmpeg filters on buffer timestamps while the
@@ -113,6 +116,71 @@ for name, cmd in (("horizontal", h_cmd), ("vertical", v_cmd)):
     check_true(f"{name}: length given as -t, not -to", "-t" in cmd and "-to" not in cmd)
     check(f"{name}: -t is the clip length", cmd[cmd.index("-t") + 1], "35.000")
     check(f"{name}: -ss is the clip start", cmd[cmd.index("-ss") + 1], "9.500")
+
+print("resolution is a ceiling, not a frame everything is forced into")
+# Regression: scale=1920:1080 does not preserve aspect ratio. Measured on real
+# frames before the fix: a 4:3 1440x1080 source came out 1920x1080 (stretched
+# 1.33x wide), an ultrawide 2560x1080 was squashed into the same box, and a
+# 720p VOD was upscaled to 1080p for nothing. The .ass for the horizontal burn
+# is laid out against the BUFFER geometry, so on 4:3 the captions stretched
+# with the picture.
+f = cutter.scale_filter("1080p")
+check_true("keeps the source aspect ratio", "force_original_aspect_ratio=decrease" in f,
+           f"(got {f!r})")
+check_true("only ever shrinks — min() against the source size, never a fixed w:h",
+           "min(1920,iw)" in f and "min(1080,ih)" in f, f"(got {f!r})")
+check_true("keeps both sides even for libx264/yuv420p",
+           "force_divisible_by=2" in f, f"(got {f!r})")
+check_true("quotes the expressions", "w='min(1920,iw)'" in f,
+           "(the comma inside min() ends the filter without quotes)")
+check_true("720p box is 1280x720", "min(1280,iw)" in cutter.scale_filter("720p")
+           and "min(720,ih)" in cutter.scale_filter("720p"))
+check_true("480p box is 854x480", "min(854,iw)" in cutter.scale_filter("480p")
+           and "min(480,ih)" in cutter.scale_filter("480p"))
+check("unknown resolution asks for no scaling at all", cutter.scale_filter("nonsense"), None)
+
+print("both trim paths use the same ceiling")
+re_cmd = cutter._build_trim_cmd("buf.mp4", "out.mp4", 1.0, 24.0, re_encode=True,
+                                resolution="720p")
+check_true("plain trim carries it", cutter.scale_filter("720p") in re_cmd,
+           f"(got {re_cmd})")
+copy_cmd = cutter._build_trim_cmd("buf.mp4", "out.mp4", 1.0, 24.0, re_encode=False,
+                                  resolution="720p")
+check_true("stream copy scales nothing (it cannot)",
+           not any("scale" in str(a) for a in copy_cmd), f"(got {copy_cmd})")
+
+burn = cutter.build_cut_and_burn_cmd("buf.mp4", "out.mp4", 9.5, 44.5,
+                                     "ass=_burn_subs_h.ass", resolution="1080p")
+graph = burn[burn.index("-vf") + 1]
+check_true("burn pass scales AFTER the captions are drawn",
+           graph.startswith("ass=") and graph.endswith(cutter.scale_filter("1080p")),
+           f"(got {graph!r})")
+check_true("and the two are still one filter chain", graph.count(",ass=") == 0)
+
+print("an already-vertical source is an outcome, not a failure")
+# render_vertical_from_source returns no file when the source is already 9:16
+# or taller — correctly, since the clip itself IS the vertical version. It used
+# to report that as mode "off", which the results panel could not tell apart
+# from a rung that declined, so it showed a success as "9:16 failed".
+check("the outcome has its own name", v.NATIVE_MODE, "native")
+check_true("and is not one of the rungs auto may pick",
+           v.NATIVE_MODE not in v.AUTO_CASCADE_WITH_FACES
+           and v.NATIVE_MODE not in v.AUTO_CASCADE_PLAIN
+           and v.NATIVE_MODE != v.TERMINAL_MODE)
+try:
+    v.render_mode("x.mp4", "y.mp4", None, v.NATIVE_MODE)
+    check_true("render_mode refuses it — there is nothing to render", False,
+               "(no exception raised)")
+except ValueError:
+    check_true("render_mode refuses it — there is nothing to render", True)
+
+# 1080x1920 source, 9:16 target: nothing to crop.
+tall = v.crop_geometry(v.Geometry(1080, 1920, 30.0, 12.0))
+check("a vertical source needs no crop", tall.needed, False)
+wide = v.crop_geometry(v.Geometry(1920, 1080, 30.0, 12.0))
+check("a 16:9 source does", wide.needed, True)
+square = v.crop_geometry(v.Geometry(1080, 1080, 30.0, 12.0))
+check_true("so does a square one (1:1 is wider than 9:16)", square.needed)
 
 print()
 if failures:

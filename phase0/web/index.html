@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="ru">
-<script src="/i18n.js"></script>
+<script src="i18n.js?v=2"></script>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -491,17 +491,363 @@ pre#log{
   font-family:var(--font-mono); font-size:.76rem; line-height:1.5; margin-top:var(--s4);
 }
 
-/* moments table */
-.table-wrap{overflow-x:auto}
-table{width:100%; border-collapse:collapse; font-size:.94rem; min-width:460px}
-th,td{text-align:left; padding:12px 14px; border-bottom:1px solid var(--border)}
-th{font-family:var(--font-mono); font-size:.7rem; letter-spacing:.14em; text-transform:uppercase;
-   color:var(--text-dim); font-weight:500}
-tbody tr{transition:background var(--dur) var(--ease)}
-tbody tr:hover{background:var(--surface-alt)}
-td:first-child{font-family:var(--font-display); font-weight:600; color:var(--accent); width:48px}
-td:nth-child(2){font-family:var(--font-mono)}
-td:nth-child(3){font-family:var(--font-mono); color:var(--signal)}
+/* ============================================================
+   MOMENTS TABLE — Наглядная витрина пиков с шкалой хайпа
+   ============================================================ */
+.panel__head--moments {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s3);
+  margin-bottom: var(--s3);
+}
+.panel__head-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.panel__subtitle {
+  font-family: var(--font-ui);
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+/* --- Интерактивный чип с тултипом пояснения Z-score --- */
+.chip--hype-help {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  font-family: var(--font-ui);
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--paper-300);
+  background: var(--ink-850);
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  cursor: pointer;
+  user-select: none;
+  transition: all var(--dur) var(--ease);
+}
+.chip--hype-help:hover,
+.chip--hype-help:focus-visible,
+.chip--hype-help:focus-within {
+  color: var(--acid);
+  border-color: var(--acid-deep);
+  background: var(--ink-800);
+  box-shadow: 0 0 16px rgba(216, 255, 62, 0.15);
+}
+.chip__icon {
+  flex-shrink: 0;
+  color: var(--acid);
+}
+.chip__popover {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  width: min(340px, 86vw);
+  padding: 14px 16px;
+  background: var(--ink-700);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.7), 0 0 20px rgba(216, 255, 62, 0.1);
+  z-index: 60;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-6px);
+  transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease), visibility var(--dur);
+}
+.chip--hype-help:hover .chip__popover,
+.chip--hype-help:focus-visible .chip__popover,
+.chip--hype-help:focus-within .chip__popover {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+.chip__popover-title {
+  font-family: var(--font-display);
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--acid);
+  margin-bottom: 6px;
+  letter-spacing: -0.01em;
+}
+.chip__popover-body {
+  font-family: var(--font-ui);
+  font-size: 0.76rem;
+  line-height: 1.5;
+  color: var(--paper-300);
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+/* --- Стили таблицы моментов --- */
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 0.94rem; min-width: 460px; }
+th, td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+th { font-family: var(--font-mono); font-size: 0.7rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim); font-weight: 500; }
+tbody tr { transition: background var(--dur) var(--ease); }
+tbody tr:hover { background: var(--surface-alt); }
+
+.moments-table-wrap {
+  border: 1px solid var(--border);
+  background: var(--ink-850);
+  border-radius: 8px;
+}
+.moments-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+  min-width: 580px;
+}
+.moments-table th {
+  background: var(--ink-800);
+  text-align: left;
+  padding: 12px 16px;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  font-weight: 600;
+  border-bottom: 1px solid var(--border);
+}
+.moments-table th.th-rank { width: 64px; text-align: center; }
+.moments-table th.th-time { width: 150px; }
+.moments-table th.th-hype { min-width: 270px; }
+.moments-table th.th-span { width: 130px; text-align: right; }
+
+.moments-table td {
+  padding: 14px 16px;
+  border-bottom: 1px solid rgba(244, 241, 234, 0.07);
+  vertical-align: middle;
+}
+.moments-table tbody tr {
+  transition: background var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.moments-table tbody tr:hover {
+  background: rgba(244, 241, 234, 0.04);
+  box-shadow: inset 3px 0 0 var(--acid);
+}
+.moments-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* Колонка 1: Ранг момента */
+.moment-rank-cell {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+.moment-rank {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-family: var(--font-display);
+  font-size: 0.85rem;
+  font-weight: 700;
+  background: var(--ink-700);
+  color: var(--paper-500);
+  border: 1px solid var(--border);
+}
+.moment-rank--top {
+  background: rgba(216, 255, 62, 0.15);
+  color: var(--acid);
+  border-color: rgba(216, 255, 62, 0.45);
+  box-shadow: 0 0 12px rgba(216, 255, 62, 0.25);
+}
+.rank-star {
+  font-size: 0.72rem;
+  color: var(--acid);
+  line-height: 1;
+}
+.moment-rank--second {
+  background: rgba(255, 77, 46, 0.12);
+  color: #ff856c;
+  border-color: rgba(255, 77, 46, 0.35);
+}
+.moment-rank--third {
+  background: rgba(61, 169, 252, 0.12);
+  color: #6fc2ff;
+  border-color: rgba(61, 169, 252, 0.35);
+}
+
+/* Колонка 2: Таймкод и глава */
+.moment-time-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.moment-time-val {
+  font-family: var(--font-mono);
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--paper-100);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  letter-spacing: -0.01em;
+}
+.moment-time-icon {
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+.moment-chapter {
+  font-family: var(--font-ui);
+  font-size: 0.74rem;
+  color: var(--paper-500);
+  max-width: 200px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Колонка 3: Интенсивность реакции (Шкала хайпа) */
+.moment-hype-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 340px;
+}
+.moment-hype-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.hype-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  font-family: var(--font-ui);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+.hype-badge--extreme {
+  background: rgba(255, 77, 46, 0.2);
+  color: #ff7e65;
+  border: 1px solid rgba(255, 77, 46, 0.45);
+}
+.hype-badge--high {
+  background: rgba(216, 255, 62, 0.15);
+  color: var(--acid);
+  border: 1px solid rgba(216, 255, 62, 0.4);
+}
+.hype-badge--medium {
+  background: rgba(61, 169, 252, 0.15);
+  color: #76c5ff;
+  border: 1px solid rgba(61, 169, 252, 0.35);
+}
+.hype-badge--noticeable {
+  background: rgba(93, 242, 179, 0.12);
+  color: var(--mint);
+  border: 1px solid rgba(93, 242, 179, 0.3);
+}
+.hype-badge--seq {
+  background: rgba(244, 241, 234, 0.08);
+  color: var(--paper-300);
+  border: 1px solid var(--border);
+}
+
+.hype-multiplier {
+  font-family: var(--font-ui);
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--paper-100);
+  white-space: nowrap;
+}
+
+.hype-meter-track {
+  width: 100%;
+  height: 6px;
+  background: rgba(244, 241, 234, 0.08);
+  border-radius: 99px;
+  overflow: hidden;
+  position: relative;
+}
+.hype-meter-fill {
+  height: 100%;
+  border-radius: 99px;
+  transition: width 0.35s var(--ease);
+}
+.hype-meter-fill--extreme {
+  background: linear-gradient(90deg, #ff8a3d, #ff4d2e);
+  box-shadow: 0 0 10px rgba(255, 77, 46, 0.6);
+}
+.hype-meter-fill--high {
+  background: linear-gradient(90deg, #a9c92f, #d8ff3e);
+  box-shadow: 0 0 10px rgba(216, 255, 62, 0.45);
+}
+.hype-meter-fill--medium {
+  background: linear-gradient(90deg, #2b7bc4, #3da9fc);
+  box-shadow: 0 0 10px rgba(61, 169, 252, 0.4);
+}
+.hype-meter-fill--noticeable {
+  background: linear-gradient(90deg, #389e75, #5df2b3);
+}
+.hype-meter-fill--seq {
+  background: rgba(244, 241, 234, 0.3);
+}
+
+.hype-info-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.71rem;
+}
+.hype-stat-desc {
+  color: var(--text-dim);
+}
+.hype-stat-z {
+  font-family: var(--font-mono);
+  color: var(--paper-500);
+}
+.hype-stat-z b {
+  color: var(--paper-300);
+  font-weight: 600;
+}
+
+/* Колонка 4: Длительность клипа */
+.moment-span-cell {
+  display: flex;
+  justify-content: flex-end;
+}
+.moment-span-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 4px;
+  background: var(--ink-700);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--paper-300);
+  white-space: nowrap;
+}
+.moment-span-icon {
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
 
 /* ============================================================
    RESULTS — готовые клипы
@@ -648,6 +994,16 @@ td:nth-child(3){font-family:var(--font-mono); color:var(--signal)}
    контрольными точками: карандашная линия вместо ещё одного бордера.
    ============================================================ */
 .studio{display:grid; gap:var(--s6)}
+/* Пока платформа не выбрана, все параметры ниже неприменимы — половина из
+   них специфична Twitch, половина YouTube, а без выбора неясно, какую
+   показывать. Прячем всё, кроме самого выбора платформы, вместо того чтобы
+   показывать форму, часть контролов которой ничего не значит. */
+#studio.no-platform > *:not(:first-child):not(#platformGateHint){display:none}
+.platform-gate-hint{
+  display:none; font-family:var(--font-mono); font-size:.82rem; color:var(--text-muted);
+  margin:-8px 0 0;
+}
+#studio.no-platform .platform-gate-hint{display:block}
 .vh{position:absolute; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden;
     clip-path:inset(50%); white-space:nowrap; border:0}
 
@@ -690,6 +1046,10 @@ td:nth-child(3){font-family:var(--font-mono); color:var(--signal)}
 
 /* --- карточки-группы --- */
 .studio__row{display:grid; grid-template-columns:1fr 1fr; gap:var(--s5); align-items:start}
+/* «Где искать» не имеет смысла на YouTube (это Twitch-параметры: задержка
+   чата и пропуски меряются от начала стрима), поэтому карточку прячем и
+   отдаём освободившееся место соседней. */
+#whatCard.is-full{grid-column:1 / -1}
 .gcard{
   margin:0; min-width:0;
   padding:var(--s5);
@@ -796,6 +1156,108 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
 .scale{display:flex; justify-content:space-between; font-family:var(--font-mono);
        font-size:.66rem; color:var(--text-dim); margin-top:2px}
 
+/* --- таймлайн режима «Подряд»: клик/драг ставит точку старта, сегменты
+   будущих клипов и heatmap встают на ленту без перезагрузки --- */
+.seqtl__player{position:relative; margin-bottom:12px}
+.seqtl__player-frame{
+  position:relative; width:100%; aspect-ratio:16/9; background:var(--ink-900);
+  border:1px dashed var(--border-strong); overflow:hidden;
+}
+.seqtl__player-frame iframe{position:absolute; inset:0; width:100%; height:100%; border:0; z-index:0}
+/* Живёт НАД iframe (не фоном родителя — фон родителя рисуется позади любого
+   дочернего элемента, в том числе позади самого iframe, так что его было бы
+   не видно, как только iframe вообще появляется в DOM, даже пустой и белый
+   изнутри — вот откуда было «мелькнуло и пропало»). Закрывает только сам
+   момент загрузки: как только плеер готов (onReady/любой onStateChange),
+   картинка прячется — дальше должен быть виден родной интерфейс YouTube
+   (обложка, контролы, тайтл), а не наша заглушка поверх него. */
+.seqtl__player-thumb{
+  position:absolute; inset:0; width:100%; height:100%; object-fit:cover;
+  z-index:1; opacity:0; pointer-events:none;
+  transition:opacity var(--dur) var(--ease);
+}
+.seqtl__player-thumb.is-visible{opacity:1}
+.seqtl__playerbtn{
+  position:absolute; bottom:8px; z-index:1;
+  min-height:0; padding:7px 14px; gap:6px; font-size:.78rem;
+  background:rgba(8,8,10,.72); backdrop-filter:blur(2px);
+  transition:opacity var(--dur) var(--ease), transform var(--dur) var(--ease),
+             background var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.seqtl__usebtn{right:8px}
+.seqtl{position:relative}
+.seqtl__track{
+  position:relative; height:64px; background:var(--ink-900);
+  border:1px dashed var(--border-strong); cursor:pointer; overflow:hidden;
+  touch-action:none;
+}
+.seqtl__track.is-empty{cursor:default}
+.seqtl__heat{position:absolute; inset:0; pointer-events:none}
+.seqtl__heat svg{display:block; width:100%; height:100%}
+.seqtl__segs{position:absolute; inset:0; pointer-events:none}
+.seqtl__seg{
+  position:absolute; top:0; bottom:0;
+  background:rgba(216,255,62,.16); border-left:2px solid var(--acid); border-right:1px solid rgba(216,255,62,.4);
+  display:flex; align-items:flex-start; justify-content:flex-start;
+}
+.seqtl__seg:nth-child(even){background:rgba(255,95,196,.14); border-left-color:var(--punch);
+                             border-right-color:rgba(255,95,196,.4)}
+.seqtl__seg i{
+  font-style:normal; font-family:var(--font-mono); font-size:.62rem; color:var(--ink-900);
+  background:var(--acid); padding:1px 4px; margin:3px; line-height:1.3; white-space:nowrap;
+}
+.seqtl__seg:nth-child(even) i{background:var(--punch)}
+/* Полоса — курсор воспроизведения: пока видео играет, идёт вместе с ним
+   (см. seqStartCursorPolling), а не только отмечает выбранную точку старта. */
+.seqtl__marker{
+  position:absolute; top:0; bottom:0; left:0; width:2px; margin-left:-1px;
+  background:var(--text); cursor:grab; z-index:2; pointer-events:auto;
+  box-shadow:0 0 5px rgba(244,241,234,.55);
+  transition:background var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.seqtl__track:hover .seqtl__marker, .seqtl__marker:focus-visible, .seqtl__marker.is-dragging{
+  background:var(--acid); box-shadow:0 0 8px rgba(216,255,62,.65);
+}
+.seqtl__marker:active{cursor:grabbing}
+.seqtl__legend{position:relative; margin-top:4px; min-height:14px}
+.seqtl__ticks{
+  display:flex; justify-content:space-between; font-family:var(--font-mono);
+  font-size:.64rem; color:var(--text-dim);
+}
+/* Серая метка шкалы гаснет, пока под ней проходит зелёное время курсора —
+   см. seqUpdateTickCollisions. visibility, не display: метка держит своё
+   место в ряду, соседние не переезжают туда-сюда, пока курсор идёт мимо. */
+.seqtl__ticks span.is-covered{visibility:hidden}
+/* Тот же шрифт/размер, что у меток легенды, но кислотным акцентом и
+   свободным позиционированием — следует за курсором, а не за сеткой. */
+.seqtl__cursortime{
+  position:absolute; top:0; transform:translateX(-50%);
+  font-family:var(--font-mono); font-size:.64rem; font-weight:700; color:var(--acid);
+  white-space:nowrap; text-shadow:0 0 6px rgba(216,255,62,.5); pointer-events:none;
+}
+.seqtl__hint{
+  font-family:var(--font-mono); font-size:.7rem; color:var(--text-muted); margin-top:8px;
+  line-height:1.4;
+}
+.seqtl__hint.is-error{color:var(--flare)}
+.seqtl__foot{margin-top:12px; margin-bottom:0; flex-wrap:wrap}
+.seqtl__summary{
+  font-family:var(--font-mono); font-size:.78rem; color:var(--acid); flex:1 1 auto;
+}
+.seqtl__startin{display:flex; align-items:center; gap:8px; flex:none}
+.seqtl__startin label{font-size:.72rem; color:var(--text-muted); font-weight:600}
+.seqtl__timeinput{
+  width:96px; text-align:center; background:transparent; border:0; border-radius:0;
+  border-bottom:2px dashed var(--border-strong); padding:4px 2px;
+  font-family:var(--font-mono); font-weight:600; font-size:.92rem; letter-spacing:.02em;
+  color:var(--text);
+}
+.seqtl__timeinput:hover{border-color:var(--accent)}
+.seqtl__timeinput:focus{border-bottom-color:var(--accent); background:transparent;
+                         box-shadow:none; outline:none}
+.seqtl__timeinput:focus-visible{outline:2px solid var(--focus); outline-offset:4px}
+.seqtl__timeinput.is-invalid{border-bottom-color:var(--flare)}
+
 /* --- карточки выбора с мини-превью --- */
 .opts{display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:var(--s3)}
 .opt{display:block; cursor:pointer; position:relative}
@@ -811,6 +1273,89 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
 .opt input:checked + .opt__box .opt__name{color:var(--acid)}
 .opt__hint{display:block; font-size:.72rem; color:var(--text-muted); margin-top:2px; line-height:1.3}
 .opt__art{display:block; width:100%; height:auto}
+
+/* --- карточки качества: кикер-лейбл сверху + капсулы-характеристики снизу ---
+   Раньше бейдж (БЫСТРО/ОПТИМАЛЬНО/ИСХОДНИК) сидел закрашенным прямоугольником
+   рядом с числом — читался как чужеродная UI-кнопка поверх карточки. Кикер —
+   лёгкая надпись без заливки над названием, тот же приём, что в премиальных
+   тарифных карточках (ценник крупно, категория — мелкой меткой над ним). */
+.res-kicker{
+  display:inline-flex; align-items:center; gap:5px;
+  font-family:var(--font-mono); font-size:.66rem; font-weight:700;
+  letter-spacing:.08em; text-transform:uppercase;
+  margin-bottom:9px;
+}
+/* Hand-drawn SVG, not emoji: matches the rest of the page's own icon system
+   (hero art, preset icons) and sidesteps emoji rendering differently across
+   OS font stacks. fill/stroke=currentColor so the icon follows the label's
+   own colour automatically. */
+.res-kicker__ico{width:11px; height:11px; flex:none}
+.res-kicker--fast{color:#ffd93d}
+.res-kicker--rec{color:var(--acid)}
+.res-kicker--pro{color:#3da9fc}
+/* A soft glow marks the selected tier instead of boxing the label in a
+   chip — same trick the focus ring already uses, so "selected" reads as
+   native to the page rather than a bolted-on badge. */
+.opt input:checked + .opt__box .res-kicker{filter:drop-shadow(0 0 6px currentColor)}
+
+.res-pills{
+  display:flex; flex-wrap:wrap; gap:6px; margin-top:12px;
+}
+.res-pill{
+  display:inline-flex; align-items:center; gap:4px;
+  font-family:var(--font-mono); font-size:.66rem; font-weight:600;
+  padding:4px 9px 4px 7px; border-radius:99px;
+  background:var(--ink-800); color:var(--text-dim);
+  border:1px solid var(--border);
+  line-height:1.2; white-space:nowrap;
+  transition:border-color var(--dur) var(--ease), color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+.res-pill__ico{width:10px; height:10px; flex:none; opacity:.75}
+.res-pill--accent{
+  color:var(--acid); border-color:rgba(216,255,62,.3); background:rgba(216,255,62,.08);
+}
+.opt:hover .res-pill{
+  border-color:var(--border-strong); color:var(--text-muted);
+}
+.opt input:checked + .opt__box .res-pill{
+  border-color:rgba(216,255,62,.28); color:var(--text); background:rgba(216,255,62,.06);
+}
+.opt input:checked + .opt__box .res-pill--accent{
+  background:rgba(216,255,62,.16); color:var(--acid); border-color:rgba(216,255,62,.55);
+}
+
+/* --- Кнопки режима нарезки: яркий кислотный акцент --- */
+#modeContainer .opt .opt__box {
+  transition: transform var(--dur) var(--ease), border-color var(--dur) var(--ease), background var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+#modeContainer .opt:hover .opt__box {
+  border-color: rgba(216, 255, 62, 0.4);
+}
+#modeContainer .opt input:checked + .opt__box {
+  border-image: var(--sketch-on) 22 / 22px / 0 stretch;
+  background: rgba(216, 255, 62, 0.09);
+  box-shadow: 0 0 16px rgba(216, 255, 62, 0.16), inset 0 0 12px rgba(216, 255, 62, 0.05);
+}
+#modeContainer .opt input:checked + .opt__box .opt__name {
+  color: var(--acid);
+  text-shadow: 0 0 8px rgba(216, 255, 62, 0.45);
+}
+#modeContainer .opt input:checked + .opt__box .opt__name svg {
+  stroke: var(--acid);
+  filter: drop-shadow(0 0 6px rgba(216, 255, 62, 0.65));
+}
+#modeContainer .opt input:checked + .opt__box .opt__hint {
+  color: var(--paper-100);
+}
+.res-helper{
+  margin-top:10px; margin-bottom:24px;
+  min-height:22px;
+  font-size:.78rem;
+  line-height:1.45;
+  color:var(--text-muted);
+  transition:color var(--dur) var(--ease);
+}
+.res-helper.is-preview{color:var(--text)}
 
 /* превью субтитров рисуем настоящим текстом — так видно, что получится */
 .subprev{
@@ -863,7 +1408,6 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
 .opt input:disabled + .sketchy{opacity:.5; cursor:not-allowed}
 
 /* --- тумблеры --- */
-.toggles{display:grid; gap:var(--s3); margin-top:var(--s5)}
 .tgl{display:flex; align-items:center; gap:12px; cursor:pointer; min-height:44px;
      font-size:.92rem; font-weight:600; color:var(--text); margin:0}
 .tgl__sw{position:relative; width:52px; height:28px; flex:none; border-radius:99px;
@@ -875,6 +1419,37 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
 .tgl input:checked + .tgl__sw::after{transform:translateX(24px); background:var(--ink-900)}
 .tgl input:focus-visible + .tgl__sw{outline:2px solid var(--focus); outline-offset:3px}
 .tgl__txt small{display:block; font-weight:400; font-size:.76rem; color:var(--text-muted)}
+/* «Динамическая обрезка» — единственный «умный» тумблер в этом блоке,
+   поэтому у него своя карточка вместо голой строки: та же скетч-рамка и
+   акидное свечение, что у выбранных карточек качества/формата выше, плюс
+   искра — тот же мотив, что уже отмечает «умные» режимы (см. «Умный 9:16»),
+   так что визуальный язык «это решение сделано за тебя» узнаётся сразу. */
+.seqtl__dyntgl{
+  margin-top:12px; padding:12px 14px; background:transparent;
+  transition:background var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.seqtl__dyntgl.is-on{
+  background:rgba(216,255,62,.07);
+  box-shadow:0 0 18px rgba(216,255,62,.16), inset 0 0 14px rgba(216,255,62,.05);
+}
+.seqtl__dyntgl .tgl__sw{
+  order:1; margin-left:auto;
+  transition:background var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.seqtl__dyntgl.is-on .tgl__sw{box-shadow:0 0 12px rgba(216,255,62,.55)}
+.seqtl__dyntgl-ico{
+  flex:none; display:flex; align-items:center; justify-content:center;
+  width:22px; height:22px; order:-1; margin-right:-2px;
+}
+.seqtl__dyntgl-ico svg{
+  width:100%; height:100%; filter:drop-shadow(0 0 3px rgba(255,95,196,.5));
+  opacity:.55; transform:scale(.85) rotate(-12deg);
+  transition:opacity var(--dur) var(--ease), transform var(--dur) var(--ease), filter var(--dur) var(--ease);
+}
+.seqtl__dyntgl.is-on .seqtl__dyntgl-ico svg{
+  opacity:1; transform:scale(1) rotate(0deg);
+  filter:drop-shadow(0 0 7px rgba(255,95,196,.85));
+}
 
 @media (max-width:860px){
   .studio__row{grid-template-columns:1fr}
@@ -1319,7 +1894,7 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
       <div class="section__num">03</div>
       <div>
         <span class="eyebrow eyebrow--data">Run it</span>
-        <h2 class="section__title" id="run-title" data-i18n="run_title">Запустить на своём стриме</h2>
+        <h2 class="section__title" id="run-title" data-i18n="run_title">Запустить на своём видео или стриме</h2>
       </div>
     </div>
 
@@ -1332,13 +1907,48 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
         <span class="chip" data-i18n="chip_one">один запуск за раз</span>
       </div>
 
-      <div class="studio">
+      <div class="studio no-platform" id="studio">
+
+        <!-- ---- платформа ---- -->
+        <fieldset class="gcard sketchy" style="margin-bottom: 24px;">
+          <legend class="vh" data-i18n="hdr_platform">Платформа</legend>
+          <h3 class="gcard__t" aria-hidden="true" data-i18n="hdr_platform">Платформа</h3>
+          <div class="opts">
+            <label class="opt">
+              <input type="radio" name="platform" value="twitch" class="vh">
+              <span class="opt__box sketchy">
+                <span class="opt__name">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#d8ff3e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 8px; vertical-align: middle;">
+                    <path d="M21 2H3v16h5v4l4-4h5l4-4V2zM11 11V7M16 11V7"/>
+                  </svg>
+                  <span data-i18n="opt_twitch">Twitch</span>
+                </span>
+                <span class="opt__hint" data-i18n="opt_twitch_desc">По реакциям чата</span>
+              </span>
+            </label>
+            <label class="opt">
+              <input type="radio" name="platform" value="youtube" class="vh">
+              <span class="opt__box sketchy">
+                <span class="opt__name">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#d8ff3e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 8px; vertical-align: middle;">
+                    <path d="M22.54 6.42a2.78 2.78 0 0 0-1.94-2C18.88 4 12 4 12 4s-6.88 0-8.6.46a2.78 2.78 0 0 0-1.94 2A29 29 0 0 0 1 11.75a29 29 0 0 0 .46 5.33 2.78 2.78 0 0 0 1.94 2c1.72.46 8.6.46 8.6.46s6.88 0 8.6-.46a2.78 2.78 0 0 0 1.94-2 29 29 0 0 0 .46-5.33 29 29 0 0 0-.46-5.33z"/>
+                    <polygon points="9.75 15.02 15.5 11.75 9.75 8.48 9.75 15.02"/>
+                  </svg>
+                  <span data-i18n="opt_youtube">YouTube</span>
+                </span>
+                <span class="opt__hint" data-i18n="opt_youtube_desc">Поддержка любых видео</span>
+              </span>
+            </label>
+          </div>
+        </fieldset>
+
+        <p class="platform-gate-hint" id="platformGateHint" data-i18n="hint_pick_platform">Выбери платформу выше, чтобы настроить нарезку.</p>
 
         <!-- ---- ссылка ---- -->
         <div class="urlbox">
           <label for="url" data-i18n="lbl_url">Ссылка на Twitch VOD</label>
           <div class="urlbox__cue" aria-hidden="true">
-            <span data-i18n="plc_url">сюда ссылку</span>
+            <span id="urlCue" data-i18n="plc_url">https://www.twitch.tv/videos/...</span>
             <svg width="46" height="32" viewBox="0 0 46 32" fill="none">
               <path d="M4 4c15 0 27 8 33 21" stroke="#ff5fc4" stroke-width="2.5" stroke-linecap="round"/>
               <path d="M28 22l10 4 1-10" stroke="#ff5fc4" stroke-width="2.5"
@@ -1386,11 +1996,86 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
           </div>
         </div>
 
-        <div class="studio__row">
+
+
+        <div class="studio__row" id="studioRow">
           <!-- ---- сколько ---- -->
-          <fieldset class="gcard sketchy">
-            <legend class="vh" data-i18n="hdr_what">Что нарезать</legend>
-            <h3 class="gcard__t" aria-hidden="true" data-i18n="hdr_what">Что нарезать</h3>
+          <fieldset class="gcard sketchy" id="whatCard">
+            <legend class="vh" data-i18n="hdr_what">Сколько и какой длины</legend>
+
+            <!-- ---- режим нарезки (встроенный) ---- -->
+            <div id="modeContainer" style="display: none; border-bottom: 1px dashed rgba(255,255,255,0.15); padding-bottom: 20px; margin-bottom: 20px;">
+              <h3 class="gcard__t" style="margin-bottom: 15px;" data-i18n="hdr_mode">Режим нарезки</h3>
+              
+              <div class="opts">
+                <label class="opt">
+                  <input type="radio" name="mode" value="highlights" class="vh" checked>
+                  <span class="opt__box sketchy">
+                    <span class="opt__name">
+                      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#d8ff3e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 8px; vertical-align: middle;">
+                        <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+                      </svg>
+                      <span data-i18n="opt_highlights">Пики</span>
+                    </span>
+                    <span class="opt__hint" data-i18n="opt_highlights_desc">Лучшие моменты</span>
+                  </span>
+                </label>
+                <label class="opt">
+                  <input type="radio" name="mode" value="sequential" class="vh">
+                  <span class="opt__box sketchy">
+                    <span class="opt__name">
+                      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#d8ff3e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 8px; vertical-align: middle;">
+                        <rect x="3" y="5" width="4" height="14" rx="1"/>
+                        <rect x="10" y="5" width="4" height="14" rx="1"/>
+                        <rect x="17" y="5" width="4" height="14" rx="1"/>
+                      </svg>
+                      <span data-i18n="opt_sequential">Подряд</span>
+                    </span>
+                    <span class="opt__hint" data-i18n="opt_sequential_desc">С таймкода частями</span>
+                  </span>
+                </label>
+              </div>
+              
+              <div id="seqTimelineBlock" style="margin-top: 15px; display: none;">
+
+                <div class="seqtl__player" id="seqPlayerWrap" hidden>
+                  <div class="seqtl__player-frame" id="seqPlayerFrame">
+                    <div id="seqPlayer"></div>
+                    <img class="seqtl__player-thumb" id="seqPlayerThumb" alt="" aria-hidden="true">
+                  </div>
+                  <button type="button" class="btn btn--ghost btn--sm seqtl__playerbtn seqtl__usebtn" id="seqUseHereBtn"
+                          data-i18n="btn_seq_use_here">Взять текущий момент</button>
+                </div>
+
+                <div class="seqtl">
+                  <div class="seqtl__track" id="seqTrack">
+                    <div class="seqtl__heat" id="seqHeat" aria-hidden="true"></div>
+                    <div class="seqtl__segs" id="seqSegs" aria-hidden="true"></div>
+                    <div class="seqtl__marker" id="seqMarker" tabindex="0" role="slider"
+                         aria-valuemin="0" aria-valuenow="0" data-i18n-aria="js_seq_marker_aria"
+                         aria-label="Точка старта нарезки"></div>
+                  </div>
+                  <div class="seqtl__legend">
+                    <div class="seqtl__ticks" id="seqTicks" aria-hidden="true"></div>
+                    <span class="seqtl__cursortime" id="seqCursorTime" aria-hidden="true">00:00:00</span>
+                  </div>
+                  <p class="seqtl__hint" id="seqHint" data-i18n="hint_seq_timeline_empty">Вставь ссылку на YouTube-видео выше — появится шкала для выбора точки старта.</p>
+                </div>
+
+                <div class="gcard__row seqtl__foot">
+                  <span class="seqtl__summary" id="seqSummary"></span>
+                  <span class="seqtl__startin">
+                    <label for="seqStartText" data-i18n="lbl_seq_start_manual">Старт</label>
+                    <input type="text" id="seqStartText" class="seqtl__timeinput" value="00:00:00"
+                           placeholder="чч:мм:сс" inputmode="numeric" autocomplete="off" spellcheck="false">
+                  </span>
+                </div>
+
+                <input type="hidden" id="seqStart" value="0">
+              </div>
+            </div>
+
+            <h3 class="gcard__t" aria-hidden="true" data-i18n="hdr_what">Сколько и какой длины</h3>
 
             <div class="gcard__row">
               <div>
@@ -1421,11 +2106,28 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
               </div>
             </div>
 
+            <!-- Актуально только для «Подряд» — там текущее время играет роль
+                 клипа целиком, а не всплеска чата, поэтому только там есть
+                 что «дорезать» до конца фразы (см. mode == 'sequential' в
+                 cutter.py). Скрыто, пока не выбран этот режим. -->
+            <label class="tgl seqtl__dyntgl sketchy hidden" id="dynTgl">
+              <input type="checkbox" id="dynamicDuration" class="vh">
+              <span class="tgl__sw" aria-hidden="true"></span>
+              <span class="seqtl__dyntgl-ico" aria-hidden="true">
+                <svg viewBox="0 0 20 20" fill="none">
+                  <path d="M10 1.5l1.7 5.1 5.1 1.7-5.1 1.7L10 15.1l-1.7-5.1-5.1-1.7 5.1-1.7z" fill="#ff5fc4"/>
+                  <path d="M16.3 14l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z" fill="#ff5fc4" opacity=".7"/>
+                </svg>
+              </span>
+              <span class="tgl__txt"><span data-i18n="tgl_dyndur_n">Динамическая обрезка</span>
+                <small data-i18n="tgl_dyndur_h">Клип может стать немного длиннее заданного максимума, чтобы закончить предложение, а не оборвать его</small></span>
+            </label>
+
             <p class="metric metric--sum" id="totalMetric" data-i18n="lbl_3m45s">Итого до 3 мин 45 с готового видео</p>
           </fieldset>
 
           <!-- ---- где искать ---- -->
-          <fieldset class="gcard sketchy">
+          <fieldset class="gcard sketchy" id="whereCard">
             <legend class="vh" data-i18n="hdr_where">Где искать</legend>
             <h3 class="gcard__t" aria-hidden="true" data-i18n="hdr_where">Где искать</h3>
 
@@ -1479,35 +2181,126 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
           <h3 class="gcard__t" aria-hidden="true" data-i18n="hdr_looks">Как это будет выглядеть</h3>
 
           <p class="gcard__label" id="resLabel" data-i18n="lbl_resolution">Качество видео</p>
-          <div class="opts" role="radiogroup" aria-labelledby="resLabel" style="margin-bottom: 24px;">
-            <label class="opt">
-              <input type="radio" name="resolution" value="1080p" class="vh" checked>
-              <span class="opt__box sketchy">
-                <span class="opt__name" data-i18n="opt_res_1080_n">1080p</span>
-                <span class="opt__hint" data-i18n="opt_res_1080_h">Full HD, исходное качество</span>
-              </span>
-            </label>
-            <label class="opt">
-              <input type="radio" name="resolution" value="720p" class="vh">
-              <span class="opt__box sketchy">
-                <span class="opt__name" data-i18n="opt_res_720_n">720p</span>
-                <span class="opt__hint" data-i18n="opt_res_720_h">HD, хороший баланс</span>
-              </span>
-            </label>
-            <label class="opt">
+          <div class="opts" id="resOpts" role="radiogroup" aria-labelledby="resLabel">
+            <label class="opt" data-res="480p">
               <input type="radio" name="resolution" value="480p" class="vh">
               <span class="opt__box sketchy">
+                <span class="res-kicker res-kicker--fast">
+                  <svg class="res-kicker__ico" viewBox="0 0 22 28" fill="currentColor" aria-hidden="true"><path d="M13 1L3 16h6l-2 11L19 11h-7z"/></svg>
+                  <span data-i18n="badge_res_480">Быстро</span>
+                </span>
                 <span class="opt__name" data-i18n="opt_res_480_n">480p</span>
                 <span class="opt__hint" data-i18n="opt_res_480_h">Легкий файл</span>
+                <div class="res-pills">
+                  <span class="res-pill">
+                    <svg class="res-pill__ico" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 1.5h4l2 2v7a.5.5 0 0 1-.5.5h-5a.5.5 0 0 1-.5-.5v-8a.5.5 0 0 1 .5-.5z"/><path d="M7 1.5v2h2"/></svg>
+                    <span>~8 МБ</span>
+                  </span>
+                  <span class="res-pill">
+                    <svg class="res-pill__ico" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path d="M6.5 1L2 6.5h3l-.7 4.5L9 5H6l.5-4z"/></svg>
+                    <span>×3</span>
+                  </span>
+                  <span class="res-pill res-pill--accent">
+                    <svg class="res-pill__ico" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 6.5L6.5 1H10a1 1 0 0 1 1 1v3.5L5.5 11 1 6.5z"/><circle cx="7.7" cy="3.3" r=".7" fill="currentColor" stroke="none"/></svg>
+                    <span data-i18n="pill_res_480">Чаты · превью</span>
+                  </span>
+                </div>
+              </span>
+            </label>
+            <label class="opt" data-res="720p">
+              <input type="radio" name="resolution" value="720p" class="vh">
+              <span class="opt__box sketchy">
+                <span class="res-kicker res-kicker--rec">
+                  <svg class="res-kicker__ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0l2.05 4.51L15 5.27l-3.5 3.64L12.4 14 8 11.6 3.6 14l.9-5.09L1 5.27l4.95-.76z"/></svg>
+                  <span data-i18n="badge_res_720">Оптимально</span>
+                </span>
+                <span class="opt__name" data-i18n="opt_res_720_n">720p</span>
+                <span class="opt__hint" data-i18n="opt_res_720_h">HD, хороший баланс</span>
+                <div class="res-pills">
+                  <span class="res-pill">
+                    <svg class="res-pill__ico" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 1.5h4l2 2v7a.5.5 0 0 1-.5.5h-5a.5.5 0 0 1-.5-.5v-8a.5.5 0 0 1 .5-.5z"/><path d="M7 1.5v2h2"/></svg>
+                    <span>~20 МБ</span>
+                  </span>
+                  <span class="res-pill">
+                    <svg class="res-pill__ico" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path d="M6.5 1L2 6.5h3l-.7 4.5L9 5H6l.5-4z"/></svg>
+                    <span>×2</span>
+                  </span>
+                  <span class="res-pill res-pill--accent">
+                    <svg class="res-pill__ico" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 6.5L6.5 1H10a1 1 0 0 1 1 1v3.5L5.5 11 1 6.5z"/><circle cx="7.7" cy="3.3" r=".7" fill="currentColor" stroke="none"/></svg>
+                    <span data-i18n="pill_res_720">TikTok · Reels</span>
+                  </span>
+                </div>
+              </span>
+            </label>
+            <label class="opt" data-res="1080p">
+              <input type="radio" name="resolution" value="1080p" class="vh">
+              <span class="opt__box sketchy">
+                <span class="res-kicker res-kicker--pro">
+                  <svg class="res-kicker__ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M3 6l5-5 5 5-5 8z"/><path d="M3 6h10M5.5 6L8 1l2.5 5"/></svg>
+                  <span data-i18n="badge_res_1080">Исходник</span>
+                </span>
+                <span class="opt__name" data-i18n="opt_res_1080_n">1080p</span>
+                <span class="opt__hint" data-i18n="opt_res_1080_h">Full HD, исходное качество</span>
+                <div class="res-pills">
+                  <span class="res-pill">
+                    <svg class="res-pill__ico" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 1.5h4l2 2v7a.5.5 0 0 1-.5.5h-5a.5.5 0 0 1-.5-.5v-8a.5.5 0 0 1 .5-.5z"/><path d="M7 1.5v2h2"/></svg>
+                    <span>~55 МБ</span>
+                  </span>
+                  <span class="res-pill">
+                    <svg class="res-pill__ico" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path d="M6.5 1L2 6.5h3l-.7 4.5L9 5H6l.5-4z"/></svg>
+                    <span>100%</span>
+                  </span>
+                  <span class="res-pill res-pill--accent">
+                    <svg class="res-pill__ico" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 6.5L6.5 1H10a1 1 0 0 1 1 1v3.5L5.5 11 1 6.5z"/><circle cx="7.7" cy="3.3" r=".7" fill="currentColor" stroke="none"/></svg>
+                    <span data-i18n="pill_res_1080">YouTube · архив</span>
+                  </span>
+                </div>
               </span>
             </label>
           </div>
+          <p class="metric res-helper" id="resHint" data-i18n="hint_res_1080">💎 1080p — исходное качество стрима (Full HD). Выбирайте для YouTube, больших мониторов и чистого архива.</p>
 
+          <!-- Точность нарезки — не рубильник "хорошо/плохо" (алгоритм один и
+               всегда включён), а компромисс скорость↔точность второго прохода.
+               Стоит сразу под качеством видео — тот же тип решения "сколько
+               времени тратим на обработку". -->
+          <div id="qualityGroup" class="hidden">
+            <p class="gcard__label" id="qualityLabel" data-i18n="lbl_cut_quality">Точность нарезки</p>
+            <div class="opts" id="qualityOpts" role="radiogroup" aria-labelledby="qualityLabel">
+              <label class="opt">
+                <input type="radio" name="cutQuality" value="standard" class="vh">
+                <span class="opt__box sketchy">
+                  <span class="opt__name" data-i18n="opt_qstd_n">Качество</span>
+                  <span class="opt__hint" data-i18n="opt_qstd_h">Один проход анализа чата — точности хватает почти всегда</span>
+                  <div class="res-pills">
+                    <span class="res-pill">
+                      <svg class="res-pill__ico" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path d="M6.5 1L2 6.5h3l-.7 4.5L9 5H6l.5-4z"/></svg>
+                      <span data-i18n="pill_qstd">Быстрее</span>
+                    </span>
+                  </div>
+                </span>
+              </label>
+              <label class="opt">
+                <input type="radio" name="cutQuality" value="deep" class="vh">
+                <span class="opt__box sketchy">
+                  <span class="opt__name" data-i18n="opt_qdeep_n">Суперкачество</span>
+                  <span class="opt__hint" data-i18n="opt_qdeep_h">Плюс второй проход с шагом 5 секунд — точнее ловит пик реакции</span>
+                  <div class="res-pills">
+                    <span class="res-pill">
+                      <svg class="res-pill__ico" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="6" cy="6" r="4.5"/><circle cx="6" cy="6" r="1.3" fill="currentColor" stroke="none"/></svg>
+                      <span data-i18n="pill_qdeep">+1 проход</span>
+                    </span>
+                  </div>
+                </span>
+              </label>
+            </div>
+          </div>
 
+          <div id="formatGroup" class="hidden">
           <p class="gcard__label" id="vertLabel" data-i18n="lbl_format">Формат видео</p>
-          <div class="opts" role="radiogroup" aria-labelledby="vertLabel">
+          <div class="opts" id="vertOpts" role="radiogroup" aria-labelledby="vertLabel">
             <label class="opt">
-              <input type="radio" name="vertical" value="off" class="vh" checked>
+              <input type="radio" name="vertical" value="off" class="vh">
               <span class="opt__box sketchy">
                 <svg class="opt__art" viewBox="0 0 120 72" aria-hidden="true">
                   <rect x="6" y="8" width="108" height="56" fill="#16161d"/>
@@ -1515,7 +2308,7 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
                   <rect x="44" y="45" width="32" height="19" rx="6" fill="#3da9fc"/>
                 </svg>
                 <span class="opt__name" data-i18n="opt_raw_n">Как есть</span>
-                <span class="opt__hint" data-i18n="opt_raw_h">16:9 — кадр стрима без изменений</span>
+                <span class="opt__hint" id="optRawHint" data-i18n="opt_raw_h">16:9 — кадр стрима без изменений</span>
               </span>
             </label>
             <label class="opt">
@@ -1565,7 +2358,14 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
               </span>
             </label>
           </div>
+          <!-- Умное кадрирование требует opencv и модель YuNet, а они
+               необязательны. Без них режим не падает, а тихо сводится к
+               размытым полям — то есть человек выбирает одно, получает другое
+               и не понимает почему. Форма говорит об этом сама. -->
+          <p class="subs-warn hidden" id="facesWarn" role="status"></p>
+          </div>
 
+          <div id="subsGroup" class="hidden">
           <!-- Сначала решение "нужны ли субтитры в кадре", и только потом выбор
                их вида: обратный порядок заставлял выбирать оформление до того,
                как выяснится, что оно ни на что не влияет. -->
@@ -1583,7 +2383,7 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
             <p class="gcard__label" id="subLabel" data-i18n="lbl_sub_style">Стиль субтитров</p>
             <div class="opts" role="radiogroup" aria-labelledby="subLabel">
               <label class="opt">
-                <input type="radio" name="subtitleStyle" value="tiktok_classic" class="vh" checked>
+                <input type="radio" name="subtitleStyle" value="tiktok_classic" class="vh">
                 <span class="opt__box sketchy">
                   <span class="subprev subprev--classic" aria-hidden="true"><i></i><span class="subprev__line" data-prev="tiktok_classic"></span></span>
                   <span class="opt__name" data-i18n="opt_sub1_n">Классический</span>
@@ -1609,25 +2409,12 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
             </div>
             <p class="metric" id="subNote" data-i18n="note_sub">Стиль применится, только если включить вшивание.</p>
           </div>
-
-          <div class="toggles">
-            <label class="tgl">
-              <input type="checkbox" id="useAsr" class="vh" checked>
-              <span class="tgl__sw" aria-hidden="true"></span>
-              <span class="tgl__txt"><span data-i18n="tgl_asr_n">Распознавать речь</span>
-                <small data-i18n="tgl_asr_h">Даёт файл субтитров, названия по реплике и рез по фразам</small></span>
-            </label>
-            <label class="tgl">
-              <input type="checkbox" id="refine" class="vh" checked>
-              <span class="tgl__sw" aria-hidden="true"></span>
-              <span class="tgl__txt"><span data-i18n="tgl_refine_n">Уточнять лучшие моменты</span>
-                <small data-i18n="tgl_refine_h">Второй проход с шагом 5 секунд — точнее пик</small></span>
-            </label>
           </div>
+
         </fieldset>
       </div>
 
-      <div class="run-actions">
+      <div class="run-actions hidden" id="runActions">
         <button class="btn" id="startBtn" onclick="startJob()" data-i18n="btn_start">Запустить</button>
         <span class="muted" data-i18n="note_start">Первый скан длинного VOD — около минуты, повтор из кэша — секунды.</span>
       </div>
@@ -1663,7 +2450,7 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
 
       <ul class="steps" id="steps">
         <li data-stage="resolving" data-i18n="step_info">Информация о стриме</li>
-        <li data-stage="scanning" data-i18n="step_scan">Сканирование чата</li>
+        <li data-stage="scanning" id="stepScan" data-i18n="step_scan">Сканирование чата</li>
         <li data-stage="scoring" data-i18n="step_score">Анализ активности</li>
         <li data-stage="refining" data-i18n="step_refine">Уточнение</li>
         <li data-stage="cutting" data-i18n="step_cut">Нарезка</li>
@@ -1680,14 +2467,35 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
 
     <!-- ---------- MOMENTS ---------- -->
     <div class="panel hidden" id="moments-section">
-      <div class="panel__head">
-        <span class="panel__title" data-i18n="panel_moments">Найденные моменты</span>
-        <span class="chip" data-i18n="chip_z">z — сила всплеска</span>
+      <div class="panel__head panel__head--moments">
+        <div class="panel__head-titles">
+          <span class="panel__title" data-i18n="panel_moments">Найденные пики</span>
+          <span class="panel__subtitle" data-i18n="moments_subtitle">Кульминации стрима по реакции зрителей</span>
+        </div>
+        <div class="chip chip--hype-help" tabindex="0" role="tooltip" aria-describedby="hypeTooltip">
+          <svg class="chip__icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="12" y1="16" x2="12" y2="12"></line>
+            <line x1="12" y1="8" x2="12.01" y2="8"></line>
+          </svg>
+          <span data-i18n="chip_hype_info">Что означает сила всплеска?</span>
+          <div class="chip__popover" id="hypeTooltip" role="tooltip">
+            <div class="chip__popover-title" data-i18n="tooltip_z_title">Шкала всплеска (z-score)</div>
+            <div class="chip__popover-body" data-i18n="tooltip_z_score">
+              Показывает, во сколько раз активность чата или удержание зрителей в эту секунду выше обычного фонового уровня стрима. Чем выше показатель (например, ×2.9), тем сильнее эмоциональный взрыв!
+            </div>
+          </div>
+        </div>
       </div>
-      <div class="table-wrap">
-        <table>
+      <div class="table-wrap moments-table-wrap">
+        <table class="moments-table">
           <thead>
-            <tr><th>#</th><th data-i18n="th_time">Время</th><th data-i18n="th_strength">Сила всплеска</th><th data-i18n="th_len">Длина реакции</th></tr>
+            <tr>
+              <th scope="col" class="th-rank">#</th>
+              <th scope="col" class="th-time" data-i18n="th_time">Таймкод</th>
+              <th scope="col" class="th-hype" data-i18n="th_strength">Интенсивность реакции</th>
+              <th scope="col" class="th-span" data-i18n="th_len">Длительность</th>
+            </tr>
           </thead>
           <tbody id="momentsBody"></tbody>
         </table>
@@ -1802,11 +2610,11 @@ let ASR_OK = true;   // уточняется /api/health при загрузке
 // did nothing when a field already happened to sit at the old value.
 const PRESETS = {
   shorts:  {top:3, maxDuration:45, ignoreStart:300, ignoreEnd:0, delay:15,
-            vertical:'blur', subtitleStyle:'minimal_pop', burnSubs:true, useAsr:true, refine:true},
+            vertical:'blur', subtitleStyle:'minimal_pop', burnSubs:true, cutQuality:'deep'},
   classic: {top:5, maxDuration:90, ignoreStart:300, ignoreEnd:0, delay:15,
-            vertical:'off', subtitleStyle:'tiktok_classic', burnSubs:false, useAsr:true, refine:true},
+            vertical:'off', subtitleStyle:'tiktok_classic', burnSubs:false, cutQuality:'deep'},
   quick:   {top:10, maxDuration:60, ignoreStart:300, ignoreEnd:0, delay:15,
-            vertical:'blur', subtitleStyle:'tiktok_classic', burnSubs:true, useAsr:true, refine:true},
+            vertical:'blur', subtitleStyle:'tiktok_classic', burnSubs:true, cutQuality:'deep'},
 };
 
 function radioValue(name) {
@@ -1839,8 +2647,23 @@ function renderStudio() {
     : `${humanSeconds(len)}${translations[localStorage.getItem('ui_lang') || 'ru']['js_len_youtube']}`;
 
   // Лента показывает пропорции: сколько стрима вообще не смотрим.
-  const st = +$('ignoreStart').value || 0, en = +$('ignoreEnd').value || 0, ref = 7200;
-  const cut = v => (v ? Math.max(4, Math.min(38, (v / ref) * 100)) : 0) + '%';
+  //
+  // Шкала корневая, а не линейная. Линейная с полом в 4% рисовала одинаково
+  // всё от 30 до 288 секунд, и первые десять нажатий «+30» не двигали ничего.
+  // Заметно это было только справа: слева по умолчанию уже 300 с, то есть за
+  // полом, а справа отсчёт идёт с нуля. Хвост линейная шкала тоже теряла —
+  // выше 2736 с всё упиралось в потолок, хотя вводить можно до 7200.
+  //
+  // Корень растягивает начало шкалы и поджимает конец: первый шаг даёт ~2.5%
+  // вместо нуля, а потолок достигается ровно на максимуме поля ввода. Это
+  // схема, а не измерение — настоящей длины стрима мы на этом экране ещё не
+  // знаем, поэтому видимость каждого шага важнее точности долей.
+  const st = +$('ignoreStart').value || 0, en = +$('ignoreEnd').value || 0;
+  const STRIP_REF = 7200, STRIP_MAX_PCT = 38, STRIP_MIN_PCT = 2;
+  const cut = v => (v > 0
+    ? Math.min(STRIP_MAX_PCT,
+               Math.max(STRIP_MIN_PCT, STRIP_MAX_PCT * Math.sqrt(v / STRIP_REF)))
+    : 0) + '%';
   $('stripStart').style.width = cut(st);
   $('stripStart').classList.toggle('is-zero', !st);
   $('stripEnd').classList.toggle('is-zero', !en);
@@ -1868,23 +2691,50 @@ function renderStudio() {
     const p = PRESETS[btn.dataset.preset];
     const on = !!p && Object.entries(p).every(([k, v]) =>
       typeof v === 'boolean' ? $(k).checked === v
-        : (k === 'vertical' || k === 'subtitleStyle') ? radioValue(k) === v
+        : (k === 'vertical' || k === 'subtitleStyle' || k === 'cutQuality') ? radioValue(k) === v
         : +$(k).value === v);
     btn.classList.toggle('is-on', on);
     btn.setAttribute('aria-pressed', on ? 'true' : 'false');
   });
+
+  updateResHint();
+  renderSeqTimeline();
+}
+
+function updateResHint(val, isPreview = false) {
+  const v = val || radioValue('resolution') || '1080p';
+  const lang = localStorage.getItem('ui_lang') || 'ru';
+  const tr = Object.assign({}, translations['ru'], translations['en'], translations[lang] || {});
+  // На YouTube это уже не "качество стрима", а качество самого видео (и
+  // совет "выбирайте для YouTube" внутри 1080p-подсказки странно читается,
+  // когда YouTube и так уже выбран) — своя формулировка, где она есть.
+  const platformSuffix = radioValue('platform') === 'youtube' ? '_youtube' : '';
+  const hintKey = 'hint_res_' + v.replace('p', '') + platformSuffix;
+  const el = $('resHint');
+  if (el) {
+    el.textContent = tr[hintKey] || tr['hint_res_' + v.replace('p', '')] || tr['hint_res_1080'] || '';
+    el.classList.toggle('is-preview', isPreview);
+  }
 }
 
 function applyPreset(name) {
   const p = PRESETS[name];
   if (!p) return;
   Object.entries(p).forEach(([k, v]) => {
-    if (k === 'vertical' || k === 'subtitleStyle') setRadio(k, v);
+    if (k === 'vertical' || k === 'subtitleStyle' || k === 'cutQuality') setRadio(k, v);
     else if (typeof v === 'boolean') $(k).checked = v;
     else $(k).value = v;
   });
   // Пресет не должен включать то, чего в этой сборке физически нет.
-  if (!ASR_OK) { $('burnSubs').checked = false; $('useAsr').checked = false; }
+  if (!ASR_OK) { $('burnSubs').checked = false; }
+  // Пресет решает весь блок «Как будет выглядеть» одним кликом — прогрессивные
+  // гейты внутри него тут ни при чём, открываем сразу целиком, иначе значения
+  // выставлены, а группы, где они видны, остаются скрытыми. «Точность
+  // нарезки» — исключение: на YouTube она ни на что не влияет и не
+  // показывается вовсе (см. переключатель платформы).
+  const groupsToReveal = radioValue('platform') === 'youtube'
+    ? ['formatGroup', 'subsGroup'] : ['qualityGroup', 'formatGroup', 'subsGroup'];
+  groupsToReveal.forEach(id => $(id).classList.remove('hidden'));
   renderStudio();
 }
 
@@ -1901,18 +2751,58 @@ document.querySelectorAll('.stepper__btn').forEach(btn => {
   $(id).addEventListener('change', () => { clampField($(id)); renderStudio(); });
 });
 $('delay').addEventListener('input', renderStudio);
-document.querySelectorAll('input[name=vertical], input[name=subtitleStyle]')
+document.querySelectorAll('input[name=vertical], input[name=subtitleStyle], input[name=resolution], input[name=cutQuality]')
   .forEach(el => el.addEventListener('change', renderStudio));
-/* Субтитры собираются из распознанной речи, поэтому «вшить» без
-   «распознавать» — это молча пустой кадр. Держим пару согласованной сами и
-   говорим, что именно переключилось. */
+
+document.querySelectorAll('input[name=resolution]').forEach(el => {
+  const label = el.closest('.opt');
+  if (label) {
+    label.addEventListener('mouseenter', () => updateResHint(el.value, true));
+    label.addEventListener('mouseleave', () => updateResHint(null, false));
+  }
+});
+
+/* «Как будет выглядеть» раскрывается по шагу за реальный выбор, а не всё
+   сразу: четыре решения подряд (качество видео → точность нарезки → формат
+   кадра → субтитры) на одном экране — то самое нагромождение, из-за
+   которого терялись в форме. Ни одна карточка не подсвечена дефолтом —
+   если бы что-то уже "горело зелёным", казалось бы, что выбор уже сделан
+   за человека, и было непонятно, что вообще нужно нажать. Следующая группа
+   открывается по `change` радио этой группы: раз ничего не выбрано заранее,
+   первый же клик — это настоящий выбор, а не переклик по уже стоящей галке.
+   Само значение подставится страховкой при отправке (см. startJob), если
+   человек остановится на середине цепочки и всё равно нажмёт «Запустить». */
+$('resOpts').querySelectorAll('input[type=radio]').forEach(radio => {
+  radio.addEventListener('change', () => {
+    // На YouTube «Точность нарезки» ни на что не влияет и вообще не
+    // показывается (см. переключатель платформы) — выбор качества видео
+    // ведёт сразу к формату кадра, минуя эту группу.
+    const nextId = radioValue('platform') === 'youtube' ? 'formatGroup' : 'qualityGroup';
+    $(nextId).classList.remove('hidden');
+  });
+});
+[['qualityOpts', 'formatGroup'], ['vertOpts', 'subsGroup']]
+  .forEach(([fromId, toId]) => {
+    $(fromId).querySelectorAll('input[type=radio]').forEach(radio => {
+      radio.addEventListener('change', () => $(toId).classList.remove('hidden'));
+    });
+  });
+
+window.updateDynamicI18n = function() {
+  renderStudio();
+  updateResHint();
+};
+/* Распознавание речи всегда включено — это основа качественной нарезки
+   (субтитры, названия по реплике, рез по фразам), выключать его незачем.
+   Единственный случай, когда его не будет: сборка без faster-whisper. */
 function noteSubs(html) {
   const el = $('subsWarn');
   el.innerHTML = html;   // только статические строки, без пользовательского ввода
   el.classList.remove('hidden');
 }
 function lockSubtitles() {
-  ['burnSubs', 'useAsr'].forEach(id => { $(id).checked = false; $(id).disabled = true; });
+  $('burnSubs').checked = false;
+  $('burnSubs').disabled = true;
   document.querySelectorAll('input[name=subtitleStyle]').forEach(el => { el.disabled = true; });
   noteSubs('Распознавание речи не установлено в этой сборке, поэтому субтитров не будет ни ' +
            'файлом, ни в кадре.<br>Docker: пересоберите образ через <code>docker compose up --build</code>.<br>' +
@@ -1920,17 +2810,7 @@ function lockSubtitles() {
   renderStudio();
 }
 
-['burnSubs', 'useAsr', 'refine'].forEach(id => $(id).addEventListener('change', () => {
-  if (id === 'burnSubs' && $('burnSubs').checked && !$('useAsr').checked) {
-    $('useAsr').checked = true;
-    noteSubs(translations[localStorage.getItem('ui_lang') || 'ru']['js_note_asr_on']);
-  }
-  if (id === 'useAsr' && !$('useAsr').checked && $('burnSubs').checked) {
-    $('burnSubs').checked = false;
-    noteSubs(translations[localStorage.getItem('ui_lang') || 'ru']['js_note_asr_off']);
-  }
-  renderStudio();
-}));
+$('burnSubs').addEventListener('change', renderStudio);
 /* ---------------- Переключатель языка ----------------
    Флаги нарисованы, а не взяты эмодзи: на Windows системный шрифт не имеет
    цветных флагов и подставляет буквенные пары вместо картинки. SVG заодно
@@ -2186,6 +3066,453 @@ renderStudio();
   check();
 })();
 
+(function initFormLogic() {
+  const modeRadios = document.querySelectorAll('input[name="mode"]');
+  const seqTimelineBlock = document.getElementById('seqTimelineBlock');
+  const dynTgl = document.getElementById('dynTgl');
+  if (modeRadios && seqTimelineBlock) {
+    modeRadios.forEach(radio => {
+      radio.addEventListener('change', () => {
+        if (radio.checked && radio.value === 'sequential') {
+          seqTimelineBlock.style.display = 'block';
+          if (dynTgl) dynTgl.classList.remove('hidden');
+          maybeFetchYoutubeInfo();
+          renderSeqTimeline();
+        } else if (radio.checked) {
+          seqTimelineBlock.style.display = 'none';
+          if (dynTgl) dynTgl.classList.add('hidden');
+          seqPausePlayer();
+        }
+      });
+    });
+  }
+})();
+
+/* ---------------- Таймлайн режима «Подряд» ----------------
+   Один источник истины — seqStartSeconds. Клик/драг по ленте, ручной ввод
+   времени и степперы «Клипов за прогон» / «Максимум на клип» выше в форме
+   все ведут к одной и той же перерисовке, так что оба способа ввода всегда
+   показывают одно и то же — ни один не может отстать от другого. */
+let seqVideo = { url: null, id: null, duration: null, heatmap: null };
+let seqStartSeconds = 0;
+let seqFetchToken = 0;
+
+/* Полоса на ленте — это seqCursorSeconds, не seqStartSeconds напрямую: по
+   умолчанию они совпадают (курсор стоит на точке старта), но пока плеер
+   играет, курсор идёт вместе с ним, а сама точка старта (и сегменты, и
+   сводка, и ручное поле) не дёргаются от каждого тика воспроизведения —
+   она меняется только явным действием пользователя (клик/драг/ввод/кнопка). */
+let seqCursorSeconds = 0;
+let seqDragging = false;
+
+function seqTr() {
+  const lang = localStorage.getItem('ui_lang') || 'ru';
+  return Object.assign({}, translations['ru'], translations['en'], translations[lang] || {});
+}
+
+function formatHMS(totalSeconds) {
+  const s = Math.max(0, Math.round(totalSeconds || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  return [h, m, sec].map(v => String(v).padStart(2, '0')).join(':');
+}
+
+/* Принимает "чч:мм:сс", "мм:сс" или голое число секунд — как удобнее
+   печатать, а не только канонический полный формат. */
+function parseHMS(str) {
+  const parts = String(str || '').trim().split(':').map(p => p.trim());
+  if (!parts.length || parts.some(p => p === '' || isNaN(+p))) return null;
+  let h = 0, m = 0, s = 0;
+  if (parts.length === 1) { s = +parts[0]; }
+  else if (parts.length === 2) { [m, s] = parts.map(Number); }
+  else if (parts.length === 3) { [h, m, s] = parts.map(Number); }
+  else return null;
+  if (m >= 60 || s >= 60 || m < 0 || s < 0 || h < 0) return null;
+  return h * 3600 + m * 60 + s;
+}
+
+function seqMaxDuration() {
+  return seqVideo.duration || 36000;
+}
+
+function setSeqStart(seconds, { fromText = false } = {}) {
+  seqStartSeconds = Math.max(0, Math.min(Math.round(seconds || 0), seqMaxDuration()));
+  seqCursorSeconds = seqStartSeconds;
+  $('seqStart').value = seqStartSeconds;
+  if (!fromText) $('seqStartText').value = formatHMS(seqStartSeconds);
+  renderSeqTimeline();
+}
+
+/* Двигает только полосу-курсор и её подпись — вызывается на каждый тик
+   опроса плеера во время игры, поэтому НЕ трогает seqStartSeconds/сегменты/
+   сводку (это было бы дорого и не нужно: точка старта не следует за
+   плеером, только явные действия пользователя её меняют). */
+function renderSeqCursor() {
+  if (!seqVideo.duration) return;
+  const pct = Math.max(0, Math.min(100, (seqCursorSeconds / seqMaxDuration()) * 100));
+  const marker = $('seqMarker');
+  const label = $('seqCursorTime');
+  marker.style.left = pct + '%';
+  marker.setAttribute('aria-valuenow', String(Math.round(seqCursorSeconds)));
+  label.style.left = pct + '%';
+  label.textContent = formatHMS(seqCursorSeconds);
+  seqUpdateTickCollisions();
+}
+
+/* Курсор и статичные метки шкалы делят одну строку, поэтому время от времени
+   зелёная подпись курсора встаёт ровно поверх серой — гасим ту метку, пока
+   не разойдутся, а не сдвигаем что-то местами (место в ряду сохраняется,
+   visibility, не display, чтобы соседи не прыгали). */
+function seqUpdateTickCollisions() {
+  const label = $('seqCursorTime');
+  const cRect = label.getBoundingClientRect();
+  const GAP = 6;
+  Array.from($('seqTicks').children).forEach(span => {
+    const r = span.getBoundingClientRect();
+    const overlap = r.left < cRect.right + GAP && r.right > cRect.left - GAP;
+    span.classList.toggle('is-covered', overlap);
+  });
+}
+
+/* Heatmap рисуется один раз на видео (id меняется редко), а не на каждый
+   чих — сегменты и маркер поверх неё двигаются от простых CSS-свойств. */
+function renderSeqHeatmap() {
+  const heat = $('seqHeat');
+  const hm = seqVideo.heatmap;
+  if (!hm || !hm.length || !seqVideo.duration) { heat.innerHTML = ''; return; }
+  const dur = seqVideo.duration;
+  const values = hm.map(p => +p.value || 0);
+  const max = Math.max(...values, 1e-9);
+  const min = Math.min(...values, 0);
+  const range = (max - min) || 1;
+  const W = 1000, H = 100, BASE = 96;
+  let d = `M0,${BASE} `;
+  hm.forEach(p => {
+    const cx = ((+p.start_time + +p.end_time) / 2 / dur) * W;
+    const norm = (((+p.value || 0) - min) / range);
+    const y = BASE - norm * (BASE - 8);
+    d += `L${cx.toFixed(1)},${y.toFixed(1)} `;
+  });
+  d += `L${W},${BASE} Z`;
+  heat.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+    <path d="${d}" fill="rgba(61,169,252,.28)" stroke="#3da9fc" stroke-width="1.5" stroke-opacity=".85" vector-effect="non-scaling-stroke"/>
+  </svg>`;
+}
+
+function renderSeqTicks() {
+  const ticks = $('seqTicks');
+  const dur = seqVideo.duration;
+  if (!dur) { ticks.innerHTML = ''; return; }
+  const STEPS = 6;
+  ticks.innerHTML = '';
+  for (let i = 0; i <= STEPS; i++) {
+    const span = document.createElement('span');
+    span.textContent = formatHMS((dur * i) / STEPS);
+    ticks.appendChild(span);
+  }
+}
+
+/* Считает раскладку клипов от точки старта — та же арифметика, что
+   get_sequential_moments на сервере (см. src/youtube_analyzer.py), просто
+   заранее, для превью на ленте. */
+function seqComputeSegments() {
+  const count = Math.max(1, Math.min(20, +$('top').value || 1));
+  const len = Math.max(5, +$('maxDuration').value || 45);
+  const dur = seqVideo.duration;
+  const segs = [];
+  let cur = seqStartSeconds;
+  for (let i = 0; i < count; i++) {
+    if (dur && cur >= dur) break;
+    let end = cur + len;
+    if (dur && end > dur) end = dur;
+    segs.push({ start: cur, end, i: i + 1 });
+    cur = end;
+  }
+  return segs;
+}
+
+function renderSeqSegments(segs) {
+  const wrap = $('seqSegs');
+  const dur = seqMaxDuration();
+  wrap.innerHTML = '';
+  segs.forEach(seg => {
+    const el = document.createElement('div');
+    el.className = 'seqtl__seg';
+    el.style.left = ((seg.start / dur) * 100) + '%';
+    el.style.width = (Math.max(0, (seg.end - seg.start) / dur) * 100) + '%';
+    const label = document.createElement('i');
+    label.textContent = seg.i;
+    el.appendChild(label);
+    wrap.appendChild(el);
+  });
+}
+
+/* Компактно: "5 × 45с · 00:12:30–00:16:15" — то же самое, что уже видно на
+   ленте сегментов, без повторения слов "клипов"/"с"/"до". */
+function renderSeqSummary(segs) {
+  const summary = $('seqSummary');
+  if (!segs.length) { summary.textContent = ''; return; }
+  const len = +$('maxDuration').value || 45;
+  const last = segs[segs.length - 1];
+  summary.textContent = `${segs.length} × ${humanSeconds(len)} · ${formatHMS(seqStartSeconds)}–${formatHMS(last.end)}`;
+}
+
+function renderSeqTimeline() {
+  if (radioValue('mode') !== 'sequential' || radioValue('platform') !== 'youtube') return;
+
+  const track = $('seqTrack');
+  const marker = $('seqMarker');
+  const hint = $('seqHint');
+  const tr = seqTr();
+
+  const hasVideo = !!seqVideo.duration;
+  track.classList.toggle('is-empty', !hasVideo);
+  hint.classList.remove('is-error');
+  $('seqPlayerWrap').hidden = !hasVideo;
+
+  if (!hasVideo) {
+    hint.textContent = seqVideo._error ? tr['hint_seq_timeline_error']
+      : (seqVideo._loading ? tr['hint_seq_timeline_loading'] : tr['hint_seq_timeline_empty']);
+    hint.classList.toggle('is-error', !!seqVideo._error);
+    $('seqSegs').innerHTML = '';
+    $('seqHeat').innerHTML = '';
+    $('seqCursorTime').textContent = '';
+    marker.style.left = '0%';
+    renderSeqSummary([]);
+    return;
+  }
+
+  hint.textContent = seqVideo.heatmap && seqVideo.heatmap.length ? '' : tr['hint_seq_timeline_no_heatmap'];
+  marker.setAttribute('aria-valuemax', String(seqVideo.duration));
+
+  if (seqVideo._renderedId !== seqVideo.id) {
+    renderSeqHeatmap();
+    renderSeqTicks();
+    seqSetThumbnail(seqVideo.id);
+    seqEnsurePlayerApi();
+    seqSyncPlayer();
+    seqVideo._renderedId = seqVideo.id;
+  }
+
+  renderSeqCursor();
+
+  const segs = seqComputeSegments();
+  renderSeqSegments(segs);
+  renderSeqSummary(segs);
+}
+
+function seqPointToSeconds(clientX) {
+  const track = $('seqTrack');
+  const rect = track.getBoundingClientRect();
+  const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  return ratio * seqMaxDuration();
+}
+
+(function initSeqTimelineInteraction() {
+  const track = $('seqTrack');
+  const marker = $('seqMarker');
+  if (!track || !marker) return;
+
+  function onMove(clientX) {
+    setSeqStart(seqPointToSeconds(clientX));
+  }
+
+  track.addEventListener('pointerdown', e => {
+    if (!seqVideo.duration) return;
+    seqDragging = true;
+    seqStopCursorPolling(); // не спорить с живым курсором, пока человек тащит сам
+    marker.classList.add('is-dragging');
+    onMove(e.clientX);
+    track.setPointerCapture && track.setPointerCapture(e.pointerId);
+  });
+  track.addEventListener('pointermove', e => { if (seqDragging) onMove(e.clientX); });
+  // Плеер синкается по отпусканию, а не на каждый pointermove — иначе драг
+  // засыпает embed десятками seekTo в секунду и превращается в дёрганое видео.
+  window.addEventListener('pointerup', () => {
+    if (seqDragging) seqSeekPlayer();
+    seqDragging = false;
+    marker.classList.remove('is-dragging');
+  });
+  window.addEventListener('pointercancel', () => { seqDragging = false; marker.classList.remove('is-dragging'); });
+
+  marker.addEventListener('keydown', e => {
+    if (!seqVideo.duration) return;
+    const step = e.shiftKey ? 30 : 5;
+    if (e.key === 'ArrowLeft') { setSeqStart(seqStartSeconds - step); seqSeekPlayer(); e.preventDefault(); }
+    else if (e.key === 'ArrowRight') { setSeqStart(seqStartSeconds + step); seqSeekPlayer(); e.preventDefault(); }
+  });
+
+  $('seqStartText').addEventListener('change', () => {
+    const val = parseHMS($('seqStartText').value);
+    const field = $('seqStartText');
+    if (val === null) {
+      field.classList.add('is-invalid');
+      field.value = formatHMS(seqStartSeconds);
+      return;
+    }
+    field.classList.remove('is-invalid');
+    setSeqStart(val, { fromText: true });
+    $('seqStartText').value = formatHMS(seqStartSeconds);
+    seqSeekPlayer();
+  });
+})();
+
+/* ---------------- Встроенный плеер: смотрим и слушаем, откуда начинается
+   старт, прямо на этой же странице, вместо прыжков на YouTube и обратно. ---------------- */
+let seqPlayer = null;
+let seqPlayerVideoId = null;
+let seqPlayerApiReady = false;
+let seqCursorInterval = null;
+
+/* Пока видео играет, полоса-курсор идёт вместе с ним — опрашиваем плеер,
+   потому что у IFrame API нет события "время обновилось", только смены
+   состояния (playing/paused/...). */
+function seqStartCursorPolling() {
+  if (seqCursorInterval) return;
+  seqCursorInterval = setInterval(() => {
+    if (seqDragging || !seqPlayer || typeof seqPlayer.getCurrentTime !== 'function') return;
+    seqCursorSeconds = seqPlayer.getCurrentTime();
+    renderSeqCursor();
+  }, 200);
+}
+function seqStopCursorPolling() {
+  clearInterval(seqCursorInterval);
+  seqCursorInterval = null;
+}
+
+function seqEnsurePlayerApi() {
+  if (window.YT && window.YT.Player) { seqPlayerApiReady = true; seqSyncPlayer(); return; }
+  if (document.getElementById('seqYtApiScript')) return;
+  const prevReady = window.onYouTubeIframeAPIReady;
+  window.onYouTubeIframeAPIReady = () => {
+    seqPlayerApiReady = true;
+    if (typeof prevReady === 'function') prevReady();
+    seqSyncPlayer();
+  };
+  const tag = document.createElement('script');
+  tag.id = 'seqYtApiScript';
+  tag.src = 'https://www.youtube.com/iframe_api';
+  document.head.appendChild(tag);
+}
+
+/* Статичная миниатюра ролика вместо чёрного экрана, пока грузится сам
+   IFrame API (сеть + инициализация плеера) — i.ytimg.com отдаёт её без
+   API-ключа и почти мгновенно, задолго до того, как встроенный плеер
+   вообще готов что-то показать. */
+function seqSetThumbnail(id) {
+  const img = $('seqPlayerThumb');
+  if (!img || !id) return;
+  img.src = `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+  img.classList.add('is-visible'); // виден, пока видео не заиграет — см. onStateChange
+}
+
+function seqSyncPlayer() {
+  if (!seqPlayerApiReady || !seqVideo.id || !document.getElementById('seqPlayer')) return;
+  if (seqPlayer && seqPlayerVideoId === seqVideo.id) return; // тот же ролик — пересоздавать незачем
+  seqPlayerVideoId = seqVideo.id;
+  if (seqPlayer && typeof seqPlayer.cueVideoById === 'function') {
+    // cueVideoById, а не loadVideoById: у loadVideoById проигрывание
+    // начинается само — так и утекало неожиданное автовоспроизведение при
+    // смене ролика. cueVideoById грузит кадр на нужной секунде и стоит на
+    // паузе, запуск — из самого интерфейса YouTube.
+    seqPlayer.cueVideoById(seqVideo.id, seqStartSeconds);
+    return;
+  }
+  seqPlayer = new YT.Player('seqPlayer', {
+    videoId: seqVideo.id,
+    playerVars: { rel: 0, modestbranding: 1, playsinline: 1, autoplay: 0,
+                  start: Math.floor(seqStartSeconds) },
+    // Никакого onReady с ручным seekTo: playerVars.start уже кладёт плеер на
+    // нужную секунду, на паузе (autoplay:0), без единого лишнего вызова. А
+    // именно тот seekTo и был причиной мигания: он форсирует у YouTube
+    // отдельный переход через BUFFERING (чёрный кадр), даже когда плеер и
+    // так уже стоял, где нужно, — превью гасло СРАЗУ (по одному onReady), а
+    // под ним на секунду оказывался этот чёрный переходный кадр, а не
+    // готовая картинка.
+    events: {
+      onStateChange: e => {
+        const playing = e.data === YT.PlayerState.PLAYING;
+        if (playing) seqStartCursorPolling(); else seqStopCursorPolling();
+        // Прячем свою миниатюру только на стабильных состояниях (пауза,
+        // кьюинг, сама игра) — не на BUFFERING/UNSTARTED, чтобы не открыть
+        // под ней пустой переходный кадр вместо готового.
+        const stable = playing || e.data === YT.PlayerState.PAUSED || e.data === YT.PlayerState.CUED;
+        if (stable) $('seqPlayerThumb').classList.remove('is-visible');
+      },
+    },
+  });
+}
+
+function seqSeekPlayer() {
+  if (seqPlayer && typeof seqPlayer.seekTo === 'function') {
+    try { seqPlayer.seekTo(seqStartSeconds, true); } catch (e) {}
+  }
+}
+
+function seqPausePlayer() {
+  seqStopCursorPolling();
+  if (seqPlayer && typeof seqPlayer.pauseVideo === 'function') {
+    try { seqPlayer.pauseVideo(); } catch (e) {}
+  }
+}
+
+(function initSeqUseHereButton() {
+  const btn = $('seqUseHereBtn');
+  if (!btn) return;
+  btn.addEventListener('click', () => {
+    if (!seqPlayer || typeof seqPlayer.getCurrentTime !== 'function') return;
+    setSeqStart(seqPlayer.getCurrentTime());
+  });
+})();
+
+$('dynamicDuration').addEventListener('change', () => {
+  $('dynTgl').classList.toggle('is-on', $('dynamicDuration').checked);
+});
+
+function debounce(fn, ms) {
+  let h = null;
+  return (...args) => { clearTimeout(h); h = setTimeout(() => fn(...args), ms); };
+}
+
+function looksLikeYoutubeUrl(url) {
+  return /(youtube\.com|youtu\.be)/i.test(url || '');
+}
+
+async function fetchYoutubeInfo(url) {
+  const token = ++seqFetchToken;
+  seqVideo = { url, id: null, duration: null, heatmap: null, _loading: true, _error: false };
+  renderSeqTimeline();
+  try {
+    const res = await fetch('/api/youtube/info?url=' + encodeURIComponent(url));
+    const data = await res.json();
+    if (token !== seqFetchToken) return; // a newer request superseded this one
+    if (!res.ok || !data.duration) {
+      seqVideo = { url, id: null, duration: null, heatmap: null, _loading: false, _error: true };
+    } else {
+      seqVideo = { url, id: data.id, duration: data.duration, heatmap: data.heatmap || null,
+                   _loading: false, _error: false };
+      setSeqStart(seqStartSeconds); // reclamp to the now-known duration
+    }
+  } catch (e) {
+    if (token !== seqFetchToken) return;
+    seqVideo = { url, id: null, duration: null, heatmap: null, _loading: false, _error: true };
+  }
+  renderSeqTimeline();
+}
+
+const debouncedFetchYoutubeInfo = debounce(fetchYoutubeInfo, 600);
+
+function maybeFetchYoutubeInfo() {
+  if (radioValue('platform') !== 'youtube') return;
+  const url = $('url').value.trim();
+  if (!looksLikeYoutubeUrl(url) || url === seqVideo.url) return;
+  debouncedFetchYoutubeInfo(url);
+}
+
+$('url').addEventListener('input', maybeFetchYoutubeInfo);
+$('url').addEventListener('change', maybeFetchYoutubeInfo);
+
 // Surface a broken environment immediately instead of letting the user
 // paste a link and watch nothing happen.
 (async function checkHealth() {
@@ -2202,8 +3529,26 @@ renderStudio();
       ASR_OK = false;
       lockSubtitles();
     }
+    if (data.faces === false) noteFacesUnavailable(data.faces_status || {});
   } catch (e) { /* server not reachable yet */ }
 })();
+
+/* Карточку не блокируем: без лиц режим по-прежнему даёт корректный клип,
+   просто кадрирование в нём проще. Блокировать работающий вариант было бы
+   хуже, чем объяснить, чем он сейчас является. */
+function noteFacesUnavailable(status) {
+  const tr = translations[localStorage.getItem('ui_lang') || 'ru'] || {};
+  const el = $('facesWarn');
+  if (!el) return;
+  // Половины ставятся по-разному, поэтому и совет разный. Универсальное
+  // «пересоберите образ» человеку с собранным образом и без модели не помогает.
+  const fix = status.opencv === true && status.model === false
+    ? { text: tr['js_faces_no_model'], code: 'bin/models/face_detection_yunet_2023mar.onnx' }
+    : { text: tr['js_faces_no_cv'], code: 'docker compose up -d --build' };
+  el.innerHTML = esc(fix.text || 'Слежение за лицом выключено. «Умный 9:16» сейчас '
+    + 'даёт размытые поля.') + ' <code>' + esc(fix.code) + '</code>';
+  el.classList.remove('hidden');
+}
 
 async function startJob() {
   const url = $('url').value.trim();
@@ -2222,11 +3567,20 @@ async function startJob() {
     ignore_end: +$('ignoreEnd').value,
     delay_compensation: +$('delay').value,
     burn_subs: $('burnSubs').checked,
-    use_asr: $('useAsr').checked,
-    refine: $('refine').checked,
-    vertical: radioValue('vertical'),
-    subtitle_style: radioValue('subtitleStyle'),
-    resolution: radioValue('resolution'),
+    use_asr: true,
+    refine: radioValue('cutQuality') === 'deep',
+    // Группы «Как будет выглядеть» ничем не подсвечены заранее (см.
+    // initFormLogic/resOpts-qualityGroup чуть выше) — можно нажать
+    // «Запустить», не дойдя до какой-то из них. Тогда шлём тот же дефолт,
+    // что раньше стоял прямо в разметке, просто он больше не показан
+    // как якобы уже выбранный.
+    vertical: radioValue('vertical') || 'off',
+    subtitle_style: radioValue('subtitleStyle') || 'tiktok_classic',
+    resolution: radioValue('resolution') || '1080p',
+    platform: radioValue('platform'),
+    mode: radioValue('mode'),
+    seq_start: +$('seqStart').value,
+    dynamic_duration: $('dynamicDuration').checked,
   };
   LAST_BURN = body.burn_subs;
   LAST_VERTICAL = body.vertical;
@@ -2310,16 +3664,129 @@ function renderSteps(stage) {
   });
 }
 
+let _lastMoments = null;
+
 function renderMoments(moments) {
-  if (!moments || !moments.length) return;
+  if (moments && moments.length) _lastMoments = moments;
+  else if (!_lastMoments) return;
+  const list = moments || _lastMoments;
+
   const lang = localStorage.getItem('ui_lang') || 'ru';
   // Fallback chain: ru -> en -> selected
   const tr = Object.assign({}, translations['ru'], translations['en'], translations[lang] || {});
   show('moments-section');
-  $('momentsBody').innerHTML = moments.map(m =>
-    `<tr><td>${m.index}</td><td>${m.time}</td><td>z = ${m.z}</td><td>${m.span} ${t(tr, 'js_sec', 'с')}</td></tr>`
-  ).join('');
+
+  $('momentsBody').innerHTML = list.map(m => {
+    const isSequential = m.mode === 'sequential' || m.z === 0;
+    const z = typeof m.z === 'number' ? m.z : parseFloat(m.z) || 0;
+
+    let tierClass = 'noticeable';
+    let tierText = t(tr, 'hype_noticeable', 'Заметный пик');
+    let icon = '✨';
+
+    if (isSequential) {
+      tierClass = 'seq';
+      tierText = t(tr, 'hype_sequential', 'По порядку');
+      icon = '⏱️';
+    } else if (z >= 2.9) {
+      tierClass = 'extreme';
+      tierText = t(tr, 'hype_extreme', 'Супер-всплеск');
+      icon = '🔥';
+    } else if (z >= 2.6) {
+      tierClass = 'high';
+      tierText = t(tr, 'hype_high', 'Бурная реакция');
+      icon = '⚡';
+    } else if (z >= 2.0) {
+      tierClass = 'medium';
+      tierText = t(tr, 'hype_medium', 'Яркий момент');
+      icon = '💥';
+    }
+
+    // Calculating relative percentage on meter
+    const pct = isSequential ? 100 : Math.min(100, Math.max(22, Math.round(((z - 0.5) / 3.0) * 100)));
+
+    let rankClass = '';
+    let rankBadge = `${m.index}`;
+    if (m.index === 1) {
+      rankClass = 'moment-rank--top';
+      rankBadge = `1 <span class="rank-star" aria-hidden="true">★</span>`;
+    } else if (m.index === 2) {
+      rankClass = 'moment-rank--second';
+    } else if (m.index === 3) {
+      rankClass = 'moment-rank--third';
+    }
+
+    const multText = isSequential 
+      ? `Отрезок #${m.index}` 
+      : `×${z.toFixed(1)} ${t(tr, 'hype_above_norm', 'выше нормы')}`;
+    const zLabel = isSequential ? '' : `z = ${z.toFixed(1)}`;
+
+    const chapterHtml = m.chapter_title 
+      ? `<span class="moment-chapter" title="${esc(m.chapter_title)}">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+          </svg>
+          ${esc(m.chapter_title)}
+        </span>`
+      : '';
+
+    return `<tr>
+      <td>
+        <div class="moment-rank-cell">
+          <span class="moment-rank ${rankClass}">${rankBadge}</span>
+        </div>
+      </td>
+      <td>
+        <div class="moment-time-cell">
+          <span class="moment-time-val">
+            <svg class="moment-time-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="10"></circle>
+              <polyline points="12 6 12 12 16 14"></polyline>
+            </svg>
+            ${m.time}
+          </span>
+          ${chapterHtml}
+        </div>
+      </td>
+      <td>
+        <div class="moment-hype-cell">
+          <div class="moment-hype-header">
+            <span class="hype-badge hype-badge--${tierClass}">
+              <span>${icon}</span>
+              <span>${tierText}</span>
+            </span>
+            <span class="hype-multiplier">${multText}</span>
+          </div>
+          <div class="hype-meter-track" aria-hidden="true">
+            <div class="hype-meter-fill hype-meter-fill--${tierClass}" style="width:${pct}%"></div>
+          </div>
+          <div class="hype-info-row">
+            <span class="hype-stat-desc">${isSequential ? t(tr, 'opt_sequential_n', 'Хронологический режим') : 'Всплеск активности чата'}</span>
+            <span class="hype-stat-z">${zLabel}</span>
+          </div>
+        </div>
+      </td>
+      <td>
+        <div class="moment-span-cell">
+          <div class="moment-span-pill">
+            <svg class="moment-span-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="10"></circle>
+              <polyline points="12 6 12 12 14 14"></polyline>
+            </svg>
+            <span>${m.span} ${t(tr, 'js_sec', 'с')}</span>
+          </div>
+        </div>
+      </td>
+    </tr>`;
+  }).join('');
 }
+
+const _origUpdateDynamicI18n = window.updateDynamicI18n;
+window.updateDynamicI18n = function() {
+  if (typeof _origUpdateDynamicI18n === 'function') _origUpdateDynamicI18n();
+  if (_lastMoments) renderMoments(_lastMoments);
+};
 
 function esc(s) {
   return String(s).replace(/[&<>"]/g, ch =>
@@ -2332,7 +3799,12 @@ function esc(s) {
    который у человека есть: что из этого его формат. Теперь плеер ровно
    один, тот, который заказали; второй файл остаётся ссылкой в подвале. */
 
-const VERT_KEY = { off:'opt_raw_n', blur:'opt_blur_n', crop:'opt_crop_n', auto:'opt_auto_n' };
+const VERT_KEY = { off:'opt_raw_n', blur:'opt_blur_n', crop:'opt_crop_n', auto:'opt_auto_n',
+                   native:'js_native' };
+/* Источник бывает уже вертикальным — тогда второго файла нет и не должно
+   быть: сам клип и есть версия 9:16. Без этой проверки успех показывался
+   как «9:16 не вышло». */
+function isNativeVertical(c) { return c.vertical_mode === 'native'; }
 const SUB_KEY = { tiktok_classic:'opt_sub1_n', minimal_pop:'opt_sub2_n', neon_drop:'opt_sub3_n' };
 
 function t(tr, key, fallback) { return tr[key] !== undefined ? tr[key] : fallback; }
@@ -2351,7 +3823,7 @@ function clock(value) {
 function renderVerdict(clips, tr, wantVertical) {
   const box = $('clipsVerdict');
   if (!box) return;
-  const gotVertical = clips.some(c => c.vertical_url);
+  const gotVertical = clips.some(c => c.vertical_url || isNativeVertical(c));
   const withSubs = clips.filter(c => c.subtitle_lines > 0);
   const chips = [];
 
@@ -2361,7 +3833,8 @@ function renderVerdict(clips, tr, wantVertical) {
 
   // Режим кадрирования — фактический, а не запрошенный: auto умеет
   // откатиться на crop, и молчать об этом нечестно.
-  const mode = (clips.find(c => c.vertical_mode) || {}).vertical_mode;
+  // При native кадрировать было нечего, и чип про кадрирование только сбивал бы.
+  const mode = (clips.find(c => c.vertical_mode && !isNativeVertical(c)) || {}).vertical_mode;
   if (gotVertical && mode) {
     chips.push(`<span class="chip">${t(tr, 'js_verdict_crop', 'Кадрирование')} ` +
                `${esc(t(tr, VERT_KEY[mode] || '', mode))}</span>`);
@@ -2386,10 +3859,11 @@ function clipCard(c, i, tr, wantVertical) {
   // и для плеера, и для ссылки на скачивание.
   const wide = encodeURI(c.url);
   const vert = c.vertical_url ? encodeURI(c.vertical_url) : '';
-  const isVertical = !!vert;
+  const native = isNativeVertical(c);
+  const isVertical = !!vert || native;
   // #t=0.1 просит браузер отмотать на кадр вглубь, иначе он рисует чёрный
   // прямоугольник вместо первого кадра.
-  const main = (isVertical ? vert : wide) + '#t=0.1';
+  const main = (vert || wide) + '#t=0.1';
   const missed = wantVertical && !isVertical;
 
   // Метаданные грузит только герой. Остальные подтягивают первый кадр,
@@ -2433,7 +3907,7 @@ function clipCard(c, i, tr, wantVertical) {
   // на плеер.
   const files = [];
   if (vert) files.push(`<a href="${vert}" download>9:16</a>`);
-  files.push(`<a href="${wide}" download>16:9</a>`);
+  files.push(`<a href="${wide}" download>${native ? '9:16' : '16:9'}</a>`);
   if (c.subtitle_url) {
     files.push(`<a href="${encodeURI(c.subtitle_url)}" download>` +
                `${t(tr, 'js_dl_subs', 'Субтитры')}</a>`);
@@ -2452,7 +3926,7 @@ function clipCard(c, i, tr, wantVertical) {
           <h3 class="clip__title">${esc(c.title || c.clip)}</h3>
           <div class="clip__facts">${facts.join('')}</div>
           <div class="clip__cta">
-            <a class="btn btn--sm" href="${isVertical ? vert : wide}" download>
+            <a class="btn btn--sm" href="${vert || wide}" download>
               ${t(tr, 'js_dl_169', 'Скачать')}</a>
           </div>${details}
           <div class="clip__files">${t(tr, 'js_files', 'файлы')}: ${files.join('')}</div>
@@ -2658,6 +4132,72 @@ async function pollJob(jobId) {
     }
   }
 }
+
+// Переключение интерфейса Платформы
+document.querySelectorAll('input[name="platform"]').forEach(radio => {
+  radio.addEventListener('change', function() {
+    // Первый выбор платформы открывает всю остальную форму — до этого она
+    // намеренно спрятана (см. #studio.no-platform), потому что половина
+    // контролов имеет смысл только для одной из двух платформ.
+    $('studio').classList.remove('no-platform');
+    $('runActions').classList.remove('hidden');
+
+    const isYoutube = this.value === 'youtube';
+    const modeContainer = $('modeContainer');
+    const lblUrl = document.querySelector('label[for="url"]');
+    const inputUrl = $('url');
+    const hintUrl = document.querySelector('.urlbox .hint');
+    const urlCue = $('urlCue') || document.querySelector('.urlbox__cue span');
+    
+    $('whereCard').classList.toggle('hidden', isYoutube);
+    $('whatCard').classList.toggle('is-full', isYoutube);
+
+    // «Точность нарезки» (второй, уточняющий проход анализа чата) на YouTube
+    // ни на что не влияет — там нет чата, который можно пересканировать
+    // (get_heatmap_moments/get_sequential_moments параметр refine не берут
+    // вовсе, см. src/pipeline.py). Держать карточку на экране означало бы
+    // дать выбор, который никак не отражается на результате.
+    if (isYoutube) {
+      $('qualityGroup').classList.add('hidden');
+    } else if (radioValue('resolution')) {
+      // Платформу переключили туда-обратно, а качество видео уже выбрано —
+      // возвращаем группу, а не заставляем нажимать по новой.
+      $('qualityGroup').classList.remove('hidden');
+    }
+    $('startBtn').setAttribute('data-i18n', isYoutube ? 'btn_start_youtube' : 'btn_start');
+    $('optRawHint').setAttribute('data-i18n', isYoutube ? 'opt_raw_h_youtube' : 'opt_raw_h');
+    $('stepScan').setAttribute('data-i18n', isYoutube ? 'step_scan_youtube' : 'step_scan');
+    updateResHint();
+
+    if (isYoutube) {
+      modeContainer.style.display = 'block';
+      lblUrl.setAttribute('data-i18n', 'lbl_url_youtube');
+      inputUrl.placeholder = "https://www.youtube.com/watch?v=...";
+      hintUrl.setAttribute('data-i18n', 'hint_url_youtube');
+      if (urlCue) {
+        urlCue.setAttribute('data-i18n', 'plc_url_youtube');
+        urlCue.textContent = "https://www.youtube.com/watch?v=...";
+      }
+      maybeFetchYoutubeInfo();
+    } else {
+      modeContainer.style.display = 'none';
+      lblUrl.setAttribute('data-i18n', 'lbl_url');
+      inputUrl.placeholder = "https://www.twitch.tv/videos/...";
+      hintUrl.setAttribute('data-i18n', 'hint_url');
+      if (urlCue) {
+        urlCue.setAttribute('data-i18n', 'plc_url');
+        urlCue.textContent = "https://www.twitch.tv/videos/...";
+      }
+      seqPausePlayer();
+    }
+
+    const curLang = localStorage.getItem('ui_lang') || 'ru';
+    if (typeof setLanguage === 'function') {
+      setLanguage(curLang);
+    }
+  });
+});
+
 </script>
 </body>
 </html>

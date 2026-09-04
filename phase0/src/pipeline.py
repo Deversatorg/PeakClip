@@ -9,6 +9,7 @@ from analyzer import analyze_twitch_vod
 from config import missing_tools
 from cutter import create_clips
 from utils import get_output_dir, acquire_run_lock, release_run_lock
+from youtube_analyzer import get_heatmap_moments, get_sequential_moments
 
 
 def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensation=15,
@@ -17,7 +18,8 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                  stride=None, use_cache=True, workers=5, ignore_end=0,
                  refine=True, fine_stride=5, vertical_mode="off",
                  subtitle_style=None, audio_filter="clean+denoise",
-                 resolution="1080p"):
+                 resolution="1080p", platform="twitch", mode="highlights", seq_start=0,
+                 dynamic_duration=False):
     """Run the full pipeline for one VOD. Returns a result dict:
 
         {'output_dir': str, 'moments': [...], 'clips': [...]}
@@ -46,22 +48,41 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
 
     lock_path = acquire_run_lock(output_dir)  # raises RuntimeError if busy
     try:
-        print("STEP 1/2: Analyzing chat engagement...")
+        print(f"STEP 1/2: Analyzing {platform} ({mode} mode)...")
         print("=" * 60)
-        moments = analyze_twitch_vod(
-            url,
-            top_k=top,
-            ignore_start=ignore_start,
-            reaction_weight=reaction_weight,
-            delay_compensation=delay_compensation,
-            output_dir=output_dir,
-            stride=stride,
-            use_cache=use_cache,
-            workers=workers,
-            ignore_end=ignore_end,
-            refine=refine,
-            fine_stride=fine_stride,
-        )
+        
+        moments = []
+        if platform == "twitch":
+            moments = analyze_twitch_vod(
+                url,
+                top_k=top,
+                ignore_start=ignore_start,
+                reaction_weight=reaction_weight,
+                delay_compensation=delay_compensation,
+                output_dir=output_dir,
+                stride=stride,
+                use_cache=use_cache,
+                workers=workers,
+                ignore_end=ignore_end,
+                refine=refine,
+                fine_stride=fine_stride,
+            )
+        elif platform == "youtube":
+            if mode == "sequential":
+                from utils import get_vod_duration
+                total_dur = get_vod_duration(url)
+                moments = get_sequential_moments(seq_start, max_duration, top, total_duration=total_dur)
+            else:
+                moments = get_heatmap_moments(
+                    url,
+                    top_k=top,
+                    window_seconds=15,
+                    output_dir=output_dir,
+                    max_duration=max_duration,
+                    ignore_start=ignore_start,
+                    ignore_end=ignore_end,
+                    use_cache=use_cache,
+                )
 
         if not moments:
             print("\nNo clippable moments found. Nothing to cut. Aborting.")
@@ -76,7 +97,7 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                              language=language, subtitles=subtitles, burn_subs=burn_subs,
                              auto_title=auto_title, vertical_mode=vertical_mode,
                              subtitle_style=subtitle_style, audio_filter=audio_filter,
-                             resolution=resolution) or []
+                             resolution=resolution, dynamic_duration=dynamic_duration) or []
 
         print("\n" + "=" * 60)
         print(f"DONE! {len(clips)} clips are ready in:")

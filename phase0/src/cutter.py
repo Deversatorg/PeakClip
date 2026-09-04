@@ -12,6 +12,7 @@ import vertical
 from config import FFMPEG, YT_DLP
 from utils import get_output_dir, sanitize_filename, get_vod_title
 import speech
+import youtube_captions
 # Aliased: create_clips takes a boolean parameter named `subtitles`, which would
 # shadow the module inside the function body and turn every call into
 # "'bool' object has no attribute ...". The alias keeps the public signature
@@ -26,6 +27,13 @@ SETUP_LEAD = 6         # lead-in before the chat reaction starts (chat reacts AF
                        # the punchline, so the setup sits just before the spike)
 DEFAULT_NOISE_DB = -30  # fallback silence threshold if loudness can't be measured
 MIN_SILENCE = 0.35     # min pause length (s) counted as a cut point
+
+# How far a sequential clip may run past max_duration when dynamic_duration is
+# on, to land on the end of the sentence instead of cutting mid-word. Matches
+# speech.snap_to_phrases' own max_extend, so ASR/caption-based boundaries never
+# get clamped away right after being computed; the same cap also bounds the
+# silence-fallback path (nearest detected silence, otherwise unbounded).
+DYNAMIC_DURATION_MAX_EXTEND = 8.0
 
 # The horizontal and vertical outputs are two independent ffmpeg passes, both
 # reading straight from the same buffer — neither depends on the other, so they
@@ -103,9 +111,10 @@ def _normalize_moment(item):
             'clip_start': item.get('clip_start'),
             'clip_end': item.get('clip_end'),
             'mode': item.get('mode', 'highlights'),
-            'part_number': item.get('part_number', None)
+            'part_number': item.get('part_number', None),
+            'chapter_title': item.get('chapter_title', None),
         }
-    return {'label': item, 'event_sec': float(parse_time(item)), 'clip_start': None, 'clip_end': None, 'mode': 'highlights', 'part_number': None}
+    return {'label': item, 'event_sec': float(parse_time(item)), 'clip_start': None, 'clip_end': None, 'mode': 'highlights', 'part_number': None, 'chapter_title': None}
 
 
 def _safe_sub_name(sub_path, tag=""):
@@ -380,12 +389,27 @@ def _buffer_window(event_sec, target_start_abs, target_end_abs, max_duration):
     return buffer_start_sec, buffer_end_sec
 
 
-def _download_cmd(url, buffer_file, buffer_start_sec, buffer_end_sec):
+def _download_cmd(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution="1080p"):
+    max_h = 1080
+    if resolution == "720p":
+        max_h = 720
+    elif resolution == "480p":
+        max_h = 480
+
+    fmt = (
+        f"bestvideo[height<={max_h}][ext=mp4]+bestaudio[ext=m4a]/"
+        f"bestvideo[height<={max_h}]+bestaudio/"
+        f"best[height<={max_h}][ext=mp4]/"
+        f"best[height<={max_h}]/best"
+    )
+
     return [
         YT_DLP,
+        "--no-playlist",
         "--ffmpeg-location", FFMPEG,
         "--download-sections", f"*{format_time_int(buffer_start_sec)}-{format_time_int(buffer_end_sec)}",
-        "-f", "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+        "-f", fmt,
+        "--merge-output-format", "mp4",
         "--concurrent-fragments", "4",
         "--buffer-size", "16M",
         "--retries", "3",
@@ -396,14 +420,14 @@ def _download_cmd(url, buffer_file, buffer_start_sec, buffer_end_sec):
     ]
 
 
-def _run_download(url, buffer_file, buffer_start_sec, buffer_end_sec):
+def _run_download(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution="1080p"):
     """Скачивает один буфер: Popen + wait, поднимает исключение при ошибке.
 
     Вынесено из create_clips, чтобы им можно было пользоваться и синхронно
     (текущий клип), и из фонового потока (prefetch следующего клипа, см.
     PREFETCH_NEXT_BUFFER) — оба пути должны вести себя идентично.
     """
-    cmd_dl = _download_cmd(url, buffer_file, buffer_start_sec, buffer_end_sec)
+    cmd_dl = _download_cmd(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution=resolution)
     proc_dl = subprocess.Popen(cmd_dl)
     progress.set_active_process(proc_dl)
     try:
@@ -434,7 +458,8 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                  use_asr=True, asr_model="small", language=None,
                  subtitles=True, burn_subs=False, auto_title=True,
                  vertical_mode="off", subtitle_style=None,
-                 audio_filter="clean+denoise", resolution="1080p"):
+                 audio_filter="clean+denoise", resolution="1080p",
+                 dynamic_duration=False):
     yt_dlp = YT_DLP
     if not os.path.exists(yt_dlp):
         print(f"yt-dlp.exe not found at {yt_dlp}")
@@ -443,8 +468,20 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
     if output_dir is None:
         output_dir = get_output_dir(url)
 
-    asr_on = use_asr and speech.is_available()
-    if use_asr and not asr_on:
+    # Sequential clips are chronological pieces of ONE video, so its own
+    # YouTube captions (one request, whole video) cover every clip's
+    # boundary-snapping need at once — cheaper and just as accurate as
+    # running faster-whisper on each clip's buffer separately, which is what
+    # would otherwise happen per clip below. Only sequential moments carry
+    # this mode (see get_sequential_moments), and that mode only exists for
+    # YouTube URLs (see pipeline.py), so no platform check is needed here.
+    youtube_segments = None
+    if timestamps and _normalize_moment(timestamps[0]).get('mode') == 'sequential':
+        captions, _ = youtube_captions.fetch_captions(url, language)
+        youtube_segments = captions or None
+
+    asr_on = use_asr and speech.is_available() and youtube_segments is None
+    if use_asr and not asr_on and youtube_segments is None:
         print("Note: faster-whisper not installed -> silence-based boundaries, "
               "no subtitles, no auto-titles.\n"
               "      Install with:  py -m pip install faster-whisper")
@@ -499,7 +536,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                 else:
                     print(f"Downloading buffer {format_time_int(buffer_start_sec)} "
                           f"to {format_time_int(buffer_end_sec)}...")
-                    _run_download(url, buffer_file, buffer_start_sec, buffer_end_sec)
+                    _run_download(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution=resolution)
                 pending_download = None
 
                 progress.check_cancelled()
@@ -522,7 +559,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                         print(f"Prefetching next buffer {format_time_int(next_buf_start)}-"
                               f"{format_time_int(next_buf_end)} in the background...")
                         future = prefetch_pool.submit(
-                            _run_download, url, next_buffer_file, next_buf_start, next_buf_end)
+                            _run_download, url, next_buffer_file, next_buf_start, next_buf_end, resolution)
                         pending_download = {'i': next_i, 'future': future,
                                             'buffer_file': next_buffer_file}
 
@@ -549,11 +586,17 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                 source = "chat span"
 
                 # --- Level 3: snap to phrase boundaries so we never cut mid-sentence ---
-                segments, detected_lang = (
-                    speech.get_speech_segments(buffer_file, asr_model, effective_language,
-                                               speech.build_audio_filter(audio_filter))
-                    if asr_on else ([], None)
-                )
+                from_captions = youtube_segments is not None
+                if from_captions:
+                    segments = youtube_captions.slice_to_window(
+                        youtube_segments, buffer_start_sec, buffer_end_sec)
+                    detected_lang = None
+                else:
+                    segments, detected_lang = (
+                        speech.get_speech_segments(buffer_file, asr_model, effective_language,
+                                                   speech.build_audio_filter(audio_filter))
+                        if asr_on else ([], None)
+                    )
                 was_unset = effective_language is None
                 effective_language = _adopt_detected_language(effective_language, detected_lang)
                 if was_unset and effective_language:
@@ -564,7 +607,8 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                         _, clip_end = speech.snap_to_phrases(segments, target_start, target_end)
                     else:
                         clip_start, clip_end = speech.snap_to_phrases(segments, target_start, target_end)
-                    source = f"chat span + ASR ({len(segments)} phrases)"
+                    source = (f"chat span + YouTube captions ({len(segments)} cues)" if from_captions
+                             else f"chat span + ASR ({len(segments)} phrases)")
                 else:
                     # Fallback: nearest natural pauses around the target window.
                     if mode != 'sequential':
@@ -587,7 +631,18 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                 # Guard rails: cap length, and avoid absurdly short clips.
                 if clip_end - clip_start > max_duration:
                     if mode == 'sequential':
-                        clip_end = clip_start + max_duration
+                        if dynamic_duration:
+                            # snap_to_phrases already stopped at the end of the
+                            # sentence (or the silence-fallback below found the
+                            # nearest pause) — clamping straight back to
+                            # max_duration here would throw that away and cut
+                            # mid-phrase anyway, defeating the whole point of
+                            # having found the boundary in the first place.
+                            # Still capped, so a stray far-off silence can't
+                            # blow a clip up unboundedly.
+                            clip_end = min(clip_end, clip_start + max_duration + DYNAMIC_DURATION_MAX_EXTEND)
+                        else:
+                            clip_end = clip_start + max_duration
                     else:
                         # Долгий всплеск чата растягивает окно на минуту и больше.
                         # Раньше хвост просто отрубался по max_duration, а событие часто
@@ -617,9 +672,13 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                                               vod_title=get_vod_title(url),
                                               used_titles=session_titles,
                                               llm_available=llm_available)
+                    if not title and m.get('chapter_title'):
+                        title = m['chapter_title']
                     if title:
                         session_titles.append(title)
                         print(f"Auto title: {title}")
+                elif m.get('chapter_title'):
+                    title = m['chapter_title']
 
                 safe_title = sanitize_filename(title)[:100].rstrip(" .") if title else ""
                 if safe_title:

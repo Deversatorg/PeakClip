@@ -99,7 +99,7 @@ events = []  # [(метка, момент времени)]
 download_calls = []  # [(buffer_file, start, end)] в порядке вызова
 
 
-def fake_run_download(url, buffer_file, buffer_start_sec, buffer_end_sec):
+def fake_run_download(url, buffer_file, buffer_start_sec, buffer_end_sec, *args, **kwargs):
     events.append((f"download-start:{os.path.basename(buffer_file)}", time.monotonic()))
     download_calls.append((os.path.basename(buffer_file), buffer_start_sec, buffer_end_sec))
     # "Скачивание" мгновенное — весь вес в processing-задержке ниже.

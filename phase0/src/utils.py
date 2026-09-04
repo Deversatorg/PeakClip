@@ -3,14 +3,32 @@ import json
 import os
 import re
 import subprocess
+import time
+from datetime import datetime
 
 from config import YT_DLP, OUTPUT_DIR, BASE_DIR
 
 
 def extract_vod_id(url):
-    """Pull the numeric VOD id out of a Twitch URL."""
-    match = re.search(r'videos/(\d+)', url)
-    return match.group(1) if match else "unknown"
+    """Pull the unique VOD/video id out of a Twitch or YouTube URL."""
+    # Twitch VOD: videos/123456789
+    match_tw = re.search(r'videos/(\d+)', url)
+    if match_tw:
+        return match_tw.group(1)
+
+    # YouTube: watch?v=..., youtu.be/..., shorts/..., embed/..., live/...
+    patterns = [
+        r'(?:v=|/v/|youtu\.be/|/embed/|/shorts/|/live/)([a-zA-Z0-9_-]{11})',
+        r'[?&]v=([a-zA-Z0-9_-]+)',
+    ]
+    for pattern in patterns:
+        match_yt = re.search(pattern, url)
+        if match_yt:
+            return match_yt.group(1)
+
+    # Generic fallback: sanitized slug
+    clean = re.sub(r'[^a-zA-Z0-9_-]', '', url.split('://')[-1])
+    return clean[:24] if clean else "unknown"
 
 
 def sanitize_filename(name):
@@ -56,7 +74,7 @@ def get_vod_info(url):
     title, duration = "", None
     try:
         proc = subprocess.run(
-            [YT_DLP, "--print", "%(title)s\t%(duration)s", "--skip-download",
+            [YT_DLP, "--no-playlist", "--print", "%(title)s\t%(duration)s", "--skip-download",
              "--no-warnings", url],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
         )
@@ -101,6 +119,12 @@ def get_output_dir(url):
 
 _LOCK_FILENAME = ".peakclip.lock"
 
+# Замок старше этого срока считается брошенным, кто бы ни занимал его PID.
+# Самый долгий реальный прогон — минуты: скачивание отрезков плюс перекодировка.
+# Сутки нужны только чтобы не срезать какой-нибудь экзотический случай, а не
+# потому что прогон может столько идти.
+_LOCK_MAX_AGE_HOURS = 24
+
 
 def _pid_is_running(pid):
     """Best-effort liveness check, on both Windows and Linux (Docker)."""
@@ -124,6 +148,70 @@ def _pid_is_running(pid):
         return False  # can't tell -> don't block the user forever over it
 
 
+def process_identity(pid):
+    """Отпечаток конкретного запуска процесса, или None, если он не выполняется.
+
+    Одного PID для опознания мало, и это не теория. В контейнере нумерация
+    начинается с единицы, и после перезапуска номера раздаются заново: замок,
+    написанный процессом с PID 25 неделю назад, читался как живой ровно в тот
+    момент, когда PID 25 занимал любой другой процесс. На реальном прогоне так
+    и вышло — номер достался вспомогательному процессу multiprocessing, и папка
+    VOD оказалась заблокирована навсегда.
+
+    Лечится парой «PID + время старта»: это стандартный способ опознать именно
+    тот запуск, а не того, кому потом достался его номер.
+    """
+    if pid is None:
+        return None
+    if os.name != "nt":
+        try:
+            with open(f"/proc/{pid}/stat", "rb") as f:
+                stat = f.read().decode("utf-8", "replace")
+        except OSError:
+            return None
+        # Второе поле — имя команды в скобках, и в нём бывают и пробелы, и сами
+        # скобки. Поэтому режем по ПОСЛЕДНЕЙ скобке, а не по первому пробелу.
+        tail = stat.rpartition(")")[2].split()
+        if len(tail) < 20:
+            return None
+        return f"linux:{tail[19]}"          # starttime, тики от загрузки машины
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             f"(Get-Process -Id {pid} -ErrorAction SilentlyContinue).StartTime.Ticks"],
+            capture_output=True, text=True, timeout=10,
+        )
+        ticks = result.stdout.strip()
+        return f"win:{ticks}" if ticks else None
+    except Exception:
+        return None
+
+
+def _read_lock(lock_path):
+    """(pid, identity, возраст в часах) из файла замка. Понимает старый формат.
+
+    Старый формат — голое число. Опознать по нему запуск нельзя, поэтому такие
+    замки держатся только проверкой на жизнь и сроком годности.
+    """
+    try:
+        with open(lock_path, encoding="utf-8") as f:
+            raw = f.read().strip()
+    except OSError:
+        return None, None, 0.0
+    try:
+        age_hours = max(0.0, (time.time() - os.path.getmtime(lock_path)) / 3600.0)
+    except OSError:
+        age_hours = 0.0
+    try:
+        data = json.loads(raw)
+        return int(data.get("pid", 0)) or None, data.get("identity"), age_hours
+    except (ValueError, AttributeError):
+        try:
+            return int(raw), None, age_hours
+        except ValueError:
+            return None, None, age_hours
+
+
 def acquire_run_lock(output_dir):
     """Stop two runs from writing into the same VOD folder at once.
 
@@ -134,19 +222,36 @@ def acquire_run_lock(output_dir):
     """
     lock_path = os.path.join(output_dir, _LOCK_FILENAME)
     if os.path.exists(lock_path):
-        try:
-            with open(lock_path) as f:
-                old_pid = int(f.read().strip())
-        except (ValueError, OSError):
-            old_pid = None
-        if old_pid and _pid_is_running(old_pid):
+        old_pid, old_identity, age_hours = _read_lock(lock_path)
+        holder_identity = process_identity(old_pid) if old_pid else None
+
+        # Свой же брошенный замок забираем молча. Веб-сервер живёт долго и
+        # обслуживает прогоны один за другим: если прошлый упал, не сняв замок,
+        # отпечаток совпадёт с текущим процессом, и без этой ветки сервер
+        # отказался бы повторить тот же VOD до собственного перезапуска.
+        if old_pid == os.getpid():
+            old_pid, old_identity = None, None
+
+        if old_identity:
+            # Новый формат: чужой запуск держит папку, только если по этому PID
+            # выполняется ТОТ ЖЕ процесс, а не тот, кому потом достался номер.
+            held = holder_identity is not None and holder_identity == old_identity
+        else:
+            held = bool(old_pid) and _pid_is_running(old_pid) \
+                and age_hours < _LOCK_MAX_AGE_HOURS
+
+        if held:
             raise RuntimeError(
-                f"Another Peakclip run (PID {old_pid}) is already processing this VOD:\n"
+                f"Эту папку VOD уже занял другой прогон (PID {old_pid}):\n"
                 f"  {output_dir}\n"
-                f"Close that window first, or wait for it to finish, before starting a new one."
+                f"Дождитесь его окончания. Если прогон точно не идёт, удалите "
+                f"файл {_LOCK_FILENAME} из этой папки."
             )
-    with open(lock_path, "w") as f:
-        f.write(str(os.getpid()))
+
+    with open(lock_path, "w", encoding="utf-8") as f:
+        json.dump({"pid": os.getpid(),
+                   "identity": process_identity(os.getpid()),
+                   "started": datetime.now().isoformat(timespec="seconds")}, f)
     return lock_path
 
 
