@@ -102,8 +102,10 @@ def _normalize_moment(item):
             'event_sec': float(event_sec),
             'clip_start': item.get('clip_start'),
             'clip_end': item.get('clip_end'),
+            'mode': item.get('mode', 'highlights'),
+            'part_number': item.get('part_number', None)
         }
-    return {'label': item, 'event_sec': float(parse_time(item)), 'clip_start': None, 'clip_end': None}
+    return {'label': item, 'event_sec': float(parse_time(item)), 'clip_start': None, 'clip_end': None, 'mode': 'highlights', 'part_number': None}
 
 
 def _safe_sub_name(sub_path, tag=""):
@@ -167,6 +169,34 @@ def _cleanup_burn_assets(paths):
                 pass
 
 
+# Разрешение — это потолок, а не рамка, в которую всё вгоняется.
+# «1080p» значит «не больше 1920x1080», а не «ровно 1920x1080»: подписи на
+# карточках так и обещают («исходное качество», «лёгкий файл»).
+#
+# Прежний scale=1920:1080 менял пропорции, потому что scale=w:h их не
+# сохраняет. Измерено на синтетических кадрах: 4:3 1440x1080 растягивался до
+# 1920x1080 (в 1.33 раза вширь), ultrawide 2560x1080 сплющивался туда же, а
+# 720p-VOD апскейлился до 1080p — файл тяжелее, деталей не прибавилось.
+# Заодно это ломало субтитры: .ass для горизонтального прожига верстается по
+# геометрии буфера, и на 4:3 текст растягивался вместе с картинкой.
+RESOLUTION_BOX = {"1080p": (1920, 1080), "720p": (1280, 720), "480p": (854, 480)}
+
+
+def scale_filter(resolution):
+    """Фильтр «вписать в рамку, не растягивая и не увеличивая», или None.
+
+    Кавычки вокруг min(...) обязательны: внутри выражения есть запятая, без
+    них парсер ffmpeg примет её за конец фильтра. force_divisible_by=2 держит
+    стороны чётными — libx264 с yuv420p отвергает нечётные.
+    """
+    box = RESOLUTION_BOX.get(resolution)
+    if not box:
+        return None
+    w, h = box
+    return (f"scale=w='min({w},iw)':h='min({h},ih)'"
+            f":force_original_aspect_ratio=decrease:force_divisible_by=2")
+
+
 def _build_trim_cmd(buffer_file, output_file, clip_start, clip_end, re_encode, resolution="1080p"):
     """The plain trim (no subtitles): buffer -> clip. Used as-is when no burn
     is requested, and as the safe fallback when a combined trim+burn pass
@@ -179,10 +209,9 @@ def _build_trim_cmd(buffer_file, output_file, clip_start, clip_end, re_encode, r
             "-i", buffer_file,
             "-ss", f"{clip_start:.3f}", "-to", f"{clip_end:.3f}",
         ]
-        res_map = {"1080p": "1920:1080", "720p": "1280:720", "480p": "854:480"}
-        scale = res_map.get(resolution)
+        scale = scale_filter(resolution)
         if scale:
-            cmd.extend(["-vf", f"scale={scale}"])
+            cmd.extend(["-vf", scale])
         cmd.extend([
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
             "-c:a", "aac", "-b:a", "160k",
@@ -213,11 +242,11 @@ def build_cut_and_burn_cmd(in_name, out_name, clip_start, clip_end, filter_expr,
     re-encoding, so the cut itself stays frame-accurate (verified: frame 0 of
     the clip is the buffer's frame at clip_start).
     """
-    res_map = {"1080p": "1920:1080", "720p": "1280:720", "480p": "854:480"}
-    scale = res_map.get(resolution)
+    scale = scale_filter(resolution)
     if scale:
-        filter_expr += f",scale={scale}"
-        
+        filter_expr += f",{scale}"
+
+    
     return [
         FFMPEG, "-y",
         "-ss", f"{clip_start:.3f}",
@@ -318,6 +347,89 @@ def _adopt_detected_language(effective_language, detected_lang):
     return detected_lang if effective_language is None and detected_lang else effective_language
 
 
+def _target_window(m, event_sec, mode, max_duration, last_snapped_end_abs):
+    """Куда целится клип до уточнения по ASR/тишине: (target_start_abs, target_end_abs).
+
+    Для `sequential` результат зависит от границы ПРЕДЫДУЩЕГО клипа
+    (`last_snapped_end_abs`), которая известна только после его обработки —
+    эту ветку нельзя вызвать заранее, до того как предыдущий клип обработан.
+    Для остальных режимов результат зависит только от `m` (event_sec,
+    clip_start, clip_end уже лежат в timestamps), поэтому его можно посчитать
+    заранее — на этом и держится prefetch следующего буфера в create_clips.
+
+    Мутирует `m['clip_start']`/`m['clip_end']` в sequential-ветке, как и
+    раньше; вызывать с `last_snapped_end_abs=None` для прогноза следующего
+    клипа поэтому нельзя — только для реальной, текущей итерации.
+    """
+    if mode == 'sequential':
+        if last_snapped_end_abs is not None:
+            dur = m['clip_end'] - m['clip_start'] if m['clip_start'] is not None else max_duration
+            m['clip_start'] = last_snapped_end_abs
+            m['clip_end'] = last_snapped_end_abs + dur
+        return m['clip_start'], m['clip_end']
+    if m['clip_start'] is not None and m['clip_end'] is not None:
+        # Lead-in so the setup that caused the reaction is inside the clip.
+        return max(0, m['clip_start'] - SETUP_LEAD), m['clip_end']
+    return event_sec - 12, event_sec + 20
+
+
+def _buffer_window(event_sec, target_start_abs, target_end_abs, max_duration):
+    """Диапазон, который нужно скачать: шире целевого окна с запасом."""
+    buffer_start_sec = max(0, min(event_sec - PRE_ROLL, target_start_abs - 10))
+    buffer_end_sec = max(event_sec + max_duration + POST_ROLL, target_end_abs + POST_ROLL)
+    return buffer_start_sec, buffer_end_sec
+
+
+def _download_cmd(url, buffer_file, buffer_start_sec, buffer_end_sec):
+    return [
+        YT_DLP,
+        "--ffmpeg-location", FFMPEG,
+        "--download-sections", f"*{format_time_int(buffer_start_sec)}-{format_time_int(buffer_end_sec)}",
+        "-f", "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+        "--concurrent-fragments", "4",
+        "--buffer-size", "16M",
+        "--retries", "3",
+        "--fragment-retries", "5",
+        "--no-warnings",
+        "-o", buffer_file,
+        url
+    ]
+
+
+def _run_download(url, buffer_file, buffer_start_sec, buffer_end_sec):
+    """Скачивает один буфер: Popen + wait, поднимает исключение при ошибке.
+
+    Вынесено из create_clips, чтобы им можно было пользоваться и синхронно
+    (текущий клип), и из фонового потока (prefetch следующего клипа, см.
+    PREFETCH_NEXT_BUFFER) — оба пути должны вести себя идентично.
+    """
+    cmd_dl = _download_cmd(url, buffer_file, buffer_start_sec, buffer_end_sec)
+    proc_dl = subprocess.Popen(cmd_dl)
+    progress.set_active_process(proc_dl)
+    try:
+        ret_dl = proc_dl.wait()
+        if ret_dl != 0:
+            if progress.is_cancelled():
+                raise InterruptedError("Cancelled by user")
+            raise subprocess.CalledProcessError(ret_dl, cmd_dl)
+    finally:
+        progress.set_active_process(None)
+
+
+# Пока текущий клип уже скачан и обрабатывается (ASR — CPU, кодирование —
+# CPU), скачивание СЛЕДУЮЩЕГО буфера (yt-dlp — сеть, ждёт I/O) может идти
+# параллельно: эти два этапа не конкурируют за один и тот же ресурс. Именно
+# поэтому конвейеризация загрузки — самая безопасная параллельность в этом
+# файле: в отличие от PARALLEL_ENCODE_PASSES (два libx264 на одних и тех же
+# ядрах дали всего 3%), здесь overlap реальный.
+#
+# Работает только для клипов НЕ в режиме sequential: там граница следующего
+# клипа (`last_snapped_end_abs`) известна лишь после того, как этот, текущий,
+# уже обработан — предсказать её заранее нельзя, поэтому для sequential
+# сохраняется прежняя последовательная загрузка.
+PREFETCH_NEXT_BUFFER = True
+
+
 def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=True,
                  use_asr=True, asr_model="small", language=None,
                  subtitles=True, burn_subs=False, auto_title=True,
@@ -349,305 +461,333 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
     # 10-clip run). See speech.check_llm_backend / title_engine.check_llm_backend.
     llm_available = speech.check_llm_backend() if (auto_title and asr_on) else False
 
-    for i, moment in enumerate(timestamps):
-        progress.check_cancelled()
-        m = _normalize_moment(moment)
-        t = m['label']
-        event_sec = m['event_sec']
+    last_snapped_end_abs = None
 
-        # --- Level 2: target window = the measured chat reaction span ---
-        if m['clip_start'] is not None and m['clip_end'] is not None:
-            # Lead-in so the setup that caused the reaction is inside the clip.
-            target_start_abs = max(0, m['clip_start'] - SETUP_LEAD)
-            target_end_abs = m['clip_end']
-        else:
-            target_start_abs = event_sec - 12
-            target_end_abs = event_sec + 20
+    # Буфер следующего клипа, уже скачивающийся в фоне (см. PREFETCH_NEXT_BUFFER):
+    # {'i': индекс, 'future': Future, 'buffer_file': путь}, либо None, если для
+    # следующего клипа prefetch не запускался (sequential, последний клип, или
+    # сам prefetch выключен).
+    pending_download = None
 
-        # Buffer must cover the whole target window plus room to extend outward.
-        buffer_start_sec = max(0, min(event_sec - PRE_ROLL, target_start_abs - 10))
-        buffer_end_sec = max(event_sec + max_duration + POST_ROLL, target_end_abs + POST_ROLL)
-
-        start_str = format_time_int(buffer_start_sec)
-        end_str = format_time_int(buffer_end_sec)
-
-        buffer_file = os.path.join(output_dir, f"buffer_{i+1}_{t.replace(':', '-')}.mp4")
-        base_name = f"clip_{i+1}_{t.replace(':', '-')}"  # title may be appended later
-
-        progress.set_cutting(i + 1, len(timestamps), t, "скачиваю фрагмент")
-        print(f"\n--- Processing Clip {i+1} for event at {t} ---")
-        print(f"Downloading buffer {start_str} to {end_str}...")
-
-        cmd_dl = [
-            yt_dlp,
-            "--ffmpeg-location", FFMPEG,
-            "--download-sections", f"*{start_str}-{end_str}",
-            "-f", "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
-            "--concurrent-fragments", "4",
-            "--buffer-size", "16M",
-            "--retries", "3",
-            "--fragment-retries", "5",
-            "--no-warnings",
-            "-o", buffer_file,
-            url
-        ]
-
-        try:
-            proc_dl = subprocess.Popen(cmd_dl)
-            progress.set_active_process(proc_dl)
-            try:
-                ret_dl = proc_dl.wait()
-                if ret_dl != 0:
-                    if progress.is_cancelled():
-                        raise InterruptedError("Cancelled by user")
-                    raise subprocess.CalledProcessError(ret_dl, cmd_dl)
-            finally:
-                progress.set_active_process(None)
-
+    with ThreadPoolExecutor(max_workers=1) as prefetch_pool:
+        for i, moment in enumerate(timestamps):
             progress.check_cancelled()
-            progress.set_cut_step("ищу границы")
-            # Adaptive silence threshold based on this clip's own loudness.
-            mean_vol = get_mean_volume(buffer_file)
-            if mean_vol is not None:
-                noise_db = max(-45.0, min(-20.0, mean_vol - 6.0))
-            else:
-                noise_db = DEFAULT_NOISE_DB
-            print(f"Mean volume: {mean_vol} dB -> silence threshold {noise_db:.0f} dB")
+            m = _normalize_moment(moment)
+            t = m['label']
+            event_sec = m['event_sec']
+            mode = m.get('mode', 'highlights')
 
-            silences = get_silences(buffer_file, noise_db=noise_db)
-            print(f"Found {len(silences)} silences: {[round(s, 2) for s in silences]}")
+            # --- Level 2: target window = the measured chat reaction span ---
+            target_start_abs, target_end_abs = _target_window(
+                m, event_sec, mode, max_duration, last_snapped_end_abs)
 
-            # Everything below is buffer-relative.
-            relative_event = event_sec - buffer_start_sec
-            target_start = max(0, target_start_abs - buffer_start_sec)
-            target_end = target_end_abs - buffer_start_sec
-            print(f"Chat-reaction target: {target_start:.1f}s -> {target_end:.1f}s "
-                  f"(event at {relative_event:.1f}s)")
+            # Buffer must cover the whole target window plus room to extend outward.
+            buffer_start_sec, buffer_end_sec = _buffer_window(
+                event_sec, target_start_abs, target_end_abs, max_duration)
 
-            clip_start, clip_end = target_start, target_end
-            source = "chat span"
+            buffer_file = os.path.join(output_dir, f"buffer_{i+1}_{t.replace(':', '-')}.mp4")
+            base_name = f"clip_{i+1}_{t.replace(':', '-')}"  # title may be appended later
 
-            # --- Level 3: snap to phrase boundaries so we never cut mid-sentence ---
-            segments, detected_lang = (
-                speech.get_speech_segments(buffer_file, asr_model, effective_language,
-                                           speech.build_audio_filter(audio_filter))
-                if asr_on else ([], None)
-            )
-            was_unset = effective_language is None
-            effective_language = _adopt_detected_language(effective_language, detected_lang)
-            if was_unset and effective_language:
-                print(f"ASR detected language '{effective_language}' — "
-                      f"reusing it for the rest of this run.")
-            if segments:
-                clip_start, clip_end = speech.snap_to_phrases(segments, target_start, target_end)
-                source = f"chat span + ASR ({len(segments)} phrases)"
-            else:
-                # Fallback: nearest natural pauses around the target window.
-                before = [s for s in silences if s <= target_start]
-                if before:
-                    clip_start = before[-1]
-                after = [s for s in silences if s >= target_end]
-                if after:
-                    clip_end = after[0]
-                if silences:
-                    source = "chat span + silence"
+            progress.set_cutting(i + 1, len(timestamps), t, "скачиваю фрагмент")
+            print(f"\n--- Processing Clip {i+1} for event at {t} ---")
 
-            print(f"Boundaries from: {source}")
+            try:
+                if pending_download is not None and pending_download['i'] == i:
+                    print(f"Using buffer prefetched while the previous clip was processing "
+                          f"-> {os.path.basename(pending_download['buffer_file'])}")
+                    pending_download['future'].result()
+                else:
+                    print(f"Downloading buffer {format_time_int(buffer_start_sec)} "
+                          f"to {format_time_int(buffer_end_sec)}...")
+                    _run_download(url, buffer_file, buffer_start_sec, buffer_end_sec)
+                pending_download = None
 
-            # Breathing room so word onsets/tails aren't clipped.
-            clip_start = max(0, clip_start - PADDING)
-            clip_end = clip_end + PADDING
+                progress.check_cancelled()
 
-            # Guard rails: cap length, and avoid absurdly short clips.
-            if clip_end - clip_start > max_duration:
-                # Долгий всплеск чата растягивает окно на минуту и больше.
-                # Раньше хвост просто отрубался по max_duration, а событие часто
-                # лежит во второй половине окна — клип уезжал в раскачку, сам
-                # момент и вся речь вокруг него в кадр не попадали (у клипа с
-                # окном 10-91 с и событием на 61 с оставалось 10-45 с, то есть
-                # без события вовсе). Держим событие в кадре с небольшой
-                # раскачкой перед ним.
-                lead = min(SETUP_LEAD, max_duration / 3.0)
-                latest_start = clip_end - max_duration
-                clip_start = min(max(relative_event - lead, clip_start), latest_start)
-                clip_end = clip_start + max_duration
-            if clip_end - clip_start < 5:
-                clip_end = clip_start + min(15, max_duration)
+                # Пока этот клип проходит через ASR и кодирование (CPU-bound),
+                # скачивание следующего буфера (сеть, I/O-bound) может идти
+                # параллельно — см. комментарий у PREFETCH_NEXT_BUFFER. Только
+                # для не-sequential: там граница следующего клипа неизвестна,
+                # пока этот не обработан до конца.
+                next_i = i + 1
+                if PREFETCH_NEXT_BUFFER and next_i < len(timestamps):
+                    next_m = _normalize_moment(timestamps[next_i])
+                    if next_m.get('mode', 'highlights') != 'sequential':
+                        next_target_start, next_target_end = _target_window(
+                            next_m, next_m['event_sec'], next_m['mode'], max_duration, None)
+                        next_buf_start, next_buf_end = _buffer_window(
+                            next_m['event_sec'], next_target_start, next_target_end, max_duration)
+                        next_buffer_file = os.path.join(
+                            output_dir, f"buffer_{next_i+1}_{next_m['label'].replace(':', '-')}.mp4")
+                        print(f"Prefetching next buffer {format_time_int(next_buf_start)}-"
+                              f"{format_time_int(next_buf_end)} in the background...")
+                        future = prefetch_pool.submit(
+                            _run_download, url, next_buffer_file, next_buf_start, next_buf_end)
+                        pending_download = {'i': next_i, 'future': future,
+                                            'buffer_file': next_buffer_file}
 
-            # --- D3: title from contextual engine (chat + ASR transcript) ---
-            title = None
-            if auto_title:
-                punchline = min(max(target_start + SETUP_LEAD, clip_start), clip_end)
-                chat_msgs = m.get("chat_messages") if isinstance(m, dict) else None
-                clip_segments = [s for s in (segments or []) if s.get("end", 0) >= clip_start and s.get("start", 0) <= clip_end]
-                title = speech.pick_title(clip_segments or segments, punchline,
-                                          chat_messages=chat_msgs,
-                                          vod_title=get_vod_title(url),
-                                          used_titles=session_titles,
-                                          llm_available=llm_available)
-                if title:
-                    session_titles.append(title)
-                    print(f"Auto title: {title}")
+                progress.set_cut_step("ищу границы")
+                # Adaptive silence threshold based on this clip's own loudness.
+                mean_vol = get_mean_volume(buffer_file)
+                if mean_vol is not None:
+                    noise_db = max(-45.0, min(-20.0, mean_vol - 6.0))
+                else:
+                    noise_db = DEFAULT_NOISE_DB
+                print(f"Mean volume: {mean_vol} dB -> silence threshold {noise_db:.0f} dB")
 
-            safe_title = sanitize_filename(title)[:50].rstrip(" .") if title else ""
-            if safe_title:
-                base_name = f"{base_name}_{safe_title}"
-            output_file = os.path.join(output_dir, f"{base_name}.mp4")
+                silences = get_silences(buffer_file, noise_db=noise_db)
+                print(f"Found {len(silences)} silences: {[round(s, 2) for s in silences]}")
 
-            # --- D1: subtitles and center title overlay for trimmed clip ---
-            sub_path = os.path.join(output_dir, f"{base_name}.ass")
-            sub_count = 0
-            if (subtitles and segments) or title:
-                sub_count = subs.write_ass(segments, clip_start, clip_end, sub_path,
-                                           style_id=subtitle_style, title_text=title)
-                if sub_count:
-                    print(f"Subtitles: {sub_count} lines -> {os.path.basename(sub_path)}")
+                # Everything below is buffer-relative.
+                relative_event = event_sec - buffer_start_sec
+                target_start = max(0, target_start_abs - buffer_start_sec)
+                target_end = target_end_abs - buffer_start_sec
+                print(f"Chat-reaction target: {target_start:.1f}s -> {target_end:.1f}s "
+                      f"(event at {relative_event:.1f}s)")
 
-            want_vertical = vertical_mode != "off"
-            # Burning needs a re-encode to begin with, so it only merges into
-            # the horizontal trim when one was happening anyway. In --copy
-            # mode the trim is a stream copy on purpose (that's the whole
-            # point of the flag); bolting a filter onto it would force the
-            # re-encode --copy exists to avoid, so burning is simply skipped
-            # there, same as before.
-            want_burn_h = bool(burn_subs and sub_count and re_encode)
-            # The vertical render always re-encodes (it has to, it's a filter
-            # graph), so its subtitle burn is independent of --copy.
-            want_burn_v = bool(burn_subs and sub_count and want_vertical)
+                clip_start, clip_end = target_start, target_end
+                source = "chat span"
 
-            if burn_subs and sub_count and not re_encode:
-                print("  --copy mode: skipping subtitle burn-in (needs a re-encode).")
-
-            # Both passes read dimensions off the buffer rather than a
-            # trimmed clip: the trim never scales, so the buffer's geometry
-            # IS the output geometry, and probing it once up front covers
-            # both the horizontal caption canvas and the vertical crop.
-            buf_geom = None
-            if want_burn_h or want_vertical:
-                try:
-                    buf_geom = vertical.probe_geometry(buffer_file)
-                except RuntimeError as e:
-                    print(f"  Could not read buffer geometry ({e}).")
-
-            # The .ass on disk is authored for the 1080x1920 vertical canvas;
-            # libass would scale it down onto the clip's real (usually 16:9)
-            # frame and the caption would land at roughly half its intended
-            # size. Re-lay the same words out for the clip's real geometry,
-            # just for the horizontal burn.
-            wide_sub_path, wide_tmp = sub_path, None
-            if want_burn_h and buf_geom and (buf_geom.src_w, buf_geom.src_h) != (subs.CANVAS_W, subs.CANVAS_H):
-                wide_tmp = os.path.join(output_dir, f"_wide_{base_name}.ass")
-                try:
-                    if subs.write_ass(segments, clip_start, clip_end, wide_tmp,
-                                      style_id=subtitle_style,
-                                      canvas=(buf_geom.src_w, buf_geom.src_h)):
-                        wide_sub_path = wide_tmp
-                except Exception as e:
-                    # Cosmetic step: falls back to the vertical-canvas .ass
-                    # instead of costing the whole run.
-                    print(f"  Could not size subtitles for this frame ({e}); "
-                          f"burning the vertical-canvas subtitles as-is.")
-                    wide_tmp = None
-
-            def _run_horizontal():
-                progress.set_cut_step("режу и кодирую")
-                print(f"Trimming: start={clip_start:.2f}s end={clip_end:.2f}s "
-                      f"duration={clip_end - clip_start:.2f}s "
-                      f"({'re-encode' if re_encode else 'copy'})")
-                burned = False
-                if want_burn_h:
-                    print("Trimming + burning subtitles into the clip (single pass)...")
-                    burned = _cut_and_burn_horizontal(
-                        buffer_file, output_file, clip_start, clip_end,
-                        wide_sub_path, output_dir, subtitle_style, resolution=resolution)
-                    if burned:
-                        print("  Subtitles burned in.")
+                # --- Level 3: snap to phrase boundaries so we never cut mid-sentence ---
+                segments, detected_lang = (
+                    speech.get_speech_segments(buffer_file, asr_model, effective_language,
+                                               speech.build_audio_filter(audio_filter))
+                    if asr_on else ([], None)
+                )
+                was_unset = effective_language is None
+                effective_language = _adopt_detected_language(effective_language, detected_lang)
+                if was_unset and effective_language:
+                    print(f"ASR detected language '{effective_language}' — "
+                          f"reusing it for the rest of this run.")
+                if segments:
+                    if mode == 'sequential':
+                        _, clip_end = speech.snap_to_phrases(segments, target_start, target_end)
                     else:
-                        print("  Combined trim+burn failed; falling back to a plain trim.")
-                if not burned:
-                    subprocess.run(_build_trim_cmd(buffer_file, output_file, clip_start,
-                                                    clip_end, re_encode, resolution=resolution), check=True)
-                print(f"Clip successfully saved to {output_file}")
+                        clip_start, clip_end = speech.snap_to_phrases(segments, target_start, target_end)
+                    source = f"chat span + ASR ({len(segments)} phrases)"
+                else:
+                    # Fallback: nearest natural pauses around the target window.
+                    if mode != 'sequential':
+                        before = [s for s in silences if s <= target_start]
+                        if before:
+                            clip_start = before[-1]
+                    after = [s for s in silences if s >= target_end]
+                    if after:
+                        clip_end = after[0]
+                    if silences:
+                        source = "chat span + silence"
 
-            vertical_file, vertical_used, vertical_conf = "", "", 0.0
+                print(f"Boundaries from: {source}")
 
-            def _run_vertical():
-                nonlocal vertical_file, vertical_used, vertical_conf
-                progress.set_cut_step("собираю вертикаль")
-                print(f"Rendering vertical 9:16 version [{vertical_mode}]...")
-                sub_filter, cleanup = None, []
-                if want_burn_v:
+                # Breathing room so word onsets/tails aren't clipped.
+                if mode != 'sequential':
+                    clip_start = max(0, clip_start - PADDING)
+                    clip_end = clip_end + PADDING
+
+                # Guard rails: cap length, and avoid absurdly short clips.
+                if clip_end - clip_start > max_duration:
+                    if mode == 'sequential':
+                        clip_end = clip_start + max_duration
+                    else:
+                        # Долгий всплеск чата растягивает окно на минуту и больше.
+                        # Раньше хвост просто отрубался по max_duration, а событие часто
+                        # лежит во второй половине окна — клип уезжал в раскачку, сам
+                        # момент и вся речь вокруг него в кадр не попадали (у клипа с
+                        # окном 10-91 с и событием на 61 с оставалось 10-45 с, то есть
+                        # без события вовсе). Держим событие в кадре с небольшой
+                        # раскачкой перед ним.
+                        lead = min(SETUP_LEAD, max_duration / 3.0)
+                        latest_start = clip_end - max_duration
+                        clip_start = min(max(relative_event - lead, clip_start), latest_start)
+                        clip_end = clip_start + max_duration
+                if clip_end - clip_start < 5:
+                    clip_end = clip_start + min(15, max_duration)
+
+                # --- D3: title from contextual engine (chat + ASR transcript) ---
+                title = None
+                if m.get('mode') == 'sequential' and m.get('part_number'):
+                    vod_title = get_vod_title(url) or "Video"
+                    title = f"Часть {m['part_number']}. {vod_title}"
+                elif auto_title:
+                    punchline = min(max(target_start + SETUP_LEAD, clip_start), clip_end)
+                    chat_msgs = m.get("chat_messages") if isinstance(m, dict) else None
+                    clip_segments = [s for s in (segments or []) if s.get("end", 0) >= clip_start and s.get("start", 0) <= clip_end]
+                    title = speech.pick_title(clip_segments or segments, punchline,
+                                              chat_messages=chat_msgs,
+                                              vod_title=get_vod_title(url),
+                                              used_titles=session_titles,
+                                              llm_available=llm_available)
+                    if title:
+                        session_titles.append(title)
+                        print(f"Auto title: {title}")
+
+                safe_title = sanitize_filename(title)[:100].rstrip(" .") if title else ""
+                if safe_title:
+                    base_name = f"{base_name}_{safe_title}"
+                output_file = os.path.join(output_dir, f"{base_name}.mp4")
+
+                # --- D1: subtitles and center title overlay for trimmed clip ---
+                sub_path = os.path.join(output_dir, f"{base_name}.ass")
+                sub_count = 0
+                if (subtitles and segments) or title:
+                    sub_count = subs.write_ass(segments, clip_start, clip_end, sub_path,
+                                               style_id=subtitle_style, title_text=title)
+                    if sub_count:
+                        print(f"Subtitles: {sub_count} lines -> {os.path.basename(sub_path)}")
+
+                want_vertical = vertical_mode != "off"
+                # Burning needs a re-encode to begin with, so it only merges into
+                # the horizontal trim when one was happening anyway. In --copy
+                # mode the trim is a stream copy on purpose (that's the whole
+                # point of the flag); bolting a filter onto it would force the
+                # re-encode --copy exists to avoid, so burning is simply skipped
+                # there, same as before.
+                want_burn_h = bool(burn_subs and sub_count and re_encode)
+                # The vertical render always re-encodes (it has to, it's a filter
+                # graph), so its subtitle burn is independent of --copy.
+                want_burn_v = bool(burn_subs and sub_count and want_vertical)
+
+                if burn_subs and sub_count and not re_encode:
+                    print("  --copy mode: skipping subtitle burn-in (needs a re-encode).")
+
+                # Both passes read dimensions off the buffer rather than a
+                # trimmed clip: the trim never scales, so the buffer's geometry
+                # IS the output geometry, and probing it once up front covers
+                # both the horizontal caption canvas and the vertical crop.
+                buf_geom = None
+                if want_burn_h or want_vertical:
                     try:
-                        sub_filter, cleanup = _prepare_subtitle_burn(
-                            sub_path, output_dir, subtitle_style, "v")
-                    except OSError as e:
-                        print(f"  Could not stage subtitles for the vertical clip ({e}); "
-                              f"rendering it without captions.")
-                try:
-                    report = vertical.render_vertical_from_source(
-                        buffer_file, vertical.vertical_path(output_file),
-                        clip_start, clip_end, mode=vertical_mode,
-                        sub_filter=sub_filter, geometry=buf_geom, cwd=output_dir,
-                        resolution=resolution,
-                    )
-                    for note in report["fallback_from"]:
-                        print(f"  declined -> {note}")
-                    if report["out_path"]:
-                        vertical_file = os.path.basename(report["out_path"])
-                        vertical_used = report["mode_used"]
-                        vertical_conf = report["confidence"]
-                        subs_note = " + subtitles" if report["subs_burned"] else ""
-                        print(f"  Vertical [{vertical_used}]{subs_note} -> {vertical_file} "
-                              f"({report['analysis_seconds']}s)")
-                        if want_burn_v and not report["subs_burned"]:
-                            print("  Subtitle burn-in failed; vertical clip kept without captions.")
-                    else:
-                        print("  No vertical version produced; horizontal clip is unaffected.")
-                except RuntimeError as e:
-                    print(f"  Vertical rendering failed: {e}")
-                finally:
-                    _cleanup_burn_assets(cleanup)
+                        buf_geom = vertical.probe_geometry(buffer_file)
+                    except RuntimeError as e:
+                        print(f"  Could not read buffer geometry ({e}).")
 
-            # Deliberately two independent commands, both reading the buffer
-            # directly (never one derived from the other's output): burning
-            # subtitles into the horizontal clip first and then deriving the
-            # vertical crop/blur from it would bake the caption into the
-            # frame that is about to be cropped or blurred. Running them as
-            # two OS processes at once is what turns the merge into a wall
-            # clock win instead of just a smaller sum — see
-            # PARALLEL_ENCODE_PASSES for the toggle.
-            if want_vertical and PARALLEL_ENCODE_PASSES:
-                with ThreadPoolExecutor(max_workers=2) as pool:
-                    fh = pool.submit(_run_horizontal)
-                    fv = pool.submit(_run_vertical)
-                    fh.result()
-                    fv.result()
-            else:
-                _run_horizontal()
-                if want_vertical:
-                    _run_vertical()
+                # The .ass on disk is authored for the 1080x1920 vertical canvas;
+                # libass would scale it down onto the clip's real (usually 16:9)
+                # frame and the caption would land at roughly half its intended
+                # size. Re-lay the same words out for the clip's real geometry,
+                # just for the horizontal burn.
+                wide_sub_path, wide_tmp = sub_path, None
+                if want_burn_h and buf_geom and (buf_geom.src_w, buf_geom.src_h) != (subs.CANVAS_W, subs.CANVAS_H):
+                    wide_tmp = os.path.join(output_dir, f"_wide_{base_name}.ass")
+                    try:
+                        if subs.write_ass(segments, clip_start, clip_end, wide_tmp,
+                                          style_id=subtitle_style,
+                                          canvas=(buf_geom.src_w, buf_geom.src_h)):
+                            wide_sub_path = wide_tmp
+                    except Exception as e:
+                        # Cosmetic step: falls back to the vertical-canvas .ass
+                        # instead of costing the whole run.
+                        print(f"  Could not size subtitles for this frame ({e}); "
+                              f"burning the vertical-canvas subtitles as-is.")
+                        wide_tmp = None
 
-            if wide_tmp and os.path.exists(wide_tmp):
-                os.remove(wide_tmp)
+                def _run_horizontal():
+                    progress.set_cut_step("режу и кодирую")
+                    print(f"Trimming: start={clip_start:.2f}s end={clip_end:.2f}s "
+                          f"duration={clip_end - clip_start:.2f}s "
+                          f"({'re-encode' if re_encode else 'copy'})")
+                    burned = False
+                    if want_burn_h:
+                        print("Trimming + burning subtitles into the clip (single pass)...")
+                        burned = _cut_and_burn_horizontal(
+                            buffer_file, output_file, clip_start, clip_end,
+                            wide_sub_path, output_dir, subtitle_style, resolution=resolution)
+                        if burned:
+                            print("  Subtitles burned in.")
+                        else:
+                            print("  Combined trim+burn failed; falling back to a plain trim.")
+                    if not burned:
+                        subprocess.run(_build_trim_cmd(buffer_file, output_file, clip_start,
+                                                        clip_end, re_encode, resolution=resolution), check=True)
+                    print(f"Clip successfully saved to {output_file}")
 
-            clip_records.append({
-                'clip': os.path.basename(output_file),
-                'event_time': t,
-                'duration_s': round(clip_end - clip_start, 1),
-                'title': title or "",
-                'subtitle_lines': sub_count,
-                'boundary_source': source,
-                'vertical_file': vertical_file,
-                'vertical_mode': vertical_used,
-                'vertical_confidence': vertical_conf,
-                'subtitle_style': (subtitle_style or subs.DEFAULT_STYLE_ID) if sub_count else "",
-                'audio_filter': audio_filter if asr_on else "",
-            })
+                vertical_file, vertical_used, vertical_conf = "", "", 0.0
 
-        except subprocess.CalledProcessError as e:
-            print(f"Failed to create clip: {e}")
-        finally:
-            remove_buffer_leftovers(buffer_file)
+                def _run_vertical():
+                    nonlocal vertical_file, vertical_used, vertical_conf
+                    progress.set_cut_step("собираю вертикаль")
+                    print(f"Rendering vertical 9:16 version [{vertical_mode}]...")
+                    sub_filter, cleanup = None, []
+                    if want_burn_v:
+                        try:
+                            sub_filter, cleanup = _prepare_subtitle_burn(
+                                sub_path, output_dir, subtitle_style, "v")
+                        except OSError as e:
+                            print(f"  Could not stage subtitles for the vertical clip ({e}); "
+                                  f"rendering it without captions.")
+                    try:
+                        report = vertical.render_vertical_from_source(
+                            buffer_file, vertical.vertical_path(output_file),
+                            clip_start, clip_end, mode=vertical_mode,
+                            sub_filter=sub_filter, geometry=buf_geom, cwd=output_dir,
+                            resolution=resolution,
+                        )
+                        for note in report["fallback_from"]:
+                            print(f"  declined -> {note}")
+                        # Записываем исход всегда, даже когда файла нет: «источник
+                        # уже вертикальный» — это успех без второго файла, и по
+                        # пустому vertical_file его не отличить от сбоя.
+                        vertical_used = report["mode_used"] or ""
+                        if report["out_path"]:
+                            vertical_file = os.path.basename(report["out_path"])
+                            vertical_conf = report["confidence"]
+                            subs_note = " + subtitles" if report["subs_burned"] else ""
+                            face_note = " + faces" if report.get("faces_used") else ""
+                            print(f"  Vertical [{vertical_used}]{subs_note}{face_note} -> "
+                                  f"{vertical_file} ({report['analysis_seconds']}s)")
+                            if want_burn_v and not report["subs_burned"]:
+                                print("  Subtitle burn-in failed; vertical clip kept without captions.")
+                        elif vertical_used == vertical.NATIVE_MODE:
+                            print("  Source is already vertical; the clip itself is the 9:16 version.")
+                        else:
+                            print("  No vertical version produced; horizontal clip is unaffected.")
+                    except RuntimeError as e:
+                        print(f"  Vertical rendering failed: {e}")
+                    finally:
+                        _cleanup_burn_assets(cleanup)
+
+                # Deliberately two independent commands, both reading the buffer
+                # directly (never one derived from the other's output): burning
+                # subtitles into the horizontal clip first and then deriving the
+                # vertical crop/blur from it would bake the caption into the
+                # frame that is about to be cropped or blurred. Running them as
+                # two OS processes at once is what turns the merge into a wall
+                # clock win instead of just a smaller sum — see
+                # PARALLEL_ENCODE_PASSES for the toggle.
+                if want_vertical and PARALLEL_ENCODE_PASSES:
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        fh = pool.submit(_run_horizontal)
+                        fv = pool.submit(_run_vertical)
+                        fh.result()
+                        fv.result()
+                else:
+                    _run_horizontal()
+                    if want_vertical:
+                        _run_vertical()
+
+                if wide_tmp and os.path.exists(wide_tmp):
+                    os.remove(wide_tmp)
+
+                last_snapped_end_abs = buffer_start_sec + clip_end
+
+                clip_records.append({
+                    'clip': os.path.basename(output_file),
+                    'event_time': t,
+                    'duration_s': round(clip_end - clip_start, 1),
+                    'title': title or "",
+                    'subtitle_lines': sub_count,
+                    'boundary_source': source,
+                    'vertical_file': vertical_file,
+                    'vertical_mode': vertical_used,
+                    'vertical_confidence': vertical_conf,
+                    'subtitle_style': (subtitle_style or subs.DEFAULT_STYLE_ID) if sub_count else "",
+                    'audio_filter': audio_filter if asr_on else "",
+                })
+
+            except subprocess.CalledProcessError as e:
+                print(f"Failed to create clip: {e}")
+            finally:
+                remove_buffer_leftovers(buffer_file)
 
     if clip_records:
         index_path = os.path.join(output_dir, "clips.csv")
@@ -678,7 +818,8 @@ if __name__ == "__main__":
                         help="Hardcode subtitles into the video (extra re-encode)")
     parser.add_argument("--no-title", action="store_true",
                         help="Don't derive clip titles from the transcript")
-    parser.add_argument("--vertical", choices=["off", "blur", "crop", "auto"],
+    parser.add_argument("--vertical",
+                        choices=["off", "blur", "crop", "static", "smart", "auto"],
                         default="off",
                         help="Also render a 9:16 version of each clip (default: off)")
     parser.add_argument("--subtitle-style", choices=list(subs.STYLE_IDS),
