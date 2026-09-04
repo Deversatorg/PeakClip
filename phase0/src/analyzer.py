@@ -153,6 +153,27 @@ def _fetch_page(video_id, offset, retries=4):
     return None
 
 
+# --- Adaptive concurrency for the chat scan ----------------------------------
+# The scan is ~100% network-bound (see _scan_offsets docstring below), so
+# wall-clock time is governed almost entirely by how many requests are in
+# flight at once. A fixed worker count forces a guess made once, up front,
+# with no way to know whether Twitch will tolerate it on THIS run: a value
+# that's safe when the API is quiet can start failing when it's busy, and a
+# value conservative enough to always be safe leaves real speed on the table
+# on a normal day. AIMD — the same congestion-control idea TCP uses — sidesteps
+# the guess entirely: concurrency creeps up (+1 batch) while requests keep
+# succeeding, and drops hard (halved) the instant a batch sees a failure. No
+# number needs to be right in advance; the scan finds its own ceiling.
+#
+# Fully backward compatible: with a clean network the ramp only goes up, so a
+# short scan behaves exactly like the old fixed-`workers` pool, just started
+# a little slower. Disabled entirely (ADAPTIVE_SCAN_CONCURRENCY=False) falls
+# straight back to the original single-pool behaviour.
+ADAPTIVE_SCAN_CONCURRENCY = True
+SCAN_MAX_WORKERS_MULTIPLE = 4    # ceiling relative to the requested `workers`
+SCAN_BATCH_MULTIPLE = 4          # offsets per adaptation step, relative to current concurrency
+
+
 def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
                   attempted=None, save=None, abort_after=12, phase="scan"):
     """Fetch many chat samples concurrently and merge them into the given stores.
@@ -164,6 +185,10 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
     which parts of the timeline were really sampled, so windows can be compared
     fairly regardless of how much of them we saw. `attempted` records which grid
     points were already tried, so an interrupted scan can resume.
+
+    Concurrency itself adapts within the scan — see ADAPTIVE_SCAN_CONCURRENCY
+    above; `workers` is the starting point (and, with it off, the fixed pool
+    size) rather than a hard cap.
     """
     messages = {} if messages is None else messages
     intervals = [] if intervals is None else intervals
@@ -184,9 +209,18 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
             return _SKIPPED
         return _fetch_page(video_id, offset)
 
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(worker, o): o for o in grid}
-        try:
+    def run_batch(batch, pool_size):
+        """One batch of offsets through a pool of `pool_size` workers.
+
+        Returns True if the batch saw at least one failed request (used to
+        drive the AIMD step), and sets `stop` on cancellation or on hitting
+        `abort_after` consecutive failures — same semantics as before, just
+        scoped to whichever pool is currently running.
+        """
+        nonlocal done, consecutive_failures
+        batch_failed = False
+        with ThreadPoolExecutor(max_workers=pool_size) as pool:
+            futures = {pool.submit(worker, o): o for o in batch}
             for future in as_completed(futures):
                 if progress.is_cancelled():
                     stop.set()
@@ -206,6 +240,7 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
                     attempted.add(offset)
 
                     if rows is None:
+                        batch_failed = True
                         # Count only *consecutive* failures: scattered transient
                         # errors across a long scan must not abort the whole run
                         # (that would silently truncate coverage again).
@@ -237,9 +272,31 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
                           f"| {len(messages)} unique messages")
                     if save:
                         save()  # checkpoint, so an interrupt doesn't lose the scan
-        finally:
-            if save:
-                save()
+        return batch_failed
+
+    try:
+        if not ADAPTIVE_SCAN_CONCURRENCY:
+            run_batch(grid, workers)
+        else:
+            pool_size = workers
+            max_pool_size = max(workers, workers * SCAN_MAX_WORKERS_MULTIPLE)
+            remaining = list(grid)
+            pos = 0
+            while pos < len(remaining) and not stop.is_set():
+                batch = remaining[pos:pos + max(pool_size * SCAN_BATCH_MULTIPLE, pool_size)]
+                pos += len(batch)
+                batch_failed = run_batch(batch, pool_size)
+                if stop.is_set():
+                    break
+                # Multiplicative decrease on any failure (never below 1 —
+                # some progress beats none), additive increase otherwise.
+                # Halving rather than resetting to `workers` keeps the scan
+                # from oscillating between the same two values on a link
+                # that's merely a little flaky.
+                pool_size = max(1, pool_size // 2) if batch_failed else min(max_pool_size, pool_size + 1)
+    finally:
+        if save:
+            save()
 
     print(f"Scan done: {len(messages)} unique messages from {done} requests.")
     return messages, intervals, attempted
