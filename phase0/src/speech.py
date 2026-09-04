@@ -91,6 +91,11 @@ def _gpu_available():
     """
     global _gpu_status
     if _gpu_status is None:
+        # Escape hatch: force CPU without touching code, e.g. while
+        # diagnosing whether the GPU path is the cause of a slowdown.
+        if os.environ.get("PEAKCLIP_ASR_DEVICE", "").lower() == "cpu":
+            _gpu_status = False
+            return _gpu_status
         _add_nvidia_dll_dirs()
         try:
             import ctranslate2
@@ -116,6 +121,12 @@ def _get_model(model_size="base", compute_type=None, device=None):
     """
     if device is None:
         device = "cuda" if _gpu_available() else "cpu"
+    elif device == "cuda":
+        # _gpu_available() is what normally triggers this, but an explicit
+        # device="cuda" bypasses that call entirely — without this, a caller
+        # that passes device explicitly would hit the missing-cuBLAS-DLL
+        # failure this same file works around elsewhere, for no reason.
+        _add_nvidia_dll_dirs()
     if compute_type is None:
         compute_type = "float16" if device == "cuda" else "int8"
 
