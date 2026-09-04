@@ -16,6 +16,11 @@ from config import FFMPEG
 
 _model_cache = {}
 
+# Cached result of the CUDA probe below — None means "not checked yet",
+# True/False is the answer for the rest of this process. A process only has
+# one GPU situation for its whole lifetime, so there is nothing to re-probe.
+_gpu_status = None
+
 
 def is_available():
     """True if faster-whisper can be imported."""
@@ -26,17 +31,151 @@ def is_available():
         return False
 
 
-def _get_model(model_size="base", compute_type="int8"):
-    """Load (once per process) and cache the Whisper model."""
-    key = (model_size, compute_type)
-    if key not in _model_cache:
-        from faster_whisper import WhisperModel
-        print(f"Loading ASR model '{model_size}' (first run downloads it)...")
-        # "auto" probes for CUDA and throws (cublas DLL not found) on machines
-        # without a full CUDA runtime installed, even with an NVIDIA GPU present.
-        # CPU is the reliable default here; int8 keeps it fast enough.
-        _model_cache[key] = WhisperModel(model_size, device="cpu", compute_type=compute_type)
-    return _model_cache[key]
+_dll_dirs_added = False
+
+
+def _add_nvidia_dll_dirs():
+    """Puts pip-installed nvidia-cublas-cu12/nvidia-cudnn-cu12 (see
+    requirements-asr-gpu.txt) where the Windows loader will actually find
+    them — having the wheels on disk is not enough by itself.
+
+    Measured on this machine (RTX 3050 Ti, no system-wide CUDA Toolkit):
+    `os.add_dll_directory()` alone did NOT make GPU transcription work —
+    that call only affects explicit LoadLibraryEx calls, and CTranslate2's
+    own dependency on these DLLs resolves through implicit load-time
+    linking at process start, which only ever consults PATH. Prepending
+    each package's bin/ directory to PATH, in addition to
+    add_dll_directory (harmless, and covers callers that do use explicit
+    loading), is what actually worked.
+
+    A no-op — not an error — if the packages aren't installed: a full
+    system-wide CUDA Toolkit install (or no GPU at all) is equally valid,
+    and this only exists to cover the pip-only path.
+    """
+    global _dll_dirs_added
+    if _dll_dirs_added:
+        return
+    _dll_dirs_added = True
+    try:
+        import nvidia
+        # `nvidia` is a namespace package (PEP 420, no __init__.py) — each
+        # nvidia-*-cuXX wheel (cublas, cudnn, ...) contributes its own
+        # subdirectory under it with no single file to anchor on. __file__
+        # is None for exactly this reason; __path__ is the one attribute
+        # namespace packages still expose, and lists every contributing
+        # directory (normally just one: site-packages/nvidia itself).
+        for site_dir in nvidia.__path__:
+            for bin_dir in glob.glob(os.path.join(site_dir, "*", "bin")):
+                if bin_dir not in os.environ.get("PATH", ""):
+                    os.environ["PATH"] = bin_dir + os.pathsep + os.environ.get("PATH", "")
+                try:
+                    os.add_dll_directory(bin_dir)
+                except (AttributeError, OSError):
+                    pass  # add_dll_directory is Windows/Python 3.8+ only; PATH alone still helps
+    except Exception:
+        pass
+
+
+def _gpu_available():
+    """True if CTranslate2 (the engine under faster-whisper) has a CUDA
+    runtime it can actually use — not just "an NVIDIA GPU is present".
+
+    `WhisperModel(..., device="auto")` used to be the obvious way to ask for
+    this, but it throws (a missing cublas DLL) on a machine that has an
+    NVIDIA GPU but no full CUDA runtime installed, instead of falling back —
+    that crash is exactly why device was hardcoded to "cpu" before this.
+    `ctranslate2.get_cuda_device_count()` asks the same underlying runtime
+    without loading a model, so the same failure mode surfaces here too;
+    the try/except is what actually makes this call safe to make, not the
+    specific function chosen.
+    """
+    global _gpu_status
+    if _gpu_status is None:
+        # Escape hatch: force CPU without touching code, e.g. while
+        # diagnosing whether the GPU path is the cause of a slowdown.
+        if os.environ.get("PEAKCLIP_ASR_DEVICE", "").lower() == "cpu":
+            _gpu_status = False
+            return _gpu_status
+        _add_nvidia_dll_dirs()
+        try:
+            import ctranslate2
+            _gpu_status = ctranslate2.get_cuda_device_count() > 0
+        except Exception:
+            _gpu_status = False
+    return _gpu_status
+
+
+def _get_model(model_size="base", compute_type=None, device=None):
+    """Load (once per process) and cache the Whisper model.
+
+    `device` defaults to CUDA when a working runtime was detected (see
+    _gpu_available), CPU otherwise; `compute_type` defaults to float16 on
+    GPU (fast, and accurate enough — Whisper's own paper uses fp16) and
+    int8 on CPU (needed there for speed, per the original comment this
+    replaces). Passing either explicitly always wins over the default.
+
+    Loading itself is wrapped in a fallback: a working CUDA runtime doesn't
+    guarantee the load succeeds (e.g. too little VRAM for this model size on
+    a small GPU) — same principle as the module-level docstring: nothing
+    here should be able to take the whole pipeline down over a GPU problem.
+    """
+    if device is None:
+        device = "cuda" if _gpu_available() else "cpu"
+    elif device == "cuda":
+        # _gpu_available() is what normally triggers this, but an explicit
+        # device="cuda" bypasses that call entirely — without this, a caller
+        # that passes device explicitly would hit the missing-cuBLAS-DLL
+        # failure this same file works around elsewhere, for no reason.
+        _add_nvidia_dll_dirs()
+    if compute_type is None:
+        compute_type = "float16" if device == "cuda" else "int8"
+
+    key = (model_size, device, compute_type)
+    if key in _model_cache:
+        return _model_cache[key]
+
+    from faster_whisper import WhisperModel
+    print(f"Loading ASR model '{model_size}' on {device} ({compute_type}, "
+          f"first run downloads it)...")
+    try:
+        model = WhisperModel(model_size, device=device, compute_type=compute_type)
+        if device == "cuda":
+            _smoke_test(model)
+    except Exception as e:
+        if device != "cuda":
+            raise
+        # Measured on real hardware, not assumed: creating WhisperModel(device="cuda")
+        # succeeds even when cuBLAS is missing — the "cublas64_12.dll is not
+        # found" error only surfaces on the FIRST real transcribe() call. Left
+        # uncaught here, that exception would reach get_speech_segments' own
+        # try/except and read as "no ASR at all for this clip" (silence-based
+        # cutting instead), not "retried on CPU" — a functionality regression,
+        # not just a missed speedup. _smoke_test forces that failure to show up
+        # here, at load time, where it can still be recovered from.
+        print(f"  GPU unusable ({e}); falling back to CPU for the rest of this run.")
+        global _gpu_status
+        _gpu_status = False   # stop retrying the GPU on every later clip/model size
+        cpu_key = (model_size, "cpu", "int8")
+        model = _model_cache.get(cpu_key) or WhisperModel(model_size, device="cpu", compute_type="int8")
+        _model_cache[cpu_key] = model
+    _model_cache[key] = model
+    return model
+
+
+def _smoke_test(model):
+    """Actually runs a short clip through the model — the only way to catch a
+    missing cuBLAS runtime (see the comment in _get_model above). Creating the
+    WhisperModel object succeeds regardless; the failure only surfaces on the
+    first real encode, which happens inside transcribe(), not __init__.
+
+    1 second of silence is enough to exercise the encoder and negligible next
+    to model load time, so this only costs anything once per process, on the
+    one path (CUDA) that actually needs the check.
+    """
+    import numpy as np
+    silence = np.zeros(16000, dtype=np.float32)  # 1s @ 16kHz, what Whisper expects
+    segments, _ = model.transcribe(silence, vad_filter=False, condition_on_previous_text=False)
+    list(segments)  # transcribe() is lazy — force the encode to actually run
 
 
 # --- Step 1: audio preprocessing before ASR -----------------------------------
