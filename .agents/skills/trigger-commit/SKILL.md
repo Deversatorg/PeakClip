@@ -20,17 +20,9 @@ git add .
 ```
 
 ### 3. Generate Commit Message
-- Use **Conventional Commits** format: `<type>(<scope>): <description>`
-- Types:
-  - `feat`: A new feature
-  - `fix`: A bug fix
-  - `docs`: Documentation changes
-  - `style`: Formatting, missing semi-colons, etc.
-  - `refactor`: Refactoring code
-  - `test`: Adding missing tests
-  - `chore`: Maintenance tasks
-- Scope: The specific module or component altered (e.g., `ui`, `auth`, `db`, `api`).
-- Keep description concise and in present tense.
+- Write a clear, concise, descriptive message without prefixes (`feat:`, `fix:`, etc.).
+- Start directly with what was done (e.g. "Add YouTube video slicing...", "Fix ASR CUDA fallback...").
+- Keep description concise and in present/past tense.
 
 ### 4. Commit and Push
 ```bash
