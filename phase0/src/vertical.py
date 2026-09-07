@@ -18,7 +18,9 @@ import subprocess
 import time
 from collections import namedtuple
 
+import encoder
 import framing
+import timings
 from config import FFMPEG, FFPROBE
 
 # The output frame will be determined by the resolution parameter.
@@ -31,12 +33,20 @@ RATIO_TOLERANCE = 0.01
 # competing picture.
 BLUR_SIGMA = 30
 
-# Same encoder settings the cutter already uses for clips, so a vertical file
-# is not mysteriously heavier or lighter than its horizontal twin.
-# +faststart matters here specifically: these play inline on the web page.
-_VIDEO_ARGS = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-               "-movflags", "+faststart"]
 _AUDIO_ARGS = ["-c:a", "aac", "-b:a", "160k"]
+
+
+def _video_args():
+    """Те же настройки кодирования, что у горизонтального клипа.
+
+    Раньше это была вторая копия одной и той же строки, и вертикальный файл мог
+    незаметно оказаться тяжелее или легче своего горизонтального близнеца, если
+    правили только одну. Теперь источник один — encoder.video_args, — а выбор
+    кодировщика делается один раз за прогон.
+
+    +faststart нужен именно здесь: эти файлы проигрываются прямо на странице.
+    """
+    return [*encoder.video_args(), "-movflags", "+faststart"]
 
 Geometry = namedtuple("Geometry", "src_w src_h fps duration")
 
@@ -217,7 +227,7 @@ def render_blur(clip_path, out_path, crop):
     cmd = [FFMPEG, "-y", "-v", "error", "-i", clip_path,
            "-filter_complex", build_blur_filter(crop),
            "-map", "[v]", "-map", "0:a?",   # '?' so a silent clip still renders
-           *_VIDEO_ARGS, *_AUDIO_ARGS, out_path]
+           *_video_args(), *_AUDIO_ARGS, out_path]
     _run_ffmpeg(cmd, "Vertical blur render")
     return out_path
 
@@ -250,7 +260,7 @@ def render_static_crop(clip_path, out_path, crop, x):
     cmd = [FFMPEG, "-y", "-v", "error", "-i", clip_path,
            "-vf", build_crop_filter(crop, x),
            "-map", "0:v", "-map", "0:a?",
-           *_VIDEO_ARGS, *_AUDIO_ARGS, out_path]
+           *_video_args(), *_AUDIO_ARGS, out_path]
     _run_ffmpeg(cmd, "Vertical crop render")
     return out_path
 
@@ -309,7 +319,7 @@ def render_dynamic_crop(clip_path, out_path, crop, path_points, shots=None):
                                      commands_file=name)
         cmd = [FFMPEG, "-y", "-v", "error", "-i", os.path.abspath(clip_path),
                "-filter_complex", graph, "-map", "[v]", "-map", "0:a?",
-               *_VIDEO_ARGS, *_AUDIO_ARGS, os.path.basename(out_path)]
+               *_video_args(), *_AUDIO_ARGS, os.path.basename(out_path)]
         _run_ffmpeg(cmd, "Vertical dynamic render", cwd=work_dir)
     finally:
         _drop_commands_file(name, work_dir)
@@ -678,7 +688,7 @@ def build_trim_vertical_cmd(in_name, out_name, clip_start, clip_end, graph):
             "-t", f"{clip_end - clip_start:.3f}",
             "-filter_complex", graph,
             "-map", "[v]", "-map", "0:a?",
-            *_VIDEO_ARGS, *_AUDIO_ARGS, out_name]
+            *_video_args(), *_AUDIO_ARGS, out_name]
 
 
 def _render_trim_vertical(source_path, out_path, clip_start, clip_end, crop, mode, *,
@@ -700,7 +710,10 @@ def _render_trim_vertical(source_path, out_path, clip_start, clip_end, crop, mod
         build_vertical_graph(crop, mode, x=x, sub_filter=sub_filter,
                              commands_file=commands_file))
     what = "Vertical render" + (" + subtitles" if sub_filter else "")
-    _run_ffmpeg(cmd, what, cwd=cwd)
+    # Замеряется каждая попытка, включая отклонённые каскадом: время, потраченное
+    # на ступень, которая потом не прошла проверку, прогон всё равно заплатил.
+    with timings.track("vertical"):
+        _run_ffmpeg(cmd, what, cwd=cwd)
     return out_path
 
 
@@ -761,7 +774,8 @@ def render_vertical_from_source(source_path, out_path, clip_start, clip_end, *,
     candidates = _candidates_for(mode)
     if any(c in ANALYSED_MODES for c in candidates):
         try:
-            analysis = _Framing(source_path, clip_start, clip_end, crop, geom)
+            with timings.track("framing"):
+                analysis = _Framing(source_path, clip_start, clip_end, crop, geom)
             report["analysis_seconds"] = analysis.seconds
             report["faces_used"] = analysis.faces_used
             if not analysis.faces_used:
@@ -929,7 +943,7 @@ def bench(clip_path, out_dir=None, modes=BENCH_MODES, panel_w=BENCH_PANEL_W):
             build_bench_filter(list(modes), panel_w,
                                os.path.basename(font_tmp) if font_tmp else None),
             "-map", "[v]", "-map", "0:a?",
-            *_VIDEO_ARGS, *_AUDIO_ARGS,
+            *_video_args(), *_AUDIO_ARGS,
             os.path.basename(out_path),
         ]
         # cwd + bare filenames throughout: absolute Windows paths break the

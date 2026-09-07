@@ -27,6 +27,11 @@ output/
 buffer_*.mp4
 engagement_plot.png
 
+# Демо-ролики первого экрана — не результат прогона, а ассеты страницы:
+# без них hero показывает запасной рисованный кадр (см. web/demo/README.md).
+!phase0/web/demo/hero-twitch.mp4
+!phase0/web/demo/hero-youtube.mp4
+
 # Large binaries & archives
 phase0/bin/*.exe
 phase0/bin/*.zip
@@ -44,6 +49,8 @@ cache/
 .cache/
 tmp/
 temp/
+_sendcmd_*.txt
+phase0/_sendcmd_*.txt
 
 # IDE & OS files
 .vscode/

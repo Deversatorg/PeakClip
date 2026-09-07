@@ -35,6 +35,15 @@ from youtube_analyzer import fetch_youtube_metadata
 app = FastAPI(title="Peakclip")
 app.mount("/files", StaticFiles(directory=OUTPUT_DIR), name="files")
 
+# Демо-ролик первого экрана. Каталог монтируется, только если он есть:
+# StaticFiles на отсутствующей директории падает при старте, а футаж может
+# быть заменён или удалён (права на него — у того, кто его кладёт, см.
+# web/demo/README.md). Без файла сцена показывает запасной рисованный кадр,
+# и страница не ломается.
+_DEMO_DIR = os.path.join(os.path.dirname(__file__), "web", "demo")
+if os.path.isdir(_DEMO_DIR):
+    app.mount("/demo", StaticFiles(directory=_DEMO_DIR), name="demo")
+
 _MISSING = missing_tools()
 if _MISSING:
     print("=" * 60)

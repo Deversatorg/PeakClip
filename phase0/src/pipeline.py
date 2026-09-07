@@ -5,6 +5,7 @@ never drift apart. Argument parsing lives in the callers; this module only
 knows about the pipeline itself.
 """
 import progress
+import timings
 from analyzer import analyze_twitch_vod
 from config import missing_tools
 from cutter import create_clips
@@ -40,6 +41,8 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
             f"'docker compose up --build'."
         )
 
+    timings.reset()   # общий секундомер прогона, см. отчёт в конце
+
     print("=" * 60)
     print("Resolving stream title...")
     output_dir = get_output_dir(url)
@@ -52,37 +55,38 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
         print("=" * 60)
         
         moments = []
-        if platform == "twitch":
-            moments = analyze_twitch_vod(
-                url,
-                top_k=top,
-                ignore_start=ignore_start,
-                reaction_weight=reaction_weight,
-                delay_compensation=delay_compensation,
-                output_dir=output_dir,
-                stride=stride,
-                use_cache=use_cache,
-                workers=workers,
-                ignore_end=ignore_end,
-                refine=refine,
-                fine_stride=fine_stride,
-            )
-        elif platform == "youtube":
-            if mode == "sequential":
-                from utils import get_vod_duration
-                total_dur = get_vod_duration(url)
-                moments = get_sequential_moments(seq_start, max_duration, top, total_duration=total_dur)
-            else:
-                moments = get_heatmap_moments(
+        with timings.track("scan"):
+            if platform == "twitch":
+                moments = analyze_twitch_vod(
                     url,
                     top_k=top,
-                    window_seconds=15,
-                    output_dir=output_dir,
-                    max_duration=max_duration,
                     ignore_start=ignore_start,
-                    ignore_end=ignore_end,
+                    reaction_weight=reaction_weight,
+                    delay_compensation=delay_compensation,
+                    output_dir=output_dir,
+                    stride=stride,
                     use_cache=use_cache,
+                    workers=workers,
+                    ignore_end=ignore_end,
+                    refine=refine,
+                    fine_stride=fine_stride,
                 )
+            elif platform == "youtube":
+                if mode == "sequential":
+                    from utils import get_vod_duration
+                    total_dur = get_vod_duration(url)
+                    moments = get_sequential_moments(seq_start, max_duration, top, total_duration=total_dur)
+                else:
+                    moments = get_heatmap_moments(
+                        url,
+                        top_k=top,
+                        window_seconds=15,
+                        output_dir=output_dir,
+                        max_duration=max_duration,
+                        ignore_start=ignore_start,
+                        ignore_end=ignore_end,
+                        use_cache=use_cache,
+                    )
 
         if not moments:
             print("\nNo clippable moments found. Nothing to cut. Aborting.")
@@ -107,4 +111,7 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
         progress.finish()
         return {'output_dir': output_dir, 'moments': moments, 'clips': clips}
     finally:
+        # Отчёт печатается и у прерванного прогона: там он нужнее всего —
+        # видно, на какой стадии всё встало.
+        timings.report()
         release_run_lock(lock_path)
