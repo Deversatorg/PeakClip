@@ -15,6 +15,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 import cutter
+import encoder
 import vertical as v
 
 failures = []
@@ -50,15 +51,45 @@ check("tagged font names differ too",
       cutter._burn_font_name("h") != cutter._burn_font_name("v"), True)
 
 print("plain trim command shape")
+# Кодировщик больше не назван в тесте буквально: он выбирается на ходу
+# (encoder.video_args — аппаратный, если работает, иначе libx264), и проверка
+# на строку "libx264" ловила бы не смысл, а конкретную машину. Смысл здесь —
+# «этот путь действительно перекодирует», в отличие от копирующего ниже.
 re_cmd = cutter._build_trim_cmd("buf.mp4", "out.mp4", 1.0, 24.0, re_encode=True)
-check_true("re-encode trim uses libx264", "libx264" in re_cmd, f"(got {re_cmd})")
+check_true("re-encode trim asks for the chosen video encoder",
+           all(arg in re_cmd for arg in encoder.video_args()), f"(got {re_cmd})")
 check_true("re-encode trim keeps frame-accurate seek positions",
            re_cmd.index("-ss") > re_cmd.index("-i"),
            "(-ss must come after -i for accurate, re-encodable seeking)")
 
 copy_cmd = cutter._build_trim_cmd("buf.mp4", "out.mp4", 1.0, 24.0, re_encode=False)
-check_true("copy mode uses stream copy, not libx264",
-           "copy" in copy_cmd and "libx264" not in copy_cmd, f"(got {copy_cmd})")
+check_true("copy mode uses stream copy, not an encoder",
+           "copy" in copy_cmd and "-c:v" not in copy_cmd, f"(got {copy_cmd})")
+
+print("выбор кодировщика")
+# Переменная окружения — единственный способ сравнить два кодировщика на одном
+# материале, не правя код; если она перестанет работать, это выяснится в
+# середине следующего замера, а не здесь.
+saved_choice, saved_env = encoder._chosen, os.environ.get("PEAKCLIP_ENCODER")
+try:
+    for value, expected in (("libx264", "libx264"), ("nvenc", "h264_nvenc")):
+        encoder._chosen = None
+        os.environ["PEAKCLIP_ENCODER"] = value
+        check(f"PEAKCLIP_ENCODER={value}", encoder.name(), expected)
+    encoder._chosen = None
+    os.environ["PEAKCLIP_ENCODER"] = "libx264"
+    first = encoder.video_args()
+    os.environ["PEAKCLIP_ENCODER"] = "nvenc"
+    check_true("выбор кэшируется на весь прогон — проба не повторяется",
+               encoder.video_args() == first, f"(было {first}, стало {encoder.video_args()})")
+    check_true("вызывающему отдаётся копия, а не общий список",
+               encoder.video_args() is not encoder.video_args())
+finally:
+    encoder._chosen = saved_choice
+    if saved_env is None:
+        os.environ.pop("PEAKCLIP_ENCODER", None)
+    else:
+        os.environ["PEAKCLIP_ENCODER"] = saved_env
 
 print("vertical filter graph: subtitles chain onto the RENDERED frame")
 crop = v.crop_geometry(v.Geometry(1920, 1080, 60.0, 24.0))

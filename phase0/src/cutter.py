@@ -7,7 +7,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 import csv
 
+import encoder
 import progress
+import timings
 import vertical
 from config import FFMPEG, YT_DLP
 from utils import get_output_dir, sanitize_filename, get_vod_title
@@ -37,11 +39,37 @@ DYNAMIC_DURATION_MAX_EXTEND = 8.0
 
 # The horizontal and vertical outputs are two independent ffmpeg passes, both
 # reading straight from the same buffer — neither depends on the other, so they
-# CAN run as two OS processes at once. Measured on a 30s 1080p60 clip: 24.0s
-# sequential vs 23.2s parallel. Two libx264 encodes simply compete for the same
-# cores, so 3% does not pay for interleaved job logs and two concurrent
-# temp-file lifecycles. Off by default; flip it on a box with cores to spare.
+# CAN run as two OS processes at once. Off anyway, и причина пережила смену
+# кодировщика, поменяв смысл.
+#
+# Было: два libx264 конкурируют за одни процессорные ядра. Замерено на клипе
+# 30 с 1080p60 — 24.0 с против 23.2 с, то есть 3%.
+#
+# Стало (после A7, кодирование на NVENC): конкуренция никуда не делась, просто
+# теперь это один кодирующий чип на карте, а не ядра. Замерено на клипе 45 с,
+# горизонталь плюс вертикаль — 14.5 с против 13.3 с, то есть 8%.
+#
+# Восемь процентов не окупают двух одновременных ffmpeg с перемешанными
+# журналами и двумя наборами временных файлов. Для сравнения: сама смена
+# кодировщика на том же материале дала 2.46x.
 PARALLEL_ENCODE_PASSES = False
+
+# Насколько шире целевого окна слушает Whisper (см. speech.get_speech_segments).
+#
+# Буфер намеренно шире клипа: в нём лежат pre-roll и post-roll, чтобы границам
+# было куда двигаться. Но распознавать его целиком незачем — всё, что может
+# понадобиться, лежит рядом с целевым окном:
+#
+#   * snap_to_phrases отодвигает границу максимум на max_extend = 8 с;
+#   * PADDING добавляет ещё 0.3 с с каждой стороны;
+#   * страховка «клип короче пяти секунд» может дотянуть конец до начала + 15,
+#     но начало к тому моменту не раньше target_start − 8.3, так что и этот
+#     случай остаётся внутри поля.
+#
+# Пятнадцать секунд покрывают всё перечисленное с запасом вдвое. Запас именно
+# здесь, а не впритык: недобор поля не падает, а тихо портит границу клипа —
+# фраза, начавшаяся до окна, придёт обрезанной, и клип начнётся с её середины.
+ASR_WINDOW_MARGIN = 15.0
 
 
 def parse_time(time_str):
@@ -62,10 +90,20 @@ def format_time_int(seconds):
     return f"{h:02d}:{m:02d}:{s:02d}"
 
 
+# Обе функции ниже читают ТОЛЬКО звук, поэтому обе просят у ffmpeg -vn.
+#
+# Без него ffmpeg честно раскодирует весь видеопоток буфера — он попадает в
+# выход `-f null`, а значит его нужно декодировать, — и это не мелочь:
+# замерено на 60 с 1080p 3.9 с против 0.6 с, на 4K 6.8 с против 0.7 с. Два
+# вызова на клип, то есть около восьми выброшенных секунд на каждом клипе.
+# Результат не меняется ни на знак: volumedetect и silencedetect — фильтры
+# аудиоцепочки, видео они не видели и раньше.
+
+
 def get_mean_volume(video_path):
     """Return the mean volume (dB) of the clip, or None. Used to adapt the
     silence threshold so pauses are found even under loud music/background."""
-    cmd = [FFMPEG, "-i", video_path, "-af", "volumedetect", "-f", "null", "-"]
+    cmd = [FFMPEG, "-i", video_path, "-vn", "-af", "volumedetect", "-f", "null", "-"]
     result = subprocess.run(cmd, capture_output=True, text=True)
     match = re.search(r"mean_volume:\s*(-?\d+\.?\d*) dB", result.stderr)
     return float(match.group(1)) if match else None
@@ -75,6 +113,7 @@ def get_silences(video_path, noise_db=DEFAULT_NOISE_DB, min_dur=MIN_SILENCE):
     cmd = [
         FFMPEG,
         "-i", video_path,
+        "-vn",
         "-af", f"silencedetect=noise={noise_db}dB:d={min_dur}",
         "-f", "null", "-"
     ]
@@ -96,6 +135,25 @@ def get_silences(video_path, noise_db=DEFAULT_NOISE_DB, min_dur=MIN_SILENCE):
                 silences.append((start_time + end_time) / 2)
                 start_time = None
 
+    return silences
+
+
+def measure_silences(video_path):
+    """Паузы в буфере: порог подбирается по его же громкости.
+
+    Две половины держатся вместе, потому что средняя громкость больше нигде и
+    не нужна — она существует ровно затем, чтобы задать порог тишины. Раздельно
+    их вызывал только один call site, и там они всегда шли подряд.
+    """
+    mean_vol = get_mean_volume(video_path)
+    if mean_vol is not None:
+        noise_db = max(-45.0, min(-20.0, mean_vol - 6.0))
+    else:
+        noise_db = DEFAULT_NOISE_DB
+    print(f"Mean volume: {mean_vol} dB -> silence threshold {noise_db:.0f} dB")
+
+    silences = get_silences(video_path, noise_db=noise_db)
+    print(f"Found {len(silences)} silences: {[round(s, 2) for s in silences]}")
     return silences
 
 
@@ -222,7 +280,7 @@ def _build_trim_cmd(buffer_file, output_file, clip_start, clip_end, re_encode, r
         if scale:
             cmd.extend(["-vf", scale])
         cmd.extend([
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+            *encoder.video_args(),
             "-c:a", "aac", "-b:a", "160k",
             "-movflags", "+faststart",
             output_file,
@@ -262,7 +320,7 @@ def build_cut_and_burn_cmd(in_name, out_name, clip_start, clip_end, filter_expr,
         "-i", in_name,
         "-t", f"{clip_end - clip_start:.3f}",
         "-vf", filter_expr,
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+        *encoder.video_args(),
         "-c:a", "aac", "-b:a", "160k",
         "-movflags", "+faststart",
         out_name,
@@ -477,7 +535,8 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
     # YouTube URLs (see pipeline.py), so no platform check is needed here.
     youtube_segments = None
     if timestamps and _normalize_moment(timestamps[0]).get('mode') == 'sequential':
-        captions, _ = youtube_captions.fetch_captions(url, language)
+        with timings.track("captions"):
+            captions, _ = youtube_captions.fetch_captions(url, language)
         youtube_segments = captions or None
 
     asr_on = use_asr and speech.is_available() and youtube_segments is None
@@ -529,14 +588,19 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
             print(f"\n--- Processing Clip {i+1} for event at {t} ---")
 
             try:
-                if pending_download is not None and pending_download['i'] == i:
-                    print(f"Using buffer prefetched while the previous clip was processing "
-                          f"-> {os.path.basename(pending_download['buffer_file'])}")
-                    pending_download['future'].result()
-                else:
-                    print(f"Downloading buffer {format_time_int(buffer_start_sec)} "
-                          f"to {format_time_int(buffer_end_sec)}...")
-                    _run_download(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution=resolution)
+                # Замеряется ожидание, а не работа: у предзагруженного буфера
+                # скачивание уже прошло фоном под обработкой прошлого клипа, и
+                # здесь остаётся только его остаток. Именно это и есть цена
+                # загрузки для прогона — см. timings.
+                with timings.track("download"):
+                    if pending_download is not None and pending_download['i'] == i:
+                        print(f"Using buffer prefetched while the previous clip was processing "
+                              f"-> {os.path.basename(pending_download['buffer_file'])}")
+                        pending_download['future'].result()
+                    else:
+                        print(f"Downloading buffer {format_time_int(buffer_start_sec)} "
+                              f"to {format_time_int(buffer_end_sec)}...")
+                        _run_download(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution=resolution)
                 pending_download = None
 
                 progress.check_cancelled()
@@ -564,16 +628,6 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                                             'buffer_file': next_buffer_file}
 
                 progress.set_cut_step("ищу границы")
-                # Adaptive silence threshold based on this clip's own loudness.
-                mean_vol = get_mean_volume(buffer_file)
-                if mean_vol is not None:
-                    noise_db = max(-45.0, min(-20.0, mean_vol - 6.0))
-                else:
-                    noise_db = DEFAULT_NOISE_DB
-                print(f"Mean volume: {mean_vol} dB -> silence threshold {noise_db:.0f} dB")
-
-                silences = get_silences(buffer_file, noise_db=noise_db)
-                print(f"Found {len(silences)} silences: {[round(s, 2) for s in silences]}")
 
                 # Everything below is buffer-relative.
                 relative_event = event_sec - buffer_start_sec
@@ -591,12 +645,15 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                     segments = youtube_captions.slice_to_window(
                         youtube_segments, buffer_start_sec, buffer_end_sec)
                     detected_lang = None
+                elif not asr_on:
+                    segments, detected_lang = [], None
                 else:
-                    segments, detected_lang = (
-                        speech.get_speech_segments(buffer_file, asr_model, effective_language,
-                                                   speech.build_audio_filter(audio_filter))
-                        if asr_on else ([], None)
-                    )
+                    with timings.track("asr"):
+                        segments, detected_lang = speech.get_speech_segments(
+                            buffer_file, asr_model, effective_language,
+                            speech.build_audio_filter(audio_filter),
+                            window=(target_start - ASR_WINDOW_MARGIN,
+                                    target_end + ASR_WINDOW_MARGIN))
                 was_unset = effective_language is None
                 effective_language = _adopt_detected_language(effective_language, detected_lang)
                 if was_unset and effective_language:
@@ -611,6 +668,14 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                              else f"chat span + ASR ({len(segments)} phrases)")
                 else:
                     # Fallback: nearest natural pauses around the target window.
+                    #
+                    # Паузы считаются ЗДЕСЬ, а не заранее: при работающем ASR
+                    # границы берутся из фраз, и до этой ветки дело не доходит
+                    # вовсе — а это дефолт. Прежний безусловный расчёт гонял по
+                    # звуку буфера два лишних прохода ffmpeg на каждом клипе и
+                    # выбрасывал их результат целиком.
+                    with timings.track("silences"):
+                        silences = measure_silences(buffer_file)
                     if mode != 'sequential':
                         before = [s for s in silences if s <= target_start]
                         if before:
@@ -667,11 +732,12 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                     punchline = min(max(target_start + SETUP_LEAD, clip_start), clip_end)
                     chat_msgs = m.get("chat_messages") if isinstance(m, dict) else None
                     clip_segments = [s for s in (segments or []) if s.get("end", 0) >= clip_start and s.get("start", 0) <= clip_end]
-                    title = speech.pick_title(clip_segments or segments, punchline,
-                                              chat_messages=chat_msgs,
-                                              vod_title=get_vod_title(url),
-                                              used_titles=session_titles,
-                                              llm_available=llm_available)
+                    with timings.track("title"):
+                        title = speech.pick_title(clip_segments or segments, punchline,
+                                                  chat_messages=chat_msgs,
+                                                  vod_title=get_vod_title(url),
+                                                  used_titles=session_titles,
+                                                  llm_available=llm_available)
                     if not title and m.get('chapter_title'):
                         title = m['chapter_title']
                     if title:
@@ -746,18 +812,19 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                           f"duration={clip_end - clip_start:.2f}s "
                           f"({'re-encode' if re_encode else 'copy'})")
                     burned = False
-                    if want_burn_h:
-                        print("Trimming + burning subtitles into the clip (single pass)...")
-                        burned = _cut_and_burn_horizontal(
-                            buffer_file, output_file, clip_start, clip_end,
-                            wide_sub_path, output_dir, subtitle_style, resolution=resolution)
-                        if burned:
-                            print("  Subtitles burned in.")
-                        else:
-                            print("  Combined trim+burn failed; falling back to a plain trim.")
-                    if not burned:
-                        subprocess.run(_build_trim_cmd(buffer_file, output_file, clip_start,
-                                                        clip_end, re_encode, resolution=resolution), check=True)
+                    with timings.track("encode"):
+                        if want_burn_h:
+                            print("Trimming + burning subtitles into the clip (single pass)...")
+                            burned = _cut_and_burn_horizontal(
+                                buffer_file, output_file, clip_start, clip_end,
+                                wide_sub_path, output_dir, subtitle_style, resolution=resolution)
+                            if burned:
+                                print("  Subtitles burned in.")
+                            else:
+                                print("  Combined trim+burn failed; falling back to a plain trim.")
+                        if not burned:
+                            subprocess.run(_build_trim_cmd(buffer_file, output_file, clip_start,
+                                                            clip_end, re_encode, resolution=resolution), check=True)
                     print(f"Clip successfully saved to {output_file}")
 
                 vertical_file, vertical_used, vertical_conf = "", "", 0.0

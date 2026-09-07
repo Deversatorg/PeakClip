@@ -214,14 +214,26 @@ def build_audio_filter(preset):
     return AUDIO_FILTER_PRESETS[preset]
 
 
-def _extract_audio(video_path, wav_path, audio_filter=None):
+def _extract_audio(video_path, wav_path, audio_filter=None, start=None, duration=None):
     """16kHz mono wav — what Whisper wants, and fast to decode.
 
     `audio_filter` is an ffmpeg -af string (see build_audio_filter) applied
     before Whisper ever sees the audio, e.g. loudness normalization or a
     high-pass to strip non-speech rumble.
+
+    `start`/`duration` cut a window out of a longer file. The seek is an INPUT
+    option (-ss before -i, length via -t), the same convention the rest of the
+    project uses: that rebases the extracted audio to zero, so the caller adds
+    `start` back to every timestamp instead of Whisper's numbers silently
+    meaning two different things depending on whether a window was asked for.
     """
-    cmd = [FFMPEG, "-y", "-i", video_path, "-vn", "-ac", "1", "-ar", "16000"]
+    cmd = [FFMPEG, "-y"]
+    if start is not None:
+        cmd += ["-ss", f"{start:.3f}"]
+    cmd += ["-i", video_path]
+    if duration is not None:
+        cmd += ["-t", f"{duration:.3f}"]
+    cmd += ["-vn", "-ac", "1", "-ar", "16000"]
     if audio_filter:
         cmd += ["-af", audio_filter]
     cmd.append(wav_path)
@@ -229,7 +241,111 @@ def _extract_audio(video_path, wav_path, audio_filter=None):
     return wav_path
 
 
-def get_speech_segments(video_path, model_size="small", language=None, audio_filter=None):
+# --- Повторяемость распознавания ----------------------------------------------
+#
+# По умолчанию faster-whisper декодирует лестницей температур 0.0…1.0: если
+# отрезок не проходит по порогам logprob и compression_ratio, он переразбирается
+# заново с температурой выше нуля. Температура выше нуля — это СЭМПЛИРОВАНИЕ,
+# то есть бросок костей, а значит один и тот же VOD с одними параметрами даёт
+# разные клипы. Замерено на буфере 130 с: границы одного и того же клипа
+# разъезжались между прогонами на 300 мс в медиане и до 3.4 с в худшем случае.
+#
+# Это не косметика. Вся приёмка проекта построена на сравнении «до и после»; при
+# таком разбросе замер по одному прогону показывает улучшение или регресс,
+# которых нет. На этом уже споткнулись внутри A5: расхождение границ списали на
+# новое окно ASR, а оно оказалось собственным шумом старого кода.
+#
+# Зерно ctranslate2 не помогает — проверено, разброс остался (3.3 с против
+# 2.0 с). Помогает отказ от лестницы, но у неё есть работа: вытаскивать модель
+# из зацикливания на трудном звуке. Поэтому вместо неё поставлен ДЕТЕРМИНИРОВАННЫЙ
+# способ разорвать цикл — штраф за повтор правит логиты внутри жадного поиска и
+# костей не бросает.
+#
+# Замер на четырёх клипах эталона, расхождение с моделью medium как независимым
+# мнением (не истина, но и не наша же собственная ошибка):
+#
+#   клип           было   t=0    rp=1.05
+#   talkshow       0.67   0.67   0.25
+#   talk_guests    0.28   0.28   0.28
+#   talk_closeup   0.33   0.33   0.33
+#   gaming*        2.00   3.25   1.88
+#
+#   * на этом клипе medium сама выдала обратно текст подсказки, так что её
+#     мнение там ничего не стоит; строка оставлена ради полноты.
+#
+# 1.05 — единственное значение, которое не хуже прежнего НИ НА ОДНОМ клипе
+# (правило приёмки эталона). Более крупные штрафы 1.1…1.2 выигрывают на одних
+# клипах и проигрывают на других.
+#
+# Побочный выигрыш, ради которого это не делалось: прогон буфера 130 с ускорился
+# с 12–17 с до 5.2 с. Лестница дорога сама по себе — она переразбирает отрезок
+# до шести раз.
+ASR_TEMPERATURE = 0
+ASR_REPETITION_PENALTY = 1.05
+
+# --- Батчевый режим -----------------------------------------------------------
+#
+# Обычный transcribe отдаёт модели куски речи ПО ОЧЕРЕДИ: закончил тридцать
+# секунд — взял следующие. Видеокарта при этом почти простаивает. Батчевый
+# конвейер складывает куски в пачку и считает их одним заходом — та же модель,
+# те же веса, меняется только то, что железо занято делом. Замерено на буфере
+# 130 с: 5.89 с против 1.77 с, то есть 3.3x, повторяемость сохраняется.
+#
+# ГЛАВНОЕ, что нельзя потерять при правках: в батчевом режиме НЕЛЬЗЯ подавать
+# initial_prompt. Подсказка прилипает к каждому куску отдельно и съедает речь —
+# на размеченном человеком эталоне модель выдала один сегмент 9.9..13.4 вместо
+# всей записи, потеряв 15 слов из 23 (WER 0.65 против 0.04 без подсказки).
+#
+# И симметрично: из ПОСЛЕДОВАТЕЛЬНОГО режима подсказку убирать нельзя. Там она
+# держит модель от выдумок на трудном звуке, и без неё WER на игровом клипе
+# 7.09 против 1.27 — 67 вставленных слов, которых никто не говорил.
+#
+# Точность против размеченного человеком черновика:
+#
+#   клип         посл.+подсказка   посл. без подсказки   батч без подсказки
+#   talkshow           0.30               0.04                 0.04
+#   gaming             1.27               7.09                 1.45
+#
+# На talkshow батч лучше в семь раз. На gaming обе цифры больше единицы, то
+# есть текст неверен в любом случае — там метрика уже ничего не различает, и
+# разница 1.27 против 1.45 не значит ничего. Доля латиницы, ради которой
+# подсказка изначально и появилась, на всех шести клипах нулевая в любом
+# варианте: язык и так задан явно через language="ru".
+ASR_BATCH_SIZE = 8
+
+_batched_cache = {}
+_batched_available = None    # None — ещё не пробовали, False — не вышло
+
+
+def _get_batched(model):
+    """Батчевый конвейер поверх уже загруженной модели, или None.
+
+    Только на GPU: ускорение мерялось там, и весь смысл батча — занять
+    параллельное железо. На CPU выигрыш не проверялся, а включать непроверенное
+    в путь, который решает границы клипов, — ровно тот способ получить регрессию,
+    из-за которого в этом файле уже есть post-mortem.
+
+    Недоступность батча (старая faster-whisper, нехватка памяти) — не ошибка:
+    распознавание продолжается последовательно, как раньше.
+    """
+    global _batched_available
+    if _batched_available is False or not _gpu_available():
+        return None
+    key = id(model)
+    if key not in _batched_cache:
+        try:
+            from faster_whisper import BatchedInferencePipeline
+            _batched_cache[key] = BatchedInferencePipeline(model=model)
+            _batched_available = True
+        except Exception as e:
+            print(f"  Batched ASR unavailable ({e}); transcribing sequentially.")
+            _batched_available = False
+            return None
+    return _batched_cache[key]
+
+
+def get_speech_segments(video_path, model_size="small", language=None, audio_filter=None,
+                        window=None):
     """Transcribe a buffer. Returns (segments, detected_language).
 
     `segments` is a list of dicts with start, end, text, and words in
@@ -240,28 +356,72 @@ def get_speech_segments(video_path, model_size="small", language=None, audio_fil
     on a lone 15-45s buffer full of game/music audio is unreliable, and only
     the first call needs to take that risk.
 
+    `window` is an optional (start, end) pair in those SAME buffer-relative
+    seconds, limiting what Whisper actually listens to. The buffer is
+    deliberately wider than the clip — it carries pre-roll and post-roll so the
+    boundaries have room to move — and transcribing all of it produces words
+    nobody reads: boundaries move outward by at most snap_to_phrases'
+    max_extend, and subtitles only ever cover the clip itself. Timestamps come
+    back buffer-relative either way, so a caller cannot tell the difference
+    except in how long it took.
+
     Returns ([], None) on any failure so the caller can fall back.
     """
     if not is_available():
         return [], None
 
+    # Окно, у которого конец не позже начала, — это не «пустой запрос», а
+    # испорченный: отдать по нему пустой транскрипт значило бы превратить
+    # ошибку вызывающего в тихую нарезку по паузам. Разбирается весь буфер,
+    # как раньше: медленно, зато предсказуемо.
+    offset, duration = 0.0, None
+    if window is not None:
+        start, end = window
+        if end is not None and float(end) > max(0.0, float(start)):
+            offset = max(0.0, float(start))
+            duration = float(end) - offset
+
     wav_path = f"{os.path.splitext(video_path)[0]}_asr.wav"
     try:
-        _extract_audio(video_path, wav_path, audio_filter)
+        _extract_audio(video_path, wav_path, audio_filter,
+                       start=offset if duration is not None else None,
+                       duration=duration)
         model = _get_model(model_size)
         
         # Prevent hallucinations (Latin gibberish for Russian speech) by providing
         # a strong prior for conversational Russian.
         initial_prompt = "Продолжай на русском языке. Это запись трансляции, стрим." if language == "ru" else None
 
-        segments, info = model.transcribe(
-            wav_path,
+        common = dict(
             language=language,
             vad_filter=True,           # skip non-speech, keeps timings tight
-            condition_on_previous_text=False,
             word_timestamps=True,
-            initial_prompt=initial_prompt,
+            # Повторяемость прогона: см. ASR_TEMPERATURE выше. Оба параметра
+            # работают только вместе — без штрафа нулевая температура зацикливает
+            # модель на трудном звуке, без нулевой температуры штраф ничего не
+            # чинит, потому что случайность приходит из лестницы.
+            temperature=ASR_TEMPERATURE,
+            repetition_penalty=ASR_REPETITION_PENALTY,
         )
+
+        batched = _get_batched(model)
+        if batched is not None:
+            # Без initial_prompt — и это не забывчивость, а измеренное условие:
+            # в батчевом режиме подсказка съедает речь (см. ASR_BATCH_SIZE).
+            segments, info = batched.transcribe(
+                wav_path, batch_size=ASR_BATCH_SIZE, **common)
+        else:
+            segments, info = model.transcribe(
+                wav_path,
+                condition_on_previous_text=False,
+                initial_prompt=initial_prompt,
+                **common)
+        # Whisper видел вырезанное окно и считает время от его начала. Сдвиг
+        # возвращает все отметки в координаты буфера — те же, в которых их
+        # ждут границы клипа и субтитры. Пропущенный сдвиг ничего не ломает
+        # заметно: клип просто уезжает ровно на `offset` секунд, а субтитры
+        # встают не на те слова. Поэтому сдвигаются ОБА уровня — и фразы, и
+        # слова внутри них.
         segments_with_words = []
         for s in segments:
             # s.words is a list of Word objects if word_timestamps=True
@@ -270,13 +430,13 @@ def get_speech_segments(video_path, model_size="small", language=None, audio_fil
                 for w in s.words:
                     word_list.append({
                         "word": w.word.strip(),
-                        "start": w.start,
-                        "end": w.end,
+                        "start": w.start + offset,
+                        "end": w.end + offset,
                         "probability": w.probability
                     })
             segments_with_words.append({
-                "start": s.start,
-                "end": s.end,
+                "start": s.start + offset,
+                "end": s.end + offset,
                 "text": s.text.strip(),
                 "words": word_list
             })

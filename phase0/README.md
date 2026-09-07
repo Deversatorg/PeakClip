@@ -169,6 +169,22 @@ py -m pip install -r requirements.txt
 ```
 `ffmpeg.exe`, `ffprobe.exe`, `yt-dlp.exe` must be present in `bin/` (already included).
 
+## Tests
+```bash
+py tests/run_all.py              # everything, with a summary
+py tests/run_all.py framing asr  # only files matching those names
+py tests/test_framing.py         # one file, while working on it
+```
+Tests are scripts with their own checks, not pytest functions — they read as
+reasoning rather than as a list of assertions. Each runs in its own process,
+because they patch module globals (`speech.get_speech_segments`,
+`cutter.subprocess.run`) and sharing one process would make the run order
+matter.
+
+`pytest tests` works too and collects the same files (see `tests/conftest.py`).
+On Windows prefix it with `PYTHONIOENCODING=utf-8`, otherwise pytest prints the
+Cyrillic in failure reports escaped.
+
 ## Running the stages separately
 ```bash
 py src/analyzer.py "https://www.twitch.tv/videos/VOD_ID"          # peaks + plot
