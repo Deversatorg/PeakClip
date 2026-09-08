@@ -16,7 +16,7 @@ ENV/
 secrets.json
 
 # Generated output & Media (clips, plots, buffers)
-phase0/output/
+app/output/
 output/
 *.mp4
 *.m4a
@@ -29,28 +29,32 @@ engagement_plot.png
 
 # Демо-ролики первого экрана — не результат прогона, а ассеты страницы:
 # без них hero показывает запасной рисованный кадр (см. web/demo/README.md).
-!phase0/web/demo/hero-twitch.mp4
-!phase0/web/demo/hero-youtube.mp4
+!app/web/demo/hero-twitch.mp4
+!app/web/demo/hero-youtube.mp4
+
+# Залипательный футаж для сплит-скрина: почти гигабайт видео, скачанного
+# заново по manifest.json. В репозитории ему делать нечего.
+app/assets/retention_footage/
 
 # Large binaries & archives
-phase0/bin/*.exe
-phase0/bin/*.zip
+app/bin/*.exe
+app/bin/*.zip
 # Модель детекции лиц (YuNet, ~230 КБ) — необязательная, качается отдельно.
 # Откуда и с какой контрольной суммой — в requirements-cv.txt.
-phase0/bin/models/
-phase0/_archive/
+app/bin/models/
+app/_archive/
 _archive/
 *.zip
 *.tar.gz
 
 # Cache & Temporary files
-phase0/cache/
+app/cache/
 cache/
 .cache/
 tmp/
 temp/
 _sendcmd_*.txt
-phase0/_sendcmd_*.txt
+app/_sendcmd_*.txt
 
 # IDE & OS files
 .vscode/

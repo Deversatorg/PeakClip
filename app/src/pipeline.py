@@ -8,7 +8,7 @@ import progress
 import timings
 from analyzer import analyze_twitch_vod
 from config import missing_tools
-from cutter import create_clips
+from cutter import create_clips, sweep_work_files
 from utils import get_output_dir, acquire_run_lock, release_run_lock
 from youtube_analyzer import get_heatmap_moments, get_sequential_moments
 
@@ -36,7 +36,7 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
     if missing:
         raise RuntimeError(
             f"Missing required tool(s): {', '.join(missing)}.\n"
-            f"On Windows they belong in phase0/bin/ (ffmpeg.exe, ffprobe.exe, yt-dlp.exe).\n"
+            f"On Windows they belong in app/bin/ (ffmpeg.exe, ffprobe.exe, yt-dlp.exe).\n"
             f"In Docker they come from the image — rebuild with "
             f"'docker compose up --build'."
         )
@@ -111,7 +111,11 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
         progress.finish()
         return {'output_dir': output_dir, 'moments': moments, 'clips': clips}
     finally:
-        # Отчёт печатается и у прерванного прогона: там он нужнее всего —
-        # видно, на какой стадии всё встало.
+        # Уборка и отчёт — до снятия блокировки и на ЛЮБОМ исходе, включая
+        # падение и отмену: именно там мусор и остаётся, а отчёт там нужнее
+        # всего — видно, на какой стадии всё встало.
+        removed, freed = sweep_work_files(output_dir)
+        if removed:
+            print(f"Убрано промежуточных файлов: {removed} ({freed / 1e6:.0f} МБ)")
         timings.report()
         release_run_lock(lock_path)

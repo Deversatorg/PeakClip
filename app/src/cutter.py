@@ -400,6 +400,53 @@ def remove_buffer_leftovers(buffer_file):
     return removed
 
 
+# Что в папке прогона — промежуточное, а не результат. Всё это создаётся по
+# ходу дела и должно исчезать само:
+#
+#   buffer_*        скачанный кусок VOD и обломки yt-dlp рядом с ним (десятки МБ)
+#   *_asr.wav       звук, извлечённый для распознавания
+#   _wide_*.ass     субтитры, пересчитанные под горизонтальный кадр
+#   _burn_subs*     копия субтитров под нейтральным именем для прожига
+#   _sendcmd_*.txt  траектория рамки для вертикали
+#   _burn_font*     копия шрифта рядом с субтитрами
+#
+# Ни одно из имён не может принадлежать клипу: клипы называются clip_N_...
+_WORK_PREFIXES = ("buffer_", "_wide_", "_burn_subs", "_sendcmd_", "_burn_font")
+_WORK_SUFFIXES = ("_asr.wav",)
+
+
+def sweep_work_files(output_dir):
+    """Убирает промежуточные файлы из папки прогона. Возвращает (файлов, байт).
+
+    Вызывается в конце прогона — любого, включая упавший и отменённый, — потому
+    что именно там мусор и остаётся. У каждого файла есть свой `finally`, но
+    `finally` не выполняется, когда процесс убит с клавиатуры, а это самый
+    частый способ прервать долгую нарезку. Замерено на реальной папке: 280 МБ
+    недокачанных буферов от прошлых прогонов.
+
+    Заодно подбирает и то, что оставили ПРЕЖНИЕ прогоны в этой же папке: ждать
+    от пользователя ручной уборки за нами — плохой план.
+    """
+    try:
+        names = os.listdir(output_dir)
+    except OSError:
+        return 0, 0
+
+    removed = bytes_freed = 0
+    for name in names:
+        if not (name.startswith(_WORK_PREFIXES) or name.endswith(_WORK_SUFFIXES)):
+            continue
+        path = os.path.join(output_dir, name)
+        try:
+            size = os.path.getsize(path)
+            os.remove(path)
+        except OSError:
+            continue
+        removed += 1
+        bytes_freed += size
+    return removed, bytes_freed
+
+
 def _adopt_detected_language(effective_language, detected_lang):
     """Decide whether to start pinning an auto-detected language for the rest
     of the run.

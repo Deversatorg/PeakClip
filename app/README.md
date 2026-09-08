@@ -1,4 +1,4 @@
-# Peakclip — Phase 0
+# Peakclip — the application
 
 Finds the most engaging moments in a Twitch VOD using **chat engagement**
 (spikes of unique viewers + weighted reactions) and cuts them into clips
@@ -7,7 +7,7 @@ aligned to speech pauses. Three ways to run it: browser UI, Docker, or CLI.
 ## Folder structure
 
 ```
-phase0/
+app/
 ├── app.py              # Web UI (FastAPI): paste a link, watch progress, get clips
 ├── web/index.html       # The single page app.py serves
 ├── Dockerfile / docker-compose.yml   # Containerized version of the web UI
@@ -29,7 +29,12 @@ phase0/
 │   ├── ffprobe.exe
 │   └── yt-dlp.exe
 │
-├── output/             # Generated results (clips + engagement_plot.png)
+├── bench/              # Reference clips: every framing/ASR rung is accepted against these
+├── tests/              # Test scripts — `py tests/run_all.py` runs all of them
+├── assets/             # Retention footage for split-screen (git-ignored, ~1 GB)
+├── output/             # Generated results (clips + engagement_plot.png).
+│                       # Intermediates (buffer_*, *_asr.wav, _wide_*.ass …) are
+│                       # swept at the end of every run, including failed ones.
 │
 └── _archive/           # Unused / leftovers (safe to delete to free space):
                         # ffmpeg.zip, TwitchDownloaderCLI(.exe/.zip),
@@ -65,7 +70,7 @@ For Docker, change only the host side of the mapping in `docker-compose.yml`
 
 **Docker (same web UI, no local Python/ffmpeg/yt-dlp needed):**
 
-Run this **from the `phase0` folder** (that's where `docker-compose.yml` lives):
+Run this **from the `app` folder** (that's where `docker-compose.yml` lives):
 ```bash
 docker compose up --build
 ```
