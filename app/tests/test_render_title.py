@@ -1,21 +1,25 @@
 """End-to-end verification of title overlay rendering on video with FFmpeg."""
 import os
-import sys
 import subprocess
+import sys
+import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 import subtitles as subs
 from config import FFMPEG
 
-sample_clip = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "output",
-    "БИТБОКС ФЕСТИВАЛЬ 💀💀💀_2837096294",
-    "clip_3_1-08-00_Ты че, можно Давай!.mp4"
-)
+BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-out_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "output", "_test_renders")
+# Исходник — клип из эталона, а не из чьей-то папки прогона. Раньше тест брал
+# "output/БИТБОКС ФЕСТИВАЛЬ 💀💀💀_2837096294/clip_3_...mp4": файл личный, его
+# может не быть, и тест тогда молча выходил с успехом, ничего не проверив.
+sample_clip = os.path.join(BASE, "bench", "vertical", "talk_closeup.mp4")
+
+# Результат — во временную папку, а не в output. Там лежат клипы пользователя,
+# и подкладывать туда служебные рендеры тестов не дело: человек их не заказывал,
+# а удалять не решится, потому что непонятно, его это или нет.
+out_dir = os.path.join(tempfile.gettempdir(), "peakclip_test_renders")
 os.makedirs(out_dir, exist_ok=True)
 
 if not os.path.exists(sample_clip):

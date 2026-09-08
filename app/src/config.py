@@ -16,7 +16,7 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 SRC_DIR = os.path.dirname(os.path.abspath(__file__))
-BASE_DIR = os.path.dirname(SRC_DIR)  # the phase0 folder
+BASE_DIR = os.path.dirname(SRC_DIR)  # the app folder
 
 BIN_DIR = os.path.join(BASE_DIR, "bin")
 OUTPUT_DIR = os.path.join(BASE_DIR, "output")
