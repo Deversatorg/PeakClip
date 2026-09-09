@@ -1,4 +1,4 @@
-"""Central path configuration for Peakclip Phase 0.
+"""Central path configuration for the Peakclip application.
 
 Resolves all paths relative to this file's location, so scripts work
 no matter what the current working directory is.
