@@ -14,17 +14,20 @@ COPY --from=mwader/static-ffmpeg:9.0.1 /ffmpeg /ffprobe /usr/local/bin/
 # candidate and hands the file to libass through `fontsdir` — keep the package
 # and the path (/usr/share/fonts/truetype/liberation) in step with FONT_DIRS
 # there, or captions silently fall back to whatever libass can find.
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates fonts-liberation fonts-noto \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates fonts-liberation fonts-noto libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
-COPY requirements.txt requirements-asr.txt requirements-cv.txt ./
+COPY requirements.txt requirements-asr.txt requirements-cv.txt requirements-ml.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Speech recognition (faster-whisper) is enabled by default.
 # Disable with: docker compose build --build-arg WITH_ASR=false
 ARG WITH_ASR=true
+
+ARG WITH_ML=false
+RUN if [ "$WITH_ML" = "true" ]; then pip install --no-cache-dir -r requirements-ml.txt; fi
 RUN if [ "$WITH_ASR" = "true" ]; then \
         pip install --no-cache-dir -r requirements-asr.txt; \
     fi
@@ -40,7 +43,7 @@ RUN if [ "$WITH_CV" = "true" ]; then \
         pip install --no-cache-dir -r requirements-cv.txt; \
     fi
 
-COPY app.py run.py ./
+COPY app.py run.py export_training.py train_ranker.py enrich_dataset.py ./
 COPY src/ ./src/
 COPY web/ ./web/
 

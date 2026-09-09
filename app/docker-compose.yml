@@ -23,7 +23,7 @@ services:
       # Finished clips and plots land on the host.
       - ./output:/app/output
       # The chat scan takes minutes to build — keep it across restarts.
-      - ./cache:/app/cache
+      - "${PEAKCLIP_CACHE_HOST_DIR:-./cache}:/app/cache"
       # The YuNet model is optional and gitignored, so it is mounted rather
       # than baked in: dropping the file into bin/models is enough, no rebuild.
       # Missing folder is fine — the code reports faces as unavailable instead
@@ -33,7 +33,34 @@ services:
       - PYTHONUNBUFFERED=1
       - PEAKCLIP_RELOAD=true
       - OLLAMA_HOST=http://ollama:11434
+      - OLLAMA_URL=http://ollama:11434
       - OLLAMA_MODEL=qwen2.5:3b
+    depends_on:
+      - ollama
+
+  # Run one web service at a time: all use the same local port.
+  peakclip-ml:
+    profiles: ["ml"]
+    build:
+      context: .
+      args:
+        WITH_ASR: "true"
+        WITH_CV: "true"
+        WITH_ML: "true"
+    ports:
+      - "8420:8420"
+    volumes:
+      - ./output:/app/output
+      - "${PEAKCLIP_CACHE_HOST_DIR:-./cache}:/app/cache"
+      - ./bin/models:/app/bin/models:ro
+
+  peakclip-semantic:
+    extends: peakclip-ml
+    profiles: ["semantic"]
+    environment:
+      OLLAMA_URL: http://ollama:11434
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_MODEL: qwen2.5:3b
     depends_on:
       - ollama
 

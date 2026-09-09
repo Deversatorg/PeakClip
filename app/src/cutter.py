@@ -164,6 +164,7 @@ def _normalize_moment(item):
         if event_sec is None:
             event_sec = parse_time(item['time'])
         return {
+            'candidate_id': item.get('candidate_id', ''),
             'label': item.get('time') or format_time_int(event_sec),
             'event_sec': float(event_sec),
             'clip_start': item.get('clip_start'),
@@ -172,7 +173,7 @@ def _normalize_moment(item):
             'part_number': item.get('part_number', None),
             'chapter_title': item.get('chapter_title', None),
         }
-    return {'label': item, 'event_sec': float(parse_time(item)), 'clip_start': None, 'clip_end': None, 'mode': 'highlights', 'part_number': None, 'chapter_title': None}
+    return {'candidate_id': '', 'label': item, 'event_sec': float(parse_time(item)), 'clip_start': None, 'clip_end': None, 'mode': 'highlights', 'part_number': None, 'chapter_title': None}
 
 
 def _safe_sub_name(sub_path, tag=""):
@@ -564,7 +565,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                  subtitles=True, burn_subs=False, auto_title=True,
                  vertical_mode="off", subtitle_style=None,
                  audio_filter="clean+denoise", resolution="1080p",
-                 dynamic_duration=False):
+                 dynamic_duration=False, neutral_filenames=False):
     yt_dlp = YT_DLP
     if not os.path.exists(yt_dlp):
         print(f"yt-dlp.exe not found at {yt_dlp}")
@@ -629,7 +630,8 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                 event_sec, target_start_abs, target_end_abs, max_duration)
 
             buffer_file = os.path.join(output_dir, f"buffer_{i+1}_{t.replace(':', '-')}.mp4")
-            base_name = f"clip_{i+1}_{t.replace(':', '-')}"  # title may be appended later
+            file_token = sanitize_filename(m['candidate_id'])[:20] if neutral_filenames and m['candidate_id'] else str(i + 1)
+            base_name = f"clip_{file_token}_{t.replace(':', '-')}"  # title may be appended later
 
             progress.set_cutting(i + 1, len(timestamps), t, "скачиваю фрагмент")
             print(f"\n--- Processing Clip {i+1} for event at {t} ---")
@@ -944,6 +946,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                 last_snapped_end_abs = buffer_start_sec + clip_end
 
                 clip_records.append({
+                    'candidate_id': m['candidate_id'],
                     'clip': os.path.basename(output_file),
                     'event_time': t,
                     'duration_s': round(clip_end - clip_start, 1),

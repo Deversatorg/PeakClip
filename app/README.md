@@ -195,3 +195,10 @@ Cyrillic in failure reports escaped.
 py src/analyzer.py "https://www.twitch.tv/videos/VOD_ID"          # peaks + plot
 py src/cutter.py   "https://www.twitch.tv/videos/VOD_ID" --times 0:09:45 0:12:00
 ```
+
+
+## ML development
+
+The ML training, graded comparison, and timing experiments are available alongside
+the normal Twitch/YouTube pipeline. See [the ML guide](docs/ML_GUIDE.md) and
+[the integration notes](docs/INTEGRATION.md) for setup, data paths, and checks.

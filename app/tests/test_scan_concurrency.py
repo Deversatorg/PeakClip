@@ -109,7 +109,11 @@ finally:
     analyzer._fetch_page = real_fetch_page
 
 check("все офсеты всё равно попытаны (сбои не теряют прогресс)",
-      len(attempted2), len(grid))
+      tracker2.calls, len(grid))
+check("только успешные офсеты отмечены завершёнными",
+      set(attempted2), {int(message["t"]) for message in messages2.values()})
+check_true("неудачные офсеты доступны для повторного сканирования",
+           len(attempted2) < len(grid))
 check_true("пик конкурентности не улетает далеко за потолок сети",
            tracker2.peak <= CEILING + 3, f"(пик {tracker2.peak}, потолок сети {CEILING})")
 check_true("и хотя бы приближается к потолку, а не застревает на старте",

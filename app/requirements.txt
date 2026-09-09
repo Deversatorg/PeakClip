@@ -2,6 +2,7 @@
 requests
 pandas
 matplotlib
+numpy
 
 # Video download + trimming.
 # yt-dlp is a hard dependency: without it the VOD length can't even be read.
