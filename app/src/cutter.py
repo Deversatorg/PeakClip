@@ -989,7 +989,7 @@ if __name__ == "__main__":
                         help="Whisper model size: tiny/base/small/medium (default: small)")
     parser.add_argument("--language", default=None,
                         help="Force ASR language, e.g. 'ru' or 'en' (default: auto-detect)")
-    parser.add_argument("--no-subs", action="store_true", help="Don't write .srt subtitle files")
+    parser.add_argument("--no-subs", action="store_true", help="Don't write .ass subtitle files")
     parser.add_argument("--burn-subs", action="store_true",
                         help="Hardcode subtitles into the video (extra re-encode)")
     parser.add_argument("--no-title", action="store_true",
