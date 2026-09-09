@@ -297,7 +297,10 @@ def _run_job(req: JobRequest):
 
 
 def _training_public_vod(result):
-    folder = os.path.relpath(result["output_dir"], OUTPUT_DIR).replace(os.sep, "/")
+    try:
+        folder = os.path.relpath(result["output_dir"], OUTPUT_DIR).replace(os.sep, "/")
+    except ValueError:
+        folder = os.path.basename(result["output_dir"])
     candidates = {candidate["candidate_id"]: {
         key: candidate.get(key) for key in (
             "candidate_id", "time", "event_seconds", "clip_start", "clip_end",
