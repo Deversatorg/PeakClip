@@ -1,15 +1,17 @@
 """Dataset collection pipeline: chat candidates -> cached review previews.
 
-Training previews deliberately skip ASR, subtitles, vertical rendering and
-production-quality re-encoding. They retain a readable 720p picture and source
-audio so a human can judge the moment before any expensive final render.
+Training previews skip subtitles, vertical rendering and production-quality
+re-encoding. Optional audio/transcript features support model-based selection;
+the readable 720p picture and source audio are retained for human review.
 """
 from __future__ import annotations
 
 import glob
 import hashlib
 import json
+import math
 import os
+import random
 import subprocess
 import uuid
 
@@ -19,8 +21,9 @@ from candidate_media import CandidateMediaCache
 from config import FFMPEG, OUTPUT_DIR, YT_DLP, missing_tools
 from cutter import format_time_int
 from ml_inference import LocalCandidateRanker
+from ml_features import MEDIA_FEATURES, value_from_payload
 from reranker import HeuristicReranker, RerankContext
-from storage import PeakclipStore
+from storage import LABEL_SCHEMA_VERSION, PeakclipStore
 from twitch_clips import TwitchClipCollector, annotate_candidates
 from utils import acquire_run_lock, extract_vod_id, get_vod_info, release_run_lock
 from weak_supervision import persist_twitch_weak_labels
@@ -28,6 +31,13 @@ from weak_supervision import persist_twitch_weak_labels
 TRAINING_ALGORITHM_VERSION = "training-active-selection-v1"
 PREVIEW_HEIGHT = 720
 TRAINING_SELECTION_VERSION = "informative-v1"
+ACTIVE_SELECTION_VERSION = "active12-v1"
+ACTIVE_PREVIEW_COUNT = 12
+QUICK_PREVIEW_SECONDS = 12.0
+ACTIVE_QUOTAS = {
+    "chat_top": 3, "model_top": 2, "rank_disagreement": 3,
+    "top10_boundary": 2, "unusual": 1, "random_tail": 1,
+}
 
 
 def training_output_dir(vod_id):
@@ -123,6 +133,149 @@ def create_training_previews(url, candidates, output_dir, max_duration=40, runne
     return records
 
 
+def quick_preview_bounds(candidate, preview_start, preview_end):
+    """12-second event window, relative to the same full preview media file."""
+    duration = max(0.0, float(preview_end) - float(preview_start))
+    length = min(QUICK_PREVIEW_SECONDS, duration)
+    event = float(candidate.get("event_seconds", preview_start)) - float(preview_start)
+    start = min(max(0.0, event - length / 2), duration - length)
+    return {"start": round(start, 3), "end": round(start + length, 3)}
+
+
+def _novelty_scores(pool):
+    """Distance to the nearest other example, using available numeric signals.
+
+    Per-VOD range scaling gives each signal equal units. Missing values use the
+    observed median; missingness itself must not win the unusual-example slot.
+    This is diversity, not a claim that the clip is good or semantically novel.
+    """
+    names = ["reaction_share", "coverage", "unique_chatters", *MEDIA_FEATURES]
+    vectors = [[] for _ in pool]
+    for name in names:
+        values = [value_from_payload(item, name) for item in pool]
+        observed = sorted(value for value in values if math.isfinite(value))
+        if len(observed) < 2 or observed[0] == observed[-1]:
+            continue
+        median = observed[len(observed) // 2]
+        width = observed[-1] - observed[0]
+        for vector, value in zip(vectors, values):
+            vector.append(((value if math.isfinite(value) else median) - observed[0]) / width)
+    return {
+        item["candidate_id"]: min((
+            sum((a - b) ** 2 for a, b in zip(vectors[index], other))
+            for other_index, other in enumerate(vectors) if other_index != index
+        ), default=0.0)
+        for index, item in enumerate(pool)
+    }
+
+
+def _select_active12(candidates, vod_id, signal_mode, model):
+    # Keep the chat ordering, deduplicate IDs, and never mutate caller payloads.
+    pool = []
+    seen = set()
+    for item in candidates:
+        if item["candidate_id"] not in seen:
+            seen.add(item["candidate_id"])
+            pool.append(dict(item, training_baseline_rank=len(pool) + 1))
+    by_id = {item["candidate_id"]: item for item in pool}
+    status = {"available": False, "reason": "empty candidate pool"}
+    model_ranked = []
+    if pool:
+        try:
+            model = model or LocalCandidateRanker(signal_mode=signal_mode)
+            status = model.status(signal_mode)
+            if status.get("available"):
+                ranked = model.rerank(pool)
+                if (len(ranked) != len(pool)
+                        or {item["candidate_id"] for item in ranked} != set(by_id)
+                        or {int(item["ml_rank"]) for item in ranked} != set(range(1, len(pool) + 1))
+                        or any(not math.isfinite(float(item["ml_score"])) for item in ranked)):
+                    raise ValueError("model returned an incomplete or invalid ranking")
+                for item in ranked:
+                    by_id[item["candidate_id"]].update({key: item.get(key) for key in (
+                        "ml_rank", "ml_score", "model_signal_mode", "model_feature_set",
+                    )})
+                model_ranked = sorted(pool, key=lambda item: item["ml_rank"])
+        except Exception as exc:
+            status = {"available": False, "reason": str(exc)}
+
+    selected = []
+    selected_ids = set()
+    target = min(ACTIVE_PREVIEW_COUNT, len(pool))
+
+    def take(items, count, reason):
+        added = 0
+        for item in items:
+            if len(selected) == target or added == count:
+                break
+            cid = item["candidate_id"]
+            if cid in selected_ids:
+                continue
+            item["selection_reason"] = reason
+            if model_ranked:
+                item["selection_disagreement"] = abs(item["training_baseline_rank"] - item["ml_rank"])
+            selected.append(item)
+            selected_ids.add(cid)
+            added += 1
+
+    take(pool, 3, "chat_top")
+    take(model_ranked, 2, "model_top")
+
+    def boundary_key(item):
+        chat_rank = item["training_baseline_rank"]
+        ml_rank = item["ml_rank"] if model_ranked else chat_rank
+        distance = min(abs(chat_rank - 10.5), abs(ml_rank - 10.5))
+        crossing = (chat_rank <= 10) != (ml_rank <= 10)
+        return (distance > 2.5, not crossing, distance, -abs(chat_rank - ml_rank), chat_rank)
+
+    # Reserve boundary examples before disagreements consume all such cases.
+    # This is a rank-based proxy, never a calibrated model confidence score.
+    take(sorted(pool, key=boundary_key), 2, "top10_boundary")
+    if model_ranked:
+        take(sorted(pool, key=lambda item: (
+            -abs(item["training_baseline_rank"] - item["ml_rank"]),
+            item["training_baseline_rank"],
+        )), 3, "rank_disagreement")
+
+    seed = hashlib.sha256(f"{ACTIVE_SELECTION_VERSION}:{vod_id}".encode()).hexdigest()
+    rng = random.Random(seed)
+    tail = [item for item in pool[len(pool) // 2:] if item["candidate_id"] not in selected_ids]
+    # Reserve a true lower-half example before choosing the unusual example.
+    if tail:
+        take([rng.choice(tail)], 1, "random_tail")
+    novelty = _novelty_scores(pool)
+    take(sorted((item for item in pool if novelty[item["candidate_id"]] > 0), key=lambda item: (
+        -novelty[item["candidate_id"]], item["training_baseline_rank"],
+    )), 1, "unusual")
+
+    # Missing models / very small pools degrade honestly, without invented ML votes.
+    remaining = [item for item in pool if item["candidate_id"] not in selected_ids]
+    rng.shuffle(remaining)
+    take(remaining, target, "diverse_fallback")
+    counts = {reason: 0 for reason in ACTIVE_QUOTAS}
+    for item in selected:
+        reason = item["selection_reason"]
+        counts[reason] = counts.get(reason, 0) + 1
+    # Hide ordering clues as well as score badges during review.
+    rng.shuffle(selected)
+    for rank, item in enumerate(selected, 1):
+        item["training_selection_rank"] = rank
+    return selected, {
+        "version": ACTIVE_SELECTION_VERSION, "mode": "active12",
+        "pool_count": len(pool), "selected_count": len(selected),
+        "model_available": bool(model_ranked),
+        "model_feature_set": status.get("feature_set"),
+        "model_signal_mode": status.get("signal_mode"),
+        "model_reason": status.get("reason", ""),
+        "requested_quotas": dict(ACTIVE_QUOTAS), "reason_counts": counts,
+        "unfilled_quotas": {key: count - counts[key] for key, count in ACTIVE_QUOTAS.items()
+                            if count > counts[key]},
+        "boundary_basis": "rank-distance-to-top10-not-confidence",
+        "novelty_basis": "nearest-neighbor-numeric-distance",
+        "quick_preview_seconds": QUICK_PREVIEW_SECONDS,
+    }
+
+
 def select_training_candidates(candidates, preview_count=10, vod_id="",
                                signal_mode="auto", selection_mode="informative",
                                model=None):
@@ -133,8 +286,10 @@ def select_training_candidates(candidates, preview_count=10, vod_id="",
     model cannot be loaded, useful baseline and middle-of-the-list examples are
     selected instead, so dataset collection never depends on ML availability.
     """
+    if selection_mode == "active12":
+        return _select_active12(candidates, vod_id, signal_mode, model)
     if selection_mode not in {"informative", "baseline"}:
-        raise ValueError("selection_mode must be informative or baseline")
+        raise ValueError("selection_mode must be active12, informative or baseline")
     pool = [dict(candidate) for candidate in candidates]
     for rank, candidate in enumerate(pool, 1):
         candidate["training_baseline_rank"] = rank
@@ -265,6 +420,8 @@ def prepare_training_vod(url, preview_count=10, candidate_count=20, max_duration
     missing = missing_tools()
     if missing:
         raise RuntimeError(f"Missing required tool(s): {', '.join(missing)}")
+    if selection_mode == "active12":
+        preview_count = ACTIVE_PREVIEW_COUNT
     if not 8 <= preview_count <= 15:
         raise ValueError("preview_count must be between 8 and 15")
     if not preview_count <= candidate_count <= 60:
@@ -277,6 +434,7 @@ def prepare_training_vod(url, preview_count=10, candidate_count=20, max_duration
     title, _duration = get_vod_info(url)
     params = {
         "mode": "training",
+        "label_schema_version": LABEL_SCHEMA_VERSION,
         "preview_count": preview_count,
         "candidate_count": candidate_count,
         "selection_mode": selection_mode,
@@ -344,7 +502,7 @@ def prepare_training_vod(url, preview_count=10, candidate_count=20, max_duration
         selection_model = selection_model or LocalCandidateRanker(
             signal_mode=signal_mode,
         )
-        if selection_mode == "informative" and enrich_media:
+        if selection_mode in {"informative", "active12"} and enrich_media:
             try:
                 selection_model_status = selection_model.status(signal_mode)
                 if (
@@ -377,6 +535,14 @@ def prepare_training_vod(url, preview_count=10, candidate_count=20, max_duration
         clips = create_training_previews(
             url, candidates, output_dir, max_duration=max_duration,
         )
+        if selection_mode == "active12":
+            selected_by_id = {item["candidate_id"]: item for item in candidates}
+            for clip in clips:
+                item = selected_by_id[clip["candidate_id"]]
+                start, end = preview_bounds(item, max_duration=max_duration)
+                clip["quick_preview"] = quick_preview_bounds(
+                    item, clip.get("preview_start", start), clip.get("preview_end", end),
+                )
         visible_ids = {clip["candidate_id"] for clip in clips}
         visible_candidates = [
             candidate for candidate in candidates if candidate["candidate_id"] in visible_ids

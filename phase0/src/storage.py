@@ -1063,6 +1063,14 @@ class PeakclipStore:
     def save_training_labels(self, run_id, ratings):
         """Upsert one explicit label for every preview in a training run."""
         with self.connect() as db:
+            run = db.execute("SELECT params_json FROM candidate_runs WHERE run_id=?", (run_id,)).fetchone()
+            params = json.loads(run["params_json"] or "{}") if run else {}
+            has_graded = db.execute(
+                "SELECT 1 FROM candidate_annotations WHERE run_id=? AND label_schema_version=? LIMIT 1",
+                (run_id, LABEL_SCHEMA_VERSION),
+            ).fetchone()
+            if params.get("label_schema_version") == LABEL_SCHEMA_VERSION or has_graded:
+                raise ValueError("Этот запуск использует оценки 0–3 / Invalid, а не бинарные метки")
             valid_ids = {
                 row["candidate_id"] for row in db.execute(
                     "SELECT candidate_id FROM candidates WHERE run_id=?", (run_id,)
@@ -1128,6 +1136,96 @@ class PeakclipStore:
                 (run_id,),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def save_training_annotations(self, run_id, ratings):
+        """Save graded training-page answers atomically, never via binary labels."""
+        now = utc_now()
+        with self.connect() as db:
+            run = db.execute(
+                """SELECT r.*, d.role FROM candidate_runs r
+                   LEFT JOIN dataset_vods d ON d.vod_id=r.vod_id WHERE r.run_id=?""",
+                (run_id,),
+            ).fetchone()
+            if not run:
+                raise KeyError(run_id)
+            params = json.loads(run["params_json"] or "{}")
+            if params.get("mode") != "training" and not run["algorithm_version"].startswith("training-"):
+                raise ValueError("Оценивать здесь можно только обучающий запуск")
+            if run["role"] == "excluded":
+                raise ValueError("Этот VOD исключён из датасета")
+            source = "validation" if run["role"] == "evaluation" else run["role"]
+            source = source if source in LABEL_SOURCES else "training"
+            valid_ids = {row["candidate_id"] for row in db.execute(
+                "SELECT candidate_id FROM candidates WHERE run_id=?", (run_id,),
+            ).fetchall()}
+            submitted_ids = [str(rating.get("candidate_id", "")) for rating in ratings]
+            if not valid_ids or len(set(submitted_ids)) != len(submitted_ids) or set(submitted_ids) != valid_ids:
+                raise ValueError("Оцени каждый доступный момент ровно один раз: 0–3 или Invalid")
+            normalized = []
+            for rating in ratings:
+                if "verdict" in rating:
+                    raise ValueError("Бинарные оценки здесь не принимаются")
+                status = rating.get("review_status", "graded")
+                relevance = rating.get("relevance")
+                if status == "graded" and (type(relevance) is not int or relevance not in {0, 1, 2, 3}):
+                    raise ValueError("Нужна целая оценка 0, 1, 2 или 3")
+                if status == "invalid" and relevance is not None:
+                    raise ValueError("Invalid — отдельный статус, без числовой оценки")
+                normalized.append(self._normalize_annotation(dict(
+                    rating, label_source=source, sample_weight=1.0,
+                    label_schema_version=LABEL_SCHEMA_VERSION,
+                ), default_streamer=params.get("streamer_id") or "buster"))
+            for rating in normalized:
+                db.execute(
+                    """INSERT INTO candidate_annotations
+                       (run_id, candidate_id, streamer_id, label_source, relevance,
+                        review_status, moment_types_json, issue_tags_json, known_viral,
+                        external_url, start_delta, end_delta, note, sample_weight,
+                        label_schema_version, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1.0, ?, ?, ?)
+                       ON CONFLICT(run_id, candidate_id) DO UPDATE SET
+                         streamer_id=excluded.streamer_id, label_source=excluded.label_source,
+                         relevance=excluded.relevance, review_status=excluded.review_status,
+                         moment_types_json=excluded.moment_types_json,
+                         issue_tags_json=excluded.issue_tags_json, known_viral=excluded.known_viral,
+                         external_url=excluded.external_url, start_delta=excluded.start_delta,
+                         end_delta=excluded.end_delta, note=excluded.note,
+                         sample_weight=excluded.sample_weight,
+                         label_schema_version=excluded.label_schema_version, updated_at=excluded.updated_at""",
+                    (run_id, rating["candidate_id"], rating["streamer_id"], source,
+                     rating["relevance"], rating["review_status"],
+                     json.dumps(rating["moment_types"]), json.dumps(rating["issue_tags"]),
+                     int(rating["known_viral"]), rating["external_url"], rating["start_delta"],
+                     rating["end_delta"], rating["note"], LABEL_SCHEMA_VERSION, now, now),
+                )
+        return {"run_id": run_id, "saved": len(ratings), "label_source": source}
+
+    def training_annotation_state(self, run_id):
+        # Migrated binary labels are not prefilled as newly reviewed graded answers.
+        labels = [item for item in self.annotations(run_id)
+                  if item["label_schema_version"] == LABEL_SCHEMA_VERSION]
+        return {
+            "labels": labels,
+            "legacy_labels_present": bool(self.training_labels(run_id)),
+            "label_schema_version": LABEL_SCHEMA_VERSION,
+        }
+
+    def graded_training_stats(self):
+        """Training-only annotation counts, including old 0/2 labels, excluding held-out VODs."""
+        with self.connect() as db:
+            rows = db.execute(
+                """SELECT a.relevance, a.review_status, r.vod_id FROM candidate_annotations a
+                   JOIN candidate_runs r ON r.run_id=a.run_id
+                   LEFT JOIN dataset_vods d ON d.vod_id=r.vod_id
+                   WHERE a.label_source='training' AND COALESCE(d.role, 'training')='training'""",
+            ).fetchall()
+        graded = [row for row in rows if row["review_status"] == "graded"]
+        return {
+            "labels": len(graded), "vods": len({row["vod_id"] for row in graded}),
+            "negatives": sum(row["relevance"] == 0 for row in graded),
+            "invalid": sum(row["review_status"] == "invalid" for row in rows),
+            "grades": {str(value): sum(row["relevance"] == value for row in graded) for value in range(4)},
+        }
 
     def export_training_csv(self, path):
         """Export reproducible labeled rows; training itself remains gated."""

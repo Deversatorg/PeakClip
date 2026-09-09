@@ -103,7 +103,7 @@ class TrainingJobRequest(BaseModel):
     ignore_end: int = Field(0, ge=0, le=7200)
     refine: bool = True
     signal_mode: Literal["auto", "early", "mature"] = "auto"
-    selection_mode: Literal["informative", "baseline"] = "informative"
+    selection_mode: Literal["active12", "informative", "baseline"] = "informative"
 
 
 class TrainingLabelsRequest(BaseModel):
@@ -135,6 +135,15 @@ class GradedCandidateRating(BaseModel):
     start_delta: float = Field(0, ge=-30, le=30)
     end_delta: float = Field(0, ge=-30, le=30)
     note: str = Field("", max_length=2000)
+
+
+class GradedTrainingRating(GradedCandidateRating):
+    relevance: int | None = Field(None, ge=0, le=3, strict=True)
+    model_config = {"extra": "forbid"}
+
+
+class TrainingAnnotationsRequest(BaseModel):
+    ratings: list[GradedTrainingRating]
 
 
 class ReviewDraftRequest(BaseModel):
@@ -243,7 +252,8 @@ def _training_public_vod(result):
         public = dict(clip)
         public["url"] = f"/files/{folder}/{clip['clip']}"
         clips.append(public)
-    labels = _store.training_labels(result["run_id"])
+    annotation_state = _store.training_annotation_state(result["run_id"])
+    labels = annotation_state["labels"]
     return {
         "run_id": result["run_id"],
         "vod_id": result["vod_id"],
@@ -251,8 +261,8 @@ def _training_public_vod(result):
         "status": result["status"],
         "clips": clips,
         "candidates": candidates,
-        "labels": labels,
-        "labels_submitted": bool(labels),
+        **annotation_state,
+        "labels_submitted": bool(clips) and len(labels) == len(clips),
         "context": result.get("context", {}),
         "selection": result.get("selection", {}),
     }
@@ -583,6 +593,8 @@ def create_training_job(req: TrainingJobRequest):
     if invalid:
         raise HTTPException(400, "Все строки должны быть Twitch VOD-ссылками вида "
                                   "twitch.tv/videos/12345")
+    if req.selection_mode == "active12":
+        req.preview_count = 12
     if req.candidate_count < req.preview_count:
         raise HTTPException(400, "Пул кандидатов не может быть меньше числа превью")
     req.urls = urls
@@ -622,7 +634,7 @@ def training_job_status(job_id: str):
         "total": _training_job["total"],
         "progress": progress.snapshot(),
         "vods": _training_job["vods"],
-        "dataset": _store.training_stats(),
+        "dataset": _store.graded_training_stats(),
     }
 
 
@@ -649,7 +661,25 @@ def save_training_labels(run_id: str, payload: TrainingLabelsRequest):
 
 @app.get("/api/training/stats")
 def training_stats():
-    return _store.training_stats()
+    return _store.graded_training_stats()
+
+
+@app.post("/api/training/runs/{run_id}/annotations")
+def save_training_annotations(run_id: str, payload: TrainingAnnotationsRequest):
+    try:
+        result = _store.save_training_annotations(
+            run_id, [rating.model_dump() for rating in payload.ratings],
+        )
+    except KeyError as exc:
+        raise HTTPException(404, "Обучающий запуск не найден") from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    state = _store.training_annotation_state(run_id)
+    for vod in _training_job.get("vods", []):
+        if vod.get("run_id") == run_id:
+            vod.update(state, labels_submitted=True)
+            break
+    return {"ok": True, **result, **state, "dataset": _store.graded_training_stats()}
 
 
 @app.get("/api/model/status")
