@@ -51,6 +51,7 @@ _archive/
 app/cache/
 cache/
 .cache/
+.worktrees/
 tmp/
 temp/
 _sendcmd_*.txt
@@ -62,3 +63,7 @@ app/_sendcmd_*.txt
 .DS_Store
 Thumbs.db
 .playwright-mcp/
+
+# Isolated integration test data
+.test-cache/
+.pytest_cache/

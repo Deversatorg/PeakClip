@@ -1,0 +1,1195 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-09-03T20:32:45.764727+00:00",
+  "database_path": "C:\\projects\\PeakClip\\phase0\\cache\\peakclip.sqlite3",
+  "model_registry_path": "C:\\projects\\PeakClip\\phase0\\cache\\ml\\model_registry.json",
+  "counts": {
+    "annotations": 401,
+    "vods": 20,
+    "invalid": 8,
+    "known_viral": 4,
+    "grades": {
+      "0": 179,
+      "1": 68,
+      "2": 127,
+      "3": 19
+    },
+    "sources": {
+      "training": 281,
+      "validation": 120
+    },
+    "legacy": {
+      "approve": 66,
+      "reject": 95,
+      "skip": 24
+    },
+    "runs": 26,
+    "candidates": 605,
+    "manual_moments": 1
+  },
+  "run_status": {
+    "ok": 25,
+    "running": 1
+  },
+  "vod_roles": [
+    {
+      "vod_id": "2810402852",
+      "role": "training",
+      "note": "registered model training VOD",
+      "updated_at": "2026-09-03T11:15:46.768025+00:00"
+    },
+    {
+      "vod_id": "2812816602",
+      "role": "validation",
+      "note": "protected graded validation VOD",
+      "updated_at": "2026-09-03T20:31:41.818541+00:00"
+    },
+    {
+      "vod_id": "2828710559",
+      "role": "training",
+      "note": "registered model training VOD",
+      "updated_at": "2026-09-03T11:15:46.771543+00:00"
+    },
+    {
+      "vod_id": "2833694987",
+      "role": "training",
+      "note": "registered model training VOD",
+      "updated_at": "2026-09-03T11:15:46.784224+00:00"
+    },
+    {
+      "vod_id": "2837096294",
+      "role": "validation",
+      "note": "protected graded validation VOD",
+      "updated_at": "2026-09-03T20:31:41.831649+00:00"
+    },
+    {
+      "vod_id": "2838081978",
+      "role": "training",
+      "note": "registered model training VOD",
+      "updated_at": "2026-09-03T11:15:46.798548+00:00"
+    },
+    {
+      "vod_id": "2840607471",
+      "role": "training",
+      "note": "registered model training VOD",
+      "updated_at": "2026-09-03T11:15:46.811358+00:00"
+    },
+    {
+      "vod_id": "2841629233",
+      "role": "training",
+      "note": "blind full-pool review",
+      "updated_at": "2026-09-03T17:37:14.624408+00:00"
+    },
+    {
+      "vod_id": "2842369291",
+      "role": "training",
+      "note": "registered model training VOD",
+      "updated_at": "2026-09-03T11:15:46.825644+00:00"
+    },
+    {
+      "vod_id": "2844190712",
+      "role": "training",
+      "note": "registered model training VOD",
+      "updated_at": "2026-09-03T11:15:46.841633+00:00"
+    },
+    {
+      "vod_id": "2847839882",
+      "role": "training",
+      "note": "registered model training VOD",
+      "updated_at": "2026-09-03T11:15:46.856232+00:00"
+    },
+    {
+      "vod_id": "2848779052",
+      "role": "training",
+      "note": "registered model training VOD",
+      "updated_at": "2026-09-03T11:15:46.872243+00:00"
+    },
+    {
+      "vod_id": "2849652587",
+      "role": "training",
+      "note": "registered model training VOD",
+      "updated_at": "2026-09-03T11:15:46.887862+00:00"
+    },
+    {
+      "vod_id": "2852399773",
+      "role": "validation",
+      "note": "protected graded validation VOD",
+      "updated_at": "2026-09-03T20:31:41.845099+00:00"
+    },
+    {
+      "vod_id": "2854332317",
+      "role": "training",
+      "note": "registered model training VOD",
+      "updated_at": "2026-09-03T11:15:46.901508+00:00"
+    },
+    {
+      "vod_id": "2858844591",
+      "role": "training",
+      "note": "registered model training VOD",
+      "updated_at": "2026-09-03T11:15:46.916796+00:00"
+    },
+    {
+      "vod_id": "2859763958",
+      "role": "training",
+      "note": "registered model training VOD",
+      "updated_at": "2026-09-03T11:15:46.931731+00:00"
+    },
+    {
+      "vod_id": "2861625404",
+      "role": "training",
+      "note": "registered model training VOD",
+      "updated_at": "2026-09-03T11:15:46.947281+00:00"
+    },
+    {
+      "vod_id": "2862465156",
+      "role": "training",
+      "note": "blind full-pool review",
+      "updated_at": "2026-09-03T16:43:22.272266+00:00"
+    },
+    {
+      "vod_id": "2863314107",
+      "role": "training",
+      "note": "blind full-pool review",
+      "updated_at": "2026-09-03T15:58:34.772929+00:00"
+    }
+  ],
+  "context": {
+    "media_status": {
+      "missing": 60,
+      "no_speech": 21,
+      "ok": 524
+    },
+    "transcript_candidates": 524,
+    "twitch_status": {
+      "error": 305,
+      "missing": 300
+    }
+  },
+  "models": {
+    "active": {
+      "early": {
+        "experiment_id": "20260901T184514Z-media-early-e6dc9d33",
+        "feature_set": "media",
+        "deployment_eligible": true,
+        "trained_vods": 14
+      }
+    },
+    "staged_v3": {
+      "experiment_id": "20260903T203141Z-media-early-v3-88135978",
+      "status": "numeric_validation_failed",
+      "eligible_for_test": false,
+      "numeric_gate_passed": false,
+      "validation_comparison_count": 0,
+      "created_at": "2026-09-03T20:31:41.858625+00:00",
+      "feature_set": "media",
+      "signal_mode": "early",
+      "graded_labels": 277,
+      "model_path": "graded-v3/20260903T203141Z-media-early-v3-88135978/model.txt",
+      "preprocessor_path": "graded-v3/20260903T203141Z-media-early-v3-88135978/preprocessor.joblib",
+      "feature_schema_path": "graded-v3/20260903T203141Z-media-early-v3-88135978/feature_schema.json",
+      "training_vod_ids": [
+        "2810402852",
+        "2828710559",
+        "2833694987",
+        "2838081978",
+        "2840607471",
+        "2841629233",
+        "2842369291",
+        "2844190712",
+        "2847839882",
+        "2848779052",
+        "2849652587",
+        "2854332317",
+        "2858844591",
+        "2859763958",
+        "2861625404",
+        "2862465156",
+        "2863314107"
+      ],
+      "trained_vod_ids": [
+        "2810402852",
+        "2828710559",
+        "2833694987",
+        "2838081978",
+        "2840607471",
+        "2841629233",
+        "2842369291",
+        "2844190712",
+        "2847839882",
+        "2848779052",
+        "2849652587",
+        "2854332317",
+        "2858844591",
+        "2859763958",
+        "2861625404",
+        "2862465156",
+        "2863314107"
+      ],
+      "validation_vod_ids": [
+        "2812816602",
+        "2837096294",
+        "2852399773"
+      ],
+      "test_vod_ids": [],
+      "dataset_sha256": "9535f172f22f395fa13591d07a1fd05bfe592a8ea2ce76eb269a0ee0a097916b"
+    },
+    "latest_report": {
+      "path": "C:\\projects\\PeakClip\\phase0\\cache\\ml\\graded-v3\\20260903T203141Z-media-early-v3-88135978\\report.json",
+      "experiment_id": "20260903T203141Z-media-early-v3-88135978",
+      "status": "numeric_validation_failed",
+      "metrics": {
+        "macro": {
+          "baseline": {
+            "precision_at_5": 0.6,
+            "recall_at_5": 0.1938339438339438,
+            "recall_at_10": 0.38217338217338215,
+            "ndcg_at_5": 0.5985205724972532,
+            "ndcg_at_10": 0.6493252281277525,
+            "precision_at_10_strong": 0.6,
+            "mrr": 0.7777777777777777
+          },
+          "heuristic": {
+            "precision_at_5": 0.6666666666666666,
+            "recall_at_5": 0.22588522588522586,
+            "recall_at_10": 0.3962148962148962,
+            "ndcg_at_5": 0.5391109851034753,
+            "ndcg_at_10": 0.5559886682254984,
+            "precision_at_10_strong": 0.6,
+            "mrr": 0.8333333333333334
+          },
+          "ml_oof": {
+            "precision_at_5": 0.6,
+            "recall_at_5": 0.1981074481074481,
+            "recall_at_10": 0.40781440781440786,
+            "ndcg_at_5": 0.6414741431280069,
+            "ndcg_at_10": 0.6517316737808777,
+            "precision_at_10_strong": 0.6333333333333333,
+            "mrr": 0.7777777777777778
+          }
+        },
+        "per_vod": {
+          "2812816602": {
+            "baseline": {
+              "precision_at_5": 0.2,
+              "recall_at_5": 0.08333333333333333,
+              "recall_at_10": 0.3333333333333333,
+              "ndcg_at_5": 0.29279535318116134,
+              "precision_at_10_strong": 0.4,
+              "ndcg_at_10": 0.45489225556584484,
+              "recall_at_10_known_viral": null,
+              "mrr": 0.3333333333333333,
+              "top_candidate_ids": [
+                "6bbabcb9fc65c9f6b143",
+                "90bd833c82fc4464926a",
+                "a59f95979c65dc4454d5",
+                "43c9b78367788a761a81",
+                "1fde6b64c45244cada2d"
+              ]
+            },
+            "heuristic": {
+              "precision_at_5": 0.8,
+              "recall_at_5": 0.3333333333333333,
+              "recall_at_10": 0.5,
+              "ndcg_at_5": 0.6556707338870036,
+              "precision_at_10_strong": 0.6,
+              "ndcg_at_10": 0.6259721795011909,
+              "recall_at_10_known_viral": null,
+              "mrr": 1.0,
+              "top_candidate_ids": [
+                "9b79bf52f85c27567e0a",
+                "568e63b14c2412734c4b",
+                "69f88735ff8f98317015",
+                "bbce1b982b93ae70d757",
+                "17c14bd5eaeb41097c40"
+              ]
+            },
+            "ml_oof": {
+              "precision_at_5": 0.6,
+              "recall_at_5": 0.25,
+              "recall_at_10": 0.3333333333333333,
+              "ndcg_at_5": 0.8936138669994189,
+              "precision_at_10_strong": 0.4,
+              "ndcg_at_10": 0.7310582211631432,
+              "recall_at_10_known_viral": null,
+              "mrr": 1.0,
+              "top_candidate_ids": [
+                "568e63b14c2412734c4b",
+                "a59f95979c65dc4454d5",
+                "17c14bd5eaeb41097c40",
+                "5f476b9a02b4a7e01738",
+                "6bbabcb9fc65c9f6b143"
+              ]
+            }
+          },
+          "2837096294": {
+            "baseline": {
+              "precision_at_5": 0.8,
+              "recall_at_5": 0.19047619047619047,
+              "recall_at_10": 0.42857142857142855,
+              "ndcg_at_5": 0.7110394052584199,
+              "precision_at_10_strong": 0.9,
+              "ndcg_at_10": 0.7308871208820122,
+              "recall_at_10_known_viral": 1.0,
+              "mrr": 1.0,
+              "top_candidate_ids": [
+                "7d561b75e03f6bb91adc",
+                "d773546ed147e71a00d0",
+                "cfb0c7fe5454073dab65",
+                "3299ac8c0ef23333e23b",
+                "bf0fe8e93d324dfc1b4f"
+              ]
+            },
+            "heuristic": {
+              "precision_at_5": 0.8,
+              "recall_at_5": 0.19047619047619047,
+              "recall_at_10": 0.38095238095238093,
+              "ndcg_at_5": 0.5840898099002949,
+              "precision_at_10_strong": 0.8,
+              "ndcg_at_10": 0.5908084717369364,
+              "recall_at_10_known_viral": 1.0,
+              "mrr": 1.0,
+              "top_candidate_ids": [
+                "bf0fe8e93d324dfc1b4f",
+                "19573353ee3bb71efe90",
+                "22cd9b5b29fa22801e63",
+                "4c9b77a95f6f17074da1",
+                "3299ac8c0ef23333e23b"
+              ]
+            },
+            "ml_oof": {
+              "precision_at_5": 0.8,
+              "recall_at_5": 0.19047619047619047,
+              "recall_at_10": 0.42857142857142855,
+              "ndcg_at_5": 0.707167960715413,
+              "precision_at_10_strong": 0.9,
+              "ndcg_at_10": 0.7316950661260948,
+              "recall_at_10_known_viral": 0.0,
+              "mrr": 1.0,
+              "top_candidate_ids": [
+                "fb5aa45f17fec3396da8",
+                "cfb0c7fe5454073dab65",
+                "594915e2bd8ac3ecc1de",
+                "a05a7980f4d35b3da51f",
+                "ac9c0ace03670a772ed3"
+              ]
+            }
+          },
+          "2852399773": {
+            "baseline": {
+              "precision_at_5": 0.8,
+              "recall_at_5": 0.3076923076923077,
+              "recall_at_10": 0.38461538461538464,
+              "ndcg_at_5": 0.7917269590521783,
+              "precision_at_10_strong": 0.5,
+              "ndcg_at_10": 0.7621963079354004,
+              "recall_at_10_known_viral": 0.6666666666666666,
+              "mrr": 1.0,
+              "top_candidate_ids": [
+                "61791d6894db1346b9aa",
+                "cdd07178972f6399e629",
+                "3a3b0f6b8058912b507a",
+                "65213185fd07c7841b68",
+                "a6979e903db730b71a37"
+              ]
+            },
+            "heuristic": {
+              "precision_at_5": 0.4,
+              "recall_at_5": 0.15384615384615385,
+              "recall_at_10": 0.3076923076923077,
+              "ndcg_at_5": 0.3775724115231273,
+              "precision_at_10_strong": 0.4,
+              "ndcg_at_10": 0.4511853534383679,
+              "recall_at_10_known_viral": 0.6666666666666666,
+              "mrr": 0.5,
+              "top_candidate_ids": [
+                "30e2e780b6916ac9639d",
+                "a6979e903db730b71a37",
+                "c488c62b389b997f9754",
+                "f93ffc364bbaeca959b3",
+                "e76ded30e0cede2988a5"
+              ]
+            },
+            "ml_oof": {
+              "precision_at_5": 0.4,
+              "recall_at_5": 0.15384615384615385,
+              "recall_at_10": 0.46153846153846156,
+              "ndcg_at_5": 0.32364060166918873,
+              "precision_at_10_strong": 0.6,
+              "ndcg_at_10": 0.49244173405339514,
+              "recall_at_10_known_viral": 0.3333333333333333,
+              "mrr": 0.3333333333333333,
+              "top_candidate_ids": [
+                "30e2e780b6916ac9639d",
+                "0eb15ff85e26996753f4",
+                "65213185fd07c7841b68",
+                "a3e7e74edaa8750a8b27",
+                "3a3b0f6b8058912b507a"
+              ]
+            }
+          }
+        },
+        "known_viral": {
+          "baseline": 0.8333333333333333,
+          "ml": 0.16666666666666666
+        }
+      },
+      "dataset": {
+        "snapshot_rows": 401,
+        "skipped": 0,
+        "comparison_excluded": 0,
+        "weak_excluded": 0,
+        "evaluation_excluded": 0,
+        "protected_excluded": 0,
+        "invalid_excluded": 8,
+        "duplicate_labels_replaced": 0,
+        "sha256": "9535f172f22f395fa13591d07a1fd05bfe592a8ea2ce76eb269a0ee0a097916b",
+        "training_labels": 277,
+        "validation_labels": 116,
+        "test_labels_excluded": 0,
+        "training_vod_ids": [
+          "2810402852",
+          "2828710559",
+          "2833694987",
+          "2838081978",
+          "2840607471",
+          "2841629233",
+          "2842369291",
+          "2844190712",
+          "2847839882",
+          "2848779052",
+          "2849652587",
+          "2854332317",
+          "2858844591",
+          "2859763958",
+          "2861625404",
+          "2862465156",
+          "2863314107"
+        ],
+        "validation_vod_ids": [
+          "2812816602",
+          "2837096294",
+          "2852399773"
+        ],
+        "test_vod_ids": []
+      },
+      "gate": {
+        "checks": {
+          "mean_ndcg_at_10_margin": false,
+          "beats_heuristic_ndcg_at_10": true,
+          "precision_at_10_not_lower": true,
+          "known_viral_recall_not_lower": false,
+          "worst_vod_drop_within_limit": false,
+          "three_validation_vods": true
+        },
+        "numeric": {
+          "checks": {
+            "mean_ndcg_at_10_margin": false,
+            "beats_heuristic_ndcg_at_10": true,
+            "precision_at_10_not_lower": true,
+            "known_viral_recall_not_lower": false,
+            "worst_vod_drop_within_limit": false,
+            "three_validation_vods": true
+          },
+          "passed": false
+        },
+        "blind": {
+          "status": "not_applicable",
+          "required": 3,
+          "submitted": 0,
+          "checks": {
+            "three_blind_comparisons": false,
+            "wins_two_and_loses_none": false
+          },
+          "passed": false
+        },
+        "worst_ndcg_at_10_drop": -0.26975457388200524
+      }
+    }
+  },
+  "validation_review": {
+    "schema_version": 1,
+    "validation_vod_count": 3,
+    "complete_for_v3": true,
+    "vod_run_ids": {
+      "2812816602": "compare-2812816602-b6db27f82d7a",
+      "2837096294": "compare-2837096294-7562f5714767",
+      "2852399773": "compare-2852399773-5b405c295314"
+    },
+    "per_vod": {
+      "2812816602": {
+        "schema_version": 1,
+        "run_id": "compare-2812816602-b6db27f82d7a",
+        "grade_counts": {
+          "0": 15,
+          "1": 12,
+          "2": 10,
+          "3": 2
+        },
+        "invalid_count": 1,
+        "known_viral_count": 0,
+        "metrics": {
+          "baseline": {
+            "graded_count": 39,
+            "ndcg_at_5": 0.29279535318116134,
+            "ndcg_at_10": 0.45489225556584484,
+            "precision_at_10_strong": 0.4,
+            "recall_at_10_strong": 0.3333333333333333,
+            "mrr_strong": 0.3333333333333333,
+            "recall_at_10_known_viral": null,
+            "top_10_ids": [
+              "6bbabcb9fc65c9f6b143",
+              "90bd833c82fc4464926a",
+              "a59f95979c65dc4454d5",
+              "43c9b78367788a761a81",
+              "1fde6b64c45244cada2d",
+              "5f476b9a02b4a7e01738",
+              "d0b5ee61dc3244d0f796",
+              "568e63b14c2412734c4b",
+              "9b79bf52f85c27567e0a",
+              "b8b9139db04d2bffcfec"
+            ],
+            "strong_top_10_ids": [
+              "a59f95979c65dc4454d5",
+              "568e63b14c2412734c4b",
+              "9b79bf52f85c27567e0a",
+              "b8b9139db04d2bffcfec"
+            ],
+            "known_viral_top_10_ids": []
+          },
+          "heuristic": {
+            "graded_count": 39,
+            "ndcg_at_5": 0.6556707338870036,
+            "ndcg_at_10": 0.6259721795011909,
+            "precision_at_10_strong": 0.6,
+            "recall_at_10_strong": 0.5,
+            "mrr_strong": 1.0,
+            "recall_at_10_known_viral": null,
+            "top_10_ids": [
+              "9b79bf52f85c27567e0a",
+              "568e63b14c2412734c4b",
+              "69f88735ff8f98317015",
+              "bbce1b982b93ae70d757",
+              "17c14bd5eaeb41097c40",
+              "6bbabcb9fc65c9f6b143",
+              "d0b5ee61dc3244d0f796",
+              "ae9071777d14b5ea5fbc",
+              "b8b9139db04d2bffcfec",
+              "897ce58b05be5a53564a"
+            ],
+            "strong_top_10_ids": [
+              "9b79bf52f85c27567e0a",
+              "568e63b14c2412734c4b",
+              "69f88735ff8f98317015",
+              "17c14bd5eaeb41097c40",
+              "ae9071777d14b5ea5fbc",
+              "b8b9139db04d2bffcfec"
+            ],
+            "known_viral_top_10_ids": []
+          },
+          "ml": {
+            "graded_count": 39,
+            "ndcg_at_5": 0.6066372149520999,
+            "ndcg_at_10": 0.7277022837803839,
+            "precision_at_10_strong": 0.6,
+            "recall_at_10_strong": 0.5,
+            "mrr_strong": 1.0,
+            "recall_at_10_known_viral": null,
+            "top_10_ids": [
+              "568e63b14c2412734c4b",
+              "17c14bd5eaeb41097c40",
+              "43c9b78367788a761a81",
+              "5f476b9a02b4a7e01738",
+              "90bd833c82fc4464926a",
+              "a59f95979c65dc4454d5",
+              "b944b442fce03d2dacb5",
+              "b8b9139db04d2bffcfec",
+              "70600fc8d4a49644eeda",
+              "8f9b2f34bc8477bb6b2b"
+            ],
+            "strong_top_10_ids": [
+              "568e63b14c2412734c4b",
+              "17c14bd5eaeb41097c40",
+              "a59f95979c65dc4454d5",
+              "b944b442fce03d2dacb5",
+              "b8b9139db04d2bffcfec",
+              "70600fc8d4a49644eeda"
+            ],
+            "known_viral_top_10_ids": []
+          }
+        },
+        "preferred_set": "B",
+        "preferred_algorithm": "reranked",
+        "strong_only_baseline": [
+          "9b79bf52f85c27567e0a"
+        ],
+        "strong_only_ml": [
+          "17c14bd5eaeb41097c40",
+          "70600fc8d4a49644eeda",
+          "b944b442fce03d2dacb5"
+        ],
+        "key_disagreements": [
+          {
+            "candidate_id": "70600fc8d4a49644eeda",
+            "favored_by": "ml",
+            "relevance": 2,
+            "review_status": "graded",
+            "known_viral": false,
+            "baseline_rank": 35,
+            "ml_rank": 10
+          },
+          {
+            "candidate_id": "b944b442fce03d2dacb5",
+            "favored_by": "ml",
+            "relevance": 2,
+            "review_status": "graded",
+            "known_viral": false,
+            "baseline_rank": 24,
+            "ml_rank": 8
+          },
+          {
+            "candidate_id": "17c14bd5eaeb41097c40",
+            "favored_by": "ml",
+            "relevance": 2,
+            "review_status": "graded",
+            "known_viral": false,
+            "baseline_rank": 16,
+            "ml_rank": 2
+          },
+          {
+            "candidate_id": "9b79bf52f85c27567e0a",
+            "favored_by": "baseline",
+            "relevance": 2,
+            "review_status": "graded",
+            "known_viral": false,
+            "baseline_rank": 10,
+            "ml_rank": 23
+          },
+          {
+            "candidate_id": "6bbabcb9fc65c9f6b143",
+            "favored_by": "baseline",
+            "relevance": 1,
+            "review_status": "graded",
+            "known_viral": false,
+            "baseline_rank": 2,
+            "ml_rank": 21
+          },
+          {
+            "candidate_id": "d0b5ee61dc3244d0f796",
+            "favored_by": "baseline",
+            "relevance": 1,
+            "review_status": "graded",
+            "known_viral": false,
+            "baseline_rank": 8,
+            "ml_rank": 16
+          }
+        ],
+        "moment_types": {
+          "humor": {
+            "count": 15,
+            "mean_relevance": 1.1333333333333333
+          },
+          "music_performance": {
+            "count": 6,
+            "mean_relevance": 2.1666666666666665
+          },
+          "other": {
+            "count": 6,
+            "mean_relevance": 0.16666666666666666
+          },
+          "reaction": {
+            "count": 10,
+            "mean_relevance": 1.3
+          },
+          "relationship_drama": {
+            "count": 2,
+            "mean_relevance": 1.0
+          },
+          "story": {
+            "count": 6,
+            "mean_relevance": 1.3333333333333333
+          }
+        },
+        "issue_tags": {
+          "bad_end": 1,
+          "needs_context": 7,
+          "no_audio": 1,
+          "technical_error": 1,
+          "weak_visual": 7
+        },
+        "generator_recall": 0.0,
+        "candidate_misses": [
+          "manual-d5de5f044c4a4592a97706472fad942d"
+        ],
+        "ranking_misses": []
+      },
+      "2837096294": {
+        "schema_version": 1,
+        "run_id": "compare-2837096294-7562f5714767",
+        "grade_counts": {
+          "0": 7,
+          "1": 11,
+          "2": 11,
+          "3": 10
+        },
+        "invalid_count": 1,
+        "known_viral_count": 1,
+        "metrics": {
+          "baseline": {
+            "graded_count": 39,
+            "ndcg_at_5": 0.7110394052584199,
+            "ndcg_at_10": 0.7308871208820122,
+            "precision_at_10_strong": 0.9,
+            "recall_at_10_strong": 0.42857142857142855,
+            "mrr_strong": 1.0,
+            "recall_at_10_known_viral": 1.0,
+            "top_10_ids": [
+              "7d561b75e03f6bb91adc",
+              "d773546ed147e71a00d0",
+              "cfb0c7fe5454073dab65",
+              "3299ac8c0ef23333e23b",
+              "bf0fe8e93d324dfc1b4f",
+              "fb5aa45f17fec3396da8",
+              "22cd9b5b29fa22801e63",
+              "df051b6053115f95da9e",
+              "369968b5762843cf4883",
+              "19573353ee3bb71efe90"
+            ],
+            "strong_top_10_ids": [
+              "7d561b75e03f6bb91adc",
+              "cfb0c7fe5454073dab65",
+              "3299ac8c0ef23333e23b",
+              "bf0fe8e93d324dfc1b4f",
+              "fb5aa45f17fec3396da8",
+              "22cd9b5b29fa22801e63",
+              "df051b6053115f95da9e",
+              "369968b5762843cf4883",
+              "19573353ee3bb71efe90"
+            ],
+            "known_viral_top_10_ids": [
+              "3299ac8c0ef23333e23b"
+            ]
+          },
+          "heuristic": {
+            "graded_count": 39,
+            "ndcg_at_5": 0.5840898099002949,
+            "ndcg_at_10": 0.5908084717369364,
+            "precision_at_10_strong": 0.8,
+            "recall_at_10_strong": 0.38095238095238093,
+            "mrr_strong": 1.0,
+            "recall_at_10_known_viral": 1.0,
+            "top_10_ids": [
+              "bf0fe8e93d324dfc1b4f",
+              "19573353ee3bb71efe90",
+              "22cd9b5b29fa22801e63",
+              "4c9b77a95f6f17074da1",
+              "3299ac8c0ef23333e23b",
+              "fb5aa45f17fec3396da8",
+              "594915e2bd8ac3ecc1de",
+              "9582972035dc7bc72a4b",
+              "df051b6053115f95da9e",
+              "369968b5762843cf4883"
+            ],
+            "strong_top_10_ids": [
+              "bf0fe8e93d324dfc1b4f",
+              "19573353ee3bb71efe90",
+              "22cd9b5b29fa22801e63",
+              "3299ac8c0ef23333e23b",
+              "fb5aa45f17fec3396da8",
+              "594915e2bd8ac3ecc1de",
+              "df051b6053115f95da9e",
+              "369968b5762843cf4883"
+            ],
+            "known_viral_top_10_ids": [
+              "3299ac8c0ef23333e23b"
+            ]
+          },
+          "ml": {
+            "graded_count": 39,
+            "ndcg_at_5": 0.6556177759226312,
+            "ndcg_at_10": 0.6989849605896645,
+            "precision_at_10_strong": 0.9,
+            "recall_at_10_strong": 0.42857142857142855,
+            "mrr_strong": 1.0,
+            "recall_at_10_known_viral": 0.0,
+            "top_10_ids": [
+              "369968b5762843cf4883",
+              "594915e2bd8ac3ecc1de",
+              "a05a7980f4d35b3da51f",
+              "ac9c0ace03670a772ed3",
+              "fb5aa45f17fec3396da8",
+              "7d561b75e03f6bb91adc",
+              "cfb0c7fe5454073dab65",
+              "8f8e033d27f04d178872",
+              "070701628ef8ca3b4dee",
+              "19573353ee3bb71efe90"
+            ],
+            "strong_top_10_ids": [
+              "369968b5762843cf4883",
+              "594915e2bd8ac3ecc1de",
+              "a05a7980f4d35b3da51f",
+              "fb5aa45f17fec3396da8",
+              "7d561b75e03f6bb91adc",
+              "cfb0c7fe5454073dab65",
+              "8f8e033d27f04d178872",
+              "070701628ef8ca3b4dee",
+              "19573353ee3bb71efe90"
+            ],
+            "known_viral_top_10_ids": []
+          }
+        },
+        "preferred_set": "tie",
+        "preferred_algorithm": "tie",
+        "strong_only_baseline": [
+          "22cd9b5b29fa22801e63",
+          "3299ac8c0ef23333e23b",
+          "bf0fe8e93d324dfc1b4f",
+          "df051b6053115f95da9e"
+        ],
+        "strong_only_ml": [
+          "070701628ef8ca3b4dee",
+          "594915e2bd8ac3ecc1de",
+          "8f8e033d27f04d178872",
+          "a05a7980f4d35b3da51f"
+        ],
+        "key_disagreements": [
+          {
+            "candidate_id": "3299ac8c0ef23333e23b",
+            "favored_by": "baseline",
+            "relevance": 3,
+            "review_status": "graded",
+            "known_viral": true,
+            "baseline_rank": 4,
+            "ml_rank": 15
+          },
+          {
+            "candidate_id": "070701628ef8ca3b4dee",
+            "favored_by": "ml",
+            "relevance": 2,
+            "review_status": "graded",
+            "known_viral": false,
+            "baseline_rank": 35,
+            "ml_rank": 9
+          },
+          {
+            "candidate_id": "8f8e033d27f04d178872",
+            "favored_by": "ml",
+            "relevance": 2,
+            "review_status": "graded",
+            "known_viral": false,
+            "baseline_rank": 33,
+            "ml_rank": 8
+          },
+          {
+            "candidate_id": "a05a7980f4d35b3da51f",
+            "favored_by": "ml",
+            "relevance": 2,
+            "review_status": "graded",
+            "known_viral": false,
+            "baseline_rank": 26,
+            "ml_rank": 3
+          },
+          {
+            "candidate_id": "594915e2bd8ac3ecc1de",
+            "favored_by": "ml",
+            "relevance": 2,
+            "review_status": "graded",
+            "known_viral": false,
+            "baseline_rank": 15,
+            "ml_rank": 2
+          },
+          {
+            "candidate_id": "bf0fe8e93d324dfc1b4f",
+            "favored_by": "baseline",
+            "relevance": 2,
+            "review_status": "graded",
+            "known_viral": false,
+            "baseline_rank": 6,
+            "ml_rank": 17
+          }
+        ],
+        "moment_types": {
+          "fail": {
+            "count": 1,
+            "mean_relevance": 0.0
+          },
+          "gameplay_skill": {
+            "count": 7,
+            "mean_relevance": 1.4285714285714286
+          },
+          "humor": {
+            "count": 10,
+            "mean_relevance": 2.5
+          },
+          "music_performance": {
+            "count": 17,
+            "mean_relevance": 2.235294117647059
+          },
+          "other": {
+            "count": 1,
+            "mean_relevance": 0.0
+          },
+          "reaction": {
+            "count": 10,
+            "mean_relevance": 2.3
+          }
+        },
+        "issue_tags": {
+          "bad_end": 2,
+          "bad_start": 1,
+          "technical_error": 1,
+          "weak_visual": 7
+        },
+        "generator_recall": null,
+        "candidate_misses": [],
+        "ranking_misses": []
+      },
+      "2852399773": {
+        "schema_version": 1,
+        "run_id": "compare-2852399773-5b405c295314",
+        "grade_counts": {
+          "0": 12,
+          "1": 13,
+          "2": 9,
+          "3": 4
+        },
+        "invalid_count": 2,
+        "known_viral_count": 3,
+        "metrics": {
+          "baseline": {
+            "graded_count": 38,
+            "ndcg_at_5": 0.7917269590521783,
+            "ndcg_at_10": 0.7621963079354004,
+            "precision_at_10_strong": 0.5,
+            "recall_at_10_strong": 0.38461538461538464,
+            "mrr_strong": 1.0,
+            "recall_at_10_known_viral": 0.6666666666666666,
+            "top_10_ids": [
+              "61791d6894db1346b9aa",
+              "cdd07178972f6399e629",
+              "3a3b0f6b8058912b507a",
+              "65213185fd07c7841b68",
+              "a6979e903db730b71a37",
+              "6867064a0fa2e0fe31f2",
+              "0eb15ff85e26996753f4",
+              "e76ded30e0cede2988a5",
+              "f34b3535635271969ec0",
+              "30e2e780b6916ac9639d"
+            ],
+            "strong_top_10_ids": [
+              "61791d6894db1346b9aa",
+              "cdd07178972f6399e629",
+              "65213185fd07c7841b68",
+              "a6979e903db730b71a37",
+              "6867064a0fa2e0fe31f2"
+            ],
+            "known_viral_top_10_ids": [
+              "61791d6894db1346b9aa",
+              "a6979e903db730b71a37"
+            ]
+          },
+          "heuristic": {
+            "graded_count": 38,
+            "ndcg_at_5": 0.3775724115231273,
+            "ndcg_at_10": 0.4511853534383679,
+            "precision_at_10_strong": 0.4,
+            "recall_at_10_strong": 0.3076923076923077,
+            "mrr_strong": 0.5,
+            "recall_at_10_known_viral": 0.6666666666666666,
+            "top_10_ids": [
+              "30e2e780b6916ac9639d",
+              "a6979e903db730b71a37",
+              "c488c62b389b997f9754",
+              "f93ffc364bbaeca959b3",
+              "e76ded30e0cede2988a5",
+              "c10794c8b97e8ae6f07d",
+              "cdd07178972f6399e629",
+              "61791d6894db1346b9aa",
+              "0eb15ff85e26996753f4",
+              "dcbe8c016286c6809e5d"
+            ],
+            "strong_top_10_ids": [
+              "a6979e903db730b71a37",
+              "f93ffc364bbaeca959b3",
+              "cdd07178972f6399e629",
+              "61791d6894db1346b9aa"
+            ],
+            "known_viral_top_10_ids": [
+              "a6979e903db730b71a37",
+              "61791d6894db1346b9aa"
+            ]
+          },
+          "ml": {
+            "graded_count": 38,
+            "ndcg_at_5": 0.3520969115936478,
+            "ndcg_at_10": 0.5090013619646993,
+            "precision_at_10_strong": 0.5,
+            "recall_at_10_strong": 0.38461538461538464,
+            "mrr_strong": 1.0,
+            "recall_at_10_known_viral": 0.3333333333333333,
+            "top_10_ids": [
+              "cdd07178972f6399e629",
+              "30e2e780b6916ac9639d",
+              "6011789474db331289f6",
+              "3a3b0f6b8058912b507a",
+              "1186ada6652e1fe9cccf",
+              "61791d6894db1346b9aa",
+              "65213185fd07c7841b68",
+              "29d7d50bf45efca08a2c",
+              "139e03704b7f28d285c8",
+              "a5b23fc93e34a136546b"
+            ],
+            "strong_top_10_ids": [
+              "cdd07178972f6399e629",
+              "6011789474db331289f6",
+              "1186ada6652e1fe9cccf",
+              "61791d6894db1346b9aa",
+              "65213185fd07c7841b68"
+            ],
+            "known_viral_top_10_ids": [
+              "61791d6894db1346b9aa"
+            ]
+          }
+        },
+        "preferred_set": "B",
+        "preferred_algorithm": "baseline",
+        "strong_only_baseline": [
+          "6867064a0fa2e0fe31f2",
+          "a6979e903db730b71a37"
+        ],
+        "strong_only_ml": [
+          "1186ada6652e1fe9cccf",
+          "6011789474db331289f6"
+        ],
+        "key_disagreements": [
+          {
+            "candidate_id": "a6979e903db730b71a37",
+            "favored_by": "baseline",
+            "relevance": 3,
+            "review_status": "graded",
+            "known_viral": true,
+            "baseline_rank": 5,
+            "ml_rank": 25
+          },
+          {
+            "candidate_id": "6867064a0fa2e0fe31f2",
+            "favored_by": "baseline",
+            "relevance": 3,
+            "review_status": "graded",
+            "known_viral": false,
+            "baseline_rank": 6,
+            "ml_rank": 22
+          },
+          {
+            "candidate_id": "6011789474db331289f6",
+            "favored_by": "ml",
+            "relevance": 2,
+            "review_status": "graded",
+            "known_viral": false,
+            "baseline_rank": 30,
+            "ml_rank": 3
+          },
+          {
+            "candidate_id": "1186ada6652e1fe9cccf",
+            "favored_by": "ml",
+            "relevance": 2,
+            "review_status": "graded",
+            "known_viral": false,
+            "baseline_rank": 22,
+            "ml_rank": 5
+          },
+          {
+            "candidate_id": "29d7d50bf45efca08a2c",
+            "favored_by": "ml",
+            "relevance": 1,
+            "review_status": "graded",
+            "known_viral": false,
+            "baseline_rank": 38,
+            "ml_rank": 8
+          },
+          {
+            "candidate_id": "a5b23fc93e34a136546b",
+            "favored_by": "ml",
+            "relevance": 1,
+            "review_status": "graded",
+            "known_viral": false,
+            "baseline_rank": 37,
+            "ml_rank": 10
+          }
+        ],
+        "moment_types": {
+          "humor": {
+            "count": 20,
+            "mean_relevance": 1.65
+          },
+          "other": {
+            "count": 2,
+            "mean_relevance": 2.5
+          },
+          "reaction": {
+            "count": 16,
+            "mean_relevance": 1.375
+          },
+          "relationship_drama": {
+            "count": 18,
+            "mean_relevance": 1.3888888888888888
+          },
+          "story": {
+            "count": 3,
+            "mean_relevance": 2.3333333333333335
+          }
+        },
+        "issue_tags": {
+          "needs_context": 10,
+          "technical_error": 2,
+          "weak_visual": 4
+        },
+        "generator_recall": null,
+        "candidate_misses": [],
+        "ranking_misses": []
+      }
+    },
+    "macro": {
+      "baseline": {
+        "ndcg_at_5": 0.5985205724972532,
+        "ndcg_at_10": 0.6493252281277525,
+        "precision_at_10_strong": 0.6,
+        "recall_at_10_strong": 0.38217338217338215,
+        "mrr_strong": 0.7777777777777778,
+        "recall_at_10_known_viral": 0.8333333333333333
+      },
+      "heuristic": {
+        "ndcg_at_5": 0.5391109851034753,
+        "ndcg_at_10": 0.5559886682254984,
+        "precision_at_10_strong": 0.6,
+        "recall_at_10_strong": 0.3962148962148962,
+        "mrr_strong": 0.8333333333333334,
+        "recall_at_10_known_viral": 0.8333333333333333
+      },
+      "ml": {
+        "ndcg_at_5": 0.538117300822793,
+        "ndcg_at_10": 0.6452295354449159,
+        "precision_at_10_strong": 0.6666666666666666,
+        "recall_at_10_strong": 0.43772893772893773,
+        "mrr_strong": 1.0,
+        "recall_at_10_known_viral": 0.16666666666666666
+      }
+    },
+    "ab": {
+      "baseline": 1,
+      "reranked": 1,
+      "tie": 1
+    },
+    "worst_ml_ndcg_at_10_delta": -0.25319494597070114,
+    "candidate_miss_count": 1,
+    "ranking_miss_count": 0
+  },
+  "not_used_in_graded_v3": [
+    "Twitch Clips",
+    "weak labels",
+    "Ollama",
+    "Telegram lore",
+    "manual notes",
+    "external URLs",
+    "streamer_id as a numeric feature"
+  ]
+}

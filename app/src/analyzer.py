@@ -1,21 +1,26 @@
 import argparse
 import glob
+import hashlib
 import json
+import math
 import os
 import random
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-
-import requests
-import pandas as pd
-import matplotlib.pyplot as plt
 from datetime import timedelta
-import re
 
+import matplotlib.pyplot as plt
+import pandas as pd
 import progress
-from config import BASE_DIR
+import requests
+from config import CACHE_DIR
 from utils import get_output_dir, get_vod_info
+
+# Fine-grained chat evidence for the optional post-selection timing stage.
+TIMING_TRACE_VERSION = "chat-timing-trace-v1"
+TIMING_TRACE_STRIDE = 5
 
 # High-value "funny" signals: laughter emotes & words across supported languages
 # (EN, DE, ES, FR, PL, RU, UK).
@@ -243,7 +248,7 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
     Mutates and returns (messages, intervals, attempted). `intervals` records
     which parts of the timeline were really sampled, so windows can be compared
     fairly regardless of how much of them we saw. `attempted` records which grid
-    points were already tried, so an interrupted scan can resume.
+    points completed successfully, so interrupted or failed requests can resume.
 
     Concurrency itself adapts within the scan — see ADAPTIVE_SCAN_CONCURRENCY
     above; `workers` is the starting point (and, with it off, the fixed pool
@@ -309,8 +314,6 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
                 done += 1
 
                 with lock:
-                    attempted.add(offset)
-
                     if rows is None:
                         # Count only *consecutive* failures: scattered transient
                         # errors across a long scan must not abort the whole run
@@ -325,6 +328,10 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
                             break
                         continue
 
+                    # Only successful responses (including a genuine empty
+                    # page) are complete. A transiently failed offset must be
+                    # retried by the next resumable scan.
+                    attempted.add(offset)
                     consecutive_failures = 0
 
                     if rows:
@@ -373,7 +380,6 @@ def fetch_chat_sampled(video_id, duration, stride=15, ignore_start=0, workers=5,
                          intervals=intervals, attempted=attempted, save=save)
 
 
-CACHE_DIR = os.path.join(BASE_DIR, "cache")
 
 
 class ChatCache:
@@ -414,8 +420,19 @@ class ChatCache:
                 payload = json.load(f)
             for m in payload.get("messages", []):
                 self.messages[(m["t"], m["uid"], m["text"])] = m
-            self.intervals.extend(tuple(i) for i in payload.get("intervals", []))
-            self.attempted.update(payload.get("attempted", []))
+            loaded_intervals = [tuple(i) for i in payload.get("intervals", [])]
+            self.intervals.extend(loaded_intervals)
+            loaded_attempted = set(payload.get("attempted", []))
+            if payload.get("cache_version", 1) < 2:
+                # v1 marked failed requests as attempted. Conservatively retain
+                # only offsets covered by an observed interval; empty but
+                # successful pages will be sampled once more during migration.
+                observed = _merge_intervals(loaded_intervals)
+                loaded_attempted = {
+                    offset for offset in loaded_attempted
+                    if any(start <= offset <= end for start, end in observed)
+                }
+            self.attempted.update(loaded_attempted)
         except (OSError, ValueError, KeyError, TypeError):
             print(f"Ignoring unreadable cache file {os.path.basename(path)}")
 
@@ -423,7 +440,8 @@ class ChatCache:
         try:
             tmp = self.path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"messages": list(self.messages.values()),
+                json.dump({"cache_version": 2,
+                           "messages": list(self.messages.values()),
                            "intervals": self.intervals,
                            "attempted": sorted(self.attempted)}, f)
             os.replace(tmp, self.path)   # atomic: never leave a half-written cache
@@ -498,19 +516,33 @@ def score_windows(raw, intervals, duration, ignore_start, ignore_end=0, window_s
     if df.empty:
         return None
 
-    df['time'] = pd.to_timedelta(df['time_in_seconds'], unit='s')
+    # Anchor every bin to ignore_start. pandas.Grouper anchors timedeltas to
+    # zero, which made a run starting at e.g. 307 seconds aggregate into
+    # 300/315/... while the reindex grid expected 307/322/... and consequently
+    # replaced every real value with zero.
+    df['window_start_seconds'] = (
+        ignore_start +
+        ((df['time_in_seconds'] - ignore_start) // window_seconds) * window_seconds
+    )
 
     # One vote per user per window (at their best message), so a single spammer
     # can't manufacture a peak.
-    grouped = df.groupby([pd.Grouper(key='time', freq=f'{window_seconds}s'), 'user_id'])['weight'].max()
-    resampled = grouped.groupby('time').sum().sort_index()
+    grouped = df.groupby(['window_start_seconds', 'user_id'])['weight'].max()
+    resampled = grouped.groupby(level=0).sum().sort_index()
+    unique_chatters = grouped.groupby(level=0).size().astype(float)
+    reaction_users = grouped.gt(1.0).groupby(level=0).sum().astype(float)
 
-    full_grid = pd.timedelta_range(
-        start=pd.to_timedelta(ignore_start, unit='s'),
-        end=pd.to_timedelta(end_limit, unit='s'),
-        freq=f'{window_seconds}s',
-    )
+    window_count = max(0, int(((end_limit - ignore_start) + window_seconds - 1)
+                              // window_seconds))
+    full_seconds = [ignore_start + i * window_seconds for i in range(window_count)]
+    full_grid = pd.to_timedelta(full_seconds, unit='s')
+    resampled.index = pd.to_timedelta(resampled.index, unit='s')
+    unique_chatters.index = pd.to_timedelta(unique_chatters.index, unit='s')
+    reaction_users.index = pd.to_timedelta(reaction_users.index, unit='s')
     resampled = resampled.reindex(full_grid, fill_value=0.0)
+    unique_chatters = unique_chatters.reindex(full_grid, fill_value=0.0)
+    reaction_users = reaction_users.reindex(full_grid, fill_value=0.0)
+    reaction_share = (reaction_users / unique_chatters.where(unique_chatters > 0)).fillna(0.0)
 
     # --- Normalize by how much of each window we actually sampled ---
     # Twitch caps a request at ~59 messages, so the BUSIEST windows are the
@@ -552,10 +584,13 @@ def score_windows(raw, intervals, duration, ignore_start, ignore_end=0, window_s
         'ranking': ranking,
         'rolling_baseline': rolling_baseline,
         'neutral_baseline': neutral_baseline,
+        'unique_chatters': unique_chatters,
+        'reaction_users': reaction_users,
+        'reaction_share': reaction_share,
     }
 
 
-def refine_candidates(video_id, cache, ranking, coverage, window_seconds, top_k,
+def refine_candidates(video_id, cache, ranking, coverage, window_seconds, top_k=None,
                       fine_stride=5, radius=60, workers=5, max_regions=None):
     """Re-sample the most promising regions at higher resolution.
 
@@ -566,7 +601,10 @@ def refine_candidates(video_id, cache, ranking, coverage, window_seconds, top_k,
     stride replaces that guesswork with real data, and sharpens the spike
     extents used for clip boundaries.
     """
-    max_regions = max_regions or top_k * 3
+    # top_k is retained for callers of the old public helper. New pipeline
+    # code passes max_regions explicitly, decoupling returned candidates from
+    # the amount of expensive high-resolution chat refinement.
+    max_regions = max_regions or (top_k or 5) * 3
     candidates = ranking.sort_values(ascending=False)
 
     regions = []
@@ -630,10 +668,87 @@ def _spike_extent(values, baselines, index_seconds, pos, window_seconds, max_spa
     return index_seconds[left], index_seconds[right] + window_seconds
 
 
+def _candidate_id(video_id, peak_seconds, window_seconds):
+    """Stable identity independent of rank, prompt, or reranker version."""
+    payload = f"{video_id}|{float(peak_seconds):.3f}|{int(window_seconds)}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:20]
+
+
+def _timing_trace(scores, start_chat, end_chat, source_delay,
+                  stride=TIMING_TRACE_STRIDE):
+    """Serialize complete fine chat evidence inside one reaction region.
+
+    Timestamps stay in chat time. A later stage may test several delays without
+    silently rewriting the evidence. Unknown coverage is explicit, never zero.
+    """
+    keys = ("scored", "z_scores", "ranking", "coverage", "unique_chatters",
+            "reaction_users", "reaction_share")
+    points = []
+    for index in scores["scored"].index:
+        second = float(index.total_seconds())
+        if second + stride <= start_chat or second >= end_chat:
+            continue
+        point = {"chat_start": second, "chat_end": second + stride}
+        for key in keys:
+            value = float(scores[key].loc[index])
+            point[key] = value if math.isfinite(value) else None
+        point["known"] = bool(scores["known"].loc[index])
+        points.append(point)
+    previous_ranking = None
+    for pos, point in enumerate(points):
+        value = point.get("ranking") or 0.0
+        left = (points[pos-1].get("ranking") or 0.0) if pos else float("-inf")
+        right = ((points[pos+1].get("ranking") or 0.0)
+                 if pos+1 < len(points) else float("-inf"))
+        point["local_peak"] = bool(point["known"] and value > 0 and value >= left and value >= right)
+        if not point["known"] or previous_ranking is None:
+            point["ranking_delta"] = None
+            point["trend"] = "unknown" if not point["known"] else "flat"
+        else:
+            delta = value-previous_ranking
+            point["ranking_delta"] = round(delta, 6)
+            point["trend"] = "rising" if delta > 1e-6 else "falling" if delta < -1e-6 else "flat"
+        if point["known"]:
+            previous_ranking = value
+    return {"version": TIMING_TRACE_VERSION, "stride_seconds": stride,
+            "clock": "chat", "source_delay_seconds": float(source_delay),
+            "chat_start": float(start_chat), "chat_end": float(end_chat),
+            "points": points}
+
+
+def rebuild_timing_trace(candidate, raw, intervals, duration, ignore_start=300,
+                         ignore_end=0, reaction_weight=4,
+                         baseline_seconds=180, method="spike"):
+    """Recreate the fine trace for a frozen legacy candidate/chat snapshot."""
+    source_delay = float(candidate.get("peak_seconds", 0)) - float(
+        candidate.get("event_seconds", 0)
+    )
+    if not math.isfinite(source_delay) or source_delay < 0 or source_delay > 60:
+        source_delay = 15.0
+    start_chat = float(candidate.get("clip_start", candidate["event_seconds"])) + source_delay
+    end_chat = float(candidate.get("clip_end", candidate["event_seconds"] + 15)) + source_delay
+    scores = score_windows(
+        raw, intervals, duration, ignore_start, ignore_end,
+        TIMING_TRACE_STRIDE, reaction_weight, baseline_seconds, method,
+    )
+    if scores is None:
+        return {
+            "version": TIMING_TRACE_VERSION,
+            "stride_seconds": TIMING_TRACE_STRIDE,
+            "clock": "chat",
+            "source_delay_seconds": source_delay,
+            "chat_start": start_chat,
+            "chat_end": end_chat,
+            "points": [],
+        }
+    return _timing_trace(scores, start_chat, end_chat, source_delay)
+
+
 def analyze_twitch_vod(url, window_seconds=15, top_k=5, ignore_start=300, reaction_weight=4,
                        delay_compensation=15, output_dir=None, baseline_seconds=180, method="spike",
                        stride=None, use_cache=True, workers=5, ignore_end=0,
-                       refine=True, fine_stride=5, clip_gap_seconds=30):
+                       refine=True, fine_stride=5, clip_gap_seconds=30,
+                       refinement_count=15):
     match = re.search(r'videos/(\d+)', url)
     if not match:
         print("Invalid Twitch VOD URL. It should contain /videos/ID")
@@ -687,18 +802,31 @@ def analyze_twitch_vod(url, window_seconds=15, top_k=5, ignore_start=300, reacti
     # those regions at fine resolution, then score again on the real data.
     if refine and refine_candidates(video_id, cache, s['ranking'], s['coverage'],
                                     window_seconds, top_k, fine_stride=fine_stride,
-                                    workers=workers):
+                                    workers=workers, max_regions=refinement_count):
         s = rescore()
         if s is None:
             print("No chat messages found after filtering.")
             return
         report_coverage(s)
 
+    # Build one global 5-second view from the same frozen chat snapshot. This
+    # adds only local computation; it does not fetch or inspect more VOD media.
+    timing_scores = score_windows(
+        list(cache.messages.values()), cache.intervals, duration,
+        ignore_start, ignore_end, TIMING_TRACE_STRIDE, reaction_weight,
+        baseline_seconds, method,
+    )
+
     scored = s['scored']
     z_scores = s['z_scores']
     ranking = s['ranking']
     rolling_baseline = s['rolling_baseline']
     neutral_baseline = s['neutral_baseline']
+    coverage = s['coverage']
+    unique_chatters = s['unique_chatters']
+    reaction_users = s['reaction_users']
+    reaction_share = s['reaction_share']
+    rank_percentiles = ranking.rank(method='average', pct=True).fillna(0.0)
 
     sorted_windows = ranking.sort_values(ascending=False)
 
@@ -747,6 +875,24 @@ def analyze_twitch_vod(url, window_seconds=15, top_k=5, ignore_start=300, reacti
             'raw': float(resampled.loc[time_idx]),
             'z': float(z_scores.loc[time_idx]),
             'rank': float(rank_score),
+            'rank_percentile': float(rank_percentiles.loc[time_idx]),
+            'coverage': float(coverage.loc[time_idx]),
+            'local_baseline': float(neutral_baseline.loc[time_idx]),
+            'unique_chatters': int(unique_chatters.loc[time_idx]),
+            'reaction_users': int(reaction_users.loc[time_idx]),
+            'reaction_share': float(reaction_share.loc[time_idx]),
+            'timing_trace': _timing_trace(
+                timing_scores, spike_start_chat, spike_end_chat,
+                delay_compensation,
+            ) if timing_scores is not None else {
+                'version': TIMING_TRACE_VERSION,
+                'stride_seconds': TIMING_TRACE_STRIDE,
+                'clock': 'chat',
+                'source_delay_seconds': float(delay_compensation),
+                'chat_start': float(spike_start_chat),
+                'chat_end': float(spike_end_chat),
+                'points': [],
+            },
         })
             
     print(f"\n--- TOP {len(top_peaks_list)} CLIPPABLE MOMENTS "
@@ -771,17 +917,32 @@ def analyze_twitch_vod(url, window_seconds=15, top_k=5, ignore_start=300, reacti
                         break
 
         moments.append({
+            'candidate_id': _candidate_id(video_id, p['peak_seconds'], window_seconds),
+            'vod_id': video_id,
+            'vod_duration': duration,
             'time': time_str,
             'event_seconds': p['event_seconds'],
+            'peak_seconds': p['peak_seconds'],
             'clip_start': p['clip_start'],
             'clip_end': p['clip_end'],
-            'z': p['z'],
+            'raw_score': p['raw'],
+            'z_score': p['z'],
+            'z': p['z'],  # compatibility with existing UI/progress payloads
+            'rank_score': p['rank'],
+            'rank_percentile': p['rank_percentile'],
+            'percentile': p['rank_percentile'],
+            'coverage': p['coverage'],
+            'local_baseline': p['local_baseline'],
+            'unique_chatters': p['unique_chatters'],
+            'reaction_users': p['reaction_users'],
+            'reaction_share': p['reaction_share'],
+            'timing_trace': p['timing_trace'],
             'chat_messages': spike_msgs,
         })
         print(f"{i}. Event {time_str} | spike z={p['z']:.1f} | raw={p['raw']:.0f} "
-              f"| reaction span {span:.0f}s ({len(spike_msgs)} chat msgs) "
-              f"({str(timedelta(seconds=int(p['clip_start'])))} -> "
-              f"{str(timedelta(seconds=int(p['clip_end'])))})")
+              f"| reaction span {span:.0f}s "
+              f"({timedelta(seconds=int(p['clip_start']))!s} -> "
+              f"{timedelta(seconds=int(p['clip_end']))!s})")
         
     plt.figure(figsize=(12, 6))
     x = resampled.index.total_seconds()
@@ -795,7 +956,7 @@ def analyze_twitch_vod(url, window_seconds=15, top_k=5, ignore_start=300, reacti
         # Shade the measured reaction span used as the clip window (Level 2).
         plt.axvspan(p['spike_start_chat'], p['spike_end_chat'], color='orange', alpha=0.15)
         plt.scatter(peak_x, peak_y, color='red', zorder=5)
-        plt.annotate(f"{str(timedelta(seconds=int(p['event_td'].total_seconds())))}\nz={p['z']:.1f}",
+        plt.annotate(f"{timedelta(seconds=int(p['event_td'].total_seconds()))!s}\nz={p['z']:.1f}",
                      (peak_x, peak_y),
                      textcoords="offset points",
                      xytext=(0, 10),
@@ -820,14 +981,27 @@ def analyze_twitch_vod(url, window_seconds=15, top_k=5, ignore_start=300, reacti
         'clip_start': str(timedelta(seconds=int(p['clip_start']))),
         'clip_end': str(timedelta(seconds=int(p['clip_end']))),
         'reaction_span_s': round(p['clip_end'] - p['clip_start'], 1),
+        'candidate_id': _candidate_id(video_id, p['peak_seconds'], window_seconds),
         'raw_score': round(p['raw'], 1),
         'z_score': round(p['z'], 2),
         'rank_score': round(p['rank'], 2),
+        'rank_percentile': round(p['rank_percentile'], 6),
+        'percentile': round(p['rank_percentile'], 6),
+        'coverage': round(p['coverage'], 6),
+        'local_baseline': round(p['local_baseline'], 2),
+        'unique_chatters': p['unique_chatters'],
+        'reaction_users': p['reaction_users'],
+        'reaction_share': round(p['reaction_share'], 6),
         'method': method,
     } for i, p in enumerate(top_peaks_list)])
     csv_path = os.path.join(output_dir, "moments.csv")
     eval_df.to_csv(csv_path, index=False, encoding="utf-8-sig")
     print(f"Moments log saved to {csv_path}")
+
+    candidates_path = os.path.join(output_dir, "candidates.json")
+    with open(candidates_path, "w", encoding="utf-8") as f:
+        json.dump(moments, f, ensure_ascii=False, indent=2)
+    print(f"Candidate bundle saved to {candidates_path}")
 
     progress.set_moments(moments)
     return moments
