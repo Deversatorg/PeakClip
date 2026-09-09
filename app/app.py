@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+import asd
 import framing
 import progress
 import speech
@@ -38,7 +39,7 @@ from pipeline import run_pipeline
 from reranker import OllamaClient
 from storage import PeakclipStore
 from training import prepare_training_vod
-from utils import extract_vod_id
+from utils import extract_vod_id, get_output_dir
 from youtube_analyzer import fetch_youtube_metadata
 
 app = FastAPI(title="Peakclip")
@@ -216,10 +217,39 @@ class _LogCapture(io.TextIOBase):
         self.real_stdout.flush()
 
 
+def _attach_urls(clip, output_dir):
+    """Дополняет запись клипа адресами, по которым страница его покажет.
+
+    Вынесено из общего разбора результата, потому что делается теперь дважды:
+    по каждому клипу сразу, как он готов, и по всему списку в конце (там могли
+    остаться записи, до которых обработчик не дошёл).
+    """
+    vod_folder = os.path.basename(output_dir)
+    clip["url"] = f"/files/{vod_folder}/{clip['clip']}"
+    # .ass is what the pipeline writes now; .srt is kept so clips from
+    # older runs still offer their subtitle file instead of a dead link.
+    for ext in (".ass", ".srt"):
+        sub = os.path.splitext(clip["clip"])[0] + ext
+        if os.path.exists(os.path.join(output_dir, sub)):
+            clip["subtitle_url"] = f"/files/{vod_folder}/{sub}"
+            break
+    if clip.get("vertical_file"):
+        clip["vertical_url"] = f"/files/{vod_folder}/{clip['vertical_file']}"
+    return clip
+
+
 def _run_job(req: JobRequest):
     capture = _LogCapture(sys.stdout, _job)
     try:
         with contextlib.redirect_stdout(capture):
+            # Клип попадает на страницу сразу, как только готов, а не после
+            # всей нарезки: прогон из пяти клипов идёт минуты, и всё это время
+            # смотреть было не на что, хотя первый клип лежал на диске уже
+            # через минуту.
+            def publish(record):
+                _job["clips"] = _job["clips"] + [
+                    _attach_urls(dict(record), get_output_dir(req.url))]
+
             result = run_pipeline(
                 req.url,
                 top=req.top,
@@ -244,22 +274,16 @@ def _run_job(req: JobRequest):
                 mode=req.mode,
                 seq_start=req.seq_start,
                 dynamic_duration=req.dynamic_duration,
+                on_clip=publish,
             )
-        vod_folder = os.path.basename(result["output_dir"])
-        for clip in result["clips"]:
-            clip["url"] = f"/files/{vod_folder}/{clip['clip']}"
-            # .ass is what the pipeline writes now; .srt is kept so clips from
-            # older runs still offer their subtitle file instead of a dead link.
-            for ext in (".ass", ".srt"):
-                sub = os.path.splitext(clip["clip"])[0] + ext
-                if os.path.exists(os.path.join(result["output_dir"], sub)):
-                    clip["subtitle_url"] = f"/files/{vod_folder}/{sub}"
-                    break
-            if clip.get("vertical_file"):
-                clip["vertical_url"] = f"/files/{vod_folder}/{clip['vertical_file']}"
-        _job["clips"] = result["clips"]
+        # Итоговый список всё равно собирается заново: он — источник истины, а
+        # опубликованные по ходу записи могли отстать (обработчик мог не
+        # сработать, а порядок должен быть тем же, что в clips.csv).
+        _job["clips"] = [_attach_urls(clip, result["output_dir"])
+                         for clip in result["clips"]]
         _job["result"] = result
 
+        vod_folder = os.path.basename(result["output_dir"])
         plot = os.path.join(result["output_dir"], "engagement_plot.png")
         _job["plot_url"] = f"/files/{vod_folder}/engagement_plot.png" if os.path.exists(plot) else None
         _job["status"] = "done"
@@ -609,6 +633,10 @@ def health():
     # «Умный 9:16» не падает, а тихо сводится к размытым полям. Человек выбирает
     # умное кадрирование, получает блюр и не понимает почему — это должно быть
     # видно в форме, а не только в журнале прогона.
+    # `asd` — третий по счёту и той же природы: без модели распознавания
+    # говорящего кадрирование не падает, а работает хуже (замер на 15
+    # размеченных клипах: 69% против 61% времени речи с говорящим в кадре).
+    # Разница видна только на готовом клипе, поэтому о ней надо сказать заранее.
     missing = missing_tools()
     ollama = OllamaClient().health()
     model = LocalCandidateRanker().status()
@@ -616,6 +644,8 @@ def health():
         "ok": not missing, "missing_tools": missing, "asr": speech.is_available(),
         "faces": framing.faces_available(),
         "faces_status": framing.faces_status(),
+        "asd": asd.available(),
+        "asd_status": asd.status(),
         "reranker": ollama,
         "context": {
             "asr_available": speech.is_available(),

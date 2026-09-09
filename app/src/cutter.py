@@ -565,7 +565,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                  subtitles=True, burn_subs=False, auto_title=True,
                  vertical_mode="off", subtitle_style=None,
                  audio_filter="clean+denoise", resolution="1080p",
-                 dynamic_duration=False, neutral_filenames=False):
+                 dynamic_duration=False, neutral_filenames=False, on_clip=None):
     yt_dlp = YT_DLP
     if not os.path.exists(yt_dlp):
         print(f"yt-dlp.exe not found at {yt_dlp}")
@@ -959,6 +959,16 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                     'subtitle_style': (subtitle_style or subs.DEFAULT_STYLE_ID) if sub_count else "",
                     'audio_filter': audio_filter if asr_on else "",
                 })
+                # Клип готов целиком — и горизонталь, и вертикаль уже на диске.
+                # Веб-интерфейс показывает его сразу, не дожидаясь остальных:
+                # прогон из пяти клипов идёт минуты, и всё это время смотреть
+                # было не на что. Сбой обработчика не должен ронять нарезку —
+                # он касается показа, а не результата.
+                if on_clip:
+                    try:
+                        on_clip(clip_records[-1])
+                    except Exception as e:
+                        print(f"  (не удалось показать клип сразу: {e})")
 
             except subprocess.CalledProcessError as e:
                 print(f"Failed to create clip: {e}")

@@ -19,7 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 
 WORKDIR /app
 
-COPY requirements.txt requirements-asr.txt requirements-cv.txt requirements-ml.txt ./
+COPY requirements.txt requirements-asr.txt requirements-cv.txt requirements-ml.txt requirements-asd.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Speech recognition (faster-whisper) is enabled by default.
@@ -41,6 +41,21 @@ RUN if [ "$WITH_ASR" = "true" ]; then \
 ARG WITH_CV=true
 RUN if [ "$WITH_CV" = "true" ]; then \
         pip install --no-cache-dir -r requirements-cv.txt; \
+    fi
+
+# Active speaker detection: кто из людей в кадре сейчас говорит.
+# Отключается так же: docker compose build --build-arg WITH_ASD=false
+#
+# Даёт заметно лучшее кадрирование на разговорах (замер на 15 размеченных
+# клипах: 61% -> 69% времени речи с говорящим в кадре). Требует детекции лиц —
+# модели надо знать, где лица, — поэтому ставится только вместе с ней. Тянет
+# scipy ради MFCC, это самая тяжёлая часть слоя. Без него каскад пропускает
+# ступень и говорит об этом в отчёте прогона, а не падает.
+#
+# Сама модель (4 МБ) лежит в bin/models и монтируется томом, как YuNet.
+ARG WITH_ASD=true
+RUN if [ "$WITH_ASD" = "true" ] && [ "$WITH_CV" = "true" ]; then \
+        pip install --no-cache-dir -r requirements-asd.txt; \
     fi
 
 COPY app.py run.py export_training.py train_ranker.py enrich_dataset.py ./

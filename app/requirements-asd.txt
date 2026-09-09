@@ -1,0 +1,34 @@
+# Optional: active speaker detection for vertical framing.
+#
+# What it buys, measured on 15 human-labelled clips (share of speech time with
+# the person who is actually talking inside the frame):
+#
+#   speakers (pixel difference in the mouth area)   38%
+#   static   (a well-placed fixed frame)            61%
+#   this model, with its confidence gate            69%
+#
+# Without it nothing breaks: the framing cascade skips the rung and behaves
+# exactly as it did before, and says so in the run report — same as face
+# detection and speech recognition do.
+#
+#   py -m pip install -r requirements-asd.txt
+#
+# The model file itself is NOT installed by pip. It is Light-ASD (CVPR 2023,
+# MIT licence, https://github.com/Junhua-Liao/Light-ASD) exported to ONNX and
+# committed at bin/models/active_speaker_light_asd.onnx (4.1 MB)
+#   sha256 f1a21718332f95f7761540d85be5c334cc094b2c624d544dfbfe6270450da633
+#
+# Exporting it again needs torch, but only once and only for the export —
+# running it does not. See docs for the export script.
+#
+# Cost at runtime: median ~35 s per clip on a laptop CPU (17-108 s observed),
+# roughly doubling per-clip processing. Faces must be available too
+# (requirements-cv.txt) — the model needs to know where the faces are.
+
+# Runs the exported model. CPU build: the model is 1M parameters, and the GPU
+# build is an order of magnitude larger for no gain at this size.
+onnxruntime
+
+# MFCC features for the audio half of the model. Pulls in scipy (~37 MB),
+# which is the heaviest part of this file.
+python_speech_features

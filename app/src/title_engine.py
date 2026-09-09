@@ -14,6 +14,7 @@ smarter than it is.
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 
@@ -313,6 +314,53 @@ _PRELOAD_TIMEOUT = 20
 # CPU time.
 _CANDIDATE_ATTEMPTS = 2
 
+# --- Таймаут генерации: считается от замера, а не назначается ------------------
+#
+# Был жёстко зашит 6 секунд, и на реальном прогоне заголовки отваливались с
+# "TimeoutError: timed out" начиная с четвёртого клипа — то есть не на холодной
+# модели, а в середине работы. Причина найдена опытом, а не рассуждением:
+#
+#   генерация на свободной машине      медиана  0.9 с
+#   она же под кодированием libx264    медиана 11.8 с  (7.3 … 18.2)
+#
+# Замедление в тринадцать раз. Ollama в docker-compose поднята без GPU, то есть
+# считает на тех же ядрах, которые в этот момент занимает кодирование клипа и
+# докачка следующего буфера. Шесть секунд не переживает ни одна попытка из
+# четырёх — что в логе и наблюдалось.
+#
+# Отсюда таймаут не константа, а замер, умноженный на запас: скорость машины
+# меряется один раз при проверке бэкенда, а множитель покрывает ту самую
+# конкуренцию за процессор. Пол и потолок — чтобы очень быстрая машина не
+# получила таймаут в полсекунды, а очень медленная не ушла в бесконечность.
+_LOAD_SLOWDOWN = 15
+_TIMEOUT_FLOOR = 20
+_TIMEOUT_CEILING = 60
+
+_generate_timeout = _TIMEOUT_FLOOR
+
+
+def _measure_generate_timeout(host, model):
+    """Замеряет одну настоящую генерацию и выводит из неё таймаут на прогон.
+
+    Меряется именно генерация, а не загрузка модели: прогрев выше уже случился,
+    и его время о скорости ответа ничего не говорит. Промах замера не страшен —
+    остаётся пол `_TIMEOUT_FLOOR`, то есть заведомо больше прежних шести секунд.
+    """
+    global _generate_timeout
+    started = time.monotonic()
+    try:
+        _ollama_generate_one(host, model, "Придумай короткое название клипа.",
+                             timeout=_PRELOAD_TIMEOUT)
+    except Exception as e:
+        print(f"Заголовки: пробная генерация не удалась ({type(e).__name__}: {e}); "
+             f"таймаут остаётся {_generate_timeout} с.")
+        return
+    measured = time.monotonic() - started
+    _generate_timeout = int(min(_TIMEOUT_CEILING,
+                                max(_TIMEOUT_FLOOR, measured * _LOAD_SLOWDOWN)))
+    print(f"Заголовки: генерация занимает {measured:.1f} с на свободной машине; "
+          f"таймаут на клип — {_generate_timeout} с (запас на кодирование).")
+
 
 def check_llm_backend():
     """One check per run: is there actually an LLM to call, and can it serve
@@ -356,6 +404,7 @@ def check_llm_backend():
                 with urllib.request.urlopen(warm_req, timeout=_PRELOAD_TIMEOUT):
                     pass
                 print("Заголовки: модель прогрета.")
+                _measure_generate_timeout(host, model)
             except Exception as e:
                 print(f"Заголовки: прогрев не удался ({type(e).__name__}: {e}) — "
                      f"первый вызов может уйти в резервную логику по таймауту.")
@@ -401,7 +450,7 @@ def _ollama_generate_one(host, model, user_prompt, timeout):
     return res_data.get("response", "").strip().strip('"\'')
 
 
-def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=6):
+def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=None):
     """Call whichever LLM backend is configured. Returns a title string or
     None. Every failure prints why instead of failing silently — that used
     to be a bare `except: pass` at each step, so a broken key or a bad
@@ -409,6 +458,8 @@ def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=6):
     """
     used_titles = prompt_data.get("used_titles", [])
     user_prompt = _build_user_prompt(prompt_data)
+    if timeout is None:
+        timeout = _generate_timeout
 
     # 1. Local Ollama (qwen2.5:3b by default) — several attempts, best wins.
     ollama_host = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
@@ -418,9 +469,15 @@ def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=6):
         try:
             raw = _ollama_generate_one(ollama_host, ollama_model, user_prompt, timeout)
         except Exception as e:
+            # Попытки прекращаются на первом же сбое, а не идут до конца.
+            # Вторая попытка нужна, чтобы выбрать лучший из двух вариантов, —
+            # это имеет смысл, когда первая ОТВЕТИЛА. Если она отвалилась по
+            # таймауту, машина занята, и вторая отвалится так же, удвоив
+            # простой: при таймауте в 20-60 с это минута мёртвого времени на
+            # каждом клипе.
             print(f"Заголовки: попытка {i + 1}/{_CANDIDATE_ATTEMPTS} у Ollama не удалась "
-                 f"({type(e).__name__}: {e}).")
-            continue
+                 f"({type(e).__name__}: {e}); остальные попытки пропускаю.")
+            break
         if raw:
             candidates.append(raw)
         else:

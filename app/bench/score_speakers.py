@@ -75,18 +75,40 @@ def accuracy(path_points, tracks, labels, crop_w, src_w, sample_w, fps=F.SAMPLE_
     return (hits / total if total else None), total
 
 
+def find_labels(targets):
+    """Все файлы разметки в указанных местах.
+
+    Ищется не только в bench/vertical: размечать имеет смысл прежде всего клипы
+    настоящих прогонов, где кадрирование ошиблось, а они лежат в output. Пустые
+    заготовки пропускаются молча — их в папке прогона десятки.
+    """
+    found = []
+    for target in targets:
+        if os.path.isfile(target) and target.endswith(".speakers.json"):
+            found.append(target)
+            continue
+        for root, _dirs, files in os.walk(target):
+            found.extend(os.path.join(root, n) for n in sorted(files)
+                         if n.endswith(".speakers.json"))
+    return sorted(set(found))
+
+
+TARGETS = sys.argv[1:] or [CLIPS, os.path.join(os.path.dirname(HERE), "output")]
+
 print(f"{'клип':16} {'ступень':9} {'говорящий в кадре':>18} {'сэмплов':>9}")
 found_any = False
-for name in sorted(os.listdir(CLIPS)):
-    if not name.endswith(".speakers.json"):
-        continue
-    labels = json.load(open(os.path.join(CLIPS, name), encoding="utf-8"))
+totals = {"static": [], "smart": [], "speakers": [], "asd": []}
+per_clip = []
+chosen_per_clip = []
+for path in find_labels(TARGETS):
+    labels = json.load(open(path, encoding="utf-8"))
     filled = [p for p in labels["фразы"] if p.get("person") is not None]
-    clip = os.path.join(CLIPS, labels["clip"])
-    short = labels["clip"][:-4]
     if not filled:
-        print(f"{short:16} {'—':9} {'не размечено':>18}   "
-              f"(заполните person в {name})")
+        continue                      # пустая заготовка — не о чем говорить
+    clip = os.path.join(os.path.dirname(path), labels["clip"])
+    short = labels["clip"][:-4][:15]
+    if not os.path.exists(clip):
+        print(f"{short:16} нет самого клипа рядом с разметкой")
         continue
 
     found_any = True
@@ -97,6 +119,7 @@ for name in sorted(os.listdir(CLIPS)):
         "static": [(i, a.static_x) for i in range(len(a.path))],
         "smart": a.path,
         "speakers": a.speaker_path,
+        "asd": a.asd_path,
     }
     # Какую ступень выберет каскад на самом деле. Без этой строки таблица
     # вводит в заблуждение: она считает все ступени принудительно, а ступень
@@ -115,17 +138,64 @@ for name in sorted(os.listdir(CLIPS)):
     if lost:
         print(f"{short:16} размеченных людей не нашлось у трекера: {lost}")
 
+    shares = {}
     for label, points in variants.items():
         share, total = accuracy(points, a.tracks, labels, crop.crop_w,
                                 geom.src_w, F.SAMPLE_WIDTH, mapping=mapping)
+        shares[label] = share
         mark = " <- каскад выберет её" if label == chosen else ""
         if share is None:
             print(f"{short:16} {label:9} {'нет траектории':>18}{mark}")
         else:
             print(f"{short:16} {label:9} {share * 100:17.0f}% {total:9d}{mark}")
+            totals[label].append(share)
+    per_clip.append((short, shares, a.speaker_clarity))
+    chosen_per_clip.append(chosen)
     if refusal:
         print(f"{'':16} {refusal}")
     print()
 
 if not found_any:
-    print("\nРазмеченных клипов нет. Сначала: py bench/label_speakers.py")
+    print("\nРазмеченных клипов нет. Сначала: py bench/label_ui.py")
+else:
+    print("=" * 64)
+    print(f"СВОДКА по {len(per_clip)} размеченным клипам")
+    print(f"{'ступень':10} {'средняя точность':>17} {'клипов':>8}")
+    for label in ("static", "smart", "speakers", "asd"):
+        vals = totals[label]
+        if vals:
+            print(f"{label:10} {sum(vals) / len(vals) * 100:16.0f}% {len(vals):8d}")
+
+    # Средняя по всем клипам скрывает главное: ступень speakers имеет смысл
+    # ровно тогда, когда она лучше той, что взялась бы вместо неё. Поэтому
+    # сравнение поклипное, а не по среднему.
+    better = worse = same = 0
+    for short, shares, clarity in per_clip:
+        sp, st = shares.get("asd"), shares.get("static")
+        if sp is None or st is None:
+            continue
+        if abs(sp - st) < 0.02:
+            same += 1
+        elif sp > st:
+            better += 1
+        else:
+            worse += 1
+    print(f"\nspeakers против static поклипно: лучше {better}, "
+          f"хуже {worse}, вровень {same}")
+
+    picked = [shares.get(ch) for ch, shares in
+              [(c, sh) for (_, sh, _), c in zip(per_clip, chosen_per_clip)]
+              if shares.get(ch) is not None]
+    if picked:
+        print(f"КАСКАД целиком: {sum(picked) / len(picked) * 100:.0f}% "
+              f"— это то, что получится на прогоне")
+
+    # И то же самое отдельно для клипов, где ступень СЕЙЧАС считает себя
+    # уверенной: если и там она проигрывает, дело не в пороге.
+    conf = [(s, c) for _, s, c in per_clip if c >= F.SPEAKER_MIN_CLARITY]
+    if conf:
+        b = sum(1 for s, _ in conf
+                if s.get("speakers") is not None and s.get("static") is not None
+                and s["speakers"] > s["static"] + 0.02)
+        print(f"из них уверенных (явность >= {F.SPEAKER_MIN_CLARITY}): "
+              f"{len(conf)}, из них speakers лучше в {b}")
