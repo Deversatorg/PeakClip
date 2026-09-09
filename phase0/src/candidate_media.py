@@ -1,7 +1,6 @@
 """Per-candidate audio/transcript cache and transparent acoustic features."""
 from __future__ import annotations
 
-import glob
 import hashlib
 import json
 import math
@@ -12,12 +11,34 @@ import wave
 
 import numpy as np
 import speech
-from config import CACHE_DIR, FFMPEG, YT_DLP
-from cutter import format_time_int
+from config import CACHE_DIR, FFMPEG
+from media_timing import download_exact_media, timing_record, save_timing, verified_timing
 
-MEDIA_CACHE_VERSION = "candidate-media-v2"
+MEDIA_CACHE_VERSION = "candidate-media-v3-exact"
 DEFAULT_MAX_DURATION = 40
 BOUNDARY_VERSION = "context-boundaries-v1"
+
+
+def bounded_transcript(segments, duration):
+    """Keep ASR-relative timestamps inside the measured media, including words."""
+    bounded = []
+    for segment in segments:
+        if not isinstance(segment, dict):
+            continue
+        try:
+            start, end = float(segment.get("start", 0)), float(segment.get("end", 0))
+        except (ValueError, TypeError):
+            continue
+        if not (math.isfinite(start) and math.isfinite(end)):
+            continue
+        start, end = max(0.0, start), min(duration, end)
+        if end <= start:
+            continue
+        item = dict(segment, start=start, end=end)
+        if "words" in item:
+            item["words"] = bounded_transcript(item["words"], duration)
+        bounded.append(item)
+    return sorted(bounded, key=lambda item: item["start"])
 
 
 def analysis_bounds(candidate, max_duration=DEFAULT_MAX_DURATION):
@@ -207,6 +228,59 @@ def acoustic_features(wav_path, transcript=None, event_offset=None):
     return result
 
 
+def attach_timing_diagnostic(candidate, max_duration=DEFAULT_MAX_DURATION):
+    """Attach an inert timing proposal when the required local media is loaded.
+
+    Existing preview/clip bounds are deliberately left untouched. Normal short
+    preview enrichment records why a proposal could not be made; experiments
+    can request the wider local bounds returned by ``timing_context_bounds``.
+    """
+    if not candidate.get("timing_trace"):
+        return candidate
+
+    from timing_refinement import (
+        TIMING_PROPOSAL_VERSION,
+        refine_timing,
+        timing_context_bounds,
+    )
+
+    enriched = dict(candidate)
+    confidence = "low"
+    try:
+        required_start, required_end = timing_context_bounds(enriched, max_duration)
+        window = enriched.get("analysis_window") or {}
+        actual_start = float(window["start"])
+        actual_end = float(window["end"])
+        if actual_start > required_start + .025 or actual_end < required_end - .025:
+            proposal = {
+                "version": TIMING_PROPOSAL_VERSION,
+                "activated": False,
+                "selected": False,
+                "start": float(enriched.get("preview_start", enriched.get("clip_start", 0))),
+                "end": float(enriched.get("preview_end", enriched.get("clip_end", 0))),
+                "max_duration": float(max_duration),
+                "timing_confidence": confidence,
+                "reason_codes": ["timing_context_not_loaded"],
+                "required_context": [required_start, required_end],
+                "loaded_context": [actual_start, actual_end],
+            }
+        else:
+            proposal = refine_timing(enriched, enriched, max_duration)
+            confidence = proposal["timing_confidence"]
+    except (KeyError, TypeError, ValueError) as exc:
+        proposal = {
+            "version": TIMING_PROPOSAL_VERSION,
+            "activated": False,
+            "selected": False,
+            "timing_confidence": confidence,
+            "reason_codes": ["timing_diagnostic_unavailable"],
+            "error_type": type(exc).__name__,
+        }
+    enriched["timing_proposal"] = proposal
+    enriched["timing_confidence"] = confidence
+    return enriched
+
+
 class CandidateMediaCache:
     def __init__(self, url, vod_id, model_size="base", language=None,
                  downloader=None, transcriber=None, cache_root=None):
@@ -232,37 +306,16 @@ class CandidateMediaCache:
         )
 
     def _download_audio(self, start, end, wav_path):
-        folder = os.path.dirname(wav_path)
-        source_template = os.path.join(folder, "source.%(ext)s")
-        command = [
-            YT_DLP, "--ffmpeg-location", FFMPEG,
-            "--download-sections", f"*{format_time_int(start)}-{format_time_int(end)}",
-            "-f", "bestaudio/best", "-o", source_template, self.url,
-        ]
-        subprocess.run(command, check=True, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace")
-        sources = [path for path in glob.glob(os.path.join(folder, "source.*"))
-                   if not path.endswith((".part", ".ytdl"))]
-        if not sources:
-            raise RuntimeError("yt-dlp did not create an audio file")
-        subprocess.run(
-            [FFMPEG, "-y", "-i", sources[0], "-vn", "-ac", "1", "-ar", "16000", wav_path],
-            check=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
-        )
-        for source in sources:
-            if os.path.abspath(source) != os.path.abspath(wav_path):
-                try:
-                    os.remove(source)
-                except OSError:
-                    pass
+        return download_exact_media(self.url, start, end, wav_path, kind="audio")
 
     def _transcribe(self, wav_path):
         return speech.get_speech_segments(wav_path, self.model_size, self.language)
 
     @staticmethod
-    def _audio_from_media(media_path, wav_path):
+    def _audio_from_media(media_path, wav_path, duration=None):
+        duration_args = ["-t", f"{duration:.6f}"] if duration is not None else []
         subprocess.run(
-            [FFMPEG, "-y", "-i", media_path, "-vn", "-ac", "1", "-ar", "16000", wav_path],
+            [FFMPEG, "-y", "-i", media_path, *duration_args, "-vn", "-ac", "1", "-ar", "16000", wav_path],
             check=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
 
@@ -277,23 +330,37 @@ class CandidateMediaCache:
         }
 
         try:
-            if not os.path.exists(wav_path):
-                if media_path and os.path.exists(media_path):
-                    self._audio_from_media(media_path, wav_path)
+            media_timing = verified_timing(wav_path, start, end, "audio")
+            if media_timing is None:
+                if media_path and verified_timing(media_path, start, end):
+                    self._audio_from_media(media_path, wav_path, end-start)
                 else:
                     self.downloader(start, end, wav_path)
+                # Also verify injected downloaders and decoded preview audio.
+                media_timing = timing_record(wav_path, start, end, "audio")
+                save_timing(wav_path, media_timing)
             enriched["audio_cache"] = wav_path
+            enriched["media_timing"] = media_timing
         except Exception as exc:
-            print(f"Audio unavailable for {cid}: {exc}")
-            enriched.update(transcript=[], transcript_text="", acoustic={}, media_status="audio_error")
-            return enriched
+            # Downloader exceptions may contain temporary signed media URLs.
+            print(f"Audio unavailable for {cid}: {type(exc).__name__}")
+            enriched.update(transcript=[], transcript_text="", acoustic={}, media_status="audio_error",
+                            media_error_type=type(exc).__name__)
+            return attach_timing_diagnostic(enriched, max_duration=max_duration)
 
         transcript = None
+        transcript_error = None
         if os.path.exists(transcript_path):
             try:
                 with open(transcript_path, encoding="utf-8") as handle:
                     payload = json.load(handle)
-                    transcript = payload.get("segments", []) if isinstance(payload, dict) else payload
+                    if (isinstance(payload, dict)
+                            and payload.get("media_cache_version") == MEDIA_CACHE_VERSION
+                            and payload.get("audio_sha256") == media_timing["sha256"]
+                            and payload.get("analysis_window") == {"start": start, "end": end}
+                            and payload.get("model_size") == self.model_size
+                            and payload.get("language") == self.language):
+                        transcript = payload.get("segments", [])
             except (OSError, ValueError, TypeError):
                 transcript = None
         if transcript is None:
@@ -302,6 +369,7 @@ class CandidateMediaCache:
             else:
                 try:
                     transcript = self.transcriber(wav_path) or []
+                    transcript = bounded_transcript(transcript, media_timing["duration"])
                     with open(transcript_path, "w", encoding="utf-8") as handle:
                         json.dump({
                             "schema_version": 2,
@@ -309,12 +377,15 @@ class CandidateMediaCache:
                             "model_size": self.model_size,
                             "language": self.language,
                             "analysis_window": {"start": start, "end": end},
+                            "audio_sha256": media_timing["sha256"],
                             "segments": transcript,
                         }, handle, ensure_ascii=False, indent=2)
                 except Exception as exc:
                     print(f"Transcript unavailable for {cid}: {exc}")
+                    transcript_error = type(exc).__name__
                     transcript = []
 
+        transcript = bounded_transcript(transcript or [], media_timing["duration"])
         enriched["transcript"] = transcript
         enriched["transcript_text"] = " ".join(
             str(segment.get("text", "")).strip() for segment in transcript
@@ -328,7 +399,10 @@ class CandidateMediaCache:
             print(f"Acoustic analysis unavailable for {cid}: {exc}")
             enriched["acoustic"] = {}
         enriched["transcript_features"] = transcript_features(transcript)
-        if transcript:
+        if transcript_error:
+            enriched["media_status"] = "asr_error"
+            enriched["media_error_type"] = transcript_error
+        elif transcript:
             enriched["media_status"] = "ok"
         elif self.uses_default_transcriber and not speech.is_available():
             enriched["media_status"] = "asr_unavailable"
@@ -336,7 +410,44 @@ class CandidateMediaCache:
             enriched["media_status"] = "no_speech"
         enriched["media_feature_version"] = MEDIA_CACHE_VERSION
         enriched["suggested_bounds"] = suggest_candidate_bounds(enriched)
-        return enriched
+        incoming_baseline = candidate.get("timing_baseline") or {}
+        incoming_suggested = candidate.get("suggested_bounds") or {}
+        if (incoming_baseline.get("start") is not None
+                and incoming_baseline.get("end") is not None):
+            timing_baseline = {
+                "start": float(incoming_baseline["start"]),
+                "end": float(incoming_baseline["end"]),
+                "source": str(incoming_baseline.get("source") or "incoming_timing_baseline"),
+            }
+        elif candidate.get("preview_start") is not None and candidate.get("preview_end") is not None:
+            timing_baseline = {
+                "start": float(candidate["preview_start"]),
+                "end": float(candidate["preview_end"]),
+                "source": "incoming_preview",
+            }
+        elif incoming_suggested.get("start") is not None and incoming_suggested.get("end") is not None:
+            timing_baseline = {
+                "start": float(incoming_suggested["start"]),
+                "end": float(incoming_suggested["end"]),
+                "source": "incoming_suggested_bounds",
+            }
+        else:
+            timing_baseline = {
+                "start": float(enriched["suggested_bounds"]["start"]),
+                "end": float(enriched["suggested_bounds"]["end"]),
+                "source": "current_suggested_bounds",
+            }
+        enriched["timing_baseline"] = timing_baseline
+        return attach_timing_diagnostic(enriched, max_duration=max_duration)
+
+    def enrich_timing(self, candidate, max_duration=DEFAULT_MAX_DURATION):
+        """Load only the candidate-local context needed for timing diagnostics."""
+        from timing_refinement import timing_context_bounds
+        return self.enrich(
+            candidate,
+            bounds=timing_context_bounds(candidate, max_duration),
+            max_duration=max_duration,
+        )
 
     def enrich_all(self, candidates, media_paths=None, max_duration=DEFAULT_MAX_DURATION):
         media_paths = media_paths or {}

@@ -6,7 +6,6 @@ the readable 720p picture and source audio are retained for human review.
 """
 from __future__ import annotations
 
-import glob
 import hashlib
 import json
 import math
@@ -18,8 +17,8 @@ import uuid
 import progress
 from analyzer import analyze_twitch_vod
 from candidate_media import CandidateMediaCache
-from config import FFMPEG, OUTPUT_DIR, YT_DLP, missing_tools
-from cutter import format_time_int
+from media_timing import TIMING_VERSION, download_exact_media, verified_timing
+from config import OUTPUT_DIR, missing_tools
 from ml_inference import LocalCandidateRanker
 from ml_features import MEDIA_FEATURES, value_from_payload
 from reranker import HeuristicReranker, RerankContext
@@ -83,36 +82,21 @@ def create_training_previews(url, candidates, output_dir, max_duration=40, runne
         cid = candidate["candidate_id"]
         start, end = preview_bounds(candidate, max_duration=max_duration)
         bounds_key = hashlib.sha1(
-            f"{cid}:{start:.3f}:{end:.3f}:{PREVIEW_HEIGHT}".encode()
+            f"{TIMING_VERSION}:{cid}:{start:.3f}:{end:.3f}:{PREVIEW_HEIGHT}".encode()
         ).hexdigest()[:10]
         filename = f"preview_{cid}_{bounds_key}.mp4"
         output_path = os.path.join(output_dir, filename)
-        cached = os.path.exists(output_path) and os.path.getsize(output_path) > 1024
+        receipt = verified_timing(output_path, start, end, "video")
+        cached = receipt is not None
 
         progress.set_cutting(index, len(candidates), candidate["time"],
                              "готовлю 720p-превью")
         if not cached:
-            command = [
-                YT_DLP,
-                "--ffmpeg-location", FFMPEG,
-                "--download-sections", f"*{format_time_int(start)}-{format_time_int(end)}",
-                "--merge-output-format", "mp4",
-                "-f", (
-                    f"bestvideo[height<={PREVIEW_HEIGHT}][ext=mp4]+bestaudio[ext=m4a]/"
-                    f"best[height<={PREVIEW_HEIGHT}][ext=mp4]/best[height<={PREVIEW_HEIGHT}]"
-                ),
-                "-o", output_path,
-                url,
-            ]
             try:
-                runner(command, check=True)
-            except (subprocess.CalledProcessError, OSError) as exc:
+                receipt = download_exact_media(url, start, end, output_path,
+                                               kind="video", height=PREVIEW_HEIGHT, runner=runner)
+            except (subprocess.CalledProcessError, OSError, ValueError) as exc:
                 print(f"Training preview failed for {candidate['time']}: {exc}")
-                for leftover in glob.glob(f"{output_path}*"):
-                    try:
-                        os.remove(leftover)
-                    except OSError:
-                        pass
                 if on_result:
                     on_result(candidate, None, str(exc))
                 continue
@@ -121,9 +105,11 @@ def create_training_previews(url, candidates, output_dir, max_duration=40, runne
             "candidate_id": cid,
             "clip": filename,
             "event_time": candidate["time"],
-            "duration_s": round(end - start, 1),
+            "duration_s": round(receipt["duration"], 3),
             "preview_start": start,
-            "preview_end": end,
+            "preview_end": round(start + receipt["duration"], 3),
+            "requested_preview_end": end,
+            "media_timing": receipt,
             "quality_height": PREVIEW_HEIGHT,
             "cached": cached,
         }

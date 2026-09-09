@@ -341,7 +341,8 @@ def _review_public_payload(run_id, reveal=False):
                 "rank_percentile", "coverage", "unique_chatters", "reaction_users",
                 "reaction_share", "baseline_rank", "ml_rank", "ml_score",
                 "signal_mode", "twitch", "model_signal_mode", "model_feature_set",
-                "suggested_bounds",
+                "suggested_bounds", "timing_trace", "timing_baseline",
+                "timing_proposal", "timing_confidence",
             )})
         return public
 

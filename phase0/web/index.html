@@ -1176,16 +1176,19 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
               </div>
             </div>
 
-            <div>
-              <label class="gcard__label" for="delay">Задержка чата</label>
-              <div class="slider-wrap">
-                <span class="slider-bubble" id="delayBubble">15 с</span>
-                <input type="range" class="slider" id="delay" value="15" min="0" max="60" step="1"
-                       aria-describedby="delayHint">
-                <div class="scale" aria-hidden="true"><span>0</span><span>30</span><span>60</span></div>
+            <details>
+              <summary>Расширенные настройки поиска</summary>
+              <div>
+                <label class="gcard__label" for="delay">Исходная задержка чата</label>
+                <div class="slider-wrap">
+                  <span class="slider-bubble" id="delayBubble">15 с</span>
+                  <input type="range" class="slider" id="delay" value="15" min="0" max="60" step="1"
+                         aria-describedby="delayHint">
+                  <div class="scale" aria-hidden="true"><span>0</span><span>30</span><span>60</span></div>
+                </div>
+                <p class="metric" id="delayHint">Обычно оставьте 15 с. Экспериментальное уточнение границ проверяет несколько задержек автоматически.</p>
               </div>
-              <p class="metric" id="delayHint">Чат смеётся уже после шутки — сдвигаем пик назад.</p>
-            </div>
+            </details>
           </fieldset>
         </div>
 

@@ -2,6 +2,7 @@ import argparse
 import glob
 import hashlib
 import json
+import math
 import os
 import random
 import re
@@ -16,6 +17,10 @@ import progress
 import requests
 from config import BASE_DIR
 from utils import get_output_dir, get_vod_info
+
+# Fine-grained chat evidence for the optional post-selection timing stage.
+TIMING_TRACE_VERSION = "chat-timing-trace-v1"
+TIMING_TRACE_STRIDE = 5
 
 # --- Step 2: laughter / reaction lexicon --------------------------------------
 # High-value "funny" signals: laughter emotes & words (any language).
@@ -535,6 +540,76 @@ def _candidate_id(video_id, peak_seconds, window_seconds):
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:20]
 
 
+def _timing_trace(scores, start_chat, end_chat, source_delay,
+                  stride=TIMING_TRACE_STRIDE):
+    """Serialize complete fine chat evidence inside one reaction region.
+
+    Timestamps stay in chat time. A later stage may test several delays without
+    silently rewriting the evidence. Unknown coverage is explicit, never zero.
+    """
+    keys = ("scored", "z_scores", "ranking", "coverage", "unique_chatters",
+            "reaction_users", "reaction_share")
+    points = []
+    for index in scores["scored"].index:
+        second = float(index.total_seconds())
+        if second + stride <= start_chat or second >= end_chat:
+            continue
+        point = {"chat_start": second, "chat_end": second + stride}
+        for key in keys:
+            value = float(scores[key].loc[index])
+            point[key] = value if math.isfinite(value) else None
+        point["known"] = bool(scores["known"].loc[index])
+        points.append(point)
+    previous_ranking = None
+    for pos, point in enumerate(points):
+        value = point.get("ranking") or 0.0
+        left = (points[pos-1].get("ranking") or 0.0) if pos else float("-inf")
+        right = ((points[pos+1].get("ranking") or 0.0)
+                 if pos+1 < len(points) else float("-inf"))
+        point["local_peak"] = bool(point["known"] and value > 0 and value >= left and value >= right)
+        if not point["known"] or previous_ranking is None:
+            point["ranking_delta"] = None
+            point["trend"] = "unknown" if not point["known"] else "flat"
+        else:
+            delta = value-previous_ranking
+            point["ranking_delta"] = round(delta, 6)
+            point["trend"] = "rising" if delta > 1e-6 else "falling" if delta < -1e-6 else "flat"
+        if point["known"]:
+            previous_ranking = value
+    return {"version": TIMING_TRACE_VERSION, "stride_seconds": stride,
+            "clock": "chat", "source_delay_seconds": float(source_delay),
+            "chat_start": float(start_chat), "chat_end": float(end_chat),
+            "points": points}
+
+
+def rebuild_timing_trace(candidate, raw, intervals, duration, ignore_start=300,
+                         ignore_end=0, reaction_weight=4,
+                         baseline_seconds=180, method="spike"):
+    """Recreate the fine trace for a frozen legacy candidate/chat snapshot."""
+    source_delay = float(candidate.get("peak_seconds", 0)) - float(
+        candidate.get("event_seconds", 0)
+    )
+    if not math.isfinite(source_delay) or source_delay < 0 or source_delay > 60:
+        source_delay = 15.0
+    start_chat = float(candidate.get("clip_start", candidate["event_seconds"])) + source_delay
+    end_chat = float(candidate.get("clip_end", candidate["event_seconds"] + 15)) + source_delay
+    scores = score_windows(
+        raw, intervals, duration, ignore_start, ignore_end,
+        TIMING_TRACE_STRIDE, reaction_weight, baseline_seconds, method,
+    )
+    if scores is None:
+        return {
+            "version": TIMING_TRACE_VERSION,
+            "stride_seconds": TIMING_TRACE_STRIDE,
+            "clock": "chat",
+            "source_delay_seconds": source_delay,
+            "chat_start": start_chat,
+            "chat_end": end_chat,
+            "points": [],
+        }
+    return _timing_trace(scores, start_chat, end_chat, source_delay)
+
+
 def analyze_twitch_vod(url, window_seconds=15, top_k=5, ignore_start=300, reaction_weight=4,
                        delay_compensation=15, output_dir=None, baseline_seconds=180, method="spike",
                        stride=None, use_cache=True, workers=5, ignore_end=0,
@@ -600,6 +675,14 @@ def analyze_twitch_vod(url, window_seconds=15, top_k=5, ignore_start=300, reacti
             return
         report_coverage(s)
 
+    # Build one global 5-second view from the same frozen chat snapshot. This
+    # adds only local computation; it does not fetch or inspect more VOD media.
+    timing_scores = score_windows(
+        list(cache.messages.values()), cache.intervals, duration,
+        ignore_start, ignore_end, TIMING_TRACE_STRIDE, reaction_weight,
+        baseline_seconds, method,
+    )
+
     scored = s['scored']
     z_scores = s['z_scores']
     ranking = s['ranking']
@@ -664,6 +747,18 @@ def analyze_twitch_vod(url, window_seconds=15, top_k=5, ignore_start=300, reacti
             'unique_chatters': int(unique_chatters.loc[time_idx]),
             'reaction_users': int(reaction_users.loc[time_idx]),
             'reaction_share': float(reaction_share.loc[time_idx]),
+            'timing_trace': _timing_trace(
+                timing_scores, spike_start_chat, spike_end_chat,
+                delay_compensation,
+            ) if timing_scores is not None else {
+                'version': TIMING_TRACE_VERSION,
+                'stride_seconds': TIMING_TRACE_STRIDE,
+                'clock': 'chat',
+                'source_delay_seconds': float(delay_compensation),
+                'chat_start': float(spike_start_chat),
+                'chat_end': float(spike_end_chat),
+                'points': [],
+            },
         })
             
     print(f"\n--- TOP {len(top_peaks_list)} CLIPPABLE MOMENTS "
@@ -693,6 +788,7 @@ def analyze_twitch_vod(url, window_seconds=15, top_k=5, ignore_start=300, reacti
             'unique_chatters': p['unique_chatters'],
             'reaction_users': p['reaction_users'],
             'reaction_share': p['reaction_share'],
+            'timing_trace': p['timing_trace'],
         })
         print(f"{i}. Event {time_str} | spike z={p['z']:.1f} | raw={p['raw']:.0f} "
               f"| reaction span {span:.0f}s "

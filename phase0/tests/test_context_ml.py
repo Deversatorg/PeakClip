@@ -177,8 +177,8 @@ class WeakLabelStorageTests(unittest.TestCase):
 
 class ContextMediaTests(unittest.TestCase):
     @staticmethod
-    def write_wav(path):
-        samples = np.zeros(16000, dtype=np.int16)
+    def write_wav(path, duration=1):
+        samples = np.zeros(round(16000 * duration), dtype=np.int16)
         with wave.open(path, "wb") as wav:
             wav.setnchannels(1)
             wav.setsampwidth(2)
@@ -190,7 +190,7 @@ class ContextMediaTests(unittest.TestCase):
 
         def download(_start, _end, path):
             calls["download"] += 1
-            self.write_wav(path)
+            self.write_wav(path, _end-_start)
 
         def transcribe(_path):
             calls["transcribe"] += 1
@@ -211,8 +211,10 @@ class ContextMediaTests(unittest.TestCase):
     def test_existing_preview_is_used_without_downloading_vod(self):
         with tempfile.TemporaryDirectory() as tmp:
             preview = os.path.join(tmp, "preview.mp4")
-            with open(preview, "wb") as handle:
-                handle.write(b"preview")
+            from media_timing import save_timing, timing_record
+            start, end = analysis_bounds(candidate(1))
+            self.write_wav(preview, end-start)
+            save_timing(preview, timing_record(preview, start, end, "audio"))
             cache = CandidateMediaCache(
                 "https://twitch.tv/videos/123", "123",
                 cache_root=os.path.join(tmp, "cache"),
@@ -221,7 +223,7 @@ class ContextMediaTests(unittest.TestCase):
             )
             with mock.patch.object(
                 CandidateMediaCache, "_audio_from_media",
-                side_effect=lambda _source, target: self.write_wav(target),
+                side_effect=lambda _source, target, duration: self.write_wav(target, duration),
             ) as extract:
                 result = cache.enrich(candidate(1), media_path=preview)
         extract.assert_called_once()

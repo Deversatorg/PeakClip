@@ -107,6 +107,43 @@ class AnalyzerRegressionTests(unittest.TestCase):
         self.assertNotEqual(analyzer._candidate_id("1", 90, 15),
                             analyzer._candidate_id("1", 105, 15))
 
+    def test_timing_trace_keeps_five_second_shape_and_unknown_coverage(self):
+        index = analyzer.pd.to_timedelta([0, 5, 10], unit="s")
+        values = [1.0, 4.0, 2.0]
+        scores = {
+            key: analyzer.pd.Series(values, index=index)
+            for key in (
+                "scored", "z_scores", "ranking", "coverage",
+                "unique_chatters", "reaction_users", "reaction_share",
+            )
+        }
+        scores["known"] = analyzer.pd.Series([True, True, False], index=index)
+
+        trace = analyzer._timing_trace(scores, 0, 15, source_delay=15)
+
+        self.assertEqual(trace["stride_seconds"], 5)
+        self.assertEqual([point["chat_start"] for point in trace["points"]], [0, 5, 10])
+        self.assertEqual([point["local_peak"] for point in trace["points"]],
+                         [False, True, False])
+        self.assertFalse(trace["points"][2]["known"])
+
+    def test_legacy_candidate_trace_is_rebuilt_from_frozen_chat(self):
+        raw = [
+            {"t": 310, "uid": "a", "text": "обычный текст"},
+            {"t": 315, "uid": "b", "text": "хахахаха"},
+            {"t": 316, "uid": "c", "text": "KEKW"},
+        ]
+        item = candidate(
+            1, event_seconds=300, peak_seconds=315,
+            clip_start=295, clip_end=325, vod_duration=360,
+        )
+        trace = analyzer.rebuild_timing_trace(
+            item, raw, [(300, 330)], duration=360, ignore_start=300,
+        )
+        self.assertEqual(trace["source_delay_seconds"], 15)
+        self.assertEqual((trace["chat_start"], trace["chat_end"]), (310, 340))
+        self.assertTrue(trace["points"])
+
     def test_old_cache_drops_unobserved_attempted_offsets(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "chat.json")
@@ -190,7 +227,7 @@ class MediaTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             def download(_start, _end, path):
                 calls["download"] += 1
-                samples = np.zeros(16000, dtype=np.int16)
+                samples = np.zeros(round(16000 * (_end-_start)), dtype=np.int16)
                 with wave.open(path, "wb") as wav:
                     wav.setnchannels(1); wav.setsampwidth(2); wav.setframerate(16000)
                     wav.writeframes(samples.tobytes())
@@ -579,21 +616,24 @@ class TrainingCollectionTests(unittest.TestCase):
     def test_720p_preview_is_cached_for_identical_bounds(self):
         calls = []
         with tempfile.TemporaryDirectory() as tmp:
-            def fake_runner(command, check):
-                self.assertTrue(check)
-                calls.append(command)
-                output = command[command.index("-o") + 1]
+            from media_timing import TIMING_VERSION, file_sha256, save_timing
+            def fake_builder(_url, start, end, output, **_kwargs):
+                calls.append((start, end))
                 with open(output, "wb") as handle:
                     handle.write(b"0" * 2048)
+                receipt = {"version": TIMING_VERSION, "requested_start": start,
+                           "requested_end": end, "duration": end-start, "kind": "video",
+                           "size": 2048, "sha256": file_sha256(output)}
+                save_timing(output, receipt)
+                return receipt
 
-            first = training.create_training_previews(
-                "https://twitch.tv/videos/123", [candidate(1)], tmp,
-                max_duration=40, runner=fake_runner,
-            )
-            second = training.create_training_previews(
-                "https://twitch.tv/videos/123", [candidate(1)], tmp,
-                max_duration=40, runner=fake_runner,
-            )
+            with mock.patch.object(training, "download_exact_media", side_effect=fake_builder):
+                first = training.create_training_previews(
+                    "https://twitch.tv/videos/123", [candidate(1)], tmp, max_duration=40,
+                )
+                second = training.create_training_previews(
+                    "https://twitch.tv/videos/123", [candidate(1)], tmp, max_duration=40,
+                )
         self.assertEqual(len(calls), 1)
         self.assertFalse(first[0]["cached"])
         self.assertTrue(second[0]["cached"])
