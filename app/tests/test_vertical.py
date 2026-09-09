@@ -335,10 +335,48 @@ check_true("а склейка на смене реплики мгновенна�
 
 
 print("ступень монтажа по говорящему")
-check_true("speakers стоит выше панорамы в каскаде",
-           v.AUTO_CASCADE_WITH_FACES.index("speakers")
-           < v.AUTO_CASCADE_WITH_FACES.index("smart"))
+# Из автоматического каскада ступень временно убрана: её сигнал (разность
+# пикселей в области рта) не отличает речь от жевания, и на размеченном эталоне
+# она то выигрывает у неподвижной рамки (60% против 43%), то проигрывает ей
+# (55% против 65%). Подробности и отвергнутые починки — в комментарии у
+# AUTO_CASCADE_WITH_FACES.
+check_true("speakers убрана из автоматического каскада",
+           "speakers" not in v.AUTO_CASCADE_WITH_FACES)
+# Но сама ступень жива и доступна явным запросом — иначе это было бы удаление
+# функции, а не временная мера.
+check_true("но остаётся доступной явным вызовом",
+           "speakers" in v._candidates_for("speakers"))
 check_true("и требует анализа кадра", "speakers" in v.ANALYSED_MODES)
+
+print("едущая рамка уступает неподвижной, когда в кадре разговор")
+# Замерено на 15 размеченных клипах: где ступени расходятся, smart проигрывает
+# static 4 раза из 5, и дважды катастрофически (0% и 17% против 100%). Причина
+# не в реализации: на разговоре панорама ездит между собеседниками и промахивается
+# мимо говорящего. Правило поднимает средний результат каскада с 53% до 61%.
+class _Analysis:
+    """Ровно те поля разбора кадра, которые смотрит _prepare_candidate."""
+    def __init__(self, people, spread):
+        self.ok = True
+        self.tracks = list(range(people))
+        self.spread = spread
+        self.path = [(0, 0), (1, 10)]
+        self.shots = [(0, 2)]
+        self.static_x, self.static_confidence = 100, 9.0
+        self.speaker_path, self.speaker_cuts, self.speaker_clarity = [], 0, 0.0
+
+crop_ = v.crop_geometry(v.Geometry(1920, 1080, 30.0, 10.0))
+_, _, why = v._prepare_candidate("smart", _Analysis(people=3, spread=900), crop_, None)
+check_true("при троих в кадре smart отказывается", bool(why), f"(отказа не было: {why})")
+check_true("и объясняет, почему именно", "уводит от говорящего" in (why or ""), f"({why})")
+
+_, _, why = v._prepare_candidate("static", _Analysis(people=3, spread=900), crop_, None)
+check_true("а неподвижная рамка при этом берётся", not why, f"(отказалась: {why})")
+
+# Игровой клип: лицо одно или его нет — правило не должно мешать.
+_, _, why = v._prepare_candidate("smart", _Analysis(people=1, spread=900), crop_, None)
+check_true("с одним лицом smart работает как раньше", not why, f"(отказалась: {why})")
+_, _, why = v._prepare_candidate("smart", _Analysis(people=0, spread=900), crop_, None)
+check_true("и без лиц тоже", not why, f"(отказалась: {why})")
 graph = v.build_vertical_graph(c, "speakers", x=0, commands_file="cmds.txt")
 check_true("рендерится тем же sendcmd, что и панорама",
            "sendcmd=f=cmds.txt" in graph, f"(получено {graph})")

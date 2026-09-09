@@ -3223,6 +3223,8 @@ let lastLiveStage = null; // последний непровальный эта�
 let LAST_BURN = false;   // что просили в последнем запуске, для проверки результата
 let CURRENT_JOB = null;
 let LAST_VERTICAL = 'off'; // и какой формат — блок результатов сверяет с тем, что вышло
+let RENDERED_CLIPS = 0;   // сколько клипов уже показано: список перерисовывается
+                          // только когда появился новый, а не на каждый опрос
 let jobClock = null;      // интервал часов прогона
 let jobStartedAt = 0;
 
@@ -4414,6 +4416,7 @@ async function startJob() {
   $('momentsBody').innerHTML = '';
   $('clipsList').innerHTML = '';
   $('clipsVerdict').innerHTML = '';
+  RENDERED_CLIPS = 0;
   $('log').textContent = '';
   $('stageText').textContent = translations[localStorage.getItem('ui_lang') || 'ru']['status_running'];
   $('stageTime').textContent = '0:00';
@@ -4777,14 +4780,18 @@ function observeClipPlayers() {
   document.querySelectorAll('.clip__player[preload=none]').forEach(v => io.observe(v));
 }
 
-function renderClips(clips) {
+function renderClips(clips, partial) {
   show('clips-section');
   const lang = localStorage.getItem('ui_lang') || 'ru';
   // Fallback chain: ru -> en -> selected
   const tr = Object.assign({}, translations['ru'], translations['en'], translations[lang] || {});
   const wantVertical = LAST_VERTICAL && LAST_VERTICAL !== 'off';
 
-  renderVerdict(clips, tr, wantVertical);
+  // Пока нарезка идёт, итог не показывается: он подводит черту («столько-то
+  // клипов, столько-то с субтитрами»), а черта по половине работы — враньё.
+  // Сами карточки при этом видны сразу, ради чего всё и делалось.
+  if (partial) $('clipsVerdict').innerHTML = '';
+  else renderVerdict(clips, tr, wantVertical);
   // Клипы приходят отсортированными по силе всплеска, так что первый — не
   // первый по времени, а самый сильный. Он и получает место героя.
   $('clipsList').innerHTML = clips.map((c, i) => clipCard(c, i, tr, wantVertical)).join('');
@@ -4925,6 +4932,16 @@ async function pollJob(jobId) {
     if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
     failStatus(translations[localStorage.getItem('ui_lang') || 'ru']['status_cancelled'] || 'Отменено', translations[localStorage.getItem('ui_lang') || 'ru']['msg_cancelled'] || 'Задача отменена');
     return;
+  }
+
+  // Клипы показываются по мере готовности, а не после всей нарезки: сервер
+  // публикует каждый сразу, как он дописан на диск (см. on_clip в app.py).
+  // Перерисовка всего списка дешева — их единицы.
+  if (data.clips && data.clips.length && data.status === 'running') {
+    if (data.clips.length !== RENDERED_CLIPS) {
+      RENDERED_CLIPS = data.clips.length;
+      renderClips(data.clips, true);
+    }
   }
 
   if (data.status === 'done' || data.status === 'error') {

@@ -18,6 +18,7 @@ import subprocess
 import time
 from collections import namedtuple
 
+import asd
 import encoder
 import framing
 import timings
@@ -281,16 +282,19 @@ def render_mode(clip_path, out_path, crop, mode, x=None, geom=None):
             x = analysis.static_x if analysis.ok else centre_x(crop)
         return render_static_crop(clip_path, out_path, crop,
                                   centre_x(crop) if x is None else x)
-    if mode in ("smart", "speakers"):
+    if mode in ("smart", "speakers", "asd"):
         geom = geom or probe_geometry(clip_path)
         analysis = _Framing(clip_path, 0.0, geom.duration, crop, geom)
         if not analysis.ok:
             raise RuntimeError("нечего анализировать: кадры не прочитались")
-        # Обе ступени едут плавно внутри сегмента и прыгают на его границе.
-        # Различаются они тем, что считается границей: у панорамы это
-        # монтажный стык, у монтажа по говорящему — смена реплики.
+        # Все три ступени едут плавно внутри сегмента и прыгают на его границе.
+        # Различаются они тем, что считается границей: у панорамы это монтажный
+        # стык, у обеих «по говорящему» — смена реплики. Отличаются они между
+        # собой только сигналом, которым эта смена определяется.
         if mode == "smart":
             points, shots = analysis.path, analysis.shots
+        elif mode == "asd":
+            points, shots = analysis.asd_path, analysis.asd_shots
         else:
             points, shots = analysis.speaker_path, analysis.speaker_shots
         if not points:
@@ -348,7 +352,7 @@ def build_vertical_graph(crop, mode, x=None, sub_filter=None, commands_file=None
         # обязана побеждать 1a именно выбором положения, а не картинкой.
         cx = centre_x(crop) if x is None else clamp_x(x, crop)
         graph = f"[0:v]{build_crop_filter(crop, cx)}[{label}]"
-    elif mode in ("smart", "speakers"):
+    elif mode in ("smart", "speakers", "asd"):
         if not commands_file:
             raise ValueError(f"{mode} mode needs a sendcmd file")
         # Имя файла подаётся голым, а ffmpeg запускается с cwd=output_dir.
@@ -372,7 +376,32 @@ def build_vertical_graph(crop, mode, x=None, sub_filter=None, commands_file=None
 # а неподвижная рамка того же положения надёжнее и дешевле.
 DYNAMIC_MIN_SPREAD = 150     # пикселей источника, p95 - p5
 
-ANALYSED_MODES = ("static", "smart", "speakers")
+# Начиная со скольких людей в кадре едущая рамка отказывается в пользу
+# неподвижной.
+#
+# Правило звучит не как «static лучше вообще», а как «панорамировать между
+# людьми — плохая идея». На разговоре карта важности скачет между лицами,
+# размах траектории выходит большим, ступень `smart` принимается — и рамка
+# начинает ездить от собеседника к собеседнику, промахиваясь мимо того, кто
+# говорит. Неподвижная рамка, поставленная на группу, держит всех в кадре и
+# потому попадает чаще.
+#
+# Замерено на 15 размеченных человеком клипах (доля времени речи с говорящим в
+# кадре). Там, где ступени расходятся:
+#
+#   clip_1_1-51-00   static 100%   smart   0%
+#   clip_1_1-50-55   static 100%   smart  17%
+#   clip_4_0-56-10   static  69%   smart  43%
+#   clip_2_1-06-30   static  71%   smart  63%
+#   clip_1_1-12-00   static   0%   smart 100%   <- единственный обратный случай
+#
+# В среднем по каскаду: 53% было, 61% стало.
+#
+# На игровых клипах правило не срабатывает: там лиц ноль или одно, и `smart`
+# продолжает делать то, ради чего сделана — следить за действием.
+DIALOGUE_PEOPLE = 2
+
+ANALYSED_MODES = ("static", "smart", "speakers", "asd")
 
 # Ниже этой доли ширины окна разброс положений считается незначащим:
 # люди умещаются в один кадр, и склейка была бы движением ради движения.
@@ -427,6 +456,9 @@ class _Framing:
         self.speaker_shots = []
         self.sound_share = None
         self.speaker_clarity = 0.0
+        # Гейт по громкости считается один раз и нужен обеим ступеням «кто
+        # говорит» — и по движению рта, и по модели.
+        self.sound_mask = None
         if faces:
             self.tracks = framing.track_faces(faces)
             if len(self.tracks) >= 2:
@@ -438,6 +470,7 @@ class _Framing:
                     source_path, start=clip_start,
                     duration=clip_end - clip_start)
                 mask = framing.sound_mask(envelope, length=len(frames))
+                self.sound_mask = mask
                 self.sound_share = float(mask.mean())
                 self.speaker_clarity = framing.speaker_clarity(activity)
                 timeline = framing.speaker_timeline(activity, sound=mask)
@@ -447,6 +480,32 @@ class _Framing:
                 self.speaker_cuts = sum(1 for a, b in zip(timeline, timeline[1:])
                                         if a != b)
                 self.speaker_shots = framing.speaker_segments(timeline)
+
+        # Тот же вопрос — кто говорит, — но обученной моделью вместо разности
+        # пикселей. Считается только когда людей двое и больше: одному
+        # переключаться не с кем, а разбор стоит десятки секунд.
+        self.asd_path, self.asd_cuts, self.asd_confidence = [], 0, 0.0
+        self.asd_shots = []
+        if len(self.tracks) >= 2:
+            raw = asd.speaking_scores(source_path, self.tracks, geom,
+                                      frames.shape[-1], start=clip_start,
+                                      duration=clip_end - clip_start)
+            if raw is not None:
+                self.asd_confidence = asd.confidence(raw)
+                activity = asd.to_samples(raw, len(frames))
+                # Дальше — тот же путь, что у ступени по движению рта: автомат
+                # удержания кадра и построение траектории общие. Меняется
+                # ровно сигнал, и сравнение поэтому честное.
+                timeline = framing.speaker_timeline(
+                    activity, sound=self.sound_mask,
+                    hold=asd.HOLD_SAMPLES, dwell=asd.DWELL_SAMPLES)
+                self.asd_path = framing.framing_from_speakers(
+                    timeline, self.tracks, crop.crop_w, geom.src_w,
+                    frames.shape[-1])
+                self.asd_cuts = sum(1 for a, b in zip(timeline, timeline[1:])
+                                    if a != b)
+                self.asd_shots = framing.speaker_segments(timeline)
+
         self.seconds = round(time.time() - started, 2)
 
 
@@ -461,6 +520,26 @@ def _prepare_candidate(candidate, analysis, crop, cwd):
         return None, None, None
     if analysis is None or not analysis.ok:
         return None, None, f"{candidate}: не удалось прочитать кадры для анализа"
+
+    if candidate == "asd":
+        if not asd.available():
+            missing = [k for k, ok in asd.status().items() if not ok]
+            return None, None, (f"asd: распознавание говорящего недоступно "
+                                f"(не хватает: {', '.join(missing)})")
+        if len(analysis.tracks) < 2:
+            return None, None, (f"asd: людей в кадре {len(analysis.tracks)}, "
+                                f"следить не за кем")
+        if not analysis.asd_path:
+            return None, None, "asd: модель не дала результата"
+        if analysis.asd_confidence < asd.MIN_CONFIDENCE:
+            # Модель редко слышит уверенную речь — значит не знает, за кем
+            # следить, и портит кадр, который иначе был бы верным. Замерено:
+            # без гейта 64%, с ним 69%, у неподвижной рамки 61%.
+            return None, None, (f"asd: уверенной речи всего "
+                                f"{analysis.asd_confidence * 100:.0f}% времени "
+                                f"(порог {asd.MIN_CONFIDENCE * 100:.0f}%)")
+        return _write_commands(analysis.asd_path, crop, cwd,
+                               shots=analysis.asd_shots)
 
     if candidate == "speakers":
         if len(analysis.tracks) < 2:
@@ -493,6 +572,10 @@ def _prepare_candidate(candidate, analysis, crop, cwd):
                                 f"({analysis.static_confidence:.2f} < "
                                 f"{framing.STATIC_MIN_CONFIDENCE})")
         return analysis.static_x, None, None
+
+    if len(analysis.tracks) >= DIALOGUE_PEOPLE:
+        return None, None, (f"smart: в кадре людей {len(analysis.tracks)} — "
+                            f"панорама между ними уводит от говорящего")
 
     if analysis.spread < DYNAMIC_MIN_SPREAD:
         return None, None, (f"smart: рамке некуда ехать "
@@ -831,6 +914,8 @@ def _confidence_for(candidate, analysis):
     """
     if analysis is None or candidate not in ANALYSED_MODES:
         return 1.0
+    if candidate == "asd":
+        return round(float(analysis.asd_confidence), 2)
     if candidate == "speakers":
         return round(float(analysis.speaker_clarity), 2)
     if candidate == "static":
@@ -851,7 +936,7 @@ def _drop_commands_file(name, cwd):
 
 # Grows as rungs land. Order is left-to-right in the comparison strip, and
 # deliberately runs simplest-first so the baseline sits on the left.
-BENCH_MODES = ("blur", "crop", "static", "smart", "speakers")
+BENCH_MODES = ("blur", "crop", "static", "smart", "speakers", "asd")
 
 BENCH_PANEL_W = 480     # per-panel width; four panels still fit on a laptop
 
@@ -979,7 +1064,35 @@ def bench(clip_path, out_dir=None, modes=BENCH_MODES, panel_w=BENCH_PANEL_W):
 # Поэтому без лиц auto означает блюр — он ничего не отрезает и ошибиться в
 # положении не может. Явный выбор --vertical smart по-прежнему работает и без
 # лиц: это осознанное решение человека, а не молчаливая подмена.
-AUTO_CASCADE_WITH_FACES = ("speakers", "smart", "static", "blur")
+# Ступени `speakers` в автоматическом каскаде НЕТ, и это временно.
+#
+# Она делает верную вещь — держит в кадре говорящего, — но опирается на сигнал,
+# который этого не умеет: разность пикселей в области рта размером примерно
+# десять на десять точек. Такая разность одинаково растёт от речи, жевания,
+# смеха и кивка.
+#
+# Замерено на размеченном эталоне (доля времени речи с говорящим в кадре):
+#
+#   talk_guests   speakers 55%   static 65%   <- ступень ХУЖЕ простой рамки
+#   talk_table    speakers 60%   static 43%   <- и лучше неё
+#
+# То есть она то выигрывает, то проигрывает, и заранее неизвестно, что будет.
+# Хуже: на клипах живого прогона её собственная уверенность была 0.75 при
+# пороге 0.6 — то есть она ошибалась именно тогда, когда была уверена. Гейт
+# меряет «один человек доминирует», а не «доминирует говорящий», и это не
+# чинится порогом.
+#
+# Проверены и отвергнуты замером: взвешивание общей корреляцией со звуком
+# (55% -> 35%), локальной корреляцией (-> 46%), вычитание движения головы
+# (+1..3 пункта ценой того, что гейт станет пропускать ступень ЧАЩЕ). Отвергнуты
+# и объяснения: частота кадров (4 / 8 / 16 / 25 к/с — корреляция не растёт) и
+# разрешение (лицо занимает 19-20 столбцов при ЛЮБОМ разрешении источника, кадр
+# всегда масштабируется к SAMPLE_WIDTH).
+#
+# Пока сигнал не заменён на модель распознавания говорящего, автоматический
+# режим отдаёт кадр ступеням ниже. Сама ступень никуда не делась и вызывается
+# явно: --vertical speakers.
+AUTO_CASCADE_WITH_FACES = ("asd", "smart", "static", "blur")
 AUTO_CASCADE_PLAIN = ("blur",)
 
 # Terminal fallback: discards no picture, needs nothing but ffmpeg, always works.

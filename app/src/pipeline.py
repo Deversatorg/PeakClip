@@ -58,7 +58,7 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                  embedding_model=DEFAULT_EMBEDDING_MODEL,
                  signal_mode="auto", audio_filter="clean+denoise", resolution="1080p",
                  platform="twitch", mode="highlights", seq_start=0,
-                 dynamic_duration=False):
+                 dynamic_duration=False, on_clip=None):
     """Run one local VOD job with optional heuristic/Ollama reranking."""
     missing = missing_tools()
     if missing:
@@ -228,6 +228,7 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
             auto_title=auto_title, vertical_mode=vertical_mode,
             subtitle_style=subtitle_style, neutral_filenames=comparison is not None,
             audio_filter=audio_filter, resolution=resolution, dynamic_duration=dynamic_duration,
+            on_clip=on_clip,
         ) or []
 
         print("\n" + "=" * 60)

@@ -80,3 +80,90 @@ node --test app\tests\test_training_preview.cjs
 
 Навигация по ML и экспериментальным документам находится в
 [docs/ML_GUIDE.md](docs/ML_GUIDE.md) и [../docs/README.md](../docs/README.md).
+
+## Vertical framing: who is on screen
+
+For a 16:9 source the vertical crop is full height, so there is exactly one
+choice to make — where the window sits horizontally. A cascade of rungs makes
+it, each free to decline and hand over to the one below; the run report says
+which rung ran and why the ones above declined.
+
+| rung | how it picks the window |
+|---|---|
+| `asd` | follows whoever is **speaking**, using a trained model |
+| `smart` | follows motion and saliency; declines when 2+ faces are present |
+| `static` | one fixed window over the most important part of the frame |
+| `blur` | keeps the whole frame, fills the sides with a blurred copy |
+
+Measured on 15 human-labelled clips (share of speech time with the person who
+is actually talking inside the frame): the cascade went from **53% to 69%**.
+See `docs/superpowers/plans/` for the numbers behind each step.
+
+The `asd` rung needs `requirements-asd.txt` plus face detection. Without either
+it declines and the framing behaves exactly as it did before — check
+`/api/health`, which reports `asr`, `faces` and `asd` separately, each with
+which half is missing.
+
+The model is `bin/models/active_speaker_light_asd.onnx` (Light-ASD, CVPR 2023,
+MIT), committed to the repo because we exported it ourselves and it is not
+downloadable anywhere. To rebuild it see `tools/export_asd_model.py`.
+
+Compare rungs on a clip yourself — renders every rung and stacks them side by
+side, which is the only way to judge framing that a number cannot:
+
+```bash
+py src/vertical.py "some clip.mp4" --bench
+```
+
+## Labelling "who is speaking" (bench)
+
+The framing rung that follows the speaker can only be judged against clips
+where a human has said who actually spoke. That labelling now happens in a
+browser instead of a text editor:
+
+Only clips with **two or more people** are worth labelling — in gameplay or
+dashcam footage there is nobody to pick between. The reference set has just two
+such clips, so the real material comes from your own runs:
+
+```bash
+py bench/find_dialogue.py output          # find clips that actually have a conversation
+py bench/label_ui.py --dialogue output/<stream>/dialogue_clips.json
+```
+
+`find_dialogue.py` probes eight frames per clip, keeps the ones where the
+detector reliably sees two or more faces, and drops repeats of the same moment
+(one event gets re-cut on every run, so a folder holds ten files of the same
+scene). Labelling the reference clips or one file directly still works:
+
+```bash
+py bench/label_ui.py                                  # the reference clips
+py bench/label_ui.py "output/Some stream_123/clip_4.mp4"   # a single clip
+py bench/label_ui.py "output/Some stream_123"              # a whole run
+```
+
+Open the printed address. Phrase boundaries come from ASR, people are shown as
+face thumbnails, and one keypress (`1`…`9`, or `0` for unclear) assigns a
+speaker and moves on. Every answer is written to `<clip>.speakers.json`
+immediately. Score the result with `py bench/score_speakers.py`.
+
+## Tests
+```bash
+py tests/run_all.py              # everything, with a summary
+py tests/run_all.py framing asr  # only files matching those names
+py tests/test_framing.py         # one file, while working on it
+```
+Tests are scripts with their own checks, not pytest functions — they read as
+reasoning rather than as a list of assertions. Each runs in its own process,
+because they patch module globals (`speech.get_speech_segments`,
+`cutter.subprocess.run`) and sharing one process would make the run order
+matter.
+
+`pytest tests` works too and collects the same files (see `tests/conftest.py`).
+On Windows prefix it with `PYTHONIOENCODING=utf-8`, otherwise pytest prints the
+Cyrillic in failure reports escaped.
+
+## Running the stages separately
+```bash
+py src/analyzer.py "https://www.twitch.tv/videos/VOD_ID"          # peaks + plot
+py src/cutter.py   "https://www.twitch.tv/videos/VOD_ID" --times 0:09:45 0:12:00
+```

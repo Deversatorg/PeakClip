@@ -163,6 +163,51 @@ check_true("all-hard-reject list returns nothing usable", best is None)
 check("two candidates, two explanations", len(notes), 2)
 
 print()
+print("таймаут генерации выводится из замера, а не назначен")
+# Прежде здесь стояло жёсткое «6 секунд», и на живом прогоне заголовки начинали
+# отваливаться с четвёртого клипа: Ollama в контейнере считает на процессоре, а
+# рядом кодируется клип. Замерено — генерация замедляется с 0.9 с до 11.8 с
+# (максимум 18.2), то есть шесть секунд не переживает ни одна попытка.
+saved_timeout, saved_gen = te._generate_timeout, te._ollama_generate_one
+try:
+    for measured, expected in ((0.2, te._TIMEOUT_FLOOR),      # быстрая машина — пол
+                               (2.0, 30),                      # 2.0 * 15
+                               (9.0, te._TIMEOUT_CEILING)):    # медленная — потолок
+        te._generate_timeout = te._TIMEOUT_FLOOR
+        holder = {"t": measured}
+
+        def fake_gen(host, model, prompt, timeout, _h=holder):
+            import time as _t
+            _t.sleep(_h["t"])
+            return "Заголовок"
+
+        te._ollama_generate_one = fake_gen
+        te._measure_generate_timeout("http://x", "m")
+        check(f"замер {measured} с -> таймаут", te._generate_timeout, expected)
+finally:
+    te._generate_timeout, te._ollama_generate_one = saved_timeout, saved_gen
+
+print()
+print("после сбоя остальные попытки не тратятся")
+# Вторая попытка существует, чтобы выбрать лучший из двух вариантов — это имеет
+# смысл, только если первая ОТВЕТИЛА. При таймауте вторая отвалится так же и
+# удвоит простой: при таймауте 20-60 с это минута мёртвого времени на клип.
+saved_gen = te._ollama_generate_one
+calls = {"n": 0}
+try:
+    def failing(host, model, prompt, timeout):
+        calls["n"] += 1
+        raise TimeoutError("timed out")
+
+    te._ollama_generate_one = failing
+    te.call_llm_title_api({"punchline": "фраза", "transcript": "текст",
+                           "chat": [], "vod_title": "стрим", "used_titles": []},
+                          timeout=1)
+finally:
+    te._ollama_generate_one = saved_gen
+check("к Ollama обратились ровно один раз", calls["n"], 1)
+
+print()
 if failures:
     print(f"{len(failures)} FAILED: {', '.join(failures)}")
     sys.exit(1)
