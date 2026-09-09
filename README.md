@@ -37,7 +37,7 @@
 
 ```
 Peakclip/
-├── phase0/
+├── app/
 │   ├── app.py              # FastAPI Web Application & API
 │   ├── web/index.html      # Production clipping UI (no rating controls)
 │   ├── web/training.html   # Multi-VOD dataset labeling UI
@@ -64,12 +64,20 @@ Peakclip/
 │   │   └── utils.py        # Helpers, sanitized folder naming, run locking
 │   │
 │   ├── bin/                # Windows binaries (ffmpeg, ffprobe, yt-dlp)
+│   ├── bench/              # Reference clips the framing/ASR rungs are accepted against
+│   ├── tests/              # Test scripts (py tests/run_all.py runs them all)
+│   ├── assets/             # Retention footage for split-screen (git-ignored, ~1 GB)
 │   ├── cache/              # Cached raw chat logs for instant re-runs
-│   └── output/             # Sliced clips, .srt files, and engagement graphs
+│   └── output/             # Sliced clips, subtitles, and engagement graphs
 │
+├── docs/                   # Specs, implementation plans, and archived one-offs
 ├── .gitignore
 └── README.md
 ```
+
+The application code now lives in `app/`. Existing `phase0/cache` datasets
+and checkout-local `phase0/output` previews remain usable automatically.
+See [ML integration and development](app/docs/INTEGRATION.md) before migrating data.
 
 ---
 
@@ -77,12 +85,12 @@ Peakclip/
 
 ### 1. Requirements
 - Python 3.10+ (tested with Python 3.13)
-- `ffmpeg`, `ffprobe`, `yt-dlp` (on Windows, placed in `phase0/bin/` or added to system `PATH`; on Linux/macOS installed via package manager)
+- `ffmpeg`, `ffprobe`, `yt-dlp` (on Windows, placed in `app/bin/` or added to system `PATH`; on Linux/macOS installed via package manager)
 
 ### 2. Installation
 ```bash
 git clone https://github.com/AlexandrGarkaviy/Peakclip.git
-cd Peakclip/phase0
+cd Peakclip/app
 pip install -r requirements.txt
 ```
 
@@ -92,7 +100,7 @@ pip install -r requirements.txt
 
 ### Option A: Web UI (Recommended)
 ```bash
-cd phase0
+cd app
 python app.py
 ```
 Open [http://localhost:8420](http://localhost:8420) for normal clipping. Open
@@ -104,17 +112,17 @@ reuse one shared set of cached 720p previews.
 
 ### Option B: Docker
 ```bash
-cd phase0
+cd app
 docker compose up --build
 ```
-Open [http://localhost:8420](http://localhost:8420). Rendered clips and training previews are automatically saved to `./phase0/output/` on the host machine.
+Open [http://localhost:8420](http://localhost:8420). Rendered clips and training previews are automatically saved to `./app/output/` on the host machine.
 
 ### Option C: CLI Launcher (Windows)
-Double-click `phase0/Peakclip.bat`, paste your Twitch VOD URL, and choose subtitle settings.
+Double-click `app/Peakclip.bat`, paste your Twitch VOD URL, and choose subtitle settings.
 
 ### Option D: Direct CLI Command
 ```bash
-cd phase0
+cd app
 python run.py "https://www.twitch.tv/videos/VOD_ID" --burn-subs
 ```
 

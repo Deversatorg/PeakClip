@@ -1,0 +1,169 @@
+"""Regression tests for LLM-based title generation.
+
+Pure functions only — no Ollama, no network. The functions that talk to an
+LLM (call_llm_title_api, check_llm_backend) are exercised manually against a
+real backend, the same way vertical.py's render_* and speech.py's bench()
+are: this file covers everything that doesn't need one.
+
+    py tests/test_title_engine.py
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+
+import config  # noqa: F401 - forces UTF-8 stdout, so Cyrillic in a failure message prints
+import title_engine as te
+
+failures = []
+
+
+def check(name, got, expected):
+    if got == expected:
+        print(f"  ok   {name}")
+    else:
+        print(f"  FAIL {name}: got {got!r}, expected {expected!r}")
+        failures.append(name)
+
+
+def check_true(name, condition, detail=""):
+    if condition:
+        print(f"  ok   {name}")
+    else:
+        print(f"  FAIL {name} {detail}")
+        failures.append(name)
+
+
+print("generate_clip_title: llm_available=False never attempts a call")
+# The whole point of the health-check-once design (see check_llm_backend):
+# when it says no, generate_clip_title must not even try — no timeout cost.
+result = te.generate_clip_title(
+    [{"start": 0, "end": 2, "text": "тест", "words": []}], 1.0,
+    llm_available=False)
+check("returns None without touching the network", result, None)
+
+print("chat cleaning: emote spam is noise, real reactions are not")
+check("pure laughter is dropped", te._clean_chat_messages([{"text": "ахахаха"}]), [])
+check("pure punctuation is dropped", te._clean_chat_messages([{"text": "!!!"}]), [])
+check("short fragments are dropped", te._clean_chat_messages([{"text": "ога"}]), [])
+kept = te._clean_chat_messages([{"text": "он серьёзно так думает?"}])
+check("a real reaction survives", kept, ["он серьёзно так думает?"])
+
+print("punchline extraction: the line spoken AT the reaction point wins")
+segs = [
+    {"start": 0.0, "end": 3.0, "text": "было тихо"},
+    {"start": 9.0, "end": 12.0, "text": "а вот тут понеслась жара"},
+    {"start": 40.0, "end": 43.0, "text": "это было давно и неправда"},
+]
+check("picks the segment nearest the punchline",
+      te._get_punchline_phrase(segs, 10.0), "а вот тут понеслась жара")
+check("no segments -> nothing to extract", te._get_punchline_phrase([], 10.0), "")
+check("nothing close enough -> empty",
+      te._get_punchline_phrase([{"start": 0, "end": 1, "text": "далеко от момента"}], 500.0), "")
+
+print("anti-duplicate: titles must not repeat across clips in one run")
+check_true("identical title is a duplicate",
+           te._is_too_similar("Спалился на комментах", ["Спалился на комментах"]))
+check_true("heavy word overlap counts as a duplicate",
+           te._is_too_similar("Спалился на комментах чата", ["Спалился на комментах"]))
+check_true("unrelated title is not a duplicate",
+           not te._is_too_similar("Забыл текст песни", ["Спалился на комментах"]))
+check_true("empty used list never blocks anything",
+           not te._is_too_similar("Что угодно", []))
+check_true("empty candidate is never a match", not te._is_too_similar("", ["Что-то"]))
+
+print("prompt assembly: the LLM sees the fields it needs, nothing more")
+prompt = te._build_user_prompt({
+    "vod_title": "Стрим по CS2",
+    "punchline_phrase": "Вот это попадание",
+    "transcript_text": "Куда он делся вот это попадание",
+    "chat_sample": ["ХАХАХА", "красава"],
+    "used_titles": ["Уже было такое"],
+})
+check_true("carries the punchline", "Вот это попадание" in prompt)
+check_true("carries the chat sample", "ХАХАХА" in prompt and "красава" in prompt)
+check_true("warns off already-used titles", "Уже было такое" in prompt)
+no_history = te._build_user_prompt({"vod_title": "", "punchline_phrase": "", "chat_sample": []})
+check_true("no used_titles -> no dangling section header",
+           "Уже использованные" not in no_history)
+
+print("mixed-language ratio: a lone loanword is fine, several bare words are not")
+check("no latin at all", te._latin_word_ratio("он ему поверил и там зацепил"), 0.0)
+check_true("one loanword among many is a low ratio",
+           te._latin_word_ratio("это же PogChamp момент чистый") <= 0.3,
+           f"(got {te._latin_word_ratio('это же PogChamp момент чистый')})")
+check_true("half-latin word salad is a high ratio",
+           te._latin_word_ratio("Что hago, что hago, что happen") > 0.3,
+           f"(got {te._latin_word_ratio('Что hago, что hago, что happen')})")
+check("empty text", te._latin_word_ratio(""), 0.0)
+
+print("transcript cleaning: an ASR hallucination must not reach the prompt")
+# Real failure: a clip's transcript came back as "Что hago, что hago, что
+# happen" — Whisper garbling a noisy passage into mixed-language nonsense.
+segs = [
+    {"text": "он ему поверил и там зацепил"},
+    {"text": "Что hago, что hago, что happen"},
+    {"text": "ну что, дальше двигаем"},
+]
+cleaned = te._clean_transcript_segments(segs)
+check("keeps the two real segments", cleaned,
+      ["он ему поверил и там зацепил", "ну что, дальше двигаем"])
+check("empty segment list -> nothing", te._clean_transcript_segments([]), [])
+check("blank text is dropped", te._clean_transcript_segments([{"text": "   "}]), [])
+loop = te._clean_transcript_segments([{"text": "бля ля ля ля ля ля ля ля"}])
+check_true("a stutter-loop segment is dropped", loop == [], f"(got {loop})")
+
+print("punchline extraction skips a garbled candidate segment")
+mixed = [
+    {"start": 9.0, "end": 12.0, "text": "Что hago, что happen сейчас"},
+    {"start": 40.0, "end": 43.0, "text": "это было очень давно"},
+]
+check_true("does not hand back the garbled segment even though it's closer",
+           "hago" not in te._get_punchline_phrase(mixed, 10.0))
+
+print("title quality: hard problems block a candidate, soft ones don't")
+check("clean title has no problems", te._title_problems("Спалился на комментах"), ([], []))
+h, s = te._title_problems("Скромники")
+check_true("a single word is a hard problem", h == ["меньше 2 слов"], f"(got {h})")
+h, s = te._title_problems("Скромный領袖")
+check_true("foreign script is a hard problem", any("алфавит" in x for x in h), f"(got {h})")
+h, s = te._title_problems("бля ля ля ля ля ля ля")
+check_true("a stutter-loop is a hard problem", any("зацикливание" in x for x in h), f"(got {h})")
+h, s = te._title_problems("Полная ржомба на стриме")
+check_true("a banned word is only a SOFT problem", h == [] and any("штамп" in x for x in s),
+           f"(got hard={h}, soft={s})")
+h, s = te._title_problems("")
+check("empty title", h, ["пусто"])
+
+print("prompt-echo stripping: the model sometimes answers its own cue back")
+# Real, shipped-before-this-existed failure: a clip's title was literally
+# "Название: Что это блин!" — the model echoed the prompt's trailing cue.
+check("strips the leaked cue", te._strip_prompt_echo("Название: Что это блин!"),
+      "Что это блин!")
+check("case/dash insensitive", te._strip_prompt_echo("название - Стена и враг"),
+      "Стена и враг")
+check("leaves a normal answer alone", te._strip_prompt_echo("Сомнительный харизматик"),
+      "Сомнительный харизматик")
+best, notes = te._best_of(["Название: Что это блин!"], [])
+check("best_of returns the cleaned title, not the raw echo", best, "Что это блин!")
+
+print("best-of selection: picks the cleanest candidate, never a duplicate")
+best, notes = te._best_of(["Скромники", "Сомнительный харизматик"], [])
+check("prefers the grammatical phrase over the single word", best, "Сомнительный харизматик")
+
+best, notes = te._best_of(["Полная ржомба момент", "Спалился на деталях"], [])
+check("prefers zero soft problems over one", best, "Спалился на деталях")
+
+best, notes = te._best_of(["Спалился на комментах"], ["Спалился на комментах"])
+check_true("a duplicate of an already-used title is rejected", best is None)
+check_true("explains why", any("повтор" in n for n in notes), f"(got {notes})")
+
+best, notes = te._best_of(["Скромники", "領袖 текст"], [])
+check_true("all-hard-reject list returns nothing usable", best is None)
+check("two candidates, two explanations", len(notes), 2)
+
+print()
+if failures:
+    print(f"{len(failures)} FAILED: {', '.join(failures)}")
+    sys.exit(1)
+print("all checks passed")

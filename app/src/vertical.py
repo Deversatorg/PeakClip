@@ -1,0 +1,1163 @@
+"""Vertical (9:16) rendering of finished clips.
+
+Everything about turning a finished 16:9 clip into a 1080x1920 file lives
+here; cutter.py stays out of it. See the ladder of rungs in
+docs/superpowers/specs/2026-08-30-vertical-format-design.md — this file
+currently implements the geometry those rungs share.
+
+src/ is not a package (no __init__.py — modules import each other as
+top-level), so run it as a path, never with -m:
+
+    py src/vertical.py --probe <clip>
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import time
+from collections import namedtuple
+
+import encoder
+import framing
+import timings
+from config import FFMPEG, FFPROBE
+
+# The output frame will be determined by the resolution parameter.
+
+# A source only a hair wider than 9:16 would yield a two-pixel crop — a full
+# re-encode that changes nothing. Treat anything this close as already vertical.
+RATIO_TOLERANCE = 0.01
+
+# Strong enough that the side panels read as texture rather than as a second,
+# competing picture.
+BLUR_SIGMA = 30
+
+_AUDIO_ARGS = ["-c:a", "aac", "-b:a", "160k"]
+
+
+def _video_args():
+    """Те же настройки кодирования, что у горизонтального клипа.
+
+    Раньше это была вторая копия одной и той же строки, и вертикальный файл мог
+    незаметно оказаться тяжелее или легче своего горизонтального близнеца, если
+    правили только одну. Теперь источник один — encoder.video_args, — а выбор
+    кодировщика делается один раз за прогон.
+
+    +faststart нужен именно здесь: эти файлы проигрываются прямо на странице.
+    """
+    return [*encoder.video_args(), "-movflags", "+faststart"]
+
+Geometry = namedtuple("Geometry", "src_w src_h fps duration")
+
+CropGeometry = namedtuple(
+    "CropGeometry",
+    "crop_w crop_h x_max target_w target_h needed",
+)
+
+
+def _even(value):
+    """Round to the nearest even integer.
+
+    Odd dimensions are not merely untidy: libx264 with yuv420p rejects them,
+    and the failure surfaces deep inside ffmpeg rather than here.
+    """
+    return int(round(value / 2.0)) * 2
+
+
+def _parse_fraction(text):
+    """Parse ffprobe's 'r_frame_rate' ("60/1", "30000/1001") into fps.
+
+    Returns 0.0 for anything unusable — ffprobe reports "0/0" for streams it
+    cannot judge, and a missing frame rate must not crash a render.
+    """
+    if not text:
+        return 0.0
+    try:
+        if "/" in str(text):
+            num, _, den = str(text).partition("/")
+            den = float(den)
+            return float(num) / den if den else 0.0
+        return float(text)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def crop_geometry(geom, resolution="1080p"):
+    """Work out the 9:16 crop window for a source frame.
+
+    The window is full source height and as wide as 9:16 allows, so there is
+    exactly one degree of freedom left — its horizontal position. Every rung
+    above rung 0 is ultimately just a different way of choosing that x.
+    """
+    res_map = {"1080p": (1080, 1920), "720p": (720, 1280), "480p": (480, 854)}
+    target_w, target_h = res_map.get(resolution, (1080, 1920))
+    target_ratio = target_w / target_h
+
+    src_ratio = geom.src_w / geom.src_h if geom.src_h else 0.0
+    needed = src_ratio > target_ratio + RATIO_TOLERANCE
+
+    crop_w = min(_even(geom.src_h * target_ratio), _even(geom.src_w))
+    crop_h = geom.src_h
+    x_max = max(0, geom.src_w - crop_w)
+
+    return CropGeometry(
+        crop_w=crop_w,
+        crop_h=crop_h,
+        x_max=x_max,
+        target_w=target_w,
+        target_h=target_h,
+        needed=needed,
+    )
+
+
+def clamp_x(x, crop):
+    """Snap a proposed crop position to an even pixel inside the frame.
+
+    Evening-out happens before clamping: rounding afterwards could push the
+    window one pixel past x_max, which ffmpeg renders as a black edge instead
+    of reporting as an error.
+    """
+    return max(0, min(_even(x), crop.x_max))
+
+
+def probe_geometry(path):
+    """Read a clip's real dimensions, frame rate and duration via ffprobe.
+
+    Nothing is assumed about the source: clips are 1920x1080 today, but Twitch
+    serves 720p VODs too, and hardcoding would silently mis-crop them.
+    """
+    cmd = [
+        FFPROBE, "-v", "error",
+        "-select_streams", "v:0",
+        "-show_entries", "stream=width,height,r_frame_rate:format=duration",
+        "-of", "json",
+        path,
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        data = json.loads(proc.stdout or "{}")
+        stream = (data.get("streams") or [{}])[0]
+        width, height = int(stream["width"]), int(stream["height"])
+    except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError) as e:
+        raise RuntimeError(f"Could not read video geometry from {path}: {e}")
+
+    duration = 0.0
+    try:
+        duration = float((data.get("format") or {}).get("duration") or 0.0)
+    except (TypeError, ValueError):
+        pass
+
+    return Geometry(width, height, _parse_fraction(stream.get("r_frame_rate")), duration)
+
+
+def has_audio(path):
+    """True if the file carries an audio stream.
+
+    Checked rather than assumed: mapping a missing audio stream is a hard
+    ffmpeg error, and a vertical clip that silently lost its sound is worse
+    than one that failed loudly.
+    """
+    cmd = [FFPROBE, "-v", "error", "-select_streams", "a:0",
+           "-show_entries", "stream=codec_type", "-of", "csv=p=0", path]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        return "audio" in (proc.stdout or "")
+    except subprocess.SubprocessError:
+        return False
+
+
+def vertical_path(clip_path, mode=None):
+    """Where the vertical twin of a clip goes: alongside it, never replacing it.
+
+    `mode` adds a suffix. A production run renders one rung per clip and wants
+    the plain name, but a bench run renders several — without the suffix each
+    would overwrite the last and the comparison would be of one mode against
+    itself.
+    """
+    base, ext = os.path.splitext(clip_path)
+    suffix = f"_vertical_{mode}" if mode else "_vertical"
+    return f"{base}{suffix}{ext or '.mp4'}"
+
+
+def _run_ffmpeg(cmd, what, cwd=None):
+    """Run ffmpeg quietly, and on failure raise with the part of the error
+    that actually says what went wrong (ffmpeg's last lines, not its banner)."""
+    result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
+                            encoding="utf-8", errors="replace")
+    if result.returncode != 0:
+        tail = (result.stderr or "").strip().splitlines()[-3:]
+        raise RuntimeError(f"{what} failed:\n  " + "\n  ".join(tail))
+    return result
+
+
+# --- Rung 0: blur letterbox ---------------------------------------------------
+
+def build_blur_filter(crop, out_label="v"):
+    """Filter graph for rung 0: whole frame kept, side panels filled with a
+    blurred copy of itself.
+
+    The background is centre-cropped to 9:16 *before* being scaled up, rather
+    than upscaling the full frame and cropping after: same result, but it
+    avoids a ~1.8x upscale of pixels that are about to be thrown away.
+
+    format=yuv420p is not optional — without it the output can carry a pixel
+    format browsers and social platforms refuse to decode.
+
+    `out_label` names the output pad. Left at the default "v" for a
+    stand-alone render; the merged buffer-to-vertical pass renames it so an
+    ass filter can be chained onto the same graph afterwards.
+    """
+    return (
+        "[0:v]split=2[bg][fg];"
+        f"[bg]crop={crop.crop_w}:{crop.crop_h},"
+        f"scale={crop.target_w}:{crop.target_h},gblur=sigma={BLUR_SIGMA}[bgb];"
+        f"[fg]scale={crop.target_w}:-2[fgs];"
+        f"[bgb][fgs]overlay=(W-w)/2:(H-h)/2,format=yuv420p[{out_label}]"
+    )
+
+
+def render_blur(clip_path, out_path, crop):
+    """Render the blur-letterbox version of a clip. Returns out_path.
+
+    This rung can always run: it needs nothing but ffmpeg, and it discards no
+    picture. That is why it is the terminal fallback of the cascade — every
+    smarter rung may decline, this one may not.
+    """
+    cmd = [FFMPEG, "-y", "-v", "error", "-i", clip_path,
+           "-filter_complex", build_blur_filter(crop),
+           "-map", "[v]", "-map", "0:a?",   # '?' so a silent clip still renders
+           *_video_args(), *_AUDIO_ARGS, out_path]
+    _run_ffmpeg(cmd, "Vertical blur render")
+    return out_path
+
+
+# --- Rung 1a: static crop -----------------------------------------------------
+
+def centre_x(crop):
+    """Dead-centre crop position. The baseline every smarter rung must beat."""
+    return clamp_x(crop.x_max / 2.0, crop)
+
+
+def build_crop_filter(crop, x):
+    """Filter graph for a fixed crop window at horizontal position `x`.
+
+    The cropped window (608x1080 from a 1080p source) is scaled up to the full
+    1080x1920 target rather than delivered at its native size. That adds no
+    detail, but every rung producing the same resolution is what keeps the
+    bench comparison, the web player and the upload path from special-casing
+    modes — and platforms handle the canonical size better than an odd one.
+
+    `x` is clamped here rather than trusted: an out-of-frame window makes
+    ffmpeg render a black edge instead of failing, which is easy to miss.
+    """
+    return (f"crop={crop.crop_w}:{crop.crop_h}:{clamp_x(x, crop)}:0,"
+            f"scale={crop.target_w}:{crop.target_h},format=yuv420p")
+
+
+def render_static_crop(clip_path, out_path, crop, x):
+    """Render a clip cropped to a fixed vertical window. Returns out_path."""
+    cmd = [FFMPEG, "-y", "-v", "error", "-i", clip_path,
+           "-vf", build_crop_filter(crop, x),
+           "-map", "0:v", "-map", "0:a?",
+           *_video_args(), *_AUDIO_ARGS, out_path]
+    _run_ffmpeg(cmd, "Vertical crop render")
+    return out_path
+
+
+def render_mode(clip_path, out_path, crop, mode, x=None, geom=None):
+    """Render one rung by name. The single place that knows the rung -> renderer
+    mapping, so the bench, the cascade and the CLI cannot drift apart.
+
+    Ступени, которым нужен анализ, считают его прямо здесь по всему клипу: в
+    отличие от каскада, сюда приходит уже обрезанный файл, а не буфер.
+    """
+    if mode == "blur":
+        return render_blur(clip_path, out_path, crop)
+    if mode in ("crop", "static"):
+        if mode == "static" and x is None:
+            geom = geom or probe_geometry(clip_path)
+            analysis = _Framing(clip_path, 0.0, geom.duration, crop, geom)
+            x = analysis.static_x if analysis.ok else centre_x(crop)
+        return render_static_crop(clip_path, out_path, crop,
+                                  centre_x(crop) if x is None else x)
+    if mode in ("smart", "speakers"):
+        geom = geom or probe_geometry(clip_path)
+        analysis = _Framing(clip_path, 0.0, geom.duration, crop, geom)
+        if not analysis.ok:
+            raise RuntimeError("нечего анализировать: кадры не прочитались")
+        # Обе ступени едут плавно внутри сегмента и прыгают на его границе.
+        # Различаются они тем, что считается границей: у панорамы это
+        # монтажный стык, у монтажа по говорящему — смена реплики.
+        if mode == "smart":
+            points, shots = analysis.path, analysis.shots
+        else:
+            points, shots = analysis.speaker_path, analysis.speaker_shots
+        if not points:
+            raise RuntimeError(f"{mode}: траектории нет "
+                               f"(треков {len(analysis.tracks)})")
+        return render_dynamic_crop(clip_path, out_path, crop, points, shots=shots)
+    raise ValueError(f"Unknown vertical mode: {mode!r}")
+
+
+def render_dynamic_crop(clip_path, out_path, crop, path_points, shots=None):
+    """Ступень 2a отдельным проходом: рамка едет по готовой траектории.
+
+    `shots` — отрезки, внутри которых движение сглаживается; на их границах
+    рамка прыгает. Без них вся траектория считается одним отрезком.
+
+    Файл команд кладётся рядом с выходом и подаётся ffmpeg голым именем при
+    cwd=каталог — абсолютный путь ломает разбор фильтра на двоеточии после
+    буквы диска.
+    """
+    work_dir = os.path.dirname(os.path.abspath(out_path))
+    name = f"_sendcmd_{os.getpid()}.txt"
+    with open(os.path.join(work_dir, name), "w", encoding="utf-8") as f:
+        f.write(build_sendcmd(path_points, crop, shots=shots))
+    try:
+        graph = build_vertical_graph(crop, "smart", x=path_points[0][1],
+                                     commands_file=name)
+        cmd = [FFMPEG, "-y", "-v", "error", "-i", os.path.abspath(clip_path),
+               "-filter_complex", graph, "-map", "[v]", "-map", "0:a?",
+               *_video_args(), *_AUDIO_ARGS, os.path.basename(out_path)]
+        _run_ffmpeg(cmd, "Vertical dynamic render", cwd=work_dir)
+    finally:
+        _drop_commands_file(name, work_dir)
+    return out_path
+
+
+def build_vertical_graph(crop, mode, x=None, sub_filter=None, commands_file=None):
+    """filter_complex text for one rung, ending in a `[v]` pad.
+
+    Shares the exact crop/blur math with render_mode's own stand-alone
+    renders (via build_blur_filter / build_crop_filter) — this is only about
+    wiring, not a second implementation of the geometry.
+
+    `sub_filter` is an optional bare filter fragment (e.g.
+    "ass=_burn_subs.ass:fontsdir=.") chained onto the *rendered* vertical
+    frame, not the source: the ass canvas is authored for the 1080x1920
+    output, and burning it before the crop/blur stage would let it get cropped
+    or blurred away like any other pixel.
+    """
+    label = "vraw" if sub_filter else "v"
+    if mode == "blur":
+        graph = build_blur_filter(crop, out_label=label)
+    elif mode in ("crop", "static"):
+        # 1a и 1b отличаются только тем, откуда взялся x: центр кадра или
+        # карта важности. Рендер у них общий, и это не совпадение — 1b
+        # обязана побеждать 1a именно выбором положения, а не картинкой.
+        cx = centre_x(crop) if x is None else clamp_x(x, crop)
+        graph = f"[0:v]{build_crop_filter(crop, cx)}[{label}]"
+    elif mode in ("smart", "speakers"):
+        if not commands_file:
+            raise ValueError(f"{mode} mode needs a sendcmd file")
+        # Имя файла подаётся голым, а ffmpeg запускается с cwd=output_dir.
+        # Абсолютный путь здесь ломает разбор фильтра: двоеточие после буквы
+        # диска ffmpeg принимает за разделитель опций. Тот же класс бага уже
+        # был у subtitles= в прожиге субтитров.
+        graph = (f"[0:v]sendcmd=f={commands_file},"
+                 f"{build_crop_filter(crop, centre_x(crop) if x is None else x)}[{label}]")
+    else:
+        raise ValueError(f"Unknown vertical mode: {mode!r}")
+    if sub_filter:
+        graph += f";[{label}]{sub_filter}[v]"
+    return graph
+
+
+# --- Ступени, которым нужен анализ кадра --------------------------------------
+
+# Ступень 1b отказывается, если карта важности плоская: выбирать положение по
+# шуму хуже, чем честно отдать блюру весь кадр.
+# Ступень 2a отказывается, если траектория почти не двигается: ехать некуда,
+# а неподвижная рамка того же положения надёжнее и дешевле.
+DYNAMIC_MIN_SPREAD = 150     # пикселей источника, p95 - p5
+
+ANALYSED_MODES = ("static", "smart", "speakers")
+
+# Ниже этой доли ширины окна разброс положений считается незначащим:
+# люди умещаются в один кадр, и склейка была бы движением ради движения.
+SPEAKERS_MIN_SPAN = 0.5
+
+
+class _Framing:
+    """Разбор кадра клипа, считается один раз и переиспользуется ступенями.
+
+    1b и 2a смотрят на одну и ту же карту важности и различаются только тем,
+    что с ней делают. Считать её дважды, когда каскад пробует сначала 2a, а
+    потом 1b, значило бы удваивать самую дорогую часть анализа.
+    """
+
+    def __init__(self, source_path, clip_start, clip_end, crop, geom):
+        started = time.time()
+        height = framing.sample_height(geom.src_w, geom.src_h)
+        # Цветные кадры нужны только детектору лиц. Когда его нет, незачем
+        # тащить втрое больше данных: карты движения и заметности серые.
+        self.faces_used = framing.faces_available()
+        frames = framing.sample_frames(source_path, height=height,
+                                       start=clip_start,
+                                       duration=clip_end - clip_start,
+                                       colour=self.faces_used)
+        self.ok = len(frames) > 1
+        if not self.ok:
+            self.seconds = round(time.time() - started, 2)
+            self.static_x, self.static_confidence = centre_x(crop), 0.0
+            self.path, self.spread, self.shots = [], 0.0, []
+            self.face_frames = 0
+            self.tracks, self.speaker_path, self.speaker_cuts = [], [], 0
+            self.speaker_shots = []
+            self.sound_share, self.speaker_clarity = None, 0.0
+            return
+
+        faces = framing.detect_faces(frames) if self.faces_used else None
+        self.face_frames = sum(1 for f in (faces or []) if f)
+        frames = framing.to_gray(frames)
+        importance = framing.importance_map(frames, faces=faces)
+        # Склейки нужны и решателю траектории, и рендеру: первый не связывает
+        # сегменты между собой, второй не сглаживает движение через границу.
+        self.shots = framing.detect_shots(frames)
+        self.static_x, self.static_confidence = framing.best_static_x(
+            importance, crop.crop_w, geom.src_w)
+        self.path = framing.solve_path(importance, self.shots, crop.crop_w,
+                                       geom.src_w)
+        self.spread = framing.trajectory_spread(self.path)
+
+        # Монтаж по говорящему. Считается только когда есть лица: без них
+        # переключать не между кем, и вся ветка вырождается в отказ.
+        self.tracks, self.speaker_path, self.speaker_cuts = [], [], 0
+        self.speaker_shots = []
+        self.sound_share = None
+        self.speaker_clarity = 0.0
+        if faces:
+            self.tracks = framing.track_faces(faces)
+            if len(self.tracks) >= 2:
+                activity = framing.mouth_activity(frames, self.tracks)
+                # Гейт по речи: рот шевелится и при жевании, смехе и кивках.
+                # Замерено — на эталоне две склейки из трёх приходились на
+                # тишину. Без распознавания маски нет, и поведение прежнее.
+                envelope = framing.audio_envelope(
+                    source_path, start=clip_start,
+                    duration=clip_end - clip_start)
+                mask = framing.sound_mask(envelope, length=len(frames))
+                self.sound_share = float(mask.mean())
+                self.speaker_clarity = framing.speaker_clarity(activity)
+                timeline = framing.speaker_timeline(activity, sound=mask)
+                self.speaker_path = framing.framing_from_speakers(
+                    timeline, self.tracks, crop.crop_w, geom.src_w,
+                    frames.shape[-1])
+                self.speaker_cuts = sum(1 for a, b in zip(timeline, timeline[1:])
+                                        if a != b)
+                self.speaker_shots = framing.speaker_segments(timeline)
+        self.seconds = round(time.time() - started, 2)
+
+
+def _prepare_candidate(candidate, analysis, crop, cwd):
+    """Что нужно ступени для рендера: (x, файл команд, причина отказа).
+
+    Отказ здесь — обычный исход, а не ошибка: ступень имеет право сказать
+    «мне нечем это сделать», и тогда каскад спускается ниже. Молчаливая
+    подмена как раз и делает автоматический режим недоверенным.
+    """
+    if candidate not in ANALYSED_MODES:
+        return None, None, None
+    if analysis is None or not analysis.ok:
+        return None, None, f"{candidate}: не удалось прочитать кадры для анализа"
+
+    if candidate == "speakers":
+        if len(analysis.tracks) < 2:
+            return None, None, (f"speakers: людей в кадре {len(analysis.tracks)}, "
+                                f"переключать не между кем")
+        if analysis.speaker_clarity < framing.SPEAKER_MIN_CLARITY:
+            # Движение рта в этом клипе людей не разделяет: лидер редко
+            # отрывается от второго. Угадывать говорящего хуже, чем отдать
+            # кадр ступени ниже.
+            return None, None, (f"speakers: сигнал не разделяет людей "
+                                f"(явных сэмплов {analysis.speaker_clarity*100:.0f}%, "
+                                f"нужно {framing.SPEAKER_MIN_CLARITY*100:.0f}%)")
+        if analysis.speaker_cuts < 1:
+            return None, None, "speakers: никто не перехватывает слово, склеек нет"
+        span = (max(x for _, x in analysis.speaker_path)
+                - min(x for _, x in analysis.speaker_path))
+        if span < crop.crop_w * SPEAKERS_MIN_SPAN:
+            # Люди сидят так тесно, что помещаются в одно окно: склейка была бы
+            # движением ради движения.
+            return None, None, (f"speakers: люди умещаются в один кадр "
+                                f"(разброс {span:.0f}px)")
+        # Границы реплик передаются явно: без них рендер сгладил бы и склейку,
+        # превратив её в панораму через весь кадр.
+        return _write_commands(analysis.speaker_path, crop, cwd,
+                               shots=analysis.speaker_shots)
+
+    if candidate == "static":
+        if analysis.static_confidence < framing.STATIC_MIN_CONFIDENCE:
+            return None, None, (f"static: карта важности плоская "
+                                f"({analysis.static_confidence:.2f} < "
+                                f"{framing.STATIC_MIN_CONFIDENCE})")
+        return analysis.static_x, None, None
+
+    if analysis.spread < DYNAMIC_MIN_SPREAD:
+        return None, None, (f"smart: рамке некуда ехать "
+                            f"(размах {analysis.spread:.0f}px < {DYNAMIC_MIN_SPREAD})")
+
+    return _write_commands(analysis.path, crop, cwd, shots=analysis.shots)
+
+
+def _write_commands(path_points, crop, cwd, shots=None):
+    """Файл команд для sendcmd рядом с клипом: (x, имя файла, отказ).
+
+    Имя подаётся ffmpeg голым, а сам он запускается с cwd=каталог — абсолютный
+    путь ломает разбор фильтра на двоеточии после буквы диска.
+    """
+    commands = build_sendcmd(path_points, crop, shots=shots)
+    if not commands:
+        return None, None, "траектория пустая"
+    name = f"_sendcmd_{os.getpid()}.txt"
+    with open(os.path.join(cwd or ".", name), "w", encoding="utf-8") as f:
+        f.write(commands)
+    return path_points[0][1], name, None
+
+
+# --- Плавность движения рамки -------------------------------------------------
+# Траектория считается на 4 сэмплах в секунду, а кадров в клипе 30-60 в
+# секунду. Первая версия подавала положения как есть: кадр стоял 250 мс и
+# прыгал — лестница. Вторая раскладывала переезд на линейные шаги 25 раз в
+# секунду: лестница стала мельче, но осталась лестницей (25 < 60, и на 60 fps
+# рамка двигалась то через два кадра, то через три), а на каждом ключевом
+# сэмпле скорость менялась скачком — излом глаз читает как рывок, даже когда
+# положение непрерывно. Монтаж по говорящему не сглаживался вовсе: человек
+# в кадре ходит, и рамка за ним прыгала 4 раза в секунду. Это и была жалоба.
+#
+# Теперь между ключевыми точками рамка едет по кубическому сплайну, и считает
+# его сам ffmpeg: фильтр crop принимает x не числом, а выражением от времени
+# t и вычисляет его на КАЖДОМ кадре. Проверено на этой сборке: на источнике
+# 60 fps — 60 различных положений в секунду, на 30 fps — 30, то есть частота
+# движения всегда равна частоте кадров, промежуточных команд больше нет.
+# Файл sendcmd отдаёт по одному выражению на интервал между сэмплами.
+#
+# Сплайн — монотонный кубический Эрмита (Steffen, 1990), а не ease-in-out
+# между соседними точками и не Catmull-Rom:
+#   - ease-in-out на каждом интервале обнулял бы скорость 4 раза в секунду, и
+#     непрерывное движение человека превратилось бы в пульсацию «разогнались —
+#     затормозили». У сплайна касательные в точках общие (C1): пока объект
+#     едет, рамка едет ровно, а разгон и торможение возникают сами там, где
+#     движение начинается и заканчивается, — рядом с покоем касательная ноль.
+#     То есть ease-in-out получается на каждом ПЕРЕЕЗДЕ целиком, а не на
+#     каждом его четвертьсекундном кусочке;
+#   - Catmull-Rom перелетает точку при резкой остановке: рамка проехала бы
+#     дальше человека и вернулась. Монотонность запрещает выход за пределы
+#     соседних ключевых положений — значит, и за край кадра.
+# Сплайн проходит ровно через ключевые точки: в момент каждого сэмпла рамка
+# стоит там, где измерено, и отставания от объекта сглаживание не добавляет.
+
+
+def build_sendcmd(path_points, crop, fps=framing.SAMPLE_FPS, shots=None):
+    """Текст файла команд для sendcmd: `<секунда> crop x <значение или выражение>;`.
+
+    Время отсчитывается от начала обрезанного клипа, а не буфера, — ключ -ss
+    стоит до -i, и таймлайн для фильтров начинается с нуля.
+
+    Внутри каждого отрезка из `shots` (границы по индексам сэмплов, как у
+    detect_shots и speaker_segments) движение сглаживается сплайном; на
+    границе отрезка рамка прыгает. Без `shots` вся траектория — один отрезок.
+    Различие задаётся списком, а не флагом, потому что монтаж по говорящему
+    требует ОБОИХ поведений сразу: плавно вести человека внутри реплики и
+    мгновенно резать на её смене.
+
+    Там, где рамка стоит, пишется число, а не выражение, и только если оно
+    изменилось: файл короче, а поведение то же. Ключевые положения чётные и
+    внутри кадра — нечётное смещение libx264 с yuv420p не примет, а вылезшее
+    за край окно ffmpeg отрисует чёрной полосой. Промежуточные значения
+    выражения crop сам приводит к сетке цветности и зажимает в кадр, а
+    монотонный сплайн между двумя допустимыми точками из них не выходит.
+    """
+    points = [(int(index), clamp_x(x, crop)) for index, x in path_points]
+    if not points:
+        return ""
+    if not shots:
+        shots = [(points[0][0], points[-1][0] + 1)]
+
+    lines, previous = [], None
+
+    def emit(time_text, argument):
+        nonlocal previous
+        if argument == previous:
+            return
+        lines.append(f"{time_text} crop x {argument};")
+        previous = argument
+
+    for start, end in shots:
+        segment = [(i, x) for i, x in points if start <= i < end]
+        if not segment:
+            continue
+        times = [i / fps for i, _ in segment]
+        xs = [float(x) for _, x in segment]
+        slopes = _monotone_slopes(times, xs)
+        for k in range(len(segment) - 1):
+            span = times[k + 1] - times[k]
+            time_text = f"{times[k]:.3f}"
+            coefficients = _hermite_coefficients(
+                xs[k], xs[k + 1], slopes[k] * span, slopes[k + 1] * span)
+            if all(abs(c) < 1e-6 for c in coefficients[1:]):
+                emit(time_text, str(int(xs[k])))
+            else:
+                emit(time_text, _hermite_expression(time_text, span, coefficients))
+        emit(f"{times[-1]:.3f}", str(int(xs[-1])))
+
+    text = chr(10).join(lines)
+    return text + chr(10) if text else ""
+
+
+def _monotone_slopes(times, xs):
+    """Касательные сплайна в ключевых точках, px/с, по методу Steffen (1990).
+
+    Во внутренней точке касательная — ограниченное среднее соседних наклонов;
+    если наклоны разного знака или один из них ноль, она ноль. Из этого и
+    получается ease-in-out: рамка стоит — касательная ноль — движение
+    начинается с нулевой скорости и заканчивается ею же. Ограничение сверху
+    (не больше удвоенного меньшего наклона) и есть гарантия монотонности:
+    кривая не перелетает ни одну ключевую точку.
+
+    На концах отрезка берётся наклон соседнего интервала: после склейки объект
+    может уже ехать, и рамка обязана ехать вместе с ним, а не разгоняться.
+    """
+    n = len(xs)
+    if n < 2:
+        return [0.0] * n
+    spans = [times[k + 1] - times[k] for k in range(n - 1)]
+    deltas = [(xs[k + 1] - xs[k]) / spans[k] if spans[k] > 0 else 0.0
+              for k in range(n - 1)]
+    slopes = [0.0] * n
+    for k in range(1, n - 1):
+        if deltas[k - 1] * deltas[k] <= 0:
+            continue
+        weighted = ((deltas[k - 1] * spans[k] + deltas[k] * spans[k - 1])
+                    / (spans[k - 1] + spans[k]))
+        sign = 1.0 if weighted > 0 else -1.0
+        slopes[k] = sign * min(abs(deltas[k - 1]), abs(deltas[k]),
+                               0.5 * abs(weighted))
+    slopes[0] = deltas[0]
+    slopes[-1] = deltas[-1]
+    return slopes
+
+
+def _hermite_coefficients(x0, x1, m0, m1):
+    """Коэффициенты (a, b, c, e) кубики x(s) = a + b·s + c·s² + e·s³ на s∈[0,1].
+
+    `m0`, `m1` — касательные, уже умноженные на длину интервала, то есть в
+    пикселях на интервал. Это разложенная форма базиса Эрмита: так выражение
+    для ffmpeg получается короче и считается схемой Горнера.
+    """
+    return (x0,
+            m0,
+            3.0 * (x1 - x0) - 2.0 * m0 - m1,
+            2.0 * (x0 - x1) + m0 + m1)
+
+
+def _number(value):
+    """Число для выражения ffmpeg: отрицательные в скобках, лишние нули срезаны."""
+    text = f"{value:.3f}".rstrip("0").rstrip(".")
+    if text in ("", "-0"):
+        text = "0"
+    return f"({text})" if text.startswith("-") else text
+
+
+def _hermite_expression(time_text, span, coefficients):
+    """Выражение crop x для интервала, начинающегося в `time_text`.
+
+    Без пробелов и запятых: разбор аргумента у sendcmd останавливается на них,
+    а кавычки лишь добавили бы способ ошибиться. `t` — время кадра в секундах
+    по таймлайну фильтра, тому же, по которому sendcmd подаёт команду, поэтому
+    начало интервала записано той же строкой, что и время самой команды.
+    """
+    a, b, c, e = coefficients
+    s = f"(t-{time_text})*{_number(1.0 / span)}"
+    return (f"{_number(a)}+{s}*({_number(b)}+{s}*({_number(c)}"
+            f"+{s}*{_number(e)}))")
+
+
+def build_trim_vertical_cmd(in_name, out_name, clip_start, clip_end, graph):
+    """Trim + vertical render (+ optional burned captions) in one ffmpeg pass.
+
+    -ss before -i, length via -t: seeking after the input would leave the
+    filter graph on buffer timestamps while the .ass is written relative to
+    the clip, shifting every caption by clip_start. See the same note on
+    cutter.build_cut_and_burn_cmd — the two passes must agree on this.
+    """
+    return [FFMPEG, "-y", "-v", "error",
+            "-ss", f"{clip_start:.3f}",
+            "-i", in_name,
+            "-t", f"{clip_end - clip_start:.3f}",
+            "-filter_complex", graph,
+            "-map", "[v]", "-map", "0:a?",
+            *_video_args(), *_AUDIO_ARGS, out_name]
+
+
+def _render_trim_vertical(source_path, out_path, clip_start, clip_end, crop, mode, *,
+                          x=None, sub_filter=None, cwd=None, commands_file=None):
+    """One ffmpeg pass: trim `source_path` to [clip_start, clip_end] and render
+    the vertical rung, optionally with subtitles burned into the same pass.
+
+    The seek is an INPUT option (-ss before -i, with -t for the length), which
+    matters as soon as `sub_filter` is in play: seeking after the input leaves
+    the filter graph looking at buffer timestamps while the .ass is written
+    relative to the clip, so captions render shifted by exactly clip_start.
+    Seeking on the input rebases timestamps to zero before filtering. Accurate
+    seek is the default when re-encoding, so the cut stays frame-accurate.
+    """
+    in_name = os.path.basename(source_path) if cwd else source_path
+    out_name = os.path.basename(out_path) if cwd else out_path
+    cmd = build_trim_vertical_cmd(
+        in_name, out_name, clip_start, clip_end,
+        build_vertical_graph(crop, mode, x=x, sub_filter=sub_filter,
+                             commands_file=commands_file))
+    what = "Vertical render" + (" + subtitles" if sub_filter else "")
+    # Замеряется каждая попытка, включая отклонённые каскадом: время, потраченное
+    # на ступень, которая потом не прошла проверку, прогон всё равно заплатил.
+    with timings.track("vertical"):
+        _run_ffmpeg(cmd, what, cwd=cwd)
+    return out_path
+
+
+def render_vertical_from_source(source_path, out_path, clip_start, clip_end, *,
+                                mode="auto", x=None, sub_filter=None,
+                                geometry=None, cwd=None, resolution="1080p"):
+    """Render a clip's vertical twin straight off an un-trimmed source (the
+    downloaded buffer), trimming to [clip_start, clip_end] and — if
+    `sub_filter` is given — burning subtitles in the SAME ffmpeg pass.
+
+    This exists so cutter.py can run the horizontal and vertical passes as two
+    independent commands, both straight off the buffer, instead of chaining
+    the vertical render off the already-cut horizontal clip (which serialises
+    the two and, worse, would burn subtitles into the frame the vertical crop
+    is about to be derived from — see the module-level warning about that).
+
+    Otherwise mirrors render_vertical(): same cascade, same verification, same
+    report shape, plus a `subs_burned` flag. If the combined render (rung +
+    subtitles) fails for a candidate, this retries that candidate WITHOUT
+    subtitles before giving up on it — a subtitle-burn glitch must not cost
+    the vertical clip, only its captions.
+    """
+    started = time.time()
+    report = {
+        "out_path": None,
+        "mode_requested": mode,
+        "mode_used": None,
+        "fallback_from": [],
+        "confidence": 0.0,
+        "analysis_seconds": 0.0,
+        "subs_burned": False,
+        "faces_used": False,
+    }
+
+    if mode in ("off", None):
+        report["mode_used"] = "off"
+        return report
+
+    geom = geometry or probe_geometry(source_path)
+    crop = crop_geometry(geom, resolution=resolution)
+    if not crop.needed:
+        # Not a failure, and not "off" either: the source already has the
+        # target shape, so the clip itself IS the vertical version. Callers
+        # cannot tell that apart from a rung that declined unless it is named,
+        # and the results panel reported this success as "9:16 failed".
+        report["mode_used"] = NATIVE_MODE
+        report["fallback_from"].append("source is already vertical; the clip itself is the 9:16 version")
+        return report
+
+    # verify_vertical checks rendered duration against this. The buffer runs
+    # far longer than the clip; comparing against ITS duration would flag
+    # every render as broken, so the window's own length is substituted in.
+    clip_geom = geom._replace(duration=clip_end - clip_start)
+
+    # Анализ кадра считается один раз и только если он кому-то понадобится:
+    # блюру и центральному кропу он не нужен вовсе.
+    analysis, commands_file = None, None
+    candidates = _candidates_for(mode)
+    if any(c in ANALYSED_MODES for c in candidates):
+        try:
+            with timings.track("framing"):
+                analysis = _Framing(source_path, clip_start, clip_end, crop, geom)
+            report["analysis_seconds"] = analysis.seconds
+            report["faces_used"] = analysis.faces_used
+            if not analysis.faces_used:
+                report["fallback_from"].append(
+                    "лиц нет (opencv или модель YuNet отсутствуют) — "
+                    "кадрирование только по движению и заметности")
+        except (RuntimeError, ValueError, OSError) as e:
+            report["fallback_from"].append(f"анализ кадра не удался: {e}")
+
+    for candidate in candidates:
+        candidate_x, commands_file, refusal = _prepare_candidate(
+            candidate, analysis, crop, cwd)
+        if refusal:
+            report["fallback_from"].append(refusal)
+            continue
+
+        attempts = (True, False) if sub_filter else (False,)
+        for with_subs in attempts:
+            try:
+                _render_trim_vertical(source_path, out_path, clip_start, clip_end,
+                                      crop, candidate,
+                                      x=candidate_x if candidate_x is not None else x,
+                                      sub_filter=sub_filter if with_subs else None,
+                                      cwd=cwd, commands_file=commands_file)
+                problems = verify_vertical(out_path, source_path, clip_geom, crop)
+            except (RuntimeError, ValueError) as e:
+                tag = candidate if with_subs else f"{candidate} (no subtitles)"
+                report["fallback_from"].append(f"{tag}: {e}")
+                continue
+            if problems:
+                tag = candidate if with_subs else f"{candidate} (no subtitles)"
+                report["fallback_from"].append(f"{tag}: " + "; ".join(problems))
+                continue
+            report["out_path"] = out_path
+            report["mode_used"] = candidate
+            report["confidence"] = _confidence_for(candidate, analysis)
+            report["subs_burned"] = with_subs
+            _drop_commands_file(commands_file, cwd)
+            return report
+
+        _drop_commands_file(commands_file, cwd)
+        commands_file = None
+
+    _drop_commands_file(commands_file, cwd)
+    return report
+
+
+def _confidence_for(candidate, analysis):
+    """Насколько ступень уверена в том, что выдала.
+
+    У блюра и центрального кропа выбирать нечего, поэтому единица: они не
+    могут ошибиться в положении, потому что не выбирают его.
+    """
+    if analysis is None or candidate not in ANALYSED_MODES:
+        return 1.0
+    if candidate == "speakers":
+        return round(float(analysis.speaker_clarity), 2)
+    if candidate == "static":
+        return round(float(analysis.static_confidence), 2)
+    return round(float(analysis.spread), 1)
+
+
+def _drop_commands_file(name, cwd):
+    if not name:
+        return
+    try:
+        os.remove(os.path.join(cwd or ".", name))
+    except OSError:
+        pass
+
+
+# --- Rung -1: bench comparison ------------------------------------------------
+
+# Grows as rungs land. Order is left-to-right in the comparison strip, and
+# deliberately runs simplest-first so the baseline sits on the left.
+BENCH_MODES = ("blur", "crop", "static", "smart", "speakers")
+
+BENCH_PANEL_W = 480     # per-panel width; four panels still fit on a laptop
+
+# drawtext needs a real font file. Absolute Windows paths break ffmpeg's filter
+# parser (same trap as sendcmd and libass), so the font is copied next to the
+# output and referenced by bare name. Missing font simply means no labels.
+_FONT_CANDIDATES = (
+    r"C:\Windows\Fonts\arial.ttf",
+    r"C:\Windows\Fonts\segoeui.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+)
+
+
+def find_font():
+    """First usable font file, or None if the system has none we know of."""
+    for path in _FONT_CANDIDATES:
+        if os.path.exists(path):
+            return path
+    return None
+
+
+def build_bench_filter(labels, panel_w=BENCH_PANEL_W, font_file=None):
+    """Scale each rendered variant down, label it, and stack them side by side.
+
+    `font_file` must be a bare filename resolved against ffmpeg's working
+    directory — see the note on _FONT_CANDIDATES.
+    """
+    parts = []
+    for i, label in enumerate(labels):
+        chain = f"scale={panel_w}:-2"
+        if font_file:
+            chain += (f",drawtext=fontfile={font_file}:text='{label}'"
+                      f":fontcolor=white:fontsize=28:box=1:boxcolor=black@0.6"
+                      f":boxborderw=8:x=14:y=14")
+        parts.append(f"[{i}:v]{chain}[p{i}]")
+
+    if len(labels) == 1:
+        return parts[0][:-4] + "[v]"
+
+    stack_inputs = "".join(f"[p{i}]" for i in range(len(labels)))
+    parts.append(f"{stack_inputs}hstack=inputs={len(labels)}[v]")
+    return ";".join(parts)
+
+
+def bench(clip_path, out_dir=None, modes=BENCH_MODES, panel_w=BENCH_PANEL_W):
+    """Render one clip through every rung and stack the results for comparison.
+
+    The whole ladder rests on the claim that rung N+1 beats rung N. Seen
+    separately, weeks apart, that claim is unfalsifiable and the decision
+    becomes taste; seen on one frame at the same instant, it is obvious.
+
+    Returns (comparison_path, [variant_paths]). The individual variants are
+    kept, not cleaned up — they are what you actually watch full-size.
+    """
+    geom = probe_geometry(clip_path)
+    crop = crop_geometry(geom)
+    if not crop.needed:
+        raise RuntimeError(f"{os.path.basename(clip_path)} is already vertical "
+                           f"— there is nothing to compare.")
+
+    out_dir = out_dir or os.path.dirname(os.path.abspath(clip_path))
+    os.makedirs(out_dir, exist_ok=True)
+    base = os.path.splitext(os.path.basename(clip_path))[0]
+
+    variants = []
+    for mode in modes:
+        path = os.path.join(out_dir, os.path.basename(vertical_path(f"{base}.mp4", mode)))
+        print(f"  [{mode}] rendering...")
+        render_mode(clip_path, path, crop, mode)
+        variants.append(path)
+
+    font_src = find_font()
+    font_tmp = os.path.join(out_dir, "_bench_font.ttf") if font_src else None
+    out_path = os.path.join(out_dir, f"{base}_bench.mp4")
+
+    try:
+        if font_tmp:
+            shutil.copyfile(font_src, font_tmp)
+        else:
+            print("  (no system font found — panels will be unlabelled, "
+                  f"left to right: {', '.join(modes)})")
+
+        cmd = [FFMPEG, "-y", "-v", "error"]
+        for path in variants:
+            cmd += ["-i", os.path.basename(path)]
+        cmd += [
+            "-filter_complex",
+            build_bench_filter(list(modes), panel_w,
+                               os.path.basename(font_tmp) if font_tmp else None),
+            "-map", "[v]", "-map", "0:a?",
+            *_video_args(), *_AUDIO_ARGS,
+            os.path.basename(out_path),
+        ]
+        # cwd + bare filenames throughout: absolute Windows paths break the
+        # filter parser on the colon after the drive letter.
+        _run_ffmpeg(cmd, "Bench comparison", cwd=out_dir)
+    finally:
+        if font_tmp and os.path.exists(font_tmp):
+            try:
+                os.remove(font_tmp)
+            except OSError:
+                pass
+
+    return out_path, variants
+
+
+# --- The cascade --------------------------------------------------------------
+
+# Rungs `auto` is allowed to choose from, best first.
+#
+# Rung 1a (centre crop) is deliberately ABSENT. It exists as the measurement
+# baseline every smarter rung must beat, and the very first bench run showed why
+# it must never be chosen automatically: on a three-person talk show it framed
+# the middle person — who was not speaking — and cut the other two out entirely.
+# Blur keeps the whole picture and cannot fail, so until a rung with a real
+# confidence measure lands (1b, then 2), auto means blur.
+# Ступени, ведомые картой важности, включаются в auto только когда доступна
+# детекция лиц. Причина измерена, а не предположена: на эталонном клипе с
+# вебкой в левом углу анимированные рекламные баннеры у правого края
+# перетягивают карту движения, и 1b/2a уводят рамку от человека на баннеры —
+# то есть работают ХУЖЕ простого центрального кропа. Вес лица (ступень 2b)
+# это чинит, но opencv и модель YuNet необязательны: в базовом образе их нет.
+#
+# Поэтому без лиц auto означает блюр — он ничего не отрезает и ошибиться в
+# положении не может. Явный выбор --vertical smart по-прежнему работает и без
+# лиц: это осознанное решение человека, а не молчаливая подмена.
+AUTO_CASCADE_WITH_FACES = ("speakers", "smart", "static", "blur")
+AUTO_CASCADE_PLAIN = ("blur",)
+
+# Terminal fallback: discards no picture, needs nothing but ffmpeg, always works.
+TERMINAL_MODE = "blur"
+
+# Not a rung: the outcome when the source is already the target shape and no
+# second file is rendered at all. Reported so callers can tell "already
+# vertical" apart from "no vertical was produced".
+NATIVE_MODE = "native"
+
+
+def _candidates_for(mode):
+    """Rungs to try, in order, for a requested mode.
+
+    Any explicit request still degrades to blur if it fails — that is the whole
+    point of the cascade: a rung may decline, but the user still gets a clip.
+    """
+    if mode in ("off", None):
+        return []
+    if mode == "auto":
+        candidates = list(AUTO_CASCADE_WITH_FACES if framing.faces_available()
+                          else AUTO_CASCADE_PLAIN)
+    else:
+        candidates = [mode]
+    if TERMINAL_MODE not in candidates:
+        candidates.append(TERMINAL_MODE)
+    return candidates
+
+
+def render_vertical(clip_path, out_path, mode="auto", *, geometry=None, x=None, resolution="1080p"):
+    """Render a clip's vertical twin, walking down the cascade until one works.
+
+    Returns a report rather than just a path, so callers can record *which*
+    rung actually ran and why the ones above it declined — a silent downgrade
+    is the thing that makes automatic behaviour untrustworthy.
+    """
+    started = time.time()
+    report = {
+        "out_path": None,
+        "mode_requested": mode,
+        "mode_used": None,
+        "fallback_from": [],
+        "confidence": 0.0,
+        "analysis_seconds": 0.0,
+    }
+
+    if mode in ("off", None):
+        report["mode_used"] = "off"
+        return report
+
+    geom = geometry or probe_geometry(clip_path)
+    crop = crop_geometry(geom, resolution=resolution)
+    if not crop.needed:
+        # Not a failure, and not "off" either: the source already has the
+        # target shape, so the clip itself IS the vertical version. Callers
+        # cannot tell that apart from a rung that declined unless it is named,
+        # and the results panel reported this success as "9:16 failed".
+        report["mode_used"] = NATIVE_MODE
+        report["fallback_from"].append("source is already vertical; the clip itself is the 9:16 version")
+        return report
+
+    for candidate in _candidates_for(mode):
+        try:
+            render_mode(clip_path, out_path, crop, candidate, x=x)
+            problems = verify_vertical(out_path, clip_path, geom, crop)
+        except (RuntimeError, ValueError) as e:
+            report["fallback_from"].append(f"{candidate}: {e}")
+            continue
+        if problems:
+            report["fallback_from"].append(f"{candidate}: " + "; ".join(problems))
+            continue
+        report["out_path"] = out_path
+        report["mode_used"] = candidate
+        # Placeholder until rungs that can actually be unsure exist (1b, 2):
+        # today's rungs either render correctly or raise.
+        report["confidence"] = 1.0
+        break
+
+    report["analysis_seconds"] = round(time.time() - started, 2)
+    return report
+
+
+def verify_vertical(out_path, source_path, source_geom, crop, tolerance=0.1):
+    """Sanity-check a rendered vertical file. Returns a list of problems ([] = ok).
+
+    Cheap insurance: a filter graph that silently produces the wrong size or
+    drops the audio track still exits 0, so looking at the result is the only
+    way to know. Audio is compared against the source, because a clip that
+    genuinely had no sound must not be reported as broken.
+    """
+    problems = []
+    try:
+        geom = probe_geometry(out_path)
+    except RuntimeError as e:
+        return [str(e)]
+
+    if (geom.src_w, geom.src_h) != (crop.target_w, crop.target_h):
+        problems.append(f"size {geom.src_w}x{geom.src_h}, "
+                        f"expected {crop.target_w}x{crop.target_h}")
+
+    if source_geom.duration and abs(geom.duration - source_geom.duration) > tolerance:
+        problems.append(f"duration {geom.duration:.2f}s vs source "
+                        f"{source_geom.duration:.2f}s")
+
+    if has_audio(source_path) and not has_audio(out_path):
+        problems.append("audio track was lost")
+
+    return problems
+
+
+def describe(geom, crop):
+    """One-line human summary, used by --probe and by the run log."""
+    if not crop.needed:
+        return (f"{geom.src_w}x{geom.src_h} @{geom.fps:g}fps "
+                f"→ already 9:16 or taller, nothing to do")
+    return (f"{geom.src_w}x{geom.src_h} @{geom.fps:g}fps "
+            f"→ crop {crop.crop_w}, x∈[0,{crop.x_max}] "
+            f"→ {crop.target_w}x{crop.target_h}")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Peakclip vertical (9:16) rendering"
+    )
+    parser.add_argument("clip", help="Path to a finished clip")
+    parser.add_argument("--mode", choices=list(BENCH_MODES), default=None,
+                        help="Rendering rung to use. Omit to only probe geometry")
+    parser.add_argument("--probe", action="store_true",
+                        help="Print the source geometry and the 9:16 crop window")
+    parser.add_argument("-o", "--output", default=None,
+                        help="Output file for --mode (default: <clip>_vertical.mp4), "
+                             "or the output DIRECTORY for --bench (default: "
+                             "next to the clip)")
+    parser.add_argument("--x", type=int, default=None,
+                        help="Crop position for --mode crop (default: centre). "
+                             "Handy for eyeballing where the window should sit")
+    parser.add_argument("--bench", action="store_true",
+                        help="Render every rung and stack them side by side "
+                             "for comparison")
+    args = parser.parse_args()
+
+    geom = probe_geometry(args.clip)
+    crop = crop_geometry(geom)
+    print(describe(geom, crop))
+
+    if args.bench:
+        out_path, variants = bench(args.clip, out_dir=args.output)
+        print(f"\nComparison: {out_path}")
+        for path in variants:
+            print(f"  variant: {os.path.basename(path)}")
+        return
+
+    if args.probe or not args.mode:
+        return
+
+    if not crop.needed:
+        print("Source is already vertical — nothing to render.")
+        return
+
+    out_path = args.output or vertical_path(args.clip)
+    if args.mode == "blur":
+        print(f"Rendering [blur] → {os.path.basename(out_path)} ...")
+        render_blur(args.clip, out_path, crop)
+    else:
+        x = centre_x(crop) if args.x is None else clamp_x(args.x, crop)
+        print(f"Rendering [crop x={x}] → {os.path.basename(out_path)} ...")
+        render_static_crop(args.clip, out_path, crop, x)
+
+    problems = verify_vertical(out_path, args.clip, geom, crop)
+    if problems:
+        print("PROBLEMS: " + "; ".join(problems))
+        raise SystemExit(1)
+
+    out_geom = probe_geometry(out_path)
+    size_mb = os.path.getsize(out_path) / 1e6
+    print(f"OK  {out_geom.src_w}x{out_geom.src_h}  "
+          f"{out_geom.duration:.2f}s  {size_mb:.1f} MB")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,91 @@
+services:
+  peakclip:
+    build:
+      context: .
+      args:
+        # Speech recognition for subtitles / auto-titles enabled by default
+        WITH_ASR: "true"
+        # Face detection for the "Smart 9:16" framing, enabled by default like
+        # ASR: a plain `docker compose up --build` should give a working tool,
+        # not one silently missing a mode the form offers. Costs ~40 MB of
+        # image. Disable with: docker compose build --build-arg WITH_CV=false
+        # The YuNet model itself is mounted from bin/models below, not baked in.
+        WITH_CV: "true"
+    ports:
+      # Host port can be changed here alone, e.g. "9090:8420".
+      - "8420:8420"
+    volumes:
+      # Live reload: code and UI changes on host are immediately picked up without rebuild
+      - ./src:/app/src
+      - ./web:/app/web
+      - ./app.py:/app/app.py
+      - ./run.py:/app/run.py
+      # Finished clips and plots land on the host.
+      - ./output:/app/output
+      # The chat scan takes minutes to build — keep it across restarts.
+      - "${PEAKCLIP_CACHE_HOST_DIR:-./cache}:/app/cache"
+      # The YuNet model is optional and gitignored, so it is mounted rather
+      # than baked in: dropping the file into bin/models is enough, no rebuild.
+      # Missing folder is fine — the code reports faces as unavailable instead
+      # of failing.
+      - ./bin/models:/app/bin/models:ro
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PEAKCLIP_RELOAD=true
+      - OLLAMA_HOST=http://ollama:11434
+      - OLLAMA_URL=http://ollama:11434
+      - OLLAMA_MODEL=qwen2.5:3b
+    depends_on:
+      - ollama
+
+  # Run one web service at a time: all use the same local port.
+  peakclip-ml:
+    profiles: ["ml"]
+    build:
+      context: .
+      args:
+        WITH_ASR: "true"
+        WITH_CV: "true"
+        WITH_ML: "true"
+    ports:
+      - "8420:8420"
+    volumes:
+      - ./output:/app/output
+      - "${PEAKCLIP_CACHE_HOST_DIR:-./cache}:/app/cache"
+      - ./bin/models:/app/bin/models:ro
+
+  peakclip-semantic:
+    extends: peakclip-ml
+    profiles: ["semantic"]
+    environment:
+      OLLAMA_URL: http://ollama:11434
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_MODEL: qwen2.5:3b
+    depends_on:
+      - ollama
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: peakclip_ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_storage:/root/.ollama
+    restart: unless-stopped
+
+  ollama-pull-model:
+    image: curlimages/curl:latest
+    container_name: peakclip_ollama_puller
+    depends_on:
+      - ollama
+    entrypoint: >
+      /bin/sh -c "
+      echo 'Waiting for Ollama container to be ready...';
+      until curl -s http://ollama:11434/api/tags > /dev/null; do sleep 2; done;
+      echo 'Ollama is ready. Auto-downloading qwen2.5:3b model...';
+      curl -s http://ollama:11434/api/pull -d '{\"name\": \"qwen2.5:3b\"}';
+      echo 'Model qwen2.5:3b ready!';
+      "
+
+volumes:
+  ollama_storage:
