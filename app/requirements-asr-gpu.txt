@@ -1,0 +1,28 @@
+# Optional: GPU acceleration for ASR (faster-whisper), on top of requirements-asr.txt.
+#
+# Without it ASR still works — speech.py falls back to CPU automatically
+# (see speech._gpu_available / speech._get_model), and nothing here is a
+# hard dependency of anything else in the pipeline.
+#
+#   py -m pip install -r requirements-asr-gpu.txt
+#
+# Measured on an RTX 3050 Ti Laptop GPU (4GB VRAM), 60s of audio, "small"
+# model: CPU int8 6.8s transcribe vs CUDA float16 0.9s — ~7.6x. Your own
+# number depends on the GPU and model size; this is one data point, not a
+# guarantee.
+#
+# Why these two packages and not "install the CUDA Toolkit": a full Toolkit
+# install works too, but it's a multi-GB system-wide install outside pip's
+# reach. These wheels put just the two shared libraries CTranslate2 (the
+# engine under faster-whisper) actually calls into — cuBLAS and cuDNN — in
+# a place Python already knows about.
+#
+# On Windows, having them on disk is not enough by itself: CTranslate1/2's
+# own DLL dependencies resolve through implicit load-time linking, which
+# only consults the PATH environment variable — os.add_dll_directory() does
+# NOT cover this (it only affects explicit LoadLibraryEx calls). speech.py
+# adds these packages' bin/ directories to PATH itself at import time
+# (_add_nvidia_dll_dirs), so no manual PATH setup is needed beyond installing
+# the wheels — just having them importable is enough.
+nvidia-cublas-cu12
+nvidia-cudnn-cu12

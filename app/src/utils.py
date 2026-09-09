@@ -1,0 +1,263 @@
+"""Helpers for naming and locating the per-VOD output folder."""
+import json
+import os
+import re
+import subprocess
+import time
+from datetime import datetime
+
+from config import YT_DLP, OUTPUT_DIR, BASE_DIR
+
+
+def extract_vod_id(url):
+    """Pull the unique VOD/video id out of a Twitch or YouTube URL."""
+    # Twitch VOD: videos/123456789
+    match_tw = re.search(r'videos/(\d+)', url)
+    if match_tw:
+        return match_tw.group(1)
+
+    # YouTube: watch?v=..., youtu.be/..., shorts/..., embed/..., live/...
+    patterns = [
+        r'(?:v=|/v/|youtu\.be/|/embed/|/shorts/|/live/)([a-zA-Z0-9_-]{11})',
+        r'[?&]v=([a-zA-Z0-9_-]+)',
+    ]
+    for pattern in patterns:
+        match_yt = re.search(pattern, url)
+        if match_yt:
+            return match_yt.group(1)
+
+    # Generic fallback: sanitized slug
+    clean = re.sub(r'[^a-zA-Z0-9_-]', '', url.split('://')[-1])
+    return clean[:24] if clean else "unknown"
+
+
+def sanitize_filename(name):
+    """Turn an arbitrary stream title into a safe Windows folder name."""
+    name = re.sub(r'[<>:"/\\|?*\n\r\t]', '', name)   # illegal chars
+    name = re.sub(r'\s+', ' ', name).strip()          # collapse whitespace
+    name = name.strip('. ')                           # no trailing dots/spaces
+    return name[:80]                                  # keep it short-ish
+
+
+def get_vod_title(url):
+    """VOD title (may be empty if Twitch/yt-dlp doesn't expose one)."""
+    return get_vod_info(url)[0]
+
+
+_META_CACHE = {}
+
+
+def get_vod_info(url):
+    """(title, duration) for a VOD in ONE yt-dlp call, cached on disk.
+
+    Each yt-dlp invocation costs ~4s, and title + duration used to be two
+    separate calls made on every run — even when the chat scan itself came
+    straight from cache.
+    """
+    vod_id = extract_vod_id(url)
+    if vod_id in _META_CACHE:
+        return _META_CACHE[vod_id]
+
+    cache_dir = os.path.join(BASE_DIR, "cache")
+    cache_path = os.path.join(cache_dir, f"meta_{vod_id}.json")
+
+    if os.path.exists(cache_path):
+        try:
+            with open(cache_path, encoding="utf-8") as f:
+                info = json.load(f)
+            result = (info.get("title") or "", info.get("duration"))
+            _META_CACHE[vod_id] = result
+            return result
+        except (OSError, ValueError):
+            pass
+
+    title, duration = "", None
+    try:
+        proc = subprocess.run(
+            [YT_DLP, "--no-playlist", "--print", "%(title)s\t%(duration)s", "--skip-download",
+             "--no-warnings", url],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        )
+        for line in (proc.stdout or "").splitlines():
+            if "\t" not in line:
+                continue
+            raw_title, _, raw_duration = line.rpartition("\t")
+            title = raw_title.strip()
+            raw_duration = raw_duration.strip()
+            if raw_duration.replace(".", "", 1).isdigit():
+                duration = float(raw_duration)
+            break
+    except Exception:
+        pass
+
+    if duration:
+        try:
+            os.makedirs(cache_dir, exist_ok=True)
+            with open(cache_path, "w", encoding="utf-8") as f:
+                json.dump({"title": title, "duration": duration}, f)
+        except OSError:
+            pass
+
+    _META_CACHE[vod_id] = (title, duration)
+    return title, duration
+
+
+def get_vod_duration(url):
+    """Total VOD length in seconds, or None if it can't be read."""
+    return get_vod_info(url)[1]
+
+
+def get_output_dir(url):
+    """Return (creating if needed) output/<safe-title>_<vod-id> for this VOD."""
+    vod_id = extract_vod_id(url)
+    title = sanitize_filename(get_vod_title(url))
+    folder = f"{title}_{vod_id}" if title else vod_id
+    path = os.path.join(OUTPUT_DIR, folder)
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+_LOCK_FILENAME = ".peakclip.lock"
+
+# Замок старше этого срока считается брошенным, кто бы ни занимал его PID.
+# Самый долгий реальный прогон — минуты: скачивание отрезков плюс перекодировка.
+# Сутки нужны только чтобы не срезать какой-нибудь экзотический случай, а не
+# потому что прогон может столько идти.
+_LOCK_MAX_AGE_HOURS = 24
+
+
+def _pid_is_running(pid):
+    """Best-effort liveness check, on both Windows and Linux (Docker)."""
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)      # signal 0 only tests for existence
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True          # exists, just owned by someone else
+        except Exception:
+            return False
+    try:
+        result = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+            capture_output=True, text=True, timeout=5,
+        )
+        return str(pid) in result.stdout
+    except Exception:
+        return False  # can't tell -> don't block the user forever over it
+
+
+def process_identity(pid):
+    """Отпечаток конкретного запуска процесса, или None, если он не выполняется.
+
+    Одного PID для опознания мало, и это не теория. В контейнере нумерация
+    начинается с единицы, и после перезапуска номера раздаются заново: замок,
+    написанный процессом с PID 25 неделю назад, читался как живой ровно в тот
+    момент, когда PID 25 занимал любой другой процесс. На реальном прогоне так
+    и вышло — номер достался вспомогательному процессу multiprocessing, и папка
+    VOD оказалась заблокирована навсегда.
+
+    Лечится парой «PID + время старта»: это стандартный способ опознать именно
+    тот запуск, а не того, кому потом достался его номер.
+    """
+    if pid is None:
+        return None
+    if os.name != "nt":
+        try:
+            with open(f"/proc/{pid}/stat", "rb") as f:
+                stat = f.read().decode("utf-8", "replace")
+        except OSError:
+            return None
+        # Второе поле — имя команды в скобках, и в нём бывают и пробелы, и сами
+        # скобки. Поэтому режем по ПОСЛЕДНЕЙ скобке, а не по первому пробелу.
+        tail = stat.rpartition(")")[2].split()
+        if len(tail) < 20:
+            return None
+        return f"linux:{tail[19]}"          # starttime, тики от загрузки машины
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             f"(Get-Process -Id {pid} -ErrorAction SilentlyContinue).StartTime.Ticks"],
+            capture_output=True, text=True, timeout=10,
+        )
+        ticks = result.stdout.strip()
+        return f"win:{ticks}" if ticks else None
+    except Exception:
+        return None
+
+
+def _read_lock(lock_path):
+    """(pid, identity, возраст в часах) из файла замка. Понимает старый формат.
+
+    Старый формат — голое число. Опознать по нему запуск нельзя, поэтому такие
+    замки держатся только проверкой на жизнь и сроком годности.
+    """
+    try:
+        with open(lock_path, encoding="utf-8") as f:
+            raw = f.read().strip()
+    except OSError:
+        return None, None, 0.0
+    try:
+        age_hours = max(0.0, (time.time() - os.path.getmtime(lock_path)) / 3600.0)
+    except OSError:
+        age_hours = 0.0
+    try:
+        data = json.loads(raw)
+        return int(data.get("pid", 0)) or None, data.get("identity"), age_hours
+    except (ValueError, AttributeError):
+        try:
+            return int(raw), None, age_hours
+        except ValueError:
+            return None, None, age_hours
+
+
+def acquire_run_lock(output_dir):
+    """Stop two runs from writing into the same VOD folder at once.
+
+    Running the same VOD twice concurrently makes both processes overwrite
+    each other's buffer/clip files with identical names, corrupting both runs.
+    Raises RuntimeError if another live process already holds the lock; a
+    stale lock left by a crashed run is cleared automatically.
+    """
+    lock_path = os.path.join(output_dir, _LOCK_FILENAME)
+    if os.path.exists(lock_path):
+        old_pid, old_identity, age_hours = _read_lock(lock_path)
+        holder_identity = process_identity(old_pid) if old_pid else None
+
+        # Свой же брошенный замок забираем молча. Веб-сервер живёт долго и
+        # обслуживает прогоны один за другим: если прошлый упал, не сняв замок,
+        # отпечаток совпадёт с текущим процессом, и без этой ветки сервер
+        # отказался бы повторить тот же VOD до собственного перезапуска.
+        if old_pid == os.getpid():
+            old_pid, old_identity = None, None
+
+        if old_identity:
+            # Новый формат: чужой запуск держит папку, только если по этому PID
+            # выполняется ТОТ ЖЕ процесс, а не тот, кому потом достался номер.
+            held = holder_identity is not None and holder_identity == old_identity
+        else:
+            held = bool(old_pid) and _pid_is_running(old_pid) \
+                and age_hours < _LOCK_MAX_AGE_HOURS
+
+        if held:
+            raise RuntimeError(
+                f"Эту папку VOD уже занял другой прогон (PID {old_pid}):\n"
+                f"  {output_dir}\n"
+                f"Дождитесь его окончания. Если прогон точно не идёт, удалите "
+                f"файл {_LOCK_FILENAME} из этой папки."
+            )
+
+    with open(lock_path, "w", encoding="utf-8") as f:
+        json.dump({"pid": os.getpid(),
+                   "identity": process_identity(os.getpid()),
+                   "started": datetime.now().isoformat(timespec="seconds")}, f)
+    return lock_path
+
+
+def release_run_lock(lock_path):
+    try:
+        if lock_path and os.path.exists(lock_path):
+            os.remove(lock_path)
+    except OSError:
+        pass

@@ -217,7 +217,7 @@ fallback на heuristic. Недоступность Ollama целиком зав
 ]
 ```
 
-Они сохраняются в `phase0/cache/lore_sources.json` либо передаются через
+Они сохраняются в `app/cache/lore_sources.json` либо передаются через
 `PEAKCLIP_LORE_SOURCES`. Загрузчик хранит channel, message ID, timestamp, текст,
 permalink и hash. Повторное обновление добавляет только новые message ID. Ошибка
 страницы не удаляет старые данные и не останавливает нарезку.
@@ -303,7 +303,7 @@ VOD-ссылок, по одной на строку, и выбрать 8 или 
 
 Legacy A/B-разметка дополнительно хранит выбор `A`, `B` или `tie`, mapping,
 версию модели и prompt. Оба источника объединяются при экспорте с явным полем
-`label_source`. Данные живут в `phase0/cache/peakclip.sqlite3`:
+`label_source`. Данные живут в `app/cache/peakclip.sqlite3`:
 
 ```bash
 python export_training.py --output cache/training_feedback.csv
@@ -429,7 +429,7 @@ Legacy heuristic A/B также можно вызвать через pipeline/AP
 ```
 
 На текущей машине проектное окружение не обнаружило `ffmpeg` и `ffprobe`;
-перед реальным VOD-пилотом их нужно положить в `phase0/bin` или добавить в PATH.
+перед реальным VOD-пилотом их нужно положить в `app/bin` или добавить в PATH.
 
 ## 12. Первый эксперимент обучения
 
@@ -453,7 +453,7 @@ train и test. Текст заметок, approve/reject, правки гран�
 Запуск:
 
 ```powershell
-cd phase0
+cd app
 .\.venv\Scripts\python.exe -m pip install -r requirements-ml.txt
 .\.venv\Scripts\python.exe train_ranker.py --experimental
 ```
@@ -535,7 +535,7 @@ chat candidates
 Для существующих preview:
 
 ```powershell
-cd phase0
+cd app
 .\.venv\Scripts\python.exe -m pip install -r requirements-asr.txt
 .\.venv\Scripts\python.exe enrich_dataset.py
 .\.venv\Scripts\python.exe train_ranker.py --experimental --feature-set all --signal-mode both
