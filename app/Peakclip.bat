@@ -27,7 +27,11 @@ if /i "%subs%"=="n" set FLAGS=
 echo.
 echo Note: the first run downloads the speech model (~150 MB). Please wait.
 echo.
-py run.py "%url%" %FLAGS%
+if exist ".venv\Scripts\python.exe" (
+    ".venv\Scripts\python.exe" run.py "%url%" %FLAGS%
+) else (
+    py run.py "%url%" %FLAGS%
+)
 
 echo.
 echo ============================================================

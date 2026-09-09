@@ -1,0 +1,6 @@
+-r requirements-ml.txt
+-r requirements-asr.txt
+
+# Complete local test suite and FastAPI endpoint tests.
+pytest
+httpx2

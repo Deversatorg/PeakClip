@@ -19,12 +19,12 @@ Twitch Clips, Ollama и Telegram-лор в graded v3 не участвуют. Va
 относятся к предыдущей active-модели и не допускают новую v3 к test.
 
 Фактические числа, роли VOD, схема разметки, API, gate модели и команды находятся
-в единственном подробном документе: [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md).
-Машиночитаемый снимок: [docs/project-audit.json](docs/project-audit.json).
+в подробном документе [PROJECT_STATUS.md](PROJECT_STATUS.md).
+Машиночитаемый снимок: [project-audit.json](project-audit.json).
 
 ## Быстрый запуск
 
-Из каталога `phase0`:
+Из каталога `app`:
 
 ```powershell
 py -m pip install -r requirements.txt
@@ -51,8 +51,9 @@ docker compose up --build
 
 ## Данные и аудит
 
-Каноническое хранилище — `app/cache`. Worktree автоматически направляется
-туда; путь можно переопределить через `PEAKCLIP_CACHE_DIR`.
+В новом клоне хранилище создаётся в `app/cache`. В старом checkout после
+переезда автоматически используется существующий `phase0/cache`, чтобы не
+потерять датасет; путь можно явно задать через `PEAKCLIP_CACHE_DIR`.
 
 ```powershell
 # Dry-run объединения старого worktree cache
