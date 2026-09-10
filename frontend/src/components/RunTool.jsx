@@ -1,0 +1,709 @@
+
+export default function RunTool() {
+  return (
+    <>
+<section className="section section--line" id="run" aria-labelledby="run-title">
+  <div className="shell">
+    <div className="section__head reveal">
+      <div className="section__num">03</div>
+      <div>
+        <span className="eyebrow eyebrow--data">Run it</span>
+        <h2 className="section__title" id="run-title" data-i18n="run_title">Запустить на своей записи: стрим или видео</h2>
+      </div>
+    </div>
+
+    <div id="banner" className="banner hidden" role="alert"></div>
+
+    {/* ————— INPUT ————— */}
+    <div className="panel" id="form-section">
+      <div className="panel__head">
+        <span className="panel__title" data-i18n="panel_source">Источник</span>
+        <span className="chip" data-i18n="chip_one">один запуск за раз</span>
+      </div>
+
+      <div className="studio no-platform" id="studio">
+
+        {/* —— платформа —— */}
+        <fieldset className="gcard sketchy" style={{  marginBottom: '24px'}}>
+          <legend className="vh" data-i18n="hdr_platform">Платформа</legend>
+          <h3 className="gcard__t" aria-hidden="true" data-i18n="hdr_platform">Платформа</h3>
+          <div className="opts">
+            <label className="opt">
+              <input type="radio" name="platform" defaultValue="twitch" className="vh" />
+              <span className="opt__box sketchy">
+                <span className="opt__name">
+                  {/* те же марки, что на рубильнике в первом экране:
+                       выбор источника выглядит одинаково по всей странице */}
+                  <svg width="22" height="22" viewBox="0 0 20 20" aria-hidden="true"
+                       style={{  marginRight: '8px',   verticalAlign: 'middle'}}>
+                    <path d="M1 1h18v12l-4 4h-4l-3.5 3.5V17H1z" fill="#d8ff3e"/>
+                    <rect x="7.5" y="4.5" width="2" height="6" fill="#08080a"/>
+                    <rect x="12" y="4.5" width="2" height="6" fill="#08080a"/>
+                  </svg>
+                  <span data-i18n="opt_twitch">Twitch</span>
+                </span>
+                <span className="opt__hint" data-i18n="opt_twitch_desc">Запись стрима · момент по всплеску чата</span>
+              </span>
+            </label>
+            <label className="opt">
+              <input type="radio" name="platform" defaultValue="youtube" className="vh" />
+              <span className="opt__box sketchy">
+                <span className="opt__name">
+                  <svg width="22" height="22" viewBox="0 0 20 20" aria-hidden="true"
+                       style={{  marginRight: '8px',   verticalAlign: 'middle'}}>
+                    <rect x="0.5" y="3" width="19" height="14" rx="4.5" fill="#ff4d2e"/>
+                    <path d="M8 6.5l5.5 3.5L8 13.5z" fill="#08080a"/>
+                  </svg>
+                  <span data-i18n="opt_youtube">YouTube</span>
+                </span>
+                <span className="opt__hint" data-i18n="opt_youtube_desc">Любое видео · момент по пикам перемоток</span>
+              </span>
+            </label>
+          </div>
+        </fieldset>
+
+        <p className="platform-gate-hint" id="platformGateHint" data-i18n="hint_pick_platform">Выбери платформу выше, чтобы настроить нарезку.</p>
+
+        {/* —— ссылка —— */}
+        <div className="urlbox">
+          <label htmlFor="url" data-i18n="lbl_url">Ссылка на запись</label>
+          <div className="urlbox__cue" aria-hidden="true">
+            <span id="urlCue" data-i18n="plc_url">https://www.twitch.tv/videos/...</span>
+            <svg width="46" height="32" viewBox="0 0 46 32" fill="none">
+              <path d="M4 4c15 0 27 8 33 21" stroke="#ff5fc4" strokeWidth="2.5" strokeLinecap="round"/>
+              <path d="M28 22l10 4 1-10" stroke="#ff5fc4" strokeWidth="2.5"
+                    strokeLinecap="round" strokeLinejoin="round"/>
+            </svg>
+          </div>
+          <input type="url" id="url" placeholder="https://www.twitch.tv/videos/..." />
+          <p className="hint" data-i18n="hint_url">Нужен адрес записи стрима, а не канала: twitch.tv/videos/12345. Enter запускает сразу, с параметрами ниже.</p>
+        </div>
+
+        {/* —— пресеты —— */}
+        <div>
+          <h3 className="gcard__t" data-i18n="hdr_presets">С чего начать</h3>
+          <div className="presets" id="presets">
+            <button type="button" className="preset sketchy" data-preset="shorts" aria-pressed="false">
+              <svg className="preset__ico" width="22" height="30" viewBox="0 0 22 30" fill="none" aria-hidden="true">
+                <rect x="1.5" y="1.5" width="19" height="27" stroke="#d8ff3e" strokeWidth="2"/>
+                <rect x="5" y="20" width="12" height="3" fill="#ff5fc4"/>
+                <rect x="7" y="25" width="8" height="2" fill="#f4f1ea"/>
+              </svg>
+              <span>
+                <span className="preset__name" data-i18n="preset_1_n">Шортсы</span>
+                <span className="preset__meta" data-i18n="preset_1_m">3 шт · 45 с · 9:16</span>
+              </span>
+            </button>
+            <button type="button" className="preset sketchy" data-preset="classic" aria-pressed="false">
+              <svg className="preset__ico" width="30" height="24" viewBox="0 0 30 24" fill="none" aria-hidden="true">
+                <rect x="1.5" y="3.5" width="27" height="17" stroke="#3da9fc" strokeWidth="2"/>
+                <path d="M12 9l7 3-7 3z" fill="#f4f1ea"/>
+              </svg>
+              <span>
+                <span className="preset__name" data-i18n="preset_2_n">Хайлайты</span>
+                <span className="preset__meta" data-i18n="preset_2_m">5 шт · 90 с · 16:9</span>
+              </span>
+            </button>
+            <button type="button" className="preset sketchy" data-preset="quick" aria-pressed="false">
+              <svg className="preset__ico" width="22" height="28" viewBox="0 0 22 28" fill="none" aria-hidden="true">
+                <path d="M13 1L3 16h6l-2 11L19 11h-7z" fill="#ff4d2e"/>
+              </svg>
+              <span>
+                <span className="preset__name" data-i18n="preset_3_n">Максимум</span>
+                <span className="preset__meta" data-i18n="preset_3_m">10 шт · 60 с · 9:16</span>
+              </span>
+            </button>
+          </div>
+        </div>
+
+
+
+        <div className="studio__row" id="studioRow">
+          {/* —— сколько —— */}
+          <fieldset className="gcard sketchy" id="whatCard">
+            <legend className="vh" data-i18n="hdr_what">Сколько и какой длины</legend>
+
+            {/* —— режим нарезки (встроенный) —— */}
+            <div id="modeContainer" style={{  display: 'none',   borderBottom: '1px dashed rgba(255,255,255,0.15)',   paddingBottom: '20px',   marginBottom: '20px'}}>
+              <h3 className="gcard__t" style={{  marginBottom: '15px'}} data-i18n="hdr_mode">Режим нарезки</h3>
+              
+              <div className="opts">
+                <label className="opt">
+                  <input type="radio" name="mode" defaultValue="highlights" className="vh" defaultChecked />
+                  <span className="opt__box sketchy">
+                    <span className="opt__name">
+                      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#d8ff3e" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{  marginRight: '8px',   verticalAlign: 'middle'}}>
+                        <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+                      </svg>
+                      <span data-i18n="opt_highlights">Пики</span>
+                    </span>
+                    <span className="opt__hint" data-i18n="opt_highlights_desc">Лучшие моменты</span>
+                  </span>
+                </label>
+                <label className="opt">
+                  <input type="radio" name="mode" defaultValue="sequential" className="vh" />
+                  <span className="opt__box sketchy">
+                    <span className="opt__name">
+                      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#d8ff3e" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{  marginRight: '8px',   verticalAlign: 'middle'}}>
+                        <rect x="3" y="5" width="4" height="14" rx="1"/>
+                        <rect x="10" y="5" width="4" height="14" rx="1"/>
+                        <rect x="17" y="5" width="4" height="14" rx="1"/>
+                      </svg>
+                      <span data-i18n="opt_sequential">Подряд</span>
+                    </span>
+                    <span className="opt__hint" data-i18n="opt_sequential_desc">С таймкода частями</span>
+                  </span>
+                </label>
+              </div>
+              
+              <div id="seqTimelineBlock" style={{  marginTop: '15px',   display: 'none'}}>
+
+                <div className="seqtl__player" id="seqPlayerWrap" hidden>
+                  <div className="seqtl__player-frame" id="seqPlayerFrame">
+                    <div id="seqPlayer"></div>
+                    <img className="seqtl__player-thumb" id="seqPlayerThumb" alt="" aria-hidden="true" />
+                  </div>
+                  <button type="button" className="btn btn--ghost btn--sm seqtl__playerbtn seqtl__usebtn" id="seqUseHereBtn"
+                          data-i18n="btn_seq_use_here">Взять текущий момент</button>
+                </div>
+
+                <div className="seqtl">
+                  <div className="seqtl__track" id="seqTrack">
+                    <div className="seqtl__heat" id="seqHeat" aria-hidden="true"></div>
+                    <div className="seqtl__segs" id="seqSegs" aria-hidden="true"></div>
+                    <div className="seqtl__marker" id="seqMarker" tabIndex="0" role="slider"
+                         aria-valuemin="0" aria-valuenow="0" data-i18n-aria="js_seq_marker_aria"
+                         aria-label="Точка старта нарезки">
+                      <span className="seqtl__marker-pulse" aria-hidden="true"></span>
+                    </div>
+                  </div>
+                  <div className="seqtl__legend">
+                    <div className="seqtl__ticks" id="seqTicks" aria-hidden="true"></div>
+                    <span className="seqtl__cursortime" id="seqCursorTime" aria-hidden="true">00:00:00</span>
+                  </div>
+                  <p className="seqtl__hint" id="seqHint" data-i18n="hint_seq_timeline_empty">Вставь ссылку на YouTube-видео выше — появится шкала для выбора точки старта.</p>
+
+                  {/* На длинном видео (часы) N клипов по несколько десятков
+                       секунд — доли процента шкалы, физически неразличимы на
+                       общей полосе. Эта полоса — не навигация (для неё
+                       остаётся трек выше), а зум на само окно клипов, всегда
+                       в масштабе, где блоки видно и подписи читаются. Скрыта,
+                       когда клипы и так занимают заметную часть шкалы. */}
+                  <div className="seqtl__detail" id="seqDetail" hidden>
+                    <p className="seqtl__detail-label" data-i18n="lbl_seq_detail">Клипы крупным планом</p>
+                    <div className="seqtl__track seqtl__detailtrack" id="seqDetailTrack">
+                      <div className="seqtl__segs" id="seqDetailSegs" aria-hidden="true"></div>
+                    </div>
+                    <div className="seqtl__ticks" id="seqDetailTicks" aria-hidden="true"></div>
+                  </div>
+                </div>
+
+                <div className="gcard__row seqtl__foot">
+                  <span className="seqtl__summary" id="seqSummary"></span>
+                  <span className="seqtl__startin">
+                    <label htmlFor="seqStartText" data-i18n="lbl_seq_start_manual">Старт</label>
+                    <input type="text" id="seqStartText" className="seqtl__timeinput" defaultValue="00:00:00"
+                           placeholder="чч:мм:сс" inputMode="numeric" autoComplete="off" spellCheck="false" />
+                  </span>
+                </div>
+
+                <input type="hidden" id="seqStart" defaultValue="0" />
+              </div>
+            </div>
+
+            <h3 className="gcard__t" aria-hidden="true" data-i18n="hdr_what">Сколько и какой длины</h3>
+
+            <div className="gcard__row">
+              <div>
+                <label className="gcard__label" htmlFor="top" data-i18n="lbl_clips">Клипов за прогон</label>
+                <div className="tally" id="tally" aria-hidden="true"></div>
+              </div>
+              <div className="stepper">
+                <button type="button" className="stepper__btn" data-step="-1" data-target="top"
+                        aria-label="Меньше клипов" data-i18n-aria="aria_less_clips">−</button>
+                <input type="number" id="top" defaultValue="5" min="1" max="20" />
+                <button type="button" className="stepper__btn" data-step="1" data-target="top"
+                        aria-label="Больше клипов" data-i18n-aria="aria_more_clips">+</button>
+              </div>
+            </div>
+
+            <div className="gcard__row">
+              <div style={{  flex: '1',   minWidth: '150px'}}>
+                <label className="gcard__label" htmlFor="maxDuration" data-i18n="lbl_max_dur">Максимум на клип</label>
+                <div className="lenbar" aria-hidden="true"><b id="lenFill"></b></div>
+                <p className="metric" id="lenMetric" data-i18n="lbl_45c_shorts">45 c — влезает в Shorts</p>
+              </div>
+              <div className="stepper">
+                <button type="button" className="stepper__btn" data-step="-5" data-target="maxDuration"
+                        aria-label="Короче клип" data-i18n-aria="aria_shorter">−</button>
+                <input type="number" id="maxDuration" defaultValue="45" min="5" max="180" step="5" />
+                <button type="button" className="stepper__btn" data-step="5" data-target="maxDuration"
+                        aria-label="Длиннее клип" data-i18n-aria="aria_longer">+</button>
+              </div>
+            </div>
+
+            {/* Актуально только для «Подряд» — там текущее время играет роль
+                 клипа целиком, а не всплеска чата, поэтому только там есть
+                 что «дорезать» до конца фразы (см. mode == 'sequential' в
+                 cutter.py). Скрыто, пока не выбран этот режим. */}
+            <label className="tgl seqtl__dyntgl sketchy hidden" id="dynTgl">
+              <input type="checkbox" id="dynamicDuration" className="vh" />
+              <span className="tgl__sw" aria-hidden="true"></span>
+              <span className="seqtl__dyntgl-ico" aria-hidden="true">
+                <svg viewBox="0 0 20 20" fill="none">
+                  <path d="M10 1.5l1.7 5.1 5.1 1.7-5.1 1.7L10 15.1l-1.7-5.1-5.1-1.7 5.1-1.7z" fill="#ff5fc4"/>
+                  <path d="M16.3 14l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z" fill="#ff5fc4" opacity=".7"/>
+                </svg>
+              </span>
+              <span className="tgl__txt"><span data-i18n="tgl_dyndur_n">Динамическая обрезка</span>
+                <small data-i18n="tgl_dyndur_h">Клип может стать немного длиннее заданного максимума, чтобы закончить предложение, а не оборвать его</small></span>
+            </label>
+
+            <p className="metric metric--sum" id="totalMetric" data-i18n="lbl_3m45s">Итого до 3 мин 45 с готового видео</p>
+          </fieldset>
+
+          {/* —— где искать —— */}
+          <fieldset className="gcard sketchy" id="whereCard">
+            <legend className="vh" data-i18n="hdr_where">Где искать</legend>
+            <h3 className="gcard__t" aria-hidden="true" data-i18n="hdr_where">Где искать</h3>
+
+            <div className="strip" aria-hidden="true">
+              <div className="strip__cut" id="stripStart"></div>
+              <div className="strip__live"></div>
+              <div className="strip__cut strip__cut--end" id="stripEnd"></div>
+              <span className="strip__tag strip__tag--a" id="stripTagA" data-i18n="lbl_5min">5 мин</span>
+              <span className="strip__tag strip__tag--b" id="stripTagB">0</span>
+            </div>
+
+            <div className="gcard__row">
+              <div>
+                <label className="gcard__label" htmlFor="ignoreStart" data-i18n="lbl_ign_start">Пропустить с начала, сек</label>
+                <div className="stepper">
+                  <button type="button" className="stepper__btn" data-step="-30" data-target="ignoreStart"
+                          aria-label="Пропустить меньше с начала" data-i18n-aria="aria_skip_less_start">−</button>
+                  <input type="number" id="ignoreStart" defaultValue="300" min="0" max="7200" step="30" />
+                  <button type="button" className="stepper__btn" data-step="30" data-target="ignoreStart"
+                          aria-label="Пропустить больше с начала" data-i18n-aria="aria_skip_more_start">+</button>
+                </div>
+              </div>
+              <div>
+                <label className="gcard__label" htmlFor="ignoreEnd" data-i18n="lbl_ign_end">И с конца, сек</label>
+                <div className="stepper">
+                  <button type="button" className="stepper__btn" data-step="-30" data-target="ignoreEnd"
+                          aria-label="Пропустить меньше с конца" data-i18n-aria="aria_skip_less_end">−</button>
+                  <input type="number" id="ignoreEnd" defaultValue="0" min="0" max="7200" step="30" />
+                  <button type="button" className="stepper__btn" data-step="30" data-target="ignoreEnd"
+                          aria-label="Пропустить больше с конца" data-i18n-aria="aria_skip_more_end">+</button>
+                </div>
+              </div>
+            </div>
+
+            <details>
+              <summary>Расширенные настройки поиска</summary>
+              <div>
+                <label className="gcard__label" htmlFor="delay">Исходная задержка чата</label>
+                <div className="slider-wrap">
+                  <span className="slider-bubble" id="delayBubble">15 с</span>
+                  <input type="range" className="slider" id="delay" defaultValue="15" min="0" max="60" step="1"
+                         aria-describedby="delayHint" />
+                  <div className="scale" aria-hidden="true"><span>0</span><span>30</span><span>60</span></div>
+                </div>
+                <p className="metric" id="delayHint">Обычно оставьте 15 с. Экспериментальное уточнение границ проверяет несколько задержек автоматически.</p>
+              </div>
+            </details>
+          </fieldset>
+        </div>
+
+        {/* —— как выбирать моменты —— */}
+        <fieldset className="gcard sketchy">
+          <legend className="vh">Контекстный реранкер</legend>
+          <div className="panel__head">
+            <div>
+              <h3 className="gcard__t" aria-hidden="true">Как выбирать моменты</h3>
+              <p className="metric">Выбранный реранкер определяет итоговый порядок клипов.</p>
+            </div>
+            <span className="chip" id="ollamaStatus">Ollama: проверяю</span>
+          </div>
+          <div className="params">
+            <div>
+              <label htmlFor="reranker">Реранкер</label>
+              <select id="reranker">
+                <option value="off">Выключен — текущий порядок</option>
+                <option value="heuristic">Проверочная формула</option>
+                <option value="ollama">Локальная Qwen через Ollama</option>
+              </select>
+              <p className="hint">Heuristic проверяет архитектуру; это не AI и не прогноз вирусности.</p>
+            </div>
+            <div>
+              <label htmlFor="candidateCount">Кандидатов на входе</label>
+              <input type="number" id="candidateCount" defaultValue="20" min="5" max="60" />
+              <p className="hint">Реранкер пересортирует этот пул, затем нарежется указанное число клипов.</p>
+            </div>
+          </div>
+          <div className="lore-line">
+            <span className="muted" id="loreStatus">Лор: источники ещё не проверены</span>
+            <button type="button" className="btn btn--ghost btn--sm" id="refreshLore">Обновить лор</button>
+          </div>
+        </fieldset>
+
+        {/* —— как будет выглядеть —— */}
+        <fieldset className="gcard sketchy">
+          <legend className="vh" data-i18n="hdr_looks">Как это будет выглядеть</legend>
+          <h3 className="gcard__t" aria-hidden="true" data-i18n="hdr_looks">Как это будет выглядеть</h3>
+
+          <p className="gcard__label" id="resLabel" data-i18n="lbl_resolution">Качество видео</p>
+          <div className="opts" id="resOpts" role="radiogroup" aria-labelledby="resLabel">
+            <label className="opt" data-res="480p">
+              <input type="radio" name="resolution" defaultValue="480p" className="vh" />
+              <span className="opt__box sketchy">
+                <span className="res-kicker res-kicker--fast">
+                  <svg className="res-kicker__ico" viewBox="0 0 22 28" fill="currentColor" aria-hidden="true"><path d="M13 1L3 16h6l-2 11L19 11h-7z"/></svg>
+                  <span data-i18n="badge_res_480">Быстро</span>
+                </span>
+                <span className="opt__name" data-i18n="opt_res_480_n">480p</span>
+                <span className="opt__hint" data-i18n="opt_res_480_h">Легкий файл</span>
+                <div className="res-pills">
+                  <span className="res-pill">
+                    <svg className="res-pill__ico" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 1.5h4l2 2v7a.5.5 0 0 1-.5.5h-5a.5.5 0 0 1-.5-.5v-8a.5.5 0 0 1 .5-.5z"/><path d="M7 1.5v2h2"/></svg>
+                    <span>~8 МБ</span>
+                  </span>
+                  <span className="res-pill">
+                    <svg className="res-pill__ico" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path d="M6.5 1L2 6.5h3l-.7 4.5L9 5H6l.5-4z"/></svg>
+                    <span>×3</span>
+                  </span>
+                  <span className="res-pill res-pill--accent">
+                    <svg className="res-pill__ico" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M1 6.5L6.5 1H10a1 1 0 0 1 1 1v3.5L5.5 11 1 6.5z"/><circle cx="7.7" cy="3.3" r=".7" fill="currentColor" stroke="none"/></svg>
+                    <span data-i18n="pill_res_480">Чаты · превью</span>
+                  </span>
+                </div>
+              </span>
+            </label>
+            <label className="opt" data-res="720p">
+              <input type="radio" name="resolution" defaultValue="720p" className="vh" />
+              <span className="opt__box sketchy">
+                <span className="res-kicker res-kicker--rec">
+                  <svg className="res-kicker__ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0l2.05 4.51L15 5.27l-3.5 3.64L12.4 14 8 11.6 3.6 14l.9-5.09L1 5.27l4.95-.76z"/></svg>
+                  <span data-i18n="badge_res_720">Оптимально</span>
+                </span>
+                <span className="opt__name" data-i18n="opt_res_720_n">720p</span>
+                <span className="opt__hint" data-i18n="opt_res_720_h">HD, хороший баланс</span>
+                <div className="res-pills">
+                  <span className="res-pill">
+                    <svg className="res-pill__ico" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 1.5h4l2 2v7a.5.5 0 0 1-.5.5h-5a.5.5 0 0 1-.5-.5v-8a.5.5 0 0 1 .5-.5z"/><path d="M7 1.5v2h2"/></svg>
+                    <span>~20 МБ</span>
+                  </span>
+                  <span className="res-pill">
+                    <svg className="res-pill__ico" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path d="M6.5 1L2 6.5h3l-.7 4.5L9 5H6l.5-4z"/></svg>
+                    <span>×2</span>
+                  </span>
+                  <span className="res-pill res-pill--accent">
+                    <svg className="res-pill__ico" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M1 6.5L6.5 1H10a1 1 0 0 1 1 1v3.5L5.5 11 1 6.5z"/><circle cx="7.7" cy="3.3" r=".7" fill="currentColor" stroke="none"/></svg>
+                    <span data-i18n="pill_res_720">TikTok · Reels</span>
+                  </span>
+                </div>
+              </span>
+            </label>
+            <label className="opt" data-res="1080p">
+              <input type="radio" name="resolution" defaultValue="1080p" className="vh" />
+              <span className="opt__box sketchy">
+                <span className="res-kicker res-kicker--pro">
+                  <svg className="res-kicker__ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M3 6l5-5 5 5-5 8z"/><path d="M3 6h10M5.5 6L8 1l2.5 5"/></svg>
+                  <span data-i18n="badge_res_1080">Исходник</span>
+                </span>
+                <span className="opt__name" data-i18n="opt_res_1080_n">1080p</span>
+                <span className="opt__hint" data-i18n="opt_res_1080_h">Full HD, исходное качество</span>
+                <div className="res-pills">
+                  <span className="res-pill">
+                    <svg className="res-pill__ico" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 1.5h4l2 2v7a.5.5 0 0 1-.5.5h-5a.5.5 0 0 1-.5-.5v-8a.5.5 0 0 1 .5-.5z"/><path d="M7 1.5v2h2"/></svg>
+                    <span>~55 МБ</span>
+                  </span>
+                  <span className="res-pill">
+                    <svg className="res-pill__ico" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path d="M6.5 1L2 6.5h3l-.7 4.5L9 5H6l.5-4z"/></svg>
+                    <span>100%</span>
+                  </span>
+                  <span className="res-pill res-pill--accent">
+                    <svg className="res-pill__ico" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M1 6.5L6.5 1H10a1 1 0 0 1 1 1v3.5L5.5 11 1 6.5z"/><circle cx="7.7" cy="3.3" r=".7" fill="currentColor" stroke="none"/></svg>
+                    <span data-i18n="pill_res_1080">YouTube · архив</span>
+                  </span>
+                </div>
+              </span>
+            </label>
+          </div>
+          {/* Число и подпись ступени берутся из тех же ключей, что и
+               карточка выше (badge_res_*), поэтому выноска не может
+               разойтись с ней в формулировках. */}
+          <p className="resnote is-idle" id="resHint" data-tier="pro">
+            <svg className="resnote__ico resnote__ico--fast" viewBox="0 0 22 28" fill="currentColor" aria-hidden="true"><path d="M13 1L3 16h6l-2 11L19 11h-7z"/></svg>
+            <svg className="resnote__ico resnote__ico--rec" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0l2.05 4.51L15 5.27l-3.5 3.64L12.4 14 8 11.6 3.6 14l.9-5.09L1 5.27l4.95-.76z"/></svg>
+            <svg className="resnote__ico resnote__ico--pro" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M3 6l5-5 5 5-5 8z"/><path d="M3 6h10M5.5 6L8 1l2.5 5"/></svg>
+            <b className="resnote__n" id="resHintN">1080p</b>
+            <span className="resnote__k" id="resHintK" data-i18n="badge_res_1080">Исходник</span>
+            <span className="resnote__d" id="resHintD" data-i18n="hint_res_1080">Исходное качество стрима без пережатия. Берите для YouTube, больших мониторов и чистого архива.</span>
+          </p>
+
+          {/* Точность нарезки — не рубильник "хорошо/плохо" (алгоритм один и
+               всегда включён), а компромисс скорость↔точность второго прохода.
+               Стоит сразу под качеством видео — тот же тип решения "сколько
+               времени тратим на обработку". */}
+          <div id="qualityGroup" className="hidden">
+            <p className="gcard__label" id="qualityLabel" data-i18n="lbl_cut_quality">Точность нарезки</p>
+            <div className="opts" id="qualityOpts" role="radiogroup" aria-labelledby="qualityLabel">
+              <label className="opt">
+                <input type="radio" name="cutQuality" defaultValue="standard" className="vh" />
+                <span className="opt__box sketchy">
+                  <span className="opt__name" data-i18n="opt_qstd_n">Качество</span>
+                  <span className="opt__hint" data-i18n="opt_qstd_h">Один проход анализа чата — точности хватает почти всегда</span>
+                  <div className="res-pills">
+                    <span className="res-pill">
+                      <svg className="res-pill__ico" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path d="M6.5 1L2 6.5h3l-.7 4.5L9 5H6l.5-4z"/></svg>
+                      <span data-i18n="pill_qstd">Быстрее</span>
+                    </span>
+                  </div>
+                </span>
+              </label>
+              <label className="opt">
+                <input type="radio" name="cutQuality" defaultValue="deep" className="vh" />
+                <span className="opt__box sketchy">
+                  <span className="opt__name" data-i18n="opt_qdeep_n">Суперкачество</span>
+                  <span className="opt__hint" data-i18n="opt_qdeep_h">Плюс второй проход с шагом 5 секунд — точнее ловит пик реакции</span>
+                  <div className="res-pills">
+                    <span className="res-pill">
+                      <svg className="res-pill__ico" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><circle cx="6" cy="6" r="4.5"/><circle cx="6" cy="6" r="1.3" fill="currentColor" stroke="none"/></svg>
+                      <span data-i18n="pill_qdeep">+1 проход</span>
+                    </span>
+                  </div>
+                </span>
+              </label>
+            </div>
+          </div>
+
+          <div id="formatGroup" className="hidden">
+          <p className="gcard__label" id="vertLabel" data-i18n="lbl_format">Формат видео</p>
+          <div className="opts" id="vertOpts" role="radiogroup" aria-labelledby="vertLabel">
+            <label className="opt">
+              <input type="radio" name="vertical" defaultValue="off" className="vh" />
+              <span className="opt__box sketchy">
+                <svg className="opt__art" viewBox="0 0 120 72" aria-hidden="true">
+                  <rect x="6" y="8" width="108" height="56" fill="#16161d"/>
+                  <circle cx="60" cy="32" r="9" fill="#f4f1ea"/>
+                  <rect x="44" y="45" width="32" height="19" rx="6" fill="#3da9fc"/>
+                </svg>
+                <span className="opt__name" data-i18n="opt_raw_n">Как есть</span>
+                <span className="opt__hint" id="optRawHint" data-i18n="opt_raw_h">16:9 — исходный кадр без изменений</span>
+              </span>
+            </label>
+            <label className="opt">
+              <input type="radio" name="vertical" defaultValue="blur" className="vh" />
+              <span className="opt__box sketchy">
+                <svg className="opt__art" viewBox="0 0 120 72" aria-hidden="true">
+                  <rect x="6" y="8" width="108" height="56" fill="#16161d"/>
+                  <rect x="6" y="8" width="32" height="56" fill="#3da9fc" opacity=".3"/>
+                  <rect x="82" y="8" width="32" height="56" fill="#3da9fc" opacity=".3"/>
+                  <rect x="38" y="8" width="44" height="56" fill="#0c0c10"/>
+                  <circle cx="60" cy="30" r="8" fill="#f4f1ea"/>
+                  <rect x="47" y="42" width="26" height="22" rx="6" fill="#3da9fc"/>
+                </svg>
+                <span className="opt__name" data-i18n="opt_blur_n">Размытые поля</span>
+                <span className="opt__hint" data-i18n="opt_blur_h">9:16 — кадр целиком, фон дорисован блюром</span>
+              </span>
+            </label>
+            <label className="opt">
+              <input type="radio" name="vertical" defaultValue="crop" className="vh" />
+              <span className="opt__box sketchy">
+                <svg className="opt__art" viewBox="0 0 120 72" aria-hidden="true">
+                  <rect x="6" y="8" width="108" height="56" fill="#16161d" opacity=".4"/>
+                  <rect x="38" y="8" width="44" height="56" fill="#0c0c10"/>
+                  <circle cx="60" cy="30" r="8" fill="#f4f1ea"/>
+                  <rect x="47" y="42" width="26" height="22" rx="6" fill="#3da9fc"/>
+                  <path d="M38 15V9h7M82 15V9h-7M38 57v6h7M82 57v6h-7" stroke="#d8ff3e"
+                        strokeWidth="2.5" fill="none"/>
+                </svg>
+                <span className="opt__name" data-i18n="opt_crop_n">Обрезка по центру</span>
+                <span className="opt__hint" data-i18n="opt_crop_h">9:16 — режем края, картинка крупнее</span>
+              </span>
+            </label>
+            <label className="opt">
+              <input type="radio" name="vertical" defaultValue="auto" className="vh" />
+              <span className="opt__box sketchy">
+                <svg className="opt__art" viewBox="0 0 120 72" aria-hidden="true">
+                  <rect x="6" y="8" width="108" height="56" fill="#16161d" opacity=".4"/>
+                  <rect x="38" y="8" width="44" height="56" fill="#0c0c10"/>
+                  <circle cx="60" cy="30" r="8" fill="#f4f1ea"/>
+                  <rect x="47" y="42" width="26" height="22" rx="6" fill="#3da9fc"/>
+                  <rect x="48" y="18" width="24" height="24" fill="none" stroke="#d8ff3e"
+                        strokeWidth="2" strokeDasharray="4 3"/>
+                  <path d="M96 18l2.2 5.3 5.3 2.2-5.3 2.2L96 33l-2.2-5.3-5.3-2.2 5.3-2.2z" fill="#ff5fc4"/>
+                </svg>
+                <span className="opt__name" data-i18n="opt_auto_n">Автоматически</span>
+                <span className="opt__hint" data-i18n="opt_auto_h">9:16 — кадр едет за тем, что в центре событий</span>
+              </span>
+            </label>
+          </div>
+          {/* Умное кадрирование требует opencv и модель YuNet, а они
+               необязательны. Без них режим не падает, а тихо сводится к
+               размытым полям — то есть человек выбирает одно, получает другое
+               и не понимает почему. Форма говорит об этом сама. */}
+          <p className="subs-warn hidden" id="facesWarn" role="status"></p>
+          </div>
+
+          <div id="subsGroup" className="hidden">
+          {/* Сначала решение "нужны ли субтитры в кадре", и только потом выбор
+               их вида: обратный порядок заставлял выбирать оформление до того,
+               как выяснится, что оно ни на что не влияет. */}
+          <div className="subs-lead">
+            <label className="tgl">
+              <input type="checkbox" id="burnSubs" className="vh" />
+              <span className="tgl__sw" aria-hidden="true"></span>
+              <span className="tgl__txt"><span data-i18n="tgl_burn_n">Вшить субтитры в видео</span>
+                <small data-i18n="tgl_burn_h">Текст запекается в картинку — видно без звука</small></span>
+            </label>
+            <p className="subs-warn hidden" id="subsWarn" role="status"></p>
+          </div>
+
+          <div className="substyles" id="substyles">
+            <p className="gcard__label" id="subLabel" data-i18n="lbl_sub_style">Стиль субтитров</p>
+            <div className="opts" role="radiogroup" aria-labelledby="subLabel">
+              <label className="opt">
+                <input type="radio" name="subtitleStyle" defaultValue="tiktok_classic" className="vh" />
+                <span className="opt__box sketchy">
+                  <span className="subprev subprev--classic" aria-hidden="true"><i></i><span className="subprev__line" data-prev="tiktok_classic"></span></span>
+                  <span className="opt__name" data-i18n="opt_sub1_n">Классический</span>
+                  <span className="opt__hint" data-i18n="opt_sub1_h">Белый текст, жёлтое ударное слово</span>
+                </span>
+              </label>
+              <label className="opt">
+                <input type="radio" name="subtitleStyle" defaultValue="minimal_pop" className="vh" />
+                <span className="opt__box sketchy">
+                  <span className="subprev subprev--pop" aria-hidden="true"><i></i><span className="subprev__line" data-prev="minimal_pop"></span></span>
+                  <span className="opt__name" data-i18n="opt_sub2_n">Крупный</span>
+                  <span className="opt__hint" data-i18n="opt_sub2_h">По одному слову, крупно по центру</span>
+                </span>
+              </label>
+              <label className="opt">
+                <input type="radio" name="subtitleStyle" defaultValue="neon_drop" className="vh" />
+                <span className="opt__box sketchy">
+                  <span className="subprev subprev--neon" aria-hidden="true"><i></i><span className="subprev__line" data-prev="neon_drop"></span></span>
+                  <span className="opt__name" data-i18n="opt_sub3_n">Неон</span>
+                  <span className="opt__hint" data-i18n="opt_sub3_h">Свечение, заметно в ленте</span>
+                </span>
+              </label>
+            </div>
+            <p className="metric" id="subNote" data-i18n="note_sub">Стиль применится, только если включить вшивание.</p>
+          </div>
+          </div>
+
+        </fieldset>
+      </div>
+
+      <div className="run-actions hidden" id="runActions">
+        <button className="btn" id="startBtn" onClick={() => window.startJob && window.startJob()} data-i18n="btn_start">Запустить</button>
+        <span className="muted" data-i18n="note_start">Первый прогон длинного VOD или видео — около минуты, повтор из кэша — секунды.</span>
+      </div>
+    </div>
+
+    {/* ————— STATUS ————— */}
+    <div className="panel hidden" id="status-section" aria-live="polite">
+      <div className="panel__head">
+        <span className="panel__title" data-i18n="panel_status">Статус</span>
+        <button id="cancelBtn" className="btn btn--sm btn--ghost" onClick={() => window.cancelCurrentJob && window.cancelCurrentJob()} style={{  display: 'none',   marginLeft: 'auto',   color: '#ff4d2e',   border: '1px solid #ff4d2e',   padding: '2px 10px',   borderRadius: '4px',   cursor: 'pointer'}} data-i18n="btn_cancel">Остановить</button>
+      </div>
+
+      <div className="stage-row">
+        <span className="stage-name" id="stageName">
+          <svg className="stage-x" width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true">
+            <path d="M4.5 4C10 9.5 16 15.5 21.5 21.5" stroke="#ff4d2e" strokeWidth="2.6"
+                  strokeLinecap="round"/>
+            <path d="M21.5 4.5C16 10 10 16 4 21.5" stroke="#ff4d2e" strokeWidth="2.6"
+                  strokeLinecap="round"/>
+          </svg>
+          <span id="stageText">—</span>
+        </span>
+        {/* Часы тикают каждую секунду, а вся панель — aria-live. Читалке
+             это дало бы объявление раз в секунду поверх осмысленных, поэтому
+             группа спрятана от неё: этап и процент остаются озвученными. */}
+        <span className="stage-meta" aria-hidden="true">
+          <span className="stage-time" id="stageTime">0:00</span>
+          <span className="stage-pct" id="stagePct">0%</span>
+        </span>
+      </div>
+      <div className="bar"><div id="barFill"></div></div>
+      <p className="stage-detail hidden" id="stageDetail"></p>
+
+      <ul className="steps" id="steps">
+        <li data-stage="resolving" data-i18n="step_info">Информация об источнике</li>
+        <li data-stage="scanning" id="stepScan" data-i18n="step_scan">Сканирование чата</li>
+        <li data-stage="scoring" data-i18n="step_score">Анализ активности</li>
+        <li data-stage="refining" data-i18n="step_refine">Уточнение</li>
+        <li data-stage="cutting" data-i18n="step_cut">Нарезка</li>
+        <li data-stage="done" data-i18n="step_done">Готово</li>
+      </ul>
+
+      <div className="stats" id="stats"></div>
+
+      <details>
+        <summary data-i18n="summary_log">Подробный журнал</summary>
+        <pre id="log"></pre>
+      </details>
+    </div>
+
+    {/* ————— MOMENTS ————— */}
+    <div className="panel hidden" id="moments-section">
+      <div className="panel__head panel__head--moments">
+        <div className="panel__head-titles">
+          <span className="panel__title" data-i18n="panel_moments">Найденные пики</span>
+          <span className="panel__subtitle" data-i18n="moments_subtitle">Кульминации записи по реакции зрителей</span>
+        </div>
+        <div className="chip chip--hype-help" tabIndex="0" role="tooltip" aria-describedby="hypeTooltip">
+          <svg className="chip__icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="12" y1="16" x2="12" y2="12"></line>
+            <line x1="12" y1="8" x2="12.01" y2="8"></line>
+          </svg>
+          <span data-i18n="chip_hype_info">Что означает сила всплеска?</span>
+          <div className="chip__popover" id="hypeTooltip" role="tooltip">
+            <div className="chip__popover-title" data-i18n="tooltip_z_title">Шкала всплеска (z-score)</div>
+            <div className="chip__popover-body" data-i18n="tooltip_z_score">
+              Показывает, во сколько раз активность чата или удержание зрителей в эту секунду выше обычного фонового уровня записи. Чем выше показатель (например, ×2.9), тем сильнее эмоциональный взрыв!
+            </div>
+          </div>
+        </div>
+      </div>
+      <div className="table-wrap moments-table-wrap">
+        <table className="moments-table">
+          <thead>
+            <tr>
+              <th scope="col" className="th-rank">#</th>
+              <th scope="col" className="th-time" data-i18n="th_time">Таймкод</th>
+              <th scope="col" className="th-hype" data-i18n="th_strength">Интенсивность реакции</th>
+              <th scope="col" className="th-span" data-i18n="th_len">Длительность</th>
+            </tr>
+          </thead>
+          <tbody id="momentsBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    {/* ————— RESULTS ————— */}
+    <div className="panel hidden" id="clips-section">
+      <div className="panel__head">
+        <span className="panel__title" data-i18n="panel_clips">Готовые клипы</span>
+        {/* Вердикт прогона: формат назван один раз и до карточек, чтобы не
+             приходилось выводить его из того, какой плеер шире. */}
+        <div className="verdict" id="clipsVerdict"></div>
+      </div>
+      <div className="clips" id="clipsList"></div>
+    </div>
+
+    {/* ————— PLOT ————— */}
+    <div className="panel hidden" id="plot-section">
+      <div className="panel__head">
+        <span className="panel__title" data-i18n="panel_plot">График вовлечённости</span>
+        <span className="chip" data-i18n="chip_why">почему выбраны эти моменты</span>
+      </div>
+      <img id="plotImg" alt="График сигнала зрителей по всей длине записи" data-i18n-alt="alt_plot" />
+    </div>
+  </div>
+</section>
+    </>
+  );
+}

@@ -1,0 +1,4 @@
+# PeakClip Root Compose File
+# Includes the main compose configuration from app/
+include:
+  - app/docker-compose.yml

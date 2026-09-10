@@ -1,3 +1,4 @@
+-c constraints.txt
 # Optional: local speech recognition.
 # Enables subtitles (.srt), transcript-derived clip titles, and cutting on
 # phrase boundaries. Without it the cutter falls back to silence detection.

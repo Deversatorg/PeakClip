@@ -31,6 +31,8 @@ engagement_plot.png
 # без них hero показывает запасной рисованный кадр (см. web/demo/README.md).
 !app/web/demo/hero-twitch.mp4
 !app/web/demo/hero-youtube.mp4
+!frontend/public/demo/hero-twitch.mp4
+!frontend/public/demo/hero-youtube.mp4
 
 # Залипательный футаж для сплит-скрина: почти гигабайт видео, скачанного
 # заново по manifest.json. В репозитории ему делать нечего.
@@ -76,3 +78,10 @@ Thumbs.db
 # Isolated integration test data
 .test-cache/
 .pytest_cache/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+app/dist/
+
+

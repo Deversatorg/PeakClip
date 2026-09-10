@@ -21,20 +21,19 @@
 
 ## Локальная установка
 
-Нужны Python 3.10+ и `ffmpeg`/`ffprobe` в `PATH`. На Windows бинарники также
-можно положить в создаваемую вручную папку `bin/`.
+Нужны Python 3.13 (как в контейнере) и `ffmpeg`/`ffprobe` в `PATH`. На Windows
+бинарники также можно положить в создаваемую вручную папку `bin/`.
 
 ```powershell
 py -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m pip install -r requirements-asr.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-asr.txt -r requirements-cv.txt -r requirements-asd.txt
 .\.venv\Scripts\python.exe app.py
 ```
 
-Откройте <http://localhost:8420>. Дополнительные возможности:
+Откройте <http://localhost:8420>. Этот набор совпадает с обычным контейнером;
+версии закреплены в `constraints.txt`. Дополнительно:
 
-- `requirements-cv.txt` — лица при вертикальном кадрировании;
-- `requirements-asr-gpu.txt` — ускорение ASR на совместимой NVIDIA GPU;
+- `requirements-asr-gpu.txt` — ASR на NVIDIA GPU (в контейнере включён по умолчанию);
 - `requirements-ml.txt` — локальное обучение и сравнение LightGBM.
 
 Без ASR приложение продолжает работать и ищет границы по паузам. Без CV
@@ -47,8 +46,27 @@ py -m venv .venv
 docker compose up --build
 ```
 
-Обычный сервис включает ASR и CV и сохраняет `output/` и `cache/` на хосте.
-Профили для разработки модели описаны в [docs/INTEGRATION.md](docs/INTEGRATION.md).
+Обычный сервис включает ASR, CV, модель говорящего и GPU и сохраняет
+`output/` и `cache/` на хосте. Профили для разработки модели описаны в
+[docs/INTEGRATION.md](docs/INTEGRATION.md).
+
+Контейнер обязан работать так же, как локальный запуск, поэтому:
+
+- версии пакетов закреплены в `constraints.txt` — его читают и локальная
+  установка, и образ;
+- распознавание речи и кодирование идут на GPU (CUDA и NVENC), как локально.
+  Это влияет на результат, а не только на скорость: на GPU и CPU
+  распознавание работает в разных режимах, и субтитры и границы клипов
+  выходят разными;
+- субтитры прожигаются одним и тем же шрифтом из `assets/fonts`;
+- тесты смонтированы в контейнер и запускаются там той же командой:
+
+```bash
+docker compose exec peakclip python tests/run_all.py
+```
+
+Без NVIDIA: `docker compose -f docker-compose.yml -f docker-compose.cpu.yml up --build`.
+Код тот же — он сам проверяет железо и уходит на CPU, как и локально.
 
 ## CLI
 

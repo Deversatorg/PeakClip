@@ -1,0 +1,1970 @@
+/* ============================================================
+   PEAKCLIP — DESIGN TOKENS
+   Layer 1: primitives -> Layer 2: semantic -> Layer 3: component
+   ============================================================ */
+:root{
+  /* --- L1 primitives --------------------------------------- */
+  --ink-900:#08080a;  --ink-850:#0c0c10;  --ink-800:#101015;
+  --ink-700:#16161d;  --ink-600:#1e1e27;  --ink-500:#2b2b36;
+  --paper-100:#f4f1ea; --paper-300:#c3bfb5; --paper-500:#979489; --paper-700:#82807a;
+  --acid:#d8ff3e;     --acid-deep:#a9c92f;
+  --flare:#ff4d2e;
+  --azure:#3da9fc;
+  --punch:#ff5fc4;
+  --mint:#5df2b3;
+
+  --font-display:'Unbounded','Arial Black','Segoe UI',system-ui,sans-serif;
+  --font-ui:'Manrope',system-ui,'Segoe UI',Roboto,sans-serif;
+  --font-mono:'JetBrains Mono',ui-monospace,Consolas,'Courier New',monospace;
+
+  /* spacing scale (standard density) */
+  --s1:4px; --s2:8px; --s3:12px; --s4:16px; --s5:24px;
+  --s6:32px; --s7:48px; --s8:64px; --s9:96px; --s10:128px;
+
+  --shell:1240px;
+  --dur:180ms;
+  --ease:cubic-bezier(.2,.7,.3,1);
+
+  /* --- L2 semantic ----------------------------------------- */
+  --bg:var(--ink-900);
+  --surface:var(--ink-800);
+  --surface-alt:var(--ink-700);
+  --surface-raised:var(--ink-600);
+  --border:rgba(244,241,234,.13);
+  --border-strong:rgba(244,241,234,.38);
+  --text:var(--paper-100);
+  --text-muted:var(--paper-500);
+  --text-dim:var(--paper-700);
+  --accent:var(--acid);
+  --on-accent:var(--ink-900);
+  --signal:var(--flare);
+  --data:var(--azure);
+  --output:var(--punch);
+  --ok:var(--mint);
+  --focus:var(--acid);
+
+  /* Два источника доказательства. Не бренд-цвета платформ (это было бы
+     чужой айдентикой на нашей странице), а цвета двух сигналов, которые
+     на графике и так значат разное: всплеск чата и пик перемоток. */
+  --sig-chat:var(--acid);
+  --sig-replay:var(--flare);
+
+  /* Три ступени качества. Цвет ступени нужен и карточке, и выноске
+     под ней, поэтому он живёт здесь, а не хардкодом в двух местах. */
+  --res-fast:#ffd93d;
+  --res-rec:var(--acid);
+  --res-pro:var(--azure);
+
+  /* Карандашная графика. Объявлена в :root, потому что нужна не только
+     «пульту» — тем же штрихом обведён список языков в шапке. Рисованность
+     живёт в углах: линии переходят друг через друга, как у карандаша, который
+     не остановился вовремя, а стороны строго ровные — их середину border-image
+     растягивает, и любая волна там превратилась бы в излом на стыке нарезки. */
+  --sketch:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'%3E%3Cg fill='none' stroke='%23f4f1ea' stroke-opacity='.34' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='M3.5 6.5H60'/%3E%3Cpath d='M6.5 3.5V59'/%3E%3Cpath d='M57.5 5V60.5'/%3E%3Cpath d='M4 57.5H60.5'/%3E%3C/g%3E%3C/svg%3E");
+  --sketch-on:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'%3E%3Cg fill='none' stroke='%23d8ff3e' stroke-width='2.6' stroke-linecap='round'%3E%3Cpath d='M3.5 6.5H60'/%3E%3Cpath d='M6.5 3.5V59'/%3E%3Cpath d='M57.5 5V60.5'/%3E%3Cpath d='M4 57.5H60.5'/%3E%3C/g%3E%3Cg fill='none' stroke='%23d8ff3e' stroke-opacity='.4' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M8 10H55'/%3E%3Cpath d='M10 8V54'/%3E%3C/g%3E%3C/svg%3E");
+  /* Тот же карандаш, но флейром: им обведён источник «перемотки» (YouTube).
+     Два источника различаются цветом штриха, а не чужими бренд-цветами. */
+  --sketch-flare:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'%3E%3Cg fill='none' stroke='%23ff4d2e' stroke-width='2.6' stroke-linecap='round'%3E%3Cpath d='M3.5 6.5H60'/%3E%3Cpath d='M6.5 3.5V59'/%3E%3Cpath d='M57.5 5V60.5'/%3E%3Cpath d='M4 57.5H60.5'/%3E%3C/g%3E%3Cg fill='none' stroke='%23ff4d2e' stroke-opacity='.4' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M8 10H55'/%3E%3Cpath d='M10 8V54'/%3E%3C/g%3E%3C/svg%3E");
+  --brush-flare:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 16' preserveAspectRatio='none'%3E%3Cpath d='M3 11c28-6 60 4 114-5' stroke='%23ff4d2e' stroke-opacity='.5' stroke-width='7' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
+  --brush:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 16' preserveAspectRatio='none'%3E%3Cpath d='M3 11c28-6 60 4 114-5' stroke='%23d8ff3e' stroke-opacity='.5' stroke-width='7' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
+  --circle-on:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 44 44'%3E%3Cpath d='M22 3.5c10.5.3 18.4 8.4 18.5 18.6C40.4 32.6 32.3 40.6 22 40.5 11.6 40.4 3.6 32.2 3.5 22 3.4 11.4 11.7 3.4 22 3.5' fill='none' stroke='%23d8ff3e' stroke-width='2.4'/%3E%3Cpath d='M21 6.5c9.2.4 15.9 7.2 16 15.4' fill='none' stroke='%23d8ff3e' stroke-opacity='.45' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E");
+  --circle:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 44 44'%3E%3Cpath d='M22 3.5c10.5.3 18.4 8.4 18.5 18.6C40.4 32.6 32.3 40.6 22 40.5 11.6 40.4 3.6 32.2 3.5 22 3.4 11.4 11.7 3.4 22 3.5' fill='none' stroke='%23f4f1ea' stroke-opacity='.42' stroke-width='2'/%3E%3C/svg%3E");
+
+  /* --- L3 component ---------------------------------------- */
+  --btn-bg:var(--accent);       --btn-fg:var(--on-accent);
+  --field-bg:var(--ink-850);    --field-border:rgba(244,241,234,.40);
+  --card-bg:var(--surface);     --card-border:var(--border);
+  --clip-bg:var(--ink-850);     --clip-border:var(--border);
+  --clip-border-hi:var(--border-strong);
+  --clip-hero-v:min(500px,62vh);     /* высота вертикального плеера у героя */
+  --clip-grid-v:min(360px,52vh);     /* и у карточек сетки */
+}
+
+/* ============================================================
+   BASE
+   ============================================================ */
+*,*::before,*::after{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0; background:var(--bg); color:var(--text);
+  font-family:var(--font-ui); font-size:16px; line-height:1.55;
+  -webkit-font-smoothing:antialiased;
+  overflow-x:hidden;
+}
+h1,h2,h3{margin:0; font-family:var(--font-display); font-weight:800; line-height:.98; letter-spacing:-.02em}
+p{margin:0}
+a{color:inherit}
+img,svg,video{max-width:100%}
+::selection{background:var(--acid); color:var(--ink-900)}
+
+:focus-visible{outline:2px solid var(--focus); outline-offset:3px; border-radius:2px}
+
+.shell{width:100%; max-width:var(--shell); margin:0 auto; padding:0 clamp(20px,5vw,56px)}
+.hidden{display:none !important}
+.muted{color:var(--text-muted); font-size:.9rem}
+
+/* film grain — keeps the flat black from looking like dead pixels */
+.grain{
+  position:fixed; inset:0; z-index:90; pointer-events:none; opacity:.05;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='3'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+.skip{
+  position:absolute; left:-9999px; top:0; z-index:100;
+  background:var(--acid); color:var(--ink-900); padding:10px 16px; font-weight:700;
+}
+.skip:focus{left:12px; top:12px}
+
+/* ============================================================
+   TYPE UTILITIES
+   ============================================================ */
+.eyebrow{
+  font-family:var(--font-mono); font-size:.72rem; letter-spacing:.22em;
+  text-transform:uppercase; color:var(--text-muted);
+  display:inline-flex; align-items:center; gap:10px;
+}
+.eyebrow::before{
+  content:''; width:9px; height:9px; background:var(--accent); flex:none;
+}
+.eyebrow--signal::before{background:var(--signal)}
+.eyebrow--data::before{background:var(--data)}
+.eyebrow--out::before{background:var(--output)}
+
+.lede{font-size:clamp(1rem,1.6vw,1.15rem); color:var(--paper-300); max-width:56ch}
+.mono{font-family:var(--font-mono)}
+
+/* ============================================================
+   BUTTONS / CHIPS
+   ============================================================ */
+.btn{
+  --shadow-c:var(--signal);
+  display:inline-flex; align-items:center; justify-content:center; gap:10px;
+  min-height:48px; padding:12px 26px; border:none; cursor:pointer;
+  font-family:var(--font-ui); font-size:1rem; font-weight:700; letter-spacing:-.01em;
+  background:var(--btn-bg); color:var(--btn-fg); border-radius:2px; text-decoration:none;
+  box-shadow:0 0 0 var(--shadow-c);
+  transition:transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease),
+             background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.btn:hover{transform:translate(-3px,-3px); box-shadow:6px 6px 0 var(--shadow-c)}
+.btn:active{transform:translate(0,0); box-shadow:0 0 0 var(--shadow-c)}
+.btn:disabled{background:var(--surface-raised); color:var(--text-dim); cursor:not-allowed;
+              transform:none; box-shadow:none}
+.btn--ghost{
+  background:transparent; color:var(--text); border:1px solid var(--border-strong);
+  --shadow-c:var(--data);
+}
+.btn--ghost:hover{border-color:var(--accent); color:var(--accent)}
+.btn--sm{min-height:40px; padding:8px 18px; font-size:.9rem}
+
+.chip{
+  display:inline-flex; align-items:center; gap:8px;
+  font-family:var(--font-mono); font-size:.75rem; letter-spacing:.08em; text-transform:uppercase;
+  padding:6px 12px; border:1px solid var(--border); border-radius:99px; color:var(--text-muted);
+  background:var(--surface);
+}
+.sticker{
+  display:inline-block; background:var(--accent); color:var(--on-accent);
+  font-family:var(--font-mono); font-size:.72rem; letter-spacing:.14em; text-transform:uppercase;
+  padding:5px 11px; transform:rotate(-2.5deg);
+}
+.sticker--soon{background:transparent; color:var(--acid); border:1px dashed var(--acid)}
+/* Пунктир = то, чего ещё нет. Заливка = обычная подпись к блоку.
+   Статуса «готово» тут быть не должно: читатель не знает прошлого
+   продукта, и любое «уже работает» он читает как сомнение. */
+.sticker--live{background:var(--acid); color:var(--ink-900)}
+
+/* ============================================================
+   TOP BAR
+   ============================================================ */
+.topbar{
+  position:sticky; top:0; z-index:50;
+  background:rgba(8,8,10,.86); backdrop-filter:blur(10px);
+  border-bottom:1px solid var(--border);
+}
+.topbar__in{display:flex; align-items:center; gap:var(--s5); min-height:68px}
+.brand{display:flex; align-items:center; gap:10px; text-decoration:none; margin-right:auto}
+.brand__mark{flex:none}
+.brand__name{font-family:var(--font-display); font-weight:800; font-size:1.05rem; letter-spacing:-.03em}
+.topnav{display:flex; gap:var(--s5)}
+.topnav a{
+  text-decoration:none; font-size:.92rem; font-weight:600; color:var(--text-muted);
+  padding:6px 0; border-bottom:2px solid transparent;
+  transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+.topnav a:hover{color:var(--text); border-bottom-color:var(--accent)}
+
+/* --- переключатель языка --- */
+.langsel{position:relative; margin-left:auto}
+.langsel__btn{
+  display:flex; align-items:center; gap:8px; min-height:40px; padding:6px 12px;
+  background:transparent; color:var(--text); cursor:pointer;
+  border:1px solid var(--border-strong); border-radius:2px;
+  font-family:var(--font-mono); font-size:.78rem; letter-spacing:.1em;
+  transition:border-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.langsel__btn:hover{border-color:var(--accent); color:var(--accent)}
+.langsel__flag{display:flex; width:20px; height:14px; flex:none}
+.langsel__flag svg{display:block}
+.langsel__chev{transition:transform var(--dur) var(--ease)}
+.langsel__btn[aria-expanded="true"] .langsel__chev{transform:rotate(180deg)}
+
+.langsel__list{
+  position:absolute; top:calc(100% + 10px); right:0; z-index:60;
+  min-width:190px; margin:0; padding:8px; list-style:none;
+  background:var(--surface);
+}
+.langsel__list[hidden]{display:none}
+.langsel__opt{
+  display:flex; align-items:center; gap:10px; padding:8px 10px; min-height:40px;
+  cursor:pointer; font-size:.9rem; color:var(--text);
+  transition:background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.langsel__opt:hover,.langsel__opt.is-cursor{background:var(--surface-alt)}
+.langsel__opt[aria-selected="true"]{color:var(--acid); font-weight:700}
+.langsel__opt[aria-selected="true"]::after{content:''; margin-left:auto; width:7px; height:7px;
+                                           background:var(--acid); flex:none}
+.langsel__opt svg{display:block; flex:none}
+
+@media (max-width:640px){
+  .langsel__code{display:none}
+  .langsel__btn{padding:6px 10px}
+}
+
+/* ============================================================
+   HERO
+   ============================================================ */
+.hero{padding:clamp(48px,8vw,110px) 0 clamp(40px,6vw,72px); position:relative}
+/* Первый экран больше не колонка текста + картинка: демонстрация идёт
+   во всю ширину, а текст над ней только вводит в неё. */
+.hero h1{
+  font-size:clamp(2.05rem,4.4vw,3.55rem); margin:var(--s4) 0 var(--s5);
+  text-wrap:balance;
+}
+.hero h1 em{font-style:normal; color:var(--accent)}
+.hero h1 .strike{
+  position:relative; color:var(--text-muted); white-space:nowrap;
+}
+.hero h1 .strike::after{
+  content:''; position:absolute; left:-1%; right:1%; top:50%; height:6px;
+  background:var(--signal); transform:rotate(-1.1deg);
+}
+.hero__cta{display:flex; flex-wrap:wrap; gap:var(--s3); margin-top:var(--s6)}
+.hero__top .lede{margin-top:var(--s4)}
+.hero__top h1{margin-top:0}
+.hero__facts{
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:var(--s4); margin-top:var(--s7); border-top:1px solid var(--border); padding-top:var(--s4);
+}
+.fact__n{font-family:var(--font-display); font-weight:800; font-size:clamp(1.35rem,2.6vw,1.9rem); letter-spacing:-.03em; white-space:nowrap}
+.fact:nth-child(1) .fact__n{color:var(--acid)}
+.fact:nth-child(2) .fact__n{color:var(--flare)}
+.fact:nth-child(3) .fact__n{color:var(--azure)}
+.fact__t{font-size:.84rem; color:var(--text-muted); line-height:1.35; margin-top:2px}
+
+/* ticker */
+.ticker{
+  border-top:1px solid var(--border); border-bottom:1px solid var(--border);
+  overflow:hidden; padding:14px 0; background:var(--ink-850);
+}
+.ticker__row{display:flex; width:max-content; animation:slide 38s linear infinite}
+.ticker__row span{
+  font-family:var(--font-mono); font-size:.8rem; letter-spacing:.2em; text-transform:uppercase;
+  color:var(--paper-300); padding:0 22px; display:inline-flex; align-items:center; gap:22px;
+  white-space:nowrap;
+}
+.ticker__row span::after{content:''; width:7px; height:7px; background:var(--accent); flex:none}
+.ticker__row span:nth-child(even)::after{background:var(--signal)}
+.ticker__row span:nth-child(3n)::after{background:var(--data)}
+.ticker__row span:nth-child(4n)::after{background:var(--output)}
+@keyframes slide{from{transform:translateX(0)} to{transform:translateX(-50%)}}
+
+/* ============================================================
+   SOURCE LEVER — рубильник источника
+   ------------------------------------------------------------
+   Продукт теперь читает два разных сигнала: чат Twitch-VOD и
+   heatmap перемоток YouTube. Это не «ещё одна поддерживаемая
+   платформа» в списке фич, а развилка всей логики — поэтому она
+   стоит первым экраном и выглядит как физический переключатель,
+   а не как таб. Нажатая клавиша утоплена вниз, отпущенная —
+   приподнята: пользователь видит положение, а не догадывается
+   по цвету. Состояние живёт на <body data-src>, потому что от
+   него зависят hero, демо нарезки и форма запуска сразу.
+   ============================================================ */
+.lever{
+  display:grid; grid-template-columns:1fr 1fr;
+  max-width:560px; margin:var(--s5) 0;
+  background:var(--ink-850); border:1px solid var(--border);
+  position:relative;
+}
+/* штанга между клавишами — торчит за края панели, как ось тумблера */
+.lever::before{
+  content:''; position:absolute; left:50%; top:-10px; bottom:-10px; width:2px;
+  background:var(--border-strong); transform:translateX(-1px);
+}
+.lever__key{
+  appearance:none; border:0; cursor:pointer; position:relative;
+  background:transparent; color:var(--text-muted);
+  font-family:var(--font-ui); text-align:left;
+  padding:15px 18px 16px; display:grid; gap:5px;
+  transition:color var(--dur) var(--ease), background var(--dur) var(--ease),
+             transform var(--dur) var(--ease);
+}
+.lever__key + .lever__key{border-left:1px solid var(--border)}
+.lever__key:hover{color:var(--text)}
+.lever__name{
+  display:flex; align-items:center; gap:10px;
+  font-family:var(--font-display); font-weight:600; font-size:1.02rem;
+  letter-spacing:-.01em; line-height:1;
+}
+.lever__name svg{flex:none; display:block}
+.lever__what{
+  font-family:var(--font-mono); font-size:.7rem; letter-spacing:.14em;
+  text-transform:uppercase; color:var(--text-dim);
+}
+/* «лампа» состояния: тускло — ключ отпущен, горит — сигнал выбран */
+.lever__led{
+  position:absolute; right:14px; top:14px; width:8px; height:8px;
+  background:var(--ink-500); transition:background var(--dur) var(--ease);
+}
+.lever__key[aria-pressed="true"]{
+  color:var(--text); background:var(--ink-700);
+  transform:translateY(3px);              /* клавиша нажата */
+}
+.lever__key[aria-pressed="true"] .lever__what{color:var(--text-muted)}
+.lever__key[aria-pressed="true"]::after{
+  content:''; position:absolute; left:0; right:0; bottom:0; height:4px;
+  background:var(--lever-c);
+}
+.lever__key[data-src="twitch"]{--lever-c:var(--sig-chat)}
+.lever__key[data-src="youtube"]{--lever-c:var(--sig-replay)}
+.lever__key[aria-pressed="true"] .lever__led{background:var(--lever-c)}
+.lever__key[aria-pressed="true"] .lever__name{color:var(--lever-c)}
+/* ============================================================
+   HERO STAGE — живой прогон
+   ------------------------------------------------------------
+   Первый экран обязан за три секунды ответить на три вопроса:
+   что это, зачем и какой именно фрагмент вырежут. Абстрактный
+   график отвечал только на третий, да и то намёком. Поэтому
+   здесь идёт настоящий прогон: слева исходная запись с дорожкой
+   сигнала под ней, справа тот самый клип, который из неё выйдет.
+   Фазы (data-ph на .stage) переключает JS и подписывает словами —
+   шаг читается, а не угадывается по движению.
+   ============================================================ */
+/* Парные варианты текста «под источник». Прячем только неподходящий,
+   а не оба сразу: элемент сохраняет своё display (svg остаётся блоком,
+   span — строчным) и его не нужно восстанавливать. */
+body[data-src="twitch"] .src--yt,
+body[data-src="youtube"] .src--tw{display:none}
+
+.hero__top{max-width:72ch}
+.hero__intro{
+  /* Текстовой колонке хватает 60ch (лид и так свёрстан на 56ch),
+     остальное отдаём стене — иначе в неё влезает три колонки и она
+     выглядит обрезком, а не потоком. */
+  display:grid; grid-template-columns:minmax(0,60ch) minmax(0,1fr);
+  gap:clamp(24px,4vw,64px); align-items:center;
+}
+
+/* ------------------------------------------------------------
+   Стена кандидатов — фон, а не второй экран.
+   Внизу уже идёт «живой прогон», и если справа от заголовка
+   поставить ещё один график, два движения начнут спорить.
+   Поэтому здесь нет ни цифр, ни осей: только медленный поток
+   пустых кадров, из которого изредка вспыхивает выбранный.
+   Цикл длинный (35-50 с), контраст низкий, края растворены
+   маской — взгляд цепляется, но не уводится с текста.
+   ------------------------------------------------------------ */
+.hero__deco{
+  position:relative; height:clamp(340px,40vw,500px); overflow:hidden;
+  display:grid; grid-template-columns:repeat(auto-fill,minmax(76px,1fr));
+  gap:10px; align-items:start;
+  -webkit-mask-image:linear-gradient(180deg,transparent,#000 16%,#000 84%,transparent);
+  mask-image:linear-gradient(180deg,transparent,#000 16%,#000 84%,transparent);
+}
+.deco__col{overflow:hidden}
+.deco__track{display:grid; gap:10px; animation:decoDrift 42s linear infinite}
+/* Колонки идут вразнобой и в разные стороны — иначе стена марширует
+   строем и читается как одна большая полоса, а не как поток. */
+.deco__col:nth-child(2n) .deco__track{animation-duration:56s; animation-direction:reverse}
+.deco__col:nth-child(3n) .deco__track{animation-duration:48s}
+.deco__col:nth-child(5n) .deco__track{animation-duration:64s; animation-direction:reverse}
+@keyframes decoDrift{from{transform:translateY(0)} to{transform:translateY(-50%)}}
+
+.deco__card{
+  aspect-ratio:9/16; position:relative; overflow:hidden;
+  background:var(--ink-850); border:1px solid rgba(244,241,234,.07);
+}
+/* полоска на месте субтитра — по ней кадр читается как кадр клипа */
+.deco__card::after{
+  content:''; position:absolute; left:16%; bottom:14%; height:3px;
+  width:var(--w,50%); background:rgba(244,241,234,.14);
+}
+.deco__card--dot::before{
+  content:''; position:absolute; left:50%; top:34%; width:26%; aspect-ratio:1;
+  transform:translateX(-50%); border-radius:50%; background:rgba(244,241,234,.08);
+}
+
+/* выбранный кадр: цвет источника, поэтому рубильник виден и здесь */
+.deco__card.is-pick{
+  border-color:var(--lede-c); background:color-mix(in srgb,var(--lede-c) 9%,var(--ink-850));
+}
+.deco__card.is-pick::after{background:var(--lede-c); opacity:.75}
+.deco__card.is-pick .deco__tag{opacity:1}
+.deco__tag{
+  position:absolute; left:0; top:0; padding:2px 5px; opacity:0;
+  background:var(--lede-c); color:var(--ink-900);
+  font-family:var(--font-mono); font-size:9px; line-height:1;
+  transition:opacity .5s var(--ease);
+}
+
+@media (max-width:1180px){
+  .hero__intro{grid-template-columns:1fr}
+  .hero__deco{display:none}
+}
+@media (prefers-reduced-motion:reduce){
+  .deco__track{animation:none}
+}
+
+.stage{
+  margin-top:var(--s7); position:relative;
+  border:1px solid var(--border); background:var(--surface);
+  padding:clamp(14px,2.2vw,26px);
+}
+
+/* --- шаги прогона: подпись к тому, что сейчас происходит --- */
+.stage__steps{
+  display:flex; flex-wrap:wrap; gap:var(--s2) var(--s5);
+  margin-bottom:var(--s5); padding-bottom:var(--s4);
+  border-bottom:1px solid var(--border);
+}
+.rstep{
+  display:inline-flex; align-items:center; gap:8px;
+  font-family:var(--font-mono); font-size:.71rem; letter-spacing:.09em;
+  text-transform:uppercase; color:var(--text-dim);
+  transition:color .3s var(--ease);
+}
+.rstep b{
+  font-weight:500; padding:2px 7px; background:var(--ink-600); color:var(--text-dim);
+  transition:background .3s var(--ease), color .3s var(--ease);
+}
+.stage[data-ph="1"] .rstep[data-ph="1"],
+.stage[data-ph="2"] .rstep[data-ph="2"],
+.stage[data-ph="3"] .rstep[data-ph="3"],
+.stage[data-ph="4"] .rstep[data-ph="4"]{color:var(--text)}
+.stage[data-ph="1"] .rstep[data-ph="1"] b,
+.stage[data-ph="2"] .rstep[data-ph="2"] b,
+.stage[data-ph="3"] .rstep[data-ph="3"] b,
+.stage[data-ph="4"] .rstep[data-ph="4"] b{background:var(--lede-c); color:var(--ink-900)}
+
+.stage__grid{
+  display:grid; grid-template-columns:1fr auto minmax(150px,.42fr);
+  gap:clamp(14px,2vw,30px); align-items:start;
+}
+
+/* --- заголовки панелей --- */
+.pane__head{display:flex; align-items:center; gap:10px; margin-bottom:10px; min-height:22px}
+.tag{
+  font-family:var(--font-mono); font-size:.64rem; letter-spacing:.16em;
+  text-transform:uppercase; padding:3px 8px; color:var(--ink-900); white-space:nowrap;
+}
+.tag--in{background:var(--paper-100)}
+.tag--out{background:var(--punch)}
+.pane__meta{
+  font-family:var(--font-mono); font-size:.71rem; color:var(--text-dim);
+  margin-left:auto; white-space:nowrap;
+}
+
+/* --- кадры: настоящий файл, если он положен рядом, иначе рисованная сцена --- */
+.frame{position:relative; overflow:hidden; background:var(--ink-850); border:1px solid var(--border)}
+.frame--wide{aspect-ratio:16/9}
+.frame--vert{aspect-ratio:9/16}
+.frame__vid,.frame__fb{
+  position:absolute; inset:0; width:100%; height:100%;
+  object-fit:cover; display:block;
+}
+.stage.no-video .frame__vid{display:none}
+.stage:not(.no-video) .frame__fb{display:none}
+
+/* Клип не «появляется картинкой», а проявляется сверху вниз —
+   это тот же жест, что делает рендер: кадр за кадром. */
+/* Кадр 9:16 берётся не по центру, а со сдвигом к человеку — центр
+   исходника здесь пустой стол. Это же делает и «умный 9:16» в самом
+   инструменте, так что превью не обещает лишнего. */
+body[data-src="twitch"]  .frame--vert .frame__vid{object-position:80% center}
+body[data-src="youtube"] .frame--vert .frame__vid{object-position:38% center}
+.frame--vert .clipwrap{
+  position:absolute; inset:0;
+  clip-path:inset(0 0 100% 0); transition:clip-path .75s var(--ease);
+}
+.stage[data-ph="4"] .frame--vert .clipwrap{clip-path:inset(0 0 0 0)}
+.out__wait{
+  position:absolute; inset:0; display:grid; place-content:center; gap:8px; justify-items:center;
+  font-family:var(--font-mono); font-size:.66rem; letter-spacing:.12em; text-transform:uppercase;
+  color:var(--text-dim); text-align:center; padding:12px;
+  border:1px dashed var(--ink-500); margin:8px;
+  transition:opacity .4s var(--ease);
+}
+.stage[data-ph="4"] .out__wait{opacity:0}
+
+/* вшитый субтитр — главный признак «готово к публикации» */
+.cap{
+  position:absolute; left:6%; right:6%; bottom:8%; text-align:center;
+  font-family:var(--font-ui); font-weight:800; line-height:1.15;
+  font-size:clamp(.68rem,1.15vw,.95rem); color:#fff;
+  text-shadow:0 2px 0 #000, 0 0 10px rgba(0,0,0,.85);
+  opacity:0; transform:translateY(8px);
+  transition:opacity .4s var(--ease) .45s, transform .4s var(--ease) .45s;
+}
+.stage[data-ph="4"] .cap{opacity:1; transform:none}
+
+/* --- дорожка сигнала под исходником --- */
+.tl{position:relative; margin-top:14px; height:66px; border-bottom:2px solid var(--ink-500)}
+.tl__bars{position:absolute; inset:0; display:flex; align-items:flex-end; gap:2px}
+.tl__bars span{flex:1 1 0; min-width:0; background:var(--ink-600)}
+.tl__bars--lit{clip-path:inset(0 100% 0 0); transition:clip-path 2.1s linear}
+.tl__bars--lit span{background:var(--lede-c); opacity:.45}
+.tl__bars--lit span.is-peak{opacity:1}
+.stage[data-ph="0"] .tl__bars--lit{transition:none}
+.stage[data-ph="1"] .tl__bars--lit{clip-path:inset(0 0 0 0)}
+.stage[data-ph="2"] .tl__bars--lit,
+.stage[data-ph="3"] .tl__bars--lit,
+.stage[data-ph="4"] .tl__bars--lit{clip-path:inset(0 0 0 0); transition:none}
+
+/* Головка проходит запись целиком и только потом возвращается к пику:
+   инструмент не «угадал с первого взгляда», он просмотрел всё. */
+.tl__head{
+  position:absolute; top:-8px; bottom:-2px; left:0; width:2px;
+  background:var(--paper-100); opacity:0;
+  transition:left 2.1s linear, opacity .3s var(--ease);
+}
+.tl__head::after{
+  content:''; position:absolute; left:-4px; top:-6px;
+  border-left:5px solid transparent; border-right:5px solid transparent;
+  border-top:7px solid var(--paper-100);
+}
+.stage[data-ph="0"] .tl__head{transition:none}
+.stage[data-ph="1"] .tl__head{left:100%; opacity:1}
+.stage[data-ph="2"] .tl__head{left:58%; opacity:1; transition:left .5s var(--ease)}
+.stage[data-ph="3"] .tl__head,
+.stage[data-ph="4"] .tl__head{left:58%; opacity:0}
+
+.tl__win{
+  position:absolute; top:-12px; bottom:-2px; left:52.5%; width:11%;
+  border:2px dashed var(--paper-100); background:rgba(244,241,234,.08);
+  opacity:0; transform:scaleX(.2); transform-origin:50% 50%;
+  transition:opacity .35s var(--ease), transform .5s var(--ease);
+}
+.stage[data-ph="3"] .tl__win,
+.stage[data-ph="4"] .tl__win{opacity:1; transform:none}
+.tl__wintag{
+  position:absolute; left:50%; top:-23px; transform:translateX(-50%); white-space:nowrap;
+  background:var(--paper-100); color:var(--ink-900);
+  font-family:var(--font-mono); font-size:.65rem; padding:2px 7px;
+}
+.tl__axis{
+  display:flex; justify-content:space-between; margin-top:7px;
+  font-family:var(--font-mono); font-size:.68rem; color:var(--text-dim);
+}
+
+/* --- почему выбран именно этот фрагмент --- */
+.proof{
+  margin-top:14px; display:inline-flex; align-items:center; gap:10px;
+  padding:8px 12px; border:1px solid var(--lede-c); color:var(--lede-c);
+  font-family:var(--font-mono); font-size:.73rem; line-height:1.3;
+  opacity:0; transform:translateY(6px);
+  transition:opacity .35s var(--ease), transform .35s var(--ease);
+}
+.proof::before{content:''; width:8px; height:8px; background:currentColor; flex:none}
+.stage[data-ph="2"] .proof,
+.stage[data-ph="3"] .proof,
+.stage[data-ph="4"] .proof{opacity:1; transform:none}
+
+/* --- стрелка «вырезает» между панелями --- */
+.stage__arrow{
+  align-self:center; display:grid; justify-items:center; gap:8px;
+  color:var(--text-dim); font-family:var(--font-mono); font-size:.64rem;
+  letter-spacing:.14em; text-transform:uppercase; text-align:center;
+  transition:color .4s var(--ease);
+}
+.stage[data-ph="4"] .stage__arrow{color:var(--lede-c)}
+.stage__arrow svg{display:block}
+
+.filecard{
+  margin-top:12px; border:1px solid var(--border); background:var(--ink-850); padding:10px 12px;
+  opacity:0; transform:translateY(10px);
+  transition:opacity .4s var(--ease) .5s, transform .4s var(--ease) .5s;
+}
+.stage[data-ph="4"] .filecard{opacity:1; transform:none}
+.filecard__n{font-family:var(--font-mono); font-size:.72rem; word-break:break-all; line-height:1.35}
+.filecard__m{font-family:var(--font-mono); font-size:.66rem; color:var(--text-dim); margin-top:4px}
+
+/* Цвет сигнала = выбранный источник. Одна переменная красит дорожку,
+   шаги, чип-доказательство и стрелку — переключение читается целиком. */
+body[data-src="twitch"]{--lede-c:var(--sig-chat)}
+body[data-src="youtube"]{--lede-c:var(--sig-replay)}
+
+@media (max-width:900px){
+  .stage__grid{grid-template-columns:1fr; justify-items:stretch}
+  .stage__arrow{justify-self:center; grid-auto-flow:column; align-items:center; gap:12px}
+  .stage__arrow svg{transform:rotate(90deg)}
+  .out{max-width:260px; justify-self:center; width:100%}
+}
+@media (prefers-reduced-motion:reduce){
+  .rstep,.rstep b,.tl__bars--lit,.tl__head,.tl__win,.proof,
+  .filecard,.cap,.frame--vert .clipwrap,.out__wait,.stage__arrow{transition:none}
+}
+
+/* ============================================================
+   SECTIONS
+   ============================================================ */
+.section{padding:clamp(56px,9vw,120px) 0; scroll-margin-top:80px}
+.section--line{border-top:1px solid var(--border)}
+.section__head{display:grid; grid-template-columns:auto 1fr; gap:var(--s5) var(--s7); align-items:end; margin-bottom:var(--s8)}
+.section__num{
+  font-family:var(--font-display); font-weight:800; font-size:clamp(2.4rem,6vw,4rem);
+  color:transparent; -webkit-text-stroke:1.5px rgba(244,241,234,.34); line-height:.8;
+}
+.section__title{font-size:clamp(1.9rem,4.4vw,3.1rem); margin-top:var(--s3); text-wrap:balance}
+
+/* steps */
+.steps-grid{display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:1px; background:var(--border)}
+.step{background:var(--bg); padding:var(--s5) var(--s5) var(--s6);
+      transition:background var(--dur) var(--ease)}
+.step:hover{background:var(--surface)}
+.step__k{font-family:var(--font-mono); font-size:.75rem; color:var(--text-dim); letter-spacing:.16em}
+.step__icon{margin:var(--s4) 0 var(--s4); display:block}
+.step h3{font-family:var(--font-ui); font-weight:700; font-size:1.05rem; letter-spacing:-.01em; margin-bottom:6px}
+.step p{font-size:.92rem; color:var(--text-muted)}
+
+/* facts row */
+.facts{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:var(--s5); margin-top:var(--s8)}
+.factcard{border:1px solid var(--card-border); background:var(--card-bg); padding:var(--s5);
+          transition:border-color var(--dur) var(--ease), transform var(--dur) var(--ease)}
+.factcard:hover{border-color:var(--border-strong); transform:translateY(-3px)}
+.factcard h3{font-family:var(--font-ui); font-weight:700; font-size:1.02rem; margin-bottom:8px}
+.factcard p{font-size:.92rem; color:var(--text-muted)}
+.factcard__bar{height:4px; width:44px; margin-bottom:var(--s4)}
+.factcard:nth-child(1) .factcard__bar{background:var(--acid)}
+.factcard:nth-child(2) .factcard__bar{background:var(--flare)}
+.factcard:nth-child(3) .factcard__bar{background:var(--azure)}
+
+/* ============================================================
+   SHORTS / VIDEO OUT
+   ============================================================ */
+.shorts__grid{display:grid; grid-template-columns:1fr 1fr; gap:clamp(32px,5vw,72px); align-items:start}
+.shorts__art{width:100%; height:auto; display:block}
+
+/* --- иллюстрация: «один кадр — много кадрирований» ------------------------
+   Смысл движения ровно один: показать, что кадр не приколочен. Рамка 9:16
+   едет за человеком, вместе с ней приходят размытые поля, подписи меняют
+   длину, дорожка дышит. Всё на transform и opacity, ничего не пересчитывает
+   layout. Анимации стоят на паузе, пока блок не показался на экране. */
+.shorts__art .an{animation-play-state:paused}
+.shorts__art.in .an{animation-play-state:running}
+
+.art-crop{animation:artCropTravel 9s cubic-bezier(.45,0,.35,1) infinite alternate}
+@keyframes artCropTravel{
+  0%{transform:translateX(-30px)}
+  55%{transform:translateX(18px)}
+  100%{transform:translateX(30px)}
+}
+/* Бегущий пунктир — язык выделения: рамка читается как активный инструмент. */
+.art-cropline{animation:artDash 2.4s linear infinite}
+@keyframes artDash{to{stroke-dashoffset:-32}}
+
+.art-figure{animation:artSway 6.5s ease-in-out infinite alternate}
+@keyframes artSway{
+  0%{transform:translate(-9px,2px)}
+  100%{transform:translate(11px,-4px)}
+}
+
+/* Поля появляются не сразу и не навсегда: кадр то «как есть», то с блюром. */
+.art-blur{opacity:0; animation:artBlurIn 11s ease-in-out infinite}
+@keyframes artBlurIn{
+  0%,14%{opacity:0}
+  30%,62%{opacity:.66}
+  78%,100%{opacity:0}
+}
+
+.art-cap{transform-box:fill-box; transform-origin:center}
+.art-cap--a{animation:artCapA 5.5s ease-in-out infinite}
+@keyframes artCapA{
+  0%,38%{transform:scaleX(1)}
+  48%,86%{transform:scaleX(.68)}
+  96%,100%{transform:scaleX(1)}
+}
+.art-cap--b{animation:artCapB 5.5s ease-in-out infinite}
+@keyframes artCapB{
+  0%,38%{transform:scaleX(1)}
+  48%,86%{transform:scaleX(1.22)}
+  96%,100%{transform:scaleX(1)}
+}
+
+.art-lamp{transform-box:fill-box; transform-origin:center;
+          animation:artLamp 4.5s ease-in-out infinite alternate}
+@keyframes artLamp{from{transform:scale(1); opacity:.9} to{transform:scale(1.08); opacity:1}}
+
+/* Дорожка дышит только на выбранном отрезке — там, где есть речь. */
+.shorts__art.in .wf-acid{transform-box:fill-box; transform-origin:center;
+                         animation:artWave 1.3s ease-in-out infinite alternate}
+.shorts__art.in .wf-acid:nth-child(3n){animation-delay:-.45s}
+.shorts__art.in .wf-acid:nth-child(3n+1){animation-delay:-.9s}
+@keyframes artWave{from{transform:scaleY(.72)} to{transform:scaleY(1.18)}}
+
+/* Без движения иллюстрация должна быть не случайной фазой, а собранным кадром:
+   рамка по центру, затемнение включено — сюжет читается и в статике. */
+@media (prefers-reduced-motion:reduce){
+  .shorts__art .art-crop{transform:none}
+  .shorts__art .art-figure{transform:translate(2px,0)}
+  .shorts__art .art-blur{opacity:.6}
+}
+.outlist{list-style:none; margin:var(--s6) 0 0; padding:0; border-top:1px solid var(--border)}
+.outlist li{
+  display:grid; grid-template-columns:auto 1fr; gap:var(--s4);
+  padding:var(--s4) 0; border-bottom:1px solid var(--border);
+}
+.outlist b{font-weight:700; display:block; margin-bottom:2px}
+.outlist p{font-size:.92rem; color:var(--text-muted)}
+.outlist__dot{width:10px; height:10px; margin-top:9px; background:var(--output)}
+.outlist li:nth-child(2) .outlist__dot{background:var(--accent)}
+.outlist li:nth-child(3) .outlist__dot{background:var(--data)}
+.outnote{
+  margin-top:var(--s5); display:flex; gap:var(--s3); align-items:flex-start;
+  font-size:.9rem; color:var(--text-muted);
+}
+
+/* ============================================================
+   TOOL / PANELS
+   ============================================================ */
+.panel{
+  border:1px solid var(--card-border); background:var(--card-bg);
+  padding:clamp(20px,3vw,32px); margin-bottom:var(--s5);
+}
+.panel__head{display:flex; align-items:center; justify-content:space-between; gap:var(--s4);
+             margin-bottom:var(--s5); flex-wrap:wrap}
+.panel__title{font-family:var(--font-ui); font-weight:700; font-size:1.05rem; letter-spacing:-.01em}
+
+label{display:block; font-size:.8rem; color:var(--text-muted); margin-bottom:6px; font-weight:600;
+      letter-spacing:.01em}
+input[type=url],input[type=number],select{
+  width:100%; padding:13px 14px; background:var(--field-bg); color:var(--text);
+  border:1px solid var(--field-border); border-radius:2px;
+  font-family:var(--font-ui); font-size:1rem;
+  transition:border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+input[type=url]{font-family:var(--font-mono); font-size:.95rem}
+input::placeholder{color:var(--text-dim)}
+input[type=url]:hover,input[type=number]:hover,select:hover{border-color:var(--border-strong)}
+input[type=url]:focus,input[type=number]:focus,select:focus{outline:none; border-color:var(--accent); background:var(--ink-900);
+  box-shadow:0 0 0 3px rgba(216,255,62,.22)}
+input[type=url]:focus-visible,input[type=number]:focus-visible,select:focus-visible{outline:none}
+select{appearance:none; cursor:pointer}
+select option{background:var(--ink-850); color:var(--text)}
+.hint{font-size:.78rem; color:var(--text-dim); margin-top:6px}
+
+.params{display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:var(--s4); margin-top:var(--s5)}
+.checks{display:flex; flex-wrap:wrap; gap:var(--s4); margin-top:var(--s5)}
+.checks label{
+  display:flex; align-items:center; gap:10px; margin:0; cursor:pointer;
+  font-size:.92rem; color:var(--text); font-weight:500;
+  padding:10px 14px; border:1px solid var(--border); border-radius:2px;
+  min-height:44px; transition:border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+.checks label:hover{border-color:var(--border-strong); background:var(--surface-alt)}
+.checks input[type=checkbox]{
+  width:18px; height:18px; accent-color:var(--acid); cursor:pointer; flex:none; margin:0;
+}
+/* Панель параметров высокая, и «Запустить» уезжала на полтора экрана вниз от
+   поля ссылки. Кнопка липнет к низу экрана, пока форма видна, чтобы её не
+   приходилось искать прокруткой. */
+.run-actions{
+  display:flex; align-items:center; gap:var(--s4); flex-wrap:wrap;
+  position:sticky; bottom:0; z-index:20;
+  margin:var(--s6) calc(-1 * clamp(20px,3vw,32px)) calc(-1 * clamp(20px,3vw,32px));
+  padding:var(--s4) clamp(20px,3vw,32px);
+  background:var(--surface); border-top:1px solid var(--border);
+}
+
+/* status */
+.stage-row{display:flex; justify-content:space-between; align-items:baseline; gap:var(--s4)}
+.stage-name{font-family:var(--font-display); font-weight:600; font-size:1.15rem; letter-spacing:-.02em;
+            display:flex; align-items:center; gap:10px; min-width:0}
+.stage-meta{display:flex; align-items:baseline; gap:var(--s3); flex:none}
+/* Табличные цифры: без них строка дёргается на каждой смене секунды. */
+.stage-time{font-family:var(--font-mono); color:var(--text-muted); font-size:.95rem;
+            font-variant-numeric:tabular-nums}
+.stage-pct{font-family:var(--font-mono); color:var(--accent); font-size:1rem; flex:none}
+.bar{height:8px; background:var(--ink-600); overflow:hidden; margin:var(--s3) 0 var(--s5)}
+.bar>div{height:100%; width:0%; background:var(--accent); transition:width .45s var(--ease)}
+
+/* Сбой: полоса заливается сигнальным цветом целиком, рядом рисованный крест.
+   Раньше об обрыве говорил только баннер наверху страницы, а сам статус
+   продолжал показывать последний процент — то есть выглядел как работающий. */
+.stage-x{display:none; flex:none}
+.stage-detail{margin:calc(-1 * var(--s3)) 0 var(--s5); font-size:.9rem; line-height:1.5;
+              color:#ffc9bd; max-width:70ch}
+.is-failed .stage-x{display:block}
+.is-failed .stage-name{color:var(--signal)}
+.is-failed .stage-pct{color:var(--signal)}
+.is-failed .stage-time{color:var(--signal)}
+.is-failed .bar > div{width:100% !important; background:var(--signal);
+                      transition:width .3s var(--ease), background .3s var(--ease)}
+.is-failed .steps li.active{background:var(--signal); border-color:var(--signal);
+                            color:var(--paper-100)}
+.steps{display:flex; gap:var(--s2); flex-wrap:wrap; margin:0; padding:0; list-style:none}
+.steps li{
+  font-family:var(--font-mono); font-size:.74rem; letter-spacing:.06em; text-transform:uppercase;
+  padding:6px 12px; border:1px solid var(--border); color:var(--text-dim); background:var(--ink-850);
+  transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+.steps li.active{color:var(--on-accent); background:var(--accent); border-color:var(--accent)}
+.steps li.done{color:var(--ok); border-color:rgba(93,242,179,.4)}
+.stats{display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:1px;
+       background:var(--border); margin-top:var(--s5); border:1px solid var(--border)}
+.stat{background:var(--ink-850); padding:var(--s4)}
+.stat .k{font-family:var(--font-mono); font-size:.7rem; letter-spacing:.12em; text-transform:uppercase;
+         color:var(--text-dim); margin-bottom:6px}
+.stat .v{font-family:var(--font-display); font-weight:600; font-size:1.25rem; letter-spacing:-.02em}
+
+details{margin-top:var(--s5); border-top:1px solid var(--border); padding-top:var(--s4)}
+summary{cursor:pointer; font-family:var(--font-mono); font-size:.78rem; letter-spacing:.1em;
+        text-transform:uppercase; color:var(--text-muted)}
+summary:hover{color:var(--text)}
+pre#log{
+  background:var(--ink-900); color:var(--acid-deep); border:1px solid var(--border);
+  padding:var(--s4); max-height:280px; overflow-y:auto; white-space:pre-wrap;
+  font-family:var(--font-mono); font-size:.76rem; line-height:1.5; margin-top:var(--s4);
+}
+
+/* ============================================================
+   MOMENTS TABLE — Наглядная витрина пиков с шкалой хайпа
+   ============================================================ */
+.panel__head--moments {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s3);
+  margin-bottom: var(--s3);
+}
+.panel__head-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.panel__subtitle {
+  font-family: var(--font-ui);
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+/* --- Интерактивный чип с тултипом пояснения Z-score --- */
+.chip--hype-help {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  font-family: var(--font-ui);
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--paper-300);
+  background: var(--ink-850);
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  cursor: pointer;
+  user-select: none;
+  transition: all var(--dur) var(--ease);
+}
+.chip--hype-help:hover,
+.chip--hype-help:focus-visible,
+.chip--hype-help:focus-within {
+  color: var(--acid);
+  border-color: var(--acid-deep);
+  background: var(--ink-800);
+  box-shadow: 0 0 16px rgba(216, 255, 62, 0.15);
+}
+.chip__icon {
+  flex-shrink: 0;
+  color: var(--acid);
+}
+.chip__popover {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  width: min(340px, 86vw);
+  padding: 14px 16px;
+  background: var(--ink-700);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.7), 0 0 20px rgba(216, 255, 62, 0.1);
+  z-index: 60;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-6px);
+  transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease), visibility var(--dur);
+}
+.chip--hype-help:hover .chip__popover,
+.chip--hype-help:focus-visible .chip__popover,
+.chip--hype-help:focus-within .chip__popover {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+.chip__popover-title {
+  font-family: var(--font-display);
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--acid);
+  margin-bottom: 6px;
+  letter-spacing: -0.01em;
+}
+.chip__popover-body {
+  font-family: var(--font-ui);
+  font-size: 0.76rem;
+  line-height: 1.5;
+  color: var(--paper-300);
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+/* --- Стили таблицы моментов --- */
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 0.94rem; min-width: 460px; }
+th, td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+th { font-family: var(--font-mono); font-size: 0.7rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-dim); font-weight: 500; }
+tbody tr { transition: background var(--dur) var(--ease); }
+tbody tr:hover { background: var(--surface-alt); }
+
+.moments-table-wrap {
+  border: 1px solid var(--border);
+  background: var(--ink-850);
+  border-radius: 8px;
+}
+.moments-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+  min-width: 580px;
+}
+.moments-table th {
+  background: var(--ink-800);
+  text-align: left;
+  padding: 12px 16px;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  font-weight: 600;
+  border-bottom: 1px solid var(--border);
+}
+.moments-table th.th-rank { width: 64px; text-align: center; }
+.moments-table th.th-time { width: 150px; }
+.moments-table th.th-hype { min-width: 270px; }
+.moments-table th.th-span { width: 130px; text-align: right; }
+
+.moments-table td {
+  padding: 14px 16px;
+  border-bottom: 1px solid rgba(244, 241, 234, 0.07);
+  vertical-align: middle;
+}
+.moments-table tbody tr {
+  transition: background var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.moments-table tbody tr:hover {
+  background: rgba(244, 241, 234, 0.04);
+  box-shadow: inset 3px 0 0 var(--acid);
+}
+.moments-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* Колонка 1: Ранг момента */
+.moment-rank-cell {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+.moment-rank {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-family: var(--font-display);
+  font-size: 0.85rem;
+  font-weight: 700;
+  background: var(--ink-700);
+  color: var(--paper-500);
+  border: 1px solid var(--border);
+}
+.moment-rank--top {
+  background: rgba(216, 255, 62, 0.15);
+  color: var(--acid);
+  border-color: rgba(216, 255, 62, 0.45);
+  box-shadow: 0 0 12px rgba(216, 255, 62, 0.25);
+}
+.rank-star {
+  font-size: 0.72rem;
+  color: var(--acid);
+  line-height: 1;
+}
+.moment-rank--second {
+  background: rgba(255, 77, 46, 0.12);
+  color: #ff856c;
+  border-color: rgba(255, 77, 46, 0.35);
+}
+.moment-rank--third {
+  background: rgba(61, 169, 252, 0.12);
+  color: #6fc2ff;
+  border-color: rgba(61, 169, 252, 0.35);
+}
+
+/* Колонка 2: Таймкод и глава */
+.moment-time-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.moment-time-val {
+  font-family: var(--font-mono);
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--paper-100);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  letter-spacing: -0.01em;
+}
+.moment-time-icon {
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+.moment-chapter {
+  font-family: var(--font-ui);
+  font-size: 0.74rem;
+  color: var(--paper-500);
+  max-width: 200px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Колонка 3: Интенсивность реакции (Шкала хайпа) */
+.moment-hype-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 340px;
+}
+.moment-hype-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.hype-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  font-family: var(--font-ui);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+.hype-badge--extreme {
+  background: rgba(255, 77, 46, 0.2);
+  color: #ff7e65;
+  border: 1px solid rgba(255, 77, 46, 0.45);
+}
+.hype-badge--high {
+  background: rgba(216, 255, 62, 0.15);
+  color: var(--acid);
+  border: 1px solid rgba(216, 255, 62, 0.4);
+}
+.hype-badge--medium {
+  background: rgba(61, 169, 252, 0.15);
+  color: #76c5ff;
+  border: 1px solid rgba(61, 169, 252, 0.35);
+}
+.hype-badge--noticeable {
+  background: rgba(93, 242, 179, 0.12);
+  color: var(--mint);
+  border: 1px solid rgba(93, 242, 179, 0.3);
+}
+.hype-badge--seq {
+  background: rgba(244, 241, 234, 0.08);
+  color: var(--paper-300);
+  border: 1px solid var(--border);
+}
+
+.hype-multiplier {
+  font-family: var(--font-ui);
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--paper-100);
+  white-space: nowrap;
+}
+
+.hype-meter-track {
+  width: 100%;
+  height: 6px;
+  background: rgba(244, 241, 234, 0.08);
+  border-radius: 99px;
+  overflow: hidden;
+  position: relative;
+}
+.hype-meter-fill {
+  height: 100%;
+  border-radius: 99px;
+  transition: width 0.35s var(--ease);
+}
+.hype-meter-fill--extreme {
+  background: linear-gradient(90deg, #ff8a3d, #ff4d2e);
+  box-shadow: 0 0 10px rgba(255, 77, 46, 0.6);
+}
+.hype-meter-fill--high {
+  background: linear-gradient(90deg, #a9c92f, #d8ff3e);
+  box-shadow: 0 0 10px rgba(216, 255, 62, 0.45);
+}
+.hype-meter-fill--medium {
+  background: linear-gradient(90deg, #2b7bc4, #3da9fc);
+  box-shadow: 0 0 10px rgba(61, 169, 252, 0.4);
+}
+.hype-meter-fill--noticeable {
+  background: linear-gradient(90deg, #389e75, #5df2b3);
+}
+.hype-meter-fill--seq {
+  background: rgba(244, 241, 234, 0.3);
+}
+
+.hype-info-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.71rem;
+}
+.hype-stat-desc {
+  color: var(--text-dim);
+}
+.hype-stat-z {
+  font-family: var(--font-mono);
+  color: var(--paper-500);
+}
+.hype-stat-z b {
+  color: var(--paper-300);
+  font-weight: 600;
+}
+
+/* Колонка 4: Длительность клипа */
+.moment-span-cell {
+  display: flex;
+  justify-content: flex-end;
+}
+.moment-span-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 4px;
+  background: var(--ink-700);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--paper-300);
+  white-space: nowrap;
+}
+.moment-span-icon {
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+
+/* ============================================================
+   RESULTS — готовые клипы
+   Главный вопрос этого блока: какой формат человек получил. Раньше
+   горизонтальный и вертикальный файлы шли двумя плеерами в одной карточке,
+   одинаково крупно, и ответа не было ни у одного из них. Теперь плеер ровно
+   один — тот формат, который заказали; второй остаётся файлом в подвале.
+   ============================================================ */
+
+/* --- вердикт прогона: формат назван один раз, до всех карточек --- */
+.verdict{display:flex; gap:var(--s2); flex-wrap:wrap; align-items:center}
+.verdict .chip{color:var(--text)}
+.verdict .chip--key{border-color:var(--acid-deep); color:var(--acid)}
+.verdict .chip--warn{border-color:var(--signal); color:#ffc3b6}
+
+/* --- сетка: герой на всю ширину, остальные плиткой --- */
+.clips{display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr));
+       gap:var(--s5); align-items:start}
+.clip--hero{grid-column:1/-1}
+
+.clip{
+  position:relative; background:var(--clip-bg); border:1px solid var(--clip-border);
+  transition:border-color var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+.clip:hover{border-color:var(--clip-border-hi); transform:translateY(-3px)}
+.clip:focus-within{border-color:var(--acid-deep)}
+@media (prefers-reduced-motion:reduce){.clip:hover{transform:none}}
+
+/* Герой — первый по силе всплеска, а не первый по времени: клипы приходят
+   отсортированными по ранжированию. Плеер слева, разбор справа. */
+.clip--hero .clip__body{display:grid; grid-template-columns:auto 1fr; gap:var(--s5);
+                        align-items:start; padding:var(--s5)}
+.clip__body{padding:var(--s4)}
+
+/* Пропорции заданы заранее, чтобы сетка не прыгала, пока грузится метаданные. */
+.clip__player{display:block; background:#000; width:100%; border:1px solid var(--border)}
+/* Вертикаль задаётся высотой: если вести её от ширины колонки, плеер
+   вырастает выше экрана и панель перестаёт читаться как список. */
+.clip__player--v{aspect-ratio:9/16; height:var(--clip-grid-v); width:auto;
+                 max-width:100%; margin-inline:auto}
+.clip__player--h{aspect-ratio:16/9}
+.clip--hero .clip__player--v{height:var(--clip-hero-v)}
+.clip--hero .clip__player--h{width:min(560px,60vw)}
+
+/* Пропорции самого файла карточка не подписывает: их видно по форме плеера,
+   а повторённые на каждой карточке «9:16» превращались в шум. Формат назван
+   один раз, в вердикте над сеткой. Исключение — когда просили 9:16, а вышел
+   только 16:9: это уже не свойство файла, а новость, и она сказана словами. */
+.clip__warn{color:#ffc3b6}
+
+/* --- место в рейтинге: главный признак карточки --- */
+/* Клипы приходят отсортированными по силе реакции чата, то есть номер здесь
+   не порядковый, а содержательный: он говорит, какой момент сильнее. Поэтому
+   медальон и стоит первым, на месте, где раньше висела метка формата. */
+.clip__rank{
+  position:absolute; top:-16px; left:var(--s4); z-index:1;
+  width:44px; height:44px; display:grid; place-items:center;
+  font-family:var(--font-display); font-size:1.15rem; font-weight:600; color:var(--text);
+  background:var(--ink-900) var(--circle) center/44px 44px no-repeat;
+  transform:rotate(-5deg);
+}
+.clip--hero .clip__rank{
+  width:66px; height:66px; font-size:1.8rem; color:var(--acid); top:-24px;
+  background:var(--ink-900) var(--circle-on) center/66px 66px no-repeat;
+}
+/* Что означает первое место, сказано ровно один раз — у героя. Без этого
+   номер читается как порядок файлов в папке, а не как ранг. */
+.clip__crown{
+  display:inline-flex; align-items:center; gap:8px; margin-bottom:var(--s2);
+  font-family:var(--font-mono); font-size:.72rem; letter-spacing:.12em;
+  text-transform:uppercase; color:var(--acid);
+}
+.clip__crown::before{content:''; width:22px; height:3px; background:var(--acid); flex:none}
+
+.clip__title{font-family:var(--font-ui); font-weight:700; font-size:.95rem; line-height:1.35;
+             margin:var(--s3) 0 var(--s2); word-break:break-word}
+.clip--hero .clip__title{font-family:var(--font-display); font-size:clamp(1.1rem,2.4vw,1.5rem);
+                         letter-spacing:-.02em; margin-top:0}
+
+.clip__facts{display:flex; gap:var(--s3); flex-wrap:wrap; align-items:center;
+             font-family:var(--font-mono); font-size:.78rem; color:var(--text-muted)}
+.clip__facts b{color:var(--text); font-weight:400}
+.clip--hero .clip__facts{font-size:.85rem}
+
+.clip__cta{margin-top:var(--s4); display:flex; gap:var(--s3); flex-wrap:wrap; align-items:center}
+
+/* --- второй уровень: детали прогона под раскрытием --- */
+.clip__more{
+  margin-top:var(--s3); background:none; border:0; padding:8px 0; cursor:pointer;
+  font-family:var(--font-mono); font-size:.74rem; letter-spacing:.08em; text-transform:uppercase;
+  color:var(--text-dim); display:inline-flex; align-items:center; gap:8px; min-height:44px;
+}
+.clip__more:hover{color:var(--acid)}
+.clip__more:focus-visible{outline:2px solid var(--focus); outline-offset:3px}
+.clip__more::after{content:'+'; font-size:1rem; line-height:1}
+.clip__more[aria-expanded=true]::after{content:'\2212'}
+.clip__details{
+  display:none; margin-top:var(--s2); padding-top:var(--s3); border-top:1px solid var(--border);
+  font-family:var(--font-mono); font-size:.76rem; color:var(--text-muted); line-height:1.7;
+}
+.clip__details.is-open{display:block}
+.clip__details dt{display:inline; color:var(--text-dim)}
+.clip__details dd{display:inline; margin:0 0 0 6px; color:var(--text)}
+.clip__details div + div{margin-top:2px}
+
+/* --- подвал: всё, что этот прогон положил на диск --- */
+.clip__files{
+  margin-top:var(--s4); padding-top:var(--s3); border-top:1px solid var(--border);
+  display:flex; gap:var(--s3); flex-wrap:wrap; align-items:center;
+  font-family:var(--font-mono); font-size:.76rem; color:var(--text-dim);
+}
+.clip__files a{color:var(--text-muted); text-decoration:none;
+               border-bottom:1px solid var(--border-strong); padding:10px 0;
+               transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease)}
+.clip__files a:hover{color:var(--acid); border-color:var(--acid)}
+.clip__files a:focus-visible{outline:2px solid var(--focus); outline-offset:3px}
+
+@media (max-width:720px){
+  .clip--hero .clip__body{grid-template-columns:1fr}
+  .clip--hero .clip__player--v{height:var(--clip-grid-v)}
+  .clip--hero .clip__player--h{width:100%}
+}
+
+#plotImg{width:100%; display:block; border:1px solid var(--border); background:var(--ink-850)}
+
+/* banner */
+.banner{
+  padding:14px 16px; margin:var(--s4) 0; font-size:.94rem; font-weight:600;
+  background:rgba(255,77,46,.12); border:1px solid var(--signal); color:#ffc3b6;
+}
+
+/* ============================================================
+   FOOTER
+   ============================================================ */
+.footer{border-top:1px solid var(--border); padding:var(--s7) 0 var(--s8); margin-top:var(--s8)}
+.footer__in{display:flex; justify-content:space-between; gap:var(--s5); flex-wrap:wrap; align-items:center}
+.footer p{font-size:.86rem; color:var(--text-dim)}
+.footer a{color:var(--text-muted); text-decoration:none; border-bottom:1px solid var(--border-strong)}
+.footer a:hover{color:var(--accent); border-color:var(--accent)}
+
+/* ============================================================
+   STUDIO — пульт параметров (полурисованный слой)
+   Рамки и подчёркивания рисуются SVG-путями с намеренно неровными
+   контрольными точками: карандашная линия вместо ещё одного бордера.
+   ============================================================ */
+.studio{display:grid; gap:var(--s6)}
+/* Пока платформа не выбрана, все параметры ниже неприменимы — половина из
+   них специфична Twitch, половина YouTube, а без выбора неясно, какую
+   показывать. Прячем всё, кроме самого выбора платформы, вместо того чтобы
+   показывать форму, часть контролов которой ничего не значит. */
+#studio.no-platform > *:not(:first-child):not(#platformGateHint){display:none}
+.platform-gate-hint{
+  display:none; font-family:var(--font-mono); font-size:.82rem; color:var(--text-muted);
+  margin:-8px 0 0;
+}
+#studio.no-platform .platform-gate-hint{display:block}
+.vh{position:absolute; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden;
+    clip-path:inset(50%); white-space:nowrap; border:0}
+
+/* --- ссылка + рисованная стрелка --- */
+.urlbox{position:relative}
+.urlbox input[type=url]{padding:17px 16px; font-size:1rem}
+.urlbox__cue{
+  position:absolute; right:6px; top:-14px; display:flex; align-items:flex-end; gap:6px;
+  pointer-events:none;
+}
+.urlbox__cue span{
+  font-family:var(--font-mono); font-size:.68rem; letter-spacing:.14em; text-transform:uppercase;
+  color:var(--punch); transform:rotate(-3deg); white-space:nowrap;
+}
+
+/* --- пресеты --- */
+.presets{display:flex; flex-wrap:wrap; gap:var(--s3)}
+/* stretch, а не round: при round средний кусок стороны повторяется десятки раз
+   и карандашная линия превращается в пилу с видимыми стыками. Растянутый кусок
+   даёт одну цельную линию, а углы остаются нарезанными по 22px и не зависят от
+   размера карточки. */
+.sketchy{border:3px solid transparent; border-image:var(--sketch) 22 / 22px / 0 stretch}
+.sketchy.is-on,
+.opt input:checked + .sketchy{border-image:var(--sketch-on) 22 / 22px / 0 stretch}
+
+.preset{
+  position:relative; display:flex; align-items:center; gap:12px; cursor:pointer;
+  min-height:60px; padding:10px 16px; color:var(--text); text-align:left;
+  background:transparent; font-family:var(--font-ui);
+  transition:transform var(--dur) var(--ease);
+}
+.preset:hover{transform:translateY(-3px) rotate(-.7deg)}
+.preset:active{transform:translateY(0)}
+
+.preset__ico{flex:none}
+.preset__name{display:block; font-weight:700; font-size:.94rem; line-height:1.2}
+.preset__meta{display:block; font-family:var(--font-mono); font-size:.68rem; letter-spacing:.06em;
+              color:var(--text-muted); margin-top:3px}
+.preset.is-on .preset__name{color:var(--acid)}
+
+/* --- карточки-группы --- */
+.studio__row{display:grid; grid-template-columns:1fr 1fr; gap:var(--s5); align-items:start}
+/* «Где искать» не имеет смысла на YouTube (это Twitch-параметры: задержка
+   чата и пропуски меряются от начала стрима), поэтому карточку прячем и
+   отдаём освободившееся место соседней. */
+#whatCard.is-full{grid-column:1 / -1}
+.gcard{
+  margin:0; min-width:0;
+  padding:var(--s5);
+  background:var(--ink-850);
+}
+.gcard__t{
+  font-family:var(--font-display); font-weight:600; font-size:.95rem; letter-spacing:-.02em;
+  display:inline-block; padding:0 8px 5px; margin:0 0 var(--s5);
+  background:var(--brush) left bottom/100% 9px no-repeat;
+}
+.gcard__row{display:flex; align-items:center; justify-content:space-between; gap:var(--s4);
+            flex-wrap:wrap; margin-bottom:var(--s5)}
+.gcard__row:last-child{margin-bottom:0}
+.gcard__label{font-size:.85rem; color:var(--text-muted); font-weight:600; margin:0}
+
+/* --- степперы --- */
+.stepper{display:flex; align-items:center; gap:6px}
+.stepper__btn{
+  width:44px; height:44px; flex:none; border:0; cursor:pointer; color:var(--text);
+  background:transparent var(--circle) center/38px 38px no-repeat;
+  font-family:var(--font-display); font-size:1.15rem; line-height:1; padding:0;
+  transition:color var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+.stepper__btn:hover{color:var(--acid); transform:scale(1.08)}
+.stepper__btn:active{transform:scale(.94)}
+.stepper input[type=number]{
+  width:84px; text-align:center; background:transparent; border:0; border-radius:0;
+  border-bottom:2px dashed var(--border-strong); padding:6px 2px;
+  font-family:var(--font-display); font-weight:600; font-size:1.35rem; letter-spacing:-.02em;
+}
+.stepper input[type=number]:hover{border-color:var(--accent)}
+.stepper input[type=number]:focus{border-bottom-color:var(--accent); background:transparent;
+                                  box-shadow:none; outline:none}
+.stepper input[type=number]:focus-visible{outline:2px solid var(--focus); outline-offset:4px}
+.stepper input[type=number]::-webkit-outer-spin-button,
+.stepper input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none; margin:0}
+.stepper input[type=number]{-moz-appearance:textfield}
+.stepper__unit{font-family:var(--font-mono); font-size:.72rem; color:var(--text-dim)}
+
+/* счётчик клипов рисуется полосками — сразу видно, сколько это */
+.tally{display:flex; align-items:flex-end; gap:5px; min-height:26px; margin-top:var(--s2)}
+.tally i{width:7px; height:22px; background:var(--acid); display:block; transform-origin:bottom}
+.tally i:nth-child(even){height:17px}
+.tally i.ghost{background:var(--ink-600)}
+.lenbar{height:9px; background:var(--ink-600); margin-top:var(--s2); position:relative}
+.lenbar b{position:absolute; inset:0 auto 0 0; background:var(--acid); width:25%;
+          transition:width var(--dur) var(--ease)}
+.metric{font-family:var(--font-mono); font-size:.72rem; color:var(--text-muted); margin-top:6px}
+.metric--sum{margin-top:var(--s5); padding-top:var(--s4); border-top:1px dashed var(--border);
+             color:var(--acid)}
+
+/* --- лента стрима --- */
+.strip{position:relative; display:flex; height:46px; margin-bottom:var(--s5);
+       background:var(--ink-900); border:1px dashed var(--border-strong)}
+.strip__cut{
+  background-image:repeating-linear-gradient(45deg, rgba(255,77,46,.38) 0 5px, transparent 5px 11px);
+  border-right:2px solid var(--signal); width:12%; transition:width var(--dur) var(--ease);
+}
+.strip__cut--end{border-right:0; border-left:2px solid var(--signal)}
+.strip__cut.is-zero{border-color:transparent}
+.strip__live{
+  flex:1; background-image:repeating-linear-gradient(90deg,
+    var(--acid) 0 3px, transparent 3px 10px);
+  background-size:100% 40%; background-position:center; background-repeat:repeat-x; opacity:.45;
+}
+.strip__tag{
+  position:absolute; bottom:-9px; font-family:var(--font-mono); font-size:.64rem;
+  letter-spacing:.08em; text-transform:uppercase; background:var(--ink-850); padding:0 6px;
+  color:var(--signal);
+}
+.strip__tag--a{left:8px} .strip__tag--b{right:8px}
+.strip__tag.is-zero{color:var(--text-dim)}
+
+/* --- слайдер задержки --- */
+.slider-wrap{position:relative; padding-top:26px}
+.slider-bubble{
+  position:absolute; top:0; transform:translateX(-50%);
+  font-family:var(--font-mono); font-size:.7rem; color:var(--on-accent);
+  background:var(--acid); padding:2px 7px; white-space:nowrap;
+  transition:left var(--dur) var(--ease);
+}
+.slider-bubble::after{content:''; position:absolute; left:50%; bottom:-4px; margin-left:-4px;
+  border-left:4px solid transparent; border-right:4px solid transparent; border-top:4px solid var(--acid)}
+input[type=range].slider{
+  -webkit-appearance:none; appearance:none; width:100%; background:transparent;
+  height:30px; margin:0; cursor:pointer;
+}
+input[type=range].slider::-webkit-slider-runnable-track{
+  height:6px; background:var(--ink-600);
+  background-image:repeating-linear-gradient(90deg, var(--border-strong) 0 1px, transparent 1px 16.6%);
+}
+input[type=range].slider::-moz-range-track{height:6px; background:var(--ink-600)}
+input[type=range].slider::-webkit-slider-thumb{
+  -webkit-appearance:none; width:26px; height:26px; margin-top:-10px; border-radius:50%;
+  background:var(--acid); border:3px solid var(--ink-900); cursor:grab;
+}
+input[type=range].slider::-moz-range-thumb{
+  width:26px; height:26px; border-radius:50%; background:var(--acid);
+  border:3px solid var(--ink-900); cursor:grab;
+}
+input[type=range].slider:focus{outline:none}
+input[type=range].slider:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(216,255,62,.3)}
+input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rgba(216,255,62,.3)}
+.scale{display:flex; justify-content:space-between; font-family:var(--font-mono);
+       font-size:.66rem; color:var(--text-dim); margin-top:2px}
+
+/* --- таймлайн режима «Подряд»: клик/драг ставит точку старта, сегменты
+   будущих клипов и heatmap встают на ленту без перезагрузки --- */
+.seqtl__player{position:relative; margin-bottom:12px}
+.seqtl__player-frame{
+  position:relative; width:100%; aspect-ratio:16/9; background:var(--ink-900);
+  border:1px dashed var(--border-strong); overflow:hidden;
+}
+.seqtl__player-frame iframe{position:absolute; inset:0; width:100%; height:100%; border:0; z-index:0}
+/* Живёт НАД iframe (не фоном родителя — фон родителя рисуется позади любого
+   дочернего элемента, в том числе позади самого iframe, так что его было бы
+   не видно, как только iframe вообще появляется в DOM, даже пустой и белый
+   изнутри — вот откуда было «мелькнуло и пропало»). Закрывает только сам
+   момент загрузки: как только плеер готов (onReady/любой onStateChange),
+   картинка прячется — дальше должен быть виден родной интерфейс YouTube
+   (обложка, контролы, тайтл), а не наша заглушка поверх него. */
+.seqtl__player-thumb{
+  position:absolute; inset:0; width:100%; height:100%; object-fit:cover;
+  z-index:1; opacity:0; pointer-events:none;
+  transition:opacity var(--dur) var(--ease);
+}
+.seqtl__player-thumb.is-visible{opacity:1}
+.seqtl__playerbtn{
+  position:absolute; bottom:8px; z-index:1;
+  min-height:0; padding:7px 14px; gap:6px; font-size:.78rem;
+  background:rgba(8,8,10,.72); backdrop-filter:blur(2px);
+  transition:opacity var(--dur) var(--ease), transform var(--dur) var(--ease),
+             background var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.seqtl__usebtn{right:8px}
+.seqtl{position:relative}
+.seqtl__track{
+  position:relative; height:64px; background:var(--ink-900);
+  border:1px dashed var(--border-strong); cursor:pointer; overflow:hidden;
+  touch-action:none;
+}
+.seqtl__track.is-empty{cursor:default}
+.seqtl__heat{position:absolute; inset:0; pointer-events:none}
+.seqtl__heat svg{display:block; width:100%; height:100%}
+.seqtl__segs{position:absolute; inset:0; pointer-events:none}
+.seqtl__seg{
+  position:absolute; top:0; bottom:0;
+  background:rgba(216,255,62,.16); border-left:2px solid var(--acid); border-right:1px solid rgba(216,255,62,.4);
+  display:flex; align-items:flex-start; justify-content:flex-start;
+}
+.seqtl__seg:nth-child(even){background:rgba(255,95,196,.14); border-left-color:var(--punch);
+                             border-right-color:rgba(255,95,196,.4)}
+.seqtl__seg i{
+  font-style:normal; font-family:var(--font-mono); font-size:.62rem; color:var(--ink-900);
+  background:var(--acid); padding:1px 4px; margin:3px; line-height:1.3; white-space:nowrap;
+}
+.seqtl__seg:nth-child(even) i{background:var(--punch)}
+/* Полоса — курсор воспроизведения: пока видео играет, идёт вместе с ним
+   (см. seqStartCursorPolling), а не только отмечает выбранную точку старта.
+   Голая линия терялась на глаз — добавлена метка-хэндл сверху (с кольцом,
+   которое постоянно пульсирует наружу — визуальный сигнал «это живое,
+   двигающееся», а не просто нарисованная линия) и флажок-хвост снизу
+   (аффорданс «за это можно тащить»). */
+.seqtl__marker{
+  position:absolute; top:0; bottom:0; left:0; width:2px; margin-left:-1px;
+  background:var(--text); cursor:grab; z-index:2; pointer-events:auto;
+  box-shadow:0 0 7px rgba(244,241,234,.65);
+  transition:background var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+  /* touch-action не наследуется от .seqtl__track — без своего none браузер
+     иногда сам распознавал начатый на маркере драг как жест прокрутки и
+     обрывал его через pointercancel через пару пикселей движения: то самое
+     "через минимальное расстояние отпускается", и именно нестабильно,
+     потому что это гонка с эвристикой распознавания жеста, а не баг с
+     детерминированным условием. */
+  touch-action:none;
+}
+/* Треугольники — внутри границ трека (у него overflow:hidden, снаружи всё
+   равно бы обрезалось), острием к линии с обоих концов, один и тот же
+   небольшой размер сверху и снизу. Верхний дублируется пульсом — постоянно
+   расходящаяся копия того же треугольника — основной сигнал «это живое»,
+   а не просто нарисованная линия. */
+.seqtl__marker::before{
+  content:''; position:absolute; top:0; left:50%; transform:translateX(-50%);
+  width:0; height:0; z-index:1;
+  border-left:6px solid transparent; border-right:6px solid transparent;
+  border-top:9px solid var(--text);
+  filter:drop-shadow(0 0 4px rgba(244,241,234,.7));
+  transition:border-top-color var(--dur) var(--ease);
+}
+.seqtl__marker::after{
+  content:''; position:absolute; bottom:0; left:50%; transform:translateX(-50%);
+  width:0; height:0;
+  border-left:6px solid transparent; border-right:6px solid transparent;
+  border-bottom:9px solid var(--text);
+  filter:drop-shadow(0 0 4px rgba(244,241,234,.6));
+  transition:border-bottom-color var(--dur) var(--ease);
+}
+.seqtl__marker-pulse{
+  position:absolute; top:0; left:50%; margin-left:-6px;
+  width:0; height:0; transform-origin:50% 0;
+  border-left:6px solid transparent; border-right:6px solid transparent;
+  border-top:9px solid var(--text);
+  animation:seqMarkerPing 1.8s cubic-bezier(0,0,.2,1) infinite;
+  transition:border-top-color var(--dur) var(--ease);
+}
+@keyframes seqMarkerPing{
+  0%{transform:scale(1); opacity:.55}
+  75%,100%{transform:scale(2.2); opacity:0}
+}
+.seqtl__track:hover .seqtl__marker, .seqtl__marker:focus-visible, .seqtl__marker.is-dragging{
+  background:var(--acid); box-shadow:0 0 8px rgba(216,255,62,.65);
+}
+.seqtl__track:hover .seqtl__marker::before, .seqtl__marker:focus-visible::before, .seqtl__marker.is-dragging::before,
+.seqtl__track:hover .seqtl__marker-pulse, .seqtl__marker:focus-visible .seqtl__marker-pulse, .seqtl__marker.is-dragging .seqtl__marker-pulse{
+  border-top-color:var(--acid);
+}
+.seqtl__track:hover .seqtl__marker::after, .seqtl__marker:focus-visible::after, .seqtl__marker.is-dragging::after{
+  border-bottom-color:var(--acid);
+}
+.seqtl__marker:active{cursor:grabbing}
+.seqtl__legend{position:relative; margin-top:4px; min-height:14px}
+.seqtl__ticks{
+  display:flex; justify-content:space-between; font-family:var(--font-mono);
+  font-size:.64rem; color:var(--text-dim);
+}
+/* Серая метка шкалы гаснет, пока под ней проходит зелёное время курсора —
+   см. seqUpdateTickCollisions. visibility, не display: метка держит своё
+   место в ряду, соседние не переезжают туда-сюда, пока курсор идёт мимо. */
+.seqtl__ticks span.is-covered{visibility:hidden}
+/* Тот же шрифт/размер, что у меток легенды, но кислотным акцентом и
+   свободным позиционированием — следует за курсором, а не за сеткой. */
+.seqtl__cursortime{
+  position:absolute; top:0; transform:translateX(-50%);
+  font-family:var(--font-mono); font-size:.64rem; font-weight:700; color:var(--acid);
+  white-space:nowrap; text-shadow:0 0 6px rgba(216,255,62,.5); pointer-events:none;
+}
+.seqtl__hint{
+  font-family:var(--font-mono); font-size:.7rem; color:var(--text-muted); margin-top:8px;
+  line-height:1.4;
+}
+.seqtl__hint.is-error{color:var(--flare)}
+.seqtl__detail{margin-top:10px}
+.seqtl__detail-label{
+  font-family:var(--font-mono); font-size:.64rem; color:var(--text-dim);
+  text-transform:uppercase; letter-spacing:.04em; margin:0 0 4px;
+}
+.seqtl__detailtrack{height:40px; cursor:default}
+.seqtl__detailtrack .seqtl__seg i{font-size:.6rem}
+.seqtl__foot{margin-top:12px; margin-bottom:0; flex-wrap:wrap}
+.seqtl__summary{
+  font-family:var(--font-mono); font-size:.78rem; color:var(--acid); flex:1 1 auto;
+}
+.seqtl__startin{display:flex; align-items:center; gap:8px; flex:none}
+.seqtl__startin label{font-size:.72rem; color:var(--text-muted); font-weight:600}
+.seqtl__timeinput{
+  width:96px; text-align:center; background:transparent; border:0; border-radius:0;
+  border-bottom:2px dashed var(--border-strong); padding:4px 2px;
+  font-family:var(--font-mono); font-weight:600; font-size:.92rem; letter-spacing:.02em;
+  color:var(--text);
+}
+.seqtl__timeinput:hover{border-color:var(--accent)}
+.seqtl__timeinput:focus{border-bottom-color:var(--accent); background:transparent;
+                         box-shadow:none; outline:none}
+.seqtl__timeinput:focus-visible{outline:2px solid var(--focus); outline-offset:4px}
+.seqtl__timeinput.is-invalid{border-bottom-color:var(--flare)}
+
+/* --- карточки выбора с мини-превью --- */
+.opts{display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:var(--s3)}
+.opt{display:block; cursor:pointer; position:relative}
+.opt__box{
+  display:block; padding:12px 12px 18px;
+  background:var(--ink-900);
+  transition:transform var(--dur) var(--ease);
+}
+.opt:hover .opt__box{transform:translateY(-3px) rotate(-.4deg)}
+
+.opt input:focus-visible + .opt__box{outline:2px solid var(--focus); outline-offset:3px}
+.opt__name{display:block; font-size:.86rem; font-weight:700; margin-top:10px}
+.opt input:checked + .opt__box .opt__name{color:var(--acid)}
+.opt__hint{display:block; font-size:.72rem; color:var(--text-muted); margin-top:2px; line-height:1.3}
+.opt__art{display:block; width:100%; height:auto}
+
+/* --- карточки качества: кикер-лейбл сверху + капсулы-характеристики снизу ---
+   Раньше бейдж (БЫСТРО/ОПТИМАЛЬНО/ИСХОДНИК) сидел закрашенным прямоугольником
+   рядом с числом — читался как чужеродная UI-кнопка поверх карточки. Кикер —
+   лёгкая надпись без заливки над названием, тот же приём, что в премиальных
+   тарифных карточках (ценник крупно, категория — мелкой меткой над ним). */
+.res-kicker{
+  display:inline-flex; align-items:center; gap:5px;
+  font-family:var(--font-mono); font-size:.66rem; font-weight:700;
+  letter-spacing:.08em; text-transform:uppercase;
+  margin-bottom:9px;
+}
+/* Hand-drawn SVG, not emoji: matches the rest of the page's own icon system
+   (hero art, preset icons) and sidesteps emoji rendering differently across
+   OS font stacks. fill/stroke=currentColor so the icon follows the label's
+   own colour automatically. */
+.res-kicker__ico{width:11px; height:11px; flex:none}
+.res-kicker--fast{color:var(--res-fast)}
+.res-kicker--rec{color:var(--res-rec)}
+.res-kicker--pro{color:var(--res-pro)}
+/* A soft glow marks the selected tier instead of boxing the label in a
+   chip — same trick the focus ring already uses, so "selected" reads as
+   native to the page rather than a bolted-on badge. */
+.opt input:checked + .opt__box .res-kicker{filter:drop-shadow(0 0 6px currentColor)}
+
+.res-pills{
+  display:flex; flex-wrap:wrap; gap:6px; margin-top:12px;
+}
+.res-pill{
+  display:inline-flex; align-items:center; gap:4px;
+  font-family:var(--font-mono); font-size:.66rem; font-weight:600;
+  padding:4px 9px 4px 7px; border-radius:99px;
+  background:var(--ink-800); color:var(--text-dim);
+  border:1px solid var(--border);
+  line-height:1.2; white-space:nowrap;
+  transition:border-color var(--dur) var(--ease), color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+.res-pill__ico{width:10px; height:10px; flex:none; opacity:.75}
+.res-pill--accent{
+  color:var(--acid); border-color:rgba(216,255,62,.3); background:rgba(216,255,62,.08);
+}
+.opt:hover .res-pill{
+  border-color:var(--border-strong); color:var(--text-muted);
+}
+.opt input:checked + .opt__box .res-pill{
+  border-color:rgba(216,255,62,.28); color:var(--text); background:rgba(216,255,62,.06);
+}
+.opt input:checked + .opt__box .res-pill--accent{
+  background:rgba(216,255,62,.16); color:var(--acid); border-color:rgba(216,255,62,.55);
+}
+
+/* --- Кнопки режима нарезки: яркий кислотный акцент --- */
+#modeContainer .opt .opt__box {
+  transition: transform var(--dur) var(--ease), border-color var(--dur) var(--ease), background var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+#modeContainer .opt:hover .opt__box {
+  border-color: rgba(216, 255, 62, 0.4);
+}
+#modeContainer .opt input:checked + .opt__box {
+  border-image: var(--sketch-on) 22 / 22px / 0 stretch;
+  background: rgba(216, 255, 62, 0.09);
+  box-shadow: 0 0 16px rgba(216, 255, 62, 0.16), inset 0 0 12px rgba(216, 255, 62, 0.05);
+}
+#modeContainer .opt input:checked + .opt__box .opt__name {
+  color: var(--acid);
+  text-shadow: 0 0 8px rgba(216, 255, 62, 0.45);
+}
+#modeContainer .opt input:checked + .opt__box .opt__name svg {
+  stroke: var(--acid);
+  filter: drop-shadow(0 0 6px rgba(216, 255, 62, 0.65));
+}
+#modeContainer .opt input:checked + .opt__box .opt__hint {
+  color: var(--paper-100);
+}
+/* ------------------------------------------------------------
+   Выноска под ступенями качества
+   ------------------------------------------------------------
+   Была строка с эмодзи — единственное место на странице, где
+   вместо своей плоской графики стоял системный значок: он
+   рисуется шрифтом ОС, у каждого свой, и рядом с нарисованными
+   молнией и ромбом на карточках читался как чужой.
+
+   Теперь это техническая выноска: вертикальная линия с двумя
+   засечками, как отметка на приборной шкале. Цветом ступени
+   горят только засечки, значок и число — сама линия и текст
+   остаются нейтральными. Это подпись к выбору, а не второй
+   акцент рядом с уже яркими карточками.
+
+   Сплошная линия = ступень выбрана, пунктир = наведение мышью:
+   состояние читается по форме, а не по одной лишь яркости.
+   ------------------------------------------------------------ */
+.resnote{
+  --tier:var(--res-pro);
+  position:relative; margin:12px 0 24px; padding:9px 0 9px 15px;
+  display:grid; grid-template-columns:auto auto 1fr; align-items:center;
+  gap:0 9px; min-height:52px;
+  border-left:1px solid var(--border);
+}
+.resnote[data-tier="fast"]{--tier:var(--res-fast)}
+.resnote[data-tier="rec"]{--tier:var(--res-rec)}
+.resnote[data-tier="pro"]{--tier:var(--res-pro)}
+/* засечки шкалы: две короткие риски на концах линии */
+.resnote::before,.resnote::after{
+  content:''; position:absolute; left:-1px; width:8px; height:1px;
+  background:var(--tier); transition:background var(--dur) var(--ease);
+}
+.resnote::before{top:0}
+.resnote::after{bottom:0}
+.resnote.is-preview{border-left-style:dashed}
+/* Пока ступень не выбрана и мышь не над карточками, выноске нечего
+   сообщать: подсказка про 1080p при входе на страницу выглядит как
+   уже сделанный выбор, которого не было.
+
+   Гасим видимостью, а не display:none — место под выноску остаётся
+   занятым. Иначе первое же наведение на карточку сдвигало бы вниз
+   всё, что под ней, ровно в тот момент, когда человек целится
+   мышью. */
+.resnote.is-idle{visibility:hidden; opacity:0}
+.resnote{transition:opacity var(--dur) var(--ease)}
+@media (prefers-reduced-motion:reduce){.resnote{transition:none}}
+
+.resnote__ico{width:12px; height:12px; color:var(--tier); flex:none; display:block}
+/* показываем значок только выбранной ступени: все три лежат в
+   разметке, чтобы не собирать svg строками в JS */
+.resnote__ico{display:none}
+.resnote[data-tier="fast"] .resnote__ico--fast,
+.resnote[data-tier="rec"] .resnote__ico--rec,
+.resnote[data-tier="pro"] .resnote__ico--pro{display:block}
+.resnote__n{
+  font-family:var(--font-display); font-weight:600; font-size:.98rem;
+  letter-spacing:-.02em; line-height:1; color:var(--tier);
+}
+.resnote__k{
+  font-family:var(--font-mono); font-size:.62rem; letter-spacing:.17em;
+  text-transform:uppercase; color:var(--text-dim); white-space:nowrap;
+}
+.resnote__d{
+  grid-column:1/-1; margin-top:6px; max-width:64ch;
+  font-family:var(--font-mono); font-size:.72rem; line-height:1.55;
+  color:var(--text-muted); transition:color var(--dur) var(--ease);
+}
+.resnote.is-preview .resnote__d{color:var(--text)}
+@media (max-width:520px){
+  .resnote{grid-template-columns:auto 1fr}
+  .resnote__k{grid-column:1/-1; margin-top:3px}
+}
+
+/* превью субтитров рисуем настоящим текстом — так видно, что получится */
+.subprev{
+  height:74px; background:var(--ink-700); display:flex; align-items:flex-end;
+  justify-content:center; padding:8px 6px; overflow:hidden; position:relative;
+}
+.subprev i{position:absolute; left:10px; top:10px; width:26px; height:26px; border-radius:50%;
+           background:var(--ink-500); font-style:normal}
+/* Превью повторяет механику .ass, а не просто показывает картинку: слова
+   идут окном по MaxWords из subtitles.py (3 у классического и неона, 1 у
+   крупного), активное слово красится HighlightColour и подрастает на
+   HighlightScale. Иначе карточка обещает одно, а клип отдаёт другое. */
+.subprev__line{display:flex; flex-wrap:wrap; gap:.28em; justify-content:center;
+               font-weight:800; font-size:.78rem; line-height:1.15; font-family:var(--font-ui)}
+.subprev__w{display:inline-block; transform-origin:center bottom;
+            transition:color 160ms var(--ease), transform 160ms var(--ease),
+                       text-shadow 160ms var(--ease)}
+.subprev__line.is-fresh{animation:subline 260ms var(--ease)}
+.subprev__line.is-idle{opacity:.4; transition:opacity 320ms var(--ease)}
+@keyframes subline{from{opacity:0; transform:translateY(6px)} to{opacity:1; transform:none}}
+.subprev--classic .subprev__line{color:#fff; text-shadow:0 1px 0 #000}
+.subprev--classic .is-hot{color:#ffd93d; transform:scale(1.06)}
+.subprev--pop{align-items:center}
+.subprev--pop .subprev__line{font-size:1.15rem; text-transform:uppercase; letter-spacing:-.02em;
+                             color:var(--acid); -webkit-text-stroke:2px #000; paint-order:stroke fill}
+.subprev--pop .is-hot{transform:scale(1.12)}
+/* Неон повторяет три слоя, которыми его собирает .ass: размытая тёмная
+   подложка под всей строкой (она держит белый белым, а не серым, и заменяет
+   обводку), затем ореол акцентного цвета с затуханием, затем чёткая буква.
+   Радиусы в em — карточка маленькая, а в кадре шрифт 100pt: в пикселях
+   свечение здесь выглядело бы кляксой. */
+.subprev--neon .subprev__line{color:#fff; text-shadow:0 0 .16em rgba(0,0,0,.55)}
+.subprev--neon .is-hot{
+  color:var(--acid); transform:scale(1.06);
+  text-shadow:0 0 .09em rgba(216,255,62,.95), 0 0 .28em rgba(216,255,62,.75),
+              0 0 .65em rgba(216,255,62,.4);
+}
+/* Переключатель вшивания живёт над стилями и не гаснет вместе с ними: он и
+   есть то, чем гашение включается. */
+.subs-lead{margin-top:var(--s6)}
+.substyles{margin-top:var(--s5); transition:opacity var(--dur) var(--ease)}
+.substyles.is-off{opacity:.58}
+.subs-warn{
+  margin-top:var(--s4); padding:10px 14px; font-size:.85rem; line-height:1.45;
+  color:#ffc9bd; background:rgba(255,77,46,.1); border-left:3px solid var(--signal);
+}
+.subs-warn code{font-family:var(--font-mono); font-size:.8rem; color:var(--acid)}
+.tgl input:disabled + .tgl__sw{opacity:.4}
+.tgl:has(input:disabled){cursor:not-allowed; color:var(--text-muted)}
+.opt input:disabled + .sketchy{opacity:.5; cursor:not-allowed}
+
+/* --- тумблеры --- */
+.tgl{display:flex; align-items:center; gap:12px; cursor:pointer; min-height:44px;
+     font-size:.92rem; font-weight:600; color:var(--text); margin:0}
+.tgl__sw{position:relative; width:52px; height:28px; flex:none; border-radius:99px;
+         background:var(--ink-600); transition:background var(--dur) var(--ease)}
+.tgl__sw::after{content:''; position:absolute; top:3px; left:3px; width:22px; height:22px;
+  border-radius:50%; background:var(--paper-300);
+  transition:transform var(--dur) var(--ease), background var(--dur) var(--ease)}
+.tgl input:checked + .tgl__sw{background:var(--acid)}
+.tgl input:checked + .tgl__sw::after{transform:translateX(24px); background:var(--ink-900)}
+.tgl input:focus-visible + .tgl__sw{outline:2px solid var(--focus); outline-offset:3px}
+.tgl__txt small{display:block; font-weight:400; font-size:.76rem; color:var(--text-muted)}
+/* «Динамическая обрезка» — единственный «умный» тумблер в этом блоке,
+   поэтому у него своя карточка вместо голой строки: та же скетч-рамка и
+   акидное свечение, что у выбранных карточек качества/формата выше, плюс
+   искра — тот же мотив, что уже отмечает «умные» режимы (см. «Умный 9:16»),
+   так что визуальный язык «это решение сделано за тебя» узнаётся сразу. */
+.seqtl__dyntgl{
+  margin-top:12px; padding:12px 14px; background:transparent;
+  transition:background var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.seqtl__dyntgl.is-on{
+  background:rgba(216,255,62,.07);
+  box-shadow:0 0 18px rgba(216,255,62,.16), inset 0 0 14px rgba(216,255,62,.05);
+}
+.seqtl__dyntgl .tgl__sw{
+  order:1; margin-left:auto;
+  transition:background var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.seqtl__dyntgl.is-on .tgl__sw{box-shadow:0 0 12px rgba(216,255,62,.55)}
+.seqtl__dyntgl-ico{
+  flex:none; display:flex; align-items:center; justify-content:center;
+  width:22px; height:22px; order:-1; margin-right:-2px;
+}
+.seqtl__dyntgl-ico svg{
+  width:100%; height:100%; filter:drop-shadow(0 0 3px rgba(255,95,196,.5));
+  opacity:.55; transform:scale(.85) rotate(-12deg);
+  transition:opacity var(--dur) var(--ease), transform var(--dur) var(--ease), filter var(--dur) var(--ease);
+}
+.seqtl__dyntgl.is-on .seqtl__dyntgl-ico svg{
+  opacity:1; transform:scale(1) rotate(0deg);
+  filter:drop-shadow(0 0 7px rgba(255,95,196,.85));
+}
+
+@media (max-width:860px){
+  .studio__row{grid-template-columns:1fr}
+  .urlbox__cue{display:none}
+}
+
+/* ============================================================
+   MOTION
+   ============================================================ */
+.reveal{opacity:0; transform:translateY(14px)}
+.reveal.in{opacity:1; transform:none; transition:opacity .5s var(--ease), transform .5s var(--ease)}
+
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  *,*::before,*::after{animation-duration:.001ms !important; animation-iteration-count:1 !important;
+                       transition-duration:.001ms !important}
+  .ticker__row{animation:none}
+  .reveal{opacity:1; transform:none}
+}
+
+/* ============================================================
+   RESPONSIVE
+   ============================================================ */
+@media (max-width:1024px){
+  .steps-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .facts{grid-template-columns:1fr; gap:var(--s4)}
+}
+@media (max-width:860px){
+  .shorts__grid{grid-template-columns:1fr}
+  .section__head{grid-template-columns:1fr; gap:var(--s3)}
+  .section__num{font-size:2.4rem}
+}
+@media (max-width:640px){
+  .topnav{display:none}
+  .steps-grid{grid-template-columns:1fr}
+  .lever{max-width:none}
+  .lever__key{padding:13px 14px 14px}
+  .lever__name{font-size:.94rem}
+  .stage__steps{gap:var(--s2) var(--s4)}
+  .hero__facts{grid-template-columns:1fr; gap:var(--s3)}
+  .fact{display:flex; align-items:baseline; gap:12px}
+  .fact__t{margin-top:0}
+  .btn{width:100%}
+  .run-actions .btn{width:auto}
+}
+
+  .wf-acid{fill:#d8ff3e}
+  .wf-dim{fill:#3c3c47}
+  .lore-line{display:flex;align-items:center;justify-content:space-between;gap:16px;
+             margin-top:20px;padding-top:16px;border-top:1px solid var(--border)}
+  @media(max-width:760px){.lore-line{align-items:flex-start;flex-direction:column}}

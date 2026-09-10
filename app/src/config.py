@@ -50,9 +50,14 @@ CACHE_DIR = os.path.abspath(
 
 def _resolve_tool(name):
     """Locate an external tool both in local Windows dev (bundled .exe in
-    bin/) and in a Linux container (installed on PATH via apt/pip)."""
+    bin/) and in a Linux container (installed on PATH via apt/pip).
+
+    The bundled .exe is only a candidate on Windows. The container mounts
+    parts of the host checkout, and a bin/ffmpeg.exe that happens to be
+    visible there would otherwise be picked over the real Linux ffmpeg and
+    fail on the first call with "Exec format error"."""
     bundled = os.path.join(BIN_DIR, f"{name}.exe")
-    if os.path.exists(bundled):
+    if os.name == "nt" and os.path.exists(bundled):
         return bundled
     # A venv-installed yt-dlp lives beside the active Python executable. A
     # launcher that calls `.venv\\Scripts\\python.exe app.py` directly does not

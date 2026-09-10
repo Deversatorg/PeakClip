@@ -6,6 +6,7 @@ import shutil
 from concurrent.futures import ThreadPoolExecutor
 
 import csv
+import json
 
 import encoder
 import progress
@@ -14,6 +15,7 @@ import vertical
 from config import FFMPEG, YT_DLP
 from utils import get_output_dir, sanitize_filename, get_vod_title
 import speech
+from clip_contract import final_window, clip_version, save_version
 import youtube_captions
 # Aliased: create_clips takes a boolean parameter named `subtitles`, which would
 # shadow the module inside the function body and turn every call into
@@ -172,6 +174,8 @@ def _normalize_moment(item):
             'mode': item.get('mode', 'highlights'),
             'part_number': item.get('part_number', None),
             'chapter_title': item.get('chapter_title', None),
+            'final_window': item.get('final_window'),
+            'vod_duration': item.get('vod_duration'),
         }
     return {'candidate_id': '', 'label': item, 'event_sec': float(parse_time(item)), 'clip_start': None, 'clip_end': None, 'mode': 'highlights', 'part_number': None, 'chapter_title': None}
 
@@ -476,6 +480,9 @@ def _target_window(m, event_sec, mode, max_duration, last_snapped_end_abs):
     раньше; вызывать с `last_snapped_end_abs=None` для прогноза следующего
     клипа поэтому нельзя — только для реальной, текущей итерации.
     """
+    locked = final_window(m, max_duration)
+    if locked is not None:
+        return locked['start'], locked['end']
     if mode == 'sequential':
         if last_snapped_end_abs is not None:
             dur = m['clip_end'] - m['clip_start'] if m['clip_start'] is not None else max_duration
@@ -566,6 +573,12 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                  vertical_mode="off", subtitle_style=None,
                  audio_filter="clean+denoise", resolution="1080p",
                  dynamic_duration=False, neutral_filenames=False, on_clip=None):
+    # Validate every explicit window before downloads or partial output. Copy
+    # mode seeks to keyframes and cannot honour the final-window contract.
+    for item in timestamps:
+        locked = final_window(_normalize_moment(item), max_duration)
+        if locked is not None and not re_encode:
+            raise ValueError("Final windows require re_encode=True for frame-accurate cuts")
     yt_dlp = YT_DLP
     if not os.path.exists(yt_dlp):
         print(f"yt-dlp.exe not found at {yt_dlp}")
@@ -632,6 +645,19 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
             buffer_file = os.path.join(output_dir, f"buffer_{i+1}_{t.replace(':', '-')}.mp4")
             file_token = sanitize_filename(m['candidate_id'])[:20] if neutral_filenames and m['candidate_id'] else str(i + 1)
             base_name = f"clip_{file_token}_{t.replace(':', '-')}"  # title may be appended later
+            locked = final_window(m, max_duration)
+            if locked is not None:
+                # Different edits must not overwrite the legacy/original clip.
+                edit_id = clip_version(
+                    m, url, {k: locked[k] for k in ('start', 'end')},
+                    {k: locked[k] for k in ('start', 'end')},
+                    boundary_source=locked['source'],
+                    settings={'resolution': resolution, 'vertical_mode': vertical_mode,
+                              'asr_model': asr_model, 'language': language,
+                              'use_asr': use_asr, 'audio_filter': audio_filter,
+                              'subtitles': subtitles, 'burn_subs': burn_subs,
+                              'subtitle_style': subtitle_style, 'auto_title': auto_title})['version_id']
+                base_name += f"_v{edit_id}"
 
             progress.set_cutting(i + 1, len(timestamps), t, "скачиваю фрагмент")
             print(f"\n--- Processing Clip {i+1} for event at {t} ---")
@@ -708,7 +734,9 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                 if was_unset and effective_language:
                     print(f"ASR detected language '{effective_language}' — "
                           f"reusing it for the rest of this run.")
-                if segments:
+                if locked is not None:
+                    source = locked['source']
+                elif segments:
                     if mode == 'sequential':
                         _, clip_end = speech.snap_to_phrases(segments, target_start, target_end)
                     else:
@@ -738,12 +766,12 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                 print(f"Boundaries from: {source}")
 
                 # Breathing room so word onsets/tails aren't clipped.
-                if mode != 'sequential':
+                if locked is None and mode != 'sequential':
                     clip_start = max(0, clip_start - PADDING)
                     clip_end = clip_end + PADDING
 
                 # Guard rails: cap length, and avoid absurdly short clips.
-                if clip_end - clip_start > max_duration:
+                if locked is None and clip_end - clip_start > max_duration:
                     if mode == 'sequential':
                         if dynamic_duration:
                             # snap_to_phrases already stopped at the end of the
@@ -769,7 +797,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                         latest_start = clip_end - max_duration
                         clip_start = min(max(relative_event - lead, clip_start), latest_start)
                         clip_end = clip_start + max_duration
-                if clip_end - clip_start < 5:
+                if locked is None and clip_end - clip_start < 5:
                     clip_end = clip_start + min(15, max_duration)
 
                 # --- D3: title from contextual engine (chat + ASR transcript) ---
@@ -945,7 +973,22 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
 
                 last_snapped_end_abs = buffer_start_sec + clip_end
 
+                version = clip_version(
+                    m, url,
+                    {'start': target_start_abs, 'end': target_end_abs},
+                    {'start': buffer_start_sec + clip_start,
+                     'end': buffer_start_sec + clip_end},
+                    boundary_source=source,
+                    settings={'renderer': 'cutter-v1', 'max_duration': max_duration,
+                              'resolution': resolution, 're_encode': re_encode,
+                              'asr_model': asr_model, 'language': effective_language,
+                              'use_asr': use_asr, 'audio_filter': audio_filter,
+                              'vertical_mode': vertical_mode, 'subtitles': subtitles,
+                              'subtitle_style': subtitle_style, 'burn_subs': burn_subs,
+                              'auto_title': auto_title, 'dynamic_duration': dynamic_duration})
                 clip_records.append({
+                    'clip_version': version,
+                    'version_manifest': save_version(output_dir, version),
                     'candidate_id': m['candidate_id'],
                     'clip': os.path.basename(output_file),
                     'event_time': t,
@@ -980,7 +1023,8 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
         with open(index_path, "w", encoding="utf-8-sig", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=list(clip_records[0].keys()))
             writer.writeheader()
-            writer.writerows(clip_records)
+            writer.writerows({**record, 'clip_version': json.dumps(
+                record['clip_version'], ensure_ascii=False, allow_nan=False)} for record in clip_records)
         print(f"\nClip index saved to {index_path}")
 
     return clip_records
@@ -1005,7 +1049,7 @@ if __name__ == "__main__":
     parser.add_argument("--no-title", action="store_true",
                         help="Don't derive clip titles from the transcript")
     parser.add_argument("--vertical",
-                        choices=["off", "blur", "crop", "static", "smart", "auto"],
+                        choices=list(vertical.REQUEST_MODES),
                         default="off",
                         help="Also render a 9:16 version of each clip (default: off)")
     parser.add_argument("--subtitle-style", choices=list(subs.STYLE_IDS),

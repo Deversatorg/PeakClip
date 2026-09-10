@@ -6,6 +6,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "src"))
 
 from pipeline import run_pipeline
+from vertical import REQUEST_MODES
 
 
 def main():
@@ -58,11 +59,11 @@ def main():
                         default="tiktok_classic",
                         help="Caption look for burned-in subtitles "
                              "(see src/subtitles.py STYLES)")
-    parser.add_argument("--vertical", choices=["off", "blur", "crop", "auto"],
+    parser.add_argument("--vertical", choices=list(REQUEST_MODES),
                         default="off",
                         help="Also render a 9:16 version of each clip for "
-                             "TikTok/Reels/Shorts (default: off). "
-                             "'auto' currently means blur letterbox")
+                             "TikTok/Reels/Shorts (default: off). 'auto' walks "
+                             "the cascade: asd -> smart -> static -> blur")
     parser.add_argument("--resolution", choices=["1080p", "720p", "480p"], default="1080p",
                         help="Target output video quality (default: 1080p)")
     parser.add_argument("--audio-filter", choices=["raw", "clean", "clean+denoise"],

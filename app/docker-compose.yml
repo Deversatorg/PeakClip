@@ -1,3 +1,16 @@
+# GPU for the web services, the same way a local run on this machine uses it:
+# speech recognition on CUDA (which changes the transcripts and cut points, not
+# only the speed — see the Dockerfile) and NVENC for encoding. Needs an NVIDIA
+# GPU with Docker's GPU support (Docker Desktop + WSL2 has it built in).
+# A host without one: docker compose -f docker-compose.yml -f docker-compose.cpu.yml up --build
+x-gpu: &gpu
+  resources:
+    reservations:
+      devices:
+        - driver: nvidia
+          count: all
+          capabilities: [gpu]
+
 services:
   peakclip:
     build:
@@ -9,8 +22,14 @@ services:
         # ASR: a plain `docker compose up --build` should give a working tool,
         # not one silently missing a mode the form offers. Costs ~40 MB of
         # image. Disable with: docker compose build --build-arg WITH_CV=false
-        # The YuNet model itself is mounted from bin/models below, not baked in.
+        # The YuNet model is baked in when present and mounted from bin/models.
         WITH_CV: "true"
+        # CUDA libraries for speech recognition on the GPU (~1.3 GB).
+        WITH_GPU: "true"
+        # The production-v1 flow exposes the active local ranker on the main
+        # page, so the default image must be able to run it as advertised.
+        WITH_ML: "true"
+    deploy: *gpu
     ports:
       # Host port can be changed here alone, e.g. "9090:8420".
       - "8420:8420"
@@ -18,8 +37,22 @@ services:
       # Live reload: code and UI changes on host are immediately picked up without rebuild
       - ./src:/app/src
       - ./web:/app/web
+      - ./dist:/app/dist:ro
       - ./app.py:/app/app.py
       - ./run.py:/app/run.py
+      - ./export_training.py:/app/export_training.py
+      - ./train_ranker.py:/app/train_ranker.py
+      - ./enrich_dataset.py:/app/enrich_dataset.py
+      # The caption font: the same file a local run burns (src/subtitles.py).
+      - ./assets/fonts:/app/assets/fonts:ro
+      # Tests, bench and tools are not baked into the image, but mounted so the
+      # same checks run in both places: `docker compose exec peakclip python
+      # tests/run_all.py`. "Works locally" is only worth something if it can
+      # be shown to work here too.
+      - ./tests:/app/tests
+      - ./bench:/app/bench
+      - ./tools:/app/tools
+      - ./scripts:/app/scripts
       # Finished clips and plots land on the host.
       - ./output:/app/output
       # The chat scan takes minutes to build — keep it across restarts.
@@ -35,8 +68,7 @@ services:
       - OLLAMA_HOST=http://ollama:11434
       - OLLAMA_URL=http://ollama:11434
       - OLLAMA_MODEL=qwen2.5:3b
-    depends_on:
-      - ollama
+
 
   # Run one web service at a time: all use the same local port.
   peakclip-ml:
@@ -47,6 +79,8 @@ services:
         WITH_ASR: "true"
         WITH_CV: "true"
         WITH_ML: "true"
+        WITH_GPU: "true"
+    deploy: *gpu
     ports:
       - "8420:8420"
     volumes:

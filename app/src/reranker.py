@@ -14,7 +14,7 @@ import requests
 
 ALGORITHM_VERSION = "context-reranker-v1"
 PROMPT_VERSION = "editorial-v1"
-DEFAULT_MODEL = "qwen3.5:4b"
+DEFAULT_MODEL = "qwen2.5:3b"
 DEFAULT_EMBEDDING_MODEL = "qwen3-embedding:0.6b"
 
 SCORE_FIELDS = (
@@ -106,8 +106,8 @@ class OllamaClient:
                  embedding_model=DEFAULT_EMBEDDING_MODEL, timeout=180):
         self.base_url = (base_url or os.environ.get("OLLAMA_URL")
                          or "http://127.0.0.1:11434").rstrip("/")
-        self.model = model
-        self.embedding_model = embedding_model
+        self.model = os.environ.get("OLLAMA_MODEL") or model
+        self.embedding_model = os.environ.get("OLLAMA_EMBEDDING_MODEL") or embedding_model
         self.timeout = timeout
 
     def health(self):

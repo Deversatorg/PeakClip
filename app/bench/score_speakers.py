@@ -126,7 +126,7 @@ for path in find_labels(TARGETS):
     # имеет право отказаться, и тогда клип получит не её результат.
     chosen, refusal = None, ""
     for candidate in V.AUTO_CASCADE_WITH_FACES:
-        _, _, why = V._prepare_candidate(candidate, a, crop, None)
+        why = V.refusal(candidate, a, crop)
         if not why:
             chosen = candidate
             break

@@ -365,17 +365,17 @@ class _Analysis:
         self.speaker_path, self.speaker_cuts, self.speaker_clarity = [], 0, 0.0
 
 crop_ = v.crop_geometry(v.Geometry(1920, 1080, 30.0, 10.0))
-_, _, why = v._prepare_candidate("smart", _Analysis(people=3, spread=900), crop_, None)
+why = v.refusal("smart", _Analysis(people=3, spread=900), crop_)
 check_true("при троих в кадре smart отказывается", bool(why), f"(отказа не было: {why})")
 check_true("и объясняет, почему именно", "уводит от говорящего" in (why or ""), f"({why})")
 
-_, _, why = v._prepare_candidate("static", _Analysis(people=3, spread=900), crop_, None)
+why = v.refusal("static", _Analysis(people=3, spread=900), crop_)
 check_true("а неподвижная рамка при этом берётся", not why, f"(отказалась: {why})")
 
 # Игровой клип: лицо одно или его нет — правило не должно мешать.
-_, _, why = v._prepare_candidate("smart", _Analysis(people=1, spread=900), crop_, None)
+why = v.refusal("smart", _Analysis(people=1, spread=900), crop_)
 check_true("с одним лицом smart работает как раньше", not why, f"(отказалась: {why})")
-_, _, why = v._prepare_candidate("smart", _Analysis(people=0, spread=900), crop_, None)
+why = v.refusal("smart", _Analysis(people=0, spread=900), crop_)
 check_true("и без лиц тоже", not why, f"(отказалась: {why})")
 graph = v.build_vertical_graph(c, "speakers", x=0, commands_file="cmds.txt")
 check_true("рендерится тем же sendcmd, что и панорама",
@@ -398,23 +398,23 @@ class _Fake:
 
 # Отказ — обычный исход ступени, а не ошибка: каскад тогда идёт ниже.
 one_person = _Fake([object()], 3, [(0, 0)])
-_, _, refusal = v._prepare_candidate("speakers", one_person, c, None)
+refusal = v.refusal("speakers", one_person, c)
 check_true("один человек — переключать не между кем", bool(refusal), f"({refusal})")
 
 silent = _Fake([object(), object()], 0, [(0, 0), (1, 900)])
-_, _, refusal = v._prepare_candidate("speakers", silent, c, None)
+refusal = v.refusal("speakers", silent, c)
 check_true("никто не перехватывает слово — склеек нет", bool(refusal), f"({refusal})")
 
 # Люди, помещающиеся в одно окно, склейки не заслуживают: это движение ради
 # движения, а не монтаж.
 crowded = _Fake([object(), object()], 3, [(0, 100), (1, 140)])
-_, _, refusal = v._prepare_candidate("speakers", crowded, c, None)
+refusal = v.refusal("speakers", crowded, c)
 check_true("тесно сидящие в один кадр — не повод резать", bool(refusal), f"({refusal})")
 
 # Сигнал, не разделяющий людей, — тоже отказ. Размеченный эталон показал, что
 # без этой проверки ступень проигрывает неподвижной рамке: 50% против 65%.
 murky = _Fake([object(), object()], 3, [(0, 0), (1, 900)], clarity=0.2)
-_, _, refusal = v._prepare_candidate("speakers", murky, c, None)
+refusal = v.refusal("speakers", murky, c)
 check_true("по мутному сигналу говорящего не угадывают", bool(refusal), f"({refusal})")
 
 
@@ -438,6 +438,22 @@ for mode in v.BENCH_MODES:
 check_true("ступени, которым нужен анализ, названы явно",
            set(v.ANALYSED_MODES) <= set(v.BENCH_MODES),
            f"(получено {v.ANALYSED_MODES})")
+
+print()
+print("режимы, которые можно заказать, одни и те же везде")
+# Списки уже расходились: в run.py не было static и smart, а asd нельзя было
+# заказать нигде. CLI берут список из vertical.REQUEST_MODES, а API обязан
+# повторить его в Literal — это и проверяется. app.py читается как текст, а не
+# импортируется: тянуть ради одной строки весь веб-сервер незачем.
+import re
+check_true("каждая ступень набора сравнения заказывается",
+           set(v.BENCH_MODES) <= set(v.REQUEST_MODES), f"({v.REQUEST_MODES})")
+app_source = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                               "app.py"), encoding="utf-8").read()
+literal = re.search(r"vertical: Literal\[([^\]]*)\]", app_source)
+check("API принимает те же режимы",
+      tuple(re.findall(r'"([^"]+)"', literal.group(1))) if literal else None,
+      v.REQUEST_MODES)
 
 print()
 if failures:

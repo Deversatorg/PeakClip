@@ -1,3 +1,4 @@
+-c constraints.txt
 # Optional: face detection for vertical framing (rung 2b).
 #
 # Without it the framing rungs still work — they fall back to motion and

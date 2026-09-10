@@ -1,0 +1,1893 @@
+export function initLegacy() {
+  const translations = (typeof window !== 'undefined' && window.translations) ? window.translations : {};
+  const STAGE_ORDER = ['resolving','scanning','scoring','refining','moments','cutting','done'];
+let poller = null;
+let pollFails = 0;       // подряд идущие неудачные опросы, см. pollJob
+let lastLiveStage = null; // последний непровальный этап, для подсветки места сбоя
+let LAST_BURN = false;   // что просили в последнем запуске, для проверки результата
+let CURRENT_JOB = null;
+let LAST_VERTICAL = 'off'; // и какой формат — блок результатов сверяет с тем, что вышло
+let RENDERED_CLIPS = 0;   // сколько клипов уже показано: список перерисовывается
+                          // только когда появился новый, а не на каждый опрос
+let jobClock = null;      // интервал часов прогона
+let jobStartedAt = 0;
+
+/* Сколько идёт прогон. Нарезка часового стрима — это минуты ожидания, и по
+   одному проценту непонятно, сколько уже потрачено: сканирование чата может
+   стоять на 40% и десять секунд, и три минуты. Время отсчитывается от ответа
+   сервера на создание задачи, а не от нажатия кнопки: до ответа задачи ещё
+   нет, и мерить было бы нечего. */
+function humanElapsed(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), sec = total % 60;
+  const mm = h ? String(m).padStart(2, '0') : String(m);
+  return (h ? h + ':' : '') + mm + ':' + String(sec).padStart(2, '0');
+}
+
+function tickJobClock() {
+  $('stageTime').textContent = humanElapsed(Date.now() - jobStartedAt);
+}
+
+function startJobClock() {
+  jobStartedAt = Date.now();
+  tickJobClock();
+  clearInterval(jobClock);
+  jobClock = setInterval(tickJobClock, 1000);
+}
+
+/* Останавливаем на любом исходе — готово, ошибка, отмена — но последнее
+   значение оставляем на экране: сколько прогон занял, это и есть результат. */
+function stopJobClock() {
+  clearInterval(jobClock);
+  jobClock = null;
+  if (jobStartedAt) tickJobClock();
+}
+
+function $(id) { return document.getElementById(id); }
+function show(id) { $(id).classList.remove('hidden'); }
+function hide(id) { $(id).classList.add('hidden'); }
+
+const REDUCED = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function showBanner(text) {
+  const b = $('banner');
+  b.classList.remove('hidden');
+  b.textContent = text;
+}
+function clearBanner() { $('banner').classList.add('hidden'); }
+
+// Scrolling the page over a focused number field would otherwise silently
+// change the value under the cursor.
+document.querySelectorAll('input[type=number]').forEach(el => {
+  el.addEventListener('wheel', e => { if (document.activeElement === el) el.blur(); });
+});
+
+/* ---------------- Пульт параметров ----------------
+   Каждый контрол сразу показывает последствие выбора: полоски = сколько
+   клипов, лента = что выбрасываем из стрима, превью = как ляжет текст.
+   Значения по-прежнему живут в тех же полях, что уходят в /api/jobs. */
+let ASR_OK = true;   // уточняется /api/health при загрузке страницы
+
+// Numbers here MUST match what the preset cards advertise in i18n.js
+// (preset_1_m/preset_2_m/preset_3_m, all 7 locales agree: 3×45с·9:16,
+// 5×90с·16:9, 10×60с·9:16) — they had drifted apart, so a click visibly
+// did nothing when a field already happened to sit at the old value.
+const PRESETS = {
+  shorts:  {top:3, maxDuration:45, ignoreStart:300, ignoreEnd:0, delay:15,
+            vertical:'blur', subtitleStyle:'minimal_pop', burnSubs:true, cutQuality:'deep'},
+  classic: {top:5, maxDuration:90, ignoreStart:300, ignoreEnd:0, delay:15,
+            vertical:'off', subtitleStyle:'tiktok_classic', burnSubs:false, cutQuality:'deep'},
+  quick:   {top:10, maxDuration:60, ignoreStart:300, ignoreEnd:0, delay:15,
+            vertical:'blur', subtitleStyle:'tiktok_classic', burnSubs:true, cutQuality:'deep'},
+};
+
+function radioValue(name) {
+  const el = document.querySelector(`input[name="${name}"]:checked`);
+  return el ? el.value : '';
+}
+function setRadio(name, value) {
+  const el = document.querySelector(`input[name="${name}"][value="${value}"]`);
+  if (el) el.checked = true;
+}
+function clampField(el) {
+  const min = el.min === '' ? -Infinity : +el.min;
+  const max = el.max === '' ? Infinity : +el.max;
+  el.value = Math.min(max, Math.max(min, Math.round(+el.value || 0)));
+}
+function humanSeconds(s) {
+  if (s < 60) return s + ' ' + translations[localStorage.getItem('ui_lang') || 'ru']['js_sec'];
+  const m = Math.floor(s / 60), r = s % 60;
+  return r ? `${m} ${translations[localStorage.getItem('ui_lang') || 'ru']['js_min']} ${r} ${translations[localStorage.getItem('ui_lang') || 'ru']['js_sec']}` : `${m} ${translations[localStorage.getItem('ui_lang') || 'ru']['js_min']}`;
+}
+
+function renderStudio() {
+  const n = +$('top').value || 0;
+  $('tally').innerHTML = '<i></i>'.repeat(Math.max(0, Math.min(n, 20)));
+
+  const len = +$('maxDuration').value || 0;
+  $('lenFill').style.width = Math.min(100, (len / 180) * 100) + '%';
+  $('lenMetric').textContent = len <= 60
+    ? `${humanSeconds(len)}${translations[localStorage.getItem('ui_lang') || 'ru']['js_len_shorts']}`
+    : `${humanSeconds(len)}${translations[localStorage.getItem('ui_lang') || 'ru']['js_len_youtube']}`;
+
+  // Лента показывает пропорции: сколько стрима вообще не смотрим.
+  //
+  // Шкала корневая, а не линейная. Линейная с полом в 4% рисовала одинаково
+  // всё от 30 до 288 секунд, и первые десять нажатий «+30» не двигали ничего.
+  // Заметно это было только справа: слева по умолчанию уже 300 с, то есть за
+  // полом, а справа отсчёт идёт с нуля. Хвост линейная шкала тоже теряла —
+  // выше 2736 с всё упиралось в потолок, хотя вводить можно до 7200.
+  //
+  // Корень растягивает начало шкалы и поджимает конец: первый шаг даёт ~2.5%
+  // вместо нуля, а потолок достигается ровно на максимуме поля ввода. Это
+  // схема, а не измерение — настоящей длины стрима мы на этом экране ещё не
+  // знаем, поэтому видимость каждого шага важнее точности долей.
+  const st = +$('ignoreStart').value || 0, en = +$('ignoreEnd').value || 0;
+  const STRIP_REF = 7200, STRIP_MAX_PCT = 38, STRIP_MIN_PCT = 2;
+  const cut = v => (v > 0
+    ? Math.min(STRIP_MAX_PCT,
+               Math.max(STRIP_MIN_PCT, STRIP_MAX_PCT * Math.sqrt(v / STRIP_REF)))
+    : 0) + '%';
+  $('stripStart').style.width = cut(st);
+  $('stripStart').classList.toggle('is-zero', !st);
+  $('stripEnd').classList.toggle('is-zero', !en);
+  $('stripEnd').style.width = cut(en);
+  $('stripTagA').textContent = st ? humanSeconds(st) : translations[localStorage.getItem('ui_lang') || 'ru']['js_strip_start'];
+  $('stripTagB').textContent = en ? humanSeconds(en) : translations[localStorage.getItem('ui_lang') || 'ru']['js_strip_end'];
+  $('stripTagA').classList.toggle('is-zero', !st);
+  $('stripTagB').classList.toggle('is-zero', !en);
+  $('totalMetric').textContent = `${translations[localStorage.getItem('ui_lang') || 'ru']['js_total_up_to']}${humanSeconds(n * len)}${translations[localStorage.getItem('ui_lang') || 'ru']['js_ready_video']}`;
+
+  const d = +$('delay').value || 0;
+  $('delayBubble').textContent = d + ' ' + translations[localStorage.getItem('ui_lang') || 'ru']['js_sec'];
+  $('delayBubble').style.left = `calc(${(d / 60) * 100}% + ${13 - (d / 60) * 26}px)`;
+
+  // Стиль субтитров влияет на картинку только при вшивании — говорим об этом
+  // рядом с самими карточками, а не сноской внизу формы.
+  const burn = $('burnSubs').checked;
+  $('substyles').classList.toggle('is-off', !burn);
+  $('subNote').textContent = burn
+    ? translations[localStorage.getItem('ui_lang') || 'ru']['js_note_sub_burn']
+    : 'Стиль применится, только если включить вшивание выше. Сейчас субтитры ' +
+      'сохранятся файлом .ass рядом с клипом.';
+
+  document.querySelectorAll('.preset').forEach(btn => {
+    const p = PRESETS[btn.dataset.preset];
+    const on = !!p && Object.entries(p).every(([k, v]) =>
+      typeof v === 'boolean' ? $(k).checked === v
+        : (k === 'vertical' || k === 'subtitleStyle' || k === 'cutQuality') ? radioValue(k) === v
+        : +$(k).value === v);
+    btn.classList.toggle('is-on', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+
+  updateResHint();
+  renderSeqTimeline();
+}
+
+function updateResHint(val, isPreview = false) {
+  // val приходит только от наведения на карточку; выбор ступени
+  // виден через radioValue. Нет ни того, ни другого — выноска молчит.
+  const picked = radioValue('resolution');
+  const v = val || picked || '1080p';
+  const lang = localStorage.getItem('ui_lang') || 'ru';
+  const tr = Object.assign({}, translations['ru'], translations['en'], translations[lang] || {});
+  // На YouTube это уже не "качество стрима", а качество самого видео (и
+  // совет "выбирайте для YouTube" внутри 1080p-подсказки странно читается,
+  // когда YouTube и так уже выбран) — своя формулировка, где она есть.
+  const platformSuffix = radioValue('platform') === 'youtube' ? '_youtube' : '';
+  const base = v.replace('p', '');
+  const hintKey = 'hint_res_' + base + platformSuffix;
+  const el = $('resHint');
+  if (!el) return;
+
+  // Ступень задаёт цвет засечек и то, какой из трёх значков виден.
+  const TIER = { '480': 'fast', '720': 'rec', '1080': 'pro' };
+  el.dataset.tier = TIER[base] || 'pro';
+  el.classList.toggle('is-preview', isPreview);
+  el.classList.toggle('is-idle', !val && !picked);
+
+  const n = $('resHintN');
+  if (n) n.textContent = v;
+
+  // data-i18n переставляем вместе с текстом: смена языка переводит
+  // выноску сама, не дожидаясь следующего клика по ступени.
+  const k = $('resHintK');
+  if (k) {
+    const kKey = 'badge_res_' + base;
+    k.setAttribute('data-i18n', kKey);
+    k.textContent = tr[kKey] || '';
+  }
+  const d = $('resHintD');
+  if (d) {
+    d.setAttribute('data-i18n', hintKey);
+    d.textContent = tr[hintKey] || tr['hint_res_' + base] || tr['hint_res_1080'] || '';
+  }
+}
+
+function applyPreset(name) {
+  const p = PRESETS[name];
+  if (!p) return;
+  Object.entries(p).forEach(([k, v]) => {
+    if (k === 'vertical' || k === 'subtitleStyle' || k === 'cutQuality') setRadio(k, v);
+    else if (typeof v === 'boolean') $(k).checked = v;
+    else $(k).value = v;
+  });
+  // Пресет не должен включать то, чего в этой сборке физически нет.
+  if (!ASR_OK) { $('burnSubs').checked = false; }
+  // Пресет решает весь блок «Как будет выглядеть» одним кликом — прогрессивные
+  // гейты внутри него тут ни при чём, открываем сразу целиком, иначе значения
+  // выставлены, а группы, где они видны, остаются скрытыми. «Точность
+  // нарезки» — исключение: на YouTube она ни на что не влияет и не
+  // показывается вовсе (см. переключатель платформы).
+  const groupsToReveal = radioValue('platform') === 'youtube'
+    ? ['formatGroup', 'subsGroup'] : ['qualityGroup', 'formatGroup', 'subsGroup'];
+  groupsToReveal.forEach(id => $(id).classList.remove('hidden'));
+  renderStudio();
+}
+
+document.querySelectorAll('.stepper__btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const el = $(btn.dataset.target);
+    el.value = (+el.value || 0) + (+btn.dataset.step);
+    clampField(el);
+    renderStudio();
+  });
+});
+['top', 'candidateCount', 'maxDuration', 'ignoreStart', 'ignoreEnd'].forEach(id => {
+  $(id).addEventListener('input', renderStudio);
+  $(id).addEventListener('change', () => { clampField($(id)); renderStudio(); });
+});
+$('delay').addEventListener('input', renderStudio);
+document.querySelectorAll('input[name=vertical], input[name=subtitleStyle], input[name=resolution], input[name=cutQuality]')
+  .forEach(el => el.addEventListener('change', renderStudio));
+
+document.querySelectorAll('input[name=resolution]').forEach(el => {
+  const label = el.closest('.opt');
+  if (label) {
+    label.addEventListener('mouseenter', () => updateResHint(el.value, true));
+    label.addEventListener('mouseleave', () => updateResHint(null, false));
+  }
+});
+
+/* «Как будет выглядеть» раскрывается по шагу за реальный выбор, а не всё
+   сразу: четыре решения подряд (качество видео → точность нарезки → формат
+   кадра → субтитры) на одном экране — то самое нагромождение, из-за
+   которого терялись в форме. Ни одна карточка не подсвечена дефолтом —
+   если бы что-то уже "горело зелёным", казалось бы, что выбор уже сделан
+   за человека, и было непонятно, что вообще нужно нажать. Следующая группа
+   открывается по `change` радио этой группы: раз ничего не выбрано заранее,
+   первый же клик — это настоящий выбор, а не переклик по уже стоящей галке.
+   Само значение подставится страховкой при отправке (см. startJob), если
+   человек остановится на середине цепочки и всё равно нажмёт «Запустить». */
+$('resOpts').querySelectorAll('input[type=radio]').forEach(radio => {
+  radio.addEventListener('change', () => {
+    // На YouTube «Точность нарезки» ни на что не влияет и вообще не
+    // показывается (см. переключатель платформы) — выбор качества видео
+    // ведёт сразу к формату кадра, минуя эту группу.
+    const nextId = radioValue('platform') === 'youtube' ? 'formatGroup' : 'qualityGroup';
+    $(nextId).classList.remove('hidden');
+  });
+});
+[['qualityOpts', 'formatGroup'], ['vertOpts', 'subsGroup']]
+  .forEach(([fromId, toId]) => {
+    $(fromId).querySelectorAll('input[type=radio]').forEach(radio => {
+      radio.addEventListener('change', () => $(toId).classList.remove('hidden'));
+    });
+  });
+
+window.updateDynamicI18n = function() {
+  renderStudio();
+  updateResHint();
+};
+/* Распознавание речи всегда включено — это основа качественной нарезки
+   (субтитры, названия по реплике, рез по фразам), выключать его незачем.
+   Единственный случай, когда его не будет: сборка без faster-whisper. */
+function noteSubs(html) {
+  const el = $('subsWarn');
+  el.innerHTML = html;   // только статические строки, без пользовательского ввода
+  el.classList.remove('hidden');
+}
+function lockSubtitles() {
+  $('burnSubs').checked = false;
+  $('burnSubs').disabled = true;
+  document.querySelectorAll('input[name=subtitleStyle]').forEach(el => { el.disabled = true; });
+  noteSubs('Распознавание речи не установлено в этой сборке, поэтому субтитров не будет ни ' +
+           'файлом, ни в кадре.<br>Docker: пересоберите образ через <code>docker compose up --build</code>.<br>' +
+           'Локально: <code>py -m pip install faster-whisper</code>.');
+  renderStudio();
+}
+
+$('burnSubs').addEventListener('change', renderStudio);
+/* ---------------- Переключатель языка ----------------
+   Флаги нарисованы, а не взяты эмодзи: на Windows системный шрифт не имеет
+   цветных флагов и подставляет буквенные пары вместо картинки. SVG заодно
+   ложится в ту же плоскую графику, что и вся страница. */
+const LANG_FLAGS = {
+  en: `<svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true">
+         <rect width="20" height="14" fill="#012169"/>
+         <path d="M0 0l20 14M20 0L0 14" stroke="#fff" stroke-width="3"/>
+         <path d="M0 0l20 14M20 0L0 14" stroke="#c8102e" stroke-width="1.4"/>
+         <path d="M10 0v14M0 7h20" stroke="#fff" stroke-width="4.4"/>
+         <path d="M10 0v14M0 7h20" stroke="#c8102e" stroke-width="2.4"/>
+         <rect x=".5" y=".5" width="19" height="13" fill="none" stroke="rgba(244,241,234,.3)"/>
+       </svg>`,
+  de: `<svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true">
+         <rect width="20" height="4.67" fill="#111"/><rect y="4.67" width="20" height="4.66" fill="#dd0000"/>
+         <rect y="9.33" width="20" height="4.67" fill="#ffce00"/>
+         <rect x=".5" y=".5" width="19" height="13" fill="none" stroke="rgba(244,241,234,.3)"/>
+       </svg>`,
+  es: `<svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true">
+         <rect width="20" height="3.5" fill="#aa151b"/><rect y="3.5" width="20" height="7" fill="#f1bf00"/>
+         <rect y="10.5" width="20" height="3.5" fill="#aa151b"/>
+         <rect x=".5" y=".5" width="19" height="13" fill="none" stroke="rgba(244,241,234,.3)"/>
+       </svg>`,
+  fr: `<svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true">
+         <rect width="6.67" height="14" fill="#002395"/><rect x="6.67" width="6.66" height="14" fill="#fff"/>
+         <rect x="13.33" width="6.67" height="14" fill="#ed2939"/>
+         <rect x=".5" y=".5" width="19" height="13" fill="none" stroke="rgba(244,241,234,.3)"/>
+       </svg>`,
+  pl: `<svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true">
+         <rect width="20" height="7" fill="#fff"/><rect y="7" width="20" height="7" fill="#dc143c"/>
+         <rect x=".5" y=".5" width="19" height="13" fill="none" stroke="rgba(244,241,234,.3)"/>
+       </svg>`,
+  ru: `<svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true">
+         <rect width="20" height="4.67" fill="#fff"/><rect y="4.67" width="20" height="4.66" fill="#0039a6"/>
+         <rect y="9.33" width="20" height="4.67" fill="#d52b1e"/>
+         <rect x=".5" y=".5" width="19" height="13" fill="none" stroke="rgba(244,241,234,.3)"/>
+       </svg>`,
+  uk: `<svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true">
+         <rect width="20" height="7" fill="#0057b7"/><rect y="7" width="20" height="7" fill="#ffd700"/>
+         <rect x=".5" y=".5" width="19" height="13" fill="none" stroke="rgba(244,241,234,.3)"/>
+       </svg>`,
+};
+const LANGS = [
+  { code: 'en', name: 'English' },
+  { code: 'de', name: 'Deutsch' },
+  { code: 'es', name: 'Español' },
+  { code: 'fr', name: 'Français' },
+  { code: 'pl', name: 'Polski' },
+  { code: 'ru', name: 'Русский' },
+  { code: 'uk', name: 'Українська' },
+];
+
+function renderLangSel(active) {
+  $('langFlag').innerHTML = LANG_FLAGS[active] || LANG_FLAGS.ru;
+  $('langCode').textContent = active.toUpperCase();
+  $('langList').innerHTML = LANGS.map(l => `
+    <li class="langsel__opt" role="option" tabindex="-1" data-lang="${l.code}"
+        aria-selected="${l.code === active}">${LANG_FLAGS[l.code]}<span>${l.name}</span></li>`).join('');
+}
+
+// Фокус внутрь списка переносим только при открытии с клавиатуры: при клике
+// мышью кольцо фокуса выглядит как лишняя рамка поверх и без того выделенного
+// пункта, а клавиатурному пользователю оно, наоборот, необходимо.
+let langByKeyboard = false;
+document.addEventListener('keydown', () => { langByKeyboard = true; }, true);
+document.addEventListener('pointerdown', () => { langByKeyboard = false; }, true);
+
+function openLangList(open, focusInside = langByKeyboard) {
+  $('langList').hidden = !open;
+  $('langBtn').setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (open && focusInside) {
+    const sel = $('langList').querySelector('[aria-selected="true"]') || $('langList').firstElementChild;
+    if (sel) sel.focus();
+  }
+}
+
+function pickLang(code) {
+  setLanguage(code);          // из i18n.js: пишет localStorage и переводит страницу
+  renderLangSel(code);
+  openLangList(false);
+  $('langBtn').focus();
+}
+
+if ($('langsel')) {
+  renderLangSel(localStorage.getItem('ui_lang') || 'ru');
+
+  $('langBtn').addEventListener('click', () =>
+    openLangList($('langList').hidden));
+
+  // Стрелка вниз с кнопки открывает список и сразу ведёт в него, даже если
+  // список до этого открыли мышью.
+  $('langBtn').addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      openLangList(true, true);
+    }
+  });
+
+  $('langList').addEventListener('click', e => {
+    const opt = e.target.closest('.langsel__opt');
+    if (opt) pickLang(opt.dataset.lang);
+  });
+
+  // Клавиатура: стрелки водят по списку, Enter выбирает, Esc возвращает к кнопке.
+  $('langList').addEventListener('keydown', e => {
+    const opts = [...$('langList').children];
+    const i = opts.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const next = e.key === 'ArrowDown' ? (i + 1) % opts.length : (i - 1 + opts.length) % opts.length;
+      opts[next].focus();
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (i >= 0) pickLang(opts[i].dataset.lang);
+    } else if (e.key === 'Escape') {
+      openLangList(false);
+      $('langBtn').focus();
+    }
+  });
+
+  document.addEventListener('click', e => {
+    if (!$('langsel').contains(e.target)) openLangList(false);
+  });
+}
+
+/* ---------------- Живое превью субтитров ----------------
+   Одна и та же фраза бежит по всем трём карточкам, каждая — своей механикой,
+   ровно как её собрал бы subtitles.py: окно по MaxWords, активное слово в
+   HighlightColour. Смысл движения ровно один: показать, что получится в
+   кадре, до того как человек потратит десять минут на прогон.
+   Крутится только пока карточки на экране и вкладка активна. */
+if (!window.SUB_DEMO_WORDS_DEFINED) {
+  window.SUB_DEMO_WORDS_DEFINED = true;
+  Object.defineProperty(window, 'SUB_DEMO_WORDS', {
+    configurable: true,
+    get: function() {
+      const tr = ((typeof window !== 'undefined' && window.translations) || {})[localStorage.getItem('ui_lang') || 'ru'] || {};
+      return (tr['js_demo_words'] || 'нет ты видел что он сделал').split(' ');
+    }
+  });
+}
+const SUB_DEMO_STEP = 420;      // мс на слово, примерно темп живой речи
+const SUB_DEMO_HOLD = 2;        // шаги паузы между повторами: фраза догорает
+const SUB_MAX_WORDS = { tiktok_classic: 3, minimal_pop: 1, neon_drop: 3 };
+
+const subDemo = {
+  lines: [...document.querySelectorAll('.subprev__line')],
+  timer: null,
+  step: 0,
+};
+
+function renderSubDemo(step) {
+  const total = SUB_DEMO_WORDS.length;
+  subDemo.lines.forEach(line => {
+    const size = SUB_MAX_WORDS[line.dataset.prev] || 3;
+    if (step >= total) {
+      // Пауза перед повтором. Не гасим карточку в ноль: пустой прямоугольник
+      // на полторы секунды читается как сломанный, а не как конец фразы.
+      line.classList.add('is-idle');
+      [...line.children].forEach(el => el.classList.remove('is-hot'));
+      return;
+    }
+    line.classList.remove('is-idle');
+    const chunk = Math.floor(step / size) * size;
+
+    // Слова пересобираются только при смене окна. Если дёргать innerHTML на
+    // каждом шаге, css-переходы не успевают примениться к новым узлам и
+    // подсветка скачет вместо того, чтобы перетекать.
+    if (line.dataset.chunk !== String(chunk)) {
+      line.dataset.chunk = String(chunk);
+      line.innerHTML = SUB_DEMO_WORDS.slice(chunk, chunk + size)
+        .map(w => `<span class="subprev__w">${w}</span>`).join('');
+      line.classList.remove('is-fresh');
+      void line.offsetWidth;                   // рестарт анимации появления
+      line.classList.add('is-fresh');
+    }
+    [...line.children].forEach((el, i) => el.classList.toggle('is-hot', chunk + i === step));
+  });
+}
+
+function startSubDemo() {
+  if (subDemo.timer || !subDemo.lines.length) return;
+  subDemo.timer = setInterval(() => {
+    subDemo.step = (subDemo.step + 1) % (SUB_DEMO_WORDS.length + SUB_DEMO_HOLD);
+    renderSubDemo(subDemo.step);
+  }, SUB_DEMO_STEP);
+}
+
+function stopSubDemo() {
+  clearInterval(subDemo.timer);
+  subDemo.timer = null;
+}
+
+if (subDemo.lines.length) {
+  if (REDUCED) {
+    // Просили не двигать — показываем один осмысленный кадр вместо цикла.
+    renderSubDemo(4);
+  } else {
+    renderSubDemo(0);
+    const holder = $('substyles');
+    if ('IntersectionObserver' in window) {
+      new IntersectionObserver(entries => {
+        entries.forEach(e => (e.isIntersecting ? startSubDemo() : stopSubDemo()));
+      }, { threshold: 0.25 }).observe(holder);
+    } else {
+      startSubDemo();
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) stopSubDemo();
+      else if (holder.getBoundingClientRect().top < window.innerHeight) startSubDemo();
+    });
+  }
+}
+
+document.querySelectorAll('.preset')
+  .forEach(b => b.addEventListener('click', () => applyPreset(b.dataset.preset)));
+
+$('refreshLore').addEventListener('click', async () => {
+  const button = $('refreshLore');
+  button.disabled = true;
+  $('loreStatus').textContent = 'Лор: обновляю публичные источники…';
+  try {
+    const response = await fetch('/api/lore/refresh', {method:'POST'});
+    const data = await response.json();
+    $('loreStatus').textContent = `Лор: ${data.post_count || 0} постов, ${data.fact_count || 0} фактов`;
+  } catch (e) {
+    $('loreStatus').textContent = 'Лор: обновление не удалось, старый кэш сохранён';
+  } finally { button.disabled = false; }
+});
+
+// Вставил ссылку и нажал Enter — самый частый способ запустить, а формы здесь
+// нет, поэтому вешаем руками. Ctrl+Enter работает из любого поля панели.
+$('url').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !$('startBtn').disabled) { e.preventDefault(); startJob(); }
+});
+$('form-section').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !$('startBtn').disabled) {
+    e.preventDefault();
+    startJob();
+  }
+});
+
+renderStudio();
+
+// Landing sections fade in once as they scroll into view. A plain scroll
+// check (not IntersectionObserver) is deliberate: the fade must never be the
+// reason a block stays invisible, and this reveals on every scroll/resize
+// tick regardless of observer quirks in embedded or backgrounded views.
+(function reveals() {
+  const items = [...document.querySelectorAll('.reveal')];
+  if (REDUCED) { items.forEach(el => el.classList.add('in')); return; }
+
+  let queued = false;
+  function check() {
+    queued = false;
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (items[i].getBoundingClientRect().top < window.innerHeight * 0.92) {
+        items[i].classList.add('in');
+        items.splice(i, 1);
+      }
+    }
+    if (!items.length) {
+      window.removeEventListener('scroll', onTick);
+      window.removeEventListener('resize', onTick);
+    }
+  }
+  function onTick() { if (!queued) { queued = true; requestAnimationFrame(check); } }
+
+  window.addEventListener('scroll', onTick, { passive: true });
+  window.addEventListener('resize', onTick);
+  check();
+})();
+
+(function initFormLogic() {
+  const modeRadios = document.querySelectorAll('input[name="mode"]');
+  const seqTimelineBlock = document.getElementById('seqTimelineBlock');
+  const dynTgl = document.getElementById('dynTgl');
+  if (modeRadios && seqTimelineBlock) {
+    modeRadios.forEach(radio => {
+      radio.addEventListener('change', () => {
+        if (radio.checked && radio.value === 'sequential') {
+          seqTimelineBlock.style.display = 'block';
+          if (dynTgl) dynTgl.classList.remove('hidden');
+          maybeFetchYoutubeInfo();
+          renderSeqTimeline();
+        } else if (radio.checked) {
+          seqTimelineBlock.style.display = 'none';
+          if (dynTgl) dynTgl.classList.add('hidden');
+          seqPausePlayer();
+        }
+      });
+    });
+  }
+})();
+
+/* ---------------- Таймлайн режима «Подряд» ----------------
+   Один источник истины — seqStartSeconds. Клик/драг по ленте, ручной ввод
+   времени и степперы «Клипов за прогон» / «Максимум на клип» выше в форме
+   все ведут к одной и той же перерисовке, так что оба способа ввода всегда
+   показывают одно и то же — ни один не может отстать от другого. */
+let seqVideo = { url: null, id: null, duration: null, heatmap: null };
+let seqStartSeconds = 0;
+let seqFetchToken = 0;
+
+/* Полоса на ленте — это seqCursorSeconds, не seqStartSeconds напрямую: по
+   умолчанию они совпадают (курсор стоит на точке старта), но пока плеер
+   играет, курсор идёт вместе с ним, а сама точка старта (и сегменты, и
+   сводка, и ручное поле) не дёргаются от каждого тика воспроизведения —
+   она меняется только явным действием пользователя (клик по ленте/ввод/
+   кнопка). Драг самой линии — тоже НЕ такое действие: перетаскивание за
+   маркер двигает только курсор-превью (seqScrubbing), группа из 5 клипов
+   остаётся на месте, пока её не переставят кликом по свободному месту ленты,
+   вводом времени или кнопкой «Взять текущий момент». */
+let seqCursorSeconds = 0;
+let seqDragging = false;
+let seqScrubbing = false;
+
+function seqTr() {
+  const lang = localStorage.getItem('ui_lang') || 'ru';
+  return Object.assign({}, translations['ru'], translations['en'], translations[lang] || {});
+}
+
+function formatHMS(totalSeconds) {
+  const s = Math.max(0, Math.round(totalSeconds || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  return [h, m, sec].map(v => String(v).padStart(2, '0')).join(':');
+}
+
+/* Принимает "чч:мм:сс", "мм:сс" или голое число секунд — как удобнее
+   печатать, а не только канонический полный формат. */
+function parseHMS(str) {
+  const parts = String(str || '').trim().split(':').map(p => p.trim());
+  if (!parts.length || parts.some(p => p === '' || isNaN(+p))) return null;
+  let h = 0, m = 0, s = 0;
+  if (parts.length === 1) { s = +parts[0]; }
+  else if (parts.length === 2) { [m, s] = parts.map(Number); }
+  else if (parts.length === 3) { [h, m, s] = parts.map(Number); }
+  else return null;
+  if (m >= 60 || s >= 60 || m < 0 || s < 0 || h < 0) return null;
+  return h * 3600 + m * 60 + s;
+}
+
+function seqMaxDuration() {
+  return seqVideo.duration || 36000;
+}
+
+function setSeqStart(seconds, { fromText = false } = {}) {
+  seqStartSeconds = Math.max(0, Math.min(Math.round(seconds || 0), seqMaxDuration()));
+  seqCursorSeconds = seqStartSeconds;
+  $('seqStart').value = seqStartSeconds;
+  if (!fromText) $('seqStartText').value = formatHMS(seqStartSeconds);
+  renderSeqTimeline();
+}
+
+/* Двигает только полосу-курсор и её подпись — вызывается на каждый тик
+   опроса плеера во время игры, поэтому НЕ трогает seqStartSeconds/сегменты/
+   сводку (это было бы дорого и не нужно: точка старта не следует за
+   плеером, только явные действия пользователя её меняют). */
+function renderSeqCursor() {
+  if (!seqVideo.duration) return;
+  const pct = Math.max(0, Math.min(100, (seqCursorSeconds / seqMaxDuration()) * 100));
+  const marker = $('seqMarker');
+  const label = $('seqCursorTime');
+  marker.style.left = pct + '%';
+  marker.setAttribute('aria-valuenow', String(Math.round(seqCursorSeconds)));
+  label.style.left = pct + '%';
+  label.textContent = formatHMS(seqCursorSeconds);
+  seqUpdateTickCollisions();
+}
+
+/* Курсор и статичные метки шкалы делят одну строку, поэтому время от времени
+   зелёная подпись курсора встаёт ровно поверх серой — гасим ту метку, пока
+   не разойдутся, а не сдвигаем что-то местами (место в ряду сохраняется,
+   visibility, не display, чтобы соседи не прыгали). */
+function seqUpdateTickCollisions() {
+  const label = $('seqCursorTime');
+  const cRect = label.getBoundingClientRect();
+  const GAP = 6;
+  Array.from($('seqTicks').children).forEach(span => {
+    const r = span.getBoundingClientRect();
+    const overlap = r.left < cRect.right + GAP && r.right > cRect.left - GAP;
+    span.classList.toggle('is-covered', overlap);
+  });
+}
+
+/* Heatmap рисуется один раз на видео (id меняется редко), а не на каждый
+   чих — сегменты и маркер поверх неё двигаются от простых CSS-свойств. */
+function renderSeqHeatmap() {
+  const heat = $('seqHeat');
+  const hm = seqVideo.heatmap;
+  if (!hm || !hm.length || !seqVideo.duration) { heat.innerHTML = ''; return; }
+  const dur = seqVideo.duration;
+  const values = hm.map(p => +p.value || 0);
+  const max = Math.max(...values, 1e-9);
+  const min = Math.min(...values, 0);
+  const range = (max - min) || 1;
+  const W = 1000, H = 100, BASE = 96;
+  let d = `M0,${BASE} `;
+  hm.forEach(p => {
+    const cx = ((+p.start_time + +p.end_time) / 2 / dur) * W;
+    const norm = (((+p.value || 0) - min) / range);
+    const y = BASE - norm * (BASE - 8);
+    d += `L${cx.toFixed(1)},${y.toFixed(1)} `;
+  });
+  d += `L${W},${BASE} Z`;
+  heat.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+    <path d="${d}" fill="rgba(61,169,252,.28)" stroke="#3da9fc" stroke-width="1.5" stroke-opacity=".85" vector-effect="non-scaling-stroke"/>
+  </svg>`;
+}
+
+function renderSeqTicks() {
+  const ticks = $('seqTicks');
+  const dur = seqVideo.duration;
+  if (!dur) { ticks.innerHTML = ''; return; }
+  const STEPS = 6;
+  ticks.innerHTML = '';
+  for (let i = 0; i <= STEPS; i++) {
+    const span = document.createElement('span');
+    span.textContent = formatHMS((dur * i) / STEPS);
+    ticks.appendChild(span);
+  }
+}
+
+/* Считает раскладку клипов от точки старта — та же арифметика, что
+   get_sequential_moments на сервере (см. src/youtube_analyzer.py), просто
+   заранее, для превью на ленте. */
+function seqComputeSegments() {
+  const count = Math.max(1, Math.min(20, +$('top').value || 1));
+  const len = Math.max(5, +$('maxDuration').value || 45);
+  const dur = seqVideo.duration;
+  const segs = [];
+  let cur = seqStartSeconds;
+  for (let i = 0; i < count; i++) {
+    if (dur && cur >= dur) break;
+    let end = cur + len;
+    if (dur && end > dur) end = dur;
+    segs.push({ start: cur, end, i: i + 1 });
+    cur = end;
+  }
+  return segs;
+}
+
+function renderSeqSegments(segs) {
+  const wrap = $('seqSegs');
+  const dur = seqMaxDuration();
+  wrap.innerHTML = '';
+  segs.forEach(seg => {
+    const el = document.createElement('div');
+    el.className = 'seqtl__seg';
+    el.style.left = ((seg.start / dur) * 100) + '%';
+    // Минимум по ширине — на многочасовом видео пара клипов по 45с иначе
+    // сжимается до долей пикселя и с ленты пропадает целиком. Не масштаб (за
+    // реальные пропорции отвечает renderSeqDetail), а просто "здесь что-то
+    // есть, не пусто".
+    el.style.width = Math.max(0.6, (Math.max(0, (seg.end - seg.start)) / dur) * 100) + '%';
+    const label = document.createElement('i');
+    label.textContent = seg.i;
+    el.appendChild(label);
+    wrap.appendChild(el);
+  });
+}
+
+/* Крупный план окна клипов — свой масштаб (не [0, вся длина видео], а
+   [первый клип - отступ, последний клип + отступ]), поэтому даже 45-секундный
+   клип на 2-часовом ролике получает реальную, читаемую ширину. Показывается
+   только когда клипы и так занимают заметную долю общей шкалы — незачем
+   дублировать то, что и на ней прекрасно видно. */
+const SEQ_DETAIL_MAX_SHARE = 0.12;
+
+function renderSeqDetail(segs) {
+  const wrap = $('seqDetail');
+  if (!segs.length || !seqVideo.duration) { wrap.hidden = true; return; }
+
+  const winStart0 = segs[0].start, winEnd0 = segs[segs.length - 1].end;
+  const share = (winEnd0 - winStart0) / seqMaxDuration();
+  if (share >= SEQ_DETAIL_MAX_SHARE) { wrap.hidden = true; return; }
+  wrap.hidden = false;
+
+  const pad = Math.max((winEnd0 - winStart0) * 0.08, 3);
+  const winStart = Math.max(0, winStart0 - pad);
+  const winEnd = Math.min(seqVideo.duration, winEnd0 + pad);
+  const winSpan = Math.max(1, winEnd - winStart);
+
+  const segWrap = $('seqDetailSegs');
+  segWrap.innerHTML = '';
+  segs.forEach(seg => {
+    const el = document.createElement('div');
+    el.className = 'seqtl__seg';
+    el.style.left = ((seg.start - winStart) / winSpan * 100) + '%';
+    el.style.width = (Math.max(0, seg.end - seg.start) / winSpan * 100) + '%';
+    const label = document.createElement('i');
+    label.textContent = seg.i;
+    el.appendChild(label);
+    segWrap.appendChild(el);
+  });
+
+  const ticks = $('seqDetailTicks');
+  ticks.innerHTML = '';
+  const STEPS = 4;
+  for (let i = 0; i <= STEPS; i++) {
+    const span = document.createElement('span');
+    span.textContent = formatHMS(winStart + (winSpan * i) / STEPS);
+    ticks.appendChild(span);
+  }
+}
+
+/* Компактно: "5 × 45с · 00:12:30–00:16:15" — то же самое, что уже видно на
+   ленте сегментов, без повторения слов "клипов"/"с"/"до". */
+function renderSeqSummary(segs) {
+  const summary = $('seqSummary');
+  if (!segs.length) { summary.textContent = ''; return; }
+  const len = +$('maxDuration').value || 45;
+  const last = segs[segs.length - 1];
+  summary.textContent = `${segs.length} × ${humanSeconds(len)} · ${formatHMS(seqStartSeconds)}–${formatHMS(last.end)}`;
+}
+
+function renderSeqTimeline() {
+  if (radioValue('mode') !== 'sequential' || radioValue('platform') !== 'youtube') return;
+
+  const track = $('seqTrack');
+  const marker = $('seqMarker');
+  const hint = $('seqHint');
+  const tr = seqTr();
+
+  const hasVideo = !!seqVideo.duration;
+  track.classList.toggle('is-empty', !hasVideo);
+  hint.classList.remove('is-error');
+  $('seqPlayerWrap').hidden = !hasVideo;
+
+  if (!hasVideo) {
+    hint.textContent = seqVideo._error ? tr['hint_seq_timeline_error']
+      : (seqVideo._loading ? tr['hint_seq_timeline_loading'] : tr['hint_seq_timeline_empty']);
+    hint.classList.toggle('is-error', !!seqVideo._error);
+    $('seqSegs').innerHTML = '';
+    $('seqHeat').innerHTML = '';
+    $('seqCursorTime').textContent = '';
+    $('seqDetail').hidden = true;
+    marker.style.left = '0%';
+    renderSeqSummary([]);
+    return;
+  }
+
+  hint.textContent = seqVideo.heatmap && seqVideo.heatmap.length ? '' : tr['hint_seq_timeline_no_heatmap'];
+  marker.setAttribute('aria-valuemax', String(seqVideo.duration));
+
+  if (seqVideo._renderedId !== seqVideo.id) {
+    renderSeqHeatmap();
+    renderSeqTicks();
+    seqSetThumbnail(seqVideo.id);
+    seqEnsurePlayerApi();
+    seqSyncPlayer();
+    seqVideo._renderedId = seqVideo.id;
+  }
+
+  renderSeqCursor();
+
+  const segs = seqComputeSegments();
+  renderSeqSegments(segs);
+  renderSeqDetail(segs);
+  renderSeqSummary(segs);
+}
+
+function seqPointToSeconds(clientX) {
+  const track = $('seqTrack');
+  const rect = track.getBoundingClientRect();
+  const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  return ratio * seqMaxDuration();
+}
+
+(function initSeqTimelineInteraction() {
+  const track = $('seqTrack');
+  const marker = $('seqMarker');
+  if (!track || !marker) return;
+
+  function onMove(clientX) {
+    if (seqScrubbing) {
+      // Тащат саму линию — двигаем только курсор-превью, точку старта и
+      // сегменты не трогаем вовсе.
+      seqCursorSeconds = Math.max(0, Math.min(seqPointToSeconds(clientX), seqMaxDuration()));
+      renderSeqCursor();
+    } else {
+      setSeqStart(seqPointToSeconds(clientX));
+    }
+  }
+
+  track.addEventListener('pointerdown', e => {
+    if (!seqVideo.duration) return;
+    // Не отдаём жест браузеру: без этого он иногда сам решал, что тронутая
+    // линия — это прокрутка/пан, и рвал драг через pointercancel на первых
+    // же пикселях движения (см. touch-action:none у .seqtl__marker — то же
+    // самое, второй слой подстраховки).
+    e.preventDefault();
+    // Драг начался именно на линии/её остриях — двигаем только её (скраб),
+    // без переноса группы клипов. Клик по свободному месту ленты — как и
+    // раньше, сразу переносит точку старта туда.
+    seqScrubbing = e.target === marker || marker.contains(e.target);
+    seqDragging = !seqScrubbing;
+    seqStopCursorPolling(); // не спорить с живым курсором, пока человек тащит сам
+    marker.classList.add('is-dragging');
+    // preventDefault() выше в некоторых браузерах заодно гасит нативную
+    // фокусировку по клику — а без фокуса на маркере не сработают стрелки
+    // после отпускания. Ставим фокус сами, раз уж явно взаимодействуют
+    // с этим контролом.
+    marker.focus({ preventScroll: true });
+    onMove(e.clientX);
+    track.setPointerCapture && track.setPointerCapture(e.pointerId);
+  });
+  track.addEventListener('pointermove', e => { if (seqDragging || seqScrubbing) onMove(e.clientX); });
+  // Плеер синкается по отпусканию, а не на каждый pointermove — иначе драг
+  // засыпает embed десятками seekTo в секунду и превращается в дёрганое видео.
+  window.addEventListener('pointerup', () => {
+    if (seqDragging) seqSeekPlayer();
+    else if (seqScrubbing) seqSeekPlayerTo(seqCursorSeconds);
+    seqDragging = false;
+    seqScrubbing = false;
+    marker.classList.remove('is-dragging');
+  });
+  window.addEventListener('pointercancel', () => {
+    seqDragging = false;
+    seqScrubbing = false;
+    marker.classList.remove('is-dragging');
+  });
+
+  marker.addEventListener('keydown', e => {
+    if (!seqVideo.duration) return;
+    const step = e.shiftKey ? 30 : 5;
+    if (e.key === 'ArrowLeft') { setSeqStart(seqStartSeconds - step); seqSeekPlayer(); e.preventDefault(); }
+    else if (e.key === 'ArrowRight') { setSeqStart(seqStartSeconds + step); seqSeekPlayer(); e.preventDefault(); }
+  });
+
+  $('seqStartText').addEventListener('change', () => {
+    const val = parseHMS($('seqStartText').value);
+    const field = $('seqStartText');
+    if (val === null) {
+      field.classList.add('is-invalid');
+      field.value = formatHMS(seqStartSeconds);
+      return;
+    }
+    field.classList.remove('is-invalid');
+    setSeqStart(val, { fromText: true });
+    $('seqStartText').value = formatHMS(seqStartSeconds);
+    seqSeekPlayer();
+  });
+})();
+
+/* ---------------- Встроенный плеер: смотрим и слушаем, откуда начинается
+   старт, прямо на этой же странице, вместо прыжков на YouTube и обратно. ---------------- */
+let seqPlayer = null;
+let seqPlayerVideoId = null;
+let seqPlayerApiReady = false;
+let seqCursorInterval = null;
+
+/* Пока видео играет, полоса-курсор идёт вместе с ним — опрашиваем плеер,
+   потому что у IFrame API нет события "время обновилось", только смены
+   состояния (playing/paused/...). */
+function seqStartCursorPolling() {
+  if (seqCursorInterval) return;
+  seqCursorInterval = setInterval(() => {
+    if (seqDragging || !seqPlayer || typeof seqPlayer.getCurrentTime !== 'function') return;
+    seqCursorSeconds = seqPlayer.getCurrentTime();
+    renderSeqCursor();
+  }, 200);
+}
+function seqStopCursorPolling() {
+  clearInterval(seqCursorInterval);
+  seqCursorInterval = null;
+}
+
+function seqEnsurePlayerApi() {
+  if (window.YT && window.YT.Player) { seqPlayerApiReady = true; seqSyncPlayer(); return; }
+  if (document.getElementById('seqYtApiScript')) return;
+  const prevReady = window.onYouTubeIframeAPIReady;
+  window.onYouTubeIframeAPIReady = () => {
+    seqPlayerApiReady = true;
+    if (typeof prevReady === 'function') prevReady();
+    seqSyncPlayer();
+  };
+  const tag = document.createElement('script');
+  tag.id = 'seqYtApiScript';
+  tag.src = 'https://www.youtube.com/iframe_api';
+  document.head.appendChild(tag);
+}
+
+/* Статичная миниатюра ролика вместо чёрного экрана, пока грузится сам
+   IFrame API (сеть + инициализация плеера) — i.ytimg.com отдаёт её без
+   API-ключа и почти мгновенно, задолго до того, как встроенный плеер
+   вообще готов что-то показать. */
+function seqSetThumbnail(id) {
+  const img = $('seqPlayerThumb');
+  if (!img || !id) return;
+  img.src = `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+  img.classList.add('is-visible'); // виден, пока плеер не готов — см. onReady в seqSyncPlayer
+}
+
+function seqSyncPlayer() {
+  if (!seqPlayerApiReady || !seqVideo.id || !document.getElementById('seqPlayer')) return;
+  if (seqPlayer && seqPlayerVideoId === seqVideo.id) return; // тот же ролик — пересоздавать незачем
+  seqPlayerVideoId = seqVideo.id;
+  if (seqPlayer && typeof seqPlayer.cueVideoById === 'function') {
+    // cueVideoById, а не loadVideoById: у loadVideoById проигрывание
+    // начинается само — так и утекало неожиданное автовоспроизведение при
+    // смене ролика. cueVideoById грузит кадр на нужной секунде и стоит на
+    // паузе, запуск — из самого интерфейса YouTube. Плеер уже готов (мы тут
+    // только на уже существующем инстансе), так что превью можно убрать сразу.
+    seqPlayer.cueVideoById(seqVideo.id, seqStartSeconds);
+    $('seqPlayerThumb').classList.remove('is-visible');
+    return;
+  }
+  seqPlayer = new YT.Player('seqPlayer', {
+    videoId: seqVideo.id,
+    playerVars: { rel: 0, modestbranding: 1, playsinline: 1, autoplay: 0,
+                  start: Math.floor(seqStartSeconds) },
+    events: {
+      // Без ручного seekTo здесь: playerVars.start уже кладёт плеер на нужную
+      // секунду, на паузе (autoplay:0), без единого лишнего вызова — именно
+      // seekTo раньше форсировал переход через BUFFERING и мигал чёрным.
+      //
+      // Зато onReady обязателен: по умолчанию был виден только наш
+      // статичный превью-кадр, а не родной интерфейс YouTube (тайтл, кнопка
+      // play, шкала) — свежесозданный плеер не всегда шлёт onStateChange
+      // сам по себе (первое, что от него приходит, часто UNSTARTED, а не
+      // «стабильное» состояние), так что ждать состояния, чтобы убрать
+      // превью, можно было бесконечно. onReady срабатывает гарантированно и
+      // означает именно то, что нужно: плеер готов показывать свой интерфейс.
+      onReady: () => { $('seqPlayerThumb').classList.remove('is-visible'); },
+      onStateChange: e => {
+        const playing = e.data === YT.PlayerState.PLAYING;
+        if (playing) seqStartCursorPolling(); else seqStopCursorPolling();
+      },
+    },
+  });
+}
+
+function seqSeekPlayerTo(seconds) {
+  if (seqPlayer && typeof seqPlayer.seekTo === 'function') {
+    try { seqPlayer.seekTo(seconds, true); } catch (e) {}
+  }
+}
+
+function seqSeekPlayer() {
+  seqSeekPlayerTo(seqStartSeconds);
+}
+
+function seqPausePlayer() {
+  seqStopCursorPolling();
+  if (seqPlayer && typeof seqPlayer.pauseVideo === 'function') {
+    try { seqPlayer.pauseVideo(); } catch (e) {}
+  }
+}
+
+(function initSeqUseHereButton() {
+  const btn = $('seqUseHereBtn');
+  if (!btn) return;
+  btn.addEventListener('click', () => {
+    if (!seqPlayer || typeof seqPlayer.getCurrentTime !== 'function') return;
+    setSeqStart(seqPlayer.getCurrentTime());
+  });
+})();
+
+$('dynamicDuration').addEventListener('change', () => {
+  $('dynTgl').classList.toggle('is-on', $('dynamicDuration').checked);
+});
+
+function debounce(fn, ms) {
+  let h = null;
+  return (...args) => { clearTimeout(h); h = setTimeout(() => fn(...args), ms); };
+}
+
+function looksLikeYoutubeUrl(url) {
+  return /(youtube\.com|youtu\.be)/i.test(url || '');
+}
+
+async function fetchYoutubeInfo(url) {
+  const token = ++seqFetchToken;
+  seqVideo = { url, id: null, duration: null, heatmap: null, _loading: true, _error: false };
+  renderSeqTimeline();
+  try {
+    const res = await fetch('/api/youtube/info?url=' + encodeURIComponent(url));
+    const data = await res.json();
+    if (token !== seqFetchToken) return; // a newer request superseded this one
+    if (!res.ok || !data.duration) {
+      seqVideo = { url, id: null, duration: null, heatmap: null, _loading: false, _error: true };
+    } else {
+      seqVideo = { url, id: data.id, duration: data.duration, heatmap: data.heatmap || null,
+                   _loading: false, _error: false };
+      setSeqStart(seqStartSeconds); // reclamp to the now-known duration
+    }
+  } catch (e) {
+    if (token !== seqFetchToken) return;
+    seqVideo = { url, id: null, duration: null, heatmap: null, _loading: false, _error: true };
+  }
+  renderSeqTimeline();
+}
+
+const debouncedFetchYoutubeInfo = debounce(fetchYoutubeInfo, 600);
+
+function maybeFetchYoutubeInfo() {
+  if (radioValue('platform') !== 'youtube') return;
+  const url = $('url').value.trim();
+  if (!looksLikeYoutubeUrl(url) || url === seqVideo.url) return;
+  debouncedFetchYoutubeInfo(url);
+}
+
+$('url').addEventListener('input', maybeFetchYoutubeInfo);
+$('url').addEventListener('change', maybeFetchYoutubeInfo);
+
+// Surface a broken environment immediately instead of letting the user
+// paste a link and watch nothing happen.
+(async function checkHealth() {
+  try {
+    const data = await (await fetch('/api/health')).json();
+    if (!data.ok) {
+      showBanner('Не хватает инструментов: ' + data.missing_tools.join(', ') +
+        '. Пересоберите образ: docker compose up --build');
+      $('startBtn').disabled = true;
+    }
+    // Без faster-whisper пайплайн доходит до конца, но молча отдаёт клипы без
+    // текста: раньше об этом знал только журнал, теперь — сама форма.
+    if (data.asr === false) {
+      ASR_OK = false;
+      lockSubtitles();
+    }
+    const ollama = data.reranker || {};
+    $('ollamaStatus').textContent = ollama.reachable
+      ? `Ollama: ${ollama.model_available ? 'готов' : 'нет модели'}`
+      : 'Ollama: недоступен';
+    if (!ollama.reachable) $('ollamaStatus').style.borderColor = 'var(--signal)';
+    try {
+      const lore = await (await fetch('/api/lore/status')).json();
+      $('loreStatus').textContent = `Лор: ${lore.post_count || 0} постов, ${lore.fact_count || 0} фактов`;
+    } catch (e) { /* lore is optional */ }
+    if (data.faces === false) noteFacesUnavailable(data.faces_status || {});
+  } catch (e) { /* server not reachable yet */ }
+})();
+
+/* Карточку не блокируем: без лиц режим по-прежнему даёт корректный клип,
+   просто кадрирование в нём проще. Блокировать работающий вариант было бы
+   хуже, чем объяснить, чем он сейчас является. */
+function noteFacesUnavailable(status) {
+  const tr = translations[localStorage.getItem('ui_lang') || 'ru'] || {};
+  const el = $('facesWarn');
+  if (!el) return;
+  // Половины ставятся по-разному, поэтому и совет разный. Универсальное
+  // «пересоберите образ» человеку с собранным образом и без модели не помогает.
+  const fix = status.opencv === true && status.model === false
+    ? { text: tr['js_faces_no_model'], code: 'bin/models/face_detection_yunet_2023mar.onnx' }
+    : { text: tr['js_faces_no_cv'], code: 'docker compose up -d --build' };
+  el.innerHTML = esc(fix.text || 'Слежение за лицом выключено. «Умный 9:16» сейчас '
+    + 'даёт размытые поля.') + ' <code>' + esc(fix.code) + '</code>';
+  el.classList.remove('hidden');
+}
+
+async function startJob() {
+  const url = $('url').value.trim();
+  if (!url) {
+    showBanner(translations[localStorage.getItem('ui_lang') || 'ru']['err_no_url']);
+    $('url').focus();
+    return;
+  }
+  clearBanner();
+
+  if (radioValue('platform') === 'twitch' && +$('candidateCount').value < +$('top').value) {
+    showBanner('Кандидатов должно быть не меньше, чем клипов в результате.');
+    $('candidateCount').focus();
+    return;
+  }
+
+  const body = {
+    url,
+    top: +$('top').value,
+    candidate_count: +$('candidateCount').value,
+    reranker: $('reranker').value,
+    comparison_mode: false,
+    max_duration: +$('maxDuration').value,
+    ignore_start: +$('ignoreStart').value,
+    ignore_end: +$('ignoreEnd').value,
+    delay_compensation: +$('delay').value,
+    burn_subs: $('burnSubs').checked,
+    use_asr: true,
+    refine: radioValue('cutQuality') === 'deep',
+    // Группы «Как будет выглядеть» ничем не подсвечены заранее (см.
+    // initFormLogic/resOpts-qualityGroup чуть выше) — можно нажать
+    // «Запустить», не дойдя до какой-то из них. Тогда шлём тот же дефолт,
+    // что раньше стоял прямо в разметке, просто он больше не показан
+    // как якобы уже выбранный.
+    vertical: radioValue('vertical') || 'off',
+    subtitle_style: radioValue('subtitleStyle') || 'tiktok_classic',
+    resolution: radioValue('resolution') || '1080p',
+    platform: radioValue('platform'),
+    mode: radioValue('mode'),
+    seq_start: +$('seqStart').value,
+    dynamic_duration: $('dynamicDuration').checked,
+  };
+  LAST_BURN = body.burn_subs;
+  LAST_VERTICAL = body.vertical;
+
+  $('startBtn').disabled = true;
+  show('status-section');
+  hide('moments-section');
+  hide('clips-section');
+  hide('plot-section');
+  $('momentsBody').innerHTML = '';
+  $('clipsList').innerHTML = '';
+  $('clipsVerdict').innerHTML = '';
+  RENDERED_CLIPS = 0;
+  $('log').textContent = '';
+  $('stageText').textContent = translations[localStorage.getItem('ui_lang') || 'ru']['status_running'];
+  $('stageTime').textContent = '0:00';
+  clearStatusFailure();
+  $('status-section').scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'start' });
+
+  const res = await fetch('/api/jobs', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(body)
+  });
+  const data = await res.json();
+
+  if (!res.ok) {
+    showBanner(data.detail || translations[localStorage.getItem('ui_lang') || 'ru']['err_start']);
+    $('startBtn').disabled = false;
+    return;
+  }
+
+  CURRENT_JOB = data.job_id;
+  const cBtn = $('cancelBtn');
+  if (cBtn) {
+    cBtn.style.display = 'inline-block';
+    cBtn.disabled = false;
+    cBtn.textContent = translations[localStorage.getItem('ui_lang') || 'ru']['btn_cancel'] || 'Остановить';
+  }
+
+  startJobClock();
+  poller = setInterval(() => pollJob(data.job_id), 1200);
+}
+
+function renderStats(p) {
+  const cells = [];
+  if (p.vod && p.vod.duration) {
+    const min = Math.round(p.vod.duration / 60);
+    cells.push([translations[localStorage.getItem('ui_lang') || 'ru']['js_stream_dur'], min + ' ' + translations[localStorage.getItem('ui_lang') || 'ru']['js_min']]);
+  }
+  if (p.scan) {
+    cells.push([p.scan.phase === 'refine' ? translations[localStorage.getItem('ui_lang') || 'ru']['js_refined'] : translations[localStorage.getItem('ui_lang') || 'ru']['js_scanned'],
+                p.scan.done + ' / ' + p.scan.total]);
+    cells.push([translations[localStorage.getItem('ui_lang') || 'ru']['js_msgs'], p.scan.messages.toLocaleString(localStorage.getItem('ui_lang') || 'ru')]);
+  }
+  if (p.coverage !== null && p.coverage !== undefined) {
+    cells.push([translations[localStorage.getItem('ui_lang') || 'ru']['js_coverage'], p.coverage + '%']);
+  }
+  // Per-clip detail is only meaningful while cutting is actually happening.
+  if (p.cutting && p.stage !== 'done') {
+    cells.push([translations[localStorage.getItem('ui_lang') || 'ru']['js_clip'], p.cutting.current + ' / ' + p.cutting.total]);
+    if (p.cutting.step) cells.push([translations[localStorage.getItem('ui_lang') || 'ru']['js_step'], p.cutting.step]);
+  }
+  $('stats').innerHTML = cells.map(([k, v]) =>
+    `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
+}
+
+function renderSteps(stage) {
+  // На ошибке сервер выставляет стадию "error", которой нет в списке шагов —
+  // без этого все чипы разом гасли и терялось единственное место, где видно,
+  // на чём именно всё встало. Держим последний настоящий этап и подсвечиваем
+  // его: под .is-failed он красный.
+  if (stage === 'error') stage = lastLiveStage;
+  else if (stage) lastLiveStage = stage;
+
+  const currentIdx = STAGE_ORDER.indexOf(stage === 'moments' ? 'refining' : stage);
+  document.querySelectorAll('#steps li').forEach(li => {
+    const idx = STAGE_ORDER.indexOf(li.dataset.stage);
+    li.classList.remove('active', 'done');
+    if (stage === 'done') { li.classList.add('done'); return; }
+    if (idx < currentIdx) li.classList.add('done');
+    else if (idx === currentIdx) li.classList.add('active');
+  });
+}
+
+let _lastMoments = null;
+
+function renderMoments(moments) {
+  if (moments && moments.length) _lastMoments = moments;
+  else if (!_lastMoments) return;
+  const list = moments || _lastMoments;
+
+  const lang = localStorage.getItem('ui_lang') || 'ru';
+  // Fallback chain: ru -> en -> selected
+  const tr = Object.assign({}, translations['ru'], translations['en'], translations[lang] || {});
+  show('moments-section');
+
+  $('momentsBody').innerHTML = list.map(m => {
+    const isSequential = m.mode === 'sequential' || m.z === 0;
+    const z = typeof m.z === 'number' ? m.z : parseFloat(m.z) || 0;
+
+    let tierClass = 'noticeable';
+    let tierText = t(tr, 'hype_noticeable', 'Заметный пик');
+    let icon = '✨';
+
+    if (isSequential) {
+      tierClass = 'seq';
+      tierText = t(tr, 'hype_sequential', 'По порядку');
+      icon = '⏱️';
+    } else if (z >= 2.9) {
+      tierClass = 'extreme';
+      tierText = t(tr, 'hype_extreme', 'Супер-всплеск');
+      icon = '🔥';
+    } else if (z >= 2.6) {
+      tierClass = 'high';
+      tierText = t(tr, 'hype_high', 'Бурная реакция');
+      icon = '⚡';
+    } else if (z >= 2.0) {
+      tierClass = 'medium';
+      tierText = t(tr, 'hype_medium', 'Яркий момент');
+      icon = '💥';
+    }
+
+    // Calculating relative percentage on meter
+    const pct = isSequential ? 100 : Math.min(100, Math.max(22, Math.round(((z - 0.5) / 3.0) * 100)));
+
+    let rankClass = '';
+    let rankBadge = `${m.index}`;
+    if (m.index === 1) {
+      rankClass = 'moment-rank--top';
+      rankBadge = `1 <span class="rank-star" aria-hidden="true">★</span>`;
+    } else if (m.index === 2) {
+      rankClass = 'moment-rank--second';
+    } else if (m.index === 3) {
+      rankClass = 'moment-rank--third';
+    }
+
+    const multText = isSequential 
+      ? `Отрезок #${m.index}` 
+      : `×${z.toFixed(1)} ${t(tr, 'hype_above_norm', 'выше нормы')}`;
+    const zLabel = isSequential ? '' : `z = ${z.toFixed(1)}`;
+
+    const chapterHtml = m.chapter_title 
+      ? `<span class="moment-chapter" title="${esc(m.chapter_title)}">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+          </svg>
+          ${esc(m.chapter_title)}
+        </span>`
+      : '';
+
+    return `<tr>
+      <td>
+        <div class="moment-rank-cell">
+          <span class="moment-rank ${rankClass}">${rankBadge}</span>
+        </div>
+      </td>
+      <td>
+        <div class="moment-time-cell">
+          <span class="moment-time-val">
+            <svg class="moment-time-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="10"></circle>
+              <polyline points="12 6 12 12 16 14"></polyline>
+            </svg>
+            ${m.time}
+          </span>
+          ${chapterHtml}
+        </div>
+      </td>
+      <td>
+        <div class="moment-hype-cell">
+          <div class="moment-hype-header">
+            <span class="hype-badge hype-badge--${tierClass}">
+              <span>${icon}</span>
+              <span>${tierText}</span>
+            </span>
+            <span class="hype-multiplier">${multText}</span>
+          </div>
+          <div class="hype-meter-track" aria-hidden="true">
+            <div class="hype-meter-fill hype-meter-fill--${tierClass}" style="width:${pct}%"></div>
+          </div>
+          <div class="hype-info-row">
+            <span class="hype-stat-desc">${isSequential ? t(tr, 'opt_sequential_n', 'Хронологический режим') : 'Всплеск активности чата'}</span>
+            <span class="hype-stat-z">${zLabel}</span>
+          </div>
+        </div>
+      </td>
+      <td>
+        <div class="moment-span-cell">
+          <div class="moment-span-pill">
+            <svg class="moment-span-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="10"></circle>
+              <polyline points="12 6 12 12 14 14"></polyline>
+            </svg>
+            <span>${m.span} ${t(tr, 'js_sec', 'с')}</span>
+          </div>
+        </div>
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+const _origUpdateDynamicI18n = window.updateDynamicI18n;
+window.updateDynamicI18n = function() {
+  if (typeof _origUpdateDynamicI18n === 'function') _origUpdateDynamicI18n();
+  if (_lastMoments) renderMoments(_lastMoments);
+};
+
+function esc(s) {
+  return String(s).replace(/[&<>"]/g, ch =>
+    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
+}
+
+/* ---------------- Готовые клипы ----------------
+   Один прогон отдаёт до двух файлов на клип, и раньше оба шли плеерами в
+   одной карточке — одинаково крупно, без ответа на единственный вопрос,
+   который у человека есть: что из этого его формат. Теперь плеер ровно
+   один, тот, который заказали; второй файл остаётся ссылкой в подвале. */
+
+const VERT_KEY = { off:'opt_raw_n', blur:'opt_blur_n', crop:'opt_crop_n', auto:'opt_auto_n',
+                   native:'js_native' };
+/* Источник бывает уже вертикальным — тогда второго файла нет и не должно
+   быть: сам клип и есть версия 9:16. Без этой проверки успех показывался
+   как «9:16 не вышло». */
+function isNativeVertical(c) { return c.vertical_mode === 'native'; }
+const SUB_KEY = { tiktok_classic:'opt_sub1_n', minimal_pop:'opt_sub2_n', neon_drop:'opt_sub3_n' };
+
+function t(tr, key, fallback) { return tr[key] !== undefined ? tr[key] : fallback; }
+
+/* Тайм-код момента в исходном стриме — по нему клип находится в VOD.
+   create_clips кладёт в event_time готовую метку вида "1:50:00", но CLI и
+   старые прогоны отдают секунды, поэтому принимаем оба вида. */
+function clock(value) {
+  if (typeof value === 'string' && value.indexOf(':') >= 0) return value;
+  const s = Math.max(0, Math.round(+value || 0));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+  const mm = h ? String(m).padStart(2, '0') : String(m);
+  return (h ? h + ':' : '') + mm + ':' + String(r).padStart(2, '0');
+}
+
+function renderVerdict(clips, tr, wantVertical) {
+  const box = $('clipsVerdict');
+  if (!box) return;
+  const gotVertical = clips.some(c => c.vertical_url || isNativeVertical(c));
+  const withSubs = clips.filter(c => c.subtitle_lines > 0);
+  const chips = [];
+
+  chips.push(`<span class="chip">${t(tr, 'js_clips_count', 'Клипов')} ${clips.length}</span>`);
+  chips.push(`<span class="chip">${t(tr, 'js_verdict_fmt', 'Формат')} ` +
+             `${gotVertical ? '9:16' : '16:9'}</span>`);
+
+  // Режим кадрирования — фактический, а не запрошенный: auto умеет
+  // откатиться на crop, и молчать об этом нечестно.
+  // При native кадрировать было нечего, и чип про кадрирование только сбивал бы.
+  const mode = (clips.find(c => c.vertical_mode && !isNativeVertical(c)) || {}).vertical_mode;
+  if (gotVertical && mode) {
+    chips.push(`<span class="chip">${t(tr, 'js_verdict_crop', 'Кадрирование')} ` +
+               `${esc(t(tr, VERT_KEY[mode] || '', mode))}</span>`);
+  }
+  if (wantVertical && !gotVertical) {
+    chips.push(`<span class="chip chip--warn">${t(tr, 'js_vert_failed', '9:16 не вышло')}</span>`);
+  }
+
+  const style = (withSubs.find(c => c.subtitle_style) || {}).subtitle_style;
+  const styleName = style ? esc(t(tr, SUB_KEY[style] || '', style)) : '';
+  chips.push(withSubs.length
+    ? `<span class="chip">${t(tr, 'js_dl_subs', 'Субтитры')}` +
+      `${styleName ? ' ' + styleName : ''}</span>`
+    : `<span class="chip">${t(tr, 'js_no_subs', 'Без субтитров')}</span>`);
+
+  box.innerHTML = chips.join('');
+}
+
+function clipCard(c, i, tr, wantVertical) {
+  const hero = i === 0;
+  // Имена файлов несут кириллицу и пробелы — путь обязан быть закодирован
+  // и для плеера, и для ссылки на скачивание.
+  const wide = encodeURI(c.url);
+  const vert = c.vertical_url ? encodeURI(c.vertical_url) : '';
+  const native = isNativeVertical(c);
+  const isVertical = !!vert || native;
+  // #t=0.1 просит браузер отмотать на кадр вглубь, иначе он рисует чёрный
+  // прямоугольник вместо первого кадра.
+  const main = (vert || wide) + '#t=0.1';
+  const missed = wantVertical && !isVertical;
+
+  // Метаданные грузит только герой. Остальные подтягивают первый кадр,
+  // когда доедут до экрана (см. observeClipPlayers).
+  const preload = hero ? 'metadata' : 'none';
+
+  const facts = [
+    `<span>${clock(c.event_time)} <b>${t(tr, 'js_timecode', 'в исходнике')}</b></span>`,
+    `<span>${c.duration_s} ${t(tr, 'js_sec', 'с')}</span>`,
+  ];
+  if (c.subtitle_lines > 0) {
+    facts.push(`<span>${c.subtitle_lines} ${t(tr, 'js_lines', 'строк')}</span>`);
+  }
+  if (missed) {
+    facts.push(`<span class="clip__warn">${t(tr, 'js_vert_failed', '9:16 не вышло')}</span>`);
+  }
+
+  const rows = [];
+  if (c.boundary_source) {
+    rows.push([t(tr, 'js_bounds', 'Границы'), esc(c.boundary_source)]);
+  }
+  if (c.subtitle_lines > 0 && c.subtitle_style) {
+    rows.push([t(tr, 'js_dl_subs', 'Субтитры'),
+               esc(t(tr, SUB_KEY[c.subtitle_style] || '', c.subtitle_style))]);
+  }
+  if (isVertical && c.vertical_mode) {
+    const conf = c.vertical_confidence
+      ? ` · ${t(tr, 'js_conf', 'уверенность')} ${(+c.vertical_confidence).toFixed(2)}` : '';
+    rows.push([t(tr, 'js_verdict_crop', 'Кадрирование'),
+               esc(t(tr, VERT_KEY[c.vertical_mode] || '', c.vertical_mode)) + conf]);
+  }
+  const details = rows.length ? `
+        <button class="clip__more" type="button" aria-expanded="false"
+                aria-controls="clipdet-${i}">${t(tr, 'js_details', 'детали')}</button>
+        <dl class="clip__details" id="clipdet-${i}">
+          ${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}
+        </dl>` : '';
+
+  // Подвал перечисляет всё, что прогон положил на диск, включая формат,
+  // который не стал главным, — файл никуда не делся, просто не претендует
+  // на плеер.
+  const files = [];
+  if (vert) files.push(`<a href="${vert}" download>9:16</a>`);
+  files.push(`<a href="${wide}" download>${native ? '9:16' : '16:9'}</a>`);
+  if (c.subtitle_url) {
+    files.push(`<a href="${encodeURI(c.subtitle_url)}" download>` +
+               `${t(tr, 'js_dl_subs', 'Субтитры')}</a>`);
+  }
+
+  const crown = hero
+    ? `<span class="clip__crown">${t(tr, 'js_top_moment', 'Сильнейший сигнал зрителей')}</span>` : '';
+
+  return `<article class="clip${hero ? ' clip--hero' : ''}">
+      <span class="clip__rank" aria-label="${t(tr, 'js_rank', 'Место')} ${i + 1}">${i + 1}</span>
+      <div class="clip__body">
+        <video class="clip__player clip__player--${isVertical ? 'v' : 'h'}"
+               controls playsinline preload="${preload}" src="${main}"></video>
+        <div class="clip__info">
+          ${crown}
+          <h3 class="clip__title">${esc(c.title || c.clip)}</h3>
+          <div class="clip__facts">${facts.join('')}</div>
+          <div class="clip__cta">
+            <a class="btn btn--sm" href="${vert || wide}" download>
+              ${t(tr, 'js_dl_169', 'Скачать')}</a>
+          </div>${details}
+          <div class="clip__files">${t(tr, 'js_files', 'файлы')}: ${files.join('')}</div>
+        </div>
+      </div>
+    </article>`;
+}
+
+/* Ниже сгиба может лежать десяток плееров. Первый кадр каждого стоит запроса
+   к серверу, поэтому запрашивается он не раньше, чем карточка появится на
+   экране. */
+function observeClipPlayers() {
+  if (!('IntersectionObserver' in window)) {
+    document.querySelectorAll('.clip__player[preload=none]')
+      .forEach(v => { v.preload = 'metadata'; v.load(); });
+    return;
+  }
+  const io = new IntersectionObserver((entries, obs) => {
+    entries.forEach(e => {
+      if (!e.isIntersecting) return;
+      e.target.preload = 'metadata';
+      e.target.load();
+      obs.unobserve(e.target);
+    });
+  }, { rootMargin: '200px' });
+  document.querySelectorAll('.clip__player[preload=none]').forEach(v => io.observe(v));
+}
+
+function renderClips(clips, partial) {
+  show('clips-section');
+  const lang = localStorage.getItem('ui_lang') || 'ru';
+  // Fallback chain: ru -> en -> selected
+  const tr = Object.assign({}, translations['ru'], translations['en'], translations[lang] || {});
+  const wantVertical = LAST_VERTICAL && LAST_VERTICAL !== 'off';
+
+  // Пока нарезка идёт, итог не показывается: он подводит черту («столько-то
+  // клипов, столько-то с субтитрами»), а черта по половине работы — враньё.
+  // Сами карточки при этом видны сразу, ради чего всё и делалось.
+  if (partial) $('clipsVerdict').innerHTML = '';
+  else renderVerdict(clips, tr, wantVertical);
+  // Клипы приходят отсортированными по силе всплеска, так что первый — не
+  // первый по времени, а самый сильный. Он и получает место героя.
+  $('clipsList').innerHTML = clips.map((c, i) => clipCard(c, i, tr, wantVertical)).join('');
+  observeClipPlayers();
+}
+
+// Раскрытие деталей делегировано на контейнер: карточки пересобираются
+// целиком на каждый рендер, и обработчики на кнопках умирали бы вместе с ними.
+document.addEventListener('click', e => {
+  const btn = e.target.closest('.clip__more');
+  if (!btn) return;
+  const open = btn.getAttribute('aria-expanded') === 'true';
+  btn.setAttribute('aria-expanded', String(!open));
+  const dl = document.getElementById(btn.getAttribute('aria-controls'));
+  if (dl) dl.classList.toggle('is-open', !open);
+});
+function renderPlot(url) {
+  if (!url) return;
+  show('plot-section');
+  $('plotImg').src = encodeURI(url);
+}
+
+/* Опрос обязан пережить смерть сервера. Раньше упавший fetch оставлял
+   необработанный промис, интервал продолжал тикать, а статус так и стоял на
+   последнем проценте — со стороны неотличимо от идущей работы. */
+function failStatus(title, detail) {
+  show('status-section');
+  $('status-section').classList.add('is-failed');
+  $('stageText').textContent = title;
+  $('stagePct').textContent = '—';
+  if (detail) {
+    $('stageDetail').textContent = detail;
+    $('stageDetail').classList.remove('hidden');
+  } else {
+    $('stageDetail').classList.add('hidden');
+  }
+  if (poller) { clearInterval(poller); poller = null; }
+  stopJobClock();
+  $('startBtn').disabled = false;
+}
+
+function clearStatusFailure() {
+  $('status-section').classList.remove('is-failed');
+  $('stageDetail').classList.add('hidden');
+  pollFails = 0;
+}
+
+async function cancelCurrentJob() {
+  const btn = $('cancelBtn');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = translations[localStorage.getItem('ui_lang') || 'ru']['status_cancelling'] || 'Останавливаю...';
+  }
+  try {
+    await fetch('/api/jobs/cancel', { method: 'POST' });
+  } catch (e) {
+    console.error('Cancel request failed', e);
+  }
+}
+
+async function pollJob(jobId) {
+  let data;
+  try {
+    const res = await fetch(`/api/jobs/${jobId}`);
+    if (res.status === 404) {
+      // Сервер жив, но этой задачи не помнит: его перезапустили посреди работы.
+      if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
+      failStatus(translations[localStorage.getItem('ui_lang') || 'ru']['err_title'], translations[localStorage.getItem('ui_lang') || 'ru']['err_restarted']);
+      return;
+    }
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    data = await res.json();
+    pollFails = 0;
+  } catch (e) {
+    // Одиночный сбой сети не повод пугать: ждём трёх подряд.
+    pollFails++;
+    if (pollFails >= 3) {
+      if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
+      failStatus(translations[localStorage.getItem('ui_lang') || 'ru']['err_title'], translations[localStorage.getItem('ui_lang') || 'ru']['err_offline']);
+    }
+    return;
+  }
+
+  const p = data.progress || {};
+
+  const lang = localStorage.getItem('ui_lang') || 'ru';
+  // Fallback chain: ru -> en -> selected
+  const tr = Object.assign({}, translations['ru'], translations['en'], translations[lang] || {});
+
+  // Map progress.stage (from Python) to translation keys in i18n.js
+  const stageMap = {
+    'idle': 'status_running',
+    'resolving': 'step_info',
+    'scanning': 'step_scan',
+    'scoring': 'step_score',
+    'refining': 'step_refine',
+    'moments': 'panel_moments',
+    'cutting': 'step_cut',
+    'done': 'step_done',
+    'error': 'err_title',
+    'cancelled': 'status_cancelled'
+  };
+  let translatedStage = tr[stageMap[p.stage]] || p.label || '—';
+  
+  // Try to translate the step label inside cutting
+  if (p.cutting) {
+    if (p.cutting.label && p.cutting.label.startsWith("Клип ")) {
+      p.cutting.label = (tr["js_clip"] || "Clip") + " " + p.cutting.label.substring(5);
+    }
+    if (p.cutting.step) {
+      const stepMap = {
+        "Скачиваю отрезок": "step_dl",
+        "Кодирую видео": "step_encode",
+        "Генерирую название": "step_title",
+        "Распознаю речь": "step_asr",
+        "Готово": "step_done"
+      };
+      if (stepMap[p.cutting.step] && tr[stepMap[p.cutting.step]]) {
+        p.cutting.step = tr[stepMap[p.cutting.step]];
+      }
+    }
+  }
+
+  $('stageText').textContent = translatedStage;
+  $('stagePct').textContent = (p.percent || 0) + '%';
+  $('barFill').style.width = (p.percent || 0) + '%';
+  renderSteps(p.stage);
+  renderStats(p);
+  renderMoments(p.moments);
+
+  $('log').textContent = data.log || '';
+  $('log').scrollTop = $('log').scrollHeight;
+
+  if (data.status === 'cancelled') {
+    clearInterval(poller);
+    stopJobClock();
+    $('startBtn').disabled = false;
+    if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
+    failStatus(translations[localStorage.getItem('ui_lang') || 'ru']['status_cancelled'] || 'Отменено', translations[localStorage.getItem('ui_lang') || 'ru']['msg_cancelled'] || 'Задача отменена');
+    return;
+  }
+
+  // Клипы показываются по мере готовности, а не после всей нарезки: сервер
+  // публикует каждый сразу, как он дописан на диск (см. on_clip в app.py).
+  // Перерисовка всего списка дешева — их единицы.
+  if (data.clips && data.clips.length && data.status === 'running') {
+    if (data.clips.length !== RENDERED_CLIPS) {
+      RENDERED_CLIPS = data.clips.length;
+      renderClips(data.clips, true);
+    }
+  }
+
+  if (data.status === 'done' || data.status === 'error') {
+    clearInterval(poller);
+    stopJobClock();
+    $('startBtn').disabled = false;
+    if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
+
+    if (data.status === 'error') {
+      failStatus(translations[localStorage.getItem('ui_lang') || 'ru']['err_title'], translations[localStorage.getItem('ui_lang') || 'ru']['err_failed'] + (data.error || translations[localStorage.getItem('ui_lang') || 'ru']['err_unknown']));
+      return;
+    }
+    renderPlot(data.plot_url);
+
+    if (!data.clips.length) {
+      show('clips-section');
+      $('clipsVerdict').innerHTML = '';
+      $('clipsList').innerHTML = '<p class="muted">' + translations[localStorage.getItem('ui_lang') || 'ru']['msg_no_moments'] + '</p>';
+      return;
+    }
+    renderClips(data.clips);
+
+    // Пайплайн не падает, если распознавание ничего не дало — клипы просто
+    // выходят без текста. Раньше это было видно только в журнале.
+    if (LAST_BURN && data.clips.every(c => !c.subtitle_lines)) {
+      showBanner(translations[localStorage.getItem('ui_lang') || 'ru']['msg_no_subs']);
+    }
+  }
+}
+
+// Переключение интерфейса Платформы
+document.querySelectorAll('input[name="platform"]').forEach(radio => {
+  radio.addEventListener('change', function() {
+    // Первый выбор платформы открывает всю остальную форму — до этого она
+    // намеренно спрятана (см. #studio.no-platform), потому что половина
+    // контролов имеет смысл только для одной из двух платформ.
+    $('studio').classList.remove('no-platform');
+    $('runActions').classList.remove('hidden');
+
+    const isYoutube = this.value === 'youtube';
+    const modeContainer = $('modeContainer');
+    const lblUrl = document.querySelector('label[for="url"]');
+    const inputUrl = $('url');
+    const hintUrl = document.querySelector('.urlbox .hint');
+    const urlCue = $('urlCue') || document.querySelector('.urlbox__cue span');
+    
+    $('whereCard').classList.toggle('hidden', isYoutube);
+    $('whatCard').classList.toggle('is-full', isYoutube);
+
+    // «Точность нарезки» (второй, уточняющий проход анализа чата) на YouTube
+    // ни на что не влияет — там нет чата, который можно пересканировать
+    // (get_heatmap_moments/get_sequential_moments параметр refine не берут
+    // вовсе, см. src/pipeline.py). Держать карточку на экране означало бы
+    // дать выбор, который никак не отражается на результате.
+    if (isYoutube) {
+      $('qualityGroup').classList.add('hidden');
+    } else if (radioValue('resolution')) {
+      // Платформу переключили туда-обратно, а качество видео уже выбрано —
+      // возвращаем группу, а не заставляем нажимать по новой.
+      $('qualityGroup').classList.remove('hidden');
+    }
+    $('startBtn').setAttribute('data-i18n', isYoutube ? 'btn_start_youtube' : 'btn_start');
+    $('optRawHint').setAttribute('data-i18n', isYoutube ? 'opt_raw_h_youtube' : 'opt_raw_h');
+    $('stepScan').setAttribute('data-i18n', isYoutube ? 'step_scan_youtube' : 'step_scan');
+    updateResHint();
+
+    if (isYoutube) {
+      modeContainer.style.display = 'block';
+      lblUrl.setAttribute('data-i18n', 'lbl_url_youtube');
+      inputUrl.placeholder = "https://www.youtube.com/watch?v=...";
+      hintUrl.setAttribute('data-i18n', 'hint_url_youtube');
+      if (urlCue) {
+        urlCue.setAttribute('data-i18n', 'plc_url_youtube');
+        urlCue.textContent = "https://www.youtube.com/watch?v=...";
+      }
+      maybeFetchYoutubeInfo();
+    } else {
+      modeContainer.style.display = 'none';
+      lblUrl.setAttribute('data-i18n', 'lbl_url');
+      inputUrl.placeholder = "https://www.twitch.tv/videos/...";
+      hintUrl.setAttribute('data-i18n', 'hint_url');
+      if (urlCue) {
+        urlCue.setAttribute('data-i18n', 'plc_url');
+        urlCue.textContent = "https://www.twitch.tv/videos/...";
+      }
+      seqPausePlayer();
+    }
+
+    // Первый экран рассказывает про тот же источник, что выбран в форме:
+    // рубильник, hero-график и демо нарезки читают body[data-src].
+    setPageSource(isYoutube ? 'youtube' : 'twitch', false);
+
+    const curLang = localStorage.getItem('ui_lang') || 'ru';
+    if (typeof setLanguage === 'function') {
+      setLanguage(curLang);
+    }
+  });
+});
+
+/* ================= РУБИЛЬНИК ИСТОЧНИКА =================
+   Один переключатель на всю страницу. Он не «фильтрует контент», а
+   выбирает, про какой сигнал сейчас идёт речь: на Twitch момент даёт
+   всплеск чата, на YouTube — пик перемоток. Меняются подписи, форма
+   дорожки на сцене и чип-доказательство под ней.
+
+   syncForm=true только для клика по рубильнику: тогда форма запуска
+   ниже уже открыта на нужной платформе и шаг не приходится повторять.
+   Обратный вызов из формы приходит с syncForm=false, иначе события
+   ходили бы по кругу. */
+function setPageSource(src, syncForm) {
+  const same = document.body.dataset.src === src;
+  if (same && !syncForm) return;
+  document.body.dataset.src = src;
+
+  document.querySelectorAll('.lever__key').forEach(k => {
+    k.setAttribute('aria-pressed', String(k.dataset.src === src));
+  });
+
+  // Сигнал у источников разный по форме: у чата это рваные всплески,
+  // у перемоток — плавная кривая удержания. Перерисовываем дорожку и
+  // прогоняем сцену с начала, чтобы переключение было видно на деле.
+  if (!same && typeof window.heroStageReset === 'function') window.heroStageReset();
+  window.dispatchEvent(new CustomEvent('peakclip:platform', { detail: { platform: src } }));
+
+  if (syncForm) {
+    const radio = document.querySelector('input[name="platform"][value="' + src + '"]');
+    if (radio && !radio.checked) {
+      radio.checked = true;
+      radio.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  }
+}
+
+document.querySelectorAll('.lever__key').forEach(key => {
+  key.addEventListener('click', () => setPageSource(key.dataset.src, true));
+});
+
+/* ================= СТЕНА КАНДИДАТОВ =================
+   Фон справа от вводного текста. Смысл ровно один: записи много,
+   и почти всё в ней — обычные кадры. Раз в несколько секунд один
+   загорается цветом источника и получает бирку — это и есть работа
+   инструмента, показанная без единой цифры.
+
+   Ширина колонки задана в CSS через auto-fill, поэтому их число
+   заранее неизвестно: считаем по факту после раскладки и строим
+   столько дорожек, сколько влезло. Каждая дорожка продублирована,
+   чтобы бесконечный сдвиг на -50% смыкался без шва.
+
+   Стена молчит при prefers-reduced-motion и пока она за экраном:
+   гонять таймер ради невидимой декорации незачем. */
+// initHeroDeco and initHeroStage have been replaced by native React components: HeroDeco and HeroStage
+
+  if (typeof window !== 'undefined') {
+    window.startJob = startJob;
+    window.cancelCurrentJob = cancelCurrentJob;
+    window.setPageSource = setPageSource;
+    window.applyPreset = applyPreset;
+    window.renderStudio = renderStudio;
+  }
+}

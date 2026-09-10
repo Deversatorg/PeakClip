@@ -40,23 +40,35 @@ docker compose up --build
 После запуска откройте <http://localhost:8420>. Результаты появятся в
 `app/output`, кэш — в `app/cache`.
 
+Контейнер по умолчанию использует видеокарту NVIDIA — так же, как локальный
+запуск на той же машине: распознавание речи на CUDA и кодирование через NVENC.
+На машине без NVIDIA:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.cpu.yml up --build
+```
+
 ## Запуск через Python
 
-Нужны Python 3.10+ и `ffmpeg`/`ffprobe` в `PATH`. `yt-dlp` устанавливается из
-requirements. На Windows можно вместо `PATH` положить `ffmpeg.exe` и
-`ffprobe.exe` в локальную папку `app/bin/`.
+Нужны Python 3.13 (та же версия, что в контейнере) и `ffmpeg`/`ffprobe` в
+`PATH`. `yt-dlp` устанавливается из requirements. На Windows можно вместо
+`PATH` положить `ffmpeg.exe` и `ffprobe.exe` в локальную папку `app/bin/`.
 
 ```powershell
 git clone https://github.com/AlexandrGarkaviy/Peakclip.git
 cd Peakclip\app
 py -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m pip install -r requirements-asr.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-asr.txt -r requirements-cv.txt -r requirements-asd.txt
 .\.venv\Scripts\python.exe app.py
 ```
 
-ASR можно не устанавливать: тогда приложение использует поиск пауз. Детектор
-лиц для вертикального кадрирования ставится отдельно из `requirements-cv.txt`.
+С NVIDIA добавьте `-r requirements-asr-gpu.txt`. Этот набор совпадает с
+содержимым контейнера. Версии всех пакетов закреплены в
+`app/constraints.txt`: локальная установка и образ получают одни и те же.
+
+ASR можно не устанавливать: тогда приложение использует поиск пауз. Без
+`requirements-cv.txt` и `requirements-asd.txt` вертикальное кадрирование
+работает проще: без слежения за лицами и за говорящим.
 
 ## Где что искать
 

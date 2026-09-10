@@ -98,44 +98,69 @@ class _Analysis:
 
 crop = V.crop_geometry(V.Geometry(1920, 1080, 30.0, 10.0))
 if asd.available():
-    _, _, why = V._prepare_candidate("asd", _Analysis(confidence=0.9), crop, None)
+    why = V.refusal("asd", _Analysis(confidence=0.9), crop)
     check_true("уверенная модель берётся", not why, f"(отказ: {why})")
 
-    _, _, why = V._prepare_candidate(
-        "asd", _Analysis(confidence=asd.MIN_CONFIDENCE - 0.01), crop, None)
+    why = V.refusal(
+        "asd", _Analysis(confidence=asd.MIN_CONFIDENCE - 0.01), crop)
     check_true("неуверенная отказывается", bool(why))
     check_true("и говорит, почему", "уверенной речи" in (why or ""), f"({why})")
 
-    _, _, why = V._prepare_candidate("asd", _Analysis(tracks=1), crop, None)
+    why = V.refusal("asd", _Analysis(tracks=1), crop)
     check_true("с одним человеком следить не за кем", bool(why), f"({why})")
 
-    _, _, why = V._prepare_candidate("asd", _Analysis(path=()), crop, None)
+    why = V.refusal("asd", _Analysis(path=()), crop)
     check_true("пустая траектория — отказ, а не пустой рендер", bool(why), f"({why})")
 else:
     print("  (модель не установлена — проверки гейта пропущены)")
 
 print()
 print("без модели всё работает как раньше")
-saved = asd.available
+# Подставлена ровно та поломка, что случилась в контейнере: пакет MFCC стоит,
+# но не импортируется, потому что scipy он не объявляет, а pip его не ставит.
+broken = {"mfcc": "ModuleNotFoundError: No module named 'scipy'"}
+saved = asd.problems
 try:
-    asd.available = lambda: False
-    _, _, why = V._prepare_candidate("asd", _Analysis(), crop, None)
+    asd.problems = lambda: dict(broken)
+    check_true("available() честно говорит «нет»", not asd.available())
+    why = V.refusal("asd", _Analysis(), crop)
     check_true("ступень отказывается, а не падает", bool(why), f"({why})")
     check_true("и объясняет, чего не хватает",
                "недоступно" in (why or ""), f"({why})")
+    # «не хватает: mfcc» при установленном пакете ничего не объясняло — в
+    # отчёте обязана быть сама ошибка импорта.
+    check_true("называет настоящую причину, а не только часть",
+               "scipy" in (why or ""), f"({why})")
     # Ступень стоит первой в каскаде, поэтому её отказ обязан пропускать
     # остальные — иначе без модели не будет вообще никакой вертикали.
     check_true("ниже по каскаду есть чем рендерить",
                V.AUTO_CASCADE_WITH_FACES.index("asd") == 0
                and len(V.AUTO_CASCADE_WITH_FACES) > 1)
 finally:
-    asd.available = saved
+    asd.problems = saved
 
 print()
 print("состав установки различает три половины")
 st = asd.status()
 check("три части", sorted(st), ["mfcc", "model", "onnxruntime"])
 check_true("все булевы", all(isinstance(v, bool) for v in st.values()))
+check("status и problems согласны", {k for k, ok in st.items() if not ok},
+      set(asd.problems()))
+
+print()
+print("установленный пакет обязан импортироваться")
+# Именно это и сломалось: pip считал python_speech_features установленным,
+# а импорт падал. Проверка по метаданным pip ловит разрыв между «стоит» и
+# «работает» — на машине, где пакета нет вовсе, ей проверять нечего.
+from importlib import metadata
+for dist, part in (("python_speech_features", "mfcc"), ("onnxruntime", "onnxruntime")):
+    try:
+        metadata.version(dist)
+    except metadata.PackageNotFoundError:
+        print(f"  (пакет {dist} не установлен — проверка пропущена)")
+        continue
+    check_true(f"{dist} установлен и импортируется",
+               part not in asd.problems(), f"({asd.problems().get(part)})")
 
 print()
 if failures:

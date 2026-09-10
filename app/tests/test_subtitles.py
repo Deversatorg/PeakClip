@@ -158,6 +158,11 @@ path, family = s.resolve_font(s.STYLES[s.DEFAULT_STYLE_ID])
 check_true("found a font file on this machine", path is not None and os.path.exists(path),
            f"(got {path!r})")
 check_true("reports the family that goes in the ASS header", bool(family))
+# The same file must be picked on Windows and in the container, otherwise the
+# same clip gets different captions depending on where it was cut.
+check("the project's own font wins over whatever the system has",
+      (os.path.normcase(os.path.dirname(path or "")), family),
+      (os.path.normcase(s.PROJECT_FONT_DIR), "Montserrat Black"))
 missing = dict(s.STYLES[s.DEFAULT_STYLE_ID], Fonts=(("definitely-not-here.ttf", "Nope"),))
 check("falls back to the family name when no file exists",
       s.resolve_font(missing), (None, "Nope"))

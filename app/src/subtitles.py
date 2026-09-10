@@ -51,7 +51,16 @@ POSITIONS = {
 # minimal in the container. So the font FILE is shipped to ffmpeg via
 # `fontsdir` instead of trusted to name lookup. Each style names its preferred
 # files in order; the first that exists on this machine wins.
+#
+# The project's own folder comes first, and that is the point of it: the face
+# the captions are designed around ships WITH the code, so a local run and the
+# container burn the very same file. Before, Windows picked Arial Black and the
+# image picked Liberation Sans — the same clip came out looking different
+# depending on where it was cut.
+PROJECT_FONT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                "assets", "fonts")
 FONT_DIRS = (
+    PROJECT_FONT_DIR,
     "C:/Windows/Fonts",
     "/usr/share/fonts/truetype/dejavu",
     "/usr/share/fonts/truetype/liberation",
@@ -60,9 +69,14 @@ FONT_DIRS = (
 )
 
 # Heavy sans faces with full Cyrillic coverage (verified on this machine).
-# DejaVu/Liberation are the container fallbacks — installable via apt, unlike
-# the Microsoft faces, which are not redistributable.
+#
+# Montserrat Black (SIL Open Font License, assets/fonts/OFL.txt) is the one in
+# use: redistributable, so it can live in the repository and the image, unlike
+# the Microsoft faces. It sets within 0-4% of Arial Black's width on real
+# caption lines, so the sizes tuned below still fit the same text column. The
+# rest are fallbacks for a checkout that lost the file.
 HEAVY_FONTS = (
+    ("Montserrat-Black.ttf", "Montserrat Black"),
     ("ariblk.ttf", "Arial Black"),
     ("seguibl.ttf", "Segoe UI Black"),
     ("DejaVuSans-Bold.ttf", "DejaVu Sans"),

@@ -278,13 +278,13 @@ def render_mode(clip_path, out_path, crop, mode, x=None, geom=None):
     if mode in ("crop", "static"):
         if mode == "static" and x is None:
             geom = geom or probe_geometry(clip_path)
-            analysis = _Framing(clip_path, 0.0, geom.duration, crop, geom)
+            analysis = _Framing(clip_path, 0.0, geom.duration, crop, geom, modes=(mode,))
             x = analysis.static_x if analysis.ok else centre_x(crop)
         return render_static_crop(clip_path, out_path, crop,
                                   centre_x(crop) if x is None else x)
     if mode in ("smart", "speakers", "asd"):
         geom = geom or probe_geometry(clip_path)
-        analysis = _Framing(clip_path, 0.0, geom.duration, crop, geom)
+        analysis = _Framing(clip_path, 0.0, geom.duration, crop, geom, modes=(mode,))
         if not analysis.ok:
             raise RuntimeError("нечего анализировать: кадры не прочитались")
         # Все три ступени едут плавно внутри сегмента и прыгают на его границе.
@@ -416,7 +416,11 @@ class _Framing:
     потом 1b, значило бы удваивать самую дорогую часть анализа.
     """
 
-    def __init__(self, source_path, clip_start, clip_end, crop, geom):
+    def __init__(self, source_path, clip_start, clip_end, crop, geom, modes=ANALYSED_MODES):
+        """`modes` — ступени, которым разбор понадобится. Модель распознавания
+        говорящего стоит десятки секунд на клип и считается только когда в
+        списке есть `asd`: явно заказанной неподвижной или едущей рамке она
+        ничего не даёт, а платили за неё раньше в любом режиме."""
         started = time.time()
         height = framing.sample_height(geom.src_w, geom.src_h)
         # Цветные кадры нужны только детектору лиц. Когда его нет, незачем
@@ -486,7 +490,7 @@ class _Framing:
         # переключаться не с кем, а разбор стоит десятки секунд.
         self.asd_path, self.asd_cuts, self.asd_confidence = [], 0, 0.0
         self.asd_shots = []
-        if len(self.tracks) >= 2:
+        if len(self.tracks) >= 2 and "asd" in modes:
             raw = asd.speaking_scores(source_path, self.tracks, geom,
                                       frames.shape[-1], start=clip_start,
                                       duration=clip_end - clip_start)
@@ -509,78 +513,99 @@ class _Framing:
         self.seconds = round(time.time() - started, 2)
 
 
-def _prepare_candidate(candidate, analysis, crop, cwd):
-    """Что нужно ступени для рендера: (x, файл команд, причина отказа).
+def refusal(candidate, analysis, crop):
+    """Почему ступень не берётся за этот клип, или None, если берётся.
 
-    Отказ здесь — обычный исход, а не ошибка: ступень имеет право сказать
-    «мне нечем это сделать», и тогда каскад спускается ниже. Молчаливая
-    подмена как раз и делает автоматический режим недоверенным.
+    Отказ — обычный исход, а не ошибка: ступень имеет право сказать «мне нечем
+    это сделать», и тогда каскад спускается ниже. Молчаливая подмена как раз и
+    делает автоматический режим недоверенным.
+
+    Только решение, без побочных действий. Замерам и тестам нужен именно
+    вердикт, а прежде они получали его через _prepare_candidate, которая
+    заодно писала файл команд в текущую папку, — так в app/ накопились
+    десятки брошенных _sendcmd_*.txt.
     """
     if candidate not in ANALYSED_MODES:
-        return None, None, None
+        return None
     if analysis is None or not analysis.ok:
-        return None, None, f"{candidate}: не удалось прочитать кадры для анализа"
+        return f"{candidate}: не удалось прочитать кадры для анализа"
 
     if candidate == "asd":
-        if not asd.available():
-            missing = [k for k, ok in asd.status().items() if not ok]
-            return None, None, (f"asd: распознавание говорящего недоступно "
-                                f"(не хватает: {', '.join(missing)})")
+        missing = asd.problems()
+        if missing:
+            return ("asd: распознавание говорящего недоступно ("
+                    + "; ".join(f"{part}: {why}" for part, why in missing.items()) + ")")
         if len(analysis.tracks) < 2:
-            return None, None, (f"asd: людей в кадре {len(analysis.tracks)}, "
-                                f"следить не за кем")
+            return f"asd: людей в кадре {len(analysis.tracks)}, следить не за кем"
         if not analysis.asd_path:
-            return None, None, "asd: модель не дала результата"
+            return "asd: модель не дала результата"
         if analysis.asd_confidence < asd.MIN_CONFIDENCE:
             # Модель редко слышит уверенную речь — значит не знает, за кем
             # следить, и портит кадр, который иначе был бы верным. Замерено:
             # без гейта 64%, с ним 69%, у неподвижной рамки 61%.
-            return None, None, (f"asd: уверенной речи всего "
-                                f"{analysis.asd_confidence * 100:.0f}% времени "
-                                f"(порог {asd.MIN_CONFIDENCE * 100:.0f}%)")
-        return _write_commands(analysis.asd_path, crop, cwd,
-                               shots=analysis.asd_shots)
+            return (f"asd: уверенной речи всего "
+                    f"{analysis.asd_confidence * 100:.0f}% времени "
+                    f"(порог {asd.MIN_CONFIDENCE * 100:.0f}%)")
+        return None
 
     if candidate == "speakers":
         if len(analysis.tracks) < 2:
-            return None, None, (f"speakers: людей в кадре {len(analysis.tracks)}, "
-                                f"переключать не между кем")
+            return (f"speakers: людей в кадре {len(analysis.tracks)}, "
+                    f"переключать не между кем")
         if analysis.speaker_clarity < framing.SPEAKER_MIN_CLARITY:
             # Движение рта в этом клипе людей не разделяет: лидер редко
             # отрывается от второго. Угадывать говорящего хуже, чем отдать
             # кадр ступени ниже.
-            return None, None, (f"speakers: сигнал не разделяет людей "
-                                f"(явных сэмплов {analysis.speaker_clarity*100:.0f}%, "
-                                f"нужно {framing.SPEAKER_MIN_CLARITY*100:.0f}%)")
+            return (f"speakers: сигнал не разделяет людей "
+                    f"(явных сэмплов {analysis.speaker_clarity*100:.0f}%, "
+                    f"нужно {framing.SPEAKER_MIN_CLARITY*100:.0f}%)")
         if analysis.speaker_cuts < 1:
-            return None, None, "speakers: никто не перехватывает слово, склеек нет"
+            return "speakers: никто не перехватывает слово, склеек нет"
         span = (max(x for _, x in analysis.speaker_path)
                 - min(x for _, x in analysis.speaker_path))
         if span < crop.crop_w * SPEAKERS_MIN_SPAN:
             # Люди сидят так тесно, что помещаются в одно окно: склейка была бы
             # движением ради движения.
-            return None, None, (f"speakers: люди умещаются в один кадр "
-                                f"(разброс {span:.0f}px)")
+            return f"speakers: люди умещаются в один кадр (разброс {span:.0f}px)"
+        return None
+
+    if candidate == "static":
+        if analysis.static_confidence < framing.STATIC_MIN_CONFIDENCE:
+            return (f"static: карта важности плоская "
+                    f"({analysis.static_confidence:.2f} < "
+                    f"{framing.STATIC_MIN_CONFIDENCE})")
+        return None
+
+    if len(analysis.tracks) >= DIALOGUE_PEOPLE:
+        return (f"smart: в кадре людей {len(analysis.tracks)} — "
+                f"панорама между ними уводит от говорящего")
+    if analysis.spread < DYNAMIC_MIN_SPREAD:
+        return (f"smart: рамке некуда ехать "
+                f"(размах {analysis.spread:.0f}px < {DYNAMIC_MIN_SPREAD})")
+    return None
+
+
+def _prepare_candidate(candidate, analysis, crop, cwd):
+    """Что нужно ступени для рендера: (x, файл команд, причина отказа).
+
+    Файл команд пишется только для ступени, которая взялась за клип, и только
+    для рендера; решение принимает refusal().
+    """
+    if candidate not in ANALYSED_MODES:
+        return None, None, None
+    why = refusal(candidate, analysis, crop)
+    if why:
+        return None, None, why
+    if candidate == "asd":
+        return _write_commands(analysis.asd_path, crop, cwd,
+                               shots=analysis.asd_shots)
+    if candidate == "speakers":
         # Границы реплик передаются явно: без них рендер сгладил бы и склейку,
         # превратив её в панораму через весь кадр.
         return _write_commands(analysis.speaker_path, crop, cwd,
                                shots=analysis.speaker_shots)
-
     if candidate == "static":
-        if analysis.static_confidence < framing.STATIC_MIN_CONFIDENCE:
-            return None, None, (f"static: карта важности плоская "
-                                f"({analysis.static_confidence:.2f} < "
-                                f"{framing.STATIC_MIN_CONFIDENCE})")
         return analysis.static_x, None, None
-
-    if len(analysis.tracks) >= DIALOGUE_PEOPLE:
-        return None, None, (f"smart: в кадре людей {len(analysis.tracks)} — "
-                            f"панорама между ними уводит от говорящего")
-
-    if analysis.spread < DYNAMIC_MIN_SPREAD:
-        return None, None, (f"smart: рамке некуда ехать "
-                            f"(размах {analysis.spread:.0f}px < {DYNAMIC_MIN_SPREAD})")
-
     return _write_commands(analysis.path, crop, cwd, shots=analysis.shots)
 
 
@@ -858,7 +883,8 @@ def render_vertical_from_source(source_path, out_path, clip_start, clip_end, *,
     if any(c in ANALYSED_MODES for c in candidates):
         try:
             with timings.track("framing"):
-                analysis = _Framing(source_path, clip_start, clip_end, crop, geom)
+                analysis = _Framing(source_path, clip_start, clip_end, crop, geom,
+                                    modes=candidates)
             report["analysis_seconds"] = analysis.seconds
             report["faces_used"] = analysis.faces_used
             if not analysis.faces_used:
@@ -944,6 +970,8 @@ BENCH_PANEL_W = 480     # per-panel width; four panels still fit on a laptop
 # parser (same trap as sendcmd and libass), so the font is copied next to the
 # output and referenced by bare name. Missing font simply means no labels.
 _FONT_CANDIDATES = (
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                 "assets", "fonts", "Montserrat-Black.ttf"),   # одинаков везде
     r"C:\Windows\Fonts\arial.ttf",
     r"C:\Windows\Fonts\segoeui.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -1094,6 +1122,12 @@ def bench(clip_path, out_dir=None, modes=BENCH_MODES, panel_w=BENCH_PANEL_W):
 # явно: --vertical speakers.
 AUTO_CASCADE_WITH_FACES = ("asd", "smart", "static", "blur")
 AUTO_CASCADE_PLAIN = ("blur",)
+
+# Всё, что можно заказать снаружи: CLI (run.py, cutter.py) берут список
+# отсюда, API (app.JobRequest.vertical) повторяет его в Literal — pydantic
+# требует литерал. Раньше списки расходились: в run.py не было даже static и
+# smart, а asd нельзя было заказать нигде, хотя комментарии обещали обратное.
+REQUEST_MODES = ("off", "blur", "crop", "static", "smart", "speakers", "asd", "auto")
 
 # Terminal fallback: discards no picture, needs nothing but ffmpeg, always works.
 TERMINAL_MODE = "blur"
