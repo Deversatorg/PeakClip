@@ -11,6 +11,9 @@ services:
         # image. Disable with: docker compose build --build-arg WITH_CV=false
         # The YuNet model itself is mounted from bin/models below, not baked in.
         WITH_CV: "true"
+        # The production-v1 flow exposes the active local ranker on the main
+        # page, so the default image must be able to run it as advertised.
+        WITH_ML: "true"
     ports:
       # Host port can be changed here alone, e.g. "9090:8420".
       - "8420:8420"

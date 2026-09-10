@@ -82,8 +82,8 @@ class JobRequest(BaseModel):
     """User-tunable run parameters, mirroring the CLI flags."""
     url: str
     top: int = Field(5, ge=1, le=20, description="How many clips to produce")
-    candidate_count: int = Field(20, ge=5, le=60, description="Candidates to rerank")
-    reranker: Literal["off", "heuristic", "ollama"] = "off"
+    candidate_count: int = Field(20, ge=5, le=80, description="Candidates to rerank")
+    reranker: Literal["off", "heuristic", "ollama", "local_ml"] = "off"
     comparison_mode: bool = False
     max_duration: int = Field(45, ge=5, le=180, description="Max clip length, seconds")
     ignore_start: int = Field(300, ge=0, le=7200, description="Skip N seconds at the start")
@@ -172,6 +172,47 @@ class GradedTrainingRating(GradedCandidateRating):
 
 class TrainingAnnotationsRequest(BaseModel):
     ratings: list[GradedTrainingRating]
+
+
+class VersionRatingRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    relevance: int | None = Field(None, ge=0, le=3, strict=True)
+    review_status: Literal["graded", "invalid", "cleared"] = "graded"
+    issue_tags: list[str] = Field(default_factory=list, max_length=20)
+    note: str = Field("", max_length=2000)
+
+
+def _check_version_access(run_id, candidate_id):
+    # Existing app is local/single-user. Do not expose blind-review recipes via
+    # the new API; workspace/session authorization is a separate pilot stage.
+    session = _store.review_session(run_id)
+    if session:
+        raise HTTPException(409, "Версии слепого сравнения доступны только через его review-процесс")
+    if not any(item['candidate_id'] == candidate_id for item in _store.run_candidates(run_id)):
+        raise HTTPException(404, "Кандидат не найден")
+
+
+@app.get("/api/runs/{run_id}/candidates/{candidate_id}/versions")
+def stored_clip_versions(run_id: str, candidate_id: str):
+    _check_version_access(run_id, candidate_id)
+    return {"versions": _store.clip_versions(run_id, candidate_id)}
+
+
+@app.post("/api/runs/{run_id}/candidates/{candidate_id}/versions/{version_id}/ratings")
+def rate_stored_clip_version(run_id: str, candidate_id: str, version_id: str, payload: VersionRatingRequest):
+    _check_version_access(run_id, candidate_id)
+    try:
+        rating_id = _store.rate_clip_version(run_id, candidate_id, version_id,
+            reviewer_id="local-user", **payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"rating_id": rating_id, "version_id": version_id}
+
+
+@app.get("/api/runs/{run_id}/candidates/{candidate_id}/versions/{version_id}/ratings")
+def stored_clip_ratings(run_id: str, candidate_id: str, version_id: str):
+    _check_version_access(run_id, candidate_id)
+    return {"ratings": _store.clip_rating_history(run_id, candidate_id, version_id)}
 
 
 class ReviewDraftRequest(BaseModel):
@@ -650,6 +691,7 @@ def health():
         "asd": asd.available(),
         "asd_status": asd.status(),
         "reranker": ollama,
+        "local_ml": model,
         "context": {
             "asr_available": speech.is_available(),
             "twitch_clips": "public_graphql",
@@ -700,6 +742,15 @@ def cancel_job():
 
 @app.post("/api/jobs")
 def create_job(req: JobRequest):
+    if req.reranker == 'local_ml':
+        if req.platform != 'twitch' or req.mode != 'highlights' or req.comparison_mode:
+            raise HTTPException(400, 'Чат + МЛ: только Twitch highlights, не слепое A/B')
+        from local_ml_output import ready_model
+        try:
+            ready_model()
+        except ValueError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        req = req.model_copy(update={'top': 10, 'candidate_count': 80, 'signal_mode': 'early'})
     missing = missing_tools()
     if missing:
         raise HTTPException(503, f"Не хватает инструментов: {', '.join(missing)}. "
@@ -1118,6 +1169,7 @@ def job_status(job_id: str):
 
     return {
         "status": _job["status"],
+        "run_id": result.get("run_id"),
         "progress": progress.snapshot(),
         "log": _job["log"],
         "clips": _job["clips"],
@@ -1126,6 +1178,7 @@ def job_status(job_id: str):
         "run_status": result.get("status"),
         "degradation_reason": result.get("degradation_reason", ""),
         "comparison": comparison,
+        "ranking_groups": result.get("ranking_groups"),
         "candidates": public_candidates,
         "feedback_submitted": reveal,
     }

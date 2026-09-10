@@ -1224,6 +1224,11 @@ tbody tr:hover { background: var(--surface-alt); }
 /* --- сетка: герой на всю ширину, остальные плиткой --- */
 .clips{display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr));
        gap:var(--s5); align-items:start}
+.clips__group{grid-column:1/-1; margin-top:var(--s5); padding-bottom:var(--s2);
+              border-bottom:1px solid var(--border)}
+.clips__group:first-child{margin-top:0}
+.clips__group h3{margin:0; font-family:var(--font-display); font-size:1.2rem}
+.clips__group p{margin:var(--s1) 0 0; color:var(--text-muted); font-size:.84rem}
 .clip--hero{grid-column:1/-1}
 
 .clip{
@@ -1288,6 +1293,15 @@ tbody tr:hover { background: var(--surface-alt); }
 .clip__facts{display:flex; gap:var(--s3); flex-wrap:wrap; align-items:center;
              font-family:var(--font-mono); font-size:.78rem; color:var(--text-muted)}
 .clip__facts b{color:var(--text); font-weight:400}
+.clip__rating{margin-top:var(--s4); padding-top:var(--s3); border-top:1px solid var(--border)}
+.clip__rating-label{display:block; margin-bottom:var(--s2); color:var(--text-muted);
+                    font-size:.78rem}
+.clip__rating-actions{display:flex; flex-wrap:wrap; gap:var(--s1)}
+.clip__rating-btn{min-width:34px; min-height:32px; padding:4px 9px; border:1px solid var(--border);
+                  background:transparent; color:var(--text); cursor:pointer}
+.clip__rating-btn:hover,.clip__rating-btn:focus-visible{border-color:var(--acid); color:var(--acid)}
+.clip__rating-btn.is-saved{background:var(--acid); border-color:var(--acid); color:var(--ink-900)}
+.clip__rating-status{min-height:1.2em; margin-top:var(--s2); color:var(--text-muted); font-size:.75rem}
 .clip--hero .clip__facts{font-size:.85rem}
 
 .clip__cta{margin-top:var(--s4); display:flex; gap:var(--s3); flex-wrap:wrap; align-items:center}
@@ -2824,12 +2838,13 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
                 <option value="off">Выключен — текущий порядок</option>
                 <option value="heuristic">Проверочная формула</option>
                 <option value="ollama">Локальная Qwen через Ollama</option>
+                <option value="local_ml">Локальная ML (Топ-10 Чат + Топ-10 ML)</option>
               </select>
-              <p class="hint">Heuristic проверяет архитектуру; это не AI и не прогноз вирусности.</p>
+              <p class="hint" id="rerankerHint">Heuristic проверяет архитектуру; это не AI и не прогноз вирусности.</p>
             </div>
             <div>
               <label for="candidateCount">Кандидатов на входе</label>
-              <input type="number" id="candidateCount" value="20" min="5" max="60">
+              <input type="number" id="candidateCount" value="20" min="5" max="80">
               <p class="hint">Реранкер пересортирует этот пул, затем нарежется указанное число клипов.</p>
             </div>
           </div>
@@ -3222,6 +3237,7 @@ let pollFails = 0;       // подряд идущие неудачные опр�
 let lastLiveStage = null; // последний непровальный этап, для подсветки места сбоя
 let LAST_BURN = false;   // что просили в последнем запуске, для проверки результата
 let CURRENT_JOB = null;
+let CURRENT_RUN_ID = null;
 let LAST_VERTICAL = 'off'; // и какой формат — блок результатов сверяет с тем, что вышло
 let RENDERED_CLIPS = 0;   // сколько клипов уже показано: список перерисовывается
                           // только когда появился новый, а не на каждый опрос
@@ -3283,6 +3299,8 @@ document.querySelectorAll('input[type=number]').forEach(el => {
    клипов, лента = что выбрасываем из стрима, превью = как ляжет текст.
    Значения по-прежнему живут в тех же полях, что уходят в /api/jobs. */
 let ASR_OK = true;   // уточняется /api/health при загрузке страницы
+let LOCAL_ML_OK = null;
+let RERANKER_PREVIOUS = null;
 
 // Numbers here MUST match what the preset cards advertise in i18n.js
 // (preset_1_m/preset_2_m/preset_3_m, all 7 locales agree: 3×45с·9:16,
@@ -3317,7 +3335,7 @@ function humanSeconds(s) {
 }
 
 function renderStudio() {
-  const n = +$('top').value || 0;
+  const n = $('reranker').value === 'local_ml' ? 20 : (+$('top').value || 0);
   $('tally').innerHTML = '<i></i>'.repeat(Math.max(0, Math.min(n, 20)));
 
   const len = +$('maxDuration').value || 0;
@@ -3380,6 +3398,40 @@ function renderStudio() {
   updateResHint();
   renderSeqTimeline();
 }
+
+function syncRerankerControls() {
+  const isLocal = $('reranker').value === 'local_ml';
+  if (isLocal && LOCAL_ML_OK === false) {
+    $('reranker').value = 'off';
+    showBanner('Локальная ML не готова. Проверьте модель и ML-зависимости в /api/health.');
+    return;
+  }
+  if (isLocal) {
+    if (!RERANKER_PREVIOUS) {
+      RERANKER_PREVIOUS = {
+        name: 'off', top: $('top').value, candidates: $('candidateCount').value,
+      };
+    }
+    $('top').value = 10;
+    $('candidateCount').value = 80;
+    $('top').disabled = true;
+    $('candidateCount').disabled = true;
+    $('rerankerHint').textContent = 'Из 80 чат-кандидатов: топ-10 чата + топ-10 модели. ' +
+      'Совпадения рендерятся один раз; анализ будет дольше обычного.';
+  } else {
+    if ($('top').disabled && RERANKER_PREVIOUS) {
+      $('top').value = RERANKER_PREVIOUS.top;
+      $('candidateCount').value = RERANKER_PREVIOUS.candidates;
+    }
+    $('top').disabled = false;
+    $('candidateCount').disabled = false;
+    RERANKER_PREVIOUS = null;
+    $('rerankerHint').textContent = 'Heuristic проверяет архитектуру; это не AI и не прогноз вирусности.';
+  }
+  renderStudio();
+}
+
+$('reranker').addEventListener('change', syncRerankerControls);
 
 function updateResHint(val, isPreview = false) {
   // val приходит только от наведения на карточку; выбор ступени
@@ -3445,6 +3497,7 @@ function applyPreset(name) {
 document.querySelectorAll('.stepper__btn').forEach(btn => {
   btn.addEventListener('click', () => {
     const el = $(btn.dataset.target);
+    if (el.disabled) return;
     el.value = (+el.value || 0) + (+btn.dataset.step);
     clampField(el);
     renderStudio();
@@ -4339,6 +4392,17 @@ $('url').addEventListener('change', maybeFetchYoutubeInfo);
       ? `Ollama: ${ollama.model_available ? 'готов' : 'нет модели'}`
       : 'Ollama: недоступен';
     if (!ollama.reachable) $('ollamaStatus').style.borderColor = 'var(--signal)';
+    const localMl = data.local_ml || {};
+    LOCAL_ML_OK = localMl.available === true;
+    const localOption = $('reranker').querySelector('option[value="local_ml"]');
+    if (localOption) {
+      localOption.disabled = !LOCAL_ML_OK;
+      localOption.textContent = LOCAL_ML_OK
+        ? 'Локальная ML (Топ-10 Чат + Топ-10 ML)'
+        : 'Локальная ML — недоступна';
+      localOption.title = localMl.reason || '';
+    }
+    if (!LOCAL_ML_OK && $('reranker').value === 'local_ml') syncRerankerControls();
     try {
       const lore = await (await fetch('/api/lore/status')).json();
       $('loreStatus').textContent = `Лор: ${lore.post_count || 0} постов, ${lore.fact_count || 0} фактов`;
@@ -4372,6 +4436,12 @@ async function startJob() {
     return;
   }
   clearBanner();
+
+  if ($('reranker').value === 'local_ml' &&
+      (radioValue('platform') !== 'twitch' || radioValue('mode') !== 'highlights')) {
+    showBanner('Режим «Топ-10 Чат + Топ-10 ML» сейчас работает только для Twitch «Лучшие моменты».');
+    return;
+  }
 
   if (radioValue('platform') === 'twitch' && +$('candidateCount').value < +$('top').value) {
     showBanner('Кандидатов должно быть не меньше, чем клипов в результате.');
@@ -4437,6 +4507,7 @@ async function startJob() {
   }
 
   CURRENT_JOB = data.job_id;
+  CURRENT_RUN_ID = null;
   const cBtn = $('cancelBtn');
   if (cBtn) {
     cBtn.style.display = 'inline-block';
@@ -4678,7 +4749,7 @@ function renderVerdict(clips, tr, wantVertical) {
   box.innerHTML = chips.join('');
 }
 
-function clipCard(c, i, tr, wantVertical) {
+function clipCard(c, i, tr, wantVertical, domKey = String(i)) {
   const hero = i === 0;
   // Имена файлов несут кириллицу и пробелы — путь обязан быть закодирован
   // и для плеера, и для ссылки на скачивание.
@@ -4722,8 +4793,8 @@ function clipCard(c, i, tr, wantVertical) {
   }
   const details = rows.length ? `
         <button class="clip__more" type="button" aria-expanded="false"
-                aria-controls="clipdet-${i}">${t(tr, 'js_details', 'детали')}</button>
-        <dl class="clip__details" id="clipdet-${i}">
+                aria-controls="clipdet-${domKey}">${t(tr, 'js_details', 'детали')}</button>
+        <dl class="clip__details" id="clipdet-${domKey}">
           ${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}
         </dl>` : '';
 
@@ -4740,6 +4811,18 @@ function clipCard(c, i, tr, wantVertical) {
 
   const crown = hero
     ? `<span class="clip__crown">${t(tr, 'js_top_moment', 'Сильнейший сигнал зрителей')}</span>` : '';
+  const versionId = c.clip_version && c.clip_version.version_id;
+  const rating = versionId ? `
+          <div class="clip__rating" data-candidate="${esc(c.candidate_id)}"
+               data-version="${esc(versionId)}">
+            <span class="clip__rating-label">Опционально: насколько это готовый клип?</span>
+            <div class="clip__rating-actions">
+              ${[0, 1, 2, 3].map(value => `<button type="button" class="clip__rating-btn"
+                data-grade="${value}" title="Оценка ${value}">${value}</button>`).join('')}
+              <button type="button" class="clip__rating-btn" data-grade="invalid">Инвалид</button>
+            </div>
+            <div class="clip__rating-status" aria-live="polite"></div>
+          </div>` : '';
 
   return `<article class="clip${hero ? ' clip--hero' : ''}">
       <span class="clip__rank" aria-label="${t(tr, 'js_rank', 'Место')} ${i + 1}">${i + 1}</span>
@@ -4755,6 +4838,7 @@ function clipCard(c, i, tr, wantVertical) {
               ${t(tr, 'js_dl_169', 'Скачать')}</a>
           </div>${details}
           <div class="clip__files">${t(tr, 'js_files', 'файлы')}: ${files.join('')}</div>
+          ${rating}
         </div>
       </div>
     </article>`;
@@ -4794,7 +4878,25 @@ function renderClips(clips, partial) {
   else renderVerdict(clips, tr, wantVertical);
   // Клипы приходят отсортированными по силе всплеска, так что первый — не
   // первый по времени, а самый сильный. Он и получает место героя.
-  $('clipsList').innerHTML = clips.map((c, i) => clipCard(c, i, tr, wantVertical)).join('');
+  if (clips.some(c => c.ranking_mode === 'chat_ml_80')) {
+    const chatClips = clips.filter(c => c.chat_rank != null).sort((a,b) => a.chat_rank - b.chat_rank).slice(0, 10);
+    const mlClips = clips.filter(c => c.ml_rank != null).sort((a,b) => a.ml_rank - b.ml_rank).slice(0, 10);
+
+    $('clipsList').innerHTML = `
+      <div class="clips__group">
+        <h3>Топ-10 чата</h3>
+        <p>Самые сильные пики реакции зрителей.</p>
+      </div>
+      ${chatClips.map((c, i) => clipCard(c, c.chat_rank - 1, tr, wantVertical, `chat-${i}`)).join('')}
+      <div class="clips__group">
+        <h3>Топ-10 ML</h3>
+        <p>Модель пересортировала те же 80 моментов по их клиповому потенциалу.</p>
+      </div>
+      ${mlClips.map((c, i) => clipCard(c, c.ml_rank - 1, tr, wantVertical, `ml-${i}`)).join('')}
+    `;
+  } else {
+    $('clipsList').innerHTML = clips.map((c, i) => clipCard(c, i, tr, wantVertical)).join('');
+  }
   observeClipPlayers();
 }
 
@@ -4807,6 +4909,45 @@ document.addEventListener('click', e => {
   btn.setAttribute('aria-expanded', String(!open));
   const dl = document.getElementById(btn.getAttribute('aria-controls'));
   if (dl) dl.classList.toggle('is-open', !open);
+});
+
+document.addEventListener('click', async e => {
+  const btn = e.target.closest('.clip__rating-btn');
+  if (!btn) return;
+  const box = btn.closest('.clip__rating');
+  const status = box && box.querySelector('.clip__rating-status');
+  if (!box || !CURRENT_RUN_ID) {
+    if (status) status.textContent = 'Не удалось связать оценку с запуском.';
+    return;
+  }
+  const raw = btn.dataset.grade;
+  const payload = raw === 'invalid'
+    ? {relevance: null, review_status: 'invalid', issue_tags: ['technical_error'], note: ''}
+    : {relevance: Number(raw), review_status: 'graded', issue_tags: [], note: ''};
+  btn.disabled = true;
+  if (status) status.textContent = 'Сохраняю…';
+  try {
+    const url = `/api/runs/${encodeURIComponent(CURRENT_RUN_ID)}/candidates/` +
+      `${encodeURIComponent(box.dataset.candidate)}/versions/${encodeURIComponent(box.dataset.version)}/ratings`;
+    const response = await fetch(url, {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+    document.querySelectorAll('.clip__rating').forEach(other => {
+      if (other.dataset.candidate !== box.dataset.candidate ||
+          other.dataset.version !== box.dataset.version) return;
+      other.querySelectorAll('.clip__rating-btn').forEach(choice => {
+        choice.classList.toggle('is-saved', choice.dataset.grade === raw);
+      });
+      const message = other.querySelector('.clip__rating-status');
+      if (message) message.textContent = `Сохранено: ${raw === 'invalid' ? 'инвалид' : raw}`;
+    });
+  } catch (error) {
+    if (status) status.textContent = 'Оценка не сохранена: ' + error.message;
+  } finally {
+    btn.disabled = false;
+  }
 });
 function renderPlot(url) {
   if (!url) return;
@@ -4876,6 +5017,7 @@ async function pollJob(jobId) {
   }
 
   const p = data.progress || {};
+  if (data.run_id) CURRENT_RUN_ID = data.run_id;
 
   const lang = localStorage.getItem('ui_lang') || 'ru';
   // Fallback chain: ru -> en -> selected

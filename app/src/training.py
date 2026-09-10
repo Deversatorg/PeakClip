@@ -20,6 +20,7 @@ from candidate_media import CandidateMediaCache
 from media_timing import TIMING_VERSION, download_exact_media, verified_timing
 from config import OUTPUT_DIR, missing_tools
 from ml_inference import LocalCandidateRanker
+from clip_contract import final_window, clip_version, save_version
 from ml_features import MEDIA_FEATURES, value_from_payload
 from reranker import HeuristicReranker, RerankContext
 from storage import LABEL_SCHEMA_VERSION, PeakclipStore
@@ -47,6 +48,9 @@ def training_output_dir(vod_id):
 
 def preview_bounds(candidate, max_duration=40):
     """Readable rough bounds around the chat event, in absolute VOD seconds."""
+    locked = final_window(candidate, max_duration)
+    if locked is not None:
+        return locked['start'], locked['end']
     suggested = candidate.get("suggested_bounds") or {}
     if suggested.get("start") is not None and suggested.get("end") is not None:
         start, end = float(suggested["start"]), float(suggested["end"])
@@ -102,6 +106,12 @@ def create_training_previews(url, candidates, output_dir, max_duration=40, runne
                 continue
 
         record = {
+            "clip_version": clip_version(
+                candidate, url, {"start": start, "end": end},
+                {"start": start, "end": end},
+                boundary_source=(candidate.get("final_window") or {}).get("source", "training-legacy"),
+                settings={"renderer": TIMING_VERSION, "height": PREVIEW_HEIGHT},
+                verification="media_receipt", measured_duration=receipt["duration"]),
             "candidate_id": cid,
             "clip": filename,
             "event_time": candidate["time"],
@@ -113,6 +123,7 @@ def create_training_previews(url, candidates, output_dir, max_duration=40, runne
             "quality_height": PREVIEW_HEIGHT,
             "cached": cached,
         }
+        record['version_manifest'] = save_version(output_dir, record['clip_version'])
         records.append(record)
         if on_result:
             on_result(candidate, dict(record), None)
@@ -556,6 +567,8 @@ def prepare_training_vod(url, preview_count=10, candidate_count=20, max_duration
             )
         ]
         store.save_candidates(run_id, visible_candidates, baseline_ids, [])
+        for clip in clips:
+            store.save_clip_version(run_id, clip)
         roles = {row["vod_id"]: row["role"] for row in store.vod_roles()}
         if vod_id not in roles:
             store.mark_vod_role(vod_id, "training", "manual training-page VOD")

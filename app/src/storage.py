@@ -11,8 +11,9 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from config import CACHE_DIR
+from clip_store import ClipVersionStore
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 LABEL_SOURCES = {"training", "validation", "test"}
 REVIEW_STATUSES = {"graded", "invalid"}
@@ -31,7 +32,7 @@ def utc_now():
     return datetime.now(timezone.utc).isoformat()
 
 
-class PeakclipStore:
+class PeakclipStore(ClipVersionStore):
     def __init__(self, path=None):
         os.makedirs(CACHE_DIR, exist_ok=True)
         self.path = path or os.path.join(CACHE_DIR, "peakclip.sqlite3")
@@ -295,6 +296,7 @@ class PeakclipStore:
                     ON v3_validation_comparisons(experiment_id, vod_id);
                 """
             )
+            self.migrate_clip_versions(db)
             # Preserve old binary truth without pretending it had graded detail.
             # Skips remain in the legacy table for audit, but are not trainable.
             db.execute(
@@ -322,11 +324,19 @@ class PeakclipStore:
     def start_run(self, run_id, job_id, vod_id, params, algorithm_version,
                   model=None, embedding_model=None, prompt_version=None):
         with self.connect() as db:
+            existing = db.execute('SELECT vod_id FROM candidate_runs WHERE run_id=?', (run_id,)).fetchone()
+            if existing and existing['vod_id'] != str(vod_id):
+                raise ValueError('Cannot reuse a run ID for another source')
             db.execute(
-                """INSERT OR REPLACE INTO candidate_runs
+                """INSERT INTO candidate_runs
                    (run_id, job_id, vod_id, started_at, completed_at, algorithm_version,
                     model, embedding_model, prompt_version, status, params_json)
-                   VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, 'running', ?)""",
+                   VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, 'running', ?)
+                   ON CONFLICT(run_id) DO UPDATE SET
+                     job_id=excluded.job_id, completed_at=NULL, status='running',
+                     algorithm_version=excluded.algorithm_version, model=excluded.model,
+                     embedding_model=excluded.embedding_model, prompt_version=excluded.prompt_version,
+                     params_json=excluded.params_json""",
                 (run_id, job_id, vod_id, utc_now(), algorithm_version, model,
                  embedding_model, prompt_version, json.dumps(params, ensure_ascii=False)),
             )
@@ -377,9 +387,12 @@ class PeakclipStore:
                 cid = candidate["candidate_id"]
                 scores = candidate.get("rerank", {})
                 db.execute(
-                    """INSERT OR REPLACE INTO candidates
+                    """INSERT INTO candidates
                        (run_id, candidate_id, baseline_rank, rerank_rank,
-                        features_json, scores_json) VALUES (?, ?, ?, ?, ?, ?)""",
+                        features_json, scores_json) VALUES (?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(run_id,candidate_id) DO UPDATE SET
+                         baseline_rank=excluded.baseline_rank, rerank_rank=excluded.rerank_rank,
+                         features_json=excluded.features_json, scores_json=excluded.scores_json""",
                     (run_id, cid, baseline_rank.get(cid), rerank_rank.get(cid),
                      json.dumps(candidate, ensure_ascii=False),
                      json.dumps(scores, ensure_ascii=False)),
@@ -535,6 +548,8 @@ class PeakclipStore:
             )
 
     def save_review_preview(self, run_id, candidate_id, record=None, error=""):
+        if record:
+            self.save_clip_version(run_id, record)
         status = "ready" if record else "error"
         with self.connect() as db:
             db.execute(
