@@ -1,4 +1,4 @@
-"""Production contract for the 80-candidate chat + local-ML output mode."""
+"""Production contract for the chat + local-ML reranker modes (union and pure)."""
 import json
 import os
 import sys
@@ -19,7 +19,7 @@ import pipeline
 from storage import PeakclipStore
 
 
-def candidates(count=80):
+def candidates(count=12):
     return [
         {
             "candidate_id": f"candidate-{index:02d}",
@@ -32,6 +32,43 @@ def candidates(count=80):
         }
         for index in range(1, count + 1)
     ]
+
+
+def _run_with_mocks(tmp, source, ranked, **run_kwargs):
+    store = PeakclipStore(os.path.join(tmp, "test.sqlite3"))
+    with ExitStack() as stack:
+        stack.enter_context(mock.patch.object(pipeline, "missing_tools", return_value=[]))
+        stack.enter_context(mock.patch.object(pipeline, "get_output_dir", return_value=tmp))
+        stack.enter_context(mock.patch.object(pipeline, "PeakclipStore", return_value=store))
+        stack.enter_context(mock.patch.object(pipeline, "acquire_run_lock", return_value="lock"))
+        stack.enter_context(mock.patch.object(pipeline, "release_run_lock"))
+        analyze = stack.enter_context(mock.patch.object(
+            pipeline, "analyze_twitch_vod", return_value=source))
+        stack.enter_context(mock.patch.object(
+            pipeline, "ready_model", return_value=(mock.Mock(), {
+                "available": True, "feature_set": "media", "experiment_id": "active-1",
+            })))
+        stack.enter_context(mock.patch.object(
+            pipeline, "rank_pool", return_value=(source, ranked)))
+
+        rendered = []
+
+        def fake_create(_url, selected, _duration, **kwargs):
+            rendered.extend(row["candidate_id"] for row in selected)
+            records = []
+            for row in selected:
+                record = {
+                    "candidate_id": row["candidate_id"], "clip": row["candidate_id"] + ".mp4",
+                    "event_time": row["event_seconds"], "duration_s": 40,
+                }
+                records.append(record)
+                kwargs["on_clip"](record)
+            return records
+
+        cut = stack.enter_context(mock.patch.object(
+            pipeline, "create_clips", side_effect=fake_create))
+        result = pipeline.run_pipeline("https://twitch.tv/videos/123", **run_kwargs)
+    return result, rendered, analyze, cut
 
 
 class LocalMlOutputTests(unittest.TestCase):
@@ -54,78 +91,95 @@ class LocalMlOutputTests(unittest.TestCase):
                          ["candidate-03", "candidate-02", "candidate-01"])
         self.assertTrue(all(row["signal_mode"] == "early" for row in pool))
 
-    def test_pipeline_renders_unique_union_with_partner_options(self):
-        source = candidates()
-        # One overlap (candidate-10), hence 19 physical renders for 20 list slots.
-        ml_ids = ["candidate-10", *[f"candidate-{i:02d}" for i in range(11, 20)]]
-        rest = [row["candidate_id"] for row in source if row["candidate_id"] not in ml_ids]
-        order = ml_ids + rest
+    def test_top_and_candidate_count_pass_through_for_union_mode(self):
+        """top/candidate_count are no longer hardcoded to 10/80 — the caller's
+        values flow straight to the chat scan and to the rerank slice."""
+        source = candidates(12)
+        # ML top-3 overlaps the chat top-3 on one id (candidate-03).
+        order = ["candidate-03", "candidate-06", "candidate-07",
+                 *[f"candidate-{i:02d}" for i in (1, 2, 4, 5, 8, 9, 10, 11, 12)]]
         by_id = {row["candidate_id"]: row for row in source}
         ranked = [dict(by_id[cid], ml_rank=rank) for rank, cid in enumerate(order, 1)]
 
-        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
-            store = PeakclipStore(os.path.join(tmp, "test.sqlite3"))
-            stack.enter_context(mock.patch.object(pipeline, "missing_tools", return_value=[]))
-            stack.enter_context(mock.patch.object(pipeline, "get_output_dir", return_value=tmp))
-            stack.enter_context(mock.patch.object(pipeline, "PeakclipStore", return_value=store))
-            stack.enter_context(mock.patch.object(pipeline, "acquire_run_lock", return_value="lock"))
-            stack.enter_context(mock.patch.object(pipeline, "release_run_lock"))
-            analyze = stack.enter_context(mock.patch.object(
-                pipeline, "analyze_twitch_vod", return_value=source))
-            stack.enter_context(mock.patch.object(
-                pipeline, "ready_model", return_value=(mock.Mock(), {
-                    "available": True, "feature_set": "media", "experiment_id": "active-1",
-                })))
-            stack.enter_context(mock.patch.object(
-                pipeline, "rank_pool", return_value=(source, ranked)))
-
-            rendered = []
-
-            def fake_create(_url, selected, _duration, **kwargs):
-                rendered.extend(row["candidate_id"] for row in selected)
-                records = []
-                for row in selected:
-                    record = {
-                        "candidate_id": row["candidate_id"], "clip": row["candidate_id"] + ".mp4",
-                        "event_time": row["event_seconds"], "duration_s": 40,
-                    }
-                    records.append(record)
-                    kwargs["on_clip"](record)
-                return records
-
-            cut = stack.enter_context(mock.patch.object(
-                pipeline, "create_clips", side_effect=fake_create))
-            result = pipeline.run_pipeline(
-                "https://twitch.tv/videos/123", reranker="local_ml", top=3,
-                candidate_count=20, max_duration=90, subtitles=True, burn_subs=True,
-                vertical_mode="auto", subtitle_style="minimal_pop", audio_filter="clean+denoise",
+        with tempfile.TemporaryDirectory() as tmp:
+            result, rendered, analyze, cut = _run_with_mocks(
+                tmp, source, ranked,
+                reranker="local_ml", top=3, candidate_count=12, max_duration=90,
+                subtitles=True, burn_subs=True, vertical_mode="auto",
+                subtitle_style="minimal_pop", audio_filter="clean+denoise",
                 resolution="720p", asr_model="small",
             )
 
         analyze.assert_called_once()
-        self.assertEqual(analyze.call_args.kwargs["top_k"], 80)
-        self.assertEqual(len(rendered), 19)
+        self.assertEqual(analyze.call_args.kwargs["top_k"], 12)
+        # baseline {01,02,03} union reranked-top {03,06,07} = 5 unique renders.
+        self.assertEqual(sorted(rendered), ["candidate-01", "candidate-02",
+                                            "candidate-03", "candidate-06", "candidate-07"])
         self.assertEqual(len(rendered), len(set(rendered)))
+        self.assertEqual(result["ranking_groups"]["mode"], "chat_ml_union")
+        self.assertEqual(result["ranking_groups"]["top"], 3)
         self.assertEqual(result["ranking_groups"]["chat"],
-                         [f"candidate-{i:02d}" for i in range(1, 11)])
-        self.assertEqual(result["ranking_groups"]["ml"], ml_ids)
-        self.assertEqual(result["ranking_groups"]["unique_render_count"], 19)
+                         ["candidate-01", "candidate-02", "candidate-03"])
+        self.assertEqual(result["ranking_groups"]["ml"],
+                         ["candidate-03", "candidate-06", "candidate-07"])
+        self.assertEqual(result["ranking_groups"]["unique_render_count"], 5)
         self.assertTrue(cut.call_args.kwargs["subtitles"])
         self.assertTrue(cut.call_args.kwargs["burn_subs"])
         self.assertEqual(cut.call_args.kwargs["vertical_mode"], "auto")
         self.assertEqual(cut.call_args.kwargs["subtitle_style"], "minimal_pop")
         self.assertEqual(cut.call_args.kwargs["audio_filter"], "clean+denoise")
         self.assertEqual(cut.call_args.kwargs["resolution"], "720p")
-        self.assertTrue(all(row["ranking_mode"] == "chat_ml_80" for row in result["clips"]))
+        self.assertTrue(all(row["ranking_mode"] == "chat_ml_union" for row in result["clips"]))
+
+    def test_local_ml_only_skips_the_chat_union(self):
+        """'local_ml_only' takes the model's own top-N straight, with no
+        baseline (chat-order) candidates mixed in."""
+        source = candidates(12)
+        order = ["candidate-05", "candidate-01",
+                 *[f"candidate-{i:02d}" for i in (2, 3, 4, 6, 7, 8, 9, 10, 11, 12)]]
+        by_id = {row["candidate_id"]: row for row in source}
+        ranked = [dict(by_id[cid], ml_rank=rank) for rank, cid in enumerate(order, 1)]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            result, rendered, analyze, _cut = _run_with_mocks(
+                tmp, source, ranked,
+                reranker="local_ml_only", top=2, candidate_count=12,
+            )
+
+        self.assertEqual(analyze.call_args.kwargs["top_k"], 12)
+        self.assertEqual(rendered, ["candidate-05", "candidate-01"])
+        self.assertEqual(result["ranking_groups"]["mode"], "local_ml_only")
+        self.assertEqual(result["ranking_groups"]["chat"], [])
+        self.assertEqual(result["ranking_groups"]["ml"], ["candidate-05", "candidate-01"])
+        self.assertEqual(result["ranking_groups"]["unique_render_count"], 2)
+        self.assertTrue(all(row["ranking_mode"] == "local_ml_only" for row in result["clips"]))
+
+    def test_candidate_pool_must_be_2x_to_10x_top(self):
+        source = candidates(12)
+        ranked = [dict(row, ml_rank=rank) for rank, row in enumerate(source, 1)]
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "candidate_count must be between"):
+                _run_with_mocks(tmp, source, ranked,
+                                reranker="local_ml", top=3, candidate_count=5)   # < 2x
+            with self.assertRaisesRegex(ValueError, "candidate_count must be between"):
+                _run_with_mocks(tmp, source, ranked,
+                                reranker="local_ml_only", top=1, candidate_count=11)  # > 10x
 
     def test_public_contract_and_ui_expose_the_mode(self):
         request = webapp.JobRequest(
-            url="https://twitch.tv/videos/123", reranker="local_ml", candidate_count=80)
+            url="https://twitch.tv/videos/123", reranker="local_ml", candidate_count=80,
+            top=10)
         self.assertEqual(request.candidate_count, 80)
-        html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+        pure_request = webapp.JobRequest(
+            url="https://twitch.tv/videos/123", reranker="local_ml_only", candidate_count=40,
+            top=5)
+        self.assertEqual(pure_request.reranker, "local_ml_only")
+        from ui_sources import page_source
+        html = page_source("main")
         self.assertIn('option value="local_ml"', html)
-        self.assertIn("Топ-10 чата", html)
-        self.assertIn("Топ-10 ML", html)
+        self.assertIn('option value="local_ml_only"', html)
+        self.assertIn("chatClips.length", html)
+        self.assertIn("mlClips.length", html)
         self.assertIn("chat-${i}", html)
         self.assertIn("ml-${i}", html)
         self.assertIn("clip__rating-btn", html)

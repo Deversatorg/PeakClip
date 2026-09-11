@@ -1,0 +1,5 @@
+# Файлы моделей читаются в Linux-контейнере ровно такими, какими лежат в репозитории.
+# С core.autocrlf=true git на Windows выдал бы текстовый model.txt LightGBM с CRLF,
+# а LightGBM такой файл не разбирает («Model format error, expect a tree here») и
+# роняет весь процесс. Проверено на бандле app/bin/models/ranker.
+app/bin/models/** -text

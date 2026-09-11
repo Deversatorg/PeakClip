@@ -69,39 +69,42 @@ export default function TrainingPage() {
             </div>
             <div>
               <label htmlFor="selectionMode">Режим разметки</label>
-              <select id="selectionMode">
-                <option value="active12" defaultValue>Быстрый · 12 моментов</option>
+              {/* Выбор по умолчанию задаётся defaultValue на самом <select>: на
+                  <option> React его игнорирует, и быстрый режим уходил на сервер
+                  с 8 превью из пула 20 длиной 30 с вместо 12 / 40 / 40. */}
+              <select id="selectionMode" defaultValue="active12">
+                <option value="active12">Быстрый · 12 моментов</option>
                 <option value="informative">Информативный отбор · прежний</option>
                 <option value="baseline">Лучшие по чату</option>
               </select>
             </div>
             <div>
               <label htmlFor="previewCount">Превью со стрима</label>
-              <select id="previewCount" disabled>
+              <select id="previewCount" defaultValue="12" disabled>
                 <option value="8">8 клипов</option>
                 <option value="10">10 клипов</option>
-                <option value="12" defaultValue>12 клипов</option>
+                <option value="12">12 клипов</option>
               </select>
             </div>
             <div>
               <label htmlFor="candidateCount">Пул поиска</label>
-              <select id="candidateCount">
+              <select id="candidateCount" defaultValue="40">
                 <option value="20">20 кандидатов</option>
                 <option value="30">30 кандидатов</option>
-                <option value="40" defaultValue>40 кандидатов</option>
+                <option value="40">40 кандидатов</option>
               </select>
             </div>
             <div>
               <label htmlFor="maxDuration">Полная версия момента</label>
-              <select id="maxDuration">
+              <select id="maxDuration" defaultValue="40">
                 <option value="30">до 30 секунд</option>
-                <option value="40" defaultValue>до 40 секунд</option>
+                <option value="40">до 40 секунд</option>
               </select>
             </div>
             <div>
               <label htmlFor="signalMode">Контекст по времени</label>
-              <select id="signalMode">
-                <option value="auto" defaultValue>Автоматически</option>
+              <select id="signalMode" defaultValue="auto">
+                <option value="auto">Автоматически</option>
                 <option value="early">Сразу после стрима</option>
                 <option value="mature">Через 6+ часов</option>
               </select>

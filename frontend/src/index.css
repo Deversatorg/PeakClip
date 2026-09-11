@@ -1212,6 +1212,11 @@ tbody tr:hover { background: var(--surface-alt); }
 /* --- сетка: герой на всю ширину, остальные плиткой --- */
 .clips{display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr));
        gap:var(--s5); align-items:start}
+.clips__group{grid-column:1/-1; margin-top:var(--s5); padding-bottom:var(--s2);
+              border-bottom:1px solid var(--border)}
+.clips__group:first-child{margin-top:0}
+.clips__group h3{margin:0; font-family:var(--font-display); font-size:1.2rem}
+.clips__group p{margin:var(--s1) 0 0; color:var(--text-muted); font-size:.84rem}
 .clip--hero{grid-column:1/-1}
 
 .clip{
@@ -1276,6 +1281,15 @@ tbody tr:hover { background: var(--surface-alt); }
 .clip__facts{display:flex; gap:var(--s3); flex-wrap:wrap; align-items:center;
              font-family:var(--font-mono); font-size:.78rem; color:var(--text-muted)}
 .clip__facts b{color:var(--text); font-weight:400}
+.clip__rating{margin-top:var(--s4); padding-top:var(--s3); border-top:1px solid var(--border)}
+.clip__rating-label{display:block; margin-bottom:var(--s2); color:var(--text-muted);
+                    font-size:.78rem}
+.clip__rating-actions{display:flex; flex-wrap:wrap; gap:var(--s1)}
+.clip__rating-btn{min-width:34px; min-height:32px; padding:4px 9px; border:1px solid var(--border);
+                  background:transparent; color:var(--text); cursor:pointer}
+.clip__rating-btn:hover,.clip__rating-btn:focus-visible{border-color:var(--acid); color:var(--acid)}
+.clip__rating-btn.is-saved{background:var(--acid); border-color:var(--acid); color:var(--ink-900)}
+.clip__rating-status{min-height:1.2em; margin-top:var(--s2); color:var(--text-muted); font-size:.75rem}
 .clip--hero .clip__facts{font-size:.85rem}
 
 .clip__cta{margin-top:var(--s4); display:flex; gap:var(--s3); flex-wrap:wrap; align-items:center}

@@ -15,6 +15,9 @@ services:
   peakclip:
     build:
       context: .
+      # Интерфейс собирается в образе из ../frontend (стадия frontend в Dockerfile).
+      additional_contexts:
+        frontend-src: ../frontend
       args:
         # Speech recognition for subtitles / auto-titles enabled by default
         WITH_ASR: "true"
@@ -34,10 +37,10 @@ services:
       # Host port can be changed here alone, e.g. "9090:8420".
       - "8420:8420"
     volumes:
-      # Live reload: code and UI changes on host are immediately picked up without rebuild
+      # Live reload: backend changes on host are picked up without a rebuild.
+      # The UI is built into the image; for live UI work run `npm run dev` in
+      # ../frontend (http://localhost:3000, API is proxied here).
       - ./src:/app/src
-      - ./web:/app/web
-      - ./dist:/app/dist:ro
       - ./app.py:/app/app.py
       - ./run.py:/app/run.py
       - ./export_training.py:/app/export_training.py
@@ -50,6 +53,8 @@ services:
       # tests/run_all.py`. "Works locally" is only worth something if it can
       # be shown to work here too.
       - ./tests:/app/tests
+      # Some tests check the UI sources (texts, controls) — same path as on the host.
+      - ../frontend/src:/frontend/src:ro
       - ./bench:/app/bench
       - ./tools:/app/tools
       - ./scripts:/app/scripts
@@ -75,6 +80,8 @@ services:
     profiles: ["ml"]
     build:
       context: .
+      additional_contexts:
+        frontend-src: ../frontend
       args:
         WITH_ASR: "true"
         WITH_CV: "true"

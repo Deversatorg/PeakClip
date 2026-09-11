@@ -20,6 +20,20 @@ RUN python -c "import tarfile; tarfile.open('/tmp/ffmpeg.tar.xz').extractall('/t
     && mkdir /out && cp /tmp/ffmpeg/*/bin/ffmpeg /tmp/ffmpeg/*/bin/ffprobe /out/
 
 
+# --- интерфейс -----------------------------------------------------------------
+# React-приложение лежит рядом с app/, в ../frontend: compose передаёт его как
+# отдельный контекст сборки `frontend-src` (additional_contexts). Копируются
+# только исходники — node_modules и dist с хоста в образ не попадают.
+FROM node:22-slim AS frontend
+WORKDIR /frontend
+COPY --from=frontend-src package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY --from=frontend-src index.html vite.config.js ./
+COPY --from=frontend-src public/ ./public/
+COPY --from=frontend-src src/ ./src/
+RUN npm run build
+
+
 FROM python:3.13-slim
 
 COPY --from=ffmpeg /out/ffmpeg /out/ffprobe /usr/local/bin/
@@ -107,11 +121,11 @@ RUN if [ "$WITH_ASD" = "true" ] && [ "$WITH_CV" = "true" ]; then \
 
 COPY app.py run.py export_training.py train_ranker.py enrich_dataset.py ./
 COPY src/ ./src/
-COPY web/ ./web/
+COPY --from=frontend /frontend/dist/ ./dist/
 COPY assets/fonts/ ./assets/fonts/
 # Models are baked in so an image deployed without the compose mount still
 # frames the way the development setup does. The speaker model is committed;
-# YuNet is copied when it is present in the checkout.
+# YuNet is copied when it is present in the checkout; active ML ranker is bundled.
 COPY bin/models/ ./bin/models/
 
 # Both are mounted as volumes in docker-compose.yml so results and the

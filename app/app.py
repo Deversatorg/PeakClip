@@ -55,34 +55,16 @@ app.add_middleware(
 
 app.mount("/files", StaticFiles(directory=OUTPUT_DIR), name="files")
 
-# Check if built React frontend exists in /app/dist (container) or ../frontend/dist (host)
-_DIST_DIR = None
-for _candidate in (
+# Интерфейс — React-приложение из ../frontend. В контейнере его собирает
+# Dockerfile в /app/dist, локально — `npm run build` в frontend/. Раздаёт его
+# маршрут frontend() в самом конце файла: он ловит все пути, поэтому обязан
+# стоять после API.
+_DIST_DIR = next((os.path.abspath(path) for path in (
     os.path.join(BASE_DIR, "dist"),
     os.path.join(BASE_DIR, "..", "frontend", "dist"),
-    os.path.join(BASE_DIR, "frontend", "dist"),
-):
-    if os.path.isdir(_candidate) and os.path.isfile(os.path.join(_candidate, "index.html")):
-        _DIST_DIR = os.path.abspath(_candidate)
-        break
-
-if _DIST_DIR and os.path.isdir(os.path.join(_DIST_DIR, "assets")):
-    app.mount(
-        "/assets",
-        StaticFiles(directory=os.path.join(_DIST_DIR, "assets")),
-        name="assets",
-    )
-else:
-    app.mount(
-        "/assets",
-        StaticFiles(directory=os.path.join(os.path.dirname(__file__), "web")),
-        name="assets",
-    )
-
-# Демо-ролик первого экрана
-_DEMO_DIR = os.path.join(_DIST_DIR, "demo") if _DIST_DIR and os.path.isdir(os.path.join(_DIST_DIR, "demo")) else os.path.join(os.path.dirname(__file__), "web", "demo")
-if os.path.isdir(_DEMO_DIR):
-    app.mount("/demo", StaticFiles(directory=_DEMO_DIR), name="demo")
+) if os.path.isfile(os.path.join(path, "index.html"))), None)
+if not _DIST_DIR:
+    print("WARNING: frontend is not built — run `npm install && npm run build` in frontend/")
 
 _MISSING = missing_tools()
 if _MISSING:
@@ -107,8 +89,8 @@ class JobRequest(BaseModel):
     """User-tunable run parameters, mirroring the CLI flags."""
     url: str
     top: int = Field(5, ge=1, le=20, description="How many clips to produce")
-    candidate_count: int = Field(20, ge=5, le=80, description="Candidates to rerank")
-    reranker: Literal["off", "heuristic", "ollama", "local_ml"] = "off"
+    candidate_count: int = Field(20, ge=5, le=200, description="Candidates to rerank")
+    reranker: Literal["off", "heuristic", "ollama", "local_ml", "local_ml_only"] = "off"
     comparison_mode: bool = False
     max_duration: int = Field(45, ge=5, le=180, description="Max clip length, seconds")
     ignore_start: int = Field(300, ge=0, le=7200, description="Skip N seconds at the start")
@@ -641,63 +623,6 @@ def _run_model_comparison(req: ModelComparisonRequest):
         _model_comparison_job["status"] = "error"
 
 
-# Страница и переводы правятся при каждом запуске (папка web смонтирована в
-# контейнер), поэтому браузеру нельзя разрешать решать самому, свежа ли копия.
-# Без Cache-Control он применяет эвристику — обычно десятую долю возраста файла
-# — и держит устаревший i18n.js, ничего не перепроверяя. На этом уже дважды
-# попадались: правка текста доезжала до сервера, но не до вкладки, и человек
-# видел старую подпись на карточке.
-#
-# no-cache — это не «не кешируй», а «перед показом переспроси». ETag и
-# Last-Modified FileResponse уже отдаёт, так что переспрашивание стоит один
-# ответ 304 без тела.
-_REVALIDATE = {"Cache-Control": "no-cache"}
-_WEB_DIR = os.path.join(os.path.dirname(__file__), "web")
-
-
-@app.get("/")
-def index():
-    if _DIST_DIR:
-        return FileResponse(os.path.join(_DIST_DIR, "index.html"), headers=_REVALIDATE)
-    html = open(os.path.join(_WEB_DIR, "index.html"), encoding="utf-8").read()
-    try:
-        version = int(os.path.getmtime(os.path.join(_WEB_DIR, "i18n.js")))
-    except OSError:
-        version = 0
-    html = html.replace('src="/i18n.js"', f'src="/i18n.js?v={version}"', 1)
-    return HTMLResponse(html, headers=_REVALIDATE)
-
-
-@app.get("/i18n.js")
-def get_i18n():
-    return FileResponse(os.path.join(_WEB_DIR, "i18n.js"), headers=_REVALIDATE)
-
-
-@app.get("/training")
-@app.get("/training.html")
-def training_page():
-    if _DIST_DIR:
-        return FileResponse(os.path.join(_DIST_DIR, "index.html"), headers=_REVALIDATE)
-    return FileResponse(os.path.join(os.path.dirname(__file__), "web", "training.html"))
-
-
-@app.get("/compare")
-@app.get("/comparison.html")
-def model_comparison_page():
-    if _DIST_DIR:
-        return FileResponse(os.path.join(_DIST_DIR, "index.html"), headers=_REVALIDATE)
-    page = os.path.join(os.path.dirname(__file__), "web", "comparison.html")
-    return FileResponse(page)
-
-
-@app.get("/history")
-@app.get("/login")
-def spa_routes():
-    if _DIST_DIR:
-        return FileResponse(os.path.join(_DIST_DIR, "index.html"), headers=_REVALIDATE)
-    return FileResponse(os.path.join(_WEB_DIR, "index.html"))
-
-
 @app.get("/api/health")
 def health():
     # `asr` is reported separately from `ok`: the pipeline still runs without
@@ -777,15 +702,20 @@ def cancel_job():
 
 @app.post("/api/jobs")
 def create_job(req: JobRequest):
-    if req.reranker == 'local_ml':
+    if req.reranker in ('local_ml', 'local_ml_only'):
         if req.platform != 'twitch' or req.mode != 'highlights' or req.comparison_mode:
-            raise HTTPException(400, 'Чат + МЛ: только Twitch highlights, не слепое A/B')
+            raise HTTPException(400, 'Локальная ML: только Twitch highlights, не слепое A/B')
         from local_ml_output import ready_model
         try:
             ready_model()
         except ValueError as exc:
             raise HTTPException(503, str(exc)) from exc
-        req = req.model_copy(update={'top': 10, 'candidate_count': 80, 'signal_mode': 'early'})
+        min_pool, max_pool = 2 * req.top, 10 * req.top
+        if not (min_pool <= req.candidate_count <= max_pool):
+            raise HTTPException(
+                400, f"Пул кандидатов для локальной ML должен быть от {min_pool} до "
+                     f"{max_pool} (2–10× числа клипов)")
+        req = req.model_copy(update={'signal_mode': 'early'})
     missing = missing_tools()
     if missing:
         raise HTTPException(503, f"Не хватает инструментов: {', '.join(missing)}. "
@@ -1257,6 +1187,38 @@ def lore_status():
 @app.post("/api/lore/refresh")
 def lore_refresh():
     return LoreService(store=_store).refresh(force=True)
+
+
+# Браузеру нельзя разрешать самому решать, свежа ли копия страницы: без
+# Cache-Control он применяет эвристику — обычно десятую долю возраста файла —
+# и держит устаревший i18n.js, ничего не перепроверяя. На этом уже дважды
+# попадались: правка текста доезжала до сервера, но не до вкладки.
+#
+# no-cache — это не «не кешируй», а «перед показом переспроси». ETag и
+# Last-Modified FileResponse уже отдаёт, так что переспрашивание стоит один
+# ответ 304 без тела. Файлы в assets/ Vite называет по хешу содержимого:
+# новая сборка — новое имя, их можно держать сколько угодно.
+_REVALIDATE = {"Cache-Control": "no-cache"}
+_IMMUTABLE = {"Cache-Control": "public, max-age=31536000, immutable"}
+_NO_FRONTEND = """<!doctype html><meta charset="utf-8"><title>Peakclip</title>
+<p>Интерфейс не собран. Выполните в папке <code>frontend/</code>:
+<pre>npm install
+npm run build</pre>
+<p>или запускайте через Docker — образ собирает интерфейс сам.
+Для разработки интерфейса: <code>npm run dev</code> (http://localhost:3000).</p>"""
+
+
+@app.get("/{path:path}", include_in_schema=False)
+def frontend(path: str):
+    """Файлы собранного интерфейса; любой другой путь — маршрут React (/training, /compare...)."""
+    if path == "api" or path.startswith("api/"):
+        raise HTTPException(404, "Not Found")
+    if not _DIST_DIR:
+        return HTMLResponse(_NO_FRONTEND, status_code=503)
+    file = os.path.normpath(os.path.join(_DIST_DIR, path))
+    if path and file.startswith(_DIST_DIR + os.sep) and os.path.isfile(file):
+        return FileResponse(file, headers=_IMMUTABLE if path.startswith("assets/") else _REVALIDATE)
+    return FileResponse(os.path.join(_DIST_DIR, "index.html"), headers=_REVALIDATE)
 
 
 # Override with the PEAKCLIP_PORT environment variable if 8420 is taken too.

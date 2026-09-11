@@ -1,16 +1,31 @@
-# React + Vite
+# Интерфейс Peakclip
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+React + Vite. Бэкенд (`../app/app.py`) отдаёт собранную версию из `dist/`, в
+Docker её собирает сам образ.
 
-Currently, two official plugins are available:
+```bash
+npm install
+npm run dev     # разработка: http://localhost:3000, /api и /files проксируются на :8420
+npm run build   # сборка в dist/ — её раздаёт app.py на http://localhost:8420
+npm run lint
+```
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Устройство
 
-## React Compiler
+| Путь | Что там |
+|---|---|
+| `src/App.jsx` | маршруты: `/` (главная), `/training`, `/compare` |
+| `src/components/` | разметка главной: hero, «как работает», шортсы, форма запуска (`RunTool.jsx`) |
+| `src/legacy.js` | поведение главной: форма, опрос задачи, карточки клипов, оценки версий |
+| `src/training.js` | страница разметки датасета; `trainingPreview.js` и `trainingRating.js` — её части с тестами |
+| `src/comparison.js` | слепое A/B-сравнение моделей |
+| `public/i18n.js` | переводы интерфейса (7 языков), `window.setLanguage` |
+| `public/demo/` | ролики первого экрана, см. README там |
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+Логика страниц пока не переписана на идиоматический React: компоненты рисуют
+разметку, а `initLegacy()` / `initTraining()` / `initCompare()` после
+монтирования вешают обработчики на элементы по `id`. Поэтому `id` в JSX —
+контракт со скриптами: переименовывать их можно только вместе с ними.
 
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+Тесты, которые читают эти исходники: `../app/tests/test_training_preview.cjs`
+(`node --test`) и Python-тесты через `../app/tests/ui_sources.py`.

@@ -15,10 +15,6 @@ export default defineConfig({
         target: 'http://localhost:8420',
         changeOrigin: true,
       },
-      '/demo': {
-        target: 'http://localhost:8420',
-        changeOrigin: true,
-      }
     }
   }
 })

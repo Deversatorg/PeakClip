@@ -28,9 +28,7 @@ buffer_*.mp4
 engagement_plot.png
 
 # Демо-ролики первого экрана — не результат прогона, а ассеты страницы:
-# без них hero показывает запасной рисованный кадр (см. web/demo/README.md).
-!app/web/demo/hero-twitch.mp4
-!app/web/demo/hero-youtube.mp4
+# без них hero показывает запасной рисованный кадр (см. frontend/public/demo/README.md).
 !frontend/public/demo/hero-twitch.mp4
 !frontend/public/demo/hero-youtube.mp4
 
@@ -53,6 +51,10 @@ app/bin/models/*
 # Исключается СОДЕРЖИМОЕ папки, а не сама папка: git не возвращает файл, если
 # исключён его каталог, и строка ниже тогда не работает (проверено).
 !app/bin/models/active_speaker_light_asd.onnx
+# ...и готового бандла активной ML-модели ранжирования (~550 КБ).
+# Без него чистый клон не сможет запустить режим «Чат + ML».
+!app/bin/models/ranker
+!app/bin/models/ranker/**
 app/_archive/
 _archive/
 *.zip

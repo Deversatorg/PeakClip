@@ -1,3 +1,5 @@
+let clipClickHandlers = null; // обработчики клика по карточкам клипов, см. конец initLegacy
+
 export function initLegacy() {
   const translations = (typeof window !== 'undefined' && window.translations) ? window.translations : {};
   const STAGE_ORDER = ['resolving','scanning','scoring','refining','moments','cutting','done'];
@@ -6,6 +8,7 @@ let pollFails = 0;       // подряд идущие неудачные опр�
 let lastLiveStage = null; // последний непровальный этап, для подсветки места сбоя
 let LAST_BURN = false;   // что просили в последнем запуске, для проверки результата
 let CURRENT_JOB = null;
+let CURRENT_RUN_ID = null;
 let LAST_VERTICAL = 'off'; // и какой формат — блок результатов сверяет с тем, что вышло
 let RENDERED_CLIPS = 0;   // сколько клипов уже показано: список перерисовывается
                           // только когда появился новый, а не на каждый опрос
@@ -67,6 +70,8 @@ document.querySelectorAll('input[type=number]').forEach(el => {
    клипов, лента = что выбрасываем из стрима, превью = как ляжет текст.
    Значения по-прежнему живут в тех же полях, что уходят в /api/jobs. */
 let ASR_OK = true;   // уточняется /api/health при загрузке страницы
+let LOCAL_ML_OK = null;
+let RERANKER_PREVIOUS = null;
 
 // Numbers here MUST match what the preset cards advertise in i18n.js
 // (preset_1_m/preset_2_m/preset_3_m, all 7 locales agree: 3×45с·9:16,
@@ -101,7 +106,7 @@ function humanSeconds(s) {
 }
 
 function renderStudio() {
-  const n = +$('top').value || 0;
+  const n = $('reranker').value === 'local_ml' ? 2 * (+$('top').value || 0) : (+$('top').value || 0);
   $('tally').innerHTML = '<i></i>'.repeat(Math.max(0, Math.min(n, 20)));
 
   const len = +$('maxDuration').value || 0;
@@ -164,6 +169,52 @@ function renderStudio() {
   updateResHint();
   renderSeqTimeline();
 }
+
+const LOCAL_ML_MODES = ['local_ml', 'local_ml_only'];
+
+function syncRerankerControls() {
+  const value = $('reranker').value;
+  const isLocal = LOCAL_ML_MODES.includes(value);
+  if (isLocal && LOCAL_ML_OK === false) {
+    $('reranker').value = 'off';
+    showBanner('Локальная ML не готова. Проверьте модель и ML-зависимости в /api/health.');
+    return;
+  }
+  $('top').disabled = false;
+  if (isLocal) {
+    // Пул кандидатов на входе модели должен быть заметно шире, чем число
+    // клипов на выходе (иначе модели почти нечего пересортировывать), но и
+    // не бесконечным (иначе анализ каждого кандидата съедает всё время
+    // прогона). 2–10x — тот же диапазон, что проверяет бэкенд.
+    const top = +$('top').value || 1;
+    const min = 2 * top, max = 10 * top;
+    $('candidateCount').min = min;
+    $('candidateCount').max = max;
+    const current = +$('candidateCount').value || 0;
+    if (current < min || current > max) {
+      $('candidateCount').value = Math.min(max, Math.max(min, current || min));
+    }
+    $('candidateCountHint').textContent =
+      `От ${min} до ${max} (2–10× числа клипов): реранкер пересортирует этот пул локальной ML-моделью.`;
+    $('rerankerHint').textContent = value === 'local_ml'
+      ? 'Из пула кандидатов: топ по чату ∪ топ по модели (до 2×N уникальных клипов). ' +
+        'Совпадения рендерятся один раз; анализ будет дольше обычного.'
+      : 'Клипы отбираются строго по порядку локальной ML-модели, без подмешивания чатового топа. ' +
+        'Анализ будет дольше обычного.';
+  } else {
+    $('candidateCount').min = 5;
+    $('candidateCount').max = 200;
+    $('candidateCountHint').textContent =
+      'Реранкер пересортирует этот пул, затем нарежется указанное число клипов.';
+    $('rerankerHint').textContent = 'Heuristic проверяет архитектуру; это не AI и не прогноз вирусности.';
+  }
+  // Лор (кэш фактов из публичных Telegram-каналов) читает только Ollama-
+  // реранкер — в остальных режимах кнопка ничего не даёт, поэтому не видна.
+  $('loreLine').classList.toggle('hidden', value !== 'ollama');
+  renderStudio();
+}
+
+$('reranker').addEventListener('change', syncRerankerControls);
 
 function updateResHint(val, isPreview = false) {
   // val приходит только от наведения на карточку; выбор ступени
@@ -229,6 +280,7 @@ function applyPreset(name) {
 document.querySelectorAll('.stepper__btn').forEach(btn => {
   btn.addEventListener('click', () => {
     const el = $(btn.dataset.target);
+    if (el.disabled) return;
     el.value = (+el.value || 0) + (+btn.dataset.step);
     clampField(el);
     renderStudio();
@@ -237,6 +289,11 @@ document.querySelectorAll('.stepper__btn').forEach(btn => {
 ['top', 'candidateCount', 'maxDuration', 'ignoreStart', 'ignoreEnd'].forEach(id => {
   $(id).addEventListener('input', renderStudio);
   $(id).addEventListener('change', () => { clampField($(id)); renderStudio(); });
+});
+// Пул кандидатов для локальной ML зависит от числа клипов (2-10x) — двигать
+// его границы приходится живьём при каждой правке "Клипов за прогон".
+$('top').addEventListener('change', () => {
+  if (LOCAL_ML_MODES.includes($('reranker').value)) syncRerankerControls();
 });
 $('delay').addEventListener('input', renderStudio);
 document.querySelectorAll('input[name=vertical], input[name=subtitleStyle], input[name=resolution], input[name=cutQuality]')
@@ -541,7 +598,7 @@ $('form-section').addEventListener('keydown', e => {
   }
 });
 
-renderStudio();
+syncRerankerControls();
 
 // Landing sections fade in once as they scroll into view. A plain scroll
 // check (not IntersectionObserver) is deliberate: the fade must never be the
@@ -1128,13 +1185,46 @@ $('url').addEventListener('change', maybeFetchYoutubeInfo);
       ? `Ollama: ${ollama.model_available ? 'готов' : 'нет модели'}`
       : 'Ollama: недоступен';
     if (!ollama.reachable) $('ollamaStatus').style.borderColor = 'var(--signal)';
+    const localMl = data.local_ml || {};
+    LOCAL_ML_OK = localMl.available === true;
+    LOCAL_ML_MODES.forEach(value => {
+      const option = $('reranker').querySelector(`option[value="${value}"]`);
+      if (!option) return;
+      option.disabled = !LOCAL_ML_OK;
+      option.textContent = LOCAL_ML_OK
+        ? (value === 'local_ml'
+            ? 'Локальная ML — чат ∪ модель (топ-N каждого)'
+            : 'Локальная ML — только модель (топ-N)')
+        : 'Локальная ML — недоступна';
+      option.title = localMl.reason || '';
+    });
+    if (!LOCAL_ML_OK && LOCAL_ML_MODES.includes($('reranker').value)) syncRerankerControls();
     try {
       const lore = await (await fetch('/api/lore/status')).json();
       $('loreStatus').textContent = `Лор: ${lore.post_count || 0} постов, ${lore.fact_count || 0} фактов`;
     } catch (e) { /* lore is optional */ }
     if (data.faces === false) noteFacesUnavailable(data.faces_status || {});
+    // Без лиц модели всё равно не за кем следить — там уже висит совет про
+    // лица, и второй поверх него только путал бы.
+    else if (data.asd === false) noteAsdUnavailable(data.asd_problems || {});
   } catch (e) { /* server not reachable yet */ }
 })();
+
+/* Модель распознавания говорящего недоступна — чаще всего это не собранный
+   заново образ или недостающий пакет. Сервер сообщал об этом и раньше, но
+   форма поле не читала, и несколько прогонов модель молча не работала: в
+   контейнере не импортировался пакет MFCC. Показываем саму причину — по
+   «чего-то не хватает» её не найти. */
+function noteAsdUnavailable(problems) {
+  const tr = translations[localStorage.getItem('ui_lang') || 'ru'] || {};
+  const el = $('facesWarn');
+  if (!el) return;
+  const cause = Object.entries(problems).map(([part, why]) => `${part}: ${why}`).join('; ');
+  el.innerHTML = esc(tr['js_asd_unavailable'] || 'Слежение за говорящим выключено.')
+    + (cause ? ' <code>' + esc(cause) + '</code>' : '')
+    + ' <code>docker compose up -d --build</code>';
+  el.classList.remove('hidden');
+}
 
 /* Карточку не блокируем: без лиц режим по-прежнему даёт корректный клип,
    просто кадрирование в нём проще. Блокировать работающий вариант было бы
@@ -1162,7 +1252,20 @@ async function startJob() {
   }
   clearBanner();
 
-  if (radioValue('platform') === 'twitch' && +$('candidateCount').value < +$('top').value) {
+  if (LOCAL_ML_MODES.includes($('reranker').value) &&
+      (radioValue('platform') !== 'twitch' || radioValue('mode') !== 'highlights')) {
+    showBanner('Локальная ML сейчас работает только для Twitch «Лучшие моменты».');
+    return;
+  }
+
+  if (LOCAL_ML_MODES.includes($('reranker').value)) {
+    const top = +$('top').value, count = +$('candidateCount').value;
+    if (count < 2 * top || count > 10 * top) {
+      showBanner(`Для локальной ML кандидатов должно быть от ${2 * top} до ${10 * top} (2–10× клипов).`);
+      $('candidateCount').focus();
+      return;
+    }
+  } else if (radioValue('platform') === 'twitch' && +$('candidateCount').value < +$('top').value) {
     showBanner('Кандидатов должно быть не меньше, чем клипов в результате.');
     $('candidateCount').focus();
     return;
@@ -1226,6 +1329,7 @@ async function startJob() {
   }
 
   CURRENT_JOB = data.job_id;
+  CURRENT_RUN_ID = null;
   const cBtn = $('cancelBtn');
   if (cBtn) {
     cBtn.style.display = 'inline-block';
@@ -1413,7 +1517,12 @@ function esc(s) {
    который у человека есть: что из этого его формат. Теперь плеер ровно
    один, тот, который заказали; второй файл остаётся ссылкой в подвале. */
 
+/* В результате приходит ступень, которая реально сработала, а не заказанный
+   режим: при «Автоматически» это asd, smart, static или blur. Без подписей
+   для них в карточке показывалось сырое техническое имя. */
 const VERT_KEY = { off:'opt_raw_n', blur:'opt_blur_n', crop:'opt_crop_n', auto:'opt_auto_n',
+                   asd:'js_rung_asd', speakers:'js_rung_speakers',
+                   static:'js_rung_static', smart:'js_rung_smart',
                    native:'js_native' };
 /* Источник бывает уже вертикальным — тогда второго файла нет и не должно
    быть: сам клип и есть версия 9:16. Без этой проверки успех показывался
@@ -1467,7 +1576,7 @@ function renderVerdict(clips, tr, wantVertical) {
   box.innerHTML = chips.join('');
 }
 
-function clipCard(c, i, tr, wantVertical) {
+function clipCard(c, i, tr, wantVertical, domKey = String(i)) {
   const hero = i === 0;
   // Имена файлов несут кириллицу и пробелы — путь обязан быть закодирован
   // и для плеера, и для ссылки на скачивание.
@@ -1511,8 +1620,8 @@ function clipCard(c, i, tr, wantVertical) {
   }
   const details = rows.length ? `
         <button class="clip__more" type="button" aria-expanded="false"
-                aria-controls="clipdet-${i}">${t(tr, 'js_details', 'детали')}</button>
-        <dl class="clip__details" id="clipdet-${i}">
+                aria-controls="clipdet-${domKey}">${t(tr, 'js_details', 'детали')}</button>
+        <dl class="clip__details" id="clipdet-${domKey}">
           ${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}
         </dl>` : '';
 
@@ -1529,6 +1638,18 @@ function clipCard(c, i, tr, wantVertical) {
 
   const crown = hero
     ? `<span class="clip__crown">${t(tr, 'js_top_moment', 'Сильнейший сигнал зрителей')}</span>` : '';
+  const versionId = c.clip_version && c.clip_version.version_id;
+  const rating = versionId ? `
+          <div class="clip__rating" data-candidate="${esc(c.candidate_id)}"
+               data-version="${esc(versionId)}">
+            <span class="clip__rating-label">Опционально: насколько это готовый клип?</span>
+            <div class="clip__rating-actions">
+              ${[0, 1, 2, 3].map(value => `<button type="button" class="clip__rating-btn"
+                data-grade="${value}" title="Оценка ${value}">${value}</button>`).join('')}
+              <button type="button" class="clip__rating-btn" data-grade="invalid">Инвалид</button>
+            </div>
+            <div class="clip__rating-status" aria-live="polite"></div>
+          </div>` : '';
 
   return `<article class="clip${hero ? ' clip--hero' : ''}">
       <span class="clip__rank" aria-label="${t(tr, 'js_rank', 'Место')} ${i + 1}">${i + 1}</span>
@@ -1544,6 +1665,7 @@ function clipCard(c, i, tr, wantVertical) {
               ${t(tr, 'js_dl_169', 'Скачать')}</a>
           </div>${details}
           <div class="clip__files">${t(tr, 'js_files', 'файлы')}: ${files.join('')}</div>
+          ${rating}
         </div>
       </div>
     </article>`;
@@ -1583,20 +1705,87 @@ function renderClips(clips, partial) {
   else renderVerdict(clips, tr, wantVertical);
   // Клипы приходят отсортированными по силе всплеска, так что первый — не
   // первый по времени, а самый сильный. Он и получает место героя.
-  $('clipsList').innerHTML = clips.map((c, i) => clipCard(c, i, tr, wantVertical)).join('');
+  if (clips.some(c => c.ranking_mode === 'chat_ml_union')) {
+    // Ранг выставляется бэкендом только тем клипам, что реально вошли в
+    // соответствующий топ (baseline/reranked_top всегда целиком в selected),
+    // так что длина каждой группы — это N без дополнительного среза.
+    const chatClips = clips.filter(c => c.chat_rank != null).sort((a,b) => a.chat_rank - b.chat_rank);
+    const mlClips = clips.filter(c => c.ml_rank != null).sort((a,b) => a.ml_rank - b.ml_rank);
+
+    $('clipsList').innerHTML = `
+      <div class="clips__group">
+        <h3>Топ-${chatClips.length} чата</h3>
+        <p>Самые сильные пики реакции зрителей.</p>
+      </div>
+      ${chatClips.map((c, i) => clipCard(c, c.chat_rank - 1, tr, wantVertical, `chat-${i}`)).join('')}
+      <div class="clips__group">
+        <h3>Топ-${mlClips.length} ML</h3>
+        <p>Модель пересортировала тот же пул моментов по их клиповому потенциалу.</p>
+      </div>
+      ${mlClips.map((c, i) => clipCard(c, c.ml_rank - 1, tr, wantVertical, `ml-${i}`)).join('')}
+    `;
+  } else {
+    $('clipsList').innerHTML = clips.map((c, i) => clipCard(c, i, tr, wantVertical)).join('');
+  }
   observeClipPlayers();
 }
 
 // Раскрытие деталей делегировано на контейнер: карточки пересобираются
 // целиком на каждый рендер, и обработчики на кнопках умирали бы вместе с ними.
-document.addEventListener('click', e => {
+function toggleClipDetails(e) {
   const btn = e.target.closest('.clip__more');
   if (!btn) return;
   const open = btn.getAttribute('aria-expanded') === 'true';
   btn.setAttribute('aria-expanded', String(!open));
   const dl = document.getElementById(btn.getAttribute('aria-controls'));
   if (dl) dl.classList.toggle('is-open', !open);
-});
+}
+
+async function saveClipRating(e) {
+  const btn = e.target.closest('.clip__rating-btn');
+  if (!btn) return;
+  const box = btn.closest('.clip__rating');
+  const status = box && box.querySelector('.clip__rating-status');
+  if (!box || !CURRENT_RUN_ID) {
+    if (status) status.textContent = 'Не удалось связать оценку с запуском.';
+    return;
+  }
+  const raw = btn.dataset.grade;
+  const payload = raw === 'invalid'
+    ? {relevance: null, review_status: 'invalid', issue_tags: ['technical_error'], note: ''}
+    : {relevance: Number(raw), review_status: 'graded', issue_tags: [], note: ''};
+  btn.disabled = true;
+  if (status) status.textContent = 'Сохраняю…';
+  try {
+    const url = `/api/runs/${encodeURIComponent(CURRENT_RUN_ID)}/candidates/` +
+      `${encodeURIComponent(box.dataset.candidate)}/versions/${encodeURIComponent(box.dataset.version)}/ratings`;
+    const response = await fetch(url, {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+    document.querySelectorAll('.clip__rating').forEach(other => {
+      if (other.dataset.candidate !== box.dataset.candidate ||
+          other.dataset.version !== box.dataset.version) return;
+      other.querySelectorAll('.clip__rating-btn').forEach(choice => {
+        choice.classList.toggle('is-saved', choice.dataset.grade === raw);
+      });
+      const message = other.querySelector('.clip__rating-status');
+      if (message) message.textContent = `Сохранено: ${raw === 'invalid' ? 'инвалид' : raw}`;
+    });
+  } catch (error) {
+    if (status) status.textContent = 'Оценка не сохранена: ' + error.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// initLegacy запускается при каждом заходе на главную, а document живёт
+// дольше: без снятия старых обработчиков «детали» переключались бы дважды
+// (то есть не открывались), а оценка уходила бы на сервер повторно.
+if (clipClickHandlers) clipClickHandlers.forEach(h => document.removeEventListener('click', h));
+clipClickHandlers = [toggleClipDetails, saveClipRating];
+clipClickHandlers.forEach(h => document.addEventListener('click', h));
 function renderPlot(url) {
   if (!url) return;
   show('plot-section');
@@ -1665,6 +1854,7 @@ async function pollJob(jobId) {
   }
 
   const p = data.progress || {};
+  if (data.run_id) CURRENT_RUN_ID = data.run_id;
 
   const lang = localStorage.getItem('ui_lang') || 'ru';
   // Fallback chain: ru -> en -> selected

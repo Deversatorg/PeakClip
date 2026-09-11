@@ -26,8 +26,10 @@ python -m venv .venv
 .\.venv\Scripts\python.exe app/app.py
 ```
 
-FFmpeg and FFprobe must be on PATH or in app/bin. The UI exposes /training and
-/compare. Normal clipping still supports both Twitch and YouTube.
+FFmpeg and FFprobe must be on PATH or in app/bin. The UI is the React app in
+frontend/ — build it once with `npm install && npm run build` there (Docker does
+this itself). It exposes /training and /compare. Normal clipping still supports
+both Twitch and YouTube.
 
 For Docker, run only one web service at a time (all bind port 8420):
 

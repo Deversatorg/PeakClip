@@ -11,7 +11,7 @@
 | `src/pipeline.py` | общий Twitch/YouTube-пайплайн |
 | `src/analyzer.py` | поиск Twitch-моментов по чату |
 | `src/cutter.py` | скачивание, границы, кодирование и субтитры |
-| `web/` | главная, обучение и сравнение моделей |
+| `../frontend/` | интерфейс на React: главная, обучение и сравнение моделей |
 | `tests/` | автономные тестовые файлы и общий раннер |
 | `docs/` | ML, обучение и timing-эксперименты |
 | `bench/` | небольшие эталонные данные ASR/framing |
@@ -27,10 +27,12 @@
 ```powershell
 py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-asr.txt -r requirements-cv.txt -r requirements-asd.txt
+cd ..\frontend; npm install; npm run build; cd ..\app   # интерфейс, один раз и после его правок
 .\.venv\Scripts\python.exe app.py
 ```
 
-Откройте <http://localhost:8420>. Этот набор совпадает с обычным контейнером;
+Откройте <http://localhost:8420>. `app.py` раздаёт собранный интерфейс из
+`../frontend/dist`; без сборки на странице будет подсказка, как её сделать. Этот набор совпадает с обычным контейнером;
 версии закреплены в `constraints.txt`. Дополнительно:
 
 - `requirements-asr-gpu.txt` — ASR на NVIDIA GPU (в контейнере включён по умолчанию);

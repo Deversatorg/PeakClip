@@ -1,10 +1,21 @@
 // Run with: node --test tests/test_training_preview.cjs
-const {test} = require('node:test');
+// The UI lives in ../frontend/src as ES modules; they are loaded with import().
+const {test, before} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
-const {bindTrainingPreview} = require('../web/training-preview.js');
+const {pathToFileURL} = require('node:url');
+
+const SRC = path.join(__dirname, '../../frontend/src');
+const load = name => import(pathToFileURL(path.join(SRC, name)).href);
+let bindTrainingPreview, clipCard;
+let emptyTrainingRating, trainingRatingValue, setTrainingRating, serializeTrainingRating;
+before(async () => {
+  ({bindTrainingPreview} = await load('trainingPreview.js'));
+  ({clipCard} = await load('training.js'));
+  ({emptyTrainingRating, trainingRatingValue, setTrainingRating, serializeTrainingRating} =
+    await load('trainingRating.js'));
+});
 
 function fixture(duration = 40, readyState = 1) {
   function element(extra = {}) {
@@ -68,34 +79,27 @@ test('late metadata and a shorter actual file are handled safely', () => {
   assert.match(status.textContent, /не загрузилось/);
 });
 
-test('training page inline script parses; active cards hide algorithm opinions', () => {
-  const html = fs.readFileSync(path.join(__dirname, '../web/training.html'), 'utf8');
-  const inline = html.match(/<script>([\s\S]*?)<\/script>/)[1];
-  const dom = new Map();
-  const context = vm.createContext({
-    document: {getElementById: id => {
-      if (!dom.has(id)) dom.set(id, {addEventListener() {}});
-      return dom.get(id);
-    }, addEventListener() {}},
-    sessionStorage: {getItem: () => null},
-    fetch: async () => ({json: async () => ({})}),
-  });
-  vm.runInContext(inline, context);
-  const card = vm.runInContext(`clipCard({run_id:'r',selection:{mode:'active12'},candidates:{c:{
-    selection_reason:'model_top',rank_percentile:0.9,time:'0:01:00'
-  }}},{candidate_id:'c',url:'/files/test.mp4',duration_s:40,quick_preview:{start:4,end:16}},0)`, context);
+test('training page: active cards hide algorithm opinions; grades are saved as annotations', () => {
+  const script = fs.readFileSync(path.join(SRC, 'training.js'), 'utf8');
+  const page = fs.readFileSync(path.join(SRC, 'pages/TrainingPage.jsx'), 'utf8');
+  const card = clipCard({run_id: 'r', selection: {mode: 'active12'}, candidates: {c: {
+    selection_reason: 'model_top', rank_percentile: 0.9, time: '0:01:00',
+  }}}, {candidate_id: 'c', url: '/files/test.mp4', duration_s: 40, quick_preview: {start: 4, end: 16}}, 0);
   assert.match(card, /Полная версия/);
   assert.match(card, /#t=4/);
   for (const value of ['0', '1', '2', '3', 'invalid']) assert.match(card, new RegExp(`value="${value}"`));
   assert.doesNotMatch(card, /value="approve"|value="reject"|value="skip"/);
-  assert.match(html, /\/annotations/);
-  assert.doesNotMatch(html, /\/labels`/);
+  assert.match(script, /\/annotations/);
+  assert.doesNotMatch(script, /\/labels`/);
   assert.doesNotMatch(card, /Альтернативный кандидат|chat 90%/);
-  assert.match(html, /value="active12" selected/);
-  assert.match(html, /selection_mode:\$\('selectionMode'\)\.value/);
+  // Defaults sit on the <select> itself: React ignores them on <option>.
+  assert.match(page, /<select id="selectionMode" defaultValue="active12">/);
+  assert.match(page, /<select id="previewCount" defaultValue="12"/);
+  assert.match(page, /<select id="candidateCount" defaultValue="40">/);
+  assert.match(page, /<select id="maxDuration" defaultValue="40">/);
+  assert.doesNotMatch(page, /<option[^>]*defaultValue/);
+  assert.match(script, /selection_mode:\$\('selectionMode'\)\.value/);
 });
-
-const {emptyTrainingRating, trainingRatingValue, setTrainingRating, serializeTrainingRating} = require('../web/training-rating.js');
 
 test('all four grades survive serialization, including zero; invalid is not a numeric zero', () => {
   const rating = emptyTrainingRating();

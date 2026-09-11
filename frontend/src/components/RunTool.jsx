@@ -331,16 +331,18 @@ export default function RunTool() {
                 <option value="off">Выключен — текущий порядок</option>
                 <option value="heuristic">Проверочная формула</option>
                 <option value="ollama">Локальная Qwen через Ollama</option>
+                <option value="local_ml">Локальная ML — чат ∪ модель (топ-N каждого)</option>
+                <option value="local_ml_only">Локальная ML — только модель (топ-N)</option>
               </select>
-              <p className="hint">Heuristic проверяет архитектуру; это не AI и не прогноз вирусности.</p>
+              <p className="hint" id="rerankerHint">Heuristic проверяет архитектуру; это не AI и не прогноз вирусности.</p>
             </div>
             <div>
               <label htmlFor="candidateCount">Кандидатов на входе</label>
-              <input type="number" id="candidateCount" defaultValue="20" min="5" max="60" />
-              <p className="hint">Реранкер пересортирует этот пул, затем нарежется указанное число клипов.</p>
+              <input type="number" id="candidateCount" defaultValue="20" min="5" max="200" />
+              <p className="hint" id="candidateCountHint">Реранкер пересортирует этот пул, затем нарежется указанное число клипов.</p>
             </div>
           </div>
-          <div className="lore-line">
+          <div className="lore-line hidden" id="loreLine">
             <span className="muted" id="loreStatus">Лор: источники ещё не проверены</span>
             <button type="button" className="btn btn--ghost btn--sm" id="refreshLore">Обновить лор</button>
           </div>

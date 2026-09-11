@@ -76,10 +76,31 @@ class IntegrationTests(unittest.TestCase):
             release.assert_called_once_with("lock")
 
     def test_api_serves_main_and_ml_pages(self):
-        with TestClient(webapp.app) as client:
-            for path in ["/", "/training", "/compare", "/assets/i18n.js",
-                         "/assets/training-preview.js", "/assets/training-rating.js"]:
-                self.assertEqual(client.get(path).status_code, 200, path)
+        # A stand-in for `npm run build`: the test must not depend on node.
+        with tempfile.TemporaryDirectory() as dist:
+            os.makedirs(os.path.join(dist, "assets"))
+            for name, body in [("index.html", "<div id=root></div>"), ("i18n.js", "//"),
+                               ("assets/index-abc.js", "//")]:
+                Path(dist, name).write_text(body, encoding="utf-8")
+            with mock.patch.object(webapp, "_DIST_DIR", dist), TestClient(webapp.app) as client:
+                # React routes all get the SPA shell; the router picks the page.
+                for path in ["/", "/training", "/compare", "/training.html", "/comparison.html"]:
+                    response = client.get(path)
+                    self.assertEqual(response.status_code, 200, path)
+                    self.assertIn("id=root", response.text, path)
+                    self.assertEqual(response.headers["cache-control"], "no-cache", path)
+                self.assertEqual(client.get("/i18n.js").text, "//")
+                self.assertIn("immutable", client.get("/assets/index-abc.js").headers["cache-control"])
+                # An unknown API path is an error, not the page shell.
+                self.assertEqual(client.get("/api/no-such-endpoint").status_code, 404)
+                # Real API routes still win over the catch-all (400 = the handler ran).
+                self.assertEqual(client.get("/api/youtube/info?url=nope").status_code, 400)
+                # A path escaping dist/ never reaches the file: it gets the shell.
+                self.assertIn("id=root", client.get("/..%2F..%2Fapp.py").text)
+            with mock.patch.object(webapp, "_DIST_DIR", None), TestClient(webapp.app) as client:
+                response = client.get("/")
+                self.assertEqual(response.status_code, 503)
+                self.assertIn("npm run build", response.text)
         req = webapp.JobRequest(url="https://youtu.be/abcdefghijk", platform="youtube",
                                 signal_mode="early", dynamic_duration=True)
         self.assertTrue(req.dynamic_duration)

@@ -1,5 +1,5 @@
 /* Quick review uses the full cached file: expanding never starts a new download job. */
-function bindTrainingPreview(video, controls, window) {
+export function bindTrainingPreview(video, controls, window) {
   let quick = true;
   let start = Number(window.start);
   let end = Number(window.end);
@@ -56,5 +56,3 @@ function bindTrainingPreview(video, controls, window) {
   updateControls();
   if (video.readyState >= 1) onMetadata();
 }
-
-if (typeof module !== 'undefined') module.exports = {bindTrainingPreview};

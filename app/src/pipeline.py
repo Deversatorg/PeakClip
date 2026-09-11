@@ -62,12 +62,21 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                  platform="twitch", mode="highlights", seq_start=0,
                  dynamic_duration=False, on_clip=None):
     """Run one local VOD job with optional heuristic/Ollama reranking."""
-    dual_ml = reranker == 'local_ml'
+    # 'local_ml' unions the chat baseline with the model's own order (up to
+    # 2*top unique clips); 'local_ml_only' takes the model's order straight,
+    # same shape as ollama/heuristic. Both need the trained candidate ranker.
+    use_local_model = reranker in ('local_ml', 'local_ml_only')
+    union_mode = reranker == 'local_ml'
     model, model_status = None, None
-    if dual_ml:
+    if use_local_model:
         if platform != 'twitch' or mode != 'highlights' or comparison_mode:
-            raise ValueError('Чат + МЛ доступен для Twitch highlights, без слепого comparison_mode')
-        top, candidate_count, signal_mode = 10, 80, 'early'
+            raise ValueError('Локальная ML доступна для Twitch highlights, без слепого comparison_mode')
+        min_pool, max_pool = 2 * top, 10 * top
+        if not (min_pool <= candidate_count <= max_pool):
+            raise ValueError(
+                f"candidate_count must be between {min_pool} and {max_pool} (2-10x top) "
+                f"for the local ML reranker")
+        signal_mode = 'early'
         model, model_status = ready_model()
     missing = missing_tools()
     if missing:
@@ -157,7 +166,7 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                     "clips": [], "status": "empty", "run_id": run_id}
 
         local_ranked = None
-        if dual_ml:
+        if use_local_model:
             with timings.track('ml_features_and_ranking'):
                 candidates, local_ranked = rank_pool(url, vod_id, candidates, model, model_status)
         ollama_health = client.health() if reranker == "ollama" else None
@@ -196,16 +205,16 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
         _write_json(os.path.join(output_dir, "rerank_bundle.json"), bundle)
         _write_json(os.path.join(output_dir, "candidates.json"), candidates)
 
-        provider = (SimpleNamespace(degraded=False, degradation_reason='') if dual_ml
+        provider = (SimpleNamespace(degraded=False, degradation_reason='') if use_local_model
                     else build_reranker(reranker, client=client if reranker == "ollama" else None))
-        reranked = local_ranked if dual_ml else provider.rerank(candidates, context)
+        reranked = local_ranked if use_local_model else provider.rerank(candidates, context)
         reranked_top = reranked[:top]
         status = "degraded" if provider.degraded else "ok"
         if provider.degraded:
             print(f"Reranker degraded ({provider.degradation_reason}); using baseline order.")
 
         comparison = None
-        if dual_ml:
+        if union_mode:
             selected = unique_candidates(baseline, reranked_top)
         elif comparison_mode and reranker != "off":
             comparison = store.create_comparison(
@@ -243,12 +252,14 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
         chat_ranks = {item['candidate_id']: rank for rank, item in enumerate(candidates, 1)}
         ml_ranks = {item['candidate_id']: rank for rank, item in enumerate(reranked, 1)}
 
+        ranking_mode = 'chat_ml_union' if union_mode else 'local_ml_only'
+
         def persist_clip(record):
-            if dual_ml:
+            if use_local_model:
                 cid = record['candidate_id']
                 record['chat_rank'] = chat_ranks.get(cid)
                 record['ml_rank'] = ml_ranks.get(cid)
-                record['ranking_mode'] = 'chat_ml_80'
+                record['ranking_mode'] = ranking_mode
             store.save_clip_version(run_id, record)
             if on_clip:
                 on_clip(record)
@@ -264,15 +275,16 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
         ) or []
         # A callback failure must not silently leave successful output unrecorded.
         for clip in clips:
-            if dual_ml:
+            if use_local_model:
                 clip['chat_rank'] = chat_ranks.get(clip['candidate_id'])
                 clip['ml_rank'] = ml_ranks.get(clip['candidate_id'])
-                clip['ranking_mode'] = 'chat_ml_80'
+                clip['ranking_mode'] = ranking_mode
             store.save_clip_version(run_id, clip)
 
-        if dual_ml:
-            _write_json(os.path.join(output_dir, 'chat_ml_80.json'), {
+        if use_local_model:
+            _write_json(os.path.join(output_dir, 'local_ml_run.json'), {
                 'run_id': run_id, 'params': params, 'model': model_status,
+                'mode': ranking_mode,
                 'chat_order': [c['candidate_id'] for c in candidates],
                 'ml_order': [c['candidate_id'] for c in reranked], 'clips': clips})
             if len(clips) < len(selected):
@@ -293,12 +305,13 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
             "clips": clips,
             "comparison": comparison,
             "ranking_groups": ({
-                "mode": "chat_ml_80",
+                "mode": ranking_mode,
                 "pool_size": len(candidates),
-                "chat": [candidate["candidate_id"] for candidate in baseline],
+                "top": top,
+                "chat": [candidate["candidate_id"] for candidate in baseline] if union_mode else [],
                 "ml": [candidate["candidate_id"] for candidate in reranked_top],
                 "unique_render_count": len(selected),
-            } if dual_ml else None),
+            } if use_local_model else None),
             "status": status,
             "degradation_reason": provider.degradation_reason,
             "run_id": run_id,

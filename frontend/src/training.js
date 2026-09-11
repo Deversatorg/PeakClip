@@ -1,99 +1,21 @@
+import { bindTrainingPreview } from './trainingPreview.js';
+import { emptyTrainingRating, trainingRatingValue, setTrainingRating, serializeTrainingRating } from './trainingRating.js';
+
+function esc(value){return String(value ?? '').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));}
+
+// Exported for tests/test_training_preview.cjs: the card markup is what hides algorithm opinions.
+export function clipCard(vod,clip,index){
+  const c=(vod.candidates||{})[clip.candidate_id]||{};const id=`${vod.run_id}-${index}`;
+  const badges={heuristic_top:['Сильный кандидат',''],model_top:['Альтернативный кандидат',''],rank_disagreement:['Расхождение алгоритмов','selection-badge--difference'],middle_example:['Пограничный пример','selection-badge--middle'],baseline_top:['Контрольный пример',''],stable_fill:['Дополнительный пример','']};const badge=badges[c.selection_reason]||['Учебный пример',''];
+  const fast=vod.selection?.mode==='active12';
+  const quick=fast&&clip.quick_preview;
+  const previewControls=quick?`<div class="preview-controls"><button type="button" class="btn btn--ghost" data-preview="quick" aria-pressed="true">Повторить 12 с</button><button type="button" class="btn btn--ghost" data-preview="full" aria-pressed="false">Полная версия · ${esc(clip.duration_s)} с</button><p class="preview-status" data-preview-status aria-live="polite"></p></div>`:'';
+  const grades=[['0','Мимо'],['1','Слабый'],['2','Хороший'],['3','Очень сильный'],['invalid','Invalid · видео / звук сломаны']];
+  const gradeControls=grades.map(([value,label])=>`<label><input class="vh" type="radio" name="grade-${esc(id)}" value="${value}"><span>${value==='invalid'?'':`${value} · `}${label}</span></label>`).join('');
+  return `<article class="clip-card" data-run="${esc(vod.run_id)}" data-candidate="${esc(clip.candidate_id)}" tabindex="-1"><video controls preload="metadata" playsinline src="${esc(encodeURI(clip.url))}#t=${quick?Number(quick.start):0.1}" aria-label="Превью ${index+1}: таймкод ${esc(c.time||clip.event_time)}"></video>${previewControls}<div class="clip-meta"><b>#${index+1} · ${esc(c.time||clip.event_time)}</b><span class="selection-badge ${fast?'':badge[1]}">${fast?'Учебный пример':badge[0]}</span><span>${esc(clip.duration_s)} с · 720p${fast?'':` · chat ${Math.round(100*(c.rank_percentile||0))}%`}</span></div><div class="clip-body"><div class="question">Насколько хорош этот момент?</div><div class="grades" role="radiogroup" aria-label="Оценка момента ${esc(c.time||clip.event_time)}">${gradeControls}</div><p class="rating-hint">0 — нечего публиковать; 1 — интересное есть, но слабо; 2 — оставил бы; 3 — один из лучших моментов. Если не уверен, ${quick?'открой полную версию или ':''}вернись к оценке позже. Invalid — не «не уверен».</p><details class="clip-details"><summary>Границы и заметка</summary><p class="rating-hint">Оцени событие отдельно от обрезки. Поправки относятся к началу и концу полной версии, не 12-секундного просмотра.</p><div class="edit-grid"><div><label for="start-${esc(id)}">Начало, ±с</label><input id="start-${esc(id)}" type="number" min="-30" max="30" value="0" data-field="start_delta"></div><div><label for="end-${esc(id)}">Конец, ±с</label><input id="end-${esc(id)}" type="number" min="-30" max="30" value="0" data-field="end_delta"></div><div><label for="note-${esc(id)}">Заметка</label><input id="note-${esc(id)}" type="text" maxlength="2000" placeholder="Почему такая оценка" data-field="note"></div></div></details></div></article>`;
+}
+
 export function initTraining() {
-/* Quick review uses the full cached file: expanding never starts a new download job. */
-function bindTrainingPreview(video, controls, window) {
-  let quick = true;
-  let start = Number(window.start);
-  let end = Number(window.end);
-  const buttons = [...controls.querySelectorAll('[data-preview]')];
-  const status = controls.querySelector('[data-preview-status]');
-
-  function updateControls() {
-    buttons.forEach(button => {
-      button.setAttribute('aria-pressed', String((button.dataset.preview === 'quick') === quick));
-    });
-    status.textContent = quick
-      ? `Короткий просмотр · ${Math.round((end - start) * 10) / 10} с. Нужен контекст? Открой полную версию.`
-      : 'Полная версия · с начала момента. Оценивай событие, а не качество обрезки.';
-  }
-
-  function onMetadata() {
-    if (!Number.isFinite(video.duration) || video.duration <= 0) return;
-    end = Math.min(Number(window.end), video.duration);
-    start = Math.max(0, Math.min(Number(window.start), end - Math.min(12, end)));
-    video.currentTime = quick ? start : 0;
-    updateControls();
-  }
-
-  function enforceWindow() {
-    if (!quick || video.readyState < 1) return;
-    if (video.currentTime < start) video.currentTime = start;
-    if (video.currentTime >= end) {
-      video.pause();
-      if (video.currentTime > end) video.currentTime = end;
-    }
-  }
-
-  video.addEventListener('loadedmetadata', onMetadata);
-  video.addEventListener('timeupdate', enforceWindow);
-  video.addEventListener('seeking', enforceWindow);
-  video.addEventListener('play', () => {
-    if (quick && (video.currentTime < start || video.currentTime >= end - 0.05)) {
-      video.currentTime = start;
-    }
-  });
-  video.addEventListener('error', () => {
-    status.textContent = 'Видео не загрузилось. Не оценивай момент по отсутствующему превью.';
-  });
-  buttons.forEach(button => button.addEventListener('click', () => {
-    quick = button.dataset.preview === 'quick';
-    video.pause();
-    if (video.readyState >= 1) video.currentTime = quick ? start : 0;
-    updateControls();
-    const playback = video.play();
-    if (playback?.catch) playback.catch(() => {
-      status.textContent = 'Нажми воспроизведение в плеере, чтобы начать просмотр.';
-    });
-  }));
-  updateControls();
-  if (video.readyState >= 1) onMetadata();
-}
-
-
-
-/* Shared shape with graded review. Invalid has no numeric relevance. */
-function emptyTrainingRating() {
-  return {relevance: null, review_status: 'graded', moment_types: [], issue_tags: [],
-    known_viral: false, external_url: '', start_delta: 0, end_delta: 0, note: ''};
-}
-
-function trainingRatingValue(rating) {
-  if (rating.review_status === 'invalid') return 'invalid';
-  return Number.isInteger(rating.relevance) && rating.relevance >= 0 && rating.relevance <= 3
-    ? String(rating.relevance) : '';
-}
-
-function setTrainingRating(rating, value) {
-  if (!['0', '1', '2', '3', 'invalid'].includes(value)) throw new Error('Нужна оценка 0–3 или Invalid');
-  rating.review_status = value === 'invalid' ? 'invalid' : 'graded';
-  rating.relevance = value === 'invalid' ? null : Number(value);
-  // Keep editorial issue tags, but clear a technical diagnosis when explicitly regraded.
-  rating.issue_tags = (rating.issue_tags || []).filter(tag => !['technical_error', 'no_audio'].includes(tag));
-  if (value === 'invalid') rating.issue_tags.push('technical_error');
-}
-
-function serializeTrainingRating(candidateId, rating) {
-  if (!trainingRatingValue(rating)) throw new Error('Оцени каждый момент');
-  // Never send DB metadata, legacy verdicts, source, schema, or weights back as user input.
-  return {candidate_id: candidateId, relevance: rating.relevance, review_status: rating.review_status,
-    moment_types: rating.moment_types || [], issue_tags: rating.issue_tags || [],
-    known_viral: !!rating.known_viral, external_url: rating.external_url || '',
-    start_delta: rating.start_delta || 0, end_delta: rating.end_delta || 0, note: rating.note || ''};
-}
-
-
-
-
-
 const $ = id => document.getElementById(id);
 const states = new Map();
 const renderedRuns = new Set();
@@ -101,7 +23,6 @@ let jobId = null;
 let poller = null;
 let activeCard = null;
 
-function esc(value){return String(value ?? '').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));}
 function show(id){$(id).classList.remove('hidden');}function hide(id){$(id).classList.add('hidden');}
 function setStats(stats={}){$('statLabels').textContent=stats.labels||0;$('statVods').textContent=stats.vods||0;$('statInvalid').textContent=stats.invalid||0;}
 function keyFor(runId,cid){return `${runId}:${cid}`;}
@@ -178,17 +99,6 @@ function renderVod(vod){
     warning.textContent=!selection.model_available?'Модель недоступна: её квоты заменены разнообразными примерами. Это не выбор модели.':`Не все квоты удалось заполнить: доступны ${clips.length} уникальных превью. Состав выборки может отличаться от 3 / 2 / 3 / 2 / 1 / 1.`;
     section.querySelector('.vod-head').after(warning);
   }
-}
-
-function clipCard(vod,clip,index){
-  const c=(vod.candidates||{})[clip.candidate_id]||{};const id=`${vod.run_id}-${index}`;
-  const badges={heuristic_top:['Сильный кандидат',''],model_top:['Альтернативный кандидат',''],rank_disagreement:['Расхождение алгоритмов','selection-badge--difference'],middle_example:['Пограничный пример','selection-badge--middle'],baseline_top:['Контрольный пример',''],stable_fill:['Дополнительный пример','']};const badge=badges[c.selection_reason]||['Учебный пример',''];
-  const fast=vod.selection?.mode==='active12';
-  const quick=fast&&clip.quick_preview;
-  const previewControls=quick?`<div class="preview-controls"><button type="button" class="btn btn--ghost" data-preview="quick" aria-pressed="true">Повторить 12 с</button><button type="button" class="btn btn--ghost" data-preview="full" aria-pressed="false">Полная версия · ${esc(clip.duration_s)} с</button><p class="preview-status" data-preview-status aria-live="polite"></p></div>`:'';
-  const grades=[['0','Мимо'],['1','Слабый'],['2','Хороший'],['3','Очень сильный'],['invalid','Invalid · видео / звук сломаны']];
-  const gradeControls=grades.map(([value,label])=>`<label><input class="vh" type="radio" name="grade-${esc(id)}" value="${value}"><span>${value==='invalid'?'':`${value} · `}${label}</span></label>`).join('');
-  return `<article class="clip-card" data-run="${esc(vod.run_id)}" data-candidate="${esc(clip.candidate_id)}" tabindex="-1"><video controls preload="metadata" playsinline src="${esc(encodeURI(clip.url))}#t=${quick?Number(quick.start):0.1}" aria-label="Превью ${index+1}: таймкод ${esc(c.time||clip.event_time)}"></video>${previewControls}<div class="clip-meta"><b>#${index+1} · ${esc(c.time||clip.event_time)}</b><span class="selection-badge ${fast?'':badge[1]}">${fast?'Учебный пример':badge[0]}</span><span>${esc(clip.duration_s)} с · 720p${fast?'':` · chat ${Math.round(100*(c.rank_percentile||0))}%`}</span></div><div class="clip-body"><div class="question">Насколько хорош этот момент?</div><div class="grades" role="radiogroup" aria-label="Оценка момента ${esc(c.time||clip.event_time)}">${gradeControls}</div><p class="rating-hint">0 — нечего публиковать; 1 — интересное есть, но слабо; 2 — оставил бы; 3 — один из лучших моментов. Если не уверен, ${quick?'открой полную версию или ':''}вернись к оценке позже. Invalid — не «не уверен».</p><details class="clip-details"><summary>Границы и заметка</summary><p class="rating-hint">Оцени событие отдельно от обрезки. Поправки относятся к началу и концу полной версии, не 12-секундного просмотра.</p><div class="edit-grid"><div><label for="start-${esc(id)}">Начало, ±с</label><input id="start-${esc(id)}" type="number" min="-30" max="30" value="0" data-field="start_delta"></div><div><label for="end-${esc(id)}">Конец, ±с</label><input id="end-${esc(id)}" type="number" min="-30" max="30" value="0" data-field="end_delta"></div><div><label for="note-${esc(id)}">Заметка</label><input id="note-${esc(id)}" type="text" maxlength="2000" placeholder="Почему такая оценка" data-field="note"></div></div></details></div></article>`;
 }
 
 function bindVod(vod){

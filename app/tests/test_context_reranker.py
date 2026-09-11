@@ -579,9 +579,8 @@ class ModelComparisonTests(unittest.TestCase):
         self.assertEqual(len(cut_ids), len(set(cut_ids)))
 
     def test_comparison_page_explains_shared_candidate_pool(self):
-        path = os.path.join(ROOT, "web", "comparison.html")
-        with open(path, encoding="utf-8") as handle:
-            page = handle.read()
+        from ui_sources import page_source
+        page = page_source("comparison")
         self.assertIn("/api/model-comparison/jobs", page)
         self.assertIn("Модель не сканирует видео", page)
         self.assertIn("участвовал в обучении", page)
@@ -589,17 +588,16 @@ class ModelComparisonTests(unittest.TestCase):
 
 class TrainingCollectionTests(unittest.TestCase):
     def test_rating_controls_live_only_on_training_page(self):
-        with open(os.path.join(ROOT, "web", "index.html"), encoding="utf-8") as handle:
-            main_page = handle.read()
-        with open(os.path.join(ROOT, "web", "training.html"), encoding="utf-8") as handle:
-            training_page = handle.read()
+        from ui_sources import page_source
+        main_page = page_source("main")
+        training_page = page_source("training")
         self.assertNotIn("/api/training/runs/", main_page)
         self.assertNotIn("value=\"approve\"", main_page)
         self.assertIn("/api/training/runs/", training_page)
         self.assertIn("['0','Мимо']", training_page)
         self.assertIn("['3','Очень сильный']", training_page)
         self.assertIn("/annotations", training_page)
-        self.assertIn("aspect-ratio:16/9", training_page)
+        self.assertRegex(training_page, r"aspect-ratio:\s*16/9")
         self.assertIn('id="candidateCount"', training_page)
         self.assertIn("Информативный отбор", training_page)
         self.assertIn("Расхождение алгоритмов", training_page)
