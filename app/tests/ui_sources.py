@@ -16,6 +16,17 @@ PAGES = {
     "training": ["pages/TrainingPage.jsx", "pages/TrainingPage.css", "training.js",
                  "trainingRating.js", "trainingPreview.js"],
     "comparison": ["pages/ComparePage.jsx", "comparison.js"],
+    # Экраны аккаунта. Правила форм и форматирование проверяются отдельно
+    # (app/tests/test_account_ui.cjs, чистые функции); здесь — разметка и
+    # подписи, как у остальных страниц.
+    "auth": ["components/auth/AuthModal.jsx", "components/auth/LoginPane.jsx",
+             "components/auth/SignupPane.jsx", "components/auth/AuthField.jsx",
+             "components/auth/PasswordMeter.jsx", "components/auth/FrameTrace.jsx",
+             "components/auth/AccountChip.jsx", "components/auth/auth.css",
+             "components/auth/account-chip.css"],
+    "profile": ["pages/ProfilePage.jsx", "pages/ProfilePage.css",
+                "pages/profile/ClipHistoryTab.jsx", "pages/profile/PresetsTab.jsx",
+                "pages/profile/SettingsTab.jsx", "pages/profile/format.js"],
 }
 
 

@@ -62,10 +62,20 @@ export default function TrainingPage() {
             <span className="chip">всё локально</span>
           </div>
           <div className="form-grid">
+            {/* Источник задаёт и способ поиска моментов, и то, в какой датасет
+                лягут оценки: у Twitch это чат, у YouTube — карта перемоток.
+                Модели у них разные, строки не смешиваются. */}
             <div>
-              <label htmlFor="vodUrls">Twitch VOD-ссылки — по одной на строку</label>
+              <label htmlFor="trainPlatform">Источник</label>
+              <select id="trainPlatform" defaultValue="twitch">
+                <option value="twitch">Twitch — моменты по чату</option>
+                <option value="youtube">YouTube — моменты по перемоткам</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="vodUrls" id="vodUrlsLabel">Twitch VOD-ссылки — по одной на строку</label>
               <textarea id="vodUrls" placeholder="https://www.twitch.tv/videos/1234567890&#10;https://www.twitch.tv/videos/0987654321" spellCheck="false"></textarea>
-              <p className="helper">За один запуск — до 10 стримов.</p>
+              <p className="helper" id="vodUrlsHelper">За один запуск — до 10 стримов.</p>
             </div>
             <div>
               <label htmlFor="selectionMode">Режим разметки</label>

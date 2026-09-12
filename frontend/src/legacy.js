@@ -1,4 +1,5 @@
 let clipClickHandlers = null; // обработчики клика по карточкам клипов, см. конец initLegacy
+let devModeHandler = null;    // слушатель peakclip:devmode из шапки, см. setDevMode
 
 export function initLegacy() {
   const translations = (typeof window !== 'undefined' && window.translations) ? window.translations : {};
@@ -70,8 +71,8 @@ document.querySelectorAll('input[type=number]').forEach(el => {
    клипов, лента = что выбрасываем из стрима, превью = как ляжет текст.
    Значения по-прежнему живут в тех же полях, что уходят в /api/jobs. */
 let ASR_OK = true;   // уточняется /api/health при загрузке страницы
-let LOCAL_ML_OK = null;
-let RERANKER_PREVIOUS = null;
+let LOCAL_ML_OK = null;  // null — health ещё не ответил, вариант пока не блокируем
+let DEV_MODE = false;    // режим разработчика: переключатель в шапке, см. setDevMode
 
 // Numbers here MUST match what the preset cards advertise in i18n.js
 // (preset_1_m/preset_2_m/preset_3_m, all 7 locales agree: 3×45с·9:16,
@@ -106,7 +107,10 @@ function humanSeconds(s) {
 }
 
 function renderStudio() {
-  const n = $('reranker').value === 'local_ml' ? 2 * (+$('top').value || 0) : (+$('top').value || 0);
+  syncPool(false);
+  // «Двумя способами» режет до 2×N клипов: и полоски, и итоговая длина
+  // считают худший случай, когда топы чата и модели не совпали ни разу.
+  const n = rerankerValue() === 'local_ml' ? 2 * (+$('top').value || 0) : (+$('top').value || 0);
   $('tally').innerHTML = '<i></i>'.repeat(Math.max(0, Math.min(n, 20)));
 
   const len = +$('maxDuration').value || 0;
@@ -170,90 +174,165 @@ function renderStudio() {
   renderSeqTimeline();
 }
 
+/* ---------------- Метод отбора моментов ----------------
+   Человек выбирает метод карточкой (name=method), а в /api/jobs уходит
+   реранкер. Они совпадают во всём, кроме одного служебного случая: в режиме
+   разработчика «Умный отбор» можно нарезать сразу двумя способами — это
+   реранкер local_ml (топ чата ∪ топ модели, две группы в результатах). */
 const LOCAL_ML_MODES = ['local_ml', 'local_ml_only'];
+const DEV_ONLY_METHODS = ['heuristic', 'ollama'];
+const DEFAULT_POOL = 20;
+const DEV_MODE_KEY = 'peakclip_dev_mode';
+// Что случилось + почему + что теперь: выбор поменялся не по клику человека,
+// и без объяснения это выглядело бы как сбой формы.
+const METHOD_FALLBACK_NOTE = {
+  heuristic: 'Проверочная формула скрыта вместе с режимом разработчика — ' +
+             'выбран отбор по реакции чата.',
+  local_ml_only: 'Умный отбор сейчас недоступен: в этой установке нет обученной модели. ' +
+                 'Выбран отбор по реакции чата.',
+  ollama: 'AI-редактор скрыт вместе с режимом разработчика — выбран отбор по реакции чата.',
+};
 
-function syncRerankerControls() {
-  const value = $('reranker').value;
-  const isLocal = LOCAL_ML_MODES.includes(value);
-  if (isLocal && LOCAL_ML_OK === false) {
-    $('reranker').value = 'off';
-    showBanner('Локальная ML не готова. Проверьте модель и ML-зависимости в /api/health.');
-    return;
+function rerankerValue() {
+  // На YouTube карточка метода скрыта: выбор, которого не видно, не должен
+  // менять прогон. Там и переставлять нечего — кандидатов ровно N.
+  if (radioValue('platform') === 'youtube') return 'off';
+  const method = radioValue('method') || 'off';
+  if (method === 'local_ml_only' && DEV_MODE && $('dualCut').checked) return 'local_ml';
+  return method;
+}
+
+// Пул должен быть заметно шире числа клипов (иначе методу почти нечего
+// пересортировывать), но не бесконечным: для ML каждый кандидат — отдельный
+// анализ медиа. 2–10× — тот же диапазон, что проверяет бэкенд; нижняя
+// граница 5 — минимум, который принимает /api/jobs.
+function poolBounds(reranker, top) {
+  return LOCAL_ML_MODES.includes(reranker)
+    ? [Math.max(5, 2 * top), 10 * top]
+    : [Math.max(5, top), 200];
+}
+// Тщательность умного отбора: из скольких всплесков на один клип выбирает
+// модель. Все ступени внутри 2–10×, которые принимает бэкенд.
+const ML_DEPTH = { fast: 4, standard: 6, max: 8 };
+function mlDepthFactor() {
+  return ML_DEPTH[radioValue('mlDepth')] || ML_DEPTH.standard;
+}
+function autoPool(reranker, top) {
+  return LOCAL_ML_MODES.includes(reranker)
+    ? Math.max(5, mlDepthFactor() * top)
+    : Math.max(DEFAULT_POOL, top);
+}
+
+/* Вне режима разработчика пул всегда считается сам — поля и не видно. В
+   режиме разработчика число ручное: его только держим в границах (и не
+   трогаем, пока человек его печатает), а сбрасываем к расчётному при смене
+   метода, где у пула другой смысл и другие границы. */
+function syncPool(reset) {
+  const reranker = rerankerValue();
+  const top = Math.max(1, +$('top').value || 1);
+  const [min, max] = poolBounds(reranker, top);
+  const pool = $('candidateCount');
+  pool.min = min;
+  pool.max = max;
+  if (!DEV_MODE || reset) pool.value = autoPool(reranker, top);
+  else if (document.activeElement !== pool) clampField(pool);
+
+  const isMl = LOCAL_ML_MODES.includes(reranker);
+  $('candidateCountHint').textContent = isMl
+    ? `Для «Умного отбора» — от ${min} до ${max} (2–10× числа клипов). «Тщательность» ` +
+      `ставит ×${mlDepthFactor()} = ${autoPool(reranker, top)}; здесь можно задать любое число ` +
+      'в границах — до следующей смены метода или тщательности.'
+    : `Столько самых громких всплесков метод пересматривает, прежде чем оставить ${top}. ` +
+      'Для отбора по реакции чата на результат почти не влияет — берутся первые N.';
+}
+
+function methodAvailable(value) {
+  if (LOCAL_ML_MODES.includes(value)) return LOCAL_ML_OK !== false;
+  if (DEV_ONLY_METHODS.includes(value)) return DEV_MODE;
+  return true;
+}
+
+function noteMethod(text) {
+  $('methodNote').textContent = text || '';
+  $('methodNote').classList.toggle('hidden', !text);
+}
+
+function syncMethod(resetPool = false) {
+  // Выбранный вариант мог исчезнуть: выключили режим разработчика, health
+  // сообщил, что модели нет, или Ollama не запущен. Молча отправлять то, чего
+  // больше не видно, нельзя — откатываемся к чату и говорим об этом рядом.
+  const picked = radioValue('method') || 'off';
+  if (!methodAvailable(picked)) {
+    setRadio('method', 'off');
+    noteMethod(METHOD_FALLBACK_NOTE[picked]);
+    resetPool = true;
   }
-  $('top').disabled = false;
-  if (isLocal) {
-    // Пул кандидатов на входе модели должен быть заметно шире, чем число
-    // клипов на выходе (иначе модели почти нечего пересортировывать), но и
-    // не бесконечным (иначе анализ каждого кандидата съедает всё время
-    // прогона). 2–10x — тот же диапазон, что проверяет бэкенд.
-    const top = +$('top').value || 1;
-    const min = 2 * top, max = 10 * top;
-    $('candidateCount').min = min;
-    $('candidateCount').max = max;
-    const current = +$('candidateCount').value || 0;
-    if (current < min || current > max) {
-      $('candidateCount').value = Math.min(max, Math.max(min, current || min));
-    }
-    $('candidateCountHint').textContent =
-      `От ${min} до ${max} (2–10× числа клипов): реранкер пересортирует этот пул локальной ML-моделью.`;
-    $('rerankerHint').textContent = value === 'local_ml'
-      ? 'Из пула кандидатов: топ по чату ∪ топ по модели (до 2×N уникальных клипов). ' +
-        'Совпадения рендерятся один раз; анализ будет дольше обычного.'
-      : 'Клипы отбираются строго по порядку локальной ML-модели, без подмешивания чатового топа. ' +
-        'Анализ будет дольше обычного.';
-  } else {
-    $('candidateCount').min = 5;
-    $('candidateCount').max = 200;
-    $('candidateCountHint').textContent =
-      'Реранкер пересортирует этот пул, затем нарежется указанное число клипов.';
-    $('rerankerHint').textContent = 'Heuristic проверяет архитектуру; это не AI и не прогноз вирусности.';
-  }
-  // Лор (кэш фактов из публичных Telegram-каналов) читает только Ollama-
-  // реранкер — в остальных режимах кнопка ничего не даёт, поэтому не видна.
-  $('loreLine').classList.toggle('hidden', value !== 'ollama');
+
+  const mlOff = LOCAL_ML_OK === false;
+  document.querySelector('input[name="method"][value="local_ml_only"]').disabled = mlOff;
+  $('methodMl').classList.toggle('is-unavailable', mlOff);
+  $('methodMlWhy').classList.toggle('hidden', !mlOff);
+
+  // Тщательность есть только у умного отбора (в том числе «двумя способами»).
+  $('depthBox').classList.toggle('hidden', !LOCAL_ML_MODES.includes(rerankerValue()));
+
+  // «Двумя способами» сравнивает чат с моделью — без модели сравнивать не с чем.
+  const dualOk = radioValue('method') === 'local_ml_only';
+  $('dualCut').disabled = !dualOk;
+  $('dualCutTgl').classList.toggle('is-idle', !dualOk);
+
+  // Лор (кэш фактов из публичных Telegram-каналов) читает только AI-редактор —
+  // в остальных методах кнопка ничего не даёт, поэтому не видна.
+  $('loreLine').classList.toggle('hidden', rerankerValue() !== 'ollama');
+
+  syncPool(resetPool);
   renderStudio();
 }
 
-$('reranker').addEventListener('change', syncRerankerControls);
+/* Переключатель режима живёт в шапке (DevModeToggle.jsx): он хранит выбор,
+   ставит body.is-dev, по которому CSS показывает служебное, и сообщает о
+   смене событием. Форме остаётся пересчитать метод: выбранный служебный
+   вариант при выключении режима откатывается к чату. */
+function setDevMode(on) {
+  DEV_MODE = on;
+  syncMethod();
+}
+function storedDevMode() {
+  try { return localStorage.getItem(DEV_MODE_KEY) === '1'; } catch (e) { return false; }
+}
+// initLegacy запускается при каждом заходе на главную, а window живёт дольше:
+// старый слушатель снимаем, а на других страницах (формы нет) новый молчит.
+if (devModeHandler) window.removeEventListener('peakclip:devmode', devModeHandler);
+devModeHandler = e => {
+  if (document.getElementById('methodList')) setDevMode(!!(e.detail && e.detail.on));
+};
+window.addEventListener('peakclip:devmode', devModeHandler);
 
-function updateResHint(val, isPreview = false) {
-  // val приходит только от наведения на карточку; выбор ступени
-  // виден через radioValue. Нет ни того, ни другого — выноска молчит.
-  const picked = radioValue('resolution');
-  const v = val || picked || '1080p';
+document.querySelectorAll('input[name="method"]').forEach(radio => {
+  radio.addEventListener('change', () => { noteMethod(''); syncMethod(true); });
+});
+$('dualCut').addEventListener('change', () => syncMethod(true));
+document.querySelectorAll('input[name="mlDepth"]').forEach(radio => {
+  radio.addEventListener('change', () => syncMethod(true));
+});
+
+/* Описание каждой ступени качества живёт в её собственном сегменте и
+   раскрывается под ним (CSS: наведение, фокус, выбор) — отдельной выноски
+   под рядом больше нет. Здесь только подставляем текст: на YouTube у 1080p
+   своя формулировка (совет «берите для YouTube» там читается странно), и
+   data-i18n переставляется вместе с текстом, чтобы смена языка переводила
+   описание сама. */
+function updateResHint() {
   const lang = localStorage.getItem('ui_lang') || 'ru';
   const tr = Object.assign({}, translations['ru'], translations['en'], translations[lang] || {});
-  // На YouTube это уже не "качество стрима", а качество самого видео (и
-  // совет "выбирайте для YouTube" внутри 1080p-подсказки странно читается,
-  // когда YouTube и так уже выбран) — своя формулировка, где она есть.
   const platformSuffix = radioValue('platform') === 'youtube' ? '_youtube' : '';
-  const base = v.replace('p', '');
-  const hintKey = 'hint_res_' + base + platformSuffix;
-  const el = $('resHint');
-  if (!el) return;
-
-  // Ступень задаёт цвет засечек и то, какой из трёх значков виден.
-  const TIER = { '480': 'fast', '720': 'rec', '1080': 'pro' };
-  el.dataset.tier = TIER[base] || 'pro';
-  el.classList.toggle('is-preview', isPreview);
-  el.classList.toggle('is-idle', !val && !picked);
-
-  const n = $('resHintN');
-  if (n) n.textContent = v;
-
-  // data-i18n переставляем вместе с текстом: смена языка переводит
-  // выноску сама, не дожидаясь следующего клика по ступени.
-  const k = $('resHintK');
-  if (k) {
-    const kKey = 'badge_res_' + base;
-    k.setAttribute('data-i18n', kKey);
-    k.textContent = tr[kKey] || '';
-  }
-  const d = $('resHintD');
-  if (d) {
-    d.setAttribute('data-i18n', hintKey);
-    d.textContent = tr[hintKey] || tr['hint_res_' + base] || tr['hint_res_1080'] || '';
-  }
+  document.querySelectorAll('#resOpts .seg__more-txt').forEach(el => {
+    const base = el.dataset.base;
+    const key = tr['hint_res_' + base + platformSuffix] ? 'hint_res_' + base + platformSuffix
+                                                         : 'hint_res_' + base;
+    el.setAttribute('data-i18n', key);
+    el.textContent = tr[key] || '';
+  });
 }
 
 function applyPreset(name) {
@@ -290,22 +369,9 @@ document.querySelectorAll('.stepper__btn').forEach(btn => {
   $(id).addEventListener('input', renderStudio);
   $(id).addEventListener('change', () => { clampField($(id)); renderStudio(); });
 });
-// Пул кандидатов для локальной ML зависит от числа клипов (2-10x) — двигать
-// его границы приходится живьём при каждой правке "Клипов за прогон".
-$('top').addEventListener('change', () => {
-  if (LOCAL_ML_MODES.includes($('reranker').value)) syncRerankerControls();
-});
 $('delay').addEventListener('input', renderStudio);
 document.querySelectorAll('input[name=vertical], input[name=subtitleStyle], input[name=resolution], input[name=cutQuality]')
   .forEach(el => el.addEventListener('change', renderStudio));
-
-document.querySelectorAll('input[name=resolution]').forEach(el => {
-  const label = el.closest('.opt');
-  if (label) {
-    label.addEventListener('mouseenter', () => updateResHint(el.value, true));
-    label.addEventListener('mouseleave', () => updateResHint(null, false));
-  }
-});
 
 /* «Как будет выглядеть» раскрывается по шагу за реальный выбор, а не всё
    сразу: четыре решения подряд (качество видео → точность нарезки → формат
@@ -598,7 +664,7 @@ $('form-section').addEventListener('keydown', e => {
   }
 });
 
-syncRerankerControls();
+setDevMode(storedDevMode());
 
 // Landing sections fade in once as they scroll into view. A plain scroll
 // check (not IntersectionObserver) is deliberate: the fade must never be the
@@ -1164,6 +1230,28 @@ function maybeFetchYoutubeInfo() {
 $('url').addEventListener('input', maybeFetchYoutubeInfo);
 $('url').addEventListener('change', maybeFetchYoutubeInfo);
 
+/* Ссылка появилась в поле — вставкой, подсказкой браузера или вводом с
+   пустого — рамка вспыхивает, по полю проходит полоса света. Это
+   подтверждение «принято», а не украшение: вставка из буфера меняет поле
+   без единого нажатия, и без отклика её легко не заметить. Замена одной
+   ссылки другой вводом с клавиатуры не мигает — только вставка. */
+function flashUrlField() {
+  const field = $('urlField');
+  field.classList.remove('is-flash');
+  void field.offsetWidth;   // перезапуск анимации, если вставляют подряд
+  field.classList.add('is-flash');
+}
+let urlWasEmpty = !$('url').value.trim();
+$('url').addEventListener('paste', () => requestAnimationFrame(flashUrlField));
+$('url').addEventListener('input', e => {
+  const empty = !$('url').value.trim();
+  if (urlWasEmpty && !empty && e.inputType !== 'insertFromPaste') flashUrlField();
+  urlWasEmpty = empty;
+});
+$('urlField').addEventListener('animationend', e => {
+  if (e.animationName === 'urlbox-sweep') $('urlField').classList.remove('is-flash');
+});
+
 // Surface a broken environment immediately instead of letting the user
 // paste a link and watch nothing happen.
 (async function checkHealth() {
@@ -1181,24 +1269,14 @@ $('url').addEventListener('change', maybeFetchYoutubeInfo);
       lockSubtitles();
     }
     const ollama = data.reranker || {};
-    $('ollamaStatus').textContent = ollama.reachable
-      ? `Ollama: ${ollama.model_available ? 'готов' : 'нет модели'}`
-      : 'Ollama: недоступен';
-    if (!ollama.reachable) $('ollamaStatus').style.borderColor = 'var(--signal)';
+    const ollamaOk = !!(ollama.reachable && ollama.model_available);
+    $('ollamaStatus').textContent = ollamaOk ? 'Ollama готов'
+      : ollama.reachable ? 'Ollama: нет модели' : 'Ollama не запущен';
+    $('ollamaStatus').classList.toggle('mopt__tag--warn', !ollamaOk);
     const localMl = data.local_ml || {};
     LOCAL_ML_OK = localMl.available === true;
-    LOCAL_ML_MODES.forEach(value => {
-      const option = $('reranker').querySelector(`option[value="${value}"]`);
-      if (!option) return;
-      option.disabled = !LOCAL_ML_OK;
-      option.textContent = LOCAL_ML_OK
-        ? (value === 'local_ml'
-            ? 'Локальная ML — чат ∪ модель (топ-N каждого)'
-            : 'Локальная ML — только модель (топ-N)')
-        : 'Локальная ML — недоступна';
-      option.title = localMl.reason || '';
-    });
-    if (!LOCAL_ML_OK && LOCAL_ML_MODES.includes($('reranker').value)) syncRerankerControls();
+    $('methodMlReason').textContent = localMl.reason || '';
+    syncMethod();
     try {
       const lore = await (await fetch('/api/lore/status')).json();
       $('loreStatus').textContent = `Лор: ${lore.post_count || 0} постов, ${lore.fact_count || 0} фактов`;
@@ -1252,30 +1330,25 @@ async function startJob() {
   }
   clearBanner();
 
-  if (LOCAL_ML_MODES.includes($('reranker').value) &&
-      (radioValue('platform') !== 'twitch' || radioValue('mode') !== 'highlights')) {
-    showBanner('Локальная ML сейчас работает только для Twitch «Лучшие моменты».');
-    return;
-  }
-
-  if (LOCAL_ML_MODES.includes($('reranker').value)) {
-    const top = +$('top').value, count = +$('candidateCount').value;
-    if (count < 2 * top || count > 10 * top) {
-      showBanner(`Для локальной ML кандидатов должно быть от ${2 * top} до ${10 * top} (2–10× клипов).`);
+  // Вне YouTube карточка метода видна, а пул вне режима разработчика считается
+  // сам и всегда в границах. Выйти за них можно только ручным вводом в режиме
+  // разработчика — туда и возвращаем фокус.
+  const reranker = rerankerValue();
+  if (radioValue('platform') === 'twitch') {
+    const [min, max] = poolBounds(reranker, +$('top').value || 1);
+    const count = +$('candidateCount').value;
+    if (count < min || count > max) {
+      showBanner(`Пул кандидатов для этого метода — от ${min} до ${max}.`);
       $('candidateCount').focus();
       return;
     }
-  } else if (radioValue('platform') === 'twitch' && +$('candidateCount').value < +$('top').value) {
-    showBanner('Кандидатов должно быть не меньше, чем клипов в результате.');
-    $('candidateCount').focus();
-    return;
   }
 
   const body = {
     url,
     top: +$('top').value,
     candidate_count: +$('candidateCount').value,
-    reranker: $('reranker').value,
+    reranker,
     comparison_mode: false,
     max_duration: +$('maxDuration').value,
     ignore_start: +$('ignoreStart').value,
@@ -1968,6 +2041,7 @@ document.querySelectorAll('input[name="platform"]').forEach(radio => {
     const urlCue = $('urlCue') || document.querySelector('.urlbox__cue span');
     
     $('whereCard').classList.toggle('hidden', isYoutube);
+    $('methodCard').classList.toggle('hidden', isYoutube);
     $('whatCard').classList.toggle('is-full', isYoutube);
 
     // «Точность нарезки» (второй, уточняющий проход анализа чата) на YouTube
@@ -1986,6 +2060,7 @@ document.querySelectorAll('input[name="platform"]').forEach(radio => {
     $('optRawHint').setAttribute('data-i18n', isYoutube ? 'opt_raw_h_youtube' : 'opt_raw_h');
     $('stepScan').setAttribute('data-i18n', isYoutube ? 'step_scan_youtube' : 'step_scan');
     updateResHint();
+    syncMethod();   // на YouTube реранкер всегда off — пул и лор считаем заново
 
     if (isYoutube) {
       modeContainer.style.display = 'block';

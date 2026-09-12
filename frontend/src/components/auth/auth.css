@@ -1,0 +1,568 @@
+/* Окно входа и регистрации.
+
+   Модальных окон в проекте до этого не было, поэтому примитив вводится здесь —
+   но не на новой палитре: цвета, штриховая обводка, шрифты и шаг сетки взяты из
+   index.css. Новый токен ровно один — ширина окна, и он объявлен на самом
+   оверлее, а не в :root: за его пределами он никому не нужен.
+
+   Механика: две дорожки (вход и регистрация) лежат рядом в одной ленте, и
+   переключение сдвигает ленту, а не подменяет содержимое. Высота окна едет за
+   активной дорожкой — её измеряет AuthModal и кладёт в --pane-h, потому что
+   CSS не умеет анимировать auto-высоту. */
+
+.auth {
+  --auth-w: min(560px, 92vw);
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  padding: var(--s4);
+  /* Тот же матовый фон, что у прилипшей шапки: зерно страницы сквозь него
+     видно, и окно читается как слой над продуктом, а не как чужая вкладка. */
+  background: rgba(8, 8, 10, .86);
+  backdrop-filter: blur(10px);
+  animation: auth-in var(--dur) var(--ease);
+}
+
+@keyframes auth-in { from { opacity: 0 } }
+
+/* Колонка на flex, а не на grid-строках: строк то три, то четыре (полоса общей
+   ошибки появляется не всегда), и раскладка не должна зависеть от того, была
+   ли ошибка. Прокручивается при нехватке высоты только лента дорожек — кромка
+   с кривой, рубильник и полоса ошибки остаются на месте. */
+.auth__win {
+  position: relative;
+  width: var(--auth-w);
+  max-height: calc(100dvh - var(--s6) * 2);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  box-shadow: 10px 10px 0 rgba(8, 8, 10, .55);
+}
+
+/* --- обводка при открытии --- */
+
+.auth__trace {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  /* Слой поверх содержимого, но полностью прозрачный для мыши: он гаснет
+     сам и ничему не мешает даже пока виден. */
+  pointer-events: none;
+  z-index: 2;
+  overflow: visible;
+}
+
+/* Карандаш обходит окно по кругу: каждый следующий отрезок стартует через
+   110ms после предыдущего (--i задаёт его номер), поэтому линия едет, а не
+   вспыхивает целиком. Через 560ms обводка гаснет и остаётся штатная рамка.
+
+   pathLength="1" нормирует длину любого отрезка к единице, и один и тот же
+   dasharray работает и на коротком верхе, и на длинном боку. */
+.auth__trace path {
+  fill: none;
+  stroke: var(--acid);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation:
+    trace-draw 170ms var(--ease) forwards,
+    trace-fade 280ms ease forwards;
+  animation-delay: calc(var(--i) * 110ms), 560ms;
+}
+
+@keyframes trace-draw { to { stroke-dashoffset: 0 } }
+@keyframes trace-fade { to { opacity: 0 } }
+
+/* --- рубильник: контакты --- */
+
+/* Верхний отступ в 48px — это место под кнопку закрытия, а не воздух.
+
+   Кнопка закрытия стоит абсолютно в правом верхнем углу и перекрывала правый
+   верхний угол вкладки «Регистрация»: клик по нему закрывал окно вместо
+   переключения дорожки. Отдать кнопке отдельную полосу честнее, чем урезать
+   ширину вкладок справа — так они остаются одинаковыми и симметричными. */
+.auth__rail {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--s3);
+  padding: 48px var(--s5) var(--s4);
+}
+
+.auth__contact {
+  min-height: 48px;
+  padding: var(--s3) var(--s2);
+  display: grid;
+  place-items: center;
+  gap: 2px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: .74rem;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: color var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+
+.auth__contact:hover { color: var(--text); transform: translateY(-2px) }
+.auth__contact:active { transform: translateY(0) }
+.auth__contact[aria-selected="true"] { color: var(--acid) }
+.auth__contact:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px }
+
+/* --- лента дорожек --- */
+
+/* Высота задаётся из JS по активной дорожке (CSS не анимирует auto), но при
+   нехватке места на экране лента обязана ужаться и прокрутиться: min-height:0
+   и flex-shrink это разрешают. Без них низкий экран просто отрезал бы кнопку
+   «Войти» без возможности до неё добраться. */
+.auth__view {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  height: var(--pane-h, auto);
+  transition: height var(--dur) var(--ease);
+}
+
+/* Колонки ровно по 50%, а не по 100%.
+
+   Проценты в grid-template-columns считаются от ширины САМОЙ ленты, а она
+   шириной в два окна. С «100% 100%» каждая дорожка получала 1108px при окне
+   560px: поля и кнопка уезжали за край, а overflow:hidden их обрезал. */
+/* Полоса прокрутки ленты.
+
+   Системная полоса здесь выглядела деталью из другой программы: серая,
+   скруглённая, с кнопками. Эта собрана из того же, из чего вся страница —
+   карандашная рейка и кислотный брусок, ровно как отметка клипа на линии
+   записи в истории профиля (.clipline__mark). Смысл тот же: рейка — это всё,
+   брусок — то, что сейчас в кадре.
+
+   Firefox не поддерживает ::-webkit-scrollbar, поэтому для него заданы
+   scrollbar-width и scrollbar-color: там полоса будет тоньше и кислотная, но
+   без карандашной рейки. Это сознательный минимум, а не недосмотр.
+
+   И эти два свойства обязаны стоять ИМЕННО в @supports. В Chromium, если
+   задан scrollbar-width или scrollbar-color, все псевдоэлементы
+   ::-webkit-scrollbar-* игнорируются целиком — строка «для Firefox» отключала
+   весь дизайн ниже, и полоса оставалась системной. Условие «браузер не знает
+   селектор ::-webkit-scrollbar» отсекает Chromium и оставляет Firefox. */
+@supports not selector(::-webkit-scrollbar) {
+  .auth__view {
+    scrollbar-width: thin;
+    scrollbar-color: var(--acid) transparent;
+  }
+}
+
+.auth__view::-webkit-scrollbar { width: 14px }
+
+/* Рейка: вертикальный штрих с лёгкой дрожью, которая бесшовно повторяется —
+   концы отрезка стоят на одном x, иначе на стыке плиток был бы излом. */
+.auth__view::-webkit-scrollbar-track {
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='40' viewBox='0 0 14 40'%3E%3Cpath d='M7 0C8.4 10 5.6 20 7 30c.6 4-.2 7 0 10' fill='none' stroke='%23f4f1ea' stroke-opacity='.22' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E")
+    repeat-y center top;
+}
+
+/* Брусок: кислотный блок без скруглений. Прозрачные поля по бокам и
+   background-clip оставляют рейку видимой по краям — брусок лежит НА ней, а не
+   вместо неё. Две тёмные засечки по центру — та же деталь, что у отметки
+   клипа: видно, что блок можно тащить. */
+.auth__view::-webkit-scrollbar-thumb {
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='14' viewBox='0 0 8 14'%3E%3Cg stroke='%2308080a' stroke-width='1.4' stroke-linecap='round'%3E%3Cpath d='M1.6 5h4.8'/%3E%3Cpath d='M1.6 9h4.8'/%3E%3C/g%3E%3C/svg%3E")
+    no-repeat center,
+    var(--acid-deep);
+  background-clip: content-box, content-box;
+  border: 3px solid transparent;
+  min-height: 44px;
+}
+
+/* В покое брусок приглушён до --acid-deep. Полная кислота в этой системе
+   означает «выбранное» — ею горят активная вкладка и главная кнопка, и
+   служебная полоса не должна спорить с ними яркостью. Под курсором брусок
+   выходит на полный цвет и становится шире: тогда он и есть то, чем сейчас
+   заняты. */
+.auth__view::-webkit-scrollbar-thumb:hover {
+  background-color: var(--acid);
+  border-width: 1px;
+}
+
+.auth__view::-webkit-scrollbar-thumb:active { background-color: var(--acid) }
+
+/* Стрелок в этой системе нет нигде: ни у выпадающих списков, ни у степперов. */
+.auth__view::-webkit-scrollbar-button { display: none }
+
+.auth__track {
+  display: grid;
+  grid-template-columns: repeat(2, 50%);
+  width: 200%;
+  align-items: start;
+  transition: transform var(--dur) var(--ease);
+}
+
+.auth__track[data-mode="signup"] { transform: translateX(-50%) }
+
+.auth__pane {
+  padding: 0 var(--s5) var(--s5);
+  /* Неактивная дорожка не должна быть доступна ни табу, ни экранному
+     считывателю — за это отвечает атрибут inert на самой дорожке (см.
+     AuthModal). Прозрачность здесь только чтобы она не мелькала под лентой. */
+  transition: opacity var(--dur) var(--ease);
+}
+
+[inert] > .auth__pane { opacity: 0 }
+
+/* Неактивная дорожка не должна задавать высоту ленте. Строка грида тянется по
+   самой высокой ячейке, а регистрация выше входа на сотню с лишним пикселей —
+   и лента оказывалась выше окна, из-за чего появлялась вертикальная полоса
+   прокрутки и съедала 15px ширины у видимой дорожки. Схлопнутая ячейка
+   исчезает из расчёта: высоту задаёт только активная. Это не прячет контент —
+   неактивная дорожка и так невидима и недоступна (inert). */
+.auth__track > [inert] { height: 0; overflow: hidden }
+
+/* Ряд «запомнить меня» и «забыли пароль»: та же линия, но без верхней границы —
+   она отделяет низ окна, а не середину формы. */
+.auth__row {
+  margin-top: var(--s4);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+  font-size: .88rem;
+  color: var(--text-muted);
+}
+
+.auth__row .auth__check { margin-right: auto }
+
+/* --- заголовки дорожек --- */
+
+.auth__title {
+  margin: 0 0 var(--s2);
+  font-family: var(--font-display);
+  font-weight: 800;
+  line-height: 1.08;
+  letter-spacing: -.02em;
+}
+
+.auth__pane--login .auth__title { font-size: clamp(1.5rem, 4.4vw, 1.9rem) }
+
+/* Регистрация весит больше: это её цель — создать, а не вернуться. Разница
+   даётся размером и подчёркиванием, а не другим оформлением. */
+.auth__pane--signup .auth__title {
+  font-size: clamp(1.7rem, 5.4vw, 2.25rem);
+  padding-bottom: 6px;
+  background: var(--brush) no-repeat left bottom / 100% 10px;
+}
+
+.auth__lede {
+  margin: 0 0 var(--s5);
+  color: var(--text-muted);
+  font-size: .93rem;
+  line-height: 1.5;
+}
+
+/* --- поля --- */
+
+.auth__fields { display: grid; gap: var(--s4) }
+
+.afield { display: grid; gap: var(--s2) }
+
+.afield__label {
+  font-size: .82rem;
+  font-weight: 700;
+  letter-spacing: .01em;
+}
+
+.afield__wrap { position: relative; display: flex }
+
+.afield__input {
+  flex: 1;
+  min-height: 48px;
+  padding: 12px 14px;
+  background: var(--field-bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: .96rem;
+  border: 3px solid transparent;
+  border-image: var(--sketch) 22 / 22px / 0 stretch;
+  transition: border-image var(--dur) var(--ease);
+}
+
+.afield__input::placeholder { color: var(--text-dim) }
+
+/* Обводка дорисовывается кислотным штрихом — тот же приём, которым на главной
+   отмечен выбранный источник. */
+.afield__input:focus {
+  outline: none;
+  border-image: var(--sketch-on) 22 / 22px / 0 stretch;
+}
+
+.afield__input[aria-invalid="true"] {
+  border-image: var(--sketch-flare) 22 / 22px / 0 stretch;
+}
+
+/* Место под кнопку показа пароля: текст не должен заезжать под неё. */
+.afield__input--peek { padding-right: 84px }
+
+/* 44px по высоте — минимальная цель для пальца. Поле ввода высотой 51px, так
+   что кнопка помещается целиком и не выходит за его края. */
+.afield__peek {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  min-height: 44px;
+  padding: 0 10px;
+  background: transparent;
+  /* Без явного сброса браузер рисует кнопке рамку по умолчанию, и «Показать»
+     выглядело вторым полем ввода внутри поля пароля. */
+  border: none;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: .7rem;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.afield__peek:hover { color: var(--acid) }
+.afield__peek:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px }
+
+.afield__err {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  color: var(--signal);
+  font-size: .84rem;
+  font-weight: 600;
+}
+
+.afield__err::before {
+  content: '';
+  width: 14px;
+  height: 2px;
+  flex: none;
+  background: var(--signal);
+}
+
+/* --- шкала пароля --- */
+
+.pmeter { display: grid; gap: var(--s2); margin-top: var(--s1) }
+
+.pmeter__steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px }
+
+.pmeter__step {
+  height: 6px;
+  background: var(--ink-600);
+  transition: background var(--dur) var(--ease);
+}
+
+/* Три ступени и три цвета — те же, что у качества нарезки. */
+.pmeter__step.is-on:nth-child(1) { background: var(--res-fast) }
+.pmeter__step.is-on:nth-child(2) { background: var(--res-rec) }
+.pmeter__step.is-on:nth-child(3) { background: var(--res-pro) }
+
+.pmeter__hint {
+  font-family: var(--font-mono);
+  font-size: .74rem;
+  letter-spacing: .04em;
+  color: var(--text-muted);
+}
+
+/* --- согласие и запомнить --- */
+
+.auth__check {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  min-height: 44px;
+  font-size: .88rem;
+  line-height: 1.45;
+  cursor: pointer;
+}
+
+.auth__check input {
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  margin-top: 2px;
+  background: var(--field-bg);
+  border: 2px solid var(--field-border);
+  cursor: pointer;
+}
+
+/* Галочка рисуется тушью по кислотному полю. Раньше здесь стоял --circle-on —
+   кислотный кружок на кислотном фоне, то есть ничего: отмеченный флажок был
+   просто залитым квадратом. Штрих с лёгким перелётом, как у карандашной
+   обводки: знак нарисован от руки, а не вставлен из набора. */
+.auth__check input:checked {
+  background: var(--acid)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2.6 8.1 6.4 12.2 13.4 3.9' fill='none' stroke='%2308080a' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+    no-repeat center / 15px 15px;
+  border-color: var(--acid);
+}
+
+.auth__check input:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px }
+
+/* --- кнопка отправки --- */
+
+.auth__submit {
+  position: relative;
+  width: 100%;
+  min-height: 52px;
+  margin-top: var(--s5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s3);
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  border: none;
+  font-family: var(--font-ui);
+  font-size: 1rem;
+  font-weight: 800;
+  letter-spacing: .01em;
+  cursor: pointer;
+  box-shadow: 0 0 0 var(--signal);
+  transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+
+/* Ровно то же, что делают все кнопки продукта (.btn в index.css): в покое тени
+   нет, на наведении кнопка приподнимается и отбрасывает жёсткую тень флейром,
+   на нажатии возвращается на место.
+
+   Своя механика здесь была и невидимой, и чужой: тень цвета --ink-900 на фоне
+   --surface неразличима, а «провалиться в тень» — движение, обратное тому,
+   которым отвечают остальные кнопки на странице. */
+.auth__submit:hover {
+  transform: translate(-3px, -3px);
+  box-shadow: 6px 6px 0 var(--signal);
+}
+
+.auth__submit:active {
+  transform: translate(0, 0);
+  box-shadow: 0 0 0 var(--signal);
+}
+
+.auth__submit:focus-visible { outline: 3px solid var(--focus); outline-offset: 4px }
+.auth__submit[disabled] { cursor: progress }
+
+/* Светодиод в духе переключателя режима разработчика: он есть только пока
+   запрос идёт, и поэтому означает ровно одно. */
+.auth__led {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--ink-900);
+  animation: auth-led 900ms var(--ease) infinite;
+}
+
+@keyframes auth-led { 50% { opacity: .25 } }
+
+/* --- полоса общей ошибки --- */
+
+.auth__banner {
+  margin: 0 var(--s5) var(--s4);
+  padding: var(--s3) var(--s4);
+  background: var(--ink-850);
+  border-left: 4px solid var(--signal);
+  color: var(--text);
+  font-size: .9rem;
+  line-height: 1.45;
+}
+
+/* --- низ окна --- */
+
+.auth__foot {
+  margin-top: var(--s5);
+  padding-top: var(--s4);
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+  font-size: .88rem;
+  color: var(--text-muted);
+}
+
+/* Ссылки-кнопки «Забыли пароль?», «Зарегистрироваться», «Войти» — это
+   переключатели цели окна, а не сноски. Строка текста даёт цель высотой 22px,
+   вдвое меньше минимальной для пальца, поэтому область нажатия растянута до
+   44px, а видимая подпись осталась прежней. */
+.auth__link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--acid);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  text-underline-offset: 4px;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-decoration-color: rgba(216, 255, 62, .4);
+}
+
+.auth__link:hover { text-decoration-color: var(--acid) }
+.auth__link:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px }
+
+.auth__note {
+  margin: var(--s4) 0 0;
+  color: var(--text-dim);
+  font-size: .82rem;
+  line-height: 1.5;
+}
+
+/* --- закрыть --- */
+
+.auth__close {
+  position: absolute;
+  top: var(--s3);
+  right: var(--s3);
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: var(--text-muted);
+  border: none;
+  cursor: pointer;
+  transition: color var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+
+.auth__close:hover { color: var(--signal); transform: rotate(-8deg) }
+.auth__close:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px }
+
+@media (max-width: 480px) {
+  .auth { padding: 0; place-items: stretch }
+  .auth__win { width: 100%; max-height: 100dvh; box-shadow: none }
+  /* Полоса под кнопку закрытия нужна и здесь: она стоит в том же углу. */
+  .auth__rail { padding: 48px var(--s4) var(--s3) }
+  .auth__pane { padding: 0 var(--s4) var(--s4) }
+  .auth__banner { margin: 0 var(--s4) var(--s3) }
+}
+
+/* Движение — украшение, а не смысл: при запросе на его отсутствие лента
+   переключается мгновенно, кривая и светодиод замирают. */
+@media (prefers-reduced-motion: reduce) {
+  /* Обводка — это чистое движение: без него показывать нечего, поэтому она не
+     замедляется, а не показывается вовсе. Рамка у окна и так есть. */
+  .auth__trace { display: none }
+
+  .auth,
+  .auth__track,
+  .auth__view,
+  .auth__contact,
+  .auth__submit,
+  .auth__close,
+  .afield__input { animation: none; transition: none }
+  .auth__led { animation: none }
+}

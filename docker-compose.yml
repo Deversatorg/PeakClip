@@ -1,4 +1,16 @@
 # PeakClip Root Compose File
 # Includes the main compose configuration from app/
+#
+# Имя проекта задано явно, и это не косметика. Без него Compose берёт имя из
+# папки, откуда запущен: из app/ получается проект `app`, из корня — `peakclip`.
+# Два разных проекта на одном демоне означают два стека, две сети и два тома
+# моделей Ollama, а поднять второй всё равно нельзя: у контейнера Ollama в
+# app/docker-compose.yml жёсткое container_name, и оно глобально на весь демон.
+# Запуск из корня падал с «container name /peakclip_ollama is already in use».
+#
+# С `name: app` запуск из корня и из app/ — это один и тот же стек: те же
+# контейнеры, тот же том app_ollama_storage с уже скачанными моделями.
+name: app
+
 include:
   - app/docker-compose.yml

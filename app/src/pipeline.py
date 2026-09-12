@@ -69,15 +69,16 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
     union_mode = reranker == 'local_ml'
     model, model_status = None, None
     if use_local_model:
-        if platform != 'twitch' or mode != 'highlights' or comparison_mode:
-            raise ValueError('Локальная ML доступна для Twitch highlights, без слепого comparison_mode')
+        if mode != 'highlights' or comparison_mode:
+            raise ValueError('Локальная ML доступна только для режима highlights, '
+                             'без слепого comparison_mode')
         min_pool, max_pool = 2 * top, 10 * top
         if not (min_pool <= candidate_count <= max_pool):
             raise ValueError(
                 f"candidate_count must be between {min_pool} and {max_pool} (2-10x top) "
                 f"for the local ML reranker")
         signal_mode = 'early'
-        model, model_status = ready_model()
+        model, model_status = ready_model(platform)
     missing = missing_tools()
     if missing:
         raise RuntimeError(
@@ -86,7 +87,7 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
             f"In Docker they come from the image — rebuild with "
             f"'docker compose up --build'."
         )
-    if top < 1 or (platform == "twitch" and candidate_count < top):
+    if top < 1 or ((platform == "twitch" or use_local_model) and candidate_count < top):
         raise ValueError("candidate_count must be greater than or equal to output_count")
     if signal_mode not in {"auto", "early", "mature"}:
         raise ValueError("signal_mode must be auto, early, or mature")
@@ -149,10 +150,13 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                     candidates = get_sequential_moments(
                         seq_start, max_duration, top, total_duration=get_vod_duration(url))
                 else:
+                    # Пул шире числа клипов нужен только модели: без неё режим
+                    # отдаёт ровно top моментов, как и до появления пула.
                     candidates = get_heatmap_moments(
                         url, top_k=top, window_seconds=15, output_dir=output_dir,
                         max_duration=max_duration, ignore_start=ignore_start,
-                        ignore_end=ignore_end, use_cache=use_cache)
+                        ignore_end=ignore_end, use_cache=use_cache,
+                        pool_size=candidate_count if use_local_model else None)
                 candidates = [dict(item, candidate_id=f"{vod_id}-youtube-{index}",
                                    vod_id=vod_id) for index, item in enumerate(candidates or [])]
             else:
@@ -164,6 +168,19 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
             store.finish_run(run_id, "empty")
             return {"output_dir": output_dir, "moments": [], "candidates": [],
                     "clips": [], "status": "empty", "run_id": run_id}
+
+        if use_local_model and platform == 'youtube':
+            # Умный отбор на YouTube стоит на карте перемоток. Её нет примерно у
+            # каждого второго видео (короткие, свежие, малопросмотренные), и
+            # тогда кандидаты берутся из глав или ровной сетки — ранжировать их
+            # replay-моделью означало бы решать по пустым признакам.
+            sources = {item.get('replay_source') for item in candidates}
+            if sources != {'heatmap'}:
+                store.finish_run(run_id, 'failed')
+                raise ValueError(
+                    'У этого видео нет карты перемоток YouTube, поэтому умный отбор '
+                    'недоступен: моменты взяты из глав или ровной сетки'
+                )
 
         local_ranked = None
         if use_local_model:

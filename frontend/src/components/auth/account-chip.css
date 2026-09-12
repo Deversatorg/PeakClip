@@ -1,0 +1,113 @@
+/* Кнопка входа и инициал аккаунта в шапке.
+
+   Высота 40px — та же, что у выбора языка и переключателя режима разработчика:
+   три соседних элемента шапки должны стоять на одной линии, а не ступеньками. */
+
+.acct__enter {
+  min-height: 40px;
+  padding: 0 var(--s4);
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: .88rem;
+  font-weight: 700;
+  border: 2px solid var(--border-strong);
+  cursor: pointer;
+  transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease),
+              transform var(--dur) var(--ease);
+}
+
+.acct__enter:hover { color: var(--acid); border-color: var(--acid); transform: translateY(-2px) }
+.acct__enter:active { transform: translateY(0) }
+.acct__enter:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px }
+
+.acct { position: relative }
+
+.acct__btn {
+  min-height: 40px;
+  padding: 0 var(--s3) 0 var(--s1);
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  background: transparent;
+  color: var(--text);
+  border: none;
+  font-family: var(--font-ui);
+  font-size: .88rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.acct__ava {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  background: var(--acid);
+  color: var(--on-accent);
+  font-family: var(--font-display);
+  font-size: .95rem;
+  font-weight: 800;
+  /* Кружок нарисован от руки — тем же карандашом, что обводка карточек. */
+  clip-path: polygon(50% 0, 86% 8%, 100% 46%, 92% 86%, 52% 100%, 12% 92%, 0 50%, 8% 12%);
+  transition: transform var(--dur) var(--ease);
+}
+
+.acct__btn:hover .acct__ava { transform: rotate(-6deg) }
+.acct__btn.is-on .acct__ava { transform: rotate(6deg) }
+.acct__btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px }
+
+.acct__name {
+  max-width: 130px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Внутренний отступ обязателен, а не для красоты. Штриховая рамка .sketchy
+   рисуется border-image шириной 22px ВНУТРЬ элемента, а фон дочернего пункта
+   при наведении закрашивается поверх рамки — и подсветка выглядела шире меню,
+   перекрывая штрихи. Отступ держит пункты внутри рамки: ровно так же сделан
+   соседний список языков (.langsel__list, padding 8px). */
+.acct__menu {
+  position: absolute;
+  top: calc(100% + var(--s2));
+  right: 0;
+  z-index: 70;
+  min-width: 180px;
+  padding: 8px;
+  display: grid;
+  background: var(--surface);
+  box-shadow: 6px 6px 0 rgba(8, 8, 10, .5);
+}
+
+.acct__item {
+  padding: 10px 12px;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  background: transparent;
+  color: var(--text);
+  border: none;
+  font-family: var(--font-ui);
+  font-size: .9rem;
+  font-weight: 600;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+
+.acct__item:hover { background: var(--ink-700); color: var(--acid) }
+.acct__item--out:hover { color: var(--signal) }
+.acct__item:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px }
+
+/* На узких экранах в шапке и так тесно: остаётся инициал без имени. */
+@media (max-width: 720px) {
+  .acct__name { display: none }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .acct__enter, .acct__ava, .acct__item { transition: none }
+}

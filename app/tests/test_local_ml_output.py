@@ -176,8 +176,11 @@ class LocalMlOutputTests(unittest.TestCase):
         self.assertEqual(pure_request.reranker, "local_ml_only")
         from ui_sources import page_source
         html = page_source("main")
-        self.assertIn('option value="local_ml"', html)
-        self.assertIn('option value="local_ml_only"', html)
+        # «Умный отбор» — пользовательский метод; объединение с чатом включает
+        # только служебный тумблер «Нарезать двумя способами».
+        self.assertIn('name="method" defaultValue="local_ml_only"', html)
+        self.assertIn('id="dualCut"', html)
+        self.assertIn("return 'local_ml'", html)
         self.assertIn("chatClips.length", html)
         self.assertIn("mlClips.length", html)
         self.assertIn("chat-${i}", html)

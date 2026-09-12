@@ -11,6 +11,56 @@ x-gpu: &gpu
           count: all
           capabilities: [gpu]
 
+x-peakclip-volumes: &peakclip-volumes
+  # Live reload: backend changes on host are picked up without a rebuild.
+  - ./src:/app/src
+  - ./app.py:/app/app.py
+  - ./run.py:/app/run.py
+  - ./export_training.py:/app/export_training.py
+  - ./train_ranker.py:/app/train_ranker.py
+  - ./enrich_dataset.py:/app/enrich_dataset.py
+  # Built React UI: updates from `npm run build` on host are served live
+  - ../frontend/dist:/app/dist
+  # The caption font: the same file a local run burns (src/subtitles.py).
+  - ./assets/fonts:/app/assets/fonts:ro
+  # Tests, bench and tools are mounted for consistency between host and container.
+  - ./tests:/app/tests
+  - ../frontend/src:/frontend/src:ro
+  - ./bench:/app/bench
+  - ./tools:/app/tools
+  - ./scripts:/app/scripts
+  # Finished clips and plots land on the host.
+  - ./output:/app/output
+  # The chat scan takes minutes to build — keep it across restarts.
+  - "${PEAKCLIP_CACHE_HOST_DIR:-./cache}:/app/cache"
+  # Optional YuNet model.
+  - ./bin/models:/app/bin/models:ro
+
+x-peakclip-develop: &peakclip-develop
+  watch:
+    - action: rebuild
+      path: ./requirements.txt
+    - action: rebuild
+      path: ./requirements-asr.txt
+    - action: rebuild
+      path: ./requirements-asr-gpu.txt
+    - action: rebuild
+      path: ./requirements-cv.txt
+    - action: rebuild
+      path: ./requirements-ml.txt
+    - action: rebuild
+      path: ./requirements-asd.txt
+    - action: rebuild
+      path: ./Dockerfile
+    - action: rebuild
+      path: ../frontend/src
+    - action: rebuild
+      path: ../frontend/package.json
+    - action: rebuild
+      path: ../frontend/index.html
+    - action: rebuild
+      path: ../frontend/vite.config.js
+
 services:
   peakclip:
     build:
@@ -33,43 +83,17 @@ services:
         # page, so the default image must be able to run it as advertised.
         WITH_ML: "true"
     deploy: *gpu
+    restart: unless-stopped
     ports:
       # Host port can be changed here alone, e.g. "9090:8420".
       - "8420:8420"
-    volumes:
-      # Live reload: backend changes on host are picked up without a rebuild.
-      # The UI is built into the image; for live UI work run `npm run dev` in
-      # ../frontend (http://localhost:3000, API is proxied here).
-      - ./src:/app/src
-      - ./app.py:/app/app.py
-      - ./run.py:/app/run.py
-      - ./export_training.py:/app/export_training.py
-      - ./train_ranker.py:/app/train_ranker.py
-      - ./enrich_dataset.py:/app/enrich_dataset.py
-      # The caption font: the same file a local run burns (src/subtitles.py).
-      - ./assets/fonts:/app/assets/fonts:ro
-      # Tests, bench and tools are not baked into the image, but mounted so the
-      # same checks run in both places: `docker compose exec peakclip python
-      # tests/run_all.py`. "Works locally" is only worth something if it can
-      # be shown to work here too.
-      - ./tests:/app/tests
-      # Some tests check the UI sources (texts, controls) — same path as on the host.
-      - ../frontend/src:/frontend/src:ro
-      - ./bench:/app/bench
-      - ./tools:/app/tools
-      - ./scripts:/app/scripts
-      # Finished clips and plots land on the host.
-      - ./output:/app/output
-      # The chat scan takes minutes to build — keep it across restarts.
-      - "${PEAKCLIP_CACHE_HOST_DIR:-./cache}:/app/cache"
-      # The YuNet model is optional and gitignored, so it is mounted rather
-      # than baked in: dropping the file into bin/models is enough, no rebuild.
-      # Missing folder is fine — the code reports faces as unavailable instead
-      # of failing.
-      - ./bin/models:/app/bin/models:ro
+    volumes: *peakclip-volumes
+    develop: *peakclip-develop
     environment:
       - PYTHONUNBUFFERED=1
       - PEAKCLIP_RELOAD=true
+      - WATCHFILES_FORCE_POLLING=true
+      - WATCHFILES_POLL_DELAY_MS=1000
       - OLLAMA_HOST=http://ollama:11434
       - OLLAMA_URL=http://ollama:11434
       - OLLAMA_MODEL=qwen2.5:3b
@@ -88,17 +112,25 @@ services:
         WITH_ML: "true"
         WITH_GPU: "true"
     deploy: *gpu
+    restart: unless-stopped
     ports:
       - "8420:8420"
-    volumes:
-      - ./output:/app/output
-      - "${PEAKCLIP_CACHE_HOST_DIR:-./cache}:/app/cache"
-      - ./bin/models:/app/bin/models:ro
+    volumes: *peakclip-volumes
+    develop: *peakclip-develop
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PEAKCLIP_RELOAD=true
+      - WATCHFILES_FORCE_POLLING=true
+      - WATCHFILES_POLL_DELAY_MS=1000
 
   peakclip-semantic:
     extends: peakclip-ml
     profiles: ["semantic"]
     environment:
+      PYTHONUNBUFFERED: 1
+      PEAKCLIP_RELOAD: "true"
+      WATCHFILES_FORCE_POLLING: "true"
+      WATCHFILES_POLL_DELAY_MS: 1000
       OLLAMA_URL: http://ollama:11434
       OLLAMA_HOST: http://ollama:11434
       OLLAMA_MODEL: qwen2.5:3b

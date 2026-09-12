@@ -22,6 +22,7 @@ from ml_features import (
     uses_text,
     value_from_payload,
     row_payload,
+    platform_of,
 )
 from storage import PeakclipStore
 
@@ -73,6 +74,29 @@ def _sha256(path):
 
 def _is_weak(source):
     return source not in {"training", "validation", "test", "comparison"}
+
+
+def _row_platform(raw, payload):
+    """Платформа метки: из параметров прогона, иначе по составу признаков.
+
+    Прогоны до появления YouTube-ветки платформу не записывали, но признаки
+    сами себя выдают: карта перемоток бывает только у YouTube, чат — только у
+    Twitch. Это важнее аккуратности: replay-модель не должна случайно
+    обучиться на чатовых строках, а chat-модель — на ютубовских.
+    """
+    params = {}
+    try:
+        params = json.loads(raw.get("run_params_json") or "{}")
+    except (TypeError, ValueError):
+        params = {}
+    platform = str(params.get("platform") or "").strip().lower()
+    if platform in {"twitch", "youtube"}:
+        return platform
+    return "youtube" if payload.get("replay") else "twitch"
+
+
+def rows_for_platform(rows, platform):
+    return [row for row in rows if row.get("platform", "twitch") == platform]
 
 
 def load_labeled_rows(path, include_comparison=False, include_weak=False,
@@ -145,6 +169,7 @@ def load_labeled_rows(path, include_comparison=False, include_weak=False,
         rows.append({
             "run_id": raw.get("run_id", ""),
             "vod_id": str(raw.get("vod_id", "")),
+            "platform": _row_platform(raw, payload),
             "candidate_id": raw.get("candidate_id", ""),
             "time": payload.get("time", ""),
             "verdict": verdict,
@@ -481,6 +506,14 @@ def run_experiment(store=None, output_root=None, seed=42, experimental=False,
         snapshot_path, include_comparison=include_comparison,
         include_weak=include_weak, evaluation_vod_ids=evaluation_ids,
     )
+    # Набор признаков задаёт платформу: replay-наборы учатся только на
+    # YouTube-строках, чатовые — только на Twitch. Смешанный датасет дал бы
+    # модель, у которой половина признаков всегда пуста.
+    platform = platform_of(feature_set)
+    before = len(rows)
+    rows = rows_for_platform(rows, platform)
+    audit["platform"] = platform
+    audit["other_platform_excluded"] = before - len(rows)
     min_labels = EXPERIMENTAL_MIN_LABELS if experimental else PRODUCTION_MIN_LABELS
     min_vods = EXPERIMENTAL_MIN_VODS if experimental else PRODUCTION_MIN_VODS
     vods = validate_dataset(rows, min_labels, min_vods, numeric_names=numeric_names)

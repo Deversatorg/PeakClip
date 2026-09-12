@@ -42,12 +42,47 @@ function updateSelectionMode(){
     :'Обычный отбор лучших моментов по рейтингу чата. Сразу показывается полное превью.';
 }
 
+/* Источник разметки. У YouTube нет ни чата, ни публичных клипов, поэтому
+   Twitch-только контролы (режим разметки, контекст по времени, второй проход по
+   чату) там ничего не значат: сервер всё равно берёт верх пула по перемоткам.
+   Гасим их вместо того, чтобы предлагать выбор без последствий. */
+const TRAIN_SOURCES={
+  twitch:{
+    label:'Twitch VOD-ссылки — по одной на строку',
+    placeholder:'https://www.twitch.tv/videos/1234567890\nhttps://www.twitch.tv/videos/0987654321',
+    helper:'За один запуск — до 10 стримов.',
+    error:'Добавь хотя бы одну Twitch VOD-ссылку.',
+  },
+  youtube:{
+    label:'Ссылки на видео YouTube — по одной на строку',
+    placeholder:'https://www.youtube.com/watch?v=dQw4w9WgXcQ\nhttps://youtu.be/dQw4w9WgXcQ',
+    helper:'За один запуск — до 10 видео. Нужна карта перемоток: без неё видео не размечается.',
+    error:'Добавь хотя бы одну ссылку на видео YouTube.',
+  },
+};
+function trainPlatform(){return $('trainPlatform')?$('trainPlatform').value:'twitch';}
+function syncTrainSource(){
+  const source=TRAIN_SOURCES[trainPlatform()]||TRAIN_SOURCES.twitch;
+  const youtube=trainPlatform()==='youtube';
+  $('vodUrlsLabel').textContent=source.label;
+  $('vodUrls').placeholder=source.placeholder;
+  $('vodUrlsHelper').textContent=source.helper;
+  ['selectionMode','signalMode','refine'].forEach(id=>{if($(id))$(id).disabled=youtube;});
+  if(youtube){
+    $('selectionHelp').textContent='YouTube: размечается верх пула по карте перемоток — '
+      +'тот же порядок, который выдаёт обычная нарезка. Именно с ним потом сравнивается модель.';
+  }else{
+    updateSelectionMode();
+  }
+}
+
 async function startTraining(){
   const urls=parseUrls();hide('formError');
-  if(!urls.length){$('formError').textContent='Добавь хотя бы одну Twitch VOD-ссылку.';show('formError');$('vodUrls').focus();return;}
-  if(urls.length>10){$('formError').textContent='За один запуск можно добавить не больше 10 VOD.';show('formError');return;}
+  const source=TRAIN_SOURCES[trainPlatform()]||TRAIN_SOURCES.twitch;
+  if(!urls.length){$('formError').textContent=source.error;show('formError');$('vodUrls').focus();return;}
+  if(urls.length>10){$('formError').textContent='За один запуск можно добавить не больше 10 записей.';show('formError');return;}
   $('startBtn').disabled=true;$('startBtn').textContent='Запускаю…';$('vodResults').innerHTML='';renderedRuns.clear();states.clear();activeCard=null;
-  const response=await fetch('/api/training/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({urls,preview_count:+$('previewCount').value,candidate_count:+$('candidateCount').value,max_duration:+$('maxDuration').value,refine:$('refine').checked,signal_mode:$('signalMode').value,selection_mode:$('selectionMode').value})});
+  const response=await fetch('/api/training/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({urls,platform:trainPlatform(),preview_count:+$('previewCount').value,candidate_count:+$('candidateCount').value,max_duration:+$('maxDuration').value,refine:$('refine').checked,signal_mode:$('signalMode').value,selection_mode:$('selectionMode').value})});
   const body=await response.json();
   if(!response.ok){$('formError').textContent=body.detail||'Не удалось начать подготовку.';show('formError');$('startBtn').disabled=false;$('startBtn').textContent='Подготовить превью';return;}
   jobId=body.job_id;sessionStorage.setItem('peakclipTrainingJob',jobId);
@@ -148,8 +183,10 @@ document.addEventListener('keydown',handleKeydown);
 
 const selectionModeEl = $('selectionMode');
 const startBtnEl = $('startBtn');
+const platformEl = $('trainPlatform');
 if (selectionModeEl) selectionModeEl.addEventListener('change',updateSelectionMode);
 if (startBtnEl) startBtnEl.addEventListener('click',startTraining);
+if (platformEl) { platformEl.addEventListener('change',syncTrainSource); syncTrainSource(); }
 loadStats();
 const savedJob=sessionStorage.getItem('peakclipTrainingJob');
 if(savedJob){jobId=savedJob;show('statusPanel');if(startBtnEl){startBtnEl.disabled=true;startBtnEl.textContent='Подготовка идёт…';}poller=setInterval(pollTraining,1000);pollTraining();}
@@ -158,6 +195,7 @@ return () => {
   document.removeEventListener('keydown',handleKeydown);
   if(poller) clearInterval(poller);
   if(selectionModeEl) selectionModeEl.removeEventListener('change',updateSelectionMode);
+  if(platformEl) platformEl.removeEventListener('change',syncTrainSource);
   if(startBtnEl) startBtnEl.removeEventListener('click',startTraining);
 };
 }

@@ -1,9 +1,23 @@
-import { Outlet, Link, useLocation } from 'react-router-dom';
-import { useEffect } from 'react';
+import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
+import { useEffect, useState } from 'react';
 import Footer from './Footer';
+import DevModeToggle from './DevModeToggle';
+import AccountChip from './auth/AccountChip';
+import AuthModal from './auth/AuthModal';
+
+/* Окно входа живёт здесь, а не на странице: его открывают из шапки, и оно
+   должно переживать переход между разделами. Прямые ссылки /login и /signup
+   открывают то же окно поверх главной — так у входа есть адрес, но нет
+   отдельной пустой страницы, которую пришлось бы содержать. */
+const ROUTE_MODE = { '/login': 'login', '/signup': 'signup' };
+const MODE_ROUTE = { login: '/login', signup: '/signup' };
 
 export default function Layout() {
   const location = useLocation();
+  const navigate = useNavigate();
+  const routeMode = ROUTE_MODE[location.pathname] || null;
+  const [openedMode, setOpenedMode] = useState(null);
+  const authMode = openedMode || routeMode;
 
   useEffect(() => {
     // When route changes, refresh i18n texts if available
@@ -12,6 +26,16 @@ export default function Layout() {
       window.setLanguage(savedLang);
     }
   }, [location.pathname]);
+
+  function closeAuth() {
+    setOpenedMode(null);
+    if (routeMode) navigate('/', { replace: true });
+  }
+
+  function changeAuthMode(next) {
+    if (routeMode) navigate(MODE_ROUTE[next], { replace: true });
+    else setOpenedMode(next);
+  }
 
   return (
     <>
@@ -31,9 +55,6 @@ export default function Layout() {
           </Link>
 
           <nav className="topnav" aria-label="Разделы страницы" data-i18n-aria="aria_nav">
-            <a href="/#how" data-i18n="nav_how">Как работает</a>
-            <a href="/#shorts" data-i18n="nav_out">Видео на выходе</a>
-            <a href="/#run" data-i18n="nav_run">Запустить</a>
             <Link to="/training">Обучение</Link>
             <Link to="/compare">Сравнение</Link>
             <Link to="/history">История</Link>
@@ -62,6 +83,10 @@ export default function Layout() {
             <ul className="langsel__list sketchy" id="langList" role="listbox" aria-label="Язык интерфейса" hidden></ul>
           </div>
 
+          <DevModeToggle />
+
+          <AccountChip onOpenAuth={setOpenedMode} />
+
           <a className="btn btn--sm" href="/#run" data-i18n="nav_btn">Вставить ссылку</a>
         </div>
       </header>
@@ -71,6 +96,10 @@ export default function Layout() {
       </main>
 
       <Footer />
+
+      {authMode ? (
+        <AuthModal mode={authMode} onModeChange={changeAuthMode} onClose={closeAuth} />
+      ) : null}
     </>
   );
 }

@@ -226,9 +226,56 @@ img,svg,video{max-width:100%}
                                            background:var(--acid); flex:none}
 .langsel__opt svg{display:block; flex:none}
 
+/* --- переключатель режима разработчика ---
+   Сосед переключателя языка: та же высота, моно-шрифт и прямые углы, чтобы
+   шапка читалась одним рядом инструментов. Выключен — пунктирная рамка и
+   приглушённый текст, как черновая пометка; включён — лазурь (цвет всего
+   служебного на странице), мягкое свечение и «светодиод», который медленно
+   дышит: режим видно боковым зрением, пока работаешь с формой ниже.
+   Скобки </> при наведении расходятся, а косая черта между ними
+   прорисовывается только во включённом режиме. */
+.devbtn{
+  display:inline-flex; align-items:center; gap:8px; min-height:40px; padding:6px 11px 6px 10px;
+  background:transparent; color:var(--text-muted); cursor:pointer;
+  border:1px dashed var(--border-strong); border-radius:2px;
+  font-family:var(--font-mono); font-size:.74rem; font-weight:700; letter-spacing:.16em;
+  transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease),
+             background var(--dur) var(--ease), box-shadow 320ms var(--ease);
+}
+.devbtn:hover{color:var(--data); border-color:var(--data)}
+.devbtn:active{transform:translateY(1px)}
+.devbtn:focus-visible{outline:2px solid var(--focus); outline-offset:3px}
+.devbtn__ico{width:16px; height:16px; flex:none; overflow:visible}
+.devbtn__l,.devbtn__r{transition:transform 260ms cubic-bezier(.16,1,.3,1)}
+.devbtn:hover .devbtn__l{transform:translateX(-1.5px)}
+.devbtn:hover .devbtn__r{transform:translateX(1.5px)}
+.devbtn__s{stroke-dasharray:12; stroke-dashoffset:12; transition:stroke-dashoffset 360ms cubic-bezier(.16,1,.3,1)}
+.devbtn__led{
+  width:7px; height:7px; flex:none; border-radius:50%;
+  background:var(--ink-500); box-shadow:inset 0 0 0 1px var(--border-strong);
+  transition:background var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.devbtn.is-on{
+  color:var(--data); border-style:solid; border-color:var(--data);
+  background:rgba(61,169,252,.1);
+  box-shadow:0 0 18px rgba(61,169,252,.22), inset 0 0 10px rgba(61,169,252,.08);
+}
+.devbtn.is-on .devbtn__s{stroke-dashoffset:0}
+.devbtn.is-on .devbtn__led{background:var(--data); box-shadow:0 0 8px var(--data);
+                           animation:devbtn-breathe 2.6s ease-in-out infinite}
+@keyframes devbtn-breathe{0%,100%{opacity:1} 50%{opacity:.4}}
+
 @media (max-width:640px){
   .langsel__code{display:none}
   .langsel__btn{padding:6px 10px}
+  .devbtn__txt{display:none}
+  .devbtn{padding:6px 10px}
+  /* В шапке появилось управление аккаунтом, и на узких экранах места на всё
+     сразу нет: замер на 420px показал переполнение ровно на ширину этого
+     блока. Первой уходит кнопка «Вставить ссылку» — это ярлык к форме, которая
+     на той же странице ниже, и тот же призыв стоит в первом экране. У входа и
+     профиля второго пути нет, поэтому они остаются. */
+  .topbar__in > .btn--sm{display:none}
 }
 
 /* ============================================================
@@ -1369,7 +1416,64 @@ tbody tr:hover { background: var(--surface-alt); }
 
 /* --- ссылка + рисованная стрелка --- */
 .urlbox{position:relative}
-.urlbox input[type=url]{padding:17px 16px; font-size:1rem}
+.urlbox input[type=url]{
+  padding:17px 16px; font-size:1rem;
+  /* Страница тёмная, но color-scheme у неё не объявлен — и браузер красил
+     поле, заполненное из своей подсказки, светлой заливкой автозаполнения. */
+  color-scheme:dark;
+  transition:border-color var(--dur) var(--ease), background var(--dur) var(--ease),
+             box-shadow 420ms var(--ease);
+}
+
+/* --- поле со ссылкой ---
+   Заполненное поле горит спокойной кислотой: ссылка на месте, можно
+   запускать. Момент вставки отмечен одной вспышкой — рамка расходится
+   световым кольцом, а по полю слева направо проходит полоса, как по
+   сканеру. Всё одноразовое: в покое остаётся только ровное свечение. */
+.urlbox__field{position:relative}
+.urlbox input[type=url]:not(:placeholder-shown){
+  border-color:rgba(216,255,62,.7);
+  box-shadow:0 0 0 1px rgba(216,255,62,.22), 0 0 24px rgba(216,255,62,.12);
+}
+.urlbox input[type=url]:not(:placeholder-shown):focus{
+  border-color:var(--accent);
+  box-shadow:0 0 0 3px rgba(216,255,62,.22), 0 0 28px rgba(216,255,62,.16);
+}
+.urlbox__field.is-flash input[type=url]{animation:urlbox-flash 900ms cubic-bezier(.16,1,.3,1)}
+@keyframes urlbox-flash{
+  0%  {box-shadow:0 0 0 0 rgba(216,255,62,.6),  0 0 0 rgba(216,255,62,0)}
+  35% {box-shadow:0 0 0 8px rgba(216,255,62,0), 0 0 38px rgba(216,255,62,.34)}
+  100%{box-shadow:0 0 0 1px rgba(216,255,62,.22), 0 0 24px rgba(216,255,62,.12)}
+}
+.urlbox__field::after{
+  content:''; position:absolute; inset:1px; pointer-events:none; opacity:0;
+  background:linear-gradient(100deg, transparent 0%, rgba(216,255,62,.2) 50%, transparent 100%) no-repeat;
+  background-size:38% 100%; background-position:-70% 0;
+}
+.urlbox__field.is-flash::after{animation:urlbox-sweep 820ms cubic-bezier(.16,1,.3,1) forwards}
+@keyframes urlbox-sweep{
+  0%  {opacity:1; background-position:-70% 0}
+  70% {opacity:1}
+  100%{opacity:0; background-position:170% 0}
+}
+/* Подсказка браузера (автозаполнение) всё равно пытается залить поле своим
+   фоном — его не перебить обычным правилом. Заливку перекрываем внутренней
+   тенью цвета поля, а смену цвета «откладываем навсегда» переходом. */
+.urlbox input[type=url]:-webkit-autofill,
+.urlbox input[type=url]:-webkit-autofill:hover{
+  -webkit-text-fill-color:var(--text); caret-color:var(--text);
+  box-shadow:inset 0 0 0 100px var(--field-bg),
+             0 0 0 1px rgba(216,255,62,.22), 0 0 24px rgba(216,255,62,.12);
+  transition:background-color 100000s 0s, color 100000s 0s,
+             border-color var(--dur) var(--ease), box-shadow 420ms var(--ease);
+}
+.urlbox input[type=url]:-webkit-autofill:focus{
+  -webkit-text-fill-color:var(--text); caret-color:var(--text);
+  box-shadow:inset 0 0 0 100px var(--ink-900),
+             0 0 0 3px rgba(216,255,62,.22), 0 0 28px rgba(216,255,62,.16);
+  transition:background-color 100000s 0s, color 100000s 0s,
+             border-color var(--dur) var(--ease), box-shadow 420ms var(--ease);
+}
 .urlbox__cue{
   position:absolute; right:6px; top:-14px; display:flex; align-items:flex-end; gap:6px;
   pointer-events:none;
@@ -1405,7 +1509,9 @@ tbody tr:hover { background: var(--surface-alt); }
 .preset.is-on .preset__name{color:var(--acid)}
 
 /* --- карточки-группы --- */
-.studio__row{display:grid; grid-template-columns:1fr 1fr; gap:var(--s5); align-items:start}
+/* stretch: «Сколько» и «Где искать» стоят парой и должны кончаться на одной
+   линии — иначе под короткой из них остаётся пустой угол. */
+.studio__row{display:grid; grid-template-columns:1fr 1fr; gap:var(--s5); align-items:stretch}
 /* «Где искать» не имеет смысла на YouTube (это Twitch-параметры: задержка
    чата и пропуски меряются от начала стрима), поэтому карточку прячем и
    отдаём освободившееся место соседней. */
@@ -1692,55 +1798,134 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
 .opt__hint{display:block; font-size:.72rem; color:var(--text-muted); margin-top:2px; line-height:1.3}
 .opt__art{display:block; width:100%; height:auto}
 
-/* --- карточки качества: кикер-лейбл сверху + капсулы-характеристики снизу ---
-   Раньше бейдж (БЫСТРО/ОПТИМАЛЬНО/ИСХОДНИК) сидел закрашенным прямоугольником
-   рядом с числом — читался как чужеродная UI-кнопка поверх карточки. Кикер —
-   лёгкая надпись без заливки над названием, тот же приём, что в премиальных
-   тарифных карточках (ценник крупно, категория — мелкой меткой над ним). */
-.res-kicker{
-  display:inline-flex; align-items:center; gap:5px;
-  font-family:var(--font-mono); font-size:.66rem; font-weight:700;
-  letter-spacing:.08em; text-transform:uppercase;
-  margin-bottom:9px;
+/* --- сегменты выбора: качество видео и точность нарезки ---
+   Раньше это были карточки в четыре слоя (кикер · число · подпись · три
+   капсулы) плюс выноска, повторявшая то же самое: скорость, вес и «куда
+   подходит» читались трижды, а само число 480p было бледнее цветного кикера.
+   Сегмент оставляет главное — число крупно, ступень и вес мелко — и втрое
+   ниже карточки. Цвет и значок ступени те же (--res-*), что в выноске. */
+.segs{display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:var(--s2);
+      margin-top:var(--s2)}
+#resOpts{grid-template-columns:repeat(3,minmax(0,1fr))}
+#qualityOpts{grid-template-columns:repeat(2,minmax(0,1fr))}
+.seg{display:block; position:relative; margin:0; cursor:pointer;
+     font-size:inherit; font-weight:400; letter-spacing:normal; color:var(--text)}
+.seg__box{
+  display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center;
+  column-gap:8px; row-gap:3px; height:100%; min-height:52px;   /* 52 > двух углов скетч-рамки по 22 */
+  padding:8px 12px 9px; background:var(--ink-900);
+  transition:transform var(--dur) var(--ease), background var(--dur) var(--ease),
+             box-shadow var(--dur) var(--ease);
 }
-/* Hand-drawn SVG, not emoji: matches the rest of the page's own icon system
-   (hero art, preset icons) and sidesteps emoji rendering differently across
-   OS font stacks. fill/stroke=currentColor so the icon follows the label's
-   own colour automatically. */
-.res-kicker__ico{width:11px; height:11px; flex:none}
-.res-kicker--fast{color:var(--res-fast)}
-.res-kicker--rec{color:var(--res-rec)}
-.res-kicker--pro{color:var(--res-pro)}
-/* A soft glow marks the selected tier instead of boxing the label in a
-   chip — same trick the focus ring already uses, so "selected" reads as
-   native to the page rather than a bolted-on badge. */
-.opt input:checked + .opt__box .res-kicker{filter:drop-shadow(0 0 6px currentColor)}
+.seg:hover .seg__box{transform:translateY(-2px)}
+.seg__ico{width:13px; height:13px; flex:none}
+.seg--fast .seg__ico{color:var(--res-fast)}
+.seg--rec .seg__ico{color:var(--res-rec)}
+.seg--pro .seg__ico{color:var(--res-pro)}
+.seg__name{font-family:var(--font-display); font-weight:600; font-size:1rem;
+           letter-spacing:-.02em; line-height:1.15}
+.seg__tag{
+  justify-self:end; white-space:nowrap;
+  font-family:var(--font-mono); font-size:.66rem; font-weight:700; letter-spacing:.06em;
+  text-transform:uppercase; color:var(--text-muted);
+  padding:2px 8px; border:1px solid var(--border); border-radius:99px;
+}
+.seg__meta{grid-column:1 / -1; font-family:var(--font-mono); font-size:.75rem; line-height:1.4;
+           color:var(--text-muted)}
+/* Пояснение точности длиннее — оно шрифтом интерфейса, а не моно, чтобы
+   две строки читались как фраза, а не как техническая метка. */
+.seg--hinted .seg__meta{font-family:var(--font-ui); font-size:.78rem; line-height:1.4}
 
-.res-pills{
-  display:flex; flex-wrap:wrap; gap:6px; margin-top:12px;
+.seg input:checked + .seg__box{
+  border-image:var(--sketch-on) 22 / 22px / 0 stretch;
+  background:rgba(216,255,62,.06); box-shadow:0 0 14px rgba(216,255,62,.12);
 }
-.res-pill{
-  display:inline-flex; align-items:center; gap:4px;
-  font-family:var(--font-mono); font-size:.66rem; font-weight:600;
-  padding:4px 9px 4px 7px; border-radius:99px;
-  background:var(--ink-800); color:var(--text-dim);
-  border:1px solid var(--border);
-  line-height:1.2; white-space:nowrap;
-  transition:border-color var(--dur) var(--ease), color var(--dur) var(--ease), background var(--dur) var(--ease);
+.seg input:checked + .seg__box .seg__name{color:var(--acid)}
+.seg input:checked + .seg__box .seg__ico{filter:drop-shadow(0 0 5px currentColor)}
+.seg input:checked + .seg__box .seg__meta{color:var(--text)}
+.seg input:checked + .seg__box .seg__tag{color:var(--acid); border-color:rgba(216,255,62,.45)}
+.seg input:focus-visible + .seg__box{outline:2px solid var(--focus); outline-offset:3px}
+.seg input:disabled + .seg__box{opacity:.5; cursor:not-allowed}
+@media (max-width:520px){ #qualityOpts{grid-template-columns:1fr} }
+
+/* --- раскрытие сегмента качества ---
+   Описание ступени спрятано в самом сегменте и выезжает вниз, когда на него
+   навели, дошли Tab'ом или выбрали. Ряд не держит под собой пустого места:
+   высота растёт только у раскрытого сегмента (align-items:start), и блок ниже
+   сдвигается ровно на столько, сколько нужно тексту.
+
+   Движение в три такта, как у карандаша, который сначала ставит риску, а
+   потом пишет: высота раскрывается (grid-rows 0fr→1fr, без замера в JS),
+   риска цвета ступени прочерчивается слева направо, текст проявляется с
+   небольшим подъёмом. Открытие мягкое и чуть длиннее (экспонента на выходе),
+   закрытие короче и без задержки — уходящее не должно тормозить взгляд.
+   Наведение раскрывает с задержкой 90 мс: курсор, пролетающий над рядом,
+   не дёргает форму. prefers-reduced-motion гасит всё глобальным правилом. */
+#resOpts{align-items:start}
+.seg--fast{--seg-tier:var(--res-fast)}
+.seg--rec{--seg-tier:var(--res-rec)}
+.seg--pro{--seg-tier:var(--res-pro)}
+.seg__more{
+  grid-column:1 / -1; display:grid; grid-template-rows:0fr;
+  transition:grid-template-rows 190ms cubic-bezier(.4,0,.2,1);
 }
-.res-pill__ico{width:10px; height:10px; flex:none; opacity:.75}
-.res-pill--accent{
-  color:var(--acid); border-color:rgba(216,255,62,.3); background:rgba(216,255,62,.08);
+.seg__more-in{overflow:hidden; min-height:0}
+.seg__more-txt{
+  display:block; padding-top:9px;
+  font-size:.8rem; line-height:1.45; color:var(--text);
+  opacity:0; transform:translateY(-6px);
+  transition:opacity 120ms ease-out, transform 190ms cubic-bezier(.4,0,.2,1);
 }
-.opt:hover .res-pill{
-  border-color:var(--border-strong); color:var(--text-muted);
+.seg__more-txt::before{
+  content:''; display:block; height:1px; margin-bottom:8px;
+  background:var(--seg-tier, var(--border-strong));
+  transform:scaleX(0); transform-origin:left center;
+  transition:transform 160ms cubic-bezier(.4,0,.2,1);
 }
-.opt input:checked + .opt__box .res-pill{
-  border-color:rgba(216,255,62,.28); color:var(--text); background:rgba(216,255,62,.06);
+
+.seg input:checked + .seg__box .seg__more,
+.seg input:focus-visible + .seg__box .seg__more{
+  grid-template-rows:1fr;
+  transition:grid-template-rows 360ms cubic-bezier(.16,1,.3,1);
 }
-.opt input:checked + .opt__box .res-pill--accent{
-  background:rgba(216,255,62,.16); color:var(--acid); border-color:rgba(216,255,62,.55);
+.seg input:checked + .seg__box .seg__more-txt,
+.seg input:focus-visible + .seg__box .seg__more-txt{
+  opacity:1; transform:none;
+  transition:opacity 260ms ease-out 90ms, transform 360ms cubic-bezier(.16,1,.3,1) 60ms;
 }
+.seg input:checked + .seg__box .seg__more-txt::before,
+.seg input:focus-visible + .seg__box .seg__more-txt::before{
+  transform:scaleX(1);
+  transition:transform 420ms cubic-bezier(.16,1,.3,1) 40ms;
+}
+/* Наведение — только у настоящего курсора: на тач-экране :hover «залипает»
+   после тапа, и там раскрытие и так даёт выбор. */
+@media (hover:hover) and (pointer:fine){
+  .seg:hover .seg__more{
+    grid-template-rows:1fr;
+    transition:grid-template-rows 360ms cubic-bezier(.16,1,.3,1) 90ms;
+  }
+  .seg:hover .seg__more-txt{
+    opacity:1; transform:none;
+    transition:opacity 260ms ease-out 180ms, transform 360ms cubic-bezier(.16,1,.3,1) 150ms;
+  }
+  .seg:hover .seg__more-txt::before{
+    transform:scaleX(1);
+    transition:transform 420ms cubic-bezier(.16,1,.3,1) 130ms;
+  }
+  /* Наведённый, но не выбранный — текст приглушён: это превью, не решение. */
+  .seg:hover input:not(:checked) + .seg__box .seg__more-txt{color:var(--text-muted)}
+}
+
+/* Глобальное правило reduced-motion гасит длительности, но не задержки —
+   без этого описание всё равно появлялось бы с паузой. */
+@media (prefers-reduced-motion:reduce){
+  .seg__more, .seg__more-txt, .seg__more-txt::before{transition-delay:0s !important}
+}
+
+/* Группы «Как будет выглядеть» раньше разделяла выноска с отступом снизу —
+   теперь отступ задают сами группы. */
+#qualityGroup, #formatGroup{margin-top:var(--s5)}
 
 /* --- Кнопки режима нарезки: яркий кислотный акцент --- */
 #modeContainer .opt .opt__box {
@@ -1764,78 +1949,6 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
 }
 #modeContainer .opt input:checked + .opt__box .opt__hint {
   color: var(--paper-100);
-}
-/* ------------------------------------------------------------
-   Выноска под ступенями качества
-   ------------------------------------------------------------
-   Была строка с эмодзи — единственное место на странице, где
-   вместо своей плоской графики стоял системный значок: он
-   рисуется шрифтом ОС, у каждого свой, и рядом с нарисованными
-   молнией и ромбом на карточках читался как чужой.
-
-   Теперь это техническая выноска: вертикальная линия с двумя
-   засечками, как отметка на приборной шкале. Цветом ступени
-   горят только засечки, значок и число — сама линия и текст
-   остаются нейтральными. Это подпись к выбору, а не второй
-   акцент рядом с уже яркими карточками.
-
-   Сплошная линия = ступень выбрана, пунктир = наведение мышью:
-   состояние читается по форме, а не по одной лишь яркости.
-   ------------------------------------------------------------ */
-.resnote{
-  --tier:var(--res-pro);
-  position:relative; margin:12px 0 24px; padding:9px 0 9px 15px;
-  display:grid; grid-template-columns:auto auto 1fr; align-items:center;
-  gap:0 9px; min-height:52px;
-  border-left:1px solid var(--border);
-}
-.resnote[data-tier="fast"]{--tier:var(--res-fast)}
-.resnote[data-tier="rec"]{--tier:var(--res-rec)}
-.resnote[data-tier="pro"]{--tier:var(--res-pro)}
-/* засечки шкалы: две короткие риски на концах линии */
-.resnote::before,.resnote::after{
-  content:''; position:absolute; left:-1px; width:8px; height:1px;
-  background:var(--tier); transition:background var(--dur) var(--ease);
-}
-.resnote::before{top:0}
-.resnote::after{bottom:0}
-.resnote.is-preview{border-left-style:dashed}
-/* Пока ступень не выбрана и мышь не над карточками, выноске нечего
-   сообщать: подсказка про 1080p при входе на страницу выглядит как
-   уже сделанный выбор, которого не было.
-
-   Гасим видимостью, а не display:none — место под выноску остаётся
-   занятым. Иначе первое же наведение на карточку сдвигало бы вниз
-   всё, что под ней, ровно в тот момент, когда человек целится
-   мышью. */
-.resnote.is-idle{visibility:hidden; opacity:0}
-.resnote{transition:opacity var(--dur) var(--ease)}
-@media (prefers-reduced-motion:reduce){.resnote{transition:none}}
-
-.resnote__ico{width:12px; height:12px; color:var(--tier); flex:none; display:block}
-/* показываем значок только выбранной ступени: все три лежат в
-   разметке, чтобы не собирать svg строками в JS */
-.resnote__ico{display:none}
-.resnote[data-tier="fast"] .resnote__ico--fast,
-.resnote[data-tier="rec"] .resnote__ico--rec,
-.resnote[data-tier="pro"] .resnote__ico--pro{display:block}
-.resnote__n{
-  font-family:var(--font-display); font-weight:600; font-size:.98rem;
-  letter-spacing:-.02em; line-height:1; color:var(--tier);
-}
-.resnote__k{
-  font-family:var(--font-mono); font-size:.62rem; letter-spacing:.17em;
-  text-transform:uppercase; color:var(--text-dim); white-space:nowrap;
-}
-.resnote__d{
-  grid-column:1/-1; margin-top:6px; max-width:64ch;
-  font-family:var(--font-mono); font-size:.72rem; line-height:1.55;
-  color:var(--text-muted); transition:color var(--dur) var(--ease);
-}
-.resnote.is-preview .resnote__d{color:var(--text)}
-@media (max-width:520px){
-  .resnote{grid-template-columns:auto 1fr}
-  .resnote__k{grid-column:1/-1; margin-top:3px}
 }
 
 /* превью субтитров рисуем настоящим текстом — так видно, что получится */
@@ -1932,6 +2045,150 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
   filter:drop-shadow(0 0 7px rgba(255,95,196,.85));
 }
 
+/* Служебное (режим разработчика) окрашено лазурью (--data), а не кислотой:
+   кислота на этой странице значит «твой выбор», и служебный контрол того же
+   цвета читался бы как ещё одна обычная настройка. Пунктир — второй признак
+   «это не для результата, а для проверки». Сам переключатель — в шапке
+   (.devbtn), класс is-dev ставит на body компонент DevModeToggle. */
+body:not(.is-dev) .dev-only{display:none !important}
+
+/* --- метод отбора: карточка на всю ширину ряда ---
+   Под «Сколько» и «Где искать», а не в одной колонке с ними: у каждого
+   варианта объяснение в две-три строки, и в половине ширины список вытягивался
+   в высокую колонку при пустой соседней. В ряд варианты занимают одну строку
+   плиток. Кружок — тот же рисованный, что у степперов, так что «выбор одного
+   из» узнаётся без подписи. */
+#methodCard{grid-column:1 / -1}
+.mcard__head{display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap;
+             gap:var(--s2) var(--s4); margin-bottom:var(--s4)}
+.mcard__head .gcard__t{margin-bottom:0}
+.mcard__head .hint{margin-top:0}
+.mlist{display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:var(--s3)}
+.mopt{display:block; position:relative; margin:0; cursor:pointer;
+      font-size:inherit; font-weight:400; letter-spacing:normal; color:var(--text)}
+.mopt__box{
+  display:grid; grid-template-columns:26px minmax(0,1fr) auto; column-gap:12px; row-gap:6px;
+  align-items:center; align-content:start; height:100%;   /* плитки ряда одной высоты */
+  padding:14px 14px 16px 12px; background:var(--ink-900);
+  transition:transform var(--dur) var(--ease), background var(--dur) var(--ease),
+             box-shadow var(--dur) var(--ease);
+}
+.mopt:hover .mopt__box{transform:translateY(-2px)}
+.mopt__dot{width:26px; height:26px; position:relative; background:var(--circle) center/26px 26px no-repeat}
+.mopt__dot::after{content:''; position:absolute; inset:8px; border-radius:50%; background:var(--acid);
+                  transform:scale(0); transition:transform var(--dur) var(--ease)}
+.mopt__name{font-size:.94rem; font-weight:700; line-height:1.25}
+.mopt__tag{
+  display:inline-flex; align-items:center; gap:4px; justify-self:end;
+  font-family:var(--font-mono); font-size:.68rem; font-weight:700; letter-spacing:.06em;
+  text-transform:uppercase; white-space:nowrap;
+  padding:3px 9px; border-radius:99px; border:1px solid var(--border); color:var(--text-muted);
+}
+.mopt__tag svg{width:10px; height:10px; flex:none}
+.mopt__tag--fast{color:var(--res-fast); border-color:rgba(255,217,61,.35)}
+.mopt__tag--smart{color:var(--punch); border-color:rgba(255,95,196,.4)}
+.mopt__tag--dev{color:var(--data); border-color:rgba(61,169,252,.5); border-style:dashed}
+.mopt__tag--warn{color:#ffc3b6; border-color:rgba(255,77,46,.5)}
+.mopt__hint,
+.mopt__why{grid-column:2 / -1; font-size:.8rem; line-height:1.45; color:var(--text-muted)}
+.mopt__hint b{color:var(--text); font-weight:700}
+.mopt__why{color:#ffc9bd}
+.mopt__why code{display:block; margin-top:4px; font-family:var(--font-mono); font-size:.74rem;
+                color:var(--data); overflow-wrap:anywhere}
+.mopt__why code:empty{display:none}
+
+.mopt input:checked + .mopt__box{
+  border-image:var(--sketch-on) 22 / 22px / 0 stretch;
+  background:rgba(216,255,62,.06);
+  box-shadow:0 0 16px rgba(216,255,62,.12), inset 0 0 12px rgba(216,255,62,.04);
+}
+.mopt input:checked + .mopt__box .mopt__dot{background-image:var(--circle-on)}
+.mopt input:checked + .mopt__box .mopt__dot::after{transform:scale(1)}
+.mopt input:checked + .mopt__box .mopt__name{color:var(--acid)}
+.mopt input:focus-visible + .mopt__box{outline:2px solid var(--focus); outline-offset:3px}
+/* Недоступный вариант не прячем: без него непонятно, что умный отбор вообще
+   бывает. Гасим сам вариант, но причину оставляем яркой — её надо прочесть. */
+.mopt.is-unavailable{cursor:not-allowed}
+.mopt.is-unavailable:hover .mopt__box{transform:none}
+.mopt.is-unavailable :is(.mopt__dot, .mopt__name, .mopt__tag, .mopt__hint){opacity:.45}
+/* Служебный метод среди пользовательских отмечен лазурной кромкой слева. */
+.mopt.dev-only input:not(:checked) + .mopt__box{box-shadow:inset 3px 0 0 rgba(61,169,252,.55)}
+
+/* --- тщательность умного отбора ---
+   Появляется под плитками, только когда выбран «Умный отбор», и привязана к
+   нему розовой кромкой — тем же цветом, что тег ML на его плитке. Три ступени
+   с теми же значками и цветами, что у «Качества видео»: компромисс «время ↔
+   результат» на странице уже выглядит так, учить второй язык незачем. */
+.depth{
+  margin-top:var(--s4); padding:var(--s4) var(--s4) var(--s4) calc(var(--s4) + 2px);
+  background:rgba(255,95,196,.04); border-left:2px solid rgba(255,95,196,.55);
+}
+.depth__head{display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between;
+             gap:4px var(--s4); margin-bottom:var(--s3)}
+.depth__head .hint{margin-top:0}
+.depth__opts{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:var(--s3)}
+.dopt{display:block; position:relative; margin:0; cursor:pointer;
+      font-size:inherit; font-weight:400; letter-spacing:normal; color:var(--text)}
+.dopt__box{display:block; height:100%; padding:10px 12px 12px; background:var(--ink-900);
+           transition:transform var(--dur) var(--ease), background var(--dur) var(--ease)}
+.dopt:hover .dopt__box{transform:translateY(-2px)}
+.dopt__name{display:flex; align-items:center; gap:7px; margin-bottom:4px;
+            font-size:.9rem; font-weight:700; line-height:1.25}
+.dopt__name svg{width:12px; height:12px; flex:none}
+.dopt__name--fast svg{color:var(--res-fast)}
+.dopt__name--rec svg{color:var(--res-rec)}
+.dopt__name--pro svg{color:var(--res-pro)}
+.dopt__hint{display:block; font-size:.78rem; line-height:1.4; color:var(--text-muted)}
+.dopt__dev{display:inline-block; margin-top:6px; font-family:var(--font-mono); font-size:.68rem;
+           letter-spacing:.04em; color:var(--data)}
+.dopt input:checked + .dopt__box{border-image:var(--sketch-on) 22 / 22px / 0 stretch;
+                                 background:rgba(216,255,62,.06)}
+.dopt input:checked + .dopt__box .dopt__name{color:var(--acid)}
+.dopt input:checked + .dopt__box .dopt__name svg{filter:drop-shadow(0 0 5px currentColor)}
+.dopt input:focus-visible + .dopt__box{outline:2px solid var(--focus); outline-offset:3px}
+@media (max-width:640px){ .depth__opts{grid-template-columns:1fr} }
+
+.mnote{
+  margin-top:var(--s3); padding:10px 14px; font-size:.84rem; line-height:1.45;
+  color:#ffc9bd; background:rgba(255,77,46,.1); border-left:3px solid var(--signal);
+}
+
+/* --- служебные настройки метода ---
+   Две независимые настройки — в две колонки одной полосой под плитками,
+   а не столбиком: так DEV-режим добавляет к карточке одну строку, а не три. */
+.devzone{
+  position:relative; margin-top:var(--s5); padding:var(--s5) var(--s4) var(--s4);
+  border:1px dashed rgba(61,169,252,.5); background:rgba(61,169,252,.04);
+  display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:var(--s4) var(--s6);
+  align-items:center;
+}
+.devzone__tag{
+  position:absolute; top:-9px; left:12px; padding:0 8px; background:var(--ink-850);
+  font-family:var(--font-mono); font-size:.66rem; letter-spacing:.1em; text-transform:uppercase;
+  color:var(--data);
+}
+.devzone .tgl{align-items:flex-start}
+.devzone .tgl input:checked + .tgl__sw{background:var(--data)}
+.devzone .tgl__txt small{margin-top:2px; line-height:1.45}
+#dualCutTgl.is-idle{opacity:.5; cursor:not-allowed}
+.devzone__pool{
+  display:flex; align-items:center; justify-content:space-between; gap:var(--s4); flex-wrap:wrap;
+  padding-left:var(--s6); border-left:1px dashed var(--border);
+}
+.devzone__pool > div:first-child{flex:1 1 200px; min-width:0}
+.devzone__pool .hint{margin-top:4px; line-height:1.45}
+
+/* Контур выключенного тумблера: без него дорожка сливается с фоном (1.18:1). */
+.tgl input:not(:checked) + .tgl__sw{box-shadow:inset 0 0 0 1px var(--border-strong)}
+
+/* Пояснение сразу под заголовком карточки — ближе к нему, чем к контролам. */
+.gcard__lead{margin:calc(-1 * var(--s3)) 0 var(--s4); line-height:1.45}
+
+@media (max-width:860px){
+  .devzone{grid-template-columns:1fr}
+  .devzone__pool{padding:var(--s4) 0 0; border-left:0; border-top:1px dashed var(--border)}
+}
+
 @media (max-width:860px){
   .studio__row{grid-template-columns:1fr}
   .urlbox__cue{display:none}
@@ -1981,4 +2238,4 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
   .wf-dim{fill:#3c3c47}
   .lore-line{display:flex;align-items:center;justify-content:space-between;gap:16px;
              margin-top:20px;padding-top:16px;border-top:1px solid var(--border)}
-  @media(max-width:760px){.lore-line{align-items:flex-start;flex-direction:column}}
+  @media(max-width:760px){.lore-line{align-items:flex-start;flex-direction:column}}

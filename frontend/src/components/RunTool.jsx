@@ -75,7 +75,11 @@ export default function RunTool() {
                     strokeLinecap="round" strokeLinejoin="round"/>
             </svg>
           </div>
-          <input type="url" id="url" placeholder="https://www.twitch.tv/videos/..." />
+          {/* Обёртка нужна ради прохода света по полю при вставке ссылки:
+               у самого input не бывает ::after. */}
+          <div className="urlbox__field" id="urlField">
+            <input type="url" id="url" placeholder="https://www.twitch.tv/videos/..." />
+          </div>
           <p className="hint" data-i18n="hint_url">Нужен адрес записи стрима, а не канала: twitch.tv/videos/12345. Enter запускает сразу, с параметрами ниже.</p>
         </div>
 
@@ -262,10 +266,13 @@ export default function RunTool() {
             <p className="metric metric--sum" id="totalMetric" data-i18n="lbl_3m45s">Итого до 3 мин 45 с готового видео</p>
           </fieldset>
 
-          {/* —— где искать —— */}
+          {/* —— где искать: какую часть записи смотреть ——
+               Twitch-параметры: пропуски меряются от начала стрима, задержка —
+               от события до реакции чата. На YouTube карточка скрыта. */}
           <fieldset className="gcard sketchy" id="whereCard">
-            <legend className="vh" data-i18n="hdr_where">Где искать</legend>
-            <h3 className="gcard__t" aria-hidden="true" data-i18n="hdr_where">Где искать</h3>
+            <legend className="vh" data-i18n="hdr_where">Где искать на стриме</legend>
+            <h3 className="gcard__t" aria-hidden="true" data-i18n="hdr_where">Где искать на стриме</h3>
+            <p className="hint gcard__lead">В начале и в конце стрима обычно заставка и прощание — их лучше пропустить.</p>
 
             <div className="strip" aria-hidden="true">
               <div className="strip__cut" id="stripStart"></div>
@@ -299,181 +306,253 @@ export default function RunTool() {
             </div>
 
             <details>
-              <summary>Расширенные настройки поиска</summary>
+              <summary>Тонкая настройка поиска</summary>
               <div>
-                <label className="gcard__label" htmlFor="delay">Исходная задержка чата</label>
+                <label className="gcard__label" htmlFor="delay">Задержка чата</label>
                 <div className="slider-wrap">
                   <span className="slider-bubble" id="delayBubble">15 с</span>
                   <input type="range" className="slider" id="delay" defaultValue="15" min="0" max="60" step="1"
                          aria-describedby="delayHint" />
                   <div className="scale" aria-hidden="true"><span>0</span><span>30</span><span>60</span></div>
                 </div>
-                <p className="metric" id="delayHint">Обычно оставьте 15 с. Экспериментальное уточнение границ проверяет несколько задержек автоматически.</p>
+                <p className="metric" id="delayHint">Через сколько секунд после события зрители начинают писать в чат. 15 с подходят почти всегда — меняйте, только если клипы стабильно начинаются раньше или позже самого события.</p>
               </div>
             </details>
           </fieldset>
-        </div>
 
-        {/* —— как выбирать моменты —— */}
-        <fieldset className="gcard sketchy">
-          <legend className="vh">Контекстный реранкер</legend>
-          <div className="panel__head">
-            <div>
-              <h3 className="gcard__t" aria-hidden="true">Как выбирать моменты</h3>
-              <p className="metric">Выбранный реранкер определяет итоговый порядок клипов.</p>
+          {/* —— как отбирать моменты ——
+               Своя карточка на всю ширину ряда: у каждого варианта объяснение в
+               две-три строки, и в половине ширины они складывались в высокую
+               колонку, а слева оставалась пустота. В ряд плитки занимают одну
+               строку. Как и «Где искать», метод что-то значит только на Twitch —
+               на YouTube кандидатов ровно N, переставлять нечего, карточка скрыта. */}
+          <fieldset className="gcard sketchy" id="methodCard">
+            <legend className="vh">Как отбирать моменты</legend>
+            <div className="mcard__head">
+              <h3 className="gcard__t" aria-hidden="true">Как отбирать моменты</h3>
+              <p className="hint">Метод решает, какие из найденных всплесков станут клипами.</p>
             </div>
-            <span className="chip" id="ollamaStatus">Ollama: проверяю</span>
-          </div>
-          <div className="params">
-            <div>
-              <label htmlFor="reranker">Реранкер</label>
-              <select id="reranker">
-                <option value="off">Выключен — текущий порядок</option>
-                <option value="heuristic">Проверочная формула</option>
-                <option value="ollama">Локальная Qwen через Ollama</option>
-                <option value="local_ml">Локальная ML — чат ∪ модель (топ-N каждого)</option>
-                <option value="local_ml_only">Локальная ML — только модель (топ-N)</option>
-              </select>
-              <p className="hint" id="rerankerHint">Heuristic проверяет архитектуру; это не AI и не прогноз вирусности.</p>
+
+            <div className="mlist" id="methodList">
+              <label className="mopt">
+                <input type="radio" name="method" defaultValue="off" className="vh" defaultChecked
+                       aria-labelledby="mName-chat" aria-describedby="mHint-chat" />
+                <span className="mopt__box sketchy">
+                  <span className="mopt__dot" aria-hidden="true"></span>
+                  <span className="mopt__name" id="mName-chat">По реакции чата</span>
+                  <span className="mopt__tag mopt__tag--fast" aria-hidden="true">
+                    <svg viewBox="0 0 12 12" fill="currentColor"><path d="M6.5 1L2 6.5h3l-.7 4.5L9 5H6l.5-4z"/></svg>
+                    быстро
+                  </span>
+                  <span className="mopt__hint" id="mHint-chat">Берём моменты, где чат взорвался сильнее всего. Работает на любом стриме без настройки — начните с него.</span>
+                </span>
+              </label>
+
+              <label className="mopt" id="methodMl">
+                <input type="radio" name="method" defaultValue="local_ml_only" className="vh"
+                       aria-labelledby="mName-ml" aria-describedby="methodMlHint methodMlWhy" />
+                <span className="mopt__box sketchy">
+                  <span className="mopt__dot" aria-hidden="true"></span>
+                  <span className="mopt__name" id="mName-ml">Умный отбор</span>
+                  <span className="mopt__tag mopt__tag--smart" aria-hidden="true">
+                    <svg viewBox="0 0 20 20" fill="currentColor"><path d="M10 1.5l1.7 5.1 5.1 1.7-5.1 1.7L10 15.1l-1.7-5.1-5.1-1.7 5.1-1.7z"/></svg>
+                    ML
+                  </span>
+                  <span className="mopt__hint" id="methodMlHint">Модель, обученная на оценках людей, пересматривает больше громких всплесков, чем нужно клипов, и оставляет самые смотрибельные. Насколько тщательно — выберите ниже.</span>
+                  <span className="mopt__why hidden" id="methodMlWhy">Сейчас недоступно: в этой установке нет обученной модели.<code className="dev-only" id="methodMlReason"></code></span>
+                </span>
+              </label>
+
+              {/* Служебный, как и проверочная формула: нужен локальный Ollama с
+                   моделью, и без него метод молча откатывается к порядку чата.
+                   Обычному человеку такой вариант обещает больше, чем даёт. */}
+              <label className="mopt dev-only" id="methodOllama">
+                <input type="radio" name="method" defaultValue="ollama" className="vh"
+                       aria-labelledby="mName-ai ollamaStatus" aria-describedby="mHint-ai" />
+                <span className="mopt__box sketchy">
+                  <span className="mopt__dot" aria-hidden="true"></span>
+                  <span className="mopt__name" id="mName-ai">AI-редактор</span>
+                  <span className="mopt__tag" id="ollamaStatus">Ollama · проверяю</span>
+                  <span className="mopt__hint" id="mHint-ai">Нейросеть на вашем компьютере читает, о чём говорят в каждом моменте, и берёт понятные без контекста стрима. Самый медленный вариант.</span>
+                </span>
+              </label>
+
+              <label className="mopt dev-only">
+                <input type="radio" name="method" defaultValue="heuristic" className="vh"
+                       aria-labelledby="mName-formula" aria-describedby="mHint-formula" />
+                <span className="mopt__box sketchy">
+                  <span className="mopt__dot" aria-hidden="true"></span>
+                  <span className="mopt__name" id="mName-formula">Проверочная формула</span>
+                  <span className="mopt__tag mopt__tag--dev" aria-hidden="true">DEV</span>
+                  <span className="mopt__hint" id="mHint-formula">Не AI: пересортировка по формуле 0,65·ранг + 0,20·доля реакций + 0,15·покрытие. Проверяет сам конвейер переранжирования.</span>
+                </span>
+              </label>
             </div>
-            <div>
-              <label htmlFor="candidateCount">Кандидатов на входе</label>
-              <input type="number" id="candidateCount" defaultValue="20" min="5" max="200" />
-              <p className="hint" id="candidateCountHint">Реранкер пересортирует этот пул, затем нарежется указанное число клипов.</p>
+
+            {/* Тщательность — только для «Умного отбора»: из скольких всплесков
+                 модель выбирает клипы. Человеку нужен не множитель, а компромисс
+                 «время ↔ выбор», поэтому три ступени словами, как у качества
+                 видео (те же значки и цвета ступеней). Числа — только в DEV. */}
+            <div className="depth hidden" id="depthBox">
+              <div className="depth__head">
+                <p className="gcard__label" id="depthLabel">Тщательность умного отбора</p>
+                <p className="hint">Чем тщательнее, тем больше моментов модель пересмотрит, прежде чем выбрать клипы, — и тем дольше анализ.</p>
+              </div>
+              <div className="depth__opts" role="radiogroup" aria-labelledby="depthLabel">
+                <label className="dopt">
+                  <input type="radio" name="mlDepth" defaultValue="fast" className="vh"
+                         aria-describedby="dHint-fast" />
+                  <span className="dopt__box sketchy">
+                    <span className="dopt__name dopt__name--fast">
+                      <svg viewBox="0 0 22 28" fill="currentColor" aria-hidden="true"><path d="M13 1L3 16h6l-2 11L19 11h-7z"/></svg>
+                      Быстро
+                    </span>
+                    <span className="dopt__hint" id="dHint-fast">Меньше вариантов — результат раньше. Хорошо, когда на стриме много явных пиков.</span>
+                    <span className="dopt__dev dev-only">пул ×4 клипа</span>
+                  </span>
+                </label>
+                <label className="dopt">
+                  <input type="radio" name="mlDepth" defaultValue="standard" className="vh" defaultChecked
+                         aria-describedby="dHint-standard" />
+                  <span className="dopt__box sketchy">
+                    <span className="dopt__name dopt__name--rec">
+                      <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0l2.05 4.51L15 5.27l-3.5 3.64L12.4 14 8 11.6 3.6 14l.9-5.09L1 5.27l4.95-.76z"/></svg>
+                      Стандарт
+                    </span>
+                    <span className="dopt__hint" id="dHint-standard">Баланс времени и выбора. Подходит почти всегда.</span>
+                    <span className="dopt__dev dev-only">пул ×6 клипов</span>
+                  </span>
+                </label>
+                <label className="dopt">
+                  <input type="radio" name="mlDepth" defaultValue="max" className="vh"
+                         aria-describedby="dHint-max" />
+                  <span className="dopt__box sketchy">
+                    <span className="dopt__name dopt__name--pro">
+                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M3 6l5-5 5 5-5 8z"/><path d="M3 6h10M5.5 6L8 1l2.5 5"/></svg>
+                      Максимум
+                    </span>
+                    <span className="dopt__hint" id="dHint-max">Больше всего вариантов — найдёт и неочевидные моменты. Самый долгий анализ.</span>
+                    <span className="dopt__dev dev-only">пул ×8 клипов</span>
+                  </span>
+                </label>
+              </div>
             </div>
-          </div>
-          <div className="lore-line hidden" id="loreLine">
-            <span className="muted" id="loreStatus">Лор: источники ещё не проверены</span>
-            <button type="button" className="btn btn--ghost btn--sm" id="refreshLore">Обновить лор</button>
-          </div>
-        </fieldset>
+
+            <p className="mnote hidden" id="methodNote" role="status"></p>
+
+            <div className="lore-line hidden" id="loreLine">
+              <span className="muted" id="loreStatus">Лор: источники ещё не проверены</span>
+              <button type="button" className="btn btn--ghost btn--sm" id="refreshLore">Обновить лор</button>
+            </div>
+
+            {/* Служебные настройки метода: видны только в режиме разработчика.
+                 Две независимые настройки — в две колонки, одной полосой. */}
+            <div className="devzone dev-only" id="devZone">
+              <span className="devzone__tag">DEV · сравнение и отладка</span>
+
+              <label className="tgl" id="dualCutTgl">
+                <input type="checkbox" id="dualCut" className="vh" aria-describedby="dualCutHint" />
+                <span className="tgl__sw" aria-hidden="true"></span>
+                <span className="tgl__txt"><span>Нарезать двумя способами</span>
+                  <small id="dualCutHint">Топ чата и топ модели в одном прогоне: до 2×N клипов двумя группами, совпадения режутся один раз. Только для «Умного отбора».</small></span>
+              </label>
+
+              <div className="devzone__pool">
+                <div>
+                  <label className="gcard__label" htmlFor="candidateCount">Пул кандидатов</label>
+                  <p className="hint" id="candidateCountHint">Столько самых громких всплесков чата метод пересматривает, прежде чем оставить N клипов.</p>
+                </div>
+                <div className="stepper">
+                  <button type="button" className="stepper__btn" data-step="-5" data-target="candidateCount"
+                          aria-label="Меньше кандидатов">−</button>
+                  <input type="number" id="candidateCount" defaultValue="20" min="5" max="200"
+                         aria-describedby="candidateCountHint" />
+                  <button type="button" className="stepper__btn" data-step="5" data-target="candidateCount"
+                          aria-label="Больше кандидатов">+</button>
+                </div>
+              </div>
+            </div>
+          </fieldset>
+        </div>
 
         {/* —— как будет выглядеть —— */}
         <fieldset className="gcard sketchy">
           <legend className="vh" data-i18n="hdr_looks">Как это будет выглядеть</legend>
           <h3 className="gcard__t" aria-hidden="true" data-i18n="hdr_looks">Как это будет выглядеть</h3>
 
+          {/* Качество видео — сегменты, а не карточки. Разрешение человек и так
+               понимает: карточке хватает числа, ступени и веса файла. Скорость
+               рендера и «куда подходит» раньше повторялись трижды (кикер,
+               капсулы, выноска) — теперь они в самом сегменте: он раскрывается
+               вниз при наведении, фокусе и выборе. Под рядом нет выноски,
+               которая держала бы пустое место до первого наведения. */}
           <p className="gcard__label" id="resLabel" data-i18n="lbl_resolution">Качество видео</p>
-          <div className="opts" id="resOpts" role="radiogroup" aria-labelledby="resLabel">
-            <label className="opt" data-res="480p">
-              <input type="radio" name="resolution" defaultValue="480p" className="vh" />
-              <span className="opt__box sketchy">
-                <span className="res-kicker res-kicker--fast">
-                  <svg className="res-kicker__ico" viewBox="0 0 22 28" fill="currentColor" aria-hidden="true"><path d="M13 1L3 16h6l-2 11L19 11h-7z"/></svg>
-                  <span data-i18n="badge_res_480">Быстро</span>
+          <div className="segs" id="resOpts" role="radiogroup" aria-labelledby="resLabel">
+            <label className="seg seg--fast" data-res="480p">
+              <input type="radio" name="resolution" defaultValue="480p" className="vh" aria-describedby="resMore-480" />
+              <span className="seg__box sketchy">
+                <svg className="seg__ico" viewBox="0 0 22 28" fill="currentColor" aria-hidden="true"><path d="M13 1L3 16h6l-2 11L19 11h-7z"/></svg>
+                <span className="seg__name" data-i18n="opt_res_480_n">480p</span>
+                <span className="seg__meta"><span data-i18n="badge_res_480">Быстро</span> · ~8 МБ</span>
+                <span className="seg__more">
+                  <span className="seg__more-in">
+                    <span className="seg__more-txt" id="resMore-480" data-base="480" data-i18n="hint_res_480">Рендерится в 3× быстрее, файл около 8 МБ. Удобно проверить моменты и быстро скинуть в чат.</span>
+                  </span>
                 </span>
-                <span className="opt__name" data-i18n="opt_res_480_n">480p</span>
-                <span className="opt__hint" data-i18n="opt_res_480_h">Легкий файл</span>
-                <div className="res-pills">
-                  <span className="res-pill">
-                    <svg className="res-pill__ico" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 1.5h4l2 2v7a.5.5 0 0 1-.5.5h-5a.5.5 0 0 1-.5-.5v-8a.5.5 0 0 1 .5-.5z"/><path d="M7 1.5v2h2"/></svg>
-                    <span>~8 МБ</span>
-                  </span>
-                  <span className="res-pill">
-                    <svg className="res-pill__ico" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path d="M6.5 1L2 6.5h3l-.7 4.5L9 5H6l.5-4z"/></svg>
-                    <span>×3</span>
-                  </span>
-                  <span className="res-pill res-pill--accent">
-                    <svg className="res-pill__ico" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M1 6.5L6.5 1H10a1 1 0 0 1 1 1v3.5L5.5 11 1 6.5z"/><circle cx="7.7" cy="3.3" r=".7" fill="currentColor" stroke="none"/></svg>
-                    <span data-i18n="pill_res_480">Чаты · превью</span>
-                  </span>
-                </div>
               </span>
             </label>
-            <label className="opt" data-res="720p">
-              <input type="radio" name="resolution" defaultValue="720p" className="vh" />
-              <span className="opt__box sketchy">
-                <span className="res-kicker res-kicker--rec">
-                  <svg className="res-kicker__ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0l2.05 4.51L15 5.27l-3.5 3.64L12.4 14 8 11.6 3.6 14l.9-5.09L1 5.27l4.95-.76z"/></svg>
-                  <span data-i18n="badge_res_720">Оптимально</span>
+            <label className="seg seg--rec" data-res="720p">
+              <input type="radio" name="resolution" defaultValue="720p" className="vh" aria-describedby="resMore-720" />
+              <span className="seg__box sketchy">
+                <svg className="seg__ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0l2.05 4.51L15 5.27l-3.5 3.64L12.4 14 8 11.6 3.6 14l.9-5.09L1 5.27l4.95-.76z"/></svg>
+                <span className="seg__name" data-i18n="opt_res_720_n">720p</span>
+                <span className="seg__meta"><span data-i18n="badge_res_720">Оптимально</span> · ~20 МБ</span>
+                <span className="seg__more">
+                  <span className="seg__more-in">
+                    <span className="seg__more-txt" id="resMore-720" data-base="720" data-i18n="hint_res_720">Оптимально для TikTok, Reels и Shorts: на телефоне выглядит чётко, а рендер идёт в 2× быстрее.</span>
+                  </span>
                 </span>
-                <span className="opt__name" data-i18n="opt_res_720_n">720p</span>
-                <span className="opt__hint" data-i18n="opt_res_720_h">HD, хороший баланс</span>
-                <div className="res-pills">
-                  <span className="res-pill">
-                    <svg className="res-pill__ico" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 1.5h4l2 2v7a.5.5 0 0 1-.5.5h-5a.5.5 0 0 1-.5-.5v-8a.5.5 0 0 1 .5-.5z"/><path d="M7 1.5v2h2"/></svg>
-                    <span>~20 МБ</span>
-                  </span>
-                  <span className="res-pill">
-                    <svg className="res-pill__ico" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path d="M6.5 1L2 6.5h3l-.7 4.5L9 5H6l.5-4z"/></svg>
-                    <span>×2</span>
-                  </span>
-                  <span className="res-pill res-pill--accent">
-                    <svg className="res-pill__ico" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M1 6.5L6.5 1H10a1 1 0 0 1 1 1v3.5L5.5 11 1 6.5z"/><circle cx="7.7" cy="3.3" r=".7" fill="currentColor" stroke="none"/></svg>
-                    <span data-i18n="pill_res_720">TikTok · Reels</span>
-                  </span>
-                </div>
               </span>
             </label>
-            <label className="opt" data-res="1080p">
-              <input type="radio" name="resolution" defaultValue="1080p" className="vh" />
-              <span className="opt__box sketchy">
-                <span className="res-kicker res-kicker--pro">
-                  <svg className="res-kicker__ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M3 6l5-5 5 5-5 8z"/><path d="M3 6h10M5.5 6L8 1l2.5 5"/></svg>
-                  <span data-i18n="badge_res_1080">Исходник</span>
+            <label className="seg seg--pro" data-res="1080p">
+              <input type="radio" name="resolution" defaultValue="1080p" className="vh" aria-describedby="resMore-1080" />
+              <span className="seg__box sketchy">
+                <svg className="seg__ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M3 6l5-5 5 5-5 8z"/><path d="M3 6h10M5.5 6L8 1l2.5 5"/></svg>
+                <span className="seg__name" data-i18n="opt_res_1080_n">1080p</span>
+                <span className="seg__meta"><span data-i18n="badge_res_1080">Исходник</span> · ~55 МБ</span>
+                <span className="seg__more">
+                  <span className="seg__more-in">
+                    <span className="seg__more-txt" id="resMore-1080" data-base="1080" data-i18n="hint_res_1080">Исходное качество стрима без лишнего пережатия. Берите для YouTube, больших мониторов и чистого архива.</span>
+                  </span>
                 </span>
-                <span className="opt__name" data-i18n="opt_res_1080_n">1080p</span>
-                <span className="opt__hint" data-i18n="opt_res_1080_h">Full HD, исходное качество</span>
-                <div className="res-pills">
-                  <span className="res-pill">
-                    <svg className="res-pill__ico" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 1.5h4l2 2v7a.5.5 0 0 1-.5.5h-5a.5.5 0 0 1-.5-.5v-8a.5.5 0 0 1 .5-.5z"/><path d="M7 1.5v2h2"/></svg>
-                    <span>~55 МБ</span>
-                  </span>
-                  <span className="res-pill">
-                    <svg className="res-pill__ico" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path d="M6.5 1L2 6.5h3l-.7 4.5L9 5H6l.5-4z"/></svg>
-                    <span>100%</span>
-                  </span>
-                  <span className="res-pill res-pill--accent">
-                    <svg className="res-pill__ico" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M1 6.5L6.5 1H10a1 1 0 0 1 1 1v3.5L5.5 11 1 6.5z"/><circle cx="7.7" cy="3.3" r=".7" fill="currentColor" stroke="none"/></svg>
-                    <span data-i18n="pill_res_1080">YouTube · архив</span>
-                  </span>
-                </div>
               </span>
             </label>
           </div>
-          {/* Число и подпись ступени берутся из тех же ключей, что и
-               карточка выше (badge_res_*), поэтому выноска не может
-               разойтись с ней в формулировках. */}
-          <p className="resnote is-idle" id="resHint" data-tier="pro">
-            <svg className="resnote__ico resnote__ico--fast" viewBox="0 0 22 28" fill="currentColor" aria-hidden="true"><path d="M13 1L3 16h6l-2 11L19 11h-7z"/></svg>
-            <svg className="resnote__ico resnote__ico--rec" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0l2.05 4.51L15 5.27l-3.5 3.64L12.4 14 8 11.6 3.6 14l.9-5.09L1 5.27l4.95-.76z"/></svg>
-            <svg className="resnote__ico resnote__ico--pro" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M3 6l5-5 5 5-5 8z"/><path d="M3 6h10M5.5 6L8 1l2.5 5"/></svg>
-            <b className="resnote__n" id="resHintN">1080p</b>
-            <span className="resnote__k" id="resHintK" data-i18n="badge_res_1080">Исходник</span>
-            <span className="resnote__d" id="resHintD" data-i18n="hint_res_1080">Исходное качество стрима без пережатия. Берите для YouTube, больших мониторов и чистого архива.</span>
-          </p>
-
           {/* Точность нарезки — не рубильник "хорошо/плохо" (алгоритм один и
                всегда включён), а компромисс скорость↔точность второго прохода.
                Стоит сразу под качеством видео — тот же тип решения "сколько
-               времени тратим на обработку". */}
+               времени тратим на обработку". Пояснение остаётся в самом
+               сегменте: в отличие от разрешения, разницу «Обычная/Высокая»
+               без него не угадать. */}
           <div id="qualityGroup" className="hidden">
             <p className="gcard__label" id="qualityLabel" data-i18n="lbl_cut_quality">Точность нарезки</p>
-            <div className="opts" id="qualityOpts" role="radiogroup" aria-labelledby="qualityLabel">
-              <label className="opt">
-                <input type="radio" name="cutQuality" defaultValue="standard" className="vh" />
-                <span className="opt__box sketchy">
-                  <span className="opt__name" data-i18n="opt_qstd_n">Качество</span>
-                  <span className="opt__hint" data-i18n="opt_qstd_h">Один проход анализа чата — точности хватает почти всегда</span>
-                  <div className="res-pills">
-                    <span className="res-pill">
-                      <svg className="res-pill__ico" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path d="M6.5 1L2 6.5h3l-.7 4.5L9 5H6l.5-4z"/></svg>
-                      <span data-i18n="pill_qstd">Быстрее</span>
-                    </span>
-                  </div>
+            <div className="segs" id="qualityOpts" role="radiogroup" aria-labelledby="qualityLabel">
+              <label className="seg seg--fast seg--hinted">
+                <input type="radio" name="cutQuality" defaultValue="standard" className="vh" aria-describedby="qHint-std" />
+                <span className="seg__box sketchy">
+                  <svg className="seg__ico" viewBox="0 0 22 28" fill="currentColor" aria-hidden="true"><path d="M13 1L3 16h6l-2 11L19 11h-7z"/></svg>
+                  <span className="seg__name" data-i18n="opt_qstd_n">Обычная</span>
+                  <span className="seg__tag" data-i18n="pill_qstd">Быстрее</span>
+                  <span className="seg__meta" id="qHint-std" data-i18n="opt_qstd_h">Один проход анализа чата — точности хватает почти всегда</span>
                 </span>
               </label>
-              <label className="opt">
-                <input type="radio" name="cutQuality" defaultValue="deep" className="vh" />
-                <span className="opt__box sketchy">
-                  <span className="opt__name" data-i18n="opt_qdeep_n">Суперкачество</span>
-                  <span className="opt__hint" data-i18n="opt_qdeep_h">Плюс второй проход с шагом 5 секунд — точнее ловит пик реакции</span>
-                  <div className="res-pills">
-                    <span className="res-pill">
-                      <svg className="res-pill__ico" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><circle cx="6" cy="6" r="4.5"/><circle cx="6" cy="6" r="1.3" fill="currentColor" stroke="none"/></svg>
-                      <span data-i18n="pill_qdeep">+1 проход</span>
-                    </span>
-                  </div>
+              <label className="seg seg--pro seg--hinted">
+                <input type="radio" name="cutQuality" defaultValue="deep" className="vh" aria-describedby="qHint-deep" />
+                <span className="seg__box sketchy">
+                  <svg className="seg__ico" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><circle cx="6" cy="6" r="4.5"/><circle cx="6" cy="6" r="1.3" fill="currentColor" stroke="none"/></svg>
+                  <span className="seg__name" data-i18n="opt_qdeep_n">Высокая</span>
+                  <span className="seg__tag" data-i18n="pill_qdeep">+1 проход</span>
+                  <span className="seg__meta" id="qHint-deep" data-i18n="opt_qdeep_h">Плюс второй проход с шагом 5 секунд — точнее ловит пик реакции</span>
                 </span>
               </label>
             </div>

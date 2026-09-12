@@ -131,6 +131,10 @@ class FeedbackRequest(BaseModel):
     ratings: list[CandidateFeedback]
 
 
+# Те же формы ссылок, что понимает extract_vod_id (watch, youtu.be, shorts, live).
+YOUTUBE_URL_RE = re.compile(r"(youtube\.com/(watch\?|embed/|shorts/|live/)|youtu\.be/)")
+
+
 class TrainingJobRequest(BaseModel):
     urls: list[str]
     preview_count: int = Field(10, ge=8, le=15)
@@ -141,6 +145,7 @@ class TrainingJobRequest(BaseModel):
     refine: bool = True
     signal_mode: Literal["auto", "early", "mature"] = "auto"
     selection_mode: Literal["active12", "informative", "baseline"] = "informative"
+    platform: Literal["twitch", "youtube"] = "twitch"
 
 
 class TrainingLabelsRequest(BaseModel):
@@ -403,13 +408,15 @@ def _run_training_batch(req: TrainingJobRequest):
                         job_id=_training_job["id"],
                         signal_mode=req.signal_mode,
                         selection_mode=req.selection_mode,
+                        platform=req.platform,
                     )
                     _training_job["vods"].append(_training_public_vod(result))
                 except Exception as exc:
                     _training_job["vods"].append({
                         "run_id": None,
                         "vod_id": extract_vod_id(url),
-                        "title": f"Twitch VOD {extract_vod_id(url)}",
+                        "title": f"{'YouTube' if req.platform == 'youtube' else 'Twitch'} "
+                                 f"{extract_vod_id(url)}",
                         "status": "error",
                         "error": str(exc),
                         "clips": [],
@@ -759,11 +766,16 @@ def create_training_job(req: TrainingJobRequest):
         raise HTTPException(503, f"Не хватает инструментов: {', '.join(missing)}")
     urls = list(dict.fromkeys(url.strip() for url in req.urls if url.strip()))
     if not urls or len(urls) > 10:
-        raise HTTPException(400, "Добавьте от 1 до 10 Twitch VOD")
-    invalid = [url for url in urls if not re.search(r"videos/\d+", url)]
-    if invalid:
-        raise HTTPException(400, "Все строки должны быть Twitch VOD-ссылками вида "
-                                  "twitch.tv/videos/12345")
+        raise HTTPException(400, "Добавьте от 1 до 10 записей")
+    if req.platform == "youtube":
+        invalid = [url for url in urls if not YOUTUBE_URL_RE.search(url)]
+        if invalid:
+            raise HTTPException(400, "Все строки должны быть ссылками на видео YouTube")
+    else:
+        invalid = [url for url in urls if not re.search(r"videos/\d+", url)]
+        if invalid:
+            raise HTTPException(400, "Все строки должны быть Twitch VOD-ссылками вида "
+                                      "twitch.tv/videos/12345")
     if req.selection_mode == "active12":
         req.preview_count = 12
     if req.candidate_count < req.preview_count:
@@ -1229,6 +1241,13 @@ if __name__ == "__main__":
     print(f"Peakclip UI: http://localhost:{PORT}")
     reload_enabled = os.environ.get("PEAKCLIP_RELOAD", "true").lower() in ("1", "true", "yes")
     if reload_enabled:
-        uvicorn.run("app:app", host="0.0.0.0", port=PORT, reload=True, reload_dirs=[BASE_DIR, SRC_DIR])
+        uvicorn.run(
+            "app:app",
+            host="0.0.0.0",
+            port=PORT,
+            reload=True,
+            reload_dirs=[BASE_DIR, SRC_DIR],
+            reload_excludes=["cache/*", "output/*", "*.pyc", "__pycache__/*", "*.log"],
+        )
     else:
         uvicorn.run(app, host="0.0.0.0", port=PORT)
