@@ -828,12 +828,12 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                     base_name = f"{base_name}_{safe_title}"
                 output_file = os.path.join(output_dir, f"{base_name}.mp4")
 
-                # --- D1: subtitles and center title overlay for trimmed clip ---
+                # --- D1: subtitles for trimmed clip (title is shown via live preview overlay and burned on demand) ---
                 sub_path = os.path.join(output_dir, f"{base_name}.ass")
                 sub_count = 0
-                if (subtitles and segments) or title:
+                if subtitles and segments:
                     sub_count = subs.write_ass(segments, clip_start, clip_end, sub_path,
-                                               style_id=subtitle_style, title_text=title)
+                                               style_id=subtitle_style, title_text=None)
                     if sub_count:
                         print(f"Subtitles: {sub_count} lines -> {os.path.basename(sub_path)}")
 
@@ -874,7 +874,8 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                     try:
                         if subs.write_ass(segments, clip_start, clip_end, wide_tmp,
                                           style_id=subtitle_style,
-                                          canvas=(buf_geom.src_w, buf_geom.src_h)):
+                                          canvas=(buf_geom.src_w, buf_geom.src_h),
+                                          title_text=None):
                             wide_sub_path = wide_tmp
                     except Exception as e:
                         # Cosmetic step: falls back to the vertical-canvas .ass
@@ -883,71 +884,96 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                               f"burning the vertical-canvas subtitles as-is.")
                         wide_tmp = None
 
+                clean_output_file = os.path.splitext(output_file)[0] + ".clean.mp4"
+
                 def _run_horizontal():
                     progress.set_cut_step("режу и кодирую")
                     print(f"Trimming: start={clip_start:.2f}s end={clip_end:.2f}s "
                           f"duration={clip_end - clip_start:.2f}s "
                           f"({'re-encode' if re_encode else 'copy'})")
-                    burned = False
                     with timings.track("encode"):
-                        if want_burn_h:
-                            print("Trimming + burning subtitles into the clip (single pass)...")
-                            burned = _cut_and_burn_horizontal(
-                                buffer_file, output_file, clip_start, clip_end,
-                                wide_sub_path, output_dir, subtitle_style, resolution=resolution)
-                            if burned:
-                                print("  Subtitles burned in.")
-                            else:
-                                print("  Combined trim+burn failed; falling back to a plain trim.")
+                        subprocess.run(_build_trim_cmd(buffer_file, clean_output_file, clip_start,
+                                                       clip_end, re_encode, resolution=resolution), check=True)
+                        burned = False
+                        if want_burn_h and wide_sub_path and os.path.exists(wide_sub_path):
+                            print("Trimming + burning subtitles into the clip...")
+                            try:
+                                escaped_sub = wide_sub_path.replace("\\", "/").replace(":", "\\:")
+                                burn_cmd = [
+                                    FFMPEG, "-y",
+                                    "-i", clean_output_file,
+                                    "-vf", f"subtitles='{escaped_sub}'",
+                                    "-c:v", "libx264", "-preset", "ultrafast",
+                                    "-c:a", "copy",
+                                    "-movflags", "+faststart",
+                                    output_file
+                                ]
+                                res = subprocess.run(burn_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                if res.returncode == 0:
+                                    burned = True
+                                    print("  Subtitles burned in.")
+                            except Exception as e:
+                                print(f"  Subtitle burn failed ({e}); falling back to clean clip.")
                         if not burned:
-                            subprocess.run(_build_trim_cmd(buffer_file, output_file, clip_start,
-                                                            clip_end, re_encode, resolution=resolution), check=True)
+                            shutil.copy2(clean_output_file, output_file)
                     print(f"Clip successfully saved to {output_file}")
 
                 vertical_file, vertical_used, vertical_conf = "", "", 0.0
+                vert_out = vertical.vertical_path(output_file)
+                clean_v_file = os.path.splitext(vert_out)[0] + ".clean.mp4"
 
                 def _run_vertical():
                     nonlocal vertical_file, vertical_used, vertical_conf
                     progress.set_cut_step("собираю вертикаль")
                     print(f"Rendering vertical 9:16 version [{vertical_mode}]...")
-                    sub_filter, cleanup = None, []
-                    if want_burn_v:
-                        try:
-                            sub_filter, cleanup = _prepare_subtitle_burn(
-                                sub_path, output_dir, subtitle_style, "v")
-                        except OSError as e:
-                            print(f"  Could not stage subtitles for the vertical clip ({e}); "
-                                  f"rendering it without captions.")
                     try:
+                        # Render clean vertical clip from source buffer without baked subtitles
                         report = vertical.render_vertical_from_source(
-                            buffer_file, vertical.vertical_path(output_file),
+                            buffer_file, clean_v_file,
                             clip_start, clip_end, mode=vertical_mode,
-                            sub_filter=sub_filter, geometry=buf_geom, cwd=output_dir,
+                            sub_filter=None, geometry=buf_geom, cwd=output_dir,
                             resolution=resolution,
                         )
                         for note in report["fallback_from"]:
                             print(f"  declined -> {note}")
-                        # Записываем исход всегда, даже когда файла нет: «источник
-                        # уже вертикальный» — это успех без второго файла, и по
-                        # пустому vertical_file его не отличить от сбоя.
                         vertical_used = report["mode_used"] or ""
-                        if report["out_path"]:
-                            vertical_file = os.path.basename(report["out_path"])
+                        if report["out_path"] and os.path.isfile(clean_v_file):
+                            vertical_file = os.path.basename(vert_out)
                             vertical_conf = report["confidence"]
-                            subs_note = " + subtitles" if report["subs_burned"] else ""
-                            face_note = " + faces" if report.get("faces_used") else ""
-                            print(f"  Vertical [{vertical_used}]{subs_note}{face_note} -> "
-                                  f"{vertical_file} ({report['analysis_seconds']}s)")
-                            if want_burn_v and not report["subs_burned"]:
-                                print("  Subtitle burn-in failed; vertical clip kept without captions.")
+                            burned = False
+                            if want_burn_v and sub_path and os.path.exists(sub_path):
+                                sub_filter, cleanup = _prepare_subtitle_burn(
+                                    sub_path, output_dir, subtitle_style, "v")
+                                try:
+                                    burn_cmd = [
+                                        FFMPEG, "-y",
+                                        "-i", clean_v_file,
+                                        "-vf", sub_filter,
+                                        "-c:v", "libx264", "-preset", "ultrafast",
+                                        "-c:a", "copy",
+                                        "-movflags", "+faststart",
+                                        vert_out
+                                    ]
+                                    res = subprocess.run(burn_cmd, cwd=output_dir,
+                                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                    if res.returncode == 0:
+                                        burned = True
+                                        print(f"  Vertical [{vertical_used}] + subtitles -> {vertical_file} ({report['analysis_seconds']}s)")
+                                finally:
+                                    _cleanup_burn_assets(cleanup)
+                            if not burned:
+                                shutil.copy2(clean_v_file, vert_out)
+                                print(f"  Vertical [{vertical_used}] -> {vertical_file} ({report['analysis_seconds']}s)")
                         elif vertical_used == vertical.NATIVE_MODE:
+                            if os.path.isfile(clean_output_file):
+                                shutil.copy2(clean_output_file, clean_v_file)
+                            shutil.copy2(output_file, vert_out)
+                            vertical_file = os.path.basename(vert_out)
                             print("  Source is already vertical; the clip itself is the 9:16 version.")
                         else:
                             print("  No vertical version produced; horizontal clip is unaffected.")
                     except RuntimeError as e:
                         print(f"  Vertical rendering failed: {e}")
-                    finally:
-                        _cleanup_burn_assets(cleanup)
 
                 # Deliberately two independent commands, both reading the buffer
                 # directly (never one derived from the other's output): burning

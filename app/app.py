@@ -1306,22 +1306,49 @@ def rerender_clip_title(payload: RerenderTitleRequest):
         if os.path.abspath(v_file).startswith(output_dir_abs) and os.path.isfile(v_file):
             targets.append(v_file)
 
-    escaped_ass = ass_path.replace("\\", "/").replace(":", "\\:")
-    for tf in targets:
-        orig_backup = tf + ".orig.mp4"
-        if not os.path.exists(orig_backup):
-            try:
-                shutil.copy2(tf, orig_backup)
-            except Exception as e:
-                print(f"Could not create backup of {tf}: {e}")
-                orig_backup = tf
+    # Prepare title-only ASS file for fallback when clean master is not available
+    # (prevents duplicate speech subtitles on legacy clips)
+    title_only_ass = os.path.join(folder, f"_title_only_{clean_base}.ass")
+    try:
+        subs.write_ass(segments=[], clip_start=0, clip_end=2.5, ass_path=title_only_ass,
+                       style_id=payload.subtitle_style, title_text=new_title)
+    except Exception as e:
+        print(f"Error writing title-only ASS: {e}")
+        title_only_ass = None
 
-        src_video = orig_backup if os.path.exists(orig_backup) else tf
+    for tf in targets:
+        clean_master = os.path.splitext(tf)[0] + ".clean.mp4"
+        if not os.path.isfile(clean_master):
+            alt_clean = tf.replace(".mp4", ".clean.mp4")
+            if os.path.isfile(alt_clean):
+                clean_master = alt_clean
+
+        is_clean = os.path.isfile(clean_master)
+        if is_clean:
+            # Clean master without burned subtitles/titles is available:
+            # Burn full subtitles + title in 1 clean pass directly from pristine source
+            src_video = clean_master
+            burn_ass_file = ass_path
+        else:
+            # Legacy clip without clean master:
+            # Create a backup of the pre-title state if not already present
+            orig_backup = tf + ".orig.mp4"
+            if not os.path.exists(orig_backup):
+                try:
+                    shutil.copy2(tf, orig_backup)
+                except Exception as e:
+                    print(f"Could not create backup of {tf}: {e}")
+                    orig_backup = tf
+            src_video = orig_backup if os.path.exists(orig_backup) else tf
+            # Burn ONLY the title overlay so speech subtitles are NOT duplicated
+            burn_ass_file = title_only_ass if (title_only_ass and os.path.exists(title_only_ass)) else ass_path
+
+        escaped_burn_ass = burn_ass_file.replace("\\", "/").replace(":", "\\:")
         temp_out = os.path.join(folder, f"_tmp_burn_{os.path.basename(tf)}")
         cmd = [
             FFMPEG, "-y",
             "-i", src_video,
-            "-vf", f"subtitles='{escaped_ass}'",
+            "-vf", f"subtitles='{escaped_burn_ass}'",
             "-c:v", "libx264",
             "-preset", "ultrafast",
             "-c:a", "copy",
@@ -1331,7 +1358,7 @@ def rerender_clip_title(payload: RerenderTitleRequest):
         try:
             subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
             os.replace(temp_out, tf)
-            print(f"Re-burned title into {os.path.basename(tf)}")
+            print(f"Re-burned title into {os.path.basename(tf)} (from {'clean master' if is_clean else 'orig backup'})")
         except Exception as e:
             if os.path.exists(temp_out):
                 try:
@@ -1340,6 +1367,12 @@ def rerender_clip_title(payload: RerenderTitleRequest):
                     pass
             print(f"FFmpeg burn failed for {tf}: {e}")
             raise HTTPException(500, f"Ошибка перерендера видео: {e}")
+
+    if title_only_ass and os.path.exists(title_only_ass):
+        try:
+            os.remove(title_only_ass)
+        except OSError:
+            pass
 
     # Update clips.csv if exists
     csv_path = os.path.join(folder, "clips.csv")

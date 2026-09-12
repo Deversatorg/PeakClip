@@ -99,6 +99,21 @@ def test_rerender_clip_title_api():
             # Uppercase title in ASS dialogue
             assert "НОВОЕ" in ass_content
 
+        # 5. Clean master test: when .clean.mp4 exists, burns directly from clean master
+        clean_clip_name = "clip_clean.mp4"
+        clean_clip_path = os.path.join(test_dir, clean_clip_name)
+        clean_master_path = os.path.join(test_dir, "clip_clean.clean.mp4")
+        shutil.copy2(clip_path, clean_clip_path)
+        shutil.copy2(clip_path, clean_master_path)
+
+        res_clean = client.post("/api/clips/rerender-title", json={
+            "clip_url": f"/files/{test_folder_name}/{clean_clip_name}",
+            "new_title": "Чистый рендер без дублей",
+            "subtitle_style": "tiktok_classic"
+        })
+        assert res_clean.status_code == 200, f"Expected 200, got {res_clean.status_code}"
+        assert not os.path.isfile(clean_clip_path + ".orig.mp4"), "When .clean.mp4 is available, .orig.mp4 should not be created"
+
         print("All API rerender tests PASSED successfully!")
     finally:
         if os.path.exists(test_dir):
