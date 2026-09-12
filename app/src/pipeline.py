@@ -50,7 +50,7 @@ def unique_candidates(*groups):
 
 
 def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensation=15,
-                 max_duration=45, re_encode=True, use_asr=True, asr_model="small",
+                 max_duration=45, re_encode=True, use_asr=True, asr_model="large-v3-turbo",
                  language=None, subtitles=True, burn_subs=False, auto_title=True,
                  stride=None, use_cache=True, workers=5, ignore_end=0,
                  refine=True, fine_stride=5, vertical_mode="off",
@@ -58,7 +58,7 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                  comparison_mode=False, refinement_count=15, job_id=None,
                  ollama_url=None, ollama_model=DEFAULT_MODEL,
                  embedding_model=DEFAULT_EMBEDDING_MODEL,
-                 signal_mode="auto", audio_filter="clean+denoise", resolution="1080p",
+                 signal_mode="auto", audio_filter="clean", resolution="1080p",
                  platform="twitch", mode="highlights", seq_start=0,
                  dynamic_duration=False, on_clip=None):
     """Run one local VOD job with optional heuristic/Ollama reranking."""

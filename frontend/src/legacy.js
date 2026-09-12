@@ -1,4 +1,8 @@
 let clipClickHandlers = null; // обработчики клика по карточкам клипов, см. конец initLegacy
+let clipInputHandlers = null;
+let clipKeydownHandlers = null;
+let clipTimeupdateHandler = null;
+let clipPauseHandler = null;
 let devModeHandler = null;    // слушатель peakclip:devmode из шапки, см. setDevMode
 
 export function initLegacy() {
@@ -1365,6 +1369,7 @@ async function startJob() {
     vertical: radioValue('vertical') || 'off',
     subtitle_style: radioValue('subtitleStyle') || 'tiktok_classic',
     resolution: radioValue('resolution') || '1080p',
+    asr_model: DEV_MODE ? (radioValue('asrModel') || 'large-v3-turbo') : 'large-v3-turbo',
     platform: radioValue('platform'),
     mode: radioValue('mode'),
     seq_start: +$('seqStart').value,
@@ -1724,17 +1729,46 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i)) {
             <div class="clip__rating-status" aria-live="polite"></div>
           </div>` : '';
 
+  const titleVal = c.title || c.clip || '';
+  const titleDisplay = titleVal.toUpperCase();
+
   return `<article class="clip${hero ? ' clip--hero' : ''}">
       <span class="clip__rank" aria-label="${t(tr, 'js_rank', 'Место')} ${i + 1}">${i + 1}</span>
       <div class="clip__body">
-        <video class="clip__player clip__player--${isVertical ? 'v' : 'h'}"
-               controls playsinline preload="${preload}" src="${main}"></video>
+        <div class="clip__preview-box clip__preview-box--${isVertical ? 'v' : 'h'}" data-clip-id="${esc(domKey)}">
+          <video class="clip__player clip__player--${isVertical ? 'v' : 'h'}"
+                 controls playsinline preload="${preload}" src="${main}"></video>
+          <div class="clip__title-overlay" aria-hidden="true">
+            <span class="clip__title-overlay-text">${esc(titleDisplay)}</span>
+          </div>
+        </div>
         <div class="clip__info">
           ${crown}
-          <h3 class="clip__title">${esc(c.title || c.clip)}</h3>
+          <div class="clip__title-box">
+            <label class="clip__title-label" for="cliptitle-${domKey}">
+              ${t(tr, 'js_edit_title', 'Редактировать название')}
+            </label>
+            <div class="clip__title-row">
+              <input type="text" id="cliptitle-${domKey}" class="clip__title-input"
+                     value="${esc(titleVal)}"
+                     placeholder="${t(tr, 'js_edit_title_ph', 'Название клипа...')}"
+                     data-clip-id="${esc(domKey)}"
+                     data-url="${wide}"
+                     data-vurl="${vert}"
+                     data-sub="${c.subtitle_url ? encodeURI(c.subtitle_url) : ''}"
+                     data-style="${esc(c.subtitle_style || '')}"
+                     aria-label="${t(tr, 'js_edit_title', 'Редактировать название')}">
+              <button type="button" class="btn btn--rerender"
+                      data-clip-id="${esc(domKey)}"
+                      title="${t(tr, 'js_burn_btn', 'Вшить в MP4')}">
+                ${t(tr, 'js_burn_btn', 'Вшить в MP4')}
+              </button>
+            </div>
+            <div class="clip__title-status" aria-live="polite"></div>
+          </div>
           <div class="clip__facts">${facts.join('')}</div>
           <div class="clip__cta">
-            <a class="btn btn--sm" href="${vert || wide}" download>
+            <a class="btn btn--sm" href="${vert || wide}" download="${esc(titleVal || 'clip')}">
               ${t(tr, 'js_dl_169', 'Скачать')}</a>
           </div>${details}
           <div class="clip__files">${t(tr, 'js_files', 'файлы')}: ${files.join('')}</div>
@@ -1853,12 +1887,177 @@ async function saveClipRating(e) {
   }
 }
 
+function handleTitleInput(e) {
+  const input = e.target.closest('.clip__title-input');
+  if (!input) return;
+  const card = input.closest('.clip');
+  if (!card) return;
+  const overlayText = card.querySelector('.clip__title-overlay-text');
+  const overlay = card.querySelector('.clip__title-overlay');
+  const val = input.value.trim();
+  if (overlayText) {
+    overlayText.textContent = val ? val.toUpperCase() : '';
+  }
+  if (overlay) {
+    overlay.classList.remove('is-hidden');
+  }
+  const ctaBtn = card.querySelector('.clip__cta a');
+  if (ctaBtn) {
+    ctaBtn.download = val || 'clip';
+  }
+}
+
+function handleTitleKeydown(e) {
+  if (e.key === 'Enter' && e.target && e.target.matches('.clip__title-input')) {
+    e.preventDefault();
+    const card = e.target.closest('.clip');
+    if (card) {
+      const btn = card.querySelector('.btn--rerender');
+      if (btn && !btn.disabled) btn.click();
+    }
+  }
+}
+
+function handlePlayerTimeUpdate(e) {
+  if (!e.target || !e.target.matches || !e.target.matches('.clip__player')) return;
+  const box = e.target.closest('.clip__preview-box');
+  if (!box) return;
+  const overlay = box.querySelector('.clip__title-overlay');
+  if (!overlay) return;
+  if (e.target.currentTime > 2.5 && !e.target.paused) {
+    overlay.classList.add('is-hidden');
+  } else {
+    overlay.classList.remove('is-hidden');
+  }
+}
+
+function handlePlayerPause(e) {
+  if (!e.target || !e.target.matches || !e.target.matches('.clip__player')) return;
+  const box = e.target.closest('.clip__preview-box');
+  if (!box) return;
+  const overlay = box.querySelector('.clip__title-overlay');
+  if (overlay) {
+    overlay.classList.remove('is-hidden');
+  }
+}
+
+async function handleRerenderTitle(e) {
+  const btn = e.target.closest('.btn--rerender');
+  if (!btn) return;
+  const card = btn.closest('.clip');
+  if (!card) return;
+  const input = card.querySelector('.clip__title-input');
+  if (!input) return;
+  const statusEl = card.querySelector('.clip__title-status');
+  const newTitle = input.value.trim();
+
+  const lang = localStorage.getItem('ui_lang') || 'ru';
+  const tr = Object.assign({}, translations['ru'], translations['en'], translations[lang] || {});
+
+  if (!newTitle) {
+    if (statusEl) {
+      statusEl.textContent = tr['js_burn_err'] ? tr['js_burn_err'] + ': название пустое' : 'Название не может быть пустым';
+      statusEl.className = 'clip__title-status is-error';
+    }
+    return;
+  }
+
+  const payload = {
+    clip_url: decodeURI(input.dataset.url || ''),
+    vertical_url: input.dataset.vurl ? decodeURI(input.dataset.vurl) : null,
+    subtitle_url: input.dataset.sub ? decodeURI(input.dataset.sub) : null,
+    new_title: newTitle,
+    subtitle_style: input.dataset.style || 'tiktok_classic'
+  };
+
+  btn.disabled = true;
+  const origBtnText = btn.textContent;
+  btn.textContent = t(tr, 'js_burning', 'Вшиваю…');
+  if (statusEl) {
+    statusEl.textContent = t(tr, 'js_burning', 'Вшиваю…');
+    statusEl.className = 'clip__title-status';
+  }
+
+  try {
+    const res = await fetch('/api/clips/rerender-title', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.detail || `HTTP ${res.status}`);
+    }
+
+    // Update dataset URLs on input
+    input.dataset.url = data.url;
+    if (data.vertical_url) input.dataset.vurl = data.vertical_url;
+
+    // Reload player with cache-busted src
+    const player = card.querySelector('.clip__player');
+    if (player) {
+      const curTime = player.currentTime || 0;
+      const isPaused = player.paused;
+      const targetSrc = (data.vertical_url || data.url) + '#t=' + Math.max(0.1, curTime);
+      player.src = targetSrc;
+      player.load();
+      if (!isPaused) {
+        player.play().catch(() => {});
+      }
+    }
+
+    // Update download buttons/links
+    const ctaBtn = card.querySelector('.clip__cta a');
+    if (ctaBtn) {
+      ctaBtn.href = data.vertical_url || data.url;
+      ctaBtn.download = newTitle;
+    }
+    const filesLinks = card.querySelectorAll('.clip__files a');
+    filesLinks.forEach(a => {
+      if (a.textContent.includes('9:16') && data.vertical_url) {
+        a.href = data.vertical_url;
+      } else if (a.textContent.includes('16:9') && data.url) {
+        a.href = data.url;
+      }
+    });
+
+    if (statusEl) {
+      statusEl.textContent = t(tr, 'js_burned_ok', '✓ Вшито в видео');
+      statusEl.className = 'clip__title-status is-success';
+    }
+  } catch (err) {
+    if (statusEl) {
+      statusEl.textContent = `${t(tr, 'js_burn_err', 'Ошибка вшивания')}: ${err.message}`;
+      statusEl.className = 'clip__title-status is-error';
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origBtnText;
+  }
+}
+
 // initLegacy запускается при каждом заходе на главную, а document живёт
 // дольше: без снятия старых обработчиков «детали» переключались бы дважды
 // (то есть не открывались), а оценка уходила бы на сервер повторно.
 if (clipClickHandlers) clipClickHandlers.forEach(h => document.removeEventListener('click', h));
-clipClickHandlers = [toggleClipDetails, saveClipRating];
+clipClickHandlers = [toggleClipDetails, saveClipRating, handleRerenderTitle];
 clipClickHandlers.forEach(h => document.addEventListener('click', h));
+
+if (clipInputHandlers) clipInputHandlers.forEach(h => document.removeEventListener('input', h));
+clipInputHandlers = [handleTitleInput];
+clipInputHandlers.forEach(h => document.addEventListener('input', h));
+
+if (clipKeydownHandlers) clipKeydownHandlers.forEach(h => document.removeEventListener('keydown', h));
+clipKeydownHandlers = [handleTitleKeydown];
+clipKeydownHandlers.forEach(h => document.addEventListener('keydown', h));
+
+if (clipTimeupdateHandler) document.removeEventListener('timeupdate', clipTimeupdateHandler, true);
+clipTimeupdateHandler = handlePlayerTimeUpdate;
+document.addEventListener('timeupdate', clipTimeupdateHandler, true);
+
+if (clipPauseHandler) document.removeEventListener('pause', clipPauseHandler, true);
+clipPauseHandler = handlePlayerPause;
+document.addEventListener('pause', clipPauseHandler, true);
 function renderPlot(url) {
   if (!url) return;
   show('plot-section');

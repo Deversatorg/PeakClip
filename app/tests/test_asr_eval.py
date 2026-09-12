@@ -91,13 +91,13 @@ check("raw applies no filter", speech.build_audio_filter("raw"), None)
 check("unset preset also means raw", speech.build_audio_filter(None), None)
 
 clean = speech.build_audio_filter("clean")
-check_true("clean cuts sub-speech rumble", "highpass=f=80" in clean, f"(got {clean!r})")
+check_true("clean cuts sub-speech rumble", "highpass=f=120" in clean, f"(got {clean!r})")
 check_true("clean evens out loudness", "dynaudnorm" in clean, f"(got {clean!r})")
 check_true("clean does NOT denoise — that lever is separate and unvalidated",
            "afftdn" not in clean, f"(got {clean!r})")
 
 full = speech.build_audio_filter("clean+denoise")
-check_true("clean+denoise keeps the clean chain", "highpass=f=80" in full and "dynaudnorm" in full)
+check_true("clean+denoise keeps the clean chain", "highpass=f=120" in full and "dynaudnorm" in full)
 check_true("clean+denoise adds denoising", "afftdn" in full, f"(got {full!r})")
 
 # Order matters: strip the obviously-non-speech band and denoise BEFORE

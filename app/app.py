@@ -6,11 +6,15 @@ silently corrupting output, the same failure mode the CLI's run-lock guards
 against.
 """
 import contextlib
+import csv
 import io
 import os
 import re
+import shutil
+import subprocess
 import sys
 import threading
+import time
 import uuid
 from typing import Literal
 
@@ -30,7 +34,8 @@ import asd
 import framing
 import progress
 import speech
-from config import CACHE_DIR, OUTPUT_DIR, missing_tools
+import subtitles as subs
+from config import CACHE_DIR, OUTPUT_DIR, missing_tools, FFMPEG
 from graded_evaluation import build_review_report, build_validation_summary
 from lore import LoreService
 from ml_inference import LocalCandidateRanker, read_registry, registry_path
@@ -107,7 +112,8 @@ class JobRequest(BaseModel):
     vertical: Literal["off", "blur", "crop", "static", "smart", "speakers", "asd", "auto"] = "off"
     resolution: Literal["1080p", "720p", "480p"] = "1080p"
     subtitle_style: Literal["tiktok_classic", "minimal_pop", "neon_drop"] = "tiktok_classic"
-    audio_filter: Literal["raw", "clean", "clean+denoise"] = "clean+denoise"
+    audio_filter: Literal["raw", "clean", "clean+denoise"] = "clean"
+    asr_model: Literal["large-v3-turbo", "medium", "small", "base"] = "large-v3-turbo"
     language: str | None = Field("ru", description="ASR language override")
     platform: Literal["twitch", "youtube"] = Field("twitch", description="Source platform")
     mode: Literal["highlights", "sequential"] = Field("highlights", description="Slicing mode")
@@ -129,6 +135,14 @@ class CandidateFeedback(BaseModel):
 class FeedbackRequest(BaseModel):
     overall_choice: Literal["A", "B", "tie"]
     ratings: list[CandidateFeedback]
+
+
+class RerenderTitleRequest(BaseModel):
+    clip_url: str
+    vertical_url: str | None = None
+    subtitle_url: str | None = None
+    new_title: str
+    subtitle_style: Literal["tiktok_classic", "minimal_pop", "neon_drop"] = "tiktok_classic"
 
 
 # Те же формы ссылок, что понимает extract_vod_id (watch, youtu.be, shorts, live).
@@ -323,6 +337,7 @@ def _run_job(req: JobRequest):
                 subtitle_style=req.subtitle_style,
                 signal_mode=req.signal_mode,
                 audio_filter=req.audio_filter,
+                asr_model=req.asr_model,
                 language=req.language or None,
                 resolution=req.resolution,
                 platform=req.platform,
@@ -1199,6 +1214,168 @@ def lore_status():
 @app.post("/api/lore/refresh")
 def lore_refresh():
     return LoreService(store=_store).refresh(force=True)
+
+
+@app.post("/api/clips/rerender-title")
+def rerender_clip_title(payload: RerenderTitleRequest):
+    """Re-burn clip title into MP4 using FFmpeg and update subtitle ASS file."""
+    new_title = payload.new_title.strip()
+    if not new_title:
+        raise HTTPException(400, "Название не может быть пустым")
+
+    from urllib.parse import unquote
+    raw_path = unquote(payload.clip_url.split("?")[0])
+    if raw_path.startswith("/files/"):
+        rel_sub = raw_path[len("/files/"):]
+    elif "files/" in raw_path:
+        rel_sub = raw_path.split("files/", 1)[1]
+    else:
+        rel_sub = raw_path.lstrip("/")
+
+    target_file = os.path.normpath(os.path.join(OUTPUT_DIR, *rel_sub.split("/")))
+    output_dir_abs = os.path.abspath(OUTPUT_DIR)
+    if not os.path.abspath(target_file).startswith(output_dir_abs) or not os.path.isfile(target_file):
+        raise HTTPException(404, f"Файл клипа не найден: {os.path.basename(target_file)}")
+
+    folder = os.path.dirname(target_file)
+    base_name = os.path.splitext(os.path.basename(target_file))[0]
+    clean_base = base_name[:-9] if base_name.endswith("_vertical") else base_name
+
+    # Find matching .ass file
+    ass_path = os.path.join(folder, f"{clean_base}.ass")
+    if not os.path.exists(ass_path) and payload.subtitle_url:
+        sub_raw = unquote(payload.subtitle_url.split("?")[0])
+        sub_rel = sub_raw[len("/files/"):] if sub_raw.startswith("/files/") else sub_raw.lstrip("/")
+        cand_ass = os.path.normpath(os.path.join(OUTPUT_DIR, *sub_rel.split("/")))
+        if os.path.exists(cand_ass):
+            ass_path = cand_ass
+
+    # Update or create .ass file with formatted title
+    formatted_title = subs.format_title_for_overlay(new_title)
+    if os.path.exists(ass_path):
+        try:
+            with open(ass_path, "r", encoding="utf-8-sig") as f:
+                content = f.read()
+
+            # Ensure TitleOverlay style is present
+            if "TitleOverlay" not in content and "[V4+ Styles]" in content:
+                style_key = payload.subtitle_style or "tiktok_classic"
+                style = subs.STYLES.get(style_key, subs.STYLES[subs.DEFAULT_STYLE_ID])
+                _font_path, family = subs.resolve_font(style)
+                title_font_size = round(style["Fontsize"] * 1.08)
+                if style_key == "neon_drop":
+                    t_primary, t_outline, t_shadow, t_back = subs.ACID, 4, 4, "&H403EFFD8"
+                elif style_key == "minimal_pop":
+                    t_primary, t_outline, t_shadow, t_back = subs.WHITE, (style["Outline"] + 2), 0, "&H80000000"
+                else:
+                    t_primary, t_outline, t_shadow, t_back = subs.YELLOW, 8, 3, "&H90000000"
+
+                title_style_line = (f"Style: TitleOverlay,{family},{title_font_size},"
+                                    f"{t_primary},&H000000FF,{subs.BLACK},"
+                                    f"{t_back},1,0,0,0,100,100,0,0,1,"
+                                    f"{t_outline},{t_shadow},5,60,60,0,1")
+                content = content.replace("[V4+ Styles]\nFormat:", f"[V4+ Styles]\nFormat:\n{title_style_line}")
+
+            # Replace or insert TitleOverlay event
+            title_event_line = f"Dialogue: 2,0:00:00.00,0:00:02.50,TitleOverlay,,0,0,0,,{{\\fad(150,300)}}{formatted_title}"
+            if re.search(r'Dialogue:\s*\d+,[^,]+,[^,]+,TitleOverlay,.*', content):
+                content = re.sub(r'Dialogue:\s*\d+,[^,]+,[^,]+,TitleOverlay,.*', lambda _: title_event_line, content)
+            else:
+                if "[Events]" in content:
+                    content = re.sub(r'(Format:\s*Layer,.*?\n)', lambda m: m.group(1) + title_event_line + '\n', content, count=1)
+                else:
+                    content += f"\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n{title_event_line}\n"
+
+            with open(ass_path, "w", encoding="utf-8-sig") as f:
+                f.write(content)
+        except Exception as e:
+            print(f"Error updating ASS subtitles: {e}")
+    else:
+        try:
+            subs.write_ass(segments=[], clip_start=0, clip_end=5.0, ass_path=ass_path,
+                           style_id=payload.subtitle_style, title_text=new_title)
+        except Exception as e:
+            print(f"Error writing new ASS: {e}")
+
+    # Files to re-burn
+    targets = [target_file]
+    if payload.vertical_url:
+        v_raw = unquote(payload.vertical_url.split("?")[0])
+        v_rel = v_raw[len("/files/"):] if v_raw.startswith("/files/") else v_raw.lstrip("/")
+        v_file = os.path.normpath(os.path.join(OUTPUT_DIR, *v_rel.split("/")))
+        if os.path.abspath(v_file).startswith(output_dir_abs) and os.path.isfile(v_file):
+            targets.append(v_file)
+
+    escaped_ass = ass_path.replace("\\", "/").replace(":", "\\:")
+    for tf in targets:
+        orig_backup = tf + ".orig.mp4"
+        if not os.path.exists(orig_backup):
+            try:
+                shutil.copy2(tf, orig_backup)
+            except Exception as e:
+                print(f"Could not create backup of {tf}: {e}")
+                orig_backup = tf
+
+        src_video = orig_backup if os.path.exists(orig_backup) else tf
+        temp_out = os.path.join(folder, f"_tmp_burn_{os.path.basename(tf)}")
+        cmd = [
+            FFMPEG, "-y",
+            "-i", src_video,
+            "-vf", f"subtitles='{escaped_ass}'",
+            "-c:v", "libx264",
+            "-preset", "ultrafast",
+            "-c:a", "copy",
+            "-movflags", "+faststart",
+            temp_out
+        ]
+        try:
+            subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+            os.replace(temp_out, tf)
+            print(f"Re-burned title into {os.path.basename(tf)}")
+        except Exception as e:
+            if os.path.exists(temp_out):
+                try:
+                    os.remove(temp_out)
+                except OSError:
+                    pass
+            print(f"FFmpeg burn failed for {tf}: {e}")
+            raise HTTPException(500, f"Ошибка перерендера видео: {e}")
+
+    # Update clips.csv if exists
+    csv_path = os.path.join(folder, "clips.csv")
+    if os.path.isfile(csv_path):
+        try:
+            with open(csv_path, "r", encoding="utf-8-sig", newline="") as f:
+                reader = csv.DictReader(f)
+                rows = list(reader)
+                fields = reader.fieldnames
+            if fields and "title" in fields:
+                target_base = os.path.basename(target_file)
+                for r in rows:
+                    if r.get("clip") == target_base or (r.get("vertical_file") and r.get("vertical_file") == target_base):
+                        r["title"] = new_title
+                with open(csv_path, "w", encoding="utf-8-sig", newline="") as f:
+                    writer = csv.DictWriter(f, fieldnames=fields)
+                    writer.writeheader()
+                    writer.writerows(rows)
+        except Exception as e:
+            print(f"Warning: could not update clips.csv: {e}")
+
+    # Update in-memory job clips if present
+    target_base = os.path.basename(target_file)
+    for c in _job.get("clips", []):
+        if c.get("clip") == target_base or c.get("vertical_file") == target_base:
+            c["title"] = new_title
+
+    ts = int(time.time())
+    updated_url = f"{payload.clip_url.split('?')[0]}?t={ts}"
+    updated_vurl = f"{payload.vertical_url.split('?')[0]}?t={ts}" if payload.vertical_url else None
+    return {
+        "ok": True,
+        "title": new_title,
+        "url": updated_url,
+        "vertical_url": updated_vurl
+    }
 
 
 # Браузеру нельзя разрешать самому решать, свежа ли копия страницы: без

@@ -568,10 +568,10 @@ PREFETCH_NEXT_BUFFER = True
 
 
 def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=True,
-                 use_asr=True, asr_model="small", language=None,
+                 use_asr=True, asr_model="large-v3-turbo", language=None,
                  subtitles=True, burn_subs=False, auto_title=True,
                  vertical_mode="off", subtitle_style=None,
-                 audio_filter="clean+denoise", resolution="1080p",
+                 audio_filter="clean", resolution="1080p",
                  dynamic_duration=False, neutral_filenames=False, on_clip=None):
     # Validate every explicit window before downloads or partial output. Copy
     # mode seeks to keyframes and cannot honour the final-window contract.

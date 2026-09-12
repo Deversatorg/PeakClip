@@ -40,10 +40,11 @@ _PURE_LAUGHTER = re.compile(
 
 
 def _clean_chat_messages(chat_messages):
-    """Filter out pure emote noise, keep meaningful reaction text for the prompt."""
+    """Filter out pure emote noise, deduplicate and prioritize meaningful reactions by frequency."""
     if not chat_messages:
         return []
-    meaningful = []
+    counts = {}
+    order = []
     for msg in chat_messages:
         txt = msg.get("text", "") if isinstance(msg, dict) else getattr(msg, "text", "")
         txt = txt.strip()
@@ -53,8 +54,15 @@ def _clean_chat_messages(chat_messages):
         if re.match(r'^[1!?.)(]+$', txt) or _PURE_LAUGHTER.match(txt):
             continue
         if len(txt) >= 4:
-            meaningful.append(txt)
-    return meaningful
+            lower = txt.lower()
+            if lower not in counts:
+                counts[lower] = 1
+                order.append((lower, txt))
+            else:
+                counts[lower] += 1
+    # Sort unique messages by frequency descending
+    sorted_unique = sorted(order, key=lambda item: counts[item[0]], reverse=True)
+    return [txt for _, txt in sorted_unique]
 
 
 def _get_punchline_phrase(segments, punchline_time):
@@ -166,16 +174,19 @@ def _is_too_similar(candidate, used_titles):
 _BANNED_WORDS = ("ржомба", "ржака", "смеяка")
 
 
+_SUBORDINATE_STARTS = (
+    "потому что", "так как", "из-за того что", "когда", "если", "хотя", "чтобы", "поскольку"
+)
+
+
 def _title_problems(title):
     """Mechanical defects in a candidate title. Returns (hard, soft) lists
     of human-readable problem descriptions.
 
     `hard` problems mean the title is broken and must not ship: foreign-
     script contamination, a stutter-loop, or something that isn't a phrase
-    at all (empty, one word). `soft` problems are logged but don't block —
-    a slightly long title or a lazy clickbait word is a taste miss, not
-    broken output, and a candidate with only soft problems still beats no
-    title at all.
+    at all (empty, one word), starts with subordinate conjunction, or ends with ellipsis.
+    `soft` problems are logged but don't block.
     """
     if not title:
         return ["пусто"], []
@@ -198,22 +209,32 @@ def _title_problems(title):
     hit = [w for w in _BANNED_WORDS if re.search(rf'\b{re.escape(w)}\w*\b', title.lower())]
     if hit:
         soft.append(f"штамп вместо детали: {', '.join(hit)}")
+
+    # Incomplete sentence detection: reject subordinate starters and broken trailing ellipses
+    t_lower = title.lower()
+    for bs in _SUBORDINATE_STARTS:
+        if t_lower.startswith(bs + " ") or t_lower == bs:
+            hard.append(f"обрывок придаточного: начинается с '{bs}'")
+            break
+    if title.endswith("...") or title.endswith("…"):
+        hard.append("обрыв фразы с многоточием")
+
     return hard, soft
 
 
-_PROMPT_ECHO = re.compile(r'^\s*название\s*[:\-–—]?\s*', re.IGNORECASE)
+_PROMPT_ECHO = re.compile(
+    r'^\s*(?:название(?:\s+клипа)?|заголовок)\s*[:\-–—]?\s*', re.IGNORECASE)
+_SURROUNDING_QUOTES = re.compile(r'^[«"\'“](.*)[»"\'”]$')
 
 
 def _strip_prompt_echo(text):
-    """Strip a leaked echo of the prompt's own trailing cue.
-
-    Real, observed on a live run: the model answered "Название: Что это
-    блин!" — echoing the prompt's own "Название:" cue back as if it were
-    part of its answer. That candidate is otherwise perfectly clean (right
-    word count, no foreign script, no repetition), so no mechanical check
-    in _title_problems would have caught it — it needs its own fix.
-    """
-    return _PROMPT_ECHO.sub("", text).strip()
+    """Strip leaked echo of prompt cues, numbering, and surrounding quotation marks."""
+    text = re.sub(r'^\s*\d+[\.\)]\s*', '', text)
+    text = _PROMPT_ECHO.sub("", text).strip()
+    m = _SURROUNDING_QUOTES.match(text)
+    if m:
+        text = m.group(1).strip()
+    return text
 
 
 def _best_of(candidates, used_titles):
@@ -263,10 +284,13 @@ _SYS_INSTRUCTION = (
     "Ты — крутой редактор коротких TikTok/Shorts клипов со стримов. Твоя задача — придумать "
     "СУПЕР-КОРОТКОЕ, цепляющее название для этого момента.\n\n"
     "Требования:\n"
-    "1. ТОЧНОСТЬ: Название должно ИДЕАЛЬНО попадать в смысл происходящего. Строй его ИСКЛЮЧИТЕЛЬНО вокруг 'Главной фразы' (кульминации). Остальная расшифровка — только для понимания контекста.\n"
-    "2. КРАТКОСТЬ: СТРОГО 2-5 слов. Максимум 35 символов. Название должно помещаться на маленьком экране превью и быстро читаться.\n"
-    "3. ФОРМАТ И КЛИКБЕЙТ: Используй цепляющие, слегка кликбейтные форматы: [Действие] + [Деталь] («Сломал клавиатуру об стол») или [Интрига] + [Событие] («ШОК: Минус клава», «Очередной гениальный мув»).\n"
-    "4. СТИЛЬ: Название должно быть правдивым, но содержать легкий сарказм или иронию (чуть-чуть).\n\n"
+    "1. СУТЬ И ДЕЙСТВИЕ: Название должно отражать СУТЬ происходящего (действие, событие, курьёз, победу или фейл). "
+    "Если зрители в чате бурно реагируют на конкретное событие (например, 'упал', 'врезался', 'минус стол'), "
+    "используй это как главный ключ к теме клипа. Реплика стримера дополняет контекст, но НЕ цитируй незаконченные куски.\n"
+    "2. КРАТКОСТЬ: СТРОГО 2-5 слов. Максимум 35 символов. Название должно быстро читаться на превью.\n"
+    "3. ФОРМАТ: [Действие] + [Деталь] («Сломал клавиатуру об стол») или [Событие] («Эпичный заезд на Ниве», «Спалился перед чатом»).\n"
+    "4. СТИЛЬ: Живой разговорный русский, легкая ирония или динамика. БЕЗ клише вроде 'ШОК' или 'ЖЕСТЬ'.\n"
+    "5. СТРОГИЙ ЗАПРЕТ: Запрещено выводить неполные фразы, обрывки с союзов («Потому что...», «Когда мы...») и ставить многоточия.\n\n"
     "Выведи ТОЛЬКО само название. Без кавычек, без пояснений."
 )
 
@@ -283,7 +307,7 @@ def _build_user_prompt(prompt_data):
         f"Главная фраза (кульминация): {prompt_data.get('punchline_phrase', '')}\n"
         f"Реакция зрителей (чат): {', '.join(prompt_data.get('chat_sample', []))}\n"
         f"{used_str}\n\n"
-        f"Напиши ультра-короткое (2-5 слов), кликбейтное и точное название клипа:"
+        f"Напиши ультра-короткое (2-5 слов), кликбейтное и точное название клипа (без многоточий и кавычек):"
     )
 
 

@@ -22,13 +22,14 @@ const VERTICAL = ['off', 'blur', 'crop', 'static', 'smart', 'speakers', 'asd', '
 const SUBTITLE_STYLE = ['tiktok_classic', 'minimal_pop', 'neon_drop'];
 const RESOLUTION = ['1080p', '720p', '480p'];
 const AUDIO_FILTER = ['raw', 'clean', 'clean+denoise'];
+const ASR_MODEL = ['large-v3-turbo', 'medium', 'small', 'base'];
 const PLATFORM = ['twitch', 'youtube'];
 // Поля JobRequest, которые пресет вправе задавать. url сюда не входит: ссылку
 // даёт человек в форме, а не сохранённый набор настроек.
 const JOB_FIELDS = [
   'top', 'candidate_count', 'reranker', 'comparison_mode', 'max_duration',
   'ignore_start', 'ignore_end', 'delay_compensation', 'burn_subs', 'use_asr',
-  'refine', 'vertical', 'resolution', 'subtitle_style', 'audio_filter',
+  'refine', 'vertical', 'resolution', 'subtitle_style', 'audio_filter', 'asr_model',
   'language', 'platform', 'mode', 'seq_start', 'dynamic_duration', 'signal_mode',
 ];
 
@@ -131,6 +132,7 @@ test('мок пресетов задаёт только существующие
       if (key === 'subtitle_style') assert.ok(SUBTITLE_STYLE.includes(value));
       if (key === 'resolution') assert.ok(RESOLUTION.includes(value));
       if (key === 'audio_filter') assert.ok(AUDIO_FILTER.includes(value));
+      if (key === 'asr_model') assert.ok(ASR_MODEL.includes(value));
       if (key === 'reranker') assert.ok(RERANKER.includes(value));
     }
     // Пул кандидатов меньше числа клипов пайплайн отвергает — пресет с таким

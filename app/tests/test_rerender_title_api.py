@@ -1,0 +1,108 @@
+"""Integration test for POST /api/clips/rerender-title endpoint."""
+import csv
+import os
+import shutil
+import sys
+import tempfile
+from fastapi.testclient import TestClient
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import app
+from config import OUTPUT_DIR, FFMPEG
+
+def test_rerender_clip_title_api():
+    client = TestClient(app.app)
+
+    # 1. Validation test: empty title
+    res_empty = client.post("/api/clips/rerender-title", json={
+        "clip_url": "/files/non_existent.mp4",
+        "new_title": "   "
+    })
+    assert res_empty.status_code == 400, f"Expected 400 for empty title, got {res_empty.status_code}"
+
+    # 2. Validation test: non-existent file
+    res_missing = client.post("/api/clips/rerender-title", json={
+        "clip_url": "/files/definitely_missing_12345.mp4",
+        "new_title": "Какой-то заголовок"
+    })
+    assert res_missing.status_code == 404, f"Expected 404 for missing file, got {res_missing.status_code}"
+
+    # 3. Validation test: path traversal attempt outside OUTPUT_DIR
+    res_traversal = client.post("/api/clips/rerender-title", json={
+        "clip_url": "/files/../../app.py",
+        "new_title": "Хакерское название"
+    })
+    assert res_traversal.status_code in (400, 404), f"Expected 400 or 404, got {res_traversal.status_code}"
+
+    # 4. Successful re-render test with mock/real media inside OUTPUT_DIR
+    test_folder_name = "_test_rerender_run"
+    test_dir = os.path.join(OUTPUT_DIR, test_folder_name)
+    os.makedirs(test_dir, exist_ok=True)
+
+    try:
+        clip_name = "clip_1.mp4"
+        clip_path = os.path.join(test_dir, clip_name)
+        ass_path = os.path.join(test_dir, "clip_1.ass")
+        csv_path = os.path.join(test_dir, "clips.csv")
+
+        # Generate a small 1-second mp4 file using ffmpeg
+        cmd = [
+            FFMPEG, "-y",
+            "-f", "lavfi", "-i", "color=c=black:s=720x1280:d=1.0:r=25",
+            "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
+            "-t", "1.0",
+            "-c:v", "libx264", "-preset", "ultrafast",
+            "-c:a", "aac",
+            clip_path
+        ]
+        import subprocess
+        subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+
+        # Initial minimal ASS
+        with open(ass_path, "w", encoding="utf-8") as f:
+            f.write("[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Привет мир\n")
+
+        # Initial CSV
+        with open(csv_path, "w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=["clip", "title", "duration_s"])
+            writer.writeheader()
+            writer.writerow({"clip": clip_name, "title": "Старое название", "duration_s": "1.0"})
+
+        new_title = "Новое супер название клипа"
+        res = client.post("/api/clips/rerender-title", json={
+            "clip_url": f"/files/{test_folder_name}/{clip_name}",
+            "subtitle_url": f"/files/{test_folder_name}/clip_1.ass",
+            "new_title": new_title,
+            "subtitle_style": "tiktok_classic"
+        })
+
+        assert res.status_code == 200, f"Expected 200, got {res.status_code}: {res.text}"
+        data = res.json()
+        assert data["ok"] is True
+        assert data["title"] == new_title
+        assert f"/files/{test_folder_name}/{clip_name}?t=" in data["url"]
+
+        # Check backup created
+        backup_path = clip_path + ".orig.mp4"
+        assert os.path.isfile(backup_path), "Backup .orig.mp4 must be created on first burn"
+
+        # Check CSV updated
+        with open(csv_path, "r", encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
+            assert len(rows) == 1
+            assert rows[0]["title"] == new_title, f"Expected {new_title}, got {rows[0]['title']}"
+
+        # Check ASS updated with TitleOverlay
+        with open(ass_path, "r", encoding="utf-8-sig") as f:
+            ass_content = f.read()
+            assert "TitleOverlay" in ass_content
+            # Uppercase title in ASS dialogue
+            assert "НОВОЕ" in ass_content
+
+        print("All API rerender tests PASSED successfully!")
+    finally:
+        if os.path.exists(test_dir):
+            shutil.rmtree(test_dir, ignore_errors=True)
+
+if __name__ == "__main__":
+    test_rerender_clip_title_api()
