@@ -3,10 +3,10 @@
    Числа те же, что уходят в ASS (единицы холста 1080x1920), и пересчитываются
    здесь ровно так, как их читает libass при прожиге:
 
-   - кегль задан долей ширины холста, поэтому в превью это та же доля от
-     измеренной ширины плеера (в пикселях);
-   - обводка и тень заданы в тех же единицах, поэтому относительно кегля они
-     доли em;
+   - всё задано в единицах холста 1080x1920 и переводится в пиксели кадра
+     одним множителем — ровно как это делает libass;
+   - кегль вдобавок умножается на коэффициент шрифта: в ASS он означает высоту
+     win-бокса, а не размер em (см. font_em_scale);
    - подложка рисуется в ASS отдельной фигурой под измеренным текстом: один
      ровный прямоугольник со скруглением на весь заголовок, поля вокруг текста
      заданы долями кегля (PLATE_PAD_X/Y в subtitles.py). Обводка при этом
@@ -33,6 +33,11 @@ export function defaultsFor(meta, styleId) {
   const profiles = (meta && meta.profiles) || {};
   const chosen = profiles[styleId] || profiles.tiktok_classic;
   return chosen ? { ...chosen } : null;
+}
+
+export function emScaleOf(meta) {
+  const value = Number(meta && meta.em_scale);
+  return value > 0 ? value : 0.64;
 }
 
 export function baseSizeFor(meta, styleId) {
@@ -88,25 +93,42 @@ function hexToRgba(hex, alpha) {
   return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, Number(alpha) || 0))})`;
 }
 
-/* frameWidth — измеренная ширина плеера в пикселях. Без неё кегль не задаётся
-   вовсе: пусть лучше сработает запасное значение из CSS, чем превью соврёт
-   масштабом. Раньше здесь были cqw и container-type на коробке плеера, но
-   containment по инлайновому размеру считает ширину так, будто содержимого
-   нет, и вертикальный клип (width:fit-content) схлопывался в полоску. */
-export function previewVars(values, baseSize = 108, frameWidth = null, canvasWidth = 1080) {
-  const size = baseSize * (Number(values.size) || 1);
-  const em = (units) => `${((Number(units) || 0) / size).toFixed(3)}em`;
+/* frameWidth — измеренная ширина плеера в пикселях. Без неё размеры не
+   задаются вовсе: пусть лучше сработают запасные значения из CSS, чем превью
+   соврёт масштабом. Раньше здесь были cqw и container-type на коробке плеера,
+   но containment по инлайновому размеру считает ширину так, будто содержимого
+   нет, и вертикальный клип (width:fit-content) схлопывался в полоску.
+
+   Единицы те же, что в ASS: всё задано в холсте 1080 и переводится в пиксели
+   кадра одним множителем. Исключение — кегль: в ASS он означает высоту
+   win-бокса шрифта, а не размер em, поэтому умножается ещё на emScale
+   (см. font_em_scale в subtitles.py). Без этого текст в превью выходил в
+   полтора раза крупнее кадра и переносился на строку раньше времени.
+
+   Межстрочное расстояние в ASS равно кеглю, то есть 1/emScale относительно
+   размера шрифта в CSS. */
+export function previewVars(values, baseSize = 108, frameWidth = null,
+                            canvasWidth = 1080, emScale = 0.64) {
+  const units = baseSize * (Number(values.size) || 1);
+  const scale = Number(frameWidth) > 1 ? Number(frameWidth) / canvasWidth : null;
+  const px = (canvasUnits) => `${((Number(canvasUnits) || 0) * scale).toFixed(2)}px`;
+
   const vars = {
     '--title-ink': values.colour,
-    '--title-stroke': em(values.outline),
-    '--title-shadow': em(values.shadow),
     '--title-plate': values.plate ? hexToRgba(values.plate_colour, values.plate_alpha) : 'transparent',
-    // Те же доли кегля, что PLATE_PAD_X/PLATE_PAD_Y в subtitles.py.
-    '--title-pad': values.plate ? '0.16em 0.2em' : '0em',
-    '--title-radius': values.plate ? em(values.plate_radius) : '0em',
+    '--title-line': (1 / emScale).toFixed(3),
   };
-  const width = Number(frameWidth);
-  if (width > 1) vars['--title-size'] = `${((size / canvasWidth) * width).toFixed(2)}px`;
+  if (!scale) return vars;
+
+  vars['--title-size'] = `${(units * emScale * scale).toFixed(2)}px`;
+  vars['--title-stroke'] = px(values.outline);
+  vars['--title-shadow'] = px(values.shadow);
+  // Те же доли кегля, что PLATE_PAD_X/PLATE_PAD_Y в subtitles.py, и считаются
+  // они от кегля в единицах холста, а не от нарисованного глифа.
+  vars['--title-pad'] = values.plate
+    ? `${(units * 0.16 * scale).toFixed(2)}px ${(units * 0.2 * scale).toFixed(2)}px`
+    : '0px';
+  vars['--title-radius'] = values.plate ? px(values.plate_radius) : '0px';
   return vars;
 }
 

@@ -1364,7 +1364,8 @@ tbody tr:hover { background: var(--surface-alt); }
   font-weight:400;                          /* начертание и так чёрное */
   color:var(--title-ink);
   text-transform:uppercase;
-  line-height:1.12;
+  /* Расстояние между строками в ASS равно кеглю; в CSS это 1/emScale. */
+  line-height:var(--title-line, 1.56);
   text-align:center;
   /* Перевод строки ставит formatTitleForOverlay — той же логикой, что в кадре. */
   white-space:pre-wrap;

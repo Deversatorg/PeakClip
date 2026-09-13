@@ -1,6 +1,6 @@
 import { formatTitleForOverlay } from './titleOverlay';
 import {
-  loadTitleStyleMeta, defaultsFor, baseSizeFor, previewVars,
+  loadTitleStyleMeta, defaultsFor, baseSizeFor, emScaleOf, previewVars,
   rememberStyle, recallStyle, pickStyle,
 } from './titleStyle';
 
@@ -2066,7 +2066,7 @@ function applyTitlePreview(card, reveal = false) {
   if (!values || !overlay) return;
   const base = baseSizeFor(titleStyleMeta, (domKey.dataset.style || 'tiktok_classic'));
   const width = frameWidthOf(card);
-  const vars = previewVars(values, base, width);
+  const vars = previewVars(values, base, width, 1080, emScaleOf(titleStyleMeta));
   for (const [name, value] of Object.entries(vars)) overlay.style.setProperty(name, value);
   overlay.dataset.position = values.position;
   const box = card.querySelector('.clip__preview-box');

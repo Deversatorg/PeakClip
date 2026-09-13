@@ -1260,6 +1260,12 @@ def title_style_defaults():
                       for key in subs.STYLE_IDS},
         "canvas": {"width": subs.CANVAS_W, "height": subs.CANVAS_H},
         "margin_v": subs.TITLE_MARGIN_V,
+        "margin_h": subs.TITLE_MARGIN_H,
+        # Кегль в ASS — высота win-бокса шрифта, а не размер em. Без этого
+        # коэффициента превью рисует заголовок в полтора раза крупнее кадра.
+        "em_scale": round(subs.font_em_scale(
+            subs.resolve_font(subs.STYLES[subs.DEFAULT_STYLE_ID])[0]), 4),
+        "plate_pad": {"x": subs.PLATE_PAD_X, "y": subs.PLATE_PAD_Y},
     }
 
 

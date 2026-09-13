@@ -131,6 +131,20 @@ frames_jit, faces_jit = make_synthetic_clip(face_jitter=6.0)
 found = webcam.find_pane(frames_jit, faces_jit, geom_1080p)
 check("гуляющее лицо даёт None", found, None)
 
+# 6. Статичный фон (меню/лобби игры, motion_out < 3.5): вебка не должна отсекаться
+frames_menu, faces_menu = make_synthetic_clip()
+# Делаем фон почти неподвижным
+for i in range(len(frames_menu)):
+    frames_menu[i, 100:, :] = 80 + (i % 2)
+found = webcam.find_pane(frames_menu, faces_menu, geom_1080p)
+check_true("статичное лобби/меню игры не отсекает вебку", found is not None)
+
+# 7. Лицо слегка касается края кадра (face_y < 0 из-за погрешности детектора)
+frames_edge, faces_edge = make_synthetic_clip()
+faces_edge = [[(f[0][0], -0.8, f[0][2], f[0][3], f[0][4])] for f in faces_edge]
+found = webcam.find_pane(frames_edge, faces_edge, geom_1080p)
+check_true("лицо с выходом за границу на 1px не отсекает вебку", found is not None)
+
 print("\nпроверка на настоящем материале: эталонный клип с вебкой")
 ref_clip = "output/[DELAY] 010 ! !betboom_2849558123/clip_1_0-28-45.mp4"
 if os.path.exists(ref_clip):

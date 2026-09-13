@@ -16,8 +16,8 @@ Webcam = namedtuple("Webcam", "box corner confidence")
 
 # 1. Поведение лица стримера.
 # Доля сэмплов с лицом в самом устойчивом треке. На эталоне 0.99 (160 из 161).
-# Ниже 0.6 лицо появляется лишь эпизодически — это не постоянная вебка стримера.
-WEBCAM_MIN_FACE_SHARE = 0.6
+# Порог 0.15 учитывает, что стример может периодически опускать голову, пить воду или отворачиваться.
+WEBCAM_MIN_FACE_SHARE = 0.15
 
 # Максимальная ширина лица в долях ширины кадра. На эталоне 0.046 (4.6%).
 # Крупное лицо (> 12%) — это крупный план на камеру или разговор, а не вебка.
@@ -94,7 +94,7 @@ def find_pane_detailed(frames_gray, faces, geom) -> tuple[Webcam | None, str | N
     scale_y = geom.src_h / float(sample_h)
 
     # --- 1. Лицо ведёт себя как вебка ---
-    tracks = framing.track_faces(faces)
+    tracks = framing.track_faces(faces, min_share=WEBCAM_MIN_FACE_SHARE)
     if not tracks:
         return None, "layout: лиц в кадре нет — вебку не по чему искать"
 
@@ -272,9 +272,14 @@ def find_pane_detailed(frames_gray, faces, geom) -> tuple[Webcam | None, str | N
 
     bx, by, bw, bh = best_box
 
-    # Лицо обязано лежать внутри панели
-    if not (bx <= face_min_x and bx + bw >= face_max_x and
-            by <= face_min_y and by + bh >= face_max_y):
+    # Лицо обязано лежать внутри панели (с учётом погрешности детектора в 5px и обрезки по краю кадра)
+    face_min_x_c = max(0.0, face_min_x)
+    face_min_y_c = max(0.0, face_min_y)
+    face_max_x_c = min(float(sample_w), face_max_x)
+    face_max_y_c = min(float(sample_h), face_max_y)
+    margin = 5.0
+    if not (bx - margin <= face_min_x_c and bx + bw + margin >= face_max_x_c and
+            by - margin <= face_min_y_c and by + bh + margin >= face_max_y_c):
         return None, "layout: рамка вебки не нашлась по краям кадра"
 
     # --- 3. Проверка гипотезы движением ---
@@ -286,7 +291,10 @@ def find_pane_detailed(frames_gray, faces, geom) -> tuple[Webcam | None, str | N
 
     if motion_out <= 0:
         return None, "layout: внутри найденной рамки столько же движения, сколько снаружи"
-    if (motion_in / motion_out) > WEBCAM_MAX_MOTION_RATIO:
+    # Порог отношения проверяем только при активном движении фона.
+    # Если игра в статичном меню/лобби (motion_out < 3.5), стример естественно
+    # шевелится активнее застывшего экрана, и это не повод отказывать в раскладке.
+    if motion_out >= 3.5 and (motion_in / motion_out) > WEBCAM_MAX_MOTION_RATIO:
         return None, "layout: внутри найденной рамки столько же движения, сколько снаружи"
 
     # Перевод в пиксели источника с чётными размерами

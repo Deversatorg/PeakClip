@@ -220,6 +220,43 @@ TITLE_LOOKS = {
 }
 
 
+# Кегль в ASS — это НЕ размер em, а высота win-бокса шрифта (usWinAscent +
+# usWinDescent). Замерено на Montserrat Black: строка, нарисованная libass при
+# Fontsize 108, в 0.634 раза уже, чем та же строка в PIL при em=108, и
+# отношение держится на всех размерах. Метрика шрифта даёт 1000/1562 = 0.640 —
+# расхождение меньше процента, то есть формула та.
+#
+# Это нужно интерфейсу: без коэффициента живое превью рисовало заголовок в
+# полтора раза крупнее, чем он ложится в кадр, и переносило его на две строки
+# там, где прожиг оставлял одну.
+_EM_SCALE_FALLBACK = 0.64
+_em_scale_cache = {}
+
+
+def font_em_scale(font_path):
+    """Во сколько раз нарисованный глиф меньше кегля, заявленного в ASS."""
+    if not font_path:
+        return _EM_SCALE_FALLBACK
+    if font_path in _em_scale_cache:
+        return _em_scale_cache[font_path]
+    scale = _EM_SCALE_FALLBACK
+    try:
+        from fontTools.ttLib import TTFont
+
+        font = TTFont(font_path, lazy=True)
+        units = font["head"].unitsPerEm
+        box = font["OS/2"].usWinAscent + font["OS/2"].usWinDescent
+        if units and box:
+            scale = units / box
+        font.close()
+    except Exception:
+        # fontTools приходит вместе с matplotlib; если его нет — берём замер
+        # для Montserrat Black. Ошибка в пару процентов лучше, чем в полтора раза.
+        pass
+    _em_scale_cache[font_path] = scale
+    return scale
+
+
 def title_look(style_key):
     """Параметры заголовка для профиля субтитров."""
     return TITLE_LOOKS.get(style_key or DEFAULT_STYLE_ID, TITLE_LOOKS[DEFAULT_STYLE_ID])

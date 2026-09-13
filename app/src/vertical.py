@@ -220,7 +220,8 @@ def probe_geometry(path):
         path,
     ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60,
+                              encoding="utf-8", errors="replace")
         data = json.loads(proc.stdout or "{}")
         stream = (data.get("streams") or [{}])[0]
         width, height = int(stream["width"]), int(stream["height"])
@@ -246,7 +247,8 @@ def has_audio(path):
     cmd = [FFPROBE, "-v", "error", "-select_streams", "a:0",
            "-show_entries", "stream=codec_type", "-of", "csv=p=0", path]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60,
+                              encoding="utf-8", errors="replace")
         return "audio" in (proc.stdout or "")
     except subprocess.SubprocessError:
         return False
@@ -604,11 +606,23 @@ class _Framing:
                     if self.layout_geom is None:
                         self.webcam_refusal = "layout: источник слишком узкий для раскладки"
                     else:
-                        # Положение окна нижней зоны по карте важности без бонуса за лица
+                        # Положение окна нижней зоны по карте важности без бонуса за лица.
+                        # Центрируем геймплей вокруг естественного центра экрана,
+                        # избегая перекрытия вебки и мерцающих баннеров по краям экрана.
+                        is_left = self.webcam.corner in ("top-left", "bottom-left")
+                        pw = self.webcam.box[2]
+                        natural_center = (geom.src_w - self.layout_geom.game_w) // 2
+                        if is_left:
+                            game_anchor_x = max(natural_center, pw - int(self.layout_geom.game_w * 0.15))
+                        else:
+                            game_anchor_x = min(natural_center, geom.src_w - pw - int(self.layout_geom.game_w * 0.85))
+                        game_anchor_x = max(0, min(game_anchor_x, self.layout_geom.game_x_max))
+
                         game_importance = framing.importance_map(frames, faces=None)
                         self.layout_x, _ = framing.best_static_x(
                             game_importance, self.layout_geom.game_w, geom.src_w,
-                            avoid=self.webcam.box, avoid_share=0.25,
+                            avoid=self.webcam.box, avoid_share=0.20,
+                            center_prior=game_anchor_x, center_std=self.layout_geom.game_w * 0.20,
                         )
 
         # Монтаж по говорящему. Считается только когда есть лица: без них

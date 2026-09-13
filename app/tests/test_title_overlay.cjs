@@ -57,50 +57,66 @@ before(async () => {
   ({ previewVars } = await import(pathToFileURL(path.join(SRC, 'titleStyle.js')).href));
 });
 
-const BASE = 108;   // кегль профиля tiktok_classic в единицах холста
+const BASE = 108;    // кегль профиля tiktok_classic в единицах холста
+const PLAYER = 540;  // ширина плеера в карточке: ровно половина холста
+const EM = 0.6402;   // коэффициент шрифта: ASS-кегль — это высота win-бокса
 
-test('кегль превращается в долю измеренной ширины плеера', () => {
-  // 108 из 1080 — десятая часть ширины, значит на плеере 540px это 54px.
-  const one = previewVars({ colour: '#FFFF00', size: 1, outline: 8, shadow: 3 }, BASE, 540);
-  assert.equal(one['--title-size'], '54.00px');
-  const bigger = previewVars({ colour: '#FFFF00', size: 1.5, outline: 8, shadow: 3 }, BASE, 540);
-  assert.equal(bigger['--title-size'], '81.00px');
+test('кегль переводится в пиксели кадра с поправкой на метрику шрифта', () => {
+  // 108 единиц холста при плеере в половину холста дают 54px «по ASS», но
+  // нарисованный глиф меньше: 108 × 0.6402 × 0.5 = 34.57px. Без поправки
+  // превью рисовало текст в полтора раза крупнее кадра и переносило строку
+  // там, где прожиг оставлял одну.
+  const one = previewVars({ colour: '#FFFF00', size: 1, outline: 8, shadow: 3 },
+                          BASE, PLAYER, 1080, EM);
+  assert.equal(one['--title-size'], '34.57px');
+  const bigger = previewVars({ colour: '#FFFF00', size: 1.5, outline: 8, shadow: 3 },
+                             BASE, PLAYER, 1080, EM);
+  assert.equal(bigger['--title-size'], '51.86px');
 });
 
-test('без измеренной ширины кегль не задаётся и работает запасное значение CSS', () => {
+test('межстрочное расстояние равно кеглю, как в ASS', () => {
+  const vars = previewVars({ colour: '#FFFF00', size: 1 }, BASE, PLAYER, 1080, EM);
+  assert.equal(vars['--title-line'], '1.562', '1 / 0.6402');
+});
+
+test('обводка и тень — те же единицы холста, что в ASS', () => {
+  const vars = previewVars({ colour: '#FFFF00', size: 1, outline: 8, shadow: 3 },
+                           BASE, PLAYER, 1080, EM);
+  assert.equal(vars['--title-stroke'], '4.00px', '8 единиц холста при масштабе 0.5');
+  assert.equal(vars['--title-shadow'], '1.50px');
+  // Кегль на них не влияет: в ASS обводка задана в единицах холста, а не в em.
+  const big = previewVars({ colour: '#FFFF00', size: 1.8, outline: 8, shadow: 3 },
+                          BASE, PLAYER, 1080, EM);
+  assert.equal(big['--title-stroke'], '4.00px');
+});
+
+test('без измеренной ширины размеры не задаются и работают запасные значения CSS', () => {
   // Плеер вертикального клипа до загрузки метаданных ширины не имеет. Соврать
-  // масштабом хуже, чем оставить запасной кегль из таблицы стилей.
-  const vars = previewVars({ colour: '#FFFF00', size: 1, outline: 8, shadow: 3 }, BASE, null);
+  // масштабом хуже, чем оставить запасные значения из таблицы стилей.
+  const vars = previewVars({ colour: '#FFFF00', size: 1, outline: 8 }, BASE, null, 1080, EM);
   assert.equal('--title-size' in vars, false);
-  assert.equal(previewVars({ colour: '#FFFF00', size: 1 }, BASE, 0)['--title-size'], undefined);
-});
-
-test('обводка и тень считаются от кегля, а не от кадра', () => {
-  const vars = previewVars({ colour: '#FFFF00', size: 1, outline: 8, shadow: 3 }, BASE);
-  assert.equal(vars['--title-stroke'], '0.074em', '8 из 108 — это 0.074em');
-  assert.equal(vars['--title-shadow'], '0.028em');
-  // При большем кегле те же единицы холста дают меньшую долю em.
-  const big = previewVars({ colour: '#FFFF00', size: 2, outline: 8, shadow: 3 }, BASE);
-  assert.equal(big['--title-stroke'], '0.037em');
+  assert.equal('--title-stroke' in vars, false);
+  assert.equal(vars['--title-ink'], '#FFFF00', 'цвет от измерения не зависит');
 });
 
 test('подложка — ровная плашка со скруглением, обводка остаётся', () => {
   const plated = previewVars({
     colour: '#FFFF00', size: 1, outline: 10, shadow: 0,
     plate: true, plate_colour: '#101010', plate_alpha: 0.8, plate_radius: 24,
-  }, BASE);
+  }, BASE, PLAYER, 1080, EM);
   // Подложка рисуется отдельной фигурой, а не режимом BorderStyle=3, поэтому
   // текст сохраняет свою обводку — раньше её приходилось отдавать.
-  assert.equal(plated['--title-stroke'], '0.093em');
-  assert.equal(plated['--title-pad'], '0.16em 0.2em', 'поля — те же доли кегля, что в ASS');
-  assert.equal(plated['--title-radius'], '0.222em', '24 из 108 — это 0.222em');
+  assert.equal(plated['--title-stroke'], '5.00px');
+  assert.equal(plated['--title-pad'], '8.64px 10.80px', 'поля — те же доли кегля, что в ASS');
+  assert.equal(plated['--title-radius'], '12.00px', '24 единицы холста при масштабе 0.5');
   assert.equal(plated['--title-plate'], 'rgba(16, 16, 16, 0.8)');
 });
 
 test('без подложки фон прозрачный, скругления нет, цвет проходит как есть', () => {
-  const vars = previewVars({ colour: '#FF3EA5', size: 1, outline: 8, shadow: 3 }, BASE);
+  const vars = previewVars({ colour: '#FF3EA5', size: 1, outline: 8, shadow: 3 },
+                           BASE, PLAYER, 1080, EM);
   assert.equal(vars['--title-plate'], 'transparent');
-  assert.equal(vars['--title-pad'], '0em');
-  assert.equal(vars['--title-radius'], '0em');
+  assert.equal(vars['--title-pad'], '0px');
+  assert.equal(vars['--title-radius'], '0px');
   assert.equal(vars['--title-ink'], '#FF3EA5');
 });

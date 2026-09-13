@@ -434,7 +434,8 @@ def _window_columns(crop_w, src_w, sample_w):
     return max(1, int(round(crop_w * sample_w / src_w)))
 
 
-def best_static_x(importance, crop_w, src_w, avoid=None, avoid_share=0.25):
+def best_static_x(importance, crop_w, src_w, avoid=None, avoid_share=0.25,
+                  center_prior=None, center_std=None):
     """Ступень 1b: куда поставить неподвижную рамку. Возвращает (x, уверенность).
 
     Гистограмма важности за весь клип сворачивается скользящей суммой по ширине
@@ -446,6 +447,10 @@ def best_static_x(importance, crop_w, src_w, avoid=None, avoid_share=0.25):
     `avoid` — область (x, y, w, h) или (x, w) в пикселях источника, окна с перекрытием
     которой более доли `avoid_share` исключаются из поиска. Если подходящих окон
     не остаётся, берётся глобальный оптимум.
+
+    `center_prior` — предпочтительная координата x (например, центр экрана геймплея).
+    Если задана, оценка окон взвешивается гауссовым распределением вокруг неё,
+    что предотвращает уход рамки на мерцающие рекламные баннеры по краям экрана.
     """
     importance = np.asarray(importance, dtype=np.float64)
     if importance.size == 0:
@@ -454,6 +459,16 @@ def best_static_x(importance, crop_w, src_w, avoid=None, avoid_share=0.25):
     profile = column_profile(importance)
     sample_w = importance.shape[-1]
     sums = _window_sums(profile, _window_columns(crop_w, src_w, sample_w))
+
+    std_dev = center_std if center_std is not None else (crop_w * 0.20)
+
+    def _score(col_idx):
+        score = sums[col_idx]
+        if center_prior is not None:
+            cand_x = col_idx * src_w / float(sample_w)
+            weight = float(np.exp(-0.5 * ((cand_x - center_prior) / std_dev) ** 2))
+            score *= weight
+        return score
 
     if avoid is not None:
         if hasattr(avoid, "box"):
@@ -470,11 +485,11 @@ def best_static_x(importance, crop_w, src_w, avoid=None, avoid_share=0.25):
                 candidates.append(left_col)
 
         if candidates:
-            left_column = max(candidates, key=lambda c: sums[c])
+            left_column = max(candidates, key=_score)
         else:
-            left_column = int(np.argmax(sums))
+            left_column = max(range(len(sums)), key=_score)
     else:
-        left_column = int(np.argmax(sums))
+        left_column = max(range(len(sums)), key=_score)
 
     x = int(round(left_column * src_w / sample_w))
     mean = float(profile.mean())

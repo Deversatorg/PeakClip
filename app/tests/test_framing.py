@@ -271,6 +271,19 @@ check_true("с лицами рамка возвращается на челов�
            with_faces <= face_x <= with_faces + CROP_W,
            f"(окно {with_faces}..{with_faces + CROP_W}, лицо на {face_x:.0f})")
 
+# Подавление рекламных баннеров на краю экрана с помощью center_prior:
+# в центре умеренная активность геймплея, справа яркий мерцающий баннер
+content = np.zeros((12, SAMPLE_W))
+content[:, 180:300] = 0.5
+content[:, 380:] = 1.0
+game_center = (SRC_W - CROP_W) // 2
+without_prior = f.best_static_x(f._normalise(content), CROP_W, SRC_W)[0]
+with_prior = f.best_static_x(f._normalise(content), CROP_W, SRC_W, center_prior=game_center)[0]
+check_true("без center_prior рамку уводит на баннеры", without_prior > SRC_W * 0.6)
+check_true("с center_prior рамка удерживается в центре, игнорируя баннеры",
+           abs(with_prior - game_center) <= 50,
+           f"(получено x={with_prior}, ожидалось около {game_center})")
+
 # Лицо не заменяет карту важности и не обнуляет её: на геймплее без вебки
 # рамке иначе стало бы не за что цепляться.
 base = f.importance_map(moving_square())
