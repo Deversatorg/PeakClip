@@ -12,8 +12,11 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
+import numpy as np
+
 import framing
 import vertical as v
+import webcam
 
 failures = []
 
@@ -78,6 +81,65 @@ check("normal fraction", v._parse_fraction("60/1"), 60.0)
 check("ntsc fraction", round(v._parse_fraction("30000/1001"), 2), 29.97)
 check("degenerate fraction", v._parse_fraction("0/0"), 0.0)
 check("missing value", v._parse_fraction(None), 0.0)
+
+print("layout geometry: арифметика зон")
+geom_1080 = v.Geometry(1920, 1080, 60.0, 45.0)
+crop_1080 = v.crop_geometry(geom_1080, resolution="1080p")
+wb_ref = webcam.Webcam(box=(0, 0, 532, 352), corner="top-left", confidence=0.99)
+lg = v.layout_geometry(crop_1080, wb_ref, geom_1080)
+check_true("геометрия раскладки построена", lg is not None)
+check("сумма высот зон ровно target_h", lg.top_h + lg.bottom_h, 1920)
+check_true("обе высоты чётные", lg.top_h % 2 == 0 and lg.bottom_h % 2 == 0)
+check("W_game чётный", lg.game_w % 2, 0)
+check("W_game не шире источника", lg.game_w <= 1920, True)
+
+print("layout geometry: ограничения 560-864 срабатывают")
+# Слишком широкая панель (21:9) упирается в нижний порог 560
+wb_wide = webcam.Webcam(box=(0, 0, 840, 360), corner="top-left", confidence=0.9)
+lg_wide = v.layout_geometry(crop_1080, wb_wide, geom_1080)
+check("слишком широкая панель зажимается на 560", lg_wide.top_h, 560)
+check("сумма высот при минимуме ровно 1920", lg_wide.top_h + lg_wide.bottom_h, 1920)
+
+# Слишком высокая панель (1:1) упирается в верхний порог 864
+wb_tall = webcam.Webcam(box=(0, 0, 400, 400), corner="top-left", confidence=0.9)
+lg_tall = v.layout_geometry(crop_1080, wb_tall, geom_1080)
+check("слишком высокая панель зажимается на 864", lg_tall.top_h, 864)
+check("сумма высот при максимуме ровно 1920", lg_tall.top_h + lg_tall.bottom_h, 1920)
+
+print("layout geometry: разрешения 720p и 480p")
+geom_720 = v.Geometry(1280, 720, 30.0, 20.0)
+crop_720 = v.crop_geometry(geom_720, resolution="720p")
+wb_720 = webcam.Webcam(box=(0, 0, 350, 230), corner="top-left", confidence=0.9)
+lg_720 = v.layout_geometry(crop_720, wb_720, geom_720)
+check("720p: сумма высот", lg_720.top_h + lg_720.bottom_h, 1280)
+check_true("720p: обе высоты чётные", lg_720.top_h % 2 == 0 and lg_720.bottom_h % 2 == 0)
+
+geom_480 = v.Geometry(854, 480, 30.0, 20.0)
+crop_480 = v.crop_geometry(geom_480, resolution="480p")
+wb_480 = webcam.Webcam(box=(0, 0, 240, 160), corner="top-left", confidence=0.9)
+lg_480 = v.layout_geometry(crop_480, wb_480, geom_480)
+check("480p: сумма высот", lg_480.top_h + lg_480.bottom_h, 854)
+check_true("480p: обе высоты чётные", lg_480.top_h % 2 == 0 and lg_480.bottom_h % 2 == 0)
+
+print("layout geometry: слишком узкий источник даёт отказ")
+geom_narrow = v.Geometry(600, 1080, 60.0, 20.0)
+crop_narrow = v.crop_geometry(geom_narrow, resolution="1080p")
+wb_narrow = webcam.Webcam(box=(0, 0, 300, 200), corner="top-left", confidence=0.9)
+check("узкий источник даёт None", v.layout_geometry(crop_narrow, wb_narrow, geom_narrow), None)
+
+print("framing.best_static_x: avoid на панели вебки")
+sample_w = 480
+profile_test = np.zeros(sample_w)
+profile_test[0:50] = 10.0      # пик слева (где вебка)
+profile_test[250:300] = 6.0    # второй пик справа
+x_no_avoid, _ = framing.best_static_x(profile_test[None, :], crop_w=608, src_w=1920, avoid=None)
+check_true("без avoid окно ставится на глобальный максимум", x_no_avoid < 200)
+
+x_avoid, _ = framing.best_static_x(profile_test[None, :], crop_w=608, src_w=1920, avoid=(0, 0, 532, 352))
+check_true("с avoid окно уходит от вебки", x_avoid > 500)
+
+x_fallback, _ = framing.best_static_x(profile_test[None, :], crop_w=1920, src_w=1920, avoid=(0, 0, 1920, 1080))
+check("когда все окна перекрывают avoid, берётся лучшее из всех", x_fallback, 0)
 
 print("rung 0: blur letterbox filter graph")
 c = v.crop_geometry(v.Geometry(1920, 1080, 60.0, 45.0))
@@ -454,6 +516,65 @@ literal = re.search(r"vertical: Literal\[([^\]]*)\]", app_source)
 check("API принимает те же режимы",
       tuple(re.findall(r'"([^"]+)"', literal.group(1))) if literal else None,
       v.REQUEST_MODES)
+
+import ui_sources
+main_src = ui_sources.page_source("main")
+check_true("карточка раскладки вебка+экран в форме", 'defaultValue="layout"' in main_src)
+check_true("подпись opt_layout_n в форме", 'data-i18n="opt_layout_n"' in main_src)
+check_true("layout есть в VERT_KEY", "layout:'js_rung_layout'" in main_src or 'layout: "js_rung_layout"' in main_src or "layout: 'js_rung_layout'" in main_src)
+
+i18n_path = os.path.join(os.path.dirname(ui_sources.FRONTEND_SRC), "public", "i18n.js")
+i18n_text = open(i18n_path, encoding="utf-8").read()
+check("opt_layout_n переведена на 7 языков", i18n_text.count('"opt_layout_n"'), 7)
+check("opt_layout_h переведена на 7 языков", i18n_text.count('"opt_layout_h"'), 7)
+check("js_rung_layout переведена на 7 языков", i18n_text.count('"js_rung_layout"'), 7)
+
+print()
+print("ступень раскладки «вебка + экран» (layout)")
+check("layout первая в каскаде при наличии лиц", v.AUTO_CASCADE_WITH_FACES[0], "layout")
+check("каскад с лицами содержит все ступени в нужном порядке",
+      v.AUTO_CASCADE_WITH_FACES, ("layout", "asd", "smart", "static", "blur"))
+check_true("layout присутствует в ANALYSED_MODES", "layout" in v.ANALYSED_MODES)
+check_true("layout присутствует в BENCH_MODES", "layout" in v.BENCH_MODES)
+check_true("layout присутствует в REQUEST_MODES", "layout" in v.REQUEST_MODES)
+
+lg_test = v.layout_geometry(crop_1080, wb_ref, geom_1080)
+g_layout = v.build_layout_filter(lg_test, x=100, out_label="v")
+check_true("граф layout содержит split=2", "[0:v]split=2[pane][game]" in g_layout)
+check_true("граф layout кропает и скейлит панель вебки",
+           f"scale={lg_test.target_w}:{lg_test.top_h}:flags=lanczos[top]" in g_layout)
+check_true("граф layout кропает и скейлит экран геймплея",
+           f"scale={lg_test.target_w}:{lg_test.bottom_h}:flags=lanczos[bot]" in g_layout)
+check_true("граф layout склеивает через vstack и format=yuv420p[v]",
+           "[top][bot]vstack=inputs=2,format=yuv420p[v]" in g_layout)
+
+g_layout_subs = v.build_vertical_graph(crop_1080, "layout", layout_geom=lg_test,
+                                       sub_filter="subtitles=sub.ass")
+check_true("субтитры цепочкой цепляются после vstack",
+           ";[vraw]subtitles=sub.ass[v]" in g_layout_subs, f"({g_layout_subs})")
+
+
+class _LayoutAnalysis:
+    def __init__(self, webcam_obj, refusal_str=None, geom_obj=None):
+        self.ok = True
+        self.webcam = webcam_obj
+        self.webcam_refusal = refusal_str
+        self.layout_geom = geom_obj
+        self.layout_x = 0
+        self.tracks = [0]
+
+
+mock_ok = _LayoutAnalysis(wb_ref, geom_obj=lg_test)
+check("когда вебка найдена и геометрия есть — отказа нет", v.refusal("layout", mock_ok, crop_1080), None)
+check("confidence для layout равен уверенности детекции", v._confidence_for("layout", mock_ok), 0.99)
+
+mock_declined = _LayoutAnalysis(None, refusal_str="layout: лиц в кадре нет — вебку не по чему искать")
+check("отказ возвращает причину", v.refusal("layout", mock_declined, crop_1080),
+      "layout: лиц в кадре нет — вебку не по чему искать")
+
+mock_no_wb = _LayoutAnalysis(None, None, None)
+check("без вебки отказ 'вебка не найдена'", v.refusal("layout", mock_no_wb, crop_1080),
+      "layout: вебка не найдена")
 
 print()
 if failures:

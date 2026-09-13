@@ -604,6 +604,23 @@ export default function RunTool() {
               </span>
             </label>
             <label className="opt">
+              <input type="radio" name="vertical" defaultValue="layout" className="vh" />
+              <span className="opt__box sketchy">
+                <svg className="opt__art" viewBox="0 0 120 72" aria-hidden="true">
+                  <rect x="6" y="8" width="108" height="56" fill="#16161d" opacity=".4"/>
+                  <rect x="38" y="8" width="44" height="24" fill="#0c0c10"/>
+                  <circle cx="60" cy="17" r="5" fill="#f4f1ea"/>
+                  <rect x="52" y="23" width="16" height="9" rx="3" fill="#3da9fc"/>
+                  <line x1="38" y1="32" x2="82" y2="32" stroke="#d8ff3e" strokeWidth="1.5"/>
+                  <rect x="38" y="32" width="44" height="32" fill="#16161d"/>
+                  <rect x="44" y="38" width="32" height="20" rx="3" fill="#3da9fc" opacity=".4"/>
+                  <path d="M58 48h4M60 46v4" stroke="#d8ff3e" strokeWidth="1.5"/>
+                </svg>
+                <span className="opt__name" data-i18n="opt_layout_n">Вебка + экран</span>
+                <span className="opt__hint" data-i18n="opt_layout_h">9:16 — стример сверху, игра снизу</span>
+              </span>
+            </label>
+            <label className="opt">
               <input type="radio" name="vertical" defaultValue="auto" className="vh" />
               <span className="opt__box sketchy">
                 <svg className="opt__art" viewBox="0 0 120 72" aria-hidden="true">

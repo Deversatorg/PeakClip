@@ -31,10 +31,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 import asd
+import cutter
 import framing
 import progress
 import speech
 import subtitles as subs
+import vertical
 from config import CACHE_DIR, OUTPUT_DIR, missing_tools, FFMPEG
 from graded_evaluation import build_review_report, build_validation_summary
 from lore import LoreService
@@ -109,7 +111,7 @@ class JobRequest(BaseModel):
     # Все доступны по API и в CLI; в веб-форме их карточек нет намеренно, там
     # дверь одна — auto. Список обязан совпадать с vertical.REQUEST_MODES
     # (тест test_vertical это проверяет).
-    vertical: Literal["off", "blur", "crop", "static", "smart", "speakers", "asd", "auto"] = "off"
+    vertical: Literal["off", "blur", "crop", "static", "smart", "speakers", "asd", "layout", "auto"] = "off"
     resolution: Literal["1080p", "720p", "480p"] = "1080p"
     subtitle_style: Literal["tiktok_classic", "minimal_pop", "neon_drop"] = "tiktok_classic"
     audio_filter: Literal["raw", "clean", "clean+denoise"] = "clean"
@@ -137,12 +139,35 @@ class FeedbackRequest(BaseModel):
     ratings: list[CandidateFeedback]
 
 
+class TitleStyle(BaseModel):
+    """Оформление заголовка: то, что правится ручками на карточке клипа.
+
+    Границы стоят здесь, а не в интерфейсе: браузер можно обойти, а кривое
+    значение доедет до ASS, и libass молча отрисует мусор. Значения — в
+    единицах холста 1080x1920, тех же, что в subtitles.TITLE_LOOKS.
+    """
+    model_config = {"extra": "forbid"}
+    colour: str = Field("#FFFF00", pattern=r"^#[0-9A-Fa-f]{6}$")
+    size: float = Field(1.0, ge=0.6, le=1.8, description="множитель к кеглю профиля")
+    outline: float = Field(8, ge=0, le=16, description="толщина обводки текста")
+    shadow: float = Field(3, ge=0, le=16)
+    plate: bool = False
+    plate_colour: str = Field("#000000", pattern=r"^#[0-9A-Fa-f]{6}$")
+    plate_alpha: float = Field(0.55, ge=0, le=1)
+    plate_radius: float = Field(16, ge=0, le=48, description="скругление углов подложки")
+    position: Literal["top", "center", "bottom"] = "center"
+    duration: float = Field(2.5, ge=0.5, le=8)
+
+
 class RerenderTitleRequest(BaseModel):
     clip_url: str
     vertical_url: str | None = None
     subtitle_url: str | None = None
     new_title: str
     subtitle_style: Literal["tiktok_classic", "minimal_pop", "neon_drop"] = "tiktok_classic"
+    # Пусто — значит «как в профиле»: старый клиент и старые ссылки продолжают
+    # работать ровно как раньше.
+    title_style: TitleStyle | None = None
 
 
 # Те же формы ссылок, что понимает extract_vod_id (watch, youtu.be, shorts, live).
@@ -1216,6 +1241,131 @@ def lore_refresh():
     return LoreService(store=_store).refresh(force=True)
 
 
+@app.get("/api/title-style")
+def title_style_defaults():
+    """Стартовые значения ручек оформления и их границы.
+
+    Интерфейс берёт их отсюда, а не держит свою копию: иначе ползунок обещал бы
+    диапазон, которого сервер не примет, а превью стартовало бы не с того
+    оформления, которое уйдёт в кадр.
+    """
+    return {
+        "profiles": {key: subs.title_defaults(key) for key in subs.STYLE_IDS},
+        "bounds": {name: {"min": low, "max": high}
+                   for name, (low, high) in subs.TITLE_STYLE_BOUNDS.items()},
+        "positions": list(subs.TITLE_POSITIONS),
+        # Кегль в единицах холста: интерфейсу он нужен, чтобы пересчитать превью
+        # в доли кадра — так же, как это делает libass при прожиге.
+        "base_size": {key: round(subs.STYLES[key]["Fontsize"] * subs.TITLE_SIZE_RATIO)
+                      for key in subs.STYLE_IDS},
+        "canvas": {"width": subs.CANVAS_W, "height": subs.CANVAS_H},
+        "margin_v": subs.TITLE_MARGIN_V,
+    }
+
+
+@app.get("/fonts/subtitle.ttf", include_in_schema=False)
+def subtitle_font():
+    """Тот самый файл шрифта, которым заголовок вжигается в видео.
+
+    Интерфейс рисует живое превью заголовка, и показывать его другим
+    начертанием — значит обещать не то, что получится. Файл отдаётся отсюда, а
+    не копируется в frontend/public: копия рано или поздно разойдётся с
+    оригиналом, а так их физически один.
+    """
+    path, _family = subs.resolve_font(subs.STYLES[subs.DEFAULT_STYLE_ID])
+    if not path or not os.path.isfile(path):
+        raise HTTPException(404, "Шрифт субтитров не найден")
+    return FileResponse(path, media_type="font/ttf", headers=_IMMUTABLE)
+
+
+def _measure_title_box(folder, style_key, override, title, canvas):
+    """Коробка реально нарисованного заголовка, в пикселях кадра `canvas`.
+
+    Меряется пробным кадром, а не считается по метрикам шрифта. Проверено:
+    Pillow для той же строки тем же файлом шрифта даёт 315px, а libass рисует
+    190px — он иначе трактует кегль и сам решает, где доломать строку. По таким
+    числам подложка встала бы мимо текста.
+
+    Подложка на пробе выключена: меряется именно текст с его обводкой.
+    """
+    import numpy as np
+
+    width, height = canvas
+    probe_style = dict(override or {})
+    probe_style["plate"] = False
+    probe = os.path.join(folder, "_probe_title.ass")
+    staged = []
+    try:
+        subs.write_ass(segments=[], clip_start=0, clip_end=3, ass_path=probe,
+                       style_id=style_key, canvas=canvas, title_text=title,
+                       title_style=probe_style)
+        filter_expr, staged = cutter.prepare_subtitle_burn(probe, folder, style_key, tag="probe")
+        raw = subprocess.run(
+            [FFMPEG, "-v", "error", "-f", "lavfi",
+             "-i", f"color=c=black:s={width}x{height}:d=1",
+             "-vf", filter_expr, "-ss", "0.5", "-frames:v", "1",
+             "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+            cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True).stdout
+        frame = np.frombuffer(raw, dtype=np.uint8).reshape(height, width)
+        ink = frame > 40
+        cols = np.where(ink.any(axis=0))[0]
+        rows = np.where(ink.any(axis=1))[0]
+        if not len(cols) or not len(rows):
+            return None
+        return (int(cols[0]), int(rows[0]), int(cols[-1]), int(rows[-1]))
+    except Exception as exc:
+        print(f"Could not measure the title ({exc}); the plate falls back to per-line boxes")
+        return None
+    finally:
+        for path in staged + [probe]:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+
+def _put_style(content, name, line):
+    """Заменить строку стиля или вставить её после Format в [V4+ Styles]."""
+    pattern = rf"^Style:\s*{name},.*$"
+    if re.search(pattern, content, flags=re.M):
+        return re.sub(pattern, lambda _: line, content, count=1, flags=re.M)
+    if "[V4+ Styles]" in content:
+        return re.sub(r"^(Format:.*\n)", lambda m: m.group(1) + line + "\n",
+                      content, count=1, flags=re.M)
+    return content
+
+
+def _put_event(content, style_name, line):
+    """Заменить событие этого стиля или вставить его после Format в [Events]."""
+    pattern = rf"^Dialogue:\s*\d+,[^,]+,[^,]+,{style_name},.*$"
+    if re.search(pattern, content, flags=re.M):
+        return re.sub(pattern, lambda _: line, content, count=1, flags=re.M)
+    if "[Events]" in content:
+        return re.sub(r"^(Format:\s*Layer,.*\n)", lambda m: m.group(1) + line + "\n",
+                      content, count=1, flags=re.M)
+    return content + ("\n[Events]\nFormat: Layer, Start, End, Style, Name, "
+                      "MarginL, MarginR, MarginV, Effect, Text\n" + line + "\n")
+
+
+def _drop_lines(content, name):
+    """Убрать стиль и событие: подложку выключили, следов оставаться не должно."""
+    content = re.sub(rf"^Style:\s*{name},.*\n?", "", content, flags=re.M)
+    return re.sub(rf"^Dialogue:\s*\d+,[^,]+,[^,]+,{name},.*\n?", "", content, flags=re.M)
+
+
+_PLAYRES = re.compile(r"^PlayRes([XY]):\s*(\d+)", re.M)
+
+
+def _ass_canvas(content):
+    """Сетка, под которую свёрстан .ass, — из его собственного заголовка.
+
+    Размеры в ASS заданы в единицах PlayRes, и без них нельзя пересчитать ни
+    кегль, ни поля: то же число означает разный размер на разной сетке.
+    """
+    found = {axis: int(value) for axis, value in _PLAYRES.findall(content)}
+    return found.get("X", subs.CANVAS_W), found.get("Y", subs.CANVAS_H)
+
+
 @app.post("/api/clips/rerender-title")
 def rerender_clip_title(payload: RerenderTitleRequest):
     """Re-burn clip title into MP4 using FFmpeg and update subtitle ASS file."""
@@ -1250,41 +1400,52 @@ def rerender_clip_title(payload: RerenderTitleRequest):
         if os.path.exists(cand_ass):
             ass_path = cand_ass
 
-    # Update or create .ass file with formatted title
-    formatted_title = subs.format_title_for_overlay(new_title)
+    # --- заголовок в .ass ------------------------------------------------
+    # Стиль и событие собирает subtitles.py и только он. Раньше эндпоинт имел
+    # свою копию этого кода, и копии разошлись: здесь не было множителя холста,
+    # а поля стояли числом, поэтому на не-1080x1920 кадре размер отличался.
+    style_key = payload.subtitle_style or subs.DEFAULT_STYLE_ID
+    # Пусто — значит «как в профиле». Дальше по коду это единственный источник
+    # оформления: и для строки стиля, и для длительности события, и для
+    # заголовка, который верстается под геометрию кадра.
+    override = payload.title_style.model_dump() if payload.title_style else None
+    _font_path, family = subs.resolve_font(
+        subs.STYLES.get(style_key, subs.STYLES[subs.DEFAULT_STYLE_ID]))
+
+    ass_canvas = (subs.CANVAS_W, subs.CANVAS_H)
     if os.path.exists(ass_path):
         try:
             with open(ass_path, "r", encoding="utf-8-sig") as f:
                 content = f.read()
 
-            # Ensure TitleOverlay style is present
-            if "TitleOverlay" not in content and "[V4+ Styles]" in content:
-                style_key = payload.subtitle_style or "tiktok_classic"
-                style = subs.STYLES.get(style_key, subs.STYLES[subs.DEFAULT_STYLE_ID])
-                _font_path, family = subs.resolve_font(style)
-                title_font_size = round(style["Fontsize"] * 1.08)
-                if style_key == "neon_drop":
-                    t_primary, t_outline, t_shadow, t_back = subs.ACID, 4, 4, "&H403EFFD8"
-                elif style_key == "minimal_pop":
-                    t_primary, t_outline, t_shadow, t_back = subs.WHITE, (style["Outline"] + 2), 0, "&H80000000"
-                else:
-                    t_primary, t_outline, t_shadow, t_back = subs.YELLOW, 8, 3, "&H90000000"
+            # Масштаб берётся из самого файла: сетка, под которую его сверстали,
+            # записана в PlayRes. Догадываться о ней нельзя — на клипе с другой
+            # геометрией заголовок вышел бы не того размера.
+            ass_canvas = _ass_canvas(content)
+            k = ass_canvas[0] / subs.CANVAS_W
 
-                title_style_line = (f"Style: TitleOverlay,{family},{title_font_size},"
-                                    f"{t_primary},&H000000FF,{subs.BLACK},"
-                                    f"{t_back},1,0,0,0,100,100,0,0,1,"
-                                    f"{t_outline},{t_shadow},5,60,60,0,1")
-                content = content.replace("[V4+ Styles]\nFormat:", f"[V4+ Styles]\nFormat:\n{title_style_line}")
+            # Подложка рисуется фигурой под измеренным текстом, поэтому сначала
+            # меряем заголовок на сетке этого же файла.
+            values = subs.normalize_title_style(override, style_key)
+            plate_box = (_measure_title_box(folder, style_key, override, new_title, ass_canvas)
+                         if values["plate"] else None)
 
-            # Replace or insert TitleOverlay event
-            title_event_line = f"Dialogue: 2,0:00:00.00,0:00:02.50,TitleOverlay,,0,0,0,,{{\\fad(150,300)}}{formatted_title}"
-            if re.search(r'Dialogue:\s*\d+,[^,]+,[^,]+,TitleOverlay,.*', content):
-                content = re.sub(r'Dialogue:\s*\d+,[^,]+,[^,]+,TitleOverlay,.*', lambda _: title_event_line, content)
+            # Стиль переписывается целиком, а не дописывается при отсутствии:
+            # иначе клип, нарезанный прошлой версией, навсегда остался бы со
+            # старым оформлением, и правка стиля в коде до него не доехала бы.
+            content = _put_style(content, "TitleOverlay",
+                                 subs.title_style_line(style_key, family, k, override=override,
+                                                       plate_drawn=plate_box is not None))
+            content = _put_event(content, "TitleOverlay",
+                                 subs.title_event_line(new_title, override=override))
+            if plate_box:
+                content = _put_style(content, "TitlePlate",
+                                     subs.plate_style_line(values, family))
+                content = _put_event(content, "TitlePlate",
+                                     subs.plate_event_line(plate_box, override, k,
+                                                           style_key=style_key))
             else:
-                if "[Events]" in content:
-                    content = re.sub(r'(Format:\s*Layer,.*?\n)', lambda m: m.group(1) + title_event_line + '\n', content, count=1)
-                else:
-                    content += f"\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n{title_event_line}\n"
+                content = _drop_lines(content, "TitlePlate")
 
             with open(ass_path, "w", encoding="utf-8-sig") as f:
                 f.write(content)
@@ -1293,7 +1454,7 @@ def rerender_clip_title(payload: RerenderTitleRequest):
     else:
         try:
             subs.write_ass(segments=[], clip_start=0, clip_end=5.0, ass_path=ass_path,
-                           style_id=payload.subtitle_style, title_text=new_title)
+                           style_id=style_key, title_text=new_title, title_style=override)
         except Exception as e:
             print(f"Error writing new ASS: {e}")
 
@@ -1306,32 +1467,39 @@ def rerender_clip_title(payload: RerenderTitleRequest):
         if os.path.abspath(v_file).startswith(output_dir_abs) and os.path.isfile(v_file):
             targets.append(v_file)
 
-    # Prepare title-only ASS file for fallback when clean master is not available
-    # (prevents duplicate speech subtitles on legacy clips)
-    title_only_ass = os.path.join(folder, f"_title_only_{clean_base}.ass")
-    try:
-        subs.write_ass(segments=[], clip_start=0, clip_end=2.5, ass_path=title_only_ass,
-                       style_id=payload.subtitle_style, title_text=new_title)
-    except Exception as e:
-        print(f"Error writing title-only ASS: {e}")
-        title_only_ass = None
-
+    scratch = []
     for tf in targets:
         clean_master = os.path.splitext(tf)[0] + ".clean.mp4"
         if not os.path.isfile(clean_master):
             alt_clean = tf.replace(".mp4", ".clean.mp4")
             if os.path.isfile(alt_clean):
                 clean_master = alt_clean
-
         is_clean = os.path.isfile(clean_master)
-        if is_clean:
-            # Clean master without burned subtitles/titles is available:
-            # Burn full subtitles + title in 1 clean pass directly from pristine source
+
+        # Совпадает ли кадр с сеткой, под которую сверстан .ass. Это не
+        # придирка: тот же файл, вожжённый в 16:9, даёт заголовок втрое мельче
+        # задуманного — сетка 1080x1920 масштабируется по высоте кадра (замер
+        # лежит в docs/superpowers/specs/2026-09-13-clip-title-style.md).
+        # Резчик решает это, перевёрстывая субтитры под реальную геометрию
+        # (cutter.py), и здесь делается то же самое для заголовка.
+        try:
+            geom = vertical.probe_geometry(tf)
+            frame = (geom.src_w, geom.src_h)
+        except Exception as e:
+            print(f"Could not probe {os.path.basename(tf)} ({e}); assuming the .ass canvas")
+            frame = ass_canvas
+        same_grid = abs(frame[0] / frame[1] - ass_canvas[0] / ass_canvas[1]) < 0.01
+
+        if is_clean and same_grid:
+            # Чистый мастер без прожига: субтитры и заголовок ложатся одним
+            # проходом из нетронутого исходника.
             src_video = clean_master
-            burn_ass_file = ass_path
+            burn_ass = ass_path
         else:
-            # Legacy clip without clean master:
-            # Create a backup of the pre-title state if not already present
+            # Либо мастера нет, либо кадр другой формы. В обоих случаях речь уже
+            # вожжена в сам файл на этапе нарезки, поэтому добавляется ТОЛЬКО
+            # заголовок — иначе субтитры задвоятся. Копия до заголовка держится
+            # рядом, чтобы повторная правка не накладывала текст поверх текста.
             orig_backup = tf + ".orig.mp4"
             if not os.path.exists(orig_backup):
                 try:
@@ -1340,15 +1508,40 @@ def rerender_clip_title(payload: RerenderTitleRequest):
                     print(f"Could not create backup of {tf}: {e}")
                     orig_backup = tf
             src_video = orig_backup if os.path.exists(orig_backup) else tf
-            # Burn ONLY the title overlay so speech subtitles are NOT duplicated
-            burn_ass_file = title_only_ass if (title_only_ass and os.path.exists(title_only_ass)) else ass_path
 
-        escaped_burn_ass = burn_ass_file.replace("\\", "/").replace(":", "\\:")
+            burn_ass = os.path.join(folder, f"_title_{os.path.basename(tf)}.ass")
+            try:
+                # Подложка меряется по этому же кадру: на другой геометрии
+                # заголовок ломается по-другому, и коробка была бы не та.
+                values = subs.normalize_title_style(override, style_key)
+                box = (_measure_title_box(folder, style_key, override, new_title, frame)
+                       if values["plate"] else None)
+                subs.write_ass(segments=[], clip_start=0, clip_end=values["duration"],
+                               ass_path=burn_ass, style_id=style_key,
+                               canvas=frame, title_text=new_title, title_style=override,
+                               plate_box=box)
+                scratch.append(burn_ass)
+            except Exception as e:
+                print(f"Error writing title-only ASS: {e}")
+                burn_ass = ass_path
+
+        # Шрифт кладётся рядом с .ass и подключается через fontsdir — без этого
+        # libass берёт что найдёт (на Windows не находит ничего), и заголовок
+        # выходит не тем начертанием, которым нарезан клип.
+        try:
+            filter_expr, staged = cutter.prepare_subtitle_burn(
+                burn_ass, folder, style_key, tag=f"title{len(scratch)}")
+        except OSError as e:
+            print(f"Could not stage subtitles for burning ({e}); using the raw path")
+            escaped = burn_ass.replace("\\", "/").replace(":", "\\:")
+            filter_expr = f"subtitles='{escaped}'"
+            staged = []
+
         temp_out = os.path.join(folder, f"_tmp_burn_{os.path.basename(tf)}")
         cmd = [
             FFMPEG, "-y",
             "-i", src_video,
-            "-vf", f"subtitles='{escaped_burn_ass}'",
+            "-vf", filter_expr,
             "-c:v", "libx264",
             "-preset", "ultrafast",
             "-c:a", "copy",
@@ -1356,9 +1549,14 @@ def rerender_clip_title(payload: RerenderTitleRequest):
             temp_out
         ]
         try:
-            subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+            # cwd=folder: filter_expr ссылается на файлы короткими именами рядом
+            # с ними, иначе двоеточие диска в пути ломает разбор фильтра.
+            subprocess.run(cmd, cwd=folder, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, check=True)
             os.replace(temp_out, tf)
-            print(f"Re-burned title into {os.path.basename(tf)} (from {'clean master' if is_clean else 'orig backup'})")
+            print(f"Re-burned title into {os.path.basename(tf)} "
+                  f"(from {'clean master' if src_video == clean_master else 'orig backup'}, "
+                  f"frame {frame[0]}x{frame[1]})")
         except Exception as e:
             if os.path.exists(temp_out):
                 try:
@@ -1367,10 +1565,16 @@ def rerender_clip_title(payload: RerenderTitleRequest):
                     pass
             print(f"FFmpeg burn failed for {tf}: {e}")
             raise HTTPException(500, f"Ошибка перерендера видео: {e}")
+        finally:
+            for path in staged:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
 
-    if title_only_ass and os.path.exists(title_only_ass):
+    for path in scratch:
         try:
-            os.remove(title_only_ass)
+            os.remove(path)
         except OSError:
             pass
 

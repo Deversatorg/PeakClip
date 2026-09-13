@@ -434,7 +434,7 @@ def _window_columns(crop_w, src_w, sample_w):
     return max(1, int(round(crop_w * sample_w / src_w)))
 
 
-def best_static_x(importance, crop_w, src_w):
+def best_static_x(importance, crop_w, src_w, avoid=None, avoid_share=0.25):
     """Ступень 1b: куда поставить неподвижную рамку. Возвращает (x, уверенность).
 
     Гистограмма важности за весь клип сворачивается скользящей суммой по ширине
@@ -442,6 +442,10 @@ def best_static_x(importance, crop_w, src_w):
     важности. Уверенность отвечает на другой вопрос: а есть ли вообще что
     выбирать. Плоская карта даёт отношение около единицы, и тогда любое
     положение не лучше другого.
+
+    `avoid` — область (x, y, w, h) или (x, w) в пикселях источника, окна с перекрытием
+    которой более доли `avoid_share` исключаются из поиска. Если подходящих окон
+    не остаётся, берётся глобальный оптимум.
     """
     importance = np.asarray(importance, dtype=np.float64)
     if importance.size == 0:
@@ -451,7 +455,27 @@ def best_static_x(importance, crop_w, src_w):
     sample_w = importance.shape[-1]
     sums = _window_sums(profile, _window_columns(crop_w, src_w, sample_w))
 
-    left_column = int(np.argmax(sums))
+    if avoid is not None:
+        if hasattr(avoid, "box"):
+            avoid = avoid.box
+        ax = avoid[0]
+        aw = avoid[2] if len(avoid) >= 3 else avoid[1]
+        avoid_x1 = ax + aw
+
+        candidates = []
+        for left_col in range(len(sums)):
+            x = left_col * src_w / float(sample_w)
+            overlap = max(0.0, min(x + crop_w, avoid_x1) - max(x, ax))
+            if overlap <= avoid_share * crop_w:
+                candidates.append(left_col)
+
+        if candidates:
+            left_column = max(candidates, key=lambda c: sums[c])
+        else:
+            left_column = int(np.argmax(sums))
+    else:
+        left_column = int(np.argmax(sums))
+
     x = int(round(left_column * src_w / sample_w))
     mean = float(profile.mean())
     confidence = float(profile.max() / mean) if mean > 0 else 0.0

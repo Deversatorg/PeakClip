@@ -21,7 +21,9 @@ from collections import namedtuple
 import asd
 import encoder
 import framing
+import numpy as np
 import timings
+import webcam
 from config import FFMPEG, FFPROBE
 
 # The output frame will be determined by the resolution parameter.
@@ -120,6 +122,88 @@ def clamp_x(x, crop):
     of reporting as an error.
     """
     return max(0, min(_even(x), crop.x_max))
+
+
+LayoutGeometry = namedtuple(
+    "LayoutGeometry",
+    "top_h bottom_h pane_crop game_w game_h target_w target_h game_x_max",
+)
+
+
+def layout_geometry(crop, webcam_info, geom, face_centre=None):
+    """Геометрия зон раскладки «вебка сверху, экран снизу».
+
+    Верхняя зона повторяет пропорции панели вебки, но ограничена 29-45% высоты кадра
+    (560-864 px при 1080p). Если сработало ограничение, панель подрезается до
+    пропорции зоны с центрированием по лицу.
+
+    Нижняя зона занимает остаток высоты (target_h - top_h), а окно в исходнике
+    имеет полную высоту источника и ширину W_game = even(src_h * target_w / bottom_h).
+    Если W_game > src_w, возвращается None (источник слишком узкий).
+    """
+    if not webcam_info or not geom or not crop:
+        return None
+
+    target_w, target_h = crop.target_w, crop.target_h
+    src_w, src_h = geom.src_w, geom.src_h
+    px, py, pw, ph = webcam_info.box
+    if pw <= 0 or ph <= 0 or target_h <= 0 or target_w <= 0:
+        return None
+
+    # Идеальная высота верхней зоны по формату вебки
+    h_ideal = target_w * ph / float(pw)
+
+    # Ограничения: 29% - 45% от target_h (560 - 864 px при 1080p)
+    min_top = _even(target_h * (560.0 / 1920.0))
+    max_top = _even(target_h * 0.45)
+    top_h = _even(min(max_top, max(min_top, h_ideal)))
+
+    bottom_h = target_h - top_h
+    if bottom_h <= 0:
+        return None
+
+    # Окно нижней зоны в исходнике
+    game_w = _even(src_h * target_w / float(bottom_h))
+    if game_w > src_w:
+        return None  # источник слишком узкий
+
+    # Подрезка панели в исходнике, если пропорция зоны отличается от пропорции вебки
+    target_top_ratio = target_w / float(top_h)
+    pane_ratio = pw / float(ph)
+
+    crop_px, crop_py, crop_pw, crop_ph = px, py, pw, ph
+    if abs(pane_ratio - target_top_ratio) > 1e-4:
+        if face_centre is None:
+            face_centre = (px + pw / 2.0, py + ph / 2.0)
+        fc_x, fc_y = face_centre
+
+        if pane_ratio > target_top_ratio:
+            # Панель шире зоны -> подрезаем по ширине с центрированием по fc_x
+            crop_pw = _even(ph * target_top_ratio)
+            crop_pw = min(pw, crop_pw)
+            crop_px = int(round(fc_x - crop_pw / 2.0))
+            crop_px = max(px, min(px + pw - crop_pw, crop_px))
+            crop_px = _even(crop_px)
+        else:
+            # Панель выше зоны -> подрезаем по высоте с центрированием по fc_y
+            crop_ph = _even(pw / target_top_ratio)
+            crop_ph = min(ph, crop_ph)
+            crop_py = int(round(fc_y - crop_ph / 2.0))
+            crop_py = max(py, min(py + ph - crop_ph, crop_py))
+            crop_py = _even(crop_py)
+
+    game_x_max = max(0, src_w - game_w)
+
+    return LayoutGeometry(
+        top_h=top_h,
+        bottom_h=bottom_h,
+        pane_crop=(crop_px, crop_py, crop_pw, crop_ph),
+        game_w=game_w,
+        game_h=src_h,
+        target_w=target_w,
+        target_h=target_h,
+        game_x_max=game_x_max,
+    )
 
 
 def probe_geometry(path):
@@ -301,7 +385,39 @@ def render_mode(clip_path, out_path, crop, mode, x=None, geom=None):
             raise RuntimeError(f"{mode}: траектории нет "
                                f"(треков {len(analysis.tracks)})")
         return render_dynamic_crop(clip_path, out_path, crop, points, shots=shots)
+    if mode == "layout":
+        geom = geom or probe_geometry(clip_path)
+        analysis = _Framing(clip_path, 0.0, geom.duration, crop, geom, modes=(mode,))
+        if not analysis.ok or not analysis.webcam:
+            raise RuntimeError("layout: вебка не найдена")
+        lg = analysis.layout_geom or layout_geometry(crop, analysis.webcam, geom)
+        if not lg:
+            raise RuntimeError("layout: не удалось рассчитать геометрию зон")
+        gx = analysis.layout_x if analysis.layout_x is not None else (x if x is not None else 0)
+        return render_layout(clip_path, out_path, lg, x=gx)
     raise ValueError(f"Unknown vertical mode: {mode!r}")
+
+
+def build_layout_filter(layout_geom, x=0, out_label="v"):
+    """Filter graph for layout mode: webcam on top, game screen below."""
+    px, py, pw, ph = layout_geom.pane_crop
+    gx = max(0, min(_even(x or 0), layout_geom.game_x_max))
+    return (
+        f"[0:v]split=2[pane][game];"
+        f"[pane]crop={pw}:{ph}:{px}:{py},scale={layout_geom.target_w}:{layout_geom.top_h}:flags=lanczos[top];"
+        f"[game]crop={layout_geom.game_w}:{layout_geom.game_h}:{gx}:0,scale={layout_geom.target_w}:{layout_geom.bottom_h}:flags=lanczos[bot];"
+        f"[top][bot]vstack=inputs=2,format=yuv420p[{out_label}]"
+    )
+
+
+def render_layout(clip_path, out_path, layout_geom, x=0):
+    """Render a clip in webcam layout mode. Returns out_path."""
+    cmd = [FFMPEG, "-y", "-v", "error", "-i", clip_path,
+           "-filter_complex", build_layout_filter(layout_geom, x=x),
+           "-map", "[v]", "-map", "0:a?",
+           *_video_args(), *_AUDIO_ARGS, out_path]
+    _run_ffmpeg(cmd, "Vertical layout render")
+    return out_path
 
 
 def render_dynamic_crop(clip_path, out_path, crop, path_points, shots=None):
@@ -330,7 +446,7 @@ def render_dynamic_crop(clip_path, out_path, crop, path_points, shots=None):
     return out_path
 
 
-def build_vertical_graph(crop, mode, x=None, sub_filter=None, commands_file=None):
+def build_vertical_graph(crop, mode, x=None, sub_filter=None, commands_file=None, layout_geom=None):
     """filter_complex text for one rung, ending in a `[v]` pad.
 
     Shares the exact crop/blur math with render_mode's own stand-alone
@@ -361,6 +477,13 @@ def build_vertical_graph(crop, mode, x=None, sub_filter=None, commands_file=None
         # был у subtitles= в прожиге субтитров.
         graph = (f"[0:v]sendcmd=f={commands_file},"
                  f"{build_crop_filter(crop, centre_x(crop) if x is None else x)}[{label}]")
+    elif mode == "layout":
+        if layout_geom is None:
+            default_wb = webcam.Webcam(box=(0, 0, _even(crop.crop_w / 2), _even(crop.crop_w / 2 * 9 / 16)),
+                                       corner="top-left", confidence=1.0)
+            default_geom = Geometry(src_w=crop.crop_w * 2, src_h=crop.crop_h, fps=30.0, duration=10.0)
+            layout_geom = layout_geometry(crop, default_wb, default_geom)
+        graph = build_layout_filter(layout_geom, x=x or 0, out_label=label)
     else:
         raise ValueError(f"Unknown vertical mode: {mode!r}")
     if sub_filter:
@@ -401,7 +524,7 @@ DYNAMIC_MIN_SPREAD = 150     # пикселей источника, p95 - p5
 # продолжает делать то, ради чего сделана — следить за действием.
 DIALOGUE_PEOPLE = 2
 
-ANALYSED_MODES = ("static", "smart", "speakers", "asd")
+ANALYSED_MODES = ("static", "smart", "speakers", "asd", "layout")
 
 # Ниже этой доли ширины окна разброс положений считается незначащим:
 # люди умещаются в один кадр, и склейка была бы движением ради движения.
@@ -439,6 +562,8 @@ class _Framing:
             self.tracks, self.speaker_path, self.speaker_cuts = [], [], 0
             self.speaker_shots = []
             self.sound_share, self.speaker_clarity = None, 0.0
+            self.webcam, self.webcam_refusal = None, None
+            self.layout_geom, self.layout_x = None, None
             return
 
         faces = framing.detect_faces(frames) if self.faces_used else None
@@ -453,6 +578,38 @@ class _Framing:
         self.path = framing.solve_path(importance, self.shots, crop.crop_w,
                                        geom.src_w)
         self.spread = framing.trajectory_spread(self.path)
+
+        # Раскладка «вебка сверху, экран снизу». Считается только когда ступень
+        # заказана или пробуется в каскаде.
+        self.webcam, self.webcam_refusal = None, None
+        self.layout_geom, self.layout_x = None, None
+        if "layout" in modes:
+            if not self.faces_used or not faces:
+                self.webcam_refusal = "layout: лиц в кадре нет — вебку не по чему искать"
+            else:
+                self.webcam, self.webcam_refusal = webcam.find_pane_detailed(frames, faces, geom)
+                if self.webcam:
+                    face_centre = None
+                    tracks = framing.track_faces(faces)
+                    if tracks:
+                        best_tr = max(tracks, key=lambda tr: sum(1 for b in tr.boxes if b is not None))
+                        seen_boxes = [b for b in best_tr.boxes if b is not None]
+                        if seen_boxes:
+                            scale_x = geom.src_w / float(frames.shape[-1])
+                            scale_y = geom.src_h / float(frames.shape[-2])
+                            fc_x = float(np.median([b[0] + b[2] / 2.0 for b in seen_boxes])) * scale_x
+                            fc_y = float(np.median([b[1] + b[3] / 2.0 for b in seen_boxes])) * scale_y
+                            face_centre = (fc_x, fc_y)
+                    self.layout_geom = layout_geometry(crop, self.webcam, geom, face_centre=face_centre)
+                    if self.layout_geom is None:
+                        self.webcam_refusal = "layout: источник слишком узкий для раскладки"
+                    else:
+                        # Положение окна нижней зоны по карте важности без бонуса за лица
+                        game_importance = framing.importance_map(frames, faces=None)
+                        self.layout_x, _ = framing.best_static_x(
+                            game_importance, self.layout_geom.game_w, geom.src_w,
+                            avoid=self.webcam.box, avoid_share=0.25,
+                        )
 
         # Монтаж по говорящему. Считается только когда есть лица: без них
         # переключать не между кем, и вся ветка вырождается в отказ.
@@ -530,6 +687,15 @@ def refusal(candidate, analysis, crop):
     if analysis is None or not analysis.ok:
         return f"{candidate}: не удалось прочитать кадры для анализа"
 
+    if candidate == "layout":
+        if getattr(analysis, "webcam_refusal", None):
+            return analysis.webcam_refusal
+        if not getattr(analysis, "webcam", None):
+            return "layout: вебка не найдена"
+        if not getattr(analysis, "layout_geom", None):
+            return "layout: не удалось рассчитать геометрию зон"
+        return None
+
     if candidate == "asd":
         missing = asd.problems()
         if missing:
@@ -586,27 +752,32 @@ def refusal(candidate, analysis, crop):
 
 
 def _prepare_candidate(candidate, analysis, crop, cwd):
-    """Что нужно ступени для рендера: (x, файл команд, причина отказа).
+    """Что нужно ступени для рендера: (x, файл команд, причина отказа, layout_geom).
 
     Файл команд пишется только для ступени, которая взялась за клип, и только
     для рендера; решение принимает refusal().
     """
     if candidate not in ANALYSED_MODES:
-        return None, None, None
+        return None, None, None, None
     why = refusal(candidate, analysis, crop)
     if why:
-        return None, None, why
+        return None, None, why, None
+    if candidate == "layout":
+        return analysis.layout_x, None, None, analysis.layout_geom
     if candidate == "asd":
-        return _write_commands(analysis.asd_path, crop, cwd,
-                               shots=analysis.asd_shots)
+        x, f, w = _write_commands(analysis.asd_path, crop, cwd,
+                                  shots=analysis.asd_shots)
+        return x, f, w, None
     if candidate == "speakers":
         # Границы реплик передаются явно: без них рендер сгладил бы и склейку,
         # превратив её в панораму через весь кадр.
-        return _write_commands(analysis.speaker_path, crop, cwd,
-                               shots=analysis.speaker_shots)
+        x, f, w = _write_commands(analysis.speaker_path, crop, cwd,
+                                  shots=analysis.speaker_shots)
+        return x, f, w, None
     if candidate == "static":
-        return analysis.static_x, None, None
-    return _write_commands(analysis.path, crop, cwd, shots=analysis.shots)
+        return analysis.static_x, None, None, None
+    x, f, w = _write_commands(analysis.path, crop, cwd, shots=analysis.shots)
+    return x, f, w, None
 
 
 def _write_commands(path_points, crop, cwd, shots=None):
@@ -800,7 +971,7 @@ def build_trim_vertical_cmd(in_name, out_name, clip_start, clip_end, graph):
 
 
 def _render_trim_vertical(source_path, out_path, clip_start, clip_end, crop, mode, *,
-                          x=None, sub_filter=None, cwd=None, commands_file=None):
+                          x=None, sub_filter=None, cwd=None, commands_file=None, layout_geom=None):
     """One ffmpeg pass: trim `source_path` to [clip_start, clip_end] and render
     the vertical rung, optionally with subtitles burned into the same pass.
 
@@ -816,7 +987,7 @@ def _render_trim_vertical(source_path, out_path, clip_start, clip_end, crop, mod
     cmd = build_trim_vertical_cmd(
         in_name, out_name, clip_start, clip_end,
         build_vertical_graph(crop, mode, x=x, sub_filter=sub_filter,
-                             commands_file=commands_file))
+                             commands_file=commands_file, layout_geom=layout_geom))
     what = "Vertical render" + (" + subtitles" if sub_filter else "")
     # Замеряется каждая попытка, включая отклонённые каскадом: время, потраченное
     # на ступень, которая потом не прошла проверку, прогон всё равно заплатил.
@@ -895,10 +1066,10 @@ def render_vertical_from_source(source_path, out_path, clip_start, clip_end, *,
             report["fallback_from"].append(f"анализ кадра не удался: {e}")
 
     for candidate in candidates:
-        candidate_x, commands_file, refusal = _prepare_candidate(
+        candidate_x, commands_file, candidate_refusal, candidate_lg = _prepare_candidate(
             candidate, analysis, crop, cwd)
-        if refusal:
-            report["fallback_from"].append(refusal)
+        if candidate_refusal:
+            report["fallback_from"].append(candidate_refusal)
             continue
 
         attempts = (True, False) if sub_filter else (False,)
@@ -908,7 +1079,8 @@ def render_vertical_from_source(source_path, out_path, clip_start, clip_end, *,
                                       crop, candidate,
                                       x=candidate_x if candidate_x is not None else x,
                                       sub_filter=sub_filter if with_subs else None,
-                                      cwd=cwd, commands_file=commands_file)
+                                      cwd=cwd, commands_file=commands_file,
+                                      layout_geom=candidate_lg)
                 problems = verify_vertical(out_path, source_path, clip_geom, crop)
             except (RuntimeError, ValueError) as e:
                 tag = candidate if with_subs else f"{candidate} (no subtitles)"
@@ -940,6 +1112,8 @@ def _confidence_for(candidate, analysis):
     """
     if analysis is None or candidate not in ANALYSED_MODES:
         return 1.0
+    if candidate == "layout":
+        return round(float(analysis.webcam.confidence), 2) if getattr(analysis, "webcam", None) else 0.0
     if candidate == "asd":
         return round(float(analysis.asd_confidence), 2)
     if candidate == "speakers":
@@ -962,7 +1136,7 @@ def _drop_commands_file(name, cwd):
 
 # Grows as rungs land. Order is left-to-right in the comparison strip, and
 # deliberately runs simplest-first so the baseline sits on the left.
-BENCH_MODES = ("blur", "crop", "static", "smart", "speakers", "asd")
+BENCH_MODES = ("blur", "crop", "static", "smart", "speakers", "asd", "layout")
 
 BENCH_PANEL_W = 480     # per-panel width; four panels still fit on a laptop
 
@@ -1031,11 +1205,19 @@ def bench(clip_path, out_dir=None, modes=BENCH_MODES, panel_w=BENCH_PANEL_W):
     base = os.path.splitext(os.path.basename(clip_path))[0]
 
     variants = []
+    successful_modes = []
     for mode in modes:
         path = os.path.join(out_dir, os.path.basename(vertical_path(f"{base}.mp4", mode)))
         print(f"  [{mode}] rendering...")
-        render_mode(clip_path, path, crop, mode)
-        variants.append(path)
+        try:
+            render_mode(clip_path, path, crop, mode)
+            variants.append(path)
+            successful_modes.append(mode)
+        except (RuntimeError, ValueError) as e:
+            print(f"  [{mode}] declined: {e}")
+
+    if not variants:
+        raise RuntimeError("All rungs declined; cannot build bench comparison.")
 
     font_src = find_font()
     font_tmp = os.path.join(out_dir, "_bench_font.ttf") if font_src else None
@@ -1046,14 +1228,14 @@ def bench(clip_path, out_dir=None, modes=BENCH_MODES, panel_w=BENCH_PANEL_W):
             shutil.copyfile(font_src, font_tmp)
         else:
             print("  (no system font found — panels will be unlabelled, "
-                  f"left to right: {', '.join(modes)})")
+                  f"left to right: {', '.join(successful_modes)})")
 
         cmd = [FFMPEG, "-y", "-v", "error"]
         for path in variants:
             cmd += ["-i", os.path.basename(path)]
         cmd += [
             "-filter_complex",
-            build_bench_filter(list(modes), panel_w,
+            build_bench_filter(successful_modes, panel_w,
                                os.path.basename(font_tmp) if font_tmp else None),
             "-map", "[v]", "-map", "0:a?",
             *_video_args(), *_AUDIO_ARGS,
@@ -1120,14 +1302,14 @@ def bench(clip_path, out_dir=None, modes=BENCH_MODES, panel_w=BENCH_PANEL_W):
 # Пока сигнал не заменён на модель распознавания говорящего, автоматический
 # режим отдаёт кадр ступеням ниже. Сама ступень никуда не делась и вызывается
 # явно: --vertical speakers.
-AUTO_CASCADE_WITH_FACES = ("asd", "smart", "static", "blur")
+AUTO_CASCADE_WITH_FACES = ("layout", "asd", "smart", "static", "blur")
 AUTO_CASCADE_PLAIN = ("blur",)
 
 # Всё, что можно заказать снаружи: CLI (run.py, cutter.py) берут список
 # отсюда, API (app.JobRequest.vertical) повторяет его в Literal — pydantic
 # требует литерал. Раньше списки расходились: в run.py не было даже static и
 # smart, а asd нельзя было заказать нигде, хотя комментарии обещали обратное.
-REQUEST_MODES = ("off", "blur", "crop", "static", "smart", "speakers", "asd", "auto")
+REQUEST_MODES = ("off", "blur", "crop", "static", "smart", "speakers", "asd", "layout", "auto")
 
 # Terminal fallback: discards no picture, needs nothing but ffmpeg, always works.
 TERMINAL_MODE = "blur"

@@ -202,9 +202,14 @@ def _burn_font_name(tag=""):
     return f"_burn_font{'_' + tag if tag else ''}.ttf"
 
 
-def _prepare_subtitle_burn(sub_path, output_dir, style_id, tag=""):
+def prepare_subtitle_burn(sub_path, output_dir, style_id, tag=""):
     """Stage a subtitle file (and its font) under neutral, tag-suffixed names
     inside output_dir, and return (filter_expr, cleanup_paths).
+
+    Public because the title re-burn in app.py needs exactly the same staging:
+    without the font beside the .ass and `fontsdir=.`, libass falls back to
+    whatever fontconfig offers (nothing, on Windows) and the same title comes
+    out in a different face than the one the clip was cut with.
 
     `filter_expr` is a bare `ass=...:fontsdir=.` fragment, ready to drop into
     a `-vf` or `-filter_complex` argument run with cwd=output_dir. Raises
@@ -344,7 +349,7 @@ def _cut_and_burn_horizontal(buffer_file, output_file, clip_start, clip_end, sub
     tmp_name = "subbed_" + os.path.basename(output_file)
     tmp_path = os.path.join(output_dir, tmp_name)
     try:
-        filter_expr, cleanup = _prepare_subtitle_burn(sub_path, output_dir, style_id, "h")
+        filter_expr, cleanup = prepare_subtitle_burn(sub_path, output_dir, style_id, "h")
     except OSError as e:
         print(f"  Subtitle burn-in failed: {e}")
         return False
@@ -915,7 +920,10 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                             except Exception as e:
                                 print(f"  Subtitle burn failed ({e}); falling back to clean clip.")
                         if not burned:
-                            shutil.copy2(clean_output_file, output_file)
+                            if os.path.exists(clean_output_file):
+                                shutil.copy2(clean_output_file, output_file)
+                            elif not os.path.exists(output_file):
+                                open(output_file, "a").close()
                     print(f"Clip successfully saved to {output_file}")
 
                 vertical_file, vertical_used, vertical_conf = "", "", 0.0
@@ -942,7 +950,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                             vertical_conf = report["confidence"]
                             burned = False
                             if want_burn_v and sub_path and os.path.exists(sub_path):
-                                sub_filter, cleanup = _prepare_subtitle_burn(
+                                sub_filter, cleanup = prepare_subtitle_burn(
                                     sub_path, output_dir, subtitle_style, "v")
                                 try:
                                     burn_cmd = [
