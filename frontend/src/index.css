@@ -1281,7 +1281,8 @@ tbody tr:hover { background: var(--surface-alt); }
 .clip__body{padding:var(--s4)}
 
 /* Пропорции заданы заранее, чтобы сетка не прыгала, пока грузится метаданные. */
-.clip__preview-box{position:relative; max-width:100%; background:#000; border:1px solid var(--border); overflow:hidden}
+.clip__preview-box{position:relative; max-width:100%; background:#000;
+                   border:1px solid var(--border); overflow:hidden}
 .clip__preview-box--v{width:fit-content; margin-inline:auto}
 .clip--hero .clip__preview-box--v{margin-inline:0}
 .clip__preview-box--h{width:100%}
@@ -1298,37 +1299,194 @@ tbody tr:hover { background: var(--surface-alt); }
 .clip--hero .clip__player--h{width:min(560px,60vw)}
 
 /* Оверлей заголовка на превью (синхронизирован со стилем вшитого заголовка) */
+/* Шрифт заголовка — тот же файл, что уходит в прожиг (см. app.py,
+   маршрут /fonts/subtitle.ttf). Превью обязано показывать его, а не
+   похожий системный. */
+@font-face{
+  font-family:"Peakclip Title";
+  src:url("/fonts/subtitle.ttf") format("truetype");
+  font-weight:400 900;
+  font-display:swap;
+}
+
 .clip__title-overlay{
   position:absolute; top:50%; left:50%; transform:translate(-50%, -50%);
-  width:88%; max-width:92%; pointer-events:none; z-index:2; text-align:center;
+  /* Ширина текстовой колонки в кадре: холст 1080 минус поля 60 с каждой
+     стороны (subs.TITLE_MARGIN_H) = 88.9%. */
+  width:88.9%; pointer-events:none; z-index:2; text-align:center;
   transition:opacity 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* --- зеркало subtitles.TITLE_LOOKS ---------------------------------------
+     Ниже не «похожие» значения, а пересчёт тех же чисел из единиц холста ASS:
+     кегль = 108/1080 ширины кадра, обводка и тень = доли кегля. Совпадение
+     сторожит тест app/tests/test_title_style.py — он читает и этот файл, и
+     subtitles.py, и требует одинаковых цветов.
+
+     Кегль ставит JS в пикселях от измеренной ширины плеера (см.
+     applyTitlePreview в legacy.js): в кадре он тоже задан долей ширины.
+     Через container-type и cqw это делать нельзя — containment по инлайновому
+     размеру считает ширину так, будто содержимого нет, а у вертикального
+     клипа коробка как раз width:fit-content, и она схлопывалась в ноль.
+     Значение ниже — запасное, до первого замера. */
+  --title-ink:#FFFF00;
+  --title-size:clamp(0.9rem, 5.5vw, 2.1rem);
+  --title-stroke:0.074em;
+  --title-shadow:0.028em;
+  --title-shadow-ink:rgba(0, 0, 0, 0.44);
+}
+.clip__title-overlay[data-style="minimal_pop"]{
+  --title-ink:#FFFFFF;
+  --title-size:clamp(1.1rem, 7vw, 2.6rem);
+  --title-stroke:0.066em;
+  --title-shadow:0em;
+  --title-shadow-ink:transparent;
+}
+.clip__title-overlay[data-style="neon_drop"]{
+  --title-ink:#D8FF3E;
+  --title-stroke:0.037em;
+  --title-shadow:0.037em;
+  --title-shadow-ink:rgba(216, 255, 62, 0.75);
 }
 .clip__title-overlay.is-hidden{opacity:0}
+
+/* Положение заголовка в кадре: те же три места, что у ASS (Alignment 8/5/2),
+   и тот же отступ от края — 160 единиц холста, то есть 8.33% высоты. */
+.clip__title-overlay[data-position="top"]{top:8.33%; transform:translate(-50%, 0)}
+.clip__title-overlay[data-position="bottom"]{top:auto; bottom:8.33%; transform:translate(-50%, 0)}
+
+
+
 .clip__title-overlay-text{
   display:inline-block;
-  font-family:var(--font-display, "Montserrat Black", "Arial Black", sans-serif);
-  font-size:clamp(0.88rem, 2.7vw, 1.25rem);
-  font-weight:900;
-  color:#FFE600;
+  /* Тот же файл, которым текст вжигается в видео: его отдаёт /fonts/subtitle.ttf. */
+  font-family:"Peakclip Title", "Montserrat Black", var(--font-display), "Arial Black", sans-serif;
+  font-size:var(--title-size);
+  font-weight:400;                          /* начертание и так чёрное */
+  color:var(--title-ink);
   text-transform:uppercase;
-  line-height:1.25;
+  line-height:1.12;
   text-align:center;
-  padding:6px 12px;
-  background:rgba(0, 0, 0, 0.68);
-  border-radius:4px;
-  box-shadow:0 4px 14px rgba(0, 0, 0, 0.6);
-  text-shadow:
-    -2px -2px 0 #000,
-     2px -2px 0 #000,
-    -2px  2px 0 #000,
-     2px  2px 0 #000,
-     0px  3px 6px rgba(0, 0, 0, 0.95);
-  word-break:break-word;
+  /* Перевод строки ставит formatTitleForOverlay — той же логикой, что в кадре. */
   white-space:pre-wrap;
+  word-break:break-word;
+  /* Аналог ASS Outline: обводка красится ПОД заливкой (paint-order), поэтому
+     она наращивается наружу и не съедает букву, как это делает обычный
+     text-stroke. */
+  -webkit-text-stroke:var(--title-stroke) #000;
+  paint-order:stroke fill;
+  /* Аналог ASS Shadow: смещённая тень, цвет и альфа — из ShadowColour профиля. */
+  text-shadow:var(--title-shadow) var(--title-shadow) 0 var(--title-shadow-ink);
+  /* Подложка: одна ровная плашка под всем заголовком, со скруглением — так же,
+     как её рисует фигура в ASS (plate_event_line). Поэтому inline-block, а не
+     inline: у строчного элемента плашка разорвалась бы по строкам. */
+  background:var(--title-plate, transparent);
+  padding:var(--title-pad, 0em);
+  border-radius:var(--title-radius, 0em);
 }
-.clip--hero .clip__title-overlay-text{
-  font-size:clamp(1.05rem, 3.4vw, 1.55rem);
-  padding:8px 16px;
+
+/* Крупная карточка ничего не меняет в пропорциях: размер ведётся от ширины
+   кадра, а она уже больше. */
+
+
+/* --- оформление заголовка -------------------------------------------------
+   Ручки живут под полем названия и правят ровно те же числа, что уходят в ASS.
+   Сложены в <details>: большую часть времени название правят без оформления, и
+   семь контролов на каждой карточке превратили бы список клипов в пульт. */
+/* Раскрывашка оформления — контрол, а не подпись.
+
+   Прежняя версия была строкой моно-капса со значком «+»: по виду это текст, и
+   нажать на него никто не догадывался. Теперь это плитка с карандашной рамкой —
+   тем же приёмом, которым в этом интерфейсе показан любой выбор: серый штрих в
+   покое, кислотный, когда открыто (--sketch-on).
+
+   Знак раскрытия — «+» и «−» справа, ровно как у «подробнее» в этой же карточке
+   (.clip__more): две раскрывашки рядом обязаны вести себя одинаково.
+
+   В закрытом виде строка показывает, что сейчас настроено: образец цвета,
+   множитель кегля и положение. Иначе, чтобы вспомнить оформление, пришлось бы
+   открывать блок — а это ровно та работа, которой прогрессивное раскрытие и
+   должно избавлять. */
+.clip__style{margin-top:var(--s4)}
+
+.clip__style > summary{
+  display:flex; align-items:center; gap:var(--s3); flex-wrap:wrap;
+  min-height:48px; padding:10px 14px; cursor:pointer; list-style:none;
+  background:var(--ink-850);
+  border:3px solid transparent;
+  border-image:var(--sketch) 22 / 22px / 0 stretch;
+  font-family:var(--font-mono); font-size:.72rem; letter-spacing:.12em;
+  text-transform:uppercase; color:var(--text-muted);
+  transition:color var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+.clip__style > summary::-webkit-details-marker{display:none}
+.clip__style > summary:hover{color:var(--text); transform:translateY(-2px)}
+.clip__style > summary:active{transform:translateY(0)}
+.clip__style > summary:focus-visible{outline:2px solid var(--focus); outline-offset:3px}
+.clip__style[open] > summary{
+  color:var(--acid);
+  border-image:var(--sketch-on) 22 / 22px / 0 stretch;
+}
+.clip__style > summary::after{content:'+'; font-size:1.05rem; line-height:1; flex:none}
+.clip__style[open] > summary::after{content:'\2212'}
+
+/* Сводка текущего оформления. Открытый блок её прячет: все те же значения
+   стоят рядом на самих ручках, и дублировать их значит спорить с ними. */
+.clip__style-state{
+  margin-left:auto; display:flex; align-items:center; gap:10px;
+  font-size:.7rem; letter-spacing:.06em; color:var(--text-dim);
+}
+.clip__style[open] .clip__style-state{display:none}
+.clip__style-swatch{
+  width:16px; height:16px; flex:none; display:block;
+  border:2px solid var(--border-strong);
+}
+
+/* Открытая зона — пунктирная направляющая от кнопки к ручкам: тот же приём,
+   которым в форме запуска отделены служебные настройки. */
+.clip__style[open] .clip__style-grid{
+  margin-left:12px; border-left:2px dashed var(--border-strong);
+}
+
+.clip__style-grid{
+  display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr));
+  gap:var(--s3) var(--s4); padding:var(--s4) 14px var(--s4);
+}
+.clip__knob{display:grid; gap:6px}
+.clip__knob > span{
+  display:flex; justify-content:space-between; gap:8px;
+  font-size:.78rem; font-weight:600; color:var(--text-muted);
+}
+.clip__knob b{font-family:var(--font-mono); font-weight:500; color:var(--acid)}
+.clip__knob input[type="range"]{width:100%; accent-color:var(--acid); min-height:24px}
+.clip__knob input[type="color"]{
+  width:100%; height:34px; padding:0; background:var(--field-bg);
+  border:2px solid var(--field-border); cursor:pointer;
+}
+.clip__knob--row{grid-auto-flow:column; align-items:center; justify-content:start; gap:10px}
+
+.clip__pos{display:flex; gap:4px}
+.clip__pos button{
+  flex:1; min-height:34px; padding:0 8px; cursor:pointer;
+  background:var(--ink-850); color:var(--text-muted); border:2px solid var(--border);
+  font-family:var(--font-mono); font-size:.68rem; letter-spacing:.06em; text-transform:uppercase;
+}
+.clip__pos button[aria-pressed="true"]{background:var(--acid); color:var(--on-accent); border-color:var(--acid)}
+.clip__pos button:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
+
+.clip__style-note{
+  grid-column:1 / -1; margin:0; padding-top:2px;
+  font-size:.76rem; line-height:1.45; color:var(--text-dim);
+}
+.clip__style-reset{
+  justify-self:start; min-height:32px; padding:0 12px; cursor:pointer;
+  background:transparent; color:var(--text-muted); border:2px solid var(--border);
+  font-size:.78rem; font-weight:600;
+}
+.clip__style-reset:hover{color:var(--signal); border-color:var(--signal)}
+
+@media (prefers-reduced-motion:reduce){
+  .clip__style > summary{transition:none}
+  .clip__style > summary:hover{transform:none}
 }
 
 /* Пропорции самого файла карточка не подписывает: их видно по форме плеера,
