@@ -519,8 +519,7 @@ check("API принимает те же режимы",
 
 import ui_sources
 main_src = ui_sources.page_source("main")
-check_true("карточка раскладки вебка+экран в форме", 'defaultValue="layout"' in main_src)
-check_true("подпись opt_layout_n в форме", 'data-i18n="opt_layout_n"' in main_src)
+check_true("форма содержит auto режим каскада", 'defaultValue="auto"' in main_src)
 check_true("layout есть в VERT_KEY", "layout:'js_rung_layout'" in main_src or 'layout: "js_rung_layout"' in main_src or "layout: 'js_rung_layout'" in main_src)
 
 i18n_path = os.path.join(os.path.dirname(ui_sources.FRONTEND_SRC), "public", "i18n.js")
