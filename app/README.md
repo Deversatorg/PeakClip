@@ -6,15 +6,21 @@
 
 | Путь | Назначение |
 |---|---|
-| `app.py` | FastAPI, веб-страницы и HTTP API |
+| `app.py` | инициализация FastAPI, подключение роутеров и запуск сервера |
+| `settings.py` | централизованная конфигурация окружения, портов и путей |
+| `api/` | модульная маршрутизация (`public.py`, `lab.py`, `spa.py`), Pydantic-схемы и состояние |
 | `run.py` | запуск нарезки из командной строки |
-| `src/pipeline.py` | общий Twitch/YouTube-пайплайн |
-| `src/analyzer.py` | поиск Twitch-моментов по чату |
+| `src/pipeline.py` | общий Twitch/YouTube-пайплайн обработки |
+| `src/analyzer.py` | поиск моментов Twitch по чату |
 | `src/cutter.py` | скачивание, границы, кодирование и субтитры |
-| `../frontend/` | интерфейс на React: главная, обучение и сравнение моделей |
-| `tests/` | автономные тестовые файлы и общий раннер |
-| `docs/` | ML, обучение и timing-эксперименты |
-| `bench/` | небольшие эталонные данные ASR/framing |
+| `src/title_engine.py`| ИИ-генерация заголовков и наложение оверлеев |
+| `src/vertical.py` | каскад вертикального 9:16 кадрирования (`layout`, `asd`, `smart`, `blur`) |
+| `src/framing.py`, `src/webcam.py` | детекция веб-камеры и расчет геометрии сплит-раскладки |
+| `src/asd.py` | Active Speaker Detection (слежение за говорящим) |
+| `../frontend/` | интерфейс на React: главная, профиль, обучение и сравнение моделей |
+| `tests/` | автономные тестовые сценарии и общий раннер |
+| `docs/` | ML, обучение, timing-эксперименты и архитектура |
+| `bench/` | эталонные данные и веб-инструменты разметки диалогов и спикеров |
 
 `cache/`, `output/`, `.venv/`, `bin/` и `assets/retention_footage/` создаются
 или наполняются локально и не входят в репозиторий.
@@ -104,13 +110,14 @@ node --test app\tests\test_training_preview.cjs
 ## Vertical framing: who is on screen
 
 For a 16:9 source the vertical crop is full height, so there is exactly one
-choice to make — where the window sits horizontally. A cascade of rungs makes
+choice to make — how the 9:16 canvas is composed. A cascade of rungs makes
 it, each free to decline and hand over to the one below; the run report says
 which rung ran and why the ones above declined.
 
-| rung | how it picks the window |
+| rung | how it picks the window / layout |
 |---|---|
-| `asd` | follows whoever is **speaking**, using a trained model |
+| `layout` | smart 9:16 split: **webcam top + gameplay bottom**, automatically detects webcam panel and gameplay center |
+| `asd` | follows whoever is **speaking**, using a trained model (Light-ASD) |
 | `smart` | follows motion and saliency; declines when 2+ faces are present |
 | `static` | one fixed window over the most important part of the frame |
 | `blur` | keeps the whole frame, fills the sides with a blurred copy |
@@ -187,3 +194,25 @@ Cyrillic in failure reports escaped.
 py src/analyzer.py "https://www.twitch.tv/videos/VOD_ID"          # peaks + plot
 py src/cutter.py   "https://www.twitch.tv/videos/VOD_ID" --times 0:09:45 0:12:00
 ```
+
+## Заголовки, стилизация и быстрый прожиг (Titling & NVENC)
+
+Приложение автоматически генерирует контекстные вирусные заголовки клипов с помощью LLM (поддерживаются локальные модели через Ollama — Qwen2.5/DeepSeek, а также OpenAI и Gemini при наличии API-ключей в `settings.py` / `.env`).
+
+В веб-интерфейсе доступны:
+- **Интерактивный редактор заголовка**: мгновенный оверлей поверх видео без рендера файла.
+- **Настройка стилей (Title Styles)**: выбор шрифта, размера, цвета текста и обводки, плашки (подложки) и положения на экране (верх/центр/низ).
+- **Быстрый аппаратный пере-прожиг**: эндпоинт `/api/jobs/{job_id}/clips/{clip_id}/burn-title` пересобирает MP4 через NVENC (`h264_nvenc`) за доли секунды. Для рендера используются чистые мастер-клипы (`master_clean`), что исключает наслоение плашек или дублирование субтитров.
+- **Пакетный прожиг («Burn All»)**: кнопка и эндпоинт `/api/jobs/{job_id}/burn-all-titles` для параллельного применения выбранного стиля и текста ко всем клипам прогона.
+
+## Модульная архитектура бэкенда (`app/api/`)
+
+Бэкенд разделен на независимые модули с единой точкой владения состоянием:
+- `settings.py` — централизованная конфигурация окружения, портов, директорий и API-ключей.
+- `api/schemas.py` — строгая валидация Pydantic-моделей входящих запросов и ответов.
+- `api/state.py` — потокобезопасное хранение глобального состояния прогонов и задач.
+- `api/routers/public.py` — публичные маршруты жизненного цикла задач (`/api/jobs`), проверка здоровья железа (`/api/health`), сохранение фидбека и прожиг заголовков.
+- `api/routers/lab.py` — исследовательские эндпоинты обучения ML (`/api/training/*`), слепого сравнения моделей (`/api/model-comparison/*`) и разметки.
+- `api/routers/spa.py` — статическая раздача собранного React frontend и SPA-маршрутизация.
+
+План перехода сервиса к многопользовательской продакшен-архитектуре (PostgreSQL, фоновые воркеры на GPU через Redis/RQ, приватное хранилище S3/R2 с presigned URL) подробно описан в [../docs/superpowers/plans/2026-09-14-backend-deploy-plan.md](../docs/superpowers/plans/2026-09-14-backend-deploy-plan.md).
