@@ -102,6 +102,22 @@ def video_args():
     return list(_chosen)
 
 
+_NVENC_TITLE_ARGS = ["-c:v", "h264_nvenc", "-preset", "p1",
+                     "-rc", "vbr", "-cq", str(NVENC_CQ), "-b:v", "0"]
+_X264_TITLE_ARGS = ["-c:v", "libx264", "-preset", "ultrafast", "-threads", "0"]
+
+
+def title_burn_args():
+    """Аргументы видеокодировщика для быстрого интерактивного вшивания заголовка/субтитров.
+
+    Использует аппаратный чип (NVENC p1) для минимальной задержки в UI,
+    либо многопоточный x264 ultrafast при отсутствии GPU.
+    """
+    if video_args()[1] == "h264_nvenc":
+        return list(_NVENC_TITLE_ARGS)
+    return list(_X264_TITLE_ARGS)
+
+
 def name():
     """Имя выбранного кодировщика — для логов и отчётов."""
     return video_args()[1]

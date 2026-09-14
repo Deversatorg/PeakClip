@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from typing import Literal
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -32,6 +33,7 @@ from pydantic import BaseModel, Field
 
 import asd
 import cutter
+import encoder
 import framing
 import progress
 import speech
@@ -1284,6 +1286,23 @@ def subtitle_font():
     return FileResponse(path, media_type="font/ttf", headers=_IMMUTABLE)
 
 
+_TITLE_BOX_CACHE = {}
+_CACHE_LOCK = threading.Lock()
+
+
+def _title_box_cache_key(title, canvas, style_key, override):
+    values = subs.normalize_title_style(override, style_key)
+    return (
+        title.strip(),
+        int(canvas[0]),
+        int(canvas[1]),
+        str(style_key),
+        round(float(values.get("size", 1.0)), 3),
+        round(float(values.get("outline", 0.0)), 2),
+        str(values.get("position", "middle")),
+    )
+
+
 def _measure_title_box(folder, style_key, override, title, canvas):
     """Коробка реально нарисованного заголовка, в пикселях кадра `canvas`.
 
@@ -1292,24 +1311,43 @@ def _measure_title_box(folder, style_key, override, title, canvas):
     190px — он иначе трактует кегль и сам решает, где доломать строку. По таким
     числам подложка встала бы мимо текста.
 
+    Результат кэшируется в памяти по (текст, геометрия, кегль, обводка, позиция),
+    так как цвета и прозрачность не меняют габаритов надписи.
     Подложка на пробе выключена: меряется именно текст с его обводкой.
     """
     import numpy as np
 
+    cache_key = _title_box_cache_key(title, canvas, style_key, override)
+    with _CACHE_LOCK:
+        if cache_key in _TITLE_BOX_CACHE:
+            return _TITLE_BOX_CACHE[cache_key]
+
     width, height = canvas
     probe_style = dict(override or {})
     probe_style["plate"] = False
-    probe = os.path.join(folder, "_probe_title.ass")
+    unique_tag = f"prb_{width}x{height}_{uuid.uuid4().hex[:6]}"
+    probe = os.path.join(folder, f"_{unique_tag}.ass")
     staged = []
     try:
-        subs.write_ass(segments=[], clip_start=0, clip_end=3, ass_path=probe,
+        subs.write_ass(segments=[], clip_start=0, clip_end=1.0, ass_path=probe,
                        style_id=style_key, canvas=canvas, title_text=title,
                        title_style=probe_style)
-        filter_expr, staged = cutter.prepare_subtitle_burn(probe, folder, style_key, tag="probe")
+        try:
+            with open(probe, "r", encoding="utf-8-sig") as f:
+                content = f.read()
+            clean_content = re.sub(r"\\fad\([^)]+\)", "", content)
+            if clean_content != content:
+                with open(probe, "w", encoding="utf-8-sig") as f:
+                    f.write(clean_content)
+        except Exception:
+            pass
+
+        filter_expr, staged = cutter.prepare_subtitle_burn(
+            probe, folder, style_key, tag=unique_tag)
         raw = subprocess.run(
             [FFMPEG, "-v", "error", "-f", "lavfi",
-             "-i", f"color=c=black:s={width}x{height}:d=1",
-             "-vf", filter_expr, "-ss", "0.5", "-frames:v", "1",
+             "-i", f"color=c=black:s={width}x{height}:d=0.04",
+             "-vf", filter_expr, "-frames:v", "1",
              "-f", "rawvideo", "-pix_fmt", "gray", "-"],
             cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True).stdout
         frame = np.frombuffer(raw, dtype=np.uint8).reshape(height, width)
@@ -1318,7 +1356,10 @@ def _measure_title_box(folder, style_key, override, title, canvas):
         rows = np.where(ink.any(axis=1))[0]
         if not len(cols) or not len(rows):
             return None
-        return (int(cols[0]), int(rows[0]), int(cols[-1]), int(rows[-1]))
+        box = (int(cols[0]), int(rows[0]), int(cols[-1]), int(rows[-1]))
+        with _CACHE_LOCK:
+            _TITLE_BOX_CACHE[cache_key] = box
+        return box
     except Exception as exc:
         print(f"Could not measure the title ({exc}); the plate falls back to per-line boxes")
         return None
@@ -1473,8 +1514,8 @@ def rerender_clip_title(payload: RerenderTitleRequest):
         if os.path.abspath(v_file).startswith(output_dir_abs) and os.path.isfile(v_file):
             targets.append(v_file)
 
-    scratch = []
-    for tf in targets:
+    def _burn_single_target(idx_tf):
+        idx, tf = idx_tf
         clean_master = os.path.splitext(tf)[0] + ".clean.mp4"
         if not os.path.isfile(clean_master):
             alt_clean = tf.replace(".mp4", ".clean.mp4")
@@ -1482,12 +1523,7 @@ def rerender_clip_title(payload: RerenderTitleRequest):
                 clean_master = alt_clean
         is_clean = os.path.isfile(clean_master)
 
-        # Совпадает ли кадр с сеткой, под которую сверстан .ass. Это не
-        # придирка: тот же файл, вожжённый в 16:9, даёт заголовок втрое мельче
-        # задуманного — сетка 1080x1920 масштабируется по высоте кадра (замер
-        # лежит в docs/superpowers/specs/2026-09-13-clip-title-style.md).
-        # Резчик решает это, перевёрстывая субтитры под реальную геометрию
-        # (cutter.py), и здесь делается то же самое для заголовка.
+        # Совпадает ли кадр с сеткой, под которую сверстан .ass.
         try:
             geom = vertical.probe_geometry(tf)
             frame = (geom.src_w, geom.src_h)
@@ -1496,6 +1532,7 @@ def rerender_clip_title(payload: RerenderTitleRequest):
             frame = ass_canvas
         same_grid = abs(frame[0] / frame[1] - ass_canvas[0] / ass_canvas[1]) < 0.01
 
+        target_scratch = []
         if is_clean and same_grid:
             # Чистый мастер без прожига: субтитры и заголовок ложатся одним
             # проходом из нетронутого исходника.
@@ -1515,7 +1552,7 @@ def rerender_clip_title(payload: RerenderTitleRequest):
                     orig_backup = tf
             src_video = orig_backup if os.path.exists(orig_backup) else tf
 
-            burn_ass = os.path.join(folder, f"_title_{os.path.basename(tf)}.ass")
+            burn_ass = os.path.join(folder, f"_title_{idx}_{uuid.uuid4().hex[:4]}_{os.path.basename(tf)}.ass")
             try:
                 # Подложка меряется по этому же кадру: на другой геометрии
                 # заголовок ломается по-другому, и коробка была бы не та.
@@ -1526,7 +1563,7 @@ def rerender_clip_title(payload: RerenderTitleRequest):
                                ass_path=burn_ass, style_id=style_key,
                                canvas=frame, title_text=new_title, title_style=override,
                                plate_box=box)
-                scratch.append(burn_ass)
+                target_scratch.append(burn_ass)
             except Exception as e:
                 print(f"Error writing title-only ASS: {e}")
                 burn_ass = ass_path
@@ -1534,22 +1571,22 @@ def rerender_clip_title(payload: RerenderTitleRequest):
         # Шрифт кладётся рядом с .ass и подключается через fontsdir — без этого
         # libass берёт что найдёт (на Windows не находит ничего), и заголовок
         # выходит не тем начертанием, которым нарезан клип.
+        tag_name = f"title_{idx}_{uuid.uuid4().hex[:4]}"
         try:
             filter_expr, staged = cutter.prepare_subtitle_burn(
-                burn_ass, folder, style_key, tag=f"title{len(scratch)}")
+                burn_ass, folder, style_key, tag=tag_name)
         except OSError as e:
             print(f"Could not stage subtitles for burning ({e}); using the raw path")
             escaped = burn_ass.replace("\\", "/").replace(":", "\\:")
             filter_expr = f"subtitles='{escaped}'"
             staged = []
 
-        temp_out = os.path.join(folder, f"_tmp_burn_{os.path.basename(tf)}")
+        temp_out = os.path.join(folder, f"_tmp_burn_{uuid.uuid4().hex[:6]}_{os.path.basename(tf)}")
         cmd = [
             FFMPEG, "-y",
             "-i", src_video,
             "-vf", filter_expr,
-            "-c:v", "libx264",
-            "-preset", "ultrafast",
+            *encoder.title_burn_args(),
             "-c:a", "copy",
             "-movflags", "+faststart",
             temp_out
@@ -1572,17 +1609,18 @@ def rerender_clip_title(payload: RerenderTitleRequest):
             print(f"FFmpeg burn failed for {tf}: {e}")
             raise HTTPException(500, f"Ошибка перерендера видео: {e}")
         finally:
-            for path in staged:
+            for path in staged + target_scratch:
                 try:
                     os.remove(path)
                 except OSError:
                     pass
 
-    for path in scratch:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+    indexed_targets = list(enumerate(targets))
+    if len(indexed_targets) > 1:
+        with ThreadPoolExecutor(max_workers=len(indexed_targets)) as pool:
+            list(pool.map(_burn_single_target, indexed_targets))
+    elif indexed_targets:
+        _burn_single_target(indexed_targets[0])
 
     # Update clips.csv if exists
     csv_path = os.path.join(folder, "clips.csv")

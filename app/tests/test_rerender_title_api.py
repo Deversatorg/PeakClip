@@ -114,6 +114,25 @@ def test_rerender_clip_title_api():
         assert res_clean.status_code == 200, f"Expected 200, got {res_clean.status_code}"
         assert not os.path.isfile(clean_clip_path + ".orig.mp4"), "When .clean.mp4 is available, .orig.mp4 should not be created"
 
+        # 6. Dual-target parallel burning test: both horizontal and vertical targets simultaneously
+        v_clip_name = "clip_1_vertical.mp4"
+        v_clip_path = os.path.join(test_dir, v_clip_name)
+        shutil.copy2(clip_path, v_clip_path)
+
+        res_dual = client.post("/api/clips/rerender-title", json={
+            "clip_url": f"/files/{test_folder_name}/{clip_name}",
+            "vertical_url": f"/files/{test_folder_name}/{v_clip_name}",
+            "subtitle_url": f"/files/{test_folder_name}/clip_1.ass",
+            "new_title": "Параллельный прожиг двух клипов",
+            "subtitle_style": "tiktok_classic"
+        })
+        assert res_dual.status_code == 200, f"Expected 200 for dual burn, got {res_dual.status_code}: {res_dual.text}"
+        data_dual = res_dual.json()
+        assert data_dual["ok"] is True
+        assert data_dual["vertical_url"] is not None
+        assert f"{v_clip_name}?t=" in data_dual["vertical_url"]
+        assert os.path.isfile(v_clip_path), "Vertical clip must exist after parallel burn"
+
         print("All API rerender tests PASSED successfully!")
     finally:
         if os.path.exists(test_dir):
