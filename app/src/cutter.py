@@ -980,7 +980,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                             print("  Source is already vertical; the clip itself is the 9:16 version.")
                         else:
                             print("  No vertical version produced; horizontal clip is unaffected.")
-                    except RuntimeError as e:
+                    except Exception as e:
                         print(f"  Vertical rendering failed: {e}")
 
                 # Deliberately two independent commands, both reading the buffer

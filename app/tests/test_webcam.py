@@ -145,6 +145,22 @@ faces_edge = [[(f[0][0], -0.8, f[0][2], f[0][3], f[0][4])] for f in faces_edge]
 found = webcam.find_pane(frames_edge, faces_edge, geom_1080p)
 check_true("лицо с выходом за границу на 1px не отсекает вебку", found is not None)
 
+# 8. Регрессия: пустая область поиска (cand_x_min >= cand_x_max) обязана возвращать кортеж (None, reason)
+for c in ("top-left", "top-right", "bottom-left", "bottom-right"):
+    frames_oob = np.zeros((10, 180, 320), dtype=np.uint8)
+    if c == "top-left":
+        face_box = [145, 20, 20, 20, 0.9]
+    elif c == "top-right":
+        face_box = [165, 20, 20, 20, 0.9]
+    elif c == "bottom-left":
+        face_box = [145, 140, 20, 20, 0.9]
+    else:
+        face_box = [165, 140, 20, 20, 0.9]
+    wb_obj, reason = webcam.find_pane_detailed(frames_oob, [[face_box]] * 10, geom_1080p)
+    check_true(f"регрессия: find_pane_detailed распаковывается без NoneType ошибки ({c})", wb_obj is None and reason is not None)
+    wb_found = webcam.find_pane(frames_oob, [[face_box]] * 10, geom_1080p)
+    check("регрессия: find_pane возвращает None", wb_found, None)
+
 print("\nпроверка на настоящем материале: эталонный клип с вебкой")
 ref_clip = "output/[DELAY] 010 ! !betboom_2849558123/clip_1_0-28-45.mp4"
 if os.path.exists(ref_clip):

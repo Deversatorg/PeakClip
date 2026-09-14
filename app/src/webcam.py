@@ -157,7 +157,7 @@ def find_pane_detailed(frames_gray, faces, geom) -> tuple[Webcam | None, str | N
         cand_y_min = max(int(np.ceil(face_max_y)), min_h)
         cand_y_max = min(sample_h - 1, max_h)
         if cand_x_min >= cand_x_max or cand_y_min >= cand_y_max:
-            return None
+            return None, "layout: рамка вебки не нашлась по краям кадра"
         col_energy = np.sum(gx[:cand_y_max, :], axis=0)
         row_energy = np.sum(gy[:, :cand_x_max], axis=1)
 
@@ -181,7 +181,7 @@ def find_pane_detailed(frames_gray, faces, geom) -> tuple[Webcam | None, str | N
         cand_y_min = max(int(np.ceil(face_max_y)), min_h)
         cand_y_max = min(sample_h - 1, max_h)
         if cand_x_min >= cand_x_max or cand_y_min >= cand_y_max:
-            return None
+            return None, "layout: рамка вебки не нашлась по краям кадра"
         col_energy = np.sum(gx[:cand_y_max, :], axis=0)
         row_energy = np.sum(gy[:, cand_x_min:], axis=1)
 
@@ -205,7 +205,7 @@ def find_pane_detailed(frames_gray, faces, geom) -> tuple[Webcam | None, str | N
         cand_y_min = max(0, sample_h - max_h)
         cand_y_max = min(int(np.floor(face_min_y)), sample_h - min_h)
         if cand_x_min >= cand_x_max or cand_y_min >= cand_y_max:
-            return None
+            return None, "layout: рамка вебки не нашлась по краям кадра"
         col_energy = np.sum(gx[cand_y_min:, :], axis=0)
         row_energy = np.sum(gy[:, :cand_x_max], axis=1)
 
@@ -229,7 +229,7 @@ def find_pane_detailed(frames_gray, faces, geom) -> tuple[Webcam | None, str | N
         cand_y_min = max(0, sample_h - max_h)
         cand_y_max = min(int(np.floor(face_min_y)), sample_h - min_h)
         if cand_x_min >= cand_x_max or cand_y_min >= cand_y_max:
-            return None
+            return None, "layout: рамка вебки не нашлась по краям кадра"
         col_energy = np.sum(gx[cand_y_min:, :], axis=0)
         row_energy = np.sum(gy[:, cand_x_min:], axis=1)
 

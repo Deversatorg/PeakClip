@@ -1076,7 +1076,7 @@ def render_vertical_from_source(source_path, out_path, clip_start, clip_end, *,
                 report["fallback_from"].append(
                     "лиц нет (opencv или модель YuNet отсутствуют) — "
                     "кадрирование только по движению и заметности")
-        except (RuntimeError, ValueError, OSError) as e:
+        except Exception as e:
             report["fallback_from"].append(f"анализ кадра не удался: {e}")
 
     for candidate in candidates:
