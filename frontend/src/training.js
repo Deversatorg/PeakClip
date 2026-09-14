@@ -1,5 +1,6 @@
 import { bindTrainingPreview } from './trainingPreview.js';
 import { emptyTrainingRating, trainingRatingValue, setTrainingRating, serializeTrainingRating } from './trainingRating.js';
+import { GRADES, gradeLabel } from './clipGrades.js';
 
 function esc(value){return String(value ?? '').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));}
 
@@ -10,8 +11,7 @@ export function clipCard(vod,clip,index){
   const fast=vod.selection?.mode==='active12';
   const quick=fast&&clip.quick_preview;
   const previewControls=quick?`<div class="preview-controls"><button type="button" class="btn btn--ghost" data-preview="quick" aria-pressed="true">Повторить 12 с</button><button type="button" class="btn btn--ghost" data-preview="full" aria-pressed="false">Полная версия · ${esc(clip.duration_s)} с</button><p class="preview-status" data-preview-status aria-live="polite"></p></div>`:'';
-  const grades=[['0','Мимо'],['1','Слабый'],['2','Хороший'],['3','Очень сильный'],['invalid','Invalid · видео / звук сломаны']];
-  const gradeControls=grades.map(([value,label])=>`<label><input class="vh" type="radio" name="grade-${esc(id)}" value="${value}"><span>${value==='invalid'?'':`${value} · `}${label}</span></label>`).join('');
+  const gradeControls=GRADES.map(([value,label])=>`<label><input class="vh" type="radio" name="grade-${esc(id)}" value="${value}"><span>${esc(gradeLabel(value,label))}</span></label>`).join('');
   return `<article class="clip-card" data-run="${esc(vod.run_id)}" data-candidate="${esc(clip.candidate_id)}" tabindex="-1"><video controls preload="metadata" playsinline src="${esc(encodeURI(clip.url))}#t=${quick?Number(quick.start):0.1}" aria-label="Превью ${index+1}: таймкод ${esc(c.time||clip.event_time)}"></video>${previewControls}<div class="clip-meta"><b>#${index+1} · ${esc(c.time||clip.event_time)}</b><span class="selection-badge ${fast?'':badge[1]}">${fast?'Учебный пример':badge[0]}</span><span>${esc(clip.duration_s)} с · 720p${fast?'':` · chat ${Math.round(100*(c.rank_percentile||0))}%`}</span></div><div class="clip-body"><div class="question">Насколько хорош этот момент?</div><div class="grades" role="radiogroup" aria-label="Оценка момента ${esc(c.time||clip.event_time)}">${gradeControls}</div><p class="rating-hint">0 — нечего публиковать; 1 — интересное есть, но слабо; 2 — оставил бы; 3 — один из лучших моментов. Если не уверен, ${quick?'открой полную версию или ':''}вернись к оценке позже. Invalid — не «не уверен».</p><details class="clip-details"><summary>Границы и заметка</summary><p class="rating-hint">Оцени событие отдельно от обрезки. Поправки относятся к началу и концу полной версии, не 12-секундного просмотра.</p><div class="edit-grid"><div><label for="start-${esc(id)}">Начало, ±с</label><input id="start-${esc(id)}" type="number" min="-30" max="30" value="0" data-field="start_delta"></div><div><label for="end-${esc(id)}">Конец, ±с</label><input id="end-${esc(id)}" type="number" min="-30" max="30" value="0" data-field="end_delta"></div><div><label for="note-${esc(id)}">Заметка</label><input id="note-${esc(id)}" type="text" maxlength="2000" placeholder="Почему такая оценка" data-field="note"></div></div></details></div></article>`;
 }
 

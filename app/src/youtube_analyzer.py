@@ -388,5 +388,14 @@ def get_heatmap_moments(url, top_k=5, window_seconds=15, output_dir=None,
         except Exception as e:
             print(f"Warning: could not generate plot ({e})")
 
-    progress.set_moments(top_peaks)
+    # Кривая под пиками: у YouTube это карта перемоток, у Twitch — активность
+    # чата. Разные измерения, но вопрос один — как выглядит запись целиком.
+    progress.set_signal(progress.signal_preview(
+        zip(df['center_time'], df['value']), duration))
+
+    # То же, что в analyzer.py: пул отдаётся переранжированию целиком, а в
+    # «Найденные пики» идёт столько, сколько станет клипами. С pool_size список
+    # отсортирован по силе, так что срез берёт сильнейшие, а не первые по
+    # времени. Без пула top_k и есть результат, и срез ничего не меняет.
+    progress.set_moments(top_peaks[:max(int(top_k), 1)])
     return top_peaks

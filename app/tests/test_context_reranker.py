@@ -594,8 +594,13 @@ class TrainingCollectionTests(unittest.TestCase):
         self.assertNotIn("/api/training/runs/", main_page)
         self.assertNotIn("value=\"approve\"", main_page)
         self.assertIn("/api/training/runs/", training_page)
-        self.assertIn("['0','Мимо']", training_page)
-        self.assertIn("['3','Очень сильный']", training_page)
+        # Ступени шкалы переехали в общий clipGrades.js, поэтому проверяются
+        # сами подписи, а не то, как записан массив. Тот же словарь подключён и
+        # к карточке готового клипа: оценки ложатся в одну таблицу, и «2» на
+        # обоих экранах обязано значить одно.
+        self.assertIn("Мимо", training_page)
+        self.assertIn("Очень сильный", training_page)
+        self.assertIn("Мимо", main_page)
         self.assertIn("/annotations", training_page)
         self.assertRegex(training_page, r"aspect-ratio:\s*16/9")
         self.assertIn('id="candidateCount"', training_page)

@@ -112,6 +112,10 @@ class LocalMlOutputTests(unittest.TestCase):
 
         analyze.assert_called_once()
         self.assertEqual(analyze.call_args.kwargs["top_k"], 12)
+        # Пул уходит в переранжирование целиком, а в «Найденные пики» —
+        # столько, сколько человек заказал клипов. Без этого режим «Модель»
+        # показывал весь пул: 80 пиков при десяти заказанных клипах.
+        self.assertEqual(analyze.call_args.kwargs["preview_count"], 3)
         # baseline {01,02,03} union reranked-top {03,06,07} = 5 unique renders.
         self.assertEqual(sorted(rendered), ["candidate-01", "candidate-02",
                                             "candidate-03", "candidate-06", "candidate-07"])
@@ -147,6 +151,7 @@ class LocalMlOutputTests(unittest.TestCase):
             )
 
         self.assertEqual(analyze.call_args.kwargs["top_k"], 12)
+        self.assertEqual(analyze.call_args.kwargs["preview_count"], 2)
         self.assertEqual(rendered, ["candidate-05", "candidate-01"])
         self.assertEqual(result["ranking_groups"]["mode"], "local_ml_only")
         self.assertEqual(result["ranking_groups"]["chat"], [])
@@ -183,9 +188,13 @@ class LocalMlOutputTests(unittest.TestCase):
         self.assertIn("return 'local_ml'", html)
         self.assertIn("chatClips.length", html)
         self.assertIn("mlClips.length", html)
-        self.assertIn("chat-${i}", html)
-        self.assertIn("ml-${i}", html)
-        self.assertIn("clip__rating-btn", html)
+        # Ключ карточки ведётся от candidate_id, а не от места в массиве:
+        # клипы приходят по одному и пересортировываются, и на индексе id полей
+        # держаться не может.
+        self.assertIn("'chat-' + clipDomKey", html)
+        self.assertIn("'ml-' + clipDomKey", html)
+        self.assertIn("clip__rating", html)
+        self.assertIn("clip__grade", html)
         self.assertIn("CURRENT_RUN_ID", html)
 
 

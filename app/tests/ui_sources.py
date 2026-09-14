@@ -12,9 +12,11 @@ FRONTEND_SRC = os.path.join(
     "frontend", "src")
 
 PAGES = {
-    "main": ["components/RunTool.jsx", "legacy.js"],
+    # clipGrades.js — общая шкала оценки: один и тот же вопрос задают обе
+    # страницы, и словарь ступеней у них один файл на двоих.
+    "main": ["components/RunTool.jsx", "legacy.js", "clipGrades.js"],
     "training": ["pages/TrainingPage.jsx", "pages/TrainingPage.css", "training.js",
-                 "trainingRating.js", "trainingPreview.js"],
+                 "trainingRating.js", "trainingPreview.js", "clipGrades.js"],
     "comparison": ["pages/ComparePage.jsx", "comparison.js"],
     # Экраны аккаунта. Правила форм и форматирование проверяются отдельно
     # (app/tests/test_account_ui.cjs, чистые функции); здесь — разметка и

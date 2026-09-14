@@ -79,6 +79,7 @@ def _blank():
         "scan": None,      # {done, total, messages, phase}
         "coverage": None,  # percent of the stream actually sampled
         "moments": [],     # [{index, time, z, span}]
+        "signal": None,    # {duration, values} — кривая активности под пиками
         "cutting": None,   # {current, total, label, step}
         "vod": None,       # {title, duration}
     }
@@ -130,6 +131,67 @@ def set_coverage(percent):
         _state["coverage"] = round(percent, 1)
 
 
+def signal_preview(pairs, duration, points=220):
+    """Кривая активности для графика пиков.
+
+    Это тот же ряд, что уходит в engagement_plot.png, только прорежённый до
+    размера, который не жалко гонять в каждом ответе прогресса. Прореживаем
+    МАКСИМУМОМ по корзине, а не средним: среднее сглаживает ровно те всплески,
+    ради которых график и рисуется, и пик на кривой переставал бы совпадать с
+    отметкой пика над ней.
+
+    Корзины нарезаются по индексу, а не по времени: оба источника (resample у
+    Twitch, бакеты карты перемоток у YouTube) равномерны по построению, зато
+    деление по времени оставляло бы пустые корзины на коротких записях.
+
+    Значения нормируются на собственный максимум: абсолютная величина здесь
+    ни о чём не говорит человеку, а форма кривой говорит обо всём.
+    """
+    rows = []
+    for moment, value in pairs:
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            continue
+        if number != number:      # NaN
+            continue
+        rows.append(number)
+    if not rows:
+        return None
+
+    size = min(int(points), len(rows))
+    if size < 2:
+        return None
+    buckets = []
+    for i in range(size):
+        start = (i * len(rows)) // size
+        end = max(start + 1, ((i + 1) * len(rows)) // size)
+        buckets.append(max(rows[start:end]))
+
+    top = max(buckets)
+    if not (top > 0):
+        return None
+    span = float(duration or 0)
+    return {
+        "duration": round(span, 1) if span > 0 else None,
+        "values": [round(v / top, 4) for v in buckets],
+    }
+
+
+def set_signal(signal):
+    with _lock:
+        _state["signal"] = signal
+
+
+def _number(value):
+    """Число или None. Источников моментов несколько (чат, главы YouTube,
+    равномерная нарезка), и полный набор полей есть не у всех."""
+    try:
+        return None if value is None else float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def set_moments(moments):
     """moments: list of dicts with time / z / clip_start / clip_end."""
     with _lock:
@@ -140,6 +202,21 @@ def set_moments(moments):
             "span": round(m.get("clip_end", 0) - m.get("clip_start", 0)),
             "chapter_title": m.get("chapter_title"),
             "mode": m.get("mode"),
+            # Позиция на шкале записи и то, чем моменты различаются на самом
+            # деле. Анализатор считает это и так (analyzer.py: rank_percentile,
+            # reaction_users), наружу не отдавалось — и интерфейсу оставался
+            # только z, а он у верхушки распределения почти одинаковый:
+            # всплеск попадает внутрь собственного окна и поднимает свой же
+            # rolling_std, поэтому сильные пики упираются в потолок.
+            "at": _number(m.get("event_seconds")),
+            "percentile": _number(m.get("rank_percentile")),
+            "reactors": _number(m.get("reaction_users")),
+            # Измеренное окно реакции — тот самый отрезок, который станет
+            # клипом. На графике это подсветка под кривой; в engagement_plot.png
+            # ровно его рисует axvspan, а в интерфейс он не отдавался, и пик
+            # выглядел точкой без длительности.
+            "from": _number(m.get("clip_start")),
+            "to": _number(m.get("clip_end")),
         } for i, m in enumerate(moments)]
         _state["stage"] = "moments"
         _state["label"] = _STAGE_LABELS["moments"]
