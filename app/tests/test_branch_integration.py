@@ -82,7 +82,7 @@ class IntegrationTests(unittest.TestCase):
             for name, body in [("index.html", "<div id=root></div>"), ("i18n.js", "//"),
                                ("assets/index-abc.js", "//")]:
                 Path(dist, name).write_text(body, encoding="utf-8")
-            with mock.patch.object(webapp, "_DIST_DIR", dist), TestClient(webapp.app) as client:
+            with mock.patch("api.routers.spa._DIST_DIR", dist), TestClient(webapp.app) as client:
                 # React routes all get the SPA shell; the router picks the page.
                 for path in ["/", "/training", "/compare", "/training.html", "/comparison.html"]:
                     response = client.get(path)
@@ -97,7 +97,7 @@ class IntegrationTests(unittest.TestCase):
                 self.assertEqual(client.get("/api/youtube/info?url=nope").status_code, 400)
                 # A path escaping dist/ never reaches the file: it gets the shell.
                 self.assertIn("id=root", client.get("/..%2F..%2Fapp.py").text)
-            with mock.patch.object(webapp, "_DIST_DIR", None), TestClient(webapp.app) as client:
+            with mock.patch("api.routers.spa._DIST_DIR", None), TestClient(webapp.app) as client:
                 response = client.get("/")
                 self.assertEqual(response.status_code, 503)
                 self.assertIn("npm run build", response.text)

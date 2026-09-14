@@ -505,13 +505,13 @@ print()
 print("режимы, которые можно заказать, одни и те же везде")
 # Списки уже расходились: в run.py не было static и smart, а asd нельзя было
 # заказать нигде. CLI берут список из vertical.REQUEST_MODES, а API обязан
-# повторить его в Literal — это и проверяется. app.py читается как текст, а не
-# импортируется: тянуть ради одной строки весь веб-сервер незачем.
+# повторить его в Literal — это и проверяется. api/schemas.py читается как текст,
+# а не импортируется: тянуть ради одной строки весь веб-сервер незачем.
 import re
 check_true("каждая ступень набора сравнения заказывается",
            set(v.BENCH_MODES) <= set(v.REQUEST_MODES), f"({v.REQUEST_MODES})")
 app_source = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                               "app.py"), encoding="utf-8").read()
+                               "api", "schemas.py"), encoding="utf-8").read()
 literal = re.search(r"vertical: Literal\[([^\]]*)\]", app_source)
 check("API принимает те же режимы",
       tuple(re.findall(r'"([^"]+)"', literal.group(1))) if literal else None,

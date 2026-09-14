@@ -13,6 +13,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 sys.path.insert(0, ROOT)
 
+# Слепое сравнение и разметка — лабораторная часть: просим её явно.
+os.environ.setdefault("PEAKCLIP_LAB", "true")
+
 import app as webapp
 import ml_training
 import model_comparison
@@ -162,7 +165,7 @@ class GradedPrivacyTests(unittest.TestCase):
     def test_public_api_hides_algorithms_until_submit(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = prepared_store(os.path.join(tmp, "db.sqlite3"))
-            with mock.patch.object(webapp, "_store", store):
+            with mock.patch("api.state._store", store):
                 hidden = webapp._review_public_payload("run-1", reveal=False)
                 encoded = json.dumps(hidden)
                 self.assertNotIn('"mapping"', encoded)
@@ -208,8 +211,8 @@ class GradedPrivacyTests(unittest.TestCase):
                     "numeric_gate_passed": True, "eligible_for_test": False,
                 },
             }
-            with mock.patch.object(webapp, "_store", store), \
-                    mock.patch.object(webapp, "read_registry", return_value=registry):
+            with mock.patch("api.state._store", store), \
+                    mock.patch("api.routers.lab.read_registry", return_value=registry):
                 public = webapp._v3_validation_public_payload()
             encoded = json.dumps(public)
             self.assertNotIn('"mapping"', encoded)

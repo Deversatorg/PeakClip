@@ -15,6 +15,17 @@ x-peakclip-volumes: &peakclip-volumes
   # Live reload: backend changes on host are picked up without a rebuild.
   - ./src:/app/src
   - ./app.py:/app/app.py
+  - ./settings.py:/app/settings.py
+  # Пакет api/: маршруты продукта и лаборатории. Без этого монтирования
+  # живая перезагрузка не увидит правок в них.
+  - ./api:/app/api
+  - ./models:/app/models
+  - ./db.py:/app/db.py
+  # Миграции и их настройка: команда `alembic upgrade head` выполняется в
+  # контейнере, а файлы при этом остаются на хосте — иначе новая ревизия,
+  # созданная внутри, пропала бы вместе с контейнером.
+  - ./migrations:/app/migrations
+  - ./alembic.ini:/app/alembic.ini
   - ./run.py:/app/run.py
   - ./export_training.py:/app/export_training.py
   - ./train_ranker.py:/app/train_ranker.py
@@ -89,9 +100,18 @@ services:
       - "8420:8420"
     volumes: *peakclip-volumes
     develop: *peakclip-develop
+    depends_on:
+      postgres:
+        condition: service_healthy
     environment:
       - PYTHONUNBUFFERED=1
+      # Инструменты разработки: обучение, слепые сравнения, лор.
+      # Умолчание — выключено, см. app/settings.py.
+      - PEAKCLIP_LAB=true
       - PEAKCLIP_RELOAD=true
+      # Продуктовая база. Пароль здесь — для машины разработчика; в проде он
+      # приходит из .env, которого нет в репозитории (этап 6).
+      - PEAKCLIP_DATABASE_URL=postgresql+psycopg://peakclip:peakclip@postgres:5432/peakclip
       - WATCHFILES_FORCE_POLLING=true
       - WATCHFILES_POLL_DELAY_MS=1000
       - OLLAMA_HOST=http://ollama:11434
@@ -119,6 +139,9 @@ services:
     develop: *peakclip-develop
     environment:
       - PYTHONUNBUFFERED=1
+      # Инструменты разработки: обучение, слепые сравнения, лор.
+      # Умолчание — выключено, см. app/settings.py.
+      - PEAKCLIP_LAB=true
       - PEAKCLIP_RELOAD=true
       - WATCHFILES_FORCE_POLLING=true
       - WATCHFILES_POLL_DELAY_MS=1000
@@ -136,6 +159,52 @@ services:
       OLLAMA_MODEL: qwen2.5:3b
     depends_on:
       - ollama
+
+  # Продуктовая база: пользователи, сессии, задачи, клипы, квоты.
+  # Порт наружу не публикуется намеренно: снаружи в неё ходить некому, а
+  # открытый 5432 на машине разработчика — это открытый 5432.
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    ports:
+      # Только петлевой адрес хоста. Локальный запуск (py app.py) и alembic с
+      # хоста должны доставать базу; снаружи машины она видна быть не должна —
+      # именно поэтому здесь 127.0.0.1, а не голое "5432:5432".
+      - "127.0.0.1:5432:5432"
+    environment:
+      - POSTGRES_USER=peakclip
+      - POSTGRES_PASSWORD=peakclip
+      - POSTGRES_DB=peakclip
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      # Приложение ждёт готовности базы, а не факта запуска контейнера:
+      # postgres принимает соединения на несколько секунд позже старта.
+      test: ["CMD-SHELL", "pg_isready -U peakclip -d peakclip"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Накат схемы — отдельная разовая служба, а не команда старта приложения.
+  # В старте она означала бы, что несколько процессов (а с этапа 3 ещё и
+  # воркеры) накатывают схему одновременно.
+  #
+  #     docker compose --profile migrate run --rm migrate
+  #
+  migrate:
+    profiles: ["migrate"]
+    build:
+      context: .
+      additional_contexts:
+        frontend-src: ../frontend
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes: *peakclip-volumes
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PEAKCLIP_DATABASE_URL=postgresql+psycopg://peakclip:peakclip@postgres:5432/peakclip
+    command: ["alembic", "upgrade", "head"]
 
   ollama:
     image: ollama/ollama:latest
@@ -162,3 +231,4 @@ services:
 
 volumes:
   ollama_storage:
+  postgres_data:

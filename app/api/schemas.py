@@ -1,0 +1,180 @@
+"""Формы запросов API.
+
+Проверяет их pydantic до того, как обработчик увидит данные: границы значений
+здесь — часть контракта, а не украшение.
+"""
+import re
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+
+class JobRequest(BaseModel):
+    """User-tunable run parameters, mirroring the CLI flags."""
+    url: str
+    top: int = Field(5, ge=1, le=20, description="How many clips to produce")
+    candidate_count: int = Field(20, ge=5, le=200, description="Candidates to rerank")
+    reranker: Literal["off", "heuristic", "ollama", "local_ml", "local_ml_only"] = "off"
+    comparison_mode: bool = False
+    max_duration: int = Field(45, ge=5, le=180, description="Max clip length, seconds")
+    ignore_start: int = Field(300, ge=0, le=7200, description="Skip N seconds at the start")
+    ignore_end: int = Field(0, ge=0, le=7200, description="Skip N seconds at the end")
+    delay_compensation: int = Field(15, ge=0, le=60, description="Chat reaction delay")
+    burn_subs: bool = False
+    use_asr: bool = True
+    refine: bool = True
+    # static — ступень 1b (умная неподвижная рамка), smart — 2a (едущая),
+    # speakers и asd — монтаж по говорящему (по движению губ и по модели).
+    # Все доступны по API и в CLI; в веб-форме их карточек нет намеренно, там
+    # дверь одна — auto. Список обязан совпадать с vertical.REQUEST_MODES
+    # (тест test_vertical это проверяет).
+    vertical: Literal["off", "blur", "crop", "static", "smart", "speakers", "asd", "layout", "auto"] = "off"
+    resolution: Literal["1080p", "720p", "480p"] = "1080p"
+    subtitle_style: Literal["tiktok_classic", "minimal_pop", "neon_drop"] = "tiktok_classic"
+    audio_filter: Literal["raw", "clean", "clean+denoise"] = "clean"
+    asr_model: Literal["large-v3-turbo", "medium", "small", "base"] = "large-v3-turbo"
+    language: str | None = Field("ru", description="ASR language override")
+    platform: Literal["twitch", "youtube"] = Field("twitch", description="Source platform")
+    mode: Literal["highlights", "sequential"] = Field("highlights", description="Slicing mode")
+    seq_start: int = Field(0, ge=0, description="Start time in seconds for sequential mode")
+    dynamic_duration: bool = Field(
+        False, description="Sequential mode only: let a clip run past max_duration "
+                            "to finish the sentence instead of cutting it off mid-phrase")
+    signal_mode: Literal["auto", "early", "mature"] = "auto"
+
+
+class CandidateFeedback(BaseModel):
+    candidate_id: str
+    verdict: Literal["approve", "reject", "skip"] = "skip"
+    start_delta: float = Field(0, ge=-30, le=30)
+    end_delta: float = Field(0, ge=-30, le=30)
+    note: str = Field("", max_length=2000)
+
+
+class FeedbackRequest(BaseModel):
+    overall_choice: Literal["A", "B", "tie"]
+    ratings: list[CandidateFeedback]
+
+
+class TitleStyle(BaseModel):
+    """Оформление заголовка: то, что правится ручками на карточке клипа.
+
+    Границы стоят здесь, а не в интерфейсе: браузер можно обойти, а кривое
+    значение доедет до ASS, и libass молча отрисует мусор. Значения — в
+    единицах холста 1080x1920, тех же, что в subtitles.TITLE_LOOKS.
+    """
+    model_config = {"extra": "forbid"}
+    colour: str = Field("#FFFF00", pattern=r"^#[0-9A-Fa-f]{6}$")
+    size: float = Field(1.0, ge=0.6, le=1.8, description="множитель к кеглю профиля")
+    outline: float = Field(8, ge=0, le=16, description="толщина обводки текста")
+    shadow: float = Field(3, ge=0, le=16)
+    plate: bool = False
+    plate_colour: str = Field("#000000", pattern=r"^#[0-9A-Fa-f]{6}$")
+    plate_alpha: float = Field(0.55, ge=0, le=1)
+    plate_radius: float = Field(16, ge=0, le=48, description="скругление углов подложки")
+    position: Literal["top", "center", "bottom"] = "center"
+    duration: float = Field(2.5, ge=0.5, le=8)
+
+
+class RerenderTitleRequest(BaseModel):
+    clip_url: str
+    vertical_url: str | None = None
+    subtitle_url: str | None = None
+    new_title: str
+    subtitle_style: Literal["tiktok_classic", "minimal_pop", "neon_drop"] = "tiktok_classic"
+    # Пусто — значит «как в профиле»: старый клиент и старые ссылки продолжают
+    # работать ровно как раньше.
+    title_style: TitleStyle | None = None
+
+
+class RerenderTitleBatchRequest(BaseModel):
+    items: list[RerenderTitleRequest]
+
+
+# Те же формы ссылок, что понимает extract_vod_id (watch, youtu.be, shorts, live).
+YOUTUBE_URL_RE = re.compile(r"(youtube\.com/(watch\?|embed/|shorts/|live/)|youtu\.be/)")
+
+
+class TrainingJobRequest(BaseModel):
+    urls: list[str]
+    preview_count: int = Field(10, ge=8, le=15)
+    candidate_count: int = Field(20, ge=10, le=60)
+    max_duration: int = Field(40, ge=20, le=60)
+    ignore_start: int = Field(300, ge=0, le=7200)
+    ignore_end: int = Field(0, ge=0, le=7200)
+    refine: bool = True
+    signal_mode: Literal["auto", "early", "mature"] = "auto"
+    selection_mode: Literal["active12", "informative", "baseline"] = "informative"
+    platform: Literal["twitch", "youtube"] = "twitch"
+
+
+class TrainingLabelsRequest(BaseModel):
+    ratings: list[CandidateFeedback]
+
+
+class ModelComparisonRequest(BaseModel):
+    url: str
+    output_count: int = Field(10, ge=1, le=10)
+    candidate_count: int = Field(40, ge=10, le=60)
+    max_duration: int = Field(40, ge=20, le=60)
+    ignore_start: int = Field(300, ge=0, le=7200)
+    ignore_end: int = Field(0, ge=0, le=7200)
+    refine: bool = True
+    signal_mode: Literal["auto", "early", "mature"] = "early"
+    review_all: bool = True
+    streamer_id: str = Field("buster", min_length=1, max_length=100)
+    label_source: Literal["training", "validation", "test"] = "validation"
+
+
+class GradedCandidateRating(BaseModel):
+    candidate_id: str
+    relevance: int | None = Field(None, ge=0, le=3)
+    review_status: Literal["graded", "invalid"] = "graded"
+    moment_types: list[str] = Field(default_factory=list)
+    issue_tags: list[str] = Field(default_factory=list)
+    known_viral: bool = False
+    external_url: str = Field("", max_length=2000)
+    start_delta: float = Field(0, ge=-30, le=30)
+    end_delta: float = Field(0, ge=-30, le=30)
+    note: str = Field("", max_length=2000)
+
+
+class GradedTrainingRating(GradedCandidateRating):
+    relevance: int | None = Field(None, ge=0, le=3, strict=True)
+    model_config = {"extra": "forbid"}
+
+
+class TrainingAnnotationsRequest(BaseModel):
+    ratings: list[GradedTrainingRating]
+
+
+class VersionRatingRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    relevance: int | None = Field(None, ge=0, le=3, strict=True)
+    review_status: Literal["graded", "invalid", "cleared"] = "graded"
+    issue_tags: list[str] = Field(default_factory=list, max_length=20)
+    note: str = Field("", max_length=2000)
+
+
+class ReviewDraftRequest(BaseModel):
+    ratings: list[GradedCandidateRating]
+
+
+class ReviewSubmitRequest(BaseModel):
+    overall_choice: Literal["A", "B", "tie"]
+    ratings: list[GradedCandidateRating]
+
+
+class V3ValidationFeedbackRequest(BaseModel):
+    overall_choice: Literal["A", "B", "tie"]
+
+
+class ManualMomentRequest(BaseModel):
+    event_seconds: float = Field(ge=0)
+    start_seconds: float | None = Field(None, ge=0)
+    end_seconds: float | None = Field(None, ge=0)
+    relevance: int = Field(2, ge=2, le=3)
+    moment_types: list[str] = Field(default_factory=list)
+    known_viral: bool = False
+    external_url: str = Field("", max_length=2000)
+    note: str = Field("", max_length=2000)

@@ -51,10 +51,15 @@ def check(condition, message):
 # --- 1. стиль собирается в одном месте ----------------------------------------
 # Ищем именно сборку строки стиля, а не упоминание имени: имя встречается в
 # регулярках, которыми эндпоинт находит старую строку, и это законно.
+# Веб-слой разложен по пакету api/ (этап 0 плана развёртывания), поэтому
+# проверяется он целиком: код прожига живёт в маршрутах, замер заголовка — в
+# helpers, форма запроса — в schemas. Раньше здесь стоял один app.py.
+WEB_SOURCES = ("api/schemas.py", "api/helpers.py", "api/routers/public.py")
 sources = {}
-for name in ("app.py",):
-    with open(os.path.join(APP, name), encoding="utf-8") as handle:
+for name in WEB_SOURCES:
+    with open(os.path.join(APP, *name.split("/")), encoding="utf-8") as handle:
         sources[name] = handle.read()
+web_layer = "\n".join(sources.values())
 with open(os.path.join(APP, "src", "subtitles.py"), encoding="utf-8") as handle:
     sources["src/subtitles.py"] = handle.read()
 
@@ -66,8 +71,8 @@ for name, text in sources.items():
           f"{name}: строк стиля TitleOverlay собирается {found}, ожидалось {expected}. "
           f"Стиль должен строить только subtitles.title_style_line")
 
-check("prepare_subtitle_burn" in sources["app.py"],
-      "app.py: прожиг заголовка идёт без подготовки шрифта (prepare_subtitle_burn); "
+check("prepare_subtitle_burn" in web_layer,
+      "api: прожиг заголовка идёт без подготовки шрифта (prepare_subtitle_burn); "
       "libass подставит своё начертание")
 
 # --- 2. превью в CSS повторяет цвета прожига ----------------------------------
@@ -122,8 +127,8 @@ sample = "\n".join(["[Script Info]", "PlayResX: 1920", "PlayResY: 1080", ""])
 found = {axis: int(value) for axis, value in playres.findall(sample)}
 check((found.get("X"), found.get("Y")) == (1920, 1080),
       "разбор PlayRes сломан — масштаб заголовка будет взят наугад")
-check("_ass_canvas" in sources["app.py"],
-      "app.py: масштаб заголовка больше не читается из .ass")
+check("_ass_canvas" in web_layer,
+      "api: масштаб заголовка больше не читается из .ass")
 
 # --- 5. заголовок под геометрию кадра крупнее ---------------------------------
 # Та самая разница: файл, свёрстанный под 1080x1920, на кадре 16:9 даёт
@@ -156,10 +161,10 @@ with tempfile.TemporaryDirectory() as tmp:
 # (отвергают). Разойтись они не должны — иначе ползунок предложит значение,
 # которое сервер не примет, и человек увидит непонятную ошибку.
 model = None
-for node in ast.walk(ast.parse(sources["app.py"])):
+for node in ast.walk(ast.parse(sources["api/schemas.py"])):
     if isinstance(node, ast.ClassDef) and node.name == "TitleStyle":
         model = node
-check(model is not None, "app.py: модель TitleStyle не найдена")
+check(model is not None, "api/schemas.py: модель TitleStyle не найдена")
 
 declared = {}
 for item in (model.body if model else []):

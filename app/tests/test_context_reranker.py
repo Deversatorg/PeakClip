@@ -18,8 +18,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 sys.path.insert(0, ROOT)
 
+# Разметка обучения — лабораторная часть: просим её явно, до импорта приложения.
+os.environ.setdefault("PEAKCLIP_LAB", "true")
+
 import analyzer
 import app as webapp
+from api import state as api_state
 import ml_inference
 import ml_training
 import model_comparison
@@ -902,11 +906,11 @@ class ApiPrivacyTests(unittest.TestCase):
             store.start_run("train-api", "job-train", "123", {},
                             "training-baseline-v1")
             store.save_candidates("train-api", [candidate(1)], ["candidate-1"], [])
-            previous_store = webapp._store
-            previous_vods = webapp._training_job.get("vods", [])
+            previous_store = api_state._store
+            previous_vods = api_state._training_job.get("vods", [])
             try:
-                webapp._store = store
-                webapp._training_job["vods"] = [{
+                api_state._store = store
+                api_state._training_job["vods"] = [{
                     "run_id": "train-api", "labels_submitted": False, "labels": [],
                 }]
                 payload = webapp.TrainingLabelsRequest(ratings=[
@@ -915,12 +919,12 @@ class ApiPrivacyTests(unittest.TestCase):
                 ])
                 response = webapp.save_training_labels("train-api", payload)
                 self.assertTrue(response["ok"])
-                self.assertTrue(webapp._training_job["vods"][0]["labels_submitted"])
-                self.assertEqual(webapp._training_job["vods"][0]["labels"][0]["note"],
+                self.assertTrue(api_state._training_job["vods"][0]["labels_submitted"])
+                self.assertEqual(api_state._training_job["vods"][0]["labels"][0]["note"],
                                  "keep")
             finally:
-                webapp._store = previous_store
-                webapp._training_job["vods"] = previous_vods
+                api_state._store = previous_store
+                api_state._training_job["vods"] = previous_vods
 
     def test_job_payload_hides_mapping_and_editorial_before_feedback(self):
         cid = "candidate-1"
@@ -930,7 +934,7 @@ class ApiPrivacyTests(unittest.TestCase):
         reranked = candidate(1)
         reranked["rerank"] = {"provider": "ollama", "final_score": .9,
                               "editorial": {"reason": "secret until label"}}
-        webapp._job.update(
+        api_state._job.update(
             id="job-1", status="done", log="", error=None, plot_url=None,
             clips=[{"candidate_id": cid, "clip": "one.mp4", "url": "/files/one.mp4"}],
             result={"status": "ok", "comparison": comparison,
@@ -946,10 +950,10 @@ class ApiPrivacyTests(unittest.TestCase):
             store = PeakclipStore(os.path.join(tmp, "api.sqlite3"))
             store.start_run("r1", "job-2", "123", {}, "v1")
             comparison = store.create_comparison("r1", ["candidate-1"], ["candidate-2"])
-            previous_store = webapp._store
+            previous_store = api_state._store
             try:
-                webapp._store = store
-                webapp._job.update(
+                api_state._store = store
+                api_state._job.update(
                     id="job-2", status="done", log="", error=None, plot_url=None, clips=[],
                     result={"status": "ok", "comparison": comparison,
                             "candidates": [candidate(1), candidate(2)], "reranked": []},
@@ -966,17 +970,17 @@ class ApiPrivacyTests(unittest.TestCase):
                 )
                 response = webapp.save_feedback("job-2", payload)
                 self.assertTrue(response["ok"])
-                self.assertTrue(webapp._job["feedback_submitted"])
+                self.assertTrue(api_state._job["feedback_submitted"])
                 public = webapp.job_status("job-2")
                 self.assertIn("mapping", public["comparison"])
             finally:
-                webapp._store = previous_store
+                api_state._store = previous_store
 
     def test_feedback_requires_every_unique_shown_candidate(self):
         comparison = {"comparison_id": "cmp-r3", "run_id": "r3",
                       "set_a": ["candidate-1"], "set_b": ["candidate-2"],
                       "mapping": {"A": "baseline", "B": "reranked"}, "revealed": False}
-        webapp._job.update(
+        api_state._job.update(
             id="job-3", status="done", log="", error=None, plot_url=None, clips=[],
             result={"status": "ok", "comparison": comparison,
                     "candidates": [candidate(1), candidate(2)], "reranked": []},

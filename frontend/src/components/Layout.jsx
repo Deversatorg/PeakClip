@@ -4,6 +4,7 @@ import Footer from './Footer';
 import DevModeToggle from './DevModeToggle';
 import AccountChip from './auth/AccountChip';
 import AuthModal from './auth/AuthModal';
+import { useLab } from '../useLab';
 
 /* Окно входа живёт здесь, а не на странице: его открывают из шапки, и оно
    должно переживать переход между разделами. Прямые ссылки /login и /signup
@@ -18,6 +19,7 @@ export default function Layout() {
   const routeMode = ROUTE_MODE[location.pathname] || null;
   const [openedMode, setOpenedMode] = useState(null);
   const authMode = openedMode || routeMode;
+  const lab = useLab();
 
   useEffect(() => {
     // When route changes, refresh i18n texts if available
@@ -55,8 +57,10 @@ export default function Layout() {
           </Link>
 
           <nav className="topnav" aria-label="Разделы страницы" data-i18n-aria="aria_nav">
-            <Link to="/training">Обучение</Link>
-            <Link to="/compare">Сравнение</Link>
+            {/* Обучение и сравнение — инструменты разработки: ссылка есть
+                только тогда, когда лаборатория есть и на сервере. */}
+            {lab && <Link to="/training">Обучение</Link>}
+            {lab && <Link to="/compare">Сравнение</Link>}
             <Link to="/history">История</Link>
           </nav>
 

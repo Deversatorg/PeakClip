@@ -1,15 +1,26 @@
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import Layout from './components/Layout';
 import LandingPage from './pages/LandingPage';
 import HistoryPage from './pages/HistoryPage';
 import ProfilePage from './pages/ProfilePage';
 import TrainingPage from './pages/TrainingPage';
 import ComparePage from './pages/ComparePage';
+import { useLab } from './useLab';
 
 /* /login и /signup показывают главную с открытым окном входа (его держит
    Layout). Отдельной страницы входа нет намеренно: она была заглушкой, которая
-   ничего не делала, а у окна теперь есть адрес, которым можно поделиться. */
+   ничего не делала, а у окна теперь есть адрес, которым можно поделиться.
+
+   Обучение и сравнение — инструменты разработки. В публичной сборке сервера
+   их маршрутов нет (PEAKCLIP_LAB), поэтому и страниц здесь нет: по прямой
+   ссылке человек попадёт на главную, а не на экран, которому некуда ходить.
+   Пока сервер не ответил (lab === null), не рисуем ничего: увести человека с
+   /training раньше ответа значило бы выкидывать разработчика с его же
+   страницы при каждом обновлении. */
 function App() {
+  const lab = useLab();
+  const labPage = (page) => (lab === null ? null : lab ? page : <Navigate to="/" replace />);
+
   return (
     <BrowserRouter>
       <Routes>
@@ -20,10 +31,10 @@ function App() {
           <Route path="history" element={<HistoryPage />} />
           <Route path="profile" element={<ProfilePage />} />
         </Route>
-        <Route path="/training" element={<TrainingPage />} />
-        <Route path="/training.html" element={<TrainingPage />} />
-        <Route path="/compare" element={<ComparePage />} />
-        <Route path="/comparison.html" element={<ComparePage />} />
+        <Route path="/training" element={labPage(<TrainingPage />)} />
+        <Route path="/training.html" element={labPage(<TrainingPage />)} />
+        <Route path="/compare" element={labPage(<ComparePage />)} />
+        <Route path="/comparison.html" element={labPage(<ComparePage />)} />
       </Routes>
     </BrowserRouter>
   );

@@ -1,0 +1,129 @@
+"""Схема накатывается, откатывается и накатывается снова.
+
+Проверяется не «миграция написана», а «миграцией можно пользоваться»: откат
+обязан работать так же, как накат, иначе неудачный выкат чинится руками в
+боевой базе.
+
+Тест создаёт СВОЮ базу и удаляет её за собой. Гонять его по базе разработчика
+нельзя: downgrade base — это удаление всех таблиц, и «проверка» стоила бы всех
+данных.
+
+Без PEAKCLIP_DATABASE_URL тест пропускается с нулевым кодом возврата: на машине
+без Postgres набор тестов обязан оставаться зелёным, иначе его перестанут
+запускать целиком.
+
+    py tests/test_migrations.py
+"""
+import os
+import subprocess
+import sys
+import uuid
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+APP = os.path.dirname(HERE)
+sys.path.insert(0, APP)
+sys.path.insert(0, os.path.join(APP, "src"))
+
+import config  # noqa: F401,E402 — UTF-8 в консоли Windows
+
+URL = os.environ.get("PEAKCLIP_DATABASE_URL", "").strip()
+if not URL:
+    print("пропущен: не задан PEAKCLIP_DATABASE_URL (Postgres не нужен для остальных тестов)")
+    sys.exit(0)
+
+try:
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import make_url
+except ImportError as exc:  # pragma: no cover — окружение без requirements-db.txt
+    print(f"пропущен: нет зависимостей базы ({exc})")
+    sys.exit(0)
+
+failures = []
+
+
+def check(condition, message):
+    if not condition:
+        failures.append(message)
+    return condition
+
+
+def alembic(command, database_url):
+    """Запускает alembic отдельным процессом — так же, как это делает деплой."""
+    env = dict(os.environ, PEAKCLIP_DATABASE_URL=database_url, PYTHONIOENCODING="utf-8")
+    return subprocess.run([sys.executable, "-m", "alembic", *command],
+                          cwd=APP, env=env, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
+
+
+def table_count(database_url):
+    engine = create_engine(database_url, poolclass=None)
+    try:
+        with engine.connect() as connection:
+            return connection.execute(text(
+                "SELECT count(*) FROM information_schema.tables "
+                "WHERE table_schema = 'public'")).scalar()
+    finally:
+        engine.dispose()
+
+
+source = make_url(URL)
+temp_name = f"peakclip_migtest_{uuid.uuid4().hex[:8]}"
+# CREATE DATABASE не выполняется внутри транзакции, отсюда AUTOCOMMIT.
+admin = create_engine(source.set(database="postgres"),
+                      isolation_level="AUTOCOMMIT")
+temp_url = source.set(database=temp_name)
+
+try:
+    with admin.connect() as connection:
+        connection.execute(text(f'CREATE DATABASE "{temp_name}"'))
+except Exception as exc:
+    print(f"пропущен: не удалось создать временную базу ({exc})")
+    admin.dispose()
+    sys.exit(0)
+
+try:
+    up = alembic(["upgrade", "head"], temp_url.render_as_string(hide_password=False))
+    check(up.returncode == 0, f"upgrade head упал:\n{up.stdout}\n{up.stderr}")
+
+    after_upgrade = table_count(temp_url.render_as_string(hide_password=False))
+    # Девять таблиц схемы плюс alembic_version.
+    check(after_upgrade == 10,
+          f"после наката таблиц {after_upgrade}, ожидалось 10")
+
+    down = alembic(["downgrade", "base"], temp_url.render_as_string(hide_password=False))
+    check(down.returncode == 0, f"downgrade base упал:\n{down.stdout}\n{down.stderr}")
+
+    after_downgrade = table_count(temp_url.render_as_string(hide_password=False))
+    # Остаётся только alembic_version: это её собственная бухгалтерия.
+    check(after_downgrade == 1,
+          f"после отката таблиц {after_downgrade}, ожидалась 1 (alembic_version)")
+
+    again = alembic(["upgrade", "head"], temp_url.render_as_string(hide_password=False))
+    check(again.returncode == 0, f"повторный upgrade head упал:\n{again.stdout}\n{again.stderr}")
+    check(table_count(temp_url.render_as_string(hide_password=False)) == 10,
+          "повторный накат не восстановил схему")
+
+    # Схема в базе совпадает с моделями: autogenerate на свежей базе обязан
+    # находить пустоту. Иначе модель поменяли, а миграцию не написали — и
+    # расхождение всплыло бы на деплое.
+    empty = alembic(["check"], temp_url.render_as_string(hide_password=False))
+    check(empty.returncode == 0,
+          "модели разошлись со схемой — нужна новая ревизия "
+          f"(alembic revision --autogenerate):\n{empty.stdout}\n{empty.stderr}")
+finally:
+    try:
+        with admin.connect() as connection:
+            connection.execute(text(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                f"WHERE datname = '{temp_name}'"))
+            connection.execute(text(f'DROP DATABASE IF EXISTS "{temp_name}"'))
+    finally:
+        admin.dispose()
+
+if failures:
+    print("ПРОВАЛЫ:")
+    for line in failures:
+        print(" -", line)
+    sys.exit(1)
+
+print("миграции: накат, откат и повторный накат работают; схема совпадает с моделями")

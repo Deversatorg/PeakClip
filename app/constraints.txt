@@ -47,6 +47,16 @@ lightgbm==4.7.0
 scikit-learn==1.9.0
 joblib==1.6.0
 
+# --- база (requirements-db.txt) ---
+sqlalchemy==2.0.50
+alembic==1.20.0
+psycopg==3.3.5
+psycopg-binary==3.3.5
+pydantic-settings==2.14.0
+# Mako тянет за собой alembic (шаблоны миграций). Закреплён явно по общему
+# правилу файла: версия называется здесь, один раз, а не приезжает какая придёт.
+Mako==1.4.1
+
 # --- tests (requirements-dev.txt) ---
 pytest==9.1.1
 httpx==0.28.1
