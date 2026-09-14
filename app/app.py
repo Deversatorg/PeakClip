@@ -172,6 +172,10 @@ class RerenderTitleRequest(BaseModel):
     title_style: TitleStyle | None = None
 
 
+class RerenderTitleBatchRequest(BaseModel):
+    items: list[RerenderTitleRequest]
+
+
 # Те же формы ссылок, что понимает extract_vod_id (watch, youtu.be, shorts, live).
 YOUTUBE_URL_RE = re.compile(r"(youtube\.com/(watch\?|embed/|shorts/|live/)|youtu\.be/)")
 
@@ -1657,6 +1661,31 @@ def rerender_clip_title(payload: RerenderTitleRequest):
         "url": updated_url,
         "vertical_url": updated_vurl
     }
+
+
+@app.post("/api/clips/rerender-title-batch")
+def rerender_clip_title_batch(payload: RerenderTitleBatchRequest):
+    """Пакетное вшивание заголовков в список клипов."""
+    results = []
+    for item in payload.items:
+        try:
+            res = rerender_clip_title(item)
+            results.append(res)
+        except HTTPException as exc:
+            results.append({
+                "ok": False,
+                "error": str(exc.detail),
+                "clip_url": item.clip_url,
+                "title": item.new_title
+            })
+        except Exception as exc:
+            results.append({
+                "ok": False,
+                "error": str(exc),
+                "clip_url": item.clip_url,
+                "title": item.new_title
+            })
+    return {"ok": True, "results": results}
 
 
 # Браузеру нельзя разрешать самому решать, свежа ли копия страницы: без

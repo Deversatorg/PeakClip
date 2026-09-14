@@ -3,6 +3,7 @@ import {
   loadTitleStyleMeta, defaultsFor, baseSizeFor, emScaleOf, previewVars,
   rememberStyle, recallStyle, pickStyle,
 } from './titleStyle';
+import { GRADES, GRADE_HINT, gradeLabel } from './clipGrades.js';
 
 /* Оформление заголовка: умолчания приходят с сервера один раз за страницу,
    а состояние ручек живёт по карточке — клипы одного прогона можно оформить
@@ -13,8 +14,11 @@ const titleStyles = new Map();
 let clipClickHandlers = null; // обработчики клика по карточкам клипов, см. конец initLegacy
 let clipInputHandlers = null;
 let clipKeydownHandlers = null;
+let clipChangeHandlers = null;
+let railHoverHandlers = null;
 let clipTimeupdateHandler = null;
 let clipPauseHandler = null;
+let stageCloseHandler = null; // уборка после закрытия окна результатов
 let devModeHandler = null;    // слушатель peakclip:devmode из шапки, см. setDevMode
 
 export function initLegacy() {
@@ -34,6 +38,13 @@ let RENDERED_CLIPS = 0;   // сколько клипов уже показано
                           // только когда появился новый, а не на каждый опрос
 let jobClock = null;      // интервал часов прогона
 let jobStartedAt = 0;
+
+/* Сцена — окно с одной карточкой. Порядок ключей повторяет порядок дека, и
+   листание ‹ › работает по нему, а не по DOM: карточки лежат в #clipsList все
+   сразу, просто скрыты, и «следующая в дереве» и «следующая в деке» — разные
+   вещи, как только появляются заголовки групп. */
+let STAGE_KEYS = [];      // ключи карточек в порядке дека
+let STAGE_KEY = null;     // какая карточка сейчас на сцене
 
 /* Сколько идёт прогон. Нарезка часового стрима — это минуты ожидания, и по
    одному проценту непонятно, сколько уже потрачено: сканирование чата может
@@ -1395,12 +1406,26 @@ async function startJob() {
 
   $('startBtn').disabled = true;
   show('status-section');
-  hide('moments-section');
+  resetReveal();
   hide('clips-section');
   hide('plot-section');
-  $('momentsBody').innerHTML = '';
+  $('momentsTrack').innerHTML = '';
+  $('momentsAxis').innerHTML = '';
+  $('momentsReadout').textContent = '';
+  _lastMoments = null;
+  _pinnedMoment = null;
+  _signal = null;
+  _momentsKey = '';
+  // Новый прогон — новые клипы: окно предыдущего закрывается до того, как из
+  // него вынут карточку, иначе оно осталось бы висеть пустым.
+  closeStage();
+  STAGE_KEYS = [];
   $('clipsList').innerHTML = '';
+  $('clipDeck').innerHTML = '';
   $('clipsVerdict').innerHTML = '';
+  // Ключи карточек теперь держатся за candidate_id прошлого прогона: без
+  // очистки карта росла бы от запуска к запуску.
+  titleStyles.clear();
   RENDERED_CLIPS = 0;
   $('log').textContent = '';
   $('stageText').textContent = translations[localStorage.getItem('ui_lang') || 'ru']['status_running'];
@@ -1476,127 +1501,406 @@ function renderSteps(stage) {
 }
 
 let _lastMoments = null;
+let _vodDuration = 0;
+let _signal = null;
+let _momentsKey = '';
+
+/* Кривая активности приходит одним объектом {duration, values} и меняется раз
+   за прогон, поэтому сравнение по длине и первому значению здесь достаточно,
+   а перерисовка на каждый опрос прогресса — нет. */
+function setSignal(signal) {
+  const same = (!signal && !_signal) || (signal && _signal
+    && signal.values.length === _signal.values.length
+    && signal.duration === _signal.duration
+    && signal.values[0] === _signal.values[0]);
+  if (same) return;
+  _signal = signal && signal.values && signal.values.length >= 2 ? signal : null;
+  if (_lastMoments) renderMoments(_lastMoments);
+}
+let _pinnedMoment = null;
+
+function setVodDuration(seconds) {
+  const value = Number(seconds) || 0;
+  if (value === _vodDuration) return;
+  _vodDuration = value;
+  if (_lastMoments) renderMoments(_lastMoments);
+}
+
+/* Таймкод в секунды. Момент и карточка клипа приходят из разных мест и
+   записывают время по-разному — «1:50:00» и число секунд встречаются оба, — а
+   связать их нужно. Общая единица снимает вопрос о формате. */
+function toSeconds(value) {
+  if (typeof value === 'number' && isFinite(value)) return value;
+  const parts = String(value == null ? '' : value).split(':').map(Number);
+  if (!parts.length || parts.some(n => !isFinite(n))) return 0;
+  return parts.reduce((acc, n) => acc * 60 + n, 0);
+}
+
+/* Секунды события. Анализатор отдаёт их числом в `at`; у старых прогонов и у
+   части источников есть только строка времени, поэтому она разбирается. */
+function momentSeconds(m) {
+  if (typeof m.at === 'number' && isFinite(m.at)) return m.at;
+  return toSeconds(m.time);
+}
+
+/* Сила момента ОТНОСИТЕЛЬНО остальных в этом же прогоне.
+
+   Абсолютная шкала здесь бесполезна, и это свойство самих данных, а не
+   оформления: z считается по центрированному окну (analyzer.py), всплеск
+   попадает внутрь собственного окна и поднимает свой же rolling_std, поэтому
+   сильные пики упираются в потолок и различаются во втором знаке. Ярлыки с
+   порогами 2.0/2.6/2.9 поверх такого распределения давали всем «Яркий момент».
+
+   Нормировка на размах прогона возвращает различимость: маркер во всю высоту
+   рядом с маркером в 60% читается мгновенно, «×2.9» рядом с «×2.6» — нет. */
+function momentLevels(list) {
+  const values = list.map(m => {
+    const z = typeof m.z === 'number' ? m.z : parseFloat(m.z) || 0;
+    return m.mode === 'sequential' ? 0 : z;
+  });
+  const max = Math.max.apply(null, values);
+  const min = Math.min.apply(null, values);
+  const span = max - min;
+  // Без разброса (хронологический режим, один момент) все маркеры равны —
+  // честнее, чем рисовать разницу, которой в данных нет.
+  if (!(span > 0.01)) return values.map(() => 1);
+  // Пол в 0.28: самый слабый момент всё равно попал в отбор, и маркер в ноль
+  // высотой сказал бы о нём неправду.
+  return values.map(v => 0.28 + 0.72 * ((v - min) / span));
+}
+
+function momentReadout(m, tr) {
+  const bits = [`#${m.index}`, m.time];
+  if (m.span) bits.push(`${m.span} ${t(tr, 'js_sec', 'с')}`);
+  if (m.mode === 'sequential') {
+    bits.push(t(tr, 'hype_sequential', 'По порядку'));
+  } else {
+    // Процентиль и число отреагировавших различают моменты куда лучше, чем z:
+    // они не упираются в потолок и меряют разные вещи (место в записи и
+    // сколько живых людей откликнулось).
+    if (typeof m.percentile === 'number') {
+      bits.push(`${t(tr, 'js_stronger_than', 'сильнее')} ${Math.round(m.percentile * 100)}% ${t(tr, 'js_of_record', 'записи')}`);
+    }
+    if (typeof m.reactors === 'number' && m.reactors > 0) {
+      bits.push(`${Math.round(m.reactors)} ${t(tr, 'js_reactors', 'в реакции')}`);
+    }
+  }
+  // Без экранирования: строка уходит и в textContent (там экранирование
+  // показало бы «&amp;»), и в aria-label — но там экранируется целиком.
+  if (m.chapter_title) bits.push(m.chapter_title);
+  return bits.join(' · ');
+}
+
+/* Геометрия графика в единицах viewBox (0..1000 по x, 0..100 по y).
+
+   Верхние 12 единиц — воздух под точку сильнейшего пика: она сидит НА кривой,
+   и без запаса её кружок срезался бы краем. Нижние 4 — под линию основания. */
+const CHART_TOP = 12;
+const CHART_BASE = 96;
+
+function chartY(value) {
+  const v = Math.max(0, Math.min(1, Number(value) || 0));
+  return CHART_BASE - v * (CHART_BASE - CHART_TOP);
+}
+
+/* Кривая строится ломаной по реально измеренным точкам, без сглаживания.
+   Сглаживание дорисовало бы промежуточные значения, которых не измеряли, и
+   сместило бы вершину относительно отметки пика над ней. */
+function chartPaths(values) {
+  if (!values || values.length < 2) return null;
+  const step = 1000 / (values.length - 1);
+  const points = values.map((v, i) => `${(i * step).toFixed(2)},${chartY(v).toFixed(2)}`);
+  const line = 'M' + points.join(' L');
+  const area = `${line} L1000,100 L0,100 Z`;
+  return { line, area };
+}
+
+/* Шкала: основание и половина. Не украшение — без них «высоко» читается только
+   в сравнении с соседями. Но и четырёх линий не нужно: на семидесяти пикселях
+   они складываются в штриховку и спорят с кривой. */
+function chartGrid() {
+  const half = chartY(0.5).toFixed(2);
+  return `<line class="peakchart__grid" x1="0" y1="${half}" x2="1000" y2="${half}"
+      vector-effect="non-scaling-stroke"/>
+    <line class="peakchart__base" x1="0" y1="${CHART_BASE}" x2="1000" y2="${CHART_BASE}"
+      vector-effect="non-scaling-stroke"/>`;
+}
+
+/* Подсветка найденных пиков.
+
+   Здесь была ловушка. Окно реакции (clip_start..clip_end) — настоящее
+   измерение, и первым делом хотелось нарисовать его как отрезок в масштабе.
+   Но сорок секунд на четырёхчасовой записи это 0.29% ширины: полоса уходила в
+   пол видимости, и у всех пиков она выходила одинаковой. Ширина при этом
+   ВЫГЛЯДЕЛА бы как длительность, не будучи ею — то есть врала бы.
+
+   Поэтому подсветка честно оформлена мягким столбом свечения, а не отрезком с
+   гранями: она отмечает место, а не размечает интервал. Точную длительность
+   говорит строка подробностей. Когда окно реакции достаточно широкое (короткая
+   запись, длинный клип), столб растягивается до настоящих границ. */
+const BAND_MIN = 14;   // единицы viewBox: ~14px при ширине графика 1000
+
+function momentBands(list, total) {
+  if (!(total > 0)) return '';
+  return list.map((m, i) => {
+    const at = momentSeconds(m);
+    const from = typeof m.from === 'number' ? m.from : at;
+    const to = typeof m.to === 'number' && m.to > from ? m.to : at;
+    const real = ((to - from) / total) * 1000;
+    const w = Math.max(BAND_MIN, real);
+    const centre = ((from + to) / 2 / total) * 1000;
+    const x = Math.max(0, Math.min(1000 - w, centre - w / 2));
+    return `<rect class="peakchart__band${m.index === 1 ? ' peakchart__band--top' : ''}"
+        data-band="${i}" x="${x.toFixed(2)}" y="0" width="${w.toFixed(2)}" height="${CHART_BASE}"/>`;
+  }).join('');
+}
+
+/* Значение сигнала в момент времени — по нему точка пика садится на кривую. */
+function signalAt(seconds, total) {
+  const values = _signal && _signal.values;
+  if (!values || !values.length || !(total > 0)) return null;
+  const i = Math.round((seconds / total) * (values.length - 1));
+  return values[Math.max(0, Math.min(values.length - 1, i))];
+}
 
 function renderMoments(moments) {
   if (moments && moments.length) _lastMoments = moments;
   else if (!_lastMoments) return;
   const list = moments || _lastMoments;
 
-  const lang = localStorage.getItem('ui_lang') || 'ru';
-  // Fallback chain: ru -> en -> selected
-  const tr = Object.assign({}, translations['ru'], translations['en'], translations[lang] || {});
-  show('moments-section');
+  const tr = currentTr();
+  show('tabPeaks');
 
-  $('momentsBody').innerHTML = list.map(m => {
-    const isSequential = m.mode === 'sequential' || m.z === 0;
-    const z = typeof m.z === 'number' ? m.z : parseFloat(m.z) || 0;
+  const track = $('momentsTrack');
+  const axis = $('momentsAxis');
+  const plot = $('momentsPlot');
+  if (!track || !axis) return;
 
-    let tierClass = 'noticeable';
-    let tierText = t(tr, 'hype_noticeable', 'Заметный пик');
-    let icon = '✨';
+  // renderMoments зовётся на каждый опрос прогресса, а меняются моменты редко.
+  // Без этой проверки разметка пересобиралась бы раз в секунду: кривая заново
+  // проигрывала бы появление, а фокус слетал бы с отметки прямо под пальцами у
+  // того, кто идёт по графику клавишей Tab.
+  const key = [
+    list.length,
+    list.map(m => `${m.index}:${momentSeconds(m)}:${m.z}`).join(','),
+    _vodDuration,
+    _signal ? `${_signal.duration}:${_signal.values.length}:${_signal.values[0]}` : '',
+    localStorage.getItem('ui_lang') || 'ru',
+  ].join('|');
+  if (key === _momentsKey) return;
+  _momentsKey = key;
 
-    if (isSequential) {
-      tierClass = 'seq';
-      tierText = t(tr, 'hype_sequential', 'По порядку');
-      icon = '⏱️';
-    } else if (z >= 2.9) {
-      tierClass = 'extreme';
-      tierText = t(tr, 'hype_extreme', 'Супер-всплеск');
-      icon = '🔥';
-    } else if (z >= 2.6) {
-      tierClass = 'high';
-      tierText = t(tr, 'hype_high', 'Бурная реакция');
-      icon = '⚡';
-    } else if (z >= 2.0) {
-      tierClass = 'medium';
-      tierText = t(tr, 'hype_medium', 'Яркий момент');
-      icon = '💥';
-    }
+  // Длину записи предпочитаем ту, что пришла вместе с сигналом: кривая
+  // нарисована ровно на ней, и отметки обязаны лежать в той же шкале.
+  const lastAt = list.reduce((max, m) => Math.max(max, momentSeconds(m)), 0);
+  const total = (_signal && _signal.duration) || (_vodDuration > lastAt ? _vodDuration : 0)
+                || lastAt * 1.04 || 1;
 
-    // Calculating relative percentage on meter
-    const pct = isSequential ? 100 : Math.min(100, Math.max(22, Math.round(((z - 0.5) / 3.0) * 100)));
-
-    let rankClass = '';
-    let rankBadge = `${m.index}`;
-    if (m.index === 1) {
-      rankClass = 'moment-rank--top';
-      rankBadge = `1 <span class="rank-star" aria-hidden="true">★</span>`;
-    } else if (m.index === 2) {
-      rankClass = 'moment-rank--second';
-    } else if (m.index === 3) {
-      rankClass = 'moment-rank--third';
-    }
-
-    const multText = isSequential 
-      ? `Отрезок #${m.index}` 
-      : `×${z.toFixed(1)} ${t(tr, 'hype_above_norm', 'выше нормы')}`;
-    const zLabel = isSequential ? '' : `z = ${z.toFixed(1)}`;
-
-    const chapterHtml = m.chapter_title 
-      ? `<span class="moment-chapter" title="${esc(m.chapter_title)}">
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
-            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
-          </svg>
-          ${esc(m.chapter_title)}
-        </span>`
+  const paths = chartPaths(_signal && _signal.values);
+  if (plot) {
+    // Порядок слоёв снизу вверх: сетка, подсветка окон реакции, заливка,
+    // линия. Полосы лежат ПОД кривой — они размечают запись, а не перекрывают
+    // измерение.
+    plot.innerHTML = paths
+      ? chartGrid() + momentBands(list, total) + `
+      <path class="peakchart__area" d="${paths.area}"/>
+      <path class="peakchart__line" d="${paths.line}" vector-effect="non-scaling-stroke"/>`
       : '';
+  }
+  const root = $('momentsRail');
+  if (root) root.classList.toggle('has-curve', !!paths);
 
-    return `<tr>
-      <td>
-        <div class="moment-rank-cell">
-          <span class="moment-rank ${rankClass}">${rankBadge}</span>
-        </div>
-      </td>
-      <td>
-        <div class="moment-time-cell">
-          <span class="moment-time-val">
-            <svg class="moment-time-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <circle cx="12" cy="12" r="10"></circle>
-              <polyline points="12 6 12 12 16 14"></polyline>
-            </svg>
-            ${m.time}
-          </span>
-          ${chapterHtml}
-        </div>
-      </td>
-      <td>
-        <div class="moment-hype-cell">
-          <div class="moment-hype-header">
-            <span class="hype-badge hype-badge--${tierClass}">
-              <span>${icon}</span>
-              <span>${tierText}</span>
-            </span>
-            <span class="hype-multiplier">${multText}</span>
-          </div>
-          <div class="hype-meter-track" aria-hidden="true">
-            <div class="hype-meter-fill hype-meter-fill--${tierClass}" style="width:${pct}%"></div>
-          </div>
-          <div class="hype-info-row">
-            <span class="hype-stat-desc">${isSequential ? t(tr, 'opt_sequential_n', 'Хронологический режим') : 'Всплеск активности чата'}</span>
-            <span class="hype-stat-z">${zLabel}</span>
-          </div>
-        </div>
-      </td>
-      <td>
-        <div class="moment-span-cell">
-          <div class="moment-span-pill">
-            <svg class="moment-span-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <circle cx="12" cy="12" r="10"></circle>
-              <polyline points="12 6 12 12 14 14"></polyline>
-            </svg>
-            <span>${m.span} ${t(tr, 'js_sec', 'с')}</span>
-          </div>
-        </div>
-      </td>
-    </tr>`;
+  // Без кривой (старый прогон, хронологический режим) точка садится на высоту
+  // по относительной силе — график читается как леденцовый, а не ломается.
+  const levels = momentLevels(list);
+
+  track.innerHTML = list.map((m, i) => {
+    const at = momentSeconds(m);
+    const pos = Math.min(100, Math.max(0, (at / total) * 100));
+    const value = paths ? signalAt(at, total) : levels[i];
+    const label = `${t(tr, 'js_rank', 'Место')} ${m.index}, ${m.time}. ${momentReadout(m, tr)}`;
+    return `<button type="button" class="peakmark${m.index === 1 ? ' peakmark--top' : ''}"
+        style="--at:${pos.toFixed(3)}%; --y:${chartY(value).toFixed(2)}%"
+        data-moment="${i}" data-sec="${Math.round(at)}"
+        aria-label="${esc(label)}"><i class="peakmark__stem" aria-hidden="true"></i><i
+        class="peakmark__dot" aria-hidden="true"></i></button>`;
   }).join('');
+
+  // Ось: начало, середина, конец. Трёх подписей хватает, чтобы прочитать
+  // положение пика; больше — шум на пятнадцати пикселях высоты.
+  axis.innerHTML = [0, total / 2, total]
+    .map((s, i) => `<span class="peakchart__tick peakchart__tick--${['a', 'b', 'c'][i]}">${clock(s)}</span>`)
+    .join('');
+
+  const count = $('momentsCount');
+  if (count) count.textContent = String(list.length);
+
+  showMomentReadout(_pinnedMoment != null && list[_pinnedMoment] ? _pinnedMoment : 0, tr);
+  if (_pinnedMoment != null && list[_pinnedMoment]) markPinned(_pinnedMoment);
 }
 
+/* Полосы живут в SVG, а ведёт их кнопка из другого слоя — селектором их не
+   связать, поэтому класс переставляется руками. */
+function markActiveBand(idx) {
+  const plot = $('momentsPlot');
+  if (!plot) return;
+  plot.querySelectorAll('.peakchart__band').forEach(rect => {
+    rect.classList.toggle('is-active', Number(rect.dataset.band) === idx);
+  });
+}
+
+function showMomentReadout(idx, tr) {
+  const out = $('momentsReadout');
+  const list = _lastMoments;
+  if (!out || !list || !list[idx]) return;
+  out.textContent = momentReadout(list[idx], tr || currentTr());
+  markActiveBand(idx);
+}
+
+function markPinned(idx) {
+  const track = $('momentsTrack');
+  if (!track) return;
+  track.querySelectorAll('.peakmark').forEach(btn => {
+    btn.classList.toggle('is-pinned', Number(btn.dataset.moment) === idx);
+  });
+}
+
+/* Наведение и фокус читают строку подробностей, клик её закрепляет и уводит к
+   карточке этого же клипа. Раньше «Найденные пики» и «Готовые клипы» были
+   двумя несвязанными списками про одни и те же моменты. */
+function handleMomentPointer(e) {
+  const btn = e.target.closest && e.target.closest('.peakmark');
+  if (!btn) return;
+  showMomentReadout(Number(btn.dataset.moment));
+}
+
+/* Полка под корешками одна, и открыт бывает только один пане́ль — либо ни
+   одного. Повторный клик по открытому корешку закрывает его: состояние «всё
+   свёрнуто» здесь законное, обе полки нужны не каждому. */
+/* Новый прогон — обе полки закрыты, корешок графика спрятан до появления
+   пиков. Журнал остаётся: он полезен и пока нечего показывать. */
+function resetReveal() {
+  hide('tabPeaks');
+  document.querySelectorAll('.reveal__tab').forEach(tab => {
+    tab.setAttribute('aria-expanded', 'false');
+    const pane = document.getElementById(tab.getAttribute('aria-controls'));
+    if (pane) pane.classList.add('hidden');
+  });
+  const count = $('momentsCount');
+  if (count) count.textContent = '';
+}
+
+function handleRevealTab(e) {
+  const tab = e.target.closest && e.target.closest('.reveal__tab');
+  if (!tab) return;
+  const wrap = tab.closest('.reveal');
+  if (!wrap) return;
+  const open = tab.getAttribute('aria-expanded') === 'true';
+
+  wrap.querySelectorAll('.reveal__tab').forEach(other => {
+    const active = other === tab && !open;
+    other.setAttribute('aria-expanded', String(active));
+    const pane = document.getElementById(other.getAttribute('aria-controls'));
+    if (pane) pane.classList.toggle('hidden', !active);
+  });
+
+  // Строка подробностей живёт в полке: пока она была закрыта, обновлять её
+  // было некуда, поэтому при раскрытии возвращаем в неё текущий выбор.
+  if (!open && tab.id === 'tabPeaks' && _lastMoments) {
+    showMomentReadout(_pinnedMoment != null ? _pinnedMoment : 0);
+  }
+}
+
+/* Перекрестие по кривой: где бы ни стоял указатель, видно время и уровень
+   активности в этой секунде, а не только в отобранных пиках. Именно это и
+   отличает график от набора отметок — у него читается вся запись. */
+function handleChartMove(e) {
+  const rail = $('momentsRail');
+  if (!rail || !rail.classList.contains('has-curve')) return;
+  if (!e.target.closest || !e.target.closest('#momentsRail')) return;
+  // Над отметкой пика показываем сам пик: он точнее произвольной секунды.
+  if (e.target.closest('.peakmark')) return;
+
+  const plot = $('momentsPlot');
+  const box = plot && plot.getBoundingClientRect();
+  if (!box || !box.width) return;
+  const ratio = Math.max(0, Math.min(1, (e.clientX - box.left) / box.width));
+
+  const total = (_signal && _signal.duration) || _vodDuration || 0;
+  const values = _signal.values;
+  const value = values[Math.round(ratio * (values.length - 1))];
+
+  const cursor = $('momentsCursor');
+  if (cursor) {
+    cursor.hidden = false;
+    cursor.style.setProperty('--at', `${(ratio * 100).toFixed(3)}%`);
+    cursor.style.setProperty('--y', `${chartY(value).toFixed(2)}%`);
+  }
+
+  // Указатель гуляет по записи, а не по конкретному пику: подсвеченной
+  // остаётся закреплённая полоса, иначе подсветка мигала бы на каждом движении.
+  markActiveBand(_pinnedMoment != null ? _pinnedMoment : 0);
+
+  const out = $('momentsReadout');
+  if (!out) return;
+  const tr = currentTr();
+  const at = total ? clock(ratio * total) : '';
+  out.textContent = `${at} · ${t(tr, 'js_activity', 'активность')} ${Math.round(value * 100)}%`;
+}
+
+function hideChartCursor() {
+  const cursor = $('momentsCursor');
+  if (cursor) cursor.hidden = true;
+}
+
+/* Сброс строки — только когда указатель или фокус ушли с полосы целиком.
+   Переход с маркера на соседний сбрасывать нечего: на нём тут же сработает
+   наведение, и строка дважды за кадр меняла бы содержимое. */
+function handleMomentLeave(e) {
+  const rail = $('momentsRail');
+  if (!rail) return;
+  if (e.type === 'pointerleave' && e.target !== rail) return;
+  if (e.type === 'focusout' && e.relatedTarget && rail.contains(e.relatedTarget)) return;
+  if (e.type === 'focusout' && !rail.contains(e.target)) return;
+  hideChartCursor();
+  showMomentReadout(_pinnedMoment != null ? _pinnedMoment : 0);
+}
+
+function handleMomentClick(e) {
+  const btn = e.target.closest('.peakmark');
+  if (!btn) return;
+  const idx = Number(btn.dataset.moment);
+  _pinnedMoment = idx;
+  markPinned(idx);
+  showMomentReadout(idx);
+
+  // Связь по времени события: единственное, что у момента и карточки клипа
+  // заведомо общее. Сравниваются секунды, а не строки: границы клипа по пути
+  // округляются, и требовать совпадения до символа значило бы не найти
+  // карточку почти никогда. Не нашлось в пределах трёх секунд — маркер просто
+  // остаётся закреплённым, без прыжка и без сообщения об ошибке: клип этого
+  // пика мог и не попасть в отбор.
+  //
+  // Раньше отметка прокручивала страницу к карточке и подсвечивала её. Теперь
+  // она открывает клип на сцене: «почему выбран этот момент» и «вот что из него
+  // вышло» — один вопрос, и разрывать его прокруткой незачем.
+  const target = Number(btn.dataset.sec);
+  let card = null;
+  let best = Infinity;
+  document.querySelectorAll('#clipsList .clip[data-event-sec]').forEach(node => {
+    const diff = Math.abs(Number(node.dataset.eventSec) - target);
+    if (diff < best) { best = diff; card = node; }
+  });
+  if (!card || best > 3) return;
+  openStage(card.dataset.clipKey);
+}
 const _origUpdateDynamicI18n = window.updateDynamicI18n;
 window.updateDynamicI18n = function() {
   if (typeof _origUpdateDynamicI18n === 'function') _origUpdateDynamicI18n();
   if (_lastMoments) renderMoments(_lastMoments);
+  // Счётчик сцены собран из словаря («2 из 10»), а не из разметки: обход по
+  // data-i18n до него не доходит.
+  syncStage();
 };
 
 function esc(s) {
@@ -1625,6 +1929,13 @@ function isNativeVertical(c) { return c.vertical_mode === 'native'; }
 const SUB_KEY = { tiktok_classic:'opt_sub1_n', minimal_pop:'opt_sub2_n', neon_drop:'opt_sub3_n' };
 
 function t(tr, key, fallback) { return tr[key] !== undefined ? tr[key] : fallback; }
+
+/* Один и тот же словарь собирался в четырёх местах одинаковыми тремя
+   строками. Цепочка запасных вариантов ru -> en -> выбранный. */
+function currentTr() {
+  const lang = localStorage.getItem('ui_lang') || 'ru';
+  return Object.assign({}, translations['ru'], translations['en'], translations[lang] || {});
+}
 
 /* Тайм-код момента в исходном стриме — по нему клип находится в VOD.
    create_clips кладёт в event_time готовую метку вида "1:50:00", но CLI и
@@ -1670,8 +1981,55 @@ function renderVerdict(clips, tr, wantVertical) {
   box.innerHTML = chips.join('');
 }
 
-function clipCard(c, i, tr, wantVertical, domKey = String(i)) {
-  const hero = i === 0;
+/* Ключ карточки в DOM. Порядковый номер для этого не годится: клипы приходят
+   по одному и отсортированы по силе всплеска, поэтому новый сильный момент
+   сдвигает все индексы — а на индексах висят id полей и записи в titleStyles.
+   Ключ ведётся от candidate_id: у момента он один на весь прогон. */
+function clipDomKey(c, fallback) {
+  const raw = c.candidate_id || c.clip || c.url || '';
+  if (!raw) return 'i' + fallback;
+  let h = 5381;
+  for (let i = 0; i < raw.length; i++) h = ((h << 5) + h + raw.charCodeAt(i)) | 0;
+  return 'k' + (h >>> 0).toString(36);
+}
+
+/* Всё, что карточка рисует из ответа сервера. Совпали подписи — значит
+   пересобирать нечего, и узел можно оставить нетронутым вместе с плеером,
+   набранным названием и раскрытыми блоками. */
+function clipSignature(c) {
+  return [c.url, c.vertical_url, c.vertical_mode, c.vertical_confidence,
+          c.subtitle_url, c.subtitle_style, c.subtitle_lines, c.duration_s,
+          c.event_time, c.boundary_source, c.chat_rank, c.ml_rank,
+          c.title || c.clip || ''].join('|');
+}
+
+/* Момент, вошедший в оба топа, — это один файл на диске, показанный дважды.
+   Всё, что пишется в файл (название, оформление заголовка, результат прожига),
+   у обеих карточек обязано совпадать: иначе во второй человек видит устаревшее
+   и вшивает не то. Карточки одного момента находятся по candidate_id. */
+function twinCards(card) {
+  const id = card && card.dataset.candidate;
+  if (!id) return [];
+  const sel = `#clipsList .clip[data-candidate="${(window.CSS && CSS.escape) ? CSS.escape(id) : id}"]`;
+  return Array.from(document.querySelectorAll(sel)).filter(other => other !== card);
+}
+
+const RANK_SRC = { chat: 'Чат', ml: 'ML' };
+
+/* Имя файла для сохранения. Раньше в download уходило голое название без
+   расширения, и браузер сохранял «Вынос базы» без .mp4. Расширение берётся из
+   самой ссылки — форматов у клипа может быть несколько. */
+function downloadName(title, url) {
+  const base = String(title || '').trim() || 'clip';
+  const ext = /\.([a-z0-9]{2,4})(?:[?#]|$)/i.exec(String(url || ''));
+  return ext ? `${base}.${ext[1]}` : base;
+}
+
+function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
+  // Раньше герой выводился из номера, а в групповом режиме номер считается
+  // внутри своей группы — «сильнейший сигнал зрителей» доставался и первому
+  // месту чата, и первому месту ML. Кто герой, теперь решает вызывающий.
+  const hero = opts.hero !== undefined ? opts.hero : i === 0;
   // Имена файлов несут кириллицу и пробелы — путь обязан быть закодирован
   // и для плеера, и для ссылки на скачивание.
   const wide = encodeURI(c.url);
@@ -1712,19 +2070,29 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i)) {
     rows.push([t(tr, 'js_verdict_crop', 'Кадрирование'),
                esc(t(tr, VERT_KEY[c.vertical_mode] || '', c.vertical_mode)) + conf]);
   }
+  // Раскрывашка — нативный <details>, как и «оформление заголовка» ниже.
+  // Раньше здесь стояла кнопка с aria-expanded, переключавшая класс на <dl>:
+  // две соседние раскрывашки с одинаковым «+ / −» на экране вели себя
+  // по-разному и в клавиатуре, и в печати, и в коде.
   const details = rows.length ? `
-        <button class="clip__more" type="button" aria-expanded="false"
-                aria-controls="clipdet-${domKey}">${t(tr, 'js_details', 'детали')}</button>
-        <dl class="clip__details" id="clipdet-${domKey}">
-          ${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}
-        </dl>` : '';
+        <details class="disclosure clip__details">
+          <summary>${t(tr, 'js_details', 'детали')}</summary>
+          <dl class="clip__details-list">
+            ${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}
+          </dl>
+        </details>` : '';
 
   // Подвал перечисляет всё, что прогон положил на диск, включая формат,
   // который не стал главным, — файл никуда не делся, просто не претендует
   // на плеер.
+  // Кнопка отдаёт заказанный формат и называет его. Раньше она называлась
+  // просто «Скачать», а первой ссылкой подвала шёл ровно тот же файл: два
+  // одинаковых способа получить одно и то же и ни одной подсказки, чем они
+  // отличаются. Теперь в подвале только то, чего кнопка не даёт.
+  const mainUrl = vert || wide;
+  const mainFmt = (vert || native) ? '9:16' : '16:9';
   const files = [];
-  if (vert) files.push(`<a href="${vert}" download>9:16</a>`);
-  files.push(`<a href="${wide}" download>${native ? '9:16' : '16:9'}</a>`);
+  if (vert) files.push(`<a href="${wide}" download>${native ? '9:16' : '16:9'}</a>`);
   if (c.subtitle_url) {
     files.push(`<a href="${encodeURI(c.subtitle_url)}" download>` +
                `${t(tr, 'js_dl_subs', 'Субтитры')}</a>`);
@@ -1733,15 +2101,23 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i)) {
   const crown = hero
     ? `<span class="clip__crown">${t(tr, 'js_top_moment', 'Сильнейший сигнал зрителей')}</span>` : '';
   const versionId = c.clip_version && c.clip_version.version_id;
+  // Оценка спрашивает ровно то же, что экран обучения, и теми же словами —
+  // список ступеней у них общий (clipGrades.js). Раньше здесь стояли голые
+  // «0 1 2 3» без легенды и жаргонный «Инвалид»: понять, чем 2 отличается от
+  // 3, можно было только у автора датасета.
+  const rateQ = t(tr, 'js_rate_q', 'Насколько хорош этот момент?');
   const rating = versionId ? `
           <div class="clip__rating" data-candidate="${esc(c.candidate_id)}"
                data-version="${esc(versionId)}">
-            <span class="clip__rating-label">Опционально: насколько это готовый клип?</span>
-            <div class="clip__rating-actions">
-              ${[0, 1, 2, 3].map(value => `<button type="button" class="clip__rating-btn"
-                data-grade="${value}" title="Оценка ${value}">${value}</button>`).join('')}
-              <button type="button" class="clip__rating-btn" data-grade="invalid">Инвалид</button>
+            <p class="clip__rating-label">${rateQ}</p>
+            <div class="clip__rating-actions" role="radiogroup" aria-label="${esc(rateQ)}">
+              ${GRADES.map(([value, label, key]) => `<label class="clip__grade">
+                <input class="vh" type="radio" name="grade-${esc(domKey)}" value="${value}">
+                <span>${esc(gradeLabel(value, t(tr, key, label)))}</span>
+              </label>`).join('')}
             </div>
+            <p class="clip__rating-hint">${t(tr, 'js_rate_hint', GRADE_HINT)}
+              ${t(tr, 'js_rate_optional', 'Необязательно: на этот прогон оценка не влияет, она учит ранжирование.')}</p>
             <div class="clip__rating-status" aria-live="polite"></div>
           </div>` : '';
 
@@ -1750,8 +2126,27 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i)) {
   // длинного названия, две сбалансированные строки.
   const titleDisplay = formatTitleForOverlay(titleVal);
 
-  return `<article class="clip${hero ? ' clip--hero' : ''}">
-      <span class="clip__rank" aria-label="${t(tr, 'js_rank', 'Место')} ${i + 1}">${i + 1}</span>
+  // В групповом режиме нумерация идёт 1…N и снова 1…N. Без названия источника
+  // на самом медальоне номер читается как сквозной, а он свой в каждом топе.
+  const srcName = opts.source ? t(tr, 'js_rank_src_' + opts.source, RANK_SRC[opts.source]) : '';
+  const rankLabel = srcName
+    ? `${srcName}, ${t(tr, 'js_rank', 'Место')} ${i + 1}`
+    : `${t(tr, 'js_rank', 'Место')} ${i + 1}`;
+
+  // Тот же момент во втором топе: пересечение списков — это и есть ответ на
+  // вопрос «модель выбрала то же самое или другое», и молчать о нём нельзя.
+  const twin = opts.twin
+    ? `<span class="clip__twin">${t(tr, 'js_also_in_' + opts.twin.source,
+         opts.twin.source === 'ml' ? 'Также в топе ML' : 'Также в топе чата')} · #${opts.twin.rank}</span>`
+    : '';
+
+  return `<article class="clip${hero ? ' clip--hero' : ''}"
+      data-clip-key="${esc(domKey)}"
+      data-candidate="${esc(c.candidate_id || '')}"
+      data-rank="${i + 1}" data-src-name="${esc(srcName)}"
+      data-event-sec="${Math.round(toSeconds(c.event_time))}">
+      <span class="clip__rank${srcName ? ' clip__rank--sourced' : ''}" aria-label="${esc(rankLabel)}">${i + 1}${
+        srcName ? `<i class="clip__rank-src" aria-hidden="true">${esc(srcName)}</i>` : ''}</span>
       <div class="clip__body">
         <div class="clip__preview-box clip__preview-box--${isVertical ? 'v' : 'h'}" data-clip-id="${esc(domKey)}">
           <video class="clip__player clip__player--${isVertical ? 'v' : 'h'}"
@@ -1761,7 +2156,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i)) {
           </div>
         </div>
         <div class="clip__info">
-          ${crown}
+          ${crown}${twin}
           <div class="clip__title-box">
             <label class="clip__title-label" for="cliptitle-${domKey}">
               ${t(tr, 'js_edit_title', 'Редактировать название')}
@@ -1778,7 +2173,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i)) {
                      aria-label="${t(tr, 'js_edit_title', 'Редактировать название')}">
               <button type="button" class="btn btn--rerender"
                       data-clip-id="${esc(domKey)}"
-                      title="${t(tr, 'js_burn_btn', 'Вшить в MP4')}">
+                      title="${t(tr, 'js_burn_hint', 'Впечатает заголовок в видео и заменит текущий файл')}">
                 ${t(tr, 'js_burn_btn', 'Вшить в MP4')}
               </button>
             </div>
@@ -1787,23 +2182,85 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i)) {
           </div>
           <div class="clip__facts">${facts.join('')}</div>
           <div class="clip__cta">
-            <a class="btn btn--sm" href="${vert || wide}" download="${esc(titleVal || 'clip')}">
-              ${t(tr, 'js_dl_169', 'Скачать')}</a>
+            <a class="btn btn--sm clip__download" href="${mainUrl}"
+               download="${esc(downloadName(titleVal, mainUrl))}">
+              ${t(tr, 'js_dl_169', 'Скачать')} ${mainFmt}</a>
           </div>${details}
-          <div class="clip__files">${t(tr, 'js_files', 'файлы')}: ${files.join('')}</div>
+          ${files.length ? `<div class="clip__files">${
+            t(tr, 'js_files_more', 'ещё файлы')}: ${files.join('')}</div>` : ''}
           ${rating}
         </div>
       </div>
     </article>`;
 }
 
+/* Плитка дека. Сознательно не несёт ни одного контрола карточки: название,
+   оформление, прожиг и оценка живут в одном месте — в самой карточке, — и
+   второй копии, которую пришлось бы синхронизировать, здесь нет. Плитка
+   отвечает на один вопрос: который из клипов открыть следующим, — поэтому в
+   ней ровно то, по чему клип узнают: кадр, место, тайм-код, длина, название.
+
+   Кадр не проигрывается по наведению. Десяток автозапусков — это десяток
+   скачиваний ради украшения, и на сенсорном экране наведения всё равно нет:
+   первый кадр показывается всем одинаково, видео играет на сцене. */
+function clipTile(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
+  const hero = opts.hero !== undefined ? opts.hero : i === 0;
+  const wide = encodeURI(c.url);
+  const vert = c.vertical_url ? encodeURI(c.vertical_url) : '';
+  const native = isNativeVertical(c);
+  const isVertical = !!vert || native;
+  const main = (vert || wide) + '#t=0.1';
+  const missed = wantVertical && !isVertical;
+  const titleVal = c.title || c.clip || '';
+
+  const srcName = opts.source ? t(tr, 'js_rank_src_' + opts.source, RANK_SRC[opts.source]) : '';
+  const rankLabel = srcName
+    ? `${srcName}, ${t(tr, 'js_rank', 'Место')} ${i + 1}`
+    : `${t(tr, 'js_rank', 'Место')} ${i + 1}`;
+  // Кнопке нужно имя, которое читается в отрыве от плитки: в списке ссылок
+  // «Открыть» двадцать раз подряд не говорит ничего.
+  const openLabel = t(tr, 'js_tile_open', 'Открыть: {rank}')
+    .replace('{rank}', rankLabel) + (titleVal ? `. ${titleVal}` : '');
+
+  const marks = [];
+  if (opts.twin) {
+    marks.push(`<span class="cliptile__mark">${t(tr, 'js_also_in_' + opts.twin.source,
+      opts.twin.source === 'ml' ? 'Также в топе ML' : 'Также в топе чата')}</span>`);
+  }
+  if (missed) {
+    marks.push(`<span class="cliptile__mark cliptile__mark--warn">${
+      t(tr, 'js_vert_failed', '9:16 не вышло')}</span>`);
+  }
+
+  return `<button type="button" class="cliptile${hero ? ' cliptile--top' : ''}"
+      data-clip-key="${esc(domKey)}"
+      data-rank="${i + 1}" data-src-name="${esc(srcName)}"
+      aria-label="${esc(openLabel)}">
+      <span class="cliptile__frame cliptile__frame--${isVertical ? 'v' : 'h'}">
+        <video class="cliptile__still" preload="none" muted playsinline
+               tabindex="-1" src="${main}"></video>
+      </span>
+      <span class="cliptile__rank${hero ? ' cliptile__rank--top' : ''}" aria-hidden="true">${i + 1}</span>
+      <span class="cliptile__body">
+        <span class="cliptile__name">${esc(titleVal)}</span>
+        <span class="cliptile__meta" aria-hidden="true">
+          <span>${clock(c.event_time)}</span>
+          <span>${c.duration_s} ${t(tr, 'js_sec', 'с')}</span>
+          ${srcName ? `<span class="cliptile__src">${esc(srcName)}</span>` : ''}
+        </span>
+        ${marks.join('')}
+      </span>
+    </button>`;
+}
+
 /* Ниже сгиба может лежать десяток плееров. Первый кадр каждого стоит запроса
-   к серверу, поэтому запрашивается он не раньше, чем карточка появится на
-   экране. */
+   к серверу, поэтому запрашивается он не раньше, чем плитка появится на
+   экране. Карточки сцены под наблюдение тоже попадают, но пока окно закрыто,
+   они внутри <dialog> и на экране не появляются — кадр им грузит openStage. */
 function observeClipPlayers() {
+  const SEL = '.clip__player[preload=none], .cliptile__still[preload=none]';
   if (!('IntersectionObserver' in window)) {
-    document.querySelectorAll('.clip__player[preload=none]')
-      .forEach(v => { v.preload = 'metadata'; v.load(); });
+    document.querySelectorAll(SEL).forEach(v => { v.preload = 'metadata'; v.load(); });
     return;
   }
   const io = new IntersectionObserver((entries, obs) => {
@@ -1814,14 +2271,94 @@ function observeClipPlayers() {
       obs.unobserve(e.target);
     });
   }, { rootMargin: '200px' });
-  document.querySelectorAll('.clip__player[preload=none]').forEach(v => io.observe(v));
+  document.querySelectorAll(SEL).forEach(v => io.observe(v));
+}
+
+/* Шапка группы. Заголовки и пояснения были написаны строками прямо в разметке
+   и мимо словаря — на английской локали блок выходил наполовину русским.
+   Количество подставляется в {n}: порядок слов в переводе не наш. */
+const GROUP_TEXT = {
+  chat: ['js_group_chat', 'Топ-{n} чата',
+         'js_group_chat_note', 'Самые сильные пики реакции зрителей.'],
+  ml: ['js_group_ml', 'Топ-{n} ML',
+       'js_group_ml_note', 'Модель пересортировала тот же пул моментов по их клиповому потенциалу.'],
+};
+
+function groupHead(tr, source, count) {
+  const [titleKey, titleRu, noteKey, noteRu] = GROUP_TEXT[source];
+  return { html: `<div class="clips__group">
+        <h3>${esc(t(tr, titleKey, titleRu).replace('{n}', count))}</h3>
+        <p>${esc(t(tr, noteKey, noteRu))}</p>
+      </div>` };
+}
+
+/* Список собирается по частям: сервер публикует каждый клип, как только тот
+   дописан на диск, и renderClips вызывается заново на каждое пополнение.
+   Раньше на каждый вызов список перезаписывался через innerHTML — вместе с
+   ним обрывалось воспроизведение, пропадало набранное название и схлопывались
+   раскрытые блоки. Поэтому узлы не пересобираются, а сверяются по ключу:
+   существующая карточка остаётся тем же самым узлом.
+
+   Пересобрать её можно ровно в одном случае: прогон реально изменил данные
+   (подписи разошлись) И человек в ней ещё ничего не правил. Иначе правка
+   уехала бы вместе со старым DOM. */
+function reconcileClips(list, entries) {
+  // Текстовые узлы от прежних innerHTML сбили бы расстановку по порядку.
+  Array.from(list.childNodes).forEach(n => { if (n.nodeType !== 1) n.remove(); });
+
+  // Подпись ставит сборщик, а не шаблон. Раньше её писала разметка карточки, и
+  // писала не ту: в data-clip-sig уходил один clipSignature, а сравнивался он
+  // с clipSignature + opts. Совпасть они не могли никогда, поэтому «пересобрать
+  // только если данные изменились» на деле пересобирало каждую нетронутую
+  // карточку на каждом пополнении списка — вместе с её плеером.
+  const make = (html, sig) => {
+    const holder = document.createElement('div');
+    holder.innerHTML = html.trim();
+    const node = holder.firstElementChild;
+    if (node && sig !== undefined) node.dataset.clipSig = sig;
+    return node;
+  };
+
+  const alive = new Map();
+  for (const node of Array.from(list.children)) {
+    const key = node.dataset.clipKey;
+    if (key && !alive.has(key)) alive.set(key, node);
+  }
+
+  const order = [];
+  const fresh = [];
+  for (const entry of entries) {
+    let node = entry.key ? alive.get(entry.key) : null;
+    if (node) {
+      alive.delete(entry.key);
+      if (node.dataset.clipSig !== entry.sig && node.dataset.touched !== '1') {
+        const next = make(entry.html, entry.sig);
+        if (next) { node.replaceWith(next); node = next; fresh.push(next); }
+      }
+    } else {
+      node = make(entry.html, entry.sig);
+      if (!node) continue;
+      if (entry.key) fresh.push(node);
+    }
+    order.push(node);
+  }
+
+  for (const node of Array.from(list.children)) {
+    if (order.indexOf(node) < 0) node.remove();
+  }
+  // Узел, уже стоящий на своём месте, не трогаем: перенос играющего <video>
+  // по дереву стоит перезапуска буфера.
+  let ref = list.firstChild;
+  for (const node of order) {
+    if (ref === node) { ref = node.nextSibling; continue; }
+    list.insertBefore(node, ref);
+  }
+  return fresh;
 }
 
 function renderClips(clips, partial) {
   show('clips-section');
-  const lang = localStorage.getItem('ui_lang') || 'ru';
-  // Fallback chain: ru -> en -> selected
-  const tr = Object.assign({}, translations['ru'], translations['en'], translations[lang] || {});
+  const tr = currentTr();
   const wantVertical = LAST_VERTICAL && LAST_VERTICAL !== 'off';
 
   // Пока нарезка идёт, итог не показывается: он подводит черту («столько-то
@@ -1829,6 +2366,16 @@ function renderClips(clips, partial) {
   // Сами карточки при этом видны сразу, ради чего всё и делалось.
   if (partial) $('clipsVerdict').innerHTML = '';
   else renderVerdict(clips, tr, wantVertical);
+
+  // Заголовки групп состояния не несут и собираются заново каждый раз — у них
+  // нет ключа. Карточки ключ имеют, и именно он их и бережёт.
+  //
+  // Список собирается один, а раскладывается в два места: в дек плитками и на
+  // сцену карточками. Ключ у плитки и у её карточки общий — на нём держится и
+  // открытие окна, и обновление названия в плитке после правки.
+  const entries = [];
+  const clipEntry = (c, rank, key, opts) => ({ key, clip: c, rank, opts: opts || {} });
+
   // Клипы приходят отсортированными по силе всплеска, так что первый — не
   // первый по времени, а самый сильный. Он и получает место героя.
   if (clips.some(c => c.ranking_mode === 'chat_ml_union')) {
@@ -1838,53 +2385,293 @@ function renderClips(clips, partial) {
     const chatClips = clips.filter(c => c.chat_rank != null).sort((a,b) => a.chat_rank - b.chat_rank);
     const mlClips = clips.filter(c => c.ml_rank != null).sort((a,b) => a.ml_rank - b.ml_rank);
 
-    $('clipsList').innerHTML = `
-      <div class="clips__group">
-        <h3>Топ-${chatClips.length} чата</h3>
-        <p>Самые сильные пики реакции зрителей.</p>
-      </div>
-      ${chatClips.map((c, i) => clipCard(c, c.chat_rank - 1, tr, wantVertical, `chat-${i}`)).join('')}
-      <div class="clips__group">
-        <h3>Топ-${mlClips.length} ML</h3>
-        <p>Модель пересортировала тот же пул моментов по их клиповому потенциалу.</p>
-      </div>
-      ${mlClips.map((c, i) => clipCard(c, c.ml_rank - 1, tr, wantVertical, `ml-${i}`)).join('')}
-    `;
+    // Оба топа режут один и тот же пул, поэтому момент может оказаться в обоих.
+    // Место в чужом списке — главное, что говорит эта пара групп, и оно
+    // проставляется обеим карточкам бейджем.
+    const chatRank = new Map();
+    chatClips.forEach(c => { if (c.candidate_id) chatRank.set(c.candidate_id, c.chat_rank); });
+    const mlRank = new Map();
+    mlClips.forEach(c => { if (c.candidate_id) mlRank.set(c.candidate_id, c.ml_rank); });
+
+    entries.push(groupHead(tr, 'chat', chatClips.length));
+    chatClips.forEach((c, i) => entries.push(clipEntry(c, c.chat_rank - 1,
+      'chat-' + clipDomKey(c, i), {
+        // Корона говорит «сильнейший сигнал зрителей» — это ровно то, чем
+        // ранжирует чат. В топе ML её быть не должно.
+        hero: c.chat_rank === 1,
+        source: 'chat',
+        twin: mlRank.has(c.candidate_id) ? { source: 'ml', rank: mlRank.get(c.candidate_id) } : null,
+      })));
+
+    entries.push(groupHead(tr, 'ml', mlClips.length));
+    mlClips.forEach((c, i) => {
+      const key = 'ml-' + clipDomKey(c, i);
+      // Оформление заголовка уходит в один и тот же файл, значит оно у пары
+      // общее: обе карточки получают один объект значений, и правка ручки в
+      // любой из них меняет обе. Связываем только на первом появлении карточки:
+      // позже у неё уже есть состояние, и перезаписать его значит стереть
+      // настройку, которую человек мог успеть сделать.
+      if (chatRank.has(c.candidate_id) && !titleStyles.has(key)) {
+        const shared = titleStyleState('chat-' + clipDomKey(c, i),
+                                       c.subtitle_style || 'tiktok_classic');
+        if (shared) titleStyles.set(key, shared);
+      }
+      entries.push(clipEntry(c, c.ml_rank - 1, key, {
+        hero: false,
+        source: 'ml',
+        twin: chatRank.has(c.candidate_id)
+          ? { source: 'chat', rank: chatRank.get(c.candidate_id) } : null,
+      }));
+    });
   } else {
-    $('clipsList').innerHTML = clips.map((c, i) => clipCard(c, i, tr, wantVertical)).join('');
+    clips.forEach((c, i) => entries.push(clipEntry(c, i, clipDomKey(c, i))));
   }
+
+  // Одна подпись на плитку и карточку: opts входит в неё, потому что место в
+  // чужом топе приходит отдельным клипом позже, и узел, отрисованный до этого,
+  // обязан пересобраться с бейджем.
+  const cards = [];
+  const tiles = [];
+  for (const entry of entries) {
+    if (!entry.key) { tiles.push(entry); continue; }   // заголовок группы — только в деке
+    const { clip, rank, key, opts } = entry;
+    const sig = clipSignature(clip) + '|' + JSON.stringify(opts);
+    cards.push({ key, sig, html: clipCard(clip, rank, tr, wantVertical, key, opts) });
+    tiles.push({ key, sig, html: clipTile(clip, rank, tr, wantVertical, key, opts) });
+  }
+
+  // Ширина колонки зависит от пропорции кадров, а она в прогоне одна на всех.
+  // Считаем по большинству: даже когда 9:16 вышел не у каждого клипа, колонку
+  // задаёт тот формат, которого в деке больше.
+  const deck = $('clipDeck');
+  const verticalCount = clips.filter(c => c.vertical_url || isNativeVertical(c)).length;
+  deck.classList.toggle('clipdeck--v', verticalCount * 2 > clips.length);
+  deck.classList.toggle('clipdeck--h', verticalCount * 2 <= clips.length);
+
+  const fresh = reconcileClips($('clipsList'), cards);
+  reconcileClips(deck, tiles);
+  STAGE_KEYS = cards.map(entry => entry.key);
+  // Порядок и состав могли измениться, а сцена держит ключ: пересобранная
+  // карточка приходит скрытой, и показать её заново обязан именно этот вызов.
+  syncStage();
   observeClipPlayers();
   // Оформление заголовка применяется сразу после вставки: до этого карточка
-  // показывала бы умолчания профиля вместо выбранного оформления.
-  document.querySelectorAll('#clipsList .clip').forEach(card => applyTitlePreview(card));
+  // показывала бы умолчания профиля вместо выбранного оформления. Уже стоящим
+  // карточкам оно применено при их появлении — повторять нечего.
+  fresh.forEach(card => applyTitlePreview(card));
 }
 
-// Раскрытие деталей делегировано на контейнер: карточки пересобираются
-// целиком на каждый рендер, и обработчики на кнопках умирали бы вместе с ними.
-function toggleClipDetails(e) {
-  const btn = e.target.closest('.clip__more');
-  if (!btn) return;
-  const open = btn.getAttribute('aria-expanded') === 'true';
-  btn.setAttribute('aria-expanded', String(!open));
-  const dl = document.getElementById(btn.getAttribute('aria-controls'));
-  if (dl) dl.classList.toggle('is-open', !open);
+/* ---------------- Сцена: одна карточка крупно ----------------
+   Карточки лежат в #clipsList все сразу и все, кроме активной, помечены
+   hidden. Это не «список, из которого вынимают», а «стопка, в которой видна
+   верхняя»: переносить <video> по дереву нельзя — браузер на этом перезапускает
+   буфер, а вместе с ним и воспроизведение. */
+
+function stageCard(key) {
+  if (!key) return null;
+  const safe = (window.CSS && CSS.escape) ? CSS.escape(key) : key;
+  return document.querySelector(`#clipsList .clip[data-clip-key="${safe}"]`);
 }
 
+function stageTile(key) {
+  if (!key) return null;
+  const safe = (window.CSS && CSS.escape) ? CSS.escape(key) : key;
+  return document.querySelector(`#clipDeck .cliptile[data-clip-key="${safe}"]`);
+}
+
+/* Видимость, шапка и кнопки листания — от одного источника, чтобы состояние
+   окна не расползлось по вызывающим. */
+function syncStage() {
+  const dialog = $('clipStage');
+  if (!dialog) return;
+  if (STAGE_KEY && STAGE_KEYS.indexOf(STAGE_KEY) < 0) STAGE_KEY = null;
+
+  document.querySelectorAll('#clipsList .clip').forEach(card => {
+    card.hidden = card.dataset.clipKey !== STAGE_KEY;
+  });
+  document.querySelectorAll('#clipDeck .cliptile').forEach(tile => {
+    tile.classList.toggle('is-open', tile.dataset.clipKey === STAGE_KEY);
+  });
+
+  // Прогон мог отдать последний клип, пока окно открыто на предпоследнем:
+  // счётчик обязан догнать, иначе он врёт про «3 из 3».
+  const tr = currentTr();
+  const at = STAGE_KEYS.indexOf(STAGE_KEY);
+  const card = stageCard(STAGE_KEY);
+  const count = $('clipStageCount');
+  if (count) {
+    // Полоса объявляется читалке (aria-live), и записывать в неё то же самое
+    // значит повторять «2 из 10» на каждом доехавшем клипе.
+    const text = at < 0 ? '' : t(tr, 'js_stage_count', '{i} из {n}')
+      .replace('{i}', at + 1).replace('{n}', STAGE_KEYS.length);
+    if (count.textContent !== text) count.textContent = text;
+  }
+  // Имя окна читалке: номер в шапке говорит «второй из десяти», а место в
+  // топе и название клипа — что именно открыли.
+  if (card) {
+    const src = card.dataset.srcName ? card.dataset.srcName + ', ' : '';
+    const field = card.querySelector('.clip__title-input');
+    const name = field ? field.value.trim() : '';
+    dialog.setAttribute('aria-label',
+      `${src}${t(tr, 'js_rank', 'Место')} ${card.dataset.rank || ''}${name ? '. ' + name : ''}`);
+  } else {
+    dialog.removeAttribute('aria-label');
+  }
+  // Листание по кругу: на десяти клипах упереться в край и не понять, почему
+  // кнопка перестала работать, — хуже, чем вернуться к первому.
+  const single = STAGE_KEYS.length < 2;
+  ['clipStagePrev', 'clipStageNext'].forEach(id => {
+    const btn = $(id);
+    if (btn) btn.disabled = single;
+  });
+
+  if (dialog.open && !card) closeStage();
+}
+
+function openStage(key) {
+  const dialog = $('clipStage');
+  const card = stageCard(key);
+  if (!dialog || !card) return;
+
+  STAGE_KEY = key;
+  syncStage();
+  // showModal даёт ловушку фокуса, Esc и inert для фона даром. Если его нет
+  // (браузер старше поддержки <dialog>), окно открывается обычным блоком под
+  // деком: не так удобно, но клип по-прежнему достижим.
+  if (!dialog.open) {
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else dialog.setAttribute('open', '');
+  }
+
+  // Кадр карточки до этого момента не запрашивался: внутри закрытого окна она
+  // на экране не появляется, и наблюдатель до неё не доходит.
+  const player = card.querySelector('.clip__player');
+  if (player && player.preload === 'none') { player.preload = 'metadata'; player.load(); }
+  // Кегль превью заголовка ведётся от измеренной ширины плеера, а измерить её
+  // можно только после того, как карточка показана.
+  applyTitlePreview(card);
+  const body = dialog.querySelector('.clips');
+  if (body) body.scrollTop = 0;
+}
+
+function stopStagePlayer() {
+  const card = stageCard(STAGE_KEY);
+  const player = card && card.querySelector('.clip__player');
+  if (player && !player.paused) player.pause();
+}
+
+/* Esc закрывает <dialog> сам, кнопка — через close(). Разбирать оба пути в
+   двух местах значит однажды забыть в одном из них поставить плеер на паузу,
+   поэтому уборка живёт в обработчике close, а здесь только просьба закрыться. */
+function closeStage() {
+  const dialog = $('clipStage');
+  if (!dialog) return;
+  if (dialog.open && typeof dialog.close === 'function') dialog.close();
+  else { dialog.removeAttribute('open'); releaseStage(); }
+}
+
+function releaseStage() {
+  stopStagePlayer();
+  // В деке на двадцать плиток вернувшийся взгляд теряет место, откуда ушёл.
+  // Подсветка держится ровно столько, сколько нужно, чтобы его найти.
+  const tile = stageTile(STAGE_KEY);
+  STAGE_KEY = null;
+  syncStage();
+  if (!tile) return;
+  tile.classList.add('is-flashed');
+  setTimeout(() => tile.classList.remove('is-flashed'), 1200);
+}
+
+function stepStage(delta) {
+  if (STAGE_KEYS.length < 2) return;
+  const at = STAGE_KEYS.indexOf(STAGE_KEY);
+  if (at < 0) return;
+  stopStagePlayer();
+  const next = (at + delta + STAGE_KEYS.length) % STAGE_KEYS.length;
+  openStage(STAGE_KEYS[next]);
+}
+
+function handleTileClick(e) {
+  const tile = e.target.closest('.cliptile');
+  if (!tile) return;
+  openStage(tile.dataset.clipKey);
+}
+
+function handleStageClick(e) {
+  if (e.target.closest('#clipStageClose')) { closeStage(); return; }
+  if (e.target.closest('#clipStagePrev')) { stepStage(-1); return; }
+  if (e.target.closest('#clipStageNext')) { stepStage(1); return; }
+  // Клик мимо окна: у <dialog> фон — это сам элемент, и попадание по нему
+  // отличается от попадания по содержимому только координатами.
+  const dialog = $('clipStage');
+  if (dialog && dialog.open && e.target === dialog) {
+    const box = dialog.getBoundingClientRect();
+    const outside = e.clientX < box.left || e.clientX > box.right ||
+                    e.clientY < box.top || e.clientY > box.bottom;
+    if (outside) closeStage();
+  }
+}
+
+/* Стрелки листают, но только когда фокус не в поле: у ползунка и у текстового
+   поля стрелки — это собственное управление, и отнимать их нельзя. */
+function handleStageKeydown(e) {
+  const dialog = $('clipStage');
+  if (!dialog || !dialog.open) return;
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  if (!e.target || !e.target.closest) return;
+  if (e.target.closest('input, textarea, select, video, [contenteditable=""], [contenteditable=true]')) return;
+  e.preventDefault();
+  stepStage(e.key === 'ArrowLeft' ? -1 : 1);
+}
+
+/* Название правят в карточке, а ищут клип по плитке: разойтись им нельзя. */
+function syncTileTitle(card) {
+  const tile = stageTile(card && card.dataset.clipKey);
+  const input = card && card.querySelector('.clip__title-input');
+  if (!tile || !input) return;
+  const name = tile.querySelector('.cliptile__name');
+  if (name) name.textContent = input.value.trim();
+  // Плитка пересобирается по подписи серверных полей, а правка живёт только в
+  // DOM: без этой метки следующее пополнение списка вернуло бы старое имя.
+  tile.dataset.touched = '1';
+}
+
+function markTileBurned(card, tr) {
+  const tile = stageTile(card && card.dataset.clipKey);
+  if (!tile || tile.querySelector('.cliptile__mark--burned')) return;
+  const body = tile.querySelector('.cliptile__body');
+  if (!body) return;
+  const mark = document.createElement('span');
+  mark.className = 'cliptile__mark cliptile__mark--burned';
+  mark.textContent = t(tr, 'js_tile_burned', 'заголовок вшит');
+  body.appendChild(mark);
+  tile.dataset.touched = '1';
+}
+
+// Раскрытие деталей больше не нуждается в обработчике: <details> открывается
+// сам, переживает пересборку карточки и печатается раскрытым.
+
+/* Оценка ставится переключателем, а не кнопкой, поэтому и слушается change:
+   по клику на подпись событие приходит от <span>, и до input по нему не
+   добраться. Заодно радиогруппа сама несёт «что выбрано» — раньше выбор
+   держался классом, и читалке он не говорил ничего. */
 async function saveClipRating(e) {
-  const btn = e.target.closest('.clip__rating-btn');
-  if (!btn) return;
-  const box = btn.closest('.clip__rating');
+  const choice = e.target.closest('.clip__rating input[type=radio]');
+  if (!choice) return;
+  const box = choice.closest('.clip__rating');
   const status = box && box.querySelector('.clip__rating-status');
+  const tr = currentTr();
   if (!box || !CURRENT_RUN_ID) {
-    if (status) status.textContent = 'Не удалось связать оценку с запуском.';
+    if (status) status.textContent = t(tr, 'js_rate_no_run', 'Не удалось связать оценку с запуском.');
     return;
   }
-  const raw = btn.dataset.grade;
+  const raw = choice.value;
   const payload = raw === 'invalid'
     ? {relevance: null, review_status: 'invalid', issue_tags: ['technical_error'], note: ''}
     : {relevance: Number(raw), review_status: 'graded', issue_tags: [], note: ''};
-  btn.disabled = true;
-  if (status) status.textContent = 'Сохраняю…';
+  const group = Array.from(box.querySelectorAll('input[type=radio]'));
+  group.forEach(input => { input.disabled = true; });
+  if (status) status.textContent = t(tr, 'js_rate_saving', 'Сохраняю…');
   try {
     const url = `/api/runs/${encodeURIComponent(CURRENT_RUN_ID)}/candidates/` +
       `${encodeURIComponent(box.dataset.candidate)}/versions/${encodeURIComponent(box.dataset.version)}/ratings`;
@@ -1893,19 +2680,33 @@ async function saveClipRating(e) {
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+    const named = GRADES.find(([value]) => value === raw) || [raw, raw, ''];
+    const saved = `${t(tr, 'js_rate_saved', 'Сохранено')}: ` +
+                  gradeLabel(named[0], t(tr, named[2], named[1]));
+    // Тот же момент может стоять в обоих топах (две карточки, один кандидат) —
+    // оценка у них общая, и выбор обязан встать в обеих.
     document.querySelectorAll('.clip__rating').forEach(other => {
       if (other.dataset.candidate !== box.dataset.candidate ||
           other.dataset.version !== box.dataset.version) return;
-      other.querySelectorAll('.clip__rating-btn').forEach(choice => {
-        choice.classList.toggle('is-saved', choice.dataset.grade === raw);
+      other.querySelectorAll('input[type=radio]').forEach(input => {
+        input.checked = input.value === raw;
       });
       const message = other.querySelector('.clip__rating-status');
-      if (message) message.textContent = `Сохранено: ${raw === 'invalid' ? 'инвалид' : raw}`;
+      if (message) message.textContent = saved;
+      const twinCard = other.closest('.clip');
+      if (twinCard) twinCard.dataset.touched = '1';
     });
   } catch (error) {
-    if (status) status.textContent = 'Оценка не сохранена: ' + error.message;
+    if (status) {
+      status.textContent = `${t(tr, 'js_rate_failed', 'Оценка не сохранена')}: ` +
+        t(tr, 'js_rate_retry', 'попробуйте ещё раз.');
+      status.title = error.message || String(error);
+    }
+    // Запрос не дошёл — значит и выбор не состоялся. Оставить точку на кнопке
+    // значило бы показать сохранённой оценку, которой на сервере нет.
+    choice.checked = false;
   } finally {
-    btn.disabled = false;
+    group.forEach(input => { input.disabled = false; });
   }
 }
 
@@ -1955,7 +2756,7 @@ function titleStyleControls(domKey, styleId, tr) {
     ['bottom', t(tr, 'js_title_pos_bottom', 'Снизу')],
   ];
 
-  return `<details class="clip__style" data-clip-id="${esc(domKey)}">
+  return `<details class="disclosure clip__style" data-clip-id="${esc(domKey)}">
       <summary>
         <span>${t(tr, 'js_title_style', 'Оформление заголовка')}</span>
         <span class="clip__style-state">
@@ -1987,7 +2788,7 @@ function titleStyleControls(domKey, styleId, tr) {
         </label>
         <label class="clip__knob">
           <span>${t(tr, 'js_title_duration', 'Держится в кадре')}
-                <b data-out="duration">${values.duration.toFixed(1)} с</b></span>
+                <b data-out="duration">${values.duration.toFixed(1)} ${t(tr, 'js_sec', 'с')}</b></span>
           <input type="range" data-knob="duration" min="${duration.min}" max="${duration.max}" step="0.5"
                  value="${values.duration}">
         </label>
@@ -2085,7 +2886,7 @@ function syncKnobLabels(card, values, tr) {
   out('size', `×${Number(values.size).toFixed(2)}`);
   out('outline', String(values.outline));
   out('shadow', String(values.shadow));
-  out('duration', `${Number(values.duration).toFixed(1)} с`);
+  out('duration', `${Number(values.duration).toFixed(1)} ${t(tr, 'js_sec', 'с')}`);
   out('plate_alpha', `${Math.round(values.plate_alpha * 100)}%`);
   out('plate_radius', String(values.plate_radius));
   const swatch = card.querySelector('[data-sum="colour"]');
@@ -2102,17 +2903,49 @@ function handleTitleStyleInput(e) {
   if (!input) return;
   const values = titleStyles.get(input.dataset.clipId);
   if (!values) return;
+  // Ручки крутят — значит карточку открыли и настроили. Пересобирать её на
+  // очередном пополнении списка нельзя: закроется раскрытый блок настроек.
+  card.dataset.touched = '1';
 
   const name = control.dataset.knob;
   if (control.type === 'checkbox') values[name] = control.checked;
   else if (control.type === 'range') values[name] = Number(control.value);
   else values[name] = control.value;
 
-  const lang = localStorage.getItem('ui_lang') || 'ru';
-  const tr = Object.assign({}, translations['ru'], translations['en'], translations[lang] || {});
+  const tr = currentTr();
   syncKnobLabels(card, values, tr);
   applyTitlePreview(card, true);
+  syncTwinStyle(card, values, tr);
   rememberStyle(values);
+}
+
+/* Значения -> сами контролы. Раньше этот обход стоял только в сбросе к
+   профилю; теперь им же выравнивается вторая карточка того же момента. */
+function syncKnobControls(card, values) {
+  card.querySelectorAll('[data-knob]').forEach(control => {
+    const name = control.dataset.knob;
+    if (control.type === 'checkbox') control.checked = Boolean(values[name]);
+    else control.value = values[name];
+  });
+  card.querySelectorAll('.clip__pos button').forEach(b => {
+    b.setAttribute('aria-pressed', String(b.dataset.pos === values.position));
+  });
+}
+
+/* Ручки в паре крутятся вместе. Объект значений у карточек общий (его связал
+   renderClips), поэтому переписать нужно только видимую часть. */
+function syncTwinStyle(card, values, tr) {
+  twinCards(card).forEach(twin => {
+    twin.dataset.touched = '1';
+    // Обычно объект уже общий (его связал renderClips). Если по какой-то
+    // причине нет — сводим здесь, иначе контролы показывали бы одно, а в
+    // прожиг ушло бы другое.
+    const field = twin.querySelector('.clip__title-input');
+    if (field && field.dataset.clipId) titleStyles.set(field.dataset.clipId, values);
+    syncKnobControls(twin, values);
+    syncKnobLabels(twin, values, tr);
+    applyTitlePreview(twin, true);
+  });
 }
 
 function handleTitleStyleClick(e) {
@@ -2126,8 +2959,8 @@ function handleTitleStyleClick(e) {
   const values = titleStyles.get(key);
   if (!values) return;
 
-  const lang = localStorage.getItem('ui_lang') || 'ru';
-  const tr = Object.assign({}, translations['ru'], translations['en'], translations[lang] || {});
+  const tr = currentTr();
+  card.dataset.touched = '1';
 
   if (posBtn) {
     values.position = posBtn.dataset.pos;
@@ -2142,17 +2975,11 @@ function handleTitleStyleClick(e) {
     const fresh = defaultsFor(titleStyleMeta, input.dataset.style || 'tiktok_classic');
     if (!fresh) return;
     Object.assign(values, fresh);
-    card.querySelectorAll('[data-knob]').forEach(control => {
-      const name = control.dataset.knob;
-      if (control.type === 'checkbox') control.checked = Boolean(values[name]);
-      else control.value = values[name];
-    });
-    card.querySelectorAll('.clip__pos button').forEach(b => {
-      b.setAttribute('aria-pressed', String(b.dataset.pos === values.position));
-    });
+    syncKnobControls(card, values);
     syncKnobLabels(card, values, tr);
   }
   applyTitlePreview(card, true);
+  syncTwinStyle(card, values, tr);
   rememberStyle(values);
 }
 
@@ -2161,6 +2988,12 @@ function handleTitleInput(e) {
   if (!input) return;
   const card = input.closest('.clip');
   if (!card) return;
+  // С этого момента карточка принадлежит человеку: пересобирать её на
+  // очередном пополнении списка нельзя — вместе с DOM уедет и правка.
+  card.dataset.touched = '1';
+  // Подтверждение выдавалось под конкретный текст. Текст изменился — значит
+  // подтверждать нужно заново.
+  disarmRerender(card);
   const overlayText = card.querySelector('.clip__title-overlay-text');
   const overlay = card.querySelector('.clip__title-overlay');
   const val = input.value.trim();
@@ -2172,18 +3005,49 @@ function handleTitleInput(e) {
   }
   const ctaBtn = card.querySelector('.clip__cta a');
   if (ctaBtn) {
-    ctaBtn.download = val || 'clip';
+    ctaBtn.download = downloadName(val, ctaBtn.href);
   }
+  syncTileTitle(card);
+
+  // Название уходит в файл, а файл у пары один. Оставить во второй карточке
+  // прежний текст значит показать неправду и дать вшить не то.
+  twinCards(card).forEach(twin => {
+    twin.dataset.touched = '1';
+    disarmRerender(twin);
+    const field = twin.querySelector('.clip__title-input');
+    if (field && field.value !== input.value) field.value = input.value;
+    const text = twin.querySelector('.clip__title-overlay-text');
+    if (text) text.textContent = formatTitleForOverlay(val);
+    const layer = twin.querySelector('.clip__title-overlay');
+    if (layer) layer.classList.remove('is-hidden');
+    const link = twin.querySelector('.clip__cta a');
+    if (link) link.download = downloadName(val, link.href);
+    syncTileTitle(twin);
+  });
 }
 
+/* Enter в текстовом поле — рефлекс «применить», и раньше он сразу запускал
+   прожиг: перекодирование, которое перезаписывает mp4 на диске без пути назад.
+   Вешать необратимое на рефлекс нельзя. Теперь Enter обновляет превью, а
+   прожиг просит либо кнопку, либо осознанный Ctrl/Cmd+Enter. */
 function handleTitleKeydown(e) {
-  if (e.key === 'Enter' && e.target && e.target.matches('.clip__title-input')) {
-    e.preventDefault();
-    const card = e.target.closest('.clip');
-    if (card) {
-      const btn = card.querySelector('.btn--rerender');
-      if (btn && !btn.disabled) btn.click();
-    }
+  if (e.key !== 'Enter' || !e.target || !e.target.matches('.clip__title-input')) return;
+  e.preventDefault();
+  const card = e.target.closest('.clip');
+  if (!card) return;
+
+  if (e.ctrlKey || e.metaKey) {
+    const btn = card.querySelector('.btn--rerender');
+    if (btn && !btn.disabled) btn.click();
+    return;
+  }
+
+  applyTitlePreview(card, true);
+  const status = card.querySelector('.clip__title-status');
+  if (status && !status.classList.contains('is-warn')) {
+    status.textContent = t(currentTr(), 'js_title_applied',
+                           'Название обновлено в превью. «Вшить в MP4» — записать его в файл.');
+    status.className = 'clip__title-status';
   }
 }
 
@@ -2213,25 +3077,156 @@ function handlePlayerPause(e) {
   }
 }
 
-async function handleRerenderTitle(e) {
-  const btn = e.target.closest('.btn--rerender');
-  if (!btn) return;
-  const card = btn.closest('.clip');
-  if (!card) return;
+/* Прожиг заменяет mp4 на диске (app.py: os.replace поверх исходного файла), и
+   вернуть прежний файл из интерфейса нельзя. Поэтому между намерением и
+   записью стоит явный шаг: один клик подтверждает, соседняя кнопка отменяет.
+   Это единственная точка, где отказ ещё что-то меняет — после старта ffmpeg
+   на сервере остановить его нечем. */
+function armRerender(btn, card, tr) {
+  btn.dataset.armed = '1';
+  if (!btn.dataset.idleText) btn.dataset.idleText = btn.textContent.trim();
+  btn.textContent = t(tr, 'js_burn_confirm', 'Перезаписать файл');
+  btn.classList.add('is-armed');
+
+  if (!card.querySelector('.btn--rerender-cancel')) {
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'btn btn--rerender-cancel';
+    cancel.textContent = t(tr, 'js_burn_cancel', 'Отмена');
+    btn.after(cancel);
+  }
+
+  const status = card.querySelector('.clip__title-status');
+  if (status) {
+    status.textContent = t(tr, 'js_burn_warn',
+      'Заголовок впечатается в видео, прежний файл будет заменён. Отменить после запуска нельзя.');
+    status.className = 'clip__title-status is-warn';
+  }
+}
+
+function disarmRerender(card) {
+  const btn = card.querySelector('.btn--rerender');
+  if (!btn || btn.dataset.armed !== '1') return;
+  btn.dataset.armed = '';
+  btn.textContent = btn.dataset.idleText || btn.textContent;
+  btn.classList.remove('is-armed');
+  const cancel = card.querySelector('.btn--rerender-cancel');
+  if (cancel) cancel.remove();
+  const status = card.querySelector('.clip__title-status');
+  if (status && status.classList.contains('is-warn')) {
+    status.textContent = '';
+    status.className = 'clip__title-status';
+  }
+}
+
+/* Прожиг длинного клипа идёт десятками секунд. Неподвижное «Вшиваю…» за это
+   время читается как зависшая страница, поэтому рядом идут часы.
+
+   Строка статуса — живая область, и тикающие часы читалка объявляла бы раз в
+   секунду поверх осмысленного. На время хода часов область замолкает, а
+   итог — «вшито» или ошибка — озвучивается уже после их остановки. */
+function burnTicker(statusEl, label) {
+  if (!statusEl) return () => {};
+  const wasLive = statusEl.getAttribute('aria-live') || 'polite';
+  statusEl.setAttribute('aria-live', 'off');
+  const started = Date.now();
+  const paint = () => {
+    const s = Math.floor((Date.now() - started) / 1000);
+    statusEl.textContent = `${label} ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  };
+  paint();
+  const id = setInterval(paint, 1000);
+  let stopped = false;
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    clearInterval(id);
+    statusEl.setAttribute('aria-live', wasLive);
+  };
+}
+
+/* «Ошибка вшивания: HTTP 500» человеку, который правил название, не говорит
+   ничего и не подсказывает, что делать. Код ответа переводится в понятную
+   причину и понятное следующее действие; исходная строка остаётся в title. */
+function burnErrorText(err, tr) {
+  const status = err && err.status;
+  if (!status) {
+    return t(tr, 'js_burn_err_net',
+             'не удалось связаться с сервером — проверьте, что он запущен.');
+  }
+  if (status === 400) {
+    // 400 приходит из проверок самого эндпоинта («название пустое», «путь
+    // за пределами папки») — это уже осмысленный текст, пересказывать нечего.
+    return err.message;
+  }
+  if (status === 404) {
+    return t(tr, 'js_burn_err_gone',
+             'файл клипа не найден — похоже, папку прогона уже очистили. Запустите нарезку заново.');
+  }
+  if (status >= 500) {
+    return t(tr, 'js_burn_err_encode',
+             'сервер не смог перекодировать видео. Подробности — в журнале сервера.');
+  }
+  return err.message;
+}
+
+/* Разложить итог прожига по одной карточке: ссылки, кадр в плеере, поле.
+   Вынесено из обработчика, потому что применять это нужно и ко второй карточке
+   того же момента — файл-то один. */
+function applyBurnResult(card, data, newTitle, tr) {
+  const field = card.querySelector('.clip__title-input');
+  if (field) {
+    field.dataset.url = data.url;
+    if (data.vertical_url) field.dataset.vurl = data.vertical_url;
+    if (field.value.trim() !== newTitle) field.value = newTitle;
+  }
+  card.dataset.touched = '1';
+  syncTileTitle(card);
+  // Прожиг необратим, и в деке на двадцать плиток «который я уже обработал» —
+  // вопрос, на который иначе отвечает только открытие каждой по очереди.
+  markTileBurned(card, tr);
+
+  const player = card.querySelector('.clip__player');
+  if (player) {
+    const curTime = player.currentTime || 0;
+    const isPaused = player.paused;
+    player.src = (data.vertical_url || data.url) + '#t=' + Math.max(0.1, curTime);
+    player.load();
+    if (!isPaused) player.play().catch(() => {});
+  }
+
+  const ctaBtn = card.querySelector('.clip__cta a');
+  if (ctaBtn) {
+    ctaBtn.href = data.vertical_url || data.url;
+    ctaBtn.download = downloadName(newTitle, ctaBtn.href);
+  }
+  card.querySelectorAll('.clip__files a').forEach(a => {
+    if (a.textContent.includes('9:16') && data.vertical_url) a.href = data.vertical_url;
+    else if (a.textContent.includes('16:9') && data.url) a.href = data.url;
+  });
+
+  // Во второй карточке прожиг никто не запускал, и её статус обязан сказать,
+  // почему её файл вдруг изменился.
+  const status = card.querySelector('.clip__title-status');
+  if (status && !card.querySelector('.btn--rerender:disabled')) {
+    status.textContent = t(tr, 'js_burned_twin', '✓ Обновлено: заголовок вшит во второй карточке');
+    status.className = 'clip__title-status is-success';
+  }
+}
+
+async function burnSingleCard(card, tr) {
   const input = card.querySelector('.clip__title-input');
-  if (!input) return;
+  if (!input) return { ok: false, error: new Error('no_input') };
+  const btn = card.querySelector('.btn--rerender');
   const statusEl = card.querySelector('.clip__title-status');
   const newTitle = input.value.trim();
-
-  const lang = localStorage.getItem('ui_lang') || 'ru';
-  const tr = Object.assign({}, translations['ru'], translations['en'], translations[lang] || {});
 
   if (!newTitle) {
     if (statusEl) {
       statusEl.textContent = tr['js_burn_err'] ? tr['js_burn_err'] + ': название пустое' : 'Название не может быть пустым';
       statusEl.className = 'clip__title-status is-error';
     }
-    return;
+    return { ok: false, error: new Error('empty_title') };
   }
 
   const payload = {
@@ -2240,17 +3235,21 @@ async function handleRerenderTitle(e) {
     subtitle_url: input.dataset.sub ? decodeURI(input.dataset.sub) : null,
     new_title: newTitle,
     subtitle_style: input.dataset.style || 'tiktok_classic',
-    // Жжём ровно то, что видно в превью: те же числа, что нарисовали оверлей.
     title_style: pickStyle(titleStyles.get(input.dataset.clipId))
   };
 
-  btn.disabled = true;
-  const origBtnText = btn.textContent;
-  btn.textContent = t(tr, 'js_burning', 'Вшиваю…');
-  if (statusEl) {
-    statusEl.textContent = t(tr, 'js_burning', 'Вшиваю…');
-    statusEl.className = 'clip__title-status';
+  card.dataset.touched = '1';
+  const idleText = btn ? (btn.dataset.idleText || btn.textContent) : 'Вшить в MP4';
+  if (btn) {
+    const cancel = card.querySelector('.btn--rerender-cancel');
+    if (cancel) cancel.remove();
+    btn.disabled = true;
+    btn.classList.remove('is-armed');
+    btn.textContent = t(tr, 'js_burning', 'Вшиваю…');
   }
+  input.disabled = true;
+  const stopTicker = burnTicker(statusEl, t(tr, 'js_burning', 'Вшиваю…'));
+  if (statusEl) statusEl.className = 'clip__title-status';
 
   try {
     const res = await fetch('/api/clips/rerender-title', {
@@ -2260,69 +3259,233 @@ async function handleRerenderTitle(e) {
     });
     const data = await res.json();
     if (!res.ok) {
-      throw new Error(data.detail || `HTTP ${res.status}`);
+      const failure = new Error(data.detail ? String(data.detail) : `HTTP ${res.status}`);
+      failure.status = res.status;
+      throw failure;
     }
 
-    // Update dataset URLs on input
-    input.dataset.url = data.url;
-    if (data.vertical_url) input.dataset.vurl = data.vertical_url;
-
-    // Reload player with cache-busted src
-    const player = card.querySelector('.clip__player');
-    if (player) {
-      const curTime = player.currentTime || 0;
-      const isPaused = player.paused;
-      const targetSrc = (data.vertical_url || data.url) + '#t=' + Math.max(0.1, curTime);
-      player.src = targetSrc;
-      player.load();
-      if (!isPaused) {
-        player.play().catch(() => {});
-      }
-    }
-
-    // Update download buttons/links
-    const ctaBtn = card.querySelector('.clip__cta a');
-    if (ctaBtn) {
-      ctaBtn.href = data.vertical_url || data.url;
-      ctaBtn.download = newTitle;
-    }
-    const filesLinks = card.querySelectorAll('.clip__files a');
-    filesLinks.forEach(a => {
-      if (a.textContent.includes('9:16') && data.vertical_url) {
-        a.href = data.vertical_url;
-      } else if (a.textContent.includes('16:9') && data.url) {
-        a.href = data.url;
-      }
-    });
-
+    [card].concat(twinCards(card)).forEach(target => applyBurnResult(target, data, newTitle, tr));
+    stopTicker();
     if (statusEl) {
       statusEl.textContent = t(tr, 'js_burned_ok', '✓ Вшито в видео');
       statusEl.className = 'clip__title-status is-success';
     }
+    return { ok: true, data };
   } catch (err) {
+    stopTicker();
     if (statusEl) {
-      statusEl.textContent = `${t(tr, 'js_burn_err', 'Ошибка вшивания')}: ${err.message}`;
+      statusEl.textContent = `${t(tr, 'js_burn_err', 'Ошибка вшивания')}: ${burnErrorText(err, tr)}`;
+      statusEl.className = 'clip__title-status is-error';
+      statusEl.title = err.message || String(err);
+    }
+    return { ok: false, error: err };
+  } finally {
+    stopTicker();
+    if (btn) {
+      btn.disabled = false;
+      btn.dataset.armed = '';
+      btn.textContent = idleText;
+    }
+    input.disabled = false;
+  }
+}
+
+async function handleRerenderTitle(e) {
+  const cancelBtn = e.target.closest('.btn--rerender-cancel');
+  if (cancelBtn) {
+    const card = cancelBtn.closest('.clip');
+    if (card) disarmRerender(card);
+    return;
+  }
+
+  const btn = e.target.closest('.btn--rerender');
+  if (!btn) return;
+  const card = btn.closest('.clip');
+  if (!card) return;
+  const input = card.querySelector('.clip__title-input');
+  if (!input) return;
+  const statusEl = card.querySelector('.clip__title-status');
+  const newTitle = input.value.trim();
+
+  const tr = currentTr();
+
+  if (!newTitle) {
+    if (statusEl) {
+      statusEl.textContent = tr['js_burn_err'] ? tr['js_burn_err'] + ': название пустое' : 'Название не может быть пустым';
       statusEl.className = 'clip__title-status is-error';
     }
-  } finally {
-    btn.disabled = false;
-    btn.textContent = origBtnText;
+    return;
   }
+
+  // Первый клик только объявляет, что произойдёт. Записывает второй.
+  if (btn.dataset.armed !== '1') {
+    armRerender(btn, card, tr);
+    return;
+  }
+
+  await burnSingleCard(card, tr);
+}
+
+let isBatchBurning = false;
+
+function disarmBurnAll(allBtns, restoreText = true) {
+  allBtns.forEach(b => {
+    b.dataset.armed = '';
+    b.classList.remove('is-armed');
+    if (restoreText && b.dataset.idleText) {
+      b.textContent = b.dataset.idleText;
+    }
+    const cancel = b.parentElement && b.parentElement.querySelector('.btn--burn-all-cancel');
+    if (cancel) cancel.remove();
+  });
+}
+
+async function handleBurnAllTitles(e) {
+  const cancelBtn = e.target.closest('.btn--burn-all-cancel');
+  if (cancelBtn) {
+    const allBtns = document.querySelectorAll('.btn--burn-all');
+    disarmBurnAll(allBtns, true);
+    return;
+  }
+
+  const btn = e.target.closest('.btn--burn-all');
+  if (!btn) return;
+  if (isBatchBurning) return;
+
+  const tr = currentTr();
+  const allBtns = Array.from(document.querySelectorAll('.btn--burn-all'));
+
+  // Первый клик взводит подтверждение
+  if (btn.dataset.armed !== '1') {
+    allBtns.forEach(b => {
+      b.dataset.armed = '1';
+      if (!b.dataset.idleText) b.dataset.idleText = b.textContent.trim();
+      b.textContent = t(tr, 'js_burn_all_confirm', 'Точно вшить во все видео?');
+      b.classList.add('is-armed');
+    });
+
+    if (!btn.parentElement.querySelector('.btn--burn-all-cancel')) {
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'btn btn--burn-all-cancel';
+      cancel.textContent = t(tr, 'js_burn_cancel', 'Отмена');
+      btn.after(cancel);
+    }
+    return;
+  }
+
+  // Второй клик запускает пакетный прожиг
+  disarmBurnAll(allBtns, false);
+
+  const allCards = Array.from(document.querySelectorAll('#clipsList .clip'));
+  const uniqueCards = [];
+  const seenUrls = new Set();
+  for (const card of allCards) {
+    const input = card.querySelector('.clip__title-input');
+    if (!input) continue;
+    const url = input.dataset.url || '';
+    if (!url || seenUrls.has(url)) continue;
+    seenUrls.add(url);
+    uniqueCards.push(card);
+  }
+
+  if (!uniqueCards.length) {
+    allBtns.forEach(b => {
+      b.textContent = t(tr, 'js_burn_all_none', 'Нет клипов для вшивания');
+      setTimeout(() => {
+        b.textContent = b.dataset.idleText || t(tr, 'js_burn_all_btn', 'Вшить все названия');
+      }, 3000);
+    });
+    return;
+  }
+
+  isBatchBurning = true;
+  allBtns.forEach(b => {
+    b.disabled = true;
+    b.classList.add('is-burning');
+    b.textContent = t(tr, 'js_burn_all_progress', 'Вшиваю ({done}/{total})…')
+      .replace('{done}', '0').replace('{total}', String(uniqueCards.length));
+  });
+
+  let doneCount = 0;
+  let failedCount = 0;
+
+  for (let i = 0; i < uniqueCards.length; i++) {
+    const card = uniqueCards[i];
+    allBtns.forEach(b => {
+      b.textContent = t(tr, 'js_burn_all_progress', 'Вшиваю ({done}/{total})…')
+        .replace('{done}', String(i + 1)).replace('{total}', String(uniqueCards.length));
+    });
+
+    const res = await burnSingleCard(card, tr);
+    if (res.ok) {
+      doneCount++;
+    } else {
+      failedCount++;
+    }
+  }
+
+  isBatchBurning = false;
+  allBtns.forEach(b => {
+    b.disabled = false;
+    b.classList.remove('is-burning');
+    if (failedCount === 0) {
+      b.classList.add('is-success');
+      b.textContent = t(tr, 'js_burn_all_done', '✓ Все названия вшиты') + ` (${doneCount})`;
+    } else {
+      b.textContent = t(tr, 'js_burn_all_partial', 'Вшито {done} из {total}')
+        .replace('{done}', String(doneCount)).replace('{total}', String(uniqueCards.length)) +
+        ` (${failedCount} с ошибкой)`;
+    }
+    setTimeout(() => {
+      b.classList.remove('is-success');
+      b.textContent = b.dataset.idleText || t(tr, 'js_burn_all_btn', 'Вшить все названия');
+    }, 4500);
+  });
 }
 
 // initLegacy запускается при каждом заходе на главную, а document живёт
 // дольше: без снятия старых обработчиков «детали» переключались бы дважды
 // (то есть не открывались), а оценка уходила бы на сервер повторно.
 if (clipClickHandlers) clipClickHandlers.forEach(h => document.removeEventListener('click', h));
-clipClickHandlers = [toggleClipDetails, saveClipRating, handleRerenderTitle, handleTitleStyleClick];
+clipClickHandlers = [handleRerenderTitle, handleBurnAllTitles, handleTitleStyleClick, handleMomentClick,
+                     handleRevealTab, handleTileClick, handleStageClick];
 clipClickHandlers.forEach(h => document.addEventListener('click', h));
+
+// Окно результатов. Уборка после закрытия висит на самом окне, а не на
+// document: Esc закрывает <dialog> мимо наших обработчиков, и событие close —
+// единственная точка, куда приходят оба пути закрытия.
+if (stageCloseHandler) $('clipStage').removeEventListener('close', stageCloseHandler);
+stageCloseHandler = releaseStage;
+$('clipStage').addEventListener('close', stageCloseHandler);
+
+// Наведение и фокус читают строку подробностей полосы пиков. Делегирование на
+// document — маркеры пересобираются на каждое обновление моментов.
+if (railHoverHandlers) {
+  document.removeEventListener('pointerover', railHoverHandlers[0]);
+  document.removeEventListener('focusin', railHoverHandlers[1]);
+  document.removeEventListener('pointerleave', railHoverHandlers[2], true);
+  document.removeEventListener('focusout', railHoverHandlers[3], true);
+  document.removeEventListener('pointermove', railHoverHandlers[4]);
+}
+railHoverHandlers = [handleMomentPointer, handleMomentPointer,
+                     handleMomentLeave, handleMomentLeave, handleChartMove];
+document.addEventListener('pointerover', railHoverHandlers[0]);
+document.addEventListener('focusin', railHoverHandlers[1]);
+document.addEventListener('pointerleave', railHoverHandlers[2], true);
+document.addEventListener('focusout', railHoverHandlers[3], true);
+document.addEventListener('pointermove', railHoverHandlers[4]);
 
 if (clipInputHandlers) clipInputHandlers.forEach(h => document.removeEventListener('input', h));
 clipInputHandlers = [handleTitleInput, handleTitleStyleInput];
 clipInputHandlers.forEach(h => document.addEventListener('input', h));
 
+if (clipChangeHandlers) clipChangeHandlers.forEach(h => document.removeEventListener('change', h));
+clipChangeHandlers = [saveClipRating];
+clipChangeHandlers.forEach(h => document.addEventListener('change', h));
+
 if (clipKeydownHandlers) clipKeydownHandlers.forEach(h => document.removeEventListener('keydown', h));
-clipKeydownHandlers = [handleTitleKeydown];
+clipKeydownHandlers = [handleTitleKeydown, handleStageKeydown];
 clipKeydownHandlers.forEach(h => document.addEventListener('keydown', h));
 
 if (clipTimeupdateHandler) document.removeEventListener('timeupdate', clipTimeupdateHandler, true);
@@ -2445,6 +3608,10 @@ async function pollJob(jobId) {
   $('barFill').style.width = (p.percent || 0) + '%';
   renderSteps(p.stage);
   renderStats(p);
+  // Длина записи — шкала полосы пиков. Приходит она отдельным полем и обычно
+  // раньше самих моментов, поэтому просто держим её актуальной.
+  if (p.vod && p.vod.duration) setVodDuration(p.vod.duration);
+  setSignal(p.signal);
   renderMoments(p.moments);
 
   $('log').textContent = data.log || '';

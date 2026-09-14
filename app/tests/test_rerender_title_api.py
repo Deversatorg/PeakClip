@@ -138,5 +138,83 @@ def test_rerender_clip_title_api():
         if os.path.exists(test_dir):
             shutil.rmtree(test_dir, ignore_errors=True)
 
+
+def test_rerender_title_batch_api():
+    client = TestClient(app.app)
+
+    # 1. Empty batch
+    res_empty = client.post("/api/clips/rerender-title-batch", json={"items": []})
+    assert res_empty.status_code == 200
+    assert res_empty.json() == {"ok": True, "results": []}
+
+    # 2. Batch with valid and invalid items
+    test_folder_name = "_test_rerender_batch_run"
+    test_dir = os.path.join(OUTPUT_DIR, test_folder_name)
+    os.makedirs(test_dir, exist_ok=True)
+
+    try:
+        clip1_name = "clip_batch_1.mp4"
+        clip2_name = "clip_batch_2.mp4"
+        clip1_path = os.path.join(test_dir, clip1_name)
+        clip2_path = os.path.join(test_dir, clip2_name)
+
+        import subprocess
+        for cp in (clip1_path, clip2_path):
+            cmd = [
+                FFMPEG, "-y",
+                "-f", "lavfi", "-i", "color=c=blue:s=720x1280:d=1.0:r=25",
+                "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
+                "-t", "1.0",
+                "-c:v", "libx264", "-preset", "ultrafast",
+                "-c:a", "aac",
+                cp
+            ]
+            subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+
+        batch_payload = {
+            "items": [
+                {
+                    "clip_url": f"/files/{test_folder_name}/{clip1_name}",
+                    "new_title": "Пакетный заголовок 1"
+                },
+                {
+                    "clip_url": f"/files/{test_folder_name}/{clip2_name}",
+                    "new_title": "Пакетный заголовок 2"
+                },
+                {
+                    "clip_url": f"/files/{test_folder_name}/missing.mp4",
+                    "new_title": "Несуществующий файл"
+                }
+            ]
+        }
+
+        res = client.post("/api/clips/rerender-title-batch", json=batch_payload)
+        assert res.status_code == 200
+        data = res.json()
+        assert data["ok"] is True
+        results = data["results"]
+        assert len(results) == 3
+
+        # Item 1 succeeded
+        assert results[0]["ok"] is True
+        assert results[0]["title"] == "Пакетный заголовок 1"
+        assert f"{clip1_name}?t=" in results[0]["url"]
+
+        # Item 2 succeeded
+        assert results[1]["ok"] is True
+        assert results[1]["title"] == "Пакетный заголовок 2"
+        assert f"{clip2_name}?t=" in results[1]["url"]
+
+        # Item 3 failed gracefully without failing the whole batch
+        assert results[2]["ok"] is False
+        assert "не найден" in results[2]["error"].lower() or "not found" in results[2]["error"].lower()
+
+        print("All API batch rerender tests PASSED successfully!")
+    finally:
+        if os.path.exists(test_dir):
+            shutil.rmtree(test_dir, ignore_errors=True)
+
+
 if __name__ == "__main__":
     test_rerender_clip_title_api()
+    test_rerender_title_batch_api()

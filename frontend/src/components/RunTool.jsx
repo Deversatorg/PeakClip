@@ -743,58 +743,137 @@ export default function RunTool() {
 
       <div className="stats" id="stats"></div>
 
-      <details>
-        <summary data-i18n="summary_log">Подробный журнал</summary>
-        <pre id="log"></pre>
-      </details>
-    </div>
+      {/* Два корешка в одну строку, поровну по ширине, и общая полка под ними.
+          Ни график, ни журнал не нужны большинству — обоим место в закрытом
+          виде, а открытым бывает только один: это не два независимых блока, а
+          один переключаемый.
 
-    {/* ————— MOMENTS ————— */}
-    <div className="panel hidden" id="moments-section">
-      <div className="panel__head panel__head--moments">
-        <div className="panel__head-titles">
-          <span className="panel__title" data-i18n="panel_moments">Найденные пики</span>
-          <span className="panel__subtitle" data-i18n="moments_subtitle">Кульминации записи по реакции зрителей</span>
+          Раскрыто это кнопками с aria-expanded, а не tablist: у настоящего
+          tablist всегда есть выбранная вкладка, здесь же законное состояние —
+          когда закрыты обе. */}
+      <div className="reveal" id="statusReveal">
+        <div className="reveal__tabs">
+          <button type="button" className="reveal__tab hidden" id="tabPeaks"
+                  aria-expanded="false" aria-controls="panePeaks">
+            <span className="reveal__tab-name" data-i18n="summary_peaks">График вовлечённости</span>
+            {/* Число пиков вместо словесной сводки: она не влезает в половину
+                ширины, а плюрализация («1 пик / 2 пика / 5 пиков») на семи
+                языках не стоит того, что сообщает. Подробности — в полке. */}
+            <span className="reveal__tab-count" id="momentsCount" aria-hidden="true"></span>
+          </button>
+          <button type="button" className="reveal__tab" id="tabLog"
+                  aria-expanded="false" aria-controls="paneLog">
+            <span className="reveal__tab-name" data-i18n="summary_log">Журнал работы</span>
+          </button>
         </div>
-        <div className="chip chip--hype-help" tabIndex="0" role="tooltip" aria-describedby="hypeTooltip">
-          <svg className="chip__icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <circle cx="12" cy="12" r="10"></circle>
-            <line x1="12" y1="16" x2="12" y2="12"></line>
-            <line x1="12" y1="8" x2="12.01" y2="8"></line>
+
+        <div className="reveal__pane hidden" id="panePeaks" role="region"
+             aria-labelledby="tabPeaks">
+          {/* Строка подробностей: при наведении на кривую следует за
+              указателем, в покое показывает сильнейший пик. */}
+          <output className="peakchart__readout" id="momentsReadout" aria-live="polite"></output>
+
+        <div className="peakchart" id="momentsRail">
+          <svg className="peakchart__svg" viewBox="0 0 1000 100"
+               preserveAspectRatio="none" aria-hidden="true" focusable="false">
+            <defs>
+              <linearGradient id="peakFill" x1="0" y1="0" x2="0" y2="1">
+                <stop className="peakchart__stop-a" offset="0%" />
+                <stop className="peakchart__stop-b" offset="100%" />
+              </linearGradient>
+              {/* Столб подсветки пика: гаснет к краям, поэтому читается как
+                  свечение вокруг места, а не как отрезок с границами. Границ у
+                  него быть и не должно — см. momentBands в legacy.js. */}
+              <linearGradient id="peakBand" x1="0" y1="0" x2="1" y2="0">
+                <stop className="peakchart__band-edge" offset="0%" />
+                <stop className="peakchart__band-core" offset="50%" />
+                <stop className="peakchart__band-edge" offset="100%" />
+              </linearGradient>
+            </defs>
+            <g id="momentsPlot"></g>
           </svg>
-          <span data-i18n="chip_hype_info">Что означает сила всплеска?</span>
-          <div className="chip__popover" id="hypeTooltip" role="tooltip">
-            <div className="chip__popover-title" data-i18n="tooltip_z_title">Шкала всплеска (z-score)</div>
-            <div className="chip__popover-body" data-i18n="tooltip_z_score">
-              Показывает, во сколько раз активность чата или удержание зрителей в эту секунду выше обычного фонового уровня записи. Чем выше показатель (например, ×2.9), тем сильнее эмоциональный взрыв!
-            </div>
-          </div>
+          <div className="peakchart__marks" id="momentsTrack"></div>
+          <div className="peakchart__cursor" id="momentsCursor" hidden aria-hidden="true"></div>
+          <div className="peakchart__axis" id="momentsAxis" aria-hidden="true"></div>
         </div>
-      </div>
-      <div className="table-wrap moments-table-wrap">
-        <table className="moments-table">
-          <thead>
-            <tr>
-              <th scope="col" className="th-rank">#</th>
-              <th scope="col" className="th-time" data-i18n="th_time">Таймкод</th>
-              <th scope="col" className="th-hype" data-i18n="th_strength">Интенсивность реакции</th>
-              <th scope="col" className="th-span" data-i18n="th_len">Длительность</th>
-            </tr>
-          </thead>
-          <tbody id="momentsBody"></tbody>
-        </table>
+        </div>
+
+        <div className="reveal__pane hidden" id="paneLog" role="region"
+             aria-labelledby="tabLog">
+          <pre id="log"></pre>
+        </div>
       </div>
     </div>
 
-    {/* ————— RESULTS ————— */}
+    {/* ————— RESULTS —————
+         Два слоя вместо одного списка. Раньше карточки стояли сеткой, и первая
+         получала всю ширину: только в ней плеер и разбор помещались рядом, а
+         остальные ужимались до колонки в 220px, куда не влезают ни превью, ни
+         девять ручек оформления. Перекос убран не понижением первой карточки, а
+         тем, что просторную раскладку по требованию получает любая.
+
+         Дек — только навигация: одинаковые плитки, ни одного контрола, кроме
+         самой плитки. Сцена — рабочая поверхность: в неё переехал ТОТ ЖЕ
+         #clipsList, и карточка в окне — это не копия, а сам узел. Поэтому
+         прожиг, оценка, ручки оформления и связь карточек-близнецов остались
+         нетронутыми: обработчики делегированы на document и ищут .clip. */}
     <div className="panel hidden" id="clips-section">
       <div className="panel__head">
-        <span className="panel__title" data-i18n="panel_clips">Готовые клипы</span>
+        <div className="panel__title-group">
+          <span className="panel__title" data-i18n="panel_clips">Готовые клипы</span>
+          <button type="button" className="btn btn--burn-all" id="burnAllTitlesBtn"
+                  title="Вшить названия во все готовые клипы и заменить файлы"
+                  data-i18n="js_burn_all_btn">
+            Вшить все названия
+          </button>
+        </div>
         {/* Вердикт прогона: формат назван один раз и до карточек, чтобы не
              приходилось выводить его из того, какой плеер шире. */}
         <div className="verdict" id="clipsVerdict"></div>
       </div>
-      <div className="clips" id="clipsList"></div>
+      <div className="clipdeck" id="clipDeck"></div>
+
+      {/* Нативный <dialog>: ловушка фокуса, Esc, inert для фона и возврат
+           фокуса на плитку — всё это браузер делает сам. В окне входа тот же
+           минимум пришлось писать руками (components/auth/AuthModal.jsx), и
+           повторять это второй раз незачем. */}
+      <dialog className="clipstage" id="clipStage">
+        <div className="clipstage__bar">
+          {/* Место клипа несёт его собственный медальон внутри карточки — тот
+               же, что и раньше. Здесь только положение в прогоне: «2 из 10»
+               отвечает на другой вопрос, сколько ещё осталось посмотреть. */}
+          <span className="clipstage__count" id="clipStageCount" aria-live="polite"></span>
+          <div className="clipstage__nav">
+            <button type="button" className="btn btn--burn-all btn--burn-all-stage" id="burnAllTitlesStageBtn"
+                    title="Вшить названия во все готовые клипы и заменить файлы"
+                    data-i18n="js_burn_all_btn">
+              Вшить все названия
+            </button>
+            <button type="button" className="clipstage__step" id="clipStagePrev"
+                    data-i18n-aria="js_stage_prev" aria-label="Предыдущий клип (←)">
+              <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+                <path d="M12.5 3.5L6 10l6.5 6.5" fill="none" stroke="currentColor"
+                      strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"/>
+              </svg>
+            </button>
+            <button type="button" className="clipstage__step" id="clipStageNext"
+                    data-i18n-aria="js_stage_next" aria-label="Следующий клип (→)">
+              <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+                <path d="M7.5 3.5L14 10l-6.5 6.5" fill="none" stroke="currentColor"
+                      strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"/>
+              </svg>
+            </button>
+            <button type="button" className="clipstage__close" id="clipStageClose"
+                    data-i18n-aria="js_stage_close" aria-label="Закрыть (Esc)">
+              <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+                <path d="M4.5 4.5l11 11M15.5 4.5l-11 11" fill="none" stroke="currentColor"
+                      strokeWidth="2.2" strokeLinecap="round"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div className="clips" id="clipsList"></div>
+      </dialog>
     </div>
 
     {/* ————— PLOT ————— */}
