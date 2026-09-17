@@ -96,6 +96,7 @@ services:
         WITH_ML: "true"
     deploy: *gpu
     restart: unless-stopped
+    command: ["python", "app.py"]
     ports:
       # Host port can be changed here alone, e.g. "9090:8420".
       - "8420:8420"
