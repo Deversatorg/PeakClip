@@ -161,6 +161,98 @@ for c in ("top-left", "top-right", "bottom-left", "bottom-right"):
     wb_found = webcam.find_pane(frames_oob, [[face_box]] * 10, geom_1080p)
     check("регрессия: find_pane возвращает None", wb_found, None)
 
+print("\nбезрамочная вебка, complete-window ROI и сетка звонка")
+frames_center_panel = np.zeros((10, 270, 480), dtype=np.uint8)
+rng = np.random.default_rng(7)
+faces_center_panel = []
+for i in range(len(frames_center_panel)):
+    frames_center_panel[i] = rng.integers(50, 190, (270, 480), dtype=np.uint8)
+    frames_center_panel[i, :92, 150:332] = 78 + rng.integers(0, 3, (92, 182), dtype=np.uint8)
+    frames_center_panel[i, :92, 150] = 245
+    frames_center_panel[i, :92, 331] = 245
+    frames_center_panel[i, 91, 150:332] = 245
+    faces_center_panel.append([
+        (174.0, 28.0, 22.0, 22.0, .95),
+        (230.0, 28.0, 22.0, 22.0, .95),
+        (286.0, 28.0, 22.0, 22.0, .95),
+    ])
+center_panel = webcam.find_pane(
+    frames_center_panel, faces_center_panel, geom_1080p)
+check_true("групповая вебка по центру верхнего края находится как overlay-панель",
+           center_panel is not None and center_panel.corner == "top-center",
+           f"(получено {center_panel})")
+
+frames_borderless = np.zeros((12, 270, 480), dtype=np.uint8)
+for i in range(len(frames_borderless)):
+    frames_borderless[i] = rng.integers(30, 210, (270, 480), dtype=np.uint8)
+    # Спокойная угловая область без нарисованной рамки поверх активного экрана.
+    frames_borderless[i, :115, :155] = 75 + rng.integers(0, 3, (115, 155), dtype=np.uint8)
+faces_borderless = [[(48.0, 30.0, 24.0, 24.0, 0.95)] for _ in range(12)]
+track_borderless = framing.track_faces(
+    faces_borderless, min_share=webcam.BORDERLESS_MIN_FACE_SHARE)[0]
+borderless = webcam._find_borderless_pane(
+    frames_borderless, track_borderless, geom_1080p)
+check_true("устойчивая безрамочная вебка принимается строгим fallback",
+           borderless is not None and borderless.confidence >= webcam.BORDERLESS_MIN_CONFIDENCE)
+
+frames_window = np.zeros((8, 270, 480), dtype=np.uint8)
+for i in range(len(frames_window)):
+    frames_window[i, 30:240, 60:420] = rng.integers(60, 190, (210, 360), dtype=np.uint8)
+roi = webcam.find_content_roi(frames_window, geom_1080p,
+                              include=(300, 160, 120, 120))
+check_true("полное окно приложения находится только по четырём сильным сторонам",
+           roi is not None and abs(roi[0] - 240) <= 12 and abs(roi[2] - 1440) <= 16,
+           f"(получено {roi})")
+roi_protected = webcam.find_content_roi(frames_window, geom_1080p,
+                                        include=(0, 0, 120, 120))
+check("ROI не вырезает дубликат вебки за своими границами", roi_protected, None)
+
+frames_grid = np.zeros((10, 270, 480), dtype=np.uint8)
+frames_grid[:, :, 239:242] = 255
+faces_grid = [[(95.0, 80.0, 32.0, 32.0, .95),
+               (350.0, 80.0, 32.0, 32.0, .95)] for _ in range(10)]
+tracks_grid = framing.track_faces(faces_grid)
+check_true("сильный разделитель отличает сетку звонка от общей камеры",
+           webcam.looks_like_conference_grid(frames_grid, tracks_grid))
+
+frames_three_grid = np.zeros((10, 270, 480), dtype=np.uint8)
+frames_three_grid[:, :, 159:162] = 255
+frames_three_grid[:, :, 319:322] = 255
+faces_three_grid = [[(64.0, 80.0, 32.0, 32.0, .95),
+                     (224.0, 80.0, 32.0, 32.0, .95),
+                     (384.0, 80.0, 32.0, 32.0, .95)] for _ in range(10)]
+check_true("регулярная строка из трёх Discord-плиток сохраняется",
+           webcam.looks_like_conference_grid(
+               frames_three_grid, framing.track_faces(faces_three_grid)))
+
+frames_four_grid = np.zeros((10, 270, 480), dtype=np.uint8)
+frames_four_grid[:, :, 239:242] = 255
+frames_four_grid[:, 134:137, :] = 255
+faces_four_grid = [[(104.0, 52.0, 32.0, 32.0, .95),
+                    (344.0, 52.0, 32.0, 32.0, .95),
+                    (104.0, 187.0, 32.0, 32.0, .95),
+                    (344.0, 187.0, 32.0, 32.0, .95)] for _ in range(10)]
+check_true("регулярная сетка 2x2 сохраняется",
+           webcam.looks_like_conference_grid(
+               frames_four_grid, framing.track_faces(faces_four_grid)))
+
+frames_studio = np.zeros_like(frames_grid)
+check_true("два лица без границы плиток не считаются видеозвонком",
+           not webcam.looks_like_conference_grid(frames_studio, tracks_grid))
+
+# Регрессия с настоящего студийного клипа: прежний код искал яркий край около
+# середины каждой пары лиц. Две детали интерьера в этих местах давали два
+# «разделителя» и превращали обычную комнату в conference_speaker.
+frames_room = np.zeros((10, 270, 480), dtype=np.uint8)
+frames_room[:, :, 186:188] = 255
+frames_room[:, :, 305:307] = 255
+faces_room = [[(120.0, 136.0, 32.0, 32.0, .95),
+               (222.0, 116.0, 32.0, 32.0, .95),
+               (358.0, 120.0, 32.0, 32.0, .95)] for _ in range(10)]
+tracks_room = framing.track_faces(faces_room)
+check_true("линии интерьера между тремя лицами не считаются регулярной сеткой",
+           not webcam.looks_like_conference_grid(frames_room, tracks_room))
+
 print("\nпроверка на настоящем материале: эталонный клип с вебкой")
 ref_clip = "output/[DELAY] 010 ! !betboom_2849558123/clip_1_0-28-45.mp4"
 if os.path.exists(ref_clip):

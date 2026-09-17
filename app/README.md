@@ -107,20 +107,27 @@ node --test app\tests\test_training_preview.cjs
 Навигация по ML и экспериментальным документам находится в
 [docs/ML_GUIDE.md](docs/ML_GUIDE.md) и [../docs/README.md](../docs/README.md).
 
-## Vertical framing: who is on screen
+## Vertical framing: one Smart 9:16 router
 
-For a 16:9 source the vertical crop is full height, so there is exactly one
-choice to make — how the 9:16 canvas is composed. A cascade of rungs makes
-it, each free to decline and hand over to the one below; the run report says
-which rung ran and why the ones above declined.
+`auto` first makes one cheap visual pass, chooses one template from the scene
+around the peak, validates it against the complete clip and keeps that template
+for the whole result. It runs Light-ASD only for scenes with 2–4 meaningful
+participants; webcam/screen layouts and groups with more than four people skip
+that expensive stage.
 
-| rung | how it picks the window / layout |
+| internal template | result |
 |---|---|
-| `layout` | smart 9:16 split: **webcam top + gameplay bottom**, automatically detects webcam panel and gameplay center |
-| `asd` | follows whoever is **speaking**, using a trained model (Light-ASD) |
-| `smart` | follows motion and saliency; declines when 2+ faces are present |
-| `static` | one fixed window over the most important part of the frame |
-| `blur` | keeps the whole frame, fills the sides with a blurred copy |
+| `webcam_screen` | large persistent webcam above the complete streamer screen |
+| `conference_speaker` | active call participant above a compact full call grid |
+| `speaker_focus` | cuts between confidently detected speakers |
+| `dual_people` | rare fallback for two distant people when speaker evidence is weak |
+| `group_overview` | preserves the complete group instead of guessing among 5+ faces |
+| `face_smart_crop` / `smart_crop` | tracks the person or the visually important action |
+
+Manual `blur`, `crop`, `static`, `smart`, `speakers`, `asd` and `layout` API/CLI
+modes remain available for compatibility and diagnostics. The result includes
+`vertical_template`, confidence and a decision reason; detailed stage timings
+are written to the run log.
 
 Measured on 15 human-labelled clips (share of speech time with the person who
 is actually talking inside the frame): the cascade went from **53% to 69%**.

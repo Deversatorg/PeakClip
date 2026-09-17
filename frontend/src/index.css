@@ -1570,26 +1570,38 @@ pre#log{
   gap:var(--s3) var(--s4); padding:var(--s4) 14px var(--s4);
 }
 .clip__knob{display:grid; gap:6px}
+.clip__knob--wide{grid-column:1 / -1}
 .clip__knob > span{
   display:flex; justify-content:space-between; gap:8px;
   font-size:.82rem; font-weight:600; color:var(--text-muted);
 }
 .clip__knob b{font-family:var(--font-mono); font-weight:500; color:var(--acid)}
-.clip__knob input[type="range"]{width:100%; accent-color:var(--acid); min-height:24px}
+.clip__knob input[type="range"]{width:100%; accent-color:var(--acid); min-height:44px}
+.clip__knob input[type="range"]:disabled{opacity:.35; cursor:not-allowed}
 .clip__knob input[type="color"]{
   width:100%; height:40px; padding:0; background:var(--field-bg);
   border:2px solid var(--field-border); cursor:pointer;
 }
 .clip__knob--row{grid-auto-flow:column; align-items:center; justify-content:start; gap:10px}
 
-.clip__pos{display:flex; gap:4px}
-.clip__pos button{
+.clip__pos,.clip__mode{display:flex; gap:4px}
+.clip__pos button,.clip__mode button{
   flex:1; min-height:40px; padding:0 8px; cursor:pointer;
   background:var(--ink-850); color:var(--text-muted); border:2px solid var(--border);
   font-family:var(--font-mono); font-size:.76rem; letter-spacing:.06em; text-transform:uppercase;
 }
-.clip__pos button[aria-pressed="true"]{background:var(--acid); color:var(--on-accent); border-color:var(--acid)}
-.clip__pos button:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
+.clip__pos button[aria-pressed="true"],.clip__mode button[aria-pressed="true"]{
+  background:var(--acid); color:var(--on-accent); border-color:var(--acid)
+}
+.clip__pos button:focus-visible,.clip__mode button:focus-visible{
+  outline:2px solid var(--focus); outline-offset:2px
+}
+
+.clip__color > summary{border-image-source:var(--sketch)}
+.clip__color[open] > summary{color:var(--signal); border-image-source:var(--sketch-on)}
+.clip__color .clip__style-state b{font-weight:600; color:var(--signal)}
+.clip__color .clip__knob b{color:var(--signal)}
+.clip__color input[type="range"]{accent-color:var(--signal)}
 
 .clip__style-note{
   grid-column:1 / -1; margin:0; padding-top:2px;

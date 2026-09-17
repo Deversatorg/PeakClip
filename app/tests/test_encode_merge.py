@@ -125,11 +125,16 @@ report_shape = {
     "out_path": None, "mode_requested": "blur", "mode_used": None,
     "fallback_from": [], "confidence": 0.0, "analysis_seconds": 0.0,
     "subs_burned": False, "faces_used": False,
+    "template_used": None, "decision_confidence": 0.0,
+    "decision_reason": "", "timing_breakdown": {},
+    "subtitle_anchor_y": None,
 }
 check_true("subs_burned defaults false, same keys as render_vertical's report",
            "subs_burned" in report_shape and set(report_shape) - {"subs_burned"} <=
            {"out_path", "mode_requested", "mode_used", "fallback_from",
-            "confidence", "analysis_seconds", "faces_used"})
+            "confidence", "analysis_seconds", "faces_used", "template_used",
+            "decision_confidence", "decision_reason", "timing_breakdown",
+            "subtitle_anchor_y"})
 # Молчаливая деградация — это то, из-за чего автоматическому режиму перестают
 # доверять. Если детекции лиц не было, прогон обязан сказать об этом сам.
 check_true("отчёт сообщает, был ли сигнал лиц", "faces_used" in report_shape)

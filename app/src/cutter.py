@@ -226,11 +226,13 @@ def prepare_subtitle_burn(sub_path, output_dir, style_id, tag=""):
     font_src, _family = subs.resolve_font(style)
     filter_expr = f"ass={safe_sub}" if safe_sub.endswith(".ass") else f"subtitles={safe_sub}"
     if font_src:
+        font_dir = os.path.join(output_dir, "_fonts")
+        os.makedirs(font_dir, exist_ok=True)
         font_name = _burn_font_name(tag)
-        font_path = os.path.join(output_dir, font_name)
+        font_path = os.path.join(font_dir, font_name)
         shutil.copyfile(font_src, font_path)
         cleanup.append(font_path)
-        filter_expr += ":fontsdir=."
+        filter_expr += ":fontsdir=_fonts"
     else:
         print("  No suitable font found; libass will substitute one.")
 
@@ -244,6 +246,12 @@ def _cleanup_burn_assets(paths):
                 os.remove(p)
             except OSError:
                 pass
+            parent = os.path.dirname(p)
+            if os.path.basename(parent) == "_fonts" and os.path.exists(parent):
+                try:
+                    os.rmdir(parent)
+                except OSError:
+                    pass
 
 
 # Разрешение — это потолок, а не рамка, в которую всё вгоняется.
@@ -421,7 +429,7 @@ def remove_buffer_leftovers(buffer_file):
 #   _burn_font*     копия шрифта рядом с субтитрами
 #
 # Ни одно из имён не может принадлежать клипу: клипы называются clip_N_...
-_WORK_PREFIXES = ("buffer_", "_wide_", "_burn_subs", "_sendcmd_", "_burn_font")
+_WORK_PREFIXES = ("buffer_", "_wide_", "_burn_subs", "_sendcmd_", "_burn_font", "_fonts")
 _WORK_SUFFIXES = ("_asr.wav",)
 
 
@@ -448,8 +456,12 @@ def sweep_work_files(output_dir):
             continue
         path = os.path.join(output_dir, name)
         try:
-            size = os.path.getsize(path)
-            os.remove(path)
+            if os.path.isdir(path):
+                size = sum(os.path.getsize(os.path.join(path, f)) for f in os.listdir(path) if os.path.isfile(os.path.join(path, f)))
+                shutil.rmtree(path)
+            else:
+                size = os.path.getsize(path)
+                os.remove(path)
         except OSError:
             continue
         removed += 1
@@ -927,29 +939,70 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                     print(f"Clip successfully saved to {output_file}")
 
                 vertical_file, vertical_used, vertical_conf = "", "", 0.0
+                vertical_template, vertical_reason = "", ""
                 vert_out = vertical.vertical_path(output_file)
                 clean_v_file = os.path.splitext(vert_out)[0] + ".clean.mp4"
 
                 def _run_vertical():
                     nonlocal vertical_file, vertical_used, vertical_conf
+                    nonlocal vertical_template, vertical_reason
                     progress.set_cut_step("собираю вертикаль")
                     print(f"Rendering vertical 9:16 version [{vertical_mode}]...")
                     try:
                         # Render clean vertical clip from source buffer without baked subtitles
+                        # Интервалы идут относительно готового клипа. Полсекунды
+                        # контекста сохраняют начало/конец слова у границы ASR,
+                        # а полностью тихие окна Light-ASD сможет не считать.
+                        speech_intervals = None
+                        if segments is not None:
+                            speech_intervals = []
+                            for seg in segments:
+                                lo = max(clip_start, float(seg.get("start", 0.0)))
+                                hi = min(clip_end, float(seg.get("end", 0.0)))
+                                if hi > lo:
+                                    speech_intervals.append((
+                                        max(0.0, lo - clip_start - 0.5),
+                                        min(clip_end - clip_start,
+                                            hi - clip_start + 0.5)))
+                        focus_time = max(
+                            0.0, min(clip_end - clip_start,
+                                     relative_event - clip_start))
                         report = vertical.render_vertical_from_source(
                             buffer_file, clean_v_file,
                             clip_start, clip_end, mode=vertical_mode,
                             sub_filter=None, geometry=buf_geom, cwd=output_dir,
                             resolution=resolution,
+                            focus_time=focus_time,
+                            speech_intervals=speech_intervals,
+                            analysis_cache_key=(
+                                f"{m.get('candidate_id', '')}:"
+                                f"{clip_start:.3f}:{clip_end:.3f}"),
                         )
                         for note in report["fallback_from"]:
                             print(f"  declined -> {note}")
                         vertical_used = report["mode_used"] or ""
+                        vertical_template = report.get("template_used") or ""
+                        vertical_reason = report.get("decision_reason") or ""
+                        if vertical_template:
+                            print(f"  Smart 9:16 -> {vertical_template} "
+                                  f"({report.get('decision_confidence', 0):.2f}): "
+                                  f"{vertical_reason}")
+                        if report.get("timing_breakdown"):
+                            timing_text = ", ".join(
+                                f"{key}={value:.2f}s"
+                                for key, value in report["timing_breakdown"].items())
+                            print(f"  Framing timing: {timing_text}")
                         if report["out_path"] and os.path.isfile(clean_v_file):
                             vertical_file = os.path.basename(vert_out)
                             vertical_conf = report["confidence"]
                             burned = False
                             if want_burn_v and sub_path and os.path.exists(sub_path):
+                                if (vertical_template == "webcam_screen" and
+                                        report.get("subtitle_anchor_y") is not None):
+                                    subs.write_ass(
+                                        segments, clip_start, clip_end, sub_path,
+                                        style_id=subtitle_style, title_text=None,
+                                        position_y=report["subtitle_anchor_y"])
                                 sub_filter, cleanup = prepare_subtitle_burn(
                                     sub_path, output_dir, subtitle_style, "v")
                                 try:
@@ -1033,6 +1086,8 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                     'vertical_file': vertical_file,
                     'vertical_mode': vertical_used,
                     'vertical_confidence': vertical_conf,
+                    'vertical_template': vertical_template,
+                    'vertical_reason': vertical_reason,
                     'subtitle_style': (subtitle_style or subs.DEFAULT_STYLE_ID) if sub_count else "",
                     'audio_filter': audio_filter if asr_on else "",
                 })

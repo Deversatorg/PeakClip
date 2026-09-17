@@ -121,11 +121,13 @@ lg_480 = v.layout_geometry(crop_480, wb_480, geom_480)
 check("480p: сумма высот", lg_480.top_h + lg_480.bottom_h, 854)
 check_true("480p: обе высоты чётные", lg_480.top_h % 2 == 0 and lg_480.bottom_h % 2 == 0)
 
-print("layout geometry: слишком узкий источник даёт отказ")
+print("layout geometry: узкий экран сохраняется целиком")
 geom_narrow = v.Geometry(600, 1080, 60.0, 20.0)
 crop_narrow = v.crop_geometry(geom_narrow, resolution="1080p")
 wb_narrow = webcam.Webcam(box=(0, 0, 300, 200), corner="top-left", confidence=0.9)
-check("узкий источник даёт None", v.layout_geometry(crop_narrow, wb_narrow, geom_narrow), None)
+lg_narrow = v.layout_geometry(crop_narrow, wb_narrow, geom_narrow)
+check_true("узкий источник не отклоняется", lg_narrow is not None)
+check("нижняя зона содержит всю ширину", lg_narrow.game_roi, (0, 0, 600, 1080))
 
 print("framing.best_static_x: avoid на панели вебки")
 sample_w = 480
@@ -521,12 +523,21 @@ import ui_sources
 main_src = ui_sources.page_source("main")
 check_true("форма содержит auto режим каскада", 'defaultValue="auto"' in main_src)
 check_true("layout есть в VERT_KEY", "layout:'js_rung_layout'" in main_src or 'layout: "js_rung_layout"' in main_src or "layout: 'js_rung_layout'" in main_src)
+check_true("карточка результата показывает внутренний шаблон",
+           "vertical_template" in main_src and "TEMPLATE_KEY" in main_src)
 
-i18n_path = os.path.join(os.path.dirname(ui_sources.FRONTEND_SRC), "public", "i18n.js")
-i18n_text = open(i18n_path, encoding="utf-8").read()
+i18n_candidates = [
+    os.path.join(os.path.dirname(ui_sources.FRONTEND_SRC), "public", "i18n.js"),
+    os.path.join(os.path.dirname(ui_sources.FRONTEND_SRC), "dist", "i18n.js"),
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dist", "i18n.js"),
+]
+i18n_path = next((p for p in i18n_candidates if os.path.isfile(p)), None)
+check_true("файл i18n.js найден", i18n_path is not None)
+i18n_text = open(i18n_path, encoding="utf-8").read() if i18n_path else ""
 check("opt_layout_n переведена на 7 языков", i18n_text.count('"opt_layout_n"'), 7)
 check("opt_layout_h переведена на 7 языков", i18n_text.count('"opt_layout_h"'), 7)
 check("js_rung_layout переведена на 7 языков", i18n_text.count('"js_rung_layout"'), 7)
+check("название поля шаблона переведено на 7 языков", i18n_text.count('"js_template"'), 7)
 
 print()
 print("ступень раскладки «вебка + экран» (layout)")
@@ -543,7 +554,10 @@ check_true("граф layout содержит split=2", "[0:v]split=2[pane][game]
 check_true("граф layout кропает и скейлит панель вебки",
            f"scale={lg_test.target_w}:{lg_test.top_h}:flags=lanczos[top]" in g_layout)
 check_true("граф layout кропает и скейлит экран геймплея",
-           f"scale={lg_test.target_w}:{lg_test.bottom_h}:flags=lanczos[bot]" in g_layout)
+           f"scale={lg_test.target_w}:{lg_test.bottom_h}:force_original_aspect_ratio=decrease" in g_layout)
+check_true("нижний экран вписывается поверх размытого заполнения, а не режется",
+           "[gamefill][gamefit]overlay=(W-w)/2:0" in g_layout and
+           f"gblur=sigma={v.BLUR_SIGMA}" in g_layout)
 check_true("граф layout склеивает через vstack и format=yuv420p[v]",
            "[top][bot]vstack=inputs=2,format=yuv420p[v]" in g_layout)
 
@@ -574,6 +588,102 @@ check("отказ возвращает причину", v.refusal("layout", mock
 mock_no_wb = _LayoutAnalysis(None, None, None)
 check("без вебки отказ 'вебка не найдена'", v.refusal("layout", mock_no_wb, crop_1080),
       "layout: вебка не найдена")
+
+print()
+print("умный роутер: один шаблон и дешёвые гейты")
+
+
+class _AutoAnalysis:
+    def __init__(self, participants=0, webcam_obj=None, layout_geom_obj=None,
+                 conference=False, spread=200, asd_conf=0.0, face_span=0):
+        self.ok = True
+        self.logical_tracks = list(range(participants))
+        self.webcam = webcam_obj
+        self.layout_geom = layout_geom_obj
+        self.conference_grid = conference
+        self.spread = spread
+        self.static_x = 400
+        self.path = [(0, 0)]
+        self.shots = [(0, 1)]
+        self.asd_path = [(0, 0)] if asd_conf else []
+        self.asd_confidence = asd_conf
+        self.asd_timeline = None
+        self.face_span = face_span
+        self.focus_centres = [(200.0, 300.0), (1500.0, 300.0)][:participants]
+        self.geom = geom_1080
+
+
+layout_scene = _AutoAnalysis(3, wb_ref, lg_test)
+decision = v.choose_auto_template(layout_scene, crop_1080)
+check("вебка + экран выбираются до speaker analysis", decision.template, "webcam_screen")
+check_true("layout не запускает дорогую ветку ASD", not decision.needs_speaker)
+
+large_wb = webcam.Webcam(
+    box=(0, 432, 960, 648), corner="bottom-left", confidence=1.0)
+large_layout = v.layout_geometry(crop_1080, large_wb, geom_1080)
+large_camera_scene = _AutoAnalysis(3, large_wb, large_layout)
+decision = v.choose_auto_template(large_camera_scene, crop_1080)
+check("крупная панель в разговорной сцене не выдаётся за обычную вебку",
+      decision.template, "speaker_probe")
+check_true("для крупной разговорной панели проверяется говорящий",
+           decision.needs_speaker)
+large_camera_scene.asd_path = [(0, 0), (1, 800)]
+large_camera_scene.asd_confidence = 0.91
+decision = v.choose_auto_template(
+    large_camera_scene, crop_1080, after_speaker=True)
+check("уверенный говорящий побеждает крупную ложную вебку",
+      decision.template, "speaker_focus")
+
+crowd = _AutoAnalysis(5)
+decision = v.choose_auto_template(crowd, crop_1080)
+check("больше четырёх лиц остаются общим планом", decision.template, "group_overview")
+check_true("для группы ASD не нужен", not decision.needs_speaker)
+
+dialogue = _AutoAnalysis(2)
+probe = v.choose_auto_template(dialogue, crop_1080)
+check_true("для двух участников сначала нужен speaker probe", probe.needs_speaker)
+dialogue.asd_path = [(0, 0), (1, 800)]
+dialogue.asd_confidence = 0.91
+speaker = v.choose_auto_template(dialogue, crop_1080, after_speaker=True)
+check("уверенный ASD переключает внимание", speaker.template, "speaker_focus")
+
+dialogue.asd_path = []
+dialogue.asd_confidence = 0.1
+dialogue.face_span = 1300
+dual = v.choose_auto_template(dialogue, crop_1080, after_speaker=True)
+check("редкий fallback для двух далёких лиц", dual.template, "dual_people")
+
+unknown = _AutoAnalysis(0)
+decision = v.choose_auto_template(unknown, crop_1080)
+check("неизвестная сцена не падает сразу в blur", decision.template, "smart_crop")
+flat_unknown = _AutoAnalysis(0, spread=20)
+flat_decision = v.choose_auto_template(flat_unknown, crop_1080)
+check("плоская неизвестная сцена не получает бессмысленную панораму",
+      flat_decision.render_mode, "static")
+prepared = v._prepare_auto_decision(flat_decision, flat_unknown, crop_1080, None)
+check("router не отдаёт выбранный static обратно старому каскадному guard",
+      prepared[:3], (400, None, None))
+
+dg = v.dual_geometry(crop_1080, geom_1080, [(300, 400), (1600, 400)])
+g_dual = v.build_vertical_graph(crop_1080, "dual", dual_geom=dg)
+check_true("dual склеивает ровно две зоны", "split=2[first][second]" in g_dual and
+           "vstack=inputs=2" in g_dual)
+
+cg = v.conference_geometry(crop_1080, geom_1080)
+g_conference = v.build_vertical_graph(
+    crop_1080, "conference", x=100, commands_file="cmds.txt",
+    conference_geom=cg)
+check_true("conference оставляет полную сетку под говорящим",
+           "split=2[speaker][grid]" in g_conference and
+           "force_original_aspect_ratio=decrease" in g_conference)
+check_true("conference именует только динамический crop говорящего",
+           "crop@speaker_crop=" in g_conference and
+           g_conference.count("crop@speaker_crop=") == 1)
+conference_commands = v.build_sendcmd(
+    [(0, 0), (1, 100)], crop_1080, target="speaker_crop")
+check_true("conference-команды адресованы только crop говорящего",
+           " speaker_crop x " in conference_commands and
+           " crop x " not in conference_commands)
 
 print()
 if failures:

@@ -23,6 +23,7 @@
 """
 import os
 import subprocess
+import time
 from collections import deque
 
 import numpy as np
@@ -78,6 +79,12 @@ MIN_CONFIDENCE = 0.5
 # минут на конфигурацию), но иначе замер меряет фантазию.
 HOLD_SAMPLES = 2
 DWELL_SAMPLES = 5
+
+# Защита от зависшего/аномально медленного CPU inference. Обычный 45-секундный
+# клип получает 135 секунд; короткий — не меньше 90, длинный — не больше 180.
+WATCHDOG_MIN_SECONDS = 90.0
+WATCHDOG_FACTOR = 3.0
+WATCHDOG_MAX_SECONDS = 180.0
 
 _session = None
 _status = None
@@ -292,7 +299,7 @@ def _smoothed(boxes, n):
     return smooth
 
 
-def _stream_face_crops(frames, boxes, limit):
+def _stream_face_crops(frames, boxes, limit, deadline=None):
     """Вырезы лица всех треков за один проход по кадрам: ((треков, кадров, 112, 112) uint8, кадров).
 
     Сглаживание зависит от того, сколько кадров окажется в клипе (у последних
@@ -307,6 +314,8 @@ def _stream_face_crops(frames, boxes, limit):
     recent = deque(maxlen=SMOOTH_WINDOW)
     count = 0
     for i, frame in enumerate(frames):
+        if deadline is not None and time.monotonic() > deadline:
+            raise TimeoutError("Light-ASD exceeded its analysis watchdog")
         for t in range(tracks):
             crop = _face_crop(frame, smooth[t, i])
             if crop is not None:
@@ -326,7 +335,8 @@ def _stream_face_crops(frames, boxes, limit):
     return crops[:, :count], count
 
 
-def speaking_scores(clip_path, tracks, geom, sample_width, start=0.0, duration=None):
+def speaking_scores(clip_path, tracks, geom, sample_width, start=0.0, duration=None,
+                    speech_intervals=None):
     """Вероятность «говорит» для каждого трека на каждом кадре 25 к/с.
 
     Возвращает (треков, кадров) или None, если посчитать нечем. None — обычный
@@ -335,6 +345,10 @@ def speaking_scores(clip_path, tracks, geom, sample_width, start=0.0, duration=N
     if not available() or len(tracks) < 2:
         return None
     try:
+        effective_duration = float(duration or geom.duration or 0.0)
+        watchdog = min(WATCHDOG_MAX_SECONDS,
+                       max(WATCHDOG_MIN_SECONDS, effective_duration * WATCHDOG_FACTOR))
+        deadline = time.monotonic() + watchdog
         # Звук первым: он лёгкий, а его длина ограничивает, сколько кадров
         # вообще понадобится, — дальше читать видео незачем.
         feats = _read_mfcc(clip_path, start, duration)
@@ -345,13 +359,20 @@ def speaking_scores(clip_path, tracks, geom, sample_width, start=0.0, duration=N
         scale = geom.src_w / float(sample_width)
         boxes = _boxes_at_fps(tracks, limit, framing.SAMPLE_FPS, scale)
         frames = _iter_frames(clip_path, start, duration, geom.src_w, geom.src_h, limit)
-        all_crops, length = _stream_face_crops(frames, boxes, limit)
+        all_crops, length = _stream_face_crops(frames, boxes, limit, deadline=deadline)
         if length < FPS:
             return None
         feats = feats[:length * MFCC_PER_FRAME]
 
         session = _get_session()
         out = np.zeros((len(tracks), length), dtype=np.float32)
+        speech_mask = np.ones(length, dtype=bool)
+        if speech_intervals is not None:
+            speech_mask[:] = False
+            for lo, hi in speech_intervals:
+                a = max(0, int(float(lo) * FPS))
+                b = min(length, int(np.ceil(float(hi) * FPS)))
+                speech_mask[a:b] = True
         for t in range(len(tracks)):
             crops = all_crops[t].astype(np.float32)
             acc = np.zeros(length, dtype=np.float64)
@@ -360,6 +381,14 @@ def speaking_scores(clip_path, tracks, geom, sample_width, start=0.0, duration=N
                 piece = np.zeros(length, dtype=np.float32)
                 for lo in range(0, length, step):
                     hi = min(lo + step, length)
+                    if time.monotonic() > deadline:
+                        raise TimeoutError(
+                            f"Light-ASD exceeded {watchdog:.0f}s watchdog")
+                    # ASR already proved this entire window contains no speech.
+                    # Skipping inference preserves zeros there and avoids paying
+                    # for silence; without ASR every window is evaluated.
+                    if not speech_mask[lo:hi].any():
+                        continue
                     if hi - lo < 4:          # хвост короче четырёх кадров
                         piece[lo:hi] = piece[max(0, lo - 1)]
                         continue
@@ -368,7 +397,7 @@ def speaking_scores(clip_path, tracks, geom, sample_width, start=0.0, duration=N
                         ["score"], {"audio": audio, "visual": crops[lo:hi][None]})[0]
                 acc += piece
             seen = boxes[t, :length, 3] > 0
-            out[t] = np.where(seen, acc / len(DURATIONS), 0.0)
+            out[t] = np.where(seen & speech_mask, acc / len(DURATIONS), 0.0)
         return out
     except Exception as e:
         print(f"  Распознавание говорящего не сработало ({type(e).__name__}: {e}); "

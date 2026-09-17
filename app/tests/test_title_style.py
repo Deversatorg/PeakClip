@@ -210,6 +210,16 @@ check(int(tuned[2]) == round(108 * 1.5), f"кегль с множителем 1.
 event = subs.title_event_line("Проверка", override={"duration": 6})
 check("0:00:06.00" in event, f"длительность не доехала до события: {event}")
 
+# Постоянный заголовок живёт до конца самого клипа и не мигает fade-анимацией.
+static_event = subs.title_event_line(
+    "Проверка", override={"mode": "static"}, clip_duration=42.75)
+check("0:00:42.75" in static_event,
+      f"постоянный заголовок должен жить до конца клипа: {static_event}")
+check(r"\fad(" not in static_event,
+      "постоянный заголовок не должен исчезать перед концом клипа")
+check(subs.normalize_title_style({"mode": "неизвестно"})["mode"] == "intro",
+      "неизвестный режим должен безопасно вернуться к заголовку в начале")
+
 # Прижимание вместо отказа: значение из чужого источника не должно ломать ASS.
 clamped = subs.normalize_title_style({"size": 99, "outline": -5, "duration": 0,
                                       "position": "нет такого", "colour": "не цвет"})

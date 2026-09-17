@@ -4,6 +4,7 @@
 """
 import contextlib
 import csv
+import json
 import os
 import shutil
 import subprocess
@@ -370,6 +371,11 @@ def title_style_defaults():
         "em_scale": round(subs.font_em_scale(
             subs.resolve_font(subs.STYLES[subs.DEFAULT_STYLE_ID])[0]), 4),
         "plate_pad": {"x": subs.PLATE_PAD_X, "y": subs.PLATE_PAD_Y},
+        "color_grade": {
+            "defaults": dict(encoder.COLOR_GRADE_DEFAULTS),
+            "bounds": {name: {"min": low, "max": high}
+                       for name, (low, high) in encoder.COLOR_GRADE_BOUNDS.items()},
+        },
     }
 
 
@@ -431,8 +437,21 @@ def rerender_clip_title(payload: RerenderTitleRequest):
     # оформления: и для строки стиля, и для длительности события, и для
     # заголовка, который верстается под геометрию кадра.
     override = payload.title_style.model_dump() if payload.title_style else None
+    color_values = encoder.normalize_color_grade(
+        payload.color_grade.model_dump() if payload.color_grade else None)
+    color_filter = encoder.color_grade_filter(color_values)
     _font_path, family = subs.resolve_font(
         subs.STYLES.get(style_key, subs.STYLES[subs.DEFAULT_STYLE_ID]))
+
+    # Для постоянного заголовка конец события равен реальной длине клипа.
+    # Большой запас нужен только если ffprobe недоступен: событие длиннее видео
+    # безопасно, а исчезнувший раньше времени заголовок — нет.
+    try:
+        target_geom = vertical.probe_geometry(target_file)
+        clip_duration = target_geom.duration if target_geom.duration > 0 else 10 * 60 * 60
+    except Exception as e:
+        print(f"Could not probe title duration for {os.path.basename(target_file)} ({e})")
+        clip_duration = 10 * 60 * 60
 
     ass_canvas = (subs.CANVAS_W, subs.CANVAS_H)
     if os.path.exists(ass_path):
@@ -459,13 +478,15 @@ def rerender_clip_title(payload: RerenderTitleRequest):
                                  subs.title_style_line(style_key, family, k, override=override,
                                                        plate_drawn=plate_box is not None))
             content = _put_event(content, "TitleOverlay",
-                                 subs.title_event_line(new_title, override=override))
+                                 subs.title_event_line(new_title, override=override,
+                                                       clip_duration=clip_duration))
             if plate_box:
                 content = _put_style(content, "TitlePlate",
                                      subs.plate_style_line(values, family))
                 content = _put_event(content, "TitlePlate",
                                      subs.plate_event_line(plate_box, override, k,
-                                                           style_key=style_key))
+                                                           style_key=style_key,
+                                                           clip_duration=clip_duration))
             else:
                 content = _drop_lines(content, "TitlePlate")
 
@@ -475,7 +496,8 @@ def rerender_clip_title(payload: RerenderTitleRequest):
             print(f"Error updating ASS subtitles: {e}")
     else:
         try:
-            subs.write_ass(segments=[], clip_start=0, clip_end=5.0, ass_path=ass_path,
+            subs.write_ass(segments=[], clip_start=0, clip_end=clip_duration,
+                           ass_path=ass_path,
                            style_id=style_key, title_text=new_title, title_style=override)
         except Exception as e:
             print(f"Error writing new ASS: {e}")
@@ -502,9 +524,11 @@ def rerender_clip_title(payload: RerenderTitleRequest):
         try:
             geom = vertical.probe_geometry(tf)
             frame = (geom.src_w, geom.src_h)
+            target_duration = geom.duration if geom.duration > 0 else clip_duration
         except Exception as e:
             print(f"Could not probe {os.path.basename(tf)} ({e}); assuming the .ass canvas")
             frame = ass_canvas
+            target_duration = clip_duration
         same_grid = abs(frame[0] / frame[1] - ass_canvas[0] / ass_canvas[1]) < 0.01
 
         target_scratch = []
@@ -534,7 +558,7 @@ def rerender_clip_title(payload: RerenderTitleRequest):
                 values = subs.normalize_title_style(override, style_key)
                 box = (_measure_title_box(folder, style_key, override, new_title, frame)
                        if values["plate"] else None)
-                subs.write_ass(segments=[], clip_start=0, clip_end=values["duration"],
+                subs.write_ass(segments=[], clip_start=0, clip_end=target_duration,
                                ass_path=burn_ass, style_id=style_key,
                                canvas=frame, title_text=new_title, title_style=override,
                                plate_box=box)
@@ -556,11 +580,16 @@ def rerender_clip_title(payload: RerenderTitleRequest):
             filter_expr = f"subtitles='{escaped}'"
             staged = []
 
+        # Цвет изображения идёт первым, libass — вторым: ручки не должны
+        # перекрашивать текст. Оба считаются одним FFmpeg-проходом, поэтому
+        # цветокор не удваивает время интерактивного рендера.
+        filter_chain = ",".join(part for part in (color_filter, filter_expr) if part)
+
         temp_out = os.path.join(folder, f"_tmp_burn_{uuid.uuid4().hex[:6]}_{os.path.basename(tf)}")
         cmd = [
             FFMPEG, "-y",
             "-i", src_video,
-            "-vf", filter_expr,
+            "-vf", filter_chain,
             *encoder.title_burn_args(),
             "-c:a", "copy",
             "-movflags", "+faststart",
@@ -589,13 +618,16 @@ def rerender_clip_title(payload: RerenderTitleRequest):
                     os.remove(path)
                 except OSError:
                     pass
+                parent = os.path.dirname(path)
+                if os.path.basename(parent) == "_fonts" and os.path.exists(parent):
+                    try:
+                        os.rmdir(parent)
+                    except OSError:
+                        pass
 
     indexed_targets = list(enumerate(targets))
-    if len(indexed_targets) > 1:
-        with ThreadPoolExecutor(max_workers=len(indexed_targets)) as pool:
-            list(pool.map(_burn_single_target, indexed_targets))
-    elif indexed_targets:
-        _burn_single_target(indexed_targets[0])
+    for item in indexed_targets:
+        _burn_single_target(item)
 
     # Update clips.csv if exists
     csv_path = os.path.join(folder, "clips.csv")
@@ -606,10 +638,17 @@ def rerender_clip_title(payload: RerenderTitleRequest):
                 rows = list(reader)
                 fields = reader.fieldnames
             if fields and "title" in fields:
+                fields = list(fields)
+                for extra in ("title_style", "color_grade"):
+                    if extra not in fields:
+                        fields.append(extra)
                 target_base = os.path.basename(target_file)
                 for r in rows:
                     if r.get("clip") == target_base or (r.get("vertical_file") and r.get("vertical_file") == target_base):
                         r["title"] = new_title
+                        r["title_style"] = json.dumps(
+                            subs.normalize_title_style(override, style_key), ensure_ascii=False)
+                        r["color_grade"] = json.dumps(color_values, ensure_ascii=False)
                 with open(csv_path, "w", encoding="utf-8-sig", newline="") as f:
                     writer = csv.DictWriter(f, fieldnames=fields)
                     writer.writeheader()
@@ -622,6 +661,8 @@ def rerender_clip_title(payload: RerenderTitleRequest):
     for c in shared._job.get("clips", []):
         if c.get("clip") == target_base or c.get("vertical_file") == target_base:
             c["title"] = new_title
+            c["title_style"] = subs.normalize_title_style(override, style_key)
+            c["color_grade"] = dict(color_values)
 
     ts = int(time.time())
     updated_url = f"{payload.clip_url.split('?')[0]}?t={ts}"
@@ -629,6 +670,8 @@ def rerender_clip_title(payload: RerenderTitleRequest):
     return {
         "ok": True,
         "title": new_title,
+        "title_style": subs.normalize_title_style(override, style_key),
+        "color_grade": color_values,
         "url": updated_url,
         "vertical_url": updated_vurl
     }

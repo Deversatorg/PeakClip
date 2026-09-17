@@ -186,6 +186,16 @@ with tempfile.TemporaryDirectory() as tmp:
     dialogues = [l for l in body.splitlines() if l.startswith("Dialogue:")]
     check("one dialogue per event", len(dialogues), n)
 
+print("write_ass: smart-layout seam anchor")
+with tempfile.TemporaryDirectory() as tmp:
+    path = os.path.join(tmp, "seam.ass")
+    s.write_ass(segs, 0.0, 3.0, path, position_y=740)
+    body = open(path, encoding="utf-8").read()
+    style = next(line for line in body.splitlines() if line.startswith("Style: "))
+    fields = style.split(",")
+    check("seam subtitles use a top anchor", fields[-5], "8")
+    check("seam coordinate is written as MarginV", fields[-2], "740")
+
 print("neon: the stacked passes must land on top of each other")
 # Both failures this guards against were visible on burned frames: the halo
 # sitting beside its own letters, and a second, offset copy of the line.

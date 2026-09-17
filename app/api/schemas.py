@@ -74,6 +74,16 @@ class TitleStyle(BaseModel):
     plate_radius: float = Field(16, ge=0, le=48, description="скругление углов подложки")
     position: Literal["top", "center", "bottom"] = "center"
     duration: float = Field(2.5, ge=0.5, le=8)
+    mode: Literal["intro", "static"] = "intro"
+
+
+class ColorGrade(BaseModel):
+    """Неразрушающий цветокор конкретного клипа (FFmpeg `eq`)."""
+    model_config = {"extra": "forbid"}
+    brightness: float = Field(0.0, ge=-0.5, le=0.5)
+    contrast: float = Field(1.0, ge=0.5, le=2.0)
+    saturation: float = Field(1.0, ge=0.0, le=3.0)
+    gamma: float = Field(1.0, ge=0.5, le=2.0)
 
 
 class RerenderTitleRequest(BaseModel):
@@ -85,6 +95,7 @@ class RerenderTitleRequest(BaseModel):
     # Пусто — значит «как в профиле»: старый клиент и старые ссылки продолжают
     # работать ровно как раньше.
     title_style: TitleStyle | None = None
+    color_grade: ColorGrade | None = None
 
 
 class RerenderTitleBatchRequest(BaseModel):

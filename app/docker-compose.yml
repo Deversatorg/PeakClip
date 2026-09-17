@@ -37,6 +37,7 @@ x-peakclip-volumes: &peakclip-volumes
   # Tests, bench and tools are mounted for consistency between host and container.
   - ./tests:/app/tests
   - ../frontend/src:/frontend/src:ro
+  - ../frontend/public:/frontend/public:ro
   - ./bench:/app/bench
   - ./tools:/app/tools
   - ./scripts:/app/scripts

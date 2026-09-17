@@ -70,6 +70,7 @@ function sanitize(raw) {
     out.plate_colour = raw.plate_colour;
   }
   if (['top', 'center', 'bottom'].includes(raw.position)) out.position = raw.position;
+  if (['intro', 'static'].includes(raw.mode)) out.mode = raw.mode;
   if (raw.plate !== undefined) out.plate = Boolean(raw.plate);
   return out;
 }
@@ -138,6 +139,7 @@ export function previewVars(values, baseSize = 108, frameWidth = null,
 export const STYLE_FIELDS = [
   'colour', 'size', 'outline', 'shadow',
   'plate', 'plate_colour', 'plate_alpha', 'plate_radius', 'position', 'duration',
+  'mode',
 ];
 
 export function pickStyle(values) {

@@ -346,6 +346,8 @@ def title_defaults(style_key=None):
         "plate_radius": 16.0,
         "position": "center",
         "duration": TITLE_DURATION,
+        # intro — привычная плашка в начале; static — держится до конца клипа.
+        "mode": "intro",
     }
 
 
@@ -375,6 +377,8 @@ def normalize_title_style(override=None, style_key=None):
 
     if raw.get("position") in TITLE_POSITIONS:
         values["position"] = raw["position"]
+    if raw.get("mode") in ("intro", "static"):
+        values["mode"] = raw["mode"]
     if raw.get("plate") is not None:
         values["plate"] = bool(raw["plate"])
     return values
@@ -455,7 +459,8 @@ def _rounded_rect_path(x0, y0, x1, y1, radius):
     )
 
 
-def plate_event_line(box, values, k=1.0, duration=None, style_key=None):
+def plate_event_line(box, values, k=1.0, duration=None, style_key=None,
+                     clip_duration=None):
     """Событие с фигурой подложки под измеренным текстом.
 
     `box` — коробка реально нарисованного заголовка в единицах холста
@@ -466,7 +471,9 @@ def plate_event_line(box, values, k=1.0, duration=None, style_key=None):
     иначе подложка будет появляться и уходить отдельно от него.
     """
     values = normalize_title_style(values, style_key)
-    if duration is None:
+    if values["mode"] == "static" and clip_duration is not None:
+        duration = clip_duration
+    elif duration is None:
         duration = values["duration"]
     style = STYLES.get(style_key or DEFAULT_STYLE_ID, STYLES[DEFAULT_STYLE_ID])
     font_size = style["Fontsize"] * TITLE_SIZE_RATIO * values["size"] * k
@@ -475,16 +482,22 @@ def plate_event_line(box, values, k=1.0, duration=None, style_key=None):
     x0, y0, x1, y1 = (round(value) for value in box)
     path = _rounded_rect_path(x0 - pad_x, y0 - pad_y, x1 + pad_x, y1 + pad_y,
                               round(values["plate_radius"] * k))
-    fade = f"{{\\fad({TITLE_FADE_IN_MS},{TITLE_FADE_OUT_MS})}}"
+    fade = ("" if values["mode"] == "static" else
+            f"{{\\fad({TITLE_FADE_IN_MS},{TITLE_FADE_OUT_MS})}}")
     return (f"Dialogue: 1,0:00:00.00,{_ass_timestamp(duration)},TitlePlate,,0,0,0,,"
             f"{fade}{{\\pos(0,0)\\p1}}{path}{{\\p0}}")
 
 
-def title_event_line(title_text, duration=TITLE_DURATION, override=None):
+def title_event_line(title_text, duration=TITLE_DURATION, override=None,
+                     clip_duration=None):
     """Событие `Dialogue` с заголовком — тоже собирается только здесь."""
-    if override:
-        duration = normalize_title_style(override)["duration"]
-    fade = f"{{\\fad({TITLE_FADE_IN_MS},{TITLE_FADE_OUT_MS})}}"
+    values = normalize_title_style(override)
+    if values["mode"] == "static" and clip_duration is not None:
+        duration = clip_duration
+    elif override:
+        duration = values["duration"]
+    fade = ("" if values["mode"] == "static" else
+            f"{{\\fad({TITLE_FADE_IN_MS},{TITLE_FADE_OUT_MS})}}")
     return (f"Dialogue: 2,0:00:00.00,{_ass_timestamp(duration)},TitleOverlay,,0,0,0,,"
             f"{fade}{format_title_for_overlay(title_text)}")
 
@@ -670,7 +683,7 @@ def format_title_for_overlay(title_text, max_line_len=22):
 
 def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=None,
               title_text=None, title_duration=TITLE_DURATION, title_style=None,
-              plate_box=None):
+              plate_box=None, position_y=None):
     """Write clip-relative dynamic subtitles in ASS format.
 
     `canvas` is the (width, height) the captions are laid out for; it defaults
@@ -693,6 +706,10 @@ def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=No
     обводку. Без неё остаётся запасной путь BorderStyle=3: прямоугольник под
     каждой строкой, углы острые, обводка превращается в поля. Измерить коробку
     можно только пробным кадром, поэтому её передаёт вызывающий код.
+
+    `position_y`: необязательная координата верхнего якоря субтитров. У
+    раскладки «вебка + экран» она ставит текст рядом со стыком зон, где он не
+    закрывает ни лицо, ни центр происходящего на экране.
     """
     style_key = style_id or DEFAULT_STYLE_ID
     style = STYLES.get(style_key, STYLES[DEFAULT_STYLE_ID])
@@ -724,6 +741,8 @@ def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=No
 
     _font_path, family = resolve_font(style)
     alignment, margin_v = resolve_position(style)
+    if position_y is not None:
+        alignment, margin_v = 8, max(0, int(position_y))
     # Everything below is authored against CANVAS_W and scaled to the target
     # frame, so the caption keeps its proportions on 9:16 and 16:9 alike.
     margin_v = round(margin_v * ky)
@@ -775,10 +794,12 @@ def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=No
     # Событие заголовка — из того же общего сборщика, что и стиль. Подложка идёт
     # первой и лежит слоем ниже, чтобы текст оказался поверх неё.
     if plate_drawn:
-        lines.append(plate_event_line(plate_box, title_style, k, title_duration, style_key))
+        lines.append(plate_event_line(plate_box, title_style, k, title_duration, style_key,
+                                      clip_duration=clip_end - clip_start))
         events_count += 1
     if title_text:
-        lines.append(title_event_line(title_text, title_duration, override=title_style))
+        lines.append(title_event_line(title_text, title_duration, override=title_style,
+                                      clip_duration=clip_end - clip_start))
         events_count += 1
 
     # One event per word: the chunk stays on screen, the highlight moves across

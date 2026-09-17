@@ -79,13 +79,14 @@ app.include_router(spa.router)
 # старый объект — и проверка смотрела бы не туда, ничего не заметив. Состояние
 # берут из api.state, у него один владелец.
 from api.schemas import (  # noqa: E402,F401
-    CandidateFeedback, FeedbackRequest, JobRequest, ModelComparisonRequest,
+    CandidateFeedback, ColorGrade, FeedbackRequest, JobRequest, ModelComparisonRequest,
     RerenderTitleRequest, TitleStyle, TrainingAnnotationsRequest,
     TrainingJobRequest, TrainingLabelsRequest,
 )
 from api.helpers import _attach_urls, _measure_title_box  # noqa: E402,F401
 from api.routers.public import (  # noqa: E402,F401
-    create_job, health, job_status, model_status, save_feedback,
+    create_job, health, job_status, model_status, rerender_clip_title,
+    rerender_clip_title_batch, save_feedback, title_style_defaults,
 )
 
 PORT = settings.port

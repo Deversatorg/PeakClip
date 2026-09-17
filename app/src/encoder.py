@@ -47,6 +47,56 @@ _NVENC_ARGS = ["-c:v", "h264_nvenc", "-preset", NVENC_PRESET,
 _chosen = None
 
 
+# Цветокоррекция клипа. Значения совпадают с фильтром FFmpeg `eq`; границы
+# достаточно широкие для осмысленной правки, но не дают случайным движением
+# превратить изображение в полностью белое/чёрное. Один словарь используется
+# API, интерфейсом и сборщиком фильтра — диапазоны не могут разъехаться.
+COLOR_GRADE_DEFAULTS = {
+    "brightness": 0.0,
+    "contrast": 1.0,
+    "saturation": 1.0,
+    "gamma": 1.0,
+}
+COLOR_GRADE_BOUNDS = {
+    "brightness": (-0.5, 0.5),
+    "contrast": (0.5, 2.0),
+    "saturation": (0.0, 3.0),
+    "gamma": (0.5, 2.0),
+}
+
+
+def normalize_color_grade(raw=None):
+    """Вернуть полный безопасный набор параметров цветокоррекции."""
+    values = dict(COLOR_GRADE_DEFAULTS)
+    if not raw:
+        return values
+    for name, (low, high) in COLOR_GRADE_BOUNDS.items():
+        try:
+            value = float(raw.get(name, values[name]))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        values[name] = max(low, min(high, value))
+    return values
+
+
+def color_grade_filter(raw=None):
+    """FFmpeg-фильтр цветокоррекции или пустая строка для нейтральных ручек.
+
+    Фильтр намеренно один (`eq`), чтобы яркость, контраст, насыщенность и
+    гамма считались за один проход по кадру. Его ставит вызывающий ДО libass:
+    цветокор не должен менять цвет заголовка и субтитров.
+    """
+    values = normalize_color_grade(raw)
+    if all(abs(values[name] - COLOR_GRADE_DEFAULTS[name]) < 1e-9
+           for name in COLOR_GRADE_DEFAULTS):
+        return ""
+    return ("eq="
+            f"brightness={values['brightness']:.3f}:"
+            f"contrast={values['contrast']:.3f}:"
+            f"saturation={values['saturation']:.3f}:"
+            f"gamma={values['gamma']:.3f}")
+
+
 def _nvenc_works():
     """Пробный прогон: секунда синтетического видео через h264_nvenc.
 
@@ -104,7 +154,7 @@ def video_args():
 
 _NVENC_TITLE_ARGS = ["-c:v", "h264_nvenc", "-preset", "p1",
                      "-rc", "vbr", "-cq", str(NVENC_CQ), "-b:v", "0"]
-_X264_TITLE_ARGS = ["-c:v", "libx264", "-preset", "ultrafast", "-threads", "0"]
+_X264_TITLE_ARGS = ["-c:v", "libx264", "-preset", "ultrafast", "-threads", "4"]
 
 
 def title_burn_args():

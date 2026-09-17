@@ -1,5 +1,6 @@
 """Integration test for POST /api/clips/rerender-title endpoint."""
 import csv
+import json
 import os
 import shutil
 import sys
@@ -73,13 +74,22 @@ def test_rerender_clip_title_api():
             "clip_url": f"/files/{test_folder_name}/{clip_name}",
             "subtitle_url": f"/files/{test_folder_name}/clip_1.ass",
             "new_title": new_title,
-            "subtitle_style": "tiktok_classic"
+            "subtitle_style": "tiktok_classic",
+            "title_style": {"mode": "static"},
+            "color_grade": {
+                "brightness": 0.08,
+                "contrast": 1.15,
+                "saturation": 1.2,
+                "gamma": 0.95
+            }
         })
 
         assert res.status_code == 200, f"Expected 200, got {res.status_code}: {res.text}"
         data = res.json()
         assert data["ok"] is True
         assert data["title"] == new_title
+        assert data["title_style"]["mode"] == "static"
+        assert data["color_grade"]["contrast"] == 1.15
         assert f"/files/{test_folder_name}/{clip_name}?t=" in data["url"]
 
         # Check backup created
@@ -91,6 +101,8 @@ def test_rerender_clip_title_api():
             rows = list(csv.DictReader(f))
             assert len(rows) == 1
             assert rows[0]["title"] == new_title, f"Expected {new_title}, got {rows[0]['title']}"
+            assert json.loads(rows[0]["title_style"])["mode"] == "static"
+            assert json.loads(rows[0]["color_grade"])["brightness"] == 0.08
 
         # Check ASS updated with TitleOverlay
         with open(ass_path, "r", encoding="utf-8-sig") as f:
@@ -98,6 +110,9 @@ def test_rerender_clip_title_api():
             assert "TitleOverlay" in ass_content
             # Uppercase title in ASS dialogue
             assert "НОВОЕ" in ass_content
+            title_line = next(line for line in ass_content.splitlines()
+                              if line.startswith("Dialogue: 2,") and "НОВОЕ" in line)
+            assert r"\fad(" not in title_line, "Static title must not fade out"
 
         # 5. Clean master test: when .clean.mp4 exists, burns directly from clean master
         clean_clip_name = "clip_clean.mp4"

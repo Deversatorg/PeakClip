@@ -61,10 +61,149 @@ WEBCAM_MIN_EDGE_GRADIENT = 5.0
 # (таблицу счёта, карту), где движение внутри нулевое, но и снаружи может быть тишина.
 WEBCAM_MAX_MOTION_RATIO = 0.70
 
+# Безрамочная, круглая или green-screen вебка не имеет двух резких границ.
+# Её принимаем только по существенно более строгому набору независимых
+# признаков, чтобы не объявить вебкой человека в обычной студийной съёмке.
+BORDERLESS_MIN_FACE_SHARE = 0.60
+BORDERLESS_MAX_JITTER = 0.02
+BORDERLESS_MIN_CONFIDENCE = 0.72
+
+# A video-call grid is a regular UI layout, not merely several stable faces
+# with a bright cabinet/LED strip between them. Centres may move within their
+# tiles, but they still have to agree with one plausible row/column/grid and
+# every expected separator has to exist near the cell boundary.
+CONFERENCE_MAX_FACE_SIZE_RATIO = 1.7
+CONFERENCE_MIN_TRACK_SHARE = 0.60
+CONFERENCE_CELL_OFFSET = 0.32
+CONFERENCE_SEPARATOR_TOLERANCE = 0.018
+
 
 def _even(value):
     """Округление до ближайшего чётного целого для корректного кодирования в x264."""
     return int(round(value / 2.0)) * 2
+
+
+def _find_edge_overlay_pane(frames, faces, geom):
+    """Panel attached to the top/bottom edge but not to a corner.
+
+    Streamers often center a multi-person camera panel above a shared screen.
+    Three independently strong sides plus persistent faces are required; a
+    normal full-frame studio shot has neither the edge attachment nor those
+    rectangular boundaries.
+    """
+    frames = np.asarray(frames)
+    h, w = frames.shape[1:3]
+    tracks = framing.track_faces(faces, min_share=0.35)
+    summaries = []
+    for track in tracks:
+        seen = [box for box in track.boxes if box is not None]
+        if not seen:
+            continue
+        summaries.append({
+            "track": track,
+            "share": len(seen) / float(len(frames)),
+            "cx": float(np.median([b[0] + b[2] / 2.0 for b in seen])),
+            "cy": float(np.median([b[1] + b[3] / 2.0 for b in seen])),
+            "x0": float(np.percentile([b[0] for b in seen], 10)),
+            "x1": float(np.percentile([b[0] + b[2] for b in seen], 90)),
+            "y0": float(np.percentile([b[1] for b in seen], 10)),
+            "y1": float(np.percentile([b[1] + b[3] for b in seen], 90)),
+            "fw": float(np.median([b[2] for b in seen])),
+            "jitter": max(
+                float(np.std([b[0] + b[2] / 2.0 for b in seen])) / w,
+                float(np.std([b[1] + b[3] / 2.0 for b in seen])) / h),
+        })
+
+    mean = frames.mean(axis=0).astype(np.float32)
+    gx = np.abs(np.diff(mean, axis=1))
+    gy = np.abs(np.diff(mean, axis=0))
+    margin_x = int(w * WEBCAM_MAX_CORNER_MARGIN)
+    candidates = []
+
+    for edge in ("top", "bottom"):
+        group = [item for item in summaries
+                 if (item["cy"] < h * .42 if edge == "top" else item["cy"] > h * .58)]
+        if not group:
+            continue
+        # Transient alerts and briefly visible remote tiles do not define the
+        # template for the entire clip.
+        group = [item for item in group
+                 if item["share"] >= 0.60 and item["fw"] / w <= .12 and
+                 item["jitter"] <= WEBCAM_MAX_FACE_JITTER]
+        # A single centred face can be an ordinary camera composition. The
+        # edge-panel shortcut is for the multi-person strip used over shared
+        # content; single-person borderless overlays use the stricter motion
+        # fallback below.
+        if len(group) < 2:
+            continue
+        face_x0 = int(min(item["x0"] for item in group))
+        face_x1 = int(max(item["x1"] for item in group))
+        face_y0 = int(min(item["y0"] for item in group))
+        face_y1 = int(max(item["y1"] for item in group))
+
+        x0_lo, x0_hi = max(margin_x + 1, face_x0 - int(w * .22)), face_x0
+        x1_lo, x1_hi = face_x1, min(w - margin_x - 1, face_x1 + int(w * .22))
+        if x0_lo >= x0_hi or x1_lo >= x1_hi:
+            continue
+        if edge == "top":
+            y_lo, y_hi = max(face_y1, int(h * .10)), min(h - 1, int(h * .58))
+            vertical_slice = slice(0, y_hi)
+        else:
+            y_lo, y_hi = max(1, int(h * .42)), min(face_y0, int(h * .90))
+            vertical_slice = slice(y_lo, h)
+        if y_lo >= y_hi:
+            continue
+
+        col_energy = gx[vertical_slice].mean(axis=0)
+        x0s = sorted(range(x0_lo, x0_hi + 1),
+                     key=lambda x: col_energy[min(x, len(col_energy) - 1)],
+                     reverse=True)[:10]
+        x1s = sorted(range(x1_lo, x1_hi + 1),
+                     key=lambda x: col_energy[min(x, len(col_energy) - 1)],
+                     reverse=True)[:10]
+        row_scope = slice(max(0, x0_lo), min(w, x1_hi))
+        row_energy = gy[:, row_scope].mean(axis=1)
+        ys = sorted(range(y_lo, y_hi + 1),
+                    key=lambda y: row_energy[min(y, len(row_energy) - 1)],
+                    reverse=True)[:12]
+
+        for x0 in x0s:
+            for x1 in x1s:
+                if x1 <= x0:
+                    continue
+                for boundary_y in ys:
+                    y0, y1 = ((0, boundary_y) if edge == "top"
+                              else (boundary_y, h))
+                    pw, ph = x1 - x0, y1 - y0
+                    if not (w * .14 <= pw <= w * .62 and
+                            h * .10 <= ph <= h * .58 and
+                            WEBCAM_MIN_ASPECT <= pw / float(ph) <= WEBCAM_MAX_ASPECT):
+                        continue
+                    left_edge = float(gx[y0:y1, max(0, x0 - 1)].mean())
+                    right_edge = float(gx[y0:y1, min(gx.shape[1] - 1, x1)].mean())
+                    row = min(gy.shape[0] - 1, boundary_y if edge == "top"
+                              else max(0, boundary_y - 1))
+                    cross_edge = float(gy[row, x0:x1].mean())
+                    weakest = min(left_edge, right_edge, cross_edge)
+                    if weakest < WEBCAM_MIN_EDGE_GRADIENT:
+                        continue
+                    if not all(x0 <= item["x0"] - item["fw"] * .55 and
+                               x1 >= item["x1"] + item["fw"] * .55 and
+                               y0 - 4 <= item["y0"] and y1 + 4 >= item["y1"]
+                               for item in group):
+                        continue
+                    score = weakest + min(left_edge, right_edge) * .25
+                    candidates.append((score, x0, y0, pw, ph, group, edge))
+
+    if not candidates:
+        return None
+    _score, x, y, pane_w, pane_h, group, edge = max(candidates, key=lambda item: item[0])
+    scale_x, scale_y = geom.src_w / float(w), geom.src_h / float(h)
+    confidence = min(item["share"] for item in group)
+    return Webcam(
+        box=(_even(x * scale_x), _even(y * scale_y),
+             _even(pane_w * scale_x), _even(pane_h * scale_y)),
+        corner=f"{edge}-center", confidence=round(confidence, 2))
 
 
 def find_pane(frames_gray, faces, geom) -> Webcam | None:
@@ -93,6 +232,10 @@ def find_pane_detailed(frames_gray, faces, geom) -> tuple[Webcam | None, str | N
     scale_x = geom.src_w / float(sample_w)
     scale_y = geom.src_h / float(sample_h)
 
+    edge_overlay = _find_edge_overlay_pane(frames, faces, geom)
+    if edge_overlay is not None:
+        return edge_overlay, None
+
     # --- 1. Лицо ведёт себя как вебка ---
     tracks = framing.track_faces(faces, min_share=WEBCAM_MIN_FACE_SHARE)
     if not tracks:
@@ -113,6 +256,8 @@ def find_pane_detailed(frames_gray, faces, geom) -> tuple[Webcam | None, str | N
     xs = [b[0] + b[2] / 2.0 for b in seen]
     ys = [b[1] + b[3] / 2.0 for b in seen]
     if float(np.std(xs)) / sample_w > WEBCAM_MAX_FACE_JITTER:
+        return None, "layout: лицо не держится на месте — это не вебка, а съёмка на камеру"
+    if float(np.std(ys)) / sample_h > WEBCAM_MAX_FACE_JITTER:
         return None, "layout: лицо не держится на месте — это не вебка, а съёмка на камеру"
 
     face_cx = float(np.median(xs))
@@ -157,7 +302,7 @@ def find_pane_detailed(frames_gray, faces, geom) -> tuple[Webcam | None, str | N
         cand_y_min = max(int(np.ceil(face_max_y)), min_h)
         cand_y_max = min(sample_h - 1, max_h)
         if cand_x_min >= cand_x_max or cand_y_min >= cand_y_max:
-            return None, "layout: рамка вебки не нашлась по краям кадра"
+            return _borderless_or_reason(frames, track, geom)
         col_energy = np.sum(gx[:cand_y_max, :], axis=0)
         row_energy = np.sum(gy[:, :cand_x_max], axis=1)
 
@@ -181,7 +326,7 @@ def find_pane_detailed(frames_gray, faces, geom) -> tuple[Webcam | None, str | N
         cand_y_min = max(int(np.ceil(face_max_y)), min_h)
         cand_y_max = min(sample_h - 1, max_h)
         if cand_x_min >= cand_x_max or cand_y_min >= cand_y_max:
-            return None, "layout: рамка вебки не нашлась по краям кадра"
+            return _borderless_or_reason(frames, track, geom)
         col_energy = np.sum(gx[:cand_y_max, :], axis=0)
         row_energy = np.sum(gy[:, cand_x_min:], axis=1)
 
@@ -205,7 +350,7 @@ def find_pane_detailed(frames_gray, faces, geom) -> tuple[Webcam | None, str | N
         cand_y_min = max(0, sample_h - max_h)
         cand_y_max = min(int(np.floor(face_min_y)), sample_h - min_h)
         if cand_x_min >= cand_x_max or cand_y_min >= cand_y_max:
-            return None, "layout: рамка вебки не нашлась по краям кадра"
+            return _borderless_or_reason(frames, track, geom)
         col_energy = np.sum(gx[cand_y_min:, :], axis=0)
         row_energy = np.sum(gy[:, :cand_x_max], axis=1)
 
@@ -229,7 +374,7 @@ def find_pane_detailed(frames_gray, faces, geom) -> tuple[Webcam | None, str | N
         cand_y_min = max(0, sample_h - max_h)
         cand_y_max = min(int(np.floor(face_min_y)), sample_h - min_h)
         if cand_x_min >= cand_x_max or cand_y_min >= cand_y_max:
-            return None, "layout: рамка вебки не нашлась по краям кадра"
+            return _borderless_or_reason(frames, track, geom)
         col_energy = np.sum(gx[cand_y_min:, :], axis=0)
         row_energy = np.sum(gy[:, cand_x_min:], axis=1)
 
@@ -246,7 +391,7 @@ def find_pane_detailed(frames_gray, faces, geom) -> tuple[Webcam | None, str | N
                     best_box = (x, y, w, h)
 
     if not best_box:
-        return None, "layout: рамка вебки не нашлась по краям кадра"
+        return _borderless_or_reason(frames, track, geom)
 
     # Проверка выраженности найденной границы
     mean_col = float(np.mean(col_energy[cand_x_min:cand_x_max + 1]))
@@ -255,20 +400,20 @@ def find_pane_detailed(frames_gray, faces, geom) -> tuple[Webcam | None, str | N
     edge_x = best_box[0] + best_box[2] if is_left else best_box[0]
     edge_y = best_box[1] + best_box[3] if is_top else best_box[1]
     if edge_x >= len(col_energy) or edge_y >= len(row_energy):
-        return None, "layout: рамка вебки не нашлась по краям кадра"
+        return _borderless_or_reason(frames, track, geom)
 
     if mean_col > 0 and col_energy[edge_x] < mean_col * WEBCAM_MIN_EDGE_PROMINENCE:
-        return None, "layout: рамка вебки не нашлась по краям кадра"
+        return _borderless_or_reason(frames, track, geom)
     if mean_row > 0 and row_energy[edge_y] < mean_row * WEBCAM_MIN_EDGE_PROMINENCE:
-        return None, "layout: рамка вебки не нашлась по краям кадра"
+        return _borderless_or_reason(frames, track, geom)
 
     # Границы обязаны иметь ощутимый физический контраст
     col_span = float(cand_y_max if is_top else (sample_h - cand_y_min))
     row_span = float(cand_x_max if is_left else (sample_w - cand_x_min))
     if col_span > 0 and col_energy[edge_x] / col_span < WEBCAM_MIN_EDGE_GRADIENT:
-        return None, "layout: рамка вебки не нашлась по краям кадра"
+        return _borderless_or_reason(frames, track, geom)
     if row_span > 0 and row_energy[edge_y] / row_span < WEBCAM_MIN_EDGE_GRADIENT:
-        return None, "layout: рамка вебки не нашлась по краям кадра"
+        return _borderless_or_reason(frames, track, geom)
 
     bx, by, bw, bh = best_box
 
@@ -290,12 +435,12 @@ def find_pane_detailed(frames_gray, faces, geom) -> tuple[Webcam | None, str | N
     motion_out = float(np.mean(diffs[:, mask]))
 
     if motion_out <= 0:
-        return None, "layout: внутри найденной рамки столько же движения, сколько снаружи"
+        return _borderless_or_reason(frames, track, geom)
     # Порог отношения проверяем только при активном движении фона.
     # Если игра в статичном меню/лобби (motion_out < 3.5), стример естественно
     # шевелится активнее застывшего экрана, и это не повод отказывать в раскладке.
     if motion_out >= 3.5 and (motion_in / motion_out) > WEBCAM_MAX_MOTION_RATIO:
-        return None, "layout: внутри найденной рамки столько же движения, сколько снаружи"
+        return _borderless_or_reason(frames, track, geom)
 
     # Перевод в пиксели источника с чётными размерами
     src_x = _even(bx * scale_x)
@@ -308,3 +453,240 @@ def find_pane_detailed(frames_gray, faces, geom) -> tuple[Webcam | None, str | N
         corner=corner,
         confidence=round(face_share, 2),
     ), None
+
+
+def _borderless_or_reason(frames, track, geom):
+    found = _find_borderless_pane(frames, track, geom)
+    if found:
+        return found, None
+    return None, "layout: рамка вебки не нашлась по краям кадра"
+
+
+def _find_borderless_pane(frames, track, geom):
+    """Strict fallback for round, chroma-keyed and otherwise borderless cams."""
+    frames = np.asarray(frames)
+    sample_h, sample_w = frames.shape[1:3]
+    seen = [box for box in track.boxes if box is not None]
+    share = len(seen) / max(1.0, float(len(frames)))
+    if share < BORDERLESS_MIN_FACE_SHARE:
+        return None
+    xs = np.asarray([box[0] + box[2] / 2.0 for box in seen])
+    ys = np.asarray([box[1] + box[3] / 2.0 for box in seen])
+    face_w = float(np.median([box[2] for box in seen]))
+    face_h = float(np.median([box[3] for box in seen]))
+    if face_w / sample_w > WEBCAM_MAX_FACE_WIDTH:
+        return None
+    jitter = max(float(np.std(xs)) / sample_w, float(np.std(ys)) / sample_h)
+    if jitter > BORDERLESS_MAX_JITTER:
+        return None
+
+    cx, cy = float(np.median(xs)), float(np.median(ys))
+    left, top = cx < sample_w / 2.0, cy < sample_h / 2.0
+    edge_x = cx if left else sample_w - cx
+    edge_y = cy if top else sample_h - cy
+    if edge_x > sample_w * 0.28 or edge_y > sample_h * 0.34:
+        return None
+    corner = ("top-" if top else "bottom-") + ("left" if left else "right")
+
+    pane_w = int(min(sample_w * 0.36, max(sample_w * 0.18, face_w * 4.5)))
+    pane_h = int(min(sample_h * 0.44, max(sample_h * 0.18, face_h * 3.8)))
+    bx = 0 if left else sample_w - pane_w
+    by = 0 if top else sample_h - pane_h
+    if not (bx <= cx <= bx + pane_w and by <= cy <= by + pane_h):
+        return None
+
+    diffs = np.abs(np.diff(frames.astype(np.float32), axis=0))
+    inside = diffs[:, by:by + pane_h, bx:bx + pane_w]
+    mask = np.ones((sample_h, sample_w), dtype=bool)
+    mask[by:by + pane_h, bx:bx + pane_w] = False
+    motion_in = float(np.mean(inside))
+    motion_out = float(np.mean(diffs[:, mask]))
+    if motion_out < 1.0:
+        return None
+    ratio = motion_in / motion_out
+    if ratio > 0.82:
+        return None
+
+    persistence_score = min(1.0, (share - BORDERLESS_MIN_FACE_SHARE) / 0.35 + 0.55)
+    stability_score = max(0.0, 1.0 - jitter / BORDERLESS_MAX_JITTER)
+    independence_score = max(0.0, 1.0 - ratio)
+    confidence = (0.50 * persistence_score + 0.30 * stability_score
+                  + 0.20 * independence_score)
+    if confidence < BORDERLESS_MIN_CONFIDENCE:
+        return None
+
+    scale_x = geom.src_w / float(sample_w)
+    scale_y = geom.src_h / float(sample_h)
+
+    return Webcam(
+        box=(_even(bx * scale_x), _even(by * scale_y),
+             _even(pane_w * scale_x), _even(pane_h * scale_y)),
+        corner=corner, confidence=round(confidence, 2))
+
+
+def find_content_roi(frames_gray, geom, include=None):
+    """Return only a very confidently bounded complete app/window rectangle.
+
+    Four strong sides are required.
+    If that proof is absent, returning None makes the renderer keep the whole
+    streamer screen. `include` protects an overlaid webcam from being cropped
+    out, so its small duplicate remains visible in the lower zone.
+    """
+    frames = np.asarray(frames_gray)
+    if frames.ndim != 3 or len(frames) < 3:
+        return None
+    h, w = frames.shape[1:3]
+    mean = frames.mean(axis=0).astype(np.float32)
+    vx = np.abs(np.diff(mean, axis=1)).mean(axis=0)
+    hy = np.abs(np.diff(mean, axis=0)).mean(axis=1)
+    vx_mean, hy_mean = float(vx.mean()), float(hy.mean())
+    x_candidates = [i for i in range(int(w * .04), int(w * .96))
+                    if vx[i] >= max(5.0, vx_mean * 2.2)]
+    y_candidates = [i for i in range(int(h * .04), int(h * .96))
+                    if hy[i] >= max(5.0, hy_mean * 2.2)]
+    x_candidates = sorted(x_candidates, key=lambda i: vx[i], reverse=True)[:10]
+    y_candidates = sorted(y_candidates, key=lambda i: hy[i], reverse=True)[:10]
+    xs, ys = [0, *sorted(x_candidates), w], [0, *sorted(y_candidates), h]
+
+    include_sample = None
+    if include:
+        sx, sy = w / float(geom.src_w), h / float(geom.src_h)
+        ix, iy, iw, ih = include
+        include_sample = (ix * sx, iy * sy, (ix + iw) * sx, (iy + ih) * sy)
+
+    best = None
+    for x0 in xs:
+        for x1 in xs:
+            if x1 - x0 < w * .45 or x1 - x0 > w * .96:
+                continue
+            for y0 in ys:
+                for y1 in ys:
+                    if y1 - y0 < h * .45 or y1 - y0 > h * .96:
+                        continue
+                    if include_sample:
+                        ix0, iy0, ix1, iy1 = include_sample
+                        if x0 > ix0 or y0 > iy0 or x1 < ix1 or y1 < iy1:
+                            continue
+                    internal = int(x0 > 0) + int(x1 < w) + int(y0 > 0) + int(y1 < h)
+                    # Cropping is more damaging than keeping a little empty
+                    # desktop. Require all four independently visible window
+                    # sides; windows touching a source edge stay full-frame.
+                    if internal < 4:
+                        continue
+                    energies = []
+                    if x0 > 0: energies.append(vx[min(x0, len(vx) - 1)] / max(vx_mean, 1e-6))
+                    if x1 < w: energies.append(vx[min(x1, len(vx) - 1)] / max(vx_mean, 1e-6))
+                    if y0 > 0: energies.append(hy[min(y0, len(hy) - 1)] / max(hy_mean, 1e-6))
+                    if y1 < h: energies.append(hy[min(y1, len(hy) - 1)] / max(hy_mean, 1e-6))
+                    if not energies or min(energies) < 2.2:
+                        continue
+                    area = (x1 - x0) * (y1 - y0)
+                    score = min(energies) + area / float(w * h)
+                    if best is None or score > best[0]:
+                        best = (score, x0, y0, x1, y1)
+    if best is None:
+        return None
+    _score, x0, y0, x1, y1 = best
+    scale_x, scale_y = geom.src_w / float(w), geom.src_h / float(h)
+    return (_even(x0 * scale_x), _even(y0 * scale_y),
+            _even((x1 - x0) * scale_x), _even((y1 - y0) * scale_y))
+
+
+def _conference_layout(centres, width, height):
+    """Expected UI separators for one plausible regular tile arrangement."""
+    count = len(centres)
+    xs = sorted(point[0] for point in centres)
+    ys = sorted(point[1] for point in centres)
+
+    # One horizontal row of equal-width tiles.
+    if ys[-1] - ys[0] <= height * .12:
+        cell = width / float(count)
+        expected = [(index + .5) * cell for index in range(count)]
+        if all(abs(actual - target) <= cell * CONFERENCE_CELL_OFFSET
+               for actual, target in zip(xs, expected)):
+            return [("vertical", index * cell) for index in range(1, count)]
+
+    # One vertical column of equal-height tiles.
+    if xs[-1] - xs[0] <= width * .12:
+        cell = height / float(count)
+        expected = [(index + .5) * cell for index in range(count)]
+        if all(abs(actual - target) <= cell * CONFERENCE_CELL_OFFSET
+               for actual, target in zip(ys, expected)):
+            return [("horizontal", index * cell) for index in range(1, count)]
+
+    # Conservative 2x2 / three-of-four layout. More exotic asymmetric call
+    # layouts fall back to speaker_focus, which is safer than inventing a grid.
+    if count in (3, 4):
+        occupied = set()
+        for x, y in centres:
+            col, row = int(x >= width / 2.0), int(y >= height / 2.0)
+            if (col, row) in occupied:
+                return None
+            occupied.add((col, row))
+            target_x = width * (.25 if col == 0 else .75)
+            target_y = height * (.25 if row == 0 else .75)
+            if (abs(x - target_x) > width * .16 or
+                    abs(y - target_y) > height * .16):
+                return None
+        return [("vertical", width / 2.0),
+                ("horizontal", height / 2.0)]
+    return None
+
+
+def _has_grid_separator(mean_frame, orientation, position):
+    """A long, persistent separator close to an expected tile boundary."""
+    height, width = mean_frame.shape
+    if orientation == "vertical":
+        gradient = np.abs(np.diff(mean_frame, axis=1))
+        axis_size = width
+        baseline = max(1e-6, float(np.median(gradient)))
+        radius = max(3, int(round(width * CONFERENCE_SEPARATOR_TOLERANCE)))
+        lo, hi = max(0, int(position) - radius), min(gradient.shape[1], int(position) + radius + 1)
+        if hi <= lo:
+            return False
+        line = gradient[:, lo:hi].max(axis=1)
+    else:
+        gradient = np.abs(np.diff(mean_frame, axis=0))
+        axis_size = height
+        baseline = max(1e-6, float(np.median(gradient)))
+        radius = max(3, int(round(height * CONFERENCE_SEPARATOR_TOLERANCE)))
+        lo, hi = max(0, int(position) - radius), min(gradient.shape[0], int(position) + radius + 1)
+        if hi <= lo:
+            return False
+        line = gradient[lo:hi, :].max(axis=0)
+
+    threshold = max(4.0, baseline * 2.6)
+    # Mean strength alone accepted a shelf or LED behind the people. A real
+    # tile boundary remains visible over a substantial part of its full axis.
+    return (float(line.mean()) >= threshold and
+            float(np.mean(line >= threshold)) >= .42 and axis_size > 0)
+
+
+def looks_like_conference_grid(frames_gray, tracks):
+    """Conservative structural evidence for a Discord/Meet-style tile grid."""
+    if not 2 <= len(tracks) <= 4:
+        return False
+    frames = np.asarray(frames_gray)
+    if frames.ndim != 3 or len(frames) < 3:
+        return False
+    h, w = frames.shape[1:3]
+    centres, widths = [], []
+    for track in tracks:
+        seen = [box for box in track.boxes if box is not None]
+        if len(seen) / float(len(frames)) < CONFERENCE_MIN_TRACK_SHARE:
+            return False
+        cx = np.asarray([box[0] + box[2] / 2.0 for box in seen])
+        cy = np.asarray([box[1] + box[3] / 2.0 for box in seen])
+        if np.std(cx) / w > .04 or np.std(cy) / h > .04:
+            return False
+        centres.append((float(np.median(cx)), float(np.median(cy))))
+        widths.append(float(np.median([box[2] for box in seen])))
+    if (max(widths) / max(1e-6, min(widths)) > CONFERENCE_MAX_FACE_SIZE_RATIO or
+            max(widths) / w > .20):
+        return False
+
+    mean = frames.mean(axis=0).astype(np.float32)
+    separators = _conference_layout(centres, w, h)
+    return bool(separators and all(
+        _has_grid_separator(mean, orientation, position)
+        for orientation, position in separators))

@@ -3,6 +3,9 @@ import {
   loadTitleStyleMeta, defaultsFor, baseSizeFor, emScaleOf, previewVars,
   rememberStyle, recallStyle, pickStyle,
 } from './titleStyle';
+import {
+  colorDefaults, parseColorGrade, pickColorGrade, previewFilter,
+} from './colorGrade';
 import { GRADES, GRADE_HINT, gradeLabel } from './clipGrades.js';
 
 /* Оформление заголовка: умолчания приходят с сервера один раз за страницу,
@@ -10,6 +13,7 @@ import { GRADES, GRADE_HINT, gradeLabel } from './clipGrades.js';
    по-разному. */
 let titleStyleMeta = null;
 const titleStyles = new Map();
+const colorGrades = new Map();
 
 let clipClickHandlers = null; // обработчики клика по карточкам клипов, см. конец initLegacy
 let clipInputHandlers = null;
@@ -1426,6 +1430,7 @@ async function startJob() {
   // Ключи карточек теперь держатся за candidate_id прошлого прогона: без
   // очистки карта росла бы от запуска к запуску.
   titleStyles.clear();
+  colorGrades.clear();
   RENDERED_CLIPS = 0;
   $('log').textContent = '';
   $('stageText').textContent = translations[localStorage.getItem('ui_lang') || 'ru']['status_running'];
@@ -1922,6 +1927,16 @@ const VERT_KEY = { off:'opt_raw_n', blur:'opt_blur_n', crop:'opt_crop_n', auto:'
                    asd:'js_rung_asd', speakers:'js_rung_speakers',
                    static:'js_rung_static', smart:'js_rung_smart',
                    native:'js_native' };
+const TEMPLATE_KEY = {
+  webcam_screen:'js_tpl_webcam_screen',
+  conference_speaker:'js_tpl_conference_speaker',
+  speaker_focus:'js_tpl_speaker_focus',
+  dual_people:'js_tpl_dual_people',
+  group_overview:'js_tpl_group_overview',
+  face_smart_crop:'js_tpl_face_smart_crop',
+  smart_crop:'js_tpl_smart_crop',
+  native:'js_native',
+};
 /* Источник бывает уже вертикальным — тогда второго файла нет и не должно
    быть: сам клип и есть версия 9:16. Без этой проверки успех показывался
    как «9:16 не вышло». */
@@ -1998,8 +2013,10 @@ function clipDomKey(c, fallback) {
    набранным названием и раскрытыми блоками. */
 function clipSignature(c) {
   return [c.url, c.vertical_url, c.vertical_mode, c.vertical_confidence,
+          c.vertical_template, c.vertical_reason,
           c.subtitle_url, c.subtitle_style, c.subtitle_lines, c.duration_s,
           c.event_time, c.boundary_source, c.chat_rank, c.ml_rank,
+          JSON.stringify(c.title_style || null), JSON.stringify(c.color_grade || null),
           c.title || c.clip || ''].join('|');
 }
 
@@ -2070,6 +2087,10 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
     rows.push([t(tr, 'js_verdict_crop', 'Кадрирование'),
                esc(t(tr, VERT_KEY[c.vertical_mode] || '', c.vertical_mode)) + conf]);
   }
+  if (isVertical && c.vertical_template) {
+    rows.push([t(tr, 'js_template', 'Шаблон'),
+               esc(t(tr, TEMPLATE_KEY[c.vertical_template] || '', c.vertical_template))]);
+  }
   // Раскрывашка — нативный <details>, как и «оформление заголовка» ниже.
   // Раньше здесь стояла кнопка с aria-expanded, переключавшая класс на <dl>:
   // две соседние раскрывашки с одинаковым «+ / −» на экране вели себя
@@ -2125,6 +2146,13 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
   // Та же раскладка, что уйдёт в кадр при прожиге: верхний регистр и, для
   // длинного названия, две сбалансированные строки.
   const titleDisplay = formatTitleForOverlay(titleVal);
+  const styleId = c.subtitle_style || 'tiktok_classic';
+  const initialGrade = parseColorGrade(c.color_grade);
+  // Состояние создаётся до шаблона, чтобы ручки и data-baked-grade начинали
+  // с одного набора значений даже после уже выполненного прожига.
+  titleStyleState(domKey, styleId, c.title_style);
+  colorGradeState(domKey, initialGrade);
+  const bakedGrade = initialGrade ? esc(JSON.stringify(initialGrade)) : '';
 
   // В групповом режиме нумерация идёт 1…N и снова 1…N. Без названия источника
   // на самом медальоне номер читается как сквозной, а он свой в каждом топе.
@@ -2150,7 +2178,8 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
       <div class="clip__body">
         <div class="clip__preview-box clip__preview-box--${isVertical ? 'v' : 'h'}" data-clip-id="${esc(domKey)}">
           <video class="clip__player clip__player--${isVertical ? 'v' : 'h'}"
-                 controls playsinline preload="${preload}" src="${main}"></video>
+                 controls playsinline preload="${preload}" src="${main}"
+                 data-baked-grade="${bakedGrade}"></video>
           <div class="clip__title-overlay" data-style="${esc(c.subtitle_style || 'tiktok_classic')}" aria-hidden="true">
             <span class="clip__title-overlay-text">${esc(titleDisplay)}</span>
           </div>
@@ -2178,7 +2207,8 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
               </button>
             </div>
             <div class="clip__title-status" aria-live="polite"></div>
-            ${titleStyleControls(domKey, c.subtitle_style || 'tiktok_classic', tr)}
+            ${titleStyleControls(domKey, styleId, tr, c.title_style)}
+            ${colorGradeControls(domKey, tr, initialGrade)}
           </div>
           <div class="clip__facts">${facts.join('')}</div>
           <div class="clip__cta">
@@ -2413,8 +2443,12 @@ function renderClips(clips, partial) {
       // настройку, которую человек мог успеть сделать.
       if (chatRank.has(c.candidate_id) && !titleStyles.has(key)) {
         const shared = titleStyleState('chat-' + clipDomKey(c, i),
-                                       c.subtitle_style || 'tiktok_classic');
+                                       c.subtitle_style || 'tiktok_classic', c.title_style);
         if (shared) titleStyles.set(key, shared);
+      }
+      if (chatRank.has(c.candidate_id) && !colorGrades.has(key)) {
+        const shared = colorGradeState('chat-' + clipDomKey(c, i), c.color_grade);
+        if (shared) colorGrades.set(key, shared);
       }
       entries.push(clipEntry(c, c.ml_rank - 1, key, {
         hero: false,
@@ -2458,7 +2492,10 @@ function renderClips(clips, partial) {
   // Оформление заголовка применяется сразу после вставки: до этого карточка
   // показывала бы умолчания профиля вместо выбранного оформления. Уже стоящим
   // карточкам оно применено при их появлении — повторять нечего.
-  fresh.forEach(card => applyTitlePreview(card));
+  fresh.forEach(card => {
+    applyTitlePreview(card);
+    applyColorPreview(card);
+  });
 }
 
 /* ---------------- Сцена: одна карточка крупно ----------------
@@ -2717,13 +2754,17 @@ async function saveClipRating(e) {
    кеглю профиля, обводка и тень в единицах холста, длительность в секундах.
    Границы берутся из ответа сервера, чтобы ползунок не обещал того, что сервер
    не примет. */
-function titleStyleState(domKey, styleId) {
+function titleStyleState(domKey, styleId, initial = null) {
   if (!titleStyles.has(domKey)) {
     const base = defaultsFor(titleStyleMeta, styleId);
     if (!base) return null;
     // Запомненное оформление применяется к новым карточкам: подбирать его
     // заново на каждый клип — ровно та работа, ради которой ручки и сделаны.
-    titleStyles.set(domKey, Object.assign(base, recallStyle() || {}));
+    if (typeof initial === 'string') {
+      try { initial = JSON.parse(initial); } catch { initial = null; }
+    }
+    titleStyles.set(domKey, Object.assign(base, recallStyle() || {},
+      initial && typeof initial === 'object' ? initial : {}));
   }
   return titleStyles.get(domKey);
 }
@@ -2742,8 +2783,8 @@ function knobBounds(name, fallbackMin, fallbackMax) {
   };
 }
 
-function titleStyleControls(domKey, styleId, tr) {
-  const values = titleStyleState(domKey, styleId);
+function titleStyleControls(domKey, styleId, tr, initial = null) {
+  const values = titleStyleState(domKey, styleId, initial);
   if (!values) return '';   // сервер не ответил — карточка просто без ручек
   const size = knobBounds('size', 0.6, 1.8);
   const outline = knobBounds('outline', 0, 16);
@@ -2764,9 +2805,26 @@ function titleStyleControls(domKey, styleId, tr) {
              style="background:${esc(values.colour)}" aria-hidden="true"></i>
           <span data-sum="size">×${values.size.toFixed(2)}</span>
           <span data-sum="position">${esc(positionLabel(tr, values.position))}</span>
+          <span data-sum="mode">${values.mode === 'static'
+            ? t(tr, 'js_title_mode_static', 'Постоянный')
+            : t(tr, 'js_title_mode_intro', 'В начале')}</span>
         </span>
       </summary>
       <div class="clip__style-grid">
+        <div class="clip__knob clip__knob--wide">
+          <span>${t(tr, 'js_title_mode', 'Режим заголовка')}</span>
+          <div class="clip__mode" role="group"
+               aria-label="${t(tr, 'js_title_mode', 'Режим заголовка')}">
+            <button type="button" data-mode="intro"
+                    aria-pressed="${values.mode !== 'static'}">
+              ${t(tr, 'js_title_mode_intro', 'В начале')}
+            </button>
+            <button type="button" data-mode="static"
+                    aria-pressed="${values.mode === 'static'}">
+              ${t(tr, 'js_title_mode_static', 'Постоянный')}
+            </button>
+          </div>
+        </div>
         <label class="clip__knob">
           <span>${t(tr, 'js_title_colour', 'Цвет текста')}</span>
           <input type="color" data-knob="colour" value="${esc(values.colour)}">
@@ -2790,7 +2848,7 @@ function titleStyleControls(domKey, styleId, tr) {
           <span>${t(tr, 'js_title_duration', 'Держится в кадре')}
                 <b data-out="duration">${values.duration.toFixed(1)} ${t(tr, 'js_sec', 'с')}</b></span>
           <input type="range" data-knob="duration" min="${duration.min}" max="${duration.max}" step="0.5"
-                 value="${values.duration}">
+                 value="${values.duration}" ${values.mode === 'static' ? 'disabled' : ''}>
         </label>
         <div class="clip__knob">
           <span>${t(tr, 'js_title_position', 'Положение в кадре')}</span>
@@ -2823,8 +2881,86 @@ function titleStyleControls(domKey, styleId, tr) {
           ${t(tr, 'js_title_plate_note',
               'Подложка рисуется одной ровной плашкой под всем заголовком: она измеряется по реально нарисованному тексту, поэтому обводка сохраняется.')}
         </p>
-        <button type="button" class="clip__style-reset">
+        <button type="button" class="clip__style-reset clip__title-reset">
           ${t(tr, 'js_title_reset', 'Вернуть как в профиле')}
+        </button>
+      </div>
+    </details>`;
+}
+
+/* Цветокор живёт отдельно по каждому файлу. В отличие от оформления
+   заголовка он не запоминается как глобальный пресет: случайно перенести
+   экспозицию одного фрагмента на весь прогон было бы слишком легко. */
+function colorGradeState(domKey, initial = null) {
+  if (!colorGrades.has(domKey)) {
+    const base = colorDefaults(titleStyleMeta);
+    if (!base) return null;
+    colorGrades.set(domKey, Object.assign(base, parseColorGrade(initial) || {}));
+  }
+  return colorGrades.get(domKey);
+}
+
+function colorBound(name, fallbackMin, fallbackMax) {
+  const all = titleStyleMeta && titleStyleMeta.color_grade && titleStyleMeta.color_grade.bounds;
+  const bounds = (all && all[name]) || {};
+  return {
+    min: bounds.min !== undefined ? bounds.min : fallbackMin,
+    max: bounds.max !== undefined ? bounds.max : fallbackMax,
+  };
+}
+
+function signed(value) {
+  const number = Number(value) || 0;
+  return `${number > 0 ? '+' : ''}${number.toFixed(2)}`;
+}
+
+function colorGradeControls(domKey, tr, initial = null) {
+  const values = colorGradeState(domKey, initial);
+  if (!values) return '';
+  const brightness = colorBound('brightness', -0.5, 0.5);
+  const contrast = colorBound('contrast', 0.5, 2);
+  const saturation = colorBound('saturation', 0, 3);
+  const gamma = colorBound('gamma', 0.5, 2);
+  return `<details class="disclosure clip__style clip__color" data-clip-id="${esc(domKey)}">
+      <summary>
+        <span>${t(tr, 'js_color_grade', 'Цветокор')}</span>
+        <span class="clip__style-state">
+          <span>B <b data-color-sum="brightness">${signed(values.brightness)}</b></span>
+          <span>C <b data-color-sum="contrast">×${Number(values.contrast).toFixed(2)}</b></span>
+          <span>S <b data-color-sum="saturation">×${Number(values.saturation).toFixed(2)}</b></span>
+        </span>
+      </summary>
+      <div class="clip__style-grid">
+        <label class="clip__knob">
+          <span>${t(tr, 'js_color_brightness', 'Яркость')}
+            <b data-color-out="brightness">${signed(values.brightness)}</b></span>
+          <input type="range" data-grade="brightness" min="${brightness.min}"
+                 max="${brightness.max}" step="0.02" value="${values.brightness}">
+        </label>
+        <label class="clip__knob">
+          <span>${t(tr, 'js_color_contrast', 'Контраст')}
+            <b data-color-out="contrast">×${Number(values.contrast).toFixed(2)}</b></span>
+          <input type="range" data-grade="contrast" min="${contrast.min}"
+                 max="${contrast.max}" step="0.05" value="${values.contrast}">
+        </label>
+        <label class="clip__knob">
+          <span>${t(tr, 'js_color_saturation', 'Насыщенность')}
+            <b data-color-out="saturation">×${Number(values.saturation).toFixed(2)}</b></span>
+          <input type="range" data-grade="saturation" min="${saturation.min}"
+                 max="${saturation.max}" step="0.05" value="${values.saturation}">
+        </label>
+        <label class="clip__knob">
+          <span>${t(tr, 'js_color_gamma', 'Гамма / средние тона')}
+            <b data-color-out="gamma">×${Number(values.gamma).toFixed(2)}</b></span>
+          <input type="range" data-grade="gamma" min="${gamma.min}"
+                 max="${gamma.max}" step="0.05" value="${values.gamma}">
+        </label>
+        <p class="clip__style-note">
+          ${t(tr, 'js_color_note',
+            'Предпросмотр мгновенный; точный цвет рассчитывается при записи MP4. Цветокор и заголовок вшиваются одним проходом.')}
+        </p>
+        <button type="button" class="clip__style-reset clip__color-reset">
+          ${t(tr, 'js_color_reset', 'Сбросить цветокор')}
         </button>
       </div>
     </details>`;
@@ -2891,7 +3027,16 @@ function syncKnobLabels(card, values, tr) {
   out('plate_radius', String(values.plate_radius));
   const swatch = card.querySelector('[data-sum="colour"]');
   if (swatch) swatch.style.background = values.colour;
-  out('position', positionLabel(tr, values.position));
+  const putSummary = (name, text) => {
+    const el = card.querySelector(`[data-sum="${name}"]`);
+    if (el) el.textContent = text;
+  };
+  putSummary('position', positionLabel(tr, values.position));
+  putSummary('mode', values.mode === 'static'
+    ? t(tr, 'js_title_mode_static', 'Постоянный')
+    : t(tr, 'js_title_mode_intro', 'В начале'));
+  const duration = card.querySelector('[data-knob="duration"]');
+  if (duration) duration.disabled = values.mode === 'static';
 
 }
 
@@ -2906,6 +3051,7 @@ function handleTitleStyleInput(e) {
   // Ручки крутят — значит карточку открыли и настроили. Пересобирать её на
   // очередном пополнении списка нельзя: закроется раскрытый блок настроек.
   card.dataset.touched = '1';
+  disarmRerender(card);
 
   const name = control.dataset.knob;
   if (control.type === 'checkbox') values[name] = control.checked;
@@ -2930,6 +3076,11 @@ function syncKnobControls(card, values) {
   card.querySelectorAll('.clip__pos button').forEach(b => {
     b.setAttribute('aria-pressed', String(b.dataset.pos === values.position));
   });
+  card.querySelectorAll('.clip__mode button').forEach(b => {
+    b.setAttribute('aria-pressed', String(b.dataset.mode === values.mode));
+  });
+  const duration = card.querySelector('[data-knob="duration"]');
+  if (duration) duration.disabled = values.mode === 'static';
 }
 
 /* Ручки в паре крутятся вместе. Объект значений у карточек общий (его связал
@@ -2945,14 +3096,92 @@ function syncTwinStyle(card, values, tr) {
     syncKnobControls(twin, values);
     syncKnobLabels(twin, values, tr);
     applyTitlePreview(twin, true);
+    disarmRerender(twin);
   });
+}
+
+function bakedGradeOf(player) {
+  return parseColorGrade(player && player.dataset.bakedGrade);
+}
+
+function applyColorPreview(card) {
+  if (!card) return;
+  const input = card.querySelector('.clip__title-input');
+  const player = card.querySelector('.clip__player');
+  const values = input && colorGrades.get(input.dataset.clipId);
+  if (!player || !values) return;
+  player.style.filter = previewFilter(values, bakedGradeOf(player));
+}
+
+function syncColorLabels(card, values) {
+  const put = (selector, text) => {
+    const el = card.querySelector(selector);
+    if (el) el.textContent = text;
+  };
+  put('[data-color-out="brightness"]', signed(values.brightness));
+  put('[data-color-sum="brightness"]', signed(values.brightness));
+  for (const name of ['contrast', 'saturation', 'gamma']) {
+    const text = `×${Number(values[name]).toFixed(2)}`;
+    put(`[data-color-out="${name}"]`, text);
+    put(`[data-color-sum="${name}"]`, text);
+  }
+}
+
+function syncColorControls(card, values) {
+  card.querySelectorAll('[data-grade]').forEach(control => {
+    control.value = values[control.dataset.grade];
+  });
+  syncColorLabels(card, values);
+}
+
+function syncTwinColor(card, values) {
+  twinCards(card).forEach(twin => {
+    twin.dataset.touched = '1';
+    const field = twin.querySelector('.clip__title-input');
+    if (field && field.dataset.clipId) colorGrades.set(field.dataset.clipId, values);
+    syncColorControls(twin, values);
+    applyColorPreview(twin);
+    disarmRerender(twin);
+  });
+}
+
+function handleColorGradeInput(e) {
+  const control = e.target.closest('[data-grade]');
+  if (!control) return;
+  const card = control.closest('.clip');
+  const input = card && card.querySelector('.clip__title-input');
+  const values = input && colorGrades.get(input.dataset.clipId);
+  if (!card || !values) return;
+  values[control.dataset.grade] = Number(control.value);
+  card.dataset.touched = '1';
+  disarmRerender(card);
+  syncColorLabels(card, values);
+  applyColorPreview(card);
+  syncTwinColor(card, values);
+}
+
+function handleColorGradeClick(e) {
+  const reset = e.target.closest('.clip__color-reset');
+  if (!reset) return;
+  const card = reset.closest('.clip');
+  const input = card && card.querySelector('.clip__title-input');
+  const values = input && colorGrades.get(input.dataset.clipId);
+  const fresh = colorDefaults(titleStyleMeta);
+  if (!card || !values || !fresh) return;
+  Object.assign(values, fresh);
+  card.dataset.touched = '1';
+  disarmRerender(card);
+  syncColorControls(card, values);
+  applyColorPreview(card);
+  syncTwinColor(card, values);
 }
 
 function handleTitleStyleClick(e) {
   const posBtn = e.target.closest('.clip__pos button');
-  const resetBtn = e.target.closest('.clip__style-reset');
-  if (!posBtn && !resetBtn) return;
-  const card = (posBtn || resetBtn).closest('.clip');
+  const modeBtn = e.target.closest('.clip__mode button');
+  const resetBtn = e.target.closest('.clip__title-reset');
+  if (!posBtn && !modeBtn && !resetBtn) return;
+  const card = (posBtn || modeBtn || resetBtn).closest('.clip');
   const input = card && card.querySelector('.clip__title-input');
   if (!input) return;
   const key = input.dataset.clipId;
@@ -2961,11 +3190,18 @@ function handleTitleStyleClick(e) {
 
   const tr = currentTr();
   card.dataset.touched = '1';
+  disarmRerender(card);
 
   if (posBtn) {
     values.position = posBtn.dataset.pos;
     card.querySelectorAll('.clip__pos button').forEach(b => {
       b.setAttribute('aria-pressed', String(b === posBtn));
+    });
+    syncKnobLabels(card, values, tr);
+  } else if (modeBtn) {
+    values.mode = modeBtn.dataset.mode;
+    card.querySelectorAll('.clip__mode button').forEach(b => {
+      b.setAttribute('aria-pressed', String(b === modeBtn));
     });
     syncKnobLabels(card, values, tr);
   } else {
@@ -3059,7 +3295,9 @@ function handlePlayerTimeUpdate(e) {
   if (!overlay) return;
   const input = box.closest('.clip') && box.closest('.clip').querySelector('.clip__title-input');
   const values = input && titleStyles.get(input.dataset.clipId);
-  const shownFor = values ? Number(values.duration) : 2.5;
+  const shownFor = values && values.mode === 'static'
+    ? Number.POSITIVE_INFINITY
+    : (values ? Number(values.duration) : 2.5);
   if (e.target.currentTime > shownFor && !e.target.paused) {
     overlay.classList.add('is-hidden');
   } else {
@@ -3191,7 +3429,9 @@ function applyBurnResult(card, data, newTitle, tr) {
     const curTime = player.currentTime || 0;
     const isPaused = player.paused;
     player.src = (data.vertical_url || data.url) + '#t=' + Math.max(0.1, curTime);
+    if (data.color_grade) player.dataset.bakedGrade = JSON.stringify(data.color_grade);
     player.load();
+    applyColorPreview(card);
     if (!isPaused) player.play().catch(() => {});
   }
 
@@ -3235,7 +3475,8 @@ async function burnSingleCard(card, tr) {
     subtitle_url: input.dataset.sub ? decodeURI(input.dataset.sub) : null,
     new_title: newTitle,
     subtitle_style: input.dataset.style || 'tiktok_classic',
-    title_style: pickStyle(titleStyles.get(input.dataset.clipId))
+    title_style: pickStyle(titleStyles.get(input.dataset.clipId)),
+    color_grade: pickColorGrade(colorGrades.get(input.dataset.clipId))
   };
 
   card.dataset.touched = '1';
@@ -3448,7 +3689,8 @@ async function handleBurnAllTitles(e) {
 // дольше: без снятия старых обработчиков «детали» переключались бы дважды
 // (то есть не открывались), а оценка уходила бы на сервер повторно.
 if (clipClickHandlers) clipClickHandlers.forEach(h => document.removeEventListener('click', h));
-clipClickHandlers = [handleRerenderTitle, handleBurnAllTitles, handleTitleStyleClick, handleMomentClick,
+clipClickHandlers = [handleRerenderTitle, handleBurnAllTitles, handleTitleStyleClick,
+                     handleColorGradeClick, handleMomentClick,
                      handleRevealTab, handleTileClick, handleStageClick];
 clipClickHandlers.forEach(h => document.addEventListener('click', h));
 
@@ -3477,7 +3719,7 @@ document.addEventListener('focusout', railHoverHandlers[3], true);
 document.addEventListener('pointermove', railHoverHandlers[4]);
 
 if (clipInputHandlers) clipInputHandlers.forEach(h => document.removeEventListener('input', h));
-clipInputHandlers = [handleTitleInput, handleTitleStyleInput];
+clipInputHandlers = [handleTitleInput, handleTitleStyleInput, handleColorGradeInput];
 clipInputHandlers.forEach(h => document.addEventListener('input', h));
 
 if (clipChangeHandlers) clipChangeHandlers.forEach(h => document.removeEventListener('change', h));
