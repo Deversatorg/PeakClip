@@ -8,6 +8,9 @@ import tempfile
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+import local_mode; local_mode.enable()
 import app
 from config import OUTPUT_DIR, FFMPEG
 

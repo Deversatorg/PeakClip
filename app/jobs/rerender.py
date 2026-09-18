@@ -1,0 +1,406 @@
+"""Перерисовка заголовка: правка .ass и повторный прожиг клипа.
+
+Раньше всё это жило прямо в обработчике `POST /api/clips/rerender-title` и
+запускало ffmpeg в веб-процессе. Прожиг — это секунды на NVENC и десятки секунд
+без него, а пакет из двадцати клипов — минуты, и всё это время поток API занят
+не ответами людям. В сервисе прожиг уходит в очередь `render` (см. queue.py),
+в локальном инструменте выполняется на месте, как раньше. Код один, поэтому он
+здесь, а не в маршрутах: его зовут и API, и воркер.
+
+Новая версия в хранилище не затирает старую: ключ получает каталог версии
+(`.../runs/<задача>/v2/<файл>`), а в таблице clips появляются новые строки.
+Прежняя ссылка, уже открытая в чужой вкладке или отправленная кому-то, не
+начинает вдруг показывать другое видео. Локальная рабочая копия при этом одна —
+последняя: прожигать заново всё равно из неё.
+"""
+import csv
+import os
+import shutil
+import subprocess
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+
+import cutter
+import encoder
+import subtitles as subs
+import vertical
+from api.helpers import _ass_canvas, _drop_lines, _measure_title_box, _put_event, _put_style
+from config import FFMPEG, OUTPUT_DIR
+from settings import settings
+
+
+class RerenderError(Exception):
+    """Отказ с кодом ответа: API превращает его в HTTP, пакет — в строку итога."""
+
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def _service():
+    return bool(settings.database_url)
+
+
+def relative_clip_path(url):
+    """Путь файла относительно output из ссылки, которую прислал интерфейс.
+
+    Ссылок три вида, и все нужно понимать:
+
+        /files/<папка>/<файл>                             — локальный инструмент;
+        https://<хранилище>/<бакет>/users/<id>/runs/<задача>/<файл>?X-Amz-...
+                                                          — сервис с хранилищем;
+        .../runs/<задача>/v2/<файл>?X-Amz-...             — то же после перерисовки.
+
+    В последних двух случаях папкой служит идентификатор задачи: локальная
+    рабочая копия прогона лежит в output/<задача>/ (см. jobs/runner.py), и
+    версия в ней одна, поэтому каталог версии из пути выбрасывается.
+    """
+    from urllib.parse import unquote, urlparse
+    path = unquote(urlparse(url).path if "://" in url else url.split("?")[0])
+    if "/runs/" in path:
+        parts = path.split("/runs/", 1)[1].split("/")
+        return f"{parts[0]}/{parts[-1]}" if len(parts) > 1 else parts[0]
+    if path.startswith("/files/"):
+        return path[len("/files/"):]
+    if "files/" in path:
+        return path.split("files/", 1)[1]
+    return path.lstrip("/")
+
+
+def _inside_output(path):
+    root = os.path.abspath(OUTPUT_DIR)
+    # Сравнение с разделителем, а не по префиксу строки: иначе соседняя папка
+    # `output-что-нибудь` прошла бы проверку как «внутри output».
+    return os.path.abspath(path).startswith(root + os.sep)
+
+
+def locate(item, user):
+    """Проверить запрос и найти файл клипа. Дёшево: без ffmpeg и без хранилища.
+
+    API зовёт это до постановки в очередь, чтобы пустое название и чужой клип
+    получили отказ сразу, а не через опрос. Воркер зовёт ещё раз: между
+    постановкой и выполнением прогон могли удалить, и проверка владельца на
+    стороне того, кто пишет файлы, — не лишняя.
+    """
+    if not str(item.get("new_title") or "").strip():
+        raise RerenderError(400, "Название не может быть пустым")
+
+    rel_sub = relative_clip_path(item.get("clip_url") or "")
+    # Чужой клип перерисовывать нельзя: без этой проверки любой вошедший
+    # человек, зная адрес, прожигал бы свой заголовок в чужое видео.
+    if _service():
+        from jobs.service import owns_folder
+        if not owns_folder(rel_sub.split("/", 1)[0], user):
+            raise RerenderError(404, "Файл клипа не найден")
+
+    target_file = os.path.normpath(os.path.join(OUTPUT_DIR, *rel_sub.split("/")))
+    if not _inside_output(target_file) or not os.path.isfile(target_file):
+        raise RerenderError(404, f"Файл клипа не найден: {os.path.basename(target_file)}")
+    return target_file
+
+
+def burn(item, user):
+    """Перерисовать заголовок одного клипа. Возвращает итог для интерфейса."""
+    target_file = locate(item, user)
+    new_title = item["new_title"].strip()
+
+    folder = os.path.dirname(target_file)
+    base_name = os.path.splitext(os.path.basename(target_file))[0]
+    clean_base = base_name[:-9] if base_name.endswith("_vertical") else base_name
+
+    ass_path = os.path.join(folder, f"{clean_base}.ass")
+    if not os.path.exists(ass_path) and item.get("subtitle_url"):
+        sub_rel = relative_clip_path(item["subtitle_url"])
+        cand_ass = os.path.normpath(os.path.join(OUTPUT_DIR, *sub_rel.split("/")))
+        if _inside_output(cand_ass) and os.path.exists(cand_ass):
+            ass_path = cand_ass
+
+    # --- заголовок в .ass ------------------------------------------------
+    # Стиль и событие собирает subtitles.py и только он. Раньше эндпоинт имел
+    # свою копию этого кода, и копии разошлись: здесь не было множителя холста,
+    # а поля стояли числом, поэтому на не-1080x1920 кадре размер отличался.
+    style_key = item.get("subtitle_style") or subs.DEFAULT_STYLE_ID
+    # Пусто — значит «как в профиле». Дальше по коду это единственный источник
+    # оформления: и для строки стиля, и для длительности события, и для
+    # заголовка, который верстается под геометрию кадра.
+    override = item.get("title_style") or None
+    color_values = encoder.normalize_color_grade(
+        item["color_grade"].model_dump() if hasattr(item.get("color_grade"), "model_dump")
+        else item.get("color_grade"))
+    color_filter = encoder.color_grade_filter(color_values)
+    _font_path, family = subs.resolve_font(
+        subs.STYLES.get(style_key, subs.STYLES[subs.DEFAULT_STYLE_ID]))
+
+    try:
+        target_geom = vertical.probe_geometry(target_file)
+        clip_duration = target_geom.duration if target_geom.duration > 0 else 10 * 60 * 60
+    except Exception as e:
+        print(f"Could not probe title duration for {os.path.basename(target_file)} ({e})")
+        clip_duration = 10 * 60 * 60
+
+    ass_canvas = (subs.CANVAS_W, subs.CANVAS_H)
+    if os.path.exists(ass_path):
+        try:
+            with open(ass_path, "r", encoding="utf-8-sig") as f:
+                content = f.read()
+
+            # Масштаб берётся из самого файла: сетка, под которую его сверстали,
+            # записана в PlayRes. Догадываться о ней нельзя — на клипе с другой
+            # геометрией заголовок вышел бы не того размера.
+            ass_canvas = _ass_canvas(content)
+            k = ass_canvas[0] / subs.CANVAS_W
+
+            # Подложка рисуется фигурой под измеренным текстом, поэтому сначала
+            # меряем заголовок на сетке этого же файла.
+            values = subs.normalize_title_style(override, style_key)
+            plate_box = (_measure_title_box(folder, style_key, override, new_title, ass_canvas)
+                         if values["plate"] else None)
+
+            # Стиль переписывается целиком, а не дописывается при отсутствии:
+            # иначе клип, нарезанный прошлой версией, навсегда остался бы со
+            # старым оформлением, и правка стиля в коде до него не доехала бы.
+            content = _put_style(content, "TitleOverlay",
+                                 subs.title_style_line(style_key, family, k, override=override,
+                                                       plate_drawn=plate_box is not None))
+            content = _put_event(content, "TitleOverlay",
+                                 subs.title_event_line(new_title, override=override,
+                                                       clip_duration=clip_duration))
+            if plate_box:
+                content = _put_style(content, "TitlePlate",
+                                     subs.plate_style_line(values, family))
+                content = _put_event(content, "TitlePlate",
+                                     subs.plate_event_line(plate_box, override, k,
+                                                           style_key=style_key,
+                                                           clip_duration=clip_duration))
+            else:
+                content = _drop_lines(content, "TitlePlate")
+
+            with open(ass_path, "w", encoding="utf-8-sig") as f:
+                f.write(content)
+        except Exception as e:
+            print(f"Error updating ASS subtitles: {e}")
+    else:
+        try:
+            subs.write_ass(segments=[], clip_start=0, clip_end=clip_duration,
+                           ass_path=ass_path, style_id=style_key,
+                           title_text=new_title, title_style=override)
+        except Exception as e:
+            print(f"Error writing new ASS: {e}")
+
+    targets = [target_file]
+    if item.get("vertical_url"):
+        v_rel = relative_clip_path(item["vertical_url"])
+        v_file = os.path.normpath(os.path.join(OUTPUT_DIR, *v_rel.split("/")))
+        # Вертикаль обязана лежать в той же папке прогона, что и горизонталь:
+        # владелец проверен по папке горизонтали, и чужая вертикаль в запросе
+        # иначе прошла бы мимо этой проверки.
+        if (_inside_output(v_file) and os.path.dirname(v_file) == folder
+                and os.path.isfile(v_file)):
+            targets.append(v_file)
+
+    def _burn_single_target(idx_tf):
+        idx, tf = idx_tf
+        clean_master = os.path.splitext(tf)[0] + ".clean.mp4"
+        if not os.path.isfile(clean_master):
+            alt_clean = tf.replace(".mp4", ".clean.mp4")
+            if os.path.isfile(alt_clean):
+                clean_master = alt_clean
+        is_clean = os.path.isfile(clean_master)
+
+        # Совпадает ли кадр с сеткой, под которую сверстан .ass.
+        try:
+            geom = vertical.probe_geometry(tf)
+            frame = (geom.src_w, geom.src_h)
+            target_duration = geom.duration if geom.duration > 0 else clip_duration
+        except Exception as e:
+            print(f"Could not probe {os.path.basename(tf)} ({e}); assuming the .ass canvas")
+            frame = ass_canvas
+            target_duration = clip_duration
+        same_grid = abs(frame[0] / frame[1] - ass_canvas[0] / ass_canvas[1]) < 0.01
+
+        target_scratch = []
+        if is_clean and same_grid:
+            # Чистый мастер без прожига: субтитры и заголовок ложатся одним
+            # проходом из нетронутого исходника.
+            src_video = clean_master
+            burn_ass = ass_path
+        else:
+            # Либо мастера нет, либо кадр другой формы. В обоих случаях речь уже
+            # вожжена в сам файл на этапе нарезки, поэтому добавляется ТОЛЬКО
+            # заголовок — иначе субтитры задвоятся. Копия до заголовка держится
+            # рядом, чтобы повторная правка не накладывала текст поверх текста.
+            orig_backup = tf + ".orig.mp4"
+            if not os.path.exists(orig_backup):
+                try:
+                    shutil.copy2(tf, orig_backup)
+                except Exception as e:
+                    print(f"Could not create backup of {tf}: {e}")
+                    orig_backup = tf
+            src_video = orig_backup if os.path.exists(orig_backup) else tf
+
+            burn_ass = os.path.join(folder, f"_title_{idx}_{uuid.uuid4().hex[:4]}_{os.path.basename(tf)}.ass")
+            try:
+                # Подложка меряется по этому же кадру: на другой геометрии
+                # заголовок ломается по-другому, и коробка была бы не та.
+                values = subs.normalize_title_style(override, style_key)
+                box = (_measure_title_box(folder, style_key, override, new_title, frame)
+                       if values["plate"] else None)
+                subs.write_ass(segments=[], clip_start=0, clip_end=target_duration,
+                               ass_path=burn_ass, style_id=style_key,
+                               canvas=frame, title_text=new_title, title_style=override,
+                               plate_box=box)
+                target_scratch.append(burn_ass)
+            except Exception as e:
+                print(f"Error writing title-only ASS: {e}")
+                burn_ass = ass_path
+
+        # Шрифт кладётся рядом с .ass и подключается через fontsdir — без этого
+        # libass берёт что найдёт (на Windows не находит ничего), и заголовок
+        # выходит не тем начертанием, которым нарезан клип.
+        tag_name = f"title_{idx}_{uuid.uuid4().hex[:4]}"
+        try:
+            filter_expr, staged = cutter.prepare_subtitle_burn(
+                burn_ass, folder, style_key, tag=tag_name)
+        except OSError as e:
+            print(f"Could not stage subtitles for burning ({e}); using the raw path")
+            escaped = burn_ass.replace("\\", "/").replace(":", "\\:")
+            filter_expr = f"subtitles='{escaped}'"
+            staged = []
+
+        filter_chain = ",".join(part for part in (color_filter, filter_expr) if part)
+
+        temp_out = os.path.join(folder, f"_tmp_burn_{uuid.uuid4().hex[:6]}_{os.path.basename(tf)}")
+        cmd = [
+            FFMPEG, "-y",
+            "-i", src_video,
+            "-vf", filter_chain,
+            *encoder.title_burn_args(),
+            "-c:a", "copy",
+            "-movflags", "+faststart",
+            temp_out
+        ]
+        try:
+            # cwd=folder: filter_expr ссылается на файлы короткими именами рядом
+            # с ними, иначе двоеточие диска в пути ломает разбор фильтра.
+            subprocess.run(cmd, cwd=folder, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, check=True)
+            os.replace(temp_out, tf)
+            print(f"Re-burned title into {os.path.basename(tf)} "
+                  f"(from {'clean master' if src_video == clean_master else 'orig backup'}, "
+                  f"frame {frame[0]}x{frame[1]})")
+        except Exception as e:
+            if os.path.exists(temp_out):
+                try:
+                    os.remove(temp_out)
+                except OSError:
+                    pass
+            print(f"FFmpeg burn failed for {tf}: {e}")
+            raise RerenderError(500, f"Ошибка перерендера видео: {e}") from e
+        finally:
+            for path in staged + target_scratch:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+
+    indexed_targets = list(enumerate(targets))
+    if len(indexed_targets) > 1:
+        with ThreadPoolExecutor(max_workers=len(indexed_targets)) as pool:
+            list(pool.map(_burn_single_target, indexed_targets))
+    elif indexed_targets:
+        _burn_single_target(indexed_targets[0])
+
+    norm_title_style = subs.normalize_title_style(override, style_key)
+    _update_csv(folder, os.path.basename(target_file), new_title,
+                title_style=norm_title_style, color_values=color_values)
+
+    result = {
+        "ok": True,
+        "title": new_title,
+        "title_style": norm_title_style,
+        "color_grade": color_values,
+    }
+    files = None
+    import blobs
+    if _service() and blobs.enabled() and user is not None:
+        # Новая версия — новые ключи и новые строки clips; ссылки в ответе —
+        # свежие подписи на них. К подписанной ссылке нельзя дописать ?t=:
+        # подпись перестанет сходиться.
+        from jobs import uploads
+        paths = {"horizontal": target_file,
+                 "vertical": targets[1] if len(targets) > 1 else None,
+                 "subtitle": ass_path if os.path.isfile(ass_path) else None}
+        job_id = os.path.basename(folder)
+        files, urls = uploads.store_version(job_id, paths, new_title)
+        result.update({"url": urls.get("horizontal"), "vertical_url": urls.get("vertical"),
+                       "subtitle_url": urls.get("subtitle"), "files": files})
+    else:
+        ts = int(time.time())
+        result["url"] = f"{item['clip_url'].split('?')[0]}?t={ts}"
+        result["vertical_url"] = (f"{item['vertical_url'].split('?')[0]}?t={ts}"
+                                  if item.get("vertical_url") else None)
+
+    # Название клипа хранится ещё и в списке прогона: в базе (режим сервиса)
+    # или в памяти процесса (локальный инструмент). Имя папки результата — это
+    # идентификатор задачи, поэтому искать прогон не нужно.
+    from jobs import store
+    store.rename_clip(os.path.basename(folder), os.path.basename(target_file),
+                      new_title, user, files=files)
+    return result
+
+
+def _update_csv(folder, target_base, new_title, title_style=None, color_values=None):
+    csv_path = os.path.join(folder, "clips.csv")
+    if not os.path.isfile(csv_path):
+        return
+    import json
+    try:
+        with open(csv_path, "r", encoding="utf-8-sig", newline="") as f:
+            reader = csv.DictReader(f)
+            rows = list(reader)
+            fields = reader.fieldnames
+        if fields and "title" in fields:
+            fields = list(fields)
+            for extra in ("title_style", "color_grade"):
+                if extra not in fields:
+                    fields.append(extra)
+            for r in rows:
+                if r.get("clip") == target_base or (r.get("vertical_file") and r.get("vertical_file") == target_base):
+                    r["title"] = new_title
+                    if title_style is not None:
+                        r["title_style"] = json.dumps(title_style, ensure_ascii=False)
+                    if color_values is not None:
+                        r["color_grade"] = json.dumps(color_values, ensure_ascii=False)
+            with open(csv_path, "w", encoding="utf-8-sig", newline="") as f:
+                writer = csv.DictWriter(f, fieldnames=fields)
+                writer.writeheader()
+                writer.writerows(rows)
+    except Exception as e:
+        print(f"Warning: could not update clips.csv: {e}")
+
+
+def attempt(item, user):
+    """Один клип пакета: отказ — строка итога, а не падение всего пакета."""
+    try:
+        return burn(item, user)
+    except RerenderError as exc:
+        error, status = exc.message, exc.status
+    except Exception as exc:  # noqa: BLE001 — один клип не должен ронять остальные
+        error, status = str(exc), 500
+    return {"ok": False, "status": status, "error": error,
+            "clip_url": item.get("clip_url"), "title": item.get("new_title")}
+
+
+def run_batch(items, user_id):
+    """Задача очереди `render`: вся пачка одной задачей.
+
+    Одна задача на пакет, а не по задаче на клип: кнопка «вшить все» иначе
+    ставила бы в очередь двадцать задач разом и отодвигала всех остальных.
+    """
+    # Маршрутам и хранилищу от человека нужен только идентификатор, поэтому
+    # строку пользователя из базы ради этого не читаем.
+    user = SimpleNamespace(id=uuid.UUID(str(user_id)))
+    return {"results": [attempt(item, user) for item in items]}

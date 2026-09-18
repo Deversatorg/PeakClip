@@ -1,0 +1,172 @@
+/* Экран истории для гостя (HistoryGuest.jsx).
+
+   Своих цветов и размеров здесь нет: всё из токенов index.css. Карточка
+   картинки — тот же `gcard sketchy`, что и остальные карточки сайта, чтобы
+   экран не выглядел вставкой из другого продукта. */
+
+.hguest {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--s7);
+  align-items: center;
+  padding: var(--s7) 0 var(--s8);
+}
+
+.hguest__copy { display: grid; gap: var(--s4); justify-items: start; max-width: 540px }
+
+.hguest__title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(1.6rem, 4.2vw, 2.4rem);
+  font-weight: 800;
+  letter-spacing: -.02em;
+  line-height: 1.1;
+}
+
+.hguest__lede { margin: 0; color: var(--text-muted); line-height: 1.6; font-size: 1.02rem }
+
+.hguest__list { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--s3) }
+
+/* Галочка нарисована рамкой, а не эмодзи: эмодзи на Windows приезжает другим
+   шрифтом и рядом с Manrope выглядит наклейкой. */
+.hguest__list li {
+  position: relative;
+  padding-left: 30px;
+  color: var(--text);
+  line-height: 1.5;
+}
+.hguest__list li::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: .35em;
+  width: 9px;
+  height: 5px;
+  border-left: 2px solid var(--accent);
+  border-bottom: 2px solid var(--accent);
+  transform: rotate(-45deg);
+}
+
+.hguest__cta { display: flex; flex-wrap: wrap; gap: var(--s3); margin-top: var(--s2) }
+
+.hguest__note { margin: 0; color: var(--text-dim); font-size: .88rem }
+
+/* --- лента истории ------------------------------------------------------- */
+
+.hguest__art {
+  padding: var(--s4);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+/* Шапка панели: точка и полоска вместо надписи. Надпись пришлось бы
+   переводить, а смысл — «это окно списка» — читается и так. */
+.hguest__panel {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  padding: 0 var(--s2) var(--s3);
+  border-bottom: 1px solid var(--border);
+}
+.hguest__dot { width: 8px; height: 8px; background: var(--accent); border-radius: 50% }
+.hguest__panel-line { height: 8px; width: 120px; background: var(--surface-raised); border-radius: 2px }
+
+/* Окно ленты. Высота фиксирована, чтобы карточка не прыгала, а края
+   растворяются маской: обрезанная пополам строка внизу выглядела бы ошибкой
+   вёрстки, а растворённая — продолжением списка. */
+.hguest__feed {
+  height: 264px;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(180deg, transparent, #000 12%, #000 88%, transparent);
+  mask-image: linear-gradient(180deg, transparent, #000 12%, #000 88%, transparent);
+}
+
+/* Единственное движение на экране: лента едет вверх, как список, который
+   копится сам. transform, а не top: перемещение слоя не заставляет браузер
+   пересчитывать раскладку на каждом кадре.
+
+   Ровно 50% — это длина одного экземпляра списка (он продублирован в
+   разметке), поэтому конец цикла совпадает с началом и шва не видно. */
+.hguest__track {
+  display: grid;
+  gap: var(--s3);
+  padding-top: var(--s3);
+  animation: hguest-feed 24s linear infinite;
+}
+
+@keyframes hguest-feed {
+  from { transform: translateY(0) }
+  to { transform: translateY(-50%) }
+}
+
+.hguest__row {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: var(--s4);
+  align-items: center;
+  padding: var(--s3);
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+
+/* Кадр клипа: прямоугольник 16:9 с треугольником «плей» и длительностью в
+   углу — так выглядит строка истории на настоящей вкладке. */
+.hguest__thumb {
+  position: relative;
+  display: block;
+  aspect-ratio: 16 / 9;
+  background: linear-gradient(135deg, var(--ink-600), var(--ink-500));
+  border: 1px solid var(--border);
+}
+.hguest__thumb::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 0;
+  height: 0;
+  border-left: 13px solid var(--accent);
+  border-top: 8px solid transparent;
+  border-bottom: 8px solid transparent;
+}
+.hguest__time {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  padding: 1px 5px;
+  font-family: var(--font-mono);
+  font-size: .68rem;
+  font-weight: 500;
+  color: var(--text);
+  background: rgba(8, 8, 10, .78);
+  border-radius: 2px;
+}
+
+.hguest__lines { display: grid; gap: 10px }
+.hguest__lines b, .hguest__lines i {
+  display: block;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--surface-raised);
+}
+.hguest__lines i { background: rgba(244, 241, 234, .1) }
+
+@media (max-width: 900px) {
+  .hguest { grid-template-columns: 1fr; gap: var(--s6); padding-top: var(--s6) }
+  /* Картинка уезжает под текст: на узком экране сначала ответ, потом
+     украшение. */
+  .hguest__art { order: 2 }
+  .hguest__copy { order: 1 }
+  .hguest__feed { height: 200px }
+}
+
+@media (max-width: 480px) {
+  .hguest__cta .btn { width: 100% }
+  .hguest__row { grid-template-columns: 84px minmax(0, 1fr); gap: var(--s3) }
+}
+
+/* Движение выключено — лента просто стоит: экран обязан читаться целиком и
+   без анимации, а не терять смысл вместе с ней. */
+@media (prefers-reduced-motion: reduce) {
+  .hguest__track { animation: none }
+}

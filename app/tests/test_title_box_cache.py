@@ -4,6 +4,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import local_mode; local_mode.enable()
 import app
 import subtitles as subs
 

@@ -11,12 +11,13 @@ import sys
 import threading
 import uuid
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
 import progress
 # Общее состояние читается через модуль, а не по именам: тест подменяет его
 # целиком (см. api/state.py), и обработчик обязан увидеть подмену при вызове.
 from api import state as shared
+from api.deps import require_admin
 from api.helpers import _LogCapture
 from api.schemas import (
     YOUTUBE_URL_RE, GradedTrainingRating, ManualMomentRequest,
@@ -34,7 +35,11 @@ from model_comparison import prepare_model_comparison, resume_model_comparison_p
 from training import prepare_training_vod
 from utils import extract_vod_id
 
-router = APIRouter()
+# Второй замок к флагу PEAKCLIP_LAB, а не вместо него: флаг решает, есть ли эти
+# маршруты в сборке, роль — кому они доступны. Забытый в проде флаг не должен
+# сразу означать открытую наружу лабораторию. Там, где аккаунтов нет вовсе
+# (локальный инструмент без базы), проверка пропускает — проверять некого.
+router = APIRouter(dependencies=[Depends(require_admin)])
 
 
 def _training_public_vod(result):

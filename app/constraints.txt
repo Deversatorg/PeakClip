@@ -57,6 +57,23 @@ pydantic-settings==2.14.0
 # правилу файла: версия называется здесь, один раз, а не приезжает какая придёт.
 Mako==1.4.1
 
+# --- аккаунты (requirements-auth.txt) ---
+argon2-cffi==25.1.0
+argon2-cffi-bindings==26.1.0
+redis==8.1.0
+email-validator==2.3.0
+
+# --- очередь (requirements-queue.txt) ---
+rq==2.12.0
+# croniter тянет за собой rq (расписания). Закреплён явно по правилу файла.
+croniter==6.2.4
+
+# --- хранилище (requirements-storage.txt) ---
+boto3==1.43.95
+botocore==1.43.95
+s3transfer==0.19.2
+jmespath==1.1.0
+
 # --- tests (requirements-dev.txt) ---
 pytest==9.1.1
 httpx==0.28.1

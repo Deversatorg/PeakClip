@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useI18n } from '../../useI18n';
-import { useAccountMock } from '../../useAccountMock';
+import { useAccount } from '../../useAccount';
 import { isValid, validate } from './validation';
 import { errorText } from './messages';
 import LoginPane from './LoginPane';
@@ -41,7 +41,7 @@ function focusablesIn(root) {
 
 export default function AuthModal({ mode, onModeChange, onClose }) {
   const { t } = useI18n();
-  const { pending, error, signIn, signUp, clearError } = useAccountMock();
+  const { pending, error, signIn, signUp, clearError } = useAccount();
 
   const [values, setValues] = useState(EMPTY_VALUES);
   const [touched, setTouched] = useState({ login: {}, signup: {} });

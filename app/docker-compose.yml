@@ -20,6 +20,11 @@ x-peakclip-volumes: &peakclip-volumes
   # живая перезагрузка не увидит правок в них.
   - ./api:/app/api
   - ./models:/app/models
+  - ./auth:/app/auth
+  - ./jobs:/app/jobs
+  - ./blobs:/app/blobs
+  - ./cli.py:/app/cli.py
+  - ./worker.py:/app/worker.py
   - ./db.py:/app/db.py
   # Миграции и их настройка: команда `alembic upgrade head` выполняется в
   # контейнере, а файлы при этом остаются на хосте — иначе новая ревизия,
@@ -75,6 +80,11 @@ x-peakclip-develop: &peakclip-develop
 
 services:
   peakclip:
+    # Один образ на приложение, воркер, уборщика и накат схемы: собирает его
+    # только эта служба, остальные берут готовый по имени. Раньше у каждой был
+    # свой build — compose собирал их параллельно, каждая сборка заново качала
+    # библиотеки CUDA, вместе они съели диск и уронили BuildKit через 38 минут.
+    image: peakclip-app:dev
     build:
       context: .
       # Интерфейс собирается в образе из ../frontend (стадия frontend в Dockerfile).
@@ -105,6 +115,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     environment:
       - PYTHONUNBUFFERED=1
       # Инструменты разработки: обучение, слепые сравнения, лор.
@@ -114,6 +126,28 @@ services:
       # Продуктовая база. Пароль здесь — для машины разработчика; в проде он
       # приходит из .env, которого нет в репозитории (этап 6).
       - PEAKCLIP_DATABASE_URL=postgresql+psycopg://peakclip:peakclip@postgres:5432/peakclip
+      # Счётчики попыток входа. Без него они считаются в памяти процесса —
+      # достаточно для одного процесса, но не для нескольких (см.
+      # app/auth/ratelimit.py). С этапа 3 здесь же будет очередь задач.
+      - PEAKCLIP_REDIS_URL=redis://redis:6379/0
+      # Откуда браузеру разрешено обращаться к API. Звёздочка вместе с
+      # аккаунтами запрещена (приложение откажется стартовать): она
+      # разрешает запросы с любого сайта. 3000 — для `npm run dev`,
+      # который ходит сюда через свой прокси и шлёт свой Origin.
+      - PEAKCLIP_CORS_ORIGINS=http://localhost:8420,http://localhost:3000
+      # Хранилище результатов. В разработке — MinIO из этого же файла; в проде
+      # сюда встают адрес и ключи R2. Сервер ходит по внутреннему адресу, а
+      # ссылки для браузера подписываются публичным: подпись включает имя
+      # хоста, и ссылка на minio:9000 в браузере бы не открылась.
+      - PEAKCLIP_STORAGE_BUCKET=peakclip
+      - PEAKCLIP_STORAGE_ENDPOINT=http://minio:9000
+      - PEAKCLIP_STORAGE_PUBLIC_ENDPOINT=http://localhost:9000
+      - PEAKCLIP_STORAGE_ACCESS_KEY=peakclip
+      - PEAKCLIP_STORAGE_SECRET_KEY=peakclip-dev-secret
+      # Способ отправки писем задаётся явно, умолчания нет: `log` печатает
+      # письмо в журнал вместе со ссылкой сброса пароля, и выбрать это
+      # можно только осознанно. Для рабочего сервиса — resend.
+      - PEAKCLIP_MAIL_BACKEND=log
       - WATCHFILES_FORCE_POLLING=true
       - WATCHFILES_POLL_DELAY_MS=1000
       - OLLAMA_HOST=http://ollama:11434
@@ -187,6 +221,133 @@ services:
       timeout: 5s
       retries: 10
 
+  # Хранилище для разработки: тот же протокол S3, что у R2 в проде. Порт
+  # 9000 опубликован на петлевой адрес — по нему браузер открывает
+  # подписанные ссылки на клипы; 9001 — консоль, посмотреть на бакет глазами.
+  minio:
+    # С Docker Hub образ больше не раздаётся (pull access denied) — берём с
+    # quay.io, куда проект перенёс публикацию.
+    image: quay.io/minio/minio:latest
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      - MINIO_ROOT_USER=peakclip
+      - MINIO_ROOT_PASSWORD=peakclip-dev-secret
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Воркер: берёт прогоны из очереди и режет клипы. Видеокарта нужна
+  # здесь, а не в веб-процессе: считает теперь он.
+  #
+  # Один воркер — один прогон за раз, по числу видеокарт. Второй
+  # добавится вместе со второй картой (этап 9).
+  worker:
+    # Образ службы peakclip, см. комментарий там.
+    image: peakclip-app:dev
+    pull_policy: never
+    deploy: *gpu
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes: *peakclip-volumes
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PEAKCLIP_DATABASE_URL=postgresql+psycopg://peakclip:peakclip@postgres:5432/peakclip
+      - PEAKCLIP_REDIS_URL=redis://redis:6379/0
+      - PEAKCLIP_MAIL_BACKEND=log
+      - PEAKCLIP_CORS_ORIGINS=http://localhost:8420
+      # Хранилище результатов. В разработке — MinIO из этого же файла; в проде
+      # сюда встают адрес и ключи R2. Сервер ходит по внутреннему адресу, а
+      # ссылки для браузера подписываются публичным: подпись включает имя
+      # хоста, и ссылка на minio:9000 в браузере бы не открылась.
+      - PEAKCLIP_STORAGE_BUCKET=peakclip
+      - PEAKCLIP_STORAGE_ENDPOINT=http://minio:9000
+      - PEAKCLIP_STORAGE_PUBLIC_ENDPOINT=http://localhost:9000
+      - PEAKCLIP_STORAGE_ACCESS_KEY=peakclip
+      - PEAKCLIP_STORAGE_SECRET_KEY=peakclip-dev-secret
+      - OLLAMA_HOST=http://ollama:11434
+      - OLLAMA_URL=http://ollama:11434
+      - OLLAMA_MODEL=qwen2.5:3b
+    command: ["python", "worker.py", "gpu"]
+
+  # Перерисовка заголовка — свой воркер: прожиг идёт секунды, а у общего
+  # воркера он ждал бы окончания часового прогона. Видеокарта та же — NVENC
+  # делит её с прогоном без труда. Окружение — как у воркера: ему нужны база
+  # (владелец клипа), очередь и хранилище (новая версия файлов).
+  render-worker:
+    image: peakclip-app:dev
+    pull_policy: never
+    deploy: *gpu
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes: *peakclip-volumes
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PEAKCLIP_DATABASE_URL=postgresql+psycopg://peakclip:peakclip@postgres:5432/peakclip
+      - PEAKCLIP_REDIS_URL=redis://redis:6379/0
+      - PEAKCLIP_MAIL_BACKEND=log
+      - PEAKCLIP_CORS_ORIGINS=http://localhost:8420
+      - PEAKCLIP_STORAGE_BUCKET=peakclip
+      - PEAKCLIP_STORAGE_ENDPOINT=http://minio:9000
+      - PEAKCLIP_STORAGE_PUBLIC_ENDPOINT=http://localhost:9000
+      - PEAKCLIP_STORAGE_ACCESS_KEY=peakclip
+      - PEAKCLIP_STORAGE_SECRET_KEY=peakclip-dev-secret
+    command: ["python", "worker.py", "render"]
+
+  # Уборка по сроку хранения: объекты в бакете, строки в базе, локальные папки.
+  # Раз в час, а не раз в сутки: срок меряется днями, и час опоздания ничего
+  # не стоит, зато сутки простоя уборки после сбоя стоили бы места на диске.
+  cleaner:
+    image: peakclip-app:dev
+    pull_policy: never
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    volumes: *peakclip-volumes
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PEAKCLIP_DATABASE_URL=postgresql+psycopg://peakclip:peakclip@postgres:5432/peakclip
+      - PEAKCLIP_MAIL_BACKEND=log
+      - PEAKCLIP_CORS_ORIGINS=http://localhost:8420
+      - PEAKCLIP_STORAGE_BUCKET=peakclip
+      - PEAKCLIP_STORAGE_ENDPOINT=http://minio:9000
+      - PEAKCLIP_STORAGE_ACCESS_KEY=peakclip
+      - PEAKCLIP_STORAGE_SECRET_KEY=peakclip-dev-secret
+    command: ["sh", "-c", "while true; do python cli.py cleanup-expired; sleep 3600; done"]
+  # Счётчики попыток входа, а с этапа 3 — очередь задач. Порт наружу не
+  # публикуется: снаружи в него ходить некому.
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      # Только петлевой адрес хоста — как и у postgres, и по той же
+      # причине: локальный запуск должен доставать очередь.
+      - "127.0.0.1:6379:6379"
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   # Накат схемы — отдельная разовая служба, а не команда старта приложения.
   # В старте она означала бы, что несколько процессов (а с этапа 3 ещё и
   # воркеры) накатывают схему одновременно.
@@ -195,10 +356,11 @@ services:
   #
   migrate:
     profiles: ["migrate"]
-    build:
-      context: .
-      additional_contexts:
-        frontend-src: ../frontend
+    # Образ службы peakclip: перед первым накатом нужен `docker compose build`.
+    # pull_policy: never — иначе compose пошёл бы искать peakclip-app:dev в
+    # Docker Hub и падал с непонятной ошибкой доступа вместо «образа нет».
+    image: peakclip-app:dev
+    pull_policy: never
     depends_on:
       postgres:
         condition: service_healthy
@@ -234,3 +396,4 @@ services:
 volumes:
   ollama_storage:
   postgres_data:
+  minio_data:

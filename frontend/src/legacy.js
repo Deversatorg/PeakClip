@@ -36,6 +36,11 @@ let pollFails = 0;       // подряд идущие неудачные опр�
 let lastLiveStage = null; // последний непровальный этап, для подсветки места сбоя
 let LAST_BURN = false;   // что просили в последнем запуске, для проверки результата
 let CURRENT_JOB = null;
+/* Журнал прогона приходит кусками. Раньше сервер слал его целиком в каждом
+   ответе, а опрос идёт раз в 1.2 с: к концу прогона это сотни килобайт на
+   каждый опрос. Теперь клиент говорит, сколько строк уже получил. */
+let LOG_LINES = [];
+let LOG_AT = 0;
 let CURRENT_RUN_ID = null;
 let LAST_VERTICAL = 'off'; // и какой формат — блок результатов сверяет с тем, что вышло
 let RENDERED_CLIPS = 0;   // сколько клипов уже показано: список перерисовывается
@@ -434,6 +439,14 @@ $('resOpts').querySelectorAll('input[type=radio]').forEach(radio => {
   });
 
 window.updateDynamicI18n = function() {
+  /* Смену языка объявляет весь сайт: Layout зовёт setLanguage на каждом
+     переходе между страницами. А форма запуска живёт только на главной, и
+     renderStudio читает её поля напрямую ($('top').value). Без этой проверки
+     переход на «Историю» или в профиль валил ВСЁ приложение: ошибка летела
+     из эффекта React, дерево размонтировалось, человек видел чёрный экран.
+     Полная перезагрузка при этом помогала — обработчик регистрирует этот же
+     файл, и до загрузки главной его просто нет. */
+  if (!document.getElementById('top')) return;
   renderStudio();
   updateResHint();
 };
@@ -1461,6 +1474,8 @@ async function startJob() {
   }
 
   startJobClock();
+  LOG_LINES = [];
+  LOG_AT = 0;
   poller = setInterval(() => pollJob(data.job_id), 1200);
 }
 
@@ -1902,6 +1917,9 @@ function handleMomentClick(e) {
 const _origUpdateDynamicI18n = window.updateDynamicI18n;
 window.updateDynamicI18n = function() {
   if (typeof _origUpdateDynamicI18n === 'function') _origUpdateDynamicI18n();
+  // Та же причина, что и выше: списка моментов и окна клипа нет на других
+  // страницах, а смену языка они получают вместе со всеми.
+  if (!document.getElementById('clipsList')) return;
   if (_lastMoments) renderMoments(_lastMoments);
   // Счётчик сцены собран из словаря («2 из 10»), а не из разметки: обход по
   // data-i18n до него не доходит.
@@ -2008,13 +2026,39 @@ function clipDomKey(c, fallback) {
   return 'k' + (h >>> 0).toString(36);
 }
 
+/* Ссылка на файл клипа, готовая для атрибута src или href.
+
+   Бывает двух видов. Путь /files/... — локальный инструмент: имена файлов с
+   кириллицей и пробелами, и кодировать их обязательно. Полная ссылка
+   https://... — подписанная ссылка хранилища: она уже закодирована, и
+   повторное кодирование превращает % в %25, после чего подпись не сходится и
+   хранилище отвечает 403. */
+function mediaUrl(url) {
+  if (!url) return '';
+  return /^https?:\/\//i.test(url) ? url : encodeURI(url);
+}
+
+/* Подпись без строки запроса: подписанная ссылка меняется при каждом ответе
+   сервера (в ней дата подписи), и сравнение целиком перерисовывало бы
+   карточку вместе с играющим плеером на каждом опросе. */
+function stablePart(url) {
+  return (url || '').split('?')[0];
+}
+
+/* Какой файл показывает плеер карточки: вертикаль, если она есть. Нужен,
+   чтобы попросить свежую ссылку именно на него. */
+function fileIdOf(c) {
+  const files = c.files || {};
+  return files.vertical || files.horizontal || '';
+}
+
 /* Всё, что карточка рисует из ответа сервера. Совпали подписи — значит
    пересобирать нечего, и узел можно оставить нетронутым вместе с плеером,
    набранным названием и раскрытыми блоками. */
 function clipSignature(c) {
-  return [c.url, c.vertical_url, c.vertical_mode, c.vertical_confidence,
-          c.vertical_template, c.vertical_reason,
-          c.subtitle_url, c.subtitle_style, c.subtitle_lines, c.duration_s,
+  return [stablePart(c.url), stablePart(c.vertical_url), c.vertical_mode,
+          c.vertical_confidence, c.vertical_template, c.vertical_reason,
+          stablePart(c.subtitle_url), c.subtitle_style, c.subtitle_lines, c.duration_s,
           c.event_time, c.boundary_source, c.chat_rank, c.ml_rank,
           JSON.stringify(c.title_style || null), JSON.stringify(c.color_grade || null),
           c.title || c.clip || ''].join('|');
@@ -2049,8 +2093,8 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
   const hero = opts.hero !== undefined ? opts.hero : i === 0;
   // Имена файлов несут кириллицу и пробелы — путь обязан быть закодирован
   // и для плеера, и для ссылки на скачивание.
-  const wide = encodeURI(c.url);
-  const vert = c.vertical_url ? encodeURI(c.vertical_url) : '';
+  const wide = mediaUrl(c.url);
+  const vert = mediaUrl(c.vertical_url);
   const native = isNativeVertical(c);
   const isVertical = !!vert || native;
   // #t=0.1 просит браузер отмотать на кадр вглубь, иначе он рисует чёрный
@@ -2115,7 +2159,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
   const files = [];
   if (vert) files.push(`<a href="${wide}" download>${native ? '9:16' : '16:9'}</a>`);
   if (c.subtitle_url) {
-    files.push(`<a href="${encodeURI(c.subtitle_url)}" download>` +
+    files.push(`<a href="${mediaUrl(c.subtitle_url)}" download>` +
                `${t(tr, 'js_dl_subs', 'Субтитры')}</a>`);
   }
 
@@ -2178,8 +2222,9 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
       <div class="clip__body">
         <div class="clip__preview-box clip__preview-box--${isVertical ? 'v' : 'h'}" data-clip-id="${esc(domKey)}">
           <video class="clip__player clip__player--${isVertical ? 'v' : 'h'}"
-                 controls playsinline preload="${preload}" src="${main}"
-                 data-baked-grade="${bakedGrade}"></video>
+                 data-file-id="${esc(fileIdOf(c))}"
+                 data-baked-grade="${bakedGrade}"
+                 controls playsinline preload="${preload}" src="${main}"></video>
           <div class="clip__title-overlay" data-style="${esc(c.subtitle_style || 'tiktok_classic')}" aria-hidden="true">
             <span class="clip__title-overlay-text">${esc(titleDisplay)}</span>
           </div>
@@ -2197,7 +2242,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
                      data-clip-id="${esc(domKey)}"
                      data-url="${wide}"
                      data-vurl="${vert}"
-                     data-sub="${c.subtitle_url ? encodeURI(c.subtitle_url) : ''}"
+                     data-sub="${mediaUrl(c.subtitle_url)}"
                      data-style="${esc(c.subtitle_style || '')}"
                      aria-label="${t(tr, 'js_edit_title', 'Редактировать название')}">
               <button type="button" class="btn btn--rerender"
@@ -2235,8 +2280,8 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
    первый кадр показывается всем одинаково, видео играет на сцене. */
 function clipTile(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
   const hero = opts.hero !== undefined ? opts.hero : i === 0;
-  const wide = encodeURI(c.url);
-  const vert = c.vertical_url ? encodeURI(c.vertical_url) : '';
+  const wide = mediaUrl(c.url);
+  const vert = mediaUrl(c.vertical_url);
   const native = isNativeVertical(c);
   const isVertical = !!vert || native;
   const main = (vert || wide) + '#t=0.1';
@@ -2268,6 +2313,7 @@ function clipTile(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
       aria-label="${esc(openLabel)}">
       <span class="cliptile__frame cliptile__frame--${isVertical ? 'v' : 'h'}">
         <video class="cliptile__still" preload="none" muted playsinline
+               data-file-id="${esc(fileIdOf(c))}"
                tabindex="-1" src="${main}"></video>
       </span>
       <span class="cliptile__rank${hero ? ' cliptile__rank--top' : ''}" aria-hidden="true">${i + 1}</span>
@@ -3416,6 +3462,7 @@ function applyBurnResult(card, data, newTitle, tr) {
   if (field) {
     field.dataset.url = data.url;
     if (data.vertical_url) field.dataset.vurl = data.vertical_url;
+    if (data.subtitle_url) field.dataset.sub = data.subtitle_url;
     if (field.value.trim() !== newTitle) field.value = newTitle;
   }
   card.dataset.touched = '1';
@@ -3428,6 +3475,10 @@ function applyBurnResult(card, data, newTitle, tr) {
   if (player) {
     const curTime = player.currentTime || 0;
     const isPaused = player.paused;
+    // Новая версия — новые строки файлов в сервисе. Через 15 минут ссылка
+    // протухнет, и обновлять её надо уже на новую версию, а не на прежнюю.
+    const files = data.files || {};
+    if (files.vertical || files.horizontal) player.dataset.fileId = files.vertical || files.horizontal;
     player.src = (data.vertical_url || data.url) + '#t=' + Math.max(0.1, curTime);
     if (data.color_grade) player.dataset.bakedGrade = JSON.stringify(data.color_grade);
     player.load();
@@ -3451,6 +3502,37 @@ function applyBurnResult(card, data, newTitle, tr) {
   if (status && !card.querySelector('.btn--rerender:disabled')) {
     status.textContent = t(tr, 'js_burned_twin', '✓ Обновлено: заголовок вшит во второй карточке');
     status.className = 'clip__title-status is-success';
+  }
+}
+
+/* Дождаться перерисовки, поставленной в очередь (этап 4).
+
+   Опрос раз в секунду: прожиг идёт секунды, и чаще спрашивать незачем. Сеть
+   может моргнуть на одном опросе — это не повод объявлять прожиг проваленным,
+   поэтому несколько сбоев подряд прощаются. Ошибка клипа приходит строкой
+   итога с кодом, и burnErrorText переводит её так же, как прямой ответ. */
+async function waitForRender(renderId) {
+  const failure = (message, status) => Object.assign(new Error(message), { status });
+  let misses = 0;
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    let res;
+    try {
+      res = await fetch('/api/renders/' + encodeURIComponent(renderId));
+    } catch (err) {
+      if (++misses >= 5) throw err;
+      continue;
+    }
+    misses = 0;
+    const state = await res.json().catch(() => ({}));
+    if (!res.ok) throw failure(state.detail ? String(state.detail) : `HTTP ${res.status}`, res.status);
+    if (state.status === 'done') {
+      const item = (state.results || [])[0];
+      if (!item) throw failure('render_empty', 500);
+      if (!item.ok) throw failure(item.error || 'render_failed', item.status || 500);
+      return item;
+    }
+    if (state.status === 'error') throw failure(state.error || 'render_failed', 500);
   }
 }
 
@@ -3498,12 +3580,15 @@ async function burnSingleCard(card, tr) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    const data = await res.json();
+    let data = await res.json();
     if (!res.ok) {
       const failure = new Error(data.detail ? String(data.detail) : `HTTP ${res.status}`);
       failure.status = res.status;
       throw failure;
     }
+    // Сервис прожигает в очереди и сразу отвечает 202 с номером задачи;
+    // локальный инструмент — на месте и отвечает итогом.
+    if (res.status === 202 && data.render_id) data = await waitForRender(data.render_id);
 
     [card].concat(twinCards(card)).forEach(target => applyBurnResult(target, data, newTitle, tr));
     stopTicker();
@@ -3775,7 +3860,9 @@ async function cancelCurrentJob() {
     btn.textContent = translations[localStorage.getItem('ui_lang') || 'ru']['status_cancelling'] || 'Останавливаю...';
   }
   try {
-    await fetch('/api/jobs/cancel', { method: 'POST' });
+    // Отмена адресная: раньше запрос гасил единственную задачу сервера, и
+    // любой вошедший человек мог оборвать чужой прогон.
+    await fetch('/api/jobs/' + encodeURIComponent(CURRENT_JOB) + '/cancel', { method: 'POST' });
   } catch (e) {
     console.error('Cancel request failed', e);
   }
@@ -3784,7 +3871,7 @@ async function cancelCurrentJob() {
 async function pollJob(jobId) {
   let data;
   try {
-    const res = await fetch(`/api/jobs/${jobId}`);
+    const res = await fetch(`/api/jobs/${jobId}?log_from=${LOG_AT}`);
     if (res.status === 404) {
       // Сервер жив, но этой задачи не помнит: его перезапустили посреди работы.
       if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
@@ -3856,7 +3943,11 @@ async function pollJob(jobId) {
   setSignal(p.signal);
   renderMoments(p.moments);
 
-  $('log').textContent = data.log || '';
+  if (Array.isArray(data.log_lines) && data.log_lines.length) {
+    LOG_LINES = LOG_LINES.concat(data.log_lines);
+  }
+  if (typeof data.log_total === 'number') LOG_AT = data.log_total;
+  $('log').textContent = LOG_LINES.join('\n');
   $('log').scrollTop = $('log').scrollHeight;
 
   if (data.status === 'cancelled') {
@@ -4038,3 +4129,32 @@ document.querySelectorAll('.lever__key').forEach(key => {
     window.renderStudio = renderStudio;
   }
 }
+
+/* Протухшая ссылка у открытой вкладки.
+
+   Подписанная ссылка живёт 15 минут, а страницу держат открытой часами.
+   Играющее видео доигрывает, но перемотка или повтор делают новый запрос — и
+   хранилище отвечает отказом. Плеер в этот момент получает событие error;
+   тогда просим у сервера свежую ссылку на этот же файл и продолжаем с того же
+   места. Один раз: если и новая не открылась, дело не в сроке. */
+function refreshExpiredMedia(event) {
+  const player = event.target;
+  if (!(player instanceof HTMLVideoElement)) return;
+  const fileId = player.dataset.fileId;
+  if (!fileId || player.dataset.refreshed === '1') return;
+  player.dataset.refreshed = '1';
+  const at = player.currentTime || 0;
+  fetch('/api/clips/' + encodeURIComponent(fileId) + '/url')
+    .then((response) => (response.ok ? response.json() : null))
+    .then((data) => {
+      if (!data || !data.url) return;
+      player.src = data.url + '#t=' + Math.max(0.1, at);
+      // Следующая протухшая ссылка — через 15 минут, и её тоже надо суметь
+      // обновить: отметка снимается, как только новая загрузилась.
+      player.addEventListener('loadeddata', () => { delete player.dataset.refreshed; },
+                              { once: true });
+    })
+    .catch(() => {});
+}
+// Ошибки медиа не всплывают, поэтому слушаем на погружении.
+document.addEventListener('error', refreshExpiredMedia, true);

@@ -277,7 +277,11 @@
   letter-spacing: .01em;
 }
 
-.afield__wrap { position: relative; display: flex }
+/* Подложка цвета поля. В обычном состоянии её не видно — поле закрывает её
+   своим фоном целиком. Нужна она автозаполнению: там фон поля убран из-под
+   прозрачной рамки (см. :autofill в index.css), и в эту полосу смотрит уже
+   обёртка. Без подложки там проступал бы фон окна, чуть светлее поля. */
+.afield__wrap { position: relative; display: flex; background: var(--field-bg) }
 
 .afield__input {
   flex: 1;

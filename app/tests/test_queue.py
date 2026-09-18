@@ -1,0 +1,289 @@
+"""Очередь: постановка, владелец, отмена, один активный прогон, уборка.
+
+Тест работает на СВОЕЙ базе и со своим пространством ключей в Redis, а сам
+пайплайн не запускает: проверяется не нарезка, а то, как задача живёт между
+веб-процессом и воркером.
+
+Пропускается без PEAKCLIP_DATABASE_URL или без Redis: на машине без них набор
+тестов обязан оставаться зелёным.
+
+    py tests/test_queue.py
+"""
+import os
+import subprocess
+import sys
+import uuid
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+APP = os.path.dirname(HERE)
+sys.path.insert(0, APP)
+sys.path.insert(0, os.path.join(APP, "src"))
+
+import config  # noqa: F401,E402 — UTF-8 в консоли Windows
+
+SOURCE_URL = os.environ.get("PEAKCLIP_DATABASE_URL", "").strip()
+REDIS_URL = os.environ.get("PEAKCLIP_REDIS_URL", "").strip() or "redis://127.0.0.1:6379/15"
+if not SOURCE_URL:
+    print("пропущен: не задан PEAKCLIP_DATABASE_URL")
+    sys.exit(0)
+
+try:
+    import redis as redis_lib
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import make_url
+except ImportError as exc:  # pragma: no cover
+    print(f"пропущен: нет зависимостей ({exc})")
+    sys.exit(0)
+
+try:
+    redis_lib.Redis.from_url(REDIS_URL, socket_connect_timeout=2).ping()
+except Exception as exc:
+    print(f"пропущен: Redis недоступен ({exc})")
+    sys.exit(0)
+
+source = make_url(SOURCE_URL)
+temp_name = f"peakclip_queuetest_{uuid.uuid4().hex[:8]}"
+temp_url = source.set(database=temp_name).render_as_string(hide_password=False)
+admin_engine = create_engine(source.set(database="postgres"), isolation_level="AUTOCOMMIT")
+try:
+    with admin_engine.connect() as connection:
+        connection.execute(text(f'CREATE DATABASE "{temp_name}"'))
+except Exception as exc:
+    print(f"пропущен: не удалось создать временную базу ({exc})")
+    admin_engine.dispose()
+    sys.exit(0)
+
+os.environ["PEAKCLIP_DATABASE_URL"] = temp_url
+os.environ["PEAKCLIP_REDIS_URL"] = REDIS_URL
+os.environ["PEAKCLIP_LAB"] = "false"
+os.environ["PEAKCLIP_MAIL_BACKEND"] = "log"
+os.environ["PEAKCLIP_CORS_ORIGINS"] = "http://testserver"
+
+failures = []
+
+
+def check(condition, message):
+    if not condition:
+        failures.append(message)
+    return condition
+
+
+def run():
+    migrate = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
+        cwd=APP, env=dict(os.environ, PYTHONIOENCODING="utf-8"),
+        capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if not check(migrate.returncode == 0,
+                 f"схема не накатилась:\n{migrate.stdout}\n{migrate.stderr}"):
+        return
+
+    from fastapi.testclient import TestClient
+
+    import app as webapp
+    from auth.sessions import now
+    from db import session_factory
+    from jobs import bus, queue, service
+    from models import Job, User
+    from sqlalchemy import select
+
+    # Пайплайн не запускаем: очередь подменяется на «принял и молчу».
+    enqueued = []
+    queue.enqueue = lambda job_id: (enqueued.append(str(job_id)), True)[1]
+    queue.available = lambda: True
+
+    def make_user(email, verified=True):
+        with session_factory()() as db:
+            from auth import passwords
+            user = User(email=email, password_hash=passwords.hash_password("dlinnyiparol"),
+                        display_name=email.split("@")[0],
+                        email_verified_at=now() if verified else None,
+                        accepted_terms_at=now())
+            db.add(user)
+            db.commit()
+            return str(user.id)
+
+    first = make_user("first@example.com")
+    second = make_user("second@example.com")
+
+    def login(client, email):
+        answer = client.post("/api/auth/login",
+                             json={"email": email, "password": "dlinnyiparol"})
+        check(answer.status_code == 200, f"вход {email}: {answer.status_code}")
+
+    payload = {"url": "https://twitch.tv/videos/123", "top": 1, "candidate_count": 5}
+
+    with TestClient(webapp.app) as one, TestClient(webapp.app) as two:
+        login(one, "first@example.com")
+        login(two, "second@example.com")
+
+        # --- постановка ------------------------------------------------------
+        created = one.post("/api/jobs", json=payload)
+        check(created.status_code == 202,
+              f"задача обязана приниматься как 202: {created.status_code} {created.text}")
+        job_id = created.json()["job_id"]
+        check(job_id in enqueued, "задача не попала в очередь")
+        check(uuid.UUID(job_id), "идентификатор задачи обязан быть uuid")
+
+        with session_factory()() as db:
+            row = db.get(Job, uuid.UUID(job_id))
+            check(row is not None and row.status == "queued",
+                  "задача обязана лежать в базе со статусом queued")
+            check(str(row.user_id) == first, "у задачи не тот владелец")
+            check(row.params.get("top") == 1, "параметры прогона не сохранены")
+
+        # --- один активный прогон на человека --------------------------------
+        again = one.post("/api/jobs", json=payload)
+        check(again.status_code == 409,
+              f"второй прогон того же человека обязан отбиваться 409: {again.status_code}")
+
+        # А другому человеку очередь не мешает.
+        other = two.post("/api/jobs", json=payload)
+        check(other.status_code == 202,
+              f"прогон второго человека не должен зависеть от первого: {other.status_code}")
+        other_id = other.json()["job_id"]
+
+        # --- чужое не видно и не отменяется ----------------------------------
+        check(two.get(f"/api/jobs/{job_id}").status_code == 404,
+              "чужая задача обязана отвечать 404")
+        check(two.post(f"/api/jobs/{job_id}/cancel").status_code == 404,
+              "чужую задачу нельзя отменить")
+        check(one.get(f"/api/jobs/{job_id}").status_code == 200,
+              "свою задачу человек видеть обязан")
+
+        # --- прогресс и журнал из Redis --------------------------------------
+        bus.append_log(job_id, "первая строка")
+        bus.append_log(job_id, "вторая строка")
+        bus.publish_progress(job_id, {"stage": "scanning", "percent": 12})
+
+        state = one.get(f"/api/jobs/{job_id}").json()
+        check(state["log_lines"] == ["первая строка", "вторая строка"],
+              f"журнал не пришёл: {state['log_lines']}")
+        check(state["log_total"] == 2, f"счётчик строк: {state['log_total']}")
+        check(state["progress"].get("stage") == "scanning",
+              f"прогресс не пришёл: {state['progress']}")
+
+        # Продолжение с середины: заново старое не присылается.
+        bus.append_log(job_id, "третья строка")
+        tail = one.get(f"/api/jobs/{job_id}?log_from=2").json()
+        check(tail["log_lines"] == ["третья строка"],
+              f"журнал кусками не работает: {tail['log_lines']}")
+
+        # --- отмена ----------------------------------------------------------
+        cancelled = one.post(f"/api/jobs/{job_id}/cancel")
+        check(cancelled.status_code == 200 and cancelled.json()["ok"] is True,
+              f"отмена своей задачи: {cancelled.status_code} {cancelled.text}")
+        with session_factory()() as db:
+            row = db.get(Job, uuid.UUID(job_id))
+            check(row.status == "cancelled",
+                  f"стоявшая в очереди задача обязана стать cancelled: {row.status}")
+
+        # После отмены место освободилось.
+        third = one.post("/api/jobs", json=payload)
+        check(third.status_code == 202,
+              f"после отмены можно запускать снова: {third.status_code} {third.text}")
+        third_id = third.json()["job_id"]
+
+        # --- отмена идущего прогона ставит флаг, а не убивает базу ------------
+        with session_factory()() as db:
+            row = db.get(Job, uuid.UUID(third_id))
+            row.status = "running"
+            row.heartbeat_at = now()
+            db.commit()
+        one.post(f"/api/jobs/{third_id}/cancel")
+        check(bus.is_cancelled(third_id),
+              "отмена идущего прогона обязана выставлять флаг для воркера")
+
+        # --- уборка за умершим воркером --------------------------------------
+        from datetime import timedelta
+        with session_factory()() as db:
+            row = db.get(Job, uuid.UUID(other_id))
+            row.status = "running"
+            row.heartbeat_at = now() - timedelta(hours=1)
+            db.commit()
+        with session_factory()() as db:
+            swept = service.sweep_stale(db)
+            check(swept >= 1, "брошенный прогон обязан быть закрыт сборщиком")
+            row = db.get(Job, uuid.UUID(other_id))
+            check(row.status == "error" and row.error,
+                  f"брошенный прогон: статус {row.status}, причина «{row.error}»")
+
+        # Место снова свободно — человек не заперт навсегда.
+        check(two.post("/api/jobs", json=payload).status_code == 202,
+              "после уборки второй человек обязан снова запускать прогоны")
+
+        # --- перерисовка заголовка уходит в свою очередь ----------------------
+        # Прожиг здесь не выполняется: воркера нет, задача остаётся в очереди.
+        # Проверяется стык — отказы до очереди, 202 и опрос только своим.
+        from config import OUTPUT_DIR
+        folder = os.path.join(OUTPUT_DIR, job_id)
+        os.makedirs(folder, exist_ok=True)
+        rendered.append(folder)
+        with open(os.path.join(folder, "clip_1.mp4"), "wb") as fh:
+            fh.write(b"\0")
+        item = {"clip_url": f"/files/{job_id}/clip_1.mp4", "new_title": "Новое название"}
+
+        check(two.post("/api/clips/rerender-title", json=item).status_code == 404,
+              "чужой клип обязан отбиваться до очереди")
+        check(one.post("/api/clips/rerender-title",
+                       json={**item, "new_title": "  "}).status_code == 400,
+              "пустое название обязано отбиваться до очереди")
+
+        accepted = one.post("/api/clips/rerender-title", json=item)
+        check(accepted.status_code == 202 and accepted.json().get("render_id"),
+              f"перерисовка в сервисе обязана уходить в очередь: "
+              f"{accepted.status_code} {accepted.text}")
+        render_id = accepted.json().get("render_id", "")
+        check(queue.render_queue().name == queue.RENDER_QUEUE
+              and render_id in queue.render_queue().job_ids,
+              "перерисовка встала не в свою очередь")
+
+        polled = one.get(f"/api/renders/{render_id}")
+        check(polled.status_code == 200 and polled.json().get("status") == "queued",
+              f"опрос своей перерисовки: {polled.status_code} {polled.text}")
+        check(two.get(f"/api/renders/{render_id}").status_code == 404,
+              "чужую перерисовку опрашивать нельзя: в итоге подписанные ссылки")
+        check(one.get(f"/api/renders/{uuid.uuid4()}").status_code == 404,
+              "несуществующая перерисовка обязана отвечать 404")
+
+        batch = one.post("/api/clips/rerender-title-batch", json={"items": [item, item]})
+        check(batch.status_code == 202 and batch.json().get("render_id"),
+              f"пакет — одна задача очереди: {batch.status_code} {batch.text}")
+        check(len(queue.render_queue().job_ids) == 2,
+              "пакет обязан ставиться одной задачей, а не задачей на клип")
+
+    with session_factory()() as db:
+        total = len(db.execute(select(Job)).scalars().all())
+        check(total == 4, f"задач в базе: {total}, ожидалось 4")
+
+
+rendered = []
+
+try:
+    run()
+finally:
+    import shutil
+    for path in rendered:
+        shutil.rmtree(path, ignore_errors=True)
+    try:
+        import db as db_module
+        db_module.reset()
+    except Exception:
+        pass
+    try:
+        redis_lib.Redis.from_url(REDIS_URL).flushdb()
+    except Exception:
+        pass
+    with admin_engine.connect() as connection:
+        connection.execute(text(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+            f"WHERE datname = '{temp_name}'"))
+        connection.execute(text(f'DROP DATABASE IF EXISTS "{temp_name}"'))
+    admin_engine.dispose()
+
+if failures:
+    print("ПРОВАЛЫ:")
+    for line in failures:
+        print(" -", line)
+    sys.exit(1)
+
+print("очередь: постановка, владелец, журнал кусками, отмена и уборка работают")

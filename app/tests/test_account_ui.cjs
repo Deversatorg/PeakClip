@@ -3,11 +3,10 @@
 // Экраны аккаунта живут в ../frontend/src как ES-модули и загружаются через
 // import() — так же, как в test_training_preview.cjs.
 //
-// Проверяется две вещи: правила форм (чистые функции, без DOM) и то, что
-// мок-данные не разошлись с настоящим контрактом API. Списки допустимых
-// значений лежат ЗДЕСЬ, а не берутся из мока: иначе тест проверял бы мок им же
-// самим и прошёл бы при любой опечатке. Источник списков — JobRequest в
-// app/app.py и статусы прогона в src/storage.py.
+// Проверяются правила форм и форматирование профиля (чистые функции, без DOM)
+// и стык кодов ошибок сервера с текстами интерфейса. Совпадение ответа истории
+// с тем, что показывает профиль, проверяет tests/test_history_contract.py: мок
+// профиля удалён на этапе 4, и сверять надо сам ответ сервера.
 const { test, before } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -16,29 +15,26 @@ const { pathToFileURL } = require('node:url');
 const SRC = path.join(__dirname, '../../frontend/src');
 const load = (name) => import(pathToFileURL(path.join(SRC, name)).href);
 
-const RUN_STATUS = ['ok', 'degraded', 'partial', 'empty', 'error'];
+// Все значения, которые сервер может прислать в истории. Подпись для каждого
+// обязана быть словом, а не кодом. cancelled — задача, отменённая человеком
+// (этап 3): история показывает её честно, а не сбоем.
+const RUN_STATUS = ['ok', 'degraded', 'partial', 'empty', 'error', 'cancelled'];
 const RERANKER = ['off', 'heuristic', 'ollama', 'local_ml', 'local_ml_only'];
 const VERTICAL = ['off', 'blur', 'crop', 'static', 'smart', 'speakers', 'asd', 'auto'];
-const SUBTITLE_STYLE = ['tiktok_classic', 'minimal_pop', 'neon_drop'];
-const RESOLUTION = ['1080p', '720p', '480p'];
-const AUDIO_FILTER = ['raw', 'clean', 'clean+denoise'];
-const ASR_MODEL = ['large-v3-turbo', 'medium', 'small', 'base'];
-const PLATFORM = ['twitch', 'youtube'];
-// Поля JobRequest, которые пресет вправе задавать. url сюда не входит: ссылку
-// даёт человек в форме, а не сохранённый набор настроек.
-const JOB_FIELDS = [
-  'top', 'candidate_count', 'reranker', 'comparison_mode', 'max_duration',
-  'ignore_start', 'ignore_end', 'delay_compensation', 'burn_subs', 'use_asr',
-  'refine', 'vertical', 'resolution', 'subtitle_style', 'audio_filter', 'asr_model',
-  'language', 'platform', 'mode', 'seq_start', 'dynamic_duration', 'signal_mode',
+
+// Две записи в форме ответа GET /api/runs — ровно столько, сколько нужно
+// сводке: разные даты и разное число клипов.
+const RUNS = [
+  { runId: 'a', startedAt: '2026-09-06T11:48:31Z', vodDurationSec: 7200,
+    clips: [{ candidateId: 'c1' }] },
+  { runId: 'b', startedAt: '2026-09-08T19:12:04Z', vodDurationSec: 3600,
+    clips: [{ candidateId: 'c2' }, { candidateId: 'c3' }] },
 ];
 
 let validation;
-let mocks;
 let format;
 before(async () => {
   validation = await load('components/auth/validation.js');
-  mocks = await load('mocks/account.js');
   format = await load('pages/profile/format.js');
 });
 
@@ -99,75 +95,61 @@ test('регистрация: имя, адрес, длина пароля и о�
   });
 });
 
-test('мок истории не разошёлся с контрактом API', () => {
-  const { RUNS } = mocks;
-  assert.ok(RUNS.length > 0);
-  for (const run of RUNS) {
-    assert.ok(PLATFORM.includes(run.platform), `платформа: ${run.platform}`);
-    assert.ok(RUN_STATUS.includes(run.status), `статус прогона: ${run.status}`);
-    assert.ok(RERANKER.includes(run.reranker), `метод отбора: ${run.reranker}`);
-    assert.ok(run.vodDurationSec > 0);
-    assert.ok(run.clips.length > 0, 'прогон без клипов рисовать нечем');
-    for (const clip of run.clips) {
-      assert.ok(VERTICAL.includes(clip.vertical), `вертикаль: ${clip.vertical}`);
-      assert.ok(SUBTITLE_STYLE.includes(clip.subtitleStyle), `стиль субтитров: ${clip.subtitleStyle}`);
-      assert.ok(RESOLUTION.includes(clip.resolution), `разрешение: ${clip.resolution}`);
-      assert.equal(typeof clip.burnSubs, 'boolean');
-      // Отрезок положения рисуется от atSec на длину записи: клип за её
-      // пределами дал бы полосу, уезжающую за край.
-      assert.ok(clip.atSec >= 0 && clip.atSec + clip.durationSec <= run.vodDurationSec,
-        `клип ${clip.candidateId} не помещается в запись`);
-    }
+/* Проверка исхода входа была здесь, пока вход был моком. Теперь вход делает
+   сервер, и его проверяет app/tests/test_auth.py: настоящая регистрация,
+   настоящий argon2, настоящие сессии. Оставлять рядом вторую, выдуманную
+   версию того же поведения — значит однажды чинить не ту.
+
+   Вместо неё — проверка стыка: сервер отвечает кодами, интерфейс превращает
+   их в текст, и разъехаться они могут молча. Человек увидит пустую полосу
+   ошибки вместо объяснения, а тест на любой из двух сторон останется
+   зелёным — каждая сторона по отдельности права. */
+
+test('каждый код ошибки сервера интерфейс умеет показать словами', async () => {
+  const fs = require('node:fs');
+  // Коды рождаются в двух файлах: маршруты входа и проверки доступа. Оба
+  // зовут один помощник `fail("код", ...)` из api/errors.py — ради этой
+  // проверки он и сведён к одному способу.
+  const sources = ['../api/routers/auth.py', '../api/deps.py']
+    .map((name) => fs.readFileSync(path.join(__dirname, name), 'utf8'))
+    .join('\n');
+
+  const served = new Set(
+    [...sources.matchAll(/\bfail\(\s*"([a-z_]+)"/g)].map((m) => m[1]));
+  assert.ok(served.size >= 6,
+    `нашлось всего ${served.size} кодов ошибок — регулярка отстала от кода`);
+  assert.ok(served.has('email_not_verified'),
+    'код email_not_verified приходит из api/deps.py — он обязан попадать в проверку');
+
+  const { errorText } = await load('components/auth/messages.js');
+  // t() здесь — заглушка: нужен не перевод, а факт, что для кода есть строка.
+  const t = (_key, fallback) => fallback;
+  for (const code of served) {
+    assert.ok(errorText(t, code),
+      `сервер отвечает кодом ${code}, а интерфейсу нечего показать: ` +
+      `добавьте его в frontend/src/components/auth/messages.js`);
   }
 });
 
-test('мок пресетов задаёт только существующие поля запуска', () => {
-  const { PRESETS } = mocks;
-  assert.equal(PRESETS.filter((preset) => preset.isDefault).length, 1,
-    'пресет по умолчанию должен быть ровно один');
-  for (const preset of PRESETS) {
-    for (const [key, value] of Object.entries(preset.params)) {
-      assert.ok(JOB_FIELDS.includes(key), `поля ${key} нет в JobRequest`);
-      if (key === 'vertical') assert.ok(VERTICAL.includes(value));
-      if (key === 'subtitle_style') assert.ok(SUBTITLE_STYLE.includes(value));
-      if (key === 'resolution') assert.ok(RESOLUTION.includes(value));
-      if (key === 'audio_filter') assert.ok(AUDIO_FILTER.includes(value));
-      if (key === 'asr_model') assert.ok(ASR_MODEL.includes(value));
-      if (key === 'reranker') assert.ok(RERANKER.includes(value));
+test('валидация форм и таблица текстов знают одни и те же коды', async () => {
+  const [{ validate }, { errorText }] = await Promise.all([
+    load('components/auth/validation.js'),
+    load('components/auth/messages.js'),
+  ]);
+  const t = (_key, fallback) => fallback;
+
+  // Пустые формы дают все коды проверок разом — их тоже надо уметь показать.
+  for (const mode of ['login', 'signup']) {
+    const codes = Object.values(validate(mode, {}));
+    assert.ok(codes.length > 0, `${mode}: пустая форма обязана давать ошибки`);
+    for (const code of codes) {
+      assert.ok(errorText(t, code),
+        `${mode}: код ${code} проверка возвращает, а текста для него нет`);
     }
-    // Пул кандидатов меньше числа клипов пайплайн отвергает — пресет с таким
-    // набором сломался бы на первом запуске, уже после подключения к API.
-    assert.ok(preset.params.candidate_count >= preset.params.top,
-      `${preset.id}: пул меньше числа клипов`);
   }
 });
-
-test('свежий аккаунт получает пустые вкладки, а не чужие данные', () => {
-  const { authOutcome, runsForAccount, presetsForAccount, DEMO_ERROR_PASSWORD, RUNS } = mocks;
-
-  const signup = authOutcome('signup',
-    { name: ' Новый Автор ', email: ' new@peakclip.local ', password: 'vosemsim' });
-  assert.equal(signup.ok, true);
-  assert.equal(signup.account.name, 'Новый Автор', 'имя сохраняется без краевых пробелов');
-  assert.equal(signup.account.email, 'new@peakclip.local');
-  assert.equal(signup.account.fresh, true);
-  assert.deepEqual(runsForAccount(signup.account), []);
-  assert.deepEqual(presetsForAccount(signup.account), []);
-
-  const login = authOutcome('login', { email: 'alex@peakclip.local', password: 'vosemsim' });
-  assert.equal(login.ok, true);
-  assert.equal(login.account.fresh, false);
-  assert.equal(runsForAccount(login.account).length, RUNS.length);
-
-  const failed = authOutcome('login',
-    { email: 'alex@peakclip.local', password: DEMO_ERROR_PASSWORD });
-  assert.equal(failed.ok, false);
-  assert.equal(failed.error, 'server_unreachable');
-  assert.equal(failed.account, undefined, 'неудачный вход не отдаёт аккаунт');
-});
-
 test('статистика профиля считается по истории, а не задана числом', () => {
-  const { accountStats, RUNS, initialOf } = mocks;
+  const { accountStats, initialOf } = format;
   const stats = accountStats(RUNS);
   assert.equal(stats.runs, RUNS.length);
   assert.equal(stats.clips, RUNS.reduce((sum, run) => sum + run.clips.length, 0));
@@ -210,24 +192,22 @@ test('прогоны группируются по дням, свежие све
   assert.deepEqual(days[0].runs.map((run) => run.runId), ['b', 'c'],
     'внутри дня тоже сверху свежий');
   assert.equal(dayKey('2026-09-08T19:12:04Z'), '2026-09-08');
-  // Исходный массив не переставляется: история приходит из моков, и молча
-  // менять её порядок значило бы ломать чужие данные.
+  // Исходный массив не переставляется: историю держит страница профиля, и
+  // молча менять её порядок значило бы ломать чужие данные.
   assert.deepEqual(runs.map((run) => run.runId), ['a', 'b', 'c']);
   assert.deepEqual(groupByDay([]), []);
 });
 
 test('подписи методов и статусов не оставляют кодов на экране', () => {
   const { methodLabel, statusLabel, verticalLabel } = format;
-  const { RUNS } = mocks;
-  for (const run of RUNS) {
-    assert.notEqual(methodLabel(run.reranker), run.reranker,
-      `метод ${run.reranker} остался кодом`);
-    assert.notEqual(statusLabel(run.status), run.status,
-      `статус ${run.status} остался кодом`);
-    for (const clip of run.clips) {
-      assert.notEqual(verticalLabel(clip.vertical), clip.vertical,
-        `формат ${clip.vertical} остался кодом`);
-    }
+  for (const value of RERANKER) {
+    assert.notEqual(methodLabel(value), value, `метод ${value} остался кодом`);
+  }
+  for (const value of RUN_STATUS) {
+    assert.notEqual(statusLabel(value), value, `статус ${value} остался кодом`);
+  }
+  for (const value of VERTICAL) {
+    assert.notEqual(verticalLabel(value), value, `формат ${value} остался кодом`);
   }
   // Незнакомое значение возвращается как есть, а не превращается в пустоту:
   // новый метод в API должен быть виден в истории, пусть и кодом.

@@ -1,12 +1,12 @@
-import { useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useI18n } from '../useI18n';
-import { useAccountMock } from '../useAccountMock';
-import { accountStats, initialOf, presetsForAccount, runsForAccount, STORAGE } from '../mocks/account';
+import { useAccount } from '../useAccount';
 import ClipHistoryTab from './profile/ClipHistoryTab';
+import HistoryGuest from './profile/HistoryGuest';
 import PresetsTab from './profile/PresetsTab';
 import SettingsTab from './profile/SettingsTab';
-import { dayLabel, hours } from './profile/format';
+import { accountStats, dayLabel, hours, initialOf } from './profile/format';
 import './ProfilePage.css';
 
 /* Профиль: шапка со статистикой и три вкладки.
@@ -26,8 +26,26 @@ const TABS = [
 
 export default function ProfilePage() {
   const { t } = useI18n();
-  const { account, signOut } = useAccountMock();
+  const { account, ready, pending, error, signOut, changePassword, deleteAccount,
+          clearError } = useAccount();
   const [params, setParams] = useSearchParams();
+  /* История прогонов и занятое место — с сервера (этап 4). Форму ответа
+     задал бывший мок профиля, поэтому вкладки при подключении не менялись. */
+  const [runs, setRuns] = useState([]);
+  const [storage, setStorage] = useState({ outputBytes: 0, cacheBytes: 0, freeBytes: 0 });
+  useEffect(() => {
+    if (!account) return undefined;
+    let alive = true;
+    fetch('/api/runs')
+      .then((response) => (response.ok ? response.json() : { runs: [] }))
+      .then((data) => { if (alive) setRuns(Array.isArray(data.runs) ? data.runs : []); })
+      .catch(() => {});
+    fetch('/api/account/storage')
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => { if (alive && data) setStorage(data); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [account]);
   const railRef = useRef(null);
 
   const requested = params.get('tab');
@@ -52,7 +70,25 @@ export default function ProfilePage() {
     if (target) target.focus();
   }
 
+  /* Ответа сервера ещё нет: показать экран гостя вошедшему человеку хуже, чем
+     подождать. Но пустая страница в этот миг неотличима от поломки — а если
+     сервер не отвечает вовсе, она такой и останется. Поэтому здесь надпись, а
+     не пустота. */
+  if (!ready) {
+    return (
+      <div className="shell prof">
+        <p className="lede" style={{ paddingTop: 'var(--s7)' }}>
+          {t('prof_loading', 'Загружаю профиль…')}
+        </p>
+      </div>
+    );
+  }
+
   if (!account) {
+    // На вкладку истории гость приходит по кнопке в шапке, и разговор у него
+    // ровно про историю: что она хранит и почему для этого нужен вход. Общая
+    // заглушка профиля отвечала бы не на тот вопрос.
+    if (active === 'history') return <div className="shell"><HistoryGuest t={t} /></div>;
     return (
       <div className="shell prof prof--guest">
         <div className="prof__empty gcard sketchy">
@@ -67,8 +103,9 @@ export default function ProfilePage() {
     );
   }
 
-  const runs = runsForAccount(account);
-  const presets = presetsForAccount(account);
+  // Пресеты пока пустые: сохранение набора настроек появится отдельно, и
+  // показывать вошедшему человеку чужие демонстрационные нельзя.
+  const presets = [];
   const stats = accountStats(runs);
 
   return (
@@ -126,7 +163,11 @@ export default function ProfilePage() {
         {active === 'history' ? <ClipHistoryTab runs={runs} t={t} /> : null}
         {active === 'presets' ? <PresetsTab presets={presets} t={t} /> : null}
         {active === 'settings' ? (
-          <SettingsTab account={account} storage={STORAGE} onSignOut={signOut} t={t} />
+          <SettingsTab account={account} storage={storage} onSignOut={signOut} t={t}
+                       pending={pending} error={error}
+                       onChangePassword={changePassword}
+                       onDeleteAccount={deleteAccount}
+                       onClearError={clearError} />
         ) : null}
       </div>
     </div>

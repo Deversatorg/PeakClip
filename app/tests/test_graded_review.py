@@ -16,6 +16,7 @@ sys.path.insert(0, ROOT)
 # Слепое сравнение и разметка — лабораторная часть: просим её явно.
 os.environ.setdefault("PEAKCLIP_LAB", "true")
 
+import local_mode; local_mode.enable()
 import app as webapp
 import ml_training
 import model_comparison

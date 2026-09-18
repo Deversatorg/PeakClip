@@ -1,0 +1,190 @@
+"""Что происходит с прогоном прямо сейчас: прогресс, журнал, отмена.
+
+Веб-процесс и воркер — разные процессы (а с этапа 9 и разные машины), поэтому
+общаются они через Redis, а не через переменные. Postgres для этого не годится:
+снимок прогресса обновляется несколько раз в секунду и через минуту никому не
+нужен — это не данные, это состояние.
+
+Ключи живут сутки и после этого пропадают сами. Итог прогона к тому времени
+давно лежит в базе; здесь остаётся только то, на что смотрят, пока ждут.
+
+Пакет называется jobs, а не queue: модуль `queue` есть в стандартной
+библиотеке, и тень на него — источник очень странных ошибок импорта.
+"""
+import json
+
+from settings import settings
+
+# Сколько строк журнала держим. Прогон печатает сотни строк, смотрят обычно
+# хвост, а платить за бесконечную ленту в памяти незачем.
+LOG_LIMIT = 2000
+TTL_SECONDS = 24 * 3600
+
+_client = None
+_raw_client = None
+_broken = False
+
+
+def _key(job_id, suffix):
+    return f"job:{job_id}:{suffix}"
+
+
+def client():
+    """Клиент Redis или None, если адрес не задан.
+
+    None — рабочее состояние для локального инструмента без очереди: тогда
+    прогресс и журнал живут в памяти процесса, как и раньше (см. memory.py).
+    """
+    global _client, _broken
+    if _broken or not settings.redis_url:
+        return None
+    if _client is None:
+        try:
+            import redis
+            _client = redis.Redis.from_url(settings.redis_url,
+                                           decode_responses=True,
+                                           socket_timeout=2,
+                                           socket_connect_timeout=2)
+            _client.ping()
+        except Exception as exc:
+            print(f"Очередь: Redis недоступен ({exc})", flush=True)
+            _client = None
+            _broken = True
+    return _client
+
+
+def raw_client():
+    """Клиент, отдающий байты, — для RQ.
+
+    Библиотека очереди сама декодирует ответы Redis и на клиенте с
+    `decode_responses=True` падает с «'str' object has no attribute 'decode'»
+    ещё до того, как возьмёт первую задачу. Нам же удобнее строки: журнал
+    читается и отдаётся как текст. Поэтому клиента два, и это единственная
+    причина.
+    """
+    global _raw_client
+    if _raw_client is None:
+        if client() is None:
+            return None
+        import redis
+        _raw_client = redis.Redis.from_url(settings.redis_url,
+                                           socket_timeout=5,
+                                           socket_connect_timeout=5)
+    return _raw_client
+
+
+def available() -> bool:
+    return client() is not None
+
+
+def reset():
+    """Забыть клиентов — для тестов, меняющих адрес на ходу."""
+    global _client, _raw_client, _broken
+    _client, _raw_client, _broken = None, None, False
+
+
+# --- прогресс -------------------------------------------------------------
+
+def publish_progress(job_id, snapshot):
+    connection = client()
+    if connection is None:
+        return
+    try:
+        connection.set(_key(job_id, "progress"), json.dumps(snapshot, ensure_ascii=False),
+                       ex=TTL_SECONDS)
+    except Exception as exc:
+        print(f"Очередь: снимок прогресса не записан ({exc})", flush=True)
+
+
+def read_progress(job_id):
+    connection = client()
+    if connection is None:
+        return None
+    try:
+        raw = connection.get(_key(job_id, "progress"))
+        return json.loads(raw) if raw else None
+    except Exception:
+        return None
+
+
+# --- журнал ---------------------------------------------------------------
+
+def append_log(job_id, line):
+    connection = client()
+    if connection is None:
+        return
+    try:
+        pipeline = connection.pipeline()
+        pipeline.rpush(_key(job_id, "log"), line)
+        pipeline.ltrim(_key(job_id, "log"), -LOG_LIMIT, -1)
+        # Общее число строк за прогон — отдельным счётчиком. По нему клиент
+        # понимает, что часть строк уже срезана, и не запрашивает то, чего нет.
+        pipeline.incr(_key(job_id, "log_total"))
+        pipeline.expire(_key(job_id, "log"), TTL_SECONDS)
+        pipeline.expire(_key(job_id, "log_total"), TTL_SECONDS)
+        pipeline.execute()
+    except Exception as exc:
+        print(f"Очередь: строка журнала не записана ({exc})", flush=True)
+
+
+def read_log(job_id, start=0):
+    """Строки журнала начиная с номера `start`. Возвращает (строки, сколько всего).
+
+    Клиент присылает то число, которое получил в прошлый раз, и получает
+    только новое: раньше весь журнал уезжал в каждый ответ, а опрос идёт раз
+    в 1.2 секунды — к концу прогона это сотни килобайт на каждый опрос.
+    """
+    connection = client()
+    if connection is None:
+        return [], 0
+    try:
+        total = int(connection.get(_key(job_id, "log_total")) or 0)
+        length = connection.llen(_key(job_id, "log"))
+        # Номер самой старой строки, которая ещё жива после подрезки.
+        oldest = total - length
+        start = max(int(start or 0), oldest)
+        if start >= total:
+            return [], total
+        lines = connection.lrange(_key(job_id, "log"), start - oldest, -1)
+        return lines, total
+    except Exception:
+        return [], 0
+
+
+# --- отмена ---------------------------------------------------------------
+
+def request_cancel(job_id):
+    connection = client()
+    if connection is None:
+        return False
+    try:
+        connection.set(_key(job_id, "cancel"), "1", ex=TTL_SECONDS)
+        return True
+    except Exception as exc:
+        print(f"Очередь: отмена не записана ({exc})", flush=True)
+        return False
+
+
+def is_cancelled(job_id) -> bool:
+    connection = client()
+    if connection is None:
+        return False
+    try:
+        return connection.exists(_key(job_id, "cancel")) == 1
+    except Exception:
+        # Redis моргнул — считаем, что отмены не было. Ошибочно остановить
+        # прогон хуже, чем ошибочно его продолжить: продолжение чинится
+        # повторным нажатием, а потерянные полчаса работы — нет.
+        return False
+
+
+def clear(job_id):
+    """Убрать всё про задачу. Зовётся, когда задача снята до запуска."""
+    connection = client()
+    if connection is None:
+        return
+    try:
+        connection.delete(_key(job_id, "progress"), _key(job_id, "log"),
+                          _key(job_id, "log_total"), _key(job_id, "cancel"))
+    except Exception:
+        pass

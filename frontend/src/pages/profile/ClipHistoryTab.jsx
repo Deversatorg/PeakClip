@@ -112,19 +112,29 @@ export default function ClipHistoryTab({ runs, t }) {
                 {timeLabel(run.startedAt)} · {methodLabel(run.reranker)} ·{' '}
                 {t('prof_run_len', 'запись')} {hms(run.vodDurationSec)} ·{' '}
                 {t('prof_run_spent', 'нарезка')} {duration(run.elapsedSec)}
+                {/* Когда клипы исчезнут. Узнавать об этом постфактум — это потеря
+                    данных глазами человека, который их ждал. */}
+                {run.expiresAt ? (<>{' · '}{t('prof_run_expires', 'хранится до')}{' '}
+                  {new Date(run.expiresAt).toLocaleDateString()}</>) : null}
               </p>
 
               <ul className="cliplist">
                 {run.clips.map((clip) => (
                   <li className="clipline" key={clip.candidateId}>
-                    <img
-                      className="clipline__thumb"
-                      src={clip.thumb}
-                      alt=""
-                      width="112"
-                      height="63"
-                      loading="lazy"
-                    />
+                    {/* Превью — ссылка на сам клип. Без неё история показывала
+                        бы, что клип был, но не давала бы его открыть. Нет
+                        превью (или срок хранения истёк) — пустая плашка того же
+                        размера, а не сломанная картинка. */}
+                    {clip.url ? (
+                      <a href={clip.url} target="_blank" rel="noopener noreferrer"
+                         className="clipline__thumblink"
+                         aria-label={t('prof_clip_open', 'Открыть клип')}>
+                        {clip.thumb ? (
+                          <img className="clipline__thumb" src={clip.thumb} alt=""
+                               width="112" height="63" loading="lazy" />
+                        ) : <span className="clipline__thumb" aria-hidden="true" />}
+                      </a>
+                    ) : <span className="clipline__thumb" aria-hidden="true" />}
 
                     <div className="clipline__body">
                       <p className="clipline__title">{clip.title}</p>

@@ -15,6 +15,21 @@ const TEXT = {
   name_long: ['auth_err_name_long', 'Имя не длиннее 40 символов'],
   terms_required: ['auth_err_terms_required', 'Без согласия аккаунт не создать'],
   server_unreachable: ['auth_err_server', 'Сервер аккаунтов не ответил. Попробуйте ещё раз'],
+
+  /* Дальше — коды, которые присылает сервер (app/api/routers/auth.py). Формы
+     проверяют ввод сами и до отправки, но «адрес занят» и «пароль не подошёл»
+     знает только он.
+
+     credentials_invalid один и на неизвестный адрес, и на неверный пароль —
+     это не небрежность сервера, а намеренно неразличимый ответ: иначе форма
+     входа превращается в проверялку «есть ли здесь такой аккаунт». Текст
+     обязан быть таким же общим, иначе смысл теряется. */
+  email_taken: ['auth_err_email_taken', 'На этот адрес уже есть аккаунт'],
+  credentials_invalid: ['auth_err_credentials', 'Адрес или пароль не подошли'],
+  email_not_verified: ['auth_err_unverified',
+    'Сначала подтвердите адрес почты — письмо уже отправлено'],
+  rate_limited: ['auth_err_rate_limited', 'Слишком много попыток. Подождите минуту'],
+  token_expired: ['auth_err_token_expired', 'Ссылка устарела или уже использована'],
 };
 
 export function errorText(t, code) {

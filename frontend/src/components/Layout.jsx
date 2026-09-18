@@ -4,7 +4,7 @@ import Footer from './Footer';
 import DevModeToggle from './DevModeToggle';
 import AccountChip from './auth/AccountChip';
 import AuthModal from './auth/AuthModal';
-import { useLab } from '../useLab';
+import { useAuthEnabled, useLab } from '../useLab';
 
 /* Окно входа живёт здесь, а не на странице: его открывают из шапки, и оно
    должно переживать переход между разделами. Прямые ссылки /login и /signup
@@ -20,12 +20,20 @@ export default function Layout() {
   const [openedMode, setOpenedMode] = useState(null);
   const authMode = openedMode || routeMode;
   const lab = useLab();
+  const authEnabled = useAuthEnabled();
 
   useEffect(() => {
-    // When route changes, refresh i18n texts if available
+    // Перевод разметки после перехода. Обёрнуто в try: setLanguage уходит в
+    // legacy.js, а тот большой и ходит по DOM формы запуска. Ошибка внутри
+    // прилетала бы сюда, в эффект React, и роняла всё приложение — вместо
+    // непереведённой надписи человек получал чёрный экран.
     if (typeof window !== 'undefined' && window.setLanguage) {
       const savedLang = localStorage.getItem('ui_lang') || 'ru';
-      window.setLanguage(savedLang);
+      try {
+        window.setLanguage(savedLang);
+      } catch (error) {
+        console.error('Перевод страницы не применился', error);
+      }
     }
   }, [location.pathname]);
 
@@ -57,11 +65,15 @@ export default function Layout() {
           </Link>
 
           <nav className="topnav" aria-label="Разделы страницы" data-i18n-aria="aria_nav">
-            {/* Обучение и сравнение — инструменты разработки: ссылка есть
-                только тогда, когда лаборатория есть и на сервере. */}
-            {lab && <Link to="/training">Обучение</Link>}
-            {lab && <Link to="/compare">Сравнение</Link>}
-            <Link to="/history">История</Link>
+            {/* Обучение и сравнение — инструменты разработки. Ссылка
+                рисуется, только когда лаборатория есть на сервере, а видна —
+                только в режиме разработчика (.dev-only прячет body без
+                is-dev, класс ставит переключатель DEV в шапке). */}
+            {lab && <Link className="dev-only" to="/training">Обучение</Link>}
+            {lab && <Link className="dev-only" to="/compare">Сравнение</Link>}
+            {/* История принадлежит аккаунту: у локального инструмента без
+                аккаунтов её нет, и ссылка вела бы в объяснение, а не в раздел. */}
+            {authEnabled && <Link to="/history">История</Link>}
           </nav>
 
           <div className="langsel" id="langsel">

@@ -67,6 +67,9 @@ export const STATUS_LABEL = {
   partial: 'часть клипов',
   empty: 'ничего не нашлось',
   error: 'сбой',
+  // Отменённый человеком прогон — не сбой: называть его сбоем значило бы
+  // обвинять сервис в том, чего он не делал.
+  cancelled: 'отменён',
 };
 
 export const VERTICAL_LABEL = {
@@ -102,4 +105,20 @@ export function groupByDay(runs) {
     days.get(key).runs.push(run);
   }
   return [...days.values()];
+}
+
+/* Буква в кружке аватара. Пустое имя — «?», а не пустой кружок. */
+export function initialOf(name) {
+  const trimmed = String(name ?? '').trim();
+  return trimmed ? trimmed[0].toLocaleUpperCase('ru') : '?';
+}
+
+/* Сводка в шапке профиля — считается по истории с сервера, а не хранится
+   отдельным числом, которое однажды разошлось бы со списком под ним. */
+export function accountStats(runs) {
+  const clips = runs.reduce((sum, run) => sum + run.clips.length, 0);
+  const scannedHours = runs.reduce((sum, run) => sum + run.vodDurationSec, 0) / 3600;
+  const lastRunAt = runs.reduce(
+    (latest, run) => (!latest || run.startedAt > latest ? run.startedAt : latest), '');
+  return { clips, runs: runs.length, scannedHours, lastRunAt };
 }

@@ -51,7 +51,7 @@ WORKDIR /app
 # Every requirements file starts with `-c constraints.txt`: the image gets the
 # exact versions a local install gets. Before, nothing was pinned and the two
 # drifted apart on their own.
-COPY constraints.txt requirements.txt requirements-db.txt requirements-asr.txt requirements-asr-gpu.txt \
+COPY constraints.txt requirements.txt requirements-asr.txt requirements-asr-gpu.txt \
      requirements-cv.txt requirements-ml.txt requirements-asd.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
@@ -126,10 +126,18 @@ RUN if [ "$WITH_ASD" = "true" ] && [ "$WITH_CV" = "true" ]; then \
 # Стоит последней из установок намеренно: набор лёгкий и меняется чаще
 # остальных, а слой перед ним — библиотеки CUDA на 1.3 ГБ. Поставь её выше,
 # и правка одной строки в requirements-db.txt пересобирала бы их заново.
-RUN pip install --no-cache-dir -r requirements-db.txt
+#
+# Файлы этих зависимостей копируются здесь, а не в общем COPY наверху: там
+# любой новый файл менял слой, на котором стоят все установки ниже, и
+# добавление requirements-storage.txt пересобирало библиотеки CUDA заново.
+COPY requirements-db.txt requirements-auth.txt requirements-queue.txt requirements-storage.txt ./
+RUN pip install --no-cache-dir -r requirements-db.txt -r requirements-auth.txt -r requirements-queue.txt -r requirements-storage.txt
 
-COPY app.py settings.py db.py run.py export_training.py train_ranker.py enrich_dataset.py ./
+COPY app.py settings.py db.py cli.py worker.py run.py export_training.py train_ranker.py enrich_dataset.py ./
 COPY api/ ./api/
+COPY auth/ ./auth/
+COPY blobs/ ./blobs/
+COPY jobs/ ./jobs/
 COPY models/ ./models/
 # Миграции едут в образ: накат схемы (docker compose --profile migrate) должен
 # работать и там, где исходников на хосте нет вовсе.

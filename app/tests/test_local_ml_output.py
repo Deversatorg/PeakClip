@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))
 
+import local_mode; local_mode.enable()
 import app as webapp
 import local_ml_output
 import pipeline

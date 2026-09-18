@@ -56,7 +56,7 @@
   & .setup-grid { display: grid; grid-template-columns: minmax(320px, 1fr) 190px auto; gap: 14px; align-items: end; margin-top: 22px; }
   & .field label, & .missed-grid label { display: block; color: var(--muted); font-size: .78rem; font-weight: 700; }
   & .field label { margin-bottom: 7px; }
-  & .field input, & .field select, & .missed-grid input, & .missed-grid select, & .details input, & .details textarea { width: 100%; min-height: 48px; margin-top: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 0; background: #090b0e; color: var(--text); }
+  & .field input, & .field select, & .missed-grid input, & .missed-grid select, & .details input, & .details textarea { width: 100%; min-height: 48px; margin-top: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 0; background: #090b0e; --autofill-bg: #090b0e; color: var(--text); }
   & .button { min-height: 48px; padding: 11px 19px; border: 1px solid var(--line); background: var(--raised); color: var(--text); font-weight: 800; }
   & .button:hover { border-color: var(--text); }
   & .button--primary { border-color: var(--acid); background: var(--acid); color: #08090a; }

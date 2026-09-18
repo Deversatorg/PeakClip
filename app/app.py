@@ -25,12 +25,12 @@ for _p in (BASE_DIR, SRC_DIR):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import JSONResponse
 
-from api.routers import public, spa
-from config import OUTPUT_DIR, missing_tools
+from api.routers import account, auth, public, spa
+from config import missing_tools
 from settings import settings
 
 app = FastAPI(title="Peakclip")
@@ -43,13 +43,73 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.mount("/files", StaticFiles(directory=OUTPUT_DIR), name="files")
+# Сессия живёт в куках, а куки браузер отправляет и с чужой страницы. Проверка
+# Origin — это и есть защита от подделки межсайтовых запросов, вместе с
+# SameSite=Lax у самой куки. Запросы без Origin пропускаются: их шлют curl и
+# сам интерфейс при переходе по ссылке, а браузер межсайтовый POST без Origin
+# не отправляет.
+#
+# Проверка безусловная. Раньше она пропускала всё, пока в списке CORS стояла
+# звёздочка, — то есть ровно в конфигурации по умолчанию не работала вовсе.
+# Звёздочка теперь влияет только на заголовки CORS, а сервису с аккаунтами она
+# и вовсе запрещена (см. settings.service_problems).
+_SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def _allowed_origins(request: Request) -> set[str]:
+    listed = {origin.rstrip("/") for origin in settings.cors_origins if origin != "*"}
+    # Свой же адрес разрешён всегда: интерфейс раздаётся с него, и запрещать
+    # ему обращаться к собственному API было бы странно.
+    return listed | {settings.base_url.rstrip("/"), str(request.base_url).rstrip("/")}
+
+
+@app.middleware("http")
+async def check_origin(request: Request, call_next):
+    if request.method not in _SAFE_METHODS:
+        origin = request.headers.get("origin")
+        if origin and origin.rstrip("/") not in _allowed_origins(request):
+            return JSONResponse({"detail": "Запрос с чужого адреса"}, status_code=403)
+    return await call_next(request)
+
+# Готовые клипы раздаёт маршрут в api/routers/public.py, а не StaticFiles.
+# Монтирование отдавало всю папку output кому угодно: маршруты API уже
+# требовали входа, а файлы, на которые они ссылаются, — нет.
 
 _MISSING = missing_tools()
 if _MISSING:
     print("=" * 60)
     print(f"WARNING: missing external tool(s): {', '.join(_MISSING)}")
     print("The pipeline cannot download or inspect video without them.")
+    print("=" * 60)
+
+# Аккаунты существуют ровно тогда, когда настроена база. Без неё приложение
+# остаётся локальным инструментом на одного человека — тем, чем было: маршруты
+# открыты, входить некому и незачем. Об этом надо сказать вслух, иначе сервис,
+# случайно поднятый без PEAKCLIP_DATABASE_URL, окажется открытым наружу, и
+# понять это будет неоткуда.
+if settings.database_url:
+    # Сервис с аккаунтами обязан быть настроен явно. Отказ на старте
+    # неприятен, но он честнее открытой наружу двери, о которой никто не
+    # узнает: список причин — в settings.service_problems.
+    _problems = settings.service_problems()
+    if _problems:
+        print("=" * 60)
+        print("Сервис не поднят: настройки небезопасны для работы с аккаунтами.")
+        for _problem in _problems:
+            print(f"  - {_problem}")
+        print("=" * 60)
+        raise SystemExit(1)
+    for _warning in settings.service_warnings():
+        print(f"ВНИМАНИЕ: {_warning}")
+
+    app.include_router(auth.router)
+    # История прогонов, ссылки на файлы, занятое место. Существует только у
+    # сервиса: без базы нет ни владельцев, ни истории.
+    app.include_router(account.router)
+else:
+    print("=" * 60)
+    print("PEAKCLIP_DATABASE_URL не задан: аккаунтов нет, API открыт.")
+    print("Это режим локального инструмента. Для сервиса задайте адрес базы.")
     print("=" * 60)
 
 app.include_router(public.router)
@@ -84,6 +144,9 @@ from api.schemas import (  # noqa: E402,F401
     TrainingJobRequest, TrainingLabelsRequest,
 )
 from api.helpers import _attach_urls, _measure_title_box  # noqa: E402,F401
+# Папка результатов: само приложение её больше не трогает (файлы раздаёт
+# маршрут в public.py), но тесты зовут её по короткому имени.
+from config import OUTPUT_DIR  # noqa: E402,F401
 from api.routers.public import (  # noqa: E402,F401
     create_job, health, job_status, model_status, rerender_clip_title,
     rerender_clip_title_batch, save_feedback, title_style_defaults,
@@ -101,7 +164,13 @@ if __name__ == "__main__":
             port=PORT,
             reload=True,
             reload_dirs=[BASE_DIR, SRC_DIR, os.path.join(BASE_DIR, "api")],
-            reload_excludes=["cache/*", "output/*", "*.pyc", "__pycache__/*", "*.log"],
+            # dist — собранный интерфейс, а не код сервера. Он лежит внутри
+            # /app (в контейнере примонтирован), и без этой строки каждая
+            # пересборка интерфейса роняла сервер на десятки секунд: старт
+            # тянет torch и модели. В это окно страница не открывается вовсе —
+            # человек видит пустой экран и думает, что сломан сайт.
+            reload_excludes=["cache/*", "output/*", "dist/*", "bin/*",
+                             "*.pyc", "__pycache__/*", "*.log"],
         )
     else:
         uvicorn.run(app, host="0.0.0.0", port=PORT)

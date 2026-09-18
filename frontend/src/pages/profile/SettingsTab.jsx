@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import SecretPrompt from '../../components/auth/SecretPrompt';
 import DevModeToggle from '../../components/DevModeToggle';
 import { gigabytes } from './format';
 
@@ -10,10 +11,25 @@ import { gigabytes } from './format';
    настроек.
 
    Кнопки очистки сейчас только объясняют, что будет удалено: эндпоинтов для
-   этого нет, и тихо ничего не делать было бы хуже, чем сказать прямо. */
+   этого нет, и тихо ничего не делать было бы хуже, чем сказать прямо.
 
-export default function SettingsTab({ account, storage, onSignOut, t }) {
+   Смена пароля и удаление аккаунта — уже настоящие: за ними стоят
+   POST /api/auth/password/change и /account/delete. Оба спрашивают пароль
+   ещё раз: открытая вкладка на чужом компьютере — обычное дело, а удаление
+   необратимо. */
+
+export default function SettingsTab({ account, storage, onSignOut, t,
+                                      pending, error, onChangePassword,
+                                      onDeleteAccount, onClearError }) {
   const [notice, setNotice] = useState('');
+  // Какая форма подтверждения открыта: 'password', 'delete' или ничего.
+  const [prompt, setPrompt] = useState(null);
+
+  function openPrompt(kind) {
+    setNotice('');
+    onClearError();
+    setPrompt(kind);
+  }
 
   /* Полоса показывает, как делится ЗАНЯТОЕ, а не долю диска.
 
@@ -40,15 +56,29 @@ export default function SettingsTab({ account, storage, onSignOut, t }) {
         </div>
         <div className="setgroup__row">
           <span className="setgroup__label">{t('auth_password', 'Пароль')}</span>
-          <button
-            type="button"
-            className="prof__chip"
-            onClick={() => setNotice(t('set_password_note',
-              'Смена пароля появится вместе с сервером аккаунтов: сейчас пароль нигде не хранится.'))}
-          >
+          <button type="button" className="prof__chip" onClick={() => openPrompt('password')}>
             {t('set_password_change', 'Сменить')}
           </button>
         </div>
+        {prompt === 'password' ? (
+          <SecretPrompt
+            title={t('set_password_title', 'Введите текущий пароль и новый')}
+            submitLabel={t('set_password_save', 'Сохранить')}
+            withNewPassword
+            pending={pending}
+            error={error}
+            t={t}
+            onCancel={() => { setPrompt(null); onClearError(); }}
+            onSubmit={(current, next) => {
+              onChangePassword(current, next).then((outcome) => {
+                if (!outcome.ok) return;
+                setPrompt(null);
+                setNotice(t('set_password_done',
+                  'Пароль изменён. На других устройствах придётся войти заново.'));
+              });
+            }}
+          />
+        ) : null}
         <div className="setgroup__row">
           <span className="setgroup__label">{t('set_session', 'Этот сеанс')}</span>
           <button type="button" className="prof__chip prof__chip--danger" onClick={onSignOut}>
@@ -82,6 +112,31 @@ export default function SettingsTab({ account, storage, onSignOut, t }) {
         </div>
       </section>
 
+      <section className="setgroup gcard sketchy">
+        <h3 className="setgroup__title">{t('set_danger', 'Удаление аккаунта')}</h3>
+        <p className="setgroup__lede">
+          {t('set_delete_lede',
+            'Вход прекратится сразу, адрес почты освободится. Готовые клипы удаляются вместе с аккаунтом; восстановить его будет нельзя.')}
+        </p>
+        <div className="setgroup__acts">
+          <button type="button" className="prof__chip prof__chip--danger"
+                  onClick={() => openPrompt('delete')}>
+            {t('set_delete', 'Удалить аккаунт')}
+          </button>
+        </div>
+        {prompt === 'delete' ? (
+          <SecretPrompt
+            title={t('set_delete_title', 'Подтвердите паролем: аккаунт будет удалён')}
+            submitLabel={t('set_delete_confirm', 'Удалить навсегда')}
+            danger
+            pending={pending}
+            error={error}
+            t={t}
+            onCancel={() => { setPrompt(null); onClearError(); }}
+            onSubmit={(current) => { onDeleteAccount(current); }}
+          />
+        ) : null}
+      </section>
       <section className="setgroup gcard sketchy">
         <h3 className="setgroup__title">{t('set_storage', 'Хранилище')}</h3>
         <p className="setgroup__lede">

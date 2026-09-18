@@ -15,6 +15,7 @@ sys.path.insert(0, ROOT)
 # проверяет именно её, поэтому просит её явно, до импорта приложения.
 os.environ.setdefault("PEAKCLIP_LAB", "true")
 
+import local_mode; local_mode.enable()
 import app as webapp
 import training
 from storage import PeakclipStore

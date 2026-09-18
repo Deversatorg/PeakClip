@@ -1,0 +1,380 @@
+"""Регистрация, вход, сессии, подтверждение адреса и сброс пароля.
+
+Тест работает на СВОЕЙ базе: создаёт её, накатывает схему, в конце удаляет.
+Гонять его по базе разработчика нельзя — он заводит пользователей и отзывает
+сессии.
+
+Без PEAKCLIP_DATABASE_URL тест пропускается с нулевым кодом: на машине без
+Postgres набор тестов обязан оставаться зелёным.
+
+    py tests/test_auth.py
+"""
+import os
+import subprocess
+import sys
+import uuid
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+APP = os.path.dirname(HERE)
+sys.path.insert(0, APP)
+sys.path.insert(0, os.path.join(APP, "src"))
+
+import config  # noqa: F401,E402 — UTF-8 в консоли Windows
+
+SOURCE_URL = os.environ.get("PEAKCLIP_DATABASE_URL", "").strip()
+if not SOURCE_URL:
+    print("пропущен: не задан PEAKCLIP_DATABASE_URL")
+    sys.exit(0)
+
+try:
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import make_url
+except ImportError as exc:  # pragma: no cover
+    print(f"пропущен: нет зависимостей базы ({exc})")
+    sys.exit(0)
+
+# Своя база — до импорта приложения: settings читаются на импорте.
+source = make_url(SOURCE_URL)
+temp_name = f"peakclip_authtest_{uuid.uuid4().hex[:8]}"
+temp_url = source.set(database=temp_name).render_as_string(hide_password=False)
+admin_engine = create_engine(source.set(database="postgres"),
+                             isolation_level="AUTOCOMMIT")
+try:
+    with admin_engine.connect() as connection:
+        connection.execute(text(f'CREATE DATABASE "{temp_name}"'))
+except Exception as exc:
+    print(f"пропущен: не удалось создать временную базу ({exc})")
+    admin_engine.dispose()
+    sys.exit(0)
+
+os.environ["PEAKCLIP_DATABASE_URL"] = temp_url
+os.environ["PEAKCLIP_LAB"] = "false"
+# Способ отправки и список адресов задаются явно: сервис с аккаунтами
+# отказывается стартовать с умолчаниями (см. settings.service_problems), и это
+# ровно то поведение, которое тест обязан воспроизводить, а не обходить.
+os.environ["PEAKCLIP_MAIL_BACKEND"] = "log"
+os.environ["PEAKCLIP_CORS_ORIGINS"] = "http://testserver"
+
+failures = []
+
+
+def check(condition, message):
+    if not condition:
+        failures.append(message)
+    return condition
+
+
+def run():
+    migrate = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
+        cwd=APP, env=dict(os.environ, PYTHONIOENCODING="utf-8"),
+        capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if not check(migrate.returncode == 0,
+                 f"схема не накатилась:\n{migrate.stdout}\n{migrate.stderr}"):
+        return
+
+    from fastapi.testclient import TestClient
+
+    import app as webapp
+    from auth import mail, tokens
+    from config import OUTPUT_DIR
+    from db import session_factory
+    from models import Session as SessionRow, User
+    from sqlalchemy import select
+
+    # Письма никуда не уходят: перехватываем и забираем токен из ссылки.
+    sent = []
+    mail._send_log = lambda to, subject, text_body: sent.append((to, subject, text_body))
+
+    def token_from_last_letter(path):
+        _to, _subject, body = sent[-1]
+        return body.split(path, 1)[1].split()[0]
+
+    email = "tester@example.com"
+    password = "correct horse battery"
+
+    with TestClient(webapp.app) as client:
+        # --- регистрация -------------------------------------------------
+        no_terms = client.post("/api/auth/signup", json={
+            "name": "Тестер", "email": email, "password": password, "terms": False})
+        check(no_terms.status_code == 400 and no_terms.json()["detail"] == "terms_required",
+              f"регистрация без согласия должна отбиваться: {no_terms.status_code} "
+              f"{no_terms.text}")
+
+        created = client.post("/api/auth/signup", json={
+            "name": "Тестер", "email": email, "password": password, "terms": True})
+        check(created.status_code == 201, f"регистрация: {created.status_code} {created.text}")
+        account = created.json()
+        check(account["email"] == email, "в ответе не тот адрес")
+        check(account["fresh"] is True, "свежий аккаунт должен быть помечен fresh")
+        check(account["emailVerified"] is False, "адрес не может быть подтверждён сразу")
+        check(bool(sent), "письмо с подтверждением не ушло")
+
+        # Сессия выдана сразу: человек после регистрации уже внутри.
+        me = client.get("/api/auth/me")
+        check(me.status_code == 200 and me.json()["email"] == email,
+              f"после регистрации /me не отвечает: {me.status_code}")
+
+        # --- адрес занят ---------------------------------------------------
+        again = client.post("/api/auth/signup", json={
+            "name": "Другой", "email": email.upper(), "password": password, "terms": True})
+        check(again.status_code == 409 and again.json()["detail"] == "email_taken",
+              f"повтор адреса (в другом регистре) должен давать email_taken: "
+              f"{again.status_code} {again.text}")
+
+        # --- прогон до подтверждения адреса --------------------------------
+        job = client.post("/api/jobs", json={"url": "https://twitch.tv/videos/123"})
+        check(job.status_code == 403 and job.json()["detail"] == "email_not_verified",
+              f"неподтверждённый адрес не должен занимать видеокарту: "
+              f"{job.status_code} {job.text}")
+
+        # --- подтверждение -------------------------------------------------
+        bad = client.post("/api/auth/email/verify", json={"token": "нет такого"})
+        check(bad.status_code == 400 and bad.json()["detail"] == "token_expired",
+              f"чужой токен должен отбиваться: {bad.status_code}")
+
+        verify_token = token_from_last_letter(mail.VERIFY_PATH)
+        ok = client.post("/api/auth/email/verify", json={"token": verify_token})
+        check(ok.status_code == 204, f"подтверждение адреса: {ok.status_code} {ok.text}")
+
+        used_twice = client.post("/api/auth/email/verify", json={"token": verify_token})
+        check(used_twice.status_code == 400,
+              "ссылка подтверждения обязана сгорать после первого перехода")
+
+        check(client.get("/api/auth/me").json()["emailVerified"] is True,
+              "после подтверждения /me должен это показывать")
+
+        # --- выход и вход --------------------------------------------------
+        check(client.post("/api/auth/logout").status_code == 204, "выход не сработал")
+        check(client.get("/api/auth/me").status_code == 401,
+              "после выхода /me обязан отвечать 401")
+
+        wrong = client.post("/api/auth/login", json={"email": email, "password": "не тот"})
+        check(wrong.status_code == 401 and wrong.json()["detail"] == "credentials_invalid",
+              f"неверный пароль: {wrong.status_code} {wrong.text}")
+
+        unknown = client.post("/api/auth/login",
+                              json={"email": "никого@example.com", "password": password})
+        check(unknown.status_code == 401 and unknown.json()["detail"] == "credentials_invalid",
+              "неизвестный адрес обязан отвечать тем же кодом, что и неверный пароль")
+
+        logged = client.post("/api/auth/login", json={"email": email, "password": password})
+        check(logged.status_code == 200, f"вход: {logged.status_code} {logged.text}")
+        check(client.get("/api/auth/me").status_code == 200, "после входа /me молчит")
+
+        # --- восстановление пароля -----------------------------------------
+        for address in (email, "никого@example.com"):
+            answer = client.post("/api/auth/password/forgot", json={"email": address})
+            check(answer.status_code == 204,
+                  f"forgot для {address} обязан отвечать 204, а ответил {answer.status_code}")
+
+        reset_token = token_from_last_letter(mail.RESET_PATH)
+        new_password = "новый пароль подлиннее"
+        done = client.post("/api/auth/password/reset",
+                           json={"token": reset_token, "password": new_password})
+        check(done.status_code == 204, f"сброс пароля: {done.status_code} {done.text}")
+
+        check(client.get("/api/auth/me").status_code == 401,
+              "сброс пароля обязан выбивать все сессии, включая текущую")
+        old = client.post("/api/auth/login", json={"email": email, "password": password})
+        check(old.status_code == 401, "старый пароль обязан перестать работать")
+        fresh = client.post("/api/auth/login", json={"email": email, "password": new_password})
+        check(fresh.status_code == 200, f"вход новым паролем: {fresh.status_code}")
+
+        # --- лимит попыток ---------------------------------------------------
+        codes = [client.post("/api/auth/login",
+                             json={"email": email, "password": "мимо"}).status_code
+                 for _ in range(8)]
+        check(429 in codes, f"перебор пароля должен упираться в лимит, а коды: {codes}")
+
+    # --- закрытые дыры (сверка 2026-09-15) ----------------------------------
+    # Каждая проверка ниже соответствует пункту из раздела 5a плана: они
+    # написаны после того, как ревью нашло дыру, и стоят здесь, чтобы та же
+    # дыра не открылась заново.
+    # Предыдущий блок нарочно упёрся в лимит попыток входа, и он общий на
+    # процесс: без сброса войти здесь уже нельзя.
+    from auth import ratelimit
+    ratelimit.reset(f"login:email:{email}")
+    ratelimit.reset("login:ip:None")
+
+    with TestClient(webapp.app) as guest, TestClient(webapp.app) as owner:
+        # 1. Готовые клипы больше не раздаются кому попало.
+        os.makedirs(OUTPUT_DIR, exist_ok=True)
+        probe_dir = os.path.join(OUTPUT_DIR, "authtest_folder")
+        os.makedirs(probe_dir, exist_ok=True)
+        probe_file = os.path.join(probe_dir, "probe.txt")
+        with open(probe_file, "w", encoding="utf-8") as handle:
+            handle.write("не для посторонних")
+        try:
+            anonymous = guest.get("/files/authtest_folder/probe.txt")
+            check(anonymous.status_code == 401,
+                  f"/files отдаёт файлы без входа: {anonymous.status_code}")
+
+            owner.post("/api/auth/login", json={"email": email, "password": new_password})
+            # Вход сам по себе доступа к папке не даёт: в режиме сервиса она
+            # обязана быть задачей этого человека (этап 4). Доступ владельца к
+            # своей папке проверяет test_storage.py.
+            foreign = owner.get("/files/authtest_folder/probe.txt")
+            check(foreign.status_code == 404,
+                  f"вход не даёт доступа к папке, которая не твоя задача: {foreign.status_code}")
+
+            # Выход за пределы output не проходит даже для вошедшего. Точки
+            # закодированы: обычный `../` клиент нормализует у себя, и до
+            # сервера такой путь просто не доедет — проверка была бы пустой.
+            escape = owner.get("/files/..%2Fsettings.py")
+            check(escape.status_code == 404,
+                  f"обход папки output обязан давать 404: {escape.status_code}")
+        finally:
+            os.remove(probe_file)
+            os.rmdir(probe_dir)
+
+        # 2. Чужой прогон не виден и не отменяется.
+        # Чужой прогон: в режиме сервиса это строка в базе с другим владельцем.
+        # Проверку «404 на чужое» целиком делает test_queue.py, здесь нужен
+        # только сам факт, что маршрут закрыт — берём заведомо чужой
+        # идентификатор.
+        foreign_id = "00000000-0000-0000-0000-0000000000ff"
+        foreign = owner.get(f"/api/jobs/{foreign_id}")
+        check(foreign.status_code == 404,
+              f"чужой прогон обязан отвечать 404: {foreign.status_code}")
+        cancelled = owner.post(f"/api/jobs/{foreign_id}/cancel")
+        check(cancelled.status_code == 404,
+              f"чужой прогон нельзя отменить: {cancelled.status_code}")
+
+        # 3. Запрос с чужого адреса отбивается независимо от списка CORS.
+        alien = owner.post("/api/auth/logout", headers={"Origin": "https://evil.example"})
+        check(alien.status_code == 403,
+              f"POST с чужого Origin обязан отбиваться: {alien.status_code}")
+        own = owner.post("/api/auth/logout", headers={"Origin": "http://testserver"})
+        check(own.status_code == 204,
+              f"POST со своего Origin обязан проходить: {own.status_code}")
+
+    # --- что осталось в базе ------------------------------------------------
+    with session_factory()() as db:
+        user = db.execute(select(User).where(User.email == email)).scalar_one()
+        check(user.password_hash.startswith("$argon2id$"),
+              "пароль обязан храниться хешем argon2id")
+        check(user.accepted_terms_at is not None, "согласие с условиями не сохранено")
+        check(user.role == "user", "по умолчанию человек не администратор")
+
+        rows = db.execute(select(SessionRow).where(SessionRow.user_id == user.id)).scalars().all()
+        check(all(len(row.token_hash) == 64 for row in rows),
+              "в базе должен лежать sha256 токена, а не сам токен")
+        check(any(row.revoked_at is not None for row in rows),
+              "отозванные сессии обязаны быть помечены, а не удалены")
+
+        stored = db.execute(select(tokens.EmailToken)).scalars().all()
+        check(all(item.used_at is not None or item.kind == tokens.VERIFY
+                  for item in stored),
+              "использованные токены писем должны быть погашены")
+    # --- смена пароля и удаление аккаунта ------------------------------------
+    with TestClient(webapp.app) as client:
+        ratelimit.reset(f"login:email:{email}")
+        ratelimit.reset("login:ip:None")
+        client.post("/api/auth/login", json={"email": email, "password": new_password})
+
+        wrong = client.post("/api/auth/password/change", json={
+            "current_password": "мимо", "new_password": "ещё один длинный"})
+        check(wrong.status_code == 401 and wrong.json()["detail"] == "credentials_invalid",
+              f"смена пароля без текущего пароля: {wrong.status_code}")
+
+        third_password = "третий пароль подлиннее"
+        changed = client.post("/api/auth/password/change", json={
+            "current_password": new_password, "new_password": third_password})
+        check(changed.status_code == 204, f"смена пароля: {changed.status_code} {changed.text}")
+        check(client.get("/api/auth/me").status_code == 200,
+              "тот, кто сменил пароль, обязан остаться внутри")
+
+        # Удаление: чужой пароль не годится, свой — годится.
+        refused = client.post("/api/auth/account/delete", json={"password": "мимо"})
+        check(refused.status_code == 401,
+              f"удаление без пароля не должно проходить: {refused.status_code}")
+
+        removed = client.post("/api/auth/account/delete", json={"password": third_password})
+        check(removed.status_code == 204, f"удаление аккаунта: {removed.status_code} {removed.text}")
+        check(client.get("/api/auth/me").status_code == 401,
+              "после удаления сессия обязана кончиться")
+
+        back = client.post("/api/auth/login", json={"email": email, "password": third_password})
+        check(back.status_code == 401, "в удалённый аккаунт входить нельзя")
+
+        # Адрес освободился: тупика «занят, но войти нельзя» быть не должно.
+        again = client.post("/api/auth/signup", json={
+            "name": "Заново", "email": email, "password": third_password, "terms": True})
+        check(again.status_code == 201,
+              f"после удаления адрес обязан освободиться: {again.status_code} {again.text}")
+
+    # Письмо уходит после ответа: проверяется тем, что при полностью сломанной
+    # отправке регистрация всё равно удаётся. Раньше исключение здесь
+    # превращало созданный аккаунт в ошибку сервера.
+    broken = mail._send_log
+    mail._send_log = lambda *_args: (_ for _ in ()).throw(RuntimeError("почта легла"))
+    try:
+        with TestClient(webapp.app) as client:
+            survived = client.post("/api/auth/signup", json={
+                "name": "Стойкий", "email": "resilient@example.com",
+                "password": "пароль подлиннее", "terms": True})
+            check(survived.status_code == 201,
+                  f"упавшая отправка письма не должна ломать регистрацию: "
+                  f"{survived.status_code} {survived.text}")
+    finally:
+        mail._send_log = broken
+
+    # 4 и 5 — настройки, а не маршруты: проверяются без сервера.
+    from settings import Settings
+
+    # Способ отправки задан переменной окружения этого же процесса, поэтому
+    # для проверки «не задан» её надо временно убрать: иначе настройка
+    # считалась бы явной, и проверка ничего бы не значила.
+    saved_backend = os.environ.pop("PEAKCLIP_MAIL_BACKEND", None)
+    try:
+        strict = Settings(database_url="postgresql+psycopg://x:y@localhost/z",
+                          cors_origins=["*"])
+        problems = strict.service_problems()
+        check(any("CORS" in problem for problem in problems),
+              "звёздочка в CORS при заданной базе обязана мешать старту")
+        check(any("MAIL_BACKEND" in problem for problem in problems),
+              "неявный способ отправки писем при заданной базе обязан мешать старту")
+    finally:
+        if saved_backend is not None:
+            os.environ["PEAKCLIP_MAIL_BACKEND"] = saved_backend
+
+    # А заданный явно — не мешает.
+    relaxed = Settings(database_url="postgresql+psycopg://x:y@localhost/z",
+                       cors_origins=["https://peakclip.example"],
+                       mail_backend="resend")
+    check(relaxed.service_problems() == [],
+          f"явно настроенный сервис не должен жаловаться: {relaxed.service_problems()}")
+
+    https = Settings(base_url="https://peakclip.example")
+    check(https.secure_cookies is True,
+          "при https кука сессии обязана уходить с признаком Secure")
+    check(Settings(base_url="http://localhost:8420").secure_cookies is False,
+          "на локальной машине по http Secure ставить нельзя — вход перестанет работать")
+    check(Settings(base_url="http://localhost:8420",
+                   cookie_secure=True).secure_cookies is True,
+          "явная настройка обязана быть сильнее адреса")
+
+
+try:
+    run()
+finally:
+    try:
+        import db as db_module
+        db_module.reset()
+    except Exception:
+        pass
+    with admin_engine.connect() as connection:
+        connection.execute(text(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+            f"WHERE datname = '{temp_name}'"))
+        connection.execute(text(f'DROP DATABASE IF EXISTS "{temp_name}"'))
+    admin_engine.dispose()
+
+if failures:
+    print("ПРОВАЛЫ:")
+    for line in failures:
+        print(" -", line)
+    sys.exit(1)
+
+print("аккаунты: регистрация, вход, сессии, подтверждение адреса и сброс пароля работают")

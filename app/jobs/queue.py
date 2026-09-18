@@ -1,0 +1,176 @@
+"""Очередь прогонов: постановка задачи и связь с воркером.
+
+Две очереди. `gpu` — прогоны, по числу того, что на самом деле в дефиците.
+`render` — перерисовка заголовка (этап 4): секундная задача, которая в общей
+очереди ждала бы за часовым прогоном.
+"""
+from settings import settings
+
+# Час: прогон из пяти клипов идёт минуты, но часовой стрим на слабой машине
+# может занять заметно дольше. Задача, висящая дольше часа, — не медленная, а
+# сломанная, и её надо снять, чтобы она не держала видеокарту.
+JOB_TIMEOUT = 3600
+# Сколько RQ хранит результат и упавшую задачу. Итог всё равно в базе, здесь —
+# только для разбора полётов.
+RESULT_TTL = 24 * 3600
+
+QUEUE_NAME = "gpu"
+
+_queue = None
+
+
+def queue():
+    """Очередь или None, если Redis не настроен."""
+    global _queue
+    if _queue is not None:
+        return _queue
+    from jobs import bus
+    connection = bus.raw_client()
+    if connection is None:
+        return None
+    from rq import Queue
+    _queue = Queue(QUEUE_NAME, connection=connection,
+                   default_timeout=JOB_TIMEOUT)
+    return _queue
+
+
+def available() -> bool:
+    return bool(settings.redis_url) and queue() is not None
+
+
+def enqueue(job_id) -> bool:
+    """Поставить прогон в очередь. False — очереди нет."""
+    target = queue()
+    if target is None:
+        return False
+    target.enqueue(
+        "jobs.runner.run_job",
+        str(job_id),
+        job_id=str(job_id),          # идентификатор в RQ совпадает с нашим
+        job_timeout=JOB_TIMEOUT,
+        result_ttl=RESULT_TTL,
+        failure_ttl=RESULT_TTL,
+    )
+    return True
+
+
+def stop(job_id) -> bool:
+    """Снять задачу: из очереди — убрать, идущую — прервать.
+
+    Грубая мера на случай, когда мягкая отмена (флаг в Redis, который смотрит
+    пайплайн) не сработала за отведённое время. Воркеру при этом прилетает
+    сигнал, и текущий ffmpeg умирает вместе с ним.
+    """
+    from jobs import bus
+    connection = bus.raw_client()
+    if connection is None:
+        return False
+    from rq.exceptions import NoSuchJobError
+    try:
+        from rq.command import send_stop_job_command
+        from rq.job import Job as RQJob
+        rq_job = RQJob.fetch(str(job_id), connection=connection)
+        if rq_job.is_started:
+            send_stop_job_command(connection, str(job_id))
+        else:
+            rq_job.cancel()
+        return True
+    except NoSuchJobError:
+        # Задача уже отработала, снята или её никогда не ставили (так бывает в
+        # тестах). Снимать нечего — это не ошибка, и пугать журнал незачем.
+        return True
+    except Exception as exc:
+        print(f"Очередь: снять задачу не удалось ({exc})", flush=True)
+        return False
+
+
+# Перерисовка заголовка — своя очередь. В общей она ждала бы за часовым
+# прогоном, а человек смотрит на крутилку у кнопки и ждёт секунды, не час.
+# Слушает её отдельный воркер (render-worker в compose); общий воркер берёт её
+# тоже, первой, — чтобы на машине с одним воркером перерисовка вообще шла.
+RENDER_QUEUE = "render"
+RENDER_FUNC = "jobs.rerender.run_batch"
+# Пакет из двадцати клипов на x264 — это минуты. Полчаса — уже не пакет, а
+# зависший ffmpeg.
+RENDER_TIMEOUT = 1800
+# Итог перерисовки нужен только странице, которая его ждёт, и опрашивает она
+# раз в секунду. Час — с большим запасом на закрытую и вновь открытую вкладку.
+RENDER_RESULT_TTL = 3600
+
+_render_queue = None
+
+
+def render_queue():
+    global _render_queue
+    if _render_queue is not None:
+        return _render_queue
+    from jobs import bus
+    connection = bus.raw_client()
+    if connection is None:
+        return None
+    from rq import Queue
+    _render_queue = Queue(RENDER_QUEUE, connection=connection,
+                          default_timeout=RENDER_TIMEOUT)
+    return _render_queue
+
+
+def enqueue_render(items, user_id):
+    """Поставить перерисовку пакета клипов. Возвращает идентификатор или None."""
+    import uuid
+    target = render_queue()
+    if target is None:
+        return None
+    render_id = str(uuid.uuid4())
+    target.enqueue(
+        RENDER_FUNC, items, str(user_id),
+        job_id=render_id,
+        job_timeout=RENDER_TIMEOUT,
+        result_ttl=RENDER_RESULT_TTL,
+        failure_ttl=RESULT_TTL,
+        # Владелец — в метаданных задачи: опрос итога проверяет его, иначе
+        # чужой идентификатор отдавал бы чужие подписанные ссылки.
+        meta={"user_id": str(user_id)},
+    )
+    return render_id
+
+
+def render_status(render_id, user_id):
+    """Состояние перерисовки для того, кто её поставил. None — нет такой."""
+    import uuid
+    try:
+        uuid.UUID(str(render_id))
+    except ValueError:
+        return None
+    from jobs import bus
+    connection = bus.raw_client()
+    if connection is None:
+        return None
+    from rq.exceptions import NoSuchJobError
+    from rq.job import Job as RQJob, JobStatus
+    try:
+        rq_job = RQJob.fetch(str(render_id), connection=connection)
+    except NoSuchJobError:
+        return None
+    # Чужая перерисовка и прогон под тем же видом идентификатора отвечают так
+    # же, как несуществующая.
+    if rq_job.func_name != RENDER_FUNC or rq_job.meta.get("user_id") != str(user_id):
+        return None
+
+    status = rq_job.get_status()
+    if status == JobStatus.FINISHED:
+        return {"status": "done", **(rq_job.return_value() or {})}
+    if status in (JobStatus.FAILED, JobStatus.STOPPED, JobStatus.CANCELED):
+        # Сюда попадает только авария всей задачи (таймаут, убитый воркер):
+        # ошибка отдельного клипа приходит строкой в results. Текст исключения
+        # наружу не отдаём — в нём пути на сервере.
+        return {"status": "error",
+                "error": "Перерисовка не завершилась. Попробуйте ещё раз."}
+    if status == JobStatus.STARTED:
+        return {"status": "running"}
+    return {"status": "queued", "position": rq_job.get_position()}
+
+
+def reset():
+    global _queue, _render_queue
+    _queue = None
+    _render_queue = None

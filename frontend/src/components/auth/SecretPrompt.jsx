@@ -1,0 +1,92 @@
+import { useEffect, useRef, useState } from 'react';
+import { errorText } from './messages';
+import { PASSWORD_MIN } from './validation';
+
+/* Маленькая форма «подтвердите паролем» на месте кнопки.
+
+   Отдельным окном это делать не стоит: окно входа уже есть, и второе поверх
+   профиля читалось бы как ошибка. Здесь ровно одно-два поля, они появляются на
+   месте нажатой кнопки и исчезают по Esc.
+
+   Одна форма на два действия — смену пароля и удаление аккаунта, — потому что
+   различаются они только вторым полем и подписью кнопки. Разъехаться в двух
+   копиях они успели бы к первой же правке. */
+export default function SecretPrompt({
+  title, submitLabel, danger = false, withNewPassword = false,
+  pending, error, onSubmit, onCancel, t,
+}) {
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [localError, setLocalError] = useState(null);
+  const firstFieldRef = useRef(null);
+
+  useEffect(() => {
+    if (firstFieldRef.current) firstFieldRef.current.focus();
+  }, []);
+
+  function keyDown(event) {
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      onCancel();
+    }
+  }
+
+  function submit(event) {
+    event.preventDefault();
+    if (!current) { setLocalError('password_required'); return; }
+    if (withNewPassword && next.length < PASSWORD_MIN) {
+      setLocalError('password_short');
+      return;
+    }
+    setLocalError(null);
+    onSubmit(current, next);
+  }
+
+  return (
+    <form className="secretprompt" onSubmit={submit} onKeyDown={keyDown} noValidate>
+      <p className="secretprompt__title">{title}</p>
+
+      <label className="field">
+        <span className="field__label">{t('auth_password', 'Пароль')}</span>
+        <input
+          ref={firstFieldRef}
+          className="field__input"
+          type="password"
+          autoComplete="current-password"
+          value={current}
+          onChange={(event) => setCurrent(event.target.value)}
+        />
+      </label>
+
+      {withNewPassword ? (
+        <label className="field">
+          <span className="field__label">{t('set_password_new', 'Новый пароль')}</span>
+          <input
+            className="field__input"
+            type="password"
+            autoComplete="new-password"
+            value={next}
+            onChange={(event) => setNext(event.target.value)}
+          />
+        </label>
+      ) : null}
+
+      {(localError || error) ? (
+        <p className="auth__banner" role="alert">{errorText(t, localError || error)}</p>
+      ) : null}
+
+      <div className="secretprompt__acts">
+        <button
+          type="submit"
+          className={'prof__chip' + (danger ? ' prof__chip--danger' : '')}
+          disabled={pending}
+        >
+          {submitLabel}
+        </button>
+        <button type="button" className="prof__chip" onClick={onCancel}>
+          {t('set_cancel', 'Отмена')}
+        </button>
+      </div>
+    </form>
+  );
+}

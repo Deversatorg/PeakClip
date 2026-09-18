@@ -14,9 +14,12 @@ import threading
 
 from storage import PeakclipStore
 
+# Замок «один прогон за раз» остался только у лаборатории: обучение и слепые
+# сравнения — инструменты разработчика, их запускает один человек с правами
+# администратора, и очередь им не нужна. Продуктовый прогон переехал в
+# jobs/ (этап 3): в сервисе он живёт в базе и в очереди, а без базы — в
+# jobs/local.py, где у него своё состояние на один процесс.
 _lock = threading.Lock()
-_job = {"id": None, "status": None, "log": "", "clips": [], "error": None,
-        "plot_url": None, "result": None, "feedback_submitted": False}
 _training_job = {"id": None, "status": None, "log": "", "error": None,
                  "current_index": 0, "total": 0, "vods": []}
 _model_comparison_job = {

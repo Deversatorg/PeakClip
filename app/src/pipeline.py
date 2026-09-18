@@ -60,7 +60,7 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                  embedding_model=DEFAULT_EMBEDDING_MODEL,
                  signal_mode="auto", audio_filter="clean", resolution="1080p",
                  platform="twitch", mode="highlights", seq_start=0,
-                 dynamic_duration=False, on_clip=None):
+                 dynamic_duration=False, on_clip=None, output_dir=None):
     """Run one local VOD job with optional heuristic/Ollama reranking."""
     # 'local_ml' unions the chat baseline with the model's own order (up to
     # 2*top unique clips); 'local_ml_only' takes the model's order straight,
@@ -96,7 +96,10 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
 
     print("=" * 60)
     print("Resolving stream title...")
-    output_dir = get_output_dir(url)
+    # Папку задаёт вызывающий (воркер — по идентификатору задачи, см.
+    # jobs/runner.py). Без неё — прежнее поведение: имя из названия стрима,
+    # как это делает CLI, где прогон на машине один.
+    output_dir = output_dir or get_output_dir(url)
     print(f"Output folder: {output_dir}")
     print("=" * 60)
 

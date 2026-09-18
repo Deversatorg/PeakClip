@@ -1,0 +1,348 @@
+"""Прогон в воркере: то, что раньше делал поток внутри веб-процесса.
+
+Здесь живёт вся разница между «инструментом» и «сервисом». Раньше состояние
+прогона лежало в словаре веб-процесса: перезапуск сервера — и прогон пропал,
+второй пользователь — и он видит чужой журнал. Теперь задача берётся из
+очереди, состояние пишется в базу, а то, на что смотрят во время ожидания
+(прогресс и журнал), — в Redis.
+
+Что осталось от прежнего устройства и почему это нормально: модульные глобалы
+в progress.py. RQ выполняет каждую задачу в отдельном дочернем процессе, так
+что «одно состояние на процесс» и «одно состояние на прогон» — это одно и то
+же. На Windows (SimpleWorker, без ветвления) процесс общий, но и прогон там
+один: это машина разработчика.
+"""
+import os
+import threading
+import sys
+import time
+import traceback
+
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+for _path in (BASE_DIR, os.path.join(BASE_DIR, "src")):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+import progress  # noqa: E402
+from api.schemas import JobRequest  # noqa: E402
+from config import OUTPUT_DIR  # noqa: E402
+import blobs  # noqa: E402
+from jobs import bus, uploads  # noqa: E402
+
+# Снимок прогресса уходит не чаще двух раз в секунду. set_scan зовётся на
+# каждом шаге скана чата — без ограничения это тысячи записей в Redis за
+# прогон ради картинки, которая обновляется раз в 1.2 секунды.
+PUBLISH_INTERVAL = 0.5
+# Ответ «не отменили ли?» кешируется: его спрашивают из горячих циклов, и
+# ходить в Redis на каждый вызов нельзя.
+CANCEL_CACHE = 0.5
+# Как часто воркер отмечается живым. По этой метке сборщик отличает идущий
+# прогон от брошенного (см. sweep_stale).
+HEARTBEAT_INTERVAL = 30
+
+
+class _Publisher:
+    """Снимок прогресса в Redis, не чаще PUBLISH_INTERVAL."""
+
+    def __init__(self, job_id):
+        self.job_id = job_id
+        self.last = 0.0
+
+    def __call__(self, snapshot):
+        now = time.monotonic()
+        terminal = snapshot.get("stage") in ("done", "error", "cancelled")
+        if not terminal and now - self.last < PUBLISH_INTERVAL:
+            return
+        self.last = now
+        bus.publish_progress(self.job_id, snapshot)
+
+
+class _CancelWatcher:
+    """Проверка отмены с коротким кешем."""
+
+    def __init__(self, job_id):
+        self.job_id = job_id
+        self.checked = 0.0
+        self.value = False
+
+    def __call__(self):
+        now = time.monotonic()
+        if now - self.checked < CANCEL_CACHE:
+            return self.value
+        self.checked = now
+        self.value = bus.is_cancelled(self.job_id)
+        return self.value
+
+
+class _LogStream:
+    """Вывод прогона: в журнал контейнера и построчно в Redis.
+
+    Пайплайн рассказывает о себе обычным print — их там сотни. Переписывать
+    всё на logging ради этого места значило бы тронуть половину src/ в этапе,
+    который и без того переносит прогон в другой процесс. Поэтому поток
+    перехватывается, а строки уходят туда, где их ждёт страница.
+    """
+
+    def __init__(self, job_id, real_stdout):
+        self.job_id = job_id
+        self.real = real_stdout
+        self.buffer = ""
+
+    def write(self, chunk):
+        self.real.write(chunk)
+        self.buffer += chunk
+        while "\n" in self.buffer:
+            line, self.buffer = self.buffer.split("\n", 1)
+            if line.strip():
+                bus.append_log(self.job_id, line)
+        return len(chunk)
+
+    def flush(self):
+        self.real.flush()
+
+    def close(self):
+        if self.buffer.strip():
+            bus.append_log(self.job_id, self.buffer)
+        self.buffer = ""
+
+
+def job_output_dir(job_id):
+    """Папка результата — по идентификатору задачи, а не по названию стрима.
+
+    Прежнее имя (`<название>_<vod_id>`) у двух человек, режущих один и тот же
+    стрим, совпадало: они писали бы в одну папку и перетирали друг другу
+    клипы. Человекочитаемое название осталось полем задачи в базе.
+    """
+    path = os.path.join(OUTPUT_DIR, str(job_id))
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def run_job(job_id: str):
+    """Точка входа задачи RQ. Всё состояние — в базе и в Redis."""
+    from db import session_factory
+    from models import Job
+
+    job_id = str(job_id)
+    real_stdout = sys.stdout
+    stream = _LogStream(job_id, real_stdout)
+
+    with session_factory()() as db:
+        job = db.get(Job, job_id)
+        if job is None:
+            print(f"Задача {job_id} не найдена в базе — пропускаю", flush=True)
+            return
+        if job.status == "cancelled":
+            # Сняли, пока она стояла в очереди.
+            return
+        params = dict(job.params or {})
+        url = job.source_url
+        job.status = "running"
+        job.started_at = progress_now()
+        job.heartbeat_at = job.started_at
+        job.worker = os.environ.get("HOSTNAME", "")[:64]
+        db.commit()
+
+    progress.reset()
+    progress.bind(publisher=_Publisher(job_id), cancel_checker=_CancelWatcher(job_id))
+
+    beating = threading.Event()
+    heartbeat = threading.Thread(target=_supervisor, args=(job_id, beating), daemon=True)
+    heartbeat.start()
+
+    output_dir = job_output_dir(job_id)
+    result, error, status = None, "", "done"
+    sys.stdout = stream
+    try:
+        result = _run_pipeline(url, params, job_id, output_dir)
+    except InterruptedError:
+        status, error = "cancelled", "Задача отменена пользователем"
+    except Exception as exc:  # noqa: BLE001 — граница задачи
+        progress.fail()
+        status = "error"
+        # Человеку — короткая причина, в журнал контейнера — всё остальное.
+        error = str(exc) or exc.__class__.__name__
+        traceback.print_exc(file=real_stdout)
+    finally:
+        beating.set()
+        sys.stdout = real_stdout
+        stream.close()
+        progress.bind(None, None)
+
+    _finish(job_id, status, error, result)
+
+
+def _supervisor(job_id, stop):
+    """Присматривает за прогоном со стороны: стук и отмена.
+
+    Два дела в одном потоке, потому что оба — про «пока идёт»:
+
+    Стук. Скан чата и кодирование не публикуют клипы минутами, и без отметки
+    прогон не отличить от брошенного. По ней же сборщик (jobs/sweeper.py)
+    закрывает прогоны умерших воркеров.
+
+    Отмена. Пайплайн спрашивает «не отменили ли?» между шагами, а внутри
+    получасового кодирования не спрашивает никто: замер показал 52 секунды от
+    нажатия до остановки. Поэтому наблюдатель смотрит сам раз в секунду и
+    гасит текущий ffmpeg, не дожидаясь, пока пайплайн дойдёт до проверки.
+    """
+    from db import session_factory
+    from models import Job
+
+    ticks = 0
+    while not stop.wait(1):
+        ticks += 1
+        try:
+            if bus.is_cancelled(job_id):
+                progress.request_cancel()
+                return
+        except Exception:
+            pass
+
+        if ticks % HEARTBEAT_INTERVAL:
+            continue
+        try:
+            with session_factory()() as db:
+                job = db.get(Job, job_id)
+                if job is None or job.status != "running":
+                    return
+                job.heartbeat_at = progress_now()
+                db.commit()
+        except Exception as exc:
+            print(f"Стук воркера не записан ({exc})", flush=True)
+
+
+def progress_now():
+    from auth.sessions import now
+    return now()
+
+
+def _run_pipeline(url, params, job_id, output_dir):
+    """Вызов пайплайна ровно с теми параметрами, что пришли из формы."""
+    from api.helpers import _attach_urls
+    from pipeline import run_pipeline
+
+    request = JobRequest(url=url, **{key: value for key, value in params.items()
+                                     if key != "url"})
+    published = []
+    # Какие файлы клипа уже в хранилище: {имя горизонтального файла: {вид: id}}.
+    # Нужно, чтобы итоговый список, собранный заново после прогона, не заливал
+    # те же файлы второй раз.
+    stored = {}
+
+    def with_files(record):
+        entry = _attach_urls(dict(record), output_dir)
+        if blobs.enabled():
+            name = record.get("clip")
+            if name and name not in stored:
+                try:
+                    stored[name] = uploads.store_clip(job_id, record, output_dir)
+                except Exception as exc:  # noqa: BLE001 — показ не должен ронять нарезку
+                    print(f"  клип не залит в хранилище ({exc})")
+                    stored[name] = {}
+            entry["files"] = stored.get(name, {})
+        return entry
+
+    def publish(record):
+        # Клип появляется на странице сразу, как только готов: прогон идёт
+        # минуты, и всё это время смотреть было бы не на что. В хранилище он
+        # уезжает тогда же — ссылка должна появиться вместе с карточкой.
+        published.append(with_files(record))
+        _save_partial(job_id, published)
+
+    result = run_pipeline(
+        request.url,
+        top=request.top,
+        candidate_count=request.candidate_count,
+        reranker=request.reranker,
+        comparison_mode=request.comparison_mode,
+        job_id=job_id,
+        output_dir=output_dir,
+        max_duration=request.max_duration,
+        ignore_start=request.ignore_start,
+        ignore_end=request.ignore_end,
+        delay_compensation=request.delay_compensation,
+        burn_subs=request.burn_subs,
+        use_asr=request.use_asr,
+        refine=request.refine,
+        vertical_mode=request.vertical,
+        subtitle_style=request.subtitle_style,
+        signal_mode=request.signal_mode,
+        audio_filter=request.audio_filter,
+        asr_model=request.asr_model,
+        language=request.language or None,
+        resolution=request.resolution,
+        platform=request.platform,
+        mode=request.mode,
+        seq_start=request.seq_start,
+        dynamic_duration=request.dynamic_duration,
+        on_clip=publish,
+    )
+    # Итоговый список собирается заново: он источник истины, а опубликованные
+    # по ходу записи могли отстать — обработчик мог не сработать, а порядок
+    # обязан совпадать с clips.csv.
+    result["clips"] = [with_files(clip) for clip in result["clips"]]
+    if blobs.enabled():
+        result["plot_id"] = uploads.store_plot(job_id, output_dir)
+    return result
+
+
+def _save_partial(job_id, clips):
+    """Клипы, готовые прямо сейчас. Пишется по ходу прогона."""
+    from db import session_factory
+    from models import Job
+    with session_factory()() as db:
+        job = db.get(Job, job_id)
+        if job is None:
+            return
+        payload = dict(job.result or {})
+        payload["clips"] = clips
+        job.result = payload
+        job.heartbeat_at = progress_now()
+        db.commit()
+
+
+def _finish(job_id, status, error, result):
+    """Записать итог. Отдельной функцией: её зовут из finally."""
+    from db import session_factory
+    from models import Job
+    import timings
+
+    with session_factory()() as db:
+        job = db.get(Job, job_id)
+        if job is None:
+            return
+        job.status = status
+        job.error = error or ""
+        job.finished_at = progress_now()
+        job.progress = progress.snapshot()
+        # Разбивка по стадиям: timings считает её и так, а печаталась она
+        # только в отчёт прогона и умирала вместе с ним (этап 7 плана).
+        try:
+            job.timings = timings.snapshot()
+        except Exception:
+            job.timings = None
+        if result is not None:
+            payload = _public_result(result)
+            payload["clips"] = result.get("clips", [])
+            job.result = payload
+            if not job.title:
+                vod = (job.progress or {}).get("vod") or {}
+                job.title = vod.get("title", "")
+        db.commit()
+
+
+def _public_result(result):
+    """Что из результата пайплайна стоит хранить.
+
+    Кандидаты нужны странице (по ним рисуются отметки на кривой), а вот
+    внутренние срезы вроде `reranked_all` — это десятки килобайт на прогон,
+    которые никто не читает. Разбор кандидатов для ответа делает маршрут.
+    """
+    keep = ("output_dir", "moments", "candidates", "reranked", "comparison",
+            "ranking_groups", "status", "degradation_reason", "run_id", "plot_id")
+    payload = {key: result.get(key) for key in keep if key in result}
+    plot = os.path.join(result.get("output_dir", ""), "engagement_plot.png")
+    if result.get("output_dir") and os.path.exists(plot):
+        payload["plot_url"] = f"/files/{os.path.basename(result['output_dir'])}/engagement_plot.png"
+    return payload

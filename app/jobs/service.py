@@ -1,0 +1,232 @@
+"""Прогон через очередь: режим сервиса.
+
+Задача — строка в базе, работа — в воркере, состояние на время ожидания — в
+Redis. Веб-процесс здесь только записывает и читает: он не считает ничего и
+переживает перезапуск, не унося с собой чужой прогон.
+
+Пара с local.py: тот же набор функций, но для одного человека без базы.
+Выбирает между ними store.py — по наличию адреса базы.
+"""
+import uuid
+
+from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from jobs import bus, links, queue
+from jobs.sweeper import sweep_stale
+
+ACTIVE = ("queued", "running")
+
+
+def _session():
+    from db import session_factory
+    return session_factory()()
+
+
+def _job_or_none(db, job_id, user):
+    """Задача этого человека. Чужая и несуществующая неразличимы намеренно."""
+    from models import Job
+    try:
+        key = uuid.UUID(str(job_id))
+    except (ValueError, AttributeError, TypeError):
+        return None
+    job = db.get(Job, key)
+    if job is None:
+        return None
+    if user is not None and str(job.user_id) != str(user.id):
+        return None
+    return job
+
+
+def create(req, user):
+    """Строка в базе плюс задача в очереди. Возвращает идентификатор."""
+    from models import Job
+
+    if not queue.available():
+        raise HTTPException(503, "Очередь недоступна: не настроен PEAKCLIP_REDIS_URL "
+                                 "или Redis не отвечает")
+
+    with _session() as db:
+        # Перед постановкой — уборка призраков: прогон умершего воркера иначе
+        # навсегда займёт место единственного активного и человек больше
+        # ничего не запустит.
+        sweep_stale(db)
+
+        job = Job(
+            user_id=user.id,
+            status="queued",
+            platform=req.platform,
+            source_url=req.url,
+            vod_id=_vod_id(req.url),
+            params=req.model_dump(mode="json"),
+        )
+        db.add(job)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            # Уникальный частичный индекс: один активный прогон на человека.
+            # Два запроса в одну секунду проверку в коде обошли бы, а его — нет.
+            raise HTTPException(409, "Уже выполняется другой запуск. "
+                                     "Дождитесь его завершения.") from None
+        job_id = str(job.id)
+
+    if not queue.enqueue(job_id):
+        with _session() as db:
+            job = db.get(type(job), uuid.UUID(job_id))
+            if job is not None:
+                job.status = "error"
+                job.error = "Очередь недоступна: задача не поставлена"
+                db.commit()
+        raise HTTPException(503, "Очередь недоступна: задача не поставлена")
+    return job_id
+
+
+def _vod_id(url):
+    from utils import extract_vod_id
+    try:
+        return (extract_vod_id(url) or "")[:64]
+    except Exception:
+        return ""
+
+
+def view(job_id, user, log_from=0):
+    with _session() as db:
+        job = _job_or_none(db, job_id, user)
+        if job is None:
+            return None
+        result = dict(job.result or {})
+        clips = result.pop("clips", [])
+        status = job.status
+        error = job.error
+        submitted = job.feedback_submitted
+        stored_progress = job.progress
+
+    lines, total = bus.read_log(job_id, log_from)
+    # Снимок из Redis — пока прогон идёт; после завершения он там ещё сутки, но
+    # итоговый снимок лежит в базе и переживает их.
+    live = bus.read_progress(job_id)
+    # Ссылки на файлы подписываются при чтении: сохранённая ссылка протухла бы
+    # через 15 минут у человека на глазах.
+    clips, signed_plot = links.sign(clips, result.get("plot_id"),
+                                    user.id if user is not None else None)
+    return {
+        "status": status,
+        "error": error,
+        "clips": clips,
+        "result": result,
+        "plot_url": signed_plot or result.get("plot_url"),
+        "feedback_submitted": bool(submitted),
+        "progress": live or stored_progress or {},
+        "log_lines": lines,
+        "log_total": total,
+    }
+
+
+def owns_folder(folder, user):
+    """Принадлежит ли папка результата этому человеку.
+
+    Папка называется идентификатором задачи, так что вопрос сводится к «чья
+    это задача». Старые папки с названиями стримов (до этапа 3) не принадлежат
+    никому из пользователей сервиса — и не отдаются никому.
+    """
+    if user is None:
+        return False
+    with _session() as db:
+        return _job_or_none(db, folder, user) is not None
+
+
+def cancel(job_id, user):
+    with _session() as db:
+        job = _job_or_none(db, job_id, user)
+        if job is None:
+            return None
+        if job.status not in ACTIVE:
+            return {"ok": False, "status": job.status}
+        was_queued = job.status == "queued"
+        if was_queued:
+            # До воркера задача не дошла: закрываем сразу, ждать некого.
+            job.status = "cancelled"
+            job.error = "Задача отменена пользователем"
+            from auth.sessions import now
+            job.finished_at = now()
+            db.commit()
+
+    # Мягкая отмена: флаг видит пайплайн и выходит сам, прибрав за собой.
+    bus.request_cancel(job_id)
+    if was_queued:
+        queue.stop(job_id)
+        bus.clear(job_id)
+    return {"ok": True, "status": "cancelled"}
+
+
+def force_stop(job_id, user):
+    """Снять задачу грубо, если мягкая отмена не сработала.
+
+    Отдельным действием, а не по таймеру внутри `cancel`: убийство процесса
+    обрывает кодирование на середине и оставляет хвосты, поэтому такое решение
+    принимает человек, а не секундомер.
+    """
+    with _session() as db:
+        job = _job_or_none(db, job_id, user)
+        if job is None:
+            return None
+    return {"ok": queue.stop(job_id)}
+
+
+def rename_clip(folder, filename, new_title, user, files=None):
+    """Новое название клипа после перерисовки заголовка.
+
+    Папка результата называется идентификатором задачи (см. runner), поэтому
+    имя папки — это и есть job_id: искать по всем прогонам не нужно.
+
+    `files` — строки clips новой версии файлов. Запись прогона начинает
+    указывать на них: история в профиле и повторное открытие страницы должны
+    показывать клип с новым заголовком, а не прежнюю версию.
+    """
+    with _session() as db:
+        job = _job_or_none(db, folder, user)
+        if job is None:
+            return
+        payload = dict(job.result or {})
+        clips = [dict(clip) for clip in payload.get("clips", [])]
+        touched = False
+        for clip in clips:
+            if clip.get("clip") == filename or clip.get("vertical_file") == filename:
+                clip["title"] = new_title
+                if files:
+                    clip["files"] = {**(clip.get("files") or {}), **files}
+                touched = True
+        if touched:
+            payload["clips"] = clips
+            job.result = payload
+            db.commit()
+
+
+def mark_feedback(job_id, user):
+    with _session() as db:
+        job = _job_or_none(db, job_id, user)
+        if job is None:
+            return
+        job.feedback_submitted = True
+        db.commit()
+
+
+def recent(user, limit=20):
+    """История прогонов человека — для вкладки профиля (этап 4)."""
+    from models import Job
+    with _session() as db:
+        rows = db.execute(
+            select(Job).where(Job.user_id == user.id)
+            .order_by(Job.queued_at.desc()).limit(limit)
+        ).scalars().all()
+        return [{
+            "runId": str(row.id),
+            "vodId": row.vod_id,
+            "platform": row.platform,
+            "title": row.title,
+            "startedAt": (row.started_at or row.queued_at).isoformat(),
+            "status": row.status,
+            "clips": (row.result or {}).get("clips", []),
+        } for row in rows]

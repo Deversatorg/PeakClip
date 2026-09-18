@@ -805,8 +805,43 @@ input[type=url]{font-family:var(--font-mono); font-size:.95rem}
 input::placeholder{color:var(--text-dim)}
 input[type=url]:hover,input[type=number]:hover,select:hover{border-color:var(--border-strong)}
 input[type=url]:focus,input[type=number]:focus,select:focus{outline:none; border-color:var(--accent); background:var(--ink-900);
-  box-shadow:0 0 0 3px rgba(216,255,62,.22)}
+  box-shadow:0 0 0 3px rgba(216,255,62,.22);
+  --autofill-bg:var(--ink-900); --autofill-ring:0 0 0 3px rgba(216,255,62,.22)}
 input[type=url]:focus-visible,input[type=number]:focus-visible,select:focus-visible{outline:none}
+
+/* Автозаполнение браузера.
+   Подставив сохранённую почту или пароль, браузер заливает поле своим цветом
+   (в Chrome — светло-голубым, в Safari — жёлтым) и перекрашивает текст. Его
+   правило помечено !important и стоит в стилях самого браузера, поэтому
+   обычный background его не перебивает. Перебивает рисунок поверх фона:
+   внутренняя тень цвета поля ложится на браузерную заливку целиком, а цвет
+   текста возвращает -webkit-text-fill-color. Рамка не страдает — внутренняя
+   тень рисуется внутри неё, и карандашный штрих остаётся на месте.
+
+   Цвет берётся из --autofill-bg: у каждого поля фон свой, и поле, которое
+   отличается от --field-bg, объявляет его рядом со своим background. Тень
+   у поля занята, поэтому его собственное свечение фокуса передаётся сюда же
+   через --autofill-ring — иначе автозаполненное поле теряло бы фокус-кольцо.
+
+   Внутренняя тень закрывает только то, что внутри рамки. Под самой рамкой фон
+   по умолчанию тоже рисуется, и у полей с прозрачной рамкой и карандашным
+   border-image (окно входа) браузерная заливка вылезала там трёхпиксельным
+   светлым контуром — второй рамкой снаружи штриха. background-clip убирает
+   заливку из-под рамки: там виден тот, кто стоит под полем, а поле входа для
+   этого подложено своим же цветом (.afield__wrap в auth.css). Свойство
+   браузер не запирает — !important у него только на цвете и картинке фона.
+
+   :is() — прощающий список: браузер, не знающий одного из имён, пропускает
+   только его, а не всё правило. Вариант с :focus нужен ради веса: он обязан
+   перебить input[type=url]:focus выше, который тоже пишет box-shadow. */
+:is(input, textarea, select):is(:autofill, :-webkit-autofill),
+:is(input, textarea, select):is(:autofill, :-webkit-autofill):focus{
+  -webkit-text-fill-color:var(--text);
+  caret-color:var(--text);
+  background-clip:padding-box;
+  box-shadow:inset 0 0 0 1000px var(--autofill-bg, var(--field-bg)),
+             var(--autofill-ring, 0 0 0 0 transparent);
+}
 select{appearance:none; cursor:pointer}
 select option{background:var(--ink-850); color:var(--text)}
 .hint{font-size:.78rem; color:var(--text-dim); margin-top:6px}
@@ -1680,7 +1715,7 @@ pre#log{
 }
 .clip__title-row{display:flex; gap:var(--s2); align-items:center}
 .clip__title-input{
-  flex:1; min-width:0; background:var(--ink-800, #14171c);
+  flex:1; min-width:0; background:var(--ink-800, #14171c); --autofill-bg:var(--ink-800);
   border:1px solid var(--border); border-radius:4px;
   padding:6px 10px; color:var(--text); font-family:var(--font-ui, sans-serif);
   font-weight:700; font-size:.95rem; line-height:1.35;
@@ -1693,7 +1728,7 @@ pre#log{
 .clip__title-input:hover{border-color:var(--border-hi, #555)}
 .clip__title-input:focus{
   outline:none; border-color:var(--acid);
-  box-shadow:0 0 0 1px var(--acid);
+  box-shadow:0 0 0 1px var(--acid); --autofill-ring:0 0 0 1px var(--acid);
 }
 /* Главное действие карточки — забрать готовый файл, и заливку акцентом носит
    оно (.clip__download — обычная .btn). «Вшить» стоит ступенью ниже: это

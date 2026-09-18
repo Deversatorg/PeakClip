@@ -5,6 +5,8 @@ import HistoryPage from './pages/HistoryPage';
 import ProfilePage from './pages/ProfilePage';
 import TrainingPage from './pages/TrainingPage';
 import ComparePage from './pages/ComparePage';
+import VerifyEmailPage from './pages/VerifyEmailPage';
+import ResetPasswordPage from './pages/ResetPasswordPage';
 import { useLab } from './useLab';
 
 /* /login и /signup показывают главную с открытым окном входа (его держит
@@ -30,6 +32,9 @@ function App() {
           <Route path="signup" element={<LandingPage />} />
           <Route path="history" element={<HistoryPage />} />
           <Route path="profile" element={<ProfilePage />} />
+          {/* Куда ведут ссылки из писем: подтверждение адреса и сброс пароля. */}
+          <Route path="verify-email" element={<VerifyEmailPage />} />
+          <Route path="reset-password" element={<ResetPasswordPage />} />
         </Route>
         <Route path="/training" element={labPage(<TrainingPage />)} />
         <Route path="/training.html" element={labPage(<TrainingPage />)} />

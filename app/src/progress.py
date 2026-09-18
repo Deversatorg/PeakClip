@@ -43,6 +43,37 @@ _STAGE_LABELS = {
 _cancel_event = threading.Event()
 _active_proc = None
 
+# Наблюдатели за прогоном. Появились вместе с очередью (этап 3): прогон идёт в
+# отдельном процессе, и веб-процесс узнаёт о нём только через то, что этот
+# прогон о себе рассказал.
+#
+#   _publisher      — куда отдавать снимок состояния после каждого изменения;
+#   _cancel_checker — у кого спрашивать, не отменили ли прогон снаружи.
+#
+# Оба пусты по умолчанию, и тогда модуль ведёт себя ровно как раньше: CLI и
+# локальный запуск без очереди ничего не заметили.
+_publisher = None
+_cancel_checker = None
+
+
+def bind(publisher=None, cancel_checker=None):
+    """Подключить наблюдателей. Зовётся воркером в начале прогона."""
+    global _publisher, _cancel_checker
+    _publisher = publisher
+    _cancel_checker = cancel_checker
+
+
+def _notify():
+    """Отдать снимок наружу. Вызывается уже ПОСЛЕ освобождения замка."""
+    if _publisher is None:
+        return
+    try:
+        _publisher(snapshot())
+    except Exception:
+        # Прогон важнее отчёта о прогоне: упавший наблюдатель не должен
+        # ронять нарезку.
+        pass
+
 
 def request_cancel():
     """Signals all pipeline workers and active subprocesses to terminate."""
@@ -57,11 +88,33 @@ def request_cancel():
 
 
 def is_cancelled():
-    return _cancel_event.is_set()
+    """Отменён ли прогон — своим процессом или снаружи.
+
+    Внешнюю проверку зовём даже после того, как флаг уже взведён? Нет: локальный
+    флаг проверяется первым и коротит. Сама внешняя проверка обязана быть
+    дешёвой — её зовут из горячих циклов, — поэтому кеширование ответа лежит
+    на той стороне (см. jobs/runner.py).
+    """
+    if _cancel_event.is_set():
+        return True
+    if _cancel_checker is None:
+        return False
+    try:
+        if _cancel_checker():
+            _cancel_event.set()
+            # Отмена снаружи должна остановить и то, что уже запущено:
+            # скачивание или кодирование само не прервётся.
+            request_cancel()
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def check_cancelled():
-    if _cancel_event.is_set():
+    # Через is_cancelled, а не по локальному флагу: отмена может прийти
+    # снаружи, из другого процесса, и пайплайн обязан её увидеть здесь же.
+    if is_cancelled():
         raise InterruptedError("Job was cancelled by user")
 
 
@@ -93,6 +146,7 @@ def reset():
     _cancel_event.clear()
     with _lock:
         _state = _blank()
+    _notify()
 
 
 def snapshot():
@@ -110,11 +164,13 @@ def set_stage(stage, fraction=0.0):
         _state["stage"] = stage
         _state["label"] = _STAGE_LABELS.get(stage, stage)
         _set_percent(stage, fraction)
+    _notify()
 
 
 def set_vod(title, duration):
     with _lock:
         _state["vod"] = {"title": title or "", "duration": duration}
+    _notify()
 
 
 def set_scan(done, total, messages, phase="scan"):
@@ -124,11 +180,13 @@ def set_scan(done, total, messages, phase="scan"):
         _state["scan"] = {"done": done, "total": total,
                           "messages": messages, "phase": phase}
         _set_percent(_state["stage"], done / total if total else 0)
+    _notify()
 
 
 def set_coverage(percent):
     with _lock:
         _state["coverage"] = round(percent, 1)
+    _notify()
 
 
 def signal_preview(pairs, duration, points=220):
@@ -181,6 +239,7 @@ def signal_preview(pairs, duration, points=220):
 def set_signal(signal):
     with _lock:
         _state["signal"] = signal
+    _notify()
 
 
 def _number(value):
@@ -221,6 +280,7 @@ def set_moments(moments):
         _state["stage"] = "moments"
         _state["label"] = _STAGE_LABELS["moments"]
         _set_percent("moments", 1.0)
+    _notify()
 
 
 def set_cutting(current, total, label, step=""):
@@ -231,12 +291,14 @@ def set_cutting(current, total, label, step=""):
                              "label": label, "step": step}
         # Count the clip as finished only when its final step completes.
         _set_percent("cutting", (current - 1) / total if total else 0)
+    _notify()
 
 
 def set_cut_step(step):
     with _lock:
         if _state.get("cutting"):
             _state["cutting"]["step"] = step
+    _notify()
 
 
 def finish():
@@ -247,3 +309,4 @@ def fail():
     with _lock:
         _state["stage"] = "error"
         _state["label"] = _STAGE_LABELS["error"]
+    _notify()

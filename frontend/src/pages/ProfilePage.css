@@ -488,3 +488,26 @@
 @media (prefers-reduced-motion: reduce) {
   .prof__tab, .prof__tab::after, .prof__chip, .clipline { transition: none }
 }
+
+/* Форма подтверждения паролем (components/auth/SecretPrompt.jsx).
+   Появляется на месте нажатой кнопки, поэтому у неё отступ сверху и рамка
+   поскромнее, чем у карточек: это продолжение строки настроек, а не новый
+   раздел. */
+.secretprompt {
+  display: grid;
+  gap: var(--s2);
+  margin-top: var(--s3);
+  padding: var(--s3);
+  border: 1px dashed var(--line);
+  border-radius: var(--r2, 8px);
+  max-width: 34rem;
+}
+
+.secretprompt__title { margin: 0; font-weight: 600 }
+
+.secretprompt__acts { display: flex; flex-wrap: wrap; gap: var(--s2) }
+
+/* Превью в истории — ссылка на клип. Пустая плашка того же размера стоит на месте
+   превью, которого нет: сломанная картинка выглядела бы как ошибка. */
+.clipline__thumblink { display: block; flex: none; line-height: 0 }
+span.clipline__thumb { display: block; width: 112px; height: 63px; background: var(--line) }

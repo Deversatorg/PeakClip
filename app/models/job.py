@@ -2,7 +2,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import ForeignKey, Index, String, Text
+from sqlalchemy import Boolean, ForeignKey, Index, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from db import Base
@@ -35,6 +35,19 @@ class Job(Base):
     # проверяет содержимое всё равно pydantic.
     params: Mapped[dict] = mapped_column(JSON_COLUMN, nullable=False, default=dict)
     progress: Mapped[dict | None] = mapped_column(JSON_COLUMN)
+    # Что вернул пайплайн: список клипов со ссылками, найденные моменты,
+    # слепое сравнение, причина деградации. Раньше всё это лежало в словаре в
+    # памяти веб-процесса и умирало вместе с ним.
+    #
+    # Одним полем, а не колонками: набор полей ответа меняется вместе с
+    # пайплайном, и раскладывать его — значит писать миграцию на каждую
+    # правку. Клипы переедут в таблицу `clips` на этапе 4, когда у них
+    # появятся ключи в хранилище и срок жизни.
+    result: Mapped[dict | None] = mapped_column(JSON_COLUMN)
+    # Оценка слепого сравнения уже отправлена: до этого раскрывать, где чей
+    # набор, нельзя.
+    feedback_submitted: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false"))
     # Разбивка по стадиям из timings.py: сейчас она печатается в отчёт и
     # умирает вместе с прогоном (этап 7).
     timings: Mapped[dict | None] = mapped_column(JSON_COLUMN)

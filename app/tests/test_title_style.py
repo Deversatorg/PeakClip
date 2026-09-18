@@ -54,7 +54,9 @@ def check(condition, message):
 # Веб-слой разложен по пакету api/ (этап 0 плана развёртывания), поэтому
 # проверяется он целиком: код прожига живёт в маршрутах, замер заголовка — в
 # helpers, форма запроса — в schemas. Раньше здесь стоял один app.py.
-WEB_SOURCES = ("api/schemas.py", "api/helpers.py", "api/routers/public.py")
+# С этапа 4 прожиг — в jobs/rerender.py: его зовут и API, и воркер очереди.
+WEB_SOURCES = ("api/schemas.py", "api/helpers.py", "api/routers/public.py",
+               "jobs/rerender.py")
 sources = {}
 for name in WEB_SOURCES:
     with open(os.path.join(APP, *name.split("/")), encoding="utf-8") as handle:

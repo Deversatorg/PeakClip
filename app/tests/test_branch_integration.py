@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))
 
 import analyzer
+import local_mode; local_mode.enable()
 import app as webapp
 import config
 import pipeline

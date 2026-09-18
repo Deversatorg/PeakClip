@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useI18n } from '../../useI18n';
-import { useAccountMock } from '../../useAccountMock';
-import { initialOf } from '../../mocks/account';
+import { useAccount } from '../../useAccount';
+import { useAuthEnabled } from '../../useLab';
+import { initialOf } from '../../pages/profile/format';
 import './account-chip.css';
 
 /* Управление аккаунтом в шапке: гостю — кнопка входа, вошедшему — инициал с
@@ -15,7 +16,8 @@ import './account-chip.css';
 
 export default function AccountChip({ onOpenAuth }) {
   const { t } = useI18n();
-  const { account, signOut } = useAccountMock();
+  const { account, ready, signOut } = useAccount();
+  const authEnabled = useAuthEnabled();
   const [open, setOpen] = useState(false);
   const boxRef = useRef(null);
 
@@ -32,6 +34,16 @@ export default function AccountChip({ onOpenAuth }) {
       document.removeEventListener('keydown', onKey);
     };
   }, [open]);
+
+  /* Аккаунтов нет вовсе — значит, и кнопки входа быть не должно: она вела бы в
+     отказ. Так бывает при локальном запуске без базы, и это рабочее состояние,
+     а не поломка (см. useLab.js и app/api/deps.py). */
+  if (!authEnabled) return null;
+
+  /* Пока сервер не ответил, кто мы, в шапке пусто. Иначе у вошедшего
+     человека на каждой загрузке страницы мелькает кнопка «Войти» — она
+     появляется раньше ответа и тут же сменяется его инициалом. */
+  if (!ready) return null;
 
   if (!account) {
     return (
