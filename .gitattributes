@@ -3,3 +3,9 @@
 # а LightGBM такой файл не разбирает («Model format error, expect a tree here») и
 # роняет весь процесс. Проверено на бандле app/bin/models/ranker.
 app/bin/models/** -text
+
+# Скрипты оболочки исполняются в Linux-контейнерах (служба backup прод-стека
+# монтирует app/scripts/db). С CRLF `sh` спотыкается о \r на каждой строке.
+*.sh text eol=lf
+# Caddyfile читает Caddy в контейнере — те же концы строк, что и у скриптов.
+app/Caddyfile text eol=lf

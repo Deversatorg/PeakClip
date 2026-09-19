@@ -188,3 +188,35 @@ def clear(job_id):
                           _key(job_id, "log_total"), _key(job_id, "cancel"))
     except Exception:
         pass
+
+
+# --- что умеет воркер -------------------------------------------------------
+#
+# /api/ready должен сказать, есть ли у воркеров видеокарта: без NVENC нарезка
+# работает, но в разы медленнее, и узнавать об этом по жалобам на скорость —
+# поздно. Веб-процесс видит воркеров только через Redis, поэтому воркер при
+# старте записывает сюда, что у него есть. Запись старого воркера остаётся в
+# хеше, но читается только для живых (их список даёт сама RQ).
+
+WORKER_CAPS_KEY = "workers:caps"
+
+
+def register_worker(name, caps):
+    connection = client()
+    if connection is None:
+        return
+    try:
+        connection.hset(WORKER_CAPS_KEY, name, json.dumps(caps, ensure_ascii=False))
+    except Exception as exc:
+        print(f"Очередь: возможности воркера не записаны ({exc})", flush=True)
+
+
+def worker_caps():
+    """{имя воркера: {что умеет}}."""
+    connection = client()
+    if connection is None:
+        return {}
+    try:
+        return {name: json.loads(raw) for name, raw in connection.hgetall(WORKER_CAPS_KEY).items()}
+    except Exception:
+        return {}

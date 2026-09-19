@@ -18,6 +18,8 @@ against.
 """
 import os
 import sys
+import contextlib
+import threading
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SRC_DIR = os.path.join(BASE_DIR, "src")
@@ -33,7 +35,32 @@ from api.routers import account, auth, public, spa
 from config import missing_tools
 from settings import settings
 
-app = FastAPI(title="Peakclip")
+
+@contextlib.asynccontextmanager
+async def _lifespan(_app):
+    """Прогреть /api/health в фоне, как только сервер поднялся.
+
+    Первый вызов догружает распознавание речи, детектор лиц и спрашивает
+    Ollama — замер: 8 с, повторные — десятки миллисекунд. Без прогрева эти
+    8 секунд ждал бы первый посетитель после каждого выката, глядя на
+    страницу без кнопки входа. В фоне — чтобы не задерживать сам старт.
+    """
+    def run():
+        try:
+            public.health()
+        except Exception as exc:  # noqa: BLE001 — прогрев не должен ронять старт
+            print(f"Прогрев /api/health не удался ({exc})", flush=True)
+
+    threading.Thread(target=run, daemon=True, name="warm-up").start()
+    # Токены из писем не должны оседать в журнале доступа (api/logs.py).
+    # Здесь, а не при импорте: журнал uvicorn настраивается при его старте,
+    # и повешенный раньше фильтр он бы снял вместе со старой настройкой.
+    from api import logs
+    logs.install()
+    yield
+
+
+app = FastAPI(title="Peakclip", lifespan=_lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -113,6 +140,7 @@ else:
     print("=" * 60)
 
 app.include_router(public.router)
+
 
 # Лаборатория — по флагу. Импорт тоже под флагом: в публичной сборке модуль не
 # загружается, а не просто остаётся без маршрутов.

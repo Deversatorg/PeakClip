@@ -57,8 +57,13 @@ def main():
 
     worker_class = SimpleWorker if os.name == "nt" else Worker
     worker = worker_class(names, connection=connection)
+    # Что умеет эта машина — для /api/ready. Проверка кодировщика — пробный
+    # прогон ffmpeg, поэтому один раз при старте, а не на каждый запрос.
+    import encoder
+    bus.register_worker(worker.name, {"nvenc": encoder.name() == "h264_nvenc",
+                                      "queues": names})
     print(f"Воркер {worker_class.__name__} слушает очереди "
-          f"{', '.join(repr(name) for name in names)}", flush=True)
+          f"{', '.join(repr(name) for name in names)}, кодировщик {encoder.name()}", flush=True)
     worker.work(with_scheduler=False)
     return 0
 

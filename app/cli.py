@@ -8,6 +8,7 @@
     py cli.py list-plans
     py cli.py plan-set free monthly_minutes 400  # поменять потолок тарифа
     py cli.py cleanup-expired       # уборка по сроку хранения
+    py cli.py sync-backups          # дампы базы — в хранилище, 14 последних
     py cli.py init-storage          # бакет и правило жизненного цикла
 
 Права администратора выдаются отсюда, а не галочкой в форме регистрации, по
@@ -144,6 +145,53 @@ def cleanup_expired():
           f"папок: {summary['folders']}")
 
 
+# Где лежат дампы базы: в томе, куда их пишет служба backup (scripts/db), и
+# под каким префиксом они живут в хранилище. Префикс не users/: правило
+# жизненного цикла бакета стирает users/ по сроку хранения клипов, а дампы
+# должны жить своим сроком.
+BACKUP_DIR = os.environ.get("PEAKCLIP_BACKUP_DIR", "/backups")
+BACKUP_PREFIX = "backups/db/"
+BACKUP_KEEP = 14
+
+
+def sync_backups():
+    """Увезти дампы базы в хранилище и держать там 14 последних.
+
+    Том с дампами лежит на том же диске, что и база: умер диск — умерли обе.
+    Копия в хранилище — единственная, которая переживает машину.
+    """
+    import blobs
+    if not blobs.enabled():
+        print("Хранилище не настроено: дампы остаются только в томе")
+        return
+    if not os.path.isdir(BACKUP_DIR):
+        print(f"Нет папки дампов {BACKUP_DIR}")
+        return
+
+    s3 = blobs.client()
+    bucket = settings.storage_bucket
+    remote = []
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=BACKUP_PREFIX):
+        remote.extend(item["Key"] for item in page.get("Contents", []))
+
+    local = sorted(name for name in os.listdir(BACKUP_DIR)
+                   if name.startswith("peakclip-") and name.endswith(".dump"))
+    uploaded = 0
+    for name in local:
+        key = BACKUP_PREFIX + name
+        if key not in remote:
+            blobs.put_file(key, os.path.join(BACKUP_DIR, name), "application/octet-stream")
+            remote.append(key)
+            uploaded += 1
+
+    # Имена сортируются по времени сами: в них дата.
+    stale = sorted(remote, reverse=True)[BACKUP_KEEP:]
+    for key in stale:
+        s3.delete_object(Bucket=bucket, Key=key)
+    print(f"Дампы: увезено {uploaded}, в хранилище {len(remote) - len(stale)}, "
+          f"удалено старых {len(stale)}")
+
+
 def init_storage():
     """Создать бакет и поставить правило жизненного цикла."""
     import blobs
@@ -163,6 +211,7 @@ COMMANDS = {
     "list-plans": (list_plans, 0),
     "plan-set": (plan_set, 3),
     "cleanup-expired": (cleanup_expired, 0),
+    "sync-backups": (sync_backups, 0),
     "init-storage": (init_storage, 0),
 }
 

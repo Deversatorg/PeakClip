@@ -1,0 +1,98 @@
+# Проверка на каждый push (этап 6.8 плана развёртывания).
+#
+# Тесты гоняются ВНУТРИ образа приложения, а не в окружении раннера: ставить
+# полтора десятка requirements на раннер отдельно — это второй способ собрать
+# окружение, который однажды разойдётся с первым. Образ здесь тот же, что в
+# проде, только без библиотек CUDA (WITH_GPU=false): видеокарты у раннера нет,
+# а полтора гигабайта библиотек на каждый push тянуть незачем.
+#
+# Ожидаемо зелёное всё: в образе есть scikit-learn, из-за отсутствия которого
+# два теста падают на машине разработчика.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      IMAGE: peakclip-app:ci
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Образ приложения без CUDA
+        uses: docker/build-push-action@v6
+        with:
+          context: app
+          build-contexts: frontend-src=frontend
+          build-args: |
+            WITH_ASR=true
+            WITH_CV=true
+            WITH_ML=true
+            WITH_GPU=false
+          tags: ${{ env.IMAGE }}
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Настоящие база, очередь и хранилище: тесты аккаунтов, очереди, квот и
+      # хранилища без них пропускаются, а «пропущено» — не «проверено».
+      - name: Postgres, Redis и MinIO
+        run: |
+          docker network create ci
+          docker run -d --name postgres --network ci \
+            -e POSTGRES_USER=peakclip -e POSTGRES_PASSWORD=peakclip -e POSTGRES_DB=peakclip \
+            postgres:16-alpine
+          docker run -d --name redis --network ci redis:7-alpine
+          docker run -d --name minio --network ci \
+            -e MINIO_ROOT_USER=peakclip -e MINIO_ROOT_PASSWORD=peakclip-dev-secret \
+            quay.io/minio/minio:latest server /data
+          for i in $(seq 1 30); do
+            docker exec postgres pg_isready -U peakclip -d peakclip && break
+            sleep 2
+          done
+
+      # tests/, frontend/ и инструменты разработки (scripts/, tools/, bench/) в
+      # образ не входят — подключаются из checkout, как в docker-compose.yml
+      # разработчика. Без инструментов четыре теста падают на «нет файла», а
+      # test_parity сверяет Dockerfile с файлами зависимостей.
+      - name: Все тесты внутри образа
+        run: |
+          docker run --rm --network ci \
+            -v "$PWD/app/tests:/app/tests" \
+            -v "$PWD/app/Dockerfile:/app/Dockerfile:ro" \
+            -v "$PWD/app/docker-compose.yml:/app/docker-compose.yml:ro" \
+            -v "$PWD/app/docker-compose.cpu.yml:/app/docker-compose.cpu.yml:ro" \
+            -v "$PWD/app/scripts:/app/scripts:ro" \
+            -v "$PWD/app/tools:/app/tools:ro" \
+            -v "$PWD/app/bench:/app/bench:ro" \
+            -v "$PWD/frontend:/frontend:ro" \
+            -e PEAKCLIP_DATABASE_URL=postgresql+psycopg://peakclip:peakclip@postgres:5432/peakclip \
+            -e PEAKCLIP_REDIS_URL=redis://redis:6379/15 \
+            -e PEAKCLIP_TEST_STORAGE_ENDPOINT=http://minio:9000 \
+            -e PEAKCLIP_TEST_STORAGE_KEY=peakclip \
+            -e PEAKCLIP_TEST_STORAGE_SECRET=peakclip-dev-secret \
+            "$IMAGE" python tests/run_all.py
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+      # Тесты интерфейса — чистые функции без DOM (формы, квоты, форматирование).
+      - run: node --test tests/test_*.cjs
+        working-directory: app

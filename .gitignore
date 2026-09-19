@@ -13,6 +13,8 @@ ENV/
 .env
 .env.*
 !.env.example
+# Образец прод-настроек (без секретов). Сам .env.prod с секретами — под .env.*.
+!.env.prod.example
 secrets.json
 
 # Generated output & Media (clips, plots, buffers)

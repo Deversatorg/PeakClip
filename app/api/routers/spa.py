@@ -47,7 +47,9 @@ def unknown_write(path: str):
     raise HTTPException(404, "Not Found")
 
 
-@router.get("/{path:path}", include_in_schema=False)
+# HEAD рядом с GET: мониторинг доступности и проверки ссылок спрашивают
+# страницу именно им, а без него получали 405, будто сайта нет.
+@router.api_route("/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
 def frontend(path: str):
     """Файлы собранного интерфейса; любой другой путь — маршрут React (/training, /compare...)."""
     if path == "api" or path.startswith("api/"):

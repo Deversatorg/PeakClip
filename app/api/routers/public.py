@@ -3,6 +3,8 @@
 Лабораторные маршруты — в соседнем lab.py, и подключаются они отдельно.
 """
 import os
+import threading
+import time
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -105,6 +107,129 @@ def clip_file(path: str, user=Depends(current_user)):
     return FileResponse(target)
 
 
+# --- состояние Ollama для /api/health ------------------------------------------
+#
+# Проверка Ollama — это сетевой запрос с таймаутом 3 с, и когда Ollama не
+# запущен (а в проде он не запускается вовсе, этап 6.2), КАЖДЫЙ /api/health
+# ждал эти 3 секунды. Замер: 3–7 с на запрос при том, что всё остальное в
+# маршруте укладывается в миллисекунды. Интерфейс спрашивает /api/health при
+# каждой загрузке страницы, и столько же ждала кнопка входа.
+#
+# Поэтому состояние кешируется на OLLAMA_TTL и обновляется в фоне: запрос
+# отдаёт последнее известное и не ждёт сеть. Самый первый запрос после старта
+# спрашивает сам, но с коротким таймаутом — живой Ollama на той же машине
+# отвечает за миллисекунды.
+OLLAMA_TTL = 30.0
+OLLAMA_FIRST_TIMEOUT = 0.5
+_ollama_state = {"value": None, "at": 0.0, "refreshing": False}
+_ollama_lock = threading.Lock()
+
+
+def _refresh_ollama(timeout=3):
+    try:
+        value = OllamaClient().health(timeout=timeout)
+    except Exception:  # noqa: BLE001 — проверка не должна ронять маршрут
+        value = None
+    with _ollama_lock:
+        if value is not None:
+            _ollama_state["value"] = value
+            _ollama_state["at"] = time.monotonic()
+        _ollama_state["refreshing"] = False
+
+
+def _ollama_status():
+    with _ollama_lock:
+        value = _ollama_state["value"]
+        stale = time.monotonic() - _ollama_state["at"] > OLLAMA_TTL
+        start = stale and value is not None and not _ollama_state["refreshing"]
+        if start:
+            _ollama_state["refreshing"] = True
+    if value is None:
+        _refresh_ollama(timeout=OLLAMA_FIRST_TIMEOUT)
+        with _ollama_lock:
+            return _ollama_state["value"]
+    if start:
+        threading.Thread(target=_refresh_ollama, daemon=True).start()
+    return value
+
+
+@router.get("/api/live", include_in_schema=False)
+def live():
+    """Процесс жив и отвечает. Для healthcheck контейнера.
+
+    Ни базы, ни Redis, ни сети: моргнувшая база не должна приводить к тому,
+    что оркестратор перезапускает здоровый веб-процесс (6.6 плана).
+    """
+    return {"ok": True}
+
+
+@router.get("/api/ready", include_in_schema=False)
+def ready(response: Response):
+    """Готов ли сервис работать: база, очередь, хранилище, воркеры.
+
+    Диагностика для человека, а не повод для перезапуска: 503 значит «что-то
+    из нужного не отвечает», и в ответе видно что. Имён машин и адресов здесь
+    нет — только да/нет и числа.
+    """
+    checks = {}
+
+    if settings.database_url:
+        try:
+            from sqlalchemy import text as sql
+            from db import session_factory
+            with session_factory()() as db:
+                db.execute(sql("SELECT 1"))
+            checks["database"] = True
+        except Exception:  # noqa: BLE001
+            checks["database"] = False
+
+    if settings.redis_url:
+        from jobs import bus
+        try:
+            client = bus.raw_client()
+            checks["redis"] = bool(client and client.ping())
+        except Exception:  # noqa: BLE001
+            checks["redis"] = False
+        workers = _live_workers() if checks["redis"] else {}
+        checks["workers"] = workers
+
+    import blobs
+    if blobs.enabled():
+        try:
+            blobs.client().head_bucket(Bucket=settings.storage_bucket)
+            checks["storage"] = True
+        except Exception:  # noqa: BLE001
+            checks["storage"] = False
+
+    required = [value for key, value in checks.items() if key != "workers"]
+    workers = checks.get("workers")
+    # Без воркера очереди `gpu` прогон примут и он будет стоять вечно — это
+    # неготовность, а не мелочь.
+    if workers is not None:
+        required.append(workers.get("gpu", {}).get("count", 0) > 0)
+    ok = all(required)
+    if not ok:
+        response.status_code = 503
+    return {"ok": ok, "checks": checks}
+
+
+def _live_workers():
+    """Сколько живых воркеров слушает каждую очередь и есть ли у них GPU."""
+    from jobs import bus
+    from jobs.queue import QUEUE_NAME, RENDER_QUEUE
+    from rq import Worker
+    connection = bus.raw_client()
+    caps = bus.worker_caps()
+    summary = {QUEUE_NAME: {"count": 0, "gpu": False}, RENDER_QUEUE: {"count": 0, "gpu": False}}
+    for worker in Worker.all(connection=connection):
+        for name in worker.queue_names():
+            if name in summary:
+                summary[name]["count"] += 1
+                summary[name]["gpu"] = summary[name]["gpu"] or bool(
+                    (caps.get(worker.name) or {}).get("nvenc"))
+    return summary
+
+
 @router.get("/api/health")
 def health():
     # `asr` is reported separately from `ok`: the pipeline still runs without
@@ -121,7 +246,7 @@ def health():
     # размеченных клипах: 69% против 61% времени речи с говорящим в кадре).
     # Разница видна только на готовом клипе, поэтому о ней надо сказать заранее.
     missing = missing_tools()
-    ollama = OllamaClient().health()
+    ollama = _ollama_status()
     model = LocalCandidateRanker().status()
     return {
         "ok": not missing, "missing_tools": missing, "asr": speech.is_available(),

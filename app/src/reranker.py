@@ -110,9 +110,9 @@ class OllamaClient:
         self.embedding_model = os.environ.get("OLLAMA_EMBEDDING_MODEL") or embedding_model
         self.timeout = timeout
 
-    def health(self):
+    def health(self, timeout=3):
         try:
-            response = requests.get(f"{self.base_url}/api/tags", timeout=3)
+            response = requests.get(f"{self.base_url}/api/tags", timeout=timeout)
             response.raise_for_status()
             names = [item.get("name", "") for item in response.json().get("models", [])]
             return {
