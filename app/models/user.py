@@ -28,7 +28,10 @@ class User(Base):
     accepted_terms_at: Mapped[datetime | None] = ts_column()
 
     role: Mapped[str] = mapped_column(String(16), nullable=False, default="user")
-    plan: Mapped[str] = mapped_column(String(16), nullable=False, default="free")
+    # Ссылка на таблицу тарифов, а не свободная строка: опечатка в команде
+    # выдачи тарифа («por» вместо «pro») тихо оставила бы человека без потолков.
+    plan: Mapped[str] = mapped_column(
+        String(16), ForeignKey("plans.id"), nullable=False, default="free")
 
     created_at: Mapped[datetime] = now_column()
     updated_at: Mapped[datetime] = updated_column()

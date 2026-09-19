@@ -39,6 +39,8 @@ except ImportError as exc:  # pragma: no cover — окружение без req
     sys.exit(0)
 
 failures = []
+# Таблиц после наката вместе с alembic_version.
+TABLES = 11
 
 
 def check(condition, message):
@@ -86,9 +88,9 @@ try:
     check(up.returncode == 0, f"upgrade head упал:\n{up.stdout}\n{up.stderr}")
 
     after_upgrade = table_count(temp_url.render_as_string(hide_password=False))
-    # Девять таблиц схемы плюс alembic_version.
-    check(after_upgrade == 10,
-          f"после наката таблиц {after_upgrade}, ожидалось 10")
+    # Десять таблиц схемы (с этапа 5 — и тарифы) плюс alembic_version.
+    check(after_upgrade == TABLES,
+          f"после наката таблиц {after_upgrade}, ожидалось {TABLES}")
 
     down = alembic(["downgrade", "base"], temp_url.render_as_string(hide_password=False))
     check(down.returncode == 0, f"downgrade base упал:\n{down.stdout}\n{down.stderr}")
@@ -100,8 +102,16 @@ try:
 
     again = alembic(["upgrade", "head"], temp_url.render_as_string(hide_password=False))
     check(again.returncode == 0, f"повторный upgrade head упал:\n{again.stdout}\n{again.stderr}")
-    check(table_count(temp_url.render_as_string(hide_password=False)) == 10,
+    check(table_count(temp_url.render_as_string(hide_password=False)) == TABLES,
           "повторный накат не восстановил схему")
+
+    # Тарифы — не только таблица, но и стартовые цифры: без строки «free»
+    # каждый новый аккаунт упирался бы во внешний ключ при регистрации.
+    probe = create_engine(temp_url)
+    with probe.connect() as connection:
+        plans = dict(connection.execute(text("SELECT id, monthly_minutes FROM plans")).all())
+    probe.dispose()
+    check(plans == {"free": 300, "pro": 3000}, f"стартовые тарифы: {plans}")
 
     # Схема в базе совпадает с моделями: autogenerate на свежей базе обязан
     # находить пустоту. Иначе модель поменяли, а миграцию не написали — и

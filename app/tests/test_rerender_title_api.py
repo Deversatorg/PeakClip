@@ -233,6 +233,82 @@ def test_rerender_title_batch_api():
             shutil.rmtree(test_dir, ignore_errors=True)
 
 
+def _make_clip(path, colour="black"):
+    import subprocess
+    subprocess.run([
+        FFMPEG, "-y",
+        "-f", "lavfi", "-i", f"color=c={colour}:s=720x1280:d=1.0:r=25",
+        "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
+        "-t", "1.0", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", path,
+    ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+
+
+def _digest(path):
+    import hashlib
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def test_restore_title_api():
+    """Возврат к виду до первого прожига: видео, .ass и строка clips.csv.
+
+    Возвращается именно исходник, а не предпоследняя правка: второй прожиг
+    точку возврата не перезаписывает."""
+    client = TestClient(app.app)
+    folder = "_test_restore_run"
+    test_dir = os.path.join(OUTPUT_DIR, folder)
+    os.makedirs(test_dir, exist_ok=True)
+    try:
+        clip_path = os.path.join(test_dir, "clip_r.mp4")
+        ass_path = os.path.join(test_dir, "clip_r.ass")
+        csv_path = os.path.join(test_dir, "clips.csv")
+        _make_clip(clip_path)
+        original_ass = ("[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n"
+                        "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, "
+                        "MarginV, Effect, Text\n"
+                        "Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Привет мир\n")
+        with open(ass_path, "w", encoding="utf-8") as f:
+            f.write(original_ass)
+        with open(csv_path, "w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=["clip", "title", "duration_s"])
+            writer.writeheader()
+            writer.writerow({"clip": "clip_r.mp4", "title": "Исходное название",
+                             "duration_s": "1.0"})
+        before = _digest(clip_path)
+        url = f"/files/{folder}/clip_r.mp4"
+
+        # До прожига возвращать нечего.
+        assert client.post("/api/clips/restore-title", json={"clip_url": url}).status_code == 409
+
+        for title in ("Первая правка", "Вторая правка"):
+            res = client.post("/api/clips/rerender-title", json={
+                "clip_url": url, "subtitle_url": f"/files/{folder}/clip_r.ass",
+                "new_title": title})
+            assert res.status_code == 200, res.text
+            assert res.json()["restorable"] is True
+        assert _digest(clip_path) != before, "прожиг должен был изменить файл"
+
+        res = client.post("/api/clips/restore-title", json={"clip_url": url})
+        assert res.status_code == 200, res.text
+        data = res.json()
+        assert data["restored"] is True and data["title"] == "Исходное название"
+        assert f"/files/{folder}/clip_r.mp4?t=" in data["url"]
+
+        assert _digest(clip_path) == before, "видео должно вернуться к исходнику"
+        with open(ass_path, encoding="utf-8-sig") as f:
+            assert f.read() == original_ass
+        with open(csv_path, encoding="utf-8-sig") as f:
+            assert list(csv.DictReader(f))[0]["title"] == "Исходное название"
+        assert not os.path.exists(clip_path + ".restore.mp4")
+        assert not os.path.exists(os.path.join(test_dir, "clip_r.restore.json"))
+
+        # Точка возврата израсходована: второй возврат — отказ, а не порча.
+        assert client.post("/api/clips/restore-title", json={"clip_url": url}).status_code == 409
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+
 if __name__ == "__main__":
     test_rerender_clip_title_api()
     test_rerender_title_batch_api()
+    test_restore_title_api()

@@ -74,6 +74,38 @@ class _CancelWatcher:
         return self.value
 
 
+class _QuotaGate:
+    """Резерв минут, как только стала известна длина записи.
+
+    Не влезло в тариф — прогон останавливается тем же путём, что и отмена,
+    а отказ запоминается, чтобы итогом стала ошибка с понятным текстом, а не
+    «отменено пользователем», которого человек не делал.
+    """
+
+    def __init__(self, job_id, user_id, params):
+        self.job_id = job_id
+        self.user_id = user_id
+        self.params = params
+        self.refused = ""
+        self.checked = False
+
+    def __call__(self, _title, duration):
+        # Длительность приходит один раз, но пайплайн вправе переспросить.
+        if self.checked or not duration:
+            return
+        self.checked = True
+        from jobs import quota
+        try:
+            refusal = quota.reserve(self.job_id, self.user_id, duration, self.params)
+        except Exception as exc:  # noqa: BLE001 — сбой учёта не должен ронять нарезку
+            print(f"Квота: резерв не записан ({exc})", flush=True)
+            return
+        if refusal:
+            self.refused = refusal
+            print(refusal, flush=True)
+            progress.request_cancel()
+
+
 class _LogStream:
     """Вывод прогона: в журнал контейнера и построчно в Redis.
 
@@ -137,6 +169,7 @@ def run_job(job_id: str):
             return
         params = dict(job.params or {})
         url = job.source_url
+        user_id = job.user_id
         job.status = "running"
         job.started_at = progress_now()
         job.heartbeat_at = job.started_at
@@ -144,7 +177,10 @@ def run_job(job_id: str):
         db.commit()
 
     progress.reset()
-    progress.bind(publisher=_Publisher(job_id), cancel_checker=_CancelWatcher(job_id))
+    gate = _QuotaGate(job_id, user_id, params)
+    progress.bind(publisher=_Publisher(job_id), cancel_checker=_CancelWatcher(job_id),
+                  vod_gate=gate)
+    started = time.monotonic()
 
     beating = threading.Event()
     heartbeat = threading.Thread(target=_supervisor, args=(job_id, beating), daemon=True)
@@ -156,7 +192,13 @@ def run_job(job_id: str):
     try:
         result = _run_pipeline(url, params, job_id, output_dir)
     except InterruptedError:
-        status, error = "cancelled", "Задача отменена пользователем"
+        if gate.refused:
+            # Остановил тариф, а не человек: это ошибка с причиной, и минуты
+            # за неё не списываются (резерва и не было).
+            progress.fail()
+            status, error = "error", gate.refused
+        else:
+            status, error = "cancelled", "Задача отменена пользователем"
     except Exception as exc:  # noqa: BLE001 — граница задачи
         progress.fail()
         status = "error"
@@ -170,6 +212,17 @@ def run_job(job_id: str):
         progress.bind(None, None)
 
     _finish(job_id, status, error, result)
+    _settle(job_id, status, result, time.monotonic() - started)
+
+
+def _settle(job_id, status, result, seconds):
+    """Резерв минут — в факт. После записи итога: учёт не должен его задержать."""
+    from jobs import quota
+    clips = len((result or {}).get("clips") or [])
+    try:
+        quota.settle(job_id, status, progress.snapshot(), clips=clips, seconds=seconds)
+    except Exception as exc:  # noqa: BLE001 — итог прогона уже записан
+        print(f"Квота: итог прогона не учтён ({exc})", flush=True)
 
 
 def _supervisor(job_id, stop):

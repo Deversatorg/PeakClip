@@ -9,12 +9,13 @@ autogenerate не как ошибка, а как «таблицу надо уд�
 from models.audit import AuditLog
 from models.clip import Clip
 from models.job import Job
+from models.plan import Plan
 from models.preset import Preset
 from models.session import EmailToken, Session
 from models.usage import UsageEvent
 from models.user import OAuthAccount, User
 
 __all__ = [
-    "AuditLog", "Clip", "EmailToken", "Job", "OAuthAccount", "Preset",
+    "AuditLog", "Clip", "EmailToken", "Job", "OAuthAccount", "Plan", "Preset",
     "Session", "UsageEvent", "User",
 ]

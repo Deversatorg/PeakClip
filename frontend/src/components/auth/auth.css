@@ -570,3 +570,117 @@
   .afield__input { animation: none; transition: none }
   .auth__led { animation: none }
 }
+
+/* --- окно «войдите, чтобы нарезать» (SignInPrompt.jsx) ------------------------
+
+   Тот же слой, что у окна входа: фон, рамка, обводка при открытии и кнопка
+   закрытия берутся отсюда же. Своё у окна — картинка сверху и колонка текста.
+   Окно уже формы входа: в нём одна мысль и два действия, а широкое окно с
+   тремя строками текста выглядело бы пустым. */
+
+.gate { --auth-w: min(480px, 92vw); overflow: hidden }
+
+/* Картинка: лента записи и ножницы нарезки, которые ходят по ней и упираются
+   в замок. Верхний отступ — место под кнопку закрытия в углу. */
+.gate__art {
+  position: relative;
+  height: 112px;
+  margin: var(--s7) var(--s6) 0;
+  display: grid;
+  align-items: center;
+}
+
+/* Лента: пять кадров 16:9 подряд, как на монтажном столе. */
+.gate__strip {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+  padding: 10px 56px 10px 10px;
+  background: var(--ink-850);
+  border: 1px solid var(--border);
+}
+.gate__strip i {
+  display: block;
+  aspect-ratio: 16 / 9;
+  background: linear-gradient(135deg, var(--ink-600), var(--ink-500));
+  border: 1px solid var(--border);
+}
+
+/* Линия реза — единственное движение в окне. Идёт по ленте слева направо и
+   останавливается перед замком: нарезка готова, не хватает только входа.
+
+   Коробка .gate__cut — это ход линии, от левого края ленты до замка, а сама
+   линия — полоска фона шириной 3px. Едет её позиция в процентах этой коробки,
+   поэтому остановка приходится ровно перед замком при любой ширине окна;
+   сдвиг слоя на число пикселей промахивался бы на узком экране. Раскладку
+   это не пересчитывает — только перерисовывает крошечный слой. */
+.gate__cut {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 10px;
+  right: 50px;
+  background: linear-gradient(var(--accent), var(--accent)) no-repeat;
+  background-size: 3px 100%;
+  background-position: 0 0;
+  filter: drop-shadow(0 0 6px rgba(216, 255, 62, .6));
+  animation: gate-cut 3.2s var(--ease) infinite;
+}
+@keyframes gate-cut {
+  0% { background-position: 0% 0; opacity: 0 }
+  10% { opacity: 1 }
+  /* Упирается в замок и держится: это и есть мысль картинки. */
+  62%, 86% { background-position: 100% 0; opacity: 1 }
+  100% { background-position: 100% 0; opacity: 0 }
+}
+/* Замок на краю ленты: дальше без аккаунта не проехать. */
+.gate__lock {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  width: 44px;
+  height: 44px;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  color: var(--on-accent);
+  background: var(--accent);
+  border-radius: 2px;
+}
+.gate__lock svg { width: 22px; height: 22px }
+
+.gate__body {
+  padding: var(--s5) var(--s6) var(--s6);
+  display: grid;
+  gap: var(--s3);
+  justify-items: start;
+}
+
+.gate__title { font-size: clamp(1.4rem, 4.4vw, 1.75rem); margin: 0 }
+.gate__body .auth__lede { margin: 0 }
+
+.gate__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s3);
+  margin-top: var(--s3);
+}
+
+.gate__note { margin: 0; color: var(--text-dim); font-size: .84rem; line-height: 1.5 }
+
+@media (max-width: 480px) {
+  /* Окно входа на телефоне разворачивается на весь экран — там поля и
+     клавиатура. Этому окну — три строки и две кнопки, и на весь экран оно
+     вышло бы пустым листом. Поэтому оно — шторка снизу по высоте содержимого:
+     кнопки оказываются под большим пальцем. */
+  .auth--sheet { place-items: end stretch }
+  .auth--sheet .gate { height: auto; border-bottom: none }
+  .gate__art { margin: var(--s7) var(--s4) 0; height: 96px }
+  .gate__body { padding: var(--s4) var(--s4) var(--s5) }
+  .gate__actions .btn { width: 100% }
+}
+
+/* Без движения линия реза просто стоит у замка: картинка читается и так. */
+@media (prefers-reduced-motion: reduce) {
+  .gate__cut { animation: none; background-position: 100% 0 }
+}

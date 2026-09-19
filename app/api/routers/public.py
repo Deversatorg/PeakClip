@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 
 import asd
+import encoder
 import framing
 import speech
 import subtitles as subs
@@ -18,7 +19,7 @@ from jobs import rerender, store
 from api.helpers import _IMMUTABLE, _url_matches_platform
 from api.schemas import (
     FeedbackRequest, JobRequest, RerenderTitleBatchRequest, RerenderTitleRequest,
-    VersionRatingRequest,
+    RestoreTitleRequest, VersionRatingRequest,
 )
 from api.state import store as store_db
 from config import OUTPUT_DIR, missing_tools
@@ -171,6 +172,29 @@ def youtube_info(url: str):
     }
 
 
+@router.get("/api/twitch/info", dependencies=[Depends(current_user)])
+def twitch_info(url: str):
+    """Название и длительность Twitch-записи — до запуска.
+
+    Нужен форме, чтобы сказать «этот стрим — 4 часа, у вас осталось 2 часа 10
+    минут» ДО нажатия, а не отказом после (5.5 плана). Отдельный запрос по
+    ссылке, а не часть запуска: yt-dlp ходит на площадку, и тормозить из-за
+    неё весь POST /api/jobs нельзя. Ответ кешируется на диске — прогон потом
+    возьмёт его же, второго похода на площадку не будет.
+    """
+    if not _url_matches_platform(url, "twitch"):
+        raise HTTPException(400, "Ссылка не похожа на Twitch VOD (нужен адрес вида "
+                                  "twitch.tv/videos/12345)")
+    from utils import get_vod_info
+    try:
+        title, duration = get_vod_info(url)
+    except Exception as e:
+        raise HTTPException(502, f"Не удалось получить данные записи: {e}")
+    if not duration:
+        raise HTTPException(502, "Площадка не отдала длительность записи")
+    return {"title": title, "duration": duration}
+
+
 @router.post("/api/jobs/{job_id}/cancel")
 def cancel_job(job_id: str, user=Depends(current_user)):
     """Отменить свой прогон.
@@ -185,7 +209,7 @@ def cancel_job(job_id: str, user=Depends(current_user)):
 
 
 @router.post("/api/jobs", status_code=202)
-def create_job(req: JobRequest, user=Depends(verified_user)):
+def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
     if req.reranker in ('local_ml', 'local_ml_only'):
         if req.platform != 'twitch' or req.mode != 'highlights' or req.comparison_mode:
             raise HTTPException(400, 'Локальная ML: только Twitch highlights, не слепое A/B')
@@ -213,7 +237,24 @@ def create_job(req: JobRequest, user=Depends(verified_user)):
     if req.platform == "twitch" and req.candidate_count < req.top:
         raise HTTPException(400, "candidate_count must be at least top")
 
-    job_id = store.create(req, user)
+    # Тариф — отдельно от проверки формы и другим кодом: 422 значит «запрос
+    # бессмысленный», 402 — «запрос нормальный, но тариф его не покрывает».
+    # Это разные разговоры с человеком (5.4 плана). Ответ — код и числа, а
+    # текст собирает интерфейс: «превышен лимит» без чисел — тупик.
+    #
+    # Режим разработчика (DEV в шапке плюс разрешение сервера) снимает все
+    # лимиты тарифа, а остальное оставляет как есть: очередь, историю,
+    # хранилище и запись расхода — её воркер пометит как «без счёта».
+    unmetered = False
+    if accounts_enabled():
+        from jobs import quota
+        unmetered = quota.unlimited(user, request)
+        try:
+            quota.check_start(user, req, unlimited=unmetered)
+        except quota.QuotaError as exc:
+            raise HTTPException(402, exc.payload()) from exc
+
+    job_id = store.create(req, user, unmetered=unmetered)
     if job_id is None:
         # Локальный режим: прогон на машине один, и второй запуск ждёт первый.
         raise HTTPException(409, "Уже выполняется другой запуск. Дождись его завершения.")
@@ -411,6 +452,20 @@ def rerender_clip_title(payload: RerenderTitleRequest, request: Request, respons
             response.status_code = 202
             return {"render_id": queue.enqueue_render([item], user.id)}
         return rerender.burn(item, user)
+    except rerender.RerenderError as exc:
+        raise HTTPException(exc.status, exc.message) from exc
+
+
+@router.post("/api/clips/restore-title", dependencies=[Depends(verified_user)])
+def restore_clip_title(payload: RestoreTitleRequest, request: Request):
+    """Вернуть клип к виду до первого прожига заголовка.
+
+    Без очереди даже в сервисе: возврат — это переименование файлов на диске
+    (и выгрузка версии в хранилище), без ffmpeg, так что ждать нечего.
+    """
+    user = optional_user(request)
+    try:
+        return rerender.restore(payload.model_dump(), user)
     except rerender.RerenderError as exc:
         raise HTTPException(exc.status, exc.message) from exc
 

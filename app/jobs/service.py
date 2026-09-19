@@ -39,9 +39,18 @@ def _job_or_none(db, job_id, user):
     return job
 
 
-def create(req, user):
-    """Строка в базе плюс задача в очереди. Возвращает идентификатор."""
+def create(req, user, unmetered=False):
+    """Строка в базе плюс задача в очереди. Возвращает идентификатор.
+
+    `unmetered` — лимиты сняты режимом разработчика. Флаг едет к воркеру в
+    параметрах прогона, но полем JobRequest не является: его ставит сервер
+    после проверки прав, а не присылает браузер.
+    """
     from models import Job
+
+    params = req.model_dump(mode="json")
+    if unmetered:
+        params["unmetered"] = True
 
     if not queue.available():
         raise HTTPException(503, "Очередь недоступна: не настроен PEAKCLIP_REDIS_URL "
@@ -59,7 +68,7 @@ def create(req, user):
             platform=req.platform,
             source_url=req.url,
             vod_id=_vod_id(req.url),
-            params=req.model_dump(mode="json"),
+            params=params,
         )
         db.add(job)
         try:

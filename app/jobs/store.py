@@ -25,8 +25,8 @@ def _backend():
     return local
 
 
-def create(req, user):
-    return _backend().create(req, user)
+def create(req, user, unmetered=False):
+    return _backend().create(req, user, unmetered=unmetered)
 
 
 def view(job_id, user, log_from=0):

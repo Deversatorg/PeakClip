@@ -1,0 +1,399 @@
+"""Квоты: резерв, списание, возврат при аварии, отказы тарифа, граница месяца.
+
+Тест работает на СВОЕЙ базе, которую создаёт и удаляет сам. Пайплайн не
+запускается: очередь подменена на «принял и молчу», а воркер представлен теми
+вызовами, которые он делает сам, — резервом при известной длительности и
+итогом по окончании.
+
+Пропускается без PEAKCLIP_DATABASE_URL.
+
+    py tests/test_quota.py
+"""
+import os
+import subprocess
+import sys
+import uuid
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+APP = os.path.dirname(HERE)
+sys.path.insert(0, APP)
+sys.path.insert(0, os.path.join(APP, "src"))
+
+import config  # noqa: F401,E402 — UTF-8 в консоли Windows
+
+SOURCE_URL = os.environ.get("PEAKCLIP_DATABASE_URL", "").strip()
+if not SOURCE_URL:
+    print("пропущен: не задан PEAKCLIP_DATABASE_URL")
+    sys.exit(0)
+
+from sqlalchemy import create_engine, text  # noqa: E402
+from sqlalchemy.engine import make_url  # noqa: E402
+
+source = make_url(SOURCE_URL)
+temp_name = f"peakclip_quotatest_{uuid.uuid4().hex[:8]}"
+temp_url = source.set(database=temp_name).render_as_string(hide_password=False)
+admin_engine = create_engine(source.set(database="postgres"), isolation_level="AUTOCOMMIT")
+with admin_engine.connect() as connection:
+    connection.execute(text(f'CREATE DATABASE "{temp_name}"'))
+
+os.environ.update({
+    "PEAKCLIP_DATABASE_URL": temp_url,
+    "PEAKCLIP_LAB": "false",
+    "PEAKCLIP_MAIL_BACKEND": "log",
+    "PEAKCLIP_CORS_ORIGINS": "http://testserver",
+    # Хранилище и очередь здесь не нужны: проверяется счёт, а не файлы.
+    "PEAKCLIP_STORAGE_BUCKET": "",
+    "PEAKCLIP_REDIS_URL": "",
+})
+
+failures = []
+
+HOUR = 3600
+
+
+def check(condition, message):
+    if not condition:
+        failures.append(message)
+    return condition
+
+
+def run():
+    migrate = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"], cwd=APP,
+        env=dict(os.environ, PYTHONIOENCODING="utf-8"),
+        capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if not check(migrate.returncode == 0, f"схема не накатилась:\n{migrate.stderr}"):
+        return
+
+    from fastapi.testclient import TestClient
+
+    import app as webapp
+    from auth import passwords
+    from auth.sessions import now
+    from db import session_factory
+    from jobs import queue, quota, sweeper, uploads
+    from models import Job, UsageEvent, User
+    from sqlalchemy import select
+
+    # Пайплайн не запускаем: очередь принимает задачу и молчит.
+    queue.enqueue = lambda job_id: True
+    queue.available = lambda: True
+
+    def make_user(email, plan="free"):
+        with session_factory()() as db:
+            user = User(email=email, password_hash=passwords.hash_password("dlinnyiparol"),
+                        display_name=email.split("@")[0], email_verified_at=now(),
+                        accepted_terms_at=now(), plan=plan)
+            db.add(user)
+            db.commit()
+            return user.id
+
+    # Статус по умолчанию — законченный: активный прогон у человека один
+    # (уникальный индекс этапа 3), а для счёта минут статус задачи не важен —
+    # воркер зовёт reserve и settle сам.
+    def make_job(user_id, status="done"):
+        with session_factory()() as db:
+            job = Job(user_id=user_id, status=status, platform="twitch",
+                      source_url="https://twitch.tv/videos/1", vod_id="1", params={})
+            db.add(job)
+            db.commit()
+            return job.id
+
+    def summary(user_id):
+        with session_factory()() as db:
+            return quota.summary(db.get(User, user_id))
+
+    def row(job_id):
+        with session_factory()() as db:
+            return db.execute(select(UsageEvent).where(UsageEvent.job_id == job_id)).scalars().first()
+
+    free_id = make_user("free@example.com")
+    pro_id = make_user("pro@example.com", plan="pro")
+
+    # --- счёт минут --------------------------------------------------------
+    check(quota.billable_minutes(HOUR, {}) == 60, "час записи — 60 минут")
+    check(quota.billable_minutes(HOUR, {"ignore_start": 600}) == 50,
+          "пропущенное начало не должно списываться")
+    check(quota.billable_minutes(HOUR, {"ignore_start": 300, "ignore_end": 300}) == 50,
+          "пропущенный конец не должен списываться")
+    check(quota.billable_minutes(61, {}) == 2, "доли минуты округляются вверх")
+    check(quota.billable_minutes(10, {"ignore_start": 600}) == 1,
+          "прогон не бывает бесплатным: меньше минуты — это минута")
+
+    start = summary(free_id)
+    check(start["remainingMinutes"] == 300 and start["plan"]["id"] == "free",
+          f"новый бесплатный аккаунт: {start}")
+
+    # --- проверки до очереди ----------------------------------------------
+    with TestClient(webapp.app) as client:
+        client.post("/api/auth/login", json={"email": "free@example.com",
+                                             "password": "dlinnyiparol"})
+        base = {"url": "https://twitch.tv/videos/123", "candidate_count": 30,
+                "resolution": "720p"}
+
+        answer = client.post("/api/jobs", json={**base, "top": 6})
+        check(answer.status_code == 402, f"6 клипов на бесплатном: {answer.status_code}")
+        detail = answer.json().get("detail", {})
+        check(detail.get("code") == "plan_clips" and detail.get("allowed") == 5,
+              f"отказ по клипам без чисел: {detail}")
+
+        # Бесплатный тариф пока берёт любое качество (миграция 9d3f6b1a4c27).
+        with session_factory()() as db:
+            free_user = db.get(User, free_id)
+            try:
+                quota.check_start(free_user, SimpleNamespace(top=5, resolution="1080p"))
+                allowed = True
+            except quota.QuotaError:
+                allowed = False
+        check(allowed, "1080p на бесплатном тарифе обязан проходить")
+
+        # Сам потолок качества никуда не делся: вернуть его — одна команда.
+        # Проверяем механизм, опустив потолок на время.
+        from models import Plan
+        with session_factory()() as db:
+            db.get(Plan, "free").max_height = 720
+            db.commit()
+        try:
+            answer = client.post("/api/jobs", json={**base, "top": 5, "resolution": "1080p"})
+            check(answer.status_code == 402
+                  and answer.json()["detail"].get("code") == "plan_resolution",
+                  f"потолок качества 720p не сработал: {answer.status_code} {answer.text}")
+        finally:
+            with session_factory()() as db:
+                db.get(Plan, "free").max_height = 1080
+                db.commit()
+
+        # 422 и 402 — разные разговоры: бессмыслица остаётся 422.
+        check(client.post("/api/jobs", json={**base, "top": 99}).status_code == 422,
+              "запрос вне схемы обязан отвечать 422, а не 402")
+
+        answer = client.post("/api/jobs", json={**base, "top": 5})
+        check(answer.status_code == 202, f"запуск в пределах тарифа: {answer.status_code} "
+                                         f"{answer.text}")
+        first_job = uuid.UUID(answer.json().get("job_id", str(uuid.uuid4())))
+
+        shown = client.get("/api/account/quota").json()
+        check(shown["remainingMinutes"] == 300 and shown["plan"]["maxClips"] == 5
+              and shown["plan"]["maxHeight"] == 1080,
+              f"остаток до того, как воркер узнал длину записи: {shown}")
+
+    # --- резерв в воркере -------------------------------------------------
+    check(quota.reserve(first_job, free_id, 2 * HOUR, {}) is None,
+          "двухчасовая запись в остаток 300 минут обязана влезать")
+    after = summary(free_id)
+    check(after["reservedMinutes"] == 120 and after["remainingMinutes"] == 180,
+          f"резерв не занял минуты: {after}")
+    check(quota.reserve(first_job, free_id, 2 * HOUR, {}) is None
+          and summary(free_id)["reservedMinutes"] == 120,
+          "повторный резерв того же прогона списал минуты дважды")
+
+    long_job = make_job(free_id)
+    refusal = quota.reserve(long_job, free_id, 4 * HOUR, {})
+    check(refusal and "3 ч" in refusal and "не списаны" in refusal,
+          f"запись длиннее потолка тарифа: {refusal!r}")
+    check(row(long_job) is None, "отказанный прогон не должен оставлять строку расхода")
+
+    # --- итог: готово ------------------------------------------------------
+    quota.settle(first_job, "done", {"stage": "done"}, clips=5, seconds=320)
+    with session_factory()() as db:
+        db.get(Job, first_job).status = "done"   # то, что записал бы воркер
+        db.commit()
+    done = row(first_job)
+    check(done.kind == "final" and done.source_minutes == 120 and done.clips == 5
+          and done.gpu_seconds == 320, f"готовый прогон: {done.kind} {done.source_minutes}")
+    check(summary(free_id)["usedMinutes"] == 120, "готовый прогон не списал минуты")
+
+    # --- итог: отмена списывает прочитанное -------------------------------
+    cases = [
+        ({"stage": "resolving"}, 0.0, "до скана"),
+        ({"stage": "scanning", "scan": {"done": 15, "total": 60}}, 15.0, "четверть скана"),
+        ({"stage": "cutting"}, 60.0, "после скана"),
+    ]
+    for snapshot, expected, label in cases:
+        job_id = make_job(free_id)
+        quota.reserve(job_id, free_id, HOUR, {})
+        quota.settle(job_id, "cancelled", snapshot)
+        got = row(job_id)
+        check(got.kind == "final" and got.source_minutes == expected,
+              f"отмена {label}: списано {got.source_minutes}, ожидалось {expected}")
+
+    # --- итог: авария возвращает всё --------------------------------------
+    crashed = make_job(free_id)
+    quota.reserve(crashed, free_id, HOUR, {})
+    quota.settle(crashed, "error", {"stage": "cutting"})
+    check(row(crashed).kind == "released" and row(crashed).source_minutes == 0,
+          "упавший прогон обязан вернуть минуты целиком")
+
+    # «Готово» без клипов — незамеченная авария (пойман на живом стеке: Twitch
+    # не ответил при скачивании куска, а прогон закончился как «ok»).
+    empty = make_job(free_id)
+    quota.reserve(empty, free_id, HOUR, {})
+    quota.settle(empty, "done", {"stage": "done"}, clips=0)
+    check(row(empty).kind == "released" and row(empty).source_minutes == 0,
+          "прогон без единого клипа не должен списывать минуты")
+
+    # Воркер умер молча: прогон закрывает сборщик, и минуты тоже возвращаются.
+    ghost = make_job(free_id, status="running")
+    quota.reserve(ghost, free_id, HOUR, {})
+    with session_factory()() as db:
+        job = db.get(Job, ghost)
+        job.heartbeat_at = now() - timedelta(hours=1)
+        db.commit()
+    with session_factory()() as db:
+        sweeper.sweep_stale(db)
+    check(row(ghost).kind == "released", "сборщик не вернул минуты умершего прогона")
+
+    # Итог без резерва (отказ тарифа случился раньше) ничего не записывает.
+    quota.settle(long_job, "error", {})
+    check(row(long_job) is None, "итог без резерва завёл строку расхода")
+
+    # --- запись больше остатка -------------------------------------------
+    # Потрачено 120 + 15 + 60 = 195, в остатке 105 минут.
+    tight_job = make_job(free_id)
+    refusal = quota.reserve(tight_job, free_id, 2 * HOUR, {})
+    check(refusal and "в остатке 1 ч 45 мин" in refusal and "не списаны" in refusal,
+          f"запись больше остатка: {refusal!r}")
+    check(row(tight_job) is None, "отказ по остатку не должен занимать минуты")
+
+    # --- остаток кончился -------------------------------------------------
+    # Ещё 105 минут — и ноль.
+    last = make_job(free_id)
+    check(quota.reserve(last, free_id, 105 * 60, {}) is None, "последние 105 минут")
+    quota.settle(last, "done", {"stage": "done"}, clips=1)
+    check(summary(free_id)["remainingMinutes"] == 0, f"остаток: {summary(free_id)}")
+
+    with TestClient(webapp.app) as client:
+        client.post("/api/auth/login", json={"email": "free@example.com",
+                                             "password": "dlinnyiparol"})
+        answer = client.post("/api/jobs", json={"url": "https://twitch.tv/videos/5",
+                                                "top": 5, "candidate_count": 30,
+                                                "resolution": "720p"})
+        detail = answer.json().get("detail", {}) if answer.status_code == 402 else {}
+        check(answer.status_code == 402 and detail.get("code") == "quota_exhausted",
+              f"исчерпанный остаток должен отбиваться до очереди: {answer.status_code}")
+        check(detail.get("resetsAt", "").startswith(quota.resets_at(quota.period_of()).date().isoformat()),
+              f"отказ без даты сброса: {detail}")
+
+    # --- режим разработчика ----------------------------------------------
+    # Переключатель DEV виден любому посетителю, поэтому заголовок сам по
+    # себе ничего не снимает: нужно разрешение сервера.
+    from settings import settings
+
+    def request(dev):
+        return SimpleNamespace(headers={quota.DEV_HEADER: "1"} if dev else {})
+
+    regular = SimpleNamespace(role="user")
+    admin = SimpleNamespace(role="admin")
+    settings.dev_unlimited = False
+    check(not quota.unlimited(regular, request(True)),
+          "обычный пользователь снял лимиты одним заголовком DEV")
+    check(quota.unlimited(admin, request(True)), "администратор в DEV обязан быть без лимитов")
+    check(not quota.unlimited(admin, request(False)),
+          "без DEV лимиты действуют и для администратора")
+
+    dev_body = {"url": "https://twitch.tv/videos/7", "top": 20, "candidate_count": 40,
+                "resolution": "1080p"}
+    with TestClient(webapp.app) as client:
+        client.post("/api/auth/login", json={"email": "free@example.com",
+                                             "password": "dlinnyiparol"})
+        dev = {quota.DEV_HEADER: "1"}
+        answer = client.post("/api/jobs", json=dev_body, headers=dev)
+        check(answer.status_code == 402,
+              f"без разрешения сервера DEV не должен снимать лимиты: {answer.status_code}")
+
+        settings.dev_unlimited = True
+        try:
+            shown = client.get("/api/account/quota", headers=dev).json()
+            check(shown.get("unlimited") is True, f"остаток в DEV: {shown}")
+            check(client.get("/api/account/quota").json().get("unlimited") is False,
+                  "без заголовка DEV лимиты обязаны вернуться")
+            # Остаток исчерпан, клипов и качества больше тарифа — и всё равно 202.
+            answer = client.post("/api/jobs", json=dev_body, headers=dev)
+            check(answer.status_code == 202,
+                  f"DEV на машине разработчика: {answer.status_code} {answer.text}")
+            dev_job = uuid.UUID(answer.json().get("job_id", str(uuid.uuid4())))
+        finally:
+            settings.dev_unlimited = False
+
+    with session_factory()() as db:
+        params = db.get(Job, dev_job).params if db.get(Job, dev_job) else {}
+    check(params.get("unmetered") is True, f"флаг «без счёта» не доехал до воркера: {params}")
+    before = summary(free_id)["usedMinutes"]
+    check(quota.reserve(dev_job, free_id, 6 * HOUR, params) is None,
+          "шестичасовая запись в DEV обязана проходить без потолков")
+    quota.settle(dev_job, "done", {"stage": "done"}, clips=20, seconds=600)
+    got = row(dev_job)
+    # 355, а не 360: по умолчанию формы пропускаются первые 5 минут записи
+    # (ignore_start=300), и они не считаются и здесь.
+    check(got.kind == "unmetered" and got.source_minutes == 355 and got.clips == 20,
+          f"прогон в DEV обязан записываться для замеров: {got.kind} {got.source_minutes}")
+    check(summary(free_id)["usedMinutes"] == before,
+          "прогон в DEV съел остаток тарифа")
+    with session_factory()() as db:
+        db.get(Job, dev_job).status = "done"
+        db.commit()
+
+    # --- граница месяца ---------------------------------------------------
+    # Прошлый месяц в остаток текущего не входит.
+    with session_factory()() as db:
+        db.add(UsageEvent(user_id=pro_id, source_minutes=2900, period="2000-01", kind="final"))
+        db.commit()
+    check(summary(pro_id)["remainingMinutes"] == 3000,
+          "расход прошлого месяца съел остаток текущего")
+    check(quota.period_of(datetime(2026, 12, 31, 23, 59, tzinfo=timezone.utc)) == "2026-12",
+          "месяц считается по UTC")
+    check(quota.resets_at("2026-12") == datetime(2027, 1, 1, tzinfo=timezone.utc),
+          "декабрь обязан сбрасываться первого января следующего года")
+
+    # --- платный тариф ----------------------------------------------------
+    pro_job = make_job(pro_id)
+    check(quota.reserve(pro_job, pro_id, 6 * HOUR, {}) is None,
+          "шестичасовая запись на платном тарифе обязана проходить")
+    with session_factory()() as db:
+        free_expiry = uploads._expires_at(db, free_id) - now()
+        pro_expiry = uploads._expires_at(db, pro_id) - now()
+    check(timedelta(days=6, hours=23) < free_expiry <= timedelta(days=7),
+          f"срок хранения бесплатного: {free_expiry}")
+    check(timedelta(days=29, hours=23) < pro_expiry <= timedelta(days=30),
+          f"срок хранения платного: {pro_expiry}")
+
+    # --- шлагбаум воркера останавливает прогон -----------------------------
+    import progress
+    from jobs.runner import _QuotaGate
+    refused_job = make_job(free_id)
+    progress.reset()
+    gate = _QuotaGate(str(refused_job), free_id, {})
+    progress.bind(vod_gate=gate)
+    try:
+        progress.set_vod("Стрим", 2 * HOUR)
+        check(gate.refused and progress.is_cancelled(),
+              "отказ тарифа обязан останавливать прогон тем же путём, что и отмена")
+    finally:
+        progress.bind(None, None)
+        progress.reset()
+
+
+try:
+    run()
+finally:
+    try:
+        import db as db_module
+        db_module.reset()
+    except Exception:
+        pass
+    with admin_engine.connect() as connection:
+        connection.execute(text(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+            f"WHERE datname = '{temp_name}'"))
+        connection.execute(text(f'DROP DATABASE IF EXISTS "{temp_name}"'))
+    admin_engine.dispose()
+
+if failures:
+    print("ПРОВАЛЫ:")
+    for line in failures:
+        print(" -", line)
+    sys.exit(1)
+
+print("квоты: резерв, списание, возврат при аварии, отказы тарифа и граница месяца работают")

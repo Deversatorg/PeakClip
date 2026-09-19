@@ -4,7 +4,7 @@
 без базы нет ни истории, ни владельцев, ни хранилища с подписанными ссылками.
 Роутер подключается вместе с аккаунтами (см. app.py).
 """
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from api.deps import current_user
 from jobs import history, links
@@ -57,3 +57,15 @@ def render_status(render_id: str, user=Depends(current_user)):
 @router.get("/account/storage")
 def storage_usage(user=Depends(current_user)):
     return history.usage_for(user)
+
+
+@router.get("/account/quota")
+def quota_summary(request: Request, user=Depends(current_user)):
+    """Тариф и остаток минут за месяц — для профиля и формы запуска.
+
+    Узнавать о лимите в момент отказа поздно (5.5 плана): остаток должен быть
+    виден до нажатия «Запустить». `unlimited` в ответе — сняты ли лимиты
+    режимом разработчика; по нему форма перестаёт что-либо запрещать.
+    """
+    from jobs import quota
+    return quota.summary(user, unlimited=quota.unlimited(user, request))

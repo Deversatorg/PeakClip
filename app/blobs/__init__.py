@@ -115,6 +115,28 @@ def delete_prefix(prefix) -> int:
     return removed
 
 
+def _longest_retention():
+    """Самый долгий срок хранения, какой бывает у файла.
+
+    Правило бакета одно на всех, а сроки у тарифов разные (этап 5: 7 и 30
+    дней). Правило по сроку из настроек стирало бы файлы платного тарифа на
+    восьмой день — страховка удаляла бы то, за что человек заплатил. Поэтому
+    берётся наибольший срок среди тарифов; без базы — срок из настроек.
+    """
+    days = settings.retention_days
+    if not settings.database_url:
+        return days
+    try:
+        from db import session_factory
+        from jobs import quota
+        with session_factory()() as db:
+            return max(days, quota.longest_retention(db) or 0)
+    except Exception as exc:  # noqa: BLE001 — без базы страховка всё равно нужна
+        print(f"Хранилище: сроки тарифов не прочитаны ({exc}); правило по настройкам",
+              flush=True)
+        return days
+
+
 def ensure_bucket():
     """Создать бакет, если его нет, и поставить правило жизненного цикла.
 
@@ -151,7 +173,7 @@ def ensure_bucket():
                 "ID": "peakclip-retention-safety-net",
                 "Status": "Enabled",
                 "Filter": {"Prefix": "users/"},
-                "Expiration": {"Days": settings.retention_days + 1},
+                "Expiration": {"Days": _longest_retention() + 1},
             }]},
         )
     except ClientError as exc:

@@ -147,8 +147,11 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                     fine_stride=fine_stride,
                     refinement_count=refinement_count,
                     # Пул кандидатов уходит в переранжирование, а в «Найденные
-                    # пики» — столько, сколько человек заказал клипов.
-                    preview_count=top,
+                    # пики» — столько, сколько человек заказал клипов. Если
+                    # отбор потом переделает модель, промежуточный топ по чату
+                    # не показываем вовсе: он сменился бы другим набором посреди
+                    # прогона. Итоговый список публикуется ниже, перед нарезкой.
+                    preview_count=top if reranker == "off" else 0,
                 ) or []
             elif platform == "youtube":
                 if mode == "sequential":

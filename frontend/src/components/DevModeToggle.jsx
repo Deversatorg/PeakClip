@@ -1,12 +1,5 @@
 import { useEffect, useState } from 'react';
-
-// Тот же ключ читает legacy.js (storedDevMode), чтобы форма запуска открылась
-// в том же режиме, в каком её оставили.
-const DEV_MODE_KEY = 'peakclip_dev_mode';
-
-function readDevMode() {
-  try { return localStorage.getItem(DEV_MODE_KEY) === '1'; } catch { return false; }
-}
+import { DEV_MODE_KEY, readDevMode } from '../useDevMode';
 
 /* Режим разработчика открывает служебные настройки: проверочную формулу,
    AI-редактор, нарезку двумя способами, ручной пул кандидатов. Переключатель

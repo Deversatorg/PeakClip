@@ -41,10 +41,14 @@ def sweep_stale(db) -> int:
     stale = db.execute(
         select(Job).where(Job.status == "running", Job.heartbeat_at < edge)
     ).scalars().all()
+    from jobs import quota
     for job in stale:
         job.status = "error"
         job.error = MESSAGE
         job.finished_at = now()
+        # Воркер умер — это авария сервиса, и занятые под прогон минуты
+        # возвращаются: человек не платит за нашу аварию (5.3 плана).
+        quota.release(db, job.id)
     if stale:
         db.commit()
     return len(stale)

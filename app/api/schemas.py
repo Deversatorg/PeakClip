@@ -102,6 +102,13 @@ class RerenderTitleBatchRequest(BaseModel):
     items: list[RerenderTitleRequest]
 
 
+class RestoreTitleRequest(BaseModel):
+    # Вертикаль в запросе нужна только ради ссылки в ответе: какие файлы
+    # возвращать, сервер берёт из собственной точки возврата, а не из запроса.
+    clip_url: str
+    vertical_url: str | None = None
+
+
 # Те же формы ссылок, что понимает extract_vod_id (watch, youtu.be, shorts, live).
 YOUTUBE_URL_RE = re.compile(r"(youtube\.com/(watch\?|embed/|shorts/|live/)|youtu\.be/)")
 

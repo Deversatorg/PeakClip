@@ -673,27 +673,9 @@ export default function RunTool() {
           </div>
           </div>
 
-          <div className="asrmodel dev-only" id="asrModelGroup" style={{ marginTop: '20px' }}>
-            <p className="gcard__label" id="asrModelLabel" data-i18n="lbl_asr_model">Модель распознавания речи (ASR)</p>
-            <div className="segs" role="radiogroup" aria-labelledby="asrModelLabel">
-              <label className="seg seg--pro seg--hinted">
-                <input type="radio" name="asrModel" defaultValue="large-v3-turbo" defaultChecked className="vh" />
-                <span className="seg__box sketchy">
-                  <span className="seg__name" data-i18n="opt_asr_new">Новая модель</span>
-                  <span className="seg__tag" style={{ background: '#d8ff3e', color: '#0c0c10' }}>Large v3 Turbo</span>
-                  <span className="seg__meta" data-i18n="hint_asr_turbo">Высокая точность для IRL и зашумлённой речи, быстрая</span>
-                </span>
-              </label>
-              <label className="seg seg--fast seg--hinted">
-                <input type="radio" name="asrModel" defaultValue="small" className="vh" />
-                <span className="seg__box sketchy">
-                  <span className="seg__name" data-i18n="opt_asr_old">Старая модель</span>
-                  <span className="seg__tag">Small</span>
-                  <span className="seg__meta" data-i18n="hint_asr_small">Прежняя модель, ниже точность на зашумлённых стримах</span>
-                </span>
-              </label>
-            </div>
-          </div>
+          {/* Выбора модели распознавания речи здесь больше нет: старая (small)
+              снята, работаем только на large-v3-turbo. Выбор из одного
+              варианта — не выбор, поэтому ушёл и сам блок. */}
 
         </fieldset>
       </div>
@@ -701,6 +683,9 @@ export default function RunTool() {
       <div className="run-actions hidden" id="runActions">
         <button className="btn" id="startBtn" onClick={() => window.startJob && window.startJob()} data-i18n="btn_start">Запустить</button>
         <span className="muted" data-i18n="note_start">Первый прогон длинного VOD или видео — около минуты, повтор из кэша — секунды.</span>
+        {/* Остаток минут и цена этой записи — до нажатия (этап 5, quotaForm.js).
+            Скрыта у гостя и у локального инструмента: там считать нечего. */}
+        <p className="quota-line" id="quotaLine" hidden aria-live="polite"></p>
       </div>
     </div>
 
@@ -877,7 +862,12 @@ export default function RunTool() {
     </div>
 
     {/* ————— PLOT ————— */}
-    <div className="panel hidden" id="plot-section">
+    {/* Картинка из matplotlib (engagement_plot.png) показывает тот же ряд, что
+        график вовлечённости в панели статуса, только статично и с подписями
+        для отладки: базовая линия, z каждого пика. Человеку, который режет
+        клипы, это второй экземпляр того же графика, поэтому панель видна
+        только в режиме разработчика. */}
+    <div className="panel hidden dev-only" id="plot-section">
       <div className="panel__head">
         <span className="panel__title" data-i18n="panel_plot">График вовлечённости</span>
         <span className="chip" data-i18n="chip_why">почему выбраны эти моменты</span>

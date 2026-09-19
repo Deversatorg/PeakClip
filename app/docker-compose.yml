@@ -123,6 +123,10 @@ services:
       # Умолчание — выключено, см. app/settings.py.
       - PEAKCLIP_LAB=true
       - PEAKCLIP_RELOAD=true
+      # Переключатель DEV в шапке снимает лимиты тарифа у любого вошедшего —
+      # на машине разработчика так и надо. В проде этой строки быть не должно:
+      # там лимиты снимает только администратор (см. app/settings.py).
+      - PEAKCLIP_DEV_UNLIMITED=true
       # Продуктовая база. Пароль здесь — для машины разработчика; в проде он
       # приходит из .env, которого нет в репозитории (этап 6).
       - PEAKCLIP_DATABASE_URL=postgresql+psycopg://peakclip:peakclip@postgres:5432/peakclip

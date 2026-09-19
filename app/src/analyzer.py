@@ -755,7 +755,9 @@ def analyze_twitch_vod(url, window_seconds=15, top_k=5, ignore_start=300, reacti
     заказанных клипов (candidate_count до 10x от output_count). Возвращаем пул
     целиком, но публикуем в прогресс только preview_count: остальное — рабочий
     материал отбора, которого пользователь не заказывал. None — публиковать всё
-    (так работает CLI, где пул и есть результат).
+    (так работает CLI, где пул и есть результат). 0 — не публиковать вовсе:
+    так делает конвейер, когда пул потом переранжирует модель, — показанный
+    сейчас топ по чату всё равно сменился бы другим набором.
     """
     match = re.search(r'videos/(\d+)', url)
     if not match:
@@ -1021,7 +1023,10 @@ def analyze_twitch_vod(url, window_seconds=15, top_k=5, ignore_start=300, reacti
     # уходит столько, сколько станет клипами: пул это внутренняя кухня отбора,
     # а «Найденные пики» человек читает как список того, что он получит.
     # Без среза режим «Модель» показывал 80 пиков при десяти заказанных.
-    progress.set_moments(moments[:preview_count] if preview_count else moments)
+    if preview_count is None:
+        progress.set_moments(moments)
+    elif preview_count > 0:
+        progress.set_moments(moments[:preview_count])
     return moments
 
 if __name__ == "__main__":

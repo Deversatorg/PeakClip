@@ -113,10 +113,11 @@ class LocalMlOutputTests(unittest.TestCase):
 
         analyze.assert_called_once()
         self.assertEqual(analyze.call_args.kwargs["top_k"], 12)
-        # Пул уходит в переранжирование целиком, а в «Найденные пики» —
-        # столько, сколько человек заказал клипов. Без этого режим «Модель»
-        # показывал весь пул: 80 пиков при десяти заказанных клипах.
-        self.assertEqual(analyze.call_args.kwargs["preview_count"], 3)
+        # Пул уходит в переранжирование целиком, а в «Найденные пики» анализатор
+        # не публикует ничего: отбор переделает модель, и промежуточный топ по
+        # чату сменился бы другим набором посреди прогона. Раньше тут шёл весь
+        # пул: 80 пиков при десяти заказанных клипах.
+        self.assertEqual(analyze.call_args.kwargs["preview_count"], 0)
         # baseline {01,02,03} union reranked-top {03,06,07} = 5 unique renders.
         self.assertEqual(sorted(rendered), ["candidate-01", "candidate-02",
                                             "candidate-03", "candidate-06", "candidate-07"])
@@ -152,7 +153,7 @@ class LocalMlOutputTests(unittest.TestCase):
             )
 
         self.assertEqual(analyze.call_args.kwargs["top_k"], 12)
-        self.assertEqual(analyze.call_args.kwargs["preview_count"], 2)
+        self.assertEqual(analyze.call_args.kwargs["preview_count"], 0)
         self.assertEqual(rendered, ["candidate-05", "candidate-01"])
         self.assertEqual(result["ranking_groups"]["mode"], "local_ml_only")
         self.assertEqual(result["ranking_groups"]["chat"], [])

@@ -110,7 +110,10 @@ def run():
                              json={"email": email, "password": "dlinnyiparol"})
         check(answer.status_code == 200, f"вход {email}: {answer.status_code}")
 
-    payload = {"url": "https://twitch.tv/videos/123", "top": 1, "candidate_count": 5}
+    # 720p: аккаунты теста на бесплатном тарифе, а 1080p в нём — отказ 402
+    # (этап 5). Здесь проверяется очередь, а не тариф — тариф в test_quota.py.
+    payload = {"url": "https://twitch.tv/videos/123", "top": 1, "candidate_count": 5,
+               "resolution": "720p"}
 
     with TestClient(webapp.app) as one, TestClient(webapp.app) as two:
         login(one, "first@example.com")

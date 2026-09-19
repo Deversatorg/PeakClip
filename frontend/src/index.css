@@ -193,6 +193,18 @@ img,svg,video{max-width:100%}
   transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease);
 }
 .topnav a:hover{color:var(--text); border-bottom-color:var(--accent)}
+/* Текущий раздел главной (aria-current="location", его ставит наблюдатель в
+   Layout) и текущая страница (aria-current="page" ставит NavLink) — тем же
+   подчёркиванием, что и наведение: ссылка горит, пока ты там, куда она ведёт. */
+.topnav a[aria-current]{color:var(--text); border-bottom-color:var(--accent)}
+/* Ссылки на разделы главной — удобство, а не единственный путь: до разделов
+   можно долистать, а шапка без них остаётся рабочей. Поэтому на тесной ширине
+   они уходят первыми, раньше истории и входа. Порог замерен, а не угадан:
+   шапке целиком нужно около 1010px на самом длинном переводе (de, es, fr), и
+   1080 — это запас. В режиме разработчика рядом встают ещё «Обучение» и
+   «Сравнение», и порог соответственно выше. */
+@media (max-width:1080px){ .topnav__anchor{display:none} }
+@media (max-width:1280px){ body.is-dev .topnav__anchor{display:none} }
 
 /* --- переключатель языка --- */
 .langsel{position:relative; margin-left:auto}
@@ -1800,6 +1812,20 @@ pre#log{
 .clip__title-status.is-error{color:#ff6b6b}
 .clip__title-status.is-warn{color:#ffc3b6; line-height:1.4}
 
+/* Возврат к исходнику — ссылка под строкой статуса, а не третья кнопка в ряду:
+   это отмена, а не действие, и спорить весом с «Вшить» ей незачем. Взведённая
+   окрашивается сигнальным, как и взведённый прожиг: заменяет файл так же. */
+.clip__restore{
+  display:inline-flex; align-items:center; min-height:32px; margin-top:2px; padding:0;
+  background:none; border:0; cursor:pointer;
+  font-family:var(--font-mono); font-size:.78rem; color:var(--text-muted);
+  text-decoration:underline; text-underline-offset:3px;
+}
+.clip__restore:hover{color:var(--text)}
+.clip__restore:focus-visible{outline:2px solid var(--focus); outline-offset:3px}
+.clip__restore.is-armed{color:var(--signal)}
+.clip__restore:disabled{opacity:.6; cursor:progress}
+
 .clip__title{font-family:var(--font-ui); font-weight:700; font-size:.95rem; line-height:1.35;
              margin:var(--s3) 0 var(--s2); word-break:break-word}
 .clipstage .clip__title{font-family:var(--font-display); font-size:clamp(1.1rem,2.4vw,1.5rem);
@@ -2345,6 +2371,18 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
 .seg input:checked + .seg__box .seg__tag{color:var(--acid); border-color:rgba(216,255,62,.45)}
 .seg input:focus-visible + .seg__box{outline:2px solid var(--focus); outline-offset:3px}
 .seg input:disabled + .seg__box{opacity:.5; cursor:not-allowed}
+/* Вариант выше тарифа виден, но выбрать его нельзя, и сказано почему
+   (quotaForm.js): спрятанный выглядел бы так, будто его нет вовсе. */
+.seg__lock{grid-column:1 / -1; font-family:var(--font-mono); font-size:.68rem;
+           letter-spacing:.08em; text-transform:uppercase; color:var(--output)}
+
+/* Остаток минут под кнопкой запуска. Цвет — уровень: хватает, впритык, не
+   влезет. Одного цвета мало (4.5:1 и не только цветом), поэтому для «не
+   влезет» ещё и полоса слева. */
+.quota-line{flex-basis:100%; margin:0; font-size:.9rem; line-height:1.5; color:var(--text-muted)}
+.quota-line[data-level="warn"]{color:var(--res-fast)}
+.quota-line[data-level="block"]{color:var(--signal); padding-left:var(--s3);
+                                 border-left:3px solid var(--signal)}
 @media (max-width:520px){ #qualityOpts{grid-template-columns:1fr} }
 
 /* --- раскрытие сегмента качества ---

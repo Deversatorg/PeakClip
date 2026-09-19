@@ -198,6 +198,88 @@ test('прогоны группируются по дням, свежие све
   assert.deepEqual(groupByDay([]), []);
 });
 
+/* Квоты (этап 5). Форма обещает цену записи до запуска, воркер списывает по
+   своему счёту. Разойдутся — человек увидит одно, а потеряет другое, поэтому
+   случаи ниже те же, что в tests/test_quota.py для billable_minutes. */
+test('форма считает минуты записи так же, как воркер', async () => {
+  const { billableMinutes } = await load('quota.js');
+  assert.equal(billableMinutes(3600), 60, 'час записи — 60 минут');
+  assert.equal(billableMinutes(3600, 600), 50, 'пропущенное начало не списывается');
+  assert.equal(billableMinutes(3600, 300, 300), 50, 'пропущенный конец не списывается');
+  assert.equal(billableMinutes(61), 2, 'доли минуты — вверх');
+  assert.equal(billableMinutes(10, 600), 1, 'меньше минуты не бывает');
+});
+
+test('остаток и цена записи читаются словами и числами', async () => {
+  const { humanMinutes, quotaHint } = await load('quota.js');
+  assert.equal(humanMinutes(250), '4 ч 10 мин');
+  assert.equal(humanMinutes(180), '3 ч');
+  assert.equal(humanMinutes(45), '45 мин');
+  assert.equal(humanMinutes(-5), '0 мин', 'отрицательный остаток — ноль, а не минус');
+
+  const quota = {
+    remainingMinutes: 130, resetsAt: '2026-10-01T00:00:00+00:00',
+    plan: { monthlyMinutes: 300, maxVodMinutes: 180 },
+  };
+  const idle = quotaHint(quota, null);
+  assert.equal(idle.level, 'ok');
+  assert.match(idle.text, /2 ч 10 мин.*5 ч.*1 октября/);
+
+  const fits = quotaHint(quota, 3600);
+  assert.equal(fits.level, 'ok');
+  assert.match(fits.text, /1 ч.*2 ч 10 мин/);
+
+  const tight = quotaHint(quota, 120 * 60);
+  assert.equal(tight.level, 'warn', 'почти весь остаток на одну запись — предупреждение');
+
+  const short = quotaHint(quota, 150 * 60);
+  assert.equal(short.level, 'block', 'запись больше остатка запускать незачем');
+  assert.match(short.text, /2 ч 30 мин.*2 ч 10 мин/);
+
+  const long = quotaHint(quota, 4 * 3600);
+  assert.equal(long.level, 'block');
+  assert.match(long.text, /4 ч.*3 ч/, 'запись длиннее потолка тарифа');
+
+  assert.equal(quotaHint({ ...quota, remainingMinutes: 0 }, null).level, 'block');
+  assert.equal(quotaHint(null, 3600), null, 'гостю строки нет');
+
+  // Режим разработчика: сервер снял лимиты — не запрещается ничего, даже
+  // запись длиннее потолка при нулевом остатке.
+  const dev = quotaHint({ ...quota, remainingMinutes: 0, unlimited: true }, 6 * 3600);
+  assert.equal(dev.level, 'ok');
+  assert.match(dev.text, /разработчика/);
+});
+
+test('каждый отказ тарифа сервера интерфейс умеет показать словами', async () => {
+  const fs = require('node:fs');
+  const source = fs.readFileSync(path.join(__dirname, '../jobs/quota.py'), 'utf8');
+  const served = new Set([...source.matchAll(/QuotaError\(\s*"([a-z_]+)"/g)].map((m) => m[1]));
+  assert.ok(served.size >= 3, `нашлось ${served.size} кодов отказа — регулярка отстала от кода`);
+
+  const { quotaErrorText } = await load('quota.js');
+  const generic = quotaErrorText({ code: 'brand_new' });
+  for (const code of served) {
+    const text = quotaErrorText({ code, allowed: 5, requested: 6,
+                                  resetsAt: '2026-10-01T00:00:00+00:00' });
+    assert.ok(text && text !== generic,
+      `сервер отказывает кодом ${code}, а интерфейс показывает общий текст: ` +
+      `добавьте его в frontend/src/quota.js`);
+  }
+});
+
+test('тексты квот переведены на русский и английский', async () => {
+  const fs = require('node:fs');
+  const code = fs.readFileSync(path.join(SRC, 'quota.js'), 'utf8')
+    + fs.readFileSync(path.join(SRC, 'quotaForm.js'), 'utf8');
+  const dict = fs.readFileSync(path.join(SRC, '../public/i18n.js'), 'utf8');
+  const keys = new Set([...code.matchAll(/t\('(quota_[a-z_]+)'/g)].map((m) => m[1]));
+  assert.ok(keys.size >= 8, `ключей квот нашлось ${keys.size}`);
+  for (const key of keys) {
+    const count = dict.split(`"${key}":`).length - 1;
+    assert.ok(count >= 2, `ключа ${key} нет в словаре (ru и en): найдено ${count}`);
+  }
+});
+
 test('подписи методов и статусов не оставляют кодов на экране', () => {
   const { methodLabel, statusLabel, verticalLabel } = format;
   for (const value of RERANKER) {

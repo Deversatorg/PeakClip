@@ -7,6 +7,11 @@ import {
   colorDefaults, parseColorGrade, pickColorGrade, previewFilter,
 } from './colorGrade';
 import { GRADES, GRADE_HINT, gradeLabel } from './clipGrades.js';
+import {
+  devHeaders, initQuotaForm, quotaBlock, quotaRefusal, refreshQuota,
+} from './quotaForm.js';
+import { loadAccount } from './useAccount';
+import { errorText } from './components/auth/messages';
 
 /* Оформление заголовка: умолчания приходят с сервера один раз за страницу,
    а состояние ручек живёт по карточке — клипы одного прогона можно оформить
@@ -140,9 +145,9 @@ function clampField(el) {
   el.value = Math.min(max, Math.max(min, Math.round(+el.value || 0)));
 }
 function humanSeconds(s) {
-  if (s < 60) return s + ' ' + translations[localStorage.getItem('ui_lang') || 'ru']['js_sec'];
+  if (s < 60) return s + ' ' + tk('js_sec');
   const m = Math.floor(s / 60), r = s % 60;
-  return r ? `${m} ${translations[localStorage.getItem('ui_lang') || 'ru']['js_min']} ${r} ${translations[localStorage.getItem('ui_lang') || 'ru']['js_sec']}` : `${m} ${translations[localStorage.getItem('ui_lang') || 'ru']['js_min']}`;
+  return r ? `${m} ${tk('js_min')} ${r} ${tk('js_sec')}` : `${m} ${tk('js_min')}`;
 }
 
 function renderStudio() {
@@ -155,8 +160,8 @@ function renderStudio() {
   const len = +$('maxDuration').value || 0;
   $('lenFill').style.width = Math.min(100, (len / 180) * 100) + '%';
   $('lenMetric').textContent = len <= 60
-    ? `${humanSeconds(len)}${translations[localStorage.getItem('ui_lang') || 'ru']['js_len_shorts']}`
-    : `${humanSeconds(len)}${translations[localStorage.getItem('ui_lang') || 'ru']['js_len_youtube']}`;
+    ? `${humanSeconds(len)}${tk('js_len_shorts')}`
+    : `${humanSeconds(len)}${tk('js_len_youtube')}`;
 
   // Лента показывает пропорции: сколько стрима вообще не смотрим.
   //
@@ -180,14 +185,14 @@ function renderStudio() {
   $('stripStart').classList.toggle('is-zero', !st);
   $('stripEnd').classList.toggle('is-zero', !en);
   $('stripEnd').style.width = cut(en);
-  $('stripTagA').textContent = st ? humanSeconds(st) : translations[localStorage.getItem('ui_lang') || 'ru']['js_strip_start'];
-  $('stripTagB').textContent = en ? humanSeconds(en) : translations[localStorage.getItem('ui_lang') || 'ru']['js_strip_end'];
+  $('stripTagA').textContent = st ? humanSeconds(st) : tk('js_strip_start');
+  $('stripTagB').textContent = en ? humanSeconds(en) : tk('js_strip_end');
   $('stripTagA').classList.toggle('is-zero', !st);
   $('stripTagB').classList.toggle('is-zero', !en);
-  $('totalMetric').textContent = `${translations[localStorage.getItem('ui_lang') || 'ru']['js_total_up_to']}${humanSeconds(n * len)}${translations[localStorage.getItem('ui_lang') || 'ru']['js_ready_video']}`;
+  $('totalMetric').textContent = `${tk('js_total_up_to')}${humanSeconds(n * len)}${tk('js_ready_video')}`;
 
   const d = +$('delay').value || 0;
-  $('delayBubble').textContent = d + ' ' + translations[localStorage.getItem('ui_lang') || 'ru']['js_sec'];
+  $('delayBubble').textContent = d + ' ' + tk('js_sec');
   $('delayBubble').style.left = `calc(${(d / 60) * 100}% + ${13 - (d / 60) * 26}px)`;
 
   // Стиль субтитров влияет на картинку только при вшивании — говорим об этом
@@ -195,7 +200,7 @@ function renderStudio() {
   const burn = $('burnSubs').checked;
   $('substyles').classList.toggle('is-off', !burn);
   $('subNote').textContent = burn
-    ? translations[localStorage.getItem('ui_lang') || 'ru']['js_note_sub_burn']
+    ? tk('js_note_sub_burn')
     : 'Стиль применится, только если включить вшивание выше. Сейчас субтитры ' +
       'сохранятся файлом .ass рядом с клипом.';
 
@@ -1341,7 +1346,7 @@ $('urlField').addEventListener('animationend', e => {
    контейнере не импортировался пакет MFCC. Показываем саму причину — по
    «чего-то не хватает» её не найти. */
 function noteAsdUnavailable(problems) {
-  const tr = translations[localStorage.getItem('ui_lang') || 'ru'] || {};
+  const tr = currentTr();
   const el = $('facesWarn');
   if (!el) return;
   const cause = Object.entries(problems).map(([part, why]) => `${part}: ${why}`).join('; ');
@@ -1355,7 +1360,7 @@ function noteAsdUnavailable(problems) {
    просто кадрирование в нём проще. Блокировать работающий вариант было бы
    хуже, чем объяснить, чем он сейчас является. */
 function noteFacesUnavailable(status) {
-  const tr = translations[localStorage.getItem('ui_lang') || 'ru'] || {};
+  const tr = currentTr();
   const el = $('facesWarn');
   if (!el) return;
   // Половины ставятся по-разному, поэтому и совет разный. Универсальное
@@ -1368,14 +1373,52 @@ function noteFacesUnavailable(status) {
   el.classList.remove('hidden');
 }
 
+/* Гость в сервисе с аккаунтами. Нарезка идёт только под аккаунтом, и раньше
+   гость узнавал об этом отказом сервера — строкой с кодом под формой. Теперь
+   его встречает окно «чтобы нарезать, войдите» (SignInPrompt в Layout.jsx).
+   У локального инструмента аккаунтов нет, и там это окно не появляется.
+
+   Спрашиваем /api/auth/me, а не /api/health: здоровье опрашивает Ollama и
+   модели и отвечает 3–4 секунды — столько после нажатия ничего бы не
+   происходило. 401 значит «сервис с аккаунтами, а вы гость»; у локального
+   инструмента маршрута нет вовсе (404), и окно там не нужно. */
+async function needsAccount() {
+  if (await loadAccount()) return false;
+  try {
+    return (await fetch('/api/auth/me')).status === 401;
+  } catch {
+    return false;   // сервер не ответил — пусть о нём скажет сам запуск
+  }
+}
+
+function askToSignIn() {
+  window.dispatchEvent(new CustomEvent('peakclip:need-account'));
+}
+
 async function startJob() {
+  // Раньше всех проверок формы: гостю исправлять в ней нечего, а строка «нет
+  // ссылки» перед окном входа только сбила бы с толку.
+  if (await needsAccount()) {
+    askToSignIn();
+    return;
+  }
+
   const url = $('url').value.trim();
   if (!url) {
-    showBanner(translations[localStorage.getItem('ui_lang') || 'ru']['err_no_url']);
+    showBanner(tk('err_no_url'));
     $('url').focus();
     return;
   }
   clearBanner();
+
+  // Запись, которая заведомо не влезет в тариф, воркер всё равно отобьёт —
+  // только после очереди и ожидания. Причина уже написана под кнопкой;
+  // повторяем её там, куда человек смотрит после нажатия.
+  const blocked = quotaBlock();
+  if (blocked) {
+    showBanner(blocked);
+    return;
+  }
 
   // Вне YouTube карточка метода видна, а пул вне режима разработчика считается
   // сам и всегда в границах. Выйти за них можно только ручным вводом в режиме
@@ -1412,7 +1455,8 @@ async function startJob() {
     vertical: radioValue('vertical') || 'off',
     subtitle_style: radioValue('subtitleStyle') || 'tiktok_classic',
     resolution: radioValue('resolution') || '1080p',
-    asr_model: DEV_MODE ? (radioValue('asrModel') || 'large-v3-turbo') : 'large-v3-turbo',
+    // Модель распознавания одна — large-v3-turbo; старую (small) сняли из формы.
+    asr_model: 'large-v3-turbo',
     platform: radioValue('platform'),
     mode: radioValue('mode'),
     seq_start: +$('seqStart').value,
@@ -1446,21 +1490,34 @@ async function startJob() {
   colorGrades.clear();
   RENDERED_CLIPS = 0;
   $('log').textContent = '';
-  $('stageText').textContent = translations[localStorage.getItem('ui_lang') || 'ru']['status_running'];
+  $('stageText').textContent = tk('status_running');
   $('stageTime').textContent = '0:00';
   clearStatusFailure();
   $('status-section').scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'start' });
 
   const res = await fetch('/api/jobs', {
     method: 'POST',
-    headers: {'Content-Type': 'application/json'},
+    // devHeaders — режим разработчика: сервер снимет лимиты, если разрешено.
+    headers: {'Content-Type': 'application/json', ...devHeaders()},
     body: JSON.stringify(body)
   });
   const data = await res.json();
 
   if (!res.ok) {
-    showBanner(data.detail || translations[localStorage.getItem('ui_lang') || 'ru']['err_start']);
     $('startBtn').disabled = false;
+    hide('status-section');
+    // 401 — сессия кончилась, пока страница была открыта: разговор тот же,
+    // что с гостем.
+    if (res.status === 401) {
+      askToSignIn();
+      return;
+    }
+    // 402 — отказ тарифа: сервер прислал код и числа, слова собирает
+    // интерфейс. Коды аккаунта (адрес не подтверждён) переводит та же таблица,
+    // что и окно входа. Остальные ответы — готовая строка, как и раньше.
+    const detail = data.detail;
+    showBanner(res.status === 402 ? quotaRefusal(detail)
+               : (errorText(tk, detail) || detail || tk('err_start')));
     return;
   }
 
@@ -1470,7 +1527,7 @@ async function startJob() {
   if (cBtn) {
     cBtn.style.display = 'inline-block';
     cBtn.disabled = false;
-    cBtn.textContent = translations[localStorage.getItem('ui_lang') || 'ru']['btn_cancel'] || 'Остановить';
+    cBtn.textContent = tk('btn_cancel', 'Остановить');
   }
 
   startJobClock();
@@ -1483,20 +1540,20 @@ function renderStats(p) {
   const cells = [];
   if (p.vod && p.vod.duration) {
     const min = Math.round(p.vod.duration / 60);
-    cells.push([translations[localStorage.getItem('ui_lang') || 'ru']['js_stream_dur'], min + ' ' + translations[localStorage.getItem('ui_lang') || 'ru']['js_min']]);
+    cells.push([tk('js_stream_dur'), min + ' ' + tk('js_min')]);
   }
   if (p.scan) {
-    cells.push([p.scan.phase === 'refine' ? translations[localStorage.getItem('ui_lang') || 'ru']['js_refined'] : translations[localStorage.getItem('ui_lang') || 'ru']['js_scanned'],
+    cells.push([p.scan.phase === 'refine' ? tk('js_refined') : tk('js_scanned'),
                 p.scan.done + ' / ' + p.scan.total]);
-    cells.push([translations[localStorage.getItem('ui_lang') || 'ru']['js_msgs'], p.scan.messages.toLocaleString(localStorage.getItem('ui_lang') || 'ru')]);
+    cells.push([tk('js_msgs'), p.scan.messages.toLocaleString(localStorage.getItem('ui_lang') || 'ru')]);
   }
   if (p.coverage !== null && p.coverage !== undefined) {
-    cells.push([translations[localStorage.getItem('ui_lang') || 'ru']['js_coverage'], p.coverage + '%']);
+    cells.push([tk('js_coverage'), p.coverage + '%']);
   }
   // Per-clip detail is only meaningful while cutting is actually happening.
   if (p.cutting && p.stage !== 'done') {
-    cells.push([translations[localStorage.getItem('ui_lang') || 'ru']['js_clip'], p.cutting.current + ' / ' + p.cutting.total]);
-    if (p.cutting.step) cells.push([translations[localStorage.getItem('ui_lang') || 'ru']['js_step'], p.cutting.step]);
+    cells.push([tk('js_clip'), p.cutting.current + ' / ' + p.cutting.total]);
+    if (p.cutting.step) cells.push([tk('js_step'), p.cutting.step]);
   }
   $('stats').innerHTML = cells.map(([k, v]) =>
     `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
@@ -1965,6 +2022,14 @@ function t(tr, key, fallback) { return tr[key] !== undefined ? tr[key] : fallbac
 
 /* Один и тот же словарь собирался в четырёх местах одинаковыми тремя
    строками. Цепочка запасных вариантов ru -> en -> выбранный. */
+/* Строка из словаря по ключу. Раньше здесь было обращение прямо к словарю
+   выбранного языка, без цепочки ru -> en -> выбранный: ключа, которого нет в
+   этом языке, на экране было написано буквально «undefined». */
+function tk(key, fallback) {
+  const value = currentTr()[key];
+  return value !== undefined ? value : (fallback !== undefined ? fallback : key);
+}
+
 function currentTr() {
   const lang = localStorage.getItem('ui_lang') || 'ru';
   return Object.assign({}, translations['ru'], translations['en'], translations[lang] || {});
@@ -2252,6 +2317,9 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
               </button>
             </div>
             <div class="clip__title-status" aria-live="polite"></div>
+            <button type="button" class="clip__restore hidden" data-clip-id="${esc(domKey)}">
+              ${t(tr, 'js_restore_btn', 'Вернуть исходное видео')}
+            </button>
             ${titleStyleControls(domKey, styleId, tr, c.title_style)}
             ${colorGradeControls(domKey, tr, initialGrade)}
           </div>
@@ -2729,6 +2797,12 @@ function markTileBurned(card, tr) {
   mark.textContent = t(tr, 'js_tile_burned', 'заголовок вшит');
   body.appendChild(mark);
   tile.dataset.touched = '1';
+}
+
+function unmarkTileBurned(card) {
+  const tile = stageTile(card && card.dataset.clipKey);
+  const mark = tile && tile.querySelector('.cliptile__mark--burned');
+  if (mark) mark.remove();
 }
 
 // Раскрытие деталей больше не нуждается в обработчике: <details> открывается
@@ -3383,7 +3457,7 @@ function armRerender(btn, card, tr) {
   const status = card.querySelector('.clip__title-status');
   if (status) {
     status.textContent = t(tr, 'js_burn_warn',
-      'Заголовок впечатается в видео, прежний файл будет заменён. Отменить после запуска нельзя.');
+      'Заголовок и цветокор применятся к видео, файл будет заменён. Исходное видео сохранится — его можно вернуть.');
     status.className = 'clip__title-status is-warn';
   }
 }
@@ -3467,9 +3541,17 @@ function applyBurnResult(card, data, newTitle, tr) {
   }
   card.dataset.touched = '1';
   syncTileTitle(card);
-  // Прожиг необратим, и в деке на двадцать плиток «который я уже обработал» —
-  // вопрос, на который иначе отвечает только открытие каждой по очереди.
-  markTileBurned(card, tr);
+  // В деке на двадцать плиток «который я уже обработал» — вопрос, на который
+  // иначе отвечает только открытие каждой по очереди. Возврат метку снимает.
+  if (data.restored) unmarkTileBurned(card);
+  else markTileBurned(card, tr);
+
+  // Кнопка возврата живёт ровно пока у сервера есть точка возврата.
+  const restoreBtn = card.querySelector('.clip__restore');
+  if (restoreBtn) {
+    restoreBtn.classList.toggle('hidden', !data.restorable);
+    disarmRestore(card);
+  }
 
   const player = card.querySelector('.clip__player');
   if (player) {
@@ -3480,7 +3562,10 @@ function applyBurnResult(card, data, newTitle, tr) {
     const files = data.files || {};
     if (files.vertical || files.horizontal) player.dataset.fileId = files.vertical || files.horizontal;
     player.src = (data.vertical_url || data.url) + '#t=' + Math.max(0.1, curTime);
+    // Какая коррекция уже впечена в файл: превью показывает только разницу.
+    // После возврата исходник мог быть без коррекции вовсе.
     if (data.color_grade) player.dataset.bakedGrade = JSON.stringify(data.color_grade);
+    else if (data.restored) delete player.dataset.bakedGrade;
     player.load();
     applyColorPreview(card);
     if (!isPaused) player.play().catch(() => {});
@@ -3499,9 +3584,80 @@ function applyBurnResult(card, data, newTitle, tr) {
   // Во второй карточке прожиг никто не запускал, и её статус обязан сказать,
   // почему её файл вдруг изменился.
   const status = card.querySelector('.clip__title-status');
-  if (status && !card.querySelector('.btn--rerender:disabled')) {
-    status.textContent = t(tr, 'js_burned_twin', '✓ Обновлено: заголовок вшит во второй карточке');
+  if (status && !card.querySelector('.btn--rerender:disabled')
+      && !card.querySelector('.clip__restore:disabled')) {
+    status.textContent = data.restored
+      ? t(tr, 'js_restored_twin', '✓ Обновлено: во второй карточке вернули исходное видео')
+      : t(tr, 'js_burned_twin', '✓ Обновлено: заголовок вшит во второй карточке');
     status.className = 'clip__title-status is-success';
+  }
+}
+
+/* Возврат к виду до первого прожига.
+
+   Заменяет файл так же, как прожиг, поэтому и подтверждается так же: первый
+   клик говорит, что произойдёт, второй делает. */
+function disarmRestore(card) {
+  const btn = card.querySelector('.clip__restore');
+  if (!btn || btn.dataset.armed !== '1') return;
+  btn.dataset.armed = '';
+  btn.textContent = btn.dataset.idleText || btn.textContent;
+  btn.classList.remove('is-armed');
+}
+
+async function handleRestoreTitle(e) {
+  const btn = e.target.closest('.clip__restore');
+  if (!btn) return;
+  const card = btn.closest('.clip');
+  const input = card && card.querySelector('.clip__title-input');
+  if (!input) return;
+  const tr = currentTr();
+
+  if (btn.dataset.armed !== '1') {
+    btn.dataset.armed = '1';
+    if (!btn.dataset.idleText) btn.dataset.idleText = btn.textContent.trim();
+    btn.textContent = t(tr, 'js_restore_confirm',
+      'Вернуть? Вшитый заголовок пропадёт, название станет прежним');
+    btn.classList.add('is-armed');
+    return;
+  }
+
+  const statusEl = card.querySelector('.clip__title-status');
+  btn.disabled = true;
+  btn.textContent = t(tr, 'js_restoring', 'Возвращаю…');
+  try {
+    const res = await fetch('/api/clips/restore-title', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clip_url: decodeURI(input.dataset.url || ''),
+        vertical_url: input.dataset.vurl ? decodeURI(input.dataset.vurl) : null,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw Object.assign(new Error(data.detail ? String(data.detail) : `HTTP ${res.status}`),
+                          { status: res.status });
+    }
+    [card].concat(twinCards(card)).forEach(target => applyBurnResult(target, data, data.title || '', tr));
+    if (statusEl) {
+      statusEl.textContent = t(tr, 'js_restored_ok', '✓ Возвращено исходное видео');
+      statusEl.className = 'clip__title-status is-success';
+    }
+  } catch (err) {
+    if (statusEl) {
+      // 409 — точки возврата нет: это уже осмысленный текст сервера.
+      statusEl.textContent = `${t(tr, 'js_restore_err', 'Не удалось вернуть')}: ` +
+        (err.status === 409 ? err.message : burnErrorText(err, tr));
+      statusEl.className = 'clip__title-status is-error';
+      statusEl.title = err.message || String(err);
+    }
+    if (err.status === 409) btn.classList.add('hidden');
+  } finally {
+    btn.disabled = false;
+    btn.dataset.armed = '';
+    btn.classList.remove('is-armed');
+    btn.textContent = btn.dataset.idleText || t(tr, 'js_restore_btn', 'Вернуть исходное видео');
   }
 }
 
@@ -3545,7 +3701,7 @@ async function burnSingleCard(card, tr) {
 
   if (!newTitle) {
     if (statusEl) {
-      statusEl.textContent = tr['js_burn_err'] ? tr['js_burn_err'] + ': название пустое' : 'Название не может быть пустым';
+      statusEl.textContent = t(tr, 'js_burn_err_empty', 'Название не может быть пустым');
       statusEl.className = 'clip__title-status is-error';
     }
     return { ok: false, error: new Error('empty_title') };
@@ -3637,7 +3793,7 @@ async function handleRerenderTitle(e) {
 
   if (!newTitle) {
     if (statusEl) {
-      statusEl.textContent = tr['js_burn_err'] ? tr['js_burn_err'] + ': название пустое' : 'Название не может быть пустым';
+      statusEl.textContent = t(tr, 'js_burn_err_empty', 'Название не может быть пустым');
       statusEl.className = 'clip__title-status is-error';
     }
     return;
@@ -3774,7 +3930,7 @@ async function handleBurnAllTitles(e) {
 // дольше: без снятия старых обработчиков «детали» переключались бы дважды
 // (то есть не открывались), а оценка уходила бы на сервер повторно.
 if (clipClickHandlers) clipClickHandlers.forEach(h => document.removeEventListener('click', h));
-clipClickHandlers = [handleRerenderTitle, handleBurnAllTitles, handleTitleStyleClick,
+clipClickHandlers = [handleRerenderTitle, handleRestoreTitle, handleBurnAllTitles, handleTitleStyleClick,
                      handleColorGradeClick, handleMomentClick,
                      handleRevealTab, handleTileClick, handleStageClick];
 clipClickHandlers.forEach(h => document.addEventListener('click', h));
@@ -3857,7 +4013,7 @@ async function cancelCurrentJob() {
   const btn = $('cancelBtn');
   if (btn) {
     btn.disabled = true;
-    btn.textContent = translations[localStorage.getItem('ui_lang') || 'ru']['status_cancelling'] || 'Останавливаю...';
+    btn.textContent = tk('status_cancelling', 'Останавливаю...');
   }
   try {
     // Отмена адресная: раньше запрос гасил единственную задачу сервера, и
@@ -3875,7 +4031,7 @@ async function pollJob(jobId) {
     if (res.status === 404) {
       // Сервер жив, но этой задачи не помнит: его перезапустили посреди работы.
       if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
-      failStatus(translations[localStorage.getItem('ui_lang') || 'ru']['err_title'], translations[localStorage.getItem('ui_lang') || 'ru']['err_restarted']);
+      failStatus(tk('err_title'), tk('err_restarted'));
       return;
     }
     if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -3886,7 +4042,7 @@ async function pollJob(jobId) {
     pollFails++;
     if (pollFails >= 3) {
       if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
-      failStatus(translations[localStorage.getItem('ui_lang') || 'ru']['err_title'], translations[localStorage.getItem('ui_lang') || 'ru']['err_offline']);
+      failStatus(tk('err_title'), tk('err_offline'));
     }
     return;
   }
@@ -3953,9 +4109,11 @@ async function pollJob(jobId) {
   if (data.status === 'cancelled') {
     clearInterval(poller);
     stopJobClock();
+    // Отмена списала прочитанную часть записи — остаток под кнопкой другой.
+    refreshQuota();
     $('startBtn').disabled = false;
     if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
-    failStatus(translations[localStorage.getItem('ui_lang') || 'ru']['status_cancelled'] || 'Отменено', translations[localStorage.getItem('ui_lang') || 'ru']['msg_cancelled'] || 'Задача отменена');
+    failStatus(tk('status_cancelled', 'Отменено'), tk('msg_cancelled', 'Задача отменена'));
     return;
   }
 
@@ -3972,11 +4130,13 @@ async function pollJob(jobId) {
   if (data.status === 'done' || data.status === 'error') {
     clearInterval(poller);
     stopJobClock();
+    // Готово — минуты списаны; ошибка — вернулись. Остаток пересчитан сервером.
+    refreshQuota();
     $('startBtn').disabled = false;
     if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
 
     if (data.status === 'error') {
-      failStatus(translations[localStorage.getItem('ui_lang') || 'ru']['err_title'], translations[localStorage.getItem('ui_lang') || 'ru']['err_failed'] + (data.error || translations[localStorage.getItem('ui_lang') || 'ru']['err_unknown']));
+      failStatus(tk('err_title'), tk('err_failed') + (data.error || tk('err_unknown')));
       return;
     }
     renderPlot(data.plot_url);
@@ -3984,7 +4144,7 @@ async function pollJob(jobId) {
     if (!data.clips.length) {
       show('clips-section');
       $('clipsVerdict').innerHTML = '';
-      $('clipsList').innerHTML = '<p class="muted">' + translations[localStorage.getItem('ui_lang') || 'ru']['msg_no_moments'] + '</p>';
+      $('clipsList').innerHTML = '<p class="muted">' + tk('msg_no_moments') + '</p>';
       return;
     }
     renderClips(data.clips);
@@ -3992,7 +4152,7 @@ async function pollJob(jobId) {
     // Пайплайн не падает, если распознавание ничего не дало — клипы просто
     // выходят без текста. Раньше это было видно только в журнале.
     if (LAST_BURN && data.clips.every(c => !c.subtitle_lines)) {
-      showBanner(translations[localStorage.getItem('ui_lang') || 'ru']['msg_no_subs']);
+      showBanner(tk('msg_no_subs'));
     }
   }
 }
@@ -4120,6 +4280,10 @@ document.querySelectorAll('.lever__key').forEach(key => {
    Стена молчит при prefers-reduced-motion и пока она за экраном:
    гонять таймер ради невидимой декорации незачем. */
 // initHeroDeco and initHeroStage have been replaced by native React components: HeroDeco and HeroStage
+
+  // Остаток и потолки тарифа в форме (этап 5). Без аккаунта — ничего не
+  // меняет: /api/account/quota отвечает отказом, и форма остаётся прежней.
+  initQuotaForm();
 
   if (typeof window !== 'undefined') {
     window.startJob = startJob;

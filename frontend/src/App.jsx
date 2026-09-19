@@ -8,6 +8,7 @@ import ComparePage from './pages/ComparePage';
 import VerifyEmailPage from './pages/VerifyEmailPage';
 import ResetPasswordPage from './pages/ResetPasswordPage';
 import { useLab } from './useLab';
+import { useDevMode } from './useDevMode';
 
 /* /login и /signup показывают главную с открытым окном входа (его держит
    Layout). Отдельной страницы входа нет намеренно: она была заглушкой, которая
@@ -18,10 +19,15 @@ import { useLab } from './useLab';
    ссылке человек попадёт на главную, а не на экран, которому некуда ходить.
    Пока сервер не ответил (lab === null), не рисуем ничего: увести человека с
    /training раньше ответа значило бы выкидывать разработчика с его же
-   страницы при каждом обновлении. */
+   страницы при каждом обновлении.
+
+   Кроме лаборатории на сервере нужен ещё режим разработчика: ссылки на эти
+   страницы видны только в нём, и прямой адрес не должен быть обходным путём. */
 function App() {
   const lab = useLab();
-  const labPage = (page) => (lab === null ? null : lab ? page : <Navigate to="/" replace />);
+  const dev = useDevMode();
+  const labPage = (page) => (lab === null ? null
+    : lab && dev ? page : <Navigate to="/" replace />);
 
   return (
     <BrowserRouter>

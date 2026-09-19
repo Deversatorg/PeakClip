@@ -73,6 +73,7 @@ app/_sendcmd_*.txt
 # IDE & OS files
 .vscode/
 .idea/
+.claude/
 .DS_Store
 Thumbs.db
 .playwright-mcp/

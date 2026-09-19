@@ -30,9 +30,14 @@ CONTENT_TYPES = {
 }
 
 
-def _expires_at():
+def _expires_at(db=None, user_id=None):
+    """Срок хранения файла: по тарифу владельца (этап 5), без него — из настроек."""
     from auth.sessions import now
-    return now() + timedelta(days=settings.retention_days)
+    days = settings.retention_days
+    if db is not None and user_id is not None:
+        from jobs import quota
+        days = quota.retention_days(db, user_id) or days
+    return now() + timedelta(days=days)
 
 
 def _put(db, job, path, name, kind, **fields):
@@ -43,7 +48,8 @@ def _put(db, job, path, name, kind, **fields):
     extension = os.path.splitext(path)[1].lower()
     blobs.put_file(key, path, CONTENT_TYPES.get(extension))
 
-    fields.setdefault("expires_at", _expires_at())
+    if "expires_at" not in fields:
+        fields["expires_at"] = _expires_at(db, job.user_id)
     clip = Clip(job_id=job.id, user_id=job.user_id, kind=kind, storage_key=key,
                 bytes=os.path.getsize(path), **fields)
     db.add(clip)

@@ -54,13 +54,18 @@ _active_proc = None
 # локальный запуск без очереди ничего не заметили.
 _publisher = None
 _cancel_checker = None
+# Шлагбаум по длине записи (этап 5): зовётся, как только длительность стала
+# известна, — это первый момент, когда можно честно посчитать цену прогона, и
+# последний, когда отказ ещё ничего не стоит (скан чата не начался).
+_vod_gate = None
 
 
-def bind(publisher=None, cancel_checker=None):
+def bind(publisher=None, cancel_checker=None, vod_gate=None):
     """Подключить наблюдателей. Зовётся воркером в начале прогона."""
-    global _publisher, _cancel_checker
+    global _publisher, _cancel_checker, _vod_gate
     _publisher = publisher
     _cancel_checker = cancel_checker
+    _vod_gate = vod_gate
 
 
 def _notify():
@@ -171,6 +176,12 @@ def set_vod(title, duration):
     with _lock:
         _state["vod"] = {"title": title or "", "duration": duration}
     _notify()
+    # Шлагбаум не бросает исключение сам: отказ по тарифу должен остановить
+    # прогон тем же путём, что и отмена (request_cancel), — этот путь проверен
+    # на всех стадиях пайплайна, а новое исключение из глубины анализатора
+    # могло бы быть проглочено чьим-нибудь широким except.
+    if _vod_gate is not None:
+        _vod_gate(title, duration)
 
 
 def set_scan(done, total, messages, phase="scan"):

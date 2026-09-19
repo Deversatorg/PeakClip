@@ -50,8 +50,12 @@ class _LogCapture(io.TextIOBase):
         self.real_stdout.flush()
 
 
-def create(req, _user=None):
-    """Запустить прогон в потоке. Второй запуск отбивается 409 — как раньше."""
+def create(req, _user=None, unmetered=False):
+    """Запустить прогон в потоке. Второй запуск отбивается 409 — как раньше.
+
+    Лимитов у локального инструмента нет вовсе, поэтому `unmetered` здесь
+    ничего не меняет.
+    """
     from api.helpers import _attach_urls
     from pipeline import run_pipeline
     from utils import get_output_dir

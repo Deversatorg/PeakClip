@@ -1,10 +1,12 @@
-import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
+import { Outlet, Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useEffect, useState } from 'react';
 import Footer from './Footer';
 import DevModeToggle from './DevModeToggle';
 import AccountChip from './auth/AccountChip';
 import AuthModal from './auth/AuthModal';
+import SignInPrompt from './auth/SignInPrompt';
 import { useAuthEnabled, useLab } from '../useLab';
+import { useSectionSpy } from '../useSectionSpy';
 
 /* Окно входа живёт здесь, а не на странице: его открывают из шапки, и оно
    должно переживать переход между разделами. Прямые ссылки /login и /signup
@@ -13,14 +15,46 @@ import { useAuthEnabled, useLab } from '../useLab';
 const ROUTE_MODE = { '/login': 'login', '/signup': 'signup' };
 const MODE_ROUTE = { login: '/login', signup: '/signup' };
 
+// Пути, на которых нарисована главная (вход и регистрация — это она же с
+// открытым окном), и её разделы, на которые ведут ссылки шапки.
+const LANDING_PATHS = ['/', '/login', '/signup'];
+const LANDING_SECTIONS = ['how', 'shorts'];
+
 export default function Layout() {
   const location = useLocation();
   const navigate = useNavigate();
   const routeMode = ROUTE_MODE[location.pathname] || null;
   const [openedMode, setOpenedMode] = useState(null);
   const authMode = openedMode || routeMode;
+  // «Чтобы нарезать, войдите»: его зовёт форма запуска (legacy.js) событием,
+  // потому что сама она живёт вне React.
+  const [gateOpen, setGateOpen] = useState(false);
+  useEffect(() => {
+    const open = () => setGateOpen(true);
+    window.addEventListener('peakclip:need-account', open);
+    return () => window.removeEventListener('peakclip:need-account', open);
+  }, []);
   const lab = useLab();
   const authEnabled = useAuthEnabled();
+  const onLanding = LANDING_PATHS.includes(location.pathname);
+  const section = useSectionSpy(LANDING_SECTIONS, onLanding);
+
+  // Переход к разделу главной. Ссылка шапки меняет адрес без перезагрузки, а
+  // смена адреса через history сама к якорю не прокручивает — это делает этот
+  // эффект. Он же доводит до места, когда главная открыта по ссылке с якорем
+  // с другой страницы: при загрузке браузер ищет якорь раньше, чем React
+  // успевает нарисовать раздел, не находит его и оставляет страницу наверху.
+  // Отступ под липкую шапку задан разделу в CSS (scroll-margin-top).
+  useEffect(() => {
+    if (!location.hash) return;
+    const target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+    if (!target) return;
+    const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const frame = requestAnimationFrame(() => {
+      target.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [location.pathname, location.hash, location.key]);
 
   useEffect(() => {
     // Перевод разметки после перехода. Обёрнуто в try: setLanguage уходит в
@@ -65,6 +99,17 @@ export default function Layout() {
           </Link>
 
           <nav className="topnav" aria-label="Разделы страницы" data-i18n-aria="aria_nav">
+            {/* Разделы главной. Раздел, который сейчас перед глазами, отмечен
+                aria-current="location" — и подсветкой, и для читалки: ссылки
+                заодно показывают, где человек на длинной странице. «Запустить»
+                сюда не входит: на форму запуска уже ведёт главная кнопка
+                справа, и две ссылки на одно место спорили бы между собой.
+                Подписи в словаре с тех пор, как эти ссылки уже стояли в шапке
+                (nav_how, nav_out), и переведены на все языки. */}
+            <Link className="topnav__anchor" to="/#how" data-i18n="nav_how"
+                  aria-current={section === 'how' ? 'location' : undefined}>Как работает</Link>
+            <Link className="topnav__anchor" to="/#shorts" data-i18n="nav_out"
+                  aria-current={section === 'shorts' ? 'location' : undefined}>Видео на выходе</Link>
             {/* Обучение и сравнение — инструменты разработки. Ссылка
                 рисуется, только когда лаборатория есть на сервере, а видна —
                 только в режиме разработчика (.dev-only прячет body без
@@ -73,7 +118,7 @@ export default function Layout() {
             {lab && <Link className="dev-only" to="/compare">Сравнение</Link>}
             {/* История принадлежит аккаунту: у локального инструмента без
                 аккаунтов её нет, и ссылка вела бы в объяснение, а не в раздел. */}
-            {authEnabled && <Link to="/history">История</Link>}
+            {authEnabled && <NavLink to="/history">История</NavLink>}
           </nav>
 
           <div className="langsel" id="langsel">
@@ -112,6 +157,13 @@ export default function Layout() {
       </main>
 
       <Footer />
+
+      {gateOpen && !authMode ? (
+        <SignInPrompt
+          onClose={() => setGateOpen(false)}
+          onChoose={(mode) => { setGateOpen(false); setOpenedMode(mode); }}
+        />
+      ) : null}
 
       {authMode ? (
         <AuthModal mode={authMode} onModeChange={changeAuthMode} onClose={closeAuth} />

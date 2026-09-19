@@ -36,7 +36,8 @@ class UsageEvent(Base):
     # понимать без документации.
     period: Mapped[str] = mapped_column(String(7), nullable=False)
     # reserved — место под прогон занято на старте, final — заменено фактом,
-    # released — возвращено (авария сервиса).
+    # released — возвращено (авария сервиса), unmetered — прогон в режиме
+    # разработчика: записан для замеров, в остаток не входит.
     kind: Mapped[str] = mapped_column(String(16), nullable=False, default="final")
 
     created_at: Mapped[datetime] = now_column()
@@ -44,5 +45,8 @@ class UsageEvent(Base):
     __table_args__ = (
         # Остаток за месяц считается ровно этим срезом.
         Index("ix_usage_events_user_period", "user_id", "period"),
-        Index("ix_usage_events_job_id", "job_id"),
+        # Одна запись на прогон — уникальным индексом, а не договорённостью:
+        # повторный резерв того же прогона (воркер перезапустили посреди задачи)
+        # иначе списал бы минуты дважды.
+        Index("uq_usage_events_job_id", "job_id", unique=True),
     )

@@ -7,6 +7,8 @@ import HistoryGuest from './profile/HistoryGuest';
 import PresetsTab from './profile/PresetsTab';
 import SettingsTab from './profile/SettingsTab';
 import { accountStats, dayLabel, hours, initialOf } from './profile/format';
+import { humanMinutes, resetLabel } from '../quota';
+import { devHeaders } from '../quotaForm';
 import './ProfilePage.css';
 
 /* Профиль: шапка со статистикой и три вкладки.
@@ -25,7 +27,7 @@ const TABS = [
 ];
 
 export default function ProfilePage() {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const { account, ready, pending, error, signOut, changePassword, deleteAccount,
           clearError } = useAccount();
   const [params, setParams] = useSearchParams();
@@ -33,6 +35,7 @@ export default function ProfilePage() {
      задал бывший мок профиля, поэтому вкладки при подключении не менялись. */
   const [runs, setRuns] = useState([]);
   const [storage, setStorage] = useState({ outputBytes: 0, cacheBytes: 0, freeBytes: 0 });
+  const [quota, setQuota] = useState(null);
   useEffect(() => {
     if (!account) return undefined;
     let alive = true;
@@ -44,7 +47,18 @@ export default function ProfilePage() {
       .then((response) => (response.ok ? response.json() : null))
       .then((data) => { if (alive && data) setStorage(data); })
       .catch(() => {});
-    return () => { alive = false; };
+    // Остаток минут (этап 5): узнавать о лимите в момент отказа поздно.
+    const loadQuota = () => fetch('/api/account/quota', { headers: devHeaders() })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => { if (alive) setQuota(data); })
+      .catch(() => {});
+    loadQuota();
+    // DEV переключили прямо на профиле — сняты ли лимиты, решает сервер заново.
+    window.addEventListener('peakclip:devmode', loadQuota);
+    return () => {
+      alive = false;
+      window.removeEventListener('peakclip:devmode', loadQuota);
+    };
   }, [account]);
   const railRef = useRef(null);
 
@@ -131,6 +145,21 @@ export default function ProfilePage() {
             <b>{stats.lastRunAt ? dayLabel(stats.lastRunAt) : '—'}</b>
             <span>{t('prof_stat_last', 'последний прогон')}</span>
           </div>
+          {quota && quota.unlimited ? (
+            <div className="stat">
+              <b>∞</b>
+              <span>{t('prof_stat_unlimited', 'без лимитов — режим разработчика')}</span>
+            </div>
+          ) : null}
+          {quota && !quota.unlimited ? (
+            <div className="stat">
+              <b>{humanMinutes(quota.remainingMinutes, t)}</b>
+              <span>
+                {t('prof_stat_left', 'видео осталось до {date}')
+                  .replace('{date}', resetLabel(quota.resetsAt, lang))}
+              </span>
+            </div>
+          ) : null}
         </dl>
       </header>
 
