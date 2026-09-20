@@ -24,10 +24,49 @@ for _path in (BASE_DIR, os.path.join(BASE_DIR, "src")):
         sys.path.insert(0, _path)
 
 from jobs import bus, queue  # noqa: E402
+from obs import journal  # noqa: E402
 from settings import settings  # noqa: E402
 
 
+def capabilities(names):
+    """Что эта машина умеет — для /api/ready и оповещений (7.5 плана).
+
+    Все три проверки про одно и то же свойство проекта: нехватка чего-либо не
+    роняет прогон, а делает его хуже. Без NVENC кодирование идёт на
+    процессоре и занимает в разы больше; без faster-whisper не будет ни
+    субтитров, ни автоназваний; без модели говорящего умное кадрирование
+    работает заметно хуже. На своей машине это видно по времени и по клипу, в
+    сервисе — никак: очередь просто станет медленнее, и никто не поймёт
+    почему.
+
+    Проверки разовые, при старте: определение кодировщика — это пробный
+    запуск ffmpeg, а загрузка моделей и вовсе секунды.
+    """
+    caps = {"queues": names}
+    import encoder
+    caps["encoder"] = encoder.name()
+    caps["nvenc"] = caps["encoder"] == "h264_nvenc"
+    try:
+        import speech
+        caps["asr"] = speech.is_available()
+    except Exception as exc:  # noqa: BLE001 — воркер важнее самоописания
+        caps["asr"] = False
+        caps["asr_problem"] = str(exc)[:200]
+    try:
+        import framing
+        caps["faces"] = framing.faces_available()
+    except Exception:  # noqa: BLE001
+        caps["faces"] = False
+    try:
+        import asd
+        caps["asd"] = asd.available()
+    except Exception:  # noqa: BLE001
+        caps["asd"] = False
+    return caps
+
+
 def main():
+    journal.configure("worker")
     if not settings.database_url:
         print("Воркеру нужна база: задайте PEAKCLIP_DATABASE_URL")
         return 1
@@ -57,13 +96,22 @@ def main():
 
     worker_class = SimpleWorker if os.name == "nt" else Worker
     worker = worker_class(names, connection=connection)
-    # Что умеет эта машина — для /api/ready. Проверка кодировщика — пробный
-    # прогон ffmpeg, поэтому один раз при старте, а не на каждый запрос.
-    import encoder
-    bus.register_worker(worker.name, {"nvenc": encoder.name() == "h264_nvenc",
-                                      "queues": names})
-    print(f"Воркер {worker_class.__name__} слушает очереди "
-          f"{', '.join(repr(name) for name in names)}, кодировщик {encoder.name()}", flush=True)
+    caps = capabilities(names)
+    bus.register_worker(worker.name, caps)
+    journal.event("worker_started", worker=worker.name, queues=",".join(names),
+                  encoder=caps.get("encoder", ""), asr=caps.get("asr"),
+                  faces=caps.get("faces"), asd=caps.get("asd"))
+    if not caps.get("nvenc"):
+        # Это и есть тихая деградация во плоти: прогоны пойдут, просто в разы
+        # медленнее. Говорим вслух при старте — метрика и оповещение ловят то
+        # же самое на стороне сервиса.
+        journal.line(f"ВНИМАНИЕ: NVENC недоступен, кодирование пойдёт на процессоре "
+                     f"({caps.get('encoder')}) — это в разы дольше.")
+    # Через журнал, а не print: в проде строка должна стать такой же записью,
+    # как все остальные, иначе разбор журнала спотыкается о чужой формат.
+    journal.line(f"Воркер {worker_class.__name__} слушает очереди "
+                 f"{', '.join(repr(name) for name in names)}, "
+                 f"кодировщик {caps.get('encoder')}")
     worker.work(with_scheduler=False)
     return 0
 

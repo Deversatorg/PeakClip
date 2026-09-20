@@ -48,6 +48,11 @@ def optional_user(request: Request) -> User | None:
             # Сессия могла продлиться при проверке — это надо сохранить.
             db.commit()
             db.expunge(user)
+            # Чей это запрос — в журнал. Идентификатор, а не адрес почты:
+            # журнал не место для личных данных, а связать его с человеком
+            # при разборе всё равно можно через базу (7.2 плана).
+            from obs import journal
+            journal.bind(user_id=str(user.id))
         return user
 
 

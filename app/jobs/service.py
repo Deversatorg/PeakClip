@@ -87,6 +87,9 @@ def create(req, user, unmetered=False):
             if job is not None:
                 job.status = "error"
                 job.error = "Очередь недоступна: задача не поставлена"
+                # Причиной в метриках: это поломка самого сервиса, а не
+                # прогона, и разбирается она отдельно от падений пайплайна.
+                job.error_kind = "QueueUnavailable"
                 db.commit()
         raise HTTPException(503, "Очередь недоступна: задача не поставлена")
     return job_id

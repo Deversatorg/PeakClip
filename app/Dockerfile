@@ -139,6 +139,8 @@ COPY auth/ ./auth/
 COPY blobs/ ./blobs/
 COPY jobs/ ./jobs/
 COPY models/ ./models/
+# Журнал, разбор падений и метрики: нужны и API, и воркеру.
+COPY obs/ ./obs/
 # Миграции едут в образ: накат схемы (docker compose --profile migrate) должен
 # работать и там, где исходников на хосте нет вовсе.
 COPY alembic.ini ./

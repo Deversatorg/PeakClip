@@ -214,19 +214,35 @@ def ready(response: Response):
 
 
 def _live_workers():
-    """Сколько живых воркеров слушает каждую очередь и есть ли у них GPU."""
+    """Сколько живых воркеров слушает каждую очередь и что они умеют.
+
+    Не «да/нет», а перечень (7.5 плана). Разница существенная: воркер без
+    видеокарты — это работающий воркер, просто в разы медленнее, и без
+    распознавания речи он тоже работает — просто отдаёт клипы без субтитров и
+    без автоназваний. «Не готов» тут было бы неправдой, а молчание — хуже
+    неправды: именно так тихие деградации и остаются незамеченными.
+    """
     from jobs import bus
     from jobs.queue import QUEUE_NAME, RENDER_QUEUE
     from rq import Worker
     connection = bus.raw_client()
     caps = bus.worker_caps()
-    summary = {QUEUE_NAME: {"count": 0, "gpu": False}, RENDER_QUEUE: {"count": 0, "gpu": False}}
+    blank = {"count": 0, "gpu": False, "asr": False, "faces": False, "asd": False,
+             "encoders": []}
+    summary = {QUEUE_NAME: dict(blank, encoders=[]), RENDER_QUEUE: dict(blank, encoders=[])}
     for worker in Worker.all(connection=connection):
+        own = caps.get(worker.name) or {}
         for name in worker.queue_names():
-            if name in summary:
-                summary[name]["count"] += 1
-                summary[name]["gpu"] = summary[name]["gpu"] or bool(
-                    (caps.get(worker.name) or {}).get("nvenc"))
+            if name not in summary:
+                continue
+            line = summary[name]
+            line["count"] += 1
+            for key, source in (("gpu", "nvenc"), ("asr", "asr"),
+                                ("faces", "faces"), ("asd", "asd")):
+                line[key] = line[key] or bool(own.get(source))
+            encoder_name = own.get("encoder")
+            if encoder_name and encoder_name not in line["encoders"]:
+                line["encoders"].append(encoder_name)
     return summary
 
 

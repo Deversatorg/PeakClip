@@ -1,0 +1,13 @@
+# Источник данных для Grafana. Заводится файлом, а не кликами: иначе он
+# пропадёт вместе с томом и восстанавливать его будет некому и нечем.
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    uid: peakclip-prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    jsonData:
+      timeInterval: 1m

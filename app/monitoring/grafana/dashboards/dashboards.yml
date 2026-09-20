@@ -1,0 +1,19 @@
+# Откуда Grafana берёт дашборды: из файлов рядом, а не из своей базы.
+#
+# Дашборд, собранный кликами, живёт в томе и исчезает вместе с ним. Этот
+# лежит в репозитории: его видно в diff, он переживает пересоздание стека и
+# доезжает на сервер вместе с кодом.
+apiVersion: 1
+
+providers:
+  - name: peakclip
+    orgId: 1
+    folder: Peakclip
+    type: file
+    disableDeletion: false
+    # Правка файла подхватывается без перезапуска Grafana.
+    updateIntervalSeconds: 30
+    allowUiUpdates: false
+    options:
+      path: /etc/grafana/provisioning/dashboards/files
+      foldersFromFilesStructure: false

@@ -20,6 +20,7 @@ import os
 import sys
 import contextlib
 import threading
+import uuid
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SRC_DIR = os.path.join(BASE_DIR, "src")
@@ -31,7 +32,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from api.routers import account, auth, public, spa
+from api.routers import account, auth, metrics, public, spa
 from config import missing_tools
 from settings import settings
 
@@ -52,9 +53,12 @@ async def _lifespan(_app):
             print(f"Прогрев /api/health не удался ({exc})", flush=True)
 
     threading.Thread(target=run, daemon=True, name="warm-up").start()
+    # Журнал настраивается здесь, а не при импорте, по той же причине, по
+    # которой ниже ставится фильтр: uvicorn поднимает свои обработчики при
+    # старте и снёс бы настройку, сделанную раньше.
+    from obs import journal
+    journal.configure("api")
     # Токены из писем не должны оседать в журнале доступа (api/logs.py).
-    # Здесь, а не при импорте: журнал uvicorn настраивается при его старте,
-    # и повешенный раньше фильтр он бы снял вместе со старой настройкой.
     from api import logs
     logs.install()
     yield
@@ -98,6 +102,24 @@ async def check_origin(request: Request, call_next):
             return JSONResponse({"detail": "Запрос с чужого адреса"}, status_code=403)
     return await call_next(request)
 
+
+@app.middleware("http")
+async def tag_request(request: Request, call_next):
+    """Пометить запрос, чтобы его записи в журнале нашлись одним поиском.
+
+    Идентификатор берётся у обратного прокси, если он его выдал, и только
+    иначе выдумывается свой: так одна и та же строка связывает запись Caddy и
+    записи приложения. Ответу он тоже возвращается — человек, приславший
+    жалобу со скриншотом, приносит с ней и ключ к своему случаю.
+    """
+    from obs import journal
+    request_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:16]
+    journal.clear()
+    journal.bind(request_id=request_id)
+    response = await call_next(request)
+    response.headers["X-Request-Id"] = request_id
+    return response
+
 # Готовые клипы раздаёт маршрут в api/routers/public.py, а не StaticFiles.
 # Монтирование отдавало всю папку output кому угодно: маршруты API уже
 # требовали входа, а файлы, на которые они ссылаются, — нет.
@@ -140,6 +162,10 @@ else:
     print("=" * 60)
 
 app.include_router(public.router)
+# Метрики для Prometheus. Маршрут закрыт ключом и не виден снаружи (Caddy
+# отвечает на этом пути 404), но подключён всегда: наблюдаемость не должна
+# зависеть от того, вспомнили ли про неё при сборке.
+app.include_router(metrics.router)
 
 
 # Лаборатория — по флагу. Импорт тоже под флагом: в публичной сборке модуль не

@@ -23,6 +23,7 @@ x-peakclip-volumes: &peakclip-volumes
   - ./auth:/app/auth
   - ./jobs:/app/jobs
   - ./blobs:/app/blobs
+  - ./obs:/app/obs
   - ./cli.py:/app/cli.py
   - ./worker.py:/app/worker.py
   - ./db.py:/app/db.py

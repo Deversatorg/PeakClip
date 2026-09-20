@@ -31,6 +31,20 @@ x-gpu: &gpu
           count: all
           capabilities: [gpu]
 
+# Сколько журнала хранить (7.2 плана требует 30 дней).
+#
+# Docker считает не дни, а мегабайты, и это честнее подогнать, чем обойти:
+# пять файлов по 50 МБ — это 250 МБ на службу. При нынешнем потоке прогонов
+# такого объёма хватает заметно дольше месяца, а при всплеске он ограничивает
+# рост диска — чего ограничение по дням как раз не делает. Верхняя граница
+# важнее точного срока: бесконечный журнал забивает диск, а диск здесь и так
+# кончается первым.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "5"
+
 # Один образ на всё: API, воркеры, уборщик и накат схемы. Собирает его служба
 # api, остальные берут готовый по имени — так в стеке не бывает двух разных
 # сборок одного кода.
@@ -54,6 +68,9 @@ x-app-env: &app-env
     PYTHONUNBUFFERED: "1"
     PEAKCLIP_RELOAD: "false"
     PEAKCLIP_LAB: "false"
+    # Журнал — объектами по строке на запись (7.2 плана). Только так история
+    # прогона собирается из журналов API и воркера: у записей общий job_id.
+    PEAKCLIP_LOG_FORMAT: "json"
     PEAKCLIP_DATABASE_URL: postgresql+psycopg://peakclip:${POSTGRES_PASSWORD:?задайте POSTGRES_PASSWORD в .env.prod}@postgres:5432/peakclip
     PEAKCLIP_REDIS_URL: redis://redis:6379/0
 
@@ -95,6 +112,7 @@ services:
     command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8420",
               "--workers", "3", "--proxy-headers", "--forwarded-allow-ips", "*",
               "--timeout-graceful-shutdown", "30"]
+    logging: *logging
     volumes: *data
     depends_on:
       migrate:
@@ -116,6 +134,7 @@ services:
     deploy: *gpu
     restart: unless-stopped
     command: ["python", "worker.py", "gpu"]
+    logging: *logging
     volumes: *data
     # По сигналу остановки RQ дорабатывает текущую задачу и не берёт новую.
     # Прогон идёт до часа (JOB_TIMEOUT), поэтому и ждать его — до часа:
@@ -132,6 +151,7 @@ services:
     deploy: *gpu
     restart: unless-stopped
     command: ["python", "worker.py", "render"]
+    logging: *logging
     volumes: *data
     # Перерисовка — до получаса на пакет (RENDER_TIMEOUT).
     stop_grace_period: 30m
@@ -213,6 +233,115 @@ services:
       timeout: 3s
       retries: 10
 
+  # --- наблюдаемость (этап 7) -----------------------------------------------
+  #
+  # Всё своё, на этой же машине: облачных сервисов метрик нет (решение
+  # 2026-09-20). Наружу ни один из этих портов не смотрит — Prometheus виден
+  # только внутри сети стека, Grafana выходит через Caddy по /grafana.
+
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    restart: unless-stopped
+    # Ключ к /metrics кладётся файлом при старте: Prometheus не умеет
+    # подставлять переменные окружения в свою настройку, а держать ключ
+    # строкой в репозитории нельзя.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        printf '%s' "$$PEAKCLIP_METRICS_TOKEN" > /tmp/metrics_token &&
+        exec /bin/prometheus
+        --config.file=/etc/prometheus/prometheus.yml
+        --storage.tsdb.path=/prometheus
+        --storage.tsdb.retention.time=30d
+        --web.listen-address=:9090
+    environment:
+      PEAKCLIP_METRICS_TOKEN: ${PEAKCLIP_METRICS_TOKEN:?задайте PEAKCLIP_METRICS_TOKEN в .env.prod}
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    logging: *logging
+    depends_on:
+      api:
+        condition: service_healthy
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    restart: unless-stopped
+    environment:
+      # Вход один и с паролем: дашборд показывает обороты сервиса.
+      GF_SECURITY_ADMIN_USER: ${PEAKCLIP_GRAFANA_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${PEAKCLIP_GRAFANA_PASSWORD:?задайте PEAKCLIP_GRAFANA_PASSWORD в .env.prod}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      # Живёт в подпапке общего домена, своего адреса и сертификата не имеет.
+      GF_SERVER_ROOT_URL: https://${PEAKCLIP_SITE_ADDRESS:-localhost}/grafana/
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      # Наружу ничего не рассказываем и обновлений не выспрашиваем.
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      # Почта для оповещений. Пока ключа Resend нет, отправка выключена:
+      # оповещения считаются и видны красным, но письма не уходят (см.
+      # docs/PRE_DEPLOY_CHECKLIST.md).
+      GF_SMTP_ENABLED: ${PEAKCLIP_ALERT_SMTP:-false}
+      GF_SMTP_HOST: ${PEAKCLIP_ALERT_SMTP_HOST:-smtp.resend.com:587}
+      GF_SMTP_USER: ${PEAKCLIP_ALERT_SMTP_USER:-resend}
+      GF_SMTP_PASSWORD: ${PEAKCLIP_RESEND_API_KEY:-}
+      # Запасной адрес — с точкой в домене: `alerts@localhost` Grafana
+      # отвергает проверкой и не стартует вовсе («invalid email address for
+      # SMTP from_address»), то есть незаполненная строка в .env положила бы
+      # не оповещения, а весь дашборд.
+      GF_SMTP_FROM_ADDRESS: ${PEAKCLIP_ALERT_FROM:-alerts@peakclip.local}
+      GF_SMTP_FROM_NAME: Peakclip
+      # Подставляется в настройку оповещений (contact-points.yml). Запасное
+      # значение не случайно: пустой адрес не проходит проверку Grafana, и
+      # тогда не заведётся ни получатель, ни маршрут к нему — то есть
+      # незаполненная строка в .env отключила бы оповещения целиком, молча.
+      PEAKCLIP_ALERT_EMAIL: ${PEAKCLIP_ALERT_EMAIL:-alerts@peakclip.local}
+    volumes:
+      # Источник данных, дашборд и правила оповещений заводятся файлами, а не
+      # кликами: собранное кликами живёт в томе и исчезает вместе с ним.
+      - ./monitoring/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./monitoring/grafana/alerting:/etc/grafana/provisioning/alerting:ro
+      - grafana_data:/var/lib/grafana
+    logging: *logging
+    depends_on:
+      - prometheus
+
+  # Диск и память машины: буферы скачивания съедают диск первыми, и знать об
+  # этом надо заранее, а не когда место кончилось и упали все прогоны сразу.
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    restart: unless-stopped
+    command:
+      - --path.rootfs=/host
+      - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)
+    pid: host
+    volumes:
+      # Без `rslave`: на машине разработчика (Docker Desktop) корень не
+      # объявлен разделяемым, и служба туда просто не стартует — «path / is
+      # mounted on / but it is not a shared or slave mount». Разница между
+      # вариантами в том, увидит ли exporter тома, подключённые ПОСЛЕ его
+      # старта; нам нужен размер корневого диска, и он виден так же.
+      - /:/host:ro
+    logging: *logging
+
+  # Загрузка видеокарты — для планирования («одна карта или уже пора вторую»),
+  # а не для тревоги. Тревогу «карта пропала» даёт собственная метрика
+  # сервиса: она смотрит, чем прогон кодировал на самом деле.
+  #
+  # Отдельным профилем, потому что этой службе нужен доступ к карте, и на
+  # машине без неё она падала бы в цикле, создавая тот самый шум, от которого
+  # оповещения и защищают:
+  #
+  #   docker compose -f docker-compose.prod.yml --profile gpu-metrics up -d
+  gpu-exporter:
+    profiles: ["gpu-metrics"]
+    image: utkuozdemir/nvidia_gpu_exporter:1.2.1
+    restart: unless-stopped
+    deploy: *gpu
+    logging: *logging
+
   # --- только для репетиции на машине разработчика --------------------------
   # На сервере хранилище — R2 (этап 10), и этой службы там нет.
   minio:
@@ -235,6 +364,8 @@ services:
 
 volumes:
   postgres_data:
+  prometheus_data:
+  grafana_data:
   peakclip_backups:
   peakclip_output:
   peakclip_cache:

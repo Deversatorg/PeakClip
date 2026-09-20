@@ -221,5 +221,10 @@ py src/cutter.py   "https://www.twitch.tv/videos/VOD_ID" --times 0:09:45 0:12:00
 - `api/routers/public.py` — публичные маршруты жизненного цикла задач (`/api/jobs`), проверка здоровья железа (`/api/health`), сохранение фидбека и прожиг заголовков.
 - `api/routers/lab.py` — исследовательские эндпоинты обучения ML (`/api/training/*`), слепого сравнения моделей (`/api/model-comparison/*`) и разметки.
 - `api/routers/spa.py` — статическая раздача собранного React frontend и SPA-маршрутизация.
+- `obs/` — наблюдаемость сервиса: `failures.py` разводит ошибку прогона на
+  причину для человека и стек для разбора, `journal.py` помечает каждую запись
+  журнала `job_id` (в проде — по объекту на строку), `metrics.py` считает
+  числа для Prometheus в момент запроса. Дашборд и правила оповещений лежат
+  файлами в `monitoring/` и заводятся при старте стека, а не кликами.
 
 План перехода сервиса к многопользовательской продакшен-архитектуре (PostgreSQL, фоновые воркеры на GPU через Redis/RQ, приватное хранилище S3/R2 с presigned URL) подробно описан в [../docs/superpowers/plans/2026-09-14-backend-deploy-plan.md](../docs/superpowers/plans/2026-09-14-backend-deploy-plan.md).

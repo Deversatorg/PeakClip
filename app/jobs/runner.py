@@ -16,7 +16,6 @@ import os
 import threading
 import sys
 import time
-import traceback
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 for _path in (BASE_DIR, os.path.join(BASE_DIR, "src")):
@@ -28,6 +27,7 @@ from api.schemas import JobRequest  # noqa: E402
 from config import OUTPUT_DIR  # noqa: E402
 import blobs  # noqa: E402
 from jobs import bus, uploads  # noqa: E402
+from obs import failures, journal  # noqa: E402
 
 # Снимок прогресса уходит не чаще двух раз в секунду. set_scan зовётся на
 # каждом шаге скана чата — без ограничения это тысячи записей в Redis за
@@ -113,20 +113,33 @@ class _LogStream:
     всё на logging ради этого места значило бы тронуть половину src/ в этапе,
     который и без того переносит прогон в другой процесс. Поэтому поток
     перехватывается, а строки уходят туда, где их ждёт страница.
+
+    В журнал контейнера строка уходит двумя разными путями, и это не
+    придирка. В текстовом режиме (машина разработчика) кусок пишется в
+    настоящий stdout сразу, как пришёл: пайплайн рисует прогресс возвратом
+    каретки, и построчная выдача сломала бы картинку. В json-режиме (прод)
+    пишется целая строка записью с `job_id` — иначе историю прогона не
+    собрать из журналов двух процессов (7.2 плана).
     """
 
     def __init__(self, job_id, real_stdout):
         self.job_id = job_id
         self.real = real_stdout
         self.buffer = ""
+        # Обработчик журнала держит настоящий stdout, захваченный при старте
+        # воркера, поэтому запись отсюда не возвращается в этот же поток.
+        self.structured = journal.json_mode()
 
     def write(self, chunk):
-        self.real.write(chunk)
+        if not self.structured:
+            self.real.write(chunk)
         self.buffer += chunk
         while "\n" in self.buffer:
             line, self.buffer = self.buffer.split("\n", 1)
             if line.strip():
                 bus.append_log(self.job_id, line)
+                if self.structured:
+                    journal.line(line)
         return len(chunk)
 
     def flush(self):
@@ -135,6 +148,8 @@ class _LogStream:
     def close(self):
         if self.buffer.strip():
             bus.append_log(self.job_id, self.buffer)
+            if self.structured:
+                journal.line(self.buffer)
         self.buffer = ""
 
 
@@ -176,6 +191,16 @@ def run_job(job_id: str):
         job.worker = os.environ.get("HOSTNAME", "")[:64]
         db.commit()
 
+    # Дальше каждая запись журнала этого процесса помечена прогоном: и наши
+    # события, и строки пайплайна. Это тот самый общий ключ, по которому
+    # история «человек нажал → воркер взял → упало» собирается из журналов
+    # API и воркера (7.2 плана).
+    journal.bind(job_id=job_id, user_id=str(user_id) if user_id else None)
+    # Ссылки на запись здесь нет намеренно: в ней бывают параметры площадки,
+    # а журналу довольно того, что это за прогон (6.9 плана).
+    journal.event("job_started", platform=params.get("platform", ""),
+                  clips=params.get("top"), reranker=params.get("reranker", ""))
+
     progress.reset()
     gate = _QuotaGate(job_id, user_id, params)
     progress.bind(publisher=_Publisher(job_id), cancel_checker=_CancelWatcher(job_id),
@@ -187,7 +212,10 @@ def run_job(job_id: str):
     heartbeat.start()
 
     output_dir = job_output_dir(job_id)
-    result, error, status = None, "", "done"
+    result, status = None, "done"
+    # Ошибка живёт тремя частями: `human` уходит на страницу, `kind` и
+    # `detail` остаются в базе для разбора (obs/failures.py).
+    failure = {"kind": "", "human": "", "detail": ""}
     sys.stdout = stream
     try:
         result = _run_pipeline(url, params, job_id, output_dir)
@@ -196,23 +224,32 @@ def run_job(job_id: str):
             # Остановил тариф, а не человек: это ошибка с причиной, и минуты
             # за неё не списываются (резерва и не было).
             progress.fail()
-            status, error = "error", gate.refused
+            status = "error"
+            failure = {"kind": "QuotaRefused", "human": gate.refused, "detail": ""}
         else:
-            status, error = "cancelled", "Задача отменена пользователем"
+            status = "cancelled"
+            failure = {"kind": "", "human": "Задача отменена пользователем", "detail": ""}
     except Exception as exc:  # noqa: BLE001 — граница задачи
         progress.fail()
         status = "error"
-        # Человеку — короткая причина, в журнал контейнера — всё остальное.
-        error = str(exc) or exc.__class__.__name__
-        traceback.print_exc(file=real_stdout)
+        failure = failures.describe(exc)
+        # Стек — в журнал процесса: человеку он не показывается никогда, а
+        # разбирать падение без него нечем. Печать идёт мимо перехваченного
+        # потока, иначе стек уехал бы ещё и на страницу прогона.
+        sys.stdout = real_stdout
+        journal.exception("job_failed", exc, error_kind=failure["kind"])
     finally:
         beating.set()
         sys.stdout = real_stdout
         stream.close()
         progress.bind(None, None)
 
-    _finish(job_id, status, error, result)
+    _finish(job_id, status, failure, result, params)
     _settle(job_id, status, result, time.monotonic() - started)
+    journal.event("job_finished", status=status, error_kind=failure["kind"],
+                  clips=len((result or {}).get("clips") or []),
+                  seconds=round(time.monotonic() - started, 1))
+    journal.clear()
 
 
 def _settle(job_id, status, result, seconds):
@@ -355,7 +392,7 @@ def _save_partial(job_id, clips):
         db.commit()
 
 
-def _finish(job_id, status, error, result):
+def _finish(job_id, status, failure, result, params=None):
     """Записать итог. Отдельной функцией: её зовут из finally."""
     from db import session_factory
     from models import Job
@@ -366,7 +403,9 @@ def _finish(job_id, status, error, result):
         if job is None:
             return
         job.status = status
-        job.error = error or ""
+        job.error = failure.get("human", "")
+        job.error_kind = (failure.get("kind") or "")[:64]
+        job.error_detail = failure.get("detail", "")
         job.finished_at = progress_now()
         job.progress = progress.snapshot()
         # Разбивка по стадиям: timings считает её и так, а печаталась она
@@ -375,6 +414,7 @@ def _finish(job_id, status, error, result):
             job.timings = timings.snapshot()
         except Exception:
             job.timings = None
+        job.facts = _facts(result, params)
         if result is not None:
             payload = _public_result(result)
             payload["clips"] = result.get("clips", [])
@@ -383,6 +423,41 @@ def _finish(job_id, status, error, result):
                 vod = (job.progress or {}).get("vod") or {}
                 job.title = vod.get("title", "")
         db.commit()
+
+
+def _facts(result, params=None):
+    """Чем прогон обходился на самом деле (7.5 плана).
+
+    Смысл в тихих деградациях. У этого проекта есть свойство, которое на своей
+    машине было достоинством, а в сервисе стало риском: не хватает чего-то —
+    он не падает, а работает хуже. Пропала видеокарта — кодирует процессором,
+    в два с половиной раза дольше. Нет распознавания речи — клипы без
+    субтитров и без автоназваний. Отвалился Ollama — порядок клипов обычный,
+    а не переранжированный.
+
+    В журнале это или одна строка среди сотен, или вовсе ничего. Здесь —
+    поле, по которому метрика считается одним запросом, а оповещение
+    срабатывает на первом же прогоне с процессорным кодированием.
+    """
+    facts = {}
+    try:
+        import encoder
+        facts["encoder"] = encoder.name()
+        facts["cpu_encoded"] = facts["encoder"] != "h264_nvenc"
+    except Exception:  # noqa: BLE001 — сведения о прогоне не стоят падения
+        pass
+    try:
+        import speech
+        facts["asr"] = speech.is_available()
+    except Exception:  # noqa: BLE001
+        pass
+    if result:
+        facts["degradation_reason"] = result.get("degradation_reason", "") or ""
+        facts["clips"] = len(result.get("clips") or [])
+    if params:
+        facts["reranker"] = params.get("reranker", "")
+        facts["vertical"] = params.get("vertical", "")
+    return facts
 
 
 def _public_result(result):
