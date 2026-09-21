@@ -24,3 +24,9 @@ services:
       args:
         WITH_GPU: "false"
     deploy: !reset {}
+
+  worker:
+    deploy: !reset {}
+
+  render-worker:
+    deploy: !reset {}
