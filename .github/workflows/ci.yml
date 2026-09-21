@@ -86,6 +86,8 @@ jobs:
             -e PEAKCLIP_TEST_STORAGE_ENDPOINT=http://minio:9000 \
             -e PEAKCLIP_TEST_STORAGE_KEY=peakclip \
             -e PEAKCLIP_TEST_STORAGE_SECRET=peakclip-dev-secret \
+            -e PEAKCLIP_MAIL_BACKEND=log \
+            -e PEAKCLIP_CORS_ORIGINS=http://localhost:8420 \
             "$IMAGE" python tests/run_all.py
 
   # Известные дыры в зависимостях (8.7 плана). Отдельной работой, а не шагом
