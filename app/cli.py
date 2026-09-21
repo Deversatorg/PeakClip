@@ -10,6 +10,9 @@
     py cli.py cleanup-expired       # уборка по сроку хранения
     py cli.py sync-backups          # дампы базы — в хранилище, 14 последних
     py cli.py init-storage          # бакет и правило жизненного цикла
+    py cli.py invite-create alex@example.com   # создать инвайт в закрытую бету
+    py cli.py invite-list           # список инвайтов
+    py cli.py invite-revoke alex@example.com   # отозвать инвайты
 
 Права администратора выдаются отсюда, а не галочкой в форме регистрации, по
 очевидной причине: галочку в форме регистрации поставит кто угодно.
@@ -202,6 +205,80 @@ def init_storage():
     print(f"Бакет {settings.storage_bucket} готов")
 
 
+def invite_create(email, hours=None):
+    """Создать приглашение в закрытую бету."""
+    import secrets
+    from datetime import timedelta
+    from auth.sessions import now
+    from auth.tokens import hash_token
+    from models import Invitation
+
+    duration_hours = int(hours) if hours else settings.invite_default_hours
+    token = secrets.token_urlsafe(32)
+    with session_factory()() as db:
+        # Отзываем старые неиспользованные инвайты для этого email
+        for old in db.scalars(select(Invitation).where(
+            Invitation.email == email.strip().lower(),
+            Invitation.used_at.is_(None),
+            Invitation.revoked_at.is_(None)
+        )):
+            old.revoked_at = now()
+
+        invite = Invitation(
+            email=email.strip().lower(),
+            token_hash=hash_token(token),
+            expires_at=now() + timedelta(hours=duration_hours),
+        )
+        db.add(invite)
+        db.commit()
+
+    link = f"{settings.base_url.rstrip('/')}/auth/signup?invite={token}&email={email.strip().lower()}"
+    print(f"Инвайт для {email} создан (действует {duration_hours} ч.):")
+    print(f"Код:    {token}")
+    print(f"Ссылка: {link}")
+
+
+def invite_list():
+    """Список инвайтов."""
+    from auth.sessions import now
+    from models import Invitation
+
+    with session_factory()() as db:
+        rows = db.execute(select(Invitation).order_by(Invitation.created_at.desc())).scalars().all()
+        if not rows:
+            print("Инвайтов нет")
+            return
+        curr = now()
+        for inv in rows:
+            if inv.used_at:
+                status = f"использован ({inv.used_at.strftime('%Y-%m-%d %H:%M')})"
+            elif inv.revoked_at:
+                status = f"отозван ({inv.revoked_at.strftime('%Y-%m-%d %H:%M')})"
+            elif inv.expires_at <= curr:
+                status = f"просрочен ({inv.expires_at.strftime('%Y-%m-%d %H:%M')})"
+            else:
+                status = f"активен до {inv.expires_at.strftime('%Y-%m-%d %H:%M')}"
+            print(f"{inv.email:35} {status}")
+
+
+def invite_revoke(email):
+    """Отозвать активные инвайты по адресу."""
+    from auth.sessions import now
+    from models import Invitation
+
+    with session_factory()() as db:
+        count = 0
+        for inv in db.scalars(select(Invitation).where(
+            Invitation.email == email.strip().lower(),
+            Invitation.used_at.is_(None),
+            Invitation.revoked_at.is_(None)
+        )):
+            inv.revoked_at = now()
+            count += 1
+        db.commit()
+    print(f"Отозвано инвайтов для {email}: {count}")
+
+
 COMMANDS = {
     "grant-admin": (grant_admin, 1),
     "revoke-admin": (revoke_admin, 1),
@@ -213,6 +290,9 @@ COMMANDS = {
     "cleanup-expired": (cleanup_expired, 0),
     "sync-backups": (sync_backups, 0),
     "init-storage": (init_storage, 0),
+    "invite-create": (invite_create, 1),
+    "invite-list": (invite_list, 0),
+    "invite-revoke": (invite_revoke, 1),
 }
 
 

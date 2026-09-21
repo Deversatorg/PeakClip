@@ -15,6 +15,7 @@ import { errorText } from './components/auth/messages';
 import {
   RESEND_COOLDOWN, requestResend, resendButtonLabel, resendResultText,
 } from './resendMail';
+import { submitJob } from './jobRequests';
 
 /* Оформление заголовка: умолчания приходят с сервера один раз за страницу,
    а состояние ручек живёт по карточке — клипы одного прогона можно оформить
@@ -1597,11 +1598,9 @@ async function startJob() {
   clearStatusFailure();
   $('status-section').scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'start' });
 
-  const res = await fetch('/api/jobs', {
-    method: 'POST',
+  const res = await submitJob('/api/jobs', body, {
     // devHeaders — режим разработчика: сервер снимет лимиты, если разрешено.
-    headers: {'Content-Type': 'application/json', ...devHeaders()},
-    body: JSON.stringify(body)
+    headers: devHeaders(),
   });
   const data = await res.json();
 

@@ -128,6 +128,48 @@ def run():
               f"неподтверждённый адрес не должен занимать видеокарту: "
               f"{job.status_code} {job.text}")
 
+        # --- инвайты закрытой беты -----------------------------------------
+        from models import Invitation
+        from datetime import timedelta
+        import secrets
+
+        settings.invites_required = True
+        try:
+            no_inv = client.post("/api/auth/signup", json={
+                "name": "Инвайтер", "email": "invited@example.com", "password": password, "terms": True})
+            check(no_inv.status_code == 400 and no_inv.json()["detail"] == "invite_required",
+                  f"без инвайта при invites_required регистрация должна требовать инвайт: {no_inv.status_code} {no_inv.text}")
+
+            raw_token = secrets.token_urlsafe(32)
+            with session_factory()() as db:
+                db.add(Invitation(
+                    email="invited@example.com",
+                    token_hash=tokens.hash_token(raw_token),
+                    expires_at=sessions.now() + timedelta(hours=24),
+                ))
+                db.commit()
+
+            mismatch = client.post("/api/auth/signup", json={
+                "name": "Инвайтер", "email": "wrong@example.com", "password": password, "terms": True,
+                "invite_token": raw_token})
+            check(mismatch.status_code == 400 and mismatch.json()["detail"] == "invite_mismatch",
+                  f"инвайт с другим email должен отбиваться: {mismatch.status_code} {mismatch.text}")
+
+            inv_ok = client.post("/api/auth/signup", json={
+                "name": "Инвайтер", "email": "invited@example.com", "password": password, "terms": True,
+                "invite_token": raw_token})
+            check(inv_ok.status_code == 201,
+                  f"регистрация по инвайту должна проходить: {inv_ok.status_code} {inv_ok.text}")
+
+            inv_used = client.post("/api/auth/signup", json={
+                "name": "Инвайтер 2", "email": "invited2@example.com", "password": password, "terms": True,
+                "invite_token": raw_token})
+            check(inv_used.status_code == 400 and inv_used.json()["detail"] == "invite_used",
+                  f"использованный инвайт должен отбиваться: {inv_used.status_code} {inv_used.text}")
+        finally:
+            settings.invites_required = False
+
+
         # --- подтверждение -------------------------------------------------
         bad = client.post("/api/auth/email/verify", json={"token": "нет такого"})
         check(bad.status_code == 400 and bad.json()["detail"] == "token_expired",

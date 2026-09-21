@@ -406,8 +406,25 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
                                  f"Пересоберите образ: docker compose up --build")
 
     # Прогон занимает видеокарту, то есть стоит денег и места в очереди для
-    # остальных (8.5 плана). Тариф считает месяц, этот счётчик — час.
+    # остальных (8.5 плана). Часовой лимит защищает от перегрузки, минутный — от клик-спама.
+    spend(request, user, "jobs:minute", settings.job_starts_per_minute, window_seconds=60)
     spend(request, user, "jobs", settings.job_starts_per_hour)
+
+    idempotency_key = request.headers.get("Idempotency-Key") or request.headers.get("X-Idempotency-Key")
+    redis_client = None
+    idempotency_cache_key = None
+    if idempotency_key and len(idempotency_key) <= 128 and accounts_enabled():
+        from jobs import bus
+        redis_client = bus.raw_client()
+        if redis_client:
+            user_prefix = str(user.id) if user else "anon"
+            idempotency_cache_key = f"idempotency:job:{user_prefix}:{idempotency_key}"
+            try:
+                cached_job_id = redis_client.get(idempotency_cache_key)
+                if cached_job_id:
+                    return {"job_id": cached_job_id.decode("utf-8") if isinstance(cached_job_id, bytes) else str(cached_job_id)}
+            except Exception:
+                pass
 
     # Разобранный и очищенный адрес заменяет присланный. Не «проверили и
     # пошли дальше со старой строкой»: именно расхождение между тем, что
@@ -440,6 +457,13 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
     if job_id is None:
         # Локальный режим: прогон на машине один, и второй запуск ждёт первый.
         raise HTTPException(409, "Уже выполняется другой запуск. Дождись его завершения.")
+
+    if idempotency_cache_key and redis_client:
+        try:
+            redis_client.setex(idempotency_cache_key, 60, job_id)
+        except Exception:
+            pass
+
     # 202, а не 200: задача принята, но ещё не сделана. Ответ приходит до того,
     # как воркер вообще её увидел.
     return {"job_id": job_id}

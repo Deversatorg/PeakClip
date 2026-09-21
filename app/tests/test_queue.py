@@ -196,6 +196,23 @@ def run():
         check(bus.is_cancelled(third_id),
               "отмена идущего прогона обязана выставлять флаг для воркера")
 
+        # --- идемпотентность и ограничение ёмкости ---------------------------
+        idemp_key = f"key-{uuid.uuid4().hex}"
+        idemp_res = one.post("/api/jobs", json=payload, headers={"Idempotency-Key": idemp_key})
+        if idemp_res.status_code == 202:
+            idemp_id = idemp_res.json()["job_id"]
+            idemp_again = one.post("/api/jobs", json=payload, headers={"Idempotency-Key": idemp_key})
+            check(idemp_again.status_code == 202 and idemp_again.json()["job_id"] == idemp_id,
+                  f"повторный запуск с тем же Idempotency-Key обязан возвращать тот же job_id: {idemp_again.text}")
+
+        settings.queue_max_waiting = 0
+        try:
+            full = two.post("/api/jobs", json=payload)
+            check(full.status_code == 503 and full.headers.get("Retry-After"),
+                  f"при переполнении очереди должен возвращаться 503: {full.status_code} {full.text}")
+        finally:
+            settings.queue_max_waiting = 10
+
         # --- уборка за умершим воркером --------------------------------------
         from datetime import timedelta
         with session_factory()() as db:

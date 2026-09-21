@@ -28,7 +28,7 @@ from api.schemas_auth import (
     ResetRequest, SignupRequest, TokenRequest,
 )
 from auth import mail, passwords, ratelimit, sessions, tokens
-from models import AuditLog, User
+from models import AuditLog, Invitation, User
 from settings import settings
 
 router = APIRouter(prefix="/api/auth")
@@ -88,6 +88,25 @@ def signup(payload: SignupRequest, request: Request, response: Response,
     if not ratelimit.hit(f"signup:ip:{_client_ip(request)}", 10):
         raise fail("rate_limited", 429)
 
+    invite = None
+    if settings.invites_required:
+        raw_invite = (payload.invite_token or "").strip()
+        if not raw_invite:
+            raise fail("invite_required", 400)
+        token_h = tokens.hash_token(raw_invite)
+        now = sessions.now()
+        invite = db.execute(
+            select(Invitation).where(Invitation.token_hash == token_h).with_for_update()
+        ).scalar_one_or_none()
+        if not invite:
+            raise fail("invite_invalid", 400)
+        if invite.used_at is not None or invite.revoked_at is not None:
+            raise fail("invite_used", 400)
+        if invite.expires_at <= now:
+            raise fail("invite_expired", 400)
+        if invite.email and invite.email.strip().lower() != email:
+            raise fail("invite_mismatch", 400)
+
     user = User(
         email=email,
         password_hash=passwords.hash_password(payload.password),
@@ -103,6 +122,10 @@ def signup(payload: SignupRequest, request: Request, response: Response,
         # существование аккаунта. Скрывать его нельзя: иначе человек не
         # поймёт, почему регистрация не проходит.
         raise fail("email_taken", 409) from None
+
+    if invite is not None:
+        invite.used_at = sessions.now()
+
 
     token = tokens.issue(db, user, tokens.VERIFY)
     session_token = sessions.create(db, user, request.headers.get("user-agent", ""),

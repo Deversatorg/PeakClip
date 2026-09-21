@@ -10,11 +10,12 @@ Redis. Веб-процесс здесь только записывает и ч�
 import uuid
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from jobs import bus, links, queue
 from jobs.sweeper import sweep_stale
+from settings import settings
 
 ACTIVE = ("queued", "running")
 
@@ -61,6 +62,12 @@ def create(req, user, unmetered=False):
         # навсегда займёт место единственного активного и человек больше
         # ничего не запустит.
         sweep_stale(db)
+
+        # Ограничение ёмкости очереди: не накапливаем хвост задач при загруженном воркере
+        queued_count = db.scalar(select(func.count()).select_from(Job).where(Job.status == "queued")) or 0
+        if queued_count >= settings.queue_max_waiting:
+            raise HTTPException(503, "Очередь заполнена. Попробуйте позже.",
+                                headers={"Retry-After": "30"})
 
         job = Job(
             user_id=user.id,

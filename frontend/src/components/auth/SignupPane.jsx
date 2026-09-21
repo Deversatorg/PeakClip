@@ -56,6 +56,14 @@ export default function SignupPane({
           />
           <PasswordMeter strength={strength} hasValue={Boolean(values.password)} t={t} />
         </div>
+        <AuthField
+          label={t('auth_invite_code', 'Код приглашения')}
+          placeholder={t('auth_invite_ph', 'Если у вас есть инвайт')}
+          value={values.inviteToken || ''}
+          onChange={(value) => onChange('inviteToken', value)}
+          onBlur={() => onBlur('inviteToken')}
+          error={errorText(t, errors.inviteToken)}
+        />
       </div>
 
       <label className="auth__check" style={{ marginTop: 'var(--s4)' }}>

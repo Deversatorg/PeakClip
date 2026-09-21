@@ -34,6 +34,11 @@ const TEXT = {
   // её подробности ничего не дадут, а повторить через пару минут — может.
   mail_failed: ['auth_err_mail_failed',
     'Письмо не ушло: почтовый сервис отказал. Попробуйте через пару минут'],
+  invite_required: ['auth_err_invite_required', 'Для регистрации требуется код приглашения'],
+  invite_invalid: ['auth_err_invite_invalid', 'Неверный код приглашения'],
+  invite_used: ['auth_err_invite_used', 'Этот код приглашения уже использован'],
+  invite_expired: ['auth_err_invite_expired', 'Срок действия приглашения истёк'],
+  invite_mismatch: ['auth_err_invite_mismatch', 'Приглашение выписано на другой адрес электронной почты'],
 };
 
 export function errorText(t, code) {

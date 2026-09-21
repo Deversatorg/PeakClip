@@ -120,6 +120,13 @@ class Settings(BaseSettings):
     # а перерисовок за один разбор клипов бывает много.
     job_starts_per_hour: int = 20
     renders_per_hour: int = 60
+    # Защита от клик-спама (минутный лимит) и общий потолок ожидающих задач.
+    job_starts_per_minute: int = 5
+    queue_max_waiting: int = 10
+
+    # Закрытая бета: требовать ли действующий инвайт-код при регистрации.
+    invites_required: bool = False
+    invite_default_hours: int = 72
 
     # --- хранилище результатов ----------------------------------------------
 

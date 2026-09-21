@@ -99,6 +99,30 @@ export default function AuthModal({ mode, onModeChange, onClose }) {
     };
   }, [onClose]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const invite = params.get('invite');
+      const email = params.get('email');
+      if (invite || email) {
+        setValues((prev) => ({
+          ...prev,
+          signup: {
+            ...prev.signup,
+            ...(invite ? { inviteToken: invite } : {}),
+            ...(email ? { email } : {}),
+          },
+        }));
+        if (invite && mode !== 'signup') {
+          onModeChange('signup');
+        }
+      }
+    } catch {
+      // Ignore URL parsing errors
+    }
+  }, []);
+
   // Первое поле активной дорожки — и при открытии, и после переключения: иначе
   // человек, пришедший с клавиатуры, оказывался бы в начале документа.
   useEffect(() => {
