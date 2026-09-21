@@ -20,7 +20,7 @@ pandas==3.0.5
 matplotlib==3.11.1
 requests==2.34.2
 fastapi==0.136.3
-starlette==1.0.0
+starlette==1.3.1
 pydantic==2.13.3
 uvicorn==0.46.0
 # yt-dlp chases site changes and has to be bumped now and then. Keep it equal
@@ -52,7 +52,7 @@ sqlalchemy==2.0.50
 alembic==1.20.0
 psycopg==3.3.5
 psycopg-binary==3.3.5
-pydantic-settings==2.14.0
+pydantic-settings==2.14.2
 # Mako тянет за собой alembic (шаблоны миграций). Закреплён явно по общему
 # правилу файла: версия называется здесь, один раз, а не приезжает какая придёт.
 Mako==1.4.1

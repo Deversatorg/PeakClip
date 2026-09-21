@@ -298,10 +298,15 @@ services:
       # Почта для оповещений. Пока ключа Resend нет, отправка выключена:
       # оповещения считаются и видны красным, но письма не уходят (см.
       # docs/PRE_DEPLOY_CHECKLIST.md).
+      #
+      # Почтовый сервер — тот же, что у приложения (PEAKCLIP_SMTP_*): одна
+      # почта на письма людям и на оповещения. Пока SMTP не задан, остаётся
+      # прежний путь через Resend (его SMTP-вход: логин `resend`, паролем
+      # идёт ключ).
       GF_SMTP_ENABLED: ${PEAKCLIP_ALERT_SMTP:-false}
-      GF_SMTP_HOST: ${PEAKCLIP_ALERT_SMTP_HOST:-smtp.resend.com:587}
-      GF_SMTP_USER: ${PEAKCLIP_ALERT_SMTP_USER:-resend}
-      GF_SMTP_PASSWORD: ${PEAKCLIP_RESEND_API_KEY:-}
+      GF_SMTP_HOST: ${PEAKCLIP_SMTP_HOST:-smtp.resend.com}:${PEAKCLIP_SMTP_PORT:-587}
+      GF_SMTP_USER: ${PEAKCLIP_SMTP_USERNAME:-resend}
+      GF_SMTP_PASSWORD: ${PEAKCLIP_SMTP_PASSWORD:-${PEAKCLIP_RESEND_API_KEY:-}}
       # Запасной адрес — с точкой в домене: `alerts@localhost` Grafana
       # отвергает проверкой и не стартует вовсе («invalid email address for
       # SMTP from_address»), то есть незаполненная строка в .env положила бы

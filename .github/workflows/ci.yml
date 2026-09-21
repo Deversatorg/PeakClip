@@ -57,10 +57,16 @@ jobs:
             sleep 2
           done
 
-      # tests/, frontend/ и инструменты разработки (scripts/, tools/, bench/) в
-      # образ не входят — подключаются из checkout, как в docker-compose.yml
-      # разработчика. Без инструментов четыре теста падают на «нет файла», а
-      # test_parity сверяет Dockerfile с файлами зависимостей.
+      # tests/, frontend/, monitoring/ и файлы окружения (Caddyfile, compose.prod,
+      # scripts/, tools/, bench/) в образ не входят — подключаются из checkout,
+      # как в docker-compose.yml разработчика. Без них тесты падают на «нет файла»,
+      # а test_parity сверяет Dockerfile с файлами зависимостей.
+      - name: Миграции базы данных
+        run: |
+          docker run --rm --network ci \
+            -e PEAKCLIP_DATABASE_URL=postgresql+psycopg://peakclip:peakclip@postgres:5432/peakclip \
+            "$IMAGE" alembic upgrade head
+
       - name: Все тесты внутри образа
         run: |
           docker run --rm --network ci \
@@ -68,6 +74,9 @@ jobs:
             -v "$PWD/app/Dockerfile:/app/Dockerfile:ro" \
             -v "$PWD/app/docker-compose.yml:/app/docker-compose.yml:ro" \
             -v "$PWD/app/docker-compose.cpu.yml:/app/docker-compose.cpu.yml:ro" \
+            -v "$PWD/app/docker-compose.prod.yml:/app/docker-compose.prod.yml:ro" \
+            -v "$PWD/app/Caddyfile:/app/Caddyfile:ro" \
+            -v "$PWD/app/monitoring:/app/monitoring:ro" \
             -v "$PWD/app/scripts:/app/scripts:ro" \
             -v "$PWD/app/tools:/app/tools:ro" \
             -v "$PWD/app/bench:/app/bench:ro" \

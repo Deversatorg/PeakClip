@@ -21,7 +21,12 @@
       `PEAKCLIP_SITE_ADDRESS`, `PEAKCLIP_BASE_URL`, `PEAKCLIP_CORS_ORIGINS` —
       на домен вместо `localhost`.
 - [ ] 🔴 **Почта.** Сейчас письма (подтверждение адреса, сброс пароля)
-      печатаются в журнал сервера — `PEAKCLIP_MAIL_BACKEND=log`. Нужно:
+      печатаются в журнал сервера — `PEAKCLIP_MAIL_BACKEND=log`.
+      С 2026-09-21 приложение умеет обычный SMTP (`PEAKCLIP_MAIL_BACKEND=smtp`)
+      и не привязано к Resend: подойдёт любой почтовый сервис. Для разработки
+      и закрытой беты хватит своего Gmail с паролем приложения (до ~500 писем
+      в сутки, пример в `app/.env.example`); для открытого сервиса — сервис
+      рассылок со своим доменом. Вариант с Resend:
       аккаунт Resend, API-ключ, **подтверждённый домен отправителя** (записи
       SPF и DKIM в DNS), затем `PEAKCLIP_MAIL_BACKEND=resend`,
       `PEAKCLIP_RESEND_API_KEY`, `PEAKCLIP_MAIL_FROM`. Без подтверждённого

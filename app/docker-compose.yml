@@ -179,9 +179,17 @@ services:
       # PEAKCLIP_MAIL_BACKEND=resend, ключ и адрес отправителя. Пока домен в
       # Resend не подтверждён, отправитель — onboarding@resend.dev, и писать
       # с него можно только на адрес, которым зарегистрирован аккаунт Resend.
+      #
+      # Любой почтовый сервис по SMTP (Gmail, Яндекс и прочие) — пять строк
+      # PEAKCLIP_SMTP_* и PEAKCLIP_MAIL_BACKEND=smtp в том же app/.env.
       - PEAKCLIP_MAIL_BACKEND=${PEAKCLIP_MAIL_BACKEND:-log}
       - PEAKCLIP_RESEND_API_KEY=${PEAKCLIP_RESEND_API_KEY:-}
       - PEAKCLIP_MAIL_FROM=${PEAKCLIP_MAIL_FROM:-Peakclip <onboarding@resend.dev>}
+      - PEAKCLIP_SMTP_HOST=${PEAKCLIP_SMTP_HOST:-}
+      - PEAKCLIP_SMTP_PORT=${PEAKCLIP_SMTP_PORT:-587}
+      - PEAKCLIP_SMTP_USERNAME=${PEAKCLIP_SMTP_USERNAME:-}
+      - PEAKCLIP_SMTP_PASSWORD=${PEAKCLIP_SMTP_PASSWORD:-}
+      - PEAKCLIP_SMTP_SECURITY=${PEAKCLIP_SMTP_SECURITY:-starttls}
       - WATCHFILES_FORCE_POLLING=true
       - WATCHFILES_POLL_DELAY_MS=1000
       - OLLAMA_HOST=http://ollama:11434
