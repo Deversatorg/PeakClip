@@ -29,6 +29,7 @@ from reranker import (
 )
 from storage import PeakclipStore
 from utils import acquire_run_lock, extract_vod_id, get_output_dir, release_run_lock
+from utils import source_credit as source_credit_text
 
 
 def _write_json(path, payload):
@@ -60,7 +61,8 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                  embedding_model=DEFAULT_EMBEDDING_MODEL,
                  signal_mode="auto", audio_filter="clean", resolution="1080p",
                  platform="twitch", mode="highlights", seq_start=0,
-                 dynamic_duration=False, on_clip=None, output_dir=None):
+                 dynamic_duration=False, on_clip=None, output_dir=None,
+                 source_credit=False):
     """Run one local VOD job with optional heuristic/Ollama reranking."""
     # 'local_ml' unions the chat baseline with the model's own order (up to
     # 2*top unique clips); 'local_ml_only' takes the model's order straight,
@@ -120,7 +122,7 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
         "max_duration": max_duration, "vertical_mode": vertical_mode,
         "burn_subs": burn_subs, "subtitle_style": subtitle_style,
         "asr_model": asr_model, "language": language,
-        "ml_model": model_status,
+        "ml_model": model_status, "source_credit": bool(source_credit),
     }
     lock_path = acquire_run_lock(output_dir)
     try:
@@ -290,6 +292,13 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
             if on_clip:
                 on_clip(record)
 
+        # Подпись автора — одна на прогон: все клипы из одной записи. Автора не
+        # удалось узнать — описания нет, а не «twitch: » без имени.
+        description = ""
+        if source_credit:
+            description = source_credit_text(url)
+            print(f"Source credit: {description or '(автор записи не определён)'}")
+
         clips = create_clips(
             url, selected, max_duration, output_dir=output_dir,
             re_encode=re_encode, use_asr=use_asr, asr_model=asr_model,
@@ -297,7 +306,7 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
             auto_title=auto_title, vertical_mode=vertical_mode,
             subtitle_style=subtitle_style, neutral_filenames=comparison is not None,
             audio_filter=audio_filter, resolution=resolution, dynamic_duration=dynamic_duration,
-            on_clip=persist_clip,
+            on_clip=persist_clip, description=description,
         ) or []
         # A callback failure must not silently leave successful output unrecorded.
         for clip in clips:

@@ -42,6 +42,15 @@ def _send(to: str, subject: str, text: str) -> bool:
         return False
 
 
+def delivery() -> str:
+    """Куда на этой установке уходят письма: `email` или `log`.
+
+    Нужно интерфейсу, чтобы не говорить «отправили, проверьте почту», когда
+    письмо на самом деле напечатано в журнал сервера и до почты не дойдёт.
+    """
+    return "email" if settings.mail_backend == "resend" else "log"
+
+
 def _send_log(to: str, subject: str, text: str) -> None:
     line = "=" * 60
     print(f"\n{line}\nПИСЬМО (режим log, настоящая отправка выключена)\n"
@@ -63,6 +72,19 @@ def _send_resend(to: str, subject: str, text: str) -> bool:
     try:
         with urllib.request.urlopen(request, timeout=10) as response:
             return 200 <= response.status < 300
+    except urllib.error.HTTPError as exc:
+        # Resend отказал и объяснил почему — это объяснение и есть весь
+        # разбор: «домен не подтверждён», «с тестового адреса можно писать
+        # только себе», «неверный ключ». Раньше в журнал попадало голое
+        # «HTTP Error 403: Forbidden», и понять по нему было нечего.
+        try:
+            reason = json.loads(exc.read().decode("utf-8", "replace")).get("message", "")
+        except Exception:  # noqa: BLE001 — разбор причины не должен ронять разбор
+            reason = ""
+        # Адрес получателя Resend вставляет в текст сам; в журнал он не идёт.
+        reason = reason.replace(to, "<адрес>")
+        print(f"ПОЧТА: Resend отказал ({exc.code}): {reason or exc.reason}", flush=True)
+        return False
     except (urllib.error.URLError, TimeoutError) as exc:
         # Адрес в журнал не пишем: журналы живут дольше, чем нужно.
         print(f"ПОЧТА: не удалось отправить письмо ({exc})", flush=True)

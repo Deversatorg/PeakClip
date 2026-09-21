@@ -314,6 +314,14 @@ def _run_pipeline(url, params, job_id, output_dir):
 
     request = JobRequest(url=url, **{key: value for key, value in params.items()
                                      if key != "url"})
+    # Вторая проверка адреса, уже в том процессе, который по нему пойдёт
+    # (8.1 плана). Первая стоит в маршруте, и её достаточно ровно до тех пор,
+    # пока в базу попадает только то, что прошло через маршрут. Строка в
+    # таблице переживает выкаты и правки кода, а yt-dlp запускает воркер —
+    # значит, и решать, можно ли туда идти, должен он.
+    import sources
+    request = request.model_copy(
+        update={"url": sources.normalize(request.url, request.platform)})
     published = []
     # Какие файлы клипа уже в хранилище: {имя горизонтального файла: {вид: id}}.
     # Нужно, чтобы итоговый список, собранный заново после прогона, не заливал
@@ -363,6 +371,7 @@ def _run_pipeline(url, params, job_id, output_dir):
         language=request.language or None,
         resolution=request.resolution,
         platform=request.platform,
+        source_credit=getattr(request, "source_credit", False),
         mode=request.mode,
         seq_start=request.seq_start,
         dynamic_duration=request.dynamic_duration,

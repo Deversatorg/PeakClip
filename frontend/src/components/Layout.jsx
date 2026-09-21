@@ -5,6 +5,7 @@ import DevModeToggle from './DevModeToggle';
 import AccountChip from './auth/AccountChip';
 import AuthModal from './auth/AuthModal';
 import SignInPrompt from './auth/SignInPrompt';
+import VerifyEmailNotice from './auth/VerifyEmailNotice';
 import { useAuthEnabled, useLab } from '../useLab';
 import { useSectionSpy } from '../useSectionSpy';
 
@@ -151,6 +152,10 @@ export default function Layout() {
           <a className="btn btn--sm" href="/#run" data-i18n="nav_btn">Вставить ссылку</a>
         </div>
       </header>
+
+      {/* Под шапкой, а не в ней: у плашки есть кнопка и текст с адресом, и в
+          строке шапки на телефоне им места нет. */}
+      <VerifyEmailNotice />
 
       <main id="page-top">
         <Outlet />

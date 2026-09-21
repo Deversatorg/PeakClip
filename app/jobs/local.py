@@ -94,6 +94,7 @@ def create(req, _user=None, unmetered=False):
                     language=req.language or None, resolution=req.resolution,
                     platform=req.platform, mode=req.mode, seq_start=req.seq_start,
                     dynamic_duration=req.dynamic_duration, on_clip=publish,
+                    source_credit=req.source_credit,
                 )
             _job["clips"] = [_attach_urls(clip, result["output_dir"])
                              for clip in result["clips"]]

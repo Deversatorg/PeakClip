@@ -57,13 +57,16 @@ def _attach_urls(clip, output_dir):
 
 
 def _url_matches_platform(url, platform):
-    """Twitch VOD links and YouTube links have disjoint shapes; validate
-    against whichever platform the request actually claims, instead of
-    always checking for the Twitch `videos/<id>` pattern regardless of
-    `platform` (which used to reject every valid YouTube link)."""
-    if platform == "youtube":
-        return bool(re.search(r"(youtube\.com|youtu\.be)", url, re.I))
-    return bool(re.search(r"videos/\d+", url))
+    """Годится ли ссылка для этой площадки.
+
+    Проверка живёт в sources.py и разбирает адрес, а не ищет подстроку.
+    Здесь остался только вызов: имя осталось прежним, потому что им
+    пользуются маршруты, а поведение поменялось целиком — прежняя версия
+    пропускала `https://evil.example/videos/1` и отправляла туда yt-dlp
+    от имени сервера (8.1 плана).
+    """
+    import sources
+    return sources.is_allowed(url, platform)
 
 
 _TITLE_BOX_CACHE = {}

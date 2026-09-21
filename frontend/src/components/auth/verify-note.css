@@ -1,0 +1,77 @@
+/* Плашка «подтвердите адрес» и кнопка повторного письма.
+
+   Язык — тот же, что у остальных сведений в проекте: синяя полоса слева, а не
+   сигнальная красная рамка. Неподтверждённый адрес — не ошибка, а шаг, который
+   человек ещё не сделал; красное здесь читалось бы как «что-то сломалось». */
+
+.verify-note {
+  border-bottom: 1px solid var(--border);
+  background: rgba(61,169,252,.08);
+}
+
+.verify-note__in {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 18px;
+  padding-top: 10px;
+  padding-bottom: 10px;
+  border-left: 3px solid var(--data);
+  padding-left: 14px;
+}
+
+.verify-note__text {
+  margin: 0;
+  flex: 1 1 320px;
+  font-size: .9rem;
+  line-height: 1.45;
+  color: #cceaff;
+  /* Длинный адрес почты не должен выталкивать страницу вбок на телефоне. */
+  overflow-wrap: anywhere;
+}
+
+.resend {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.resend__btn {
+  font: 600 .86rem var(--font-ui);
+  padding: 7px 14px;
+  min-height: 36px;
+  color: var(--data);
+  background: transparent;
+  border: 1px solid var(--data);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background .15s ease, color .15s ease;
+}
+
+.resend__btn:hover:not(:disabled) { background: rgba(61,169,252,.14) }
+.resend__btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px }
+/* Пауза после отправки — не поломка: кнопка приглушена, а не спрятана,
+   и сама говорит, сколько ждать. */
+.resend__btn:disabled { opacity: .55; cursor: default }
+
+.resend__note {
+  font-size: .82rem;
+  color: #cceaff;
+}
+.resend__note:empty { display: none }
+
+/* Та же кнопка внутри отказа запуска (legacy.js): отдельной строкой под
+   текстом отказа, чтобы не спорить с ним за ширину. Текст результата —
+   тёплый, как у самого отказа, а не голубой: иначе в красной плашке он
+   читался бы как чужой. */
+.run-error__resend {
+  display: flex;
+  margin-top: 10px;
+}
+.run-error .resend__note { color: inherit; font-weight: 500 }
+
+@media (max-width: 640px) {
+  .resend, .resend__btn { width: 100% }
+  .resend__btn { white-space: normal }
+}

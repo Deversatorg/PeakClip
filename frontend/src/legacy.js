@@ -12,6 +12,9 @@ import {
 } from './quotaForm.js';
 import { loadAccount } from './useAccount';
 import { errorText } from './components/auth/messages';
+import {
+  RESEND_COOLDOWN, requestResend, resendButtonLabel, resendResultText,
+} from './resendMail';
 
 /* Оформление заголовка: умолчания приходят с сервера один раз за страницу,
    а состояние ручек живёт по карточке — клипы одного прогона можно оформить
@@ -103,6 +106,70 @@ function showBanner(text) {
   b.textContent = text;
 }
 function clearBanner() { $('banner').classList.add('hidden'); }
+
+/* Отказ запуска — рядом с кнопкой «Нарезать», а не плашкой в начале раздела:
+   кнопка внизу длинной формы, и верхнюю плашку после нажатия никто не видел.
+   Общая плашка остаётся для сообщений о странице в целом. */
+function showStartError(text, { resend = false } = {}) {
+  const el = $('startError');
+  if (!el) { showBanner(text); return; }
+  el.textContent = text;
+  if (resend) attachResendButton(el);
+  el.classList.remove('hidden');
+}
+
+/* «Отправить письмо ещё раз» прямо в отказе запуска.
+
+   Человек с неподтверждённым адресом узнаёт об этом именно здесь — нажав
+   «Нарезать». Отправлять его после этого искать плашку вверху страницы, а то
+   и в почту за письмом, которого нет, — лишний круг: кнопка стоит там же, где
+   отказ. Запрос, минутная пауза и тексты — общие с React-плашкой
+   (resendMail.js), чтобы два места не разошлись в словах. */
+let resendCountdown = null;
+
+function attachResendButton(el) {
+  const row = document.createElement('span');
+  row.className = 'resend run-error__resend';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'resend__btn';
+  const note = document.createElement('span');
+  note.className = 'resend__note';
+  note.setAttribute('role', 'status');
+
+  const label = (state) => { btn.textContent = resendButtonLabel(tk, state); };
+  label({ sending: false, wait: 0 });
+
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    note.textContent = '';
+    label({ sending: true, wait: 0 });
+    const outcome = await requestResend();
+    note.textContent = resendResultText(tk, outcome);
+    if (outcome.ok || outcome.error === 'rate_limited') {
+      let left = RESEND_COOLDOWN;
+      label({ sending: false, wait: left });
+      clearInterval(resendCountdown);
+      resendCountdown = setInterval(() => {
+        left -= 1;
+        if (left > 0) { label({ sending: false, wait: left }); return; }
+        clearInterval(resendCountdown);
+        btn.disabled = false;
+        label({ sending: false, wait: 0 });
+      }, 1000);
+    } else {
+      btn.disabled = false;
+      label({ sending: false, wait: 0 });
+    }
+  });
+
+  row.append(btn, note);
+  el.append(row);
+}
+function clearStartError() {
+  const el = $('startError');
+  if (el) el.classList.add('hidden');
+}
 
 // Scrolling the page over a focused number field would otherwise silently
 // change the value under the cursor.
@@ -1239,6 +1306,15 @@ $('dynamicDuration').addEventListener('change', () => {
   $('dynTgl').classList.toggle('is-on', $('dynamicDuration').checked);
 });
 
+/* Подпись автора — привычка человека, а не свойство одной записи: кто
+   подписывает клипы, делает это всегда. Поэтому выбор помнится между
+   запусками, в отличие от параметров самого прогона. */
+const SOURCE_CREDIT_KEY = 'peakclip_source_credit';
+try { $('sourceCredit').checked = localStorage.getItem(SOURCE_CREDIT_KEY) === '1'; } catch { /* приватный режим */ }
+$('sourceCredit').addEventListener('change', () => {
+  try { localStorage.setItem(SOURCE_CREDIT_KEY, $('sourceCredit').checked ? '1' : '0'); } catch { /* приватный режим */ }
+});
+
 function debounce(fn, ms) {
   let h = null;
   return (...args) => { clearTimeout(h); h = setTimeout(() => fn(...args), ms); };
@@ -1299,6 +1375,10 @@ $('url').addEventListener('input', e => {
   const empty = !$('url').value.trim();
   if (urlWasEmpty && !empty && e.inputType !== 'insertFromPaste') flashUrlField();
   urlWasEmpty = empty;
+  // Ссылку вставили — «введите ссылку» под кнопкой больше не правда. Прочие
+  // отказы (квота, пул) от ссылки не зависят и остаются до следующего нажатия.
+  const err = $('startError');
+  if (!empty && err && err.textContent === tk('err_no_url')) clearStartError();
 });
 $('urlField').addEventListener('animationend', e => {
   if (e.animationName === 'urlbox-sweep') $('urlField').classList.remove('is-flash');
@@ -1310,8 +1390,19 @@ $('urlField').addEventListener('animationend', e => {
   try {
     const data = await (await fetch('/api/health')).json();
     if (!data.ok) {
-      showBanner('Не хватает инструментов: ' + data.missing_tools.join(', ') +
-        '. Пересоберите образ: docker compose up --build');
+      // Список недостающих программ и команду пересборки сервер теперь
+      // показывает только владельцу машины и администратору (8.4 плана):
+      // постороннему человеку это не помощь, а рассказ об устройстве
+      // сервера. Ему — что сломалось у нас, а не у него.
+      const broken = Array.isArray(data.missing_tools)
+        ? 'Не хватает инструментов: ' + data.missing_tools.join(', ') +
+          '. Пересоберите образ: docker compose up --build'
+        : 'Сервис сейчас не может нарезать клипы. Мы уже знаем об этом — ' +
+          'попробуйте позже.';
+      showBanner(broken);
+      // Кнопка выключена — и причина должна стоять рядом с ней, а не только
+      // вверху страницы: иначе внизу формы видна просто мёртвая кнопка.
+      showStartError(broken);
       $('startBtn').disabled = true;
     }
     // Без faster-whisper пайплайн доходит до конца, но молча отдаёт клипы без
@@ -1350,9 +1441,12 @@ function noteAsdUnavailable(problems) {
   const el = $('facesWarn');
   if (!el) return;
   const cause = Object.entries(problems).map(([part, why]) => `${part}: ${why}`).join('; ');
+  // Причина и команда пересборки — только когда сервер их дал, то есть
+  // владельцу машины или администратору. Постороннему человеку достаточно
+  // знать, что кадрирование сейчас проще обычного: чинить установку сервиса
+  // он всё равно не будет (8.4 плана).
   el.innerHTML = esc(tr['js_asd_unavailable'] || 'Слежение за говорящим выключено.')
-    + (cause ? ' <code>' + esc(cause) + '</code>' : '')
-    + ' <code>docker compose up -d --build</code>';
+    + (cause ? ' <code>' + esc(cause) + '</code> <code>docker compose up -d --build</code>' : '');
   el.classList.remove('hidden');
 }
 
@@ -1368,8 +1462,11 @@ function noteFacesUnavailable(status) {
   const fix = status.opencv === true && status.model === false
     ? { text: tr['js_faces_no_model'], code: 'bin/models/face_detection_yunet_2023mar.onnx' }
     : { text: tr['js_faces_no_cv'], code: 'docker compose up -d --build' };
+  // Пусто — значит сервер не стал рассказывать постороннему, чего именно ему
+  // не хватает; совет по установке тогда тоже ни к чему (8.4 плана).
+  const known = status.opencv !== undefined || status.model !== undefined;
   el.innerHTML = esc(fix.text || 'Слежение за лицом выключено. «Умный 9:16» сейчас '
-    + 'даёт размытые поля.') + ' <code>' + esc(fix.code) + '</code>';
+    + 'даёт размытые поля.') + (known ? ' <code>' + esc(fix.code) + '</code>' : '');
   el.classList.remove('hidden');
 }
 
@@ -1405,10 +1502,13 @@ async function startJob() {
 
   const url = $('url').value.trim();
   if (!url) {
-    showBanner(tk('err_no_url'));
-    $('url').focus();
+    showStartError(tk('err_no_url'));
+    // Фокус без прокрутки: прыжок к полю наверху утащил бы с экрана и
+    // кнопку, и объяснение рядом с ней. Поле при этом уже ждёт ввода.
+    $('url').focus({ preventScroll: true });
     return;
   }
+  clearStartError();
   clearBanner();
 
   // Запись, которая заведомо не влезет в тариф, воркер всё равно отобьёт —
@@ -1416,7 +1516,7 @@ async function startJob() {
   // повторяем её там, куда человек смотрит после нажатия.
   const blocked = quotaBlock();
   if (blocked) {
-    showBanner(blocked);
+    showStartError(blocked);
     return;
   }
 
@@ -1428,8 +1528,9 @@ async function startJob() {
     const [min, max] = poolBounds(reranker, +$('top').value || 1);
     const count = +$('candidateCount').value;
     if (count < min || count > max) {
-      showBanner(`Пул кандидатов для этого метода — от ${min} до ${max}.`);
-      $('candidateCount').focus();
+      showStartError(tk('err_pool_range', 'Пул кандидатов для этого метода — от {min} до {max}.')
+        .replace('{min}', min).replace('{max}', max));
+      $('candidateCount').focus({ preventScroll: true });
       return;
     }
   }
@@ -1461,6 +1562,7 @@ async function startJob() {
     mode: radioValue('mode'),
     seq_start: +$('seqStart').value,
     dynamic_duration: $('dynamicDuration').checked,
+    source_credit: $('sourceCredit').checked,
   };
   LAST_BURN = body.burn_subs;
   LAST_VERTICAL = body.vertical;
@@ -1516,8 +1618,11 @@ async function startJob() {
     // интерфейс. Коды аккаунта (адрес не подтверждён) переводит та же таблица,
     // что и окно входа. Остальные ответы — готовая строка, как и раньше.
     const detail = data.detail;
-    showBanner(res.status === 402 ? quotaRefusal(detail)
-               : (errorText(tk, detail) || detail || tk('err_start')));
+    showStartError(res.status === 402 ? quotaRefusal(detail)
+                   : (errorText(tk, detail) || detail || tk('err_start')),
+                   // Адрес не подтверждён — рядом с отказом сразу кнопка
+                   // нового письма, а не отсылка искать её где-то ещё.
+                   { resend: detail === 'email_not_verified' });
     return;
   }
 
@@ -2328,7 +2433,15 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
             <a class="btn btn--sm clip__download" href="${mainUrl}"
                download="${esc(downloadName(titleVal, mainUrl))}">
               ${t(tr, 'js_dl_169', 'Скачать')} ${mainFmt}</a>
-          </div>${details}
+          </div>
+          ${c.description ? `<div class="clip__desc">
+            <span class="clip__desc-label">${t(tr, 'js_desc_label', 'Описание для публикации')}</span>
+            <span class="clip__desc-row">
+              <output class="clip__desc-text">${esc(c.description)}</output>
+              <button type="button" class="clip__desc-copy" data-text="${esc(c.description)}">
+                ${t(tr, 'js_desc_copy', 'Скопировать')}</button>
+            </span>
+          </div>` : ''}${details}
           ${files.length ? `<div class="clip__files">${
             t(tr, 'js_files_more', 'ещё файлы')}: ${files.join('')}</div>` : ''}
           ${rating}
@@ -3593,6 +3706,37 @@ function applyBurnResult(card, data, newTitle, tr) {
   }
 }
 
+/* Копирование описания. Буфер обмена недоступен без https и в части
+   встроенных браузеров — тогда текст выделяется, и остаётся нажать Ctrl+C:
+   молча не сделать ничего было бы хуже. */
+async function handleCopyDescription(e) {
+  const btn = e.target.closest && e.target.closest('.clip__desc-copy');
+  if (!btn) return;
+  const tr = currentTr();
+  const text = btn.dataset.text || '';
+  const idle = btn.dataset.idleText || btn.textContent.trim();
+  btn.dataset.idleText = idle;
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    copied = true;
+  } catch {
+    const out = btn.parentElement && btn.parentElement.querySelector('.clip__desc-text');
+    if (out) {
+      const range = document.createRange();
+      range.selectNodeContents(out);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+  }
+  btn.textContent = copied
+    ? t(tr, 'js_desc_copied', '✓ Скопировано')
+    : t(tr, 'js_desc_select', 'Выделено — нажмите Ctrl+C');
+  clearTimeout(btn._reset);
+  btn._reset = setTimeout(() => { btn.textContent = idle; }, 1800);
+}
+
 /* Возврат к виду до первого прожига.
 
    Заменяет файл так же, как прожиг, поэтому и подтверждается так же: первый
@@ -3930,7 +4074,8 @@ async function handleBurnAllTitles(e) {
 // дольше: без снятия старых обработчиков «детали» переключались бы дважды
 // (то есть не открывались), а оценка уходила бы на сервер повторно.
 if (clipClickHandlers) clipClickHandlers.forEach(h => document.removeEventListener('click', h));
-clipClickHandlers = [handleRerenderTitle, handleRestoreTitle, handleBurnAllTitles, handleTitleStyleClick,
+clipClickHandlers = [handleRerenderTitle, handleRestoreTitle, handleCopyDescription,
+                     handleBurnAllTitles, handleTitleStyleClick,
                      handleColorGradeClick, handleMomentClick,
                      handleRevealTab, handleTileClick, handleStageClick];
 clipClickHandlers.forEach(h => document.addEventListener('click', h));

@@ -84,6 +84,26 @@ def verified_user(user: User | None = Depends(current_user)) -> User | None:
     return user
 
 
+def spend(request: Request, user: User | None, action: str, limit: int,
+          window_seconds: int = 3600) -> None:
+    """Ограничение частоты для действий, которые стоят денег (8.5 плана).
+
+    Вход защищён с этапа 2 — там считают попытки подобрать пароль. Здесь
+    другое: прогон и перерисовка занимают видеокарту, а значит, стоят
+    времени, электричества и места в очереди для остальных. Тариф считает
+    месячный объём, но внутри месяца ничто не мешало отправить сотню запусков
+    в минуту.
+
+    Считаем по человеку, а в режиме локального инструмента — по адресу:
+    там аккаунтов нет, но защита от зациклившегося скрипта не лишняя.
+    """
+    from auth import ratelimit
+    who = str(user.id) if user is not None else (request.client.host
+                                                 if request.client else "local")
+    if not ratelimit.hit(f"{action}:{who}", limit, window_seconds):
+        raise HTTPException(429, "Слишком часто. Подождите немного и повторите.")
+
+
 def require_admin(user: User | None = Depends(current_user)) -> User | None:
     """Лаборатория. Второй замок к флагу PEAKCLIP_LAB, а не вместо него.
 

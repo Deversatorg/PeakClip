@@ -17,11 +17,32 @@
 		Referrer-Policy strict-origin-when-cross-origin
 		# Камера, микрофон и геолокация сервису не нужны.
 		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		# Откуда странице можно брать код и данные (8.3 плана). Смысл не в
+		# том, чтобы запретить лишнее «на всякий случай», а в том, что при
+		# любой дыре с подстановкой чужого кода браузер откажется его
+		# выполнять: свои скрипты — только с этого домена, чужих нет вовсе.
+		#
+		# Почему 'unsafe-inline' у стилей: интерфейс расставляет стили прямо
+		# в разметке (ширина полос прогресса, положение отметок на кривой), и
+		# без этого разрешения они просто перестанут применяться. У скриптов
+		# такого разрешения нет — там оно и опасно.
+		#
+		# media-src и connect-src включают хранилище: видео лежит в бакете и
+		# отдаётся по подписанной ссылке с его собственного адреса.
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob: {$PEAKCLIP_STORAGE_PUBLIC_ENDPOINT:https://storage.localhost}; connect-src 'self' {$PEAKCLIP_STORAGE_PUBLIC_ENDPOINT:https://storage.localhost}; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 		# Заголовок сервера ничего не должен рассказывать о версиях.
 		-Server
 		# HSTS («только https, запомни на год») — на этапе 10, вместе с
 		# настоящим доменом: на localhost он запомнился бы браузером и мешал
 		# потом открыть по http что-нибудь другое.
+	}
+
+	# Потолок размера запроса (8.5 плана). Сюда не грузят файлы: самое
+	# большое тело — пакетная перерисовка заголовков, а это список строк.
+	# Мегабайт с запасом; всё, что больше, отбивается до того, как дойдёт до
+	# приложения и займёт его память.
+	request_body {
+		max_size 1MB
 	}
 
 	# Три разбора пути, в этом порядке. Блоки handle исключают друг друга:

@@ -133,7 +133,7 @@ RUN if [ "$WITH_ASD" = "true" ] && [ "$WITH_CV" = "true" ]; then \
 COPY requirements-db.txt requirements-auth.txt requirements-queue.txt requirements-storage.txt ./
 RUN pip install --no-cache-dir -r requirements-db.txt -r requirements-auth.txt -r requirements-queue.txt -r requirements-storage.txt
 
-COPY app.py settings.py db.py cli.py worker.py run.py export_training.py train_ranker.py enrich_dataset.py ./
+COPY app.py settings.py db.py sources.py cli.py worker.py run.py export_training.py train_ranker.py enrich_dataset.py ./
 COPY api/ ./api/
 COPY auth/ ./auth/
 COPY blobs/ ./blobs/
@@ -159,6 +159,27 @@ RUN mkdir -p /app/output /app/cache
 
 # Keep any downloaded speech model inside the mounted cache volume.
 ENV HF_HOME=/app/cache/huggingface
+
+# Работа идёт не от root (8.2 плана). Для локального инструмента это было
+# обычным делом, для сервиса — лишний риск: по ссылке постороннего человека
+# здесь запускаются yt-dlp и ffmpeg, то есть разбор чужих файлов чужим кодом.
+# Ошибка в этом коде от root стоит всей машины, от обычного пользователя —
+# содержимого двух папок.
+#
+# Владелец папок назначается здесь, до тома: пустой том при первом
+# подключении наследует права каталога из образа. Том, созданный РАНЬШЕ этой
+# правки, остаётся за root — его надо переназначить руками, об этом написано
+# в docs/DEPLOY.md.
+# Домашняя папка нужна не для удобства: matplotlib, fontconfig и прочие
+# библиотеки кладут в неё свои кеши и при `--no-create-home` ругаются в
+# журнал при каждом прогоне («Permission denied: '/home/peakclip'»), а часть
+# из них на этом и падает. Папка лежит в образе, а не в томе: том может быть
+# создан раньше, и тогда её в нём просто не окажется.
+RUN groupadd --gid 10001 peakclip \
+	&& useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin peakclip \
+	&& chown -R peakclip:peakclip /app/output /app/cache /home/peakclip
+ENV HOME=/home/peakclip MPLCONFIGDIR=/home/peakclip/.config/matplotlib
+USER 10001:10001
 
 ENV PEAKCLIP_PORT=8420
 EXPOSE 8420

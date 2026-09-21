@@ -1,4 +1,4 @@
-# GPU for the web services, the same way a local run on this machine uses it:
+﻿# GPU for the web services, the same way a local run on this machine uses it:
 # speech recognition on CUDA (which changes the transcripts and cut points, not
 # only the speed — see the Dockerfile) and NVENC for encoding. Needs an NVIDIA
 # GPU with Docker's GPU support (Docker Desktop + WSL2 has it built in).
@@ -27,6 +27,9 @@ x-peakclip-volumes: &peakclip-volumes
   - ./cli.py:/app/cli.py
   - ./worker.py:/app/worker.py
   - ./db.py:/app/db.py
+  # Проверка ссылок на видео: её правят вместе с маршрутами, и живая
+  # перезагрузка должна видеть правки (этап 8.1).
+  - ./sources.py:/app/sources.py
   # Миграции и их настройка: команда `alembic upgrade head` выполняется в
   # контейнере, а файлы при этом остаются на хосте — иначе новая ревизия,
   # созданная внутри, пропала бы вместе с контейнером.
@@ -53,6 +56,22 @@ x-peakclip-volumes: &peakclip-volumes
   - "${PEAKCLIP_CACHE_HOST_DIR:-./cache}:/app/cache"
   # Optional YuNet model.
   - ./bin/models:/app/bin/models:ro
+
+# Стек разработчика работает от root — в отличие от прод-стека, где с этапа 8
+# контейнер запускается обычным пользователем (10001).
+#
+# Причина не в безрассудстве, а в том, что здесь `output` и `cache` — это
+# папки с диска хоста, а не тома Docker. Windows-файлы внутри контейнера
+# принадлежат root, и непривилегированный пользователь не может писать ни в
+# папку результатов, ни в исследовательскую SQLite: приложение падает на
+# старте с «attempt to write a readonly database».
+#
+# Смысл непривилегированного пользователя — в другом: по ссылке ПОСТОРОННЕГО
+# человека запускаются yt-dlp и ffmpeg, и ошибка в них не должна стоить всей
+# машины. На своей машине ссылки вводит её владелец, а сам образ ничем не
+# отличается — проверяется он на репетиции прод-стека (docs/DEPLOY.md), где
+# тома настоящие и пользователь настоящий.
+x-peakclip-user: &peakclip-user "0:0"
 
 x-peakclip-develop: &peakclip-develop
   watch:
@@ -108,6 +127,7 @@ services:
     deploy: *gpu
     restart: unless-stopped
     command: ["python", "app.py"]
+    user: *peakclip-user
     ports:
       # Host port can be changed here alone, e.g. "9090:8420".
       - "8420:8420"
@@ -152,7 +172,16 @@ services:
       # Способ отправки писем задаётся явно, умолчания нет: `log` печатает
       # письмо в журнал вместе со ссылкой сброса пароля, и выбрать это
       # можно только осознанно. Для рабочего сервиса — resend.
-      - PEAKCLIP_MAIL_BACKEND=log
+      #
+      # Значения берутся из app/.env (compose читает его сам, в git он не
+      # попадает). Без него — `log`, как раньше. Чтобы письма приходили на
+      # настоящую почту, в app/.env нужны три строки, см. app/.env.example:
+      # PEAKCLIP_MAIL_BACKEND=resend, ключ и адрес отправителя. Пока домен в
+      # Resend не подтверждён, отправитель — onboarding@resend.dev, и писать
+      # с него можно только на адрес, которым зарегистрирован аккаунт Resend.
+      - PEAKCLIP_MAIL_BACKEND=${PEAKCLIP_MAIL_BACKEND:-log}
+      - PEAKCLIP_RESEND_API_KEY=${PEAKCLIP_RESEND_API_KEY:-}
+      - PEAKCLIP_MAIL_FROM=${PEAKCLIP_MAIL_FROM:-Peakclip <onboarding@resend.dev>}
       - WATCHFILES_FORCE_POLLING=true
       - WATCHFILES_POLL_DELAY_MS=1000
       - OLLAMA_HOST=http://ollama:11434
@@ -285,6 +314,7 @@ services:
       - OLLAMA_URL=http://ollama:11434
       - OLLAMA_MODEL=qwen2.5:3b
     command: ["python", "worker.py", "gpu"]
+    user: *peakclip-user
 
   # Перерисовка заголовка — свой воркер: прожиг идёт секунды, а у общего
   # воркера он ждал бы окончания часового прогона. Видеокарта та же — NVENC
@@ -313,6 +343,7 @@ services:
       - PEAKCLIP_STORAGE_ACCESS_KEY=peakclip
       - PEAKCLIP_STORAGE_SECRET_KEY=peakclip-dev-secret
     command: ["python", "worker.py", "render"]
+    user: *peakclip-user
 
   # Уборка по сроку хранения: объекты в бакете, строки в базе, локальные папки.
   # Раз в час, а не раз в сутки: срок меряется днями, и час опоздания ничего
@@ -337,6 +368,7 @@ services:
       - PEAKCLIP_STORAGE_ACCESS_KEY=peakclip
       - PEAKCLIP_STORAGE_SECRET_KEY=peakclip-dev-secret
     command: ["sh", "-c", "while true; do python cli.py cleanup-expired; sleep 3600; done"]
+    user: *peakclip-user
   # Счётчики попыток входа, а с этапа 3 — очередь задач. Порт наружу не
   # публикуется: снаружи в него ходить некому.
   redis:
@@ -374,6 +406,7 @@ services:
       - PYTHONUNBUFFERED=1
       - PEAKCLIP_DATABASE_URL=postgresql+psycopg://peakclip:peakclip@postgres:5432/peakclip
     command: ["alembic", "upgrade", "head"]
+    user: *peakclip-user
 
   ollama:
     image: ollama/ollama:latest

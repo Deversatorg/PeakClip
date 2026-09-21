@@ -102,6 +102,18 @@ check_true("CUDA-библиотеки видны загрузчику Linux",
 check_true("контейнеру открыт NVENC", "video" in dockerfile.split(
     "NVIDIA_DRIVER_CAPABILITIES=", 1)[-1].split("\n", 1)[0])
 
+# Новый модуль рядом с app.py легко завести и забыть дописать в COPY: на
+# машине разработчика всё работает, а контейнер падает при старте с
+# «ModuleNotFoundError». Ровно так и случилось с sources.py в этапе 8.
+APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# Файлы, которым в образе делать нечего: запуск через .bat и разбор
+# исследовательских данных живут только на машине разработчика.
+NOT_IN_IMAGE = {"local_mode.py"}
+for name in sorted(os.listdir(APP_DIR)):
+    if not name.endswith(".py") or name in NOT_IN_IMAGE:
+        continue
+    check_true(f"{name} копируется в образ", name in copied)
+
 print()
 print("субтитры прожигаются одним и тем же шрифтом")
 font_path, family = subtitles.resolve_font(subtitles.STYLES[subtitles.DEFAULT_STYLE_ID])

@@ -278,6 +278,7 @@ img,svg,video{max-width:100%}
 @keyframes devbtn-breathe{0%,100%{opacity:1} 50%{opacity:.4}}
 
 @media (max-width:640px){
+  .topbar__in{gap:10px}
   .langsel__code{display:none}
   .langsel__btn{padding:6px 10px}
   .devbtn__txt{display:none}
@@ -1866,6 +1867,26 @@ pre#log{
 .clip__cta{margin-top:var(--s4); display:flex; gap:var(--s3); flex-wrap:wrap; align-items:center}
 .clip__download{white-space:nowrap}
 
+/* Готовое описание для публикации. Моноширинно и в рамке — это текст, который
+   переносят в чужую форму как есть, и выглядеть он должен как значение, а не
+   как пояснение к кнопке. */
+.clip__desc{margin-top:var(--s3); display:grid; gap:6px}
+.clip__desc-label{font-family:var(--font-mono); font-size:.76rem; letter-spacing:.08em;
+                  text-transform:uppercase; color:var(--text-muted)}
+.clip__desc-row{display:flex; gap:var(--s2); align-items:stretch; min-width:0}
+.clip__desc-text{flex:1; min-width:0; padding:8px 10px; border:1px solid var(--border);
+                 background:var(--ink-900); font-family:var(--font-mono); font-size:.82rem;
+                 color:var(--text); overflow-wrap:anywhere; user-select:all}
+.clip__desc-copy{flex:none; min-height:40px; padding:0 12px; cursor:pointer;
+                 background:transparent; color:var(--text-muted); border:1px solid var(--border-strong);
+                 font-family:var(--font-ui, sans-serif); font-size:.8rem; font-weight:600}
+.clip__desc-copy:hover{color:var(--acid); border-color:var(--acid)}
+.clip__desc-copy:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
+
+/* Переключатель подписи автора стоит после субтитров: тот же .tgl, отступ
+   сверху отделяет его от группы, к которой он не относится. */
+.credit-lead{margin-top:var(--s4)}
+
 /* --- второй уровень: детали прогона под раскрытием --- */
 /* Лёгкий вес той же раскрывашки: без подложки и штриха — это подпись, а не
    контрол, и спорить по весу с «оформлением заголовка» ей незачем. */
@@ -2217,6 +2238,15 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
      детерминированным условием. */
   touch-action:none;
 }
+@media (pointer: coarse), (max-width: 768px) {
+  .seqtl__marker{
+    box-sizing:content-box;
+    border-left:18px solid transparent;
+    border-right:18px solid transparent;
+    background-clip:padding-box;
+    margin-left:-19px;
+  }
+}
 /* Треугольники — внутри границ трека (у него overflow:hidden, снаружи всё
    равно бы обрезалось), острием к линии с обоих концов, один и тот же
    небольшой размер сверху и снизу. Верхний дублируется пульсом — постоянно
@@ -2380,6 +2410,14 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
    влезет. Одного цвета мало (4.5:1 и не только цветом), поэтому для «не
    влезет» ещё и полоса слева. */
 .quota-line{flex-basis:100%; margin:0; font-size:.9rem; line-height:1.5; color:var(--text-muted)}
+/* Отказ запуска под кнопкой. Тот же язык, что у общей плашки (.banner), —
+   сигнальная рамка и тёплый текст, — но на всю ширину строки кнопок, чтобы
+   не спорить с кнопкой за место в ряду. */
+.run-error{
+  flex-basis:100%; margin:0; padding:10px 14px; font-size:.92rem; font-weight:600;
+  line-height:1.45; background:rgba(255,77,46,.12); border:1px solid var(--signal);
+  color:#ffc3b6;
+}
 .quota-line[data-level="warn"]{color:var(--res-fast)}
 .quota-line[data-level="block"]{color:var(--signal); padding-left:var(--s3);
                                  border-left:3px solid var(--signal)}
@@ -2758,6 +2796,9 @@ body:not(.is-dev) .dev-only{display:none !important}
   .section__num{font-size:2.4rem}
 }
 @media (max-width:640px){
+  .shell{padding:0 14px}
+  .panel{padding:14px}
+  .gcard{padding:14px 12px}
   .topnav{display:none}
   .steps-grid{grid-template-columns:1fr}
   .lever{max-width:none}
@@ -2769,6 +2810,46 @@ body:not(.is-dev) .dev-only{display:none !important}
   .fact__t{margin-top:0}
   .btn{width:100%}
   .run-actions .btn{width:auto}
+  .seqtl__timeinput,
+  .clip__title-input{font-size:16px}
+}
+
+@media (max-width:560px){
+  #resOpts{grid-template-columns:1fr; gap:var(--s2)}
+  .presets{display:grid; grid-template-columns:1fr; gap:var(--s2)}
+  .preset{width:100%; min-height:52px}
+}
+
+@media (max-width:480px){
+  .stage{padding:12px 10px}
+  .tl__bars{gap:1px}
+  .tl__wintag{font-size:.58rem; padding:2px 4px}
+  .proof{font-size:.68rem; padding:6px 10px; gap:6px}
+  #whatCard .gcard__row{flex-direction:column; align-items:stretch; gap:var(--s2)}
+  #whatCard .gcard__row .stepper{align-self:flex-start}
+  #whereCard .gcard__row > div{width:100%}
+  .clipstage__bar{padding:8px 10px; gap:8px}
+  .clipstage__nav{gap:4px}
+  .clipstage__step,
+  .clipstage__close{width:38px; height:38px}
+  .clipstage__close{margin-left:4px}
+  .btn--burn-all-stage{
+    font-size:.72rem; padding:3px 8px; min-height:28px;
+    max-width:125px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  }
+  .clipstage__count{font-size:.72rem}
+  .clipdeck--v{grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px}
+  .clipdeck--h{grid-template-columns:1fr; gap:12px}
+  .cliptile{padding:6px}
+  .cliptile__rank{width:30px; height:30px; font-size:.82rem; background-size:30px 30px}
+}
+
+@media (max-width:420px){
+  .lever__key{padding:11px 10px 12px; gap:3px}
+  .lever__name{font-size:.92rem; gap:6px}
+  .lever__what{font-size:.63rem; letter-spacing:.08em; line-height:1.25}
+  .lever__led{right:8px; top:8px}
+  .brand__name{font-size:.95rem}
 }
 
   .wf-acid{fill:#d8ff3e}

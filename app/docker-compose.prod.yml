@@ -25,6 +25,19 @@
 
 x-gpu: &gpu
   resources:
+    # Потолки памяти и процессора у воркера (8.2 плана). Прогон — это ffmpeg,
+    # opencv и модель распознавания речи на чужом видео; замер этапа 7 даёт
+    # 3–4 ГБ на прогон. Потолок нужен не чтобы сэкономить, а чтобы один
+    # прогон не утянул машину целиком: без него кончившаяся память кладёт
+    # заодно базу, очередь и сам сайт, и человек видит не «клип не
+    # получился», а «сервиса нет».
+    #
+    # Числа — из .env.prod, потому что зависят от машины. Умолчания рассчитаны
+    # на сервер из раздела 7.3 плана (32 ГБ, 8–12 ядер) с запасом для API,
+    # Postgres и Redis.
+    limits:
+      memory: ${PEAKCLIP_WORKER_MEMORY:-12g}
+      cpus: "${PEAKCLIP_WORKER_CPUS:-6}"
     reservations:
       devices:
         - driver: nvidia
@@ -84,6 +97,9 @@ services:
       - "443:443/udp"
     environment:
       PEAKCLIP_SITE_ADDRESS: ${PEAKCLIP_SITE_ADDRESS:-localhost}
+      # Адрес хранилища нужен политике содержимого: видео играет со своего
+      # домена, и без него браузер его заблокирует (8.3 плана).
+      PEAKCLIP_STORAGE_PUBLIC_ENDPOINT: ${PEAKCLIP_STORAGE_PUBLIC_ENDPOINT:-https://storage.localhost}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -361,6 +377,17 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+networks:
+  # Сеть стека с заданной подсетью. Адрес фиксирован не ради красоты: по нему
+  # написаны правила исходящего трафика (scripts/net/egress-guard.sh, 8.1
+  # плана). Список разрешённых хостов проверяет ПЕРВЫЙ адрес, а yt-dlp пойдёт
+  # туда, куда его перенаправят, — поэтому «не ходить во внутренние сети»
+  # решается не в коде, а на сетевом уровне.
+  default:
+    ipam:
+      config:
+        - subnet: 172.31.240.0/24
 
 volumes:
   postgres_data:

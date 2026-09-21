@@ -79,6 +79,45 @@ jobs:
             -e PEAKCLIP_TEST_STORAGE_SECRET=peakclip-dev-secret \
             "$IMAGE" python tests/run_all.py
 
+  # Известные дыры в зависимостях (8.7 плана). Отдельной работой, а не шагом
+  # внутри тестов: у неё своя причина краснеть — не «мы сломали код», а «вышла
+  # новость про чужой пакет», и смешивать эти два сигнала нельзя.
+  #
+  # Проверяется то, что реально установлено в образе, а не список в
+  # requirements: версии закреплены в constraints.txt, и разойтись они могут
+  # только вместе с образом.
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      IMAGE: peakclip-app:ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Образ приложения без CUDA
+        uses: docker/build-push-action@v6
+        with:
+          context: app
+          build-contexts: frontend-src=frontend
+          build-args: |
+            WITH_ASR=true
+            WITH_CV=true
+            WITH_ML=true
+            WITH_GPU=false
+          tags: ${{ env.IMAGE }}
+          load: true
+          cache-from: type=gha
+
+      # От root: сам образ работает от обычного пользователя (8.2), и поставить
+      # себе pip-audit он не может. Здесь это безопасно — контейнер разовый и
+      # ничего наружу не отдаёт.
+      - name: pip-audit по установленным пакетам
+        run: |
+          docker run --rm --user root "$IMAGE" sh -c \
+            "pip install --no-cache-dir pip-audit >/dev/null && \
+             pip-audit --progress-spinner off --strict"
+
   frontend:
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -54,52 +54,114 @@ def get_vod_info(url):
     separate calls made on every run — even when the chat scan itself came
     straight from cache.
     """
+    info = _vod_meta(url)
+    return info["title"], info["duration"]
+
+
+def _vod_meta(url, need_author=False):
+    """Все поля записи, которые берутся из yt-dlp, одним вызовом.
+
+    Автора запрашиваем тем же вызовом, что название и длительность: второй
+    вызов стоил бы ещё ~4 секунды на каждый прогон. В кэше, записанном до
+    появления автора, его нет — такой кэш перечитывается, только когда автор
+    действительно нужен, и название с длительностью из него не теряются, даже
+    если yt-dlp в этот раз не ответит.
+    """
     vod_id = extract_vod_id(url)
-    if vod_id in _META_CACHE:
-        return _META_CACHE[vod_id]
+    cached_info = _META_CACHE.get(vod_id)
+    if cached_info and (cached_info.get("author") or not need_author):
+        return cached_info
 
     cache_dir = os.path.join(BASE_DIR, "cache")
     cache_path = os.path.join(cache_dir, f"meta_{vod_id}.json")
 
+    cached = {}
     if os.path.exists(cache_path):
         try:
             with open(cache_path, encoding="utf-8") as f:
-                info = json.load(f)
-            result = (info.get("title") or "", info.get("duration"))
-            _META_CACHE[vod_id] = result
-            return result
+                cached = json.load(f) or {}
         except (OSError, ValueError):
-            pass
+            cached = {}
+    if cached.get("duration") and ("author" in cached or not need_author):
+        info = {"title": cached.get("title") or "", "duration": cached.get("duration"),
+                "author": cached.get("author") or {}}
+        _META_CACHE[vod_id] = info
+        return info
 
-    title, duration = "", None
+    title, duration, author, answered = "", None, {}, False
+    # Поля через табуляцию, справа налево: в названии записи табуляции не
+    # бывает, но разбор с конца не ломается, даже если она там окажется.
+    fields = "%(title)s\t%(duration)s\t%(uploader_id)s\t%(channel)s\t%(uploader)s"
     try:
         proc = subprocess.run(
-            [YT_DLP, "--no-playlist", "--print", "%(title)s\t%(duration)s", "--skip-download",
+            [YT_DLP, "--no-playlist", "--print", fields, "--skip-download",
              "--no-warnings", url],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
         )
         for line in (proc.stdout or "").splitlines():
-            if "\t" not in line:
+            parts = line.rsplit("\t", 4)
+            if len(parts) != 5:
                 continue
-            raw_title, _, raw_duration = line.rpartition("\t")
-            title = raw_title.strip()
-            raw_duration = raw_duration.strip()
+            raw_title, raw_duration, uploader_id, channel, uploader = (p.strip() for p in parts)
+            title = raw_title
             if raw_duration.replace(".", "", 1).isdigit():
                 duration = float(raw_duration)
+            # yt-dlp печатает NA на месте поля, которого у источника нет.
+            clean = lambda value: "" if value in ("NA", "None") else value  # noqa: E731
+            author = {"id": clean(uploader_id), "channel": clean(channel),
+                      "name": clean(uploader)}
+            answered = True
             break
     except Exception:
         pass
 
+    # yt-dlp не ответил — прежние название и длительность из кэша дороже пустых.
+    if not duration and cached.get("duration"):
+        title, duration = cached.get("title") or "", cached.get("duration")
+    info = {"title": title, "duration": duration, "author": author}
     if duration:
+        # Автор пишется в кэш, только если yt-dlp действительно ответил. Иначе
+        # один сбой сети оставил бы в кэше пустого автора, и следующие запуски
+        # принимали бы его за окончательный ответ — подпись пропала бы насовсем.
+        stored = dict(info) if answered else {"title": title, "duration": duration}
         try:
             os.makedirs(cache_dir, exist_ok=True)
             with open(cache_path, "w", encoding="utf-8") as f:
-                json.dump({"title": title, "duration": duration}, f)
+                json.dump(stored, f, ensure_ascii=False)
         except OSError:
             pass
 
-    _META_CACHE[vod_id] = (title, duration)
-    return title, duration
+    _META_CACHE[vod_id] = info
+    return info
+
+
+def source_platform(url):
+    host = url.split("://")[-1].split("/")[0].lower()
+    if "twitch.tv" in host:
+        return "twitch"
+    if "youtube.com" in host or "youtu.be" in host:
+        return "youtube"
+    return ""
+
+
+def source_credit(url):
+    """Строка вида «twitch: buster» или «youtube: MrBeast» для описания клипа.
+
+    У Twitch берётся логин канала (он же адрес twitch.tv/buster): его узнают и
+    по нему находят. У YouTube логина в этом смысле нет, а @-хендл выглядит как
+    служебная строка, поэтому берётся имя канала, каким его видят зрители.
+    Автора не удалось узнать — пустая строка: подпись без имени хуже, чем никакой.
+    """
+    platform = source_platform(url)
+    author = _vod_meta(url, need_author=True).get("author") or {}
+    if platform == "twitch":
+        name = author.get("id") or author.get("name") or author.get("channel")
+    else:
+        name = author.get("channel") or author.get("name") or author.get("id")
+    name = (name or "").strip()
+    if not platform or not name:
+        return ""
+    return f"{platform}: {name}"
 
 
 def get_vod_duration(url):

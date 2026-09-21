@@ -30,6 +30,23 @@ from speech import foreign_script_ratio, repetition_ratio
 _TITLE_TRIM = re.compile(r'^[\s\-–—,.!?:;"\']+|[\s\-–—,.:;"\']+$')
 
 
+def external_llm_allowed():
+    """Можно ли отправлять расшифровку в облачную модель (8.6 плана).
+
+    Умолчание — нельзя, и это разворот прежнего поведения. Раньше хватало
+    ключа в окружении: есть `OPENAI_API_KEY` — значит, при недоступной Ollama
+    куски речи из чужого стрима уезжали в чужой сервис. На своей машине это
+    был выбор её владельца; в сервисе тот же код отправляет наружу чужую речь,
+    и человек, нажавший кнопку, об этом не знает.
+
+    Поэтому теперь нужно сказать об этом вслух — и, сказав, написать о том же
+    в политике обработки данных. Локальные модели (Ollama, LM Studio и прочие
+    свои серверы) под запрет не попадают: они никуда не уезжают.
+    """
+    value = os.environ.get("PEAKCLIP_ALLOW_EXTERNAL_LLM", "").strip().lower()
+    return value in ("1", "true", "yes", "on")
+
+
 # Character-class repetition (`[ахx]{2,}`) rather than whole-syllable-group
 # repetition (`(?:ахах)+`): the latter only matches strings that tile evenly
 # into 4-character chunks, so "ахахаха" (7 chars) slipped straight through
@@ -444,8 +461,12 @@ def check_llm_backend():
         print("Заголовки: использую локальный LLM-сервер вместо Ollama.")
         return True
     if os.environ.get("GEMINI_API_KEY") or os.environ.get("OPENAI_API_KEY"):
-        print("Заголовки: использую облачный API вместо Ollama.")
-        return True
+        if external_llm_allowed():
+            print("Заголовки: использую облачный API вместо Ollama.")
+            return True
+        print("Заголовки: ключ облачной модели задан, но отправка наружу "
+              "выключена (PEAKCLIP_ALLOW_EXTERNAL_LLM) — заголовки по "
+              "резервной логике.")
 
     print("Заголовки: ни один LLM-бэкенд не настроен — заголовки будут по "
          "резервной логике (самая длинная реплика у панчлайна).")
@@ -546,6 +567,14 @@ def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=Non
     # 3. Cloud: OpenAI or Gemini, whichever key is present.
     key = api_key or os.environ.get("OPENAI_API_KEY") or os.environ.get("GEMINI_API_KEY")
     if not key:
+        return None
+    if not external_llm_allowed():
+        # Наружу уезжает не «немного текста», а куски чужой речи из чужого
+        # стрима — третьему лицу, о котором человек, нажавший кнопку, ничего
+        # не знает (8.6 плана). В сервисе это должно быть решением
+        # владельца сервиса, а не следствием того, что где-то остался ключ.
+        print("Заголовки: облачная модель отключена "
+              "(PEAKCLIP_ALLOW_EXTERNAL_LLM не включён) — резервная логика.")
         return None
 
     try:

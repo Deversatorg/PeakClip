@@ -280,6 +280,48 @@ test('тексты квот переведены на русский и англ
   }
 });
 
+test('повторное письмо: кнопка ходит в существующий маршрут, тексты переведены', async () => {
+  const fs = require('node:fs');
+  const read = (rel) => fs.readFileSync(path.join(SRC, rel), 'utf8');
+  const button = read('components/auth/ResendVerification.jsx');
+  const notice = read('components/auth/VerifyEmailNotice.jsx');
+  const page = read('pages/VerifyEmailPage.jsx');
+  const shared = read('resendMail.js');
+  const legacy = read('legacy.js');
+  const dict = read('../public/i18n.js');
+
+  // Кнопка без маршрута на сервере — это кнопка, которая ничего не делает и
+  // молчит об этом. Сверяем путь в общем модуле с тем, что объявлен в auth.py.
+  const routes = fs.readFileSync(path.join(__dirname, '..', 'api', 'routers', 'auth.py'), 'utf8');
+  assert.match(shared, /\/api\/auth\/email\/resend/, 'общий модуль не зовёт повторную отправку');
+  assert.match(routes, /@router\.post\("\/email\/resend"/, 'на сервере нет маршрута повторной отправки');
+  assert.match(button, /requestResend\(\)/, 'кнопка в React не отправляет письмо');
+
+  // Кнопка не имеет права говорить «отправили», когда письмо ушло в журнал
+  // сервера: ровно так и было — человек ждал письма, которого не существовало.
+  assert.match(routes, /"delivery": mail\.delivery\(\)/, 'сервер не говорит, куда ушло письмо');
+  assert.match(shared, /delivery === 'log'/, 'интерфейс не отличает журнал от настоящей почты');
+
+  // Три места, где человек упирается в неподтверждённый адрес: общая плашка,
+  // страница с устаревшей ссылкой и отказ у кнопки «Нарезать». Везде кнопка.
+  assert.match(notice, /<ResendVerification/, 'в плашке нет кнопки');
+  assert.match(page, /<ResendVerification/, 'на странице с устаревшей ссылкой нет кнопки');
+  assert.match(legacy, /resend: detail === 'email_not_verified'/,
+    'в отказе запуска нет кнопки нового письма');
+  assert.match(legacy, /requestResend\(\)/, 'кнопка у формы запуска не отправляет письмо');
+  // Плашка показывается только неподтверждённому: подтверждённому она
+  // висела бы вечным упрёком.
+  assert.match(notice, /emailVerified === false/, 'плашка не смотрит на emailVerified');
+
+  const keys = new Set([...(button + notice + page + shared)
+    .matchAll(/t\('(auth_(?:resend|verify)_[a-z_]+)'/g)].map((m) => m[1]));
+  assert.ok(keys.size >= 6, `ключей нашлось ${keys.size}`);
+  for (const key of keys) {
+    const count = dict.split(`"${key}":`).length - 1;
+    assert.ok(count >= 2, `ключа ${key} нет в словаре (ru и en): найдено ${count}`);
+  }
+});
+
 test('подписи методов и статусов не оставляют кодов на экране', () => {
   const { methodLabel, statusLabel, verticalLabel } = format;
   for (const value of RERANKER) {

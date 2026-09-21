@@ -427,9 +427,11 @@ def remove_buffer_leftovers(buffer_file):
 #   _burn_subs*     копия субтитров под нейтральным именем для прожига
 #   _sendcmd_*.txt  траектория рамки для вертикали
 #   _burn_font*     копия шрифта рядом с субтитрами
+#   _meta_*         клип, перепакованный с описанием, до подмены оригинала
 #
 # Ни одно из имён не может принадлежать клипу: клипы называются clip_N_...
-_WORK_PREFIXES = ("buffer_", "_wide_", "_burn_subs", "_sendcmd_", "_burn_font", "_fonts")
+_WORK_PREFIXES = ("buffer_", "_wide_", "_burn_subs", "_sendcmd_", "_burn_font", "_fonts",
+                  "_meta_")
 _WORK_SUFFIXES = ("_asr.wav",)
 
 
@@ -519,6 +521,12 @@ def _buffer_window(event_sec, target_start_abs, target_end_abs, max_duration):
     return buffer_start_sec, buffer_end_sec
 
 
+# Сколько весит один буфер: полторы-две минуты видео в 1080p — это десятки
+# мегабайт. Гигабайт — заведомо не он.
+MAX_BUFFER_SIZE = "1G"
+DOWNLOAD_SOCKET_TIMEOUT = 30
+
+
 def _download_cmd(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution="1080p"):
     max_h = 1080
     if resolution == "720p":
@@ -545,6 +553,15 @@ def _download_cmd(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution
         "--retries", "3",
         "--fragment-retries", "5",
         "--no-warnings",
+        # Потолки на случай, когда по ссылке оказалось не то, чего мы ждали
+        # (8.1 плана). Буфер клипа — это полторы-две минуты видео, то есть
+        # десятки мегабайт; гигабайт здесь означает, что скачивается не наш
+        # кусок, а что-то другое, и лучше оборвать это сразу, чем забить диск
+        # и уронить вместе с ним все идущие прогоны.
+        "--max-filesize", MAX_BUFFER_SIZE,
+        # Ответа ждём не вечно: зависший сокет иначе держит слот воркера до
+        # часового таймаута задачи.
+        "--socket-timeout", str(DOWNLOAD_SOCKET_TIMEOUT),
         "-o", buffer_file,
         url
     ]
@@ -584,12 +601,52 @@ def _run_download(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution
 PREFETCH_NEXT_BUFFER = True
 
 
+def tag_description(path, text):
+    """Записать описание в метаданные mp4, не трогая картинку и звук.
+
+    Отдельным шагом после нарезки, а не флагом в каждой команде: mp4 здесь
+    пишут несколько путей (основной, запасной без перекодирования, вертикаль,
+    чистые мастера), и вписывать -metadata в каждую команду значило бы
+    забыть одну из них при следующей правке. Перепаковка с копированием
+    потоков занимает доли секунды.
+
+    Пишутся оба поля, description и comment: проводник Windows показывает
+    comment, macOS и большинство плееров — description.
+
+    Чистый мастер тегируется тоже: повторный прожиг заголовка берёт его
+    источником, а ffmpeg переносит глобальные метаданные из первого входа.
+    Без этого описание пропадало бы после первой же правки названия.
+    """
+    if not text or not path or not os.path.isfile(path):
+        return False
+    folder, name = os.path.split(path)
+    tmp = os.path.join(folder, f"_meta_{os.getpid()}_{name}")
+    cmd = [FFMPEG, "-y", "-v", "error", "-i", path, "-map", "0", "-c", "copy",
+           "-map_metadata", "0",
+           "-metadata", f"description={text}", "-metadata", f"comment={text}",
+           "-movflags", "+faststart", tmp]
+    try:
+        subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+        os.replace(tmp, path)
+        return True
+    except (OSError, subprocess.CalledProcessError) as e:
+        # Описание — приложение к клипу, а не клип: без него клип остаётся.
+        print(f"  Could not write description into {name}: {e}")
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        return False
+
+
 def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=True,
                  use_asr=True, asr_model="large-v3-turbo", language=None,
                  subtitles=True, burn_subs=False, auto_title=True,
                  vertical_mode="off", subtitle_style=None,
                  audio_filter="clean", resolution="1080p",
-                 dynamic_duration=False, neutral_filenames=False, on_clip=None):
+                 dynamic_duration=False, neutral_filenames=False, on_clip=None,
+                 description=""):
     # Validate every explicit window before downloads or partial output. Copy
     # mode seeks to keyframes and cannot honour the final-window contract.
     for item in timestamps:
@@ -1060,6 +1117,12 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
 
                 last_snapped_end_abs = buffer_start_sec + clip_end
 
+                if description:
+                    for produced in (output_file, clean_output_file,
+                                     vert_out if vertical_file else None,
+                                     clean_v_file if vertical_file else None):
+                        tag_description(produced, description)
+
                 version = clip_version(
                     m, url,
                     {'start': target_start_abs, 'end': target_end_abs},
@@ -1090,6 +1153,10 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                     'vertical_reason': vertical_reason,
                     'subtitle_style': (subtitle_style or subs.DEFAULT_STYLE_ID) if sub_count else "",
                     'audio_filter': audio_filter if asr_on else "",
+                    # Текст для публикации («twitch: buster»). Колонка есть
+                    # всегда, пустая при выключенной опции: у clips.csv одна
+                    # шапка на все строки.
+                    'description': description or "",
                 })
                 # Клип готов целиком — и горизонталь, и вертикаль уже на диске.
                 # Веб-интерфейс показывает его сразу, не дожидаясь остальных:

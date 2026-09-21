@@ -15,10 +15,11 @@ import encoder
 import framing
 import speech
 import subtitles as subs
-from api.deps import (accounts_enabled, current_user, optional_user,
+from api.deps import (accounts_enabled, current_user, optional_user, spend,
                       verified_user)
 from jobs import rerender, store
-from api.helpers import _IMMUTABLE, _url_matches_platform
+import sources
+from api.helpers import _IMMUTABLE, _url_matches_platform  # noqa: F401 — имя зовут тесты
 from api.schemas import (
     FeedbackRequest, JobRequest, RerenderTitleBatchRequest, RerenderTitleRequest,
     RestoreTitleRequest, VersionRatingRequest,
@@ -246,8 +247,26 @@ def _live_workers():
     return summary
 
 
+def _sees_internals(user) -> bool:
+    """Кому можно показывать устройство установки (8.4 плана).
+
+    Двум: администратору и владельцу машины. Второе — это режим локального
+    инструмента, где аккаунтов нет вовсе и «посторонних» не существует: там
+    человек сам ставил ffmpeg и сам будет чинить, и прятать от него причину
+    было бы издевательством.
+
+    Всем остальным те же поля отвечают да/нет. Постороннему список
+    отсутствующих программ, пути к файлам модели и идентификаторы записей,
+    на которых она обучалась, не говорят ничего полезного — зато вполне
+    описывают, что у нас внутри и куда стучаться.
+    """
+    if not accounts_enabled():
+        return True
+    return bool(user is not None and getattr(user, "role", "") == "admin")
+
+
 @router.get("/api/health")
-def health():
+def health(user=Depends(optional_user)):
     # `asr` is reported separately from `ok`: the pipeline still runs without
     # faster-whisper, it just silently produces no subtitles and no auto-titles
     # (the Docker image skips it unless built with WITH_ASR=true). The page
@@ -264,8 +283,9 @@ def health():
     missing = missing_tools()
     ollama = _ollama_status()
     model = LocalCandidateRanker().status()
-    return {
-        "ok": not missing, "missing_tools": missing, "asr": speech.is_available(),
+    detailed = _sees_internals(user)
+    answer = {
+        "ok": not missing, "asr": speech.is_available(),
         # Есть ли в этой сборке лабораторные маршруты. Интерфейс должен узнавать
         # это явно, а не выяснять по 404 на странице обучения: страницы, которой
         # некуда ходить, быть не должно вовсе.
@@ -277,20 +297,33 @@ def health():
         # кнопку входа вообще.
         "auth": bool(settings.database_url),
         "faces": framing.faces_available(),
-        "faces_status": framing.faces_status(),
         "asd": asd.available(),
-        "asd_status": asd.status(),
-        # Причина словами: «mfcc: False» при установленном пакете ничего не
-        # объясняет, а «No module named 'scipy'» объясняет сразу.
-        "asd_problems": asd.problems(),
-        "reranker": ollama,
-        "local_ml": model,
-        "context": {
-            "asr_available": speech.is_available(),
-            "twitch_clips": "public_graphql",
-            "model_modes": model.get("modes", {}),
-        },
+        # Из всего состояния ранкера форме нужны два поля: можно ли выбрать
+        # «Умный отбор» и что написать, если нельзя. Остальное — пути к
+        # файлам модели, хеш датасета и номера записей, на которых её учили, —
+        # это внутренняя кухня, и посторонний человек в ней не участвует.
+        "local_ml": {"available": model.get("available", False),
+                     "reason": model.get("reason", "")},
+        "reranker": {"reachable": ollama.get("reachable", False),
+                     "model_available": ollama.get("model_available", False)},
     }
+    if detailed:
+        # Владельцу машины и администратору — всё как было: без причин
+        # словами («No module named 'scipy'») чинить нечего.
+        answer.update({
+            "missing_tools": missing,
+            "faces_status": framing.faces_status(),
+            "asd_status": asd.status(),
+            "asd_problems": asd.problems(),
+            "reranker": ollama,
+            "local_ml": model,
+            "context": {
+                "asr_available": speech.is_available(),
+                "twitch_clips": "public_graphql",
+                "model_modes": model.get("modes", {}),
+            },
+        })
+    return answer
 
 
 @router.get("/api/youtube/info", dependencies=[Depends(current_user)])
@@ -298,9 +331,10 @@ def youtube_info(url: str):
     """Duration + Most-Replayed heatmap for a YouTube video, fetched (and
     cached, see fetch_youtube_metadata) ahead of a run so the 'Sequential'
     mode timeline can be drawn before the user commits to a job."""
-    if not _url_matches_platform(url, "youtube"):
-        raise HTTPException(400, "Ссылка не похожа на YouTube (нужен адрес вида "
-                                  "youtube.com/watch?v=... или youtu.be/...)")
+    try:
+        url = sources.normalize(url, "youtube")
+    except sources.SourceError as exc:
+        raise HTTPException(400, str(exc)) from None
     try:
         data = fetch_youtube_metadata(url)
     except Exception as e:
@@ -323,9 +357,10 @@ def twitch_info(url: str):
     неё весь POST /api/jobs нельзя. Ответ кешируется на диске — прогон потом
     возьмёт его же, второго похода на площадку не будет.
     """
-    if not _url_matches_platform(url, "twitch"):
-        raise HTTPException(400, "Ссылка не похожа на Twitch VOD (нужен адрес вида "
-                                  "twitch.tv/videos/12345)")
+    try:
+        url = sources.normalize(url, "twitch")
+    except sources.SourceError as exc:
+        raise HTTPException(400, str(exc)) from None
     from utils import get_vod_info
     try:
         title, duration = get_vod_info(url)
@@ -370,11 +405,17 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
         raise HTTPException(503, f"Не хватает инструментов: {', '.join(missing)}. "
                                  f"Пересоберите образ: docker compose up --build")
 
-    if not _url_matches_platform(req.url, req.platform):
-        msg = ("Ссылка не похожа на YouTube (нужен адрес вида youtube.com/watch?v=... "
-               "или youtu.be/...)" if req.platform == "youtube" else
-               "Ссылка не похожа на Twitch VOD (нужен адрес вида twitch.tv/videos/12345)")
-        raise HTTPException(400, msg)
+    # Прогон занимает видеокарту, то есть стоит денег и места в очереди для
+    # остальных (8.5 плана). Тариф считает месяц, этот счётчик — час.
+    spend(request, user, "jobs", settings.job_starts_per_hour)
+
+    # Разобранный и очищенный адрес заменяет присланный. Не «проверили и
+    # пошли дальше со старой строкой»: именно расхождение между тем, что
+    # проверили, и тем, что использовали, и обходит любую проверку (8.1).
+    try:
+        req = req.model_copy(update={"url": sources.normalize(req.url, req.platform)})
+    except sources.SourceError as exc:
+        raise HTTPException(400, str(exc)) from None
     if req.platform == "twitch" and req.candidate_count < req.top:
         raise HTTPException(400, "candidate_count must be at least top")
 
@@ -413,9 +454,18 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
 # установке и как выглядят заголовки. Данных человека в них нет — только
 # состав самой установки. Закрытие дало бы гостю форму, которая врёт про свои
 # возможности, ничего при этом не защитив.
+#
+# Открыт — не значит «рассказывает всё» (8.4 плана): полное состояние ранкера
+# содержит пути к файлам, хеш датасета и номера записей, на которых модель
+# училась. Это данные лаборатории, и посторонним они не показываются.
 @router.get("/api/model/status")
-def model_status(track: Literal["active", "staged_v3"] = "active"):
-    return LocalCandidateRanker(model_track=track).status()
+def model_status(track: Literal["active", "staged_v3"] = "active",
+                 user=Depends(optional_user)):
+    status = LocalCandidateRanker(model_track=track).status()
+    if _sees_internals(user):
+        return status
+    return {"available": status.get("available", False),
+            "reason": status.get("reason", "")}
 
 
 @router.get("/api/jobs/{job_id}")
@@ -585,6 +635,7 @@ def rerender_clip_title(payload: RerenderTitleRequest, request: Request, respons
     до очереди: ждать отказа через опрос незачем.
     """
     user = optional_user(request)
+    spend(request, user, "render", settings.renders_per_hour)
     item = payload.model_dump()
     try:
         rerender.locate(item, user)
@@ -616,6 +667,9 @@ def rerender_clip_title_batch(payload: RerenderTitleBatchRequest, request: Reque
                               response: Response):
     """Пакетное вшивание заголовков: одна задача очереди на всю пачку."""
     user = optional_user(request)
+    # У пачки свой счётчик и он строже: одна такая кнопка прожигает все клипы
+    # прогона разом, то есть стоит как десяток одиночных.
+    spend(request, user, "render-batch", max(1, settings.renders_per_hour // 10))
     items = [item.model_dump() for item in payload.items]
     if items and _render_in_queue():
         from jobs import queue

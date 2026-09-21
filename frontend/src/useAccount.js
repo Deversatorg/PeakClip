@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { requestResend } from './resendMail';
 
 /* Состояние «вошёл / гость» — теперь с сервером.
 
@@ -147,7 +148,9 @@ export function useAccount() {
     publish(null);
   }, []);
 
-  const resendVerification = useCallback(() => post('/api/auth/email/resend'), []);
+  // Сам запрос и толкование ответа — в resendMail.js: ими пользуется и форма
+  // запуска в legacy.js, где React нет, а говорить они обязаны одинаково.
+  const resendVerification = useCallback(() => requestResend(), []);
 
   const changePassword = useCallback((current, next) => submit(
     '/api/auth/password/change',

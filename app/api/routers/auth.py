@@ -184,18 +184,34 @@ def verify_email(payload: TokenRequest, db=Depends(db_session)):
     db.commit()
 
 
-@router.post("/email/resend", status_code=204)
-def resend_verification(background: BackgroundTasks,
-                        user: User = Depends(current_user),
+@router.post("/email/resend")
+def resend_verification(user: User = Depends(current_user),
                         db=Depends(db_session)):
+    """Выслать письмо подтверждения заново.
+
+    В отличие от регистрации, письмо здесь уходит **сразу, в самом запросе**,
+    а не фоном после ответа. При регистрации фон нужен, чтобы сбой почты не
+    превратил созданный аккаунт в ошибку. Здесь всё наоборот: человек нажал
+    кнопку ради письма, и ответ «отправили», данный до того, как почта хоть
+    что-то приняла, — это обещание, которое никто не проверял. Именно так и
+    было: кнопка говорила «отправили», а письмо не уходило никуда.
+
+    Ответ говорит, куда письмо ушло: `email` — в настоящую почту, `log` — в
+    журнал сервера (почта на этой установке не настроена). Интерфейс по
+    этому полю не делает вид, что письмо в пути, когда его нет.
+    """
     user = db.merge(user)
     if user.email_verified_at is not None:
-        return
+        return {"delivery": "none", "alreadyVerified": True}
     if not ratelimit.hit(f"resend:{user.id}", 3, window_seconds=600):
         raise fail("rate_limited", 429)
     token = tokens.issue(db, user, tokens.VERIFY)
     db.commit()
-    background.add_task(mail.send_verification, user.email, token)
+    if not mail.send_verification(user.email, token):
+        # Почтовый сервис отказал или не ответил. Причина — в журнале сервера
+        # (без адреса), человеку — код, текст к которому подберёт интерфейс.
+        raise fail("mail_failed", 502)
+    return {"delivery": mail.delivery()}
 
 
 @router.post("/password/forgot", status_code=204)

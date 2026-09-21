@@ -329,15 +329,18 @@ def create_training_job(req: TrainingJobRequest):
     urls = list(dict.fromkeys(url.strip() for url in req.urls if url.strip()))
     if not urls or len(urls) > 10:
         raise HTTPException(400, "Добавьте от 1 до 10 записей")
-    if req.platform == "youtube":
-        invalid = [url for url in urls if not YOUTUBE_URL_RE.search(url)]
-        if invalid:
-            raise HTTPException(400, "Все строки должны быть ссылками на видео YouTube")
-    else:
-        invalid = [url for url in urls if not re.search(r"videos/\d+", url)]
-        if invalid:
-            raise HTTPException(400, "Все строки должны быть Twitch VOD-ссылками вида "
-                                      "twitch.tv/videos/12345")
+    # Та же проверка адресов, что и у продукта (8.1 плана). Маршрут
+    # админский, но yt-dlp отсюда ходит из той же сети и тем же процессом:
+    # «сюда посторонний не попадёт» — довод про доступ, а не про то, куда
+    # пойдёт запрос.
+    import sources
+    try:
+        urls = [sources.normalize(url, req.platform) for url in urls]
+    except sources.SourceError:
+        raise HTTPException(400, "Все строки должны быть ссылками на видео YouTube"
+                            if req.platform == "youtube" else
+                            "Все строки должны быть Twitch VOD-ссылками вида "
+                            "twitch.tv/videos/12345") from None
     if req.selection_mode == "active12":
         req.preview_count = 12
     if req.candidate_count < req.preview_count:

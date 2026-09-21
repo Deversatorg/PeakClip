@@ -59,6 +59,85 @@ def storage_usage(user=Depends(current_user)):
     return history.usage_for(user)
 
 
+@router.get("/account/export")
+def export_account(user=Depends(current_user)):
+    """Забрать свои данные одним файлом (8.6 плана).
+
+    Отдаётся то, что сервис о человеке хранит: профиль, прогоны с клипами и
+    расход по месяцам. Файлы сюда не кладутся — они тяжёлые и лежат по
+    подписанным ссылкам, которые живут пятнадцать минут; в выгрузке вместо
+    них список с названиями, размерами и сроком хранения.
+
+    Почему это вообще есть: человек имеет право посмотреть, что на него
+    заведено, и «напишите нам, мы соберём руками» — это не право, а
+    одолжение. Плюс просьба выгрузить данные обычно приходит вместе с
+    просьбой их удалить, а удаление уже работает.
+    """
+    from sqlalchemy import select
+
+    from db import session_factory
+    from models import Clip, Job, UsageEvent
+
+    with session_factory()() as db:
+        jobs = db.execute(
+            select(Job).where(Job.user_id == user.id).order_by(Job.queued_at.desc())
+        ).scalars().all()
+        clips = db.execute(
+            select(Clip).where(Clip.user_id == user.id)
+        ).scalars().all()
+        usage = db.execute(
+            select(UsageEvent).where(UsageEvent.user_id == user.id)
+            .order_by(UsageEvent.created_at.desc())
+        ).scalars().all()
+
+        by_job = {}
+        for clip in clips:
+            by_job.setdefault(str(clip.job_id), []).append({
+                "kind": clip.kind,
+                "title": clip.title,
+                "bytes": clip.bytes,
+                "duration_sec": clip.duration_sec,
+                "created_at": _stamp(clip.created_at),
+                "expires_at": _stamp(clip.expires_at),
+            })
+
+        return {
+            "account": {
+                "email": user.email,
+                "name": user.display_name,
+                "plan": user.plan,
+                "created_at": _stamp(user.created_at),
+                "email_verified_at": _stamp(user.email_verified_at),
+                "accepted_terms_at": _stamp(user.accepted_terms_at),
+            },
+            "runs": [{
+                "id": str(job.id),
+                "status": job.status,
+                "platform": job.platform,
+                "title": job.title,
+                "source_url": job.source_url,
+                "params": job.params,
+                "queued_at": _stamp(job.queued_at),
+                "finished_at": _stamp(job.finished_at),
+                # Ни стека падения, ни внутренних сведений о прогоне: это наша
+                # кухня, а не данные человека (8.4).
+                "error": job.error,
+                "clips": by_job.get(str(job.id), []),
+            } for job in jobs],
+            "usage": [{
+                "period": event.period,
+                "kind": event.kind,
+                "source_minutes": event.source_minutes,
+                "clips": event.clips,
+                "created_at": _stamp(event.created_at),
+            } for event in usage],
+        }
+
+
+def _stamp(value):
+    return value.isoformat() if value is not None else None
+
+
 @router.get("/account/quota")
 def quota_summary(request: Request, user=Depends(current_user)):
     """Тариф и остаток минут за месяц — для профиля и формы запуска.
