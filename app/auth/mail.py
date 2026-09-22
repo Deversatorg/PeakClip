@@ -18,6 +18,7 @@
 import json
 import smtplib
 import ssl
+import time
 import urllib.error
 import urllib.request
 from email.message import EmailMessage
@@ -25,10 +26,22 @@ from email.utils import formatdate, make_msgid, parseaddr
 
 from settings import settings
 
-# Сколько ждать почтовый сервер. Отправка идёт внутри запроса «отправить
-# письмо ещё раз», и человек смотрит на кнопку: полминуты — предел, после
-# которого честнее сказать «не вышло», чем держать его дальше.
-SMTP_TIMEOUT = 20
+# Сколько ждать почтовый сервер и сколько раз пробовать.
+#
+# Повторы появились после проверки на машине разработчика: связь с серверами
+# Google там то есть, то нет — из пяти попыток соединиться проходили одна-три,
+# при том что Twitch отвечал всегда. Одна неудачная попытка превращала
+# «отправить ещё раз» в «письмо не ушло», хотя через пару секунд оно бы ушло.
+#
+# Повторяется только обрыв связи. Неверный пароль и отказ в получателе — нет:
+# второй раз ответят то же самое.
+#
+# Отправка идёт внутри запроса «отправить письмо ещё раз», и человек смотрит
+# на кнопку, поэтому общий предел — около полуминуты: три попытки по десять
+# секунд и паузы между ними.
+SMTP_TIMEOUT = 10
+SMTP_ATTEMPTS = 3
+SMTP_PAUSES = (2, 4)
 
 VERIFY_PATH = "/verify-email?token="
 RESET_PATH = "/reset-password?token="
@@ -136,43 +149,76 @@ def _send_smtp(to: str, subject: str, text: str) -> bool:
         return False
 
     message = _build_message(to, subject, text)
+    last_error = None
+    for attempt in range(SMTP_ATTEMPTS):
+        if attempt:
+            time.sleep(SMTP_PAUSES[attempt - 1])
+        delivered = {"sent": False}
+        try:
+            _deliver_once(message, delivered)
+            return True
+        except (smtplib.SMTPAuthenticationError, smtplib.SMTPRecipientsRefused) as exc:
+            # Неверный пароль и отказ в получателе повтором не лечатся:
+            # второй раз ответят то же самое.
+            return _report(exc, to)
+        except (smtplib.SMTPConnectError, smtplib.SMTPServerDisconnected,
+                OSError) as exc:
+            if delivered["sent"]:
+                # Письмо сервер уже принял, а связь оборвалась на прощании.
+                # Повторять нельзя — человек получил бы два одинаковых письма.
+                return True
+            last_error = exc
+        except smtplib.SMTPException as exc:
+            return _report(exc, to)
+    print(f"ПОЧТА: {SMTP_ATTEMPTS} попытки подряд не достучались до "
+          f"{settings.smtp_host}:{settings.smtp_port}", flush=True)
+    return _report(last_error, to)
+
+
+def _deliver_once(message, delivered):
+    """Одна попытка: соединиться, зашифроваться, войти, отдать письмо."""
     context = ssl.create_default_context()
-    try:
-        if settings.smtp_security == "ssl":
-            server = smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port,
-                                      timeout=SMTP_TIMEOUT, context=context)
-        else:
-            server = smtplib.SMTP(settings.smtp_host, settings.smtp_port,
-                                  timeout=SMTP_TIMEOUT)
-        with server:
+    if settings.smtp_security == "ssl":
+        server = smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port,
+                                  timeout=SMTP_TIMEOUT, context=context)
+    else:
+        server = smtplib.SMTP(settings.smtp_host, settings.smtp_port,
+                              timeout=SMTP_TIMEOUT)
+    with server:
+        server.ehlo()
+        if settings.smtp_security == "starttls":
+            server.starttls(context=context)
             server.ehlo()
-            if settings.smtp_security == "starttls":
-                server.starttls(context=context)
-                server.ehlo()
-            if settings.smtp_username:
-                server.login(settings.smtp_username, settings.smtp_password)
-            server.send_message(message)
-        return True
-    except smtplib.SMTPAuthenticationError as exc:
+        if settings.smtp_username:
+            server.login(settings.smtp_username, settings.smtp_password)
+        server.send_message(message)
+        delivered["sent"] = True
+
+
+def _report(exc, to) -> bool:
+    """Причина отказа — в журнал, понятными словами и без адреса получателя.
+
+    Всегда возвращает False: вызывается только на отказе, а вызывающему
+    удобно закончить одной строкой `return _report(...)`.
+    """
+    if isinstance(exc, smtplib.SMTPAuthenticationError):
         # Самая частая ошибка настройки, поэтому — отдельно и словами. У Gmail
         # и Яндекса обычный пароль от почты сюда не подходит: нужен отдельный
         # «пароль приложения».
         print(f"ПОЧТА: сервер {settings.smtp_host} не принял логин или пароль "
               f"({exc.smtp_code}). Для Gmail и Яндекса нужен пароль приложения, "
               f"а не пароль от почты.", flush=True)
-        return False
-    except smtplib.SMTPRecipientsRefused:
+    elif isinstance(exc, smtplib.SMTPRecipientsRefused):
         # Адрес в журнал не пишем: журналы живут дольше, чем нужно.
         print("ПОЧТА: сервер отказался принять получателя", flush=True)
-        return False
-    except (smtplib.SMTPException, OSError) as exc:
+    else:
         # Сюда попадает и закрытый порт: у многих хостеров исходящая почта на
         # 25-м порту заблокирована, а отказ выглядит как таймаут соединения.
         # Сервер иногда повторяет адрес получателя в тексте отказа.
         reason = str(exc).replace(to, "<адрес>")
         print(f"ПОЧТА: не удалось отправить через {settings.smtp_host}:"
               f"{settings.smtp_port} ({type(exc).__name__}: {reason})", flush=True)
-        return False
+    return False
 
 
 def send_verification(to: str, token: str) -> bool:

@@ -76,10 +76,11 @@ def run():
     from fastapi.testclient import TestClient
 
     import app as webapp
-    from auth import mail, tokens
+    from auth import mail, sessions, tokens
     from config import OUTPUT_DIR
     from db import session_factory
     from models import Session as SessionRow, User
+    from settings import settings
     from sqlalchemy import select
 
     # Письма никуда не уходят: перехватываем и забираем токен из ссылки.
@@ -370,7 +371,11 @@ def run():
     # считалась бы явной, и проверка ничего бы не значила.
     saved_backend = os.environ.pop("PEAKCLIP_MAIL_BACKEND", None)
     try:
-        strict = Settings(database_url="postgresql+psycopg://x:y@localhost/z",
+        # _env_file=None — по той же причине: на машине разработчика в app/.env
+        # может стоять настоящая почта, и тогда способ отправки считался бы
+        # заданным из файла, а тест падал бы только у того, кто почту настроил.
+        strict = Settings(_env_file=None,
+                          database_url="postgresql+psycopg://x:y@localhost/z",
                           cors_origins=["*"])
         problems = strict.service_problems()
         check(any("CORS" in problem for problem in problems),

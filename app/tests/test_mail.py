@@ -40,10 +40,20 @@ class FakeSMTP:
     instances = []
     fail_login = False
     fail_connect = False
+    # Сколько ближайших соединений оборвать, прежде чем пустить: так
+    # проверяется повтор при нестабильной связи.
+    flaky_connects = 0
+    # Оборвать связь уже ПОСЛЕ того, как письмо принято, — на прощании.
+    drop_after_send = False
+    attempts = 0
 
     def __init__(self, host, port, timeout=None, context=None):
+        FakeSMTP.attempts += 1
         if FakeSMTP.fail_connect:
             raise OSError("Connection timed out")
+        if FakeSMTP.flaky_connects > 0:
+            FakeSMTP.flaky_connects -= 1
+            raise TimeoutError("timed out")
         self.host, self.port = host, port
         self.calls = []
         self.sent = []
@@ -54,6 +64,8 @@ class FakeSMTP:
 
     def __exit__(self, *exc):
         self.calls.append("quit")
+        if FakeSMTP.drop_after_send and self.sent:
+            raise smtplib.SMTPServerDisconnected("Connection unexpectedly closed")
         return False
 
     def ehlo(self):
@@ -78,6 +90,8 @@ class FakeSSL(FakeSMTP):
 
 smtplib.SMTP = FakeSMTP
 smtplib.SMTP_SSL = FakeSSL
+# Паузы между попытками в тесте не нужны: проверяется порядок, а не часы.
+mail.SMTP_PAUSES = (0, 0)
 
 TO = "someone@example.com"
 
@@ -90,6 +104,7 @@ def configure(**values):
 def send():
     """Отправить и вернуть (результат, что напечатано в журнал)."""
     FakeSMTP.instances.clear()
+    FakeSMTP.attempts = 0
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         ok = mail.send_verification(TO, "TOKEN123")
@@ -158,12 +173,40 @@ check(not ok, "неверный пароль выдан за успех")
 check("пароль приложения" in log,
       f"в журнале нет подсказки про пароль приложения: {log!r}")
 check(TO not in log, "адрес получателя попал в журнал")
+# Неверный пароль повтором не лечится: второй раз ответят то же самое, а
+# человек у кнопки ждал бы втрое дольше ради того же отказа.
+check(FakeSMTP.attempts == 1, f"неверный пароль повторялся: {FakeSMTP.attempts} попыток")
 
 FakeSMTP.fail_connect = True
 ok, log = send()
 FakeSMTP.fail_connect = False
 check(not ok, "недоступный сервер выдан за успех")
 check("smtp.gmail.com" in log and TO not in log, f"журнал при недоступном сервере: {log!r}")
+check(FakeSMTP.attempts == mail.SMTP_ATTEMPTS,
+      f"при недоступном сервере попыток {FakeSMTP.attempts}, ожидалось {mail.SMTP_ATTEMPTS}")
+
+
+# --- нестабильная связь: повтор спасает письмо ---------------------------------
+#
+# Ровно то, что нашлось на машине разработчика: до серверов Google из пяти
+# соединений проходили одно-три. Два обрыва подряд не должны превращаться в
+# «письмо не ушло», если третья попытка проходит.
+
+configure(smtp_password="app-pass")
+FakeSMTP.flaky_connects = 2
+ok, log = send()
+FakeSMTP.flaky_connects = 0
+check(ok, f"письмо не ушло после двух обрывов, хотя третья попытка прошла: {log!r}")
+check(FakeSMTP.attempts == 3, f"попыток {FakeSMTP.attempts}, ожидалось 3")
+
+# Связь оборвалась уже после того, как сервер принял письмо. Повтор здесь —
+# второе одинаковое письмо у человека, поэтому это успех, а не повод пробовать.
+FakeSMTP.drop_after_send = True
+ok, log = send()
+FakeSMTP.drop_after_send = False
+check(ok, "обрыв на прощании после принятого письма выдан за неудачу")
+check(FakeSMTP.attempts == 1,
+      f"письмо, уже принятое сервером, отправлялось повторно: {FakeSMTP.attempts} попыток")
 
 configure(smtp_host="")
 ok, log = send()
