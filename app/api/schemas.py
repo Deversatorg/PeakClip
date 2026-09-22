@@ -28,7 +28,7 @@ class JobRequest(BaseModel):
     # Все доступны по API и в CLI; в веб-форме их карточек нет намеренно, там
     # дверь одна — auto. Список обязан совпадать с vertical.REQUEST_MODES
     # (тест test_vertical это проверяет).
-    vertical: Literal["off", "blur", "crop", "static", "smart", "speakers", "asd", "layout", "auto"] = "off"
+    vertical: Literal["off", "blur", "crop", "static", "smart", "speakers", "asd", "layout", "auto", "manual"] = "off"
     resolution: Literal["1080p", "720p", "480p"] = "1080p"
     subtitle_style: Literal["tiktok_classic", "minimal_pop", "neon_drop"] = "tiktok_classic"
     audio_filter: Literal["raw", "clean", "clean+denoise"] = "clean"
@@ -110,6 +110,23 @@ class RestoreTitleRequest(BaseModel):
     # возвращать, сервер берёт из собственной точки возврата, а не из запроса.
     clip_url: str
     vertical_url: str | None = None
+
+
+class ManualCropRect(BaseModel):
+    x: float = Field(0.0, ge=0.0, le=1.0)
+    y: float = Field(0.0, ge=0.0, le=1.0)
+    width: float = Field(..., ge=0.05, le=1.0)
+    height: float = Field(..., ge=0.05, le=1.0)
+
+
+class RerenderFramingRequest(BaseModel):
+    clip_url: str
+    vertical_url: str | None = None
+    subtitle_url: str | None = None
+    version_id: str | None = None
+    mode: Literal["auto", "smart", "asd", "blur", "layout", "manual", "crop", "static", "speakers"]
+    manual_crop: ManualCropRect | None = None
+    color_grade: ColorGrade | None = None
 
 
 # Те же формы ссылок, что понимает extract_vod_id (watch, youtu.be, shorts, live).

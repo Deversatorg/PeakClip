@@ -5,6 +5,7 @@
 Роутер подключается вместе с аккаунтами (см. app.py).
 """
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import RedirectResponse
 
 from api.deps import current_user
 from jobs import history, links
@@ -38,6 +39,15 @@ def refresh_clip_url(clip_id: str, user=Depends(current_user)):
     if url is None:
         raise HTTPException(404, "Файл не найден")
     return {"url": url}
+
+
+@router.get("/clips/{clip_id}/download")
+def download_clip(clip_id: str, user=Depends(current_user)):
+    """Прямая ссылка на принудительное скачивание с заголовком Content-Disposition: attachment."""
+    url = links.clip_url(clip_id, user.id, disposition="attachment")
+    if url is None:
+        raise HTTPException(404, "Файл не найден")
+    return RedirectResponse(url, status_code=307)
 
 
 @router.get("/renders/{render_id}")

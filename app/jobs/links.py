@@ -32,10 +32,11 @@ def _clip_rows(db, ids, user_id):
     return {str(row.id): row for row in db.execute(query).scalars()}
 
 
-def _url(row):
+def _url(row, disposition="inline"):
     if row is None:
         return None
-    return blobs.signed_url(row.storage_key, download_name=os.path.basename(row.storage_key))
+    return blobs.signed_url(row.storage_key, download_name=os.path.basename(row.storage_key),
+                            disposition=disposition)
 
 
 def sign(records, plot_id=None, user_id=None):
@@ -66,18 +67,24 @@ def sign(records, plot_id=None, user_id=None):
         # страницу ради смены источника файлов незачем.
         for field, kind in (("url", "horizontal"), ("vertical_url", "vertical"),
                             ("subtitle_url", "subtitle"), ("thumb_url", "thumb")):
-            url = _url(rows.get(files.get(kind)))
+            row = rows.get(files.get(kind))
+            url = _url(row, disposition="inline")
             if url:
                 entry[field] = url
+            # Для прямого скачивания — ссылка с заголовком attachment
+            if kind in ("horizontal", "vertical"):
+                dl_url = _url(row, disposition="attachment")
+                if dl_url:
+                    entry[f"{field}_download"] = dl_url
         signed.append(entry)
     return signed, _url(rows.get(plot_id)) if plot_id else None
 
 
-def clip_url(clip_id, user_id):
+def clip_url(clip_id, user_id, disposition="inline"):
     """Свежая ссылка на один файл — когда прежняя протухла у открытой вкладки."""
     if not blobs.enabled():
         return None
     from db import session_factory
     with session_factory()() as db:
         row = _clip_rows(db, [clip_id], user_id).get(str(clip_id))
-        return _url(row)
+        return _url(row, disposition=disposition)

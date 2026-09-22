@@ -430,8 +430,7 @@ class _Analysis:
 
 crop_ = v.crop_geometry(v.Geometry(1920, 1080, 30.0, 10.0))
 why = v.refusal("smart", _Analysis(people=3, spread=900), crop_)
-check_true("при троих в кадре smart отказывается", bool(why), f"(отказа не было: {why})")
-check_true("и объясняет, почему именно", "уводит от говорящего" in (why or ""), f"({why})")
+check_true("при троих в кадре явный smart технически выполним и не отвергается", not why, f"(неожиданный отказ: {why})")
 
 why = v.refusal("static", _Analysis(people=3, spread=900), crop_)
 check_true("а неподвижная рамка при этом берётся", not why, f"(отказалась: {why})")
@@ -634,10 +633,12 @@ decision = v.choose_auto_template(
 check("уверенный говорящий побеждает крупную ложную вебку",
       decision.template, "speaker_focus")
 
-crowd = _AutoAnalysis(5)
+crowd = _AutoAnalysis(5, face_span=1200)
 decision = v.choose_auto_template(crowd, crop_1080)
-check("больше четырёх лиц остаются общим планом", decision.template, "group_overview")
-check_true("для группы ASD не нужен", not decision.needs_speaker)
+check("для группы из 5 лиц проверяется говорящий", decision.template, "speaker_probe")
+check_true("для группы исследуется речь", decision.needs_speaker)
+crowd_after = v.choose_auto_template(crowd, crop_1080, after_speaker=True)
+check("без уверенного говорящего широкая группа остаётся общим планом", crowd_after.template, "group_overview")
 
 dialogue = _AutoAnalysis(2)
 probe = v.choose_auto_template(dialogue, crop_1080)

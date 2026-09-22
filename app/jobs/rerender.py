@@ -34,10 +34,11 @@ from settings import settings
 class RerenderError(Exception):
     """Отказ с кодом ответа: API превращает его в HTTP, пакет — в строку итога."""
 
-    def __init__(self, status, message):
+    def __init__(self, status, message, error_type="error"):
         super().__init__(message)
         self.status = status
         self.message = message
+        self.error_type = error_type
 
 
 def _service():
@@ -91,6 +92,8 @@ def locate(item, user):
 
 
 def _find_clip(clip_url, user):
+    if not clip_url or str(clip_url).strip() in ("", "undefined", "null"):
+        raise RerenderError(400, "Не указан адрес клипа (clip_url)")
     rel_sub = relative_clip_path(clip_url)
     # Чужой клип перерисовывать нельзя: без этой проверки любой вошедший
     # человек, зная адрес, прожигал бы свой заголовок в чужое видео.

@@ -83,6 +83,14 @@ def _run(job, clips):
             "burnSubs": bool(params.get("burn_subs")),
             "thumb": clip.get("thumb_url"),
             "url": clip.get("url"),
+            "verticalUrl": clip.get("vertical_url"),
+            "mainUrl": (clip.get("vertical_url")
+                        if (clip.get("vertical_mode") or params.get("vertical", "off")) != "off"
+                        and clip.get("vertical_url") else clip.get("url")),
+            "downloadUrl": (clip.get("vertical_url_download")
+                            if (clip.get("vertical_mode") or params.get("vertical", "off")) != "off"
+                            and clip.get("vertical_url_download")
+                            else (clip.get("url_download") or clip.get("vertical_url") or clip.get("url"))),
             "clipIds": clip.get("files") or {},
         } for clip in clips],
     }

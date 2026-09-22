@@ -77,8 +77,9 @@ MIN_CONFIDENCE = 0.5
 # Вывод на будущее: перебирать настройки на упрощённой модели пути нельзя,
 # только через framing_from_speakers целиком. Это дороже (полная приёмка ~12
 # минут на конфигурацию), но иначе замер меряет фантазию.
-HOLD_SAMPLES = 2
-DWELL_SAMPLES = 5
+HOLD_SAMPLES = 1
+DWELL_SAMPLES = 2
+MIN_SPEECH_SCORE = 0.25
 
 # Защита от зависшего/аномально медленного CPU inference. Обычный 45-секундный
 # клип получает 135 секунд; короткий — не меньше 90, длинный — не больше 180.
@@ -370,8 +371,8 @@ def speaking_scores(clip_path, tracks, geom, sample_width, start=0.0, duration=N
         if speech_intervals is not None:
             speech_mask[:] = False
             for lo, hi in speech_intervals:
-                a = max(0, int(float(lo) * FPS))
-                b = min(length, int(np.ceil(float(hi) * FPS)))
+                a = max(0, int((float(lo) - 0.3) * FPS))
+                b = min(length, int(np.ceil((float(hi) + 0.3) * FPS)))
                 speech_mask[a:b] = True
         for t in range(len(tracks)):
             crops = all_crops[t].astype(np.float32)
@@ -397,7 +398,7 @@ def speaking_scores(clip_path, tracks, geom, sample_width, start=0.0, duration=N
                         ["score"], {"audio": audio, "visual": crops[lo:hi][None]})[0]
                 acc += piece
             seen = boxes[t, :length, 3] > 0
-            out[t] = np.where(seen & speech_mask, acc / len(DURATIONS), 0.0)
+            out[t] = np.where(seen, acc / len(DURATIONS), 0.0)
         return out
     except Exception as e:
         print(f"  Распознавание говорящего не сработало ({type(e).__name__}: {e}); "

@@ -382,6 +382,72 @@ def render_blur(clip_path, out_path, crop):
     return out_path
 
 
+def build_manual_filter(crop, manual_crop=None, out_label="v"):
+    """Filter graph for user-selected manual crop window.
+
+    manual_crop can be:
+      - dict with keys 'x', 'y', 'width' (or 'w'), 'height' (or 'h')
+      - tuple/list (x, y, w, h)
+    Values may be normalized [0.0..1.0] or pixel coordinates.
+    If the crop aspect ratio matches target 9:16 (within 2%), crops and scales
+    directly via lanczos. Otherwise, scales the crop to fit inside 9:16 canvas
+    and fills the remainder with blurred background.
+    """
+    src_w = crop.crop_w + crop.x_max
+    src_h = crop.crop_h
+
+    if manual_crop is None:
+        px_w = crop.crop_w
+        px_h = crop.crop_h
+        px_x = centre_x(crop)
+        px_y = 0
+    else:
+        if isinstance(manual_crop, dict):
+            mx = manual_crop.get("x", 0.0)
+            my = manual_crop.get("y", 0.0)
+            mw = manual_crop.get("width", manual_crop.get("w", 1.0))
+            mh = manual_crop.get("height", manual_crop.get("h", 1.0))
+        elif isinstance(manual_crop, (list, tuple)) and len(manual_crop) >= 4:
+            mx, my, mw, mh = manual_crop[:4]
+        else:
+            mx, my, mw, mh = 0.0, 0.0, 1.0, 1.0
+
+        mx, my, mw, mh = float(mx), float(my), float(mw), float(mh)
+
+        if mw <= 1.0 and mh <= 1.0:
+            px_w = int(round(mw * src_w))
+            px_h = int(round(mh * src_h))
+            px_x = int(round(mx * src_w))
+            px_y = int(round(my * src_h))
+        else:
+            px_w = int(round(mw))
+            px_h = int(round(mh))
+            px_x = int(round(mx))
+            px_y = int(round(my))
+
+        px_w = max(2, min(_even(px_w), src_w))
+        px_h = max(2, min(_even(px_h), src_h))
+        px_x = max(0, min(_even(px_x), src_w - px_w))
+        px_y = max(0, min(_even(px_y), src_h - px_h))
+
+    target_ratio = crop.target_w / float(crop.target_h)
+    actual_ratio = px_w / float(px_h) if px_h else target_ratio
+
+    if abs(actual_ratio - target_ratio) <= 0.02:
+        return (f"[0:v]crop={px_w}:{px_h}:{px_x}:{px_y},"
+                f"scale={crop.target_w}:{crop.target_h}:flags=lanczos,"
+                f"format=yuv420p[{out_label}]")
+    else:
+        return (
+            "[0:v]split=2[mbg][mfg];"
+            f"[mbg]crop={crop.crop_w}:{crop.crop_h},"
+            f"scale={crop.target_w}:{crop.target_h},gblur=sigma={BLUR_SIGMA}[mbgb];"
+            f"[mfg]crop={px_w}:{px_h}:{px_x}:{px_y},"
+            f"scale={crop.target_w}:{crop.target_h}:force_original_aspect_ratio=decrease[mfgfit];"
+            f"[mbgb][mfgfit]overlay=(W-w)/2:(H-h)/2,format=yuv420p[{out_label}]"
+        )
+
+
 # --- Rung 1a: static crop -----------------------------------------------------
 
 def centre_x(crop):
@@ -449,7 +515,7 @@ def render_mode(clip_path, out_path, crop, mode, x=None, geom=None):
         if not points:
             raise RuntimeError(f"{mode}: траектории нет "
                                f"(треков {len(analysis.tracks)})")
-        return render_dynamic_crop(clip_path, out_path, crop, points, shots=shots)
+        return render_dynamic_crop(clip_path, out_path, crop, points, shots=shots, mode=mode)
     if mode == "layout":
         geom = geom or probe_geometry(clip_path)
         analysis = _Framing(clip_path, 0.0, geom.duration, crop, geom, modes=(mode,))
@@ -530,7 +596,32 @@ def render_layout(clip_path, out_path, layout_geom, x=0):
     return out_path
 
 
-def render_dynamic_crop(clip_path, out_path, crop, path_points, shots=None):
+def _scale_path_for_target(path, crop):
+    """Масштабирует траекторию и геометрию кадрирования под target_h (например, 1920).
+
+    Используется для динамического сопровождения говорящего (asd, speakers):
+    исходный кадр масштабируется до target_h (например, 3414x1920) ДО crop,
+    а crop режет 1080x1920 с точностью до 1 пикселя без повторного апскейла.
+    """
+    if not path or crop.crop_h >= crop.target_h:
+        return path, crop
+    scale = float(crop.target_h) / float(crop.crop_h)
+    src_w = crop.crop_w + crop.x_max
+    scaled_w = _even(src_w * scale)
+    scaled_x_max = max(0, scaled_w - crop.target_w)
+    scaled_path = [
+        (idx, max(0.0, min(float(x) * scale, float(scaled_x_max))))
+        for idx, x in path
+    ]
+    scaled_crop = crop._replace(
+        crop_w=crop.target_w,
+        crop_h=crop.target_h,
+        x_max=scaled_x_max,
+    )
+    return scaled_path, scaled_crop
+
+
+def render_dynamic_crop(clip_path, out_path, crop, path_points, shots=None, mode="smart"):
     """Ступень 2a отдельным проходом: рамка едет по готовой траектории.
 
     `shots` — отрезки, внутри которых движение сглаживается; на их границах
@@ -542,10 +633,16 @@ def render_dynamic_crop(clip_path, out_path, crop, path_points, shots=None):
     """
     work_dir = os.path.dirname(os.path.abspath(out_path))
     name = f"_sendcmd_{os.getpid()}.txt"
+    if mode in ("speakers", "asd"):
+        path_to_use, crop_to_use = _scale_path_for_target(path_points, crop)
+        even_pixel = False
+    else:
+        path_to_use, crop_to_use = path_points, crop
+        even_pixel = None
     with open(os.path.join(work_dir, name), "w", encoding="utf-8") as f:
-        f.write(build_sendcmd(path_points, crop, shots=shots))
+        f.write(build_sendcmd(path_to_use, crop_to_use, shots=shots, even_pixel=even_pixel))
     try:
-        graph = build_vertical_graph(crop, "smart", x=path_points[0][1],
+        graph = build_vertical_graph(crop, mode, x=path_to_use[0][1],
                                      commands_file=name)
         cmd = [FFMPEG, "-y", "-v", "error", "-i", os.path.abspath(clip_path),
                "-filter_complex", graph, "-map", "[v]", "-map", "0:a?",
@@ -557,7 +654,8 @@ def render_dynamic_crop(clip_path, out_path, crop, path_points, shots=None):
 
 
 def build_vertical_graph(crop, mode, x=None, sub_filter=None, commands_file=None,
-                         layout_geom=None, conference_geom=None, dual_geom=None):
+                         layout_geom=None, conference_geom=None, dual_geom=None,
+                         manual_crop=None):
     """filter_complex text for one rung, ending in a `[v]` pad.
 
     Shares the exact crop/blur math with render_mode's own stand-alone
@@ -586,8 +684,20 @@ def build_vertical_graph(crop, mode, x=None, sub_filter=None, commands_file=None
         # Абсолютный путь здесь ломает разбор фильтра: двоеточие после буквы
         # диска ffmpeg принимает за разделитель опций. Тот же класс бага уже
         # был у subtitles= в прожиге субтитров.
-        graph = (f"[0:v]sendcmd=f={commands_file},"
-                 f"{build_crop_filter(crop, centre_x(crop) if x is None else x)}[{label}]")
+        if mode in ("speakers", "asd") and crop.crop_h < crop.target_h:
+            if x is None:
+                scale = float(crop.target_h) / float(crop.crop_h)
+                scaled_w = _even((crop.crop_w + crop.x_max) * scale)
+                sx = max(0, int(round((scaled_w - crop.target_w) / 2.0)))
+            else:
+                sx = int(round(x))
+            graph = (f"[0:v]scale=-2:{crop.target_h}:flags=lanczos,"
+                     f"sendcmd=f={commands_file},"
+                     f"crop={crop.target_w}:{crop.target_h}:{sx}:0,"
+                     f"format=yuv420p[{label}]")
+        else:
+            graph = (f"[0:v]sendcmd=f={commands_file},"
+                     f"{build_crop_filter(crop, centre_x(crop) if x is None else x)}[{label}]")
     elif mode == "layout":
         if layout_geom is None:
             default_wb = webcam.Webcam(box=(0, 0, _even(crop.crop_w / 2), _even(crop.crop_w / 2 * 9 / 16)),
@@ -604,6 +714,8 @@ def build_vertical_graph(crop, mode, x=None, sub_filter=None, commands_file=None
         if dual_geom is None:
             raise ValueError("dual mode needs geometry")
         graph = build_dual_filter(dual_geom, out_label=label)
+    elif mode == "manual":
+        graph = build_manual_filter(crop, manual_crop=manual_crop, out_label=label)
     else:
         raise ValueError(f"Unknown vertical mode: {mode!r}")
     if sub_filter:
@@ -652,7 +764,8 @@ SPEAKERS_MIN_SPAN = 0.5
 
 
 FOCUS_RADIUS_SECONDS = 3.0
-MAX_AUTO_SPEAKERS = 4
+MAX_AUTO_SPEAKERS = 6
+AUTO_SCENE_MIN_FACE_SHARE = 0.12
 ANALYSIS_VERSION = "smart-vertical-v2"
 MAX_UNCONDITIONAL_WEBCAM_AREA = 0.24
 
@@ -757,12 +870,15 @@ class BasicSceneAnalysis:
         self.faces = framing.detect_faces(sampled) if self.faces_used else None
         self.face_frames = sum(1 for boxes in (self.faces or []) if boxes)
         self.frames = framing.to_gray(sampled)
-        self.tracks = framing.track_faces(self.faces) if self.faces else []
+        self.tracks = (framing.track_faces(self.faces, min_share=AUTO_SCENE_MIN_FACE_SHARE)
+                       if self.faces else [])
         self.logical_tracks = self._logical_focus_tracks()
         self.timing_breakdown["faces"] = round(time.monotonic() - mark, 3)
 
         mark = time.monotonic()
         importance = framing.importance_map(self.frames, faces=self.faces)
+        self.importance = importance
+        self.raw_motion = framing.motion_map(self.frames)
         self.shots = framing.detect_shots(self.frames)
         self.static_x, self.static_confidence = framing.best_static_x(
             importance, crop.crop_w, geom.src_w)
@@ -807,15 +923,16 @@ class BasicSceneAnalysis:
         for track in self.tracks:
             focus_seen = len(_seen_boxes(track, indices)) / max(1, len(indices))
             full_seen = len(_seen_boxes(track)) / max(1, len(self.frames))
-            if focus_seen >= 0.22 and full_seen >= 0.15:
+            if (focus_seen >= 0.20 and full_seen >= 0.12) or full_seen >= 0.25:
                 ranked.append((focus_seen, full_seen, track))
-        ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        ranked.sort(key=lambda item: (max(item[0], item[1] * 0.8), item[1]), reverse=True)
         unique = []
         for _focus, _full, track in ranked:
             if any(_duplicate_tracks(track, kept) for kept in unique):
                 continue
             unique.append(track)
-        return unique
+        unique.sort(key=lambda t: t.centre)
+        return [t._replace(index=idx) for idx, t in enumerate(unique)]
 
     def track_centre(self, track, *, focus=True):
         if track is None:
@@ -866,18 +983,57 @@ class BasicSceneAnalysis:
             envelope = framing.audio_envelope(
                 self.source_path, start=self.clip_start,
                 duration=self.clip_end - self.clip_start)
-            mask = framing.sound_mask(envelope, length=len(self.frames))
+            audio_mask = framing.sound_mask(envelope, length=len(self.frames))
+
+            # Фильтрация одиночных импульсных кликов/шумов (< 250 мс: клавиатура, клики мыши, бипы).
+            # Когда ASR (Whisper) уже подтвердил речь, одиночные сэмплы внутри
+            # речевых интервалов НЕ подавляются — иначе короткие реплики
+            # ("Да", "Но", "Что") теряются и смена говорящего запаздывает.
+            clean_audio_mask = audio_mask.copy()
+            if len(clean_audio_mask) >= 3:
+                if speech_intervals is not None:
+                    # Построим маску речевых зон с запасом 0.3 с для защиты онсетов
+                    _speech_guard = np.zeros(len(clean_audio_mask), dtype=bool)
+                    for lo, hi in speech_intervals:
+                        a = max(0, int((lo - 0.3) * framing.SAMPLE_FPS))
+                        b = min(len(_speech_guard), int(np.ceil((hi + 0.3) * framing.SAMPLE_FPS)))
+                        _speech_guard[a:b] = True
+                    for i in range(1, len(clean_audio_mask) - 1):
+                        if (clean_audio_mask[i] and not clean_audio_mask[i - 1]
+                                and not clean_audio_mask[i + 1] and not _speech_guard[i]):
+                            clean_audio_mask[i] = False
+                else:
+                    for i in range(1, len(clean_audio_mask) - 1):
+                        if clean_audio_mask[i] and not clean_audio_mask[i - 1] and not clean_audio_mask[i + 1]:
+                            clean_audio_mask[i] = False
+
+            # Речевая маска с запасом 0.8 с: гарантирует сохранение всех слов и реакций,
+            # но надёжно отсекает участки печати на клавиатуре и звонки телефона вне речи
             if speech_intervals is not None:
                 speech_mask = np.zeros(len(self.frames), dtype=bool)
                 for lo, hi in speech_intervals:
-                    a = max(0, int(lo * framing.SAMPLE_FPS))
-                    b = min(len(speech_mask), int(np.ceil(hi * framing.SAMPLE_FPS)))
+                    a = max(0, int((lo - 0.8) * framing.SAMPLE_FPS))
+                    b = min(len(speech_mask), int(np.ceil((hi + 0.8) * framing.SAMPLE_FPS)))
                     speech_mask[a:b] = True
-                mask = mask & speech_mask
-            self.sound_mask = mask
-            self.sound_share = float(mask.mean()) if len(mask) else 0.0
+                # ASD: Whisper УЖЕ подтвердил, что это речь, а не клавиатура.
+                # Гейтить ещё и по RMS-энергии вредно: если один собеседник
+                # говорит тише, его energy < threshold, leader = None, и камера
+                # весь клип стоит на громком. SyncNet сам сопоставляет аудио
+                # и визуал — дополнительный энергетический гейт поверх Whisper
+                # + ASD не нужен.
+                asd_mask = speech_mask
+                # Mouth activity — чисто визуальный сигнал (разница пикселей
+                # в области рта), поэтому ему энергетический гейт нужен:
+                # иначе жевание/кивки в тишине вызовут ложные переключения.
+                mouth_mask = clean_audio_mask & speech_mask
+            else:
+                asd_mask = clean_audio_mask
+                mouth_mask = clean_audio_mask
+
+            self.sound_mask = asd_mask
+            self.sound_share = float(asd_mask.mean()) if len(asd_mask) else 0.0
             clarity = framing.speaker_clarity(activity)
-            timeline = framing.speaker_timeline(activity, sound=mask)
+            timeline = framing.speaker_timeline(activity, sound=mouth_mask)
             mouth_path = framing.framing_from_speakers(
                 timeline, tracks, self.crop.crop_w, self.geom.src_w,
                 self.frames.shape[-1])
@@ -893,8 +1049,9 @@ class BasicSceneAnalysis:
                     asd_conf = asd.confidence(raw)
                     sampled = asd.to_samples(raw, len(self.frames))
                     asd_timeline = framing.speaker_timeline(
-                        sampled, sound=mask, hold=asd.HOLD_SAMPLES,
-                        dwell=asd.DWELL_SAMPLES)
+                        sampled, sound=asd_mask, hold=asd.HOLD_SAMPLES,
+                        dwell=asd.DWELL_SAMPLES,
+                        activity_min=getattr(asd, "MIN_SPEECH_SCORE", 0.35))
                     asd_path = framing.framing_from_speakers(
                         asd_timeline, tracks, self.crop.crop_w,
                         self.geom.src_w, self.frames.shape[-1])
@@ -920,14 +1077,14 @@ class _Framing(BasicSceneAnalysis):
     """Backward-compatible explicit-rung analysis with lazy speaker work."""
 
     def __init__(self, source_path, clip_start, clip_end, crop, geom,
-                 modes=ANALYSED_MODES):
+                 modes=ANALYSED_MODES, speech_intervals=None):
         super().__init__(source_path, clip_start, clip_end, crop, geom,
                          detect_webcam="layout" in modes)
         if "speakers" in modes or "asd" in modes:
             # Explicit legacy rungs keep their historical whole-clip scope;
             # focus-window participant filtering belongs only to auto routing.
             self.logical_tracks = list(self.tracks)
-            self.ensure_speaker(include_asd="asd" in modes)
+            self.ensure_speaker(include_asd="asd" in modes, speech_intervals=speech_intervals)
 
 
 @dataclass(frozen=True)
@@ -940,6 +1097,129 @@ class AutoDecision:
     layout_geom: object = None
     conference_geom: object = None
     dual_geom: object = None
+
+
+def _outside_motion_ratio(raw_motion, path_or_x, crop, geom, shots=None):
+    """Доля чистого межкадрового движения, оказавшаяся за пределами окна кадрирования.
+
+    Диагностическая метрика. Не интерполирует через смену говорящего или склейки:
+    интервалы скачков исключаются из числителя и знаменателя.
+    """
+    if raw_motion is None or len(raw_motion) == 0:
+        return 0.0
+    total_m = float(np.sum(raw_motion))
+    if total_m <= 0:
+        return 0.0
+    sample_w = raw_motion.shape[-1]
+    scale_x = geom.src_w / float(sample_w) if sample_w else 1.0
+    crop_sample_w = max(1, int(round(crop.crop_w / scale_x)))
+
+    num_intervals = len(raw_motion)
+
+    if isinstance(path_or_x, (list, tuple)) and len(path_or_x) > 0:
+        path_dict = {int(idx): float(x) for idx, x in path_or_x}
+        shot_boundaries = set()
+        if shots:
+            for s_start, s_end in shots:
+                shot_boundaries.add(s_start)
+
+        cap_m = 0.0
+        valid_total_m = 0.0
+
+        for t in range(num_intervals):
+            x_curr = path_dict.get(t)
+            x_next = path_dict.get(t + 1)
+            interval_m = float(raw_motion[t].sum())
+
+            if x_curr is None or x_next is None:
+                continue
+
+            # Проверка склейки / смены говорящего:
+            # граница шота или резкий скачок рамки
+            is_cut = ((t + 1) in shot_boundaries) or (abs(x_next - x_curr) > crop.crop_w * 0.35)
+            if is_cut:
+                # Камера мгновенно переключается: исключаем интервал из расчёта
+                continue
+
+            valid_total_m += interval_m
+            mid_x = (x_curr + x_next) / 2.0
+            sm_x = min(sample_w - crop_sample_w, max(0, int(round(mid_x / scale_x))))
+            cap_m += float(raw_motion[t, sm_x:sm_x + crop_sample_w].sum())
+
+        if valid_total_m <= 1e-5:
+            return 0.0
+        captured_ratio = cap_m / valid_total_m
+    else:
+        static_x = path_or_x if path_or_x is not None else (geom.src_w - crop.crop_w) / 2.0
+        sm_x = min(sample_w - crop_sample_w, max(0, int(round(static_x / scale_x))))
+        cap_m = float(raw_motion[:, sm_x:sm_x + crop_sample_w].sum())
+        captured_ratio = cap_m / max(1e-5, total_m)
+
+    return max(0.0, min(1.0, 1.0 - captured_ratio))
+
+
+def evaluate_crop_fitness(analysis, crop) -> tuple[bool, str, float, str]:
+    """Оценка пригодности одиночного окна 9:16 для удержания главного человека и действия.
+
+    Возвращает (fit: bool, mode: str, coverage: float, reason_detail: str).
+    - fit: пригоден ли одиночный кроп для сцены
+    - mode: 'smart' (динамический) или 'static' (неподвижный)
+    - coverage: доля важности/движения, захватываемая окном
+    - reason_detail: диагностическое описание для отчёта
+    """
+    if analysis is None or not analysis.ok:
+        return False, "static", 0.0, "кадры анализа не прочитались"
+
+    imp = getattr(analysis, "importance", None)
+    col_prof = framing.column_profile(imp) if imp is not None else np.zeros(0)
+    total_imp = float(col_prof.sum())
+    sample_w = len(col_prof)
+    scale_x = analysis.geom.src_w / float(sample_w) if sample_w else 1.0
+    crop_sample_w = max(1, int(round(crop.crop_w / scale_x)))
+
+    is_dynamic = analysis.spread >= DYNAMIC_MIN_SPREAD
+    mode = "smart" if is_dynamic else "static"
+
+    if total_imp <= 0:
+        coverage = 1.0
+    elif is_dynamic and len(analysis.path) > 0 and imp is not None:
+        cap_imp = 0.0
+        for idx, src_x in analysis.path:
+            if idx < len(imp):
+                sm_x = min(sample_w - crop_sample_w, max(0, int(round(src_x / scale_x))))
+                cap_imp += float(imp[idx, sm_x:sm_x + crop_sample_w].sum())
+        coverage = cap_imp / total_imp
+    else:
+        sm_x = min(sample_w - crop_sample_w, max(0, int(round(analysis.static_x / scale_x))))
+        coverage = float(col_prof[sm_x:sm_x + crop_sample_w].sum()) / total_imp
+
+    participants = len(analysis.logical_tracks)
+    faces_fit = analysis.face_span <= crop.crop_w * 0.90
+    action_captured = total_imp > 0 and coverage >= 0.35
+
+    # Оцениваем движение вне лиц отдельно для диагностики
+    raw_m = getattr(analysis, "raw_motion", None)
+    if raw_m is None and getattr(analysis, "frames", None) is not None:
+        raw_m = framing.motion_map(analysis.frames)
+
+    target_path = analysis.path if is_dynamic else analysis.static_x
+    target_shots = analysis.shots if is_dynamic else None
+    outside_motion = _outside_motion_ratio(raw_m, target_path, crop, analysis.geom, shots=target_shots)
+
+    if action_captured and faces_fit:
+        fit = True
+        detail = f"участники ({participants}) и действие удерживаются в 9:16 (покрытие {coverage:.0%}, вне кропа {outside_motion:.0%})"
+    elif action_captured and participants <= 1:
+        fit = True
+        detail = f"главный участник и действие удерживаются в 9:16 (покрытие {coverage:.0%}, вне кропа {outside_motion:.0%})"
+    elif action_captured:
+        fit = True
+        detail = f"главное действие и участник удерживаются в 9:16 (покрытие {coverage:.0%}, вне кропа {outside_motion:.0%})"
+    else:
+        fit = False
+        detail = f"действие рассредоточено (покрытие {coverage:.0%}, разброс лиц {analysis.face_span:.0f}px, вне кропа {outside_motion:.0%})"
+
+    return fit, mode, coverage, detail
 
 
 def choose_auto_template(analysis, crop, *, after_speaker=False):
@@ -966,21 +1246,16 @@ def choose_auto_template(analysis, crop, *, after_speaker=False):
             "устойчивая вебка стримера и содержимое экрана; контекст важнее крупного кропа",
             layout_geom=analysis.layout_geom)
 
-    if participants > MAX_AUTO_SPEAKERS:
-        return AutoDecision(
-            "group_overview", "blur", 0.86,
-            f"в сцене {participants} значимых лиц; общий план без ASD")
-
-    if 2 <= participants <= MAX_AUTO_SPEAKERS and not after_speaker:
+    if participants >= 2 and not after_speaker:
         prefix = ("найдена слишком крупная панель камеры для обычной вебки; "
                   if large_conversation_pane else "")
         return AutoDecision(
             "speaker_probe", None, 0.0,
-            f"{prefix}в сцене {participants} участника; "
+            f"{prefix}в сцене {participants} участников; "
             "нужна проверка активного говорящего",
             needs_speaker=True)
 
-    if 2 <= participants <= MAX_AUTO_SPEAKERS:
+    if participants >= 2:
         confident_asd = bool(analysis.asd_path and
                              analysis.asd_confidence >= asd.MIN_CONFIDENCE)
         if analysis.conference_grid:
@@ -1010,28 +1285,44 @@ def choose_auto_template(analysis, crop, *, after_speaker=False):
                 f"{prefix}говорящий уверенно определён моделью "
                 f"({analysis.asd_confidence:.0%})")
 
+        # Если говорящий не определён уверенно — оцениваем пригодность одиночного крупного кадра
+        fit, crop_mode, coverage, detail = evaluate_crop_fitness(analysis, crop)
+        if fit:
+            conf = min(0.85, max(0.60, coverage))
+            return AutoDecision(
+                "face_smart_crop", crop_mode, conf,
+                f"говорящий не выделен, но кадр 9:16 сохраняет композицию: {detail}")
+
+        # Разделение на две панели (dual) — только как редкое исключение
         if participants == 2 and analysis.face_span >= crop.crop_w * 0.85:
             dg = dual_geometry(crop, analysis.geom, analysis.focus_centres)
             if dg:
                 return AutoDecision(
                     "dual_people", "dual", 0.62,
-                    "два устойчивых собеседника далеко друг от друга, а сигнал говорящего слабый",
+                    "два устойчивых собеседника далеко друг от друга, одиночный кроп не захватывает обоих; "
+                    "разделение на две панели",
                     dual_geom=dg)
+
         return AutoDecision(
             "group_overview", "blur", 0.66,
-            "несколько участников, но говорящий не определён уверенно; сохранён общий план")
+            f"несколько участников ({participants}), сигнал говорящего слаб, "
+            f"а кроп теряет действие ({detail}); сохранён общий план")
 
     if participants == 1:
-        render_mode = "smart" if analysis.spread >= DYNAMIC_MIN_SPREAD else "static"
+        fit, crop_mode, coverage, detail = evaluate_crop_fitness(analysis, crop)
+        if fit:
+            conf = min(0.85, max(0.65, coverage))
+            return AutoDecision(
+                "face_smart_crop", crop_mode, conf,
+                f"один участник; {detail}; кадрирование по лицам и движению (для неподвижных объектов взаимодействия доступна ручная рамка)")
         return AutoDecision(
-            "face_smart_crop", render_mode, 0.74,
-            "одно значимое лицо; кадрирование удерживает человека и действие")
+            "group_overview", "blur", 0.65,
+            f"один участник, но {detail}; сохранён общий план")
 
-    render_mode = ("smart" if analysis.path and
-                   analysis.spread >= DYNAMIC_MIN_SPREAD else "static")
+    fit, crop_mode, coverage, detail = evaluate_crop_fitness(analysis, crop)
     return AutoDecision(
-        "smart_crop", render_mode, 0.52,
-        "структура сцены не распознана; кадр выбран по движению и заметности")
+        "smart_crop", crop_mode, min(0.75, max(0.50, coverage)),
+        f"структура сцены не распознана; {detail}")
 
 
 _BASIC_CACHE = OrderedDict()
@@ -1160,18 +1451,11 @@ def refusal(candidate, analysis, crop):
         return None
 
     if candidate == "static":
-        if analysis.static_confidence < framing.STATIC_MIN_CONFIDENCE:
-            return (f"static: карта важности плоская "
-                    f"({analysis.static_confidence:.2f} < "
-                    f"{framing.STATIC_MIN_CONFIDENCE})")
         return None
 
-    if len(analysis.tracks) >= DIALOGUE_PEOPLE:
-        return (f"smart: в кадре людей {len(analysis.tracks)} — "
-                f"панорама между ними уводит от говорящего")
-    if analysis.spread < DYNAMIC_MIN_SPREAD:
-        return (f"smart: рамке некуда ехать "
-                f"(размах {analysis.spread:.0f}px < {DYNAMIC_MIN_SPREAD})")
+    if candidate == "smart":
+        return None
+
     return None
 
 
@@ -1189,18 +1473,22 @@ def _prepare_candidate(candidate, analysis, crop, cwd):
     if candidate == "layout":
         return analysis.layout_x, None, None, analysis.layout_geom
     if candidate == "asd":
-        x, f, w = _write_commands(analysis.asd_path, crop, cwd,
-                                  shots=analysis.asd_shots)
+        path_to_use, crop_to_use = _scale_path_for_target(analysis.asd_path, crop)
+        x, f, w = _write_commands(path_to_use, crop_to_use, cwd,
+                                  shots=analysis.asd_shots, even_pixel=False)
         return x, f, w, None
     if candidate == "speakers":
         # Границы реплик передаются явно: без них рендер сгладил бы и склейку,
         # превратив её в панораму через весь кадр.
-        x, f, w = _write_commands(analysis.speaker_path, crop, cwd,
-                                  shots=analysis.speaker_shots)
+        path_to_use, crop_to_use = _scale_path_for_target(analysis.speaker_path, crop)
+        x, f, w = _write_commands(path_to_use, crop_to_use, cwd,
+                                  shots=analysis.speaker_shots, even_pixel=False)
         return x, f, w, None
     if candidate == "static":
         return analysis.static_x, None, None, None
-    x, f, w = _write_commands(analysis.path, crop, cwd, shots=analysis.shots)
+    path_to_use = analysis.path if getattr(analysis, "path", None) else [(0, getattr(analysis, "static_x", crop.x_max / 2.0))]
+    shots_to_use = getattr(analysis, "shots", None) if getattr(analysis, "path", None) else None
+    x, f, w = _write_commands(path_to_use, crop, cwd, shots=shots_to_use)
     return x, f, w, None
 
 
@@ -1221,8 +1509,16 @@ def _prepare_auto_decision(decision, analysis, crop, cwd):
     if mode == "dual":
         return None, None, None, None, None, decision.dual_geom
     if mode == "asd":
+        path_to_use, crop_to_use = _scale_path_for_target(analysis.asd_path, crop)
         x, commands, why = _write_commands(
-            analysis.asd_path, crop, cwd, shots=analysis.asd_shots)
+            path_to_use, crop_to_use, cwd, shots=analysis.asd_shots,
+            even_pixel=False)
+        return x, commands, why, None, None, None
+    if mode == "speakers":
+        path_to_use, crop_to_use = _scale_path_for_target(analysis.speaker_path, crop)
+        x, commands, why = _write_commands(
+            path_to_use, crop_to_use, cwd, shots=analysis.speaker_shots,
+            even_pixel=False)
         return x, commands, why, None, None, None
     if mode == "smart":
         x, commands, why = _write_commands(
@@ -1234,13 +1530,15 @@ def _prepare_auto_decision(decision, analysis, crop, cwd):
     return None, None, None, None, None, None
 
 
-def _write_commands(path_points, crop, cwd, shots=None, target="crop"):
+def _write_commands(path_points, crop, cwd, shots=None, target="crop",
+                    even_pixel=None):
     """Файл команд для sendcmd рядом с клипом: (x, имя файла, отказ).
 
     Имя подаётся ffmpeg голым, а сам он запускается с cwd=каталог — абсолютный
     путь ломает разбор фильтра на двоеточии после буквы диска.
     """
-    commands = build_sendcmd(path_points, crop, shots=shots, target=target)
+    commands = build_sendcmd(path_points, crop, shots=shots, target=target,
+                             even_pixel=even_pixel)
     if not commands:
         return None, None, "траектория пустая"
     name = f"_sendcmd_{os.getpid()}.txt"
@@ -1283,7 +1581,7 @@ def _write_commands(path_points, crop, cwd, shots=None, target="crop"):
 
 
 def build_sendcmd(path_points, crop, fps=framing.SAMPLE_FPS, shots=None,
-                  target="crop"):
+                  target="crop", even_pixel=None):
     """Текст файла команд для sendcmd: `<секунда> target x <значение или выражение>;`.
 
     Время отсчитывается от начала обрезанного клипа, а не буфера, — ключ -ss
@@ -1303,7 +1601,15 @@ def build_sendcmd(path_points, crop, fps=framing.SAMPLE_FPS, shots=None,
     выражения crop сам приводит к сетке цветности и зажимает в кадр, а
     монотонный сплайн между двумя допустимыми точками из них не выходит.
     """
-    points = [(int(index), clamp_x(x, crop)) for index, x in path_points]
+    if even_pixel is None:
+        even_pixel = (crop.crop_h != crop.target_h)
+
+    if even_pixel:
+        points = [(int(index), clamp_x(x, crop)) for index, x in path_points]
+    else:
+        points = [(int(index), max(0.0, min(float(x), float(crop.x_max))))
+                  for index, x in path_points]
+
     if not points:
         return ""
     if not shots:
@@ -1331,10 +1637,12 @@ def build_sendcmd(path_points, crop, fps=framing.SAMPLE_FPS, shots=None,
             coefficients = _hermite_coefficients(
                 xs[k], xs[k + 1], slopes[k] * span, slopes[k + 1] * span)
             if all(abs(c) < 1e-6 for c in coefficients[1:]):
-                emit(time_text, str(int(xs[k])))
+                val = _even(xs[k]) if even_pixel else int(round(xs[k]))
+                emit(time_text, str(val))
             else:
                 emit(time_text, _hermite_expression(time_text, span, coefficients))
-        emit(f"{times[-1]:.3f}", str(int(xs[-1])))
+        last_val = _even(xs[-1]) if even_pixel else int(round(xs[-1]))
+        emit(f"{times[-1]:.3f}", str(last_val))
 
     text = chr(10).join(lines)
     return text + chr(10) if text else ""
@@ -1366,8 +1674,8 @@ def _monotone_slopes(times, xs):
         weighted = ((deltas[k - 1] * spans[k] + deltas[k] * spans[k - 1])
                     / (spans[k - 1] + spans[k]))
         sign = 1.0 if weighted > 0 else -1.0
-        slopes[k] = sign * min(abs(deltas[k - 1]), abs(deltas[k]),
-                               0.5 * abs(weighted))
+        slopes[k] = sign * min(2.0 * abs(deltas[k - 1]), 2.0 * abs(deltas[k]),
+                               abs(weighted))
     slopes[0] = deltas[0]
     slopes[-1] = deltas[-1]
     return slopes
@@ -1427,7 +1735,8 @@ def build_trim_vertical_cmd(in_name, out_name, clip_start, clip_end, graph):
 
 def _render_trim_vertical(source_path, out_path, clip_start, clip_end, crop, mode, *,
                           x=None, sub_filter=None, cwd=None, commands_file=None,
-                          layout_geom=None, conference_geom=None, dual_geom=None):
+                          layout_geom=None, conference_geom=None, dual_geom=None,
+                          manual_crop=None):
     """One ffmpeg pass: trim `source_path` to [clip_start, clip_end] and render
     the vertical rung, optionally with subtitles burned into the same pass.
 
@@ -1444,7 +1753,8 @@ def _render_trim_vertical(source_path, out_path, clip_start, clip_end, crop, mod
         in_name, out_name, clip_start, clip_end,
         build_vertical_graph(crop, mode, x=x, sub_filter=sub_filter,
                              commands_file=commands_file, layout_geom=layout_geom,
-                             conference_geom=conference_geom, dual_geom=dual_geom))
+                             conference_geom=conference_geom, dual_geom=dual_geom,
+                             manual_crop=manual_crop))
     what = "Vertical render" + (" + subtitles" if sub_filter else "")
     # Замеряется каждая попытка, включая отклонённые каскадом: время, потраченное
     # на ступень, которая потом не прошла проверку, прогон всё равно заплатил.
@@ -1457,7 +1767,8 @@ def render_vertical_from_source(source_path, out_path, clip_start, clip_end, *,
                                 mode="auto", x=None, sub_filter=None,
                                 geometry=None, cwd=None, resolution="1080p",
                                 focus_time=None, speech_intervals=None,
-                                analysis_cache_key=None):
+                                analysis_cache_key=None, manual_crop=None,
+                                allow_fallback=True, analysis=None):
     """Render a clip's vertical twin straight off an un-trimmed source (the
     downloaded buffer), trimming to [clip_start, clip_end] and — if
     `sub_filter` is given — burning subtitles in the SAME ffmpeg pass.
@@ -1516,16 +1827,17 @@ def render_vertical_from_source(source_path, out_path, clip_start, clip_end, *,
 
     # Анализ кадра считается один раз и только если он кому-то понадобится:
     # блюру и центральному кропу он не нужен вовсе.
-    analysis, commands_file = None, None
-    candidates = _candidates_for(mode)
+    commands_file = None
+    candidates = _candidates_for(mode, allow_fallback=allow_fallback)
     auto_decisions = []
     if mode == "auto":
         try:
             with timings.track("framing"):
-                analysis = basic_scene_analysis(
-                    source_path, clip_start, clip_end, crop, geom,
-                    focus_time=focus_time,
-                    analysis_cache_key=analysis_cache_key)
+                if analysis is None:
+                    analysis = basic_scene_analysis(
+                        source_path, clip_start, clip_end, crop, geom,
+                        focus_time=focus_time,
+                        analysis_cache_key=analysis_cache_key)
                 decision = choose_auto_template(analysis, crop)
                 if decision.needs_speaker:
                     analysis.ensure_speaker(
@@ -1536,12 +1848,12 @@ def render_vertical_from_source(source_path, out_path, clip_start, clip_end, *,
                 # A render failure must still yield a clip. Preserve context
                 # for composited/group scenes; crop only when crop was the
                 # chosen family to begin with.
-                if decision.render_mode in ("smart", "static"):
+                if decision.render_mode in ("smart", "static") and allow_fallback:
                     if decision.render_mode != "static":
                         auto_decisions.append(AutoDecision(
                             "smart_crop", "static", 0.40,
                             "динамический кроп не отрендерился; использована неподвижная рамка"))
-                if decision.render_mode != "blur":
+                if decision.render_mode != "blur" and allow_fallback:
                     auto_decisions.append(AutoDecision(
                         "group_overview", "blur", 0.30,
                         "основной шаблон не отрендерился; сохранён полный кадр"))
@@ -1560,8 +1872,12 @@ def render_vertical_from_source(source_path, out_path, clip_start, clip_end, *,
     elif any(c in ANALYSED_MODES for c in candidates):
         try:
             with timings.track("framing"):
-                analysis = _Framing(source_path, clip_start, clip_end, crop, geom,
-                                    modes=candidates)
+                if analysis is None:
+                    analysis = _Framing(source_path, clip_start, clip_end, crop, geom,
+                                        modes=candidates, speech_intervals=speech_intervals)
+                elif "speakers" in candidates or "asd" in candidates:
+                    analysis.ensure_speaker(include_asd="asd" in candidates,
+                                            speech_intervals=speech_intervals)
             report["analysis_seconds"] = analysis.seconds
             report["timing_breakdown"] = dict(analysis.timing_breakdown)
             report["faces_used"] = analysis.faces_used
@@ -1600,7 +1916,8 @@ def render_vertical_from_source(source_path, out_path, clip_start, clip_end, *,
                                       cwd=cwd, commands_file=commands_file,
                                       layout_geom=candidate_lg,
                                       conference_geom=candidate_cg,
-                                      dual_geom=candidate_dg)
+                                      dual_geom=candidate_dg,
+                                      manual_crop=manual_crop)
                 problems = verify_vertical(out_path, source_path, clip_geom, crop)
             except (RuntimeError, ValueError) as e:
                 tag = candidate if with_subs else f"{candidate} (no subtitles)"
@@ -1630,7 +1947,9 @@ def render_vertical_from_source(source_path, out_path, clip_start, clip_end, *,
                 confidence = _confidence_for(candidate, analysis)
                 report["template_used"] = public_mode
                 report["decision_confidence"] = confidence
-                report["decision_reason"] = "режим выбран вручную"
+                report["decision_reason"] = (
+                    "ручная рамка кадрирования" if candidate == "manual"
+                    else "режим выбран вручную")
                 report["confidence"] = confidence
             report["subs_burned"] = with_subs
             _drop_commands_file(commands_file, cwd)
@@ -1848,7 +2167,7 @@ AUTO_CASCADE_PLAIN = ("blur",)
 # отсюда, API (app.JobRequest.vertical) повторяет его в Literal — pydantic
 # требует литерал. Раньше списки расходились: в run.py не было даже static и
 # smart, а asd нельзя было заказать нигде, хотя комментарии обещали обратное.
-REQUEST_MODES = ("off", "blur", "crop", "static", "smart", "speakers", "asd", "layout", "auto")
+REQUEST_MODES = ("off", "blur", "crop", "static", "smart", "speakers", "asd", "layout", "auto", "manual")
 
 # Terminal fallback: discards no picture, needs nothing but ffmpeg, always works.
 TERMINAL_MODE = "blur"
@@ -1859,11 +2178,12 @@ TERMINAL_MODE = "blur"
 NATIVE_MODE = "native"
 
 
-def _candidates_for(mode):
+def _candidates_for(mode, allow_fallback=True):
     """Rungs to try, in order, for a requested mode.
 
     Any explicit request still degrades to blur if it fails — that is the whole
     point of the cascade: a rung may decline, but the user still gets a clip.
+    When allow_fallback=False (e.g. manual rerender), fallback to blur is disabled.
     """
     if mode in ("off", None):
         return []
@@ -1872,18 +2192,19 @@ def _candidates_for(mode):
                           else AUTO_CASCADE_PLAIN)
     else:
         candidates = [mode]
-    if TERMINAL_MODE not in candidates:
+    if allow_fallback and TERMINAL_MODE not in candidates:
         candidates.append(TERMINAL_MODE)
     return candidates
 
 
-def render_vertical(clip_path, out_path, mode="auto", *, geometry=None, x=None, resolution="1080p"):
+def render_vertical(clip_path, out_path, mode="auto", *, geometry=None, x=None, resolution="1080p", manual_crop=None):
     """Finished-file entry point; uses exactly the same router as cutter.py."""
     geom = geometry or probe_geometry(clip_path)
     return render_vertical_from_source(
         clip_path, out_path, 0.0, geom.duration, mode=mode, x=x,
         geometry=geom, resolution=resolution,
-        focus_time=geom.duration / 2.0 if geom.duration else None)
+        focus_time=geom.duration / 2.0 if geom.duration else None,
+        manual_crop=manual_crop)
 
 
 def verify_vertical(out_path, source_path, source_geom, crop, tolerance=0.1):

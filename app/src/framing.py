@@ -753,14 +753,14 @@ SPEAKER_CLARITY_RATIO = 2.0
 # Человек ставится не по центру окна: собеседник обычно сбоку, и кадр приятнее,
 # когда перед лицом остаётся место. Доля ширины окна, на которую центр смещён
 # в сторону остальных людей.
-SPEAKER_LEAD = 0.15
+SPEAKER_LEAD = 0.05
 
-# Мёртвая зона для слежения: камера не двигается, пока человек находится в
-# пределах этой зоны слева и справа. Доля ширины окна кадрирования; 0.3 = камера
-# остаётся на месте, пока человек в диапазоне [текущая_позиция + 30% width,
-# текущая_позиция + width - 30%]. Двигается только если человек близко к краю
-# или полностью пропадает. Это убирает дёрганье на каждый небольшой шаг.
-SPEAKER_DEADZONE = 0.3
+# Зона удержания для слежения за говорящим (гистерезис относительно положения камеры):
+# SPEAKER_DEADZONE_OUTER (2%): порог начала сопровождения при смещении лица.
+# SPEAKER_DEADZONE_INNER (1%): возврат к удержанию кадра, исключает дребезг около порога.
+SPEAKER_DEADZONE_OUTER = 0.02
+SPEAKER_DEADZONE_INNER = 0.01
+SPEAKER_DEADZONE = SPEAKER_DEADZONE_OUTER
 
 Track = namedtuple("Track", "index centre width boxes")
 
@@ -1029,16 +1029,12 @@ def speaker_segments(timeline):
     return list(zip(bounds, bounds[1:]))
 
 
-# Сглаживание положения человека внутри реплики, в сэмплах. Детектор шевелит
-# рамку от кадра к кадру, и без сглаживания окно дрожало бы вместе с ней.
-POSITION_SMOOTH = 5
+def _track_positions(track, samples):
+    """Положение человека на каждом сэмпле без глобального сглаживания.
 
-
-def _track_positions(track, samples, smooth=POSITION_SMOOTH):
-    """Положение человека на каждом сэмпле: текущая рамка, сглаженная.
-
-    Где детектор промахнулся, берётся последнее известное место, а до первого
-    появления — медиана трека. Дырка в детекции не должна ронять окно в ноль.
+    Где детектор промахнулся, удерживается последнее известное место,
+    а до первого появления — первое известное значение или центр трека.
+    Дырка в детекции не должна ронять окно в ноль.
     """
     raw = [None] * samples
     for i in range(min(samples, len(track.boxes))):
@@ -1058,91 +1054,129 @@ def _track_positions(track, samples, smooth=POSITION_SMOOTH):
             break
         filled[i] = first
 
-    filled = np.asarray(filled, dtype=np.float64)
-    if smooth > 1 and len(filled) >= smooth:
-        pad = smooth // 2
-        padded = np.pad(filled, (pad, pad), mode="edge")
-        filled = np.array([np.median(padded[i:i + smooth])
-                           for i in range(len(filled))])
-    return filled
+    return np.asarray(filled, dtype=np.float64)
 
 
 def framing_from_speakers(timeline, tracks, crop_w, src_w, sample_w,
                           lead=SPEAKER_LEAD, deadzone=SPEAKER_DEADZONE):
     """Траектория из таймлайна: [(сэмпл, x), ...].
 
-    Пока таймлайн указывает на одного человека, окно ведёт ЕГО — по текущему
-    положению, а не по медиане трека за весь клип. Медиана держалась ровно до
-    тех пор, пока люди стоят на месте, и разваливалась, как только они ходят:
-    измерено на клипе, где двое ходят вокруг робота — окно вставало на
-    873..1277 и там и оставалось, а люди уходили влево, и **в 45% сэмплов в
-    кадре не было ни одного лица**.
-
-    Дрожание детектора снимается медианным сглаживанием, а не привязкой к
-    неподвижной точке: следовать за человеком и не дёргаться — разные задачи,
-    и решать их одним загрублением нельзя.
-
-    Человек смещён от центра окна в сторону остальных: собеседник обычно
-    сбоку, и кадр приятнее, когда перед лицом остаётся немного места.
-
-    Мёртвая зона (`deadzone`) — доля ширины окна, в которой человек может
-    двигаться без движения камеры. Это убирает дёрганье на мелкие движения.
-    Если человек выходит за пределы мёртвой зоны, камера двигается к нему.
+    Камера удерживает кадр при небольших покачиваниях лица в пределах 2%
+    ширины кадрирования (с гистерезисом возврата при 1%). При заметном
+    перемещении плавно сопровождает человека, возвращая лицо к внутренней
+    границе зоны без постоянного жесткого центрирования.
+    При смене говорящего сбрасывает состояние удержания и сразу устанавливает
+    новую рамку без промежуточной панорамы.
+    Координаты сохраняются дробными до передачи в рендер.
     """
     if not timeline or not tracks or not sample_w:
         return []
 
     scale = src_w / float(sample_w)
-    x_max = max(0, src_w - crop_w)
+    x_max = max(0.0, float(src_w - crop_w))
     samples = len(timeline)
-    by_index = {t.index: t for t in tracks}
-    tracking = {t.index: _track_positions(t, samples) for t in tracks}
+    tracking = [_track_positions(t, samples) for t in tracks]
+
+    outer = crop_w * deadzone
+    inner = crop_w * (SPEAKER_DEADZONE_INNER if deadzone == SPEAKER_DEADZONE else deadzone / 2.0)
 
     # Смещение считается от медиан: куда человек смотрит, задаётся расстановкой
     # людей в сцене, а не тем, где он оказался в этот конкретный сэмпл.
-    shifts = {}
+    shifts = []
     for track in tracks:
-        others = [o.centre for o in tracks if o.index != track.index]
+        others = [o.centre for o in tracks if o != track]
         if others:
             direction = 1.0 if float(np.mean(others)) > track.centre else -1.0
-            shifts[track.index] = direction * crop_w * lead
+            shifts.append(direction * crop_w * lead)
         else:
-            shifts[track.index] = 0.0
+            shifts.append(0.0)
 
-    # Мёртвая зона в пикселях — размер "буфера" слева и справа
-    deadzone_px = int(crop_w * deadzone)
+    # Таблица для разрешения chosen:
+    # 1. Если 0 <= chosen < len(tracks) — это прямой индекс в списке tracks (так возвращает speaker_timeline).
+    # 2. Если chosen не в диапазоне, но равен legacy t.index — разрешаем его в соответствующий трек.
+    by_legacy_id = {t.index: idx for idx, t in enumerate(tracks)}
 
-    path, previous = [], None
-    for i, chosen in enumerate(timeline):
-        if chosen is None or chosen not in by_index:
-            path.append((i, previous if previous is not None
-                         else int(round(min(max(tracks[0].centre * scale
-                                                - crop_w / 2.0, 0), x_max)))))
-            previous = path[-1][1]
-            continue
+    resolved = []
+    for chosen in timeline:
+        track_idx = None
+        if chosen is not None:
+            if isinstance(chosen, (int, np.integer)):
+                if 0 <= chosen < len(tracks):
+                    track_idx = int(chosen)
+                elif chosen in by_legacy_id:
+                    track_idx = by_legacy_id[chosen]
+            elif chosen in by_legacy_id:
+                track_idx = by_legacy_id[chosen]
+        resolved.append(track_idx)
 
-        centre = tracking[chosen][i] * scale
-        person_x = centre + shifts[chosen]  # позиция человека в кадре источника
-        desired_x = person_x - crop_w / 2.0  # где рамка должна быть, чтобы центрировать
+    # Разбиваем таймлайн на непрерывные реплики
+    segments = []
+    seg_start = 0
+    for i in range(1, len(resolved)):
+        if resolved[i] != resolved[seg_start]:
+            segments.append((seg_start, i, resolved[seg_start]))
+            seg_start = i
+    segments.append((seg_start, len(resolved), resolved[seg_start]))
 
-        if previous is None:
-            # Первый сэмпл — центрируем
-            x = int(round(min(max(desired_x, 0), x_max)))
-        else:
-            # Проверяем, находится ли человек в мёртвой зоне текущей позиции камеры
-            # Мёртвая зона: [previous + deadzone_px, previous + crop_w - deadzone_px]
-            left_boundary = previous + deadzone_px
-            right_boundary = previous + crop_w - deadzone_px
+    path = []
+    last_pos = None
 
-            if left_boundary <= person_x <= right_boundary:
-                # Человек в мёртвой зоне — камера не двигается
-                x = previous
+    for start, end, track_idx in segments:
+        length = end - start
+        if track_idx is None:
+            if last_pos is not None:
+                fallback = last_pos
             else:
-                # Человек вышел за пределы мёртвой зоны — двигаем камеру к нему
-                x = int(round(min(max(desired_x, 0), x_max)))
+                fallback = float(min(max(tracks[0].centre * scale - crop_w / 2.0, 0.0), x_max))
+            seg_xs = np.full(length, fallback, dtype=np.float64)
+        else:
+            raw_xs = np.zeros(length, dtype=np.float64)
+            for local_idx, global_idx in enumerate(range(start, end)):
+                centre = tracking[track_idx][global_idx] * scale
+                person_x = centre + shifts[track_idx]
+                desired_x = person_x - crop_w / 2.0
+                raw_xs[local_idx] = float(min(max(desired_x, 0.0), x_max))
 
-        path.append((i, x))
-        previous = x
+            if length >= 2:
+                # Короткий симметричный фильтр [0.25, 0.5, 0.25] внутри реплики
+                p = np.pad(raw_xs, (1, 1), mode="edge")
+                smoothed_targets = 0.25 * p[:-2] + 0.5 * p[1:-1] + 0.25 * p[2:]
+                smoothed_targets = np.clip(smoothed_targets, 0.0, x_max)
+            else:
+                smoothed_targets = raw_xs
+
+            # Зона удержания с гистерезисом (outer 2% / inner 1%) относительно камеры
+            seg_xs = np.zeros(length, dtype=np.float64)
+            pos = float(smoothed_targets[0])
+            is_following = False
+            seg_xs[0] = pos
+
+            for k in range(1, length):
+                target = float(smoothed_targets[k])
+                diff = target - pos
+                abs_diff = abs(diff)
+
+                if not is_following:
+                    if abs_diff > outer:
+                        is_following = True
+                else:
+                    if abs_diff <= inner:
+                        is_following = False
+
+                if is_following:
+                    # Перемещаем рамку только настолько, чтобы вернуть лицо к внутренней границе зоны
+                    if diff > inner:
+                        pos = target - inner
+                    elif diff < -inner:
+                        pos = target + inner
+
+                pos = float(min(max(pos, 0.0), x_max))
+                seg_xs[k] = pos
+
+        last_pos = float(seg_xs[-1])
+        for local_idx, global_idx in enumerate(range(start, end)):
+            path.append((global_idx, float(seg_xs[local_idx])))
+
     return path
 
 

@@ -20,3 +20,8 @@ import os
 def enable():
     """Убрать адрес базы из окружения: приложение станет локальным инструментом."""
     os.environ.pop("PEAKCLIP_DATABASE_URL", None)
+    try:
+        from settings import settings
+        settings.database_url = ""
+    except Exception:
+        pass

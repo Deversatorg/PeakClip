@@ -21,8 +21,8 @@ from jobs import rerender, store
 import sources
 from api.helpers import _IMMUTABLE, _url_matches_platform  # noqa: F401 — имя зовут тесты
 from api.schemas import (
-    FeedbackRequest, JobRequest, RerenderTitleBatchRequest, RerenderTitleRequest,
-    RestoreTitleRequest, VersionRatingRequest,
+    FeedbackRequest, JobRequest, RerenderFramingRequest, RerenderTitleBatchRequest,
+    RerenderTitleRequest, RestoreTitleRequest, VersionRatingRequest,
 )
 from api.state import store as store_db
 from config import OUTPUT_DIR, missing_tools
@@ -700,3 +700,32 @@ def rerender_clip_title_batch(payload: RerenderTitleBatchRequest, request: Reque
         response.status_code = 202
         return {"render_id": queue.enqueue_render(items, user.id)}
     return {"ok": True, "results": [rerender.attempt(item, user) for item in items]}
+
+
+@router.post("/api/clips/rerender-framing", dependencies=[Depends(verified_user)])
+def rerender_clip_framing(payload: RerenderFramingRequest, request: Request, response: Response):
+    """Перекадрировать клип: ручная рамка, ASD, smart, blur, layout и сохранение новой версии."""
+    user = optional_user(request)
+    spend(request, user, "render", settings.renders_per_hour)
+    item = payload.model_dump()
+    try:
+        from jobs import rerender_framing
+        rerender_framing.locate_and_validate(item, user)
+        if _render_in_queue():
+            from jobs import queue
+            response.status_code = 202
+            return {"render_id": queue.enqueue_framing_render(item, user.id)}
+        return rerender_framing.render_framing(item, user)
+    except rerender_framing.RerenderError as exc:
+        raise HTTPException(exc.status, exc.message) from exc
+
+
+@router.post("/api/clips/switch-version", dependencies=[Depends(verified_user)])
+def switch_clip_version(payload: dict, request: Request):
+    """Переключить активное видео клипа на ранее сохранённую версию."""
+    user = optional_user(request)
+    try:
+        from jobs import rerender_framing
+        return rerender_framing.switch_version(payload, user)
+    except rerender_framing.RerenderError as exc:
+        raise HTTPException(exc.status, exc.message) from exc

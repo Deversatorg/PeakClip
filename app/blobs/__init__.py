@@ -84,7 +84,7 @@ def put_file(key, path, content_type=None):
     client().upload_file(path, settings.storage_bucket, key, ExtraArgs=extra or None)
 
 
-def signed_url(key, download_name=None, seconds=None) -> str:
+def signed_url(key, download_name=None, seconds=None, disposition="inline") -> str:
     """Ссылка на объект, живущая `storage_url_seconds`.
 
     `download_name` — имя при скачивании. В нём фраза из клипа по-русски,
@@ -94,7 +94,7 @@ def signed_url(key, download_name=None, seconds=None) -> str:
     params = {"Bucket": settings.storage_bucket, "Key": key}
     if download_name:
         params["ResponseContentDisposition"] = (
-            f"inline; filename*=UTF-8''{quote(download_name)}")
+            f"{disposition}; filename*=UTF-8''{quote(download_name)}")
     return signer().generate_presigned_url(
         "get_object", Params=params,
         ExpiresIn=int(seconds or settings.storage_url_seconds))

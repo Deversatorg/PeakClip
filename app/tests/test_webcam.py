@@ -253,6 +253,42 @@ tracks_room = framing.track_faces(faces_room)
 check_true("линии интерьера между тремя лицами не считаются регулярной сеткой",
            not webcam.looks_like_conference_grid(frames_room, tracks_room))
 
+# Проверка составного экрана: отсечение ложной панели при наличии лиц снаружи
+frames_studio_multi = np.zeros((10, 270, 480), dtype=np.uint8)
+frames_studio_multi[:, :92, 150:332] = 100
+frames_studio_multi[:, :92, 150] = 245
+frames_studio_multi[:, :92, 331] = 245
+frames_studio_multi[:, 91, 150:332] = 245
+# Три лица внутри кандидатской панели и ещё одно лицо снаружи на диване (студия)
+faces_studio_multi = []
+for i in range(10):
+    boxes = [
+        (174.0, 28.0, 22.0, 22.0, .95),
+        (230.0, 28.0, 22.0, 22.0, .95),
+        (286.0, 28.0, 22.0, 22.0, .95),
+    ]
+    if i < 5:  # Устойчивый участник вне панели (50% времени)
+        boxes.append((410.0, 30.0, 24.0, 24.0, .95))
+    faces_studio_multi.append(boxes)
+studio_panel, studio_why = webcam.find_pane_detailed(
+    frames_studio_multi, faces_studio_multi, geom_1080p)
+check_true("ложная вебка отсекается при наличии участников снаружи панели",
+           studio_panel is None and "вне панели найдены другие участники" in (studio_why or ""))
+
+# Проверка составного экрана: отсечение ложной панели при одинаковом комнатном шуме
+frames_ambient = np.full((10, 270, 480), 100, dtype=np.uint8)
+rng_ambient = np.random.default_rng(99)
+for i in range(10):
+    frames_ambient[i] += rng_ambient.integers(0, 3, (270, 480), dtype=np.uint8)
+    frames_ambient[i, :92, 150] = 245
+    frames_ambient[i, :92, 331] = 245
+    frames_ambient[i, 91, 150:332] = 245
+ambient_panel, ambient_why = webcam.find_pane_detailed(
+    frames_ambient, faces_center_panel, geom_1080p)
+check_true("ложная вебка отсекается при одинаковом фоновом шуме внутри и снаружи",
+           ambient_panel is None and "одинаковый фоновый шум" in (ambient_why or ""))
+
+
 print("\nпроверка на настоящем материале: эталонный клип с вебкой")
 ref_clip = "output/[DELAY] 010 ! !betboom_2849558123/clip_1_0-28-45.mp4"
 if os.path.exists(ref_clip):

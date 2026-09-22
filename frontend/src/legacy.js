@@ -1,21 +1,22 @@
-import { formatTitleForOverlay } from './titleOverlay';
+import { formatTitleForOverlay } from './titleOverlay.js';
 import {
   loadTitleStyleMeta, defaultsFor, baseSizeFor, emScaleOf, previewVars,
   rememberStyle, recallStyle, pickStyle,
-} from './titleStyle';
+} from './titleStyle.js';
 import {
   colorDefaults, parseColorGrade, pickColorGrade, previewFilter,
-} from './colorGrade';
+} from './colorGrade.js';
 import { GRADES, GRADE_HINT, gradeLabel } from './clipGrades.js';
 import {
   devHeaders, initQuotaForm, quotaBlock, quotaRefusal, refreshQuota,
 } from './quotaForm.js';
-import { loadAccount } from './useAccount';
-import { errorText } from './components/auth/messages';
+import { loadAccount } from './useAccount.js';
+import { errorText } from './components/auth/messages.js';
 import {
   RESEND_COOLDOWN, requestResend, resendButtonLabel, resendResultText,
-} from './resendMail';
-import { submitJob } from './jobRequests';
+} from './resendMail.js';
+import { submitJob } from './jobRequests.js';
+import { forceDownload } from './download.js';
 
 /* Оформление заголовка: умолчания приходят с сервера один раз за страницу,
    а состояние ручек живёт по карточке — клипы одного прогона можно оформить
@@ -23,9 +24,13 @@ import { submitJob } from './jobRequests';
 let titleStyleMeta = null;
 const titleStyles = new Map();
 const colorGrades = new Map();
+const framingStates = new Map();
+const CLIP_STORE = new Map();
+
 
 let clipClickHandlers = null; // обработчики клика по карточкам клипов, см. конец initLegacy
 let clipInputHandlers = null;
+let cropPointerHandlers = null;
 let clipKeydownHandlers = null;
 let clipChangeHandlers = null;
 let railHoverHandlers = null;
@@ -2244,6 +2249,133 @@ function twinCards(card) {
   return Array.from(document.querySelectorAll(sel)).filter(other => other !== card);
 }
 
+function isNonEmptyString(val) {
+  return typeof val === 'string' && val.trim().length > 0 && val !== 'undefined' && val !== 'null';
+}
+
+function isValidClipUrl(url) {
+  if (!isNonEmptyString(url)) return false;
+  try {
+    const d = decodeURI(url).trim();
+    if (d === '' || d === 'undefined' || d === 'null') return false;
+  } catch {}
+  return true;
+}
+
+function storeClipData(c, i, runId = '') {
+  if (!c) return;
+  const currentRun = typeof CURRENT_RUN_ID !== 'undefined' ? CURRENT_RUN_ID : '';
+  const effectiveRunId = c.run_id || runId || currentRun || '';
+  const wide = c.url ? mediaUrl(c.url) : '';
+  const vert = c.vertical_url ? mediaUrl(c.vertical_url) : '';
+  const candId = c.candidate_id || '';
+  const domKey = clipDomKey(c, i);
+  const clipName = c.clip || '';
+
+  const data = {
+    url: wide,
+    vertical_url: vert,
+    subtitle_url: c.subtitle_url ? mediaUrl(c.subtitle_url) : '',
+    candidate_id: candId,
+    clip: clipName,
+    run_id: effectiveRunId
+  };
+
+  // Поиск в кэше строго ограничиваем идентификатором прогона и клипа.
+  // Никаких сохранений по чистому имени файла, чтобы не вернуть чужую версию из другого прогона.
+  if (effectiveRunId) {
+    if (candId) CLIP_STORE.set(`run:${effectiveRunId}:cand:${candId}`, data);
+    if (domKey) CLIP_STORE.set(`run:${effectiveRunId}:key:${domKey}`, data);
+    if (clipName) CLIP_STORE.set(`run:${effectiveRunId}:clip:${clipName}`, data);
+  } else {
+    if (candId) CLIP_STORE.set('cand:' + candId, data);
+    if (domKey) CLIP_STORE.set('key:' + domKey, data);
+  }
+}
+
+function recoverClipUrl(card) {
+  if (!card) return null;
+  const input = card.querySelector ? card.querySelector('.clip__title-input') : null;
+
+  // 1. Постоянный атрибут исходной ссылки на самой карточке
+  if (input && isValidClipUrl(input.dataset.origUrl)) {
+    input.dataset.url = input.dataset.origUrl;
+    return input.dataset.url;
+  }
+
+  // 2. Парная карточка того же момента (twinCards)
+  const twins = typeof twinCards === 'function' ? twinCards(card) : [];
+  for (const twin of twins) {
+    const twinInput = twin.querySelector ? twin.querySelector('.clip__title-input') : null;
+    if (twinInput) {
+      if (isValidClipUrl(twinInput.dataset.url)) {
+        if (input) input.dataset.url = twinInput.dataset.url;
+        return twinInput.dataset.url;
+      }
+      if (isValidClipUrl(twinInput.dataset.origUrl)) {
+        if (input) input.dataset.url = twinInput.dataset.origUrl;
+        return twinInput.dataset.origUrl;
+      }
+    }
+  }
+
+  // 3. Сохранённые данные прогона в CLIP_STORE, строго по (run_id, clip_id / candidate_id)
+  const currentRun = typeof CURRENT_RUN_ID !== 'undefined' ? CURRENT_RUN_ID : '';
+  const runId = (card.dataset && card.dataset.runId) || (input && input.dataset && input.dataset.runId) || currentRun || '';
+  const candId = (card.dataset && card.dataset.candidate) || (input && input.dataset && input.dataset.candidateId) || null;
+  const clipKey = (card.dataset && card.dataset.clipKey) || (input && input.dataset && input.dataset.clipId) || null;
+
+  if (runId) {
+    if (candId && CLIP_STORE.has(`run:${runId}:cand:${candId}`)) {
+      const item = CLIP_STORE.get(`run:${runId}:cand:${candId}`);
+      if (isValidClipUrl(item.url)) {
+        if (input) input.dataset.url = item.url;
+        return item.url;
+      }
+    }
+    if (clipKey && CLIP_STORE.has(`run:${runId}:key:${clipKey}`)) {
+      const item = CLIP_STORE.get(`run:${runId}:key:${clipKey}`);
+      if (isValidClipUrl(item.url)) {
+        if (input) input.dataset.url = item.url;
+        return item.url;
+      }
+    }
+  } else {
+    if (candId && CLIP_STORE.has('cand:' + candId)) {
+      const item = CLIP_STORE.get('cand:' + candId);
+      if (isValidClipUrl(item.url)) {
+        if (input) input.dataset.url = item.url;
+        return item.url;
+      }
+    }
+    if (clipKey && CLIP_STORE.has('key:' + clipKey)) {
+      const item = CLIP_STORE.get('key:' + clipKey);
+      if (isValidClipUrl(item.url)) {
+        if (input) input.dataset.url = item.url;
+        return item.url;
+      }
+    }
+  }
+
+  // 4. Ссылки на 16:9 в DOM карточки (.clip__files a)
+  if (card.querySelectorAll) {
+    const files169 = card.querySelectorAll('.clip__files a');
+    for (const a of files169) {
+      if (a.textContent && a.textContent.includes('16:9')) {
+        const href = a.getAttribute('href') || a.href;
+        if (isValidClipUrl(href) && !href.includes('_vertical')) {
+          if (input) input.dataset.url = href;
+          return href;
+        }
+      }
+    }
+  }
+
+  // Если достоверную исходную ссылку восстановить нельзя, не угадываем её
+  // и возвращаем null: вызывающий код предложит обновить список клипов.
+  return null;
+}
+
 const RANK_SRC = { chat: 'Чат', ml: 'ML' };
 
 /* Имя файла для сохранения. Раньше в download уходило голое название без
@@ -2381,9 +2513,11 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
          opts.twin.source === 'ml' ? 'Также в топе ML' : 'Также в топе чата')} · #${opts.twin.rank}</span>`
     : '';
 
+  const effectiveRunId = c.run_id || CURRENT_RUN_ID || '';
   return `<article class="clip${hero ? ' clip--hero' : ''}"
       data-clip-key="${esc(domKey)}"
       data-candidate="${esc(c.candidate_id || '')}"
+      data-run-id="${esc(effectiveRunId)}"
       data-rank="${i + 1}" data-src-name="${esc(srcName)}"
       data-event-sec="${Math.round(toSeconds(c.event_time))}">
       <span class="clip__rank${srcName ? ' clip__rank--sourced' : ''}" aria-label="${esc(rankLabel)}">${i + 1}${
@@ -2409,7 +2543,10 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
                      value="${esc(titleVal)}"
                      placeholder="${t(tr, 'js_edit_title_ph', 'Название клипа...')}"
                      data-clip-id="${esc(domKey)}"
+                     data-candidate-id="${esc(c.candidate_id || '')}"
+                     data-run-id="${esc(effectiveRunId)}"
                      data-url="${wide}"
+                     data-orig-url="${wide}"
                      data-vurl="${vert}"
                      data-sub="${mediaUrl(c.subtitle_url)}"
                      data-style="${esc(c.subtitle_style || '')}"
@@ -2426,6 +2563,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
             </button>
             ${titleStyleControls(domKey, styleId, tr, c.title_style)}
             ${colorGradeControls(domKey, tr, initialGrade)}
+            ${framingControls(domKey, c, tr)}
           </div>
           <div class="clip__facts">${facts.join('')}</div>
           <div class="clip__cta">
@@ -2616,6 +2754,10 @@ function renderClips(clips, partial) {
   show('clips-section');
   const tr = currentTr();
   const wantVertical = LAST_VERTICAL && LAST_VERTICAL !== 'off';
+
+  // Сохраняем исходные данные клипов для восстановления повреждённых карточек
+  const curRun = CURRENT_RUN_ID || '';
+  (clips || []).forEach((c, i) => storeClipData(c, i, curRun));
 
   // Пока нарезка идёт, итог не показывается: он подводит черту («столько-то
   // клипов, столько-то с субтитрами»), а черта по половине работы — враньё.
@@ -3198,6 +3340,496 @@ function colorGradeControls(domKey, tr, initial = null) {
     </details>`;
 }
 
+/* ==========================================================================
+   Кадрирование 9:16 (Framing): режимы, ручная рамка, перерендер и версии
+   ========================================================================== */
+
+function framingState(domKey, c = null) {
+  if (!framingStates.has(domKey)) {
+    const defaultMode = (c && (c.vertical_used || c.vertical_template)) || 'auto';
+    framingStates.set(domKey, {
+      mode: defaultMode,
+      manual_crop: { x: 0.3418, y: 0.0, width: 0.3164, height: 1.0 },
+      aspect_locked: true,
+      versions: (c && c.versions) || [],
+      active_version: 'v1',
+    });
+  }
+  return framingStates.get(domKey);
+}
+
+function framingControls(domKey, c, tr) {
+  const fState = framingState(domKey, c);
+  const currentMode = fState.mode || 'auto';
+  const wideUrl = mediaUrl(c.url);
+  const cleanWideUrl = wideUrl.replace('.mp4', '.clean.mp4');
+
+  const modeLabels = {
+    auto: t(tr, 'js_framing_mode_auto', 'Автоматически'),
+    smart: t(tr, 'js_framing_mode_smart', 'Кроп 9:16 — автосопровождение'),
+    asd: t(tr, 'js_framing_mode_asd', 'По говорящему'),
+    blur: t(tr, 'js_framing_mode_blur', 'Полный кадр с размытием'),
+    layout: t(tr, 'js_framing_mode_layout', 'Вебка + экран'),
+    manual: t(tr, 'js_framing_mode_manual', 'Ручная рамка'),
+  };
+
+  const modeBadges = {
+    auto: '⚡ auto',
+    smart: '🎯 smart',
+    asd: '🗣 asd',
+    blur: '🖼 blur',
+    layout: '🎮 layout',
+    manual: '📐 manual',
+  };
+
+  const isManual = currentMode === 'manual';
+  const crop = fState.manual_crop || { x: 0.3418, y: 0.0, width: 0.3164, height: 1.0 };
+  const versions = fState.versions || [];
+
+  return `
+    <details class="disclosure clip__style clip__framing" data-clip-id="${esc(domKey)}">
+      <summary>
+        <span>${t(tr, 'js_framing_title', 'Кадрирование 9:16')}</span>
+        <span class="clip__style-state">
+          <span class="clip__framing-current-badge" data-framing-badge="1">${esc(modeBadges[currentMode] || currentMode)}</span>
+        </span>
+      </summary>
+      <div class="clip__framing-body">
+        <div class="clip__framing-modes" role="radiogroup" aria-label="${t(tr, 'js_framing_title', 'Кадрирование 9:16')}">
+          ${Object.entries(modeLabels).map(([mKey, mLabel]) => `
+            <button type="button" class="clip__framing-mode-btn${mKey === currentMode ? ' is-active' : ''}"
+                    data-mode="${esc(mKey)}" data-clip-id="${esc(domKey)}">
+              <span class="clip__framing-mode-name">${esc(mLabel)}</span>
+              <span class="clip__framing-mode-code">${esc(mKey)}</span>
+            </button>
+          `).join('')}
+        </div>
+
+        <div class="clip__crop-editor${isManual ? '' : ' hidden'}" data-clip-id="${esc(domKey)}">
+          <div class="clip__crop-editor-header">
+            <span class="clip__crop-hint">${t(tr, 'js_crop_hint', 'Перемещайте и масштабируйте рамку для выбора области кадрирования:')}</span>
+            <div class="clip__crop-tools">
+              <button type="button" class="btn btn--xs clip__crop-lock${fState.aspect_locked !== false ? ' is-active' : ''}"
+                      data-clip-id="${esc(domKey)}" title="Фиксировать соотношение 9:16">
+                ${fState.aspect_locked !== false ? '🔒 9:16' : '🔓 Свободная'}
+              </button>
+              <button type="button" class="btn btn--xs clip__crop-center" data-clip-id="${esc(domKey)}">
+                ${t(tr, 'js_crop_center', 'По центру 9:16')}
+              </button>
+            </div>
+          </div>
+
+          <div class="clip__crop-container" data-clip-id="${esc(domKey)}">
+            <video class="clip__crop-source" src="${cleanWideUrl}#t=0.1" preload="metadata" muted playsinline></video>
+            <div class="clip__crop-box" style="left:${(crop.x * 100).toFixed(2)}%; top:${(crop.y * 100).toFixed(2)}%; width:${(crop.width * 100).toFixed(2)}%; height:${(crop.height * 100).toFixed(2)}%;">
+              <div class="clip__crop-grid"></div>
+              <div class="clip__crop-handle clip__crop-handle--nw" data-handle="nw"></div>
+              <div class="clip__crop-handle clip__crop-handle--ne" data-handle="ne"></div>
+              <div class="clip__crop-handle clip__crop-handle--sw" data-handle="sw"></div>
+              <div class="clip__crop-handle clip__crop-handle--se" data-handle="se"></div>
+              <div class="clip__crop-handle clip__crop-handle--n" data-handle="n"></div>
+              <div class="clip__crop-handle clip__crop-handle--s" data-handle="s"></div>
+              <div class="clip__crop-handle clip__crop-handle--w" data-handle="w"></div>
+              <div class="clip__crop-handle clip__crop-handle--e" data-handle="e"></div>
+              <span class="clip__crop-badge">9:16</span>
+            </div>
+          </div>
+
+          <div class="clip__crop-scrub-row">
+            <span class="clip__crop-scrub-label">Кадр:</span>
+            <input type="range" class="clip__crop-scrub" data-clip-id="${esc(domKey)}" min="0" max="100" step="0.1" value="0">
+            <span class="clip__crop-time" data-clip-id="${esc(domKey)}">00:00</span>
+            <span class="clip__crop-coords" data-clip-id="${esc(domKey)}">X: ${(crop.x * 100).toFixed(0)}% Y: ${(crop.y * 100).toFixed(0)}% W: ${(crop.width * 100).toFixed(0)}% H: ${(crop.height * 100).toFixed(0)}%</span>
+          </div>
+        </div>
+
+        <div class="clip__framing-actions">
+          <button type="button" class="btn btn--primary btn--rerender-framing" data-clip-id="${esc(domKey)}">
+            ${t(tr, 'js_framing_rerender_btn', 'Перерендерить клип')}
+          </button>
+          <div class="clip__framing-status" aria-live="polite"></div>
+        </div>
+
+        <div class="clip__versions-container${versions.length > 1 ? '' : ' hidden'}" data-clip-id="${esc(domKey)}">
+          <span class="clip__versions-label">${t(tr, 'js_framing_versions', 'Версии:')}</span>
+          <div class="clip__versions-pills">
+            ${versions.map(v => `
+              <button type="button" class="clip__version-pill${v.version_id === (fState.active_version || 'v1') ? ' is-active' : ''}"
+                      data-version-id="${esc(v.version_id)}" data-clip-id="${esc(domKey)}">
+                ${esc(v.version_id)} (${esc(v.mode || 'auto')})
+              </button>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+    </details>
+  `;
+}
+
+let activeCropDrag = null;
+
+function handleCropPointerDown(e) {
+  const target = e.target;
+  const handle = target.closest && target.closest('.clip__crop-handle');
+  const box = target.closest && target.closest('.clip__crop-box');
+  if (!handle && !box) return;
+
+  const container = (handle || box).closest('.clip__crop-container');
+  if (!container) return;
+
+  const domKey = container.dataset.clipId;
+  const fState = framingState(domKey);
+  const rect = container.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+
+  e.preventDefault();
+  if (target.setPointerCapture) {
+    try { target.setPointerCapture(e.pointerId); } catch (_) {}
+  }
+
+  const editor = container.closest('.clip__crop-editor');
+
+  activeCropDrag = {
+    pointerId: e.pointerId,
+    domKey,
+    container,
+    box: container.querySelector('.clip__crop-box'),
+    coordsEl: editor ? editor.querySelector('.clip__crop-coords') : null,
+    badgeEl: container.querySelector('.clip__crop-badge'),
+    handle: handle ? handle.dataset.handle : null,
+    startX: e.clientX,
+    startY: e.clientY,
+    initCrop: { ...(fState.manual_crop || { x: 0.3418, y: 0.0, width: 0.3164, height: 1.0 }) },
+    rectW: rect.width,
+    rectH: rect.height,
+    locked: fState.aspect_locked !== false
+  };
+}
+
+function handleCropPointerMove(e) {
+  if (!activeCropDrag || e.pointerId !== activeCropDrag.pointerId) return;
+  e.preventDefault();
+
+  const dX = (e.clientX - activeCropDrag.startX) / activeCropDrag.rectW;
+  const dY = (e.clientY - activeCropDrag.startY) / activeCropDrag.rectH;
+  const init = activeCropDrag.initCrop;
+  const fState = framingState(activeCropDrag.domKey);
+
+  let newX = init.x;
+  let newY = init.y;
+  let newW = init.width;
+  let newH = init.height;
+
+  // Normalized width/height ratio for 9:16 target on 16:9 container
+  const normRatio = (9.0 / 16.0) / (activeCropDrag.rectW / activeCropDrag.rectH);
+
+  if (!activeCropDrag.handle) {
+    // Moving the whole crop box
+    newX = Math.max(0, Math.min(1.0 - newW, init.x + dX));
+    newY = Math.max(0, Math.min(1.0 - newH, init.y + dY));
+  } else {
+    // Resizing
+    const h = activeCropDrag.handle;
+    if (h.includes('e')) newW = Math.max(0.05, Math.min(1.0 - init.x, init.width + dX));
+    if (h.includes('s')) newH = Math.max(0.05, Math.min(1.0 - init.y, init.height + dY));
+    if (h.includes('w')) {
+      const candW = Math.max(0.05, Math.min(init.x + init.width, init.width - dX));
+      newX = init.x + (init.width - candW);
+      newW = candW;
+    }
+    if (h.includes('n')) {
+      const candH = Math.max(0.05, Math.min(init.y + init.height, init.height - dY));
+      newY = init.y + (init.height - candH);
+      newH = candH;
+    }
+
+    if (activeCropDrag.locked) {
+      if (h === 'w' || h === 'e') {
+        newH = Math.min(1.0 - newY, newW / normRatio);
+        newW = newH * normRatio;
+      } else {
+        newW = Math.min(1.0 - newX, newH * normRatio);
+        newH = newW / normRatio;
+      }
+    }
+  }
+
+  // Bounds clamp
+  newW = Math.max(0.05, Math.min(1.0, newW));
+  newH = Math.max(0.05, Math.min(1.0, newH));
+  newX = Math.max(0, Math.min(1.0 - newW, newX));
+  newY = Math.max(0, Math.min(1.0 - newH, newY));
+
+  fState.manual_crop = { x: newX, y: newY, width: newW, height: newH };
+
+  activeCropDrag.box.style.left = (newX * 100).toFixed(2) + '%';
+  activeCropDrag.box.style.top = (newY * 100).toFixed(2) + '%';
+  activeCropDrag.box.style.width = (newW * 100).toFixed(2) + '%';
+  activeCropDrag.box.style.height = (newH * 100).toFixed(2) + '%';
+
+  if (activeCropDrag.coordsEl) {
+    activeCropDrag.coordsEl.textContent = `X: ${(newX * 100).toFixed(0)}% Y: ${(newY * 100).toFixed(0)}% W: ${(newW * 100).toFixed(0)}% H: ${(newH * 100).toFixed(0)}%`;
+  }
+  if (activeCropDrag.badgeEl) {
+    activeCropDrag.badgeEl.textContent = activeCropDrag.locked ? '9:16' : `${(newW * activeCropDrag.rectW / (newH * activeCropDrag.rectH)).toFixed(2)}`;
+  }
+}
+
+function handleCropPointerUp(e) {
+  if (activeCropDrag && (!e || e.pointerId === activeCropDrag.pointerId)) {
+    activeCropDrag = null;
+  }
+}
+
+function handleFramingInput(e) {
+  const scrub = e.target.closest && e.target.closest('.clip__crop-scrub');
+  if (!scrub) return;
+  const editor = scrub.closest('.clip__crop-editor');
+  if (!editor) return;
+  const video = editor.querySelector('.clip__crop-source');
+  const timeEl = editor.querySelector('.clip__crop-time');
+  if (video && video.duration) {
+    const time = (parseFloat(scrub.value) / 100) * video.duration;
+    video.currentTime = time;
+    if (timeEl) {
+      const mins = Math.floor(time / 60);
+      const secs = Math.floor(time % 60);
+      timeEl.textContent = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+    }
+  }
+}
+
+function handleFramingClick(e) {
+  const target = e.target;
+
+  const modeBtn = target.closest && target.closest('.clip__framing-mode-btn');
+  if (modeBtn) {
+    const card = modeBtn.closest('.clip');
+    const domKey = modeBtn.dataset.clipId;
+    const fState = framingState(domKey);
+    const newMode = modeBtn.dataset.mode;
+    fState.mode = newMode;
+
+    const body = modeBtn.closest('.clip__framing-body');
+    if (body) {
+      body.querySelectorAll('.clip__framing-mode-btn').forEach(b => {
+        b.classList.toggle('is-active', b.dataset.mode === newMode);
+      });
+      const editor = body.querySelector('.clip__crop-editor');
+      if (editor) editor.classList.toggle('hidden', newMode !== 'manual');
+    }
+    const badge = card && card.querySelector('[data-framing-badge]');
+    if (badge) badge.textContent = newMode;
+    return;
+  }
+
+  const lockBtn = target.closest && target.closest('.clip__crop-lock');
+  if (lockBtn) {
+    const domKey = lockBtn.dataset.clipId;
+    const fState = framingState(domKey);
+    fState.aspect_locked = fState.aspect_locked === false ? true : false;
+    lockBtn.classList.toggle('is-active', fState.aspect_locked);
+    lockBtn.textContent = fState.aspect_locked ? '🔒 9:16' : '🔓 Свободная';
+    return;
+  }
+
+  const centerBtn = target.closest && target.closest('.clip__crop-center');
+  if (centerBtn) {
+    const domKey = centerBtn.dataset.clipId;
+    const fState = framingState(domKey);
+    fState.manual_crop = { x: 0.3418, y: 0.0, width: 0.3164, height: 1.0 };
+    const editor = centerBtn.closest('.clip__crop-editor');
+    if (editor) {
+      const box = editor.querySelector('.clip__crop-box');
+      if (box) {
+        box.style.left = '34.18%';
+        box.style.top = '0%';
+        box.style.width = '31.64%';
+        box.style.height = '100%';
+      }
+      const coords = editor.querySelector('.clip__crop-coords');
+      if (coords) coords.textContent = 'X: 34% Y: 0% W: 32% H: 100%';
+    }
+    return;
+  }
+
+  const rerenderBtn = target.closest && target.closest('.btn--rerender-framing');
+  if (rerenderBtn) {
+    const card = rerenderBtn.closest('.clip');
+    if (card) rerenderSingleFraming(card, currentTr());
+    return;
+  }
+
+  const verPill = target.closest && target.closest('.clip__version-pill');
+  if (verPill) {
+    const card = verPill.closest('.clip');
+    if (card) switchCardVersion(card, verPill.dataset.versionId, currentTr());
+    return;
+  }
+}
+
+async function rerenderSingleFraming(card, tr) {
+  const input = card.querySelector('.clip__title-input');
+  if (!input) return;
+  const domKey = input.dataset.clipId;
+  const fState = framingState(domKey);
+  const btn = card.querySelector('.btn--rerender-framing');
+  const statusEl = card.querySelector('.clip__framing-status');
+
+  let clipUrl = input.dataset.url;
+  if (!isValidClipUrl(clipUrl)) {
+    clipUrl = recoverClipUrl(card);
+  }
+  if (!isValidClipUrl(clipUrl)) {
+    if (statusEl) {
+      statusEl.textContent = t(tr, 'js_clip_url_damaged', 'Ссылка на исходный клип утеряна. Пожалуйста, обновите список клипов (перезагрузите страницу).');
+      statusEl.className = 'clip__framing-status is-error';
+    }
+    return;
+  }
+
+  const payload = {
+    clip_url: decodeURI(clipUrl),
+    vertical_url: isValidClipUrl(input.dataset.vurl) ? decodeURI(input.dataset.vurl) : null,
+    subtitle_url: isValidClipUrl(input.dataset.sub) ? decodeURI(input.dataset.sub) : null,
+    mode: fState.mode || 'auto',
+    manual_crop: fState.mode === 'manual' ? fState.manual_crop : null,
+    color_grade: pickColorGrade(colorGrades.get(domKey))
+  };
+
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = t(tr, 'js_framing_rerendering', 'Кадрирую…');
+  }
+  if (statusEl) {
+    statusEl.textContent = t(tr, 'js_framing_processing', 'Рендер кадрирования в ffmpeg…');
+    statusEl.className = 'clip__framing-status is-busy';
+  }
+
+  try {
+    const res = await fetch('/api/clips/rerender-framing', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    let data = await res.json();
+    if (!res.ok) {
+      const err = new Error(data.detail ? String(data.detail) : `HTTP ${res.status}`);
+      err.status = res.status;
+      err.errorType = res.status === 400 ? 'refusal' : 'error';
+      throw err;
+    }
+    if (res.status === 202 && data.render_id) {
+      data = await waitForRender(data.render_id);
+    }
+
+    [card].concat(twinCards(card)).forEach(target => {
+      applyFramingResult(target, data, input.value.trim(), tr);
+    });
+
+    if (statusEl) {
+      statusEl.textContent = `✓ Готово: версия ${data.version_id} (${data.template || data.mode})`;
+      statusEl.className = 'clip__framing-status is-success';
+    }
+  } catch (err) {
+    if (statusEl) {
+      const isRefusal = err.errorType === 'refusal' || err.status === 400;
+      if (isRefusal) {
+        statusEl.textContent = `⚠️ ${err.message || String(err)}`;
+        statusEl.className = 'clip__framing-status is-refusal';
+      } else {
+        statusEl.textContent = `Ошибка: ${err.message || String(err)}`;
+        statusEl.className = 'clip__framing-status is-error';
+      }
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = t(tr, 'js_framing_rerender_btn', 'Перерендерить клип');
+    }
+  }
+}
+
+async function switchCardVersion(card, verId, tr) {
+  const input = card.querySelector('.clip__title-input');
+  if (!input) return;
+  const statusEl = card.querySelector('.clip__framing-status');
+
+  let clipUrl = input.dataset.url;
+  if (!isValidClipUrl(clipUrl)) {
+    clipUrl = recoverClipUrl(card);
+  }
+  if (!isValidClipUrl(clipUrl)) {
+    if (statusEl) {
+      statusEl.textContent = t(tr, 'js_clip_url_damaged', 'Ссылка на исходный клип утеряна. Пожалуйста, обновите список клипов (перезагрузите страницу).');
+      statusEl.className = 'clip__framing-status is-error';
+    }
+    return;
+  }
+
+  try {
+    const res = await fetch('/api/clips/switch-version', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clip_url: decodeURI(clipUrl),
+        version_id: verId
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail ? String(data.detail) : `HTTP ${res.status}`);
+
+    [card].concat(twinCards(card)).forEach(target => {
+      applyFramingResult(target, data, input.value.trim(), tr);
+    });
+
+    if (statusEl) {
+      statusEl.textContent = `✓ Активна версия ${verId}`;
+      statusEl.className = 'clip__framing-status is-success';
+    }
+  } catch (err) {
+    if (statusEl) {
+      statusEl.textContent = `Ошибка переключения: ${err.message || String(err)}`;
+      statusEl.className = 'clip__framing-status is-error';
+    }
+  }
+}
+
+function applyFramingResult(card, data, title, tr) {
+  const input = card.querySelector('.clip__title-input');
+  if (!input) return;
+  const domKey = input.dataset.clipId;
+  const fState = framingState(domKey);
+
+  fState.active_version = data.version_id || data.active_version;
+  if (data.versions) fState.versions = data.versions;
+
+  // Если исходная ссылка в карточке была повреждена — восстанавливаем её до применения
+  if (!isValidClipUrl(input.dataset.url)) {
+    recoverClipUrl(card);
+  }
+
+  applyBurnResult(card, data, title, tr);
+
+  const container = card.querySelector('.clip__versions-container');
+  const pillsEl = card.querySelector('.clip__versions-pills');
+  const activeVer = fState.active_version;
+  if (container && pillsEl && data.versions && data.versions.length > 1) {
+    container.classList.remove('hidden');
+    pillsEl.innerHTML = data.versions.map(v => `
+      <button type="button" class="clip__version-pill${v.version_id === activeVer ? ' is-active' : ''}"
+              data-version-id="${esc(v.version_id)}" data-clip-id="${esc(domKey)}">
+        ${esc(v.version_id)} (${esc(v.mode || 'auto')})
+      </button>
+    `).join('');
+  }
+
+  const badge = card.querySelector('[data-framing-badge]');
+  if (badge) {
+    badge.textContent = `${activeVer} (${data.template || data.mode || ''})`;
+  }
+}
+
 /* Кегль превью ведётся от РЕАЛЬНОЙ ширины плеера: в кадре он тоже задан долей
    ширины. Плеер вертикального клипа получает ширину из своей пропорции и уже
    отрисованной высоты, поэтому до загрузки метаданных ширины может не быть —
@@ -3646,10 +4278,11 @@ function burnErrorText(err, tr) {
 function applyBurnResult(card, data, newTitle, tr) {
   const field = card.querySelector('.clip__title-input');
   if (field) {
-    field.dataset.url = data.url;
-    if (data.vertical_url) field.dataset.vurl = data.vertical_url;
-    if (data.subtitle_url) field.dataset.sub = data.subtitle_url;
-    if (field.value.trim() !== newTitle) field.value = newTitle;
+    if (isNonEmptyString(data.url)) field.dataset.url = data.url;
+    if (isNonEmptyString(data.vertical_url)) field.dataset.vurl = data.vertical_url;
+    if (isNonEmptyString(data.subtitle_url)) field.dataset.sub = data.subtitle_url;
+    if (newTitle && typeof newTitle === 'string' && field.value.trim() !== newTitle) field.value = newTitle;
+    if (!isValidClipUrl(field.dataset.url)) recoverClipUrl(card);
   }
   card.dataset.touched = '1';
   syncTileTitle(card);
@@ -3673,24 +4306,34 @@ function applyBurnResult(card, data, newTitle, tr) {
     // протухнет, и обновлять её надо уже на новую версию, а не на прежнюю.
     const files = data.files || {};
     if (files.vertical || files.horizontal) player.dataset.fileId = files.vertical || files.horizontal;
-    player.src = (data.vertical_url || data.url) + '#t=' + Math.max(0.1, curTime);
-    // Какая коррекция уже впечена в файл: превью показывает только разницу.
-    // После возврата исходник мог быть без коррекции вовсе.
-    if (data.color_grade) player.dataset.bakedGrade = JSON.stringify(data.color_grade);
-    else if (data.restored) delete player.dataset.bakedGrade;
-    player.load();
-    applyColorPreview(card);
-    if (!isPaused) player.play().catch(() => {});
+    const activeVideo = (isNonEmptyString(data.vertical_url) && data.vertical_url) ||
+                        (isNonEmptyString(data.url) && data.url) ||
+                        (field && (field.dataset.vurl || field.dataset.url));
+    if (activeVideo) {
+      player.src = activeVideo + '#t=' + Math.max(0.1, curTime);
+      // Какая коррекция уже впечена в файл: превью показывает только разницу.
+      // После возврата исходник мог быть без коррекции вовсе.
+      if (data.color_grade) player.dataset.bakedGrade = JSON.stringify(data.color_grade);
+      else if (data.restored) delete player.dataset.bakedGrade;
+      player.load();
+      applyColorPreview(card);
+      if (!isPaused) player.play().catch(() => {});
+    }
   }
 
   const ctaBtn = card.querySelector('.clip__cta a');
   if (ctaBtn) {
-    ctaBtn.href = data.vertical_url || data.url;
-    ctaBtn.download = downloadName(newTitle, ctaBtn.href);
+    const activeCta = (isNonEmptyString(data.vertical_url) && data.vertical_url) ||
+                      (isNonEmptyString(data.url) && data.url) ||
+                      (field && (field.dataset.vurl || field.dataset.url));
+    if (activeCta) {
+      ctaBtn.href = activeCta;
+      ctaBtn.download = downloadName(newTitle || (field ? field.value.trim() : ''), ctaBtn.href);
+    }
   }
   card.querySelectorAll('.clip__files a').forEach(a => {
-    if (a.textContent.includes('9:16') && data.vertical_url) a.href = data.vertical_url;
-    else if (a.textContent.includes('16:9') && data.url) a.href = data.url;
+    if (a.textContent.includes('9:16') && isNonEmptyString(data.vertical_url)) a.href = data.vertical_url;
+    else if (a.textContent.includes('16:9') && isNonEmptyString(data.url)) a.href = data.url;
   });
 
   // Во второй карточке прожиг никто не запускал, и её статус обязан сказать,
@@ -3766,6 +4409,23 @@ async function handleRestoreTitle(e) {
   }
 
   const statusEl = card.querySelector('.clip__title-status');
+
+  let clipUrl = input.dataset.url;
+  if (!isValidClipUrl(clipUrl)) {
+    clipUrl = recoverClipUrl(card);
+  }
+  if (!isValidClipUrl(clipUrl)) {
+    if (statusEl) {
+      statusEl.textContent = t(tr, 'js_clip_url_damaged', 'Ссылка на исходный клип утеряна. Пожалуйста, обновите список клипов (перезагрузите страницу).');
+      statusEl.className = 'clip__title-status is-error';
+    }
+    btn.disabled = false;
+    btn.dataset.armed = '';
+    btn.classList.remove('is-armed');
+    btn.textContent = btn.dataset.idleText || t(tr, 'js_restore_btn', 'Вернуть исходное видео');
+    return;
+  }
+
   btn.disabled = true;
   btn.textContent = t(tr, 'js_restoring', 'Возвращаю…');
   try {
@@ -3773,8 +4433,8 @@ async function handleRestoreTitle(e) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        clip_url: decodeURI(input.dataset.url || ''),
-        vertical_url: input.dataset.vurl ? decodeURI(input.dataset.vurl) : null,
+        clip_url: decodeURI(clipUrl),
+        vertical_url: isValidClipUrl(input.dataset.vurl) ? decodeURI(input.dataset.vurl) : null,
       }),
     });
     const data = await res.json().catch(() => ({}));
@@ -3811,7 +4471,7 @@ async function handleRestoreTitle(e) {
    поэтому несколько сбоев подряд прощаются. Ошибка клипа приходит строкой
    итога с кодом, и burnErrorText переводит её так же, как прямой ответ. */
 async function waitForRender(renderId) {
-  const failure = (message, status) => Object.assign(new Error(message), { status });
+  const failure = (message, status, errorType) => Object.assign(new Error(message), { status, errorType });
   let misses = 0;
   for (;;) {
     await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -3824,14 +4484,17 @@ async function waitForRender(renderId) {
     }
     misses = 0;
     const state = await res.json().catch(() => ({}));
-    if (!res.ok) throw failure(state.detail ? String(state.detail) : `HTTP ${res.status}`, res.status);
+    if (!res.ok) throw failure(state.detail ? String(state.detail) : `HTTP ${res.status}`, res.status, state.error_type);
     if (state.status === 'done') {
       const item = (state.results || [])[0];
       if (!item) throw failure('render_empty', 500);
-      if (!item.ok) throw failure(item.error || 'render_failed', item.status || 500);
+      if (!item.ok) {
+        const errType = item.error_type || state.error_type || (item.status === 400 ? 'refusal' : 'error');
+        throw failure(item.refusal || item.error || 'render_failed', item.status || state.http_status || 500, errType);
+      }
       return item;
     }
-    if (state.status === 'error') throw failure(state.error || 'render_failed', 500);
+    if (state.status === 'error') throw failure(state.error || 'render_failed', 500, 'error');
   }
 }
 
@@ -3850,10 +4513,22 @@ async function burnSingleCard(card, tr) {
     return { ok: false, error: new Error('empty_title') };
   }
 
+  let clipUrl = input.dataset.url;
+  if (!isValidClipUrl(clipUrl)) {
+    clipUrl = recoverClipUrl(card);
+  }
+  if (!isValidClipUrl(clipUrl)) {
+    if (statusEl) {
+      statusEl.textContent = t(tr, 'js_clip_url_damaged', 'Ссылка на исходный клип утеряна. Пожалуйста, обновите список клипов (перезагрузите страницу).');
+      statusEl.className = 'clip__title-status is-error';
+    }
+    return { ok: false, error: new Error('invalid_clip_url') };
+  }
+
   const payload = {
-    clip_url: decodeURI(input.dataset.url || ''),
-    vertical_url: input.dataset.vurl ? decodeURI(input.dataset.vurl) : null,
-    subtitle_url: input.dataset.sub ? decodeURI(input.dataset.sub) : null,
+    clip_url: decodeURI(clipUrl),
+    vertical_url: isValidClipUrl(input.dataset.vurl) ? decodeURI(input.dataset.vurl) : null,
+    subtitle_url: isValidClipUrl(input.dataset.sub) ? decodeURI(input.dataset.sub) : null,
     new_title: newTitle,
     subtitle_style: input.dataset.style || 'tiktok_classic',
     title_style: pickStyle(titleStyles.get(input.dataset.clipId)),
@@ -4076,7 +4751,8 @@ if (clipClickHandlers) clipClickHandlers.forEach(h => document.removeEventListen
 clipClickHandlers = [handleRerenderTitle, handleRestoreTitle, handleCopyDescription,
                      handleBurnAllTitles, handleTitleStyleClick,
                      handleColorGradeClick, handleMomentClick,
-                     handleRevealTab, handleTileClick, handleStageClick];
+                     handleRevealTab, handleTileClick, handleStageClick,
+                     handleFramingClick];
 clipClickHandlers.forEach(h => document.addEventListener('click', h));
 
 // Окно результатов. Уборка после закрытия висит на самом окне, а не на
@@ -4103,8 +4779,20 @@ document.addEventListener('pointerleave', railHoverHandlers[2], true);
 document.addEventListener('focusout', railHoverHandlers[3], true);
 document.addEventListener('pointermove', railHoverHandlers[4]);
 
+if (cropPointerHandlers) {
+  document.removeEventListener('pointerdown', cropPointerHandlers[0]);
+  document.removeEventListener('pointermove', cropPointerHandlers[1]);
+  document.removeEventListener('pointerup', cropPointerHandlers[2]);
+  document.removeEventListener('pointercancel', cropPointerHandlers[2]);
+}
+cropPointerHandlers = [handleCropPointerDown, handleCropPointerMove, handleCropPointerUp];
+document.addEventListener('pointerdown', cropPointerHandlers[0]);
+document.addEventListener('pointermove', cropPointerHandlers[1]);
+document.addEventListener('pointerup', cropPointerHandlers[2]);
+document.addEventListener('pointercancel', cropPointerHandlers[2]);
+
 if (clipInputHandlers) clipInputHandlers.forEach(h => document.removeEventListener('input', h));
-clipInputHandlers = [handleTitleInput, handleTitleStyleInput, handleColorGradeInput];
+clipInputHandlers = [handleTitleInput, handleTitleStyleInput, handleColorGradeInput, handleFramingInput];
 clipInputHandlers.forEach(h => document.addEventListener('input', h));
 
 if (clipChangeHandlers) clipChangeHandlers.forEach(h => document.removeEventListener('change', h));
@@ -4435,6 +5123,16 @@ document.querySelectorAll('.lever__key').forEach(key => {
     window.setPageSource = setPageSource;
     window.applyPreset = applyPreset;
     window.renderStudio = renderStudio;
+    window.applyBurnResult = applyBurnResult;
+    window.applyFramingResult = applyFramingResult;
+    window.recoverClipUrl = recoverClipUrl;
+    window.isValidClipUrl = isValidClipUrl;
+    window.isNonEmptyString = isNonEmptyString;
+    window.CLIP_STORE = CLIP_STORE;
+    window.storeClipData = storeClipData;
+    window.rerenderSingleFraming = rerenderSingleFraming;
+    window.switchCardVersion = switchCardVersion;
+    window.burnSingleCard = burnSingleCard;
   }
 }
 
@@ -4466,3 +5164,25 @@ function refreshExpiredMedia(event) {
 }
 // Ошибки медиа не всплывают, поэтому слушаем на погружении.
 document.addEventListener('error', refreshExpiredMedia, true);
+
+// Принудительное скачивание медиафайла вместо открытия в новой вкладке
+document.addEventListener('click', (event) => {
+  const btn = event.target.closest('.clip__download, a[download]');
+  if (!btn || !btn.href) return;
+  if (btn.href.startsWith('blob:') || btn.href.startsWith('data:')) return;
+
+  event.preventDefault();
+  event.stopPropagation();
+  const filename = btn.getAttribute('download') || downloadName(btn.textContent, btn.href);
+  const prevText = btn.innerHTML;
+  btn.style.pointerEvents = 'none';
+  btn.style.opacity = '0.7';
+
+  forceDownload(btn.href, filename).finally(() => {
+    btn.style.pointerEvents = '';
+    btn.style.opacity = '';
+    btn.innerHTML = prevText;
+  });
+});
+
+

@@ -90,6 +90,7 @@ def stop(job_id) -> bool:
 # тоже, первой, — чтобы на машине с одним воркером перерисовка вообще шла.
 RENDER_QUEUE = "render"
 RENDER_FUNC = "jobs.rerender.run_batch"
+RENDER_FRAMING_FUNC = "jobs.rerender_framing.run_framing"
 # Пакет из двадцати клипов на x264 — это минуты. Полчаса — уже не пакет, а
 # зависший ffmpeg.
 RENDER_TIMEOUT = 1800
@@ -134,6 +135,24 @@ def enqueue_render(items, user_id):
     return render_id
 
 
+def enqueue_framing_render(item, user_id):
+    """Поставить перекадрирование клипа. Возвращает идентификатор или None."""
+    import uuid
+    target = render_queue()
+    if target is None:
+        return None
+    render_id = str(uuid.uuid4())
+    target.enqueue(
+        RENDER_FRAMING_FUNC, item, str(user_id),
+        job_id=render_id,
+        job_timeout=RENDER_TIMEOUT,
+        result_ttl=RENDER_RESULT_TTL,
+        failure_ttl=RESULT_TTL,
+        meta={"user_id": str(user_id)},
+    )
+    return render_id
+
+
 def render_status(render_id, user_id):
     """Состояние перерисовки для того, кто её поставил. None — нет такой."""
     import uuid
@@ -153,12 +172,17 @@ def render_status(render_id, user_id):
         return None
     # Чужая перерисовка и прогон под тем же видом идентификатора отвечают так
     # же, как несуществующая.
-    if rq_job.func_name != RENDER_FUNC or rq_job.meta.get("user_id") != str(user_id):
+    if rq_job.func_name not in (RENDER_FUNC, RENDER_FRAMING_FUNC) or rq_job.meta.get("user_id") != str(user_id):
         return None
 
     status = rq_job.get_status()
     if status == JobStatus.FINISHED:
-        return {"status": "done", **(rq_job.return_value() or {})}
+        val = dict(rq_job.return_value() or {})
+        inner_code = val.pop("status", None)
+        res = {"status": "done", **val}
+        if inner_code is not None and inner_code != "done":
+            res["http_status"] = inner_code
+        return res
     if status in (JobStatus.FAILED, JobStatus.STOPPED, JobStatus.CANCELED):
         # Сюда попадает только авария всей задачи (таймаут, убитый воркер):
         # ошибка отдельного клипа приходит строкой в results. Текст исключения

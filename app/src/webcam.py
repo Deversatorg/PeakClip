@@ -83,7 +83,83 @@ def _even(value):
     return int(round(value / 2.0)) * 2
 
 
-def _find_edge_overlay_pane(frames, faces, geom):
+def verify_webcam_composite(frames, faces, box_sample, corner, geom, tracks=None) -> tuple[bool, str | None]:
+    """Проверка гипотезы составного экрана («вебка стримера + отдельный экран/геймплей»).
+
+    Отделяет прямоугольную панель от элементов интерьера, мебели, студийных стен
+    и непрерывного фона. Проверяет:
+    1. Отсутствие других устойчивых участников вне кандидатской панели
+       (на стриме с игрой вне вебки не сидят реальные люди на диване).
+    2. Запас под подбородком (граница панели не должна резать шею/торс,
+       когда тело продолжается вниз в «экран»).
+    3. Различие в движении (одинаковый низкий комнатный шум внутри и снаружи
+       указывает на съёмку комнаты, а не на геймплей с вебкой).
+    """
+    bx, by, bw, bh = box_sample
+    frames = np.asarray(frames)
+    sh, sw = frames.shape[1:3]
+    if sw == 0 or sh == 0:
+        return False, "layout: пустые кадры"
+
+    # 1. Лица вне панели: в стриме с игрой вне вебки нет реальных людей в комнате
+    if tracks is None:
+        tracks = framing.track_faces(faces, min_share=0.25) if faces else []
+    outside_faces = 0
+    margin = 4.0
+    for tr in tracks:
+        seen = [b for b in tr.boxes if b is not None]
+        if len(seen) < 0.25 * len(frames):
+            continue
+        fcx = float(np.median([b[0] + b[2] / 2.0 for b in seen]))
+        fcy = float(np.median([b[1] + b[3] / 2.0 for b in seen]))
+        f_min_x = float(np.percentile([b[0] for b in seen], 10))
+        f_max_x = float(np.percentile([b[0] + b[2] for b in seen], 90))
+        f_min_y = float(np.percentile([b[1] for b in seen], 10))
+        f_max_y = float(np.percentile([b[1] + b[3] for b in seen], 90))
+
+        is_outside = (fcx < bx or fcx > bx + bw or fcy < by or fcy > by + bh)
+        crosses = (f_min_x < bx - margin or f_max_x > bx + bw + margin or
+                   (by + bh < sh - 8 and f_max_y > by + bh + margin))
+        if is_outside or crosses:
+            outside_faces += 1
+
+    if outside_faces > 0:
+        return False, f"layout: вне панели найдены другие участники ({outside_faces}); групповая съёмка в комнате, а не вебка"
+
+    # 2. Проверка границы торса/шеи
+    # Если панель прикреплена к верхнему краю, её нижняя граница by + bh не должна
+    # резать лицо/подбородок, если она не упирается в край кадра.
+    if corner.startswith("top-") and by + bh < sh - 8:
+        for tr in tracks:
+            seen = [b for b in tr.boxes if b is not None]
+            if not seen:
+                continue
+            fcx = float(np.median([b[0] + b[2] / 2.0 for b in seen]))
+            fcy = float(np.median([b[1] + b[3] / 2.0 for b in seen]))
+            if bx <= fcx <= bx + bw and by <= fcy <= by + bh:
+                f_bottom = float(np.percentile([b[1] + b[3] for b in seen], 90))
+                f_h = float(np.median([b[3] for b in seen]))
+                if by + bh < f_bottom + 0.25 * f_h:
+                    return False, "layout: нижняя граница панели режет подбородок/шею человека"
+
+    # 3. Проверка движения: отсечение одинакового комнатного шума
+    diffs = np.abs(np.diff(frames.astype(np.float64), axis=0))
+    inside = diffs[:, by:by + bh, bx:bx + bw]
+    motion_in = float(np.mean(inside))
+    mask = np.ones((sh, sw), dtype=bool)
+    mask[by:by + bh, bx:bx + bw] = False
+    motion_out = float(np.mean(diffs[:, mask]))
+
+    if motion_out > 0.1:
+        if motion_out >= 3.5 and (motion_in / motion_out) > WEBCAM_MAX_MOTION_RATIO:
+            return False, f"layout: отношение движения внутри/снаружи {motion_in / motion_out:.2f} превышает порог {WEBCAM_MAX_MOTION_RATIO:.2f}"
+        if motion_in < 3.0 and motion_out < 3.0 and 0.75 <= (motion_in / motion_out) <= 1.40:
+            return False, f"layout: одинаковый фоновый шум внутри и снаружи ({motion_in:.2f} vs {motion_out:.2f}); комнатная съёмка"
+
+    return True, None
+
+
+def _find_edge_overlay_pane(frames, faces, geom) -> tuple[Webcam | None, str | None]:
     """Panel attached to the top/bottom edge but not to a corner.
 
     Streamers often center a multi-person camera panel above a shared screen.
@@ -122,7 +198,7 @@ def _find_edge_overlay_pane(frames, faces, geom):
 
     for edge in ("top", "bottom"):
         group = [item for item in summaries
-                 if (item["cy"] < h * .42 if edge == "top" else item["cy"] > h * .58)]
+                 if (item["cy"] < h * .36 if edge == "top" else item["cy"] > h * .64)]
         if not group:
             continue
         # Transient alerts and briefly visible remote tiles do not define the
@@ -146,10 +222,10 @@ def _find_edge_overlay_pane(frames, faces, geom):
         if x0_lo >= x0_hi or x1_lo >= x1_hi:
             continue
         if edge == "top":
-            y_lo, y_hi = max(face_y1, int(h * .10)), min(h - 1, int(h * .58))
+            y_lo, y_hi = max(face_y1, int(h * .10)), min(h - 1, int(h * .45))
             vertical_slice = slice(0, y_hi)
         else:
-            y_lo, y_hi = max(1, int(h * .42)), min(face_y0, int(h * .90))
+            y_lo, y_hi = max(1, int(h * .55)), min(face_y0, int(h * .90))
             vertical_slice = slice(y_lo, h)
         if y_lo >= y_hi:
             continue
@@ -164,8 +240,8 @@ def _find_edge_overlay_pane(frames, faces, geom):
         row_scope = slice(max(0, x0_lo), min(w, x1_hi))
         row_energy = gy[:, row_scope].mean(axis=1)
         ys = sorted(range(y_lo, y_hi + 1),
-                    key=lambda y: row_energy[min(y, len(row_energy) - 1)],
-                    reverse=True)[:12]
+                     key=lambda y: row_energy[min(y, len(row_energy) - 1)],
+                     reverse=True)[:12]
 
         for x0 in x0s:
             for x1 in x1s:
@@ -176,7 +252,7 @@ def _find_edge_overlay_pane(frames, faces, geom):
                               else (boundary_y, h))
                     pw, ph = x1 - x0, y1 - y0
                     if not (w * .14 <= pw <= w * .62 and
-                            h * .10 <= ph <= h * .58 and
+                            h * .10 <= ph <= h * .45 and
                             WEBCAM_MIN_ASPECT <= pw / float(ph) <= WEBCAM_MAX_ASPECT):
                         continue
                     left_edge = float(gx[y0:y1, max(0, x0 - 1)].mean())
@@ -184,6 +260,9 @@ def _find_edge_overlay_pane(frames, faces, geom):
                     row = min(gy.shape[0] - 1, boundary_y if edge == "top"
                               else max(0, boundary_y - 1))
                     cross_edge = float(gy[row, x0:x1].mean())
+                    interior_gy = float(gy[y0:y1, x0:x1].mean())
+                    if interior_gy > 0.5 and (cross_edge / interior_gy) < 1.4:
+                        continue
                     weakest = min(left_edge, right_edge, cross_edge)
                     if weakest < WEBCAM_MIN_EDGE_GRADIENT:
                         continue
@@ -196,14 +275,29 @@ def _find_edge_overlay_pane(frames, faces, geom):
                     candidates.append((score, x0, y0, pw, ph, group, edge))
 
     if not candidates:
-        return None
-    _score, x, y, pane_w, pane_h, group, edge = max(candidates, key=lambda item: item[0])
+        return None, None
+
+    valid_candidates = []
+    rejection_reasons = []
+    for cand in candidates:
+        _score, x0, y0, pw, ph, group, edge = cand
+        ok, why = verify_webcam_composite(
+            frames, faces, (x0, y0, pw, ph), f"{edge}-center", geom, tracks=tracks)
+        if ok:
+            valid_candidates.append(cand)
+        elif why:
+            rejection_reasons.append(why)
+
+    if not valid_candidates:
+        return None, (rejection_reasons[0] if rejection_reasons else "layout: краевая панель не подтверждена как составной экран")
+
+    _score, x, y, pane_w, pane_h, group, edge = max(valid_candidates, key=lambda item: item[0])
     scale_x, scale_y = geom.src_w / float(w), geom.src_h / float(h)
     confidence = min(item["share"] for item in group)
     return Webcam(
         box=(_even(x * scale_x), _even(y * scale_y),
              _even(pane_w * scale_x), _even(pane_h * scale_y)),
-        corner=f"{edge}-center", confidence=round(confidence, 2))
+        corner=f"{edge}-center", confidence=round(confidence, 2)), None
 
 
 def find_pane(frames_gray, faces, geom) -> Webcam | None:
@@ -232,21 +326,22 @@ def find_pane_detailed(frames_gray, faces, geom) -> tuple[Webcam | None, str | N
     scale_x = geom.src_w / float(sample_w)
     scale_y = geom.src_h / float(sample_h)
 
-    edge_overlay = _find_edge_overlay_pane(frames, faces, geom)
+    edge_overlay, edge_why = _find_edge_overlay_pane(frames, faces, geom)
     if edge_overlay is not None:
         return edge_overlay, None
+    candidate_refusal = edge_why
 
     # --- 1. Лицо ведёт себя как вебка ---
     tracks = framing.track_faces(faces, min_share=WEBCAM_MIN_FACE_SHARE)
     if not tracks:
-        return None, "layout: лиц в кадре нет — вебку не по чему искать"
+        return None, candidate_refusal or "layout: лиц в кадре нет — вебку не по чему искать"
 
     # Самый устойчивый трек (наибольшее количество кадров с лицом)
     track = max(tracks, key=lambda tr: sum(1 for b in tr.boxes if b is not None))
     seen = [b for b in track.boxes if b is not None]
     face_share = len(seen) / float(len(frames))
     if face_share < WEBCAM_MIN_FACE_SHARE:
-        return None, "layout: лиц в кадре нет — вебку не по чему искать"
+        return None, candidate_refusal or "layout: лиц в кадре нет — вебку не по чему искать"
 
     face_w_median = float(np.median([b[2] for b in seen]))
     if face_w_median / sample_w > WEBCAM_MAX_FACE_WIDTH:
@@ -256,14 +351,19 @@ def find_pane_detailed(frames_gray, faces, geom) -> tuple[Webcam | None, str | N
     xs = [b[0] + b[2] / 2.0 for b in seen]
     ys = [b[1] + b[3] / 2.0 for b in seen]
     if float(np.std(xs)) / sample_w > WEBCAM_MAX_FACE_JITTER:
-        return None, "layout: лицо не держится на месте — это не вебка, а съёмка на камеру"
+        return None, candidate_refusal or "layout: лицо не держится на месте — это не вебка, а съёмка на камеру"
     if float(np.std(ys)) / sample_h > WEBCAM_MAX_FACE_JITTER:
-        return None, "layout: лицо не держится на месте — это не вебка, а съёмка на камеру"
+        return None, candidate_refusal or "layout: лицо не держится на месте — это не вебка, а съёмка на камеру"
 
-    face_cx = float(np.median(xs))
-    face_cy = float(np.median(ys))
-    is_left = face_cx < sample_w / 2.0
-    is_top = face_cy < sample_h / 2.0
+    cx, cy = float(np.median(xs)), float(np.median(ys))
+    left = cx < sample_w / 2.0
+    top = cy < sample_h / 2.0
+    is_left = left
+    is_top = top
+    edge_x = cx if left else sample_w - cx
+    edge_y = cy if top else sample_h - cy
+    if edge_x > sample_w * 0.28 or edge_y > sample_h * 0.34:
+        return None, candidate_refusal or "layout: лицо слишком далеко от угла кадра"
 
     if is_top and is_left:
         corner = "top-left"
@@ -400,20 +500,20 @@ def find_pane_detailed(frames_gray, faces, geom) -> tuple[Webcam | None, str | N
     edge_x = best_box[0] + best_box[2] if is_left else best_box[0]
     edge_y = best_box[1] + best_box[3] if is_top else best_box[1]
     if edge_x >= len(col_energy) or edge_y >= len(row_energy):
-        return _borderless_or_reason(frames, track, geom)
+        return _borderless_or_reason(frames, track, geom, fallback_reason=candidate_refusal)
 
     if mean_col > 0 and col_energy[edge_x] < mean_col * WEBCAM_MIN_EDGE_PROMINENCE:
-        return _borderless_or_reason(frames, track, geom)
+        return _borderless_or_reason(frames, track, geom, fallback_reason=candidate_refusal)
     if mean_row > 0 and row_energy[edge_y] < mean_row * WEBCAM_MIN_EDGE_PROMINENCE:
-        return _borderless_or_reason(frames, track, geom)
+        return _borderless_or_reason(frames, track, geom, fallback_reason=candidate_refusal)
 
     # Границы обязаны иметь ощутимый физический контраст
     col_span = float(cand_y_max if is_top else (sample_h - cand_y_min))
     row_span = float(cand_x_max if is_left else (sample_w - cand_x_min))
     if col_span > 0 and col_energy[edge_x] / col_span < WEBCAM_MIN_EDGE_GRADIENT:
-        return _borderless_or_reason(frames, track, geom)
+        return _borderless_or_reason(frames, track, geom, fallback_reason=candidate_refusal)
     if row_span > 0 and row_energy[edge_y] / row_span < WEBCAM_MIN_EDGE_GRADIENT:
-        return _borderless_or_reason(frames, track, geom)
+        return _borderless_or_reason(frames, track, geom, fallback_reason=candidate_refusal)
 
     bx, by, bw, bh = best_box
 
@@ -425,22 +525,28 @@ def find_pane_detailed(frames_gray, faces, geom) -> tuple[Webcam | None, str | N
     margin = 5.0
     if not (bx - margin <= face_min_x_c and bx + bw + margin >= face_max_x_c and
             by - margin <= face_min_y_c and by + bh + margin >= face_max_y_c):
-        return None, "layout: рамка вебки не нашлась по краям кадра"
+        return None, candidate_refusal or "layout: рамка вебки не нашлась по краям кадра"
 
-    # --- 3. Проверка гипотезы движением ---
+    # --- 3. Проверка составного экрана и независимости движения ---
+    ok_composite, composite_why = verify_webcam_composite(
+        frames, faces, (bx, by, bw, bh), corner, geom, tracks=tracks)
+    if not ok_composite:
+        return _borderless_or_reason(frames, track, geom, fallback_reason=composite_why or candidate_refusal)
+
     diffs = np.abs(np.diff(frames.astype(np.float64), axis=0))
-    motion_in = float(np.mean(diffs[:, by:by + bh, bx:bx + bw]))
+    inside = diffs[:, by:by + bh, bx:bx + bw]
+    motion_in = float(np.mean(inside))
     mask = np.ones((sample_h, sample_w), dtype=bool)
     mask[by:by + bh, bx:bx + bw] = False
     motion_out = float(np.mean(diffs[:, mask]))
 
     if motion_out <= 0:
-        return _borderless_or_reason(frames, track, geom)
+        return _borderless_or_reason(frames, track, geom, fallback_reason=candidate_refusal)
     # Порог отношения проверяем только при активном движении фона.
     # Если игра в статичном меню/лобби (motion_out < 3.5), стример естественно
     # шевелится активнее застывшего экрана, и это не повод отказывать в раскладке.
     if motion_out >= 3.5 and (motion_in / motion_out) > WEBCAM_MAX_MOTION_RATIO:
-        return _borderless_or_reason(frames, track, geom)
+        return _borderless_or_reason(frames, track, geom, fallback_reason=candidate_refusal)
 
     # Перевод в пиксели источника с чётными размерами
     src_x = _even(bx * scale_x)
@@ -455,11 +561,11 @@ def find_pane_detailed(frames_gray, faces, geom) -> tuple[Webcam | None, str | N
     ), None
 
 
-def _borderless_or_reason(frames, track, geom):
+def _borderless_or_reason(frames, track, geom, fallback_reason=None):
     found = _find_borderless_pane(frames, track, geom)
     if found:
         return found, None
-    return None, "layout: рамка вебки не нашлась по краям кадра"
+    return None, fallback_reason or "layout: рамка вебки не нашлась по краям кадра"
 
 
 def _find_borderless_pane(frames, track, geom):

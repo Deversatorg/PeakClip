@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import {
   dayLabel, duration, groupByDay, hms, methodLabel, statusLabel, timeLabel, verticalLabel,
 } from './format';
+import { forceDownload } from '../../download';
 
 /* История клипов.
 
@@ -119,60 +120,90 @@ export default function ClipHistoryTab({ runs, t }) {
               </p>
 
               <ul className="cliplist">
-                {run.clips.map((clip) => (
-                  <li className="clipline" key={clip.candidateId}>
-                    {/* Превью — ссылка на сам клип. Без неё история показывала
-                        бы, что клип был, но не давала бы его открыть. Нет
-                        превью (или срок хранения истёк) — пустая плашка того же
-                        размера, а не сломанная картинка. */}
-                    {clip.url ? (
-                      <a href={clip.url} target="_blank" rel="noopener noreferrer"
-                         className="clipline__thumblink"
-                         aria-label={t('prof_clip_open', 'Открыть клип')}>
-                        {clip.thumb ? (
-                          <img className="clipline__thumb" src={clip.thumb} alt=""
-                               width="112" height="63" loading="lazy" />
-                        ) : <span className="clipline__thumb" aria-hidden="true" />}
-                      </a>
-                    ) : <span className="clipline__thumb" aria-hidden="true" />}
+                {run.clips.map((clip) => {
+                  const mainUrl = clip.mainUrl || clip.verticalUrl || clip.url;
+                  const dlUrl = clip.downloadUrl || mainUrl;
+                  const hasVertical = !!clip.verticalUrl;
+                  const hasHorizontal = !!clip.url;
+                  const isVerticalPrimary = hasVertical && clip.vertical && clip.vertical !== 'off';
 
-                    <div className="clipline__body">
-                      <p className="clipline__title">{clip.title}</p>
+                  return (
+                    <li className="clipline" key={clip.candidateId}>
+                      {/* Превью — ссылка на главный вариант клипа (9:16 если заказывался). */}
+                      {mainUrl ? (
+                        <a href={mainUrl} target="_blank" rel="noopener noreferrer"
+                           className="clipline__thumblink"
+                           aria-label={t('prof_clip_open', 'Открыть клип')}>
+                          {clip.thumb ? (
+                            <img className="clipline__thumb" src={clip.thumb} alt=""
+                                 width="112" height="63" loading="lazy" />
+                          ) : <span className="clipline__thumb" aria-hidden="true" />}
+                        </a>
+                      ) : <span className="clipline__thumb" aria-hidden="true" />}
 
-                      {/* Отрезок на линии всей записи: где именно в эфире нашёлся
-                          момент. Минимальная ширина 1.5% — иначе сорокасекундный
-                          клип на шестичасовой записи превратился бы в невидимую
-                          точку. */}
-                      <div
-                        className="clipline__span"
-                        role="img"
-                        aria-label={`${t('prof_clip_at', 'Момент на')} ${hms(clip.atSec)} ${t('prof_clip_of', 'из')} ${hms(run.vodDurationSec)}`}
-                      >
-                        <span
-                          className="clipline__mark"
-                          style={{
-                            left: `${(clip.atSec / run.vodDurationSec) * 100}%`,
-                            width: `${Math.max(1.5, (clip.durationSec / run.vodDurationSec) * 100)}%`,
-                          }}
-                        />
+                      <div className="clipline__body">
+                        <p className="clipline__title">{clip.title}</p>
+
+                        {/* Отрезок на линии всей записи: где именно в эфире нашёлся момент. */}
+                        <div
+                          className="clipline__span"
+                          role="img"
+                          aria-label={`${t('prof_clip_at', 'Момент на')} ${hms(clip.atSec)} ${t('prof_clip_of', 'из')} ${hms(run.vodDurationSec)}`}
+                        >
+                          <span
+                            className="clipline__mark"
+                            style={{
+                              left: `${(clip.atSec / run.vodDurationSec) * 100}%`,
+                              width: `${Math.max(1.5, (clip.durationSec / run.vodDurationSec) * 100)}%`,
+                            }}
+                          />
+                        </div>
+
+                        {/* Мета: таймкод, длительность и параметры рендера. */}
+                        <p className="clipline__meta">
+                          {hms(clip.atSec)} · {duration(clip.durationSec)}
+                        </p>
+                        <p className="clipline__meta clipline__meta--dim">
+                          {verticalLabel(clip.vertical)} · {clip.resolution} ·{' '}
+                          {clip.burnSubs
+                            ? t('prof_clip_subs_on', 'субтитры в кадре')
+                            : t('prof_clip_subs_off', 'субтитры файлом')}
+                        </p>
+
+                        <div className="clipline__actions">
+                          {dlUrl ? (
+                            <button
+                              type="button"
+                              className="btn btn--sm clipline__dlbtn"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                forceDownload(dlUrl, `${clip.title || 'clip'}.mp4`);
+                              }}
+                            >
+                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ marginRight: '6px', verticalAlign: '-1px' }}>
+                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                                <polyline points="7 10 12 15 17 10" />
+                                <line x1="12" y1="15" x2="12" y2="3" />
+                              </svg>
+                              {t('prof_clip_download', 'Скачать')} {isVerticalPrimary ? '9:16' : '16:9'}
+                            </button>
+                          ) : null}
+                          {hasVertical && hasHorizontal ? (
+                            <a
+                              href={isVerticalPrimary ? clip.url : clip.verticalUrl}
+                              className="clipline__altlink"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={isVerticalPrimary ? t('prof_clip_open_wide', 'Открыть версию 16:9') : t('prof_clip_open_vert', 'Открыть версию 9:16')}
+                            >
+                              {isVerticalPrimary ? '16:9' : '9:16'}
+                            </a>
+                          ) : null}
+                        </div>
                       </div>
-
-                      {/* Мета в две строки, а не в одну из пяти пунктов: первая
-                          отвечает «где и сколько», вторая «в каком виде». Одной
-                          строкой это читается как поток, в котором не найти
-                          нужное. */}
-                      <p className="clipline__meta">
-                        {hms(clip.atSec)} · {duration(clip.durationSec)}
-                      </p>
-                      <p className="clipline__meta clipline__meta--dim">
-                        {verticalLabel(clip.vertical)} · {clip.resolution} ·{' '}
-                        {clip.burnSubs
-                          ? t('prof_clip_subs_on', 'субтитры в кадре')
-                          : t('prof_clip_subs_off', 'субтитры файлом')}
-                      </p>
-                    </div>
-                  </li>
-                ))}
+                    </li>
+                  );
+                })}
               </ul>
             </article>
           ))}
