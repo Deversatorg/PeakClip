@@ -54,12 +54,21 @@ export default function SettingsTab({ account, storage, onSignOut, t,
           <span className="setgroup__label">{t('auth_email', 'Почта')}</span>
           <span className="setgroup__value">{account.email}</span>
         </div>
-        <div className="setgroup__row">
-          <span className="setgroup__label">{t('auth_password', 'Пароль')}</span>
-          <button type="button" className="prof__chip" onClick={() => openPrompt('password')}>
-            {t('set_password_change', 'Сменить')}
-          </button>
-        </div>
+        {/* У аккаунта из входа через Google пароля нет: менять нечего, и
+            кнопка «Сменить» вела бы в «текущий пароль не подошёл». */}
+        {account.hasPassword === false ? (
+          <div className="setgroup__row">
+            <span className="setgroup__label">{t('set_signin', 'Вход')}</span>
+            <span className="setgroup__value">{t('set_signin_google', 'Через Google')}</span>
+          </div>
+        ) : (
+          <div className="setgroup__row">
+            <span className="setgroup__label">{t('auth_password', 'Пароль')}</span>
+            <button type="button" className="prof__chip" onClick={() => openPrompt('password')}>
+              {t('set_password_change', 'Сменить')}
+            </button>
+          </div>
+        )}
         {prompt === 'password' ? (
           <SecretPrompt
             title={t('set_password_title', 'Введите текущий пароль и новый')}
@@ -126,8 +135,11 @@ export default function SettingsTab({ account, storage, onSignOut, t,
         </div>
         {prompt === 'delete' ? (
           <SecretPrompt
-            title={t('set_delete_title', 'Подтвердите паролем: аккаунт будет удалён')}
+            title={account.hasPassword === false
+              ? t('set_delete_title_email', 'Введите адрес почты аккаунта: он будет удалён')
+              : t('set_delete_title', 'Подтвердите паролем: аккаунт будет удалён')}
             submitLabel={t('set_delete_confirm', 'Удалить навсегда')}
+            confirmByEmail={account.hasPassword === false}
             danger
             pending={pending}
             error={error}

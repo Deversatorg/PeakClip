@@ -69,6 +69,14 @@
   --brush:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 16' preserveAspectRatio='none'%3E%3Cpath d='M3 11c28-6 60 4 114-5' stroke='%23d8ff3e' stroke-opacity='.5' stroke-width='7' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
   --circle-on:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 44 44'%3E%3Cpath d='M22 3.5c10.5.3 18.4 8.4 18.5 18.6C40.4 32.6 32.3 40.6 22 40.5 11.6 40.4 3.6 32.2 3.5 22 3.4 11.4 11.7 3.4 22 3.5' fill='none' stroke='%23d8ff3e' stroke-width='2.4'/%3E%3Cpath d='M21 6.5c9.2.4 15.9 7.2 16 15.4' fill='none' stroke='%23d8ff3e' stroke-opacity='.45' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E");
   --circle:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 44 44'%3E%3Cpath d='M22 3.5c10.5.3 18.4 8.4 18.5 18.6C40.4 32.6 32.3 40.6 22 40.5 11.6 40.4 3.6 32.2 3.5 22 3.4 11.4 11.7 3.4 22 3.5' fill='none' stroke='%23f4f1ea' stroke-opacity='.42' stroke-width='2'/%3E%3C/svg%3E");
+  /* Мазки маркера под подписями разделов (.eyebrow). Это маски, а не
+     картинки: цвет даёт фон подписи, форма — маска, поэтому три формы
+     обслуживают любые цвета. Края рваные, а по середине — две плотные
+     полосы, как у настоящего фломастера, прошедшего дважды. Три формы, чтобы
+     подписи на одной странице не выглядели отштампованными. */
+  --mark-a:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 30' preserveAspectRatio='none'%3E%3Cpath d='M2 16c6-3 14-3.5 22-3.8 20-.8 44 .2 66-1.4 9-.6 17-1.3 25-.6 2.2 2.6 1.6 5.4 3.4 8.1-1.8 3.2-.2 6.4-2.8 9.1-12 .8-25-.2-38 .6-21 1.2-43 1.6-64 .7-4.2-.2-8.4-.8-11.6-2.6C.6 22.8.4 19.2 2 16z' fill-opacity='.7'/%3E%3Cpath d='M8 17.5c30-1.2 66-1.8 104-2.8M10 23.5c28-.6 60-.4 98-1.2' stroke='black' stroke-opacity='.5' stroke-width='2.2' fill='none' stroke-linecap='round'/%3E%3Cpath d='M113 25.5c2.6.3 4.8-.4 6.4-2.2' stroke='black' stroke-opacity='.8' stroke-width='1.6' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
+  --mark-b:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 30' preserveAspectRatio='none'%3E%3Cpath d='M3 14.5c10-1.6 22-2 34-2.2 26-.4 52 .8 78-.9l2.6 3.4c-.9 3.3.9 6.7-.4 10.2-2 1.4-5 2-8 2.2-28 1.4-58 .4-87 1.3-6 .2-12 .2-17.4-.8L1.2 22c.2-2.6-.4-5.2 1.8-7.5z' fill-opacity='.7'/%3E%3Cpath d='M7 16.5c36 .4 74-1.2 106-.8M6 23c34-1.4 70-.2 104-1.2' stroke='black' stroke-opacity='.5' stroke-width='2.2' fill='none' stroke-linecap='round'/%3E%3Cpath d='M110 27.2c3.4-.1 6.4-1 8.6-2.8' stroke='black' stroke-opacity='.8' stroke-width='1.6' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
+  --mark-c:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 30' preserveAspectRatio='none'%3E%3Cpath d='M1.5 17.2c4.4-3.6 12-4.4 20-4.6 27-.8 55 .7 82-.8 5-.3 10.5-.6 14.8.4.8 2.9-.5 5.6.9 8.4-.6 2.6.2 5.2-1.8 7.4-31 .9-62 .3-93 1.4-6.4.2-13.4-.4-19.8-1.8C2.2 25.4.2 21 1.5 17.2z' fill-opacity='.7'/%3E%3Cpath d='M9 18c34-1.6 70-.6 102-1.4M5 24.2c38 .8 72-1.2 108-.4' stroke='black' stroke-opacity='.5' stroke-width='2.2' fill='none' stroke-linecap='round'/%3E%3Cpath d='M114 22.8c2.2 1 4 2.8 4.6 4.8' stroke='black' stroke-opacity='.8' stroke-width='1.6' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
 
   /* --- L3 component ---------------------------------------- */
   --btn-bg:var(--accent);       --btn-fg:var(--on-accent);
@@ -118,17 +126,55 @@ img,svg,video{max-width:100%}
 /* ============================================================
    TYPE UTILITIES
    ============================================================ */
+/* Подпись раздела — пометка маркером, а не квадрат с капсом.
+
+   Текст остаётся машинным (моноширинный, как всё служебное на сайте), но
+   строчными, а не разрядкой капсом: так он читается как пометка, а не как
+   табличка. Под ним — мазок фломастера цвета раздела, чуть кривой и с
+   рваными краями: тот же рукописный язык, что у рамок-карандаша и мазка под
+   вкладками профиля.
+
+   Мазок идёт через нижние две трети строки и вылезает за буквы неровно —
+   так выделяют слово рукой, а не заливают плашку: плашка во всю высоту
+   читалась бы как бейдж. Слева тонкое касание, справа сход с росчерком.
+   Отрицательный отступ слева возвращает текст на линию заголовка под ним:
+   выравнивается буква, а не край мазка.
+
+   Мазок прорисовывается слева направо, когда подпись впервые показалась на
+   экране (markReveal.js ставит data-seen). Пока скрипт не взвёл класс
+   marks-armed на <html> — страницы вне Layout, сниженная анимация, нет
+   IntersectionObserver, — мазок просто нарисован сразу. */
+/* Плотность мазка своя у каждого цвета — ради контраста, а не вкуса.
+   Светлые буквы стоят на мазке: кислота на 55% высветляла фон до оливы, и
+   мелкий текст падал ниже 4.5:1 (замерено ~3.6). На 38% — около 6:1.
+   Лазурь, красный и розовый тёмные и на 55% дают 6.5–7:1. */
 .eyebrow{
-  font-family:var(--font-mono); font-size:.72rem; letter-spacing:.22em;
-  text-transform:uppercase; color:var(--text-muted);
-  display:inline-flex; align-items:center; gap:10px;
+  --mark:var(--accent); --mark-alpha:.38; --mark-shape:var(--mark-a); --mark-tilt:-1.4deg;
+  position:relative; isolation:isolate;
+  display:inline-flex; align-items:center;
+  padding:2px 4px 3px; margin-left:-4px;
+  font-family:var(--font-mono); font-size:.8rem; font-weight:500; letter-spacing:.02em;
+  text-transform:none; color:var(--text);
 }
 .eyebrow::before{
-  content:''; width:9px; height:9px; background:var(--accent); flex:none;
+  /* Полоса в маске занимает её нижние 60% — коробка поднята так, чтобы
+     полоса легла на нижнюю половину букв, а не под строку. */
+  content:''; position:absolute; inset:-18% -12px 22% -6px; z-index:-1;
+  background:var(--mark); opacity:var(--mark-alpha);
+  -webkit-mask:var(--mark-shape) center / 100% 100% no-repeat;
+          mask:var(--mark-shape) center / 100% 100% no-repeat;
+  transform:rotate(var(--mark-tilt));
+  transition:background-color .4s var(--ease);
 }
-.eyebrow--signal::before{background:var(--signal)}
-.eyebrow--data::before{background:var(--data)}
-.eyebrow--out::before{background:var(--output)}
+.eyebrow--data{--mark:var(--data); --mark-alpha:.55; --mark-shape:var(--mark-b); --mark-tilt:.9deg}
+.eyebrow--signal{--mark:var(--signal); --mark-alpha:.55; --mark-shape:var(--mark-c); --mark-tilt:-.7deg}
+.eyebrow--out{--mark:var(--output); --mark-alpha:.55; --mark-shape:var(--mark-c); --mark-tilt:1.2deg}
+
+html.marks-armed .eyebrow::before{
+  clip-path:inset(0 100% 0 0);
+  transition:clip-path .8s cubic-bezier(.65,0,.35,1) .12s, background-color .4s var(--ease);
+}
+html.marks-armed .eyebrow[data-seen]::before{clip-path:inset(0)}
 
 .lede{font-size:clamp(1rem,1.6vw,1.15rem); color:var(--paper-300); max-width:56ch}
 .mono{font-family:var(--font-mono)}
@@ -176,68 +222,11 @@ img,svg,video{max-width:100%}
 
 /* ============================================================
    TOP BAR
+   Шапка живёт в components/header/header.css вместе со своими
+   компонентами (Layout, TopNav, HeaderSettings). Здесь остался только
+   переключатель режима разработчика: он стоит в настройках профиля
+   (DevModeToggle), а в шапке режим включается из меню «язык и режим».
    ============================================================ */
-.topbar{
-  position:sticky; top:0; z-index:50;
-  background:rgba(8,8,10,.86); backdrop-filter:blur(10px);
-  border-bottom:1px solid var(--border);
-}
-.topbar__in{display:flex; align-items:center; gap:var(--s5); min-height:68px}
-.brand{display:flex; align-items:center; gap:10px; text-decoration:none; margin-right:auto}
-.brand__mark{flex:none}
-.brand__name{font-family:var(--font-display); font-weight:800; font-size:1.05rem; letter-spacing:-.03em}
-.topnav{display:flex; gap:var(--s5)}
-.topnav a{
-  text-decoration:none; font-size:.92rem; font-weight:600; color:var(--text-muted);
-  padding:6px 0; border-bottom:2px solid transparent;
-  transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease);
-}
-.topnav a:hover{color:var(--text); border-bottom-color:var(--accent)}
-/* Текущий раздел главной (aria-current="location", его ставит наблюдатель в
-   Layout) и текущая страница (aria-current="page" ставит NavLink) — тем же
-   подчёркиванием, что и наведение: ссылка горит, пока ты там, куда она ведёт. */
-.topnav a[aria-current]{color:var(--text); border-bottom-color:var(--accent)}
-/* Ссылки на разделы главной — удобство, а не единственный путь: до разделов
-   можно долистать, а шапка без них остаётся рабочей. Поэтому на тесной ширине
-   они уходят первыми, раньше истории и входа. Порог замерен, а не угадан:
-   шапке целиком нужно около 1010px на самом длинном переводе (de, es, fr), и
-   1080 — это запас. В режиме разработчика рядом встают ещё «Обучение» и
-   «Сравнение», и порог соответственно выше. */
-@media (max-width:1080px){ .topnav__anchor{display:none} }
-@media (max-width:1280px){ body.is-dev .topnav__anchor{display:none} }
-
-/* --- переключатель языка --- */
-.langsel{position:relative; margin-left:auto}
-.langsel__btn{
-  display:flex; align-items:center; gap:8px; min-height:40px; padding:6px 12px;
-  background:transparent; color:var(--text); cursor:pointer;
-  border:1px solid var(--border-strong); border-radius:2px;
-  font-family:var(--font-mono); font-size:.78rem; letter-spacing:.1em;
-  transition:border-color var(--dur) var(--ease), color var(--dur) var(--ease);
-}
-.langsel__btn:hover{border-color:var(--accent); color:var(--accent)}
-.langsel__flag{display:flex; width:20px; height:14px; flex:none}
-.langsel__flag svg{display:block}
-.langsel__chev{transition:transform var(--dur) var(--ease)}
-.langsel__btn[aria-expanded="true"] .langsel__chev{transform:rotate(180deg)}
-
-.langsel__list{
-  position:absolute; top:calc(100% + 10px); right:0; z-index:60;
-  min-width:190px; margin:0; padding:8px; list-style:none;
-  background:var(--surface);
-}
-.langsel__list[hidden]{display:none}
-.langsel__opt{
-  display:flex; align-items:center; gap:10px; padding:8px 10px; min-height:40px;
-  cursor:pointer; font-size:.9rem; color:var(--text);
-  transition:background var(--dur) var(--ease), color var(--dur) var(--ease);
-}
-.langsel__opt:hover,.langsel__opt.is-cursor{background:var(--surface-alt)}
-.langsel__opt[aria-selected="true"]{color:var(--acid); font-weight:700}
-.langsel__opt[aria-selected="true"]::after{content:''; margin-left:auto; width:7px; height:7px;
-                                           background:var(--acid); flex:none}
-.langsel__opt svg{display:block; flex:none}
-
 /* --- переключатель режима разработчика ---
    Сосед переключателя языка: та же высота, моно-шрифт и прямые углы, чтобы
    шапка читалась одним рядом инструментов. Выключен — пунктирная рамка и
@@ -278,17 +267,8 @@ img,svg,video{max-width:100%}
 @keyframes devbtn-breathe{0%,100%{opacity:1} 50%{opacity:.4}}
 
 @media (max-width:640px){
-  .topbar__in{gap:10px}
-  .langsel__code{display:none}
-  .langsel__btn{padding:6px 10px}
   .devbtn__txt{display:none}
   .devbtn{padding:6px 10px}
-  /* В шапке появилось управление аккаунтом, и на узких экранах места на всё
-     сразу нет: замер на 420px показал переполнение ровно на ширину этого
-     блока. Первой уходит кнопка «Вставить ссылку» — это ярлык к форме, которая
-     на той же странице ниже, и тот же призыв стоит в первом экране. У входа и
-     профиля второго пути нет, поэтому они остаются. */
-  .topbar__in > .btn--sm{display:none}
 }
 
 /* ============================================================
@@ -871,12 +851,11 @@ select option{background:var(--ink-850); color:var(--text)}
 .checks input[type=checkbox]{
   width:18px; height:18px; accent-color:var(--acid); cursor:pointer; flex:none; margin:0;
 }
-/* Панель параметров высокая, и «Запустить» уезжала на полтора экрана вниз от
-   поля ссылки. Кнопка липнет к низу экрана, пока форма видна, чтобы её не
-   приходилось искать прокруткой. */
+/* Строка кнопки запуска — подвал формы. Раньше она липла к низу экрана, пока
+   форма видна, но постоянно висящая полоса закрывала настройки, которые как
+   раз читаешь перед запуском, — теперь она прокручивается вместе с формой. */
 .run-actions{
   display:flex; align-items:center; gap:var(--s4); flex-wrap:wrap;
-  position:sticky; bottom:0; z-index:20;
   margin:var(--s6) calc(-1 * clamp(20px,3vw,32px)) calc(-1 * clamp(20px,3vw,32px));
   padding:var(--s4) clamp(20px,3vw,32px);
   background:var(--surface); border-top:1px solid var(--border);
@@ -2035,11 +2014,30 @@ pre#log{
 
 #plotImg{width:100%; display:block; border:1px solid var(--border); background:var(--ink-850)}
 
-/* banner */
-.banner{
-  padding:14px 16px; margin:var(--s4) 0; font-size:.94rem; font-weight:600;
-  background:rgba(255,77,46,.12); border:1px solid var(--signal); color:#ffc3b6;
+/* banner
+   Общая плашка о странице и отказ запуска (.run-error) говорят тем же языком,
+   что и плашка «подтвердите адрес» (verify-note.css): полоса слева, подсветка,
+   которая тает к правому краю, и четыре столбика знака Peakclip у начала
+   текста — здесь они лежат ровной красной чертой, «сигнала нет». Раньше это
+   была глухая красная рамка вокруг абзаца: читалась как окно с ошибкой, а не
+   как строка в потоке страницы.
+
+   Столбики — фон псевдоэлемента, а не разметка: текст сюда ставит legacy.js
+   через textContent, и вложенный узел он бы стёр. */
+.banner,
+.run-error{
+  position:relative; padding:10px 16px 10px 46px; font-weight:600; line-height:1.45;
+  color:#ffc3b6;
+  background:linear-gradient(90deg, rgba(255,77,46,.15), rgba(255,77,46,.03) 60%);
+  border-left:2px solid var(--signal);
 }
+.banner::before,
+.run-error::before{
+  content:''; position:absolute; left:16px; top:calc(10px + .72em - 1.5px);
+  width:18px; height:3px;
+  background:repeating-linear-gradient(90deg, var(--signal) 0 3px, transparent 3px 5px);
+}
+.banner{margin:var(--s4) 0; font-size:.92rem}
 
 /* ============================================================
    FOOTER
@@ -2519,14 +2517,9 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
    влезет. Одного цвета мало (4.5:1 и не только цветом), поэтому для «не
    влезет» ещё и полоса слева. */
 .quota-line{flex-basis:100%; margin:0; font-size:.9rem; line-height:1.5; color:var(--text-muted)}
-/* Отказ запуска под кнопкой. Тот же язык, что у общей плашки (.banner), —
-   сигнальная рамка и тёплый текст, — но на всю ширину строки кнопок, чтобы
-   не спорить с кнопкой за место в ряду. */
-.run-error{
-  flex-basis:100%; margin:0; padding:10px 14px; font-size:.92rem; font-weight:600;
-  line-height:1.45; background:rgba(255,77,46,.12); border:1px solid var(--signal);
-  color:#ffc3b6;
-}
+/* Отказ запуска под кнопкой. Облик — общий с плашкой .banner (см. там), но
+   на всю ширину строки кнопок, чтобы не спорить с кнопкой за место в ряду. */
+.run-error{flex-basis:100%; margin:0; font-size:.92rem}
 .quota-line[data-level="warn"]{color:var(--res-fast)}
 .quota-line[data-level="block"]{color:var(--signal); padding-left:var(--s3);
                                  border-left:3px solid var(--signal)}

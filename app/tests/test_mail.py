@@ -34,6 +34,13 @@ def check(condition, message):
         failures.append(message)
 
 
+class _FakeSock:
+    timeout = None
+
+    def settimeout(self, value):
+        self.timeout = value
+
+
 class FakeSMTP:
     """Почтовый сервер, который только запоминает, что с ним делали."""
 
@@ -45,9 +52,24 @@ class FakeSMTP:
     flaky_connects = 0
     # Оборвать связь уже ПОСЛЕ того, как письмо принято, — на прощании.
     drop_after_send = False
+    # Сервер отказывается принять само письмо (554) — это ответ, а не обрыв.
+    reject_data = False
     attempts = 0
 
-    def __init__(self, host, port, timeout=None, context=None):
+    def __init__(self, host="", port=0, timeout=None, context=None):
+        # Как у настоящего smtplib: без адреса объект создаётся, но не
+        # соединяется, а соединение — отдельным connect(). Именно так делает
+        # приложение, чтобы у соединения было своё, короткое ожидание.
+        self.timeout = timeout
+        self.connect_timeout = timeout
+        self.sock = None
+        self.calls = []
+        self.sent = []
+        self.host, self.port = host, port
+        if host:
+            self.connect(host, port)
+
+    def connect(self, host, port):
         FakeSMTP.attempts += 1
         if FakeSMTP.fail_connect:
             raise OSError("Connection timed out")
@@ -55,9 +77,9 @@ class FakeSMTP:
             FakeSMTP.flaky_connects -= 1
             raise TimeoutError("timed out")
         self.host, self.port = host, port
-        self.calls = []
-        self.sent = []
+        self.sock = _FakeSock()
         FakeSMTP.instances.append(self)
+        return 220, b"ready"
 
     def __enter__(self):
         return self
@@ -80,6 +102,8 @@ class FakeSMTP:
         self.calls.append(("login", user, password))
 
     def send_message(self, message):
+        if FakeSMTP.reject_data:
+            raise smtplib.SMTPDataError(554, b"Message rejected")
         self.calls.append("send")
         self.sent.append(message)
 
@@ -91,7 +115,9 @@ class FakeSSL(FakeSMTP):
 smtplib.SMTP = FakeSMTP
 smtplib.SMTP_SSL = FakeSSL
 # Паузы между попытками в тесте не нужны: проверяется порядок, а не часы.
-mail.SMTP_PAUSES = (0, 0)
+# Одна нулевая пауза на все попытки — заодно проверяется, что пауз может быть
+# меньше, чем попыток, и отправка от этого не падает.
+mail.SMTP_PAUSES = (0,)
 
 TO = "someone@example.com"
 
@@ -128,6 +154,12 @@ if server:
     check(order.index("starttls") < order.index("login"),
           f"пароль отдан до шифрования: {order}")
     check(("login", "me@gmail.com", "app-pass") in server.calls, "вход не выполнен")
+    # Два ожидания: короткое на соединение (при потерях ответ либо приходит
+    # сразу, либо не придёт вовсе) и длинное на разговор после него.
+    check(server.connect_timeout == mail.CONNECT_TIMEOUT,
+          f"ожидание соединения {server.connect_timeout}, ожидалось {mail.CONNECT_TIMEOUT}")
+    check(server.sock is not None and server.sock.timeout == mail.SMTP_TIMEOUT,
+          "после соединения разговор не получил своё, более долгое ожидание")
     check(server.sent, "письмо не отдано серверу")
     if server.sent:
         message = server.sent[0]
@@ -139,6 +171,7 @@ if server:
         check(message["Date"], "нет даты письма")
         check("TOKEN123" in message.get_content(), "в письме нет ссылки с токеном")
 check(mail.delivery() == "email", "smtp считается журналом, а не почтой")
+check(mail.failure_kind() is None, "после удачной отправки остался признак неудачи")
 
 
 # --- порт 465: шифрование с первой секунды ------------------------------------
@@ -176,6 +209,8 @@ check(TO not in log, "адрес получателя попал в журнал
 # Неверный пароль повтором не лечится: второй раз ответят то же самое, а
 # человек у кнопки ждал бы втрое дольше ради того же отказа.
 check(FakeSMTP.attempts == 1, f"неверный пароль повторялся: {FakeSMTP.attempts} попыток")
+check(mail.failure_kind() == "refused",
+      f"неверный пароль — это отказ сервера, а не обрыв связи: {mail.failure_kind()}")
 
 FakeSMTP.fail_connect = True
 ok, log = send()
@@ -184,6 +219,11 @@ check(not ok, "недоступный сервер выдан за успех")
 check("smtp.gmail.com" in log and TO not in log, f"журнал при недоступном сервере: {log!r}")
 check(FakeSMTP.attempts == mail.SMTP_ATTEMPTS,
       f"при недоступном сервере попыток {FakeSMTP.attempts}, ожидалось {mail.SMTP_ATTEMPTS}")
+# До сервера не достучались — это не «сервис отказал». Человеку это разные
+# ответы: повтор через минуту здесь поможет, а при отказе — нет.
+check(mail.failure_kind() == "unreachable",
+      f"недоступный сервер назван отказом: {mail.failure_kind()}")
+check("пропадает связь" in log, f"в журнале не сказано, что дело в связи: {log!r}")
 
 
 # --- нестабильная связь: повтор спасает письмо ---------------------------------
@@ -207,6 +247,17 @@ FakeSMTP.drop_after_send = False
 check(ok, "обрыв на прощании после принятого письма выдан за неудачу")
 check(FakeSMTP.attempts == 1,
       f"письмо, уже принятое сервером, отправлялось повторно: {FakeSMTP.attempts} попыток")
+
+# Сервер отказался принять само письмо. В Python это тоже OSError, и именно
+# поэтому такой отказ раньше мог уйти в ветку «обрыв связи» и повторяться
+# впустую, а человеку говорилось бы «пропадает связь».
+FakeSMTP.reject_data = True
+ok, log = send()
+FakeSMTP.reject_data = False
+check(not ok, "отказ сервера принять письмо выдан за успех")
+check(FakeSMTP.attempts == 1, f"отказ в письме повторялся: {FakeSMTP.attempts} попыток")
+check(mail.failure_kind() == "refused",
+      f"отказ сервера назван обрывом связи: {mail.failure_kind()}")
 
 configure(smtp_host="")
 ok, log = send()

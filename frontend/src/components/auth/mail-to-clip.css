@@ -1,0 +1,454 @@
+/* Письмо → клип (MailToClip.jsx).
+
+   Своих цветов здесь нет, всё из токенов index.css. Цвет состояния один и
+   красит всё сразу — свечение, печать, хвост ссылки: лазурь, пока идёт
+   проверка (так в проекте окрашено всё служебное), кислота — готово,
+   сигнальный красный — ссылка не подошла.
+
+   Устройство анимаций одно на весь файл: последний кадр состояния записан
+   обычными свойствами, а анимация только приводит к нему (fill backwards,
+   кадр «from»). Поэтому при prefers-reduced-motion достаточно снять анимации —
+   и каждое состояние стоит ровно таким, каким оно заканчивается.
+
+   Двигаются только transform, opacity и clip-path: перерисовка слоя, а не
+   пересчёт раскладки на каждом кадре. */
+
+.m2c {
+  /* Ширина клипа задаёт весь масштаб сцены: конверт, субтитр и высота
+     сцены считаются от неё. Ограничена и шириной, и высотой окна — на низком
+     ноутбуке клип не выталкивает карточку файла под край экрана. */
+  --clip-w: clamp(176px, min(19vw, 31vh), 236px);
+  --m2c-tone: var(--data);
+  position: relative;
+  display: grid;
+  place-items: center;
+  /* Высота постоянная во всех состояниях: конверт ниже клипа, и без запаса
+     страница прыгала бы в момент превращения. */
+  min-height: calc(var(--clip-w) * 16 / 9 + 112px);
+  perspective: 1200px;
+  pointer-events: none;
+  user-select: none;
+}
+.m2c[data-state="done"] { --m2c-tone: var(--acid) }
+.m2c[data-state="failed"] { --m2c-tone: var(--flare) }
+
+.m2c > .m2c__mail,
+.m2c > .m2c__out { grid-area: 1 / 1 }
+
+/* Свечение за предметом. Цвет идёт через color, а не через переменную в
+   градиенте: color анимируется, и смена состояния перетекает, а не щёлкает. */
+.m2c__glow {
+  position: absolute;
+  inset: -8% -14%;
+  color: var(--m2c-tone);
+  background: radial-gradient(closest-side, color-mix(in srgb, currentColor 13%, transparent), transparent);
+  transition: color .6s var(--ease);
+}
+
+/* --- конверт ------------------------------------------------------------- */
+
+.m2c__mail {
+  position: relative;
+  width: min(calc(var(--clip-w) * 1.62), 100%);
+  aspect-ratio: 16 / 10;
+  transform-style: preserve-3d;
+}
+
+/* Рамка от руки — та же `sketchy`, что у карточек сайта. */
+.m2c__body {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: linear-gradient(165deg, var(--ink-600), var(--ink-700) 70%);
+  border: 3px solid transparent;
+  border-image: var(--sketch) 22 / 22px / 0 stretch;
+  box-shadow: 0 24px 50px -24px rgba(0, 0, 0, .8);
+}
+
+.m2c__link {
+  position: absolute;
+  left: 7%;
+  bottom: 13%;
+  max-width: 62%;
+  padding-bottom: 3px;
+  font-family: var(--font-mono);
+  font-size: .68rem;
+  letter-spacing: .02em;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-bottom: 1px solid var(--border-strong);
+}
+.m2c__link b { font-weight: 600; color: var(--text) }
+.m2c__link i { font-style: normal; color: var(--m2c-tone); transition: color .4s var(--ease) }
+
+/* Зачёркивание — тот же жест, что у зачёркнутого слова в заголовке главной. */
+.m2c__link::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 42%;
+  height: 3px;
+  background: var(--flare);
+  transform: scaleX(0);
+  transform-origin: 0 50%;
+}
+
+.m2c__stamp {
+  position: absolute;
+  right: 7%;
+  bottom: 11%;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 46px;
+  background: var(--ink-850);
+  outline: 2px dashed rgba(244, 241, 234, .38);
+  outline-offset: -5px;
+  transform: rotate(3deg);
+}
+.m2c__stamp svg { display: block }
+
+/* Луч проверки: слой шириной с конверт, луч — у его правого края. Сдвиг слоя
+   в процентах своей ширины и есть ход луча по конверту. */
+.m2c__scan {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transform: translateX(-100%);
+}
+.m2c__scan::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 34%;
+  background: linear-gradient(90deg, transparent, rgba(61, 169, 252, .2));
+  border-right: 2px solid var(--data);
+}
+
+.m2c__flap {
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  top: 3px;
+  height: 54%;
+  transform-origin: 50% 0;
+}
+.m2c__flap svg { display: block; width: 100%; height: 100%; overflow: visible }
+.m2c__flap path {
+  fill: var(--ink-500);
+  stroke: rgba(244, 241, 234, .42);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.m2c__seal {
+  position: absolute;
+  left: calc(50% - 26px);
+  top: calc(54% - 26px);
+  width: 52px;
+  height: 52px;
+  overflow: visible;
+}
+.m2c__seal path,
+.m2c__seal circle { fill: none; stroke-linecap: round; stroke-linejoin: round }
+.m2c__seal .m2c__disc { fill: var(--ink-850) }
+.m2c__ring {
+  stroke: var(--m2c-tone);
+  stroke-width: 2;
+  stroke-dasharray: 4 4.5;
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: stroke .4s var(--ease);
+}
+.m2c__ring-ok,
+.m2c__tick,
+.m2c__cross { opacity: 0 }
+.m2c__ring-ok { stroke: var(--acid); stroke-width: 2.4 }
+.m2c__tick,
+.m2c__cross { stroke-width: 3; stroke-dasharray: 1; stroke-dashoffset: 1 }
+.m2c__tick { stroke: var(--acid) }
+.m2c__cross { stroke: var(--flare) }
+
+.m2c__sticker {
+  position: absolute;
+  left: 5%;
+  bottom: 31%;
+  padding: 5px 11px;
+  font-family: var(--font-mono);
+  font-size: .72rem;
+  font-weight: 700;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+  color: var(--ink-900);
+  background: var(--flare);
+  box-shadow: 3px 3px 0 var(--ink-900);
+  opacity: 0;
+  transform: rotate(-6deg);
+}
+
+/* --- готовый клип -------------------------------------------------------- */
+
+.m2c__out {
+  display: grid;
+  gap: 10px;
+  width: var(--clip-w);
+  opacity: 0;
+  transform: rotateY(-90deg);
+}
+
+/* Шапка — как у панели результата в сцене главной: розовая метка и формат. */
+.m2c__head { display: flex; align-items: center; gap: 10px; min-height: 22px }
+.m2c__meta {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: .71rem;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.m2c__frame {
+  position: relative;
+  aspect-ratio: 9 / 16;
+  overflow: hidden;
+  background: var(--ink-850);
+  border: 1px solid var(--border);
+  box-shadow: 0 30px 60px -30px rgba(0, 0, 0, .9);
+}
+.m2c__render { position: absolute; inset: 0; isolation: isolate }
+/* Кадр сдвинут к человеку, как у вертикального превью на главной: центр
+   исходника — пустой стол. */
+.m2c__video {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 80% center;
+}
+.m2c__render::after {
+  content: "";
+  position: absolute;
+  inset: 50% 0 0;
+  background: linear-gradient(180deg, transparent, rgba(8, 8, 10, .55));
+}
+
+/* Субтитр набран тем же шрифтом, которым текст вжигается в видео
+   (/fonts/subtitle.ttf, см. .clip__title-overlay-text в index.css). */
+.m2c__cap {
+  position: absolute;
+  z-index: 1;
+  left: 6%;
+  right: 6%;
+  bottom: 12%;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0 .28em;
+  font-family: "Peakclip Title", "Montserrat Black", var(--font-display), "Arial Black", sans-serif;
+  font-size: calc(var(--clip-w) * .092);
+  line-height: 1.12;
+  text-transform: uppercase;
+  text-align: center;
+  color: #fff;
+  -webkit-text-stroke: .075em #000;
+  paint-order: stroke fill;
+  text-shadow: 0 .05em 0 rgba(0, 0, 0, .45);
+}
+.m2c__cap span { display: inline-block }
+.m2c__cap span:nth-child(2) { color: var(--acid) }
+
+.m2c__bar {
+  position: absolute;
+  z-index: 1;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--acid);
+  transform: scaleX(0);
+  transform-origin: 0 50%;
+}
+
+.m2c__file {
+  min-width: 0;
+  padding: 9px 12px;
+  background: var(--ink-850);
+  border: 1px solid var(--border);
+}
+.m2c__name {
+  font-family: var(--font-mono);
+  font-size: .72rem;
+  line-height: 1.35;
+  color: var(--text);
+  word-break: break-all;
+}
+.m2c__fmeta {
+  margin-top: 3px;
+  font-family: var(--font-mono);
+  font-size: .66rem;
+  color: var(--text-dim);
+}
+
+/* === checking: луч ходит, печать ждёт ===================================== */
+
+.m2c[data-state="checking"] .m2c__scan {
+  opacity: 1;
+  animation: m2c-scan 1.7s cubic-bezier(.45, 0, .55, 1) infinite;
+}
+.m2c[data-state="checking"] .m2c__ring { animation: m2c-spin 4s linear infinite }
+
+@keyframes m2c-scan {
+  from { transform: translateX(-100%) }
+  to { transform: translateX(34%) }
+}
+@keyframes m2c-spin { to { transform: rotate(360deg) } }
+
+/* === done: штамп, клапан, переворот, проявка, субтитр, файл ==============
+   0      печать с галочкой
+   ~0.4с  клапан открывается
+   ~0.9с  конверт уходит ребром
+   ~1.2с  клип выходит из ребра
+   ~1.45с кадр проявляется сверху вниз, трогается видео
+   ~2.05с слова субтитра, по одному
+   ~2.35с карточка файла */
+
+.m2c[data-state="done"] .m2c__seal {
+  animation: m2c-stamp 340ms cubic-bezier(.2, 1.5, .4, 1) backwards;
+}
+.m2c[data-state="done"] .m2c__ring { opacity: 0 }
+.m2c[data-state="done"] .m2c__ring-ok { opacity: 1 }
+.m2c[data-state="done"] .m2c__tick {
+  opacity: 1;
+  stroke-dashoffset: 0;
+  animation: m2c-draw 260ms var(--ease) 170ms backwards;
+}
+
+.m2c[data-state="done"] .m2c__flap {
+  transform: rotateX(180deg);
+  animation: m2c-flap 860ms var(--ease);
+}
+
+.m2c[data-state="done"] .m2c__mail {
+  opacity: 0;
+  transform: rotateY(90deg);
+  animation: m2c-away 1180ms;
+}
+
+.m2c[data-state="done"] .m2c__out {
+  opacity: 1;
+  transform: none;
+  animation: m2c-in 560ms cubic-bezier(.2, 1.25, .4, 1) 1160ms backwards;
+}
+
+.m2c[data-state="done"] .m2c__render {
+  animation: m2c-render 700ms var(--ease) 1450ms backwards;
+}
+
+.m2c[data-state="done"] .m2c__cap span {
+  animation: m2c-word 300ms cubic-bezier(.2, 1.6, .4, 1) backwards;
+  animation-delay: calc(2050ms + var(--i) * 170ms);
+}
+
+/* Полоса проигрывания — длиной с ролик (11 с), чтобы шла вместе с ним. */
+.m2c[data-state="done"] .m2c__bar {
+  animation: m2c-play 11s linear 1450ms infinite;
+}
+
+.m2c[data-state="done"] .m2c__file {
+  animation: m2c-rise 380ms var(--ease) 2350ms backwards;
+}
+
+@keyframes m2c-stamp { from { opacity: 0; transform: scale(1.7) rotate(-14deg) } }
+@keyframes m2c-draw { from { stroke-dashoffset: 1 } }
+@keyframes m2c-flap { 0%, 48% { transform: rotateX(0) } }
+@keyframes m2c-away {
+  0%, 74% {
+    opacity: 1;
+    transform: none;
+    animation-timing-function: cubic-bezier(.55, 0, .9, .45);
+  }
+  99% { opacity: 1; transform: rotateY(90deg) }
+  100% { opacity: 0; transform: rotateY(90deg) }
+}
+/* Первый процент — выход из невидимости: ребро под перспективой иногда
+   рисуется волоском, и без него он висел бы на месте клипа всю задержку. */
+@keyframes m2c-in {
+  0% { opacity: 0; transform: rotateY(-90deg) }
+  2% { opacity: 1 }
+}
+@keyframes m2c-render { from { clip-path: inset(0 0 100% 0) } }
+@keyframes m2c-word { from { opacity: 0; transform: scale(.35) translateY(20%) } }
+@keyframes m2c-play { to { transform: scaleX(1) } }
+@keyframes m2c-rise { from { opacity: 0; transform: translateY(10px) } }
+
+/* === failed: вздрогнул, ссылка зачёркнута, наклейка ====================== */
+
+.m2c[data-state="failed"] .m2c__mail { animation: m2c-shake 440ms var(--ease) }
+.m2c[data-state="failed"] .m2c__cross {
+  opacity: 1;
+  stroke-dashoffset: 0;
+  animation: m2c-draw 300ms var(--ease) 200ms backwards;
+}
+/* Зачёркнута только устаревшая ссылка. Когда не ответил сервер, со ссылкой
+   всё может быть в порядке, и перечёркивать её было бы неправдой. */
+.m2c[data-state="failed"][data-reason="expired"] .m2c__link::after {
+  transform: scaleX(1);
+  animation: m2c-strike 320ms var(--ease) 260ms backwards;
+}
+.m2c[data-state="failed"] .m2c__sticker {
+  opacity: 1;
+  animation: m2c-slap 320ms cubic-bezier(.2, 1.5, .4, 1) 380ms backwards;
+}
+
+@keyframes m2c-shake {
+  18% { transform: translateX(-8px) rotate(-1deg) }
+  38% { transform: translateX(7px) rotate(.8deg) }
+  58% { transform: translateX(-4px) }
+  78% { transform: translateX(2px) }
+}
+@keyframes m2c-strike { from { transform: scaleX(0) } }
+@keyframes m2c-slap { from { opacity: 0; transform: rotate(-16deg) scale(1.6) } }
+
+/* --- узкие экраны -------------------------------------------------------- */
+
+/* На узком экране сцена стоит под текстом, и запас высоты под будущий клип
+   превращался в пустую дыру между кнопками и конвертом. Здесь её рост при
+   превращении ничего не сдвигает — ниже только подвал, — поэтому запас снят,
+   а клип до своего часа не занимает места вовсе. Анимация входа при этом
+   стартует в момент появления, как и должна. */
+@media (max-width: 900px) {
+  /* Прижато к верху: когда появляется клип и сцена вырастает, конверт,
+     который ещё доигрывает штамп, не должен съехать вниз к новому центру. */
+  .m2c {
+    --clip-w: clamp(160px, 42vw, 216px);
+    min-height: 0;
+    padding-block: var(--s4);
+    place-items: start center;
+  }
+  .m2c:not([data-state="done"]) .m2c__out { display: none }
+}
+
+@media (max-width: 420px) {
+  .m2c__link { font-size: .6rem }
+  .m2c__stamp { width: 32px; height: 38px }
+  .m2c__sticker { font-size: .64rem; padding: 4px 9px }
+}
+
+/* Движение выключено — каждое состояние стоит в своём последнем кадре (см.
+   начало файла). Луч проверки — чистое движение, без него показывать нечего,
+   поэтому его нет вовсе; ожидание и так видно по пунктирной печати. */
+@media (prefers-reduced-motion: reduce) {
+  .m2c *,
+  .m2c *::before,
+  .m2c *::after { animation: none !important }
+  .m2c__glow { transition: none }
+  .m2c__scan { display: none }
+  .m2c[data-state="done"] .m2c__mail { visibility: hidden }
+  .m2c[data-state="done"] .m2c__bar { transform: scaleX(.38) }
+}

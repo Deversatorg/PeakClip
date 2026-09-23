@@ -23,8 +23,9 @@ function fetchHealth() {
   if (!pending) {
     pending = fetch('/api/health')
       .then((response) => (response.ok ? response.json() : null))
-      .then((data) => ({ lab: data?.lab === true, auth: data?.auth === true }))
-      .catch(() => ({ lab: false, auth: false }));
+      .then((data) => ({ lab: data?.lab === true, auth: data?.auth === true,
+                         google: data?.google === true }))
+      .catch(() => ({ lab: false, auth: false, google: false }));
   }
   return pending;
 }
@@ -49,4 +50,10 @@ export function useLab() {
 
 export function useAuthEnabled() {
   return useHealthFlag('auth');
+}
+
+// Настроен ли на сервере вход через Google. Без ключей клиента кнопки нет:
+// она увела бы человека в Google и вернула с отказом.
+export function useGoogleAuth() {
+  return useHealthFlag('google');
 }

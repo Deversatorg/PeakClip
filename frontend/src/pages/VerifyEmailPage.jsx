@@ -3,7 +3,9 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useI18n } from '../useI18n';
 import { errorText } from '../components/auth/messages';
 import ResendVerification from '../components/auth/ResendVerification';
+import MailToClip from '../components/auth/MailToClip';
 import { refreshAccount, useAccount } from '../useAccount';
+import './VerifyEmailPage.css';
 
 /* Куда ведёт ссылка из письма-подтверждения.
 
@@ -15,7 +17,45 @@ import { refreshAccount, useAccount } from '../useAccount';
    часто уже устаревшей — письмо пролежало в спаме, его открыли второй раз.
    Раньше на этом месте был тупик. Теперь вошедшему — кнопка нового письма,
    гостю — подсказка войти: письмо выписывается на аккаунт, а какой аккаунт
-   у гостя, сервер не знает. */
+   у гостя, сервер не знает.
+
+   Два случая «не подошла» отказом на самом деле не являются, и у них свой
+   экран:
+     * ссылку открыли второй раз, а адрес вошедшего уже подтверждён — ему
+       незачем читать «ссылка устарела» и искать кнопку нового письма, всё
+       уже сделано;
+     * сервер не ответил — со ссылкой может быть всё в порядке, и честный
+       выход здесь «проверить ещё раз», а не новое письмо.
+
+   Заголовок — сам ответ, а не название страницы: «Адрес подтверждён», а не
+   «Подтверждение адреса». Рядом картинка (MailToClip): письмо, которое
+   становится клипом. Она только иллюстрирует — всё, что нужно знать и
+   нажать, сказано текстом. */
+
+// Проверка обычно укладывается в сотню миллисекунд, и без паузы «Проверяю
+// ссылку» мигало бы кадром, который никто не успел прочесть. Пауза — только
+// для глаза: при сниженной анимации ответ показывается сразу.
+const MIN_CHECK_MS = 900;
+
+function reducedMotion() {
+  return typeof window !== 'undefined' && Boolean(window.matchMedia)
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+// Код отказа. Токен не той формы (422) для человека то же, что устаревшая
+// ссылка; 5xx и обрыв — «сервер не ответил», и только их имеет смысл повторить.
+async function failureCode(response) {
+  const body = await response.json().catch(() => null);
+  if (body && typeof body.detail === 'string') return body.detail;
+  return response.status < 500 ? 'token_expired' : 'server_unreachable';
+}
+
+// Цвет состояния: квадрат над заголовком и выделенное слово. Те же цвета,
+// что у картинки справа, — экран читается одним цветом.
+const TONE = {
+  checking: 'data', done: 'accent', already: 'accent', failed: 'signal', offline: 'signal',
+};
+
 export default function VerifyEmailPage() {
   const { t } = useI18n();
   const { account, ready } = useAccount();
@@ -23,53 +63,158 @@ export default function VerifyEmailPage() {
   const token = params.get('token');
   // Ссылка без токена — это сразу «не подошла», и знать это можно до запроса:
   // состояние выводится при отрисовке, а не доставляется эффектом.
-  const [state, setState] = useState(token ? 'checking' : 'failed');
-  const [error, setError] = useState(token ? null : 'token_expired');
+  const [result, setResult] = useState(() => (token
+    ? { state: 'checking', error: null }
+    : { state: 'failed', error: 'token_expired' }));
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!token) return undefined;
     let alive = true;
+    let timer = null;
+    const started = Date.now();
+    const hold = reducedMotion() ? 0 : MIN_CHECK_MS;
+    const settle = (next) => {
+      if (!alive) return;
+      timer = setTimeout(() => { if (alive) setResult(next); },
+        Math.max(0, hold - (Date.now() - started)));
+    };
+
     fetch('/api/auth/email/verify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token }),
     })
       .then(async (response) => {
-        if (!alive) return;
         if (response.ok) {
-          setState('done');
           // Состояние аккаунта в браузере ещё считает адрес неподтверждённым:
           // подтвердил-то сервер. Без этого человек вернулся бы на главную и
           // снова увидел просьбу подтвердить почту — до перезагрузки страницы.
-          refreshAccount();
+          await refreshAccount();
+          settle({ state: 'done', error: null });
           return;
         }
-        const body = await response.json().catch(() => null);
-        setError((body && body.detail) || 'server_unreachable');
-        setState('failed');
+        const code = await failureCode(response);
+        // Свежий аккаунт нужен и здесь: по нему видно, что адрес уже
+        // подтверждён и отказ — просто повторно открытая ссылка.
+        if (code === 'token_expired') await refreshAccount();
+        settle({ state: 'failed', error: code });
       })
-      .catch(() => { if (alive) { setError('server_unreachable'); setState('failed'); } });
-    return () => { alive = false; };
-  }, [token]);
+      .catch(() => settle({ state: 'failed', error: 'server_unreachable' }));
+
+    return () => { alive = false; clearTimeout(timer); };
+  }, [token, attempt]);
+
+  function retry() {
+    setResult({ state: 'checking', error: null });
+    setAttempt((count) => count + 1);
+  }
+
+  const offline = result.state === 'failed' && result.error === 'server_unreachable';
+  const already = result.state === 'failed' && !offline
+    && ready && Boolean(account) && account.emailVerified === true;
+  const view = already ? 'already' : (offline ? 'offline' : result.state);
+  const email = account && account.email;
+
+  // Ключи выписаны прямыми вызовами t('…'), а не таблицей: так их находит
+  // тест словаря (test_account_ui.cjs) и не даёт уехать без перевода.
+  let title;
+  let lede;
+  let hints = null;
+  let actions = null;
+
+  const homeLink = (
+    <Link className="vmail__link" to="/">{t('auth_verify_home', 'На главную')}</Link>
+  );
+  const howLink = (
+    <Link className="vmail__link" to="/#how">{t('nav_how', 'Как работает')}</Link>
+  );
+  const nextStep = account
+    ? <Link className="btn" to="/#run">{t('auth_verify_cta', 'Нарезать клип')}</Link>
+    : <Link className="btn" to="/login">{t('acct_enter', 'Войти')}</Link>;
+
+  if (view === 'checking') {
+    title = [t('auth_verify_checking_a', 'Проверяю'), t('auth_verify_checking_b', 'ссылку')];
+    lede = t('auth_verify_checking_lede', 'Сверяю ссылку из письма с аккаунтом. Это пара секунд.');
+  } else if (view === 'done') {
+    title = [t('auth_verify_done_a', 'Адрес'), t('auth_verify_done_b', 'подтверждён')];
+    lede = account
+      ? t('auth_verify_done_lede',
+        'Нарезка открыта. Вставьте ссылку на стрим Twitch или видео YouTube, и Peakclip найдёт в нём лучшие моменты.')
+      : t('auth_verify_done_guest', 'Осталось войти в аккаунт, и можно нарезать клипы.');
+    if (ready) actions = <>{nextStep}{howLink}</>;
+  } else if (view === 'already') {
+    title = [t('auth_verify_again_a', 'Адрес уже'), t('auth_verify_done_b', 'подтверждён')];
+    lede = t('auth_verify_again_lede',
+      'Ссылка из письма больше не действует, но ваш адрес уже подтверждён, так что можно нарезать клипы.');
+    actions = <>{nextStep}{howLink}</>;
+  } else if (view === 'offline') {
+    title = [t('auth_verify_offline_a', 'Не удалось'), t('auth_verify_offline_b', 'проверить')];
+    lede = errorText(t, 'server_unreachable');
+    actions = (
+      <>
+        <button type="button" className="btn" onClick={retry}>
+          {t('auth_verify_retry', 'Проверить ещё раз')}
+        </button>
+        {homeLink}
+      </>
+    );
+  } else {
+    // Неразрывный пробел держит «не» при своём слове: иначе перенос оставлял
+    // его в конце первой строки заголовка.
+    title = [t('auth_verify_failed_a', 'Ссылка'), t('auth_verify_failed_b', 'не подошла')];
+    lede = errorText(t, result.error) || errorText(t, 'token_expired');
+    hints = (
+      <>
+        <p className="vmail__hint">
+          {t('auth_verify_failed_hint', 'Ссылка из письма действует сутки и срабатывает только один раз.')}
+        </p>
+        {ready && !account && (
+          <p className="vmail__hint">
+            {t('auth_verify_signin', 'Войдите — и в плашке вверху страницы можно будет получить новое письмо.')}
+          </p>
+        )}
+      </>
+    );
+    if (ready && account && account.emailVerified === false) {
+      actions = <><ResendVerification t={t} className="vmail__resend" />{homeLink}</>;
+    } else if (ready && !account) {
+      actions = <>{nextStep}{homeLink}</>;
+    } else if (ready) {
+      actions = homeLink;
+    }
+  }
+
+  const stage = view === 'already' ? 'done' : (view === 'offline' ? 'failed' : view);
 
   return (
-    <main className="shell auth-page">
-      <h1>{t('auth_verify_title', 'Подтверждение адреса')}</h1>
-      {state === 'checking' && <p>{t('auth_verify_progress', 'Проверяю ссылку…')}</p>}
-      {state === 'done' && (
-        <p role="status">{t('auth_verify_done', 'Адрес подтверждён. Можно нарезать клипы')}</p>
-      )}
-      {state === 'failed' && <p role="alert">{errorText(t, error)}</p>}
-      {state === 'failed' && ready && account && account.emailVerified === false && (
-        <p><ResendVerification t={t} /></p>
-      )}
-      {state === 'failed' && ready && !account && (
-        <p>
-          {t('auth_verify_signin', 'Войдите — и в плашке вверху страницы можно будет получить новое письмо.')}{' '}
-          <Link to="/login">{t('acct_enter', 'Войти')}</Link>
+    <section className="shell vmail" data-tone={TONE[view]} aria-busy={view === 'checking'}>
+      <div className="vmail__copy">
+        {/* Вошедшему — его адрес: сразу видно, какой именно подтверждается. */}
+        <span className={'eyebrow vmail__eyebrow' + (email ? ' vmail__who' : '')}>
+          {email || t('auth_verify_title', 'Подтверждение адреса')}
+        </span>
+
+        {/* key пересоздаёт узел при смене состояния — и он заново въезжает. */}
+        <h1 className="vmail__title" key={`title-${view}`}>
+          {title[0]} <em>{title[1]}</em>
+        </h1>
+
+        {/* Живая область стоит на месте, меняется только текст внутри: так
+            читалка экрана произносит новый ответ, а не теряет его вместе с
+            пересозданным узлом. */}
+        <p className="vmail__lede" role="status">
+          <span className="vmail__swap" key={`lede-${view}`}>{lede}</span>
         </p>
-      )}
-      <p><Link to="/">{t('auth_verify_home', 'На главную')}</Link></p>
-    </main>
+
+        {hints}
+
+        <div className="vmail__actions" key={`actions-${view}-${ready}`}>
+          {actions}
+        </div>
+      </div>
+
+      <MailToClip state={stage} reason={offline ? 'offline' : 'expired'} t={t} />
+    </section>
   );
 }

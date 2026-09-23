@@ -13,6 +13,9 @@ import { PASSWORD_MIN } from './validation';
    копиях они успели бы к первой же правке. */
 export default function SecretPrompt({
   title, submitLabel, danger = false, withNewPassword = false,
+  // Подтверждение адресом почты вместо пароля: у аккаунта из входа через
+  // Google пароля нет, и спрашивать его — тупик.
+  confirmByEmail = false,
   pending, error, onSubmit, onCancel, t,
 }) {
   const [current, setCurrent] = useState('');
@@ -33,7 +36,10 @@ export default function SecretPrompt({
 
   function submit(event) {
     event.preventDefault();
-    if (!current) { setLocalError('password_required'); return; }
+    if (!current) {
+      setLocalError(confirmByEmail ? 'email_required' : 'password_required');
+      return;
+    }
     if (withNewPassword && next.length < PASSWORD_MIN) {
       setLocalError('password_short');
       return;
@@ -47,12 +53,14 @@ export default function SecretPrompt({
       <p className="secretprompt__title">{title}</p>
 
       <label className="field">
-        <span className="field__label">{t('auth_password', 'Пароль')}</span>
+        <span className="field__label">
+          {confirmByEmail ? t('auth_email', 'Почта') : t('auth_password', 'Пароль')}
+        </span>
         <input
           ref={firstFieldRef}
           className="field__input"
-          type="password"
-          autoComplete="current-password"
+          type={confirmByEmail ? 'email' : 'password'}
+          autoComplete={confirmByEmail ? 'off' : 'current-password'}
           value={current}
           onChange={(event) => setCurrent(event.target.value)}
         />

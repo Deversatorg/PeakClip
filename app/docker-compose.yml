@@ -138,6 +138,21 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    # Секреты машины разработчика — почта и вход через Google — берутся из
+    # app/.env целиком, файлом, а не подстановкой `${...}` в environment.
+    #
+    # Разница выяснилась на деле (2026-09-23): контейнер пересоздали из
+    # консоли, где переменная PEAKCLIP_SMTP_PASSWORD оказалась пустой, и
+    # подстановка молча взяла её, а не строку из app/.env. Приложение
+    # поднялось с пустым паролем, и Gmail отвечал «логин или пароль не
+    # приняты». Строки из env_file консоль перебить не может, и путь к файлу
+    # считается от этого файла — неважно, запущен стек из корня или из app/.
+    #
+    # required: false — без app/.env стек тоже поднимается: почта тогда в
+    # режиме журнала (см. PEAKCLIP_MAIL_BACKEND ниже), кнопки Google нет.
+    env_file:
+      - path: .env
+        required: false
     environment:
       - PYTHONUNBUFFERED=1
       # Инструменты разработки: обучение, слепые сравнения, лор.
@@ -171,25 +186,16 @@ services:
       - PEAKCLIP_STORAGE_SECRET_KEY=peakclip-dev-secret
       # Способ отправки писем задаётся явно, умолчания нет: `log` печатает
       # письмо в журнал вместе со ссылкой сброса пароля, и выбрать это
-      # можно только осознанно. Для рабочего сервиса — resend.
+      # можно только осознанно.
       #
-      # Значения берутся из app/.env (compose читает его сам, в git он не
-      # попадает). Без него — `log`, как раньше. Чтобы письма приходили на
-      # настоящую почту, в app/.env нужны три строки, см. app/.env.example:
-      # PEAKCLIP_MAIL_BACKEND=resend, ключ и адрес отправителя. Пока домен в
-      # Resend не подтверждён, отправитель — onboarding@resend.dev, и писать
-      # с него можно только на адрес, которым зарегистрирован аккаунт Resend.
-      #
-      # Любой почтовый сервис по SMTP (Gmail, Яндекс и прочие) — пять строк
-      # PEAKCLIP_SMTP_* и PEAKCLIP_MAIL_BACKEND=smtp в том же app/.env.
+      # Сами настройки почты (smtp, resend, адрес отправителя, логин и
+      # пароль) и ключи входа через Google приходят из app/.env через
+      # env_file выше — примеры в app/.env.example. Здесь остаётся только
+      # запасное значение способа отправки: без app/.env — журнал, как раньше,
+      # иначе приложение отказалось бы стартовать (способ обязан быть явным).
+      # Строка из environment сильнее строки из env_file, поэтому запасное
+      # значение подставляется так, чтобы app/.env его перекрывал.
       - PEAKCLIP_MAIL_BACKEND=${PEAKCLIP_MAIL_BACKEND:-log}
-      - PEAKCLIP_RESEND_API_KEY=${PEAKCLIP_RESEND_API_KEY:-}
-      - PEAKCLIP_MAIL_FROM=${PEAKCLIP_MAIL_FROM:-Peakclip <onboarding@resend.dev>}
-      - PEAKCLIP_SMTP_HOST=${PEAKCLIP_SMTP_HOST:-}
-      - PEAKCLIP_SMTP_PORT=${PEAKCLIP_SMTP_PORT:-587}
-      - PEAKCLIP_SMTP_USERNAME=${PEAKCLIP_SMTP_USERNAME:-}
-      - PEAKCLIP_SMTP_PASSWORD=${PEAKCLIP_SMTP_PASSWORD:-}
-      - PEAKCLIP_SMTP_SECURITY=${PEAKCLIP_SMTP_SECURITY:-starttls}
       - WATCHFILES_FORCE_POLLING=true
       - WATCHFILES_POLL_DELAY_MS=1000
       - OLLAMA_HOST=http://ollama:11434

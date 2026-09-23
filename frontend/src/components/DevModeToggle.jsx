@@ -1,20 +1,14 @@
-import { useEffect, useState } from 'react';
-import { DEV_MODE_KEY, readDevMode } from '../useDevMode';
+import { applyDevMode, useDevMode } from '../useDevMode';
 
-/* Режим разработчика открывает служебные настройки: проверочную формулу,
-   AI-редактор, нарезку двумя способами, ручной пул кандидатов. Переключатель
-   живёт в шапке, а не в форме: это режим всего интерфейса, а не параметр
-   одного запуска. Видимость служебных элементов — класс body.is-dev (CSS),
-   а форме, которой нужно пересчитать выбранный метод, уходит событие
-   peakclip:devmode. */
+/* Кнопка режима разработчика — в настройках профиля. В шапке режим теперь
+   живёт в меню «язык и режим» (header/HeaderSettings.jsx): это не действие,
+   которое нужно каждому на каждой странице, и место рядом с аккаунтом ему не
+   по чину. Состояние у обоих переключателей общее (useDevMode.js).
+
+   Режим открывает служебные настройки: проверочную формулу, AI-редактор,
+   нарезку двумя способами, ручной пул кандидатов. */
 export default function DevModeToggle() {
-  const [on, setOn] = useState(readDevMode);
-
-  useEffect(() => {
-    document.body.classList.toggle('is-dev', on);
-    try { localStorage.setItem(DEV_MODE_KEY, on ? '1' : '0'); } catch { /* приватный режим */ }
-    window.dispatchEvent(new CustomEvent('peakclip:devmode', { detail: { on } }));
-  }, [on]);
+  const on = useDevMode();
 
   return (
     <button
@@ -25,7 +19,7 @@ export default function DevModeToggle() {
       title={on
         ? 'Режим разработчика включён: видны служебные настройки для сравнения и отладки методов'
         : 'Режим разработчика: показать служебные настройки для сравнения и отладки методов'}
-      onClick={() => setOn(v => !v)}
+      onClick={() => applyDevMode(!on)}
     >
       <svg className="devbtn__ico" viewBox="0 0 16 16" fill="none" stroke="currentColor"
            strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

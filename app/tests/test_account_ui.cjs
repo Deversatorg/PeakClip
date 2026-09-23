@@ -110,12 +110,16 @@ test('каждый код ошибки сервера интерфейс уме�
   // Коды рождаются в двух файлах: маршруты входа и проверки доступа. Оба
   // зовут один помощник `fail("код", ...)` из api/errors.py — ради этой
   // проверки он и сведён к одному способу.
-  const sources = ['../api/routers/auth.py', '../api/deps.py']
+  // Вход через Google отвечает не ответом API, а возвратом на окно входа с
+  // кодом в адресе (_back_with_error) — коды оттуда и из auth/google.py
+  // (GoogleError) показываются той же таблицей и сверяются здесь же.
+  const sources = ['../api/routers/auth.py', '../api/deps.py', '../auth/google.py']
     .map((name) => fs.readFileSync(path.join(__dirname, name), 'utf8'))
     .join('\n');
 
   const served = new Set(
-    [...sources.matchAll(/\bfail\(\s*"([a-z_]+)"/g)].map((m) => m[1]));
+    [...sources.matchAll(/\b(?:fail|_back_with_error|GoogleError)\(\s*"([a-z_]+)"/g)]
+      .map((m) => m[1]));
   assert.ok(served.size >= 6,
     `нашлось всего ${served.size} кодов ошибок — регулярка отстала от кода`);
   assert.ok(served.has('email_not_verified'),

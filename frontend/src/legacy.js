@@ -547,131 +547,6 @@ function lockSubtitles() {
 }
 
 $('burnSubs').addEventListener('change', renderStudio);
-/* ---------------- Переключатель языка ----------------
-   Флаги нарисованы, а не взяты эмодзи: на Windows системный шрифт не имеет
-   цветных флагов и подставляет буквенные пары вместо картинки. SVG заодно
-   ложится в ту же плоскую графику, что и вся страница. */
-const LANG_FLAGS = {
-  en: `<svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true">
-         <rect width="20" height="14" fill="#012169"/>
-         <path d="M0 0l20 14M20 0L0 14" stroke="#fff" stroke-width="3"/>
-         <path d="M0 0l20 14M20 0L0 14" stroke="#c8102e" stroke-width="1.4"/>
-         <path d="M10 0v14M0 7h20" stroke="#fff" stroke-width="4.4"/>
-         <path d="M10 0v14M0 7h20" stroke="#c8102e" stroke-width="2.4"/>
-         <rect x=".5" y=".5" width="19" height="13" fill="none" stroke="rgba(244,241,234,.3)"/>
-       </svg>`,
-  de: `<svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true">
-         <rect width="20" height="4.67" fill="#111"/><rect y="4.67" width="20" height="4.66" fill="#dd0000"/>
-         <rect y="9.33" width="20" height="4.67" fill="#ffce00"/>
-         <rect x=".5" y=".5" width="19" height="13" fill="none" stroke="rgba(244,241,234,.3)"/>
-       </svg>`,
-  es: `<svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true">
-         <rect width="20" height="3.5" fill="#aa151b"/><rect y="3.5" width="20" height="7" fill="#f1bf00"/>
-         <rect y="10.5" width="20" height="3.5" fill="#aa151b"/>
-         <rect x=".5" y=".5" width="19" height="13" fill="none" stroke="rgba(244,241,234,.3)"/>
-       </svg>`,
-  fr: `<svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true">
-         <rect width="6.67" height="14" fill="#002395"/><rect x="6.67" width="6.66" height="14" fill="#fff"/>
-         <rect x="13.33" width="6.67" height="14" fill="#ed2939"/>
-         <rect x=".5" y=".5" width="19" height="13" fill="none" stroke="rgba(244,241,234,.3)"/>
-       </svg>`,
-  pl: `<svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true">
-         <rect width="20" height="7" fill="#fff"/><rect y="7" width="20" height="7" fill="#dc143c"/>
-         <rect x=".5" y=".5" width="19" height="13" fill="none" stroke="rgba(244,241,234,.3)"/>
-       </svg>`,
-  ru: `<svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true">
-         <rect width="20" height="4.67" fill="#fff"/><rect y="4.67" width="20" height="4.66" fill="#0039a6"/>
-         <rect y="9.33" width="20" height="4.67" fill="#d52b1e"/>
-         <rect x=".5" y=".5" width="19" height="13" fill="none" stroke="rgba(244,241,234,.3)"/>
-       </svg>`,
-  uk: `<svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true">
-         <rect width="20" height="7" fill="#0057b7"/><rect y="7" width="20" height="7" fill="#ffd700"/>
-         <rect x=".5" y=".5" width="19" height="13" fill="none" stroke="rgba(244,241,234,.3)"/>
-       </svg>`,
-};
-const LANGS = [
-  { code: 'en', name: 'English' },
-  { code: 'de', name: 'Deutsch' },
-  { code: 'es', name: 'Español' },
-  { code: 'fr', name: 'Français' },
-  { code: 'pl', name: 'Polski' },
-  { code: 'ru', name: 'Русский' },
-  { code: 'uk', name: 'Українська' },
-];
-
-function renderLangSel(active) {
-  $('langFlag').innerHTML = LANG_FLAGS[active] || LANG_FLAGS.ru;
-  $('langCode').textContent = active.toUpperCase();
-  $('langList').innerHTML = LANGS.map(l => `
-    <li class="langsel__opt" role="option" tabindex="-1" data-lang="${l.code}"
-        aria-selected="${l.code === active}">${LANG_FLAGS[l.code]}<span>${l.name}</span></li>`).join('');
-}
-
-// Фокус внутрь списка переносим только при открытии с клавиатуры: при клике
-// мышью кольцо фокуса выглядит как лишняя рамка поверх и без того выделенного
-// пункта, а клавиатурному пользователю оно, наоборот, необходимо.
-let langByKeyboard = false;
-document.addEventListener('keydown', () => { langByKeyboard = true; }, true);
-document.addEventListener('pointerdown', () => { langByKeyboard = false; }, true);
-
-function openLangList(open, focusInside = langByKeyboard) {
-  $('langList').hidden = !open;
-  $('langBtn').setAttribute('aria-expanded', open ? 'true' : 'false');
-  if (open && focusInside) {
-    const sel = $('langList').querySelector('[aria-selected="true"]') || $('langList').firstElementChild;
-    if (sel) sel.focus();
-  }
-}
-
-function pickLang(code) {
-  setLanguage(code);          // из i18n.js: пишет localStorage и переводит страницу
-  renderLangSel(code);
-  openLangList(false);
-  $('langBtn').focus();
-}
-
-if ($('langsel')) {
-  renderLangSel(localStorage.getItem('ui_lang') || 'ru');
-
-  $('langBtn').addEventListener('click', () =>
-    openLangList($('langList').hidden));
-
-  // Стрелка вниз с кнопки открывает список и сразу ведёт в него, даже если
-  // список до этого открыли мышью.
-  $('langBtn').addEventListener('keydown', e => {
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault();
-      openLangList(true, true);
-    }
-  });
-
-  $('langList').addEventListener('click', e => {
-    const opt = e.target.closest('.langsel__opt');
-    if (opt) pickLang(opt.dataset.lang);
-  });
-
-  // Клавиатура: стрелки водят по списку, Enter выбирает, Esc возвращает к кнопке.
-  $('langList').addEventListener('keydown', e => {
-    const opts = [...$('langList').children];
-    const i = opts.indexOf(document.activeElement);
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault();
-      const next = e.key === 'ArrowDown' ? (i + 1) % opts.length : (i - 1 + opts.length) % opts.length;
-      opts[next].focus();
-    } else if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      if (i >= 0) pickLang(opts[i].dataset.lang);
-    } else if (e.key === 'Escape') {
-      openLangList(false);
-      $('langBtn').focus();
-    }
-  });
-
-  document.addEventListener('click', e => {
-    if (!$('langsel').contains(e.target)) openLangList(false);
-  });
-}
-
 /* ---------------- Живое превью субтитров ----------------
    Одна и та же фраза бежит по всем трём карточкам, каждая — своей механикой,
    ровно как её собрал бы subtitles.py: окно по MaxWords, активное слово в
@@ -5024,6 +4899,10 @@ document.querySelectorAll('input[name="platform"]').forEach(radio => {
     $('startBtn').setAttribute('data-i18n', isYoutube ? 'btn_start_youtube' : 'btn_start');
     $('optRawHint').setAttribute('data-i18n', isYoutube ? 'opt_raw_h_youtube' : 'opt_raw_h');
     $('stepScan').setAttribute('data-i18n', isYoutube ? 'step_scan_youtube' : 'step_scan');
+    const creditHint = $('sourceCreditHint');
+    if (creditHint) {
+      creditHint.setAttribute('data-i18n', isYoutube ? 'tgl_credit_h_youtube' : 'tgl_credit_h');
+    }
     updateResHint();
     syncMethod();   // на YouTube реранкер всегда off — пул и лор считаем заново
 
@@ -5074,6 +4953,11 @@ function setPageSource(src, syncForm) {
   const same = document.body.dataset.src === src;
   if (same && !syncForm) return;
   document.body.dataset.src = src;
+
+  const creditHint = document.getElementById('sourceCreditHint');
+  if (creditHint) {
+    creditHint.setAttribute('data-i18n', src === 'youtube' ? 'tgl_credit_h_youtube' : 'tgl_credit_h');
+  }
 
   document.querySelectorAll('.lever__key').forEach(k => {
     k.setAttribute('aria-pressed', String(k.dataset.src === src));

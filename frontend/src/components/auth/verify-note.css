@@ -1,34 +1,146 @@
 /* Плашка «подтвердите адрес» и кнопка повторного письма.
 
-   Язык — тот же, что у остальных сведений в проекте: синяя полоса слева, а не
-   сигнальная красная рамка. Неподтверждённый адрес — не ошибка, а шаг, который
-   человек ещё не сделал; красное здесь читалось бы как «что-то сломалось». */
+   Плашка — узкая строка под шапкой, а не блок: она висит на каждой странице,
+   пока адрес не подтверждён. Цвет — не сигнальный красный: неподтверждённый
+   адрес не ошибка, а шаг, который человек ещё не сделал. Пока ждём — лазурь
+   (так в проекте окрашено всё служебное), письмо ушло — кислота, отказ —
+   красный. Те же три цвета и на странице подтверждения (mail-to-clip.css).
+
+   Цвет состояния один (--tone) и красит всё сразу: подсветку слева, столбики,
+   линию паузы. --tone-ink — его светлый вариант для текста: чистая лазурь и
+   красный на тёмном фоне мелким кеглем читаются хуже. */
 
 .verify-note {
+  --tone: var(--data);
+  --tone-ink: #cceaff;
+  position: relative;
   border-bottom: 1px solid var(--border);
-  background: rgba(61,169,252,.08);
+  background: var(--ink-850);
+}
+.verify-note[data-tone="ok"] { --tone: var(--acid); --tone-ink: var(--acid) }
+.verify-note[data-tone="fail"] { --tone: var(--flare); --tone-ink: #ffb4a3 }
+
+/* Подсветка от левого края. Цвет — через color, а не переменной в
+   градиенте: color анимируется, и смена состояния перетекает. */
+.verify-note::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  color: var(--tone);
+  background: linear-gradient(90deg, currentColor, transparent 42%);
+  opacity: .1;
+  transition: color .4s var(--ease);
 }
 
 .verify-note__in {
+  position: relative;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 10px 18px;
-  padding-top: 10px;
-  padding-bottom: 10px;
-  border-left: 3px solid var(--data);
-  padding-left: 14px;
+  gap: 10px 16px;
+  min-height: 46px;
+  padding-top: 6px;
+  padding-bottom: 6px;
 }
 
-.verify-note__text {
+/* --- столбики сигнала ---------------------------------------------------
+   Пропорции — как у знака в шапке (12, 18, 26 и 15 из 26). Растут от
+   основания: transform-origin внизу, двигается только scaleY. */
+
+.verify-note__sig {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  flex: none;
+  width: 18px;
+  height: 16px;
+}
+.verify-note__sig i {
+  flex: 1;
+  height: 100%;
+  background: var(--tone);
+  transform: scaleY(var(--h));
+  transform-origin: 50% 100%;
+  transition: background .3s var(--ease);
+}
+.verify-note__sig i:nth-child(1) { --h: .46; --d: 0s }
+.verify-note__sig i:nth-child(2) { --h: .69; --d: .2s }
+.verify-note__sig i:nth-child(3) { --h: 1; --d: .4s }
+.verify-note__sig i:nth-child(4) { --h: .58; --d: .6s }
+
+/* Ждём: сигнал слабый, столбики еле дышат вразнобой. */
+.verify-note[data-tone="wait"] .verify-note__sig i {
+  animation: vn-breathe 1.8s ease-in-out var(--d) infinite alternate;
+}
+/* Отправляем: то же дыхание, но частое — идёт передача. */
+.verify-note[data-tone="send"] .verify-note__sig i {
+  animation: vn-breathe .4s ease-in-out calc(var(--d) / 4) infinite alternate;
+}
+/* Ушло: подпрыгивают в полный рост знака и замирают. */
+.verify-note[data-tone="ok"] .verify-note__sig i {
+  animation: vn-jump .55s cubic-bezier(.2, 1.6, .4, 1) calc(var(--d) / 5) backwards;
+}
+/* Отказ: ложатся в ровную черту. */
+.verify-note[data-tone="fail"] .verify-note__sig i {
+  transform: scaleY(.14);
+  animation: vn-drop .35s var(--ease) calc(var(--d) / 8) backwards;
+}
+.verify-note[data-tone="note"] .verify-note__sig i { transform: scaleY(calc(var(--h) * .6)) }
+
+@keyframes vn-breathe {
+  from { transform: scaleY(.2) }
+  to { transform: scaleY(calc(var(--h) * .6)) }
+}
+@keyframes vn-jump { from { transform: scaleY(.15) } }
+@keyframes vn-drop { from { transform: scaleY(var(--h)) } }
+
+/* --- текст --------------------------------------------------------------- */
+
+.verify-note__msg { flex: 1 1 auto; min-width: 0 }
+
+.verify-note__text,
+.verify-note__result {
   margin: 0;
-  flex: 1 1 320px;
-  font-size: .9rem;
-  line-height: 1.45;
-  color: #cceaff;
-  /* Длинный адрес почты не должен выталкивать страницу вбок на телефоне. */
+  font-size: .88rem;
+  line-height: 1.4;
+}
+.verify-note__text { color: var(--paper-300) }
+.verify-note__text b { font-weight: 700; color: var(--text) }
+/* Длинный адрес не должен выталкивать страницу вбок на телефоне. */
+.verify-note__mail {
+  font-family: var(--font-mono);
+  font-size: .8rem;
+  color: var(--text);
   overflow-wrap: anywhere;
 }
+.verify-note__result { font-weight: 600; color: var(--tone-ink) }
+.verify-note__result:empty { display: none }
+
+/* Итог встаёт на место текста — и заметно встаёт, иначе смена строки
+   того же размера на том же месте проходит мимо глаза. */
+.verify-note__text,
+.verify-note__result > span {
+  display: block;
+  animation: vn-in .28s var(--ease) backwards;
+}
+@keyframes vn-in { from { opacity: 0; transform: translateY(4px) } }
+
+/* Минута до следующей отправки. Ширину задаёт разметка (scaleX от
+   оставшихся секунд), переход на секунду сглаживает шаги в ровное таяние. */
+.verify-note__cool {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--tone);
+  transform-origin: 0 50%;
+  transition: transform 1s linear, background .3s var(--ease);
+}
+
+/* --- кнопка ---------------------------------------------------------------
+   Обычный вид — на странице ссылки и в отказе запуска; компактный — в
+   плашке. */
 
 .resend {
   display: inline-flex;
@@ -61,6 +173,52 @@
 }
 .resend__note:empty { display: none }
 
+/* Компактная кнопка — и в плашке, и в отказе запуска. Нейтральная рамка, а
+   при наведении — тот же сдвиг с жёсткой тенью, что у главной кнопки сайта,
+   только мельче. Ширина не меньше подписи: «0:42» короче «Прислать ещё раз»,
+   и без неё кнопка сжималась бы на глазах. */
+.resend--compact { flex: none }
+.resend--compact .resend__btn,
+.run-error__resend .resend__btn {
+  min-width: 142px;
+  min-height: 34px;
+  padding: 5px 14px;
+  font: 700 .8rem var(--font-ui);
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  box-shadow: 0 0 0 var(--data);
+  transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease),
+              color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+.resend--compact .resend__btn:hover:not(:disabled),
+.run-error__resend .resend__btn:hover:not(:disabled) {
+  color: var(--acid);
+  background: transparent;
+  border-color: var(--acid);
+  transform: translate(-2px, -2px);
+  box-shadow: 3px 3px 0 var(--data);
+}
+.resend--compact .resend__btn:active:not(:disabled),
+.run-error__resend .resend__btn:active:not(:disabled) {
+  transform: none;
+  box-shadow: 0 0 0 var(--data);
+}
+.resend--compact .resend__btn:disabled,
+.run-error__resend .resend__btn:disabled {
+  opacity: 1;
+  color: var(--text-dim);
+  border-style: dashed;
+}
+/* Обратный отсчёт — моноширинными цифрами: они не прыгают по ширине. */
+.resend--compact .resend__btn.is-wait {
+  font-family: var(--font-mono);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .06em;
+}
+
 /* Та же кнопка внутри отказа запуска (legacy.js): отдельной строкой под
    текстом отказа, чтобы не спорить с ним за ширину. Текст результата —
    тёплый, как у самого отказа, а не голубой: иначе в красной плашке он
@@ -72,6 +230,26 @@
 .run-error .resend__note { color: inherit; font-weight: 500 }
 
 @media (max-width: 640px) {
-  .resend, .resend__btn { width: 100% }
-  .resend__btn { white-space: normal }
+  /* Узко — вторая половина строки уходит: остаётся что сделать и кнопка.
+     Адрес виден в меню аккаунта, а плашка остаётся в две строки, не в пять. */
+  .verify-note__to { display: none }
+  .verify-note__in { gap: 10px 12px }
+  .resend--compact .resend__btn { min-width: 0; min-height: 40px; padding-inline: 12px }
+
+  .resend:not(.resend--compact),
+  .resend:not(.resend--compact) .resend__btn { width: 100% }
+  .resend:not(.resend--compact) .resend__btn { white-space: normal }
+}
+
+/* Движение выключено: столбики стоят в своём последнем положении, текст
+   сменяется без въезда. Линия паузы по-прежнему убывает, но шагами —
+   раз в секунду, без плавного хода. */
+@media (prefers-reduced-motion: reduce) {
+  .verify-note__sig i,
+  .verify-note__text,
+  .verify-note__result > span { animation: none !important }
+  .verify-note[data-tone="wait"] .verify-note__sig i,
+  .verify-note[data-tone="send"] .verify-note__sig i { transform: scaleY(calc(var(--h) * .5)) }
+  .verify-note::before,
+  .verify-note__cool { transition: none }
 }

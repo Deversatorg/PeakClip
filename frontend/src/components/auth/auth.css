@@ -480,6 +480,61 @@
   line-height: 1.45;
 }
 
+/* --- вход через Google ---
+   Кнопка светлая, а не в цветах проекта: правила оформления Google требуют
+   узнаваемую кнопку с их «G» на белом или тёмном поле. Белая здесь читается
+   как «чужой сервис», и это правильно — человек уходит на страницу Google. */
+.auth__alt {
+  margin: 0 var(--s5) var(--s3);
+  display: grid;
+  gap: var(--s2);
+}
+.auth__google {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 var(--s4);
+  background: #fff;
+  color: #1f1f1f;
+  border: 1px solid #747775;
+  border-radius: 4px;
+  font-family: var(--font-ui);
+  font-size: .95rem;
+  font-weight: 600;
+  text-decoration: none;
+  transition: background var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.auth__google:hover { background: #f2f2f2; }
+.auth__google:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.auth__alt-note {
+  margin: 0;
+  font-size: .8rem;
+  color: var(--text-muted);
+  text-align: center;
+}
+/* «или» между Google и формой: линия с разрывом, а не отдельная строка
+   текста — иначе подпись спорит с заголовком дорожки ниже. */
+.auth__or {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  margin: var(--s1) 0 0;
+  font-family: var(--font-mono);
+  font-size: .76rem;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.auth__or::before,
+.auth__or::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
 /* --- низ окна --- */
 
 .auth__foot {
@@ -552,6 +607,7 @@
   .auth__rail { padding: 48px var(--s4) var(--s3) }
   .auth__pane { padding: 0 var(--s4) var(--s4) }
   .auth__banner { margin: 0 var(--s4) var(--s3) }
+  .auth__alt { margin: 0 var(--s4) var(--s3) }
 }
 
 /* Движение — украшение, а не смысл: при запросе на его отсутствие лента

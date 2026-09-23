@@ -34,11 +34,30 @@ const TEXT = {
   // её подробности ничего не дадут, а повторить через пару минут — может.
   mail_failed: ['auth_err_mail_failed',
     'Письмо не ушло: почтовый сервис отказал. Попробуйте через пару минут'],
+  // До почтового сервиса не достучались — сервис при этом ничего не
+  // отказывал, и говорить «отказал» было бы неправдой: дело в связи.
+  mail_unreachable: ['auth_err_mail_unreachable',
+    'Не удалось связаться с почтовым сервисом — похоже, пропадает связь. Попробуйте ещё раз через минуту'],
   invite_required: ['auth_err_invite_required', 'Для регистрации требуется код приглашения'],
   invite_invalid: ['auth_err_invite_invalid', 'Неверный код приглашения'],
   invite_used: ['auth_err_invite_used', 'Этот код приглашения уже использован'],
   invite_expired: ['auth_err_invite_expired', 'Срок действия приглашения истёк'],
   invite_mismatch: ['auth_err_invite_mismatch', 'Приглашение выписано на другой адрес электронной почты'],
+
+  // Удаление аккаунта без пароля (вход через Google) подтверждается адресом.
+  confirm_mismatch: ['auth_err_confirm_mismatch', 'Адрес почты не совпал'],
+
+  /* Вход через Google. Эти коды приходят не ответом API, а в адресе возврата
+     на окно входа (/login?auth_error=...): обмен с Google идёт переходами
+     страниц, и отдать ошибку в JSON там некому. */
+  google_off: ['auth_err_google_off', 'Вход через Google на этом сервере не настроен'],
+  google_denied: ['auth_err_google_denied', 'Вход через Google отменён'],
+  google_state: ['auth_err_google_state',
+    'Вход через Google прервался. Нажмите кнопку ещё раз'],
+  google_failed: ['auth_err_google_failed',
+    'Google не подтвердил вход. Попробуйте ещё раз через минуту'],
+  google_unverified: ['auth_err_google_unverified',
+    'У этого Google-аккаунта не подтверждён адрес почты'],
 };
 
 export function errorText(t, code) {

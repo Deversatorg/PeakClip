@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useI18n } from '../../useI18n';
 import { useAccount } from '../../useAccount';
+import { useGoogleAuth } from '../../useLab';
 import { isValid, validate } from './validation';
 import { errorText } from './messages';
 import LoginPane from './LoginPane';
@@ -31,6 +32,34 @@ const EMPTY_VALUES = {
   signup: { name: '', email: '', password: '', terms: false },
 };
 
+/* Куда вернуть человека после входа через Google. Окно входа живёт и по
+   собственным адресам /login и /signup — туда возвращать незачем, сервер это
+   тоже отсекает (auth/google.safe_next). */
+function googleStartUrl() {
+  const { pathname, search } = window.location;
+  const here = ['/login', '/signup'].includes(pathname) ? '/' : pathname + search;
+  return `/api/auth/google/start?next=${encodeURIComponent(here)}`;
+}
+
+/* Ошибка, с которой вход через Google вернул на окно входа (/login?auth_error=…).
+   Чтение отдельно от уборки адреса: чтение идёт в инициализаторе useState, а
+   его строгий режим React вызывает дважды — будь оно с побочным эффектом,
+   второй вызов уже не нашёл бы кода. */
+function readRedirectError() {
+  return new URLSearchParams(window.location.search).get('auth_error');
+}
+
+// Убрать код из адреса: иначе обновление страницы показывало бы ошибку снова,
+// а ссылка на окно входа носила бы её с собой.
+function dropRedirectError() {
+  const params = new URLSearchParams(window.location.search);
+  if (!params.has('auth_error')) return;
+  params.delete('auth_error');
+  const rest = params.toString();
+  window.history.replaceState(window.history.state, '',
+    window.location.pathname + (rest ? `?${rest}` : '') + window.location.hash);
+}
+
 function focusablesIn(root) {
   return [...root.querySelectorAll(FOCUSABLE)].filter(
     // Неактивная дорожка помечена inert: её поля не должны попадать ни в
@@ -42,6 +71,10 @@ function focusablesIn(root) {
 export default function AuthModal({ mode, onModeChange, onClose }) {
   const { t } = useI18n();
   const { pending, error, signIn, signUp, clearError } = useAccount();
+  const google = useGoogleAuth();
+  const [redirectError, setRedirectError] = useState(readRedirectError);
+  const shownError = error || redirectError;
+  useEffect(dropRedirectError, []);
 
   const [values, setValues] = useState(EMPTY_VALUES);
   const [touched, setTouched] = useState({ login: {}, signup: {} });
@@ -144,6 +177,7 @@ export default function AuthModal({ mode, onModeChange, onClose }) {
 
   function change(field, value) {
     if (error) clearError();
+    if (redirectError) setRedirectError(null);
     setValues((all) => ({ ...all, [mode]: { ...all[mode], [field]: value } }));
   }
 
@@ -153,6 +187,7 @@ export default function AuthModal({ mode, onModeChange, onClose }) {
 
   function switchMode(next) {
     if (error) clearError();
+    if (redirectError) setRedirectError(null);
     onModeChange(next);
   }
 
@@ -230,8 +265,32 @@ export default function AuthModal({ mode, onModeChange, onClose }) {
           ))}
         </div>
 
-        {error ? (
-          <p className="auth__banner" role="alert">{errorText(t, error)}</p>
+        {shownError ? (
+          <p className="auth__banner" role="alert">
+            {errorText(t, shownError) || t('auth_err_server', 'Сервер аккаунтов не ответил. Попробуйте ещё раз')}
+          </p>
+        ) : null}
+
+        {/* Google — над формами, одна кнопка на обе дорожки: для него нет
+            разницы между входом и регистрацией, неизвестный аккаунт просто
+            заводится. Это обычная ссылка, а не запрос из скрипта: вход — это
+            переход на страницу Google и обратно. */}
+        {google ? (
+          <div className="auth__alt">
+            <a className="auth__google" href={googleStartUrl()}>
+              <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+                <path fill="#4285F4" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62z"/>
+                <path fill="#34A853" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.32-1.58-5.03-3.7H.96v2.33A9 9 0 0 0 9 18z"/>
+                <path fill="#FBBC05" d="M3.97 10.72A5.4 5.4 0 0 1 3.68 9c0-.6.1-1.18.29-1.72V4.95H.96A9 9 0 0 0 0 9c0 1.45.35 2.83.96 4.05l3.01-2.33z"/>
+                <path fill="#EA4335" d="M9 3.58c1.32 0 2.5.45 3.44 1.35l2.58-2.58A9 9 0 0 0 .96 4.95l3.01 2.33C4.68 5.16 6.66 3.58 9 3.58z"/>
+              </svg>
+              <span>{t('auth_google', 'Продолжить с Google')}</span>
+            </a>
+            <p className="auth__alt-note">
+              {t('auth_google_note', 'Продолжая, вы принимаете правила сервиса.')}
+            </p>
+            <p className="auth__or" aria-hidden="true"><span>{t('auth_or', 'или')}</span></p>
+          </div>
         ) : null}
 
         <div className="auth__view" style={paneHeight ? { height: `${paneHeight}px` } : undefined}>

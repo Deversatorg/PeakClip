@@ -677,7 +677,7 @@ export default function RunTool() {
               снята, работаем только на large-v3-turbo. Выбор из одного
               варианта — не выбор, поэтому ушёл и сам блок. */}
 
-          {/* Подпись автора записи: «twitch: buster», «youtube: MrBeast».
+          {/* Подпись автора записи: «twitch: ninja», «youtube: MrBeast».
               Уходит в метаданные mp4 и в готовый текст описания у каждого
               клипа. Вне группы субтитров намеренно: она к субтитрам отношения
               не имеет и нужна при любом их выборе. */}
@@ -686,7 +686,7 @@ export default function RunTool() {
               <input type="checkbox" id="sourceCredit" className="vh" />
               <span className="tgl__sw" aria-hidden="true"></span>
               <span className="tgl__txt"><span data-i18n="tgl_credit_n">Указать автора в описании</span>
-                <small data-i18n="tgl_credit_h">Например «twitch: buster» — в файле и в тексте для публикации</small></span>
+                <small id="sourceCreditHint" data-i18n="tgl_credit_h">Например «twitch: ninja» — в файле и в тексте для публикации</small></span>
             </label>
           </div>
 
@@ -702,8 +702,8 @@ export default function RunTool() {
         {/* Почему нарезка не началась — там, где нажали кнопку. Раньше отказ
             появлялся плашкой в начале раздела, а кнопка стоит в самом низу
             длинной формы: человек жал, ничего не происходило, а объяснение
-            висело за экраном вверху. Строка кнопок прилипает к низу окна,
-            поэтому сообщение здесь видно при любой прокрутке. */}
+            висело за экраном вверху. Здесь оно появляется прямо под кнопкой,
+            которую только что нажали, — значит, в поле зрения. */}
         <p className="run-error hidden" id="startError" role="alert"></p>
       </div>
     </div>

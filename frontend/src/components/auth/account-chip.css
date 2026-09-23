@@ -1,113 +1,122 @@
-/* Кнопка входа и инициал аккаунта в шапке.
+/* Аккаунт в шапке: кнопка входа и инициал с кольцом остатка минут.
 
-   Высота 40px — та же, что у выбора языка и переключателя режима разработчика:
-   три соседних элемента шапки должны стоять на одной линии, а не ступеньками. */
+   Обе — ячейки полосы шапки (.rail__cell, см. header/header.css): та же
+   высота, рамка и отклик на нажатие, что у соседей. Здесь — только то, что
+   своё у аккаунта. */
 
-.acct__enter {
-  min-height: 40px;
-  padding: 0 var(--s4);
-  background: transparent;
-  color: var(--text);
-  font-family: var(--font-ui);
-  font-size: .88rem;
-  font-weight: 700;
-  border: 2px solid var(--border-strong);
-  cursor: pointer;
-  transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease),
-              transform var(--dur) var(--ease);
-}
-
-.acct__enter:hover { color: var(--acid); border-color: var(--acid); transform: translateY(-2px) }
-.acct__enter:active { transform: translateY(0) }
-.acct__enter:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px }
+.acct__enter { padding: 0 var(--s4) }
+.acct__enter:hover { color: var(--accent); border-color: var(--accent) }
 
 .acct { position: relative }
+.acct__btn { width: 44px; padding: 0 }
 
-.acct__btn {
-  min-height: 40px;
-  padding: 0 var(--s3) 0 var(--s1);
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  background: transparent;
-  color: var(--text);
-  border: none;
-  font-family: var(--font-ui);
-  font-size: .88rem;
-  font-weight: 700;
-  cursor: pointer;
-}
+/* Инициал — кружок, нарисованный от руки, тем же карандашом, что обводка
+   карточек. Вокруг — кольцо остатка минут. */
+.acct__badge { position: relative; display: grid; place-items: center; width: 34px; height: 34px }
 
 .acct__ava {
-  width: 32px;
-  height: 32px;
-  flex: none;
+  width: 26px;
+  height: 26px;
   display: grid;
   place-items: center;
   background: var(--acid);
   color: var(--on-accent);
   font-family: var(--font-display);
-  font-size: .95rem;
+  font-size: .8rem;
   font-weight: 800;
-  /* Кружок нарисован от руки — тем же карандашом, что обводка карточек. */
   clip-path: polygon(50% 0, 86% 8%, 100% 46%, 92% 86%, 52% 100%, 12% 92%, 0 50%, 8% 12%);
-  transition: transform var(--dur) var(--ease);
+  transition: transform .34s var(--spring, ease);
 }
+.acct__btn:hover .acct__ava { transform: rotate(-8deg) }
+.acct__btn.is-on .acct__ava { transform: rotate(8deg) scale(.94) }
 
-.acct__btn:hover .acct__ava { transform: rotate(-6deg) }
-.acct__btn.is-on .acct__ava { transform: rotate(6deg) }
-.acct__btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px }
-
-.acct__name {
-  max-width: 130px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+/* Кольцо: дорожка и заливка по доле остатка. Начинается сверху и тает по
+   часовой — как циферблат. Заливку при загрузке видно, как она набегает:
+   переход по stroke-dashoffset от пустого кольца. */
+.acct__ring { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg) }
+.acct__track,
+.acct__fill { fill: none; stroke-width: 2.4 }
+.acct__track { stroke: var(--ink-600) }
+.acct__fill {
+  --q-color: var(--acid);
+  stroke: var(--q-color);
+  stroke-dasharray: 1;
+  stroke-linecap: butt;
+  transition: stroke-dashoffset .9s var(--settle, ease), stroke .3s var(--ease);
+  animation: acct-ring 1s var(--settle, ease) backwards;
 }
+@keyframes acct-ring { from { stroke-dashoffset: 1 } }
+.acct__badge[data-level="low"] .acct__fill { --q-color: var(--res-fast) }
+.acct__badge[data-level="empty"] .acct__track { stroke: rgba(255, 77, 46, .45) }
+.acct__badge[data-level="free"] .acct__fill { --q-color: var(--data) }
 
-/* Внутренний отступ обязателен, а не для красоты. Штриховая рамка .sketchy
-   рисуется border-image шириной 22px ВНУТРЬ элемента, а фон дочернего пункта
-   при наведении закрашивается поверх рамки — и подсветка выглядела шире меню,
-   перекрывая штрихи. Отступ держит пункты внутри рамки: ровно так же сделан
-   соседний список языков (.langsel__list, padding 8px). */
-.acct__menu {
+/* Адрес не подтверждён — лазурная точка, как у плашки под шапкой. */
+.acct__dot {
   position: absolute;
-  top: calc(100% + var(--s2));
+  top: 0;
   right: 0;
-  z-index: 70;
-  min-width: 180px;
-  padding: 8px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--data);
+  border: 2px solid var(--ink-850);
+}
+
+/* --- меню ---------------------------------------------------------------- */
+
+.acct__menu { width: 280px }
+
+.acct__who { display: grid; gap: 2px; padding: 6px 10px 4px }
+.acct__who b { font-size: .95rem; font-weight: 700; overflow-wrap: anywhere }
+.acct__mail { font-family: var(--font-mono); font-size: .76rem; color: var(--text-muted); overflow-wrap: anywhere }
+.acct__warn {
+  justify-self: start;
+  margin-top: 6px;
+  padding: 3px 8px;
+  font-size: .74rem;
+  font-weight: 700;
+  color: #cceaff;
+  background: rgba(61, 169, 252, .12);
+  border-left: 2px solid var(--data);
+}
+
+.acct__quota {
+  --q-color: var(--acid);
   display: grid;
-  background: var(--surface);
-  box-shadow: 6px 6px 0 rgba(8, 8, 10, .5);
+  gap: 6px;
+  margin: 8px 4px 0;
+  padding: 10px;
+  background: var(--ink-850);
+  border: 1px solid var(--border);
 }
-
-.acct__item {
-  padding: 10px 12px;
-  min-height: 44px;
-  display: flex;
-  align-items: center;
-  background: transparent;
-  color: var(--text);
-  border: none;
-  font-family: var(--font-ui);
-  font-size: .9rem;
-  font-weight: 600;
-  text-align: left;
-  text-decoration: none;
-  cursor: pointer;
-  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+.acct__quota[data-level="low"] { --q-color: var(--res-fast) }
+.acct__quota[data-level="empty"] { --q-color: var(--signal) }
+.acct__quota[data-level="free"] { --q-color: var(--data) }
+.acct__qlabel {
+  font-family: var(--font-mono);
+  font-size: .66rem;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+  color: var(--text-dim);
 }
-
-.acct__item:hover { background: var(--ink-700); color: var(--acid) }
-.acct__item--out:hover { color: var(--signal) }
-.acct__item:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px }
-
-/* На узких экранах в шапке и так тесно: остаётся инициал без имени. */
-@media (max-width: 720px) {
-  .acct__name { display: none }
+.acct__meter { display: block; height: 4px; background: var(--ink-600); overflow: hidden }
+.acct__meter i {
+  display: block;
+  height: 100%;
+  background: var(--q-color);
+  transform-origin: 0 50%;
+  animation: acct-meter .7s var(--settle, ease) .05s backwards;
 }
+@keyframes acct-meter { from { transform: scaleX(0) } }
+/* Цифры остатка не рвутся («4 ч 10 мин из 5 / ч»); дата, если тесно,
+   уходит строкой ниже. */
+.acct__qline { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 10px }
+.acct__qline b { font-size: .9rem; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap }
+.acct__qline small { font-size: .74rem; color: var(--text-muted); white-space: nowrap }
 
 @media (prefers-reduced-motion: reduce) {
-  .acct__enter, .acct__ava, .acct__item { transition: none }
+  .acct__ava,
+  .acct__fill { transition: none }
+  .acct__fill,
+  .acct__meter i { animation: none }
 }

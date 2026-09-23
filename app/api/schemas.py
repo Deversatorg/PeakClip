@@ -41,7 +41,7 @@ class JobRequest(BaseModel):
         False, description="Sequential mode only: let a clip run past max_duration "
                             "to finish the sentence instead of cutting it off mid-phrase")
     signal_mode: Literal["auto", "early", "mature"] = "auto"
-    # Подпись автора записи в описании клипа: «twitch: buster», «youtube: MrBeast».
+    # Подпись автора записи в описании клипа: «twitch: ninja», «youtube: MrBeast».
     # Выключено по умолчанию: старые клиенты API получают ровно прежний результат.
     source_credit: bool = False
 

@@ -1,13 +1,16 @@
-import { Outlet, Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { useEffect, useState } from 'react';
+import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
 import Footer from './Footer';
-import DevModeToggle from './DevModeToggle';
 import AccountChip from './auth/AccountChip';
+import HeaderSettings from './header/HeaderSettings';
+import TopNav from './header/TopNav';
+import './header/header.css';
 import AuthModal from './auth/AuthModal';
 import SignInPrompt from './auth/SignInPrompt';
 import VerifyEmailNotice from './auth/VerifyEmailNotice';
 import { useAuthEnabled, useLab } from '../useLab';
 import { useSectionSpy } from '../useSectionSpy';
+import { useI18n } from '../useI18n';
 
 /* Окно входа живёт здесь, а не на странице: его открывают из шапки, и оно
    должно переживать переход между разделами. Прямые ссылки /login и /signup
@@ -57,6 +60,19 @@ export default function Layout() {
     return () => cancelAnimationFrame(frame);
   }, [location.pathname, location.hash, location.key]);
 
+  // Страницу прокрутили — шапка плотнеет (header.css, .is-scrolled). Метка
+  // стоит в самом верху документа: пока она видна, страница наверху.
+  const { t } = useI18n();
+  const sentinelRef = useRef(null);
+  const [scrolled, setScrolled] = useState(false);
+  useEffect(() => {
+    const mark = sentinelRef.current;
+    if (!mark || !('IntersectionObserver' in window)) return undefined;
+    const observer = new IntersectionObserver(([entry]) => setScrolled(!entry.isIntersecting));
+    observer.observe(mark);
+    return () => observer.disconnect();
+  }, []);
+
   useEffect(() => {
     // Перевод разметки после перехода. Обёрнуто в try: setLanguage уходит в
     // legacy.js, а тот большой и ходит по DOM формы запуска. Ошибка внутри
@@ -87,69 +103,40 @@ export default function Layout() {
       <div className="grain" aria-hidden="true"></div>
       <a className="skip" href="#run" data-i18n="skip_link">Перейти к запуску</a>
 
-      <header className="topbar">
+      <span className="topbar__sentinel" ref={sentinelRef} aria-hidden="true" />
+      <header className={'topbar' + (scrolled ? ' is-scrolled' : '')}>
         <div className="shell topbar__in">
+          {/* Знак — домой. Столбики при наведении вздрагивают (header.css). */}
           <Link to="/" className="brand" aria-label="Peakclip, главная">
             <svg className="brand__mark" width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
-              <rect x="0" y="14" width="5" height="12" fill="#3da9fc" />
-              <rect x="7" y="8" width="5" height="18" fill="#d8ff3e" />
-              <rect x="14" y="0" width="5" height="26" fill="#ff4d2e" />
-              <rect x="21" y="11" width="5" height="15" fill="#ff5fc4" />
+              <rect className="brand__bar" style={{ '--i': 0 }} x="0" y="14" width="5" height="12" fill="#3da9fc" />
+              <rect className="brand__bar" style={{ '--i': 1 }} x="7" y="8" width="5" height="18" fill="#d8ff3e" />
+              <rect className="brand__bar" style={{ '--i': 2 }} x="14" y="0" width="5" height="26" fill="#ff4d2e" />
+              <rect className="brand__bar" style={{ '--i': 3 }} x="21" y="11" width="5" height="15" fill="#ff5fc4" />
             </svg>
             <span className="brand__name">Peakclip</span>
           </Link>
 
-          <nav className="topnav" aria-label="Разделы страницы" data-i18n-aria="aria_nav">
-            {/* Разделы главной. Раздел, который сейчас перед глазами, отмечен
-                aria-current="location" — и подсветкой, и для читалки: ссылки
-                заодно показывают, где человек на длинной странице. «Запустить»
-                сюда не входит: на форму запуска уже ведёт главная кнопка
-                справа, и две ссылки на одно место спорили бы между собой.
-                Подписи в словаре с тех пор, как эти ссылки уже стояли в шапке
-                (nav_how, nav_out), и переведены на все языки. */}
-            <Link className="topnav__anchor" to="/#how" data-i18n="nav_how"
-                  aria-current={section === 'how' ? 'location' : undefined}>Как работает</Link>
-            <Link className="topnav__anchor" to="/#shorts" data-i18n="nav_out"
-                  aria-current={section === 'shorts' ? 'location' : undefined}>Видео на выходе</Link>
-            {/* Обучение и сравнение — инструменты разработки. Ссылка
-                рисуется, только когда лаборатория есть на сервере, а видна —
-                только в режиме разработчика (.dev-only прячет body без
-                is-dev, класс ставит переключатель DEV в шапке). */}
-            {lab && <Link className="dev-only" to="/training">Обучение</Link>}
-            {lab && <Link className="dev-only" to="/compare">Сравнение</Link>}
-            {/* История принадлежит аккаунту: у локального инструмента без
-                аккаунтов её нет, и ссылка вела бы в объяснение, а не в раздел. */}
-            {authEnabled && <NavLink to="/history">История</NavLink>}
-          </nav>
+          <TopNav section={section} lab={lab} authEnabled={authEnabled} />
 
-          <div className="langsel" id="langsel">
-            <button
-              type="button"
-              className="langsel__btn"
-              id="langBtn"
-              aria-haspopup="listbox"
-              aria-expanded="false"
-              aria-label="Язык интерфейса"
-            >
-              <span className="langsel__flag" id="langFlag"></span>
-              <span className="langsel__code" id="langCode">RU</span>
-              <svg className="langsel__chev" width="11" height="7" viewBox="0 0 11 7" fill="none" aria-hidden="true">
-                <path
-                  d="M1 1.2C2.6 2.9 4.2 4.6 5.5 5.8 6.9 4.5 8.5 2.8 10 1.4"
-                  stroke="currentColor"
-                  strokeWidth="1.6"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </button>
-            <ul className="langsel__list sketchy" id="langList" role="listbox" aria-label="Язык интерфейса" hidden></ul>
+          {/* Полоса действий: настройки интерфейса, аккаунт, главное действие.
+              Одной высоты и одного облика — один ряд инструментов, а не
+              четыре кнопки в четырёх стилях. */}
+          <div className="rail">
+            <HeaderSettings />
+            <AccountChip onOpenAuth={setOpenedMode} />
+            {/* На телефоне подпись прячется и остаётся стрелка, поэтому имя
+                ссылки задано явно: без него читалка услышала бы пустую ссылку. */}
+            <Link className="rail__cell rail__cta" to="/#run" aria-label={t('nav_btn', 'Вставить ссылку')}>
+              <span className="rail__cta-text">{t('nav_btn', 'Вставить ссылку')}</span>
+              <span className="rail__arrow" aria-hidden="true">
+                <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+                  <path d="M2.5 9.5l7-7M4 2.5h5.5V8" stroke="currentColor" strokeWidth="1.8"
+                        strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </span>
+            </Link>
           </div>
-
-          <DevModeToggle />
-
-          <AccountChip onOpenAuth={setOpenedMode} />
-
-          <a className="btn btn--sm" href="/#run" data-i18n="nav_btn">Вставить ссылку</a>
         </div>
       </header>
 

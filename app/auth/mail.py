@@ -18,6 +18,7 @@
 import json
 import smtplib
 import ssl
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -28,20 +29,42 @@ from settings import settings
 
 # Сколько ждать почтовый сервер и сколько раз пробовать.
 #
-# Повторы появились после проверки на машине разработчика: связь с серверами
-# Google там то есть, то нет — из пяти попыток соединиться проходили одна-три,
-# при том что Twitch отвечал всегда. Одна неудачная попытка превращала
-# «отправить ещё раз» в «письмо не ушло», хотя через пару секунд оно бы ушло.
+# Повторы появились после проверки на машине разработчика: интернет там то
+# есть, то нет — до роутера пинг доходит весь, а за ним теряется до 70%
+# пакетов, и новые соединения рвутся с любым сервером, не только с почтой.
+# Почта спотыкается первой, потому что открывает новое соединение на каждое
+# письмо. Одна неудачная попытка превращала «отправить ещё раз» в «письмо не
+# ушло», хотя через пару секунд оно бы ушло.
+#
+# Поэтому ожидание разделено надвое. Соединиться — CONNECT_TIMEOUT: при
+# потерях почти каждая неудача — это ответ, который так и не пришёл, и ждать
+# его десять секунд бессмысленно, лучше быстро попробовать снова. Разговор с
+# сервером после соединения — SMTP_TIMEOUT: он длиннее, потому что шифрование
+# и вход на плохой связи честно идут медленнее, а оборванный на середине
+# разговор хуже медленного.
 #
 # Повторяется только обрыв связи. Неверный пароль и отказ в получателе — нет:
 # второй раз ответят то же самое.
 #
 # Отправка идёт внутри запроса «отправить письмо ещё раз», и человек смотрит
-# на кнопку, поэтому общий предел — около полуминуты: три попытки по десять
-# секунд и паузы между ними.
-SMTP_TIMEOUT = 10
-SMTP_ATTEMPTS = 3
-SMTP_PAUSES = (2, 4)
+# на кнопку, поэтому общий предел на попытки соединиться — около 35 секунд:
+# пять попыток по пять секунд и паузы между ними.
+CONNECT_TIMEOUT = 5
+SMTP_TIMEOUT = 20
+SMTP_ATTEMPTS = 5
+SMTP_PAUSES = (1, 2, 3, 4)
+
+# Почему не ушло последнее письмо этого потока: `unreachable` — до сервера не
+# достучались, `refused` — сервер ответил отказом. Маршруту повторной отправки
+# это нужно, чтобы не говорить «почтовый сервис отказал», когда он ничего не
+# отказывал: до него просто не дошли. Своё значение у каждого потока — запросы
+# обслуживаются параллельно, и чужая неудача не должна попасть в чужой ответ.
+_outcome = threading.local()
+
+
+def failure_kind() -> str | None:
+    """`unreachable`, `refused` или None, если последнее письмо ушло."""
+    return getattr(_outcome, "kind", None)
 
 VERIFY_PATH = "/verify-email?token="
 RESET_PATH = "/reset-password?token="
@@ -57,6 +80,7 @@ def _send(to: str, subject: str, text: str) -> bool:
     беда при отправке остаётся в журнале, а письмо можно запросить заново
     кнопкой (POST /api/auth/email/resend).
     """
+    _outcome.kind = None
     try:
         if settings.mail_backend == "resend":
             return _send_resend(to, subject, text)
@@ -65,6 +89,7 @@ def _send(to: str, subject: str, text: str) -> bool:
         _send_log(to, subject, text)
         return True
     except Exception as exc:  # noqa: BLE001 — граница подсистемы, см. docstring
+        _outcome.kind = "refused"
         print(f"ПОЧТА: письмо не отправлено ({type(exc).__name__}: {exc})", flush=True)
         return False
 
@@ -110,10 +135,12 @@ def _send_resend(to: str, subject: str, text: str) -> bool:
             reason = ""
         # Адрес получателя Resend вставляет в текст сам; в журнал он не идёт.
         reason = reason.replace(to, "<адрес>")
+        _outcome.kind = "refused"
         print(f"ПОЧТА: Resend отказал ({exc.code}): {reason or exc.reason}", flush=True)
         return False
     except (urllib.error.URLError, TimeoutError) as exc:
         # Адрес в журнал не пишем: журналы живут дольше, чем нужно.
+        _outcome.kind = "unreachable"
         print(f"ПОЧТА: не удалось отправить письмо ({exc})", flush=True)
         return False
 
@@ -144,6 +171,7 @@ def _send_smtp(to: str, subject: str, text: str) -> bool:
     конверт. Доставку дальше делает сам сервер.
     """
     if not settings.smtp_host:
+        _outcome.kind = "refused"
         print("ПОЧТА: выбран smtp, но не задан PEAKCLIP_SMTP_HOST — "
               "письмо не отправлено", flush=True)
         return False
@@ -152,8 +180,12 @@ def _send_smtp(to: str, subject: str, text: str) -> bool:
     last_error = None
     for attempt in range(SMTP_ATTEMPTS):
         if attempt:
-            time.sleep(SMTP_PAUSES[attempt - 1])
+            time.sleep(_pause(attempt))
         delivered = {"sent": False}
+        # Порядок веток важен. В Python все ошибки smtplib — наследники
+        # OSError, поэтому ветка «обрыв связи» по OSError стоит последней:
+        # стоя раньше, она забирала бы себе и неверный пароль, и отказ
+        # сервера принять письмо — и повторяла бы их впустую.
         try:
             _deliver_once(message, delivered)
             return True
@@ -161,29 +193,58 @@ def _send_smtp(to: str, subject: str, text: str) -> bool:
             # Неверный пароль и отказ в получателе повтором не лечатся:
             # второй раз ответят то же самое.
             return _report(exc, to)
-        except (smtplib.SMTPConnectError, smtplib.SMTPServerDisconnected,
-                OSError) as exc:
+        except (smtplib.SMTPConnectError, smtplib.SMTPServerDisconnected) as exc:
+            # Сервер оборвал разговор или сказал «сейчас не могу» — это про
+            # связь и загрузку, а не про письмо: имеет смысл попробовать снова.
             if delivered["sent"]:
                 # Письмо сервер уже принял, а связь оборвалась на прощании.
                 # Повторять нельзя — человек получил бы два одинаковых письма.
                 return True
             last_error = exc
         except smtplib.SMTPException as exc:
+            # Сервер ответил отказом на само письмо — повтор ответит тем же.
             return _report(exc, to)
-    print(f"ПОЧТА: {SMTP_ATTEMPTS} попытки подряд не достучались до "
-          f"{settings.smtp_host}:{settings.smtp_port}", flush=True)
+        except OSError as exc:
+            # Сеть: соединение не открылось или оборвалось.
+            if delivered["sent"]:
+                return True
+            last_error = exc
+    # Сама ошибка здесь часто вводит в заблуждение: сначала пробуется адрес
+    # IPv6, которого у контейнера нет, и последней остаётся «Network is
+    # unreachable», хотя на деле не ответил адрес IPv4. Поэтому главная строка
+    # — про то, что не ответил сервер, а подробность идёт следом.
+    print(f"ПОЧТА: {SMTP_ATTEMPTS} попыток подряд не достучались до "
+          f"{settings.smtp_host}:{settings.smtp_port} — сервер не отвечает или "
+          f"пропадает связь с интернетом", flush=True)
     return _report(last_error, to)
+
+
+def _pause(attempt: int) -> float:
+    """Пауза перед попыткой номер `attempt` (считая с нуля).
+
+    Если попыток настроено больше, чем пауз, последняя пауза повторяется, а
+    не роняет отправку на выходе за список: число попыток и список пауз правят
+    в разное время, и разъехаться им проще простого.
+    """
+    if not SMTP_PAUSES:
+        return 0
+    return SMTP_PAUSES[min(attempt - 1, len(SMTP_PAUSES) - 1)]
 
 
 def _deliver_once(message, delivered):
     """Одна попытка: соединиться, зашифроваться, войти, отдать письмо."""
     context = ssl.create_default_context()
+    # Объект создаётся без адреса, а соединение — отдельно: так у соединения
+    # своё короткое ожидание (CONNECT_TIMEOUT), а у разговора после него —
+    # своё, длиннее (SMTP_TIMEOUT). Конструктор с адресом дал бы одно на всё.
     if settings.smtp_security == "ssl":
-        server = smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port,
-                                  timeout=SMTP_TIMEOUT, context=context)
+        server = smtplib.SMTP_SSL(timeout=CONNECT_TIMEOUT, context=context)
     else:
-        server = smtplib.SMTP(settings.smtp_host, settings.smtp_port,
-                              timeout=SMTP_TIMEOUT)
+        server = smtplib.SMTP(timeout=CONNECT_TIMEOUT)
+    server.connect(settings.smtp_host, settings.smtp_port)
+    server.timeout = SMTP_TIMEOUT
+    if server.sock is not None:
+        server.sock.settimeout(SMTP_TIMEOUT)
     with server:
         server.ehlo()
         if settings.smtp_security == "starttls":
@@ -200,7 +261,19 @@ def _report(exc, to) -> bool:
 
     Всегда возвращает False: вызывается только на отказе, а вызывающему
     удобно закончить одной строкой `return _report(...)`.
+
+    Заодно запоминает вид отказа (см. failure_kind): не достучались или
+    сервер ответил «нет». Для человека это разные разговоры.
     """
+    # Ошибки smtplib — тоже OSError, поэтому сначала отсекаются ответы самого
+    # сервера, и только потом всё прочее считается сетью.
+    if isinstance(exc, (smtplib.SMTPConnectError, smtplib.SMTPServerDisconnected)):
+        network = True
+    elif isinstance(exc, smtplib.SMTPException):
+        network = False
+    else:
+        network = isinstance(exc, OSError)
+    _outcome.kind = "unreachable" if network else "refused"
     if isinstance(exc, smtplib.SMTPAuthenticationError):
         # Самая частая ошибка настройки, поэтому — отдельно и словами. У Gmail
         # и Яндекса обычный пароль от почты сюда не подходит: нужен отдельный

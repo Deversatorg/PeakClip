@@ -107,6 +107,16 @@ class Settings(BaseSettings):
     # для почтового сервера внутри своей машины (например, для проверки).
     smtp_security: Literal["starttls", "ssl", "none"] = "starttls"
 
+    # --- вход через Google ---------------------------------------------------
+    #
+    # Клиент OAuth из Google Cloud Console (APIs & Services → Credentials →
+    # OAuth client ID, тип «Web application»). В нём же указывается адрес
+    # возврата — ровно `<base_url>/api/auth/google/callback`, иначе Google
+    # откажет. Пусто хотя бы одно — кнопки «Продолжить с Google» нет вовсе:
+    # кнопка, которая ведёт в отказ, хуже, чем её отсутствие.
+    google_client_id: str = ""
+    google_client_secret: str = ""
+
     # Счётчики попыток входа. Пусто — считаем в памяти процесса: для одного
     # процесса на машине разработчика этого достаточно, а для нескольких в
     # проде — нет, там нужен общий Redis.
@@ -208,6 +218,11 @@ class Settings(BaseSettings):
         return value
 
     @property
+    def google_enabled(self) -> bool:
+        """Вход через Google возможен: есть аккаунты и оба ключа клиента."""
+        return bool(self.database_url and self.google_client_id and self.google_client_secret)
+
+    @property
     def secure_cookies(self) -> bool:
         """Ставить ли Secure на куку сессии. Явная настройка сильнее адреса."""
         if self.cookie_secure is not None:
@@ -269,6 +284,11 @@ class Settings(BaseSettings):
             warnings.append(
                 "Кука сессии уходит без признака Secure (адрес сервиса не "
                 "https). По http её видно на любом участке пути.")
+        if bool(self.google_client_id) != bool(self.google_client_secret):
+            warnings.append(
+                "Задан только один из PEAKCLIP_GOOGLE_CLIENT_ID и "
+                "PEAKCLIP_GOOGLE_CLIENT_SECRET — вход через Google выключен, "
+                "пока не заданы оба.")
         if self.dev_unlimited:
             warnings.append(
                 "PEAKCLIP_DEV_UNLIMITED включён: любой вошедший снимает лимиты "

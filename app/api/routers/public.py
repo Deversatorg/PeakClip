@@ -296,6 +296,9 @@ def health(user=Depends(optional_user)):
         # тем, чем было раньше. Интерфейс по этому полю решает, показывать ли
         # кнопку входа вообще.
         "auth": bool(settings.database_url),
+        # Можно ли войти через Google: заданы ли ключи клиента. Без них кнопки
+        # в окне входа нет — она вела бы в отказ.
+        "google": settings.google_enabled,
         "faces": framing.faces_available(),
         "asd": asd.available(),
         # Из всего состояния ранкера форме нужны два поля: можно ли выбрать

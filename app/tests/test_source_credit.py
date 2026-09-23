@@ -1,4 +1,4 @@
-"""Подпись автора записи: «twitch: buster», «youtube: MrBeast».
+"""Подпись автора записи: «twitch: ninja», «youtube: MrBeast».
 
 Проверяется цепочка целиком, но без сети: разбор ответа yt-dlp, выбор имени
 для каждой платформы, старый кэш без автора и запись описания в метаданные
@@ -45,9 +45,9 @@ def fresh(cache_dir):
 print("выбор имени автора")
 with tempfile.TemporaryDirectory() as tmp:
     # Twitch: логин канала, а не отображаемое имя — по логину канал и находят.
-    with fresh(tmp), fake_ytdlp("Большой стрим\t3600.0\tbuster\tNA\tBuster"):
+    with fresh(tmp), fake_ytdlp("Большой стрим\t3600.0\tninja\tNA\tNinja"):
         check("twitch берёт логин", utils.source_credit("https://www.twitch.tv/videos/111"),
-              "twitch: buster")
+              "twitch: ninja")
     # YouTube: имя канала, каким его видят зрители, а не @-хендл.
     with fresh(tmp), fake_ytdlp("Video\t600\t@MrBeast\tMrBeast\tMrBeast"):
         check("youtube берёт имя канала",
@@ -73,10 +73,10 @@ with tempfile.TemporaryDirectory() as tmp:
         check("без сети подписи нет", utils.source_credit(url), "")
         check("без сети название уцелело", utils.get_vod_info(url), ("Из кэша", 1234.0))
     # Сеть вернулась: автор дописывается в тот же кэш.
-    with fresh(tmp), fake_ytdlp("Из кэша\t1234.0\tbuster\tNA\tBuster"):
-        check("автор дописан", utils.source_credit(url), "twitch: buster")
+    with fresh(tmp), fake_ytdlp("Из кэша\t1234.0\tninja\tNA\tNinja"):
+        check("автор дописан", utils.source_credit(url), "twitch: ninja")
     with open(os.path.join(tmp, "cache", "meta_333.json"), encoding="utf-8") as f:
-        check("кэш с автором", json.load(f).get("author", {}).get("id"), "buster")
+        check("кэш с автором", json.load(f).get("author", {}).get("id"), "ninja")
 
 print("описание в метаданных mp4")
 tmp = tempfile.mkdtemp()
@@ -87,13 +87,13 @@ try:
                     "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", "1",
                     "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", clip],
                    check=True, capture_output=True)
-    check("тег записан", cutter.tag_description(clip, "twitch: buster"), True)
+    check("тег записан", cutter.tag_description(clip, "twitch: ninja"), True)
     probe = subprocess.run([FFPROBE, "-v", "error", "-show_entries", "format_tags",
                             "-of", "json", clip], capture_output=True, text=True,
                            encoding="utf-8", check=True)
     tags = {k.lower(): v for k, v in json.loads(probe.stdout)["format"].get("tags", {}).items()}
-    check("description", tags.get("description"), "twitch: buster")
-    check("comment", tags.get("comment"), "twitch: buster")
+    check("description", tags.get("description"), "twitch: ninja")
+    check("comment", tags.get("comment"), "twitch: ninja")
     check("рабочий файл убран", [n for n in os.listdir(tmp) if n.startswith("_meta_")], [])
     check("пустое описание — ничего не делаем", cutter.tag_description(clip, ""), False)
     check("нет файла — не падаем", cutter.tag_description(os.path.join(tmp, "nope.mp4"), "x"), False)

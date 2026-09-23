@@ -15,10 +15,12 @@ email_not_verified, rate_limited, token_expired. Тексты и язык — д
     неразличимыми и по времени — см. auth/passwords.verify_password.
 """
 import ipaddress
+from urllib.parse import quote
 
 from fastapi import (APIRouter, BackgroundTasks, Depends, HTTPException, Request,
                      Response)
-from sqlalchemy import select
+from fastapi.responses import RedirectResponse
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 
 from api.deps import current_user, db_session
@@ -27,8 +29,8 @@ from api.schemas_auth import (
     ChangePasswordRequest, DeleteAccountRequest, ForgotRequest, LoginRequest,
     ResetRequest, SignupRequest, TokenRequest,
 )
-from auth import mail, passwords, ratelimit, sessions, tokens
-from models import AuditLog, Invitation, User
+from auth import google, mail, passwords, ratelimit, sessions, tokens
+from models import AuditLog, Invitation, OAuthAccount, User
 from settings import settings
 
 router = APIRouter(prefix="/api/auth")
@@ -59,12 +61,24 @@ def _client_ip(request: Request) -> str | None:
     return client.host
 
 
-def _account(user: User) -> dict:
+def _account(user: User, db=None) -> dict:
     """Ровно те поля, которые ждёт интерфейс (frontend/src/useAccount.js).
 
     `fresh` — «аккаунт только что создан»: по нему вкладки профиля показывают
     пустые состояния, а не пустоту без объяснения.
+
+    `hasPassword` — у аккаунта, созданного входом через Google, пароля нет:
+    сменить его нечего, а удаление подтверждается адресом почты.
+
+    Привязанные входы читаются запросом, а не через связь user.oauth_accounts:
+    пользователь из current_user отсоединён от сессии базы (deps.optional_user),
+    и ленивая загрузка связи на нём падает.
     """
+    providers = []
+    if db is not None:
+        providers = sorted(set(db.execute(
+            select(OAuthAccount.provider).where(OAuthAccount.user_id == user.id)
+        ).scalars()))
     return {
         "name": user.display_name,
         "email": user.email,
@@ -73,6 +87,8 @@ def _account(user: User) -> dict:
         "role": user.role,
         "plan": user.plan,
         "emailVerified": user.email_verified_at is not None,
+        "hasPassword": user.password_hash is not None,
+        "providers": providers,
     }
 
 
@@ -171,7 +187,7 @@ def login(payload: LoginRequest, request: Request, response: Response,
     ratelimit.reset(email_key)
 
     sessions.set_cookie(response, token)
-    return _account(user)
+    return _account(user, db)
 
 
 @router.post("/logout", status_code=204)
@@ -193,8 +209,8 @@ def logout_all(request: Request, response: Response,
 
 
 @router.get("/me")
-def me(user: User = Depends(current_user)):
-    return _account(user)
+def me(user: User = Depends(current_user), db=Depends(db_session)):
+    return _account(user, db)
 
 
 @router.post("/email/verify", status_code=204)
@@ -231,9 +247,14 @@ def resend_verification(user: User = Depends(current_user),
     token = tokens.issue(db, user, tokens.VERIFY)
     db.commit()
     if not mail.send_verification(user.email, token):
-        # Почтовый сервис отказал или не ответил. Причина — в журнале сервера
-        # (без адреса), человеку — код, текст к которому подберёт интерфейс.
-        raise fail("mail_failed", 502)
+        # Два разных разговора с человеком. `mail_unreachable` — до почтового
+        # сервиса не достучались (пропадает связь): повторить через минуту
+        # имеет смысл. `mail_failed` — сервис ответил отказом: повтор не
+        # поможет, чинить надо настройку. Раньше оба случая назывались
+        # «почтовый сервис отказал», и при обрыве связи это было неправдой.
+        # Подробности — в журнале сервера (без адреса).
+        code = "mail_unreachable" if mail.failure_kind() == "unreachable" else "mail_failed"
+        raise fail(code, 502)
     return {"delivery": mail.delivery()}
 
 
@@ -280,6 +301,135 @@ def change_password(payload: ChangePasswordRequest, request: Request,
     db.commit()
 
 
+# --- вход через Google --------------------------------------------------------
+#
+# Как устроен сам обмен — в auth/google.py. Здесь — что делать с человеком,
+# которого Google подтвердил.
+
+
+def _back_with_error(code: str) -> RedirectResponse:
+    """Вернуть на окно входа с кодом ошибки. Текст подберёт интерфейс."""
+    response = RedirectResponse(f"/login?auth_error={quote(code)}", status_code=303)
+    response.delete_cookie(google.STASH_COOKIE, path=google.STASH_PATH)
+    return response
+
+
+def _google_user(db, data: dict, ip: str | None) -> User:
+    """Найти, привязать или завести аккаунт по данным Google.
+
+    Три случая, по порядку:
+
+      1. Этот Google-аккаунт уже привязан — вход в тот профиль.
+      2. Есть профиль с тем же адресом — привязка. Только если Google
+         подтвердил адрес: иначе владелец Google-аккаунта с чужим адресом
+         получил бы доступ к чужому профилю.
+      3. Нет ни того, ни другого — новый профиль, адрес сразу подтверждён.
+
+    Во втором случае есть ловушка. Кто-то мог зарегистрировать чужой адрес с
+    паролем и так и не подтвердить его: письмо ушло владельцу, а не ему. Если
+    настоящий владелец потом входит через Google, привязка без оговорок
+    оставила бы тому человеку рабочий пароль к уже подтверждённому аккаунту.
+    Поэтому у неподтверждённого профиля при привязке пароль стирается, а его
+    сессии отзываются: доказал владение адресом только Google-вход.
+    """
+    sub = str(data["sub"])
+    link = db.execute(select(OAuthAccount).where(
+        OAuthAccount.provider == google.PROVIDER,
+        OAuthAccount.provider_user_id == sub)).scalar_one_or_none()
+    if link is not None:
+        user = db.get(User, link.user_id)
+        if user is not None and user.deleted_at is None:
+            return user
+        # Привязка к удалённому профилю осталась с тех времён, когда удаление
+        # её не убирало. Такой профиль не воскрешаем — заводим новый.
+        db.delete(link)
+        db.flush()
+
+    email = str(data.get("email") or "").strip().lower()
+    if not email or not google.email_verified(data):
+        raise google.GoogleError("google_unverified")
+
+    user = db.execute(select(User).where(
+        User.email == email, User.deleted_at.is_(None))).scalar_one_or_none()
+    if user is None:
+        name = str(data.get("name") or "").strip() or email.split("@")[0]
+        user = User(email=email, password_hash=None, display_name=name[:80],
+                    email_verified_at=sessions.now(),
+                    # Согласие — надписью под кнопкой Google в окне входа:
+                    # «продолжая, вы принимаете правила».
+                    accepted_terms_at=sessions.now())
+        db.add(user)
+        db.flush()
+        action = "account.create.google"
+    else:
+        if user.email_verified_at is None:
+            user.password_hash = None
+            sessions.revoke_all(db, user)
+            user.email_verified_at = sessions.now()
+        action = "account.link.google"
+
+    db.add(OAuthAccount(user_id=user.id, provider=google.PROVIDER, provider_user_id=sub))
+    db.add(AuditLog(user_id=user.id, action=action, meta={"email": email}, ip=ip))
+    db.flush()
+    return user
+
+
+@router.get("/google/start")
+def google_start(request: Request, next: str | None = None):
+    """Переход в Google. Состояние перехода — в короткоживущей куке."""
+    if not settings.google_enabled:
+        return _back_with_error("google_off")
+    target, stash = google.begin(next)
+    response = RedirectResponse(target, status_code=303)
+    response.set_cookie(
+        google.STASH_COOKIE, stash, max_age=google.STASH_SECONDS, httponly=True,
+        secure=settings.secure_cookies,
+        # Lax, а не Strict: возврат из Google — переход верхнего уровня с
+        # чужого сайта, и Strict куку на нём не отдал бы.
+        samesite="lax", path=google.STASH_PATH)
+    return response
+
+
+@router.get("/google/callback")
+def google_callback(request: Request, code: str | None = None,
+                    state: str | None = None, error: str | None = None,
+                    db=Depends(db_session)):
+    if not settings.google_enabled:
+        return _back_with_error("google_off")
+    # Человек нажал «Отмена» на странице Google.
+    if error:
+        return _back_with_error("google_denied")
+
+    stash = google.read_stash(request.cookies.get(google.STASH_COOKIE))
+    if not code or not google.state_matches(stash, state):
+        # Кука истекла (десять минут на странице Google) или возврат начат не
+        # этим браузером. Во втором случае это и есть попытка подделки.
+        return _back_with_error("google_state")
+
+    ip = _client_ip(request)
+    if not ratelimit.hit(f"google:ip:{ip}", 20):
+        return _back_with_error("rate_limited")
+
+    try:
+        data = google.exchange(code, stash["verifier"])
+        user = _google_user(db, data, ip)
+        token = sessions.create(db, user, request.headers.get("user-agent", ""), ip)
+        db.commit()
+    except google.GoogleError as exc:
+        db.rollback()
+        return _back_with_error(exc.code)
+    except IntegrityError:
+        # Два входа одним аккаунтом одновременно: второй упёрся в уникальность.
+        # Повторное нажатие найдёт привязку первого.
+        db.rollback()
+        return _back_with_error("google_failed")
+
+    response = RedirectResponse(stash["next"], status_code=303)
+    sessions.set_cookie(response, token)
+    response.delete_cookie(google.STASH_COOKIE, path=google.STASH_PATH)
+    return response
+
+
 @router.post("/account/delete", status_code=204)
 def delete_account(payload: DeleteAccountRequest, request: Request,
                    response: Response, user: User = Depends(current_user),
@@ -297,12 +447,21 @@ def delete_account(payload: DeleteAccountRequest, request: Request,
     в журнале действий — по нему видно, чей это был аккаунт.
     """
     user = db.merge(user)
-    if not passwords.verify_password(user.password_hash, payload.password):
+    if user.password_hash is None:
+        # Аккаунт из входа через Google: пароля нет и не было. Подтверждение —
+        # собственный адрес почты: его помнит владелец, а случайное нажатие
+        # или чужая открытая вкладка его не наберут.
+        if payload.password.strip().lower() != user.email:
+            raise fail("confirm_mismatch", 401)
+    elif not passwords.verify_password(user.password_hash, payload.password):
         raise fail("credentials_invalid", 401)
 
     db.add(AuditLog(user_id=user.id, action="account.delete",
                     meta={"email": user.email}, ip=_client_ip(request)))
 
+    # Привязки к Google — сразу: иначе следующий вход тем же Google-аккаунтом
+    # нашёл бы удалённый профиль вместо того, чтобы завести новый.
+    db.execute(delete(OAuthAccount).where(OAuthAccount.user_id == user.id))
     user.deleted_at = sessions.now()
     user.email = f"deleted-{user.id}@deleted.invalid"
     user.password_hash = None

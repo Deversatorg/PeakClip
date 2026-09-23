@@ -1153,7 +1153,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                     'vertical_reason': vertical_reason,
                     'subtitle_style': (subtitle_style or subs.DEFAULT_STYLE_ID) if sub_count else "",
                     'audio_filter': audio_filter if asr_on else "",
-                    # Текст для публикации («twitch: buster»). Колонка есть
+                    # Текст для публикации («twitch: ninja», «youtube: MrBeast»). Колонка есть
                     # всегда, пустая при выключенной опции: у clips.csv одна
                     # шапка на все строки.
                     'description': description or "",
