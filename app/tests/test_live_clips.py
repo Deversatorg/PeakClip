@@ -67,6 +67,7 @@ saved = (cutter._run_download, cutter.subprocess.run,
 cutter._run_download = lambda *a, **kw: None
 cutter.subprocess.run = lambda cmd, *a, **kw: _Result()
 cutter.speech.is_available = lambda: True
+cutter.speech.preload = lambda *a, **k: None  # настоящая модель в тестах не грузится
 cutter.speech.get_speech_segments = fake_speech_segments
 
 try:
@@ -113,6 +114,7 @@ saved = (cutter._run_download, cutter.subprocess.run,
 cutter._run_download = lambda *a, **kw: None
 cutter.subprocess.run = lambda cmd, *a, **kw: _Result()
 cutter.speech.is_available = lambda: True
+cutter.speech.preload = lambda *a, **k: None  # настоящая модель в тестах не грузится
 cutter.speech.get_speech_segments = fake_speech_segments
 try:
     with tempfile.TemporaryDirectory() as out_dir:

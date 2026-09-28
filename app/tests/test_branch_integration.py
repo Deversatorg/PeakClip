@@ -62,14 +62,18 @@ class IntegrationTests(unittest.TestCase):
             release = stack.enter_context(mock.patch.object(pipeline, "release_run_lock"))
             twitch = stack.enter_context(mock.patch.object(pipeline, "analyze_twitch_vod"))
             cut = stack.enter_context(mock.patch.object(pipeline, "create_clips", return_value=[]))
-            result = pipeline.run_pipeline("https://youtube.com/watch?v=abcdefghijk",
-                platform="youtube", mode="sequential", top=21, candidate_count=20,
-                seq_start=60, max_duration=40, dynamic_duration=True,
-                audio_filter="raw", resolution="720p", use_asr=False)
-            self.assertEqual(len(result["moments"]), 21)
-            self.assertEqual(result["moments"][0]["clip_start"], 60)
-            self.assertEqual(result["moments"][1]["clip_start"], 100)
-            self.assertEqual(len({m["candidate_id"] for m in result["moments"]}), 21)
+            # Нарезка ничего не вернула — прогон обязан упасть, а не
+            # рапортовать «готово» с пустой папкой.
+            with self.assertRaises(RuntimeError):
+                pipeline.run_pipeline("https://youtube.com/watch?v=abcdefghijk",
+                    platform="youtube", mode="sequential", top=21, candidate_count=20,
+                    seq_start=60, max_duration=40, dynamic_duration=True,
+                    audio_filter="raw", resolution="720p", use_asr=False)
+            moments = cut.call_args.args[1]
+            self.assertEqual(len(moments), 21)
+            self.assertEqual(moments[0]["clip_start"], 60)
+            self.assertEqual(moments[1]["clip_start"], 100)
+            self.assertEqual(len({m["candidate_id"] for m in moments}), 21)
             self.assertTrue(cut.call_args.kwargs["dynamic_duration"])
             self.assertEqual(cut.call_args.kwargs["resolution"], "720p")
             self.assertEqual(cut.call_args.kwargs["audio_filter"], "raw")

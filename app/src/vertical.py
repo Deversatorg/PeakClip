@@ -35,9 +35,23 @@ from config import FFMPEG, FFPROBE
 # re-encode that changes nothing. Treat anything this close as already vertical.
 RATIO_TOLERANCE = 0.01
 
-# Strong enough that the side panels read as texture rather than as a second,
-# competing picture.
-BLUR_SIGMA = 30
+# Размытый фон считается на уменьшенной вчетверо копии и растягивается обратно.
+# Прежде было gblur=sigma=30 в полном размере, и на клипе 90 с 720p60 фон стоил
+# больше, чем всё остальное в вертикали: граф без кодирования шёл 35.6 с. Замер
+# вариантов на том же клипе (4 потока фильтров):
+#
+#   gblur sigma=30, полный размер          35.6 с   (было)
+#   gblur sigma=7.5 на копии /4            25.0 с   SSIM 0.9984 к прежнему
+#   boxblur 7:3 на копии /4                18.3 с   SSIM 0.9943, на глаз то же
+#
+# gblur дорог сам по себе, даже на кадре 180x320, а три прохода boxblur — это
+# почти гауссиана: сигма 7.5 на копии, то есть те же ~30 в полном размере.
+# Растягивается билинейно: в размытом фоне нет деталей, которые стоило бы
+# беречь дорогим масштабированием. Сила размытия прежняя: боковые поля читаются
+# как фактура, а не как вторая картинка, спорящая с основной.
+BLUR_DOWNSCALE = 4
+BLUR_BOX_RADIUS = 7
+BLUR_BOX_POWER = 3
 
 _AUDIO_ARGS = ["-c:a", "aac", "-b:a", "160k"]
 
@@ -343,13 +357,39 @@ def _run_ffmpeg(cmd, what, cwd=None):
 
 # --- Rung 0: blur letterbox ---------------------------------------------------
 
+def blur_fill(width, height, cover=False):
+    """Цепочка фильтров «кадр -> размытая заливка width x height».
+
+    Общая для всех мест, где кадр подложен размытой копией (блюр, ручная рамка,
+    нижняя половина раскладок): один рецепт — один вид фона во всех шаблонах.
+    См. BLUR_DOWNSCALE о том, почему размывается уменьшенная копия.
+
+    `cover` — вход другой формы: вписать с запасом и обрезать лишнее, как
+    force_original_aspect_ratio=increase + crop. Без него вход уже нужной
+    формы (блюр заранее вырезает середину 9:16) и просто масштабируется.
+
+    Радиус boxblur не может превышать половину плоскости, а плоскость цветности
+    у yuv420p вдвое меньше яркости, отсюда четверть меньшей стороны копии.
+    """
+    small_w = max(2, _even(width / BLUR_DOWNSCALE))
+    small_h = max(2, _even(height / BLUR_DOWNSCALE))
+    radius = max(1, min(BLUR_BOX_RADIUS, min(small_w, small_h) // 4))
+    if cover:
+        shrink = (f"scale={small_w}:{small_h}:force_original_aspect_ratio=increase"
+                  f":force_divisible_by=2:flags=area,crop={small_w}:{small_h}")
+    else:
+        shrink = f"scale={small_w}:{small_h}:flags=area"
+    return (f"{shrink},boxblur={radius}:{BLUR_BOX_POWER},"
+            f"scale={width}:{height}:flags=bilinear")
+
+
 def build_blur_filter(crop, out_label="v"):
     """Filter graph for rung 0: whole frame kept, side panels filled with a
     blurred copy of itself.
 
-    The background is centre-cropped to 9:16 *before* being scaled up, rather
-    than upscaling the full frame and cropping after: same result, but it
-    avoids a ~1.8x upscale of pixels that are about to be thrown away.
+    The background is centre-cropped to 9:16 *before* being scaled, rather
+    than scaling the full frame and cropping after: same result, fewer pixels
+    pushed through the scaler.
 
     format=yuv420p is not optional — without it the output can carry a pixel
     format browsers and social platforms refuse to decode.
@@ -361,7 +401,7 @@ def build_blur_filter(crop, out_label="v"):
     return (
         "[0:v]split=2[bg][fg];"
         f"[bg]crop={crop.crop_w}:{crop.crop_h},"
-        f"scale={crop.target_w}:{crop.target_h},gblur=sigma={BLUR_SIGMA}[bgb];"
+        f"{blur_fill(crop.target_w, crop.target_h)}[bgb];"
         f"[fg]scale={crop.target_w}:-2[fgs];"
         f"[bgb][fgs]overlay=(W-w)/2:(H-h)/2,format=yuv420p[{out_label}]"
     )
@@ -441,7 +481,7 @@ def build_manual_filter(crop, manual_crop=None, out_label="v"):
         return (
             "[0:v]split=2[mbg][mfg];"
             f"[mbg]crop={crop.crop_w}:{crop.crop_h},"
-            f"scale={crop.target_w}:{crop.target_h},gblur=sigma={BLUR_SIGMA}[mbgb];"
+            f"{blur_fill(crop.target_w, crop.target_h)}[mbgb];"
             f"[mfg]crop={px_w}:{px_h}:{px_x}:{px_y},"
             f"scale={crop.target_w}:{crop.target_h}:force_original_aspect_ratio=decrease[mfgfit];"
             f"[mbgb][mfgfit]overlay=(W-w)/2:(H-h)/2,format=yuv420p[{out_label}]"
@@ -537,8 +577,7 @@ def build_layout_filter(layout_geom, x=0, out_label="v"):
         f"[0:v]split=2[pane][game];"
         f"[pane]crop={pw}:{ph}:{px}:{py},scale={layout_geom.target_w}:{layout_geom.top_h}:flags=lanczos[top];"
         f"[game]crop={gw}:{gh}:{gx}:{gy},split=2[gamebg][gamefg];"
-        f"[gamebg]scale={layout_geom.target_w}:{layout_geom.bottom_h}:force_original_aspect_ratio=increase:flags=lanczos,"
-        f"crop={layout_geom.target_w}:{layout_geom.bottom_h},gblur=sigma={BLUR_SIGMA}[gamefill];"
+        f"[gamebg]{blur_fill(layout_geom.target_w, layout_geom.bottom_h, cover=True)}[gamefill];"
         f"[gamefg]scale={layout_geom.target_w}:{layout_geom.bottom_h}:force_original_aspect_ratio=decrease:flags=lanczos[gamefit];"
         f"[gamefill][gamefit]overlay=(W-w)/2:0[bot];"
         f"[top][bot]vstack=inputs=2,format=yuv420p[{out_label}]"
@@ -564,8 +603,7 @@ def build_conference_filter(conference_geom, commands_file, x=0, out_label="v"):
         f"crop@speaker_crop={conference_geom.speaker_w}:{conference_geom.speaker_h}:{sx}:0,"
         f"scale={conference_geom.target_w}:{conference_geom.top_h}:flags=lanczos[top];"
         f"[grid]crop={rw}:{rh}:{rx}:{ry},split=2[gridbg][gridfg];"
-        f"[gridbg]scale={conference_geom.target_w}:{conference_geom.bottom_h}:force_original_aspect_ratio=increase:flags=lanczos,"
-        f"crop={conference_geom.target_w}:{conference_geom.bottom_h},gblur=sigma={BLUR_SIGMA}[gridfill];"
+        f"[gridbg]{blur_fill(conference_geom.target_w, conference_geom.bottom_h, cover=True)}[gridfill];"
         f"[gridfg]scale={conference_geom.target_w}:{conference_geom.bottom_h}:force_original_aspect_ratio=decrease:flags=lanczos[gridfit];"
         f"[gridfill][gridfit]overlay=(W-w)/2:0[bot];"
         f"[top][bot]vstack=inputs=2,format=yuv420p[{out_label}]"
@@ -1716,49 +1754,103 @@ def _hermite_expression(time_text, span, coefficients):
             f"+{s}*{_number(e)}))")
 
 
-def build_trim_vertical_cmd(in_name, out_name, clip_start, clip_end, graph):
-    """Trim + vertical render (+ optional burned captions) in one ffmpeg pass.
+def build_multi_output_cmd(in_name, clip_start, clip_end, graph, outputs, output_args=()):
+    """Trim + filter graph + any number of encoded outputs, in ONE ffmpeg pass.
+
+    `outputs` is a list of (pad label, file name, video encoder args). Each
+    output gets the source's sound (if any), `output_args` (metadata, say) and
+    +faststart — these files are played straight in the page.
+
+    Одним проходом, потому что раньше каждая версия клипа была своим запуском
+    ffmpeg: обрезка горизонтали, прожиг поверх неё, вертикаль, прожиг поверх
+    неё. Четыре декодирования исходника на клип, из них два — ради того, чтобы
+    перекодировать уже закодированное. Здесь буфер декодируется один раз, а
+    граф раздаёт кадры на все выходы.
 
     -ss before -i, length via -t: seeking after the input would leave the
     filter graph on buffer timestamps while the .ass is written relative to
-    the clip, shifting every caption by clip_start. See the same note on
-    cutter.build_cut_and_burn_cmd — the two passes must agree on this.
+    the clip, shifting every caption by clip_start. Seeking on the input
+    rebases timestamps to zero before filtering, and accurate seek is ffmpeg's
+    default when re-encoding, so the cut stays frame-accurate.
+
+    -t is repeated for EVERY output: an output option binds to the next output
+    file only, and with it written once the other files ran on to the end of
+    the buffer (105 s instead of 90 on the bench clip).
     """
-    return [FFMPEG, "-y", "-v", "error",
-            "-ss", f"{clip_start:.3f}",
-            "-i", in_name,
-            "-t", f"{clip_end - clip_start:.3f}",
-            "-filter_complex", graph,
-            "-map", "[v]", "-map", "0:a?",
-            *_video_args(), *_AUDIO_ARGS, out_name]
+    duration = f"{clip_end - clip_start:.3f}"
+    cmd = [FFMPEG, "-y", "-v", "error", *encoder.decode_thread_args(),
+           "-ss", f"{clip_start:.3f}",
+           "-i", in_name,
+           *encoder.filter_thread_args(),
+           "-filter_complex", graph]
+    for label, out_name, video_args in outputs:
+        cmd += ["-t", duration, "-map", f"[{label}]", "-map", "0:a?", *video_args,
+                *_AUDIO_ARGS, *output_args, "-movflags", "+faststart", out_name]
+    return cmd
+
+
+def build_trim_vertical_cmd(in_name, out_name, clip_start, clip_end, graph):
+    """Trim + vertical render (+ optional burned captions): the one-output case
+    of build_multi_output_cmd, for a graph ending in a `[v]` pad."""
+    return build_multi_output_cmd(in_name, clip_start, clip_end, graph,
+                                  [("v", out_name, encoder.video_args())])
+
+
+# Метки выходов прохода, собранного из нескольких графов. Внутренние метки
+# ступеней короткие ([bg], [top], [v]...), эти не должны с ними совпасть.
+_CLEAN_PAD = "pc_vclean"
+_BURNED_PAD = "pc_vburned"
+
+# Горизонталь, которую вызывающий просит отрендерить тем же проходом, что и
+# вертикаль (см. render_vertical_from_source). `graph` строится от [0:v],
+# `outputs` — список (метка, путь, аргументы кодировщика).
+Companions = namedtuple("Companions", "graph outputs")
 
 
 def _render_trim_vertical(source_path, out_path, clip_start, clip_end, crop, mode, *,
                           x=None, sub_filter=None, cwd=None, commands_file=None,
                           layout_geom=None, conference_geom=None, dual_geom=None,
-                          manual_crop=None):
+                          manual_crop=None, burned_out_path=None, burn_filter=None,
+                          companions=None, output_args=()):
     """One ffmpeg pass: trim `source_path` to [clip_start, clip_end] and render
     the vertical rung, optionally with subtitles burned into the same pass.
 
+    Two ways to burn: `sub_filter` burns into `out_path` itself; `burn_filter`
+    with `burned_out_path` keeps `out_path` clean and writes a captioned twin
+    beside it off the same rendered frame — the rung is computed once for both.
+    `companions` (see Companions) ride along in the same command.
+
     The seek is an INPUT option (-ss before -i, with -t for the length), which
-    matters as soon as `sub_filter` is in play: seeking after the input leaves
+    matters as soon as subtitles are in play: seeking after the input leaves
     the filter graph looking at buffer timestamps while the .ass is written
     relative to the clip, so captions render shifted by exactly clip_start.
-    Seeking on the input rebases timestamps to zero before filtering. Accurate
-    seek is the default when re-encoding, so the cut stays frame-accurate.
     """
-    in_name = os.path.basename(source_path) if cwd else source_path
-    out_name = os.path.basename(out_path) if cwd else out_path
-    cmd = build_trim_vertical_cmd(
-        in_name, out_name, clip_start, clip_end,
-        build_vertical_graph(crop, mode, x=x, sub_filter=sub_filter,
-                             commands_file=commands_file, layout_geom=layout_geom,
-                             conference_geom=conference_geom, dual_geom=dual_geom,
-                             manual_crop=manual_crop))
-    what = "Vertical render" + (" + subtitles" if sub_filter else "")
+    name = (lambda p: os.path.basename(p)) if cwd else (lambda p: p)
+    graph = build_vertical_graph(crop, mode, x=x, sub_filter=sub_filter,
+                                 commands_file=commands_file, layout_geom=layout_geom,
+                                 conference_geom=conference_geom, dual_geom=dual_geom,
+                                 manual_crop=manual_crop)
+    video = encoder.video_args()
+    if burn_filter and burned_out_path:
+        graph += (f";[v]split=2[{_CLEAN_PAD}][{_BURNED_PAD}0];"
+                  f"[{_BURNED_PAD}0]{burn_filter}[{_BURNED_PAD}]")
+        outputs = [(_CLEAN_PAD, name(out_path), video),
+                   (_BURNED_PAD, name(burned_out_path), encoder.burned_copy_args())]
+    else:
+        outputs = [("v", name(out_path), video)]
+    if companions:
+        graph = f"{companions.graph};{graph}"
+        outputs = [(label, name(path), args) for label, path, args in companions.outputs] + outputs
+
+    cmd = build_multi_output_cmd(name(source_path), clip_start, clip_end, graph, outputs,
+                                 output_args=output_args)
+    what = ("Clip render (wide + vertical)" if companions else "Vertical render") + (
+        " + subtitles" if sub_filter or burn_filter else "")
     # Замеряется каждая попытка, включая отклонённые каскадом: время, потраченное
     # на ступень, которая потом не прошла проверку, прогон всё равно заплатил.
-    with timings.track("vertical"):
+    # Проход с горизонталью — своя стадия: в нём кодируются все версии клипа,
+    # и записать его целиком в «вертикаль» значило бы соврать о ней.
+    with timings.track("render" if companions else "vertical"):
         _run_ffmpeg(cmd, what, cwd=cwd)
     return out_path
 
@@ -1768,22 +1860,38 @@ def render_vertical_from_source(source_path, out_path, clip_start, clip_end, *,
                                 geometry=None, cwd=None, resolution="1080p",
                                 focus_time=None, speech_intervals=None,
                                 analysis_cache_key=None, manual_crop=None,
-                                allow_fallback=True, analysis=None):
+                                allow_fallback=True, analysis=None,
+                                burned_out_path=None, burn_filter=None,
+                                companions=None, output_args=()):
     """Render a clip's vertical twin straight off an un-trimmed source (the
     downloaded buffer), trimming to [clip_start, clip_end] and — if
     `sub_filter` is given — burning subtitles in the SAME ffmpeg pass.
 
-    This exists so cutter.py can run the horizontal and vertical passes as two
-    independent commands, both straight off the buffer, instead of chaining
-    the vertical render off the already-cut horizontal clip (which serialises
-    the two and, worse, would burn subtitles into the frame the vertical crop
-    is about to be derived from — see the module-level warning about that).
+    Straight off the buffer, never off the already-cut horizontal clip:
+    deriving the vertical from it would burn the horizontal's subtitles into
+    the frame the vertical crop is about to be derived from.
 
     Otherwise mirrors render_vertical(): same cascade, same verification, same
     report shape, plus a `subs_burned` flag. If the combined render (rung +
     subtitles) fails for a candidate, this retries that candidate WITHOUT
     subtitles before giving up on it — a subtitle-burn glitch must not cost
     the vertical clip, only its captions.
+
+    For the cutter's one-pass render (see build_multi_output_cmd):
+
+    `burned_out_path` + `burn_filter`: `out_path` stays clean and a captioned
+    twin goes to `burned_out_path`. `burn_filter(anchor_y)` returns the filter
+    fragment and is called only once the rung is chosen, because the caption
+    anchor depends on it (the seam of the webcam layout; None for the rest).
+
+    `companions` (Companions) — the horizontal outputs, rendered in the first
+    attempt's command so the buffer is decoded once for everything. If that
+    attempt fails for any reason, they are dropped for good and the rest of
+    the cascade renders the vertical alone: whether the fault was theirs or
+    the rung's, the vertical must not pay for it. `report["companions_done"]`
+    tells the caller whether it still has to render them itself.
+
+    `output_args` go on every output (the description metadata).
     """
     report = {
         "out_path": None,
@@ -1799,6 +1907,7 @@ def render_vertical_from_source(source_path, out_path, clip_start, clip_end, *,
         "decision_reason": "",
         "timing_breakdown": {},
         "subtitle_anchor_y": None,
+        "companions_done": False,
     }
 
     if mode in ("off", None):
@@ -1888,6 +1997,7 @@ def render_vertical_from_source(source_path, out_path, clip_start, clip_end, *,
         except Exception as e:
             report["fallback_from"].append(f"анализ кадра не удался: {e}")
 
+    companions_pending = bool(companions)
     attempts = auto_decisions if mode == "auto" else candidates
     for attempt in attempts:
         if mode == "auto":
@@ -1906,8 +2016,27 @@ def render_vertical_from_source(source_path, out_path, clip_start, clip_end, *,
             report["fallback_from"].append(candidate_refusal)
             continue
 
-        subtitle_attempts = (True, False) if sub_filter else (False,)
-        for with_subs in subtitle_attempts:
+        twin_filter = None
+        if burn_filter and burned_out_path:
+            anchor_y = None
+            if decision and decision.template == "webcam_screen" and candidate_lg:
+                anchor_y = layout_subtitle_anchor_y(candidate_lg)
+            twin_filter = burn_filter(anchor_y)
+
+        # (с горизонталью, с субтитрами) — в порядке от полного к минимальному.
+        subtitle_attempts = (True, False) if (sub_filter or twin_filter) else (False,)
+        steps = [(False, with_subs) for with_subs in subtitle_attempts]
+        if companions_pending:
+            steps.insert(0, (True, subtitle_attempts[0]))
+        verified_bad = set()
+        for with_companions, with_subs in steps:
+            if with_subs in verified_bad:
+                # Та же ступень с теми же субтитрами уже отрендерилась и не
+                # прошла проверку: без горизонтали результат был бы тем же.
+                continue
+            tag = candidate if with_subs else f"{candidate} (no subtitles)"
+            if with_companions:
+                companions_pending = False
             try:
                 _render_trim_vertical(source_path, out_path, clip_start, clip_end,
                                       crop, candidate,
@@ -1917,16 +2046,34 @@ def render_vertical_from_source(source_path, out_path, clip_start, clip_end, *,
                                       layout_geom=candidate_lg,
                                       conference_geom=candidate_cg,
                                       dual_geom=candidate_dg,
-                                      manual_crop=manual_crop)
-                problems = verify_vertical(out_path, source_path, clip_geom, crop)
+                                      manual_crop=manual_crop,
+                                      burned_out_path=burned_out_path,
+                                      burn_filter=twin_filter if with_subs else None,
+                                      companions=companions if with_companions else None,
+                                      output_args=output_args)
             except (RuntimeError, ValueError) as e:
-                tag = candidate if with_subs else f"{candidate} (no subtitles)"
+                if with_companions:
+                    tag += " (with the wide clip)"
                 report["fallback_from"].append(f"{tag}: {e}")
                 continue
+            if with_companions:
+                report["companions_done"] = all(
+                    os.path.isfile(path) and os.path.getsize(path) > 0
+                    for _label, path, _args in companions.outputs)
+            problems = verify_vertical(out_path, source_path, clip_geom, crop)
             if problems:
-                tag = candidate if with_subs else f"{candidate} (no subtitles)"
+                verified_bad.add(with_subs)
                 report["fallback_from"].append(f"{tag}: " + "; ".join(problems))
                 continue
+            if with_subs and twin_filter:
+                twin_problems = verify_vertical(burned_out_path, source_path, clip_geom, crop)
+                if twin_problems:
+                    # Чистая вертикаль в порядке — теряются только субтитры.
+                    report["fallback_from"].append(
+                        f"{candidate} subtitles: " + "; ".join(twin_problems))
+                    with_subs = False
+            if twin_filter and not with_subs:
+                _remove_quietly(burned_out_path)
             report["out_path"] = out_path
             public_mode = {"conference": "asd", "dual": "static"}.get(
                 candidate, candidate)
@@ -1959,7 +2106,18 @@ def render_vertical_from_source(source_path, out_path, clip_start, clip_end, *,
         commands_file = None
 
     _drop_commands_file(commands_file, cwd)
+    if burned_out_path:
+        # Двойник мог остаться от ступени, которая потом не прошла проверку.
+        _remove_quietly(burned_out_path)
     return report
+
+
+def _remove_quietly(path):
+    if path and os.path.isfile(path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
 
 def _confidence_for(candidate, analysis):

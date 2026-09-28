@@ -23,9 +23,16 @@
 видно) при умеренной прибавке веса. Клипы потом заливать в сеть, поэтому
 раздувать их вдвое ради лишней сотой SSIM смысла нет.
 
-Параллельный запуск двух проходов поверх этого добавляет всего 8% (13.3 с
+Параллельный запуск двух проходов поверх этого добавлял всего 8% (13.3 с
 против 14.5 с): у карты один кодирующий чип, и два процесса делят его же.
-См. cutter.PARALLEL_ENCODE_PASSES — флаг остаётся выключенным.
+Теперь все версии клипа кодируются одним процессом (см.
+vertical.build_multi_output_cmd), и чип делят его выходы. На клипе 90 с
+720p60 с четырьмя выходами он загружен на 100%: это и есть потолок прохода.
+
+Отдать часть выходов процессору (горизонталь на libx264, вертикаль на NVENC)
+замерено и отклонено: 74.0 с против 52.6 с на 16 ядрах, 116.5 с против 52.3 с
+на шести, как в проде. x264 veryfast на 720p60 медленнее чипа даже на одном
+выходе.
 
 Переопределяется переменной окружения PEAKCLIP_ENCODER (`nvenc`, `libx264`,
 `auto`) — по образцу PEAKCLIP_ASR_DEVICE в speech.py: когда нужно сравнить два
@@ -171,3 +178,68 @@ def title_burn_args():
 def name():
     """Имя выбранного кодировщика — для логов и отчётов."""
     return video_args()[1]
+
+
+_X264_BURNED_ARGS = ["-c:v", "libx264", "-preset", "ultrafast"]
+
+
+def burned_copy_args():
+    """Кодировщик копий клипа с прожжёнными субтитрами.
+
+    На NVENC — те же настройки, что у чистой версии: чип тратит на кадр одно
+    и то же при любом пресете (p1 замерен не быстрее p4), а файл с cq 27
+    вдвое легче прежнего x264 ultrafast (62 МБ против 137 МБ на клипе 90 с).
+
+    На x264 копии остаются на ultrafast, как было до общего прохода: veryfast
+    на двух лишних выходах в квоте 6 ядер сделал проход медленнее прежних
+    четырёх (184.6 с против 160.0 с).
+    """
+    args = video_args()
+    return list(_X264_BURNED_ARGS) if args[1] == "libx264" else args
+
+
+def cpu_budget():
+    """Сколько ядер процессу на самом деле дали.
+
+    os.cpu_count() в контейнере с `cpus: 6` честно отвечает числом ядер
+    хоста: ограничение в Docker — это квота времени (cgroup cpu.max), а не
+    список ядер. ffmpeg по нему заводит потоки на все ядра хоста, упирается в
+    квоту, и планировщик душит процесс паузами.
+    """
+    count = os.cpu_count() or 1
+    try:
+        with open("/sys/fs/cgroup/cpu.max", encoding="ascii") as f:
+            quota, period = f.read().split()[:2]
+        if quota != "max":
+            count = min(count, max(1, int(int(quota) / int(period) + 0.5)))
+    except (OSError, ValueError):
+        pass
+    return count
+
+
+def _threads_from_env(name, default):
+    try:
+        value = int(os.environ.get(name, ""))
+        return value if value > 0 else default
+    except ValueError:
+        return default
+
+
+def decode_thread_args():
+    """Потоки декодера исходника (ставятся перед -i). См. filter_thread_args."""
+    return ["-threads", str(_threads_from_env("PEAKCLIP_DECODE_THREADS", cpu_budget()))]
+
+
+def filter_thread_args():
+    """Потоки графа -filter_complex.
+
+    Без явного числа ffmpeg берёт все ядра хоста. На одном графе вертикали
+    без кодирования это было 42.2 с против 23.7 с с четырьмя потоками (16
+    ядер). В полном проходе на четыре выхода, в контейнере с квотой 6 ядер,
+    как в проде: 56.3 с с числами ffmpeg (16/16) против 52.3 с с этими
+    (6 на декодер, 4 на фильтры). Соседние варианты — 3/4, 6/6 — в пределах
+    шума, 6/2 медленнее (57.8 с). Ручки PEAKCLIP_DECODE_THREADS и
+    PEAKCLIP_FILTER_THREADS — для замеров на другой машине.
+    """
+    return ["-filter_complex_threads",
+            str(_threads_from_env("PEAKCLIP_FILTER_THREADS", min(4, cpu_budget())))]

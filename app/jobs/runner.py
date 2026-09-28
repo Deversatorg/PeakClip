@@ -16,6 +16,8 @@ import os
 import threading
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 for _path in (BASE_DIR, os.path.join(BASE_DIR, "src")):
@@ -23,6 +25,7 @@ for _path in (BASE_DIR, os.path.join(BASE_DIR, "src")):
         sys.path.insert(0, _path)
 
 import progress  # noqa: E402
+import timings  # noqa: E402
 from api.schemas import JobRequest  # noqa: E402
 from config import OUTPUT_DIR  # noqa: E402
 import blobs  # noqa: E402
@@ -327,14 +330,21 @@ def _run_pipeline(url, params, job_id, output_dir):
     # Нужно, чтобы итоговый список, собранный заново после прогона, не заливал
     # те же файлы второй раз.
     stored = {}
+    # Заливка идёт фоном, пока кодируется следующий клип: на критическом пути
+    # она стоила ~2.5 с на клип. Поток один, так что карточки появляются в
+    # своём порядке.
+    upload_pool = ThreadPoolExecutor(max_workers=1)
 
-    def with_files(record):
+    def with_files(record, track=True):
         entry = _attach_urls(dict(record), output_dir)
         if blobs.enabled():
             name = record.get("clip")
             if name and name not in stored:
                 try:
-                    stored[name] = uploads.store_clip(job_id, record, output_dir)
+                    # Фоновая заливка в отчёт о времени не пишется: он о
+                    # критическом пути, а ждут её только в конце прогона.
+                    with timings.track("upload") if track else nullcontext():
+                        stored[name] = uploads.store_clip(job_id, record, output_dir)
                 except Exception as exc:  # noqa: BLE001 — показ не должен ронять нарезку
                     print(f"  клип не залит в хранилище ({exc})")
                     stored[name] = {}
@@ -342,47 +352,60 @@ def _run_pipeline(url, params, job_id, output_dir):
         return entry
 
     def publish(record):
-        # Клип появляется на странице сразу, как только готов: прогон идёт
-        # минуты, и всё это время смотреть было бы не на что. В хранилище он
-        # уезжает тогда же — ссылка должна появиться вместе с карточкой.
-        published.append(with_files(record))
-        _save_partial(job_id, published)
+        # Клип появляется на странице сразу, как только залит: прогон идёт
+        # минуты, и всё это время смотреть было бы не на что. Ссылка на
+        # хранилище должна появиться вместе с карточкой, поэтому карточка
+        # ждёт своей заливки — а следующий клип её уже не ждёт.
+        def upload_and_show():
+            try:
+                published.append(with_files(record, track=False))
+                _save_partial(job_id, published)
+            except Exception as exc:  # noqa: BLE001 — показ не должен ронять нарезку
+                print(f"  (не удалось показать клип сразу: {exc})")
+        upload_pool.submit(upload_and_show)
 
-    result = run_pipeline(
-        request.url,
-        top=request.top,
-        candidate_count=request.candidate_count,
-        reranker=request.reranker,
-        comparison_mode=request.comparison_mode,
-        job_id=job_id,
-        output_dir=output_dir,
-        max_duration=request.max_duration,
-        ignore_start=request.ignore_start,
-        ignore_end=request.ignore_end,
-        delay_compensation=request.delay_compensation,
-        burn_subs=request.burn_subs,
-        use_asr=request.use_asr,
-        refine=request.refine,
-        vertical_mode=request.vertical,
-        subtitle_style=request.subtitle_style,
-        signal_mode=request.signal_mode,
-        audio_filter=request.audio_filter,
-        asr_model=request.asr_model,
-        language=request.language or None,
-        resolution=request.resolution,
-        platform=request.platform,
-        source_credit=getattr(request, "source_credit", False),
-        mode=request.mode,
-        seq_start=request.seq_start,
-        dynamic_duration=request.dynamic_duration,
-        on_clip=publish,
-    )
+    try:
+        result = run_pipeline(
+            request.url,
+            top=request.top,
+            candidate_count=request.candidate_count,
+            reranker=request.reranker,
+            comparison_mode=request.comparison_mode,
+            job_id=job_id,
+            output_dir=output_dir,
+            max_duration=request.max_duration,
+            ignore_start=request.ignore_start,
+            ignore_end=request.ignore_end,
+            delay_compensation=request.delay_compensation,
+            burn_subs=request.burn_subs,
+            use_asr=request.use_asr,
+            refine=request.refine,
+            vertical_mode=request.vertical,
+            subtitle_style=request.subtitle_style,
+            signal_mode=request.signal_mode,
+            audio_filter=request.audio_filter,
+            asr_model=request.asr_model,
+            language=request.language or None,
+            resolution=request.resolution,
+            platform=request.platform,
+            source_credit=getattr(request, "source_credit", False),
+            mode=request.mode,
+            seq_start=request.seq_start,
+            dynamic_duration=request.dynamic_duration,
+            on_clip=publish,
+        )
+    finally:
+        # Уже готовые клипы доезжают в хранилище и при упавшем прогоне — как
+        # было, когда заливка шла прямо в цикле.
+        with timings.track("upload"):
+            upload_pool.shutdown(wait=True)
     # Итоговый список собирается заново: он источник истины, а опубликованные
     # по ходу записи могли отстать — обработчик мог не сработать, а порядок
     # обязан совпадать с clips.csv.
     result["clips"] = [with_files(clip) for clip in result["clips"]]
     if blobs.enabled():
-        result["plot_id"] = uploads.store_plot(job_id, output_dir)
+        with timings.track("upload"):
+            result["plot_id"] = uploads.store_plot(job_id, output_dir)
     return result
 
 

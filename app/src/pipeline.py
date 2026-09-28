@@ -325,6 +325,14 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
             if len(clips) < len(selected):
                 status = 'partial'
 
+        # Моменты были, а клипов нет — это провал нарезки, а не «готово»:
+        # иначе прогон за 40 секунд рапортует об успехе с пустой папкой.
+        if selected and not clips:
+            raise RuntimeError(
+                f"Ни один из {len(selected)} клипов не удалось нарезать: "
+                "видео не скачалось или не обработалось. Подробности — в журнале прогона."
+            )
+
         print("\n" + "=" * 60)
         print(f"DONE! {len(clips)} unique clips are ready in:\n  {output_dir}")
         print("=" * 60)

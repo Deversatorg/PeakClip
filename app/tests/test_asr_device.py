@@ -270,6 +270,37 @@ check_true("cudnn bin dir added to PATH", cudnn_bin in path_after,
 
 
 print()
+print("фоновая загрузка модели и первый клип грузят её один раз, а не два")
+import threading  # noqa: E402
+import time  # noqa: E402
+
+loads = []
+
+
+def slow_load(key, model_size, device, compute_type):
+    loads.append(key)
+    time.sleep(0.2)
+    speech._model_cache[key] = f"model-{len(loads)}"
+    return speech._model_cache[key]
+
+
+saved_load, saved_gpu = speech._load_model, speech._gpu_status
+speech._load_model, speech._gpu_status = slow_load, False
+speech._model_cache.clear()
+try:
+    bg = threading.Thread(target=speech.preload, args=("tiny",))
+    bg.start()
+    time.sleep(0.05)                       # фоновая загрузка уже идёт
+    got = speech._get_model("tiny")        # а первый клип уже просит модель
+    bg.join()
+finally:
+    speech._load_model, speech._gpu_status = saved_load, saved_gpu
+    speech._model_cache.clear()
+check("одна загрузка", len(loads), 1)
+check("первый клип получил ту же модель", got, "model-1")
+
+
+print()
 if failures:
     print(f"{len(failures)} FAILED: {', '.join(failures)}")
     sys.exit(1)

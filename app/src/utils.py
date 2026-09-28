@@ -6,7 +6,7 @@ import subprocess
 import time
 from datetime import datetime
 
-from config import YT_DLP, OUTPUT_DIR, BASE_DIR
+from config import OUTPUT_DIR, BASE_DIR, yt_dlp_cmd
 
 
 def extract_vod_id(url):
@@ -94,8 +94,8 @@ def _vod_meta(url, need_author=False):
     fields = "%(title)s\t%(duration)s\t%(uploader_id)s\t%(channel)s\t%(uploader)s"
     try:
         proc = subprocess.run(
-            [YT_DLP, "--no-playlist", "--print", fields, "--skip-download",
-             "--no-warnings", url],
+            yt_dlp_cmd("--no-playlist", "--print", fields, "--skip-download",
+             "--no-warnings", url),
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
         )
         for line in (proc.stdout or "").splitlines():

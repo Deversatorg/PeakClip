@@ -6,7 +6,7 @@ import pandas as pd
 import matplotlib.pyplot as plt
 
 import progress
-from config import YT_DLP, BASE_DIR
+from config import BASE_DIR, yt_dlp_cmd
 from utils import extract_vod_id
 
 
@@ -60,7 +60,7 @@ def fetch_youtube_metadata(url, use_cache=True):
         except Exception:
             pass
 
-    cmd = [YT_DLP, "--no-playlist", "--dump-single-json", url]
+    cmd = yt_dlp_cmd("--no-playlist", "--dump-single-json", url)
     result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True)
     full_data = json.loads(result.stdout)
 

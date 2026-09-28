@@ -3,16 +3,18 @@ import argparse
 import os
 import re
 import shutil
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import csv
 import json
+import math
 
 import encoder
 import progress
 import timings
 import vertical
-from config import FFMPEG, YT_DLP
+from config import FFMPEG, YT_DLP, yt_dlp_cmd, yt_dlp_cookies
 from utils import get_output_dir, sanitize_filename, get_vod_title
 import speech
 from clip_contract import final_window, clip_version, save_version
@@ -38,23 +40,6 @@ MIN_SILENCE = 0.35     # min pause length (s) counted as a cut point
 # get clamped away right after being computed; the same cap also bounds the
 # silence-fallback path (nearest detected silence, otherwise unbounded).
 DYNAMIC_DURATION_MAX_EXTEND = 8.0
-
-# The horizontal and vertical outputs are two independent ffmpeg passes, both
-# reading straight from the same buffer — neither depends on the other, so they
-# CAN run as two OS processes at once. Off anyway, и причина пережила смену
-# кодировщика, поменяв смысл.
-#
-# Было: два libx264 конкурируют за одни процессорные ядра. Замерено на клипе
-# 30 с 1080p60 — 24.0 с против 23.2 с, то есть 3%.
-#
-# Стало (после A7, кодирование на NVENC): конкуренция никуда не делась, просто
-# теперь это один кодирующий чип на карте, а не ядра. Замерено на клипе 45 с,
-# горизонталь плюс вертикаль — 14.5 с против 13.3 с, то есть 8%.
-#
-# Восемь процентов не окупают двух одновременных ffmpeg с перемешанными
-# журналами и двумя наборами временных файлов. Для сравнения: сама смена
-# кодировщика на том же материале дала 2.46x.
-PARALLEL_ENCODE_PASSES = False
 
 # Насколько шире целевого окна слушает Whisper (см. speech.get_speech_segments).
 #
@@ -159,6 +144,12 @@ def measure_silences(video_path):
     return silences
 
 
+def _part_title(m):
+    """Клип «подряд» с номером части: заголовок — «Часть N. Название видео»,
+    из транскрипта он не выводится."""
+    return m.get('mode') == 'sequential' and bool(m.get('part_number'))
+
+
 def _normalize_moment(item):
     """Accept either a plain "0:09:45" string or an analyzer moment dict."""
     if isinstance(item, dict):
@@ -190,9 +181,9 @@ def _safe_sub_name(sub_path, tag=""):
     correctly needs two levels of ffmpeg quoting; copying the file to a name
     with nothing to escape does not.
 
-    `tag` disambiguates the horizontal and vertical passes: they can now run
-    as two concurrent ffmpeg processes (see PARALLEL_ENCODE_PASSES), and
-    without it both would copy their own .ass over the same neutral filename.
+    `tag` disambiguates the horizontal and vertical captions: both are staged
+    side by side for the same ffmpeg pass, and without it the second would
+    be copied over the first under the same neutral filename.
     """
     suffix = f"_{tag}" if tag else ""
     return f"_burn_subs{suffix}" + os.path.splitext(sub_path)[1].lower()
@@ -282,107 +273,99 @@ def scale_filter(resolution):
             f":force_original_aspect_ratio=decrease:force_divisible_by=2")
 
 
-def _build_trim_cmd(buffer_file, output_file, clip_start, clip_end, re_encode, resolution="1080p"):
-    """The plain trim (no subtitles): buffer -> clip. Used as-is when no burn
-    is requested, and as the safe fallback when a combined trim+burn pass
-    fails — the clip must survive even if its captions don't.
+def metadata_args(text):
+    """Аргументы -metadata с описанием для публикации — на каждый выход.
+
+    Описание пишется прямо при кодировании. Раньше это был отдельный шаг после
+    нарезки: перепаковка каждого из четырёх файлов клипа с +faststart, то есть
+    ещё раз прочитать и записать ~265 МБ на клип. На bind-mount папки Windows
+    это стоило 12.5 с на клип (62 с на прогон из пяти).
+
+    Пишутся оба поля, description и comment: проводник Windows показывает
+    comment, macOS и большинство плееров — description. Чистые мастера
+    получают его тоже: повторный прожиг заголовка берёт мастер источником, а
+    ffmpeg переносит глобальные метаданные из первого входа.
     """
-    if re_encode:
-        # -ss/-to AFTER -i = frame-accurate; re-encode = cut anywhere, no keyframe snap.
-        cmd = [
-            FFMPEG, "-y",
-            "-i", buffer_file,
-            "-ss", f"{clip_start:.3f}", "-to", f"{clip_end:.3f}",
-        ]
-        scale = scale_filter(resolution)
-        if scale:
-            cmd.extend(["-vf", scale])
-        cmd.extend([
-            *encoder.video_args(),
-            "-c:a", "aac", "-b:a", "160k",
-            "-movflags", "+faststart",
-            output_file,
-        ])
-        return cmd
-    # Fast path: stream copy (instant) but boundaries snap to keyframes.
+    if not text:
+        return []
+    return ["-metadata", f"description={text}", "-metadata", f"comment={text}"]
+
+
+def _build_trim_cmd(buffer_file, output_file, clip_start, clip_end, output_args=()):
+    """Stream-copy trim for --copy mode: instant, but boundaries snap to
+    keyframes. Every re-encoding path goes through build_multi_output_cmd."""
     return [
         FFMPEG, "-y",
         "-ss", f"{clip_start:.3f}", "-to", f"{clip_end:.3f}",
         "-i", buffer_file,
         "-c", "copy",
+        *output_args,
         output_file,
     ]
 
 
-def build_cut_and_burn_cmd(in_name, out_name, clip_start, clip_end, filter_expr, resolution="1080p"):
-    """Trim + burn in one pass, run with cwd=output_dir so names stay bare.
+# Метки горизонтальных выходов в общем графе прохода. Внутренние метки
+# вертикальных ступеней короткие ([bg], [top], [v]...), эти с ними не совпадут.
+WIDE_CLEAN_PAD = "pc_wclean"
+WIDE_BURNED_PAD = "pc_wburned"
 
-    The seek is an INPUT option (-ss before -i, length via -t), and that
-    ordering is load-bearing: with the seek after the input, ffmpeg hands the
-    filter graph buffer timestamps while the .ass is written relative to the
-    clip, so captions render shifted by exactly clip_start — 9-55s in real
-    runs, i.e. on the wrong words or off the clip entirely. Seeking on the
-    input rebases timestamps to zero before filtering, which is the timeline
-    the subtitles are written in. Accurate seek is ffmpeg's default when
-    re-encoding, so the cut itself stays frame-accurate (verified: frame 0 of
-    the clip is the buffer's frame at clip_start).
+
+def build_wide_graph(resolution, burn_filter=None):
+    """Граф горизонтальной версии от [0:v]: чистый мастер и, если просили,
+    копия с субтитрами.
+
+    Субтитры рисуются ДО масштабирования: .ass горизонтали сверстан по
+    геометрии буфера (см. _wide_ в create_clips), и масштаб после них
+    уменьшает картинку вместе с подписью.
     """
-    scale = scale_filter(resolution)
-    if scale:
-        filter_expr += f",{scale}"
-
-    
-    return [
-        FFMPEG, "-y",
-        "-ss", f"{clip_start:.3f}",
-        "-i", in_name,
-        "-t", f"{clip_end - clip_start:.3f}",
-        "-vf", filter_expr,
-        *encoder.video_args(),
-        "-c:a", "aac", "-b:a", "160k",
-        "-movflags", "+faststart",
-        out_name,
-    ]
+    scale = scale_filter(resolution) or "null"
+    graph = f"[0:v]{scale}[{WIDE_CLEAN_PAD}]"
+    if burn_filter:
+        graph += f";[0:v]{burn_filter},{scale}[{WIDE_BURNED_PAD}]"
+    return graph
 
 
-def _cut_and_burn_horizontal(buffer_file, output_file, clip_start, clip_end, sub_path,
-                             output_dir, style_id, resolution="1080p"):
-    """Trim the buffer straight into a subtitle-burned clip, one ffmpeg pass.
+def wide_companions(clean_path, burned_path, resolution, burn_filter=None):
+    """Горизонтальные выходы клипа в виде, который принимает вертикаль
+    (vertical.Companions), чтобы всё кодировалось одним проходом."""
+    outputs = [(WIDE_CLEAN_PAD, clean_path, encoder.video_args())]
+    if burn_filter:
+        outputs.append((WIDE_BURNED_PAD, burned_path, encoder.burned_copy_args()))
+    return vertical.Companions(build_wide_graph(resolution, burn_filter), outputs)
 
-    Replaces what used to be cmd_trim followed by a separate _burn_subtitles
-    call — the two re-encoded the same footage twice. Writes to a temp name
-    and swaps it in only on success, so a failed burn still leaves the trim
-    recoverable by the caller (see the plain-trim fallback in create_clips).
+
+def _run_quiet(cmd, cwd=None):
+    # Explicit UTF-8: ffmpeg echoes the clip path back, and titles carry
+    # Cyrillic and emoji. Windows would otherwise decode that output as
+    # cp1252, blow up in subprocess' reader thread and leave us with no
+    # stderr to report when a pass actually fails.
+    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
+
+
+def _render_wide(buffer_file, clean_path, burned_path, clip_start, clip_end, output_dir,
+                 resolution, burn_filter=None, output_args=()):
+    """Горизонталь отдельным проходом — когда вертикаль её с собой не взяла
+    (вертикаль выключена, исходник уже вертикальный, общий проход упал).
+
+    Чистый мастер и копия с субтитрами по-прежнему кодируются вместе. Если
+    такой проход упал, повторяется без субтитров: клип должен выжить, даже
+    если его подписи — нет. Возвращает, прожжены ли субтитры; если не вышел
+    и чистый клип, поднимает CalledProcessError, как прежняя обрезка.
     """
-    tmp_name = "subbed_" + os.path.basename(output_file)
-    tmp_path = os.path.join(output_dir, tmp_name)
-    try:
-        filter_expr, cleanup = prepare_subtitle_burn(sub_path, output_dir, style_id, "h")
-    except OSError as e:
-        print(f"  Subtitle burn-in failed: {e}")
-        return False
-
-    cmd = build_cut_and_burn_cmd(os.path.basename(buffer_file), tmp_name,
-                                 clip_start, clip_end, filter_expr, resolution=resolution)
-    try:
-        # Explicit UTF-8: ffmpeg echoes the clip path back, and titles carry
-        # Cyrillic and emoji. Windows would otherwise decode that output as
-        # cp1252, blow up in subprocess' reader thread and leave us with no
-        # stderr to report when a burn actually fails.
-        result = subprocess.run(cmd, cwd=output_dir, capture_output=True, text=True,
-                                encoding="utf-8", errors="replace")
-        if result.returncode != 0 or not os.path.exists(tmp_path):
-            print(f"  Subtitle burn-in failed: {(result.stderr or '').strip().splitlines()[-1:]}")
-            if os.path.exists(tmp_path):
-                os.remove(tmp_path)
-            return False
-        os.replace(tmp_path, output_file)
-        return True
-    except OSError as e:
-        print(f"  Subtitle burn-in failed: {e}")
-        return False
-    finally:
-        _cleanup_burn_assets(cleanup)
+    for burn in ((burn_filter, None) if burn_filter else (None,)):
+        wide = wide_companions(clean_path, burned_path, resolution, burn)
+        cmd = vertical.build_multi_output_cmd(
+            os.path.basename(buffer_file), clip_start, clip_end, wide.graph,
+            [(label, os.path.basename(path), args) for label, path, args in wide.outputs],
+            output_args=output_args)
+        with timings.track("encode"):
+            result = _run_quiet(cmd, cwd=output_dir)
+        if result.returncode == 0:
+            return burn is not None
+        tail = (result.stderr or "").strip().splitlines()[-3:]
+        print(f"  Clip encode failed{' (with subtitles)' if burn else ''}: " + " | ".join(tail))
+    raise subprocess.CalledProcessError(result.returncode, cmd, stderr=result.stderr)
 
 
 def remove_buffer_leftovers(buffer_file):
@@ -427,11 +410,13 @@ def remove_buffer_leftovers(buffer_file):
 #   _burn_subs*     копия субтитров под нейтральным именем для прожига
 #   _sendcmd_*.txt  траектория рамки для вертикали
 #   _burn_font*     копия шрифта рядом с субтитрами
-#   _meta_*         клип, перепакованный с описанием, до подмены оригинала
+#   _meta_*         перепаковка с описанием — остатки прогонов до 2026-09-27,
+#                   теперь описание пишется при кодировании (metadata_args)
+#   _ytinfo.json    JSON видео от yt-dlp для загрузки буферов (в нём подписанные ссылки)
 #
 # Ни одно из имён не может принадлежать клипу: клипы называются clip_N_...
 _WORK_PREFIXES = ("buffer_", "_wide_", "_burn_subs", "_sendcmd_", "_burn_font", "_fonts",
-                  "_meta_")
+                  "_meta_", "_ytinfo")
 _WORK_SUFFIXES = ("_asr.wav",)
 
 
@@ -514,11 +499,76 @@ def _target_window(m, event_sec, mode, max_duration, last_snapped_end_abs):
     return event_sec - 12, event_sec + 20
 
 
-def _buffer_window(event_sec, target_start_abs, target_end_abs, max_duration):
-    """Диапазон, который нужно скачать: шире целевого окна с запасом."""
+def _buffer_window(event_sec, target_start_abs, target_end_abs, max_duration, mode='highlights'):
+    """Диапазон, который нужно скачать: шире целевого окна с запасом.
+
+    В «подряд» окно клипа известно точно, и «событие» в его середине — лишь
+    условность. Считать буфер от него, как в «хайлайтах», значило качать 160 с
+    на 90-секундный клип, а соседние буферы перекрывались примерно на 70 с.
+    Поэтому там буфер — ровно окно плюс запасы: SEQ_PRE_ROLL перед началом
+    (распознаванию речи нужен разгон) и SEQ_POST_ROLL после конца (подгонке
+    конца по фразе, которая уходит вперёд максимум на
+    DYNAMIC_DURATION_MAX_EXTEND = 8 с).
+    """
+    if mode == 'sequential':
+        # Целые секунды: --download-sections режет по ним (format_time_int), и
+        # дробное начало сдвигало бы все буферные отсчёты на долю секунды.
+        return (max(0, math.floor(target_start_abs - SEQ_PRE_ROLL)),
+                math.ceil(target_end_abs + SEQ_POST_ROLL))
     buffer_start_sec = max(0, min(event_sec - PRE_ROLL, target_start_abs - 10))
     buffer_end_sec = max(event_sec + max_duration + POST_ROLL, target_end_abs + POST_ROLL)
     return buffer_start_sec, buffer_end_sec
+
+
+SEQ_PRE_ROLL = 10
+SEQ_POST_ROLL = 15
+
+
+def _plan_buffer_windows(moments, first, last, first_start, max_duration, dynamic_duration):
+    """{индекс: (начало, конец) буфера} для клипов first..last включительно.
+
+    Клипы здесь ещё не обработаны, поэтому окно — прогноз. Для «хайлайтов»
+    и зафиксированных правок он точный: окно зависит только от самого момента.
+    В «подряд» клип начинается там, где кончился предыдущий, а конец
+    предыдущего известен лишь после его обработки. Но известна вилка: конец
+    клипа не раньше его запланированного конца (подгонка по фразе только
+    продлевает) и не позже начала + max_duration (+ 8 с при динамической
+    длительности, см. DYNAMIC_DURATION_MAX_EXTEND). Вилки накапливаются от
+    клипа к клипу, и буфер берётся на всю вилку начала: при глубине 3 это не
+    больше 24 с лишнего видео, а без динамической длительности — ноль.
+
+    `first_start` — точное начало клипа `first` (граница предыдущего), либо
+    None, если его ещё нет (первый клип прогона).
+
+    Прогноз может и промахнуться — например, на последнем клипе видео. Это не
+    ошибка: create_clips сверяет скачанное с настоящим окном и при промахе
+    докачивает синхронно, как раньше.
+    """
+    windows = {}
+    lo = hi = first_start
+    cap_extra = DYNAMIC_DURATION_MAX_EXTEND if dynamic_duration else 0.0
+    for j in range(first, min(last, len(moments) - 1) + 1):
+        m = _normalize_moment(moments[j])
+        mode = m.get('mode', 'highlights')
+        locked = final_window(m, max_duration)
+        if mode != 'sequential' or locked is not None:
+            start, end = _target_window(dict(m), m['event_sec'], mode, max_duration, None)
+            windows[j] = _buffer_window(m['event_sec'], start, end, max_duration, mode)
+            lo = hi = end if locked is not None else None
+            continue
+        planned_start = m['clip_start'] if m['clip_start'] is not None else m['event_sec']
+        dur = (m['clip_end'] - m['clip_start']) if m['clip_start'] is not None else max_duration
+        if lo is None:
+            lo = hi = planned_start
+        windows[j] = _buffer_window(m['event_sec'], lo, hi + dur, max_duration, mode)
+        # Вилка конца этого клипа = вилка начала следующего.
+        lo, hi = lo + dur, hi + max(dur, max_duration + cap_extra)
+    return windows
+
+
+def _covers(have, need, eps=0.01):
+    """Скачанный диапазон `have` целиком накрывает нужный `need`."""
+    return have[0] <= need[0] + eps and have[1] >= need[1] - eps
 
 
 # Сколько весит один буфер: полторы-две минуты видео в 1080p — это десятки
@@ -527,7 +577,8 @@ MAX_BUFFER_SIZE = "1G"
 DOWNLOAD_SOCKET_TIMEOUT = 30
 
 
-def _download_cmd(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution="1080p"):
+def _download_cmd(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution="1080p",
+                  info_json=None):
     max_h = 1080
     if resolution == "720p":
         max_h = 720
@@ -541,8 +592,11 @@ def _download_cmd(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution
         f"best[height<={max_h}]/best"
     )
 
-    return [
-        YT_DLP,
+    # С готовым JSON видео yt-dlp не разбирает страницу YouTube заново: это
+    # ~5 с на каждый буфер и лишние запросы к площадке, которая за частые
+    # запросы отвечает 429 и «подтвердите, что вы не бот».
+    source = ["--load-info-json", info_json] if info_json else [url]
+    return yt_dlp_cmd(
         "--no-playlist",
         "--ffmpeg-location", FFMPEG,
         "--download-sections", f"*{format_time_int(buffer_start_sec)}-{format_time_int(buffer_end_sec)}",
@@ -563,81 +617,261 @@ def _download_cmd(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution
         # часового таймаута задачи.
         "--socket-timeout", str(DOWNLOAD_SOCKET_TIMEOUT),
         "-o", buffer_file,
-        url
-    ]
+        *source,
+    )
 
 
-def _run_download(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution="1080p"):
+def _stderr_tail(err, limit=15):
+    """Что показать из stderr упавшей загрузки.
+
+    Без строк прогресса ffmpeg (их сотни на буфер) и без «Input #0 from
+    'https://…'»: там подписанная ссылка на поток, ей не место в журнале.
+    """
+    lines = [line for line in (err or "").replace("\r", "\n").splitlines()
+             if line.strip() and not line.lstrip().startswith(("frame=", "size=", "Input #"))
+             and "googlevideo.com" not in line]
+    return "\n".join(lines[-limit:])
+
+
+def _run_download(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution="1080p",
+                  info_json=None):
     """Скачивает один буфер: Popen + wait, поднимает исключение при ошибке.
 
     Вынесено из create_clips, чтобы им можно было пользоваться и синхронно
-    (текущий клип), и из фонового потока (prefetch следующего клипа, см.
-    PREFETCH_NEXT_BUFFER) — оба пути должны вести себя идентично.
+    (текущий клип), и из фоновых потоков предзагрузки (см. PREFETCH_DEPTH) —
+    оба пути должны вести себя идентично.
+
+    С `info_json` сначала пробуется загрузка по сохранённому JSON видео; если
+    она упала не из-за отказа площадки (например, ссылки на поток протухли —
+    они живут около 6 часов), делается одна попытка по обычной ссылке.
     """
-    cmd_dl = _download_cmd(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution=resolution)
-    proc_dl = subprocess.Popen(cmd_dl)
-    progress.set_active_process(proc_dl)
+    if info_json:
+        try:
+            _download_once(url, buffer_file, buffer_start_sec, buffer_end_sec,
+                           resolution, info_json)
+            return
+        except subprocess.CalledProcessError:
+            progress.check_cancelled()
+            print("  Загрузка по сохранённому JSON видео не удалась — пробую по ссылке.")
+    _download_once(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution, None)
+
+
+def _download_once(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution, info_json):
+    cmd_dl = _download_cmd(url, buffer_file, buffer_start_sec, buffer_end_sec,
+                           resolution=resolution, info_json=info_json)
+    # stderr перехватывается, чтобы узнать причину отказа: блокировку YouTube
+    # нельзя пережидать клип за клипом, её надо назвать человеку.
+    proc_dl = subprocess.Popen(cmd_dl, stderr=subprocess.PIPE, text=True,
+                               encoding="utf-8", errors="replace")
+    progress.add_active_process(proc_dl)
     try:
-        ret_dl = proc_dl.wait()
+        _, err = proc_dl.communicate()
+        ret_dl = proc_dl.returncode
         if ret_dl != 0:
             if progress.is_cancelled():
                 raise InterruptedError("Cancelled by user")
-            raise subprocess.CalledProcessError(ret_dl, cmd_dl)
+            tail = _stderr_tail(err)
+            if tail:
+                print(tail)
+            blocked = source_blocked_reason(err)
+            if blocked:
+                raise SourceBlocked(blocked)
+            raise subprocess.CalledProcessError(ret_dl, cmd_dl, stderr=tail)
     finally:
-        progress.set_active_process(None)
+        progress.remove_active_process(proc_dl)
+
+
+class SourceBlocked(RuntimeError):
+    """Площадка отказала в доступе ко всему видео, а не к одному куску.
+
+    Повторять загрузку для остальных клипов бессмысленно: каждая получит тот
+    же отказ, а прогон закончится «готово» без единого клипа. Текст — для
+    человека, он уходит на страницу прогона как есть (obs/failures.py).
+    """
+
+
+def source_blocked_reason(stderr):
+    """Человеческая причина, если yt-dlp упал из-за отказа площадки, иначе None."""
+    text = stderr or ""
+    if "Sign in to confirm" not in text:
+        return None
+    has_cookies = yt_dlp_cookies() is not None
+    if "not a bot" in text:
+        if has_cookies:
+            return ("YouTube не пускает сервер даже с cookies: похоже, они устарели. "
+                    "Выгрузите cookies.txt из браузера заново.")
+        return ("YouTube заблокировал загрузку с этого сервера («подтвердите, что вы "
+                "не бот»). Нужен файл cookies.txt из браузера, где выполнен вход "
+                "в YouTube, — см. PEAKCLIP_YTDLP_COOKIES.")
+    if has_cookies:
+        return "YouTube требует вход для этого видео, а cookies не подошли."
+    return ("YouTube отдаёт это видео только после входа (например, возрастное "
+            "ограничение). Нужен файл cookies.txt — см. PEAKCLIP_YTDLP_COOKIES.")
 
 
 # Пока текущий клип уже скачан и обрабатывается (ASR — CPU, кодирование —
 # CPU), скачивание СЛЕДУЮЩЕГО буфера (yt-dlp — сеть, ждёт I/O) может идти
 # параллельно: эти два этапа не конкурируют за один и тот же ресурс. Именно
 # поэтому конвейеризация загрузки — самая безопасная параллельность в этом
-# файле: в отличие от PARALLEL_ENCODE_PASSES (два libx264 на одних и тех же
-# ядрах дали всего 3%), здесь overlap реальный.
+# файле: в отличие от двух одновременных проходов кодирования (два libx264 на
+# одних и тех же ядрах дали всего 3%), здесь overlap реальный.
 #
-# Работает только для клипов НЕ в режиме sequential: там граница следующего
-# клипа (`last_snapped_end_abs`) известна лишь после того, как этот, текущий,
-# уже обработан — предсказать её заранее нельзя, поэтому для sequential
-# сохраняется прежняя последовательная загрузка.
+# Качается не один следующий буфер, а скользящее окно на PREFETCH_DEPTH
+# клипов вперёд, по нескольку сразу: одно соединение с YouTube при
+# --download-sections идёт примерно в 1.5 раза быстрее реального времени, и
+# последовательная загрузка занимала 41% прогона «подряд».
+#
+# «Подряд» тоже качается заранее, хотя граница следующего клипа известна лишь
+# после обработки текущего: окно берётся с запасом на вилку этой границы (см.
+# _plan_buffer_windows), а промах добирается синхронной докачкой.
+#
+# PEAKCLIP_PREFETCH_DEPTH=0 возвращает строго последовательную загрузку.
 PREFETCH_NEXT_BUFFER = True
 
 
-def tag_description(path, text):
-    """Записать описание в метаданные mp4, не трогая картинку и звук.
-
-    Отдельным шагом после нарезки, а не флагом в каждой команде: mp4 здесь
-    пишут несколько путей (основной, запасной без перекодирования, вертикаль,
-    чистые мастера), и вписывать -metadata в каждую команду значило бы
-    забыть одну из них при следующей правке. Перепаковка с копированием
-    потоков занимает доли секунды.
-
-    Пишутся оба поля, description и comment: проводник Windows показывает
-    comment, macOS и большинство плееров — description.
-
-    Чистый мастер тегируется тоже: повторный прожиг заголовка берёт его
-    источником, а ffmpeg переносит глобальные метаданные из первого входа.
-    Без этого описание пропадало бы после первой же правки названия.
-    """
-    if not text or not path or not os.path.isfile(path):
-        return False
-    folder, name = os.path.split(path)
-    tmp = os.path.join(folder, f"_meta_{os.getpid()}_{name}")
-    cmd = [FFMPEG, "-y", "-v", "error", "-i", path, "-map", "0", "-c", "copy",
-           "-map_metadata", "0",
-           "-metadata", f"description={text}", "-metadata", f"comment={text}",
-           "-movflags", "+faststart", tmp]
+def _prefetch_depth():
     try:
-        subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
-        os.replace(tmp, path)
-        return True
-    except (OSError, subprocess.CalledProcessError) as e:
-        # Описание — приложение к клипу, а не клип: без него клип остаётся.
-        print(f"  Could not write description into {name}: {e}")
-        if os.path.exists(tmp):
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
+        return max(0, int(os.environ.get("PEAKCLIP_PREFETCH_DEPTH", "3")))
+    except ValueError:
+        return 3
+
+
+class _Prefetcher:
+    """Скользящая предзагрузка буферов на `depth` клипов вперёд.
+
+    Буферы клипов i..i+depth ставятся в очередь по порядку (текущий — первым)
+    и качаются в `depth` потоков. Контекстный менеджер: на выходе — в том
+    числе по ошибке или отмене — ещё не начатые загрузки снимаются, а файлы
+    невостребованных буферов удаляются.
+    """
+
+    def __init__(self, url, moments, output_dir, *, max_duration, dynamic_duration,
+                 resolution, info_json, depth):
+        self.url, self.moments, self.output_dir = url, moments, output_dir
+        self.max_duration, self.dynamic_duration = max_duration, dynamic_duration
+        self.resolution, self.info_json, self.depth = resolution, info_json, depth
+        self.pool = ThreadPoolExecutor(max_workers=depth) if depth else None
+        self.entries = {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        if self.pool is not None:
+            self.pool.shutdown(wait=True, cancel_futures=True)
+        for entry in self.entries.values():
+            remove_buffer_leftovers(entry['buffer_file'])
+        self.entries.clear()
         return False
+
+    def buffer_path(self, j, suffix=""):
+        label = _normalize_moment(self.moments[j])['label'].replace(':', '-')
+        return os.path.join(self.output_dir, f"buffer_{j+1}_{label}{suffix}.mp4")
+
+    def schedule(self, first, first_start):
+        """Поставить в очередь буферы клипов first..first+depth, которых там ещё нет."""
+        if self.pool is None or progress.is_cancelled():
+            return
+        windows = _plan_buffer_windows(self.moments, first, first + self.depth, first_start,
+                                       self.max_duration, self.dynamic_duration)
+        for j in sorted(windows):
+            if j in self.entries:
+                continue
+            start, end = windows[j]
+            path = self.buffer_path(j)
+            if j > first:
+                print(f"Prefetching buffer {j+1} {format_time_int(start)}-"
+                      f"{format_time_int(end)} in the background...")
+            future = self.pool.submit(_run_download, self.url, path, start, end,
+                                      self.resolution, info_json=self.info_json)
+            self.entries[j] = {'future': future, 'buffer_file': path, 'window': (start, end)}
+
+    def take(self, i):
+        """Запись о буфере клипа i (и снятие её с учёта) или None."""
+        return self.entries.pop(i, None)
+
+    def peek(self, i):
+        """Запись о буфере клипа i, не снимая её с учёта, или None."""
+        return self.entries.get(i)
+
+    @staticmethod
+    def discard(entry):
+        """Буфер не пригодился: снять из очереди или удалить, когда докачается."""
+        if not entry['future'].cancel():
+            path = entry['buffer_file']
+            entry['future'].add_done_callback(lambda _f: remove_buffer_leftovers(path))
+
+
+def _asr_window(target_start_abs, target_end_abs, buffer_start_sec):
+    """Окно распознавания речи в секундах буфера — одно для обоих путей."""
+    target_start = max(0, target_start_abs - buffer_start_sec)
+    target_end = target_end_abs - buffer_start_sec
+    return (target_start - ASR_WINDOW_MARGIN, target_end + ASR_WINDOW_MARGIN)
+
+
+class _AsrAhead:
+    """Распознавание речи следующего клипа, пока кодируется текущий.
+
+    Окно следующего клипа известно, как только определены границы текущего
+    (у «подряд» оно начинается с его конца), а буфер к тому времени обычно
+    уже скачан предзагрузкой. Распознавание идёт на тех же входных данных,
+    что и в самом цикле, поэтому и результат тот же — цикл берёт его, только
+    если ключ (буфер, окно, модель, язык, фильтр) совпал в точности, иначе
+    распознаёт сам, как раньше.
+
+    Кодирование занимает чип NVENC, распознавание — вычислительные блоки
+    той же карты. Замерено на клипе 90 с 720p60: распознавание буфера 115 с
+    идёт 3.6 с отдельно и 4.1 с под рендером, рендер под ним — 53.5 с против
+    51.8 с. На критическом пути остаётся распознавание первого клипа.
+    """
+
+    def __init__(self, enabled):
+        self.pool = ThreadPoolExecutor(max_workers=1) if enabled else None
+        self.pending = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        if self.pool is not None:
+            self.pool.shutdown(wait=True, cancel_futures=True)
+        return False
+
+    def submit(self, key, entry, asr_model, audio_filter):
+        if self.pool is None or progress.is_cancelled():
+            return
+        buffer_file, window, _model, language, _filter = key
+
+        def run():
+            entry['future'].result()   # буфер докачан (или его ошибка — здесь же)
+            return speech.get_speech_segments(buffer_file, asr_model, language,
+                                              speech.build_audio_filter(audio_filter),
+                                              window=window)
+
+        print(f"Recognising speech of the next clip in the background "
+              f"({os.path.basename(buffer_file)}, window {window[0]:.1f}-{window[1]:.1f}s)...")
+        self.pending = (key, self.pool.submit(run))
+
+    def take(self, key):
+        """Результат, посчитанный заранее ровно для `key`, или None.
+
+        Не совпавший дожидается конца: два распознавания на одной модели
+        одновременно не запускаются. Упавший тоже даёт None — цикл
+        распознает сам и, если дело в буфере, упадёт на своей ошибке.
+        """
+        pending, self.pending = self.pending, None
+        if pending is None:
+            return None
+        pending_key, future = pending
+        try:
+            result = future.result()
+        except Exception as e:
+            print(f"  Background speech recognition failed ({e}); recognising again.")
+            return None
+        if pending_key != key:
+            print("  Background speech recognition was for another window; recognising again.")
+            return None
+        return result
 
 
 def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=True,
@@ -668,10 +902,21 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
     # would otherwise happen per clip below. Only sequential moments carry
     # this mode (see get_sequential_moments), and that mode only exists for
     # YouTube URLs (see pipeline.py), so no platform check is needed here.
+    #
+    # Тот же запрос отдаёт полный JSON видео, и он сохраняется: буферы потом
+    # качаются по нему (--load-info-json), не разбирая страницу заново.
     youtube_segments = None
+    info_json = None
     if timestamps and _normalize_moment(timestamps[0]).get('mode') == 'sequential':
         with timings.track("captions"):
-            captions, _ = youtube_captions.fetch_captions(url, language)
+            info_path = os.path.join(output_dir, "_ytinfo.json")
+            info = youtube_captions.fetch_info(url, save_to=info_path)
+            if info is not None:
+                info_json = info_path
+                captions, _ = youtube_captions.fetch_captions(url, language, info=info,
+                                                              info_path=info_path)
+            else:
+                captions = []
         youtube_segments = captions or None
 
     asr_on = use_asr and speech.is_available() and youtube_segments is None
@@ -690,17 +935,32 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
     # Checked ONCE per run, not per clip: an unreachable Ollama used to cost
     # a silent ~4s timeout on every single clip (40s of dead time on a
     # 10-clip run). See speech.check_llm_backend / title_engine.check_llm_backend.
-    llm_available = speech.check_llm_backend() if (auto_title and asr_on) else False
+    #
+    # Модель нужна только заголовкам из транскрипта. У «подряд» заголовок —
+    # «Часть N. Название видео», модель не вызывается вовсе, а прогрев стоил
+    # там 27 с чистого ожидания. Где она нужна, прогрев идёт фоном, под
+    # загрузкой первого буфера и распознаванием его речи, а ждут его только у
+    # первого заголовка.
+    if asr_on:
+        # Под загрузкой первого буфера (см. speech.preload); первый клип,
+        # если дойдёт до распознавания раньше, дождётся её, а не начнёт вторую.
+        threading.Thread(target=speech.preload, args=(asr_model,), daemon=True).start()
+
+    llm_available = False
+    llm_warmup = None
+    if auto_title and asr_on and not all(_part_title(_normalize_moment(x)) for x in timestamps):
+        warmup_pool = ThreadPoolExecutor(max_workers=1)
+        llm_warmup = warmup_pool.submit(speech.check_llm_backend)
+        warmup_pool.shutdown(wait=False)
 
     last_snapped_end_abs = None
 
-    # Буфер следующего клипа, уже скачивающийся в фоне (см. PREFETCH_NEXT_BUFFER):
-    # {'i': индекс, 'future': Future, 'buffer_file': путь}, либо None, если для
-    # следующего клипа prefetch не запускался (sequential, последний клип, или
-    # сам prefetch выключен).
-    pending_download = None
+    prefetcher = _Prefetcher(
+        url, timestamps, output_dir, max_duration=max_duration,
+        dynamic_duration=dynamic_duration, resolution=resolution, info_json=info_json,
+        depth=_prefetch_depth() if PREFETCH_NEXT_BUFFER else 0)
 
-    with ThreadPoolExecutor(max_workers=1) as prefetch_pool:
+    with prefetcher, _AsrAhead(asr_on and prefetcher.depth > 0) as asr_ahead:
         for i, moment in enumerate(timestamps):
             progress.check_cancelled()
             m = _normalize_moment(moment)
@@ -714,9 +974,13 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
 
             # Buffer must cover the whole target window plus room to extend outward.
             buffer_start_sec, buffer_end_sec = _buffer_window(
-                event_sec, target_start_abs, target_end_abs, max_duration)
+                event_sec, target_start_abs, target_end_abs, max_duration, mode)
 
-            buffer_file = os.path.join(output_dir, f"buffer_{i+1}_{t.replace(':', '-')}.mp4")
+            # Начало этого клипа теперь известно точно — от него прогноз окон
+            # для следующих. Текущий клип встаёт в очередь первым.
+            prefetcher.schedule(i, target_start_abs if mode == 'sequential' else None)
+
+            buffer_file = prefetcher.buffer_path(i)
             file_token = sanitize_filename(m['candidate_id'])[:20] if neutral_filenames and m['candidate_id'] else str(i + 1)
             base_name = f"clip_{file_token}_{t.replace(':', '-')}"  # title may be appended later
             locked = final_window(m, max_duration)
@@ -736,45 +1000,44 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
             progress.set_cutting(i + 1, len(timestamps), t, "скачиваю фрагмент")
             print(f"\n--- Processing Clip {i+1} for event at {t} ---")
 
+            # Копии субтитров и шрифтов под нейтральными именами для прожига.
+            burn_assets = []
             try:
                 # Замеряется ожидание, а не работа: у предзагруженного буфера
                 # скачивание уже прошло фоном под обработкой прошлого клипа, и
                 # здесь остаётся только его остаток. Именно это и есть цена
                 # загрузки для прогона — см. timings.
                 with timings.track("download"):
-                    if pending_download is not None and pending_download['i'] == i:
-                        print(f"Using buffer prefetched while the previous clip was processing "
-                              f"-> {os.path.basename(pending_download['buffer_file'])}")
-                        pending_download['future'].result()
+                    ready = prefetcher.take(i)
+                    if ready is not None and _covers(ready['window'],
+                                                     (buffer_start_sec, buffer_end_sec)):
+                        if not ready['future'].done():
+                            print(f"Waiting for buffer {format_time_int(ready['window'][0])}-"
+                                  f"{format_time_int(ready['window'][1])} "
+                                  f"(queued in the background)...")
+                        # Упавшая фоновая загрузка поднимает свою ошибку здесь,
+                        # на своём клипе, — ровно как упала бы синхронная.
+                        ready['future'].result()
+                        buffer_file = ready['buffer_file']
+                        buffer_start_sec, buffer_end_sec = ready['window']
+                        print(f"Using prefetched buffer {format_time_int(buffer_start_sec)}-"
+                              f"{format_time_int(buffer_end_sec)} "
+                              f"-> {os.path.basename(buffer_file)}")
                     else:
+                        if ready is not None:
+                            # Прогноз промахнулся (граница прошлого клипа ушла
+                            # дальше вилки). Страховка, не штатный путь.
+                            print(f"Prefetched buffer {format_time_int(ready['window'][0])}-"
+                                  f"{format_time_int(ready['window'][1])} misses the clip "
+                                  f"window, downloading it again.")
+                            prefetcher.discard(ready)
+                            buffer_file = prefetcher.buffer_path(i, "_retry")
                         print(f"Downloading buffer {format_time_int(buffer_start_sec)} "
                               f"to {format_time_int(buffer_end_sec)}...")
-                        _run_download(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution=resolution)
-                pending_download = None
+                        _run_download(url, buffer_file, buffer_start_sec, buffer_end_sec,
+                                      resolution=resolution, info_json=info_json)
 
                 progress.check_cancelled()
-
-                # Пока этот клип проходит через ASR и кодирование (CPU-bound),
-                # скачивание следующего буфера (сеть, I/O-bound) может идти
-                # параллельно — см. комментарий у PREFETCH_NEXT_BUFFER. Только
-                # для не-sequential: там граница следующего клипа неизвестна,
-                # пока этот не обработан до конца.
-                next_i = i + 1
-                if PREFETCH_NEXT_BUFFER and next_i < len(timestamps):
-                    next_m = _normalize_moment(timestamps[next_i])
-                    if next_m.get('mode', 'highlights') != 'sequential':
-                        next_target_start, next_target_end = _target_window(
-                            next_m, next_m['event_sec'], next_m['mode'], max_duration, None)
-                        next_buf_start, next_buf_end = _buffer_window(
-                            next_m['event_sec'], next_target_start, next_target_end, max_duration)
-                        next_buffer_file = os.path.join(
-                            output_dir, f"buffer_{next_i+1}_{next_m['label'].replace(':', '-')}.mp4")
-                        print(f"Prefetching next buffer {format_time_int(next_buf_start)}-"
-                              f"{format_time_int(next_buf_end)} in the background...")
-                        future = prefetch_pool.submit(
-                            _run_download, url, next_buffer_file, next_buf_start, next_buf_end, resolution)
-                        pending_download = {'i': next_i, 'future': future,
-                                            'buffer_file': next_buffer_file}
 
                 progress.set_cut_step("ищу границы")
 
@@ -797,12 +1060,19 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                 elif not asr_on:
                     segments, detected_lang = [], None
                 else:
+                    window = _asr_window(target_start_abs, target_end_abs, buffer_start_sec)
                     with timings.track("asr"):
-                        segments, detected_lang = speech.get_speech_segments(
-                            buffer_file, asr_model, effective_language,
-                            speech.build_audio_filter(audio_filter),
-                            window=(target_start - ASR_WINDOW_MARGIN,
-                                    target_end + ASR_WINDOW_MARGIN))
+                        # Засчитывается ожидание: фоновое распознавание шло
+                        # под кодированием прошлого клипа.
+                        ahead = asr_ahead.take((buffer_file, window, asr_model,
+                                                effective_language, audio_filter))
+                        if ahead is not None:
+                            segments, detected_lang = ahead
+                            print(f"Speech recognised in the background ({len(segments)} phrases).")
+                        else:
+                            segments, detected_lang = speech.get_speech_segments(
+                                buffer_file, asr_model, effective_language,
+                                speech.build_audio_filter(audio_filter), window=window)
                 was_unset = effective_language is None
                 effective_language = _adopt_detected_language(effective_language, detected_lang)
                 if was_unset and effective_language:
@@ -874,12 +1144,34 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                 if locked is None and clip_end - clip_start < 5:
                     clip_end = clip_start + min(15, max_duration)
 
+                # Границы этого клипа окончательны, значит, известно и окно
+                # следующего: его речь распознаётся, пока этот кодируется.
+                if asr_on and i + 1 < len(timestamps):
+                    nxt = _normalize_moment(timestamps[i + 1])
+                    nxt_mode = nxt.get('mode', 'highlights')
+                    nxt_start, nxt_end = _target_window(nxt, nxt['event_sec'], nxt_mode,
+                                                        max_duration, buffer_start_sec + clip_end)
+                    entry = prefetcher.peek(i + 1)
+                    if entry is not None and _covers(entry['window'], _buffer_window(
+                            nxt['event_sec'], nxt_start, nxt_end, max_duration, nxt_mode)):
+                        asr_ahead.submit(
+                            (entry['buffer_file'],
+                             _asr_window(nxt_start, nxt_end, entry['window'][0]),
+                             asr_model, effective_language, audio_filter),
+                            entry, asr_model, audio_filter)
+
                 # --- D3: title from contextual engine (chat + ASR transcript) ---
                 title = None
-                if m.get('mode') == 'sequential' and m.get('part_number'):
+                if _part_title(m):
                     vod_title = get_vod_title(url) or "Video"
                     title = f"Часть {m['part_number']}. {vod_title}"
                 elif auto_title:
+                    if llm_warmup is not None:
+                        # Засчитывается только ожидание: остальное прогрев
+                        # отработал фоном.
+                        with timings.track("llm_warmup"):
+                            llm_available = llm_warmup.result()
+                        llm_warmup = None
                     punchline = min(max(target_start + SETUP_LEAD, clip_start), clip_end)
                     chat_msgs = m.get("chat_messages") if isinstance(m, dict) else None
                     clip_segments = [s for s in (segments or []) if s.get("end", 0) >= clip_start and s.get("start", 0) <= clip_end]
@@ -959,54 +1251,59 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                         wide_tmp = None
 
                 clean_output_file = os.path.splitext(output_file)[0] + ".clean.mp4"
+                vert_out = vertical.vertical_path(output_file)
+                clean_v_file = os.path.splitext(vert_out)[0] + ".clean.mp4"
+                meta_args = metadata_args(description)
 
-                def _run_horizontal():
-                    progress.set_cut_step("режу и кодирую")
-                    print(f"Trimming: start={clip_start:.2f}s end={clip_end:.2f}s "
-                          f"duration={clip_end - clip_start:.2f}s "
-                          f"({'re-encode' if re_encode else 'copy'})")
-                    with timings.track("encode"):
-                        subprocess.run(_build_trim_cmd(buffer_file, clean_output_file, clip_start,
-                                                       clip_end, re_encode, resolution=resolution), check=True)
-                        burned = False
-                        if want_burn_h and wide_sub_path and os.path.exists(wide_sub_path):
-                            print("Trimming + burning subtitles into the clip...")
-                            try:
-                                escaped_sub = wide_sub_path.replace("\\", "/").replace(":", "\\:")
-                                burn_cmd = [
-                                    FFMPEG, "-y",
-                                    "-i", clean_output_file,
-                                    "-vf", f"subtitles='{escaped_sub}'",
-                                    "-c:v", "libx264", "-preset", "ultrafast",
-                                    "-c:a", "copy",
-                                    "-movflags", "+faststart",
-                                    output_file
-                                ]
-                                res = subprocess.run(burn_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                                if res.returncode == 0:
-                                    burned = True
-                                    print("  Subtitles burned in.")
-                            except Exception as e:
-                                print(f"  Subtitle burn failed ({e}); falling back to clean clip.")
-                        if not burned:
-                            if os.path.exists(clean_output_file):
-                                shutil.copy2(clean_output_file, output_file)
-                            elif not os.path.exists(output_file):
-                                open(output_file, "a").close()
-                    print(f"Clip successfully saved to {output_file}")
+                # Все версии клипа — чистый мастер и копия с субтитрами у
+                # горизонтали и у вертикали — кодируются одним проходом ffmpeg
+                # (см. vertical.build_multi_output_cmd): горизонталь едет в
+                # первой попытке вертикали. Отдельно она рендерится, только
+                # если вертикаль её с собой не взяла.
+                #
+                # Обе версии по-прежнему берутся прямо из буфера, а не одна из
+                # другой: вывести вертикаль из горизонтали с субтитрами значило
+                # бы вшить подпись в кадр, который сейчас будут кадрировать.
+                wide_burn = None
+                if want_burn_h and wide_sub_path and os.path.exists(wide_sub_path):
+                    try:
+                        wide_burn, staged = prepare_subtitle_burn(
+                            wide_sub_path, output_dir, subtitle_style, "h")
+                        burn_assets.extend(staged)
+                    except OSError as e:
+                        print(f"  Subtitle burn-in failed: {e}")
+
+                vertical_anchor = [None]
+
+                def _vertical_burn(anchor_y):
+                    # Вызывается, когда ступень уже выбрана: подпись раскладки
+                    # «вебка + экран» ставится у стыка, и .ass надо пересобрать
+                    # под него — или обратно, если эта ступень не прошла.
+                    if anchor_y != vertical_anchor[0]:
+                        subs.write_ass(segments, clip_start, clip_end, sub_path,
+                                       style_id=subtitle_style, title_text=None,
+                                       position_y=anchor_y)
+                        vertical_anchor[0] = anchor_y
+                    try:
+                        expr, staged = prepare_subtitle_burn(
+                            sub_path, output_dir, subtitle_style, "v")
+                    except OSError as e:
+                        print(f"  Subtitle burn-in failed: {e}")
+                        return None
+                    burn_assets.extend(staged)
+                    return expr
 
                 vertical_file, vertical_used, vertical_conf = "", "", 0.0
                 vertical_template, vertical_reason = "", ""
-                vert_out = vertical.vertical_path(output_file)
-                clean_v_file = os.path.splitext(vert_out)[0] + ".clean.mp4"
-
-                def _run_vertical():
-                    nonlocal vertical_file, vertical_used, vertical_conf
-                    nonlocal vertical_template, vertical_reason
-                    progress.set_cut_step("собираю вертикаль")
-                    print(f"Rendering vertical 9:16 version [{vertical_mode}]...")
-                    try:
-                        # Render clean vertical clip from source buffer without baked subtitles
+                report = None
+                wide_done = wide_burned = False
+                try:
+                    if want_vertical:
+                        progress.set_cut_step("собираю клип и вертикаль" if re_encode
+                                              else "собираю вертикаль")
+                        print(f"Rendering clip + vertical 9:16 version [{vertical_mode}]: "
+                              f"start={clip_start:.2f}s end={clip_end:.2f}s "
+                              f"duration={clip_end - clip_start:.2f}s")
                         # Интервалы идут относительно готового клипа. Полсекунды
                         # контекста сохраняют начало/конец слова у границы ASR,
                         # а полностью тихие окна Light-ASD сможет не считать.
@@ -1027,14 +1324,24 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                         report = vertical.render_vertical_from_source(
                             buffer_file, clean_v_file,
                             clip_start, clip_end, mode=vertical_mode,
-                            sub_filter=None, geometry=buf_geom, cwd=output_dir,
+                            geometry=buf_geom, cwd=output_dir,
                             resolution=resolution,
                             focus_time=focus_time,
                             speech_intervals=speech_intervals,
                             analysis_cache_key=(
                                 f"{m.get('candidate_id', '')}:"
                                 f"{clip_start:.3f}:{clip_end:.3f}"),
+                            burned_out_path=vert_out if want_burn_v else None,
+                            burn_filter=_vertical_burn if want_burn_v else None,
+                            # --copy режет копированием потоков: ему нечего
+                            # делить с проходом, который и так перекодирует.
+                            companions=(wide_companions(clean_output_file, output_file,
+                                                        resolution, wide_burn)
+                                        if re_encode else None),
+                            output_args=meta_args,
                         )
+                        wide_done = bool(report.get("companions_done"))
+                        wide_burned = wide_done and wide_burn is not None
                         for note in report["fallback_from"]:
                             print(f"  declined -> {note}")
                         vertical_used = report["mode_used"] or ""
@@ -1049,79 +1356,59 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                                 f"{key}={value:.2f}s"
                                 for key, value in report["timing_breakdown"].items())
                             print(f"  Framing timing: {timing_text}")
-                        if report["out_path"] and os.path.isfile(clean_v_file):
-                            vertical_file = os.path.basename(vert_out)
-                            vertical_conf = report["confidence"]
-                            burned = False
-                            if want_burn_v and sub_path and os.path.exists(sub_path):
-                                if (vertical_template == "webcam_screen" and
-                                        report.get("subtitle_anchor_y") is not None):
-                                    subs.write_ass(
-                                        segments, clip_start, clip_end, sub_path,
-                                        style_id=subtitle_style, title_text=None,
-                                        position_y=report["subtitle_anchor_y"])
-                                sub_filter, cleanup = prepare_subtitle_burn(
-                                    sub_path, output_dir, subtitle_style, "v")
-                                try:
-                                    burn_cmd = [
-                                        FFMPEG, "-y",
-                                        "-i", clean_v_file,
-                                        "-vf", sub_filter,
-                                        "-c:v", "libx264", "-preset", "ultrafast",
-                                        "-c:a", "copy",
-                                        "-movflags", "+faststart",
-                                        vert_out
-                                    ]
-                                    res = subprocess.run(burn_cmd, cwd=output_dir,
-                                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                                    if res.returncode == 0:
-                                        burned = True
-                                        print(f"  Vertical [{vertical_used}] + subtitles -> {vertical_file} ({report['analysis_seconds']}s)")
-                                finally:
-                                    _cleanup_burn_assets(cleanup)
-                            if not burned:
-                                shutil.copy2(clean_v_file, vert_out)
-                                print(f"  Vertical [{vertical_used}] -> {vertical_file} ({report['analysis_seconds']}s)")
-                        elif vertical_used == vertical.NATIVE_MODE:
-                            if os.path.isfile(clean_output_file):
-                                shutil.copy2(clean_output_file, clean_v_file)
-                            shutil.copy2(output_file, vert_out)
-                            vertical_file = os.path.basename(vert_out)
-                            print("  Source is already vertical; the clip itself is the 9:16 version.")
-                        else:
-                            print("  No vertical version produced; horizontal clip is unaffected.")
-                    except Exception as e:
-                        print(f"  Vertical rendering failed: {e}")
+                except Exception as e:
+                    print(f"  Vertical rendering failed: {e}")
+                    report = None
+                if vertical_anchor[0] is not None and (
+                        report is None or report.get("subtitle_anchor_y") is None):
+                    # Раскладка с подписью у стыка не прошла, а .ass остаётся
+                    # субтитрами клипа: вернуть ему обычное положение.
+                    subs.write_ass(segments, clip_start, clip_end, sub_path,
+                                   style_id=subtitle_style, title_text=None)
 
-                # Deliberately two independent commands, both reading the buffer
-                # directly (never one derived from the other's output): burning
-                # subtitles into the horizontal clip first and then deriving the
-                # vertical crop/blur from it would bake the caption into the
-                # frame that is about to be cropped or blurred. Running them as
-                # two OS processes at once is what turns the merge into a wall
-                # clock win instead of just a smaller sum — see
-                # PARALLEL_ENCODE_PASSES for the toggle.
-                if want_vertical and PARALLEL_ENCODE_PASSES:
-                    with ThreadPoolExecutor(max_workers=2) as pool:
-                        fh = pool.submit(_run_horizontal)
-                        fv = pool.submit(_run_vertical)
-                        fh.result()
-                        fv.result()
-                else:
-                    _run_horizontal()
-                    if want_vertical:
-                        _run_vertical()
+                if not wide_done:
+                    progress.set_cut_step("режу и кодирую")
+                    print(f"Trimming: start={clip_start:.2f}s end={clip_end:.2f}s "
+                          f"duration={clip_end - clip_start:.2f}s "
+                          f"({'re-encode' if re_encode else 'copy'})")
+                    if re_encode:
+                        wide_burned = _render_wide(buffer_file, clean_output_file, output_file,
+                                                   clip_start, clip_end, output_dir, resolution,
+                                                   burn_filter=wide_burn, output_args=meta_args)
+                    else:
+                        with timings.track("encode"):
+                            subprocess.run(_build_trim_cmd(buffer_file, clean_output_file,
+                                                           clip_start, clip_end,
+                                                           output_args=meta_args), check=True)
+                if wide_burned:
+                    print("  Subtitles burned in.")
+                elif os.path.exists(clean_output_file):
+                    shutil.copy2(clean_output_file, output_file)
+                elif not os.path.exists(output_file):
+                    open(output_file, "a").close()
+                print(f"Clip successfully saved to {output_file}")
+
+                if report is not None:
+                    if report["out_path"] and os.path.isfile(clean_v_file):
+                        vertical_file = os.path.basename(vert_out)
+                        vertical_conf = report["confidence"]
+                        if report.get("subs_burned") and os.path.isfile(vert_out):
+                            print(f"  Vertical [{vertical_used}] + subtitles -> {vertical_file} ({report['analysis_seconds']}s)")
+                        else:
+                            shutil.copy2(clean_v_file, vert_out)
+                            print(f"  Vertical [{vertical_used}] -> {vertical_file} ({report['analysis_seconds']}s)")
+                    elif vertical_used == vertical.NATIVE_MODE:
+                        shutil.copy2(clean_output_file, clean_v_file)
+                        shutil.copy2(output_file, vert_out)
+                        vertical_file = os.path.basename(vert_out)
+                        print("  Source is already vertical; the clip itself is the 9:16 version.")
+                    else:
+                        print("  No vertical version produced; horizontal clip is unaffected.")
 
                 if wide_tmp and os.path.exists(wide_tmp):
                     os.remove(wide_tmp)
 
                 last_snapped_end_abs = buffer_start_sec + clip_end
-
-                if description:
-                    for produced in (output_file, clean_output_file,
-                                     vert_out if vertical_file else None,
-                                     clean_v_file if vertical_file else None):
-                        tag_description(produced, description)
 
                 version = clip_version(
                     m, url,
@@ -1172,6 +1459,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
             except subprocess.CalledProcessError as e:
                 print(f"Failed to create clip: {e}")
             finally:
+                _cleanup_burn_assets(burn_assets)
                 remove_buffer_leftovers(buffer_file)
 
     if clip_records:

@@ -1,4 +1,4 @@
-﻿# GPU for the web services, the same way a local run on this machine uses it:
+# GPU for the web services, the same way a local run on this machine uses it:
 # speech recognition on CUDA (which changes the transcripts and cut points, not
 # only the speed — see the Dockerfile) and NVENC for encoding. Needs an NVIDIA
 # GPU with Docker's GPU support (Docker Desktop + WSL2 has it built in).
@@ -273,9 +273,9 @@ services:
   # 9000 опубликован на петлевой адрес — по нему браузер открывает
   # подписанные ссылки на клипы; 9001 — консоль, посмотреть на бакет глазами.
   minio:
-    # С Docker Hub образ больше не раздаётся (pull access denied) — берём с
-    # quay.io, куда проект перенёс публикацию.
-    image: quay.io/minio/minio:latest
+    # Официальные образы MinIO закрыты/удалены с Docker Hub и Quay.io (401 Unauthorized).
+    # Используем публичный совместимый образ от Chainguard (включает minio и mc).
+    image: cgr.dev/chainguard/minio:latest
     restart: unless-stopped
     command: ["server", "/data", "--console-address", ":9001"]
     environment:

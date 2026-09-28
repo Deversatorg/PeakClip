@@ -1,7 +1,7 @@
 import { formatTitleForOverlay } from './titleOverlay.js';
 import {
   loadTitleStyleMeta, defaultsFor, baseSizeFor, emScaleOf, previewVars,
-  rememberStyle, recallStyle, pickStyle,
+  rememberStyle, recallStyle, pickStyle, listPresets, savePreset, deletePreset,
 } from './titleStyle.js';
 import {
   colorDefaults, parseColorGrade, pickColorGrade, previewFilter,
@@ -2348,7 +2348,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
   // 3, можно было только у автора датасета.
   const rateQ = t(tr, 'js_rate_q', 'Насколько хорош этот момент?');
   const rating = versionId ? `
-          <div class="clip__rating" data-candidate="${esc(c.candidate_id)}"
+          <div class="clip__rating dev-only" data-candidate="${esc(c.candidate_id)}"
                data-version="${esc(versionId)}">
             <p class="clip__rating-label">${rateQ}</p>
             <div class="clip__rating-actions" role="radiogroup" aria-label="${esc(rateQ)}">
@@ -2454,7 +2454,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
                 ${t(tr, 'js_desc_copy', 'Скопировать')}</button>
             </span>
           </div>` : ''}${details}
-          ${files.length ? `<div class="clip__files">${
+          ${files.length ? `<div class="clip__files dev-only">${
             t(tr, 'js_files_more', 'ещё файлы')}: ${files.join('')}</div>` : ''}
           ${rating}
         </div>
@@ -3133,8 +3133,48 @@ function titleStyleControls(domKey, styleId, tr, initial = null) {
         <button type="button" class="clip__style-reset clip__title-reset">
           ${t(tr, 'js_title_reset', 'Вернуть как в профиле')}
         </button>
+        <div class="clip__presets clip__knob--wide">
+          <span class="clip__presets-label">${t(tr, 'js_title_presets', 'Пресеты оформления')}</span>
+          <div class="clip__preset-list">${presetChips(tr)}</div>
+          <div class="clip__preset-save">
+            <input type="text" class="clip__preset-name" maxlength="40"
+                   placeholder="${esc(t(tr, 'js_title_preset_name', 'Название пресета'))}"
+                   aria-label="${esc(t(tr, 'js_title_preset_name', 'Название пресета'))}">
+            <button type="button" class="clip__style-reset clip__preset-save-btn">
+              ${t(tr, 'js_title_preset_save', 'Сохранить как пресет')}
+            </button>
+          </div>
+        </div>
+        <p class="clip__style-note">
+          ${t(tr, 'js_title_all_note',
+              'Оформление общее для всех клипов прогона: правка здесь сразу видна на каждом. В MP4 оно попадает после «Вшить в MP4» или «Вшить все названия».')}
+        </p>
       </div>
     </details>`;
+}
+
+/* Кнопки сохранённых пресетов. Пересобираются во всех карточках разом, когда
+   пресет добавили или удалили (refreshPresetLists). */
+function presetChips(tr) {
+  const presets = listPresets();
+  if (!presets.length) {
+    return `<p class="clip__preset-empty">${t(tr, 'js_title_presets_empty',
+      'Пока пусто: настройте заголовок и сохраните его под именем.')}</p>`;
+  }
+  return presets.map(p => `<span class="clip__preset">
+      <button type="button" class="clip__preset-apply" data-preset="${esc(p.id)}"
+              title="${esc(t(tr, 'js_title_preset_apply', 'Применить ко всем клипам'))}">
+        <i class="clip__style-swatch" style="background:${esc(p.values.colour || '#ffffff')}"
+           aria-hidden="true"></i>${esc(p.name)}
+      </button>
+      <button type="button" class="clip__preset-del" data-preset="${esc(p.id)}"
+              aria-label="${esc(t(tr, 'js_title_preset_delete', 'Удалить пресет'))} ${esc(p.name)}">×</button>
+    </span>`).join('');
+}
+
+function refreshPresetLists() {
+  const html = presetChips(currentTr());
+  document.querySelectorAll('.clip__preset-list').forEach(list => { list.innerHTML = html; });
 }
 
 /* Цветокор живёт отдельно по каждому файлу. В отличие от оформления
@@ -3800,7 +3840,7 @@ function handleTitleStyleInput(e) {
   const tr = currentTr();
   syncKnobLabels(card, values, tr);
   applyTitlePreview(card, true);
-  syncTwinStyle(card, values, tr);
+  syncAllStyles(card, values, tr);
   rememberStyle(values);
 }
 
@@ -3822,21 +3862,97 @@ function syncKnobControls(card, values) {
   if (duration) duration.disabled = values.mode === 'static';
 }
 
-/* Ручки в паре крутятся вместе. Объект значений у карточек общий (его связал
-   renderClips), поэтому переписать нужно только видимую часть. */
-function syncTwinStyle(card, values, tr) {
-  twinCards(card).forEach(twin => {
-    twin.dataset.touched = '1';
-    // Обычно объект уже общий (его связал renderClips). Если по какой-то
-    // причине нет — сводим здесь, иначе контролы показывали бы одно, а в
-    // прожиг ушло бы другое.
-    const field = twin.querySelector('.clip__title-input');
-    if (field && field.dataset.clipId) titleStyles.set(field.dataset.clipId, values);
-    syncKnobControls(twin, values);
-    syncKnobLabels(twin, values, tr);
-    applyTitlePreview(twin, true);
-    disarmRerender(twin);
+/* Оформление заголовка одно на весь прогон: правка на одной карточке сразу
+   переносится на все остальные. Подбирать одни и те же кегль, цвет и подложку
+   на каждом клипе заново — ровно та работа, которую человек делать не хочет.
+
+   Значения копируются в собственный объект каждой карточки, а не связываются
+   общим: у карточек бывают разные профили субтитров, и «Вернуть как в
+   профиле» должно возвращать каждую к её собственному. Пары одного момента
+   по-прежнему делят объект (его связал renderClips) — им копия не мешает. */
+function syncAllStyles(card, values, tr) {
+  const twins = new Set(twinCards(card));
+  document.querySelectorAll('.clip').forEach(other => {
+    if (other === card) return;
+    const field = other.querySelector('.clip__title-input');
+    const key = field && field.dataset.clipId;
+    if (!key) return;
+    if (twins.has(other)) {
+      // Обычно объект пары уже общий. Если по какой-то причине нет — сводим
+      // здесь, иначе контролы показывали бы одно, а в прожиг ушло бы другое.
+      titleStyles.set(key, values);
+    } else {
+      const own = titleStyles.get(key);
+      if (!own) return;
+      if (own !== values) Object.assign(own, values);
+    }
+    // Пометку «правлено» ставим только паре. Прочие карточки можно спокойно
+    // пересобирать на пополнении списка: значения живут в titleStyles, и
+    // новая разметка возьмёт их оттуда же.
+    if (twins.has(other)) other.dataset.touched = '1';
+    const current = titleStyles.get(key);
+    syncKnobControls(other, current);
+    syncKnobLabels(other, current, tr);
+    applyTitlePreview(other, twins.has(other));
+    disarmRerender(other);
   });
+}
+
+/* Пресет применяется так же, как ручная правка: к этой карточке и ко всем
+   остальным, и запоминается для следующих прогонов. */
+function applyPresetValues(card, values) {
+  const input = card.querySelector('.clip__title-input');
+  const own = input && titleStyles.get(input.dataset.clipId);
+  if (!own) return;
+  Object.assign(own, values);
+  const tr = currentTr();
+  card.dataset.touched = '1';
+  disarmRerender(card);
+  syncKnobControls(card, own);
+  syncKnobLabels(card, own, tr);
+  applyTitlePreview(card, true);
+  syncAllStyles(card, own, tr);
+  rememberStyle(own);
+}
+
+function handleTitlePresetClick(e) {
+  const apply = e.target.closest('.clip__preset-apply');
+  const del = e.target.closest('.clip__preset-del');
+  const save = e.target.closest('.clip__preset-save-btn');
+  if (!apply && !del && !save) return;
+  const card = (apply || del || save).closest('.clip');
+  if (!card) return;
+
+  if (apply) {
+    const preset = listPresets().find(p => p.id === apply.dataset.preset);
+    if (preset) applyPresetValues(card, preset.values);
+    return;
+  }
+  if (del) {
+    deletePreset(del.dataset.preset);
+    refreshPresetLists();
+    return;
+  }
+  const nameField = card.querySelector('.clip__preset-name');
+  const input = card.querySelector('.clip__title-input');
+  const values = input && titleStyles.get(input.dataset.clipId);
+  const name = nameField ? nameField.value.trim() : '';
+  if (!values) return;
+  if (!name) {
+    if (nameField) nameField.focus();
+    return;
+  }
+  savePreset(name, values);
+  nameField.value = '';
+  refreshPresetLists();
+}
+
+/* Enter в поле названия сохраняет пресет, а не отправляет форму вокруг. */
+function handleTitlePresetKey(e) {
+  if (e.key !== 'Enter' || !e.target.closest('.clip__preset-name')) return;
+  e.preventDefault();
+  const btn = e.target.closest('.clip__preset-save')?.querySelector('.clip__preset-save-btn');
+  if (btn) btn.click();
 }
 
 function bakedGradeOf(player) {
@@ -3954,7 +4070,7 @@ function handleTitleStyleClick(e) {
     syncKnobLabels(card, values, tr);
   }
   applyTitlePreview(card, true);
-  syncTwinStyle(card, values, tr);
+  syncAllStyles(card, values, tr);
   rememberStyle(values);
 }
 
@@ -4624,7 +4740,7 @@ async function handleBurnAllTitles(e) {
 // (то есть не открывались), а оценка уходила бы на сервер повторно.
 if (clipClickHandlers) clipClickHandlers.forEach(h => document.removeEventListener('click', h));
 clipClickHandlers = [handleRerenderTitle, handleRestoreTitle, handleCopyDescription,
-                     handleBurnAllTitles, handleTitleStyleClick,
+                     handleBurnAllTitles, handleTitleStyleClick, handleTitlePresetClick,
                      handleColorGradeClick, handleMomentClick,
                      handleRevealTab, handleTileClick, handleStageClick,
                      handleFramingClick];
@@ -4675,7 +4791,7 @@ clipChangeHandlers = [saveClipRating];
 clipChangeHandlers.forEach(h => document.addEventListener('change', h));
 
 if (clipKeydownHandlers) clipKeydownHandlers.forEach(h => document.removeEventListener('keydown', h));
-clipKeydownHandlers = [handleTitleKeydown, handleStageKeydown];
+clipKeydownHandlers = [handleTitleKeydown, handleStageKeydown, handleTitlePresetKey];
 clipKeydownHandlers.forEach(h => document.addEventListener('keydown', h));
 
 if (clipTimeupdateHandler) document.removeEventListener('timeupdate', clipTimeupdateHandler, true);

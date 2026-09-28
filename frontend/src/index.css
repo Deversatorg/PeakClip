@@ -1641,6 +1641,32 @@ pre#log{
 }
 .clip__style-reset:hover{color:var(--signal); border-color:var(--signal)}
 
+/* Пресеты оформления заголовка: сохранённые наборы ручек одним нажатием. */
+.clip__presets{display:grid; gap:8px; padding-top:var(--s2); border-top:1px solid var(--border)}
+.clip__presets-label{font-size:.82rem; font-weight:600; color:var(--text-muted)}
+.clip__preset-list{display:flex; flex-wrap:wrap; gap:6px}
+.clip__preset-empty{margin:0; font-size:.8rem; color:var(--text-muted)}
+.clip__preset{display:inline-flex; border:2px solid var(--border)}
+.clip__preset:hover{border-color:var(--acid)}
+.clip__preset-apply,.clip__preset-del{
+  min-height:40px; cursor:pointer; background:var(--ink-850); color:var(--text);
+  border:0; font-size:.82rem; font-weight:600;
+}
+.clip__preset-apply{display:inline-flex; align-items:center; gap:8px; padding:0 12px; max-width:240px}
+.clip__preset-apply .clip__style-swatch{width:12px; height:12px}
+.clip__preset-del{width:36px; color:var(--text-muted); border-left:2px solid var(--border); font-size:1rem}
+.clip__preset-del:hover{color:var(--signal)}
+.clip__preset-apply:focus-visible,.clip__preset-del:focus-visible{
+  outline:2px solid var(--focus); outline-offset:2px
+}
+.clip__preset-save{display:flex; flex-wrap:wrap; gap:6px}
+.clip__preset-name{
+  flex:1 1 180px; min-width:0; min-height:40px; padding:0 10px;
+  background:var(--field-bg); color:var(--text); border:2px solid var(--field-border);
+  font-size:.85rem;
+}
+.clip__preset-name:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
+
 /* --- Кадрирование 9:16 (Framing) --- */
 .clip__framing > summary{border-image-source:var(--sketch)}
 .clip__framing[open] > summary{color:var(--data); border-image-source:var(--sketch-on)}

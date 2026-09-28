@@ -75,6 +75,56 @@ function sanitize(raw) {
   return out;
 }
 
+/* Пресеты оформления: именованные наборы ручек, чтобы вернуться к удачному
+   виду в один клик. Живут в памяти браузера, как и запомненное оформление:
+   своего хранилища на сервере у заголовков пока нет. */
+const PRESETS_KEY = 'peakclip_title_presets';
+export const MAX_PRESETS = 20;
+
+export function listPresets() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PRESETS_KEY) || '[]');
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .map(p => ({
+        id: String((p && p.id) || ''),
+        name: String((p && p.name) || '').slice(0, 40),
+        values: sanitize(p && p.values),
+      }))
+      .filter(p => p.id && p.name && p.values && Object.keys(p.values).length);
+  } catch {
+    return [];
+  }
+}
+
+function writePresets(list) {
+  try {
+    localStorage.setItem(PRESETS_KEY, JSON.stringify(list));
+  } catch { /* приватный режим: пресет проживёт до перезагрузки страницы */ }
+  return list;
+}
+
+/* Одноимённый пресет перезаписывается, а не дублируется: «сохранить ещё раз»
+   под тем же именем — это правка, а не второй пресет. */
+export function savePreset(name, values) {
+  const clean = String(name || '').trim().slice(0, 40);
+  const style = sanitize(values);
+  if (!clean || !style) return listPresets();
+  const list = listPresets();
+  const same = list.find(p => p.name.toLowerCase() === clean.toLowerCase());
+  if (same) {
+    same.values = style;
+    same.name = clean;
+    return writePresets(list);
+  }
+  const id = `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  return writePresets([...list, { id, name: clean, values: style }].slice(-MAX_PRESETS));
+}
+
+export function deletePreset(id) {
+  return writePresets(listPresets().filter(p => p.id !== id));
+}
+
 export function recallStyle() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);

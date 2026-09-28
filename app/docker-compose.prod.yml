@@ -367,7 +367,7 @@ services:
   # На сервере хранилище — R2 (этап 10), и этой службы там нет.
   minio:
     profiles: ["rehearsal"]
-    image: quay.io/minio/minio:latest
+    image: cgr.dev/chainguard/minio:latest
     restart: unless-stopped
     command: ["server", "/data", "--console-address", ":9001"]
     environment:

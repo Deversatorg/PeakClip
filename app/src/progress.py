@@ -41,7 +41,11 @@ _STAGE_LABELS = {
 }
 
 _cancel_event = threading.Event()
-_active_proc = None
+# Внешние процессы, которые отмена обязана погасить. Набор, а не один слот:
+# буферы клипов качаются по нескольку сразу (cutter.PREFETCH_DEPTH), и при
+# одном слоте каждая новая загрузка затирала предыдущую — «Отмена» гасила
+# только последнюю, остальные докачивались впустую.
+_active_procs = set()
 
 # Наблюдатели за прогоном. Появились вместе с очередью (этап 3): прогон идёт в
 # отдельном процессе, и веб-процесс узнаёт о нём только через то, что этот
@@ -82,14 +86,18 @@ def _notify():
 
 def request_cancel():
     """Signals all pipeline workers and active subprocesses to terminate."""
-    global _active_proc
     _cancel_event.set()
     with _lock:
-        if _active_proc is not None:
-            try:
-                _active_proc.terminate()
-            except Exception:
-                pass
+        procs = list(_active_procs)
+    for proc in procs:
+        _terminate(proc)
+
+
+def _terminate(proc):
+    try:
+        proc.terminate()
+    except Exception:
+        pass
 
 
 def is_cancelled():
@@ -123,10 +131,19 @@ def check_cancelled():
         raise InterruptedError("Job was cancelled by user")
 
 
-def set_active_process(proc):
-    global _active_proc
+def add_active_process(proc):
+    """Процесс, который отмена должна погасить, пока он жив."""
     with _lock:
-        _active_proc = proc
+        _active_procs.add(proc)
+    # Отмена могла прийти между запуском процесса и этой строкой — тогда
+    # request_cancel его уже не видел.
+    if _cancel_event.is_set():
+        _terminate(proc)
+
+
+def remove_active_process(proc):
+    with _lock:
+        _active_procs.discard(proc)
 
 
 def _blank():

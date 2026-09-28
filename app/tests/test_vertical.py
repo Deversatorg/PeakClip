@@ -152,7 +152,13 @@ check_true("background is the 9:16 centre crop", f"crop={c.crop_w}:{c.crop_h}" i
 check_true("background fills the target", f"scale={c.target_w}:{c.target_h}" in f)
 check_true("foreground keeps its aspect", f"scale={c.target_w}:-2" in f)
 check_true("foreground is centred", "overlay=(W-w)/2:(H-h)/2" in f)
-check_true("background is blurred", "gblur=sigma=" in f)
+check_true("background is blurred", "boxblur=" in f)
+check_true("blurred on a quarter-size copy, then stretched back cheaply",
+           f"scale={c.target_w // 4}:{c.target_h // 4}:flags=area" in f
+           and f"scale={c.target_w}:{c.target_h}:flags=bilinear" in f, f"(got {f})")
+tiny = v.blur_fill(96, 64)
+check_true("boxblur radius stays within the chroma plane of a tiny fill",
+           "boxblur=4:" in tiny, f"(got {tiny})")
 
 c720 = v.crop_geometry(v.Geometry(1280, 720, 30.0, 20.0))
 f720 = v.build_blur_filter(c720)
@@ -556,7 +562,8 @@ check_true("граф layout кропает и скейлит экран гейм
            f"scale={lg_test.target_w}:{lg_test.bottom_h}:force_original_aspect_ratio=decrease" in g_layout)
 check_true("нижний экран вписывается поверх размытого заполнения, а не режется",
            "[gamefill][gamefit]overlay=(W-w)/2:0" in g_layout and
-           f"gblur=sigma={v.BLUR_SIGMA}" in g_layout)
+           f"[gamebg]{v.blur_fill(lg_test.target_w, lg_test.bottom_h, cover=True)}[gamefill]"
+           in g_layout)
 check_true("граф layout склеивает через vstack и format=yuv420p[v]",
            "[top][bot]vstack=inputs=2,format=yuv420p[v]" in g_layout)
 

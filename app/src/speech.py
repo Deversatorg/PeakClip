@@ -11,10 +11,12 @@ import os
 import re
 import subprocess
 import textwrap
+import threading
 
 from config import FFMPEG
 
 _model_cache = {}
+_model_lock = threading.Lock()
 
 # Cached result of the CUDA probe below — None means "not checked yet",
 # True/False is the answer for the rest of this process. A process only has
@@ -133,7 +135,29 @@ def _get_model(model_size="base", compute_type=None, device=None):
     key = (model_size, device, compute_type)
     if key in _model_cache:
         return _model_cache[key]
+    # Модель может грузиться фоном (preload), пока первый клип уже просит её:
+    # второй вызов ждёт первый, а не грузит вторую копию в ту же видеопамять.
+    with _model_lock:
+        if key in _model_cache:
+            return _model_cache[key]
+        return _load_model(key, model_size, device, compute_type)
 
+
+def preload(model_size):
+    """Загрузить модель фоном, пока качается первый буфер.
+
+    Модель живёт в памяти процесса, а воркер запускает каждую задачу в новом
+    процессе, поэтому загрузка — 33 с на RTX 3050 Ti — доставалась каждому
+    прогону и стояла на критическом пути первого клипа. Сбой здесь молчаливый:
+    настоящий вызов повторит загрузку и сам покажет ошибку там, где она важна.
+    """
+    try:
+        _get_model(model_size)
+    except Exception as e:
+        print(f"  (ASR model preload failed: {e})")
+
+
+def _load_model(key, model_size, device, compute_type):
     from faster_whisper import WhisperModel
     print(f"Loading ASR model '{model_size}' on {device} ({compute_type}, "
           f"first run downloads it)...")

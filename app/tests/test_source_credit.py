@@ -81,22 +81,23 @@ with tempfile.TemporaryDirectory() as tmp:
 print("описание в метаданных mp4")
 tmp = tempfile.mkdtemp()
 try:
+    # Описание пишется при кодировании, аргументами на каждый выход — здесь
+    # проверяется, что ffmpeg действительно кладёт их в mp4 (с +faststart,
+    # как в настоящем проходе), а не только что аргументы собраны.
     clip = os.path.join(tmp, "clip_1.mp4")
     subprocess.run([FFMPEG, "-y", "-v", "error",
                     "-f", "lavfi", "-i", "color=c=black:s=320x240:d=1:r=25",
                     "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", "1",
-                    "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", clip],
+                    "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+                    *cutter.metadata_args("twitch: ninja"), "-movflags", "+faststart", clip],
                    check=True, capture_output=True)
-    check("тег записан", cutter.tag_description(clip, "twitch: ninja"), True)
     probe = subprocess.run([FFPROBE, "-v", "error", "-show_entries", "format_tags",
                             "-of", "json", clip], capture_output=True, text=True,
                            encoding="utf-8", check=True)
     tags = {k.lower(): v for k, v in json.loads(probe.stdout)["format"].get("tags", {}).items()}
     check("description", tags.get("description"), "twitch: ninja")
     check("comment", tags.get("comment"), "twitch: ninja")
-    check("рабочий файл убран", [n for n in os.listdir(tmp) if n.startswith("_meta_")], [])
-    check("пустое описание — ничего не делаем", cutter.tag_description(clip, ""), False)
-    check("нет файла — не падаем", cutter.tag_description(os.path.join(tmp, "nope.mp4"), "x"), False)
+    check("пустое описание — никаких -metadata", cutter.metadata_args(""), [])
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 
