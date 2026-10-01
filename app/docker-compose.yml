@@ -43,6 +43,10 @@ x-peakclip-volumes: &peakclip-volumes
   - ../frontend/dist:/app/dist
   # The caption font: the same file a local run burns (src/subtitles.py).
   - ./assets/fonts:/app/assets/fonts:ro
+  # Библиотека залипательного видео для вкладки «Вставка» (src/footage.py).
+  # В образ она не входит (почти гигабайт, см. .dockerignore) и в git не лежит;
+  # нет папки на хосте — библиотека просто пуста.
+  - ./assets/retention_footage:/app/assets/retention_footage:ro
   # Tests, bench and tools are mounted for consistency between host and container.
   - ./tests:/app/tests
   - ../frontend/src:/frontend/src:ro
@@ -163,6 +167,19 @@ services:
       # на машине разработчика так и надо. В проде этой строки быть не должно:
       # там лимиты снимает только администратор (см. app/settings.py).
       - PEAKCLIP_DEV_UNLIMITED=true
+      # Вшивание выбранного трека в клип — только для личного просмотра (превью
+      # Deezer без лицензии, см. app/settings.py). В проде этой строки нет.
+      - PEAKCLIP_MUSIC_BURN=true
+      # Полный трек вместо 30-секундного превью: ищется на YouTube и SoundCloud
+      # через yt-dlp и лежит в cache/music (см. app/settings.py). Лицензии нет —
+      # тоже только для личного просмотра, в проде этой строки нет.
+      - PEAKCLIP_MUSIC_FULL=true
+      # Вкладка «Вставка»: библиотека чужих роликов (мыло, GTA, Subway Surfers)
+      # и своё видео по ссылке YouTube. Лицензии на них нет — только для личного
+      # просмотра (см. app/settings.py). В проде этих строк нет: там вставка
+      # работает на загруженном файлом.
+      - PEAKCLIP_FOOTAGE_PRESETS=true
+      - PEAKCLIP_FOOTAGE_LINKS=true
       # Продуктовая база. Пароль здесь — для машины разработчика; в проде он
       # приходит из .env, которого нет в репозитории (этап 6).
       - PEAKCLIP_DATABASE_URL=postgresql+psycopg://peakclip:peakclip@postgres:5432/peakclip
@@ -356,6 +373,12 @@ services:
       - PEAKCLIP_STORAGE_PUBLIC_ENDPOINT=http://localhost:9000
       - PEAKCLIP_STORAGE_ACCESS_KEY=peakclip
       - PEAKCLIP_STORAGE_SECRET_KEY=peakclip-dev-secret
+      # Прожиг идёт здесь, поэтому решение о вшивании музыки нужно и воркеру.
+      - PEAKCLIP_MUSIC_BURN=true
+      # И о полном треке: прожиг берёт его из того же cache/music.
+      - PEAKCLIP_MUSIC_FULL=true
+      # И о пресетах вставки: ролик из библиотеки воркер находит по каталогу сам.
+      - PEAKCLIP_FOOTAGE_PRESETS=true
     command: ["python", "worker.py", "render"]
     user: *peakclip-user
 

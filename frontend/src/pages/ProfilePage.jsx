@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useI18n } from '../useI18n';
 import { useAccount } from '../useAccount';
@@ -36,13 +36,23 @@ export default function ProfilePage() {
   const [runs, setRuns] = useState([]);
   const [storage, setStorage] = useState({ outputBytes: 0, cacheBytes: 0, freeBytes: 0 });
   const [quota, setQuota] = useState(null);
+  // История перечитывается и после окна правки (ClipHistoryTab): новое
+  // название и вшитый файл должны появиться в списке без перезагрузки.
+  const aliveRef = useRef(true);
+  const loadRuns = useCallback(() => {
+    fetch('/api/runs')
+      .then((response) => (response.ok ? response.json() : { runs: [] }))
+      .then((data) => { if (aliveRef.current) setRuns(Array.isArray(data.runs) ? data.runs : []); })
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
   useEffect(() => {
     if (!account) return undefined;
     let alive = true;
-    fetch('/api/runs')
-      .then((response) => (response.ok ? response.json() : { runs: [] }))
-      .then((data) => { if (alive) setRuns(Array.isArray(data.runs) ? data.runs : []); })
-      .catch(() => {});
+    loadRuns();
     fetch('/api/account/storage')
       .then((response) => (response.ok ? response.json() : null))
       .then((data) => { if (alive && data) setStorage(data); })
@@ -59,7 +69,7 @@ export default function ProfilePage() {
       alive = false;
       window.removeEventListener('peakclip:devmode', loadQuota);
     };
-  }, [account]);
+  }, [account, loadRuns]);
   const railRef = useRef(null);
 
   const requested = params.get('tab');
@@ -189,7 +199,7 @@ export default function ProfilePage() {
         aria-labelledby={`prof-tab-${active}`}
         tabIndex={-1}
       >
-        {active === 'history' ? <ClipHistoryTab runs={runs} t={t} /> : null}
+        {active === 'history' ? <ClipHistoryTab runs={runs} t={t} onEdited={loadRuns} /> : null}
         {active === 'presets' ? <PresetsTab presets={presets} t={t} /> : null}
         {active === 'settings' ? (
           <SettingsTab account={account} storage={storage} onSignOut={signOut} t={t}

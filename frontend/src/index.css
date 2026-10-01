@@ -302,22 +302,65 @@ html.marks-armed .eyebrow[data-seen]::before{clip-path:inset(0)}
 .fact:nth-child(3) .fact__n{color:var(--azure)}
 .fact__t{font-size:.84rem; color:var(--text-muted); line-height:1.35; margin-top:2px}
 
-/* ticker */
+/* ticker
+   Строка слов без коробок: значение набрано Unbounded — шрифтом логотипа и
+   заголовков, — перед ним моноширинная метка категории. Цвет пункта — его
+   роль в палитре (см. Ticker.jsx): метка и значение одного тона, метка
+   тише. Разделитель — знак Peakclip в миниатюре: четыре столбика цветов
+   логотипа тихо подпрыгивают по очереди, как эквалайзер. Тот же мотив, что
+   вздрагивание знака в шапке при наведении (header.css, brand-hop), —
+   сигнал, по которому режутся клипы. Анимируется только transform.
+
+   Разделитель входит в сам пункт, а отступы — margin: ряд едет ровно на
+   -50%, и промежуток после последнего пункта первого набора обязан
+   равняться остальным, иначе на шве повтора лента дёргается. Края гаснут
+   маской, чтобы слова въезжали и уезжали, а не обрезались ножом. */
 .ticker{
   border-top:1px solid var(--border); border-bottom:1px solid var(--border);
-  overflow:hidden; padding:14px 0; background:var(--ink-850);
+  overflow:hidden; padding:16px 0; background:var(--ink-850);
+  -webkit-mask-image:linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent);
+          mask-image:linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent);
 }
-.ticker__row{display:flex; width:max-content; animation:slide 38s linear infinite}
-.ticker__row span{
-  font-family:var(--font-mono); font-size:.8rem; letter-spacing:.2em; text-transform:uppercase;
-  color:var(--paper-300); padding:0 22px; display:inline-flex; align-items:center; gap:22px;
-  white-space:nowrap;
+.ticker__row{display:flex; align-items:center; width:max-content; animation:slide 46s linear infinite}
+.ticker:hover .ticker__row{animation-play-state:paused}
+.ticker__item{
+  --tone:var(--text);
+  display:inline-flex; align-items:center; gap:10px; flex:none; white-space:nowrap;
 }
-.ticker__row span::after{content:''; width:7px; height:7px; background:var(--accent); flex:none}
-.ticker__row span:nth-child(even)::after{background:var(--signal)}
-.ticker__row span:nth-child(3n)::after{background:var(--data)}
-.ticker__row span:nth-child(4n)::after{background:var(--output)}
+.ticker__item--data{--tone:var(--data)}
+.ticker__item--signal{--tone:var(--signal)}
+.ticker__item--accent{--tone:var(--accent)}
+.ticker__item--output{--tone:var(--output)}
+.ticker__kind{
+  font-family:var(--font-mono); font-size:.69rem; font-weight:500;
+  letter-spacing:.14em; text-transform:uppercase; color:var(--tone); opacity:.62;
+}
+.ticker__value{
+  font-family:var(--font-display); font-weight:600; font-size:1.05rem;
+  letter-spacing:-.015em; color:var(--tone);
+}
+.ticker__eq{
+  flex:none; display:inline-flex; align-items:flex-end; gap:2px;
+  height:16px; margin:0 26px 0 18px;
+}
+.ticker__eq i{
+  display:block; width:3px; transform-origin:50% 100%;
+  animation:ticker-eq 1.6s var(--ease) infinite;
+  animation-delay:calc(var(--n, 0) * -.37s + var(--d));
+}
+/* Высоты и цвета — как у знака в шапке (Layout.jsx): 12/18/26/15 из 26. */
+.ticker__eq i:nth-child(1){--d:0s;   height:7px;  background:var(--azure)}
+.ticker__eq i:nth-child(2){--d:.12s; height:11px; background:var(--acid)}
+.ticker__eq i:nth-child(3){--d:.24s; height:16px; background:var(--flare)}
+.ticker__eq i:nth-child(4){--d:.36s; height:9px;  background:var(--punch)}
+@keyframes ticker-eq{0%,60%,100%{transform:scaleY(1)} 30%{transform:scaleY(.4)}}
 @keyframes slide{from{transform:translateX(0)} to{transform:translateX(-50%)}}
+@media (max-width:640px){
+  .ticker{padding:12px 0}
+  .ticker__item{gap:8px}
+  .ticker__value{font-size:.9rem}
+  .ticker__eq{margin:0 16px 0 10px; transform:scale(.8)}
+}
 
 /* ============================================================
    SOURCE LEVER — рубильник источника
@@ -1331,47 +1374,75 @@ pre#log{
 .clips{display:block}
 .clip[hidden]{display:none}
 
-.clip{
-  position:relative; display:flex; flex-direction:column;
-  background:var(--clip-bg); border:1px solid var(--clip-border);
-}
-.clip:focus-within{border-color:var(--acid-deep)}
+.clip{position:relative; display:flex; flex-direction:column}
 
-/* Раскладка, которая раньше доставалась только первому клипу: плеер слева,
-   разбор справа. Теперь это раскладка сцены, то есть любого открытого клипа. */
-.clipstage .clip{border:none; background:transparent}
-.clipstage .clip__body{display:grid; grid-template-columns:auto 1fr; gap:var(--s5);
-                       align-items:start; padding:var(--s5)}
-.clip__body{padding:var(--s4); flex:1}
+/* Раскладка сцены: видео слева стоит на месте, справа колонка-инспектор.
+   Прокручивается окно целиком, но видео прилипает к верху, а подвал с
+   действиями — к низу: крутишь ручку в середине колонки и видишь её
+   действие на кадре. Раньше плеер уезжал вверх вместе с ручками, и превью
+   заголовка, ради которого ручки и сделаны, пропадало из вида.
+
+   Колонка растягивается на всю высоту ряда (stretch), чтобы подвал с
+   margin-top:auto вставал вровень с низом видео, даже когда правок мало. */
+.clip__body{
+  display:grid; grid-template-columns:auto minmax(0,1fr);
+  gap:var(--s6); align-items:stretch;
+  padding:var(--s5) var(--s5) 0;
+}
+.clip__media{align-self:start; position:sticky; top:var(--s5); padding-bottom:var(--s5); min-width:0}
+
+/* Горизонтальному клипу колонка «по содержимому» не подходит. Ширина
+   вертикального плеера выводится из его высоты, а у горизонтального она в
+   процентах — и колонка auto бралась по собственной ширине видеофайла:
+   пустая полоса справа от плеера, инспектор в 240px, ручки за краем и
+   горизонтальная прокрутка у всего окна. Здесь доли заданы явно: видео
+   шире, инспектор не уже 340px. */
+.clip--h .clip__body{grid-template-columns:minmax(0,1.4fr) minmax(340px,1fr)}
 
 /* Пропорции заданы заранее, чтобы раскладка не прыгала, пока грузятся
    метаданные. */
 .clip__preview-box{position:relative; max-width:100%; background:#000;
-                   border:1px solid var(--border); overflow:hidden}
-.clip__preview-box--v{width:fit-content; margin-inline:auto}
-.clipstage .clip__preview-box--v{margin-inline:0}
+                   border:1px solid var(--border); border-radius:2px; overflow:hidden}
+.clip__preview-box--v{width:fit-content}
 .clip__preview-box--h{width:100%}
-.clipstage .clip__preview-box--h{width:min(600px,100%)}
-.clip__preview-box .clip__player{border:none}
 
-.clip__player{display:block; background:#000; width:100%; border:1px solid var(--border)}
 /* Вертикаль задаётся высотой: если вести её от ширины окна, плеер вырастает
-   выше экрана и разбор рядом с ним перестаёт помещаться. */
-.clip__player--v{aspect-ratio:9/16; height:var(--clip-grid-v); width:auto;
-                 max-width:100%; margin-inline:auto}
+   выше экрана и инспектор рядом с ним перестаёт помещаться. */
+.clip__player{display:block; background:#000; width:100%}
+.clip__player--v{aspect-ratio:9/16; height:var(--clip-hero-v); width:auto; max-width:100%}
 .clip__player--h{aspect-ratio:16/9}
-.clipstage .clip__player--v{height:var(--clip-hero-v)}
-.clipstage .clip__player--h{width:min(600px,100%)}
+
+/* Предпросмотр вставки (legacy.js: applyFootagePreview). Кадр делится по
+   высоте, как при прожиге: плеер сжимается в свою полосу и показывает ту часть
+   кадра, что останется (object-fit: cover — то же, что crop в графе ffmpeg),
+   вставка занимает остальное. Размер кадра держит ::before: плеер и вставка
+   стоят абсолютно, и без него рамка схлопнулась бы. */
+.clip__preview-box.has-footage::before{
+  content:''; display:block; aspect-ratio:9/16; height:var(--clip-hero-v); max-width:100%;
+}
+.clip__preview-box.has-footage .clip__player{
+  position:absolute; left:0; width:100%; max-width:none; aspect-ratio:auto;
+  height:calc((1 - var(--footage-share, .45)) * 100%);
+  object-fit:cover; object-position:50% var(--footage-focus, 50%);
+}
+.clip__footage{
+  position:absolute; left:0; width:100%; height:calc(var(--footage-share, .45) * 100%);
+  object-fit:cover; background:#000; pointer-events:none; z-index:1;
+}
+.clip__footage[hidden]{display:none}
+.clip__preview-box[data-footage="bottom"] .clip__player{top:0}
+.clip__preview-box[data-footage="bottom"] .clip__footage{bottom:0}
+.clip__preview-box[data-footage="top"] .clip__player{bottom:0}
+.clip__preview-box[data-footage="top"] .clip__footage{top:0}
 
 /* --- окно результатов -----------------------------------------------------
-   Тот же примитив, что у окна входа (components/auth/auth.css): матовый фон
-   страницы, жёсткая смещённая тень вместо размытой, карандашная обводка. Новых
-   цветов и новых радиусов здесь нет — окно читается как слой над продуктом, а
-   не как чужая вкладка.
+   Слой над продуктом: матовый фон страницы, жёсткая смещённая тень, как у
+   всплывающих меню шапки (.pop в header.css), и ровная рамка в 1px. Рукописной
+   обводки в окне больше нет — окно рабочее, и контрол в нём должен выглядеть
+   контролом, а не рисунком.
 
-   Разница в механике: это нативный <dialog>. Ловушку фокуса, Esc, inert для
-   фона и возврат фокуса на плитку браузер делает сам, и второй рукописной
-   копии этого минимума в проекте не появилось. */
+   Механика — нативный <dialog>: ловушку фокуса, Esc, inert для фона и возврат
+   фокуса на плитку браузер делает сам. */
 .clipstage{
   --stage-w:min(1180px,94vw);
   width:var(--stage-w); max-width:var(--stage-w);
@@ -1379,9 +1450,12 @@ pre#log{
   padding:0; overflow:hidden;
   display:flex; flex-direction:column;
   background:var(--surface); color:var(--text);
-  border:3px solid transparent;
-  border-image:var(--sketch) 22 / 22px / 0 stretch;
+  border:1px solid var(--border-strong); border-radius:2px;
   box-shadow:10px 10px 0 rgba(8,8,10,.55);
+  /* Окно прижато к верху, а не отцентровано: высота меняется, когда
+     раскрывают и сворачивают вкладки, и отцентрованное окно прыгало бы вверх
+     на полразницы — нажатая вкладка уезжала бы из-под курсора. */
+  margin:var(--s4) auto auto;
 }
 .clipstage:not([open]){display:none}
 .clipstage::backdrop{background:rgba(8,8,10,.86); backdrop-filter:blur(10px)}
@@ -1390,11 +1464,10 @@ pre#log{
 }
 @keyframes stage-in{from{opacity:0; transform:translateY(8px)}}
 
-/* Полоса остаётся на месте, прокручивается только карточка: кнопка «закрыть»
-   не должна уезжать вверх вместе с ручками оформления. */
+/* Полоса — только навигация: где я в прогоне, листать, закрыть. */
 .clipstage__bar{
   flex:none; display:flex; align-items:center; gap:var(--s3);
-  padding:10px var(--s4); border-bottom:1px solid var(--border);
+  padding:8px var(--s4); border-bottom:1px solid var(--border);
   background:var(--ink-850);
 }
 .clipstage__count{
@@ -1404,13 +1477,16 @@ pre#log{
 .clipstage__nav{margin-left:auto; display:flex; align-items:center; gap:var(--s2)}
 .clipstage__step,
 .clipstage__close{
-  width:44px; height:44px; display:grid; place-items:center; cursor:pointer;
+  width:40px; height:40px; display:grid; place-items:center; cursor:pointer;
   background:transparent; color:var(--text-muted);
-  border:1px solid var(--border);
-  transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+  border:1px solid var(--border); border-radius:2px;
+  transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease),
+             transform .12s var(--ease);
 }
 .clipstage__step:hover:not(:disabled),
 .clipstage__close:hover{color:var(--acid); border-color:var(--acid)}
+.clipstage__step:active:not(:disabled),
+.clipstage__close:active{transform:scale(.96)}
 .clipstage__step:focus-visible,
 .clipstage__close:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
 .clipstage__step:disabled{opacity:.35; cursor:not-allowed}
@@ -1418,18 +1494,16 @@ pre#log{
    промахнуться мимо «дальше» и закрыть окно нельзя. */
 .clipstage__close{margin-left:var(--s3); border-color:var(--border-strong)}
 
-/* Прокручивается только карточка, и min-height:0 — то, без чего flex-колонка
-   отказывается её сжимать и вместо прокрутки вырастает за пределы экрана.
-   Запас сверху — под медальон места: он висит выше края карточки (top:-24px у
-   первого) и без зазора лёг бы прямо на полосу с кнопками. */
-.clipstage .clips{flex:1; min-height:0; overflow-y:auto; padding-top:var(--s6)}
+/* Прокручивается карточка, и min-height:0 — то, без чего flex-колонка
+   отказывается её сжимать и вместо прокрутки вырастает за пределы экрана. */
+.clipstage .clips{flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain}
 
 @media (max-width:720px){
   /* На телефоне окно занимает экран целиком: рамка вокруг него съедала бы
-     ширину, которой и так мало, а сцена нужна именно ради ширины. */
+     ширину, которой и так мало. */
   .clipstage{
     --stage-w:100vw;
-    height:100dvh; max-height:100dvh; border:none; box-shadow:none;
+    height:100dvh; max-height:100dvh; margin:0; border:none; border-radius:0; box-shadow:none;
   }
 }
 
@@ -1524,206 +1598,334 @@ pre#log{
    кадра, а она уже больше. */
 
 
-/* --- оформление заголовка -------------------------------------------------
-   Ручки живут под полем названия и правят ровно те же числа, что уходят в ASS.
-   Сложены в <details>: большую часть времени название правят без оформления, и
-   семь контролов на каждой карточке превратили бы список клипов в пульт. */
-/* Раскрывашка оформления — контрол, а не подпись.
+/* --- инспектор клипа -------------------------------------------------------
+   Колонка справа от видео читается сверху вниз в порядке работы: что это за
+   клип (паспорт), как он называется (название), чем его править (вкладки),
+   что к нему приложено (описание, подробности), и подвал, который пишет файл.
 
-   Прежняя версия была строкой моно-капса со значком «+»: по виду это текст, и
-   нажать на него никто не догадывался. Теперь это плитка с карандашной рамкой —
-   тем же приёмом, которым в этом интерфейсе показан любой выбор: серый штрих в
-   покое, кислотный, когда открыто (--sketch-on).
+   Один визуальный язык на всё окно — тот же, что у новой шапки
+   (header/header.css): рамка 1px, угол 2px, подложка ink-850, один акцент —
+   кислотный. Раньше у трёх раскрывашек было три цвета (кислотный, красный,
+   синий), причём красным в этом интерфейсе помечено необратимое, а им был
+   покрашен цветокор. Отступы — только из шкалы --s*. */
+.clip__info{display:flex; flex-direction:column; min-width:0}
 
-   В закрытом виде строка показывает, что сейчас настроено: образец цвета,
-   множитель кегля и положение. Иначе, чтобы вспомнить оформление, пришлось бы
-   открывать блок — а это ровно та работа, которой прогрессивное раскрытие и
-   должно избавлять. */
-
-/* ОДНА механика раскрытия на карточку. Раньше их было три: кнопка с
-   aria-expanded, переключавшая класс на <dl>; нативный <details>; и прятанье
-   через display:none. На экране у всех троих был одинаковый знак «+ / −», а
-   в клавиатуре, в печати и в коде — разное поведение.
-
-   База держит поведение и знак; вес задают модификаторы: «детали» — лёгкая
-   строка, «оформление заголовка» — полноценный контрол со штрихом. */
-.disclosure > summary{
-  display:flex; align-items:center; gap:var(--s3); flex-wrap:wrap;
-  min-height:44px; cursor:pointer; list-style:none;
-  font-family:var(--font-mono); text-transform:uppercase;
-  transition:color var(--dur) var(--ease), transform var(--dur) var(--ease);
+/* --- паспорт и название --- */
+.clip__head{display:grid; gap:var(--s2)}
+.clip__meta{
+  display:flex; flex-wrap:wrap; align-items:baseline; gap:4px var(--s3);
+  font-family:var(--font-mono); font-size:.78rem; color:var(--text-muted);
 }
-.disclosure > summary::-webkit-details-marker{display:none}
-.disclosure > summary::after{content:'+'; font-size:1.05rem; line-height:1; flex:none}
-.disclosure[open] > summary::after{content:'\2212'}
-.disclosure > summary:focus-visible{outline:2px solid var(--focus); outline-offset:3px}
+/* Место в рейтинге — главный признак клипа, поэтому оно первое в строке и
+   набрано акцидентным шрифтом. Раньше это был рукописный медальон, висевший
+   над краем карточки; теперь это просто крупная цифра в строке фактов. */
+.clip__rank{
+  font-family:var(--font-display); font-size:1.05rem; font-weight:600;
+  letter-spacing:-.02em; color:var(--text);
+}
+.clip--hero .clip__rank{color:var(--acid)}
+/* В режиме двух топов нумерация идёт 1…N и снова 1…N: без названия
+   источника номер читается как сквозной. */
+.clip__rank-src{font-size:.7rem; letter-spacing:.12em; text-transform:uppercase}
+.clip__facts{display:flex; flex-wrap:wrap; gap:4px var(--s3)}
+.clip__facts b{font-weight:400; color:var(--text-dim)}
 
-.clip__style{margin-top:var(--s4)}
+.clip__tags{display:flex; flex-wrap:wrap; gap:6px}
+.clip__tag{
+  display:inline-flex; align-items:center; min-height:24px; padding:2px 8px;
+  border:1px solid var(--border-strong); border-radius:2px;
+  font-family:var(--font-mono); font-size:.7rem; letter-spacing:.08em;
+  text-transform:uppercase; color:var(--text-muted);
+}
+/* Что означает первое место, сказано ровно один раз — у героя. */
+.clip__crown{border-color:var(--acid-deep); color:var(--acid)}
+/* Пропорции файла карточка не подписывает, их видно по плееру. Исключение —
+   когда просили 9:16, а вышел только 16:9: это уже новость. */
+.clip__warn{border-color:var(--signal); color:#ffc3b6}
 
-.clip__style > summary{
-  min-height:48px; padding:10px 14px;
-  background:var(--ink-850);
-  border:3px solid transparent;
-  border-image:var(--sketch) 22 / 22px / 0 stretch;
-  font-size:.78rem; letter-spacing:.1em; color:var(--text-muted);
-}
-.clip__style > summary:hover{color:var(--text); transform:translateY(-2px)}
-.clip__style > summary:active{transform:translateY(0)}
-.clip__style[open] > summary{
-  color:var(--acid);
-  border-image:var(--sketch-on) 22 / 22px / 0 stretch;
-}
-
-/* Сводка текущего оформления. Открытый блок её прячет: все те же значения
-   стоят рядом на самих ручках, и дублировать их значит спорить с ними. */
-.clip__style-state{
-  margin-left:auto; display:flex; align-items:center; gap:10px;
-  font-size:.78rem; letter-spacing:.06em; color:var(--text-muted);
-}
-.clip__style[open] .clip__style-state{display:none}
-.clip__style-swatch{
-  width:16px; height:16px; flex:none; display:block;
-  border:2px solid var(--border-strong);
-}
-
-/* Открытая зона — пунктирная направляющая от кнопки к ручкам: тот же приём,
-   которым в форме запуска отделены служебные настройки. */
-.clip__style[open] .clip__style-grid{
-  margin-left:12px; border-left:2px dashed var(--border-strong);
-}
-
-.clip__style-grid{
-  display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr));
-  gap:var(--s3) var(--s4); padding:var(--s4) 14px var(--s4);
-}
-.clip__knob{display:grid; gap:6px}
-.clip__knob--wide{grid-column:1 / -1}
-.clip__knob > span{
-  display:flex; justify-content:space-between; gap:8px;
+.clip__title-label{
+  margin-top:var(--s2);
   font-size:.82rem; font-weight:600; color:var(--text-muted);
 }
-.clip__knob b{font-family:var(--font-mono); font-weight:500; color:var(--acid)}
-.clip__knob input[type="range"]{width:100%; accent-color:var(--acid); min-height:44px}
+.clip__title-input{
+  width:100%; min-width:0; min-height:48px; padding:10px 14px;
+  background:var(--ink-850); --autofill-bg:var(--ink-850);
+  border:1px solid var(--border-strong); border-radius:2px;
+  color:var(--text); font-family:var(--font-display);
+  font-size:clamp(1.02rem, 1.7vw, 1.25rem); font-weight:600; line-height:1.3;
+  letter-spacing:-.01em;
+  transition:border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.clip__title-input:hover{border-color:var(--paper-500)}
+.clip__title-input:focus{
+  outline:none; border-color:var(--acid);
+  box-shadow:0 0 0 3px rgba(216,255,62,.18); --autofill-ring:0 0 0 3px rgba(216,255,62,.18);
+}
+.clip__title-input:disabled{opacity:.6; cursor:progress}
+
+/* --- вкладки: «Настроить клип» --------------------------------------------
+   Три инструмента, по умолчанию свёрнуты. Кнопка объясняет себя сама: слева
+   мини-превью того, что она меняет (буквы заголовка в его цвете и обводке,
+   полоска под текущим цветокором, рамка кадра 9:16), рядом название и
+   текущее значение моноширинным. Три слова со стрелкой, как было, не
+   говорили, что это настройки и зачем их нажимать. Над рядом — метка
+   «Настроить клип»: общее назначение трёх кнопок называется один раз.
+
+   Открытая — кислотная рамка, лёгкая подложка и перевёрнутый шеврон. */
+.clip__tabs-label{
+  margin:var(--s5) 0 var(--s2);
+  font-family:var(--font-mono); font-size:.68rem; letter-spacing:.14em;
+  text-transform:uppercase; color:var(--text-dim);
+}
+/* Пять кнопок: в широком инспекторе в ряд, в узком (горизонтальный клип,
+   430px) — по две. auto-fill сам решает, сколько влезает при 180px на кнопку. */
+.clip__tabs{display:grid; grid-template-columns:repeat(auto-fill, minmax(180px, 1fr)); gap:var(--s2)}
+.clip__tab{
+  display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:10px;
+  min-height:54px; padding:8px 10px; cursor:pointer; text-align:left;
+  background:var(--ink-850); color:var(--text);
+  border:1px solid var(--border); border-radius:2px;
+  transition:border-color var(--dur) var(--ease), background var(--dur) var(--ease),
+             transform .12s var(--ease);
+}
+.clip__tab:hover{border-color:var(--border-strong); background:var(--ink-800)}
+.clip__tab:active{transform:translateY(1px) scale(.99)}
+.clip__tab[aria-expanded="true"]{border-color:var(--acid); background:rgba(216,255,62,.05)}
+.clip__tab:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
+
+.clip__tab-pv{
+  width:32px; height:32px; flex:none; display:grid; place-items:center;
+  background:var(--ink-700); border-radius:2px; overflow:hidden;
+}
+/* Буквы — тем же шрифтом, что уходит в кадр (@font-face «Peakclip Title»),
+   цвет, обводка и подложка — из текущего оформления (tabSummary). */
+.clip__tab-pv--title{
+  font-family:"Peakclip Title", var(--font-display), sans-serif; font-size:.82rem;
+  line-height:1; letter-spacing:.02em; paint-order:stroke fill;
+}
+/* Полоска палитры проходит через тот же фильтр, что превью видео
+   (previewFilter): ярче, контрастнее, насыщеннее — видно прямо на кнопке. */
+.clip__tab-pv--color{
+  background-image:linear-gradient(135deg, var(--azure), var(--acid) 50%, var(--flare));
+}
+.clip__tab-pv--frame i{
+  display:block; width:12px; height:20px;
+  border:1.5px dashed var(--acid); border-radius:1px;
+}
+/* «Музыка» — знак Peakclip в миниатюре, как разделители бегущей ленты. */
+.clip__tab-pv--music{display:flex; align-items:flex-end; justify-content:center; gap:2px; padding-bottom:8px}
+.clip__tab-pv--music i{display:block; width:3px}
+.clip__tab-pv--music i:nth-child(1){height:7px;  background:var(--azure)}
+.clip__tab-pv--music i:nth-child(2){height:11px; background:var(--acid)}
+.clip__tab-pv--music i:nth-child(3){height:16px; background:var(--flare)}
+.clip__tab-pv--music i:nth-child(4){height:9px;  background:var(--punch)}
+/* «Вставка» — кадр из двух полос: клип и ролик под ним. */
+.clip__tab-pv--footage{display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px}
+.clip__tab-pv--footage i{display:block; width:14px; border-radius:1px; box-sizing:border-box}
+.clip__tab-pv--footage i:nth-child(1){height:11px; border:1.5px solid var(--paper-500)}
+.clip__tab-pv--footage i:nth-child(2){height:9px; background:var(--acid)}
+.clip__tab-txt{display:grid; gap:2px; min-width:0}
+.clip__tab-name{font-family:var(--font-ui); font-size:.88rem; font-weight:700; line-height:1.2}
+.clip__tab-val{
+  font-family:var(--font-mono); font-size:.72rem; color:var(--text-muted);
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+.clip__tab-chev{
+  flex:none; width:6px; height:6px; color:var(--text-muted);
+  border-right:1.5px solid currentColor; border-bottom:1.5px solid currentColor;
+  transform:translateY(-2px) rotate(45deg);
+  transition:transform .3s var(--spring, var(--ease));
+}
+.clip__tab[aria-expanded="true"] .clip__tab-chev{color:var(--acid); transform:translateY(1px) rotate(225deg)}
+@media (max-width:560px){
+  /* Три кнопки в ряд на телефоне — по сотне пикселей, значение не влезет:
+     ставим их списком, по строке на инструмент. */
+  .clip__tabs{grid-template-columns:minmax(0,1fr)}
+}
+
+.clip__panel{padding-top:var(--s4)}
+.clip__panel[hidden]{display:none}
+.clip__panel-empty{margin:0; font-size:.86rem; color:var(--text-muted)}
+
+/* Шапка панели: одна строка пояснения и сброс. Раньше пояснения были
+   абзацами внизу каждого блока, а сброс — рамочной кнопкой среди ручек. */
+.clip__panel-head{
+  display:flex; align-items:baseline; justify-content:space-between;
+  gap:var(--s3); margin-bottom:var(--s4);
+}
+.clip__panel-hint{margin:0; font-size:.84rem; line-height:1.45; color:var(--text-muted)}
+.clip__panel-reset{
+  flex:none; min-height:32px; padding:0; cursor:pointer;
+  background:none; border:0;
+  font-family:var(--font-ui); font-size:.82rem; font-weight:600; color:var(--text-muted);
+  text-decoration:underline; text-decoration-color:var(--border-strong);
+  text-underline-offset:3px;
+  transition:color var(--dur) var(--ease), text-decoration-color var(--dur) var(--ease);
+}
+.clip__panel-reset:hover{color:var(--text); text-decoration-color:var(--acid)}
+.clip__panel-reset:focus-visible{outline:2px solid var(--focus); outline-offset:3px}
+
+/* --- подгруппы ручек --- */
+/* Группы разделены одной линией сверху, без коробок: карточка внутри
+   карточки внутри окна — ровно то, из-за чего окно и казалось слепленным. */
+.clip__group{margin:0; padding:var(--s4) 0 0; min-width:0; border:0; border-top:1px solid var(--border)}
+.clip__group + .clip__group{margin-top:var(--s5)}
+.clip__panel-head + .clip__group{padding-top:0; border-top:0}
+/* legend у fieldset по умолчанию садится на линию рамки; float возвращает
+   его в поток обычным блоком. */
+.clip__group-name{
+  float:left; width:100%; padding:0; margin-bottom:var(--s3);
+  font-family:var(--font-mono); font-size:.68rem; letter-spacing:.14em;
+  text-transform:uppercase; color:var(--text-dim);
+}
+.clip__group-name + *{clear:both}
+
+/* Сетка строго в две колонки: раньше auto-fit сам решал, две их или четыре,
+   и одна и та же ручка оказывалась в разных местах при разной ширине окна. */
+.clip__grid{display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:var(--s4) var(--s5)}
+.clip__knob{display:grid; gap:6px; min-width:0}
+.clip__knob--wide{grid-column:1 / -1}
+.clip__knob > span{
+  display:flex; justify-content:space-between; align-items:baseline; gap:8px;
+  font-size:.82rem; font-weight:600; color:var(--text-muted);
+}
+.clip__knob b{font-family:var(--font-mono); font-size:.78rem; font-weight:500; color:var(--acid)}
+.clip__knob input[type="range"]{width:100%; min-height:32px; margin:0; accent-color:var(--acid); cursor:pointer}
 .clip__knob input[type="range"]:disabled{opacity:.35; cursor:not-allowed}
 .clip__knob input[type="color"]{
-  width:100%; height:40px; padding:0; background:var(--field-bg);
-  border:2px solid var(--field-border); cursor:pointer;
+  width:100%; height:36px; padding:3px; cursor:pointer;
+  background:var(--ink-850); border:1px solid var(--field-border); border-radius:2px;
 }
-.clip__knob--row{grid-auto-flow:column; align-items:center; justify-content:start; gap:10px}
+.clip__knob input[type="color"]::-webkit-color-swatch-wrapper{padding:0}
+.clip__knob input[type="color"]::-webkit-color-swatch{border:0; border-radius:1px}
+.clip__knob input[type="color"]::-moz-color-swatch{border:0; border-radius:1px}
+.clip__knob input[type="color"]:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
 
-.clip__pos,.clip__mode{display:flex; gap:4px}
-.clip__pos button,.clip__mode button{
-  flex:1; min-height:40px; padding:0 8px; cursor:pointer;
-  background:var(--ink-850); color:var(--text-muted); border:2px solid var(--border);
-  font-family:var(--font-mono); font-size:.76rem; letter-spacing:.06em; text-transform:uppercase;
+/* Сегментный переключатель: варианты одного выбора стоят в одной дорожке, и
+   выбранный отличается и цветом, и подложкой, а не только цветом. */
+.clip__seg{
+  display:flex; gap:2px; padding:2px;
+  background:var(--ink-900); border:1px solid var(--border); border-radius:2px;
 }
-.clip__pos button[aria-pressed="true"],.clip__mode button[aria-pressed="true"]{
-  background:var(--acid); color:var(--on-accent); border-color:var(--acid)
+.clip__seg button{
+  flex:1; min-width:0; min-height:34px; padding:0 8px; cursor:pointer;
+  background:transparent; border:0; border-radius:1px;
+  font-family:var(--font-ui); font-size:.8rem; font-weight:600; color:var(--text-muted);
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  transition:color var(--dur) var(--ease), background var(--dur) var(--ease);
 }
-.clip__pos button:focus-visible,.clip__mode button:focus-visible{
-  outline:2px solid var(--focus); outline-offset:2px
+.clip__seg button:hover{color:var(--text); background:var(--ink-700)}
+.clip__seg button[aria-pressed="true"]{
+  background:var(--ink-600); color:var(--acid); box-shadow:inset 0 0 0 1px var(--acid-deep);
 }
+.clip__seg button:focus-visible{outline:2px solid var(--focus); outline-offset:1px}
 
-.clip__color > summary{border-image-source:var(--sketch)}
-.clip__color[open] > summary{color:var(--signal); border-image-source:var(--sketch-on)}
-.clip__color .clip__style-state b{font-weight:600; color:var(--signal)}
-.clip__color .clip__knob b{color:var(--signal)}
-.clip__color input[type="range"]{accent-color:var(--signal)}
+/* Тумблер — тот же, что «режим разработчика» в шапке (.switch). Настоящий
+   чекбокс спрятан, но остаётся в порядке Tab и несёт состояние. */
+.clip__switch{
+  display:inline-flex; align-items:center; gap:10px; min-height:36px;
+  margin-bottom:var(--s3); cursor:pointer;
+  font-size:.86rem; font-weight:600; color:var(--text);
+}
+.clip__switch i{
+  position:relative; flex:none; width:36px; height:20px;
+  background:var(--ink-600); border:1px solid var(--border-strong); border-radius:2px;
+  transition:background .25s var(--ease), border-color .25s var(--ease);
+}
+.clip__switch i::after{
+  content:''; position:absolute; top:3px; left:3px; width:12px; height:12px;
+  background:var(--text-muted); border-radius:1px;
+  transition:transform .3s var(--spring, var(--ease)), background .25s var(--ease);
+}
+.clip__switch input:checked + i{background:rgba(216,255,62,.14); border-color:var(--acid)}
+.clip__switch input:checked + i::after{transform:translateX(16px); background:var(--acid)}
+.clip__switch input:focus-visible + i{outline:2px solid var(--focus); outline-offset:2px}
+/* Пока подложка выключена, её ручки ни на что не влияют — и так и выглядят. */
+.clip__plate-knobs{transition:opacity var(--dur) var(--ease)}
+.clip__group--plate:has(input[data-knob="plate"]:not(:checked)) .clip__plate-knobs{opacity:.4}
 
-.clip__style-note{
-  grid-column:1 / -1; margin:0; padding-top:2px;
-  font-size:.8rem; line-height:1.45; color:var(--text-muted);
+/* Вторичная кнопка инспектора: сохранить пресет, перерендерить, рамка. */
+.clip__ghost{
+  display:inline-flex; align-items:center; justify-content:center; gap:8px;
+  min-height:36px; padding:0 14px; cursor:pointer;
+  background:var(--ink-850); color:var(--text);
+  border:1px solid var(--border-strong); border-radius:2px;
+  font-family:var(--font-ui); font-size:.82rem; font-weight:700; white-space:nowrap;
+  transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease),
+             transform .12s var(--ease);
 }
-.clip__style-reset{
-  justify-self:start; min-height:40px; padding:0 14px; cursor:pointer;
-  background:transparent; color:var(--text-muted); border:2px solid var(--border);
-  font-size:.82rem; font-weight:600;
-}
-.clip__style-reset:hover{color:var(--signal); border-color:var(--signal)}
+.clip__ghost:hover:not(:disabled){color:var(--acid); border-color:var(--acid)}
+.clip__ghost:active:not(:disabled){transform:translateY(1px) scale(.98)}
+.clip__ghost:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
+.clip__ghost:disabled{opacity:.6; cursor:wait}
+.clip__ghost.is-active{color:var(--acid); border-color:var(--acid)}
 
 /* Пресеты оформления заголовка: сохранённые наборы ручек одним нажатием. */
-.clip__presets{display:grid; gap:8px; padding-top:var(--s2); border-top:1px solid var(--border)}
-.clip__presets-label{font-size:.82rem; font-weight:600; color:var(--text-muted)}
-.clip__preset-list{display:flex; flex-wrap:wrap; gap:6px}
-.clip__preset-empty{margin:0; font-size:.8rem; color:var(--text-muted)}
-.clip__preset{display:inline-flex; border:2px solid var(--border)}
+.clip__preset-list{display:flex; flex-wrap:wrap; gap:6px; margin-bottom:var(--s3)}
+.clip__preset-empty{margin:0; font-size:.82rem; color:var(--text-muted)}
+.clip__preset{display:inline-flex; border:1px solid var(--border-strong); border-radius:2px; overflow:hidden}
 .clip__preset:hover{border-color:var(--acid)}
 .clip__preset-apply,.clip__preset-del{
-  min-height:40px; cursor:pointer; background:var(--ink-850); color:var(--text);
-  border:0; font-size:.82rem; font-weight:600;
+  min-height:34px; cursor:pointer; background:var(--ink-850); color:var(--text);
+  border:0; font-family:var(--font-ui); font-size:.82rem; font-weight:600;
 }
 .clip__preset-apply{display:inline-flex; align-items:center; gap:8px; padding:0 12px; max-width:240px}
-.clip__preset-apply .clip__style-swatch{width:12px; height:12px}
-.clip__preset-del{width:36px; color:var(--text-muted); border-left:2px solid var(--border); font-size:1rem}
+.clip__preset-del{width:34px; color:var(--text-muted); border-left:1px solid var(--border); font-size:1rem}
 .clip__preset-del:hover{color:var(--signal)}
-.clip__preset-apply:focus-visible,.clip__preset-del:focus-visible{
-  outline:2px solid var(--focus); outline-offset:2px
-}
+.clip__preset-apply:focus-visible,.clip__preset-del:focus-visible{outline:2px solid var(--focus); outline-offset:-2px}
+.clip__style-swatch{width:12px; height:12px; flex:none; display:block; border:1px solid var(--border-strong); border-radius:1px}
 .clip__preset-save{display:flex; flex-wrap:wrap; gap:6px}
 .clip__preset-name{
-  flex:1 1 180px; min-width:0; min-height:40px; padding:0 10px;
-  background:var(--field-bg); color:var(--text); border:2px solid var(--field-border);
-  font-size:.85rem;
+  flex:1 1 180px; min-width:0; min-height:36px; padding:0 10px;
+  background:var(--ink-850); color:var(--text);
+  border:1px solid var(--field-border); border-radius:2px; font-size:.85rem;
 }
-.clip__preset-name:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
+.clip__preset-name:focus-visible{outline:none; border-color:var(--acid); box-shadow:0 0 0 3px rgba(216,255,62,.18)}
 
-/* --- Кадрирование 9:16 (Framing) --- */
-.clip__framing > summary{border-image-source:var(--sketch)}
-.clip__framing[open] > summary{color:var(--data); border-image-source:var(--sketch-on)}
+/* --- кадр 9:16 --- */
 .clip__framing-current-badge{
-  font-family:var(--font-mono); font-size:.75rem; color:var(--data);
-  background:rgba(61, 169, 252, 0.12); padding:2px 6px; border-radius:2px;
+  flex:none; font-family:var(--font-mono); font-size:.72rem; color:var(--text-muted);
+  padding:2px 6px; border:1px solid var(--border); border-radius:2px;
 }
-.clip__framing-body{
-  display:grid; gap:var(--s3); padding:var(--s3) 14px var(--s4);
-}
-.clip__framing[open] .clip__framing-body{
-  margin-left:12px; border-left:2px dashed var(--border-strong);
-}
-.clip__framing-modes{
-  display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:6px;
-}
+.clip__framing-body{display:grid; gap:var(--s4)}
+.clip__framing-modes{display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:6px}
 .clip__framing-mode-btn{
-  display:flex; flex-direction:column; align-items:flex-start; justify-content:center;
-  gap:2px; padding:8px 10px; background:var(--ink-850); border:2px solid var(--border);
-  color:var(--text-muted); cursor:pointer; text-align:left; transition:all var(--dur) var(--ease);
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  min-height:40px; padding:6px 12px; cursor:pointer; text-align:left;
+  background:var(--ink-850); color:var(--text-muted);
+  border:1px solid var(--border); border-radius:2px;
+  transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease), background var(--dur) var(--ease);
 }
 .clip__framing-mode-btn:hover{border-color:var(--border-strong); color:var(--text)}
-.clip__framing-mode-btn.is-active{
-  background:rgba(61, 169, 252, 0.12); border-color:var(--data); color:var(--text);
-}
-.clip__framing-mode-name{font-size:.78rem; font-weight:600}
-.clip__framing-mode-code{
-  font-family:var(--font-mono); font-size:.68rem; color:var(--data); opacity:0.85;
-}
+.clip__framing-mode-btn.is-active{background:rgba(216,255,62,.06); border-color:var(--acid); color:var(--text)}
+.clip__framing-mode-btn:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
+.clip__framing-mode-name{font-size:.84rem; font-weight:600}
+.clip__framing-mode-code{font-family:var(--font-mono); font-size:.68rem; color:var(--text-dim)}
+
 .clip__crop-editor{
-  display:grid; gap:8px; background:var(--ink-900); padding:10px; border:1px solid var(--border);
+  display:grid; gap:var(--s2); padding:var(--s3);
+  background:var(--ink-900); border:1px solid var(--border); border-radius:2px;
 }
-.clip__crop-editor-header{
-  display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;
-}
-.clip__crop-hint{font-size:.78rem; color:var(--text-muted)}
-.clip__crop-tools{display:flex; gap:6px}
-.clip__crop-lock.is-active{background:var(--data); color:var(--ink-900); border-color:var(--data)}
+.clip__crop-editor-header{display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap}
+.clip__crop-hint{font-size:.8rem; color:var(--text-muted)}
+.clip__crop-tools{display:flex; gap:6px; flex-wrap:wrap}
 .clip__crop-container{
   position:relative; width:100%; aspect-ratio:16 / 9; background:#000; overflow:hidden;
   user-select:none; touch-action:none;
 }
-.clip__crop-source{
-  width:100%; height:100%; object-fit:contain; pointer-events:none; display:block;
-}
+.clip__crop-source{width:100%; height:100%; object-fit:contain; pointer-events:none; display:block}
 .clip__crop-box{
-  position:absolute; border:2px solid var(--data); box-shadow:0 0 0 9999px rgba(0, 0, 0, 0.65);
+  position:absolute; border:2px solid var(--acid); box-shadow:0 0 0 9999px rgba(8,8,10,.66);
   cursor:move; touch-action:none; box-sizing:border-box;
 }
 .clip__crop-grid{
   position:absolute; inset:0; pointer-events:none;
   background:
-    linear-gradient(to right, transparent 33.33%, rgba(61, 169, 252, 0.25) 33.33%, rgba(61, 169, 252, 0.25) 33.7%, transparent 33.7%, transparent 66.66%, rgba(61, 169, 252, 0.25) 66.66%, rgba(61, 169, 252, 0.25) 67%, transparent 67%),
-    linear-gradient(to bottom, transparent 33.33%, rgba(61, 169, 252, 0.25) 33.33%, rgba(61, 169, 252, 0.25) 33.7%, transparent 33.7%, transparent 66.66%, rgba(61, 169, 252, 0.25) 66.66%, rgba(61, 169, 252, 0.25) 67%, transparent 67%);
+    linear-gradient(to right, transparent 33.2%, rgba(216,255,62,.3) 33.2% 33.5%, transparent 33.5% 66.5%, rgba(216,255,62,.3) 66.5% 66.8%, transparent 66.8%),
+    linear-gradient(to bottom, transparent 33.2%, rgba(216,255,62,.3) 33.2% 33.5%, transparent 33.5% 66.5%, rgba(216,255,62,.3) 66.5% 66.8%, transparent 66.8%);
 }
 .clip__crop-handle{
-  position:absolute; width:12px; height:12px; background:var(--data); border:1px solid #000;
+  position:absolute; width:12px; height:12px; background:var(--acid); border:1px solid var(--ink-900);
   box-sizing:border-box;
 }
 .clip__crop-handle--nw{top:-6px; left:-6px; cursor:nwse-resize}
@@ -1735,233 +1937,429 @@ pre#log{
 .clip__crop-handle--w{top:calc(50% - 6px); left:-6px; cursor:ew-resize}
 .clip__crop-handle--e{top:calc(50% - 6px); right:-6px; cursor:ew-resize}
 .clip__crop-badge{
-  position:absolute; bottom:4px; right:4px; background:rgba(0,0,0,0.7);
-  color:var(--data); font-family:var(--font-mono); font-size:.65rem; padding:1px 4px; pointer-events:none;
+  position:absolute; bottom:4px; right:4px; padding:1px 4px; pointer-events:none;
+  background:rgba(8,8,10,.75); color:var(--acid); font-family:var(--font-mono); font-size:.65rem;
 }
-.clip__crop-scrub-row{
-  display:flex; align-items:center; gap:10px; font-size:.76rem; color:var(--text-muted);
-}
-.clip__crop-scrub{flex:1; min-height:30px; accent-color:var(--data)}
-.clip__crop-time, .clip__crop-coords{
-  font-family:var(--font-mono); font-size:.72rem; white-space:nowrap;
-}
-.clip__framing-actions{
-  display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-top:4px;
-}
-.btn--rerender-framing{
-  min-height:36px; padding:0 14px; background:var(--data); color:var(--ink-900);
-  border:none; font-weight:600; font-size:.82rem; cursor:pointer;
-  transition:filter var(--dur) var(--ease);
-}
-.btn--rerender-framing:hover{filter:brightness(1.15)}
-.btn--rerender-framing:disabled{opacity:0.6; cursor:wait}
-.clip__framing-status{font-size:.8rem; color:var(--text-muted)}
-.clip__framing-status.is-busy{color:var(--data)}
+.clip__crop-scrub-row{display:flex; align-items:center; gap:10px; font-size:.8rem; color:var(--text-muted)}
+.clip__crop-scrub{flex:1; min-height:30px; accent-color:var(--acid)}
+.clip__crop-time, .clip__crop-coords{font-family:var(--font-mono); font-size:.72rem; white-space:nowrap}
+
+.clip__framing-actions{display:flex; align-items:center; gap:var(--s3); flex-wrap:wrap}
+.clip__framing-status{font-size:.82rem; color:var(--text-muted)}
+.clip__framing-status.is-busy{color:var(--text)}
 .clip__framing-status.is-success{color:var(--ok)}
 .clip__framing-status.is-error{color:var(--signal)}
-.clip__framing-status.is-refusal{color:#ffd93d; font-weight:500}
+.clip__framing-status.is-refusal{color:#ffd93d}
 .clip__versions-container{
-  display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding-top:6px;
-  border-top:1px dashed var(--border);
+  display:flex; align-items:center; gap:8px; flex-wrap:wrap;
+  padding-top:var(--s3); border-top:1px solid var(--border);
 }
-.clip__versions-label{font-size:.76rem; color:var(--text-muted)}
+.clip__versions-label{font-size:.8rem; color:var(--text-muted)}
 .clip__versions-pills{display:flex; gap:6px; flex-wrap:wrap}
 .clip__version-pill{
-  font-family:var(--font-mono); font-size:.72rem; padding:3px 8px; background:var(--ink-850);
-  border:1px solid var(--border); color:var(--text-muted); cursor:pointer;
-  transition:all var(--dur) var(--ease);
+  min-height:30px; padding:0 10px; cursor:pointer;
+  font-family:var(--font-mono); font-size:.72rem;
+  background:var(--ink-850); color:var(--text-muted);
+  border:1px solid var(--border); border-radius:2px;
+  transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease);
 }
 .clip__version-pill:hover{border-color:var(--border-strong); color:var(--text)}
-.clip__version-pill.is-active{
-  background:rgba(61, 169, 252, 0.15); border-color:var(--data); color:var(--data); font-weight:600;
-}
+.clip__version-pill.is-active{border-color:var(--acid); color:var(--acid)}
+.clip__version-pill:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
 
+/* --- музыка: подсказка трендового трека --- */
+/* Пик реакции — главная подсказка панели: тайм-код крупно и кислотным, как
+   число в паспорте клипа. */
+.clip__music-peak{
+  display:flex; align-items:baseline; gap:10px; margin:0 0 var(--s4);
+  font-size:.86rem; color:var(--text-muted);
+}
+.clip__music-peak b{font-family:var(--font-mono); font-size:1.05rem; font-weight:500; color:var(--acid)}
+
+.clip__music-pick{
+  display:grid; gap:6px; margin:0 0 var(--s4); padding:var(--s3);
+  background:rgba(216,255,62,.05); border:1px solid var(--acid-deep); border-radius:2px;
+}
+.clip__music-pick[hidden]{display:none}
+.clip__music-pick-label{
+  font-family:var(--font-mono); font-size:.68rem; letter-spacing:.14em;
+  text-transform:uppercase; color:var(--text-dim);
+}
+.clip__music-pick-name{font-family:var(--font-display); font-size:.95rem; font-weight:600; color:var(--text)}
+.clip__music-pick-actions{display:flex; flex-wrap:wrap; gap:6px; margin-top:var(--s2)}
+.clip__music-tiktok{text-decoration:none}
+.clip__music-set{margin-top:var(--s3)}
+/* Лента под рамкой (legacy.js, «Выбор фрагмента»). Дорожка — клип в своём
+   масштабе: рамка клипа и красная черта пика стоят, под ними едет лента трека
+   (холст со столбиками громкости). Поля по бокам притушены — там трек, который
+   в клип не попал. Кислотная область — где музыка звучит, ручки по её краям
+   подрезают вступление и уход. Полоска сверху — весь трек с окном выбранного
+   куска. Красный в палитре — «пик и реакция», белые черты — что звучит сейчас.
+   Ширина полей — 10%, как LANE_MARGIN в legacy.js. */
+.clip__music-over, .clip__music-lane{
+  position:relative; margin-top:6px; overflow:hidden;
+  background:var(--ink-900); border:1px solid var(--border); border-radius:2px;
+  touch-action:pan-y; user-select:none;
+}
+.clip__music-over{height:30px; margin-bottom:var(--s2); cursor:pointer}
+.clip__music-lane{height:92px}
+.clip__music-over canvas, .clip__music-ribbon{position:absolute; inset:0; width:100%; height:100%; display:block}
+.clip__music-overwin{
+  position:absolute; top:0; bottom:0; min-width:4px; box-sizing:border-box; pointer-events:none;
+  background:rgba(216,255,62,.1); border:1px solid var(--acid); border-radius:2px;
+}
+.clip__music-slip{position:absolute; inset:0; cursor:grab}
+.clip__music-slip:focus-visible{outline:2px solid var(--focus); outline-offset:-3px}
+.clip__music-lane.is-dragging .clip__music-slip{cursor:grabbing}
+.clip__music-shade{
+  position:absolute; top:0; bottom:0; width:10%; pointer-events:none;
+  background:rgba(8,8,10,.6);
+}
+.clip__music-shade--l{left:0}
+.clip__music-shade--r{right:0}
+.clip__music-frame{
+  position:absolute; top:0; bottom:0; left:10%; right:10%; pointer-events:none;
+  border:solid var(--border-strong); border-width:0 1px;
+}
+.clip__music-region{
+  position:absolute; top:5px; bottom:5px; box-sizing:border-box; pointer-events:none;
+  background:rgba(216,255,62,.07); border:2px solid var(--acid); border-radius:2px;
+}
+/* Ручки подрезки: зона захвата 24px (меньше пальцем не попасть), видимая
+   планка — узкая. */
+.clip__music-grip{
+  position:absolute; top:-5px; bottom:-5px; width:24px; cursor:ew-resize; pointer-events:auto;
+}
+.clip__music-grip--l{left:-13px}
+.clip__music-grip--r{right:-13px}
+.clip__music-grip::after{
+  content:''; position:absolute; top:50%; left:50%; width:4px; height:30px;
+  transform:translate(-50%,-50%); background:var(--acid); border-radius:2px;
+  box-shadow:0 0 0 2px var(--ink-900);
+  transition:transform var(--dur) var(--ease);
+}
+.clip__music-grip:hover::after, .clip__music-grip:focus-visible::after{transform:translate(-50%,-50%) scaleY(1.25)}
+.clip__music-grip:focus-visible{outline:2px solid var(--focus); outline-offset:-4px}
+.clip__music-peakmark{
+  position:absolute; top:0; bottom:0; width:2px; margin-left:-1px;
+  background:var(--flare); pointer-events:none;
+}
+.clip__music-peakmark::before{
+  content:''; position:absolute; top:0; left:50%; transform:translateX(-50%);
+  border:5px solid transparent; border-top:6px solid var(--flare);
+}
+.clip__music-peakmark[hidden]{display:none}
+.clip__music-head{
+  position:absolute; top:0; bottom:0; width:2px; margin-left:-1px;
+  background:var(--text); pointer-events:none;
+}
+.clip__music-head[hidden]{display:none}
+/* Пока звук грузится, дорожку не трогают: секунды фрагмента ещё не к чему
+   привязать. Лента мерцает, кнопки ждут. */
+.clip__music-tl.is-loading .clip__music-over,
+.clip__music-tl.is-loading .clip__music-lane{pointer-events:none}
+.clip__music-tl.is-loading canvas{animation:lane-wait 1s ease-in-out infinite alternate}
+.clip__music-tl.is-loading .clip__music-region,
+.clip__music-tl.is-loading .clip__music-overwin{opacity:.35}
+.clip__music-tl.is-loading .clip__music-tools{opacity:.5; pointer-events:none}
+@keyframes lane-wait{to{opacity:.35}}
 @media (prefers-reduced-motion:reduce){
-  .disclosure > summary{transition:none}
-  .clip__style > summary:hover{transform:none}
+  .clip__music-tl.is-loading canvas{animation:none; opacity:.6}
+  .clip__music-grip::after{transition:none}
+}
+.clip__music-tools{display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:var(--s2)}
+.clip__music-drop[hidden]{display:none}
+.clip__music-nudge{
+  display:inline-flex; align-items:center; gap:4px;
+  font-family:var(--font-mono); font-size:.72rem; color:var(--text-muted);
+}
+.clip__music-step{min-width:36px; padding-left:0; padding-right:0; justify-content:center}
+.clip__music-solo{margin-left:auto}
+.clip__music-solo svg{flex:none}
+.clip__music-src{margin:var(--s2) 0 0; min-height:1.2em; font-size:.78rem; line-height:1.4; color:var(--text-muted)}
+.clip__music-lanehint{margin:4px 0 0; font-size:.78rem; line-height:1.4; color:var(--text-dim)}
+.clip__music-try svg{flex:none}
+.clip__music-try.is-active{color:var(--acid); border-color:var(--acid)}
+.clip__music-app{margin:var(--s2) 0 0; font-size:.8rem; color:var(--text-muted)}
+/* Переключатель вшивания — тот же тумблер, что «Подложка»; пояснение под
+   названием говорит, почему клип с таким треком только для себя. */
+.clip__music-burn{margin:var(--s3) 0 0; align-items:flex-start}
+.clip__music-burn[hidden]{display:none}
+.clip__music-burn i{margin-top:2px}
+.clip__music-burn small{display:block; margin-top:2px; font-size:.76rem; font-weight:500; color:var(--text-muted)}
+
+.clip__music-search{display:block; margin-bottom:var(--s2)}
+.clip__music-q{
+  width:100%; min-height:40px; padding:0 12px;
+  background:var(--ink-850); color:var(--text);
+  border:1px solid var(--field-border); border-radius:2px; font-size:.9rem;
+}
+.clip__music-q:focus{outline:none; border-color:var(--acid); box-shadow:0 0 0 3px rgba(216,255,62,.18)}
+.clip__music-listhead{
+  margin:var(--s3) 0 var(--s2);
+  font-family:var(--font-mono); font-size:.68rem; letter-spacing:.14em;
+  text-transform:uppercase; color:var(--text-dim);
+}
+.clip__music-listhead:empty{display:none}
+
+.clip__music-list{list-style:none; margin:0; padding:0; display:grid; gap:4px}
+.clip__music-note{padding:var(--s3) 0; font-size:.86rem; color:var(--text-muted)}
+.clip__music-note.is-error{color:#ffc3b6}
+.clip__track{
+  display:grid; grid-template-columns:40px 22px minmax(0,1fr) auto; align-items:center; gap:10px;
+  padding:6px 8px; border:1px solid transparent; border-radius:2px;
+  transition:background var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+.clip__track:hover{background:var(--ink-850)}
+.clip__track.is-picked{border-color:var(--acid-deep); background:rgba(216,255,62,.05)}
+/* Обложка — сама кнопка «слушать»: треугольник проявляется поверх неё при
+   наведении на строку или фокусе, у играющего трека — пауза и видна всегда. */
+.clip__track-play{
+  position:relative; width:40px; height:40px; padding:0; cursor:pointer;
+  background:none; border:0; border-radius:2px; overflow:hidden;
+}
+.clip__track-play:disabled{cursor:default}
+.clip__track-cover{display:block; width:40px; height:40px; border-radius:2px; background:var(--ink-700); object-fit:cover}
+.clip__track-playicon{
+  position:absolute; inset:0; display:grid; place-items:center;
+  background:rgba(8,8,10,.55); color:var(--acid);
+  opacity:0; transform:scale(.85);
+  transition:opacity var(--dur) var(--ease), transform .2s var(--spring, var(--ease));
+}
+.clip__track:hover .clip__track-play:not(:disabled) .clip__track-playicon,
+.clip__track-play:focus-visible .clip__track-playicon,
+.clip__track.is-playing .clip__track-playicon{opacity:1; transform:none}
+.clip__track-play:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
+.clip__track-pos{font-family:var(--font-mono); font-size:.76rem; color:var(--text-dim); text-align:right}
+.clip__track-txt{display:grid; gap:1px; min-width:0}
+.clip__track-txt b{font-size:.88rem; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.clip__track-txt small{font-size:.78rem; color:var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.clip__track.is-playing .clip__track-txt b{color:var(--acid)}
+.clip__track .clip__ghost{min-height:32px; padding:0 10px; font-size:.78rem}
+.clip__track-pick[aria-pressed="true"]{color:var(--acid); border-color:var(--acid)}
+.clip__music-more{padding-top:var(--s2)}
+.clip__music-source{margin:var(--s3) 0 0; font-size:.76rem; color:var(--text-dim)}
+.clip__music-source a{color:var(--text-muted)}
+@media (hover:none){
+  /* На сенсорном экране наведения нет: треугольник виден всегда, но тише. */
+  .clip__track-play:not(:disabled) .clip__track-playicon{opacity:.8; transform:none}
+}
+@media (max-width:480px){
+  .clip__track{grid-template-columns:40px minmax(0,1fr) auto}
+  .clip__track-pos{display:none}
 }
 
-/* Пропорции самого файла карточка не подписывает: их видно по форме плеера,
-   а повторённые на каждой карточке «9:16» превращались в шум. Формат назван
-   один раз, в вердикте над сеткой. Исключение — когда просили 9:16, а вышел
-   только 16:9: это уже не свойство файла, а новость, и она сказана словами. */
-.clip__warn{color:#ffc3b6}
+/* --- вставка: залипательное видео под клипом --- */
+/* Устроена как «Музыка»: сверху блок выбранного ролика с ручками, ниже
+   библиотека. Кислотная рамка у блока и у выбранной плитки — один и тот же
+   знак «это стоит в клипе». */
+.clip__foot-pick{
+  display:grid; gap:var(--s3); margin:0 0 var(--s3); padding:var(--s3);
+  background:rgba(216,255,62,.05); border:1px solid var(--acid-deep); border-radius:2px;
+}
+.clip__foot-pick[hidden]{display:none}
+.clip__foot-pick-head{display:grid; grid-template-columns:54px minmax(0,1fr); gap:var(--s3); align-items:start}
+.clip__foot-pick-thumb{
+  width:54px; height:72px; object-fit:cover; background:var(--ink-900);
+  border:1px solid var(--border); border-radius:2px;
+}
+.clip__foot-pick-title{display:grid; gap:6px; min-width:0}
+.clip__foot-pick-label{
+  font-family:var(--font-mono); font-size:.68rem; letter-spacing:.14em;
+  text-transform:uppercase; color:var(--text-dim);
+}
+.clip__foot-pick-name{
+  font-family:var(--font-display); font-size:.95rem; font-weight:600; color:var(--text);
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+/* Расположение — две кнопки с рисунком кадра: где клип, где вставка. */
+.clip__foot-pos{display:flex; flex-wrap:wrap; gap:6px}
+.clip__foot-posbtn{
+  display:inline-flex; align-items:center; gap:8px; min-height:36px; padding:0 12px; cursor:pointer;
+  background:var(--ink-850); color:var(--text-muted);
+  border:1px solid var(--border); border-radius:2px;
+  font-family:var(--font-ui); font-size:.82rem; font-weight:700;
+  transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease),
+             background var(--dur) var(--ease), transform .12s var(--ease);
+}
+.clip__foot-posbtn:hover{border-color:var(--border-strong); color:var(--text)}
+.clip__foot-posbtn:active{transform:translateY(1px) scale(.98)}
+.clip__foot-posbtn.is-active{background:rgba(216,255,62,.06); border-color:var(--acid); color:var(--text)}
+.clip__foot-posbtn:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
+.clip__foot-posglyph{
+  position:relative; flex:none; width:12px; height:20px;
+  border:1.5px solid currentColor; border-radius:1px;
+}
+.clip__foot-posglyph::after{content:''; position:absolute; left:0; right:0; height:45%; background:var(--acid)}
+.clip__foot-posglyph--bottom::after{bottom:0}
+.clip__foot-posglyph--top::after{top:0}
+.clip__foot-pick-actions{display:flex; flex-wrap:wrap; align-items:center; gap:var(--s3)}
+.clip__foot-status, .clip__foot-addstatus, .clip__foot-state{
+  margin:0; font-size:.8rem; line-height:1.4; color:var(--text-muted);
+}
+.clip__foot-status:empty, .clip__foot-addstatus:empty, .clip__foot-state:empty{display:none}
+.clip__foot-state{margin-bottom:var(--s3)}
+.clip__foot-status.is-busy, .clip__foot-addstatus.is-busy{color:var(--text)}
+.clip__foot-status.is-error, .clip__foot-addstatus.is-error{color:#ffc3b6}
+.clip__foot-addstatus.is-success{color:var(--acid)}
 
-/* --- место в рейтинге: главный признак карточки --- */
-/* Клипы приходят отсортированными по силе реакции чата, то есть номер здесь
-   не порядковый, а содержательный: он говорит, какой момент сильнее. Поэтому
-   медальон и стоит первым, на месте, где раньше висела метка формата. */
-.clip__rank{
-  position:absolute; top:-16px; left:var(--s4); z-index:1;
-  width:44px; height:44px; display:grid; place-items:center;
-  font-family:var(--font-display); font-size:1.15rem; font-weight:600; color:var(--text);
-  background:var(--ink-900) var(--circle) center/44px 44px no-repeat;
-  transform:rotate(-5deg);
+/* Чипы разделов — фильтр над сеткой, а не вкладки: «Все» показывает всё. */
+.clip__foot-chips{display:flex; flex-wrap:wrap; gap:6px; margin-bottom:var(--s3)}
+.clip__foot-chip{
+  min-height:32px; padding:0 12px; cursor:pointer;
+  background:var(--ink-850); color:var(--text-muted);
+  border:1px solid var(--border); border-radius:2px;
+  font-family:var(--font-ui); font-size:.8rem; font-weight:700; white-space:nowrap;
+  transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease);
 }
-.clip--hero .clip__rank{
-  width:66px; height:66px; font-size:1.8rem; color:var(--acid); top:-24px;
-  background:var(--ink-900) var(--circle-on) center/66px 66px no-repeat;
+.clip__foot-chip:hover{color:var(--text); border-color:var(--border-strong)}
+.clip__foot-chip.is-active{color:var(--acid); border-color:var(--acid)}
+.clip__foot-chip:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
+
+.clip__foot-add{margin-bottom:var(--s3)}
+.clip__foot-add[hidden]{display:none}
+.clip__foot-addbody{display:grid; gap:var(--s2); padding:var(--s3) 0 0}
+.clip__foot-addrow{display:flex; flex-wrap:wrap; align-items:center; gap:var(--s2)}
+.clip__foot-addrow[hidden]{display:none}
+.clip__foot-filebtn{cursor:pointer}
+.clip__foot-file:focus-visible + .clip__foot-filebtn{outline:2px solid var(--focus); outline-offset:2px}
+.clip__foot-filehint{font-size:.78rem; line-height:1.4; color:var(--text-dim)}
+.clip__foot-url{flex:1; min-width:180px; width:auto}
+
+/* Сетка обложек. Обложка — кадр ролика в пропорции 3:4: вертикальные ролики
+   почти целиком, горизонтальные — серединой. Название под ней, в две строки. */
+.clip__foot-grid{
+  list-style:none; margin:0; padding:0;
+  display:grid; grid-template-columns:repeat(auto-fill, minmax(96px, 1fr)); gap:var(--s2);
 }
-/* В режиме двух топов нумерация идёт 1…N и снова 1…N. Источник подписан прямо
-   у медальона: иначе номер читается как сквозной по всему списку. Подпись
-   вынесена за круг — фон медальона нарисован ровно 44×44 и места внутри нет. */
-.clip__rank-src{
-  position:absolute; left:100%; top:50%; transform:translateY(-50%);
-  margin-left:7px; font-family:var(--font-mono); font-style:normal;
-  font-size:.76rem; letter-spacing:.12em; text-transform:uppercase;
-  color:var(--text-muted); white-space:nowrap;
+.clip__foot-note{grid-column:1 / -1; padding:var(--s3) 0; font-size:.86rem; color:var(--text-muted)}
+.clip__foot-note.is-error{color:#ffc3b6}
+.clip__foot-tile{position:relative; min-width:0}
+.clip__foot-tilebtn{
+  display:grid; gap:6px; width:100%; padding:4px; cursor:pointer; text-align:left;
+  background:var(--ink-850); color:var(--text-muted);
+  border:1px solid var(--border); border-radius:2px;
+  transition:border-color var(--dur) var(--ease), color var(--dur) var(--ease),
+             transform .12s var(--ease);
+}
+.clip__foot-tilebtn:hover{border-color:var(--border-strong); color:var(--text)}
+.clip__foot-tilebtn:active{transform:translateY(1px) scale(.98)}
+.clip__foot-tilebtn:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
+.clip__foot-tilebtn img, .clip__foot-plusmark{
+  display:block; width:100%; aspect-ratio:3/4; object-fit:cover;
+  background:var(--ink-900); border-radius:1px;
+}
+.clip__foot-plusmark{
+  display:grid; place-items:center; border:1px dashed var(--border-strong);
+  font-family:var(--font-display); font-size:1.4rem; color:var(--text-muted);
+}
+.clip__foot-tilename{
+  min-height:2.5em; font-size:.74rem; font-weight:600; line-height:1.25;
+  display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;
+}
+.clip__foot-tile.is-picked .clip__foot-tilebtn{
+  border-color:var(--acid); background:rgba(216,255,62,.06); color:var(--text);
+}
+/* Удаление своего ролика — поверх обложки, видно при наведении и с клавиатуры;
+   на тач-экране наведения нет, поэтому там кнопка видна всегда. */
+.clip__foot-del{
+  position:absolute; top:8px; right:8px; min-height:24px; padding:0 8px; cursor:pointer;
+  background:rgba(8,8,10,.82); color:var(--text); border:1px solid var(--border-strong); border-radius:2px;
+  font-family:var(--font-ui); font-size:.68rem; font-weight:700;
+  opacity:0; transition:opacity var(--dur) var(--ease), color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+.clip__foot-tile:hover .clip__foot-del, .clip__foot-del:focus-visible, .clip__foot-del.is-armed{opacity:1}
+.clip__foot-del:hover, .clip__foot-del.is-armed{color:#ffc3b6; border-color:var(--flare)}
+.clip__foot-del:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
+@media (hover:none){ .clip__foot-del{opacity:1} }
+@media (prefers-reduced-motion:reduce){
+  .clip__foot-tilebtn, .clip__foot-posbtn, .clip__foot-del{transition:none}
 }
 
-/* Что означает первое место, сказано ровно один раз — у героя. Без этого
-   номер читается как порядок файлов в папке, а не как ранг. */
-.clip__crown{
-  display:inline-flex; align-items:center; gap:8px;
-  margin:0 var(--s2) var(--s2) 0;
-  font-family:var(--font-mono); font-size:.76rem; letter-spacing:.1em;
-  text-transform:uppercase; color:var(--acid);
-}
-.clip__crown::before{content:''; width:22px; height:3px; background:var(--acid); flex:none}
-
-/* Тот же момент во втором топе. Это и есть ответ на вопрос, ради которого
-   списка два, поэтому метка стоит в карточке, а не только в шапке группы.
-   Цвет нарочно не кислотный: совпадение — факт, а не отличие. */
-.clip__twin{
-  display:inline-flex; align-items:center; margin-bottom:var(--s2);
-  padding:3px 9px; border:1px solid var(--border-strong);
-  font-family:var(--font-mono); font-size:.76rem; letter-spacing:.08em;
-  text-transform:uppercase; color:var(--text-muted);
+/* --- приложенное: описание, подробности, оценка --- */
+.clip__extra{
+  display:grid; gap:var(--s4);
+  margin-top:var(--s5); padding:var(--s4) 0 var(--s5); border-top:1px solid var(--border);
 }
 
-/* --- Редактирование названия клипа --- */
-.clip__title-box{margin:var(--s3) 0 var(--s2)}
-.clipstage .clip__title-box{margin-top:0}
-.clip__title-label{
-  display:block; font-family:var(--font-mono); font-size:.76rem;
-  letter-spacing:.08em; text-transform:uppercase; color:var(--text-muted);
-  margin-bottom:5px;
+/* Готовое описание для публикации. Моноширинно и в рамке — это текст, который
+   переносят в чужую форму как есть, и выглядеть он должен как значение. */
+.clip__desc{display:grid; gap:6px}
+.clip__desc-label{font-size:.82rem; font-weight:600; color:var(--text-muted)}
+.clip__desc-row{display:flex; gap:var(--s2); align-items:stretch; min-width:0}
+.clip__desc-text{
+  flex:1; min-width:0; padding:8px 10px;
+  background:var(--ink-900); border:1px solid var(--border); border-radius:2px;
+  font-family:var(--font-mono); font-size:.82rem; color:var(--text);
+  overflow-wrap:anywhere; user-select:all;
 }
-.clip__title-row{display:flex; gap:var(--s2); align-items:center}
-.clip__title-input{
-  flex:1; min-width:0; background:var(--ink-800, #14171c); --autofill-bg:var(--ink-800);
-  border:1px solid var(--border); border-radius:4px;
-  padding:6px 10px; color:var(--text); font-family:var(--font-ui, sans-serif);
-  font-weight:700; font-size:.95rem; line-height:1.35;
-  transition:border-color .15s ease, box-shadow .15s ease;
+.clip__desc-copy{
+  flex:none; min-height:36px; padding:0 12px; cursor:pointer;
+  background:var(--ink-850); color:var(--text);
+  border:1px solid var(--border-strong); border-radius:2px;
+  font-family:var(--font-ui); font-size:.82rem; font-weight:700;
+  transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease);
 }
-.clipstage .clip__title-input{
-  font-family:var(--font-display, sans-serif); font-size:clamp(1rem, 2vw, 1.25rem);
-  padding:8px 12px;
-}
-.clip__title-input:hover{border-color:var(--border-hi, #555)}
-.clip__title-input:focus{
-  outline:none; border-color:var(--acid);
-  box-shadow:0 0 0 1px var(--acid); --autofill-ring:0 0 0 1px var(--acid);
-}
-/* Главное действие карточки — забрать готовый файл, и заливку акцентом носит
-   оно (.clip__download — обычная .btn). «Вшить» стоит ступенью ниже: это
-   доработка, да ещё и с подтверждением, поэтому контур, а не заливка.
-   Раньше было наоборот, и самой яркой кнопкой карточки была перезапись. */
-.btn--rerender{
-  white-space:nowrap; flex-shrink:0; min-height:40px;
-  background:transparent; color:var(--text); font-weight:700;
-  border:1px solid var(--border-strong);
-  padding:7px 12px; border-radius:4px; cursor:pointer;
-  font-family:var(--font-ui, sans-serif); font-size:.80rem;
-  letter-spacing:.02em; transition:color .15s ease, border-color .15s ease, transform .15s ease;
-}
-.btn--rerender:hover:not(:disabled){color:var(--acid); border-color:var(--acid); transform:translateY(-1px)}
-.btn--rerender:disabled{opacity:.5; cursor:not-allowed; transform:none}
-/* Взведённое состояние: кнопка перестаёт быть обычным действием и называет
-   последствие. Цвет — тот же сигнальный, которым размечено всё необратимое в
-   этом интерфейсе (остановка задачи, «9:16 не вышло»). */
-.btn--rerender.is-armed{background:var(--signal); color:#fff; border-color:var(--signal)}
-.btn--rerender.is-armed:hover:not(:disabled){color:#fff; border-color:var(--signal)}
-.btn--rerender-cancel{
-  white-space:nowrap; flex-shrink:0; cursor:pointer; min-height:40px;
-  background:transparent; color:var(--text-muted); border:1px solid var(--border);
-  padding:7px 12px; border-radius:4px;
-  font-family:var(--font-ui, sans-serif); font-size:.80rem; font-weight:600;
-}
-.btn--rerender-cancel:hover{color:var(--text); border-color:var(--border-strong)}
-.btn--burn-all{
-  white-space:nowrap; flex-shrink:0; min-height:34px;
-  background:rgba(255,255,255,.05); color:var(--text); font-weight:700;
-  border:1px solid var(--border-strong);
-  padding:5px 13px; border-radius:4px; cursor:pointer;
-  font-family:var(--font-ui, sans-serif); font-size:.80rem;
-  letter-spacing:.02em; transition:color .15s ease, border-color .15s ease, background .15s ease, transform .15s ease;
-}
-.btn--burn-all:hover:not(:disabled){
-  color:var(--acid); border-color:var(--acid); background:rgba(0,255,178,.06); transform:translateY(-1px);
-}
-.btn--burn-all:disabled{opacity:.6; cursor:not-allowed; transform:none}
-.btn--burn-all.is-armed{background:var(--signal); color:#fff; border-color:var(--signal)}
-.btn--burn-all.is-armed:hover:not(:disabled){color:#fff; border-color:var(--signal)}
-.btn--burn-all.is-burning{
-  color:var(--acid); border-color:var(--acid); background:rgba(0,255,178,.1);
-  animation:pulse-burn 1.5s infinite ease-in-out;
-}
-.btn--burn-all.is-success{
-  background:rgba(0,255,178,.15); color:var(--acid); border-color:var(--acid);
-}
-.btn--burn-all-stage{
-  min-height:30px; padding:3px 10px; font-size:.76rem;
-}
-.btn--burn-all-cancel{
-  white-space:nowrap; flex-shrink:0; cursor:pointer; min-height:34px;
-  background:transparent; color:var(--text-muted); border:1px solid var(--border);
-  padding:5px 10px; border-radius:4px;
-  font-family:var(--font-ui, sans-serif); font-size:.78rem; font-weight:600;
-  margin-left:6px;
-}
-.btn--burn-all-cancel:hover{color:var(--text); border-color:var(--border-strong)}
-@keyframes pulse-burn{
-  0%,100%{opacity:1}
-  50%{opacity:.65}
-}
-.clip__title-status{
-  font-family:var(--font-mono); font-size:.8rem;
-  min-height:1.2em; margin-top:4px; color:var(--text-muted);
-}
-.clip__title-status.is-success{color:var(--acid)}
-.clip__title-status.is-error{color:#ff6b6b}
-.clip__title-status.is-warn{color:#ffc3b6; line-height:1.4}
+.clip__desc-copy:hover{color:var(--acid); border-color:var(--acid)}
+.clip__desc-copy:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
 
-/* Возврат к исходнику — ссылка под строкой статуса, а не третья кнопка в ряду:
-   это отмена, а не действие, и спорить весом с «Вшить» ей незачем. Взведённая
-   окрашивается сигнальным, как и взведённый прожиг: заменяет файл так же. */
-.clip__restore{
-  display:inline-flex; align-items:center; min-height:32px; margin-top:2px; padding:0;
-  background:none; border:0; cursor:pointer;
-  font-family:var(--font-mono); font-size:.78rem; color:var(--text-muted);
-  text-decoration:underline; text-underline-offset:3px;
+/* Раскрывашка. Была карандашной рамкой с «+ / −» моно-капсом; теперь это
+   ровная строка-кнопка с шевроном справа, как у меню шапки (.rail__chev):
+   шеврон поворачивается при открытии, рамка светлеет при наведении. */
+.disclosure > summary{
+  display:flex; align-items:center; gap:10px;
+  min-height:40px; padding:0 12px; cursor:pointer; list-style:none;
+  background:var(--ink-850); border:1px solid var(--border); border-radius:2px;
+  font-family:var(--font-ui); font-size:.84rem; font-weight:600; color:var(--text-muted);
+  /* Общее правило summary{} (журнал прогона) набирает моно-капсом —
+     раскрывашке в окне клипа это не нужно. */
+  text-transform:none; letter-spacing:0;
+  transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease),
+             background var(--dur) var(--ease);
 }
-.clip__restore:hover{color:var(--text)}
-.clip__restore:focus-visible{outline:2px solid var(--focus); outline-offset:3px}
-.clip__restore.is-armed{color:var(--signal)}
-.clip__restore:disabled{opacity:.6; cursor:progress}
+.disclosure > summary::-webkit-details-marker{display:none}
+.disclosure > summary::after{
+  content:''; flex:none; margin-left:auto; width:7px; height:7px;
+  border-right:1.5px solid currentColor; border-bottom:1.5px solid currentColor;
+  transform:translateY(-2px) rotate(45deg);
+  transition:transform .3s var(--spring, var(--ease));
+}
+.disclosure > summary:hover{color:var(--text); border-color:var(--border-strong); background:var(--ink-800)}
+.disclosure[open] > summary{color:var(--text); border-color:var(--border-strong)}
+.disclosure[open] > summary::after{transform:translateY(2px) rotate(225deg)}
+.disclosure > summary:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
 
-.clip__title{font-family:var(--font-ui); font-weight:700; font-size:.95rem; line-height:1.35;
-             margin:var(--s3) 0 var(--s2); word-break:break-word}
-.clipstage .clip__title{font-family:var(--font-display); font-size:clamp(1.1rem,2.4vw,1.5rem);
-                         letter-spacing:-.02em; margin-top:0}
+.clip__details-list{
+  margin:0; padding:var(--s3) 12px 0;
+  font-family:var(--font-mono); font-size:.8rem; color:var(--text-muted); line-height:1.7;
+}
+.clip__details-list dt{display:inline; color:var(--text-muted)}
+.clip__details-list dd{display:inline; margin:0 0 0 6px; color:var(--text)}
+.clip__details-list div + div{margin-top:2px}
 
-.clip__facts{display:flex; gap:var(--s3); flex-wrap:wrap; align-items:center;
-             font-family:var(--font-mono); font-size:.82rem; color:var(--text-muted)}
-.clip__facts b{color:var(--text); font-weight:400}
+/* Прочие файлы прогона (DEV): только то, чего не даёт кнопка «Скачать». */
+.clip__files{
+  display:flex; gap:var(--s3); flex-wrap:wrap; align-items:center;
+  font-family:var(--font-mono); font-size:.8rem; color:var(--text-muted);
+}
+.clip__files a{color:var(--text-muted); text-decoration:none;
+               border-bottom:1px solid var(--border-strong); padding:6px 0;
+               transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease)}
+.clip__files a:hover{color:var(--acid); border-color:var(--acid)}
+.clip__files a:focus-visible{outline:2px solid var(--focus); outline-offset:3px}
+
 /* Оценка момента. Ступени подписаны словами и выглядят так же, как на экране
    обучения (.grades в TrainingPage.css): спрашивают одно и то же, значит и
    спрашивать обязаны одинаково. Переключатель настоящий — выбор несёт сам
    input, а не класс поверх кнопки. */
-.clip__rating{margin-top:var(--s4); padding-top:var(--s3); border-top:1px solid var(--border)}
 .clip__rating-label{display:block; margin:0 0 var(--s2); color:var(--text-muted);
                     font-size:.82rem; font-weight:600}
 .clip__rating-actions{display:flex; flex-wrap:wrap; gap:var(--s1)}
 .clip__grade{margin:0; min-width:0}
 .clip__grade span{
   display:flex; align-items:center; justify-content:center;
-  min-height:40px; padding:6px 10px; cursor:pointer;
-  border:1px solid var(--border-strong); color:var(--text-muted);
+  min-height:36px; padding:6px 10px; cursor:pointer;
+  border:1px solid var(--border-strong); border-radius:2px; color:var(--text-muted);
   font-size:.82rem; text-align:center;
   transition:border-color var(--dur), background var(--dur), color var(--dur);
 }
@@ -1972,70 +2370,132 @@ pre#log{
   border-color:var(--data); background:rgba(61,169,252,.11); color:#a9dcff;
 }
 .clip__grade input:disabled + span{opacity:.55; cursor:progress}
-.clip__rating-hint{
-  margin:var(--s2) 0 0; font-size:.8rem; line-height:1.5; color:var(--text-muted);
-}
+.clip__rating-hint{margin:var(--s2) 0 0; font-size:.8rem; line-height:1.5; color:var(--text-muted)}
 .clip__rating-status{min-height:1.2em; margin-top:var(--s2); color:var(--text-muted); font-size:.8rem}
-.clipstage .clip__facts{font-size:.85rem}
 
-.clip__cta{margin-top:var(--s4); display:flex; gap:var(--s3); flex-wrap:wrap; align-items:center}
-.clip__download{white-space:nowrap}
+/* --- подвал: всё, что пишет файл -------------------------------------------
+   Прилипает к низу окна, пока колонка прокручивается: «Скачать» видно всегда.
+   Иерархия кнопок — по последствиям. «Скачать» — единственная залитая:
+   ради неё окно и открывают. «Вшить в MP4» — контур: это доработка с
+   подтверждением. «Вшить во все» — самая тихая: то же, но на весь прогон. */
+.clip__foot{
+  position:sticky; bottom:0; z-index:3; margin-top:auto;
+  display:grid; gap:var(--s2);
+  padding:var(--s3) 0 var(--s4);
+  background:var(--surface); border-top:1px solid var(--border);
+}
+.clip__cta{display:flex; flex-wrap:wrap; align-items:center; gap:var(--s2)}
+.clip__download{margin-right:auto; white-space:nowrap}
 
-/* Готовое описание для публикации. Моноширинно и в рамке — это текст, который
-   переносят в чужую форму как есть, и выглядеть он должен как значение, а не
-   как пояснение к кнопке. */
-.clip__desc{margin-top:var(--s3); display:grid; gap:6px}
-.clip__desc-label{font-family:var(--font-mono); font-size:.76rem; letter-spacing:.08em;
-                  text-transform:uppercase; color:var(--text-muted)}
-.clip__desc-row{display:flex; gap:var(--s2); align-items:stretch; min-width:0}
-.clip__desc-text{flex:1; min-width:0; padding:8px 10px; border:1px solid var(--border);
-                 background:var(--ink-900); font-family:var(--font-mono); font-size:.82rem;
-                 color:var(--text); overflow-wrap:anywhere; user-select:all}
-.clip__desc-copy{flex:none; min-height:40px; padding:0 12px; cursor:pointer;
-                 background:transparent; color:var(--text-muted); border:1px solid var(--border-strong);
-                 font-family:var(--font-ui, sans-serif); font-size:.8rem; font-weight:600}
-.clip__desc-copy:hover{color:var(--acid); border-color:var(--acid)}
-.clip__desc-copy:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
+.btn--rerender,
+.btn--rerender-cancel{
+  display:inline-flex; align-items:center; justify-content:center;
+  min-height:40px; padding:0 14px; cursor:pointer; white-space:nowrap;
+  background:var(--ink-850); color:var(--text);
+  border:1px solid var(--border-strong); border-radius:2px;
+  font-family:var(--font-ui); font-size:.86rem; font-weight:700;
+  transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease),
+             background var(--dur) var(--ease), transform .12s var(--ease);
+}
+.btn--rerender:hover:not(:disabled){color:var(--acid); border-color:var(--acid)}
+.btn--rerender:active:not(:disabled),
+.btn--rerender-cancel:active{transform:translateY(1px) scale(.98)}
+.btn--rerender:focus-visible,
+.btn--rerender-cancel:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
+.btn--rerender:disabled{opacity:.6; cursor:progress}
+/* Взведённое состояние: кнопка перестаёт быть обычным действием и называет
+   последствие. Цвет — сигнальный, которым размечено всё необратимое. */
+.btn--rerender.is-armed{background:var(--signal); color:#fff; border-color:var(--signal)}
+.btn--rerender.is-armed:hover:not(:disabled){color:#fff; border-color:var(--signal)}
+.btn--rerender-cancel{background:transparent; color:var(--text-muted); border-color:var(--border)}
+.btn--rerender-cancel:hover{color:var(--text); border-color:var(--border-strong)}
+
+/* «Вшить все названия» над деком и «Вшить во все» в подвале — одна кнопка
+   для обработчика (.btn--burn-all), и взводятся они вместе. */
+.btn--burn-all{
+  white-space:nowrap; flex-shrink:0; min-height:34px;
+  background:var(--ink-850); color:var(--text); font-weight:700;
+  border:1px solid var(--border-strong); border-radius:2px;
+  padding:5px 13px; cursor:pointer;
+  font-family:var(--font-ui); font-size:.8rem; letter-spacing:.02em;
+  transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease),
+             background var(--dur) var(--ease), transform .12s var(--ease);
+}
+.btn--burn-all:hover:not(:disabled){color:var(--acid); border-color:var(--acid); background:rgba(216,255,62,.06)}
+.btn--burn-all:active:not(:disabled){transform:translateY(1px) scale(.98)}
+.btn--burn-all:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
+.btn--burn-all:disabled{opacity:.6; cursor:not-allowed; transform:none}
+.btn--burn-all.is-armed{background:var(--signal); color:#fff; border-color:var(--signal)}
+.btn--burn-all.is-armed:hover:not(:disabled){color:#fff; border-color:var(--signal)}
+.btn--burn-all.is-burning{
+  color:var(--acid); border-color:var(--acid); background:rgba(216,255,62,.08);
+  animation:pulse-burn 1.5s infinite ease-in-out;
+}
+.btn--burn-all.is-success{background:rgba(216,255,62,.12); color:var(--acid); border-color:var(--acid)}
+.btn--burn-all-card{min-height:40px; padding:0 14px; font-size:.86rem; letter-spacing:0;
+                    background:transparent; color:var(--text-muted); border-color:var(--border)}
+.btn--burn-all-cancel{
+  white-space:nowrap; flex-shrink:0; cursor:pointer; min-height:34px;
+  background:transparent; color:var(--text-muted);
+  border:1px solid var(--border); border-radius:2px; padding:5px 10px;
+  font-family:var(--font-ui); font-size:.8rem; font-weight:600;
+}
+.clip__cta .btn--burn-all-cancel{min-height:40px}
+.btn--burn-all-cancel:hover{color:var(--text); border-color:var(--border-strong)}
+@keyframes pulse-burn{
+  0%,100%{opacity:1}
+  50%{opacity:.65}
+}
+@media (prefers-reduced-motion:reduce){
+  .btn--burn-all.is-burning{animation:none}
+}
+
+/* Статус прожига: пуст — места не занимает. */
+.clip__title-status{font-family:var(--font-mono); font-size:.8rem; line-height:1.45; color:var(--text-muted)}
+.clip__title-status:empty{display:none}
+.clip__title-status.is-success{color:var(--acid)}
+.clip__title-status.is-error{color:#ff6b6b}
+.clip__title-status.is-warn{color:#ffc3b6}
+
+/* Возврат к исходнику — ссылка, а не третья кнопка в ряду: это отмена, а не
+   действие. Взведённая окрашивается сигнальным, как и взведённый прожиг. */
+.clip__restore{
+  justify-self:start; display:inline-flex; align-items:center; min-height:28px; padding:0;
+  background:none; border:0; cursor:pointer;
+  font-family:var(--font-ui); font-size:.82rem; font-weight:600; color:var(--text-muted);
+  text-decoration:underline; text-decoration-color:var(--border-strong); text-underline-offset:3px;
+}
+.clip__restore:hover{color:var(--text)}
+.clip__restore:focus-visible{outline:2px solid var(--focus); outline-offset:3px}
+.clip__restore.is-armed{color:var(--signal)}
+.clip__restore:disabled{opacity:.6; cursor:progress}
 
 /* Переключатель подписи автора стоит после субтитров: тот же .tgl, отступ
    сверху отделяет его от группы, к которой он не относится. */
 .credit-lead{margin-top:var(--s4)}
 
-/* --- второй уровень: детали прогона под раскрытием --- */
-/* Лёгкий вес той же раскрывашки: без подложки и штриха — это подпись, а не
-   контрол, и спорить по весу с «оформлением заголовка» ей незачем. */
-.clip__details{margin-top:var(--s3)}
-.clip__details > summary{
-  gap:8px; font-size:.78rem; letter-spacing:.08em; color:var(--text-muted);
+@media (prefers-reduced-motion:reduce){
+  .clip__tab-chev,
+  .clip__switch i::after,
+  .disclosure > summary::after{transition:none}
 }
-.clip__details > summary:hover{color:var(--acid)}
-.clip__details-list{
-  margin:var(--s2) 0 0; padding-top:var(--s3); border-top:1px solid var(--border);
-  font-family:var(--font-mono); font-size:.8rem; color:var(--text-muted); line-height:1.7;
-}
-.clip__details-list dt{display:inline; color:var(--text-muted)}
-.clip__details-list dd{display:inline; margin:0 0 0 6px; color:var(--text)}
-.clip__details-list div + div{margin-top:2px}
 
-/* --- подвал: всё, что этот прогон положил на диск --- */
-.clip__files{
-  margin-top:var(--s4); padding-top:var(--s3); border-top:1px solid var(--border);
-  display:flex; gap:var(--s3); flex-wrap:wrap; align-items:center;
-  font-family:var(--font-mono); font-size:.8rem; color:var(--text-muted);
+@media (max-width:860px){
+  /* Узкое окно: видео над инспектором. Прилипать ему больше незачем — оно
+     заняло бы полэкрана над ручками. */
+  .clip__body,
+  .clip--h .clip__body{grid-template-columns:minmax(0,1fr); gap:var(--s4); padding:var(--s4) var(--s4) 0}
+  .clip__media{position:static; justify-self:center; padding-bottom:0}
+  .clip--h .clip__media{justify-self:stretch}
+  .clip__player--v{height:var(--clip-grid-v)}
+  .clip__preview-box.has-footage::before{height:var(--clip-grid-v)}
 }
-.clip__files a{color:var(--text-muted); text-decoration:none;
-               border-bottom:1px solid var(--border-strong); padding:10px 0;
-               transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease)}
-.clip__files a:hover{color:var(--acid); border-color:var(--acid)}
-.clip__files a:focus-visible{outline:2px solid var(--focus); outline-offset:3px}
-
-@media (max-width:720px){
-  .clipstage .clip__body{grid-template-columns:1fr}
-  .clipstage .clip__player--v{height:var(--clip-grid-v)}
-  .clipstage .clip__player--h{width:100%}
-  .clipstage .clip__preview-box--h{width:100%}
-  .clipstage .clip__preview-box--v{margin-inline:auto}
-  .clip__title-row{flex-direction:column; align-items:stretch}
+@media (max-width:480px){
+  .clip__grid{grid-template-columns:minmax(0,1fr)}
+  .clip__framing-modes{grid-template-columns:minmax(0,1fr)}
+  .clip__cta .clip__download{width:100%; margin-right:0}
+  .clip__cta .btn--rerender,
+  .clip__cta .btn--burn-all-card{flex:1}
 }
 
 #plotImg{width:100%; display:block; border:1px solid var(--border); background:var(--ink-850)}
@@ -2534,6 +2994,18 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
 .seg input:checked + .seg__box .seg__tag{color:var(--acid); border-color:rgba(216,255,62,.45)}
 .seg input:focus-visible + .seg__box{outline:2px solid var(--focus); outline-offset:3px}
 .seg input:disabled + .seg__box{opacity:.5; cursor:not-allowed}
+
+/* Группа «Как будет выглядеть», в которой ничего не выбрали, а «Запустить»
+   уже нажали (checkLooks в legacy.js). Тот же красный штрих, которым в форме
+   помечены ошибки, и подпись группы говорит, чего от неё ждут. Подсветка
+   снимается первым же выбором. */
+.segs.is-missing .sketchy,
+.opts.is-missing .sketchy{border-image-source:var(--sketch-flare)}
+.gcard__label.is-missing{color:var(--signal)}
+.gcard__label.is-missing::after{
+  content:' · ' attr(data-missing);
+  font-weight:500; color:#ffc3b6;
+}
 /* Вариант выше тарифа виден, но выбрать его нельзя, и сказано почему
    (quotaForm.js): спрятанный выглядел бы так, будто его нет вовсе. */
 .seg__lock{grid-column:1 / -1; font-family:var(--font-mono); font-size:.68rem;
@@ -2961,10 +3433,6 @@ body:not(.is-dev) .dev-only{display:none !important}
   .clipstage__step,
   .clipstage__close{width:38px; height:38px}
   .clipstage__close{margin-left:4px}
-  .btn--burn-all-stage{
-    font-size:.72rem; padding:3px 8px; min-height:28px;
-    max-width:125px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
-  }
   .clipstage__count{font-size:.72rem}
   .clipdeck--v{grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px}
   .clipdeck--h{grid-template-columns:1fr; gap:12px}

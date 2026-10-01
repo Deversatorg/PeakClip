@@ -1,3 +1,4 @@
+import ClipStage from './ClipStage';
 
 export default function RunTool() {
   return (
@@ -643,7 +644,7 @@ export default function RunTool() {
 
           <div className="substyles" id="substyles">
             <p className="gcard__label" id="subLabel" data-i18n="lbl_sub_style">Стиль субтитров</p>
-            <div className="opts" role="radiogroup" aria-labelledby="subLabel">
+            <div className="opts" id="subStyleOpts" role="radiogroup" aria-labelledby="subLabel">
               <label className="opt">
                 <input type="radio" name="subtitleStyle" defaultValue="tiktok_classic" className="vh" />
                 <span className="opt__box sketchy">
@@ -837,47 +838,8 @@ export default function RunTool() {
       </div>
       <div className="clipdeck" id="clipDeck"></div>
 
-      {/* Нативный <dialog>: ловушка фокуса, Esc, inert для фона и возврат
-           фокуса на плитку — всё это браузер делает сам. В окне входа тот же
-           минимум пришлось писать руками (components/auth/AuthModal.jsx), и
-           повторять это второй раз незачем. */}
-      <dialog className="clipstage" id="clipStage">
-        <div className="clipstage__bar">
-          {/* Место клипа несёт его собственный медальон внутри карточки — тот
-               же, что и раньше. Здесь только положение в прогоне: «2 из 10»
-               отвечает на другой вопрос, сколько ещё осталось посмотреть. */}
-          <span className="clipstage__count" id="clipStageCount" aria-live="polite"></span>
-          <div className="clipstage__nav">
-            <button type="button" className="btn btn--burn-all btn--burn-all-stage" id="burnAllTitlesStageBtn"
-                    title="Вшить названия во все готовые клипы и заменить файлы"
-                    data-i18n="js_burn_all_btn">
-              Вшить все названия
-            </button>
-            <button type="button" className="clipstage__step" id="clipStagePrev"
-                    data-i18n-aria="js_stage_prev" aria-label="Предыдущий клип (←)">
-              <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
-                <path d="M12.5 3.5L6 10l6.5 6.5" fill="none" stroke="currentColor"
-                      strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"/>
-              </svg>
-            </button>
-            <button type="button" className="clipstage__step" id="clipStageNext"
-                    data-i18n-aria="js_stage_next" aria-label="Следующий клип (→)">
-              <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
-                <path d="M7.5 3.5L14 10l-6.5 6.5" fill="none" stroke="currentColor"
-                      strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"/>
-              </svg>
-            </button>
-            <button type="button" className="clipstage__close" id="clipStageClose"
-                    data-i18n-aria="js_stage_close" aria-label="Закрыть (Esc)">
-              <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
-                <path d="M4.5 4.5l11 11M15.5 4.5l-11 11" fill="none" stroke="currentColor"
-                      strokeWidth="2.2" strokeLinecap="round"/>
-              </svg>
-            </button>
-          </div>
-        </div>
-        <div className="clips" id="clipsList"></div>
-      </dialog>
+      {/* Окно правки — общее с вкладкой истории, см. ClipStage.jsx. */}
+      <ClipStage />
     </div>
 
     {/* ————— PLOT ————— */}

@@ -27,7 +27,7 @@ import encoder
 import subtitles as subs
 import vertical
 from api.helpers import _ass_canvas, _drop_lines, _measure_title_box, _put_event, _put_style
-from config import FFMPEG, OUTPUT_DIR
+from config import FFMPEG, FFPROBE, OUTPUT_DIR
 from settings import settings
 
 
@@ -108,6 +108,189 @@ def _find_clip(clip_url, user):
     return target_file
 
 
+def _media_duration(path):
+    """Длительность файла по ffprobe; 0 — если не удалось узнать."""
+    try:
+        done = subprocess.run([FFPROBE, "-v", "error", "-show_entries", "format=duration",
+                               "-of", "default=nw=1:nk=1", path],
+                              capture_output=True, text=True, timeout=20, check=True)
+        return float(done.stdout.strip() or 0)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0.0
+
+
+def music_graph(video_chain, start, volume, clip_volume, window, offset=0.0):
+    """Граф ffmpeg: видео с заголовком и звук клипа, сведённый с треком.
+
+    Трек (второй вход) — фрагмент длиной window с секунды start, вступает на
+    секунде offset клипа; громкость его и звука клипа — с ползунков вкладки
+    «Музыка». Фрагмент входит за 0,4 с и уходит за 1,5 с до своего конца,
+    adelay сдвигает его к месту вступления, apad добивает тишиной, и amix по
+    первому входу даёт звук ровно длиной с клип. normalize=0 — иначе amix
+    делит громкость на число входов, и ползунки врали бы.
+    """
+    return (f"[0:v]{video_chain or 'null'}[v];"
+            f"{_music_chain(1, start, volume, window, offset)};"
+            f"[0:a]volume={clip_volume:.2f}[o];"
+            f"[o][m]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[a]")
+
+
+def _music_chain(index, start, volume, window, offset):
+    """Ветка графа с фрагментом трека — общая для прожига с вставкой и без."""
+    fade_out = max(0.0, window - 1.5)
+    delay = f"adelay={int(round(offset * 1000))}:all=1," if offset > 0 else ""
+    return (f"[{index}:a]atrim=start={start:.2f}:duration={window:.2f},asetpts=PTS-STARTPTS,"
+            f"volume={volume:.2f},afade=t=in:st=0:d=0.4,afade=t=out:st={fade_out:.2f}:d=1.5,"
+            f"{delay}apad[m]")
+
+
+def split_heights(frame_h, share):
+    """(высота полосы клипа, высота вставки) для кадра высотой frame_h.
+
+    Обе чётные: libx264 с yuv420p нечётный размер не принимает.
+    """
+    foot = int(round(frame_h * share / 2.0)) * 2
+    return frame_h - foot, foot
+
+
+def footage_graph(frame, pick, index, color_filter="", subtitle_filter="", fps=0.0,
+                  music_chain=None, clip_volume=1.0):
+    """Граф сплит-скрина: полоса клипа и вставка друг над другом, поверх — текст.
+
+    Клип (вход 0) обрезается до полосы во всю ширину; какая полоса остаётся,
+    задаёт focus (0 — верх кадра, 1 — низ). Вставка (вход index, зацикленная
+    ключом -stream_loop) заполняет свою часть с обрезкой по центру. Цветокор —
+    только клипу и до склейки; субтитры и заголовок — после неё, по готовому
+    кадру: сверстаны они под весь холст.
+
+    Возвращает граф и признак «звук сведён»: без музыки и без звука вставки
+    звук клипа не трогается и копируется как есть.
+    """
+    width, height = frame
+    clip_h, foot_h = split_heights(height, pick["share"])
+    top = int(round((height - clip_h) * pick["focus"]))
+    colour = f",{color_filter}" if color_filter else ""
+    text = f",{subtitle_filter}" if subtitle_filter else ""
+    # Начало вставки — отрезанием первых секунд зацикленного потока: у петли
+    # время не обрывается на стыке, и отсчёт остаётся непрерывным.
+    skip = pick["start"] > 0
+    video_skip = f"trim=start={pick['start']:.2f},setpts=PTS-STARTPTS," if skip else ""
+    # Вставка приводится к частоте кадров клипа: иначе при расположении сверху
+    # частоту готового видео задавала бы она.
+    rate = f"fps={fps:.3f}," if fps > 0 else ""
+    order = "[c][f]" if pick["position"] == "bottom" else "[f][c]"
+    graph = (f"[0:v]crop={width}:{clip_h}:0:{top}{colour},setsar=1,format=yuv420p[c];"
+             f"[{index}:v]{video_skip}{rate}scale={width}:{foot_h}:"
+             f"force_original_aspect_ratio=increase,crop={width}:{foot_h},"
+             f"setsar=1,format=yuv420p[f];"
+             f"{order}vstack=inputs=2:shortest=1{text}[v]")
+    sounds = pick["volume"] > 0 and pick["has_audio"]
+    if not music_chain and not sounds:
+        return graph, False
+    parts = [f"[0:a]volume={clip_volume:.2f}[o]"]
+    labels = "[o]"
+    if music_chain:
+        parts.append(music_chain)
+        labels += "[m]"
+    if sounds:
+        audio_skip = f"atrim=start={pick['start']:.2f},asetpts=PTS-STARTPTS," if skip else ""
+        parts.append(f"[{index}:a]{audio_skip}volume={pick['volume']:.2f}[fa]")
+        labels += "[fa]"
+    mix = (f"{labels}amix=inputs={labels.count('[')}:duration=first:"
+           f"dropout_transition=0:normalize=0[a]")
+    return ";".join([graph, *parts, mix]), True
+
+
+def _fetch_music(item, folder):
+    """Трек для вшивания: файл со звуком и параметры сведения, или None.
+
+    Только при PEAKCLIP_MUSIC_BURN — звук без лицензии, для личного
+    просмотра (settings.py). Выключено, а трек прислали — отказ, а не молчаливый
+    прожиг без музыки: иначе человек решил бы, что трек вшит.
+
+    Звук — тот, от которого интерфейс считал секунды фрагмента: превью Deezer
+    (временный файл на один прожиг, `temp`) или полный трек из кэша
+    music_full.py — его не удаляем, им же пользуется лента в интерфейсе.
+    """
+    music = item.get("music")
+    if hasattr(music, "model_dump"):
+        music = music.model_dump()
+    if not music:
+        return None
+    if not settings.music_burn:
+        raise RerenderError(403, "Вшивание музыки на этом сервере выключено")
+    import music_trends
+    if music.get("source") == "full":
+        if not settings.music_full:
+            raise RerenderError(403, "Полный трек на этом сервере выключен")
+        import music_full
+        try:
+            found = music_full.ensure(music["track_id"])
+        except (music_trends.BadQuery, music_trends.TrendsUnavailable,
+                music_full.FullUnavailable) as exc:
+            raise RerenderError(502, f"Не удалось получить трек: {exc}") from exc
+        path, length, temp = found["path"], float(found["duration"]), False
+    else:
+        path = os.path.join(folder, f"_music_{uuid.uuid4().hex[:8]}.mp3")
+        try:
+            music_trends.download_preview(music["track_id"], path)
+        except (music_trends.BadQuery, music_trends.TrendsUnavailable) as exc:
+            raise RerenderError(502, f"Не удалось получить трек: {exc}") from exc
+        length, temp = _media_duration(path), True
+    return {"path": path, "length": length, "temp": temp,
+            "start": float(music.get("start") or 0),
+            "fragment": float(music["length"]) if music.get("length") else None,
+            "offset": float(music.get("offset") or 0),
+            "volume": float(music.get("volume", 0.6)),
+            "clip_volume": float(music.get("clip_volume", 1.0)),
+            "track_id": music["track_id"]}
+
+
+def _drop_music(music):
+    """Превью живёт ровно один прожиг: хранить чужой трек в папке клипа незачем.
+    Полный трек лежит в общем кэше и остаётся там."""
+    if music and music["temp"]:
+        try:
+            os.remove(music["path"])
+        except OSError:
+            pass
+
+
+def _fetch_footage(item, user):
+    """Вставка из вкладки «Вставка»: рабочая копия ролика и раскладка, или None.
+
+    Ролик ищется по каталогу в библиотеке того, кто прожигает: чужой свой
+    ролик или выключенный пресет — отказ, а не молчаливый прожиг без вставки.
+    """
+    pick = item.get("footage")
+    if hasattr(pick, "model_dump"):
+        pick = pick.model_dump()
+    if not pick:
+        return None
+    import footage as library
+    try:
+        ready = library.ensure(pick["id"], library.owner_of(user), settings.footage_presets)
+    except library.FootageError as exc:
+        status = exc.status if exc.status in (400, 404) else 502
+        raise RerenderError(status, f"Вставка: {exc.message}") from exc
+    duration = max(1.0, ready["duration"])
+    return {"id": ready["id"], "work": ready["work"], "has_audio": ready["has_audio"],
+            "position": "top" if pick.get("position") == "top" else "bottom",
+            "share": min(0.6, max(0.3, float(pick.get("share") or 0.45))),
+            "focus": min(1.0, max(0.0, float(pick.get("focus", 0.5)))),
+            # Начало дальше конца ролика — это то же место на следующем круге.
+            "start": float(pick.get("start") or 0) % duration,
+            "volume": min(1.0, max(0.0, float(pick.get("volume") or 0)))}
+
+
+def _is_vertical(path):
+    try:
+        geom = vertical.probe_geometry(path)
+        return geom.src_h > geom.src_w
+    except Exception:  # noqa: BLE001 — не прочитался — значит, не вертикаль
+        return False
+
+
 def burn(item, user):
     """Перерисовать заголовок одного клипа. Возвращает итог для интерфейса."""
     target_file = locate(item, user)
@@ -135,9 +318,21 @@ def burn(item, user):
                 and os.path.isfile(v_file)):
             targets.append(v_file)
 
+    # Вставка и трек — до точки возврата и до правки .ass: нет ролика или не
+    # скачался трек — отказ, пока ничего не тронуто.
+    footage = _fetch_footage(item, user)
+    if footage and not any(_is_vertical(path) for path in targets):
+        raise RerenderError(400, "Вставка ложится на вертикальную версию 9:16, "
+                                 "а у этого клипа её нет")
+    music = _fetch_music(item, folder)
+
     # Точка возврата снимается ДО того, как тронут .ass и видео: после этого
     # прежнего состояния уже нет нигде.
-    _snapshot(folder, clean_base, target_file, targets, ass_path)
+    try:
+        _snapshot(folder, clean_base, target_file, targets, ass_path)
+    except Exception:
+        _drop_music(music)
+        raise
 
     # --- заголовок в .ass ------------------------------------------------
     # Стиль и событие собирает subtitles.py и только он. Раньше эндпоинт имел
@@ -221,9 +416,11 @@ def burn(item, user):
         is_clean = os.path.isfile(clean_master)
 
         # Совпадает ли кадр с сеткой, под которую сверстан .ass.
+        frame_fps = 0.0
         try:
             geom = vertical.probe_geometry(tf)
             frame = (geom.src_w, geom.src_h)
+            frame_fps = geom.fps or 0.0
             target_duration = geom.duration if geom.duration > 0 else clip_duration
         except Exception as e:
             print(f"Could not probe {os.path.basename(tf)} ({e}); assuming the .ass canvas")
@@ -283,15 +480,68 @@ def burn(item, user):
         filter_chain = ",".join(part for part in (color_filter, filter_expr) if part)
 
         temp_out = os.path.join(folder, f"_tmp_burn_{uuid.uuid4().hex[:6]}_{os.path.basename(tf)}")
-        cmd = [
-            FFMPEG, "-y",
-            "-i", src_video,
-            "-vf", filter_chain,
-            *encoder.title_burn_args(),
-            "-c:a", "copy",
-            "-movflags", "+faststart",
-            temp_out
-        ]
+        if music:
+            # Исходник — чистый мастер или копия до заголовка, музыки в них нет:
+            # повторный прожиг не накладывает трек на трек, а снятый выбор
+            # возвращает клипу его собственный звук.
+            # Фрагмент звучит не дольше, чем выбрали, чем осталось от превью
+            # после начала и чем осталось клипа после места вступления.
+            offset = min(music["offset"], max(0.0, target_duration - 0.5))
+            window = target_duration - offset
+            if music["fragment"]:
+                window = min(window, music["fragment"])
+            if music["length"] > 0:
+                window = min(window, music["length"] - music["start"])
+            window = max(0.5, window)
+        # Вставка — только вертикальному кадру: горизонтальная версия клипа
+        # прожигается тем же запросом и остаётся как была.
+        if footage and frame[1] > frame[0]:
+            # Вставка идёт по кругу (-stream_loop): ролик на минуту покрывает
+            # клип любой длины, а конец задаёт клип (vstack shortest, amix first).
+            inputs = ["-i", src_video]
+            if music:
+                inputs += ["-i", music["path"]]
+            index = len(inputs) // 2
+            inputs += ["-stream_loop", "-1", "-i", footage["work"]]
+            graph, mixed = footage_graph(
+                frame, footage, index, color_filter, filter_expr, fps=frame_fps,
+                music_chain=(_music_chain(1, music["start"], music["volume"], window, offset)
+                             if music else None),
+                clip_volume=music["clip_volume"] if music else 1.0)
+            cmd = [
+                FFMPEG, "-y", *inputs,
+                "-filter_complex", graph,
+                "-map", "[v]",
+                *(["-map", "[a]", "-c:a", "aac", "-b:a", "192k"] if mixed
+                  else ["-map", "0:a?", "-c:a", "copy"]),
+                *encoder.title_burn_args(),
+                "-movflags", "+faststart",
+                temp_out
+            ]
+        elif music:
+            graph = music_graph(filter_chain, music["start"], music["volume"],
+                                music["clip_volume"], window, offset)
+            cmd = [
+                FFMPEG, "-y",
+                "-i", src_video,
+                "-i", music["path"],
+                "-filter_complex", graph,
+                "-map", "[v]", "-map", "[a]",
+                *encoder.title_burn_args(),
+                "-c:a", "aac", "-b:a", "192k",
+                "-movflags", "+faststart",
+                temp_out
+            ]
+        else:
+            cmd = [
+                FFMPEG, "-y",
+                "-i", src_video,
+                "-vf", filter_chain,
+                *encoder.title_burn_args(),
+                "-c:a", "copy",
+                "-movflags", "+faststart",
+                temp_out
+            ]
         try:
             # cwd=folder: filter_expr ссылается на файлы короткими именами рядом
             # с ними, иначе двоеточие диска в пути ломает разбор фильтра.
@@ -317,11 +567,14 @@ def burn(item, user):
                     pass
 
     indexed_targets = list(enumerate(targets))
-    if len(indexed_targets) > 1:
-        with ThreadPoolExecutor(max_workers=len(indexed_targets)) as pool:
-            list(pool.map(_burn_single_target, indexed_targets))
-    elif indexed_targets:
-        _burn_single_target(indexed_targets[0])
+    try:
+        if len(indexed_targets) > 1:
+            with ThreadPoolExecutor(max_workers=len(indexed_targets)) as pool:
+                list(pool.map(_burn_single_target, indexed_targets))
+        elif indexed_targets:
+            _burn_single_target(indexed_targets[0])
+    finally:
+        _drop_music(music)
 
     norm_title_style = subs.normalize_title_style(override, style_key)
     _update_csv(folder, os.path.basename(target_file), new_title,
@@ -334,6 +587,9 @@ def burn(item, user):
         "color_grade": color_values,
         # Интерфейс по этому флагу показывает «Вернуть как было».
         "restorable": os.path.isfile(_restore_manifest(folder, clean_base)),
+        # Какой трек вшит — интерфейс помечает им клип.
+        "music": {"track_id": music["track_id"]} if music else None,
+        "footage": {"id": footage["id"]} if footage else None,
     }
     files = None
     import blobs

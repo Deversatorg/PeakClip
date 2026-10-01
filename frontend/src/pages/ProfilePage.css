@@ -327,6 +327,30 @@
   border-color: var(--acid);
 }
 
+/* «Редактировать» стоит рядом со «Скачать» той же высоты и тем же шрифтом,
+   но контуром: главное действие строки — забрать файл, правка — вторым. */
+.clipline__editbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 4px 12px;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--text);
+  text-decoration: none;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  cursor: pointer;
+  transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease),
+              transform .12s var(--ease);
+}
+.clipline__editbtn:hover { color: var(--acid); border-color: var(--acid) }
+.clipline__editbtn:active { transform: translateY(1px) scale(.98) }
+.clipline__editbtn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px }
+
 .clipline__altlink {
   font-family: var(--font-mono);
   font-size: 0.72rem;

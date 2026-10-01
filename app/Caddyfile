@@ -29,7 +29,10 @@
 		#
 		# media-src и connect-src включают хранилище: видео лежит в бакете и
 		# отдаётся по подписанной ссылке с его собственного адреса.
-		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob: {$PEAKCLIP_STORAGE_PUBLIC_ENDPOINT:https://storage.localhost}; connect-src 'self' {$PEAKCLIP_STORAGE_PUBLIC_ENDPOINT:https://storage.localhost}; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		# *.dzcdn.net в img-src и media-src — обложки и 30-секундные превью
+		# чарта Deezer во вкладке «Музыка» окна клипа (music_trends.py). Звук
+		# только слушается на странице, в клипы он не попадает.
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://*.dzcdn.net; media-src 'self' blob: https://*.dzcdn.net {$PEAKCLIP_STORAGE_PUBLIC_ENDPOINT:https://storage.localhost}; connect-src 'self' {$PEAKCLIP_STORAGE_PUBLIC_ENDPOINT:https://storage.localhost}; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 		# Заголовок сервера ничего не должен рассказывать о версиях.
 		-Server
 		# HSTS («только https, запомни на год») — на этапе 10, вместе с
@@ -37,12 +40,25 @@
 		# потом открыть по http что-нибудь другое.
 	}
 
-	# Потолок размера запроса (8.5 плана). Сюда не грузят файлы: самое
+	# Потолок размера запроса (8.5 плана). Почти сюда не грузят файлы: самое
 	# большое тело — пакетная перерисовка заголовков, а это список строк.
 	# Мегабайт с запасом; всё, что больше, отбивается до того, как дойдёт до
 	# приложения и займёт его память.
-	request_body {
+	#
+	# Единственное исключение — загрузка своего ролика во вкладке «Вставка»
+	# (src/footage.py): там тело и есть файл. Потолок здесь грубый, гигабайт;
+	# точный (PEAKCLIP_FOOTAGE_UPLOAD_MB, 500 МБ) приложение проверяет само, по
+	# пришедшим байтам, и обрывает приём, не дожидаясь конца.
+	@small {
+		not {
+			path /api/footage/upload
+		}
+	}
+	request_body @small {
 		max_size 1MB
+	}
+	request_body /api/footage/upload {
+		max_size 1GB
 	}
 
 	# Три разбора пути, в этом порядке. Блоки handle исключают друг друга:
@@ -62,6 +78,20 @@
 	# (GF_SERVER_SERVE_FROM_SUB_PATH), и сама собирает свои ссылки.
 	handle /grafana* {
 		reverse_proxy grafana:3000
+	}
+
+	# Вкладка «Вставка»: пока идёт загрузка, скачивание по ссылке или
+	# подготовка ролика в 4K, ответа приходится ждать минуты, а не секунды, и
+	# минутный таймаут ниже обрывал бы работу, которая на сервере продолжается.
+	handle /api/footage/* {
+		reverse_proxy api:8420 {
+			transport http {
+				read_timeout 10m
+				write_timeout 10m
+			}
+			lb_try_duration 60s
+			lb_try_interval 500ms
+		}
 	}
 
 	handle {

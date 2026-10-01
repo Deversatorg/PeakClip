@@ -14,7 +14,10 @@ FRONTEND_SRC = os.path.join(
 PAGES = {
     # clipGrades.js — общая шкала оценки: один и тот же вопрос задают обе
     # страницы, и словарь ступеней у них один файл на двоих.
-    "main": ["components/RunTool.jsx", "legacy.js", "clipGrades.js"],
+    # ClipStage.jsx — окно правки клипа: общее для главной и истории в
+    # профиле, но разметкой оно часть главной.
+    "main": ["components/RunTool.jsx", "components/ClipStage.jsx", "legacy.js",
+             "clipGrades.js"],
     "training": ["pages/TrainingPage.jsx", "pages/TrainingPage.css", "training.js",
                  "trainingRating.js", "trainingPreview.js", "clipGrades.js"],
     "comparison": ["pages/ComparePage.jsx", "comparison.js"],
@@ -26,7 +29,7 @@ PAGES = {
              "components/auth/PasswordMeter.jsx", "components/auth/FrameTrace.jsx",
              "components/auth/AccountChip.jsx", "components/auth/auth.css",
              "components/auth/account-chip.css"],
-    "profile": ["pages/ProfilePage.jsx", "pages/ProfilePage.css",
+    "profile": ["pages/ProfilePage.jsx", "pages/ProfilePage.css", "components/ClipStage.jsx",
                 "pages/profile/ClipHistoryTab.jsx", "pages/profile/PresetsTab.jsx",
                 "pages/profile/SettingsTab.jsx", "pages/profile/format.js"],
 }

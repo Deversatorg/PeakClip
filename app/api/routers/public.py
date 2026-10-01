@@ -6,13 +6,18 @@ import os
 import threading
 import time
 from typing import Literal
+from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 
 import asd
 import encoder
+import footage
 import framing
+import music_full
+import music_trends
 import speech
 import subtitles as subs
 from api.deps import (accounts_enabled, current_user, optional_user, spend,
@@ -21,8 +26,8 @@ from jobs import rerender, store
 import sources
 from api.helpers import _IMMUTABLE, _url_matches_platform  # noqa: F401 — имя зовут тесты
 from api.schemas import (
-    FeedbackRequest, JobRequest, RerenderFramingRequest, RerenderTitleBatchRequest,
-    RerenderTitleRequest, RestoreTitleRequest, VersionRatingRequest,
+    FeedbackRequest, FootageLinkRequest, JobRequest, RerenderFramingRequest,
+    RerenderTitleBatchRequest, RerenderTitleRequest, RestoreTitleRequest, VersionRatingRequest,
 )
 from api.state import store as store_db
 from config import OUTPUT_DIR, missing_tools
@@ -624,6 +629,216 @@ def title_style_defaults():
                        for name, (low, high) in encoder.COLOR_GRADE_BOUNDS.items()},
         },
     }
+
+
+@router.get("/api/music/trends")
+def music_trends_list():
+    """Популярные треки для вкладки «Музыка» в окне клипа (music_trends.py).
+
+    Без входа: это открытый чарт, ответ один на всех и из кэша, пользовательского
+    ввода нет — прокси из маршрута не сделать. Звук здесь не отдаётся.
+
+    `burn` — можно ли на этом сервере вшить выбранный трек в клип
+    (PEAKCLIP_MUSIC_BURN), `full` — доступен ли полный трек вместо превью
+    (PEAKCLIP_MUSIC_FULL). Оба — только для личного просмотра.
+    """
+    try:
+        return {**music_trends.trends(), "burn": settings.music_burn,
+                "full": settings.music_full}
+    except music_trends.TrendsUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@router.get("/api/music/search")
+def music_search(q: str, request: Request):
+    """Поиск трека для вкладки «Музыка». Запрос уходит только в Deezer (адрес
+    зашит в music_trends.py), но это ввод человека — поэтому счётчик частоты."""
+    spend(request, optional_user(request), "music-search", 300)
+    try:
+        return music_trends.search(q)
+    except music_trends.BadQuery as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except music_trends.TrendsUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@router.get("/api/music/peaks/{track_id}")
+def music_peaks(track_id: str, request: Request):
+    """Форма звука превью для дорожки выбора фрагмента — только числа, без звука."""
+    spend(request, optional_user(request), "music-search", 300)
+    try:
+        return music_trends.peaks(track_id)
+    except music_trends.BadQuery as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except music_trends.TrendsUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@router.get("/api/music/full/{track_id}")
+def music_full_track(track_id: str, request: Request):
+    """Полный трек для ленты выбора фрагмента: длина, форма звука и что нашлось.
+
+    Первый запрос трека ищет и качает его — ответ приходит через 5–15 секунд,
+    следующие берутся из кэша. Звук отдаёт соседний маршрут. Только при
+    PEAKCLIP_MUSIC_FULL; без него интерфейс работает на превью.
+    """
+    if not settings.music_full:
+        raise HTTPException(404, "Полный трек на этом сервере выключен")
+    spend(request, optional_user(request), "music-full", 60)
+    try:
+        found = music_full.ensure(track_id)
+    except music_trends.BadQuery as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except (music_trends.TrendsUnavailable, music_full.FullUnavailable) as exc:
+        raise HTTPException(503, str(exc)) from exc
+    return {key: found[key] for key in ("id", "duration", "peaks", "source", "title")}
+
+
+@router.get("/api/music/audio/{track_id}")
+def music_full_audio(track_id: str):
+    """Звук полного трека из кэша — для примерки на клипе. Сам ничего не качает:
+    файл появляется после `/api/music/full/{id}`."""
+    path = music_full.audio_path(track_id) if settings.music_full else None
+    if not path:
+        raise HTTPException(404, "Трек не загружен")
+    return FileResponse(path, media_type="audio/mp4",
+                        headers={"Cache-Control": "private, max-age=3600"})
+
+
+@router.get("/api/music/track/{track_id}")
+def music_track(track_id: str, request: Request):
+    """Свежая ссылка на превью выбранного трека (старая живёт около суток)."""
+    spend(request, optional_user(request), "music-search", 300)
+    try:
+        return music_trends.track(track_id)
+    except music_trends.BadQuery as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except music_trends.TrendsUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+# --- вкладка «Вставка»: залипательное видео под клипом или над ним -----------
+#
+# Каталог и подготовка роликов — src/footage.py, сведение — jobs/rerender.py.
+# Пресеты и вставка по ссылке — чужие ролики, они включаются настройками только
+# на машине, где клипы режут для себя; загрузка своего файла работает везде.
+
+def _footage_refusal(exc):
+    return HTTPException(exc.status, exc.message)
+
+
+@router.get("/api/footage")
+def footage_catalog(user=Depends(current_user)):
+    """Что можно поставить во вставку: свои ролики и, если разрешено, пресеты."""
+    try:
+        owner = footage.owner_of(user)
+    except footage.FootageError as exc:
+        raise _footage_refusal(exc) from exc
+    return {"items": footage.catalog(owner, settings.footage_presets),
+            "presets": settings.footage_presets, "links": settings.footage_links,
+            "upload_mb": settings.footage_upload_mb, "own_limit": footage.OWN_LIMIT}
+
+
+@router.get("/api/footage/{item_id}/thumb")
+def footage_thumb(item_id: str, user=Depends(current_user)):
+    path = footage.thumb_path(item_id, footage.owner_of(user), settings.footage_presets)
+    if not path:
+        raise HTTPException(404, "Обложки нет")
+    return FileResponse(path, media_type="image/jpeg",
+                        headers={"Cache-Control": "private, max-age=3600"})
+
+
+@router.get("/api/footage/{item_id}/preview")
+def footage_preview(item_id: str, user=Depends(current_user)):
+    """Лёгкая копия ролика для предпросмотра в окне клипа. Сама ничего не
+    готовит: файл появляется после `prepare` или загрузки."""
+    path = footage.preview_path(item_id, footage.owner_of(user), settings.footage_presets)
+    if not path:
+        raise HTTPException(404, "Ролик не подготовлен")
+    return FileResponse(path, media_type="video/mp4",
+                        headers={"Cache-Control": "private, max-age=3600"})
+
+
+@router.post("/api/footage/{item_id}/prepare")
+def footage_prepare(item_id: str, request: Request, user=Depends(verified_user)):
+    """Подготовить рабочую копию и копию для предпросмотра. Пресет в 4K
+    готовится до минуты — один раз, дальше ответ приходит с диска."""
+    spend(request, user, "footage-prepare", 120)
+    try:
+        ready = footage.ensure(item_id, footage.owner_of(user), settings.footage_presets)
+    except footage.FootageError as exc:
+        raise _footage_refusal(exc) from exc
+    return {key: ready[key] for key in ("id", "title", "duration", "has_audio")}
+
+
+@router.post("/api/footage/upload")
+async def footage_upload(request: Request, user=Depends(verified_user)):
+    """Загрузить своё видео. Тело запроса и есть файл, название — в заголовке
+    X-Footage-Name: разбор multipart потребовал бы новой зависимости в образе.
+
+    Размер считается по пришедшим байтам, а не по заголовку Content-Length:
+    заголовку верить нельзя, а диск у сервера один на всех.
+    """
+    spend(request, user, "footage-upload", 30)
+    try:
+        owner = footage.owner_of(user)
+    except footage.FootageError as exc:
+        raise _footage_refusal(exc) from exc
+    limit = settings.footage_upload_mb * 1024 * 1024
+    too_big = HTTPException(413, f"Файл больше {settings.footage_upload_mb} МБ")
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > limit:
+        raise too_big
+    path = footage.new_upload_path()
+    size = 0
+    try:
+        with open(path, "wb") as out:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > limit:
+                    raise too_big
+                out.write(chunk)
+        if not size:
+            raise HTTPException(400, "Файл пустой")
+    except BaseException:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        raise
+    name = unquote(request.headers.get("x-footage-name", ""))
+    try:
+        return await run_in_threadpool(footage.add_own, owner, path,
+                                       os.path.splitext(os.path.basename(name))[0])
+    except footage.FootageError as exc:
+        raise _footage_refusal(exc) from exc
+
+
+@router.post("/api/footage/link")
+def footage_link(payload: FootageLinkRequest, request: Request, user=Depends(verified_user)):
+    """Своё видео по ссылке YouTube (PEAKCLIP_FOOTAGE_LINKS). Адрес проходит
+    ту же проверку, что ссылка на запись для нарезки: хост из списка, и дальше
+    идёт разобранный адрес, а не строка из запроса."""
+    if not settings.footage_links:
+        raise HTTPException(404, "Вставка по ссылке на этом сервере выключена")
+    spend(request, user, "footage-link", 20)
+    try:
+        url = sources.normalize(payload.url, "youtube")
+    except sources.SourceError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    try:
+        return footage.add_link(footage.owner_of(user), url)
+    except footage.FootageError as exc:
+        raise _footage_refusal(exc) from exc
+
+
+@router.delete("/api/footage/{item_id}")
+def footage_delete(item_id: str, user=Depends(current_user)):
+    try:
+        footage.remove_own(footage.owner_of(user), item_id)
+    except footage.FootageError as exc:
+        raise _footage_refusal(exc) from exc
+    return {"ok": True}
 
 
 @router.get("/fonts/subtitle.ttf", include_in_schema=False)

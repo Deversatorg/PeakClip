@@ -39,6 +39,9 @@ function createSandbox() {
     },
     markTileBurned: () => {},
     unmarkTileBurned: () => {},
+    // Вкладка «Вставка» после прожига отмечает, что теперь вшито в файл
+    // (legacy.js: settleFootage). Ссылкам клипа это не нужно.
+    settleFootage: () => {},
     disarmRestore: () => {},
     burnTicker: () => () => {},
     pickStyle: () => 'tiktok_classic',

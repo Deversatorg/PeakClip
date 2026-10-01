@@ -89,6 +89,33 @@ class ColorGrade(BaseModel):
     gamma: float = Field(1.0, ge=0.5, le=2.0)
 
 
+class MusicPick(BaseModel):
+    """Трек из вкладки «Музыка» и как его свести (jobs/rerender.py)."""
+    # Номер трека Deezer: только цифры — адрес превью сервер берёт сам.
+    track_id: str = Field(pattern=r"^\d{1,20}$")
+    # От какого звука считана секунда start: превью Deezer или полный трек
+    # (src/music_full.py, только при PEAKCLIP_MUSIC_FULL).
+    source: Literal["preview", "full"] = "preview"
+    start: float = Field(0.0, ge=0, le=600)          # с какой секунды этого звука
+    # Сколько секунд трека звучит; пусто — до конца клипа или превью.
+    length: float | None = Field(None, ge=0.5, le=600)
+    offset: float = Field(0.0, ge=0, le=3600)        # с какой секунды клипа вступает
+    volume: float = Field(0.6, ge=0, le=1.5)         # громкость музыки
+    clip_volume: float = Field(1.0, ge=0, le=1.5)    # громкость звука клипа
+
+
+class FootagePick(BaseModel):
+    """Ролик из вкладки «Вставка» и раскладка кадра (src/footage.py, jobs/rerender.py)."""
+    model_config = {"extra": "forbid"}
+    # p_<имя файла> — пресет, u_<…> — свой ролик. Путь сервер находит по каталогу сам.
+    id: str = Field(pattern=r"^(p|u)_[a-z0-9_]{1,80}$")
+    position: Literal["bottom", "top"] = "bottom"    # вставка под клипом или над ним
+    share: float = Field(0.45, ge=0.3, le=0.6)       # доля высоты кадра под вставку
+    focus: float = Field(0.5, ge=0, le=1)            # какая полоса клипа остаётся: 0 — верх, 1 — низ
+    start: float = Field(0.0, ge=0, le=600)          # с какой секунды ролика начать
+    volume: float = Field(0.0, ge=0, le=1)           # громкость звука вставки; 0 — без звука
+
+
 class RerenderTitleRequest(BaseModel):
     clip_url: str
     vertical_url: str | None = None
@@ -99,6 +126,14 @@ class RerenderTitleRequest(BaseModel):
     # работать ровно как раньше.
     title_style: TitleStyle | None = None
     color_grade: ColorGrade | None = None
+    # Пусто — звук клипа как есть. Трек вшивается только при PEAKCLIP_MUSIC_BURN.
+    music: MusicPick | None = None
+    # Пусто — кадр как есть. Вставка ложится только на вертикальную версию.
+    footage: FootagePick | None = None
+
+
+class FootageLinkRequest(BaseModel):
+    url: str = Field(max_length=500)
 
 
 class RerenderTitleBatchRequest(BaseModel):
