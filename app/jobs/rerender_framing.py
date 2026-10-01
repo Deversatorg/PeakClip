@@ -273,6 +273,9 @@ def render_framing(item, user):
                 clean_master, 0.0, geom.duration, crop, geom,
                 focus_time=geom.duration / 2.0 if geom.duration else None
             )
+            if not analysis.ok:
+                raise RerenderError(500, "Не удалось прочитать кадры видео для анализа",
+                                    error_type="error")
             if mode in ("asd", "speakers"):
                 analysis.ensure_speaker(include_asd=(mode == "asd"), speech_intervals=speech_intervals)
             why = vertical.refusal(mode, analysis, crop)
@@ -281,7 +284,8 @@ def render_framing(item, user):
         except RerenderError:
             raise
         except Exception as e:
-            raise RerenderError(400, f"Ошибка анализа сцены для режима '{mode}': {e}", error_type="refusal") from e
+            raise RerenderError(500, "Не удалось выполнить анализ видео для перерендера",
+                                error_type="error") from e
 
     # Подготовка субтитров и цветокоррекции
     ass_path = os.path.join(folder, f"{clean_base}.ass")

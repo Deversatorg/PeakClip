@@ -543,6 +543,23 @@ def test_queue_refusal_and_recovery():
                 assert exc.error_type == "error", f"Expected error_type 'error', got {exc.error_type}"
         finally:
             v.render_vertical_from_source = orig_rvfs
+        # Detection crashes and unreadable frames are technical errors, not
+        # evidence that this clip has no webcam.
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        for failure in (RuntimeError("detector failed"), SimpleNamespace(ok=False)):
+            kwargs = ({"side_effect": failure} if isinstance(failure, Exception)
+                      else {"return_value": failure})
+            with patch.object(v, "basic_scene_analysis", **kwargs):
+                try:
+                    rerender_framing.render_framing({
+                        "clip_url": "/files/_test_tech_failure/clip_tech_vertical.mp4",
+                        "mode": "layout"
+                    }, user=None)
+                    assert False, "Expected technical analysis error"
+                except rerender.RerenderError as exc:
+                    assert exc.status == 500
+                    assert exc.error_type == "error"
     finally:
         shutil.rmtree(test_dir, ignore_errors=True)
 

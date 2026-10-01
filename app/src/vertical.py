@@ -162,9 +162,9 @@ DualGeometry = namedtuple(
 def layout_geometry(crop, webcam_info, geom, face_centre=None, content_roi=None):
     """Геометрия зон раскладки «вебка сверху, экран снизу».
 
-    Верхняя зона повторяет пропорции панели вебки, но ограничена 29-45% высоты кадра
-    (560-864 px при 1080p). Если сработало ограничение, панель подрезается до
-    пропорции зоны с центрированием по лицу.
+    Экран делится пополам. Вебка заполняет верхнюю половину без полей и
+    геометрического искажения: обрезается только та часть панели, которая не
+    помещается в пропорции зоны. Кроп сдвигается к лицу стримера.
 
     Нижняя зона занимает остаток высоты и содержит экран целиком. Это важное
     отличие от старой раскладки: раньше низ подрезался до пропорций зоны и в
@@ -181,14 +181,7 @@ def layout_geometry(crop, webcam_info, geom, face_centre=None, content_roi=None)
     if pw <= 0 or ph <= 0 or target_h <= 0 or target_w <= 0:
         return None
 
-    # Идеальная высота верхней зоны по формату вебки
-    h_ideal = target_w * ph / float(pw)
-
-    # Ограничения: 29% - 45% от target_h (560 - 864 px при 1080p)
-    min_top = _even(target_h * (560.0 / 1920.0))
-    max_top = _even(target_h * 0.45)
-    top_h = _even(min(max_top, max(min_top, h_ideal)))
-
+    top_h = _even(target_h / 2.0)
     bottom_h = target_h - top_h
     if bottom_h <= 0:
         return None
@@ -202,30 +195,22 @@ def layout_geometry(crop, webcam_info, geom, face_centre=None, content_roi=None)
     rx, ry, game_w, game_h = content_roi
     game_w, game_h = _even(game_w), _even(game_h)
 
-    # Подрезка панели в исходнике, если пропорция зоны отличается от пропорции вебки
-    target_top_ratio = target_w / float(top_h)
+    zone_ratio = target_w / float(top_h)
     pane_ratio = pw / float(ph)
-
     crop_px, crop_py, crop_pw, crop_ph = px, py, pw, ph
-    if abs(pane_ratio - target_top_ratio) > 1e-4:
-        if face_centre is None:
-            face_centre = (px + pw / 2.0, py + ph / 2.0)
-        fc_x, fc_y = face_centre
-
-        if pane_ratio > target_top_ratio:
-            # Панель шире зоны -> подрезаем по ширине с центрированием по fc_x
-            crop_pw = _even(ph * target_top_ratio)
-            crop_pw = min(pw, crop_pw)
-            crop_px = int(round(fc_x - crop_pw / 2.0))
-            crop_px = max(px, min(px + pw - crop_pw, crop_px))
-            crop_px = _even(crop_px)
-        else:
-            # Панель выше зоны -> подрезаем по высоте с центрированием по fc_y
-            crop_ph = _even(pw / target_top_ratio)
-            crop_ph = min(ph, crop_ph)
-            crop_py = int(round(fc_y - crop_ph / 2.0))
-            crop_py = max(py, min(py + ph - crop_ph, crop_py))
-            crop_py = _even(crop_py)
+    if face_centre is None:
+        face_centre = (px + pw / 2.0, py + ph / 2.0)
+    fc_x, fc_y = face_centre
+    if pane_ratio < zone_ratio:
+        # Узкая вебка: сохранить всю ширину, убрать минимум фона по вертикали.
+        crop_ph = min(ph, max(2, _even(pw / zone_ratio)))
+        crop_py = int(round(fc_y - crop_ph * 0.45))
+        crop_py = _even(max(py, min(py + ph - crop_ph, crop_py)))
+    elif pane_ratio > zone_ratio:
+        # Широкая вебка: сохранить всю высоту и центрировать срез по лицу.
+        crop_pw = min(pw, max(2, _even(ph * zone_ratio)))
+        crop_px = int(round(fc_x - crop_pw / 2.0))
+        crop_px = _even(max(px, min(px + pw - crop_pw, crop_px)))
 
     return LayoutGeometry(
         top_h=top_h,
@@ -575,7 +560,8 @@ def build_layout_filter(layout_geom, x=0, out_label="v"):
     gx, gy, gw, gh = layout_geom.game_roi
     return (
         f"[0:v]split=2[pane][game];"
-        f"[pane]crop={pw}:{ph}:{px}:{py},scale={layout_geom.target_w}:{layout_geom.top_h}:flags=lanczos[top];"
+        f"[pane]crop={pw}:{ph}:{px}:{py},"
+        f"scale={layout_geom.target_w}:{layout_geom.top_h}:flags=lanczos[top];"
         f"[game]crop={gw}:{gh}:{gx}:{gy},split=2[gamebg][gamefg];"
         f"[gamebg]{blur_fill(layout_geom.target_w, layout_geom.bottom_h, cover=True)}[gamefill];"
         f"[gamefg]scale={layout_geom.target_w}:{layout_geom.bottom_h}:force_original_aspect_ratio=decrease:flags=lanczos[gamefit];"
@@ -1442,9 +1428,9 @@ def refusal(candidate, analysis, crop):
 
     if candidate == "layout":
         if getattr(analysis, "webcam_refusal", None):
-            return analysis.webcam_refusal
+            return "layout: " + webcam.PANE_NOT_CONFIRMED
         if not getattr(analysis, "webcam", None):
-            return "layout: вебка не найдена"
+            return "layout: " + webcam.PANE_NOT_CONFIRMED
         if not getattr(analysis, "layout_geom", None):
             return "layout: не удалось рассчитать геометрию зон"
         return None

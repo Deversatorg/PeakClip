@@ -93,17 +93,17 @@ check_true("обе высоты чётные", lg.top_h % 2 == 0 and lg.bottom_h
 check("W_game чётный", lg.game_w % 2, 0)
 check("W_game не шире источника", lg.game_w <= 1920, True)
 
-print("layout geometry: ограничения 560-864 срабатывают")
-# Слишком широкая панель (21:9) упирается в нижний порог 560
+print("layout geometry: обе зоны занимают половину кадра")
 wb_wide = webcam.Webcam(box=(0, 0, 840, 360), corner="top-left", confidence=0.9)
 lg_wide = v.layout_geometry(crop_1080, wb_wide, geom_1080)
-check("слишком широкая панель зажимается на 560", lg_wide.top_h, 560)
+check("широкая панель заполняет верхнюю половину", lg_wide.top_h, 960)
+check("широкая панель сохраняет всю высоту", lg_wide.pane_crop[3], wb_wide.box[3])
 check("сумма высот при минимуме ровно 1920", lg_wide.top_h + lg_wide.bottom_h, 1920)
 
-# Слишком высокая панель (1:1) упирается в верхний порог 864
 wb_tall = webcam.Webcam(box=(0, 0, 400, 400), corner="top-left", confidence=0.9)
 lg_tall = v.layout_geometry(crop_1080, wb_tall, geom_1080)
-check("слишком высокая панель зажимается на 864", lg_tall.top_h, 864)
+check("квадратная панель заполняет верхнюю половину", lg_tall.top_h, 960)
+check("квадратная панель сохраняет всю ширину", lg_tall.pane_crop[2], wb_tall.box[2])
 check("сумма высот при максимуме ровно 1920", lg_tall.top_h + lg_tall.bottom_h, 1920)
 
 print("layout geometry: разрешения 720p и 480p")
@@ -556,8 +556,10 @@ check_true("layout присутствует в REQUEST_MODES", "layout" in v.REQ
 lg_test = v.layout_geometry(crop_1080, wb_ref, geom_1080)
 g_layout = v.build_layout_filter(lg_test, x=100, out_label="v")
 check_true("граф layout содержит split=2", "[0:v]split=2[pane][game]" in g_layout)
-check_true("граф layout кропает и скейлит панель вебки",
-           f"scale={lg_test.target_w}:{lg_test.top_h}:flags=lanczos[top]" in g_layout)
+check_true("граф layout вписывает вебку без растяжения",
+           f"crop={lg_test.pane_crop[2]}:{lg_test.pane_crop[3]}:{lg_test.pane_crop[0]}:{lg_test.pane_crop[1]}" in g_layout and
+           f"scale={lg_test.target_w}:{lg_test.top_h}:flags=lanczos[top]" in g_layout and
+           "pad=" not in g_layout)
 check_true("граф layout кропает и скейлит экран геймплея",
            f"scale={lg_test.target_w}:{lg_test.bottom_h}:force_original_aspect_ratio=decrease" in g_layout)
 check_true("нижний экран вписывается поверх размытого заполнения, а не режется",
@@ -588,12 +590,14 @@ check("когда вебка найдена и геометрия есть — �
 check("confidence для layout равен уверенности детекции", v._confidence_for("layout", mock_ok), 0.99)
 
 mock_declined = _LayoutAnalysis(None, refusal_str="layout: лиц в кадре нет — вебку не по чему искать")
-check("отказ возвращает причину", v.refusal("layout", mock_declined, crop_1080),
+check("отказ не выдаёт эвристику за факт", v.refusal("layout", mock_declined, crop_1080),
+      "layout: " + webcam.PANE_NOT_CONFIRMED)
+check("техническая причина сохранена в анализе", mock_declined.webcam_refusal,
       "layout: лиц в кадре нет — вебку не по чему искать")
 
 mock_no_wb = _LayoutAnalysis(None, None, None)
-check("без вебки отказ 'вебка не найдена'", v.refusal("layout", mock_no_wb, crop_1080),
-      "layout: вебка не найдена")
+check("без вебки сообщаем о неуверенной детекции", v.refusal("layout", mock_no_wb, crop_1080),
+      "layout: " + webcam.PANE_NOT_CONFIRMED)
 
 print()
 print("умный роутер: один шаблон и дешёвые гейты")

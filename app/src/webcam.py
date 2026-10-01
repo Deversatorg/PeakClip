@@ -1,16 +1,19 @@
-"""Детекция веб-камеры стримера в углу кадра.
+"""Детекция веб-камеры стримера у края кадра.
 
-Модуль отвечает на вопрос: есть ли на стриме наложенная в углу вебка, где она
+Модуль отвечает на вопрос: есть ли на стриме наложенная вебка, где она
 находится и какова уверенность в детекции.
 
 Работает на тех же серых кадрах и рамках лиц, которые уже посчитал _Framing.
 Своего прохода по видео модуль не делает: чистый numpy за доли секунды.
 """
 from collections import namedtuple
+import logging
 import numpy as np
 import framing
 
 Webcam = namedtuple("Webcam", "box corner confidence")
+PANE_NOT_CONFIRMED = "Не удалось надёжно определить границы вебки на этом клипе"
+_LOG = logging.getLogger(__name__)
 
 # --- Пороги детекции вебки ---------------------------------------------------
 
@@ -83,13 +86,15 @@ def _even(value):
     return int(round(value / 2.0)) * 2
 
 
-def verify_webcam_composite(frames, faces, box_sample, corner, geom, tracks=None) -> tuple[bool, str | None]:
+def verify_webcam_composite(frames, faces, box_sample, corner, geom, tracks=None,
+                            bordered=False, outside_faces_are_content=False) -> tuple[bool, str | None]:
     """Проверка гипотезы составного экрана («вебка стримера + отдельный экран/геймплей»).
 
     Отделяет прямоугольную панель от элементов интерьера, мебели, студийных стен
     и непрерывного фона. Проверяет:
-    1. Отсутствие других устойчивых участников вне кандидатской панели
-       (на стриме с игрой вне вебки не сидят реальные люди на диване).
+    1. Отсутствие других устойчивых участников вне кандидатской панели,
+       кроме случая, когда две постоянные границы доказывают отдельную
+       видеопанель (в просматриваемом ролике тоже могут быть лица).
     2. Запас под подбородком (граница панели не должна резать шею/торс,
        когда тело продолжается вниз в «экран»).
     3. Различие в движении (одинаковый низкий комнатный шум внутри и снаружи
@@ -123,7 +128,7 @@ def verify_webcam_composite(frames, faces, box_sample, corner, geom, tracks=None
         if is_outside or crosses:
             outside_faces += 1
 
-    if outside_faces > 0:
+    if outside_faces > 0 and not outside_faces_are_content:
         return False, f"layout: вне панели найдены другие участники ({outside_faces}); групповая съёмка в комнате, а не вебка"
 
     # 2. Проверка границы торса/шеи
@@ -151,9 +156,10 @@ def verify_webcam_composite(frames, faces, box_sample, corner, geom, tracks=None
     motion_out = float(np.mean(diffs[:, mask]))
 
     if motion_out > 0.1:
-        if motion_out >= 3.5 and (motion_in / motion_out) > WEBCAM_MAX_MOTION_RATIO:
+        if not bordered and motion_out >= 3.5 and (motion_in / motion_out) > WEBCAM_MAX_MOTION_RATIO:
             return False, f"layout: отношение движения внутри/снаружи {motion_in / motion_out:.2f} превышает порог {WEBCAM_MAX_MOTION_RATIO:.2f}"
-        if motion_in < 3.0 and motion_out < 3.0 and 0.75 <= (motion_in / motion_out) <= 1.40:
+        if (not outside_faces_are_content and motion_in < 3.0 and motion_out < 3.0
+                and 0.75 <= (motion_in / motion_out) <= 1.40):
             return False, f"layout: одинаковый фоновый шум внутри и снаружи ({motion_in:.2f} vs {motion_out:.2f}); комнатная съёмка"
 
     return True, None
@@ -300,6 +306,177 @@ def _find_edge_overlay_pane(frames, faces, geom) -> tuple[Webcam | None, str | N
         corner=f"{edge}-center", confidence=round(confidence, 2)), None
 
 
+def _find_side_pane(frames, faces, geom):
+    """Find three persistent panel seams; face motion only seeds the search.
+
+    Unlike borderless inference, this path requires spatially concentrated
+    boundaries in most sampled frames. Paused gameplay is allowed. All face
+    tracks propose candidates before composite validation selects a winner.
+    """
+    n, h, w = frames.shape
+    tracks = framing.track_faces(faces, min_share=WEBCAM_MIN_FACE_SHARE)
+    if not tracks:
+        return None, None
+    # Bound memory and validation cost independently of clip duration.
+    sampled = frames[np.linspace(0, n - 1, min(n, 24), dtype=int)].astype(np.float32)
+    gx = np.abs(np.diff(sampled, axis=2))
+    gy = np.abs(np.diff(sampled, axis=1))
+    candidates = {}
+    strongest_persistence = 0.0
+
+    def peaks(values, lo, hi, count=8):
+        indices = range(max(1, int(lo)), min(len(values) - 1, int(hi)))
+        return sorted(indices, key=lambda i: values[i], reverse=True)[:count]
+
+    def seam(values, boundary):
+        # Compare a seam to nearby parallel lines, not global scene contrast.
+        band = values[:, max(0, boundary - 4):boundary + 5]
+        centre = values[:, boundary]
+        baseline = np.median(band, axis=1)
+        good = (centre >= WEBCAM_MIN_EDGE_GRADIENT) & (centre >= baseline * 1.35)
+        return float(good.mean()), float(np.median(centre / np.maximum(baseline, 1)))
+
+    for track in tracks:
+        boxes = np.asarray([b[:4] for b in track.boxes if b is not None])
+        x0, y0 = np.percentile(boxes[:, :2], 10, axis=0)
+        x1, y1 = np.percentile(boxes[:, :2] + boxes[:, 2:4], 90, axis=0)
+        if np.median(boxes[:, 2]) > w * WEBCAM_MAX_FACE_WIDTH:
+            continue
+        for right in (False, True):
+            # Side panes need not touch the top or bottom of the source.
+            if (x0 < w * .5 if right else x1 > w * .5):
+                continue
+            scope = slice(int(y0), max(int(y0) + 1, int(y1)))
+            cols = gx[:, scope].mean(axis=(0, 1))
+            edges = peaks(cols, w * .5 if right else x1,
+                          x0 if right else w * .5)
+            for edge in edges:
+                bx, ex = (edge + 1, w) if right else (0, edge + 1)
+                bw = ex - bx
+                if not (w * WEBCAM_MIN_WIDTH_SHARE <= bw <= w * .35):
+                    continue
+                rows = gy[:, :, bx:ex].mean(axis=(0, 2))
+                tops = peaks(rows, max(1, y1 - h * .8), y0)
+                bottoms = peaks(rows, y1, min(h - 1, y0 + h * .8))
+                for top in tops:
+                    for bottom in bottoms:
+                        by, bh = top + 1, bottom - top
+                        if not (h * .1 <= bh <= h * .8 and .65 <= bw / bh <= 2.5):
+                            continue
+                        horizontal = gy[:, :, bx:ex].mean(axis=2)
+                        vertical = gx[:, by:by + bh].mean(axis=1)
+                        seams = [seam(horizontal, top), seam(horizontal, bottom), seam(vertical, edge)]
+                        persistence = min(s[0] for s in seams)
+                        strongest_persistence = max(strongest_persistence, persistence)
+                        if persistence < .65:
+                            continue
+                        score = min(s[1] for s in seams)
+                        key = (bx, by, bw, bh, right)
+                        candidates[key] = (score, persistence)
+
+    _LOG.info("Side webcam search tracks=%d candidates=%d max_seam_persistence=%.3f",
+              len(tracks), len(candidates), strongest_persistence)
+    why = None
+    for (bx, by, bw, bh, right), (score, persistence) in sorted(
+            candidates.items(),
+            key=lambda item: (item[0][2] * item[0][3], item[1][1], item[1][0]),
+            reverse=True)[:24]:
+        corner = 'right-center' if right else 'left-center'
+        inside_widths, outside_widths = [], []
+        for track in tracks:
+            boxes = [b for b in track.boxes if b is not None]
+            if not boxes:
+                continue
+            cx = float(np.median([b[0] + b[2] / 2 for b in boxes]))
+            cy = float(np.median([b[1] + b[3] / 2 for b in boxes]))
+            widths = inside_widths if bx <= cx <= bx + bw and by <= cy <= by + bh else outside_widths
+            widths.append(float(np.median([b[2] for b in boxes])))
+        outside_is_screen = bool(
+            inside_widths and outside_widths and
+            max(outside_widths) >= 1.5 * max(inside_widths))
+        ok, reason = verify_webcam_composite(
+            frames, faces, (bx, by, bw, bh), corner, geom, tracks=tracks,
+            bordered=True, outside_faces_are_content=outside_is_screen)
+        _LOG.info("Side webcam box=%s seam_persistence=%.3f seam_contrast=%.3f accepted=%s reason=%s",
+                  (bx, by, bw, bh), persistence, score, ok, reason)
+        if not ok:
+            why = reason
+            continue
+        sx, sy = geom.src_w / w, geom.src_h / h
+        return Webcam((_even(bx * sx), _even(by * sy), _even(bw * sx), _even(bh * sy)),
+                      corner, round(persistence, 2)), None
+    return None, why
+
+
+def _find_bottom_corner_overlay(frames, faces, geom):
+    """Find a tall camera strip using its two persistent inner borders.
+
+    A streamer may move vertically inside a fixed camera panel while a watched
+    video contains another face. The two seams establish that these are
+    separate image regions, so neither head jitter nor the outside face is a
+    reason to treat them as two people in the same room.
+    """
+    frames = np.asarray(frames)
+    n, h, w = frames.shape
+    tracks = framing.track_faces(faces, min_share=0.60)
+    if not tracks or h < 40 or w < 80:
+        return None
+
+    sampled = frames[np.linspace(0, n - 1, min(n, 24), dtype=int)].astype(np.float32)
+    gx = np.abs(np.diff(sampled, axis=2))
+    gy = np.abs(np.diff(sampled, axis=1))
+    vertical = np.median(gx[:, int(h * .25):].mean(axis=1), axis=0)
+    horizontal = np.median(gy[:, :, int(w * .60):].mean(axis=2), axis=0)
+    xs = sorted(range(int(w * .60), int(w * .90)),
+                key=lambda x: vertical[x], reverse=True)[:10]
+    ys = sorted(range(max(1, int(h * .03)), int(h * .48)),
+                key=lambda y: horizontal[y], reverse=True)[:10]
+
+    for track in tracks:
+        boxes = np.asarray([box[:4] for box in track.boxes if box is not None])
+        if len(boxes) < n * .60 or np.median(boxes[:, 2]) > w * WEBCAM_MAX_FACE_WIDTH:
+            continue
+        centres = boxes[:, :2] + boxes[:, 2:] / 2.0
+        cx, cy = np.median(centres, axis=0)
+        if cx < w * .73 or np.std(centres[:, 0]) > w * .02:
+            continue
+
+        for x in xs:
+            bx = x + 1
+            bw = w - bx
+            if not (w * .10 <= bw <= w * .35 and bx < cx < w):
+                continue
+            for y in ys:
+                by = y + 1
+                bh = h - by
+                if not (h * .50 <= bh <= h * .90 and .35 <= bw / bh <= .90
+                        and by < cy < h):
+                    continue
+                v = gx[:, by:, x].mean(axis=1)
+                v_near = gx[:, by:, max(0, x - 5):x + 6].mean(axis=1)
+                v_base = np.median(v_near, axis=1)
+                h_line = gy[:, y, bx:].mean(axis=1)
+                h_near = gy[:, max(0, y - 5):y + 6, bx:].mean(axis=2)
+                h_base = np.median(h_near, axis=1)
+                v_share = float(((v >= 8) & (v >= v_base * 2.5)).mean())
+                h_share = float(((h_line >= 8) & (h_line >= h_base * 2.5)).mean())
+                if min(v_share, h_share) < .80:
+                    continue
+
+                ok, why = verify_webcam_composite(
+                    frames, faces, (bx, by, bw, bh), "bottom-right", geom,
+                    tracks=tracks, bordered=True, outside_faces_are_content=True)
+                if not ok:
+                    _LOG.info("Bottom corner webcam rejected: %s", why)
+                    continue
+                sx, sy = geom.src_w / w, geom.src_h / h
+                return Webcam(
+                    (_even(bx * sx), _even(by * sy),
+                     _even(bw * sx), _even(bh * sy)),
+                    "bottom-right", round(min(v_share, h_share), 2))
+    return None
+
+
 def find_pane(frames_gray, faces, geom) -> Webcam | None:
     """Найти панель веб-камеры по набору кадров и детекциям лиц.
 
@@ -312,6 +489,28 @@ def find_pane(frames_gray, faces, geom) -> Webcam | None:
 
 
 def find_pane_detailed(frames_gray, faces, geom) -> tuple[Webcam | None, str | None]:
+    """Keep diagnostic reasons internal; try remaining face tracks on failure."""
+    found, why = _find_pane_candidate(frames_gray, faces, geom)
+    if found is not None:
+        return found, None
+    frames = np.asarray(frames_gray)
+    if frames.ndim != 3 or len(frames) < 2 or not frames.shape[1] or not frames.shape[2]:
+        return None, why
+    tracks = framing.track_faces(faces, min_share=WEBCAM_MIN_FACE_SHARE) if faces else []
+    ordered = sorted(tracks, key=lambda tr: sum(b is not None for b in tr.boxes), reverse=True)
+    reasons = [why] if why else []
+    for track in ordered[1:]:
+        found, reason = _find_pane_candidate(frames, faces, geom, track)
+        if found is not None:
+            return found, None
+        if reason and reason not in reasons:
+            reasons.append(reason)
+    _LOG.info("Webcam candidates rejected: %s", "; ".join(reasons))
+    # Consumers retain the technical diagnostics; refusal() supplies UI copy.
+    return None, "; ".join(reasons) or PANE_NOT_CONFIRMED
+
+
+def _find_pane_candidate(frames_gray, faces, geom, selected_track=None) -> tuple[Webcam | None, str | None]:
     """То же, что find_pane, но со строкой причины отказа вторым элементом кортежа."""
     frames = np.asarray(frames_gray)
     if frames.ndim != 3 or len(frames) < 2:
@@ -326,10 +525,21 @@ def find_pane_detailed(frames_gray, faces, geom) -> tuple[Webcam | None, str | N
     scale_x = geom.src_w / float(sample_w)
     scale_y = geom.src_h / float(sample_h)
 
-    edge_overlay, edge_why = _find_edge_overlay_pane(frames, faces, geom)
+    side_panel, side_why = (_find_side_pane(frames, faces, geom)
+                            if selected_track is None else (None, None))
+    if side_panel is not None:
+        return side_panel, None
+
+    bottom_overlay = (_find_bottom_corner_overlay(frames, faces, geom)
+                      if selected_track is None else None)
+    if bottom_overlay is not None:
+        return bottom_overlay, None
+
+    edge_overlay, edge_why = (_find_edge_overlay_pane(frames, faces, geom)
+                              if selected_track is None else (None, None))
     if edge_overlay is not None:
         return edge_overlay, None
-    candidate_refusal = edge_why
+    candidate_refusal = edge_why or side_why
 
     # --- 1. Лицо ведёт себя как вебка ---
     tracks = framing.track_faces(faces, min_share=WEBCAM_MIN_FACE_SHARE)
@@ -337,7 +547,8 @@ def find_pane_detailed(frames_gray, faces, geom) -> tuple[Webcam | None, str | N
         return None, candidate_refusal or "layout: лиц в кадре нет — вебку не по чему искать"
 
     # Самый устойчивый трек (наибольшее количество кадров с лицом)
-    track = max(tracks, key=lambda tr: sum(1 for b in tr.boxes if b is not None))
+    track = selected_track if selected_track is not None else max(
+        tracks, key=lambda tr: sum(1 for b in tr.boxes if b is not None))
     seen = [b for b in track.boxes if b is not None]
     face_share = len(seen) / float(len(frames))
     if face_share < WEBCAM_MIN_FACE_SHARE:
