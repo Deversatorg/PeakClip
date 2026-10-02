@@ -13,6 +13,7 @@
 """
 import os
 import sys
+from unittest.mock import MagicMock, patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.dirname(HERE)
@@ -205,11 +206,17 @@ if os.environ.get("PEAKCLIP_DATABASE_URL"):
         admin = User(email=f"sec-{uuid_mod.uuid4().hex[:8]}@example.com",
                      password_hash=passwords.hash_password("check-this-pass"),
                      display_name="sec", role="admin")
+        invited = User(email=f"invited-{uuid_mod.uuid4().hex[:8]}@example.com",
+                       password_hash=passwords.hash_password("check-this-pass"),
+                       display_name="invited", role="user")
         db.add(admin)
+        db.add(invited)
         db.flush()
         token = sessions.create(db, admin, "test", None)
+        invited_token = sessions.create(db, invited, "test", None)
         db.commit()
         admin_id = admin.id
+        invited_id = invited.id
 
     client.cookies.set(sessions.COOKIE_NAME, token)
     seen = client.get("/api/health").json()
@@ -219,9 +226,31 @@ if os.environ.get("PEAKCLIP_DATABASE_URL"):
     check("modes" in full or "reason" in full,
           "администратору не видно состояние ранкера")
 
+    # Старые версии хранятся в общей SQLite без владельца. Ни приглашённый,
+    # ни администратор не должны читать/менять их через продуктовые маршруты.
+    legacy = MagicMock()
+    legacy.review_session.return_value = None
+    legacy.run_candidates.return_value = [{"candidate_id": "c1"}]
+    legacy.clip_versions.return_value = [{"version_id": "v1", "private": "recipe"}]
+    legacy.clip_rating_history.return_value = [{"relevance": 3}]
+    versions = "/api/runs/r1/candidates/c1/versions"
+    ratings = f"{versions}/v1/ratings"
+    with patch("api.state._store", legacy), TestClient(webapp.app) as peer:
+        peer.cookies.set(sessions.COOKIE_NAME, invited_token)
+        for actor, browser in (("администратор", client), ("приглашённый", peer)):
+            for method, path, kwargs in (("get", versions, {}),
+                                         ("get", ratings, {}),
+                                         ("post", ratings, {"json": {"relevance": 2}})):
+                response = getattr(browser, method)(path, **kwargs)
+                check(response.status_code == 404,
+                      f"{actor} получил доступ к общей SQLite: {method} {path} -> {response.status_code}")
+    check(not legacy.rate_clip_version.called,
+          "оценка общей версии была записана из сервисного маршрута")
+
     with session_factory()() as db:
-        db.execute(sql("DELETE FROM sessions WHERE user_id = :id"), {"id": admin_id})
-        db.execute(sql("DELETE FROM users WHERE id = :id"), {"id": admin_id})
+        for user_id in (admin_id, invited_id):
+            db.execute(sql("DELETE FROM sessions WHERE user_id = :id"), {"id": user_id})
+            db.execute(sql("DELETE FROM users WHERE id = :id"), {"id": user_id})
         db.commit()
 else:
     print("  (проверки видимости пропущены: PEAKCLIP_DATABASE_URL не задан)")

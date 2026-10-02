@@ -42,6 +42,10 @@ router = APIRouter()
 def _check_version_access(run_id, candidate_id):
     # Existing app is local/single-user. Do not expose blind-review recipes via
     # the new API; workspace/session authorization is a separate pilot stage.
+    # This SQLite store has no user_id, so a login alone cannot authorize a
+    # lookup. Keep the local tool, but hide these routes in multi-user service.
+    if accounts_enabled():
+        raise HTTPException(404, "Кандидат не найден")
     session = store_db().review_session(run_id)
     if session:
         raise HTTPException(409, "Версии слепого сравнения доступны только через его review-процесс")
