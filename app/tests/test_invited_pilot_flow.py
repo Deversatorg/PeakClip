@@ -7,7 +7,7 @@ import os
 import subprocess
 import sys
 import uuid
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from io import StringIO
 from urllib.parse import parse_qs, urlsplit
 
@@ -37,6 +37,7 @@ os.environ.update({
     "PEAKCLIP_LAB": "false",
     "PEAKCLIP_STORAGE_BUCKET": "",
     "PEAKCLIP_JOB_STARTS_PER_MINUTE": "20",
+    "PEAKCLIP_QUEUE_MAX_WAITING": "4",
 })
 
 
@@ -53,7 +54,8 @@ def run():
     from cli import invite_create
     from db import session_factory
     from jobs import queue
-    from models import Plan
+    from models import Job, Plan
+    from auth.sessions import now
 
     sent = []
     mail._send_log = lambda to, subject, body: sent.append((to, body))
@@ -132,6 +134,36 @@ def run():
         assert first.post(f"/api/jobs/{job_id}/cancel").status_code == 200
         assert first.post("/api/auth/logout").status_code == 204
         assert first.get(f"/api/jobs/{job_id}").status_code == 401
+
+        # Пять приглашённых: один GPU-прогон уже идёт, четыре ждут. Следующее
+        # приглашение может создать аккаунт, но не переполнить очередь.
+        assert first.post("/api/auth/login", json={
+            "email": "first@example.com", "password": "good pilot password",
+        }).status_code == 200
+        running = first.post("/api/jobs", json=payload)
+        assert running.status_code == 202, running.text
+        with session_factory()() as db:
+            row = db.get(Job, uuid.UUID(running.json()["job_id"]))
+            row.status = "running"
+            row.heartbeat_at = now()
+            db.commit()
+
+        waiting = second.post("/api/jobs", json=payload)
+        assert waiting.status_code == 202, waiting.text
+        with ExitStack() as stack:
+            for number in range(3, 7):
+                client = stack.enter_context(TestClient(webapp.app))
+                email = f"pilot{number}@example.com"
+                verify = signup(client, email, invitation(email))
+                assert client.post("/api/auth/email/verify", json={
+                    "token": verify,
+                }).status_code == 204
+                attempt = client.post("/api/jobs", json=payload)
+                if number <= 5:
+                    assert attempt.status_code == 202, attempt.text
+                else:
+                    assert attempt.status_code == 503, attempt.text
+                    assert attempt.headers.get("Retry-After")
 
 
 try:
