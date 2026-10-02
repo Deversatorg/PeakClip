@@ -1,0 +1,161 @@
+/* Страница подтверждения адреса (VerifyEmailPage.jsx).
+
+   Своих цветов и шрифтов нет — токены index.css. Раскладка та же, что у
+   экрана истории для гостя: текст слева, картинка справа, на узком экране —
+   одна колонка. Экраны аккаунта выглядят одной семьёй, а не набором вставок.
+
+   Цвет состояния (--tone) задаётся атрибутом data-tone и красит квадрат над
+   заголовком и выделенное слово в нём. */
+
+.vmail {
+  --tone: var(--accent);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+  gap: var(--s7);
+  align-items: center;
+  /* Экран заполняет окно под шапкой (68px) вместе с подвалом (около 200px):
+     раньше подвал висел посреди экрана под тремя строчками текста. */
+  min-height: max(560px, calc(100dvh - 268px));
+  padding-block: var(--s7) var(--s6);
+}
+.vmail[data-tone="data"] { --tone: var(--data) }
+.vmail[data-tone="signal"] { --tone: var(--signal) }
+
+.vmail__copy {
+  display: grid;
+  gap: var(--s4);
+  justify-items: start;
+  max-width: 560px;
+}
+
+/* Мазок под подписью — цвета состояния. Цвет перетекает при смене
+   состояния: переход на background-color у мазка задан в index.css. */
+.vmail__eyebrow { --mark: var(--tone) }
+/* Длинный адрес почты не должен распирать колонку на телефоне. */
+.vmail__who { overflow-wrap: anywhere }
+
+.vmail__title {
+  margin: var(--s1) 0 0;
+  font-size: clamp(2.1rem, 4.3vw, 3.4rem);
+  line-height: 1.04;
+  text-wrap: balance;
+}
+.vmail__title em { font-style: normal; color: var(--tone) }
+
+.vmail__lede {
+  max-width: 46ch;
+  font-size: clamp(1rem, 1.5vw, 1.12rem);
+  line-height: 1.6;
+  color: var(--paper-300);
+  text-wrap: pretty;
+}
+.vmail__swap { display: block }
+
+.vmail__hint {
+  max-width: 46ch;
+  font-size: .92rem;
+  line-height: 1.55;
+  color: var(--text-muted);
+  text-wrap: pretty;
+}
+
+/* Высота кнопки зарезервирована и тогда, когда кнопок ещё нет (идёт
+   проверка, аккаунт не ответил): текст выше не прыгает, когда они появятся. */
+.vmail__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s3) var(--s5);
+  min-height: 48px;
+  margin-top: var(--s3);
+}
+
+/* Второе действие — ссылка, а не вторая кнопка: главное на экране одно. */
+.vmail__link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 5px;
+  transition: color var(--dur) var(--ease), text-decoration-color var(--dur) var(--ease);
+}
+.vmail__link:hover { color: var(--text); text-decoration-color: var(--accent) }
+
+/* Кнопка нового письма здесь — главное действие экрана, и выглядит она как
+   главная кнопка сайта (.btn), а не как тихая кнопка из плашки под шапкой. */
+.vmail__resend .resend__btn {
+  min-height: 48px;
+  padding: 12px 26px;
+  font: 700 1rem var(--font-ui);
+  letter-spacing: -.01em;
+  color: var(--on-accent);
+  background: var(--accent);
+  border: none;
+  border-radius: 2px;
+  box-shadow: 0 0 0 var(--signal);
+  transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease),
+              background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.vmail__resend .resend__btn:hover:not(:disabled) {
+  background: var(--accent);
+  transform: translate(-3px, -3px);
+  box-shadow: 6px 6px 0 var(--signal);
+}
+.vmail__resend .resend__btn:active:not(:disabled) {
+  transform: none;
+  box-shadow: 0 0 0 var(--signal);
+}
+/* Пауза после отправки — не поломка: кнопка гаснет так же, как .btn:disabled,
+   и сама говорит, сколько ждать. */
+.vmail__resend .resend__btn:disabled {
+  opacity: 1;
+  color: var(--text-dim);
+  background: var(--surface-raised);
+}
+.vmail__resend .resend__note { font-size: .9rem; color: var(--text-muted) }
+
+/* Вход текста при смене состояния: заголовок, ответ, действия — друг за
+   другом. Это не украшение: сменился ответ, и глаз должен это заметить. */
+.vmail__title,
+.vmail__swap,
+.vmail__actions > * { animation: vmail-in 480ms var(--ease) backwards }
+.vmail__swap { animation-delay: 70ms }
+.vmail__actions > * { animation-delay: 150ms }
+.vmail__actions > * + * { animation-delay: 210ms }
+
+@keyframes vmail-in { from { opacity: 0; transform: translateY(10px) } }
+
+@media (max-width: 900px) {
+  .vmail {
+    grid-template-columns: 1fr;
+    gap: var(--s6);
+    align-items: start;
+    min-height: 0;
+    padding-block: var(--s6) var(--s5);
+  }
+}
+
+/* На телефоне кнопка во всю ширину — под большой палец. Колонка текста
+   прижимает детей к левому краю (justify-items: start), поэтому ряду действий
+   ширина возвращается явно. */
+@media (max-width: 480px) {
+  .vmail__actions {
+    justify-self: stretch;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--s2);
+  }
+  .vmail__actions .btn,
+  .vmail__resend .resend__btn { width: 100% }
+  .vmail__link { justify-content: center }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vmail__title,
+  .vmail__swap,
+  .vmail__actions > * { animation: none }
+  .vmail__eyebrow::before { transition: none }
+}

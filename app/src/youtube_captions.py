@@ -12,33 +12,51 @@ disabled) or fail to parse, callers get ([], None) and fall back to ASR
 exactly as before — nothing here can fail a run, only miss a speedup.
 """
 import json
+import os
 import re
 import subprocess
+import tempfile
 import urllib.request
 
-from config import YT_DLP
+from config import yt_dlp_cmd
 
 
-def _dump_json(url):
-    cmd = [YT_DLP, "--no-playlist", "--skip-download", "--dump-single-json", url]
+def _dump_json(url, save_to=None):
+    cmd = yt_dlp_cmd("--no-playlist", "--skip-download", "--dump-single-json", url)
     result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
                             errors="replace", check=True, timeout=60)
-    return json.loads(result.stdout)
+    info = json.loads(result.stdout)
+    if save_to:
+        # Тот же ответ целиком — загрузчик буферов берёт его через
+        # --load-info-json и не разбирает страницу видео заново на каждый клип.
+        with open(save_to, "w", encoding="utf-8") as f:
+            f.write(result.stdout)
+    return info
 
 
-def _track_url(tracks, language):
-    """First format's URL for `language` in a subtitles/automatic_captions
-    dict, or for whatever language happens to be first if `language` isn't
-    listed. Any listed format is an equally good starting point — see
-    _json3_url, which turns it into the one we actually want."""
-    if not tracks:
+def fetch_info(url, save_to=None):
+    """Полный JSON видео от yt-dlp (и копия в `save_to`) или None при сбое."""
+    try:
+        return _dump_json(url, save_to)
+    except Exception as e:
+        print(f"Could not read YouTube video info ({e}).")
         return None
+
+
+def _track(tracks, language):
+    """(language key, first format's URL) for `language` in a
+    subtitles/automatic_captions dict, or for whatever language happens to be
+    first if `language` isn't listed; (None, None) if there is nothing. Any
+    listed format is an equally good starting point — see _json3_url, which
+    turns it into the one we actually want."""
+    if not tracks:
+        return None, None
     langs = list(tracks.keys())
     lang = language if language in tracks else (langs[0] if langs else None)
     if lang is None:
-        return None
+        return None, None
     formats = tracks.get(lang) or []
-    return formats[0]["url"] if formats else None
+    return (lang, formats[0]["url"]) if formats else (None, None)
 
 
 def _json3_url(url):
@@ -58,6 +76,27 @@ def _fetch_json3(url):
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=20) as resp:
         return json.loads(resp.read().decode("utf-8", "replace"))
+
+
+def _fetch_json3_ytdlp(url, lang, automatic, info_path=None):
+    """Тот же трек, скачанный самим yt-dlp — когда прямой запрос отбит.
+
+    Прямой запрос к timedtext YouTube всё чаще получает 429 (2026-09-27 —
+    на каждом прогоне подряд, и прогон уходил в распознавание речи: 13 с на
+    клип). yt-dlp тот же трек отдаёт за секунду: у него свои заголовки и
+    cookies. С `info_path` страница видео заново не разбирается.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        cmd = yt_dlp_cmd("--no-playlist", "--no-warnings", "--skip-download",
+                         "--write-auto-subs" if automatic else "--write-subs",
+                         "--sub-langs", lang, "--sub-format", "json3",
+                         "-o", os.path.join(tmp, "captions"),
+                         *(["--load-info-json", info_path] if info_path else [url]))
+        subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", check=True, timeout=60)
+        path = os.path.join(tmp, f"captions.{lang}.json3")
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return json.load(f)
 
 
 def _parse_json3(data):
@@ -97,29 +136,39 @@ def _parse_json3(data):
     return segments
 
 
-def fetch_captions(url, language=None):
+def fetch_captions(url, language=None, info=None, info_path=None):
     """(segments, used_language) for the WHOLE video, in absolute seconds —
     slice_to_window() carves out one clip's buffer-relative window from it.
     Prefers a creator-uploaded track over auto-generated captions in
-    `language`; ([], None) on anything short of a clean parse.
+    `language`; ([], None) on anything short of a clean parse. `info` — уже
+    полученный JSON видео (fetch_info), чтобы не спрашивать YouTube дважды;
+    `info_path` — его копия на диске для запасного пути через yt-dlp.
     """
-    try:
-        info = _dump_json(url)
-    except Exception as e:
-        print(f"Could not list YouTube captions ({e}); falling back to ASR.")
-        return [], None
+    if info is None:
+        try:
+            info = _dump_json(url)
+        except Exception as e:
+            print(f"Could not list YouTube captions ({e}); falling back to ASR.")
+            return [], None
 
     subs = info.get("subtitles") or {}
     auto = info.get("automatic_captions") or {}
-    track_url = _track_url(subs, language) or _track_url(auto, language)
+    lang, track_url = _track(subs, language)
+    automatic = track_url is None
+    if automatic:
+        lang, track_url = _track(auto, language)
     if not track_url:
         return [], None
 
     try:
         segments = _parse_json3(_fetch_json3(_json3_url(track_url)))
     except Exception as e:
-        print(f"Could not read YouTube captions ({e}); falling back to ASR.")
-        return [], None
+        print(f"Could not read YouTube captions directly ({e}); retrying through yt-dlp.")
+        try:
+            segments = _parse_json3(_fetch_json3_ytdlp(url, lang, automatic, info_path))
+        except Exception as e2:
+            print(f"Could not read YouTube captions ({e2}); falling back to ASR.")
+            return [], None
 
     if not segments:
         return [], None

@@ -5,7 +5,7 @@ import json
 import math
 import os
 
-from config import CACHE_DIR
+from config import BIN_DIR, CACHE_DIR
 from ml_features import CHAT_FEATURES, ContextPreprocessor
 
 try:
@@ -20,8 +20,24 @@ class ModelUnavailableError(RuntimeError):
     pass
 
 
+def default_ml_root():
+    """Resolve ML models root with seamless fallback to bundled repository models.
+
+    1. User's cache directory (CACHE_DIR/ml), if model_registry.json exists.
+    2. Bundled repository models in app/bin/models/ranker, if present.
+    3. Fallback to CACHE_DIR/ml if neither exists (reports registry not found).
+    """
+    cache_root = os.path.join(CACHE_DIR, "ml")
+    if os.path.exists(os.path.join(cache_root, "model_registry.json")):
+        return cache_root
+    bundled_root = os.path.join(BIN_DIR, "models", "ranker")
+    if os.path.exists(os.path.join(bundled_root, "model_registry.json")):
+        return bundled_root
+    return cache_root
+
+
 def registry_path(ml_root=None):
-    return os.path.join(ml_root or os.path.join(CACHE_DIR, "ml"), "model_registry.json")
+    return os.path.join(ml_root or default_ml_root(), "model_registry.json")
 
 
 def read_registry(ml_root=None):
@@ -41,7 +57,7 @@ class LocalCandidateRanker:
                  model_track="active"):
         if model_track not in {"active", "staged_v3"}:
             raise ValueError("model_track must be active or staged_v3")
-        self.ml_root = ml_root or os.path.join(CACHE_DIR, "ml")
+        self.ml_root = ml_root or default_ml_root()
         self.registry = read_registry(self.ml_root)
         self._booster = booster
         self._preprocessor = preprocessor

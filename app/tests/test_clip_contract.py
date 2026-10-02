@@ -78,13 +78,21 @@ class ContractTests(unittest.TestCase):
         edited = with_final_window(self.candidate, 48.125, 70.5)
         commands = []
         result = type('Result', (), {'returncode': 0, 'stdout': '', 'stderr': ''})()
+
+        def fake_ffmpeg(cmd, **kw):
+            # Выходы прохода «появляются» — дальше их копируют как готовые файлы.
+            commands.append(cmd)
+            for i, arg in enumerate(cmd):
+                if arg == '+faststart':
+                    open(os.path.join(kw.get('cwd') or '.', cmd[i + 1]), 'wb').close()
+            return result
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
             stack.enter_context(patch.object(cutter, 'YT_DLP', sys.executable))
             stack.enter_context(patch.object(cutter, 'PREFETCH_NEXT_BUFFER', False))
-            stack.enter_context(patch.object(cutter, 'PARALLEL_ENCODE_PASSES', False))
             stack.enter_context(patch.object(cutter, '_run_download'))
-            stack.enter_context(patch.object(cutter.subprocess, 'run', side_effect=lambda cmd, **kw: commands.append(cmd) or result))
+            stack.enter_context(patch.object(cutter.subprocess, 'run', side_effect=fake_ffmpeg))
             stack.enter_context(patch.object(cutter.speech, 'is_available', return_value=True))
+            stack.enter_context(patch.object(cutter.speech, 'preload'))
             stack.enter_context(patch.object(cutter.speech, 'get_speech_segments', return_value=([{'start': 0, 'end': 200, 'text': 'speech'}], 'ru')))
             snap = stack.enter_context(patch.object(cutter.speech, 'snap_to_phrases', side_effect=AssertionError('Must not snap')))
             silence = stack.enter_context(patch.object(cutter, 'measure_silences', side_effect=AssertionError('Must not snap')))
@@ -104,8 +112,9 @@ class ContractTests(unittest.TestCase):
             args = vertical.call_args.args
             self.assertAlmostEqual(args[3] - args[2], 22.375)
             self.assertEqual(captions.call_args.args[1:3], args[2:4])
-            cmd = next(cmd for cmd in commands if '-ss' in cmd and '-to' in cmd)
-            self.assertAlmostEqual(float(cmd[cmd.index('-to') + 1]) - float(cmd[cmd.index('-ss') + 1]), 22.375)
+            cmd = next(cmd for cmd in commands if '-ss' in cmd and '-t' in cmd)
+            self.assertAlmostEqual(float(cmd[cmd.index('-ss') + 1]), args[2])
+            self.assertAlmostEqual(float(cmd[cmd.index('-t') + 1]), 22.375)
 
     def test_training_receipt_and_manifest(self):
         candidate = with_final_window(self.candidate, 48.125, 70.5)

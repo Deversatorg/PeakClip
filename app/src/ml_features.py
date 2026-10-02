@@ -31,6 +31,19 @@ MEDIA_FEATURES = [
     "mean_pause_seconds", "max_pause_seconds",
 ]
 
+# YouTube отдаёт не чат, а карту перемоток: интенсивность просмотров по
+# бакетам всей записи. Это единственный сигнал «народного интереса» там, и по
+# смыслу он занимает место чатовых признаков, но не сходится с ними ни шкалой,
+# ни природой (перемотки — накопленный итог за всё время жизни видео, чат —
+# живая реакция в секунду события). Поэтому это своя группа, а не подстановка
+# значений в chat-признаки: модели на них учатся раздельно.
+REPLAY_FEATURES = [
+    "replay_value", "replay_value_percentile", "replay_z", "replay_prominence",
+    "replay_local_baseline", "replay_score", "replay_rank_percentile",
+    "replay_peak_width", "replay_is_local_max", "replay_position_ratio",
+    "replay_has_chapter", "replay_bucket_seconds", "duration",
+]
+
 TWITCH_EARLY_FEATURES = [
     "twitch_clip_count", "twitch_distinct_curators", "twitch_overlap_score",
     "twitch_best_distance", "twitch_clip_count_percentile",
@@ -45,7 +58,7 @@ TWITCH_MATURE_FEATURES = [
     "twitch_views_used",
 ]
 
-FEATURE_SETS = {"chat", "clips", "media", "combined"}
+FEATURE_SETS = {"chat", "clips", "media", "combined", "replay", "replay_text"}
 TWITCH_SOURCE_KEYS = {
     "twitch_clip_count": "clip_count",
     "twitch_distinct_curators": "distinct_curators",
@@ -63,11 +76,20 @@ TWITCH_SOURCE_KEYS = {
 }
 
 
+# Наборы собираются из групп, а не наращиваются поверх чата: у YouTube
+# чатовых признаков не существует вовсе, и «chat + что-то» там не набирается.
+REPLAY_SETS = {"replay", "replay_text"}
+TEXT_SETS = {"media", "combined", "replay_text"}
+
+
 def feature_names(feature_set="chat", signal_mode="early"):
     if feature_set not in FEATURE_SETS:
         raise ValueError(f"unknown feature set: {feature_set}")
     if signal_mode not in {"early", "mature"}:
         raise ValueError("signal_mode must be early or mature")
+    if feature_set in REPLAY_SETS:
+        # duration уже входит в REPLAY_FEATURES, из медийных её не добираем.
+        return [*REPLAY_FEATURES, *MEDIA_FEATURES]
     names = list(CHAT_FEATURES)
     if feature_set in {"media", "combined"}:
         names.extend(MEDIA_FEATURES)
@@ -79,7 +101,12 @@ def feature_names(feature_set="chat", signal_mode="early"):
 
 
 def uses_text(feature_set):
-    return feature_set in {"media", "combined"}
+    return feature_set in TEXT_SETS
+
+
+def platform_of(feature_set):
+    """Какой источник кандидатов нужен набору: youtube (перемотки) или twitch (чат)."""
+    return "youtube" if feature_set in REPLAY_SETS else "twitch"
 
 
 def _number(value):
@@ -104,6 +131,11 @@ def value_from_payload(payload, name):
         acoustic = payload.get("acoustic") or {}
         transcript = payload.get("transcript_features") or {}
         return _number(acoustic.get(name, transcript.get(name)))
+    if name in REPLAY_FEATURES:
+        # Признаки перемоток кладёт youtube_analyzer — плоско в кандидата, но
+        # вложенный словарь тоже читаем: так же устроены медийные признаки.
+        replay = payload.get("replay") or {}
+        return _number(replay.get(name, replay.get(name.removeprefix("replay_"))))
     source = TWITCH_SOURCE_KEYS.get(name)
     if source:
         twitch = payload.get("twitch") or {}

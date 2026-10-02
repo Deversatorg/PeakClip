@@ -1,0 +1,577 @@
+/* Профиль: шапка, вкладки, история, пресеты, настройки.
+
+   Всё на токенах из index.css. Новых цветов нет, скруглений нет — форма
+   остаётся угловатой, как на остальных страницах, а «рисованность» даётся
+   штриховой обводкой .sketchy и смещёнными тенями.
+
+   Класс .stat берётся из index.css (фон и отступы), а вид чисел задаётся здесь:
+   в общем файле у .stat другие дети (.k/.v), и переопределять их было бы правкой
+   чужого компонента. */
+
+.prof {
+  padding: var(--s7) 0 var(--s9);
+  display: grid;
+  gap: var(--s6);
+}
+
+.prof--guest { place-items: center; min-height: 60vh }
+
+/* --- шапка --- */
+
+.prof__head {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: var(--s4) var(--s5);
+}
+
+.prof__ava {
+  width: 76px;
+  height: 76px;
+  display: grid;
+  place-items: center;
+  background: var(--acid);
+  color: var(--on-accent);
+  font-family: var(--font-display);
+  font-size: 2.1rem;
+  font-weight: 800;
+  /* Тот же рисованный круг, что у инициала в шапке сайта. */
+  clip-path: polygon(50% 0, 86% 8%, 100% 46%, 92% 86%, 52% 100%, 12% 92%, 0 50%, 8% 12%);
+}
+
+.prof__name {
+  margin: var(--s1) 0 2px;
+  font-family: var(--font-display);
+  font-size: clamp(1.7rem, 5vw, 2.6rem);
+  font-weight: 800;
+  letter-spacing: -.02em;
+  line-height: 1.05;
+}
+
+.prof__mail { margin: 0; color: var(--text-muted); font-size: .92rem }
+
+.prof__stats {
+  grid-column: 1 / -1;
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 1px;
+  background: var(--border);
+}
+
+.prof__stats .stat { display: grid; gap: 4px }
+
+.prof__stats .stat b {
+  font-family: var(--font-display);
+  font-size: 1.5rem;
+  font-weight: 800;
+  letter-spacing: -.02em;
+}
+
+.prof__stats .stat span {
+  font-family: var(--font-mono);
+  font-size: .7rem;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+/* --- вкладки: тот же рубильник, что в окне входа --- */
+
+.prof__rail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s5);
+  border-bottom: 1px solid var(--border);
+}
+
+.prof__tab {
+  position: relative;
+  min-height: 48px;
+  padding: 0 2px var(--s3);
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: .78rem;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: color var(--dur) var(--ease);
+}
+
+.prof__tab::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 10px;
+  background: var(--brush) no-repeat center / 100% 10px;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+
+.prof__tab:hover { color: var(--text) }
+.prof__tab.is-on { color: var(--acid) }
+.prof__tab.is-on::after { opacity: 1; transform: translateY(0) }
+.prof__tab:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px }
+
+.prof__panel { display: grid; gap: var(--s5) }
+.prof__panel:focus { outline: none }
+
+/* --- фильтры и общие «плитки» действий --- */
+
+.prof__filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s3) var(--s5);
+}
+
+.prof__filter { display: flex; flex-wrap: wrap; gap: var(--s2) }
+
+.prof__chip {
+  min-height: 40px;
+  padding: 0 var(--s4);
+  background: var(--ink-850);
+  color: var(--text-muted);
+  border: 2px solid var(--border);
+  font-family: var(--font-ui);
+  font-size: .84rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease),
+              transform var(--dur) var(--ease);
+}
+
+.prof__chip:hover { color: var(--text); border-color: var(--border-strong); transform: translateY(-2px) }
+.prof__chip:active { transform: translateY(0) }
+.prof__chip.is-on { color: var(--on-accent); background: var(--acid); border-color: var(--acid) }
+.prof__chip--danger:hover { color: var(--signal); border-color: var(--signal) }
+.prof__chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px }
+
+.prof__count {
+  margin: 0 0 0 auto;
+  font-family: var(--font-mono);
+  font-size: .76rem;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.prof__nomatch, .prof__note {
+  margin: 0;
+  padding: var(--s4);
+  background: var(--ink-850);
+  border-left: 4px solid var(--data);
+  color: var(--text-muted);
+  font-size: .9rem;
+  line-height: 1.5;
+}
+
+/* --- история --- */
+
+.prof__day { display: grid; gap: var(--s4) }
+
+.prof__dayhead {
+  margin: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--s3);
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.prof__daymeta {
+  font-family: var(--font-mono);
+  font-size: .72rem;
+  font-weight: 400;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.prof__run {
+  padding: var(--s4);
+  background: var(--surface);
+  border-left: 3px solid var(--border);
+  display: grid;
+  gap: var(--s3);
+}
+
+.prof__runhead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3) }
+
+/* Источник отмечен цветом сигнала, а не логотипом платформы: всплеск чата и
+   пик перемоток — это два разных сигнала, и на графике они уже так окрашены. */
+.prof__src {
+  padding: 3px 8px;
+  font-family: var(--font-mono);
+  font-size: .68rem;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--on-accent);
+  background: var(--sig-chat);
+}
+
+.prof__src--youtube { background: var(--sig-replay); color: var(--paper-100) }
+
+.prof__runtitle {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.prof__status {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: .7rem;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--ok);
+}
+
+.prof__status--degraded, .prof__status--partial { color: var(--res-fast) }
+.prof__status--error, .prof__status--empty { color: var(--signal) }
+
+.prof__runmeta {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: .74rem;
+  letter-spacing: .03em;
+  color: var(--text-muted);
+}
+
+.cliplist { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s2) }
+
+.clipline {
+  display: grid;
+  grid-template-columns: 112px 1fr;
+  gap: var(--s4);
+  padding: var(--s3);
+  background: var(--clip-bg);
+  transition: transform var(--dur) var(--ease);
+}
+
+.clipline:hover { transform: translateX(3px) }
+
+.clipline__thumb {
+  width: 112px;
+  height: 63px;
+  object-fit: cover;
+  background: var(--ink-700);
+}
+
+.clipline__body { display: grid; gap: var(--s2); min-width: 0 }
+
+.clipline__title {
+  margin: 0;
+  font-size: .94rem;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+/* Линия всей записи и отрезок клипа на ней: отвечает на «откуда это взято». */
+.clipline__span {
+  position: relative;
+  height: 8px;
+  background: var(--ink-600);
+}
+
+.clipline__mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 3px;
+  background: var(--acid);
+}
+
+.clipline__meta {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: .72rem;
+  letter-spacing: .03em;
+  color: var(--text-muted);
+}
+
+/* Вторая строка меты отвечает «в каком виде», и она тише первой: иначе две
+   одинаковых по весу строки спорят за внимание. */
+.clipline__meta--dim { color: var(--text-dim) }
+
+.clipline__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  margin-top: 4px;
+}
+
+.clipline__dlbtn {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  font-size: 0.75rem;
+  font-family: var(--font-mono);
+  background: var(--ink-850);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  cursor: pointer;
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+
+.clipline__dlbtn:hover {
+  background: var(--acid);
+  color: var(--on-accent);
+  border-color: var(--acid);
+}
+
+/* «Редактировать» стоит рядом со «Скачать» той же высоты и тем же шрифтом,
+   но контуром: главное действие строки — забрать файл, правка — вторым. */
+.clipline__editbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 4px 12px;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--text);
+  text-decoration: none;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  cursor: pointer;
+  transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease),
+              transform .12s var(--ease);
+}
+.clipline__editbtn:hover { color: var(--acid); border-color: var(--acid) }
+.clipline__editbtn:active { transform: translateY(1px) scale(.98) }
+.clipline__editbtn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px }
+
+.clipline__altlink {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  text-decoration: underline;
+  padding: 2px 6px;
+  transition: color var(--dur) var(--ease);
+}
+
+.clipline__altlink:hover {
+  color: var(--acid);
+}
+
+/* --- пресеты --- */
+
+.presets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: var(--s4);
+}
+
+.preset { padding: var(--s5); display: grid; gap: var(--s4); align-content: start }
+.preset.is-default { border-image: var(--sketch-on) 22 / 22px / 0 stretch }
+
+.preset__head { display: flex; align-items: center; gap: var(--s3) }
+
+.preset__name {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: -.01em;
+}
+
+.preset__rename {
+  flex: 1;
+  min-height: 40px;
+  padding: 8px 10px;
+  background: var(--field-bg);
+  color: var(--text);
+  border: 2px solid var(--acid);
+  font-family: var(--font-display);
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+
+.preset__badge {
+  margin-left: auto;
+  padding: 3px 8px;
+  background: var(--acid);
+  color: var(--on-accent);
+  font-family: var(--font-mono);
+  font-size: .64rem;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+
+.preset__rows { margin: 0; display: grid; gap: 2px }
+
+.preset__row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s3);
+  font-family: var(--font-mono);
+  font-size: .76rem;
+}
+
+.preset__row dt { color: var(--text-dim); letter-spacing: .04em }
+
+/* Точечный поводок между названием параметра и значением: так строка читается
+   как таблица, но без линий таблицы. */
+.preset__row dt::after {
+  content: '';
+  display: inline-block;
+  width: 100%;
+}
+
+.preset__row dd {
+  margin: 0 0 0 auto;
+  color: var(--text);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.preset__used {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: .72rem;
+  letter-spacing: .04em;
+  color: var(--text-dim);
+}
+
+.preset__acts { display: flex; flex-wrap: wrap; gap: var(--s2) }
+
+/* --- настройки --- */
+
+.setgroups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: var(--s4);
+  align-items: start;
+}
+
+.setgroup { padding: var(--s5); display: grid; gap: var(--s4) }
+
+.setgroup__title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+
+.setgroup__lede { margin: 0; color: var(--text-muted); font-size: .88rem; line-height: 1.5 }
+
+.setgroup__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s3);
+  padding-top: var(--s3);
+  border-top: 1px solid var(--border);
+}
+
+.setgroup__label {
+  display: grid;
+  gap: 2px;
+  margin-right: auto;
+  font-size: .9rem;
+  font-weight: 600;
+}
+
+.setgroup__label small { color: var(--text-dim); font-size: .78rem; font-weight: 400 }
+
+.setgroup__value { font-family: var(--font-mono); font-size: .82rem; color: var(--text-muted) }
+.setgroup__pair { display: flex; gap: var(--s2) }
+.setgroup__acts { display: flex; flex-wrap: wrap; gap: var(--s2) }
+
+.storagebar {
+  display: flex;
+  height: 14px;
+  background: var(--ink-600);
+  overflow: hidden;
+}
+
+.storagebar__part { display: block; height: 100% }
+.storagebar__part--out { background: var(--acid) }
+.storagebar__part--cache { background: var(--data) }
+
+.storage__legend {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--s2);
+  font-family: var(--font-mono);
+  font-size: .76rem;
+  color: var(--text-muted);
+}
+
+.storage__legend li { display: flex; align-items: center; gap: var(--s2) }
+
+.storage__dot { width: 10px; height: 10px; flex: none; background: var(--ink-500) }
+.storage__dot--out { background: var(--acid) }
+.storage__dot--cache { background: var(--data) }
+
+/* --- пустые состояния --- */
+
+.prof__empty {
+  padding: var(--s7) var(--s6);
+  max-width: 560px;
+  display: grid;
+  gap: var(--s4);
+  justify-items: start;
+}
+
+.prof__empty h1, .prof__empty h3 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(1.3rem, 4vw, 1.8rem);
+  font-weight: 800;
+  letter-spacing: -.02em;
+  line-height: 1.15;
+}
+
+.prof__empty p { margin: 0; color: var(--text-muted); line-height: 1.55 }
+
+@media (max-width: 720px) {
+  .prof { padding: var(--s6) 0 var(--s8) }
+  .prof__head { grid-template-columns: 1fr; justify-items: start }
+  .prof__ava { width: 60px; height: 60px; font-size: 1.6rem }
+  .prof__rail { gap: var(--s4) }
+  .clipline { grid-template-columns: 1fr }
+  .clipline__thumb { width: 100%; height: 150px }
+  .prof__count { margin-left: 0 }
+  .prof__status { margin-left: 0 }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .prof__tab, .prof__tab::after, .prof__chip, .clipline { transition: none }
+}
+
+/* Форма подтверждения паролем (components/auth/SecretPrompt.jsx).
+   Появляется на месте нажатой кнопки, поэтому у неё отступ сверху и рамка
+   поскромнее, чем у карточек: это продолжение строки настроек, а не новый
+   раздел. */
+.secretprompt {
+  display: grid;
+  gap: var(--s2);
+  margin-top: var(--s3);
+  padding: var(--s3);
+  border: 1px dashed var(--line);
+  border-radius: var(--r2, 8px);
+  max-width: 34rem;
+}
+
+.secretprompt__title { margin: 0; font-weight: 600 }
+
+.secretprompt__acts { display: flex; flex-wrap: wrap; gap: var(--s2) }
+
+/* Превью в истории — ссылка на клип. Пустая плашка того же размера стоит на месте
+   превью, которого нет: сломанная картинка выглядела бы как ошибка. */
+.clipline__thumblink { display: block; flex: none; line-height: 0 }
+span.clipline__thumb { display: block; width: 112px; height: 63px; background: var(--line) }

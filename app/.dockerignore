@@ -5,3 +5,11 @@ __pycache__/
 *.pyc
 .git/
 cache/
+
+# Not needed inside the image, and large: ~1 GB of footage and the bench
+# videos were sent to the Docker daemon on every build.
+assets/retention_footage/
+bench/
+.venv/
+.pytest_cache/
+_sendcmd_*.txt

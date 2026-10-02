@@ -1,6 +1,10 @@
+-c constraints.txt
 -r requirements-ml.txt
 -r requirements-asr.txt
 
 # Complete local test suite and FastAPI endpoint tests.
 pytest
-httpx2
+# FastAPI's TestClient comes from starlette. The pinned starlette (1.0.0, see
+# constraints.txt) imports plain `httpx`; `httpx2` is what newer starlette
+# looks for first, and was pulled in here while starlette floated unpinned.
+httpx

@@ -25,6 +25,7 @@ from ml_features import MEDIA_FEATURES, value_from_payload
 from reranker import HeuristicReranker, RerankContext
 from storage import LABEL_SCHEMA_VERSION, PeakclipStore
 from twitch_clips import TwitchClipCollector, annotate_candidates
+from youtube_analyzer import get_heatmap_moments
 from utils import acquire_run_lock, extract_vod_id, get_vod_info, release_run_lock
 from weak_supervision import persist_twitch_weak_labels
 
@@ -412,11 +413,21 @@ def prepare_training_vod(url, preview_count=10, candidate_count=20, max_duration
                          refine=True, fine_stride=5, store=None, job_id=None,
                          signal_mode="auto", collect_twitch=True, enrich_media=True,
                          asr_model="base", language=None, clip_collector=None,
-                         selection_mode="informative", selection_model=None):
+                         selection_mode="informative", selection_model=None,
+                         platform="twitch"):
     """Analyze one VOD and return a compact human-labeling batch."""
     missing = missing_tools()
     if missing:
         raise RuntimeError(f"Missing required tool(s): {', '.join(missing)}")
+    if platform not in {"twitch", "youtube"}:
+        raise ValueError("platform must be twitch or youtube")
+    if platform == "youtube":
+        # На YouTube нет ни чата, ни публичных клипов, а «информативный» отбор
+        # внутри пула опирается на текущую модель — она обучена на Twitch и для
+        # YouTube неприменима. Поэтому размечаем просто верх пула по перемоткам:
+        # это честный baseline, от которого и будет считаться польза модели.
+        collect_twitch = False
+        selection_mode = "baseline"
     if selection_mode == "active12":
         preview_count = ACTIVE_PREVIEW_COUNT
     if not 8 <= preview_count <= 15:
@@ -431,6 +442,9 @@ def prepare_training_vod(url, preview_count=10, candidate_count=20, max_duration
     title, _duration = get_vod_info(url)
     params = {
         "mode": "training",
+        # Платформа прогона: по ней датасет делится на Twitch и YouTube. Модели
+        # у них разные (чат против перемоток), и смешивать строки нельзя.
+        "platform": platform,
         "label_schema_version": LABEL_SCHEMA_VERSION,
         "preview_count": preview_count,
         "candidate_count": candidate_count,
@@ -451,23 +465,49 @@ def prepare_training_vod(url, preview_count=10, candidate_count=20, max_duration
         store.start_run(run_id, job_id or run_id, vod_id, params,
                         TRAINING_ALGORITHM_VERSION)
         print(
-            f"Training VOD {vod_id}: finding {candidate_count} candidates "
+            f"Training {platform} {vod_id}: finding {candidate_count} candidates "
             f"for {preview_count} review previews..."
         )
-        candidates = analyze_twitch_vod(
-            url,
-            top_k=candidate_count,
-            ignore_start=ignore_start,
-            reaction_weight=reaction_weight,
-            delay_compensation=delay_compensation,
-            output_dir=output_dir,
-            use_cache=use_cache,
-            workers=workers,
-            ignore_end=ignore_end,
-            refine=refine,
-            fine_stride=fine_stride,
-            refinement_count=min(15, candidate_count),
-        ) or []
+        if platform == "youtube":
+            pool = get_heatmap_moments(
+                url,
+                top_k=preview_count,
+                window_seconds=15,
+                output_dir=output_dir,
+                max_duration=max_duration,
+                ignore_start=ignore_start,
+                ignore_end=ignore_end,
+                use_cache=use_cache,
+                pool_size=candidate_count,
+            ) or []
+            sources = {item.get("replay_source") for item in pool}
+            if pool and sources != {"heatmap"}:
+                # Главы и ровная сетка не несут признаков перемоток: такие
+                # метки нечем описать, и в датасет они попасть не должны.
+                store.finish_run(run_id, "failed")
+                raise ValueError(
+                    "У этого видео нет карты перемоток YouTube: моменты взяты из глав "
+                    "или ровной сетки, признаки перемоток для них не посчитать"
+                )
+            candidates = [
+                dict(item, candidate_id=f"{vod_id}-youtube-{index}", vod_id=vod_id)
+                for index, item in enumerate(pool)
+            ]
+        else:
+            candidates = analyze_twitch_vod(
+                url,
+                top_k=candidate_count,
+                ignore_start=ignore_start,
+                reaction_weight=reaction_weight,
+                delay_compensation=delay_compensation,
+                output_dir=output_dir,
+                use_cache=use_cache,
+                workers=workers,
+                ignore_end=ignore_end,
+                refine=refine,
+                fine_stride=fine_stride,
+                refinement_count=min(15, candidate_count),
+            ) or []
 
         if not candidates:
             store.finish_run(run_id, "empty")

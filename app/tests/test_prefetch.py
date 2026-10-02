@@ -172,43 +172,173 @@ check_true("скачивание клипа 2 стартует сразу пос
 check_true("и клипа 3 — так же", start3 - start2 >= 0, f"(старт {start3 - t0:.3f}s)")
 
 print()
-print("prefetch: sequential-клипы скачиваются последовательно, без опережения")
+print("prefetch: «подряд» тоже качается заранее, а не после обработки прошлого клипа")
 
-events.clear()
-download_calls.clear()
-cutter._run_download = fake_run_download
-cutter.get_mean_volume = fake_get_mean_volume
-cutter.get_silences = fake_get_silences
-cutter.subprocess.run = fake_subprocess_run
-try:
-    with tempfile.TemporaryDirectory() as out_dir:
-        seq_timestamps = [
-            {'time': '0:00:10', 'event_seconds': 10.0, 'clip_start': 5.0, 'clip_end': 15.0,
-             'mode': 'sequential', 'part_number': 1},
-            {'time': '0:00:20', 'event_seconds': 20.0, 'clip_start': 15.0, 'clip_end': 25.0,
-             'mode': 'sequential', 'part_number': 2},
-        ]
-        cutter.create_clips(
-            "https://example.invalid/vod", seq_timestamps,
-            max_duration=45, output_dir=out_dir,
-            re_encode=False, use_asr=False, subtitles=False,
-            burn_subs=False, auto_title=False, vertical_mode="off",
-        )
-finally:
-    cutter._run_download = real_run_download
-    cutter.get_mean_volume = real_get_mean_volume
-    cutter.get_silences = real_get_silences
-    cutter.subprocess.run = real_subprocess_run
 
-check("sequential — тоже два скачивания, оба выполнены", len(download_calls), 2)
+def run_sequential(seq_timestamps, **kwargs):
+    events.clear()
+    download_calls.clear()
+    cutter._run_download = fake_run_download
+    cutter.get_mean_volume = fake_get_mean_volume
+    cutter.get_silences = fake_get_silences
+    cutter.subprocess.run = fake_subprocess_run
+    try:
+        with tempfile.TemporaryDirectory() as out_dir:
+            return cutter.create_clips(
+                "https://example.invalid/vod", seq_timestamps,
+                output_dir=out_dir, re_encode=False, use_asr=False, subtitles=False,
+                burn_subs=False, auto_title=False, vertical_mode="off", **kwargs)
+    finally:
+        cutter._run_download = real_run_download
+        cutter.get_mean_volume = real_get_mean_volume
+        cutter.get_silences = real_get_silences
+        cutter.subprocess.run = real_subprocess_run
+
+
+seq_timestamps = [
+    {'time': '0:00:10', 'event_seconds': 10.0, 'clip_start': 5.0, 'clip_end': 15.0,
+     'mode': 'sequential', 'part_number': 1},
+    {'time': '0:00:20', 'event_seconds': 20.0, 'clip_start': 15.0, 'clip_end': 25.0,
+     'mode': 'sequential', 'part_number': 2},
+]
+clips = run_sequential(seq_timestamps, max_duration=45)
+check("sequential — два скачивания, оба выполнены", len(download_calls), 2)
+check("sequential — оба клипа нарезаны", len(clips or []), 2)
 by_label = {label: t for label, t in events}
 seq_end1 = by_label["download-end:buffer_1_0-00-10.mp4"]
 seq_start2 = by_label["download-start:buffer_2_0-00-20.mp4"]
-check_true("sequential: клип 2 скачивается ПОСЛЕ обработки клипа 1 "
-           "(граница ему ещё не известна заранее)",
-           seq_start2 - seq_end1 >= PROCESSING_DELAY * 0.8,
-           f"(зазор {(seq_start2 - seq_end1)*1000:.0f}мс, ожидали >= "
-           f"{PROCESSING_DELAY*800:.0f}мс)")
+check_true("sequential: клип 2 качается, не дожидаясь обработки клипа 1",
+           seq_start2 - seq_end1 < PROCESSING_DELAY / 2,
+           f"(зазор {(seq_start2 - seq_end1)*1000:.0f}мс)")
+calls = {name: (start, end) for name, start, end in download_calls}
+check("sequential: буфер клипа 1 — окно плюс 10 с до и 15 с после (0 — не раньше начала)",
+      calls["buffer_1_0-00-10.mp4"], (0, 30))
+
+print()
+print("_buffer_window для «подряд»: окно плюс запасы, без раздувания от «события»")
+check("клип 90 с — буфер 115 с",
+      cutter._buffer_window(1003.0, 958.0, 1048.0, 90, 'sequential'), (948, 1063))
+check("дробные границы округляются наружу до целых секунд",
+      cutter._buffer_window(0, 958.4, 1048.4, 90, 'sequential'), (948, 1064))
+
+print()
+print("_plan_buffer_windows: прогноз окон «подряд»")
+seq90 = [{'time': f'0:{k}', 'event_seconds': 1000 + 90 * k + 45,
+          'clip_start': 1000.0 + 90 * k, 'clip_end': 1090.0 + 90 * k,
+          'mode': 'sequential', 'part_number': k + 1} for k in range(5)]
+plan = cutter._plan_buffer_windows(seq90, 0, 3, None, 90, False)
+check("без динамической длительности окна точные",
+      plan, {k: (990 + 90 * k, 1105 + 90 * k) for k in range(4)})
+plan = cutter._plan_buffer_windows(seq90, 1, 4, 1093.5, 90, True)
+check("с динамической — от известного начала, вилка +8 с на каждый клип",
+      plan, {1: (1083, 1199), 2: (1173, 1297), 3: (1263, 1395), 4: (1353, 1493)})
+check("план не выходит за последний клип",
+      sorted(cutter._plan_buffer_windows(seq90, 3, 10, None, 90, False)), [3, 4])
+check("вилка покрывает реальное окно при максимальном продлении",
+      cutter._covers(plan[3], cutter._buffer_window(0, 1093.5 + 90 + 8 + 90 + 8,
+                                                    1093.5 + 90 + 8 + 90 + 8 + 90,
+                                                    90, 'sequential')), True)
+
+print()
+print("промах прогноза: буфер докачивается синхронно, клип не теряется")
+real_plan = cutter._plan_buffer_windows
+cutter._plan_buffer_windows = lambda *a, **kw: {
+    j: (9000, 9001) for j in real_plan(*a, **kw)}
+try:
+    clips = run_sequential(seq_timestamps, max_duration=45)
+finally:
+    cutter._plan_buffer_windows = real_plan
+names = [name for name, _, _ in download_calls]
+check("оба клипа нарезаны", len(clips or []), 2)
+check_true("для каждого клипа есть докачка *_retry",
+           sum(name.endswith("_retry.mp4") for name in names) == 2, repr(names))
+
+print()
+print("PEAKCLIP_PREFETCH_DEPTH=0 — строго последовательная загрузка")
+os.environ["PEAKCLIP_PREFETCH_DEPTH"] = "0"
+try:
+    run_sequential(seq_timestamps, max_duration=45)
+finally:
+    os.environ.pop("PEAKCLIP_PREFETCH_DEPTH", None)
+by_label = {label: t for label, t in events}
+check_true("клип 2 качается только после обработки клипа 1",
+           by_label["download-start:buffer_2_0-00-20.mp4"]
+           - by_label["download-end:buffer_1_0-00-10.mp4"] >= PROCESSING_DELAY * 0.8)
+
+print()
+print("речь следующего клипа распознаётся фоном, пока обрабатывается текущий")
+import threading  # noqa: E402
+
+asr_calls = []  # (буфер, окно, в главном ли потоке)
+llm_calls = []
+
+
+def fake_asr(path, model, language, audio_filter=None, window=None):
+    asr_calls.append((os.path.basename(path), window,
+                      threading.current_thread() is threading.main_thread()))
+    time.sleep(0.05)
+    return [{'start': 0.0, 'end': 200.0, 'text': 'речь', 'words': []}], 'ru'
+
+
+saved_speech = (cutter.speech.is_available, cutter.speech.get_speech_segments,
+                cutter.speech.check_llm_backend, cutter.youtube_captions.fetch_info,
+                cutter.get_vod_title)
+cutter.speech.is_available = lambda: True
+cutter.speech.preload = lambda *a, **k: None  # настоящая модель в тестах не грузится
+cutter.speech.get_speech_segments = fake_asr
+cutter.speech.check_llm_backend = lambda: llm_calls.append(1) or True
+cutter.youtube_captions.fetch_info = lambda url, save_to=None: None   # без субтитров YouTube
+cutter.get_vod_title = lambda url: "Видео"
+cutter._run_download = fake_run_download
+cutter.subprocess.run = fake_subprocess_run
+try:
+    with tempfile.TemporaryDirectory() as out_dir:
+        parts = [{'time': f'0:00:{10 * k:02d}', 'event_seconds': 10.0 * k,
+                  'clip_start': 10.0 * k - 5, 'clip_end': 10.0 * k + 5,
+                  'mode': 'sequential', 'part_number': k} for k in (1, 2, 3)]
+        clips = cutter.create_clips("https://example.invalid/vod", parts, max_duration=10,
+                                    output_dir=out_dir, re_encode=False, use_asr=True,
+                                    subtitles=False, burn_subs=False, auto_title=True,
+                                    vertical_mode="off")
+finally:
+    (cutter.speech.is_available, cutter.speech.get_speech_segments,
+     cutter.speech.check_llm_backend, cutter.youtube_captions.fetch_info,
+     cutter.get_vod_title) = saved_speech
+    cutter._run_download = real_run_download
+    cutter.subprocess.run = real_subprocess_run
+
+check("все три клипа нарезаны", len(clips or []), 3)
+check("каждый клип распознан ровно один раз — фоновый результат подошёл циклу",
+      len(asr_calls), 3)
+check("первый — в самом цикле", [main for *_, main in asr_calls[:1]], [True])
+check("второй и третий — фоном", [main for *_, main in asr_calls[1:]], [False, False])
+check("«подряд» с номерами частей: модель заголовков не прогревается", llm_calls, [])
+
+print()
+print("отмена гасит все загрузки, а не последнюю")
+import progress  # noqa: E402
+
+
+class FakeProc:
+    def __init__(self):
+        self.terminated = False
+
+    def terminate(self):
+        self.terminated = True
+
+
+procs = [FakeProc() for _ in range(3)]
+progress.reset()
+for proc in procs:
+    progress.add_active_process(proc)
+progress.request_cancel()
+check("все три процесса погашены", [p.terminated for p in procs], [True] * 3)
+late = FakeProc()
+progress.add_active_process(late)
+check("процесс, запущенный после отмены, гасится сразу", late.terminated, True)
+for proc in procs + [late]:
+    progress.remove_active_process(proc)
+progress.reset()
 
 print()
 if failures:

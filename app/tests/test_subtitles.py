@@ -158,6 +158,11 @@ path, family = s.resolve_font(s.STYLES[s.DEFAULT_STYLE_ID])
 check_true("found a font file on this machine", path is not None and os.path.exists(path),
            f"(got {path!r})")
 check_true("reports the family that goes in the ASS header", bool(family))
+# The same file must be picked on Windows and in the container, otherwise the
+# same clip gets different captions depending on where it was cut.
+check("the project's own font wins over whatever the system has",
+      (os.path.normcase(os.path.dirname(path or "")), family),
+      (os.path.normcase(s.PROJECT_FONT_DIR), "Montserrat Black"))
 missing = dict(s.STYLES[s.DEFAULT_STYLE_ID], Fonts=(("definitely-not-here.ttf", "Nope"),))
 check("falls back to the family name when no file exists",
       s.resolve_font(missing), (None, "Nope"))
@@ -180,6 +185,16 @@ with tempfile.TemporaryDirectory() as tmp:
 
     dialogues = [l for l in body.splitlines() if l.startswith("Dialogue:")]
     check("one dialogue per event", len(dialogues), n)
+
+print("write_ass: smart-layout seam anchor")
+with tempfile.TemporaryDirectory() as tmp:
+    path = os.path.join(tmp, "seam.ass")
+    s.write_ass(segs, 0.0, 3.0, path, position_y=740)
+    body = open(path, encoding="utf-8").read()
+    style = next(line for line in body.splitlines() if line.startswith("Style: "))
+    fields = style.split(",")
+    check("seam subtitles use a top anchor", fields[-5], "8")
+    check("seam coordinate is written as MarginV", fields[-2], "740")
 
 print("neon: the stacked passes must land on top of each other")
 # Both failures this guards against were visible on burned frames: the halo

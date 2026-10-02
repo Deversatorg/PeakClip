@@ -1,3 +1,4 @@
+-c constraints.txt
 -r requirements.txt
 
 # Experimental local reranker training. Kept separate so normal clipping does

@@ -18,8 +18,15 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 sys.path.insert(0, ROOT)
 
+# Разметка обучения — лабораторная часть: просим её явно, до импорта приложения.
+os.environ.setdefault("PEAKCLIP_LAB", "true")
+
 import analyzer
+import local_mode; local_mode.enable()
 import app as webapp
+from api import state as api_state
+from fastapi.testclient import TestClient
+from jobs import local as local_jobs
 import ml_inference
 import ml_training
 import model_comparison
@@ -579,9 +586,8 @@ class ModelComparisonTests(unittest.TestCase):
         self.assertEqual(len(cut_ids), len(set(cut_ids)))
 
     def test_comparison_page_explains_shared_candidate_pool(self):
-        path = os.path.join(ROOT, "web", "comparison.html")
-        with open(path, encoding="utf-8") as handle:
-            page = handle.read()
+        from ui_sources import page_source
+        page = page_source("comparison")
         self.assertIn("/api/model-comparison/jobs", page)
         self.assertIn("Модель не сканирует видео", page)
         self.assertIn("участвовал в обучении", page)
@@ -589,17 +595,21 @@ class ModelComparisonTests(unittest.TestCase):
 
 class TrainingCollectionTests(unittest.TestCase):
     def test_rating_controls_live_only_on_training_page(self):
-        with open(os.path.join(ROOT, "web", "index.html"), encoding="utf-8") as handle:
-            main_page = handle.read()
-        with open(os.path.join(ROOT, "web", "training.html"), encoding="utf-8") as handle:
-            training_page = handle.read()
+        from ui_sources import page_source
+        main_page = page_source("main")
+        training_page = page_source("training")
         self.assertNotIn("/api/training/runs/", main_page)
         self.assertNotIn("value=\"approve\"", main_page)
         self.assertIn("/api/training/runs/", training_page)
-        self.assertIn("['0','Мимо']", training_page)
-        self.assertIn("['3','Очень сильный']", training_page)
+        # Ступени шкалы переехали в общий clipGrades.js, поэтому проверяются
+        # сами подписи, а не то, как записан массив. Тот же словарь подключён и
+        # к карточке готового клипа: оценки ложатся в одну таблицу, и «2» на
+        # обоих экранах обязано значить одно.
+        self.assertIn("Мимо", training_page)
+        self.assertIn("Очень сильный", training_page)
+        self.assertIn("Мимо", main_page)
         self.assertIn("/annotations", training_page)
-        self.assertIn("aspect-ratio:16/9", training_page)
+        self.assertRegex(training_page, r"aspect-ratio:\s*16/9")
         self.assertIn('id="candidateCount"', training_page)
         self.assertIn("Информативный отбор", training_page)
         self.assertIn("Расхождение алгоритмов", training_page)
@@ -899,11 +909,11 @@ class ApiPrivacyTests(unittest.TestCase):
             store.start_run("train-api", "job-train", "123", {},
                             "training-baseline-v1")
             store.save_candidates("train-api", [candidate(1)], ["candidate-1"], [])
-            previous_store = webapp._store
-            previous_vods = webapp._training_job.get("vods", [])
+            previous_store = api_state._store
+            previous_vods = api_state._training_job.get("vods", [])
             try:
-                webapp._store = store
-                webapp._training_job["vods"] = [{
+                api_state._store = store
+                api_state._training_job["vods"] = [{
                     "run_id": "train-api", "labels_submitted": False, "labels": [],
                 }]
                 payload = webapp.TrainingLabelsRequest(ratings=[
@@ -912,12 +922,12 @@ class ApiPrivacyTests(unittest.TestCase):
                 ])
                 response = webapp.save_training_labels("train-api", payload)
                 self.assertTrue(response["ok"])
-                self.assertTrue(webapp._training_job["vods"][0]["labels_submitted"])
-                self.assertEqual(webapp._training_job["vods"][0]["labels"][0]["note"],
+                self.assertTrue(api_state._training_job["vods"][0]["labels_submitted"])
+                self.assertEqual(api_state._training_job["vods"][0]["labels"][0]["note"],
                                  "keep")
             finally:
-                webapp._store = previous_store
-                webapp._training_job["vods"] = previous_vods
+                api_state._store = previous_store
+                api_state._training_job["vods"] = previous_vods
 
     def test_job_payload_hides_mapping_and_editorial_before_feedback(self):
         cid = "candidate-1"
@@ -927,14 +937,15 @@ class ApiPrivacyTests(unittest.TestCase):
         reranked = candidate(1)
         reranked["rerank"] = {"provider": "ollama", "final_score": .9,
                               "editorial": {"reason": "secret until label"}}
-        webapp._job.update(
-            id="job-1", status="done", log="", error=None, plot_url=None,
+        local_jobs._job.update(
+            id="job-1", status="done", lines=[], error=None,
             clips=[{"candidate_id": cid, "clip": "one.mp4", "url": "/files/one.mp4"}],
             result={"status": "ok", "comparison": comparison,
                     "candidates": [candidate(1)], "reranked": [reranked]},
             feedback_submitted=False,
         )
-        public = webapp.job_status("job-1")
+        with TestClient(webapp.app) as client:
+            public = client.get("/api/jobs/job-1").json()
         self.assertNotIn("mapping", public["comparison"])
         self.assertNotIn("rerank", public["candidates"][cid])
 
@@ -943,51 +954,46 @@ class ApiPrivacyTests(unittest.TestCase):
             store = PeakclipStore(os.path.join(tmp, "api.sqlite3"))
             store.start_run("r1", "job-2", "123", {}, "v1")
             comparison = store.create_comparison("r1", ["candidate-1"], ["candidate-2"])
-            previous_store = webapp._store
+            previous_store = api_state._store
             try:
-                webapp._store = store
-                webapp._job.update(
-                    id="job-2", status="done", log="", error=None, plot_url=None, clips=[],
+                api_state._store = store
+                local_jobs._job.update(
+                    id="job-2", status="done", lines=[], error=None, clips=[],
                     result={"status": "ok", "comparison": comparison,
                             "candidates": [candidate(1), candidate(2)], "reranked": []},
                     feedback_submitted=False,
                 )
-                payload = webapp.FeedbackRequest(
-                    overall_choice="A",
-                    ratings=[
-                        webapp.CandidateFeedback(candidate_id="candidate-1",
-                                                 verdict="approve"),
-                        webapp.CandidateFeedback(candidate_id="candidate-2",
-                                                 verdict="skip"),
-                    ],
-                )
-                response = webapp.save_feedback("job-2", payload)
-                self.assertTrue(response["ok"])
-                self.assertTrue(webapp._job["feedback_submitted"])
-                public = webapp.job_status("job-2")
+                body = {"overall_choice": "A", "ratings": [
+                    {"candidate_id": "candidate-1", "verdict": "approve"},
+                    {"candidate_id": "candidate-2", "verdict": "skip"},
+                ]}
+                with TestClient(webapp.app) as client:
+                    response = client.post("/api/jobs/job-2/feedback", json=body)
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertTrue(response.json()["ok"])
+                    self.assertTrue(local_jobs._job["feedback_submitted"])
+                    public = client.get("/api/jobs/job-2").json()
                 self.assertIn("mapping", public["comparison"])
             finally:
-                webapp._store = previous_store
+                api_state._store = previous_store
 
     def test_feedback_requires_every_unique_shown_candidate(self):
         comparison = {"comparison_id": "cmp-r3", "run_id": "r3",
                       "set_a": ["candidate-1"], "set_b": ["candidate-2"],
                       "mapping": {"A": "baseline", "B": "reranked"}, "revealed": False}
-        webapp._job.update(
-            id="job-3", status="done", log="", error=None, plot_url=None, clips=[],
+        local_jobs._job.update(
+            id="job-3", status="done", lines=[], error=None, clips=[],
             result={"status": "ok", "comparison": comparison,
                     "candidates": [candidate(1), candidate(2)], "reranked": []},
             feedback_submitted=False,
         )
-        payload = webapp.FeedbackRequest(
-            overall_choice="A",
-            ratings=[webapp.CandidateFeedback(candidate_id="candidate-1",
-                                               verdict="approve")],
-        )
-        with self.assertRaises(webapp.HTTPException) as raised:
-            webapp.save_feedback("job-3", payload)
-        self.assertEqual(raised.exception.status_code, 400)
-        self.assertIn("каждый", raised.exception.detail.lower())
+        body = {"overall_choice": "A", "ratings": [
+            {"candidate_id": "candidate-1", "verdict": "approve"},
+        ]}
+        with TestClient(webapp.app) as client:
+            response = client.post("/api/jobs/job-3/feedback", json=body)
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertIn("каждый", response.json()["detail"].lower())
 
 
 if __name__ == "__main__":

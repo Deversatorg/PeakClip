@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 import wave
 
-from config import FFMPEG, FFPROBE, YT_DLP
+from config import FFMPEG, FFPROBE, yt_dlp_cmd
 
 TIMING_VERSION = "accurate-window-v1"
 AUDIO_TOLERANCE = 0.025
@@ -150,7 +150,7 @@ def download_exact_media(url, start, end, destination, *, kind="audio", height=7
     runner = runner or subprocess.run
     selection = "bestaudio/best" if kind == "audio" else f"best[height<={int(height)}]/best"
     try:
-        resolved = runner([YT_DLP, "--no-playlist", "--get-url", "-f", selection, "--", url],
+        resolved = runner(yt_dlp_cmd("--no-playlist", "--get-url", "-f", selection, "--", url),
                           check=True, capture_output=True, text=True, encoding="utf-8", errors="replace")
     except subprocess.CalledProcessError as exc:
         raise ValueError(f"Media URL resolution failed (exit {exc.returncode})") from None

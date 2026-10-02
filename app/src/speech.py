@@ -11,10 +11,12 @@ import os
 import re
 import subprocess
 import textwrap
+import threading
 
 from config import FFMPEG
 
 _model_cache = {}
+_model_lock = threading.Lock()
 
 # Cached result of the CUDA probe below — None means "not checked yet",
 # True/False is the answer for the rest of this process. A process only has
@@ -133,7 +135,29 @@ def _get_model(model_size="base", compute_type=None, device=None):
     key = (model_size, device, compute_type)
     if key in _model_cache:
         return _model_cache[key]
+    # Модель может грузиться фоном (preload), пока первый клип уже просит её:
+    # второй вызов ждёт первый, а не грузит вторую копию в ту же видеопамять.
+    with _model_lock:
+        if key in _model_cache:
+            return _model_cache[key]
+        return _load_model(key, model_size, device, compute_type)
 
+
+def preload(model_size):
+    """Загрузить модель фоном, пока качается первый буфер.
+
+    Модель живёт в памяти процесса, а воркер запускает каждую задачу в новом
+    процессе, поэтому загрузка — 33 с на RTX 3050 Ti — доставалась каждому
+    прогону и стояла на критическом пути первого клипа. Сбой здесь молчаливый:
+    настоящий вызов повторит загрузку и сам покажет ошибку там, где она важна.
+    """
+    try:
+        _get_model(model_size)
+    except Exception as e:
+        print(f"  (ASR model preload failed: {e})")
+
+
+def _load_model(key, model_size, device, compute_type):
     from faster_whisper import WhisperModel
     print(f"Loading ASR model '{model_size}' on {device} ({compute_type}, "
           f"first run downloads it)...")
@@ -189,15 +213,15 @@ def _smoke_test(model):
 # measured against reviewed bench/asr/*.txt references (see bench() below);
 # until then it lives here as something to test, not something that's live.
 AUDIO_FILTER_PRESETS = {
-    # Cut sub-speech rumble (game bass, room hum) that carries no phonetic
-    # information, then even out loudness so quiet dialogue under a louder
-    # background isn't sitting near the VAD/decoder's noise floor.
-    "clean": "highpass=f=80,dynaudnorm",
+    # Cut sub-speech rumble, microphone handling noise, street traffic, and wind
+    # (up to 120 Hz, safe for voice fundamentals), then even out loudness so
+    # quiet dialogue under a louder background isn't sitting near the noise floor.
+    "clean": "highpass=f=120,dynaudnorm",
     # Adds spectral denoising ahead of normalization. Kept separate from
     # "clean" on purpose: aggressive denoising is a known way to smear
     # consonants and HURT recognition rather than help it, so it needs its
     # own bench comparison rather than riding along with the safer levers.
-    "clean+denoise": "highpass=f=80,afftdn,dynaudnorm",
+    "clean+denoise": "highpass=f=120,afftdn,dynaudnorm",
 }
 
 
@@ -344,7 +368,7 @@ def _get_batched(model):
     return _batched_cache[key]
 
 
-def get_speech_segments(video_path, model_size="small", language=None, audio_filter=None,
+def get_speech_segments(video_path, model_size="large-v3-turbo", language=None, audio_filter=None,
                         window=None):
     """Transcribe a buffer. Returns (segments, detected_language).
 
@@ -523,6 +547,162 @@ def write_srt(segments, clip_start, clip_end, srt_path, line_width=42):
 
 _TITLE_TRIM = re.compile(r'^[\s\-–—,.!?:;"\']+|[\s\-–—,.:;"\']+$')
 
+_LEADING_FILLERS = re.compile(
+    r'^(?:ну(?:\s+и|\s+да)?|да\s+не|да|нет|и|а|но|так(?:\s+что)?|вот|короче|типа|'
+    r'в\s+общем|в\s+принципе|слушай|смотри|прикинь|кстати|потому\s+что|'
+    r'если|что|когда|как|то\s+есть|я\s+говорю|он\s+говорит|знаешь|'
+    r'просто|ладно)\b[\s,.:;!?-]*', re.IGNORECASE)
+
+_TRAILING_CONNECTORS = re.compile(
+    r'[\s,.-]+(?:и|а|но|что|чтобы|если|как|или|даже|потому(?:\s+что)?|когда|'
+    r'хотя|хоть|да|не|без|в|на|с|по|к|из|о|об)\b[\s.!?…]*$', re.IGNORECASE)
+
+_CHAT_STOPWORDS = {
+    "ахаха", "ахах", "лол", "kekw", "lul", "xd", "xdd", "omegalul", "rofl", "omg",
+    "да", "нет", "не", "же", "он", "она", "они", "мы", "вы", "это", "тут", "там",
+    "как", "что", "все", "всё", "еще", "ещё", "уже", "был", "была", "были", "быть",
+    "мне", "его", "ее", "её", "их", "на", "в", "с", "по", "за", "к", "из", "до",
+    "от", "у", "о", "об", "ну", "и", "а", "но", "так", "вот", "просто"
+}
+
+
+def _clean_fallback_phrase(text):
+    """Strip leading filler words, conjunctions, and trailing hanging prepositions."""
+    if not text:
+        return ""
+    text = text.strip()
+    for _ in range(4):
+        cleaned = _LEADING_FILLERS.sub("", text).strip()
+        if cleaned == text:
+            break
+        text = cleaned
+
+    for _ in range(3):
+        cleaned = _TRAILING_CONNECTORS.sub("", text).strip()
+        if cleaned == text:
+            break
+        text = cleaned
+
+    text = re.sub(r'[\s.,!?:;…\-–—]+$', '', text)
+    return text.strip()
+
+
+def _extract_chat_keywords(chat_messages):
+    """Extract top consensus keywords and phrases from chat messages."""
+    if not chat_messages:
+        return [], []
+    words_count = {}
+    phrases_count = {}
+    for msg in chat_messages:
+        txt = msg.get("text", "") if isinstance(msg, dict) else getattr(msg, "text", "")
+        txt = txt.strip().lower()
+        if not txt:
+            continue
+        cleaned = re.sub(r'[^\w\s]', ' ', txt)
+        tokens = [w for w in cleaned.split() if len(w) >= 3 and w not in _CHAT_STOPWORDS]
+        for w in tokens:
+            words_count[w] = words_count.get(w, 0) + 1
+        for i in range(len(tokens) - 1):
+            pair = f"{tokens[i]} {tokens[i+1]}"
+            phrases_count[pair] = phrases_count.get(pair, 0) + 1
+
+    top_words = [w for w, c in sorted(words_count.items(), key=lambda x: x[1], reverse=True) if c >= 2]
+    top_phrases = [p for p, c in sorted(phrases_count.items(), key=lambda x: x[1], reverse=True) if c >= 2]
+    return top_words[:8], top_phrases[:3]
+
+
+def _pick_fallback_title(segments, punchline_time, max_len=60, chat_messages=None,
+                         vod_title=None, used_titles=None):
+    """Intelligent fallback title generator when LLM is unavailable.
+
+    Extracts complete, punchy phrases without rambling filler words or hanging
+    conjunctions, leveraging chat consensus when speech is sparse or fragmented.
+    """
+    used = set((t.lower().strip() for t in (used_titles or [])))
+    top_chat_words, top_chat_phrases = _extract_chat_keywords(chat_messages)
+
+    # 1. Filter and clean speech segments
+    raw_candidates = [
+        s for s in (segments or [])
+        if s.get("text") and s["text"].strip()
+    ]
+
+    scored_candidates = []
+    for s in raw_candidates:
+        orig = s["text"].strip()
+        cleaned = _clean_fallback_phrase(orig)
+        if not cleaned:
+            continue
+        words = cleaned.split()
+        if len(words) < 2:
+            continue
+
+        if cleaned.lower() in used:
+            continue
+
+        # Score calculation
+        score = 0.0
+        # Ideal word count is 3-6 words
+        if 3 <= len(words) <= 6:
+            score += 6.0
+        elif len(words) == 2 or len(words) == 7:
+            score += 3.5
+        elif len(words) <= 9:
+            score += 2.0
+        else:
+            score += 0.5  # Heavy penalty for run-on sentences
+
+        # Closeness to punchline (gradient bonus up to +4.0)
+        dist = abs(s.get("start", punchline_time) - punchline_time)
+        if dist <= 5.0:
+            score += 4.0
+        elif dist <= 10.0:
+            score += 2.5
+        elif dist <= 18.0:
+            score += 1.0
+
+        # Punctuation completeness (exclamation or question)
+        if orig.endswith("!") or orig.endswith("?"):
+            score += 2.5
+
+        # Chat keyword overlap (bonus if streamer says what chat is spamming)
+        lower_cleaned = cleaned.lower()
+        for cw in top_chat_words:
+            if cw in lower_cleaned:
+                score += 3.0
+                break
+
+        scored_candidates.append((score, cleaned))
+
+    if scored_candidates:
+        scored_candidates.sort(key=lambda x: x[0], reverse=True)
+        best_title = scored_candidates[0][1]
+        if len(best_title) > max_len:
+            best_title = best_title[:max_len].rsplit(" ", 1)[0].rstrip(" ,.-")
+        if best_title:
+            return best_title[0].upper() + best_title[1:]
+
+    # 2. If no speech phrase survived, but chat had strong consensus
+    if top_chat_phrases:
+        candidate = top_chat_phrases[0].capitalize()
+        if candidate.lower() not in used:
+            return candidate
+    if top_chat_words:
+        candidate = top_chat_words[0].capitalize()
+        if candidate.lower() not in used:
+            return candidate
+
+    # 3. Last resort from raw segments
+    for s in raw_candidates:
+        cleaned = s.get("text", "").strip().strip(" .,!?:;…")
+        if cleaned and len(cleaned.split()) >= 2 and cleaned.lower() not in used:
+            if len(cleaned) > max_len:
+                cleaned = cleaned[:max_len].rsplit(" ", 1)[0].rstrip(" ,.-")
+            if cleaned:
+                return cleaned[0].upper() + cleaned[1:]
+
+    return None
+
 
 def check_llm_backend():
     """One-time (per run) check for whether title generation has an LLM to
@@ -542,8 +722,8 @@ def check_llm_backend():
 def pick_title(segments, punchline_time, max_len=60, chat_messages=None, vod_title=None,
                used_titles=None, llm_available=False):
     """Pick or generate a clip title. Tries the LLM title engine first (only
-    if llm_available — see check_llm_backend), falls back to the longest
-    phrase near the punchline if it's unavailable or returns nothing."""
+    if llm_available — see check_llm_backend), falls back to the intelligent
+    phrase and chat analyzer if it's unavailable or returns nothing."""
     if llm_available:
         try:
             import title_engine
@@ -558,31 +738,9 @@ def pick_title(segments, punchline_time, max_len=60, chat_messages=None, vod_tit
         except Exception as e:
             print(f"Title engine warning: {e}")
 
-    if not segments:
-        return None
-
-    window_start = punchline_time - 10.0
-    window_end = punchline_time + 3.0
-    candidates = [
-        (s["start"], s["end"], s["text"]) for s in segments
-        if s.get("text") and s["text"].strip() and s["start"] < window_end and s["end"] > window_start
-    ]
-    if not candidates:
-        candidates = [(s["start"], s["end"], s["text"]) for s in segments if s.get("text") and s["text"].strip()]
-    if not candidates:
-        return None
-
-    # Most substantial phrase in the window (word count), ties -> latest.
-    best = max(candidates, key=lambda c: (len(c[2].split()), c[0]))
-    title = _TITLE_TRIM.sub("", " ".join(best[2].split()))
-    if not title:
-        return None
-
-    if len(title) > max_len:
-        cut = title[:max_len].rsplit(" ", 1)[0]
-        title = (cut or title[:max_len]).rstrip(" ,.-") + "..."
-
-    return title[0].upper() + title[1:] if title else None
+    return _pick_fallback_title(segments, punchline_time, max_len=max_len,
+                                chat_messages=chat_messages, vod_title=vod_title,
+                                used_titles=used_titles)
 
 
 # --- Step 0.5: accuracy bench ---------------------------------------------
@@ -726,7 +884,7 @@ def _avg_confidence(segments):
 
 
 def compare_presets(clip_path, presets=("raw", "clean", "clean+denoise"),
-                    model_size="small", reference_model=None, language=None):
+                    model_size="large-v3-turbo", reference_model=None, language=None):
     """Compare audio-preprocessing presets on ONE clip without a human reference.
 
     This is not the bench. It cannot tell you true accuracy — that requires a

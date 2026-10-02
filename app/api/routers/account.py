@@ -1,0 +1,160 @@
+"""История прогонов, ссылки на файлы и занятое место — всё, что про «моё».
+
+Отдельно от public.py, потому что всё здесь существует только у сервиса:
+без базы нет ни истории, ни владельцев, ни хранилища с подписанными ссылками.
+Роутер подключается вместе с аккаунтами (см. app.py).
+"""
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import RedirectResponse
+
+from api.deps import current_user
+from jobs import history, links
+
+router = APIRouter(prefix="/api", dependencies=[Depends(current_user)])
+
+
+@router.get("/runs")
+def list_runs(user=Depends(current_user)):
+    """История прогонов для вкладки профиля. Форма — см. jobs/history.py."""
+    return {"runs": history.runs_for(user)}
+
+
+@router.get("/runs/{run_id}")
+def get_run(run_id: str, user=Depends(current_user)):
+    run = history.run_for(run_id, user)
+    if run is None:
+        raise HTTPException(404, "Прогон не найден")
+    return run
+
+
+@router.get("/clips/{clip_id}/url")
+def refresh_clip_url(clip_id: str, user=Depends(current_user)):
+    """Свежая подписанная ссылка на файл.
+
+    Ссылка живёт 15 минут, а вкладку держат открытой часами. Плеер, получивший
+    отказ от хранилища, приходит сюда за новой и повторяет запрос один раз —
+    иначе человек возвращался бы к сломанному видео.
+    """
+    url = links.clip_url(clip_id, user.id)
+    if url is None:
+        raise HTTPException(404, "Файл не найден")
+    return {"url": url}
+
+
+@router.get("/clips/{clip_id}/download")
+def download_clip(clip_id: str, user=Depends(current_user)):
+    """Прямая ссылка на принудительное скачивание с заголовком Content-Disposition: attachment."""
+    url = links.clip_url(clip_id, user.id, disposition="attachment")
+    if url is None:
+        raise HTTPException(404, "Файл не найден")
+    return RedirectResponse(url, status_code=307)
+
+
+@router.get("/renders/{render_id}")
+def render_status(render_id: str, user=Depends(current_user)):
+    """Как идёт перерисовка заголовка, поставленная в очередь.
+
+    Интерфейс опрашивает раз в секунду. Готовая отдаёт итог по каждому клипу
+    со свежими подписанными ссылками на новую версию.
+    """
+    from jobs import queue
+    state = queue.render_status(render_id, user.id)
+    if state is None:
+        raise HTTPException(404, "Перерисовка не найдена")
+    return state
+
+
+@router.get("/account/storage")
+def storage_usage(user=Depends(current_user)):
+    return history.usage_for(user)
+
+
+@router.get("/account/export")
+def export_account(user=Depends(current_user)):
+    """Забрать свои данные одним файлом (8.6 плана).
+
+    Отдаётся то, что сервис о человеке хранит: профиль, прогоны с клипами и
+    расход по месяцам. Файлы сюда не кладутся — они тяжёлые и лежат по
+    подписанным ссылкам, которые живут пятнадцать минут; в выгрузке вместо
+    них список с названиями, размерами и сроком хранения.
+
+    Почему это вообще есть: человек имеет право посмотреть, что на него
+    заведено, и «напишите нам, мы соберём руками» — это не право, а
+    одолжение. Плюс просьба выгрузить данные обычно приходит вместе с
+    просьбой их удалить, а удаление уже работает.
+    """
+    from sqlalchemy import select
+
+    from db import session_factory
+    from models import Clip, Job, UsageEvent
+
+    with session_factory()() as db:
+        jobs = db.execute(
+            select(Job).where(Job.user_id == user.id).order_by(Job.queued_at.desc())
+        ).scalars().all()
+        clips = db.execute(
+            select(Clip).where(Clip.user_id == user.id)
+        ).scalars().all()
+        usage = db.execute(
+            select(UsageEvent).where(UsageEvent.user_id == user.id)
+            .order_by(UsageEvent.created_at.desc())
+        ).scalars().all()
+
+        by_job = {}
+        for clip in clips:
+            by_job.setdefault(str(clip.job_id), []).append({
+                "kind": clip.kind,
+                "title": clip.title,
+                "bytes": clip.bytes,
+                "duration_sec": clip.duration_sec,
+                "created_at": _stamp(clip.created_at),
+                "expires_at": _stamp(clip.expires_at),
+            })
+
+        return {
+            "account": {
+                "email": user.email,
+                "name": user.display_name,
+                "plan": user.plan,
+                "created_at": _stamp(user.created_at),
+                "email_verified_at": _stamp(user.email_verified_at),
+                "accepted_terms_at": _stamp(user.accepted_terms_at),
+            },
+            "runs": [{
+                "id": str(job.id),
+                "status": job.status,
+                "platform": job.platform,
+                "title": job.title,
+                "source_url": job.source_url,
+                "params": job.params,
+                "queued_at": _stamp(job.queued_at),
+                "finished_at": _stamp(job.finished_at),
+                # Ни стека падения, ни внутренних сведений о прогоне: это наша
+                # кухня, а не данные человека (8.4).
+                "error": job.error,
+                "clips": by_job.get(str(job.id), []),
+            } for job in jobs],
+            "usage": [{
+                "period": event.period,
+                "kind": event.kind,
+                "source_minutes": event.source_minutes,
+                "clips": event.clips,
+                "created_at": _stamp(event.created_at),
+            } for event in usage],
+        }
+
+
+def _stamp(value):
+    return value.isoformat() if value is not None else None
+
+
+@router.get("/account/quota")
+def quota_summary(request: Request, user=Depends(current_user)):
+    """Тариф и остаток минут за месяц — для профиля и формы запуска.
+
+    Узнавать о лимите в момент отказа поздно (5.5 плана): остаток должен быть
+    виден до нажатия «Запустить». `unlimited` в ответе — сняты ли лимиты
+    режимом разработчика; по нему форма перестаёт что-либо запрещать.
+    """
+    from jobs import quota
+    return quota.summary(user, unlimited=quota.unlimited(user, request))

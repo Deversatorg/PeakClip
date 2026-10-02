@@ -41,34 +41,109 @@ _STAGE_LABELS = {
 }
 
 _cancel_event = threading.Event()
-_active_proc = None
+# Внешние процессы, которые отмена обязана погасить. Набор, а не один слот:
+# буферы клипов качаются по нескольку сразу (cutter.PREFETCH_DEPTH), и при
+# одном слоте каждая новая загрузка затирала предыдущую — «Отмена» гасила
+# только последнюю, остальные докачивались впустую.
+_active_procs = set()
+
+# Наблюдатели за прогоном. Появились вместе с очередью (этап 3): прогон идёт в
+# отдельном процессе, и веб-процесс узнаёт о нём только через то, что этот
+# прогон о себе рассказал.
+#
+#   _publisher      — куда отдавать снимок состояния после каждого изменения;
+#   _cancel_checker — у кого спрашивать, не отменили ли прогон снаружи.
+#
+# Оба пусты по умолчанию, и тогда модуль ведёт себя ровно как раньше: CLI и
+# локальный запуск без очереди ничего не заметили.
+_publisher = None
+_cancel_checker = None
+# Шлагбаум по длине записи (этап 5): зовётся, как только длительность стала
+# известна, — это первый момент, когда можно честно посчитать цену прогона, и
+# последний, когда отказ ещё ничего не стоит (скан чата не начался).
+_vod_gate = None
+
+
+def bind(publisher=None, cancel_checker=None, vod_gate=None):
+    """Подключить наблюдателей. Зовётся воркером в начале прогона."""
+    global _publisher, _cancel_checker, _vod_gate
+    _publisher = publisher
+    _cancel_checker = cancel_checker
+    _vod_gate = vod_gate
+
+
+def _notify():
+    """Отдать снимок наружу. Вызывается уже ПОСЛЕ освобождения замка."""
+    if _publisher is None:
+        return
+    try:
+        _publisher(snapshot())
+    except Exception:
+        # Прогон важнее отчёта о прогоне: упавший наблюдатель не должен
+        # ронять нарезку.
+        pass
 
 
 def request_cancel():
     """Signals all pipeline workers and active subprocesses to terminate."""
-    global _active_proc
     _cancel_event.set()
     with _lock:
-        if _active_proc is not None:
-            try:
-                _active_proc.terminate()
-            except Exception:
-                pass
+        procs = list(_active_procs)
+    for proc in procs:
+        _terminate(proc)
+
+
+def _terminate(proc):
+    try:
+        proc.terminate()
+    except Exception:
+        pass
 
 
 def is_cancelled():
-    return _cancel_event.is_set()
+    """Отменён ли прогон — своим процессом или снаружи.
+
+    Внешнюю проверку зовём даже после того, как флаг уже взведён? Нет: локальный
+    флаг проверяется первым и коротит. Сама внешняя проверка обязана быть
+    дешёвой — её зовут из горячих циклов, — поэтому кеширование ответа лежит
+    на той стороне (см. jobs/runner.py).
+    """
+    if _cancel_event.is_set():
+        return True
+    if _cancel_checker is None:
+        return False
+    try:
+        if _cancel_checker():
+            _cancel_event.set()
+            # Отмена снаружи должна остановить и то, что уже запущено:
+            # скачивание или кодирование само не прервётся.
+            request_cancel()
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def check_cancelled():
-    if _cancel_event.is_set():
+    # Через is_cancelled, а не по локальному флагу: отмена может прийти
+    # снаружи, из другого процесса, и пайплайн обязан её увидеть здесь же.
+    if is_cancelled():
         raise InterruptedError("Job was cancelled by user")
 
 
-def set_active_process(proc):
-    global _active_proc
+def add_active_process(proc):
+    """Процесс, который отмена должна погасить, пока он жив."""
     with _lock:
-        _active_proc = proc
+        _active_procs.add(proc)
+    # Отмена могла прийти между запуском процесса и этой строкой — тогда
+    # request_cancel его уже не видел.
+    if _cancel_event.is_set():
+        _terminate(proc)
+
+
+def remove_active_process(proc):
+    with _lock:
+        _active_procs.discard(proc)
 
 
 def _blank():
@@ -79,6 +154,7 @@ def _blank():
         "scan": None,      # {done, total, messages, phase}
         "coverage": None,  # percent of the stream actually sampled
         "moments": [],     # [{index, time, z, span}]
+        "signal": None,    # {duration, values} — кривая активности под пиками
         "cutting": None,   # {current, total, label, step}
         "vod": None,       # {title, duration}
     }
@@ -92,6 +168,7 @@ def reset():
     _cancel_event.clear()
     with _lock:
         _state = _blank()
+    _notify()
 
 
 def snapshot():
@@ -109,11 +186,19 @@ def set_stage(stage, fraction=0.0):
         _state["stage"] = stage
         _state["label"] = _STAGE_LABELS.get(stage, stage)
         _set_percent(stage, fraction)
+    _notify()
 
 
 def set_vod(title, duration):
     with _lock:
         _state["vod"] = {"title": title or "", "duration": duration}
+    _notify()
+    # Шлагбаум не бросает исключение сам: отказ по тарифу должен остановить
+    # прогон тем же путём, что и отмена (request_cancel), — этот путь проверен
+    # на всех стадиях пайплайна, а новое исключение из глубины анализатора
+    # могло бы быть проглочено чьим-нибудь широким except.
+    if _vod_gate is not None:
+        _vod_gate(title, duration)
 
 
 def set_scan(done, total, messages, phase="scan"):
@@ -123,11 +208,75 @@ def set_scan(done, total, messages, phase="scan"):
         _state["scan"] = {"done": done, "total": total,
                           "messages": messages, "phase": phase}
         _set_percent(_state["stage"], done / total if total else 0)
+    _notify()
 
 
 def set_coverage(percent):
     with _lock:
         _state["coverage"] = round(percent, 1)
+    _notify()
+
+
+def signal_preview(pairs, duration, points=220):
+    """Кривая активности для графика пиков.
+
+    Это тот же ряд, что уходит в engagement_plot.png, только прорежённый до
+    размера, который не жалко гонять в каждом ответе прогресса. Прореживаем
+    МАКСИМУМОМ по корзине, а не средним: среднее сглаживает ровно те всплески,
+    ради которых график и рисуется, и пик на кривой переставал бы совпадать с
+    отметкой пика над ней.
+
+    Корзины нарезаются по индексу, а не по времени: оба источника (resample у
+    Twitch, бакеты карты перемоток у YouTube) равномерны по построению, зато
+    деление по времени оставляло бы пустые корзины на коротких записях.
+
+    Значения нормируются на собственный максимум: абсолютная величина здесь
+    ни о чём не говорит человеку, а форма кривой говорит обо всём.
+    """
+    rows = []
+    for moment, value in pairs:
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            continue
+        if number != number:      # NaN
+            continue
+        rows.append(number)
+    if not rows:
+        return None
+
+    size = min(int(points), len(rows))
+    if size < 2:
+        return None
+    buckets = []
+    for i in range(size):
+        start = (i * len(rows)) // size
+        end = max(start + 1, ((i + 1) * len(rows)) // size)
+        buckets.append(max(rows[start:end]))
+
+    top = max(buckets)
+    if not (top > 0):
+        return None
+    span = float(duration or 0)
+    return {
+        "duration": round(span, 1) if span > 0 else None,
+        "values": [round(v / top, 4) for v in buckets],
+    }
+
+
+def set_signal(signal):
+    with _lock:
+        _state["signal"] = signal
+    _notify()
+
+
+def _number(value):
+    """Число или None. Источников моментов несколько (чат, главы YouTube,
+    равномерная нарезка), и полный набор полей есть не у всех."""
+    try:
+        return None if value is None else float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def set_moments(moments):
@@ -140,10 +289,26 @@ def set_moments(moments):
             "span": round(m.get("clip_end", 0) - m.get("clip_start", 0)),
             "chapter_title": m.get("chapter_title"),
             "mode": m.get("mode"),
+            # Позиция на шкале записи и то, чем моменты различаются на самом
+            # деле. Анализатор считает это и так (analyzer.py: rank_percentile,
+            # reaction_users), наружу не отдавалось — и интерфейсу оставался
+            # только z, а он у верхушки распределения почти одинаковый:
+            # всплеск попадает внутрь собственного окна и поднимает свой же
+            # rolling_std, поэтому сильные пики упираются в потолок.
+            "at": _number(m.get("event_seconds")),
+            "percentile": _number(m.get("rank_percentile")),
+            "reactors": _number(m.get("reaction_users")),
+            # Измеренное окно реакции — тот самый отрезок, который станет
+            # клипом. На графике это подсветка под кривой; в engagement_plot.png
+            # ровно его рисует axvspan, а в интерфейс он не отдавался, и пик
+            # выглядел точкой без длительности.
+            "from": _number(m.get("clip_start")),
+            "to": _number(m.get("clip_end")),
         } for i, m in enumerate(moments)]
         _state["stage"] = "moments"
         _state["label"] = _STAGE_LABELS["moments"]
         _set_percent("moments", 1.0)
+    _notify()
 
 
 def set_cutting(current, total, label, step=""):
@@ -154,12 +319,14 @@ def set_cutting(current, total, label, step=""):
                              "label": label, "step": step}
         # Count the clip as finished only when its final step completes.
         _set_percent("cutting", (current - 1) / total if total else 0)
+    _notify()
 
 
 def set_cut_step(step):
     with _lock:
         if _state.get("cutting"):
             _state["cutting"]["step"] = step
+    _notify()
 
 
 def finish():
@@ -170,3 +337,4 @@ def fail():
     with _lock:
         _state["stage"] = "error"
         _state["label"] = _STAGE_LABELS["error"]
+    _notify()

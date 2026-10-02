@@ -6,7 +6,7 @@ import pandas as pd
 import matplotlib.pyplot as plt
 
 import progress
-from config import YT_DLP, BASE_DIR
+from config import BASE_DIR, yt_dlp_cmd
 from utils import extract_vod_id
 
 
@@ -60,7 +60,7 @@ def fetch_youtube_metadata(url, use_cache=True):
         except Exception:
             pass
 
-    cmd = [YT_DLP, "--no-playlist", "--dump-single-json", url]
+    cmd = yt_dlp_cmd("--no-playlist", "--dump-single-json", url)
     result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True)
     full_data = json.loads(result.stdout)
 
@@ -81,6 +81,32 @@ def fetch_youtube_metadata(url, use_cache=True):
         pass
 
     return data
+
+
+def _peak_widths(values, baselines):
+    """Сколько соседних бакетов подряд держатся выше локальной базы.
+
+    Одиночный всплеск и широкое плато интереса в карте перемоток одинаковы по
+    высоте, но клип из них выходит разный: узкий пик часто приходится на
+    монтажную склейку или мем-вставку, широкий — на связный кусок разговора.
+    Ширину считаем от самого бакета в обе стороны.
+    """
+    widths = []
+    for index in range(len(values)):
+        if values[index] <= baselines[index]:
+            widths.append(0)
+            continue
+        width = 1
+        left = index - 1
+        while left >= 0 and values[left] > baselines[left]:
+            width += 1
+            left -= 1
+        right = index + 1
+        while right < len(values) and values[right] > baselines[right]:
+            width += 1
+            right += 1
+        widths.append(width)
+    return widths
 
 
 def _extract_chapter_moments(chapters, duration, top_k, max_duration, ignore_start=0, ignore_end=0):
@@ -149,10 +175,16 @@ def _extract_uniform_moments(duration, top_k, max_duration, ignore_start=0, igno
 
 
 def get_heatmap_moments(url, top_k=5, window_seconds=15, output_dir=None,
-                        max_duration=45, ignore_start=30, ignore_end=0, use_cache=True):
+                        max_duration=45, ignore_start=30, ignore_end=0, use_cache=True,
+                        pool_size=None):
     """
     Extract YouTube heatmap data and detect top clippable peak moments.
     Includes smart fallbacks to chapters or distributed highlights if heatmap is unavailable.
+
+    pool_size задаёт пул кандидатов для переранжирования (как candidate_count на
+    Twitch): моменты возвращаются в порядке силы, сильнейший первым, и несут
+    признаки перемоток в ключе 'replay'. Без pool_size поведение прежнее —
+    ровно top_k моментов в хронологическом порядке.
     """
     progress.set_stage("resolving")
     print("Fetching YouTube video info and replay heatmap...")
@@ -177,6 +209,8 @@ def get_heatmap_moments(url, top_k=5, window_seconds=15, output_dir=None,
             progress.set_stage("scoring")
             moments = _extract_chapter_moments(chapters, duration, top_k, max_duration,
                                                ignore_start=ignore_start, ignore_end=ignore_end)
+            for moment in moments:
+                moment['replay_source'] = 'chapters'
             progress.set_moments(moments)
             return moments
         elif duration > 0:
@@ -184,6 +218,8 @@ def get_heatmap_moments(url, top_k=5, window_seconds=15, output_dir=None,
             progress.set_stage("scoring")
             moments = _extract_uniform_moments(duration, top_k, max_duration,
                                                ignore_start=ignore_start, ignore_end=ignore_end)
+            for moment in moments:
+                moment['replay_source'] = 'uniform'
             progress.set_moments(moments)
             return moments
         else:
@@ -204,6 +240,16 @@ def get_heatmap_moments(url, top_k=5, window_seconds=15, output_dir=None,
     df['rolling_baseline'] = df['value'].rolling(window=baseline_windows, min_periods=1, center=True).median()
     df['rolling_std'] = df['value'].rolling(window=baseline_windows, min_periods=1, center=True).std().fillna(1e-9)
     df['z_score'] = (df['value'] - df['rolling_baseline']) / df['rolling_std']
+
+    # Признаки перемоток для модели. Абсолютной интенсивности мало: у одного
+    # видео вся карта лежит в диапазоне 0.2-0.4, у другого 0.6-1.0, поэтому
+    # рядом идут доля в собственном видео (percentile) и выраженность над
+    # локальной базой. Шаг бакета тоже признак: часовое видео даёт бакеты по 36
+    # секунд, десятиминутное — по 6, и «пик» там означает разное.
+    df['value_percentile'] = df['value'].rank(pct=True)
+    df['prominence'] = df['value'] - df['rolling_baseline']
+    df['peak_width'] = _peak_widths(df['value'].to_numpy(), df['rolling_baseline'].to_numpy())
+    bucket_seconds = float((df['end_time'] - df['start_time']).median())
 
     # Filter out intro and outro
     valid_mask = (df['center_time'] >= effective_ignore_start) & (df['center_time'] <= end_cutoff)
@@ -237,10 +283,11 @@ def get_heatmap_moments(url, top_k=5, window_seconds=15, output_dir=None,
         candidates = peaks_df
 
     top_peaks = []
+    limit = max(int(pool_size or top_k), 1)
     clip_gap_seconds = max(float(max_duration) * 0.8, 30.0)
 
     for _, row in candidates.iterrows():
-        if len(top_peaks) >= top_k:
+        if len(top_peaks) >= limit:
             break
 
         peak_time = row['center_time']
@@ -273,10 +320,33 @@ def get_heatmap_moments(url, top_k=5, window_seconds=15, output_dir=None,
             'raw': float(row['value']),
             'mode': 'highlights',
             'chapter_title': ch_title,
+            'replay_source': 'heatmap',
+            'replay': {
+                'value': float(row['value']),
+                'value_percentile': float(row['value_percentile']),
+                'z': float(row['z_score']),
+                'prominence': float(row['prominence']),
+                'local_baseline': float(row['rolling_baseline']),
+                'score': float(row['score']),
+                'peak_width': float(row['peak_width']),
+                'is_local_max': 1.0 if bool(row['is_peak']) else 0.0,
+                'position_ratio': (peak_time / duration) if duration else float('nan'),
+                'has_chapter': 1.0 if ch_title else 0.0,
+                'bucket_seconds': bucket_seconds,
+            },
         })
 
-    # Sort chronological for clean presentation
-    top_peaks.sort(key=lambda p: p['event_seconds'])
+    # Порядок силы нужен только пулу: из него реранкер берёт свой топ, а
+    # хронология внутри пула ничего не значит. Без пула поведение прежнее —
+    # ровно top_k моментов по времени, как их и резали до сих пор.
+    if pool_size:
+        top_peaks.sort(key=lambda p: -p['replay']['score'])
+    else:
+        top_peaks.sort(key=lambda p: p['event_seconds'])
+    for rank, peak in enumerate(top_peaks, 1):
+        # Место в пуле по силе перемоток: у Twitch-модели это rank_percentile.
+        if 'replay' in peak:
+            peak['replay']['rank_percentile'] = (len(top_peaks) - rank + 1) / len(top_peaks)
 
     print(f"\n--- TOP {len(top_peaks)} CLIPPABLE MOMENTS (YouTube Heatmap) ---")
     for i, p in enumerate(top_peaks, 1):
@@ -318,5 +388,16 @@ def get_heatmap_moments(url, top_k=5, window_seconds=15, output_dir=None,
         except Exception as e:
             print(f"Warning: could not generate plot ({e})")
 
-    progress.set_moments(top_peaks)
+    # Кривая под пиками: у YouTube это карта перемоток, у Twitch — активность
+    # чата. Разные измерения, но вопрос один — как выглядит запись целиком.
+    progress.set_signal(progress.signal_preview(
+        zip(df['center_time'], df['value']), duration))
+
+    # То же, что в analyzer.py: пул отдаётся переранжированию целиком, а в
+    # «Найденные пики» идёт только итог. Пул (pool_size) означает, что отбор
+    # переделает модель, и показанный сейчас топ по перемоткам сменился бы
+    # другим набором посреди прогона, — итог опубликует конвейер перед нарезкой.
+    # Без пула top_k и есть результат.
+    if not pool_size:
+        progress.set_moments(top_peaks[:max(int(top_k), 1)])
     return top_peaks

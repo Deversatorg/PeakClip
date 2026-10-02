@@ -13,6 +13,8 @@ ENV/
 .env
 .env.*
 !.env.example
+# Образец прод-настроек (без секретов). Сам .env.prod с секретами — под .env.*.
+!.env.prod.example
 secrets.json
 
 # Generated output & Media (clips, plots, buffers)
@@ -28,9 +30,9 @@ buffer_*.mp4
 engagement_plot.png
 
 # Демо-ролики первого экрана — не результат прогона, а ассеты страницы:
-# без них hero показывает запасной рисованный кадр (см. web/demo/README.md).
-!app/web/demo/hero-twitch.mp4
-!app/web/demo/hero-youtube.mp4
+# без них hero показывает запасной рисованный кадр (см. frontend/public/demo/README.md).
+!frontend/public/demo/hero-twitch.mp4
+!frontend/public/demo/hero-youtube.mp4
 
 # Залипательный футаж для сплит-скрина: почти гигабайт видео, скачанного
 # заново по manifest.json. В репозитории ему делать нечего.
@@ -51,6 +53,10 @@ app/bin/models/*
 # Исключается СОДЕРЖИМОЕ папки, а не сама папка: git не возвращает файл, если
 # исключён его каталог, и строка ниже тогда не работает (проверено).
 !app/bin/models/active_speaker_light_asd.onnx
+# ...и готового бандла активной ML-модели ранжирования (~550 КБ).
+# Без него чистый клон не сможет запустить режим «Чат + ML».
+!app/bin/models/ranker
+!app/bin/models/ranker/**
 app/_archive/
 _archive/
 *.zip
@@ -69,6 +75,7 @@ app/_sendcmd_*.txt
 # IDE & OS files
 .vscode/
 .idea/
+.claude/
 .DS_Store
 Thumbs.db
 .playwright-mcp/
@@ -76,3 +83,11 @@ Thumbs.db
 # Isolated integration test data
 .test-cache/
 .pytest_cache/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+app/dist/
+
+# Local context export
+project_context_export.md

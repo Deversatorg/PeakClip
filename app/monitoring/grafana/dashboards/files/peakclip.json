@@ -1,0 +1,130 @@
+{
+  "uid": "peakclip-overview",
+  "title": "Peakclip — одна страница",
+  "description": "То, на что смотрят раз в день (7.7 плана): очередь, прогоны, падения, тихие деградации, время по стадиям, место. Шесть графиков, не шестьдесят.",
+  "tags": ["peakclip"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "1m",
+  "time": { "from": "now-24h", "to": "now" },
+  "panels": [
+    {
+      "type": "stat",
+      "title": "Сейчас",
+      "description": "Четыре числа, по которым видно состояние прямо сейчас. Ожидание в очереди — это то, что чувствует человек, нажавший кнопку.",
+      "gridPos": { "h": 4, "w": 24, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "peakclip-prometheus" },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "auto",
+        "colorMode": "value"
+      },
+      "targets": [
+        { "refId": "A", "expr": "peakclip_queue_wait_seconds", "legendFormat": "ждёт в очереди" },
+        { "refId": "B", "expr": "sum(peakclip_jobs_active)", "legendFormat": "прогонов идёт" },
+        { "refId": "C", "expr": "sum(peakclip_workers_nvenc)", "legendFormat": "воркеров с картой" },
+        { "refId": "D", "expr": "peakclip_backup_age_seconds", "legendFormat": "возраст дампа" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "overrides": []
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byFrameRefID", "options": "B" },
+            "properties": [{ "id": "unit", "value": "short" }]
+          },
+          {
+            "matcher": { "id": "byFrameRefID", "options": "C" },
+            "properties": [{ "id": "unit", "value": "short" }]
+          }
+        ]
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Очередь",
+      "description": "Ожидание самого старого прогона и длина очередей. Ожидание дольше 15 минут — признак, что пора на этап 9 (вторая карта), либо что воркер умер.",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "peakclip-prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "peakclip_queue_wait_seconds", "legendFormat": "ожидание, с" },
+        { "refId": "B", "expr": "peakclip_queue_depth", "legendFormat": "в очереди {{queue}}" },
+        { "refId": "C", "expr": "peakclip_workers", "legendFormat": "воркеров {{queue}}" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] }
+    },
+    {
+      "type": "timeseries",
+      "title": "Прогоны за час",
+      "description": "Чем заканчивались прогоны. Считается по счётчику за всё время, поэтому перезапуск сервиса эти числа не обнуляет.",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "peakclip-prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (status) (increase(peakclip_jobs_total[1h]))", "legendFormat": "{{status}}" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] }
+    },
+    {
+      "type": "timeseries",
+      "title": "Доля падений и их причины",
+      "description": "Слева доля падений за час — на неё стоит оповещение (порог 20%). Причины разделены намеренно: CalledProcessError и WorkerLost — разные беды, и чинятся они в разных местах.",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
+      "datasource": { "type": "prometheus", "uid": "peakclip-prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(peakclip_jobs_total{status=\"error\"}[1h])) / clamp_min(sum(increase(peakclip_jobs_total[1h])), 1)",
+          "legendFormat": "доля падений"
+        },
+        { "refId": "B", "expr": "peakclip_job_failures_window", "legendFormat": "{{kind}}" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] }
+    },
+    {
+      "type": "timeseries",
+      "title": "Тихие деградации",
+      "description": "Главный слепой участок проекта (7.5): нехватка чего-либо не роняет прогон, а делает его хуже. Норма для кодирования на процессоре — ноль: не ноль значит, что контейнер потерял видеокарту и сервис стал втрое медленнее, никому об этом не сказав.",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
+      "datasource": { "type": "prometheus", "uid": "peakclip-prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "peakclip_runs_cpu_encoded_window", "legendFormat": "кодировали процессором" },
+        { "refId": "B", "expr": "peakclip_runs_degraded_window", "legendFormat": "с причиной деградации" },
+        { "refId": "C", "expr": "peakclip_runs_without_asr_window", "legendFormat": "без распознавания речи" },
+        { "refId": "D", "expr": "peakclip_runs_window", "legendFormat": "всего прогонов за сутки" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] }
+    },
+    {
+      "type": "timeseries",
+      "title": "Время по стадиям",
+      "description": "Среднее за сутки. Числа считает timings.py — те же, что печатаются в отчёт прогона; до этапа 7 они умирали вместе с ним. Видно не «стало медленнее», а что именно замедлилось.",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 20 },
+      "datasource": { "type": "prometheus", "uid": "peakclip-prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "peakclip_stage_seconds_avg", "legendFormat": "{{stage}}" },
+        { "refId": "B", "expr": "peakclip_run_seconds_avg", "legendFormat": "прогон целиком" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] }
+    },
+    {
+      "type": "timeseries",
+      "title": "Место и видеокарта",
+      "description": "Диск воркера кончается первым: буферы скачивания транзитом весят больше самих клипов. Загрузка карты здесь — для планирования («пора ли вторую»), а не для тревоги: тревогу даёт процессорное кодирование на соседнем графике.",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 20 },
+      "datasource": { "type": "prometheus", "uid": "peakclip-prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "100 * (1 - node_filesystem_avail_bytes{mountpoint=\"/\"} / node_filesystem_size_bytes{mountpoint=\"/\"})",
+          "legendFormat": "диск занят, %"
+        },
+        { "refId": "B", "expr": "peakclip_storage_bytes / 1024 / 1024 / 1024", "legendFormat": "в хранилище, ГБ" },
+        { "refId": "C", "expr": "nvidia_smi_utilization_gpu_ratio * 100", "legendFormat": "видеокарта, %" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] }
+    }
+  ]
+}

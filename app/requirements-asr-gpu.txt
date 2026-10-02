@@ -1,3 +1,4 @@
+-c constraints.txt
 # Optional: GPU acceleration for ASR (faster-whisper), on top of requirements-asr.txt.
 #
 # Without it ASR still works — speech.py falls back to CPU automatically

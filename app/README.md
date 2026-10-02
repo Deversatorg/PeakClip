@@ -6,35 +6,42 @@
 
 | Путь | Назначение |
 |---|---|
-| `app.py` | FastAPI, веб-страницы и HTTP API |
+| `app.py` | инициализация FastAPI, подключение роутеров и запуск сервера |
+| `settings.py` | централизованная конфигурация окружения, портов и путей |
+| `api/` | модульная маршрутизация (`public.py`, `lab.py`, `spa.py`), Pydantic-схемы и состояние |
 | `run.py` | запуск нарезки из командной строки |
-| `src/pipeline.py` | общий Twitch/YouTube-пайплайн |
-| `src/analyzer.py` | поиск Twitch-моментов по чату |
+| `src/pipeline.py` | общий Twitch/YouTube-пайплайн обработки |
+| `src/analyzer.py` | поиск моментов Twitch по чату |
 | `src/cutter.py` | скачивание, границы, кодирование и субтитры |
-| `web/` | главная, обучение и сравнение моделей |
-| `tests/` | автономные тестовые файлы и общий раннер |
-| `docs/` | ML, обучение и timing-эксперименты |
-| `bench/` | небольшие эталонные данные ASR/framing |
+| `src/title_engine.py`| ИИ-генерация заголовков и наложение оверлеев |
+| `src/vertical.py` | каскад вертикального 9:16 кадрирования (`layout`, `asd`, `smart`, `blur`) |
+| `src/framing.py`, `src/webcam.py` | детекция веб-камеры и расчет геометрии сплит-раскладки |
+| `src/asd.py` | Active Speaker Detection (слежение за говорящим) |
+| `../frontend/` | интерфейс на React: главная, профиль, обучение и сравнение моделей |
+| `tests/` | автономные тестовые сценарии и общий раннер |
+| `docs/` | ML, обучение, timing-эксперименты и архитектура |
+| `bench/` | эталонные данные и веб-инструменты разметки диалогов и спикеров |
 
 `cache/`, `output/`, `.venv/`, `bin/` и `assets/retention_footage/` создаются
 или наполняются локально и не входят в репозиторий.
 
 ## Локальная установка
 
-Нужны Python 3.10+ и `ffmpeg`/`ffprobe` в `PATH`. На Windows бинарники также
-можно положить в создаваемую вручную папку `bin/`.
+Нужны Python 3.13 (как в контейнере) и `ffmpeg`/`ffprobe` в `PATH`. На Windows
+бинарники также можно положить в создаваемую вручную папку `bin/`.
 
 ```powershell
 py -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m pip install -r requirements-asr.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-asr.txt -r requirements-cv.txt -r requirements-asd.txt
+cd ..\frontend; npm install; npm run build; cd ..\app   # интерфейс, один раз и после его правок
 .\.venv\Scripts\python.exe app.py
 ```
 
-Откройте <http://localhost:8420>. Дополнительные возможности:
+Откройте <http://localhost:8420>. `app.py` раздаёт собранный интерфейс из
+`../frontend/dist`; без сборки на странице будет подсказка, как её сделать. Этот набор совпадает с обычным контейнером;
+версии закреплены в `constraints.txt`. Дополнительно:
 
-- `requirements-cv.txt` — лица при вертикальном кадрировании;
-- `requirements-asr-gpu.txt` — ускорение ASR на совместимой NVIDIA GPU;
+- `requirements-asr-gpu.txt` — ASR на NVIDIA GPU (в контейнере включён по умолчанию);
 - `requirements-ml.txt` — локальное обучение и сравнение LightGBM.
 
 Без ASR приложение продолжает работать и ищет границы по паузам. Без CV
@@ -47,8 +54,27 @@ py -m venv .venv
 docker compose up --build
 ```
 
-Обычный сервис включает ASR и CV и сохраняет `output/` и `cache/` на хосте.
-Профили для разработки модели описаны в [docs/INTEGRATION.md](docs/INTEGRATION.md).
+Обычный сервис включает ASR, CV, модель говорящего и GPU и сохраняет
+`output/` и `cache/` на хосте. Профили для разработки модели описаны в
+[docs/INTEGRATION.md](docs/INTEGRATION.md).
+
+Контейнер обязан работать так же, как локальный запуск, поэтому:
+
+- версии пакетов закреплены в `constraints.txt` — его читают и локальная
+  установка, и образ;
+- распознавание речи и кодирование идут на GPU (CUDA и NVENC), как локально.
+  Это влияет на результат, а не только на скорость: на GPU и CPU
+  распознавание работает в разных режимах, и субтитры и границы клипов
+  выходят разными;
+- субтитры прожигаются одним и тем же шрифтом из `assets/fonts`;
+- тесты смонтированы в контейнер и запускаются там той же командой:
+
+```bash
+docker compose exec peakclip python tests/run_all.py
+```
+
+Без NVIDIA: `docker compose -f docker-compose.yml -f docker-compose.cpu.yml up --build`.
+Код тот же — он сам проверяет железо и уходит на CPU, как и локально.
 
 ## CLI
 
@@ -81,19 +107,27 @@ node --test app\tests\test_training_preview.cjs
 Навигация по ML и экспериментальным документам находится в
 [docs/ML_GUIDE.md](docs/ML_GUIDE.md) и [../docs/README.md](../docs/README.md).
 
-## Vertical framing: who is on screen
+## Vertical framing: one Smart 9:16 router
 
-For a 16:9 source the vertical crop is full height, so there is exactly one
-choice to make — where the window sits horizontally. A cascade of rungs makes
-it, each free to decline and hand over to the one below; the run report says
-which rung ran and why the ones above declined.
+`auto` first makes one cheap visual pass, chooses one template from the scene
+around the peak, validates it against the complete clip and keeps that template
+for the whole result. It runs Light-ASD only for scenes with 2–4 meaningful
+participants; webcam/screen layouts and groups with more than four people skip
+that expensive stage.
 
-| rung | how it picks the window |
+| internal template | result |
 |---|---|
-| `asd` | follows whoever is **speaking**, using a trained model |
-| `smart` | follows motion and saliency; declines when 2+ faces are present |
-| `static` | one fixed window over the most important part of the frame |
-| `blur` | keeps the whole frame, fills the sides with a blurred copy |
+| `webcam_screen` | large persistent webcam above the complete streamer screen |
+| `conference_speaker` | active call participant above a compact full call grid |
+| `speaker_focus` | cuts between confidently detected speakers |
+| `dual_people` | rare fallback for two distant people when speaker evidence is weak |
+| `group_overview` | preserves the complete group instead of guessing among 5+ faces |
+| `face_smart_crop` / `smart_crop` | tracks the person or the visually important action |
+
+Manual `blur`, `crop`, `static`, `smart`, `speakers`, `asd` and `layout` API/CLI
+modes remain available for compatibility and diagnostics. The result includes
+`vertical_template`, confidence and a decision reason; detailed stage timings
+are written to the run log.
 
 Measured on 15 human-labelled clips (share of speech time with the person who
 is actually talking inside the frame): the cascade went from **53% to 69%**.
@@ -167,3 +201,30 @@ Cyrillic in failure reports escaped.
 py src/analyzer.py "https://www.twitch.tv/videos/VOD_ID"          # peaks + plot
 py src/cutter.py   "https://www.twitch.tv/videos/VOD_ID" --times 0:09:45 0:12:00
 ```
+
+## Заголовки, стилизация и быстрый прожиг (Titling & NVENC)
+
+Приложение автоматически генерирует контекстные вирусные заголовки клипов с помощью LLM (поддерживаются локальные модели через Ollama — Qwen2.5/DeepSeek, а также OpenAI и Gemini при наличии API-ключей в `settings.py` / `.env`).
+
+В веб-интерфейсе доступны:
+- **Интерактивный редактор заголовка**: мгновенный оверлей поверх видео без рендера файла.
+- **Настройка стилей (Title Styles)**: выбор шрифта, размера, цвета текста и обводки, плашки (подложки) и положения на экране (верх/центр/низ).
+- **Быстрый аппаратный пере-прожиг**: эндпоинт `/api/jobs/{job_id}/clips/{clip_id}/burn-title` пересобирает MP4 через NVENC (`h264_nvenc`) за доли секунды. Для рендера используются чистые мастер-клипы (`master_clean`), что исключает наслоение плашек или дублирование субтитров.
+- **Пакетный прожиг («Burn All»)**: кнопка и эндпоинт `/api/jobs/{job_id}/burn-all-titles` для параллельного применения выбранного стиля и текста ко всем клипам прогона.
+
+## Модульная архитектура бэкенда (`app/api/`)
+
+Бэкенд разделен на независимые модули с единой точкой владения состоянием:
+- `settings.py` — централизованная конфигурация окружения, портов, директорий и API-ключей.
+- `api/schemas.py` — строгая валидация Pydantic-моделей входящих запросов и ответов.
+- `api/state.py` — потокобезопасное хранение глобального состояния прогонов и задач.
+- `api/routers/public.py` — публичные маршруты жизненного цикла задач (`/api/jobs`), проверка здоровья железа (`/api/health`), сохранение фидбека и прожиг заголовков.
+- `api/routers/lab.py` — исследовательские эндпоинты обучения ML (`/api/training/*`), слепого сравнения моделей (`/api/model-comparison/*`) и разметки.
+- `api/routers/spa.py` — статическая раздача собранного React frontend и SPA-маршрутизация.
+- `obs/` — наблюдаемость сервиса: `failures.py` разводит ошибку прогона на
+  причину для человека и стек для разбора, `journal.py` помечает каждую запись
+  журнала `job_id` (в проде — по объекту на строку), `metrics.py` считает
+  числа для Prometheus в момент запроса. Дашборд и правила оповещений лежат
+  файлами в `monitoring/` и заводятся при старте стека, а не кликами.
+
+План перехода сервиса к многопользовательской продакшен-архитектуре (PostgreSQL, фоновые воркеры на GPU через Redis/RQ, приватное хранилище S3/R2 с presigned URL) подробно описан в [../docs/superpowers/plans/2026-09-14-backend-deploy-plan.md](../docs/superpowers/plans/2026-09-14-backend-deploy-plan.md).

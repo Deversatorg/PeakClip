@@ -1,0 +1,432 @@
+"""Залипательное видео для сплит-скрина: каталог, рабочие копии, свои ролики.
+
+Вкладка «Вставка» в окне клипа ставит под клип или над ним второе видео —
+нарезку мыла, GTA, Subway Surfers или то, что человек принёс сам. Здесь всё,
+что для этого нужно до прожига: что можно выбрать, где лежит файл и в каком он
+виде (спека: docs/superpowers/specs/2026-09-30-footage-insert-design.md).
+
+Роликов два вида.
+
+Пресеты — библиотека assets/retention_footage: записи manifest.json и ролики,
+которые лежат в папках категорий, но в манифест не попали. Они скачаны с чужих
+каналов, поэтому показываются только там, где клипы режут для себя
+(settings.footage_presets); решает это вызывающий, сюда приходит готовое
+«с пресетами или без».
+
+Свои — загруженные файлом или по ссылке. У каждого владельца своя папка, и
+чужой ролик по идентификатору не достать: путь собирается из владельца запроса,
+а не из того, что прислал клиент.
+
+Из каждого ролика один раз делаются рабочая копия для прожига и лёгкая копия
+для предпросмотра в окне клипа. Исходники бывают 4K на четверть гигабайта —
+декодировать такое при каждом прожиге и тем более отдавать в браузер незачем.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+
+import encoder
+from config import BASE_DIR, CACHE_DIR, FFMPEG, FFPROBE, yt_dlp_cmd
+
+PRESETS_DIR = os.path.abspath(os.environ.get(
+    "PEAKCLIP_FOOTAGE_DIR", os.path.join(BASE_DIR, "assets", "retention_footage")))
+STORE_DIR = os.path.join(CACHE_DIR, "footage")
+
+MAX_SECONDS = 180          # длиннее трёх минут вставка не нужна: дальше она идёт по кругу
+OWN_LIMIT = 30             # своих роликов у одного владельца
+# Полоса вставки при наибольшей доле: 60% кадра 1080x1920. Рабочая копия
+# уменьшается так, чтобы покрывать её, — и никогда не увеличивается.
+WORK_W, WORK_H = 1080, 1152
+PREVIEW_SIDE = 360         # короткая сторона копии для предпросмотра
+WORK_FPS = 30
+PREPARE_TIMEOUT = 600
+VIDEO_EXT = (".mp4", ".mov", ".webm", ".mkv", ".m4v")
+
+ID_RE = re.compile(r"^(p|u)_[a-z0-9_]{1,80}$")
+_OWNER_RE = re.compile(r"^(local|[a-f0-9-]{1,40})$")
+
+# Папка библиотеки -> раздел в интерфейсе. Незнакомая папка — «другое»: новую
+# категорию можно положить на диск, не трогая код.
+CATEGORIES = {
+    "01_soap_cutting": "asmr",
+    "07_kinetic_sand_slime": "asmr",
+    "02_hydraulic_press": "press",
+    "03_water_in_mouth_challenge": "challenge",
+    "04_subway_surfers": "games",
+    "05_minecraft_parkour": "games",
+    "06_gta_mega_ramp": "games",
+}
+
+_lock = threading.Lock()
+_item_locks = {}
+_presets = {"at": 0.0, "items": None}
+PRESETS_TTL = 30
+
+
+class FootageError(Exception):
+    """Отказ с кодом ответа и текстом для человека."""
+
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def owner_of(user):
+    """Чья библиотека: идентификатор вошедшего или «local» у локального инструмента."""
+    owner = str(getattr(user, "id", "") or "local").lower()
+    if not _OWNER_RE.match(owner):
+        raise FootageError(400, "Неизвестный владелец")
+    return owner
+
+
+def _even(value):
+    return max(2, int(round(value / 2.0)) * 2)
+
+
+def _slug(stem):
+    return re.sub(r"[^a-z0-9]+", "_", stem.lower()).strip("_")[:80]
+
+
+def _short_title(title):
+    # В манифесте название двуязычное: «Нарезка мыла ASMR (Soap Cutting Cubes)».
+    return re.sub(r"\s*\([^)]*\)\s*$", "", str(title or "")).strip()
+
+
+def _inside(path, root):
+    return os.path.abspath(path).startswith(os.path.abspath(root) + os.sep)
+
+
+def _scan_presets():
+    items = {}
+    listed = set()
+    try:
+        with open(os.path.join(PRESETS_DIR, "manifest.json"), encoding="utf-8") as handle:
+            manifest = json.load(handle)
+    except (OSError, ValueError):
+        manifest = []
+
+    def add(path, title, category, duration=None):
+        stem = os.path.splitext(os.path.basename(path))[0]
+        item_id = "p_" + _slug(stem)
+        if item_id in items or not ID_RE.match(item_id):
+            return
+        thumb = os.path.join(os.path.dirname(path), stem + "_thumb.jpg")
+        items[item_id] = {
+            "id": item_id, "kind": "preset", "title": title, "source": path,
+            "category": CATEGORIES.get(category, "other"), "duration": duration,
+            "thumb": thumb if os.path.isfile(thumb) else None,
+        }
+
+    for entry in manifest if isinstance(manifest, list) else []:
+        path = os.path.normpath(os.path.join(PRESETS_DIR, str(entry.get("file") or "")))
+        if not _inside(path, PRESETS_DIR) or not os.path.isfile(path):
+            continue
+        listed.add(os.path.abspath(path))
+        add(path, _short_title(entry.get("title")) or os.path.basename(path),
+            str(entry.get("category") or ""), entry.get("duration_sec"))
+
+    # Ролики, которых нет в манифесте: положили файл в папку категории — он
+    # появился. Недокачанное (temp_*, *.part) расширением не проходит.
+    try:
+        folders = sorted(name for name in os.listdir(PRESETS_DIR)
+                         if os.path.isdir(os.path.join(PRESETS_DIR, name)))
+    except OSError:
+        folders = []
+    for folder in folders:
+        for name in sorted(os.listdir(os.path.join(PRESETS_DIR, folder))):
+            path = os.path.join(PRESETS_DIR, folder, name)
+            stem, ext = os.path.splitext(name)
+            if (ext.lower() not in VIDEO_EXT or name.startswith("temp_")
+                    or os.path.abspath(path) in listed or not os.path.isfile(path)):
+                continue
+            add(path, stem.replace("_", " ").strip().capitalize(), folder)
+    return items
+
+
+def _preset_items():
+    now = time.time()
+    with _lock:
+        if _presets["items"] is None or now - _presets["at"] > PRESETS_TTL:
+            _presets["items"] = _scan_presets() if os.path.isdir(PRESETS_DIR) else {}
+            _presets["at"] = now
+        return _presets["items"]
+
+
+def _prepared_dir(item_id, owner):
+    if item_id.startswith("p_"):
+        return os.path.join(STORE_DIR, "presets", item_id[2:])
+    return os.path.join(STORE_DIR, "users", owner, item_id[2:])
+
+
+def _read_meta(folder):
+    try:
+        with open(os.path.join(folder, "meta.json"), encoding="utf-8") as handle:
+            meta = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not os.path.isfile(os.path.join(folder, "work.mp4")):
+        return None
+    return meta
+
+
+def _own_items(owner):
+    root = os.path.join(STORE_DIR, "users", owner)
+    items = []
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return items
+    for name in names:
+        meta = _read_meta(os.path.join(root, name))
+        if meta and ID_RE.match("u_" + name):
+            items.append({**meta, "id": "u_" + name, "kind": "own", "category": "own"})
+    return sorted(items, key=lambda item: item.get("created", 0), reverse=True)
+
+
+def _public(item, owner):
+    meta = _read_meta(_prepared_dir(item["id"], owner)) or {}
+    return {
+        "id": item["id"], "kind": item["kind"], "title": item.get("title") or "",
+        "category": item["category"],
+        "duration": meta.get("duration") or item.get("duration"),
+        # None — ещё не знаем: звук ролика выясняется при подготовке.
+        "has_audio": meta.get("has_audio"),
+        # Готов ли ролик к предпросмотру и прожигу: свой — сразу после загрузки,
+        # пресет — после первого выбора.
+        "ready": bool(meta),
+    }
+
+
+def catalog(owner, with_presets):
+    """Что можно выбрать: сначала свои ролики, потом пресеты."""
+    items = _own_items(owner)
+    if with_presets:
+        items += list(_preset_items().values())
+    return [_public(item, owner) for item in items]
+
+
+def _find(item_id, owner, with_presets):
+    item_id = str(item_id or "")
+    if not ID_RE.match(item_id):
+        raise FootageError(404, "Нет такого ролика")
+    if item_id.startswith("p_"):
+        item = _preset_items().get(item_id) if with_presets else None
+        if not item:
+            raise FootageError(404, "Нет такого ролика")
+        return item
+    meta = _read_meta(_prepared_dir(item_id, owner))
+    if not meta:
+        raise FootageError(404, "Нет такого ролика")
+    return {**meta, "id": item_id, "kind": "own", "category": "own"}
+
+
+def _probe(path):
+    try:
+        done = subprocess.run(
+            [FFPROBE, "-v", "error", "-show_entries",
+             "stream=codec_type,width,height:stream_tags=rotate:stream_side_data=rotation:"
+             "format=duration", "-of", "json", path],
+            capture_output=True, text=True, timeout=30, check=True)
+        data = json.loads(done.stdout or "{}")
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise FootageError(400, "Файл не читается как видео") from exc
+    streams = data.get("streams") or []
+    video = next((s for s in streams if s.get("codec_type") == "video"), None)
+    if not video or not video.get("width") or not video.get("height"):
+        raise FootageError(400, "В файле нет видео")
+    width, height = int(video["width"]), int(video["height"])
+    # Ролик с телефона часто лежит боком с пометкой поворота: ffmpeg при
+    # обработке повернёт его сам, и считать размеры надо уже повёрнутыми.
+    turn = (video.get("tags") or {}).get("rotate")
+    for side in video.get("side_data_list") or []:
+        turn = side.get("rotation", turn)
+    try:
+        if abs(int(float(turn or 0))) % 180 == 90:
+            width, height = height, width
+    except (TypeError, ValueError):
+        pass
+    try:
+        duration = float((data.get("format") or {}).get("duration") or 0)
+    except (TypeError, ValueError):
+        duration = 0.0
+    if duration < 1:
+        raise FootageError(400, "Видео короче секунды")
+    return {"width": width, "height": height, "duration": duration,
+            "has_audio": any(s.get("codec_type") == "audio" for s in streams)}
+
+
+def work_size(width, height):
+    """Размер рабочей копии: покрывает полосу WORK_W x WORK_H, без увеличения."""
+    factor = min(1.0, max(WORK_W / width, WORK_H / height))
+    return _even(width * factor), _even(height * factor)
+
+
+def preview_size(width, height):
+    factor = min(1.0, PREVIEW_SIDE / min(width, height))
+    return _even(width * factor), _even(height * factor)
+
+
+def _prepare(source, folder, title, thumb=True):
+    """Рабочая копия, копия для предпросмотра и описание — одним проходом ffmpeg."""
+    info = _probe(source)
+    work_w, work_h = work_size(info["width"], info["height"])
+    prev_w, prev_h = preview_size(info["width"], info["height"])
+    stage = folder + f".tmp{uuid.uuid4().hex[:6]}"
+    os.makedirs(stage, exist_ok=True)
+    audio = ["-map", "0:a:0?"] if info["has_audio"] else []
+    graph = (f"[0:v:0]fps={WORK_FPS},split=2[a][b];"
+             f"[a]scale={work_w}:{work_h},setsar=1,format=yuv420p[work];"
+             f"[b]scale={prev_w}:{prev_h},setsar=1,format=yuv420p[prev]")
+    command = [
+        FFMPEG, "-y", "-v", "error", "-nostdin", "-t", str(MAX_SECONDS), "-i", source,
+        "-filter_complex", graph,
+        "-map", "[work]", *audio, *encoder.video_args(),
+        "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
+        "-movflags", "+faststart", os.path.join(stage, "work.mp4"),
+        "-map", "[prev]", *audio, "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
+        "-c:a", "aac", "-b:a", "64k", "-ar", "44100", "-ac", "1",
+        "-movflags", "+faststart", os.path.join(stage, "preview.mp4"),
+    ]
+    try:
+        subprocess.run(command, capture_output=True, timeout=PREPARE_TIMEOUT, check=True)
+        if thumb:
+            subprocess.run(
+                [FFMPEG, "-y", "-v", "error", "-nostdin", "-ss", "1", "-i",
+                 os.path.join(stage, "preview.mp4"), "-frames:v", "1", "-q:v", "4",
+                 os.path.join(stage, "thumb.jpg")],
+                capture_output=True, timeout=60, check=False)
+        meta = {"title": title, "width": work_w, "height": work_h,
+                "duration": round(min(info["duration"], MAX_SECONDS), 2),
+                "has_audio": info["has_audio"], "created": int(time.time())}
+        with open(os.path.join(stage, "meta.json"), "w", encoding="utf-8") as handle:
+            json.dump(meta, handle, ensure_ascii=False)
+        # Папка встаёт на место целиком: наполовину готового ролика в каталоге
+        # не бывает, и два процесса, готовящие один пресет, не мешают друг другу.
+        os.makedirs(os.path.dirname(folder), exist_ok=True)
+        if os.path.isdir(folder):
+            shutil.rmtree(folder, ignore_errors=True)
+        os.replace(stage, folder)
+        return meta
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise FootageError(502, "Не удалось подготовить видео") from exc
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def _item_lock(key):
+    with _lock:
+        return _item_locks.setdefault(key, threading.Lock())
+
+
+def ensure(item_id, owner, with_presets):
+    """Ролик, готовый к прожигу и предпросмотру.
+
+    {"id", "title", "duration", "has_audio", "work", "preview"}. Пресет при
+    первом обращении готовится (у 4K — до минуты), дальше отвечает с диска.
+    """
+    item = _find(item_id, owner, with_presets)
+    folder = _prepared_dir(item["id"], owner)
+    with _item_lock(folder):
+        meta = _read_meta(folder)
+        if not meta:
+            if item["kind"] != "preset":
+                raise FootageError(404, "Нет такого ролика")
+            meta = _prepare(item["source"], folder, item["title"], thumb=not item.get("thumb"))
+    return {"id": item["id"], "title": meta.get("title") or item.get("title") or "",
+            "duration": float(meta["duration"]), "has_audio": bool(meta.get("has_audio")),
+            "work": os.path.join(folder, "work.mp4"),
+            "preview": os.path.join(folder, "preview.mp4")}
+
+
+def preview_path(item_id, owner, with_presets):
+    """Копия для предпросмотра уже готового ролика или None. Сама не готовит."""
+    try:
+        item = _find(item_id, owner, with_presets)
+    except FootageError:
+        return None
+    path = os.path.join(_prepared_dir(item["id"], owner), "preview.mp4")
+    return path if os.path.isfile(path) else None
+
+
+def thumb_path(item_id, owner, with_presets):
+    try:
+        item = _find(item_id, owner, with_presets)
+    except FootageError:
+        return None
+    own = os.path.join(_prepared_dir(item["id"], owner), "thumb.jpg")
+    for path in (item.get("thumb"), own):
+        if path and os.path.isfile(path):
+            return path
+    return None
+
+
+def new_upload_path():
+    """Куда маршруту складывать тело загрузки, пока оно не проверено."""
+    folder = os.path.join(STORE_DIR, "incoming")
+    os.makedirs(folder, exist_ok=True)
+    return os.path.join(folder, uuid.uuid4().hex + ".upload")
+
+
+def add_own(owner, source, title):
+    """Принять свой ролик: проверить, подготовить копии, положить в библиотеку.
+
+    Исходный файл удаляется в любом случае: хранить оригинал незачем, рабочая
+    копия — всё, что нужно прожигу.
+    """
+    try:
+        if len(_own_items(owner)) >= OWN_LIMIT:
+            raise FootageError(409, f"В библиотеке уже {OWN_LIMIT} своих роликов. "
+                                    "Удалите ненужные и повторите.")
+        item_id = "u_" + uuid.uuid4().hex[:12]
+        title = " ".join(str(title or "").split())[:80] or "Своё видео"
+        _prepare(source, _prepared_dir(item_id, owner), title)
+        return _public(_find(item_id, owner, False), owner)
+    finally:
+        try:
+            os.remove(source)
+        except OSError:
+            pass
+
+
+def add_link(owner, url):
+    """Свой ролик по ссылке: первые три минуты, не выше 1080p.
+
+    Адрес сюда приходит уже проверенным (sources.normalize в маршруте): хост
+    из списка, без логина, без чужого порта.
+    """
+    stem = new_upload_path()[:-len(".upload")]
+    target = stem + ".mp4"
+    try:
+        done = subprocess.run(
+            yt_dlp_cmd("--no-playlist", "--no-warnings", "--ffmpeg-location", FFMPEG,
+                       "--download-sections", f"*0-{MAX_SECONDS}",
+                       "-f", "bv*[height<=1080]+ba/b[height<=1080]/b",
+                       "--merge-output-format", "mp4", "--max-filesize", "800M",
+                       "--print", "after_move:%(title)s", "-o", target, url),
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=PREPARE_TIMEOUT)
+        if done.returncode != 0 or not os.path.isfile(target):
+            raise FootageError(502, "Не удалось скачать видео по ссылке")
+        title = (done.stdout or "").strip().splitlines()[-1:] or [""]
+        return add_own(owner, target, title[0])
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise FootageError(502, "Не удалось скачать видео по ссылке") from exc
+    finally:
+        for leftover in (target, target + ".part"):
+            try:
+                os.remove(leftover)
+            except OSError:
+                pass
+
+
+def remove_own(owner, item_id):
+    item = _find(item_id, owner, False)
+    if item["kind"] != "own":
+        raise FootageError(404, "Нет такого ролика")
+    shutil.rmtree(_prepared_dir(item["id"], owner), ignore_errors=True)

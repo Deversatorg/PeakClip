@@ -13,6 +13,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 sys.path.insert(0, ROOT)
 
+# Слепое сравнение и разметка — лабораторная часть: просим её явно.
+os.environ.setdefault("PEAKCLIP_LAB", "true")
+
+import local_mode; local_mode.enable()
 import app as webapp
 import ml_training
 import model_comparison
@@ -153,9 +157,8 @@ class GradedPrivacyTests(unittest.TestCase):
         self.assertEqual(request.label_source, "training")
 
     def test_comparison_ui_formats_structured_api_errors(self):
-        with open(
-            os.path.join(ROOT, "web", "comparison.js"), encoding="utf-8",
-        ) as handle:
+        from ui_sources import FRONTEND_SRC
+        with open(os.path.join(FRONTEND_SRC, "comparison.js"), encoding="utf-8") as handle:
             script = handle.read()
         self.assertIn("Array.isArray(detail)", script)
         self.assertNotIn("new Error(body.detail", script)
@@ -163,7 +166,7 @@ class GradedPrivacyTests(unittest.TestCase):
     def test_public_api_hides_algorithms_until_submit(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = prepared_store(os.path.join(tmp, "db.sqlite3"))
-            with mock.patch.object(webapp, "_store", store):
+            with mock.patch("api.state._store", store):
                 hidden = webapp._review_public_payload("run-1", reveal=False)
                 encoded = json.dumps(hidden)
                 self.assertNotIn('"mapping"', encoded)
@@ -209,8 +212,8 @@ class GradedPrivacyTests(unittest.TestCase):
                     "numeric_gate_passed": True, "eligible_for_test": False,
                 },
             }
-            with mock.patch.object(webapp, "_store", store), \
-                    mock.patch.object(webapp, "read_registry", return_value=registry):
+            with mock.patch("api.state._store", store), \
+                    mock.patch("api.routers.lab.read_registry", return_value=registry):
                 public = webapp._v3_validation_public_payload()
             encoded = json.dumps(public)
             self.assertNotIn('"mapping"', encoded)

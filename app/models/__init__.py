@@ -1,0 +1,22 @@
+"""Модели продуктовой базы: пользователи, сессии, задачи, клипы, квоты.
+
+Схема повторяет раздел 6 плана развёртывания
+(docs/superpowers/plans/2026-09-14-backend-deploy-plan.md). Модули импортируются
+здесь все до одного: Alembic сравнивает с базой то, что успело
+зарегистрироваться в Base.metadata, и незамеченная модель выглядит в
+autogenerate не как ошибка, а как «таблицу надо удалить».
+"""
+from models.audit import AuditLog
+from models.clip import Clip
+from models.invitation import Invitation
+from models.job import Job
+from models.plan import Plan
+from models.preset import Preset
+from models.session import EmailToken, Session
+from models.usage import UsageEvent
+from models.user import OAuthAccount, User
+
+__all__ = [
+    "AuditLog", "Clip", "EmailToken", "Invitation", "Job", "OAuthAccount", "Plan", "Preset",
+    "Session", "UsageEvent", "User",
+]

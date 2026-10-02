@@ -1,3 +1,4 @@
+-c constraints.txt
 # Optional: active speaker detection for vertical framing.
 #
 # What it buys, measured on 15 human-labelled clips (share of speech time with
@@ -29,6 +30,13 @@
 # build is an order of magnitude larger for no gain at this size.
 onnxruntime
 
-# MFCC features for the audio half of the model. Pulls in scipy (~37 MB),
-# which is the heaviest part of this file.
+# MFCC features for the audio half of the model.
 python_speech_features
+
+# python_speech_features imports scipy but does NOT declare it, so pip never
+# installs it — and nothing fails at install time. A machine that had scipy
+# for other reasons worked; the clean Docker image did not: the package was
+# "installed", the import raised ModuleNotFoundError, and the speaker model
+# silently switched itself off for several runs. Listed explicitly for that
+# reason (~37 MB, the heaviest part of this file).
+scipy

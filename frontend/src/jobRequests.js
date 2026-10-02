@@ -1,0 +1,123 @@
+/* Сохранение попытки отправки в sessionStorage и защита от дублирования */
+const PREFIX = 'peakclip:job-attempt:';
+
+export function jobError(detail, retryAfter) {
+  const code = typeof detail === 'object' ? detail?.code : detail;
+  const messages = {
+    active_job: 'У аккаунта уже есть активная задача. Дождитесь её завершения.',
+    rate_limited: 'Слишком частые запуски.',
+    queue_full: 'Очередь заполнена. Попробуйте позже.',
+    processing_disabled: 'Создание задач для этого аккаунта отключено.',
+    maintenance: 'Сервис временно закрыт на обслуживание.',
+    idempotency_conflict: 'Параметры ранее отправленного запроса отличаются.',
+    clip_limit_exceeded: 'Превышен доступный аккаунту лимит клипов.',
+    email_not_verified: 'Подтвердите адрес электронной почты перед запуском.',
+    quota_exhausted: 'Исчерпан лимит минут по тарифу.',
+  };
+  return (messages[code] || (typeof code === 'string' ? code : 'Не удалось принять задачу'))
+    + (retryAfter ? ` Повторите через ${retryAfter} с.` : '');
+}
+
+async function identity() {
+  try {
+    const response = await fetch('/api/auth/me', {credentials: 'same-origin'});
+    if (!response.ok) return null;
+    const data = await response.json();
+    return String(data.id || data.email || 'user');
+  } catch {
+    return null;
+  }
+}
+
+async function transmit(storageKey, attempt) {
+  const response = await fetch(attempt.url, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      'Idempotency-Key': attempt.key,
+    },
+    body: attempt.body,
+  });
+
+  if (response.ok || (response.status >= 400 && response.status < 500 && response.status !== 429)) {
+    try {
+      sessionStorage.removeItem(storageKey);
+    } catch {
+      // Ignore sessionStorage exceptions
+    }
+  }
+  return response;
+}
+
+export async function submitJob(url, payload, options = {}) {
+  const actor = await identity();
+  const storageKey = PREFIX + (actor || 'anon');
+  const body = JSON.stringify(payload);
+  let attempt = null;
+  try {
+    attempt = JSON.parse(sessionStorage.getItem(storageKey) || 'null');
+  } catch {
+    attempt = null;
+  }
+  if (attempt && (attempt.url !== url || attempt.body !== body)) {
+    try {
+      sessionStorage.removeItem(storageKey);
+    } catch {
+      // Ignore
+    }
+    attempt = null;
+  }
+  attempt = attempt || {
+    url,
+    body,
+    key: (typeof crypto !== 'undefined' && crypto.randomUUID)
+      ? crypto.randomUUID()
+      : (Math.random().toString(36).substring(2) + Date.now().toString(36)),
+  };
+  try {
+    sessionStorage.setItem(storageKey, JSON.stringify(attempt));
+  } catch {
+    // Ignore storage quota errors
+  }
+
+  const headers = {
+    'Content-Type': 'application/json',
+    'Idempotency-Key': attempt.key,
+    ...(options.headers || {}),
+  };
+
+  const response = await fetch(attempt.url, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: attempt.body,
+  });
+
+  if (response.ok || (response.status >= 400 && response.status < 500 && response.status !== 429)) {
+    try {
+      sessionStorage.removeItem(storageKey);
+    } catch {
+      // Ignore
+    }
+  }
+  return response;
+}
+
+export async function recoverJobRequest() {
+  const actor = await identity();
+  const storageKey = PREFIX + (actor || 'anon');
+  let attempt = null;
+  try {
+    attempt = JSON.parse(sessionStorage.getItem(storageKey) || 'null');
+  } catch {
+    return null;
+  }
+  if (!attempt) return null;
+  const response = await transmit(storageKey, attempt);
+  const data = await response.json();
+  if (!response.ok) {
+    throw new Error(jobError(data.detail, response.headers.get('Retry-After')));
+  }
+  return data.job_id;
+}

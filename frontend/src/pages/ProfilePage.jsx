@@ -1,0 +1,214 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { useI18n } from '../useI18n';
+import { useAccount } from '../useAccount';
+import ClipHistoryTab from './profile/ClipHistoryTab';
+import HistoryGuest from './profile/HistoryGuest';
+import PresetsTab from './profile/PresetsTab';
+import SettingsTab from './profile/SettingsTab';
+import { accountStats, dayLabel, hours, initialOf } from './profile/format';
+import { humanMinutes, resetLabel } from '../quota';
+import { devHeaders } from '../quotaForm';
+import './ProfilePage.css';
+
+/* Профиль: шапка со статистикой и три вкладки.
+
+   Вкладки — тот же рубильник, что в окне входа: контакты моно-капсом, кислотное
+   подчёркивание переезжает на активную. Один механизм на два экрана, а не два
+   похожих.
+
+   Активная вкладка живёт в адресе (?tab=presets), поэтому ссылка открывает
+   нужную, а кнопка «Назад» возвращает на предыдущую, а не уводит со страницы. */
+
+const TABS = [
+  { id: 'history', key: 'prof_tab_history', fallback: 'История клипов' },
+  { id: 'presets', key: 'prof_tab_presets', fallback: 'Пресеты нарезки' },
+  { id: 'settings', key: 'prof_tab_settings', fallback: 'Настройки' },
+];
+
+export default function ProfilePage() {
+  const { t, lang } = useI18n();
+  const { account, ready, pending, error, signOut, changePassword, deleteAccount,
+          clearError } = useAccount();
+  const [params, setParams] = useSearchParams();
+  /* История прогонов и занятое место — с сервера (этап 4). Форму ответа
+     задал бывший мок профиля, поэтому вкладки при подключении не менялись. */
+  const [runs, setRuns] = useState([]);
+  const [storage, setStorage] = useState({ outputBytes: 0, cacheBytes: 0, freeBytes: 0 });
+  const [quota, setQuota] = useState(null);
+  // История перечитывается и после окна правки (ClipHistoryTab): новое
+  // название и вшитый файл должны появиться в списке без перезагрузки.
+  const aliveRef = useRef(true);
+  const loadRuns = useCallback(() => {
+    fetch('/api/runs')
+      .then((response) => (response.ok ? response.json() : { runs: [] }))
+      .then((data) => { if (aliveRef.current) setRuns(Array.isArray(data.runs) ? data.runs : []); })
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
+  useEffect(() => {
+    if (!account) return undefined;
+    let alive = true;
+    loadRuns();
+    fetch('/api/account/storage')
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => { if (alive && data) setStorage(data); })
+      .catch(() => {});
+    // Остаток минут (этап 5): узнавать о лимите в момент отказа поздно.
+    const loadQuota = () => fetch('/api/account/quota', { headers: devHeaders() })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => { if (alive) setQuota(data); })
+      .catch(() => {});
+    loadQuota();
+    // DEV переключили прямо на профиле — сняты ли лимиты, решает сервер заново.
+    window.addEventListener('peakclip:devmode', loadQuota);
+    return () => {
+      alive = false;
+      window.removeEventListener('peakclip:devmode', loadQuota);
+    };
+  }, [account, loadRuns]);
+  const railRef = useRef(null);
+
+  const requested = params.get('tab');
+  const active = TABS.some((tab) => tab.id === requested) ? requested : 'history';
+
+  function select(id) {
+    if (id === 'history') setParams({});
+    else setParams({ tab: id });
+  }
+
+  // Стрелки влево-вправо по вкладкам: этого ждёт любой, кто пришёл с
+  // клавиатуры, а role="tablist" это прямо обещает.
+  function onRailKeyDown(event) {
+    const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+    if (!step) return;
+    event.preventDefault();
+    const index = TABS.findIndex((tab) => tab.id === active);
+    const next = TABS[(index + step + TABS.length) % TABS.length];
+    select(next.id);
+    const buttons = railRef.current ? railRef.current.querySelectorAll('[role="tab"]') : [];
+    const target = buttons[TABS.indexOf(next)];
+    if (target) target.focus();
+  }
+
+  /* Ответа сервера ещё нет: показать экран гостя вошедшему человеку хуже, чем
+     подождать. Но пустая страница в этот миг неотличима от поломки — а если
+     сервер не отвечает вовсе, она такой и останется. Поэтому здесь надпись, а
+     не пустота. */
+  if (!ready) {
+    return (
+      <div className="shell prof">
+        <p className="lede" style={{ paddingTop: 'var(--s7)' }}>
+          {t('prof_loading', 'Загружаю профиль…')}
+        </p>
+      </div>
+    );
+  }
+
+  if (!account) {
+    // На вкладку истории гость приходит по кнопке в шапке, и разговор у него
+    // ровно про историю: что она хранит и почему для этого нужен вход. Общая
+    // заглушка профиля отвечала бы не на тот вопрос.
+    if (active === 'history') return <div className="shell"><HistoryGuest t={t} /></div>;
+    return (
+      <div className="shell prof prof--guest">
+        <div className="prof__empty gcard sketchy">
+          <h1>{t('prof_guest_title', 'Профиль открывается после входа')}</h1>
+          <p>
+            {t('prof_guest_text',
+              'В профиле лежит история нарезки, сохранённые наборы настроек и состояние хранилища.')}
+          </p>
+          <Link className="btn" to="/login">{t('acct_enter', 'Войти')}</Link>
+        </div>
+      </div>
+    );
+  }
+
+  // Пресеты пока пустые: сохранение набора настроек появится отдельно, и
+  // показывать вошедшему человеку чужие демонстрационные нельзя.
+  const presets = [];
+  const stats = accountStats(runs);
+
+  return (
+    <div className="shell prof">
+      <header className="prof__head">
+        <span className="prof__ava" aria-hidden="true">{initialOf(account.name)}</span>
+        <div className="prof__who">
+          <span className="eyebrow eyebrow--data">{t('prof_eyebrow', 'Аккаунт')}</span>
+          <h1 className="prof__name">{account.name}</h1>
+          <p className="prof__mail">{account.email}</p>
+        </div>
+
+        <dl className="prof__stats" aria-label={t('prof_stats', 'Сводка по аккаунту')}>
+          <div className="stat">
+            <b>{stats.clips}</b>
+            <span>{t('prof_stat_clips', 'клипов нарезано')}</span>
+          </div>
+          <div className="stat">
+            <b>{hours(stats.scannedHours)}</b>
+            <span>{t('prof_stat_hours', 'часов записи просмотрено')}</span>
+          </div>
+          <div className="stat">
+            <b>{stats.lastRunAt ? dayLabel(stats.lastRunAt) : '—'}</b>
+            <span>{t('prof_stat_last', 'последний прогон')}</span>
+          </div>
+          {quota && quota.unlimited ? (
+            <div className="stat">
+              <b>∞</b>
+              <span>{t('prof_stat_unlimited', 'без лимитов — режим разработчика')}</span>
+            </div>
+          ) : null}
+          {quota && !quota.unlimited ? (
+            <div className="stat">
+              <b>{humanMinutes(quota.remainingMinutes, t)}</b>
+              <span>
+                {t('prof_stat_left', 'видео осталось до {date}')
+                  .replace('{date}', resetLabel(quota.resetsAt, lang))}
+              </span>
+            </div>
+          ) : null}
+        </dl>
+      </header>
+
+      <div className="prof__rail" role="tablist" ref={railRef} onKeyDown={onRailKeyDown}
+           aria-label={t('prof_tabs', 'Разделы профиля')}>
+        {TABS.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            id={`prof-tab-${tab.id}`}
+            aria-selected={active === tab.id}
+            aria-controls={`prof-panel-${tab.id}`}
+            tabIndex={active === tab.id ? 0 : -1}
+            className={'prof__tab' + (active === tab.id ? ' is-on' : '')}
+            onClick={() => select(tab.id)}
+          >
+            {t(tab.key, tab.fallback)}
+          </button>
+        ))}
+      </div>
+
+      <div
+        className="prof__panel"
+        role="tabpanel"
+        id={`prof-panel-${active}`}
+        aria-labelledby={`prof-tab-${active}`}
+        tabIndex={-1}
+      >
+        {active === 'history' ? <ClipHistoryTab runs={runs} t={t} onEdited={loadRuns} /> : null}
+        {active === 'presets' ? <PresetsTab presets={presets} t={t} /> : null}
+        {active === 'settings' ? (
+          <SettingsTab account={account} storage={storage} onSignOut={signOut} t={t}
+                       pending={pending} error={error}
+                       onChangePassword={changePassword}
+                       onDeleteAccount={deleteAccount}
+                       onClearError={clearError} />
+        ) : null}
+      </div>
+    </div>
+  );
+}

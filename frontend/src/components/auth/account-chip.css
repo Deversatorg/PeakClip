@@ -1,0 +1,122 @@
+/* Аккаунт в шапке: кнопка входа и инициал с кольцом остатка минут.
+
+   Обе — ячейки полосы шапки (.rail__cell, см. header/header.css): та же
+   высота, рамка и отклик на нажатие, что у соседей. Здесь — только то, что
+   своё у аккаунта. */
+
+.acct__enter { padding: 0 var(--s4) }
+.acct__enter:hover { color: var(--accent); border-color: var(--accent) }
+
+.acct { position: relative }
+.acct__btn { width: 44px; padding: 0 }
+
+/* Инициал — кружок, нарисованный от руки, тем же карандашом, что обводка
+   карточек. Вокруг — кольцо остатка минут. */
+.acct__badge { position: relative; display: grid; place-items: center; width: 34px; height: 34px }
+
+.acct__ava {
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  background: var(--acid);
+  color: var(--on-accent);
+  font-family: var(--font-display);
+  font-size: .8rem;
+  font-weight: 800;
+  clip-path: polygon(50% 0, 86% 8%, 100% 46%, 92% 86%, 52% 100%, 12% 92%, 0 50%, 8% 12%);
+  transition: transform .34s var(--spring, ease);
+}
+.acct__btn:hover .acct__ava { transform: rotate(-8deg) }
+.acct__btn.is-on .acct__ava { transform: rotate(8deg) scale(.94) }
+
+/* Кольцо: дорожка и заливка по доле остатка. Начинается сверху и тает по
+   часовой — как циферблат. Заливку при загрузке видно, как она набегает:
+   переход по stroke-dashoffset от пустого кольца. */
+.acct__ring { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg) }
+.acct__track,
+.acct__fill { fill: none; stroke-width: 2.4 }
+.acct__track { stroke: var(--ink-600) }
+.acct__fill {
+  --q-color: var(--acid);
+  stroke: var(--q-color);
+  stroke-dasharray: 1;
+  stroke-linecap: butt;
+  transition: stroke-dashoffset .9s var(--settle, ease), stroke .3s var(--ease);
+  animation: acct-ring 1s var(--settle, ease) backwards;
+}
+@keyframes acct-ring { from { stroke-dashoffset: 1 } }
+.acct__badge[data-level="low"] .acct__fill { --q-color: var(--res-fast) }
+.acct__badge[data-level="empty"] .acct__track { stroke: rgba(255, 77, 46, .45) }
+.acct__badge[data-level="free"] .acct__fill { --q-color: var(--data) }
+
+/* Адрес не подтверждён — лазурная точка, как у плашки под шапкой. */
+.acct__dot {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--data);
+  border: 2px solid var(--ink-850);
+}
+
+/* --- меню ---------------------------------------------------------------- */
+
+.acct__menu { width: 280px }
+
+.acct__who { display: grid; gap: 2px; padding: 6px 10px 4px }
+.acct__who b { font-size: .95rem; font-weight: 700; overflow-wrap: anywhere }
+.acct__mail { font-family: var(--font-mono); font-size: .76rem; color: var(--text-muted); overflow-wrap: anywhere }
+.acct__warn {
+  justify-self: start;
+  margin-top: 6px;
+  padding: 3px 8px;
+  font-size: .74rem;
+  font-weight: 700;
+  color: #cceaff;
+  background: rgba(61, 169, 252, .12);
+  border-left: 2px solid var(--data);
+}
+
+.acct__quota {
+  --q-color: var(--acid);
+  display: grid;
+  gap: 6px;
+  margin: 8px 4px 0;
+  padding: 10px;
+  background: var(--ink-850);
+  border: 1px solid var(--border);
+}
+.acct__quota[data-level="low"] { --q-color: var(--res-fast) }
+.acct__quota[data-level="empty"] { --q-color: var(--signal) }
+.acct__quota[data-level="free"] { --q-color: var(--data) }
+.acct__qlabel {
+  font-family: var(--font-mono);
+  font-size: .66rem;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+.acct__meter { display: block; height: 4px; background: var(--ink-600); overflow: hidden }
+.acct__meter i {
+  display: block;
+  height: 100%;
+  background: var(--q-color);
+  transform-origin: 0 50%;
+  animation: acct-meter .7s var(--settle, ease) .05s backwards;
+}
+@keyframes acct-meter { from { transform: scaleX(0) } }
+/* Цифры остатка не рвутся («4 ч 10 мин из 5 / ч»); дата, если тесно,
+   уходит строкой ниже. */
+.acct__qline { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 10px }
+.acct__qline b { font-size: .9rem; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap }
+.acct__qline small { font-size: .74rem; color: var(--text-muted); white-space: nowrap }
+
+@media (prefers-reduced-motion: reduce) {
+  .acct__ava,
+  .acct__fill { transition: none }
+  .acct__fill,
+  .acct__meter i { animation: none }
+}

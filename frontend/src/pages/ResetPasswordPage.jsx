@@ -1,0 +1,74 @@
+import { useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { useI18n } from '../useI18n';
+import { errorText } from '../components/auth/messages';
+import { PASSWORD_MIN } from '../components/auth/validation';
+
+/* Куда ведёт ссылка из письма о сбросе пароля.
+
+   Сброс выбивает все сессии, включая ту, из которой его делают: если пароль
+   уводили, у того, кто увёл, доступ обязан кончиться сейчас. Поэтому после
+   успеха здесь не «вы вошли», а «войдите с новым паролем». */
+export default function ResetPasswordPage() {
+  const { t } = useI18n();
+  const [params] = useSearchParams();
+  const [password, setPassword] = useState('');
+  const [state, setState] = useState('form');
+  const [error, setError] = useState(null);
+
+  const short = password.length > 0 && password.length < PASSWORD_MIN;
+
+  async function submit(event) {
+    event.preventDefault();
+    if (password.length < PASSWORD_MIN) { setError('password_short'); return; }
+    setState('sending');
+    setError(null);
+    try {
+      const response = await fetch('/api/auth/password/reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: params.get('token') || '', password }),
+      });
+      if (response.ok) { setState('done'); return; }
+      const body = await response.json().catch(() => null);
+      setError((body && body.detail) || 'server_unreachable');
+    } catch {
+      setError('server_unreachable');
+    }
+    setState('form');
+  }
+
+  if (state === 'done') {
+    return (
+      <main className="shell auth-page">
+        <h1>{t('auth_reset_title', 'Новый пароль')}</h1>
+        <p role="status">{t('auth_reset_done', 'Пароль изменён. Войдите с новым паролем')}</p>
+        <p><Link to="/login">{t('auth_login', 'Войти')}</Link></p>
+      </main>
+    );
+  }
+
+  return (
+    <main className="shell auth-page">
+      <h1>{t('auth_reset_title', 'Новый пароль')}</h1>
+      <p>{t('auth_reset_lede', 'Задайте пароль, которым будете входить')}</p>
+      <form onSubmit={submit} noValidate>
+        <label className="field">
+          <span className="field__label">{t('auth_password', 'Пароль')}</span>
+          <input
+            className="field__input"
+            type="password"
+            autoComplete="new-password"
+            value={password}
+            aria-invalid={short ? 'true' : undefined}
+            onChange={(event) => setPassword(event.target.value)}
+          />
+        </label>
+        {error && <p className="auth__banner" role="alert">{errorText(t, error)}</p>}
+        <button className="btn btn--primary" type="submit" disabled={state === 'sending'}>
+          {t('auth_reset_submit', 'Сохранить пароль')}
+        </button>
+      </form>
+    </main>
+  );
+}

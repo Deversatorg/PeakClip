@@ -1,7 +1,119 @@
+# GPU for the web services, the same way a local run on this machine uses it:
+# speech recognition on CUDA (which changes the transcripts and cut points, not
+# only the speed — see the Dockerfile) and NVENC for encoding. Needs an NVIDIA
+# GPU with Docker's GPU support (Docker Desktop + WSL2 has it built in).
+# A host without one: docker compose -f docker-compose.yml -f docker-compose.cpu.yml up --build
+x-gpu: &gpu
+  resources:
+    reservations:
+      devices:
+        - driver: nvidia
+          count: all
+          capabilities: [gpu]
+
+x-peakclip-volumes: &peakclip-volumes
+  # Live reload: backend changes on host are picked up without a rebuild.
+  - ./src:/app/src
+  - ./app.py:/app/app.py
+  - ./settings.py:/app/settings.py
+  # Пакет api/: маршруты продукта и лаборатории. Без этого монтирования
+  # живая перезагрузка не увидит правок в них.
+  - ./api:/app/api
+  - ./models:/app/models
+  - ./auth:/app/auth
+  - ./jobs:/app/jobs
+  - ./blobs:/app/blobs
+  - ./obs:/app/obs
+  - ./cli.py:/app/cli.py
+  - ./worker.py:/app/worker.py
+  - ./db.py:/app/db.py
+  # Проверка ссылок на видео: её правят вместе с маршрутами, и живая
+  # перезагрузка должна видеть правки (этап 8.1).
+  - ./sources.py:/app/sources.py
+  # Миграции и их настройка: команда `alembic upgrade head` выполняется в
+  # контейнере, а файлы при этом остаются на хосте — иначе новая ревизия,
+  # созданная внутри, пропала бы вместе с контейнером.
+  - ./migrations:/app/migrations
+  - ./alembic.ini:/app/alembic.ini
+  - ./run.py:/app/run.py
+  - ./export_training.py:/app/export_training.py
+  - ./train_ranker.py:/app/train_ranker.py
+  - ./enrich_dataset.py:/app/enrich_dataset.py
+  # Built React UI: updates from `npm run build` on host are served live
+  - ../frontend/dist:/app/dist
+  # The caption font: the same file a local run burns (src/subtitles.py).
+  - ./assets/fonts:/app/assets/fonts:ro
+  # Библиотека залипательного видео для вкладки «Вставка» (src/footage.py).
+  # В образ она не входит (почти гигабайт, см. .dockerignore) и в git не лежит;
+  # нет папки на хосте — библиотека просто пуста.
+  - ./assets/retention_footage:/app/assets/retention_footage:ro
+  # Tests, bench and tools are mounted for consistency between host and container.
+  - ./tests:/app/tests
+  - ../frontend/src:/frontend/src:ro
+  - ../frontend/public:/frontend/public:ro
+  - ./bench:/app/bench
+  - ./tools:/app/tools
+  - ./scripts:/app/scripts
+  # Finished clips and plots land on the host.
+  - ./output:/app/output
+  # The chat scan takes minutes to build — keep it across restarts.
+  - "${PEAKCLIP_CACHE_HOST_DIR:-./cache}:/app/cache"
+  # Optional YuNet model.
+  - ./bin/models:/app/bin/models:ro
+
+# Стек разработчика работает от root — в отличие от прод-стека, где с этапа 8
+# контейнер запускается обычным пользователем (10001).
+#
+# Причина не в безрассудстве, а в том, что здесь `output` и `cache` — это
+# папки с диска хоста, а не тома Docker. Windows-файлы внутри контейнера
+# принадлежат root, и непривилегированный пользователь не может писать ни в
+# папку результатов, ни в исследовательскую SQLite: приложение падает на
+# старте с «attempt to write a readonly database».
+#
+# Смысл непривилегированного пользователя — в другом: по ссылке ПОСТОРОННЕГО
+# человека запускаются yt-dlp и ffmpeg, и ошибка в них не должна стоить всей
+# машины. На своей машине ссылки вводит её владелец, а сам образ ничем не
+# отличается — проверяется он на репетиции прод-стека (docs/DEPLOY.md), где
+# тома настоящие и пользователь настоящий.
+x-peakclip-user: &peakclip-user "0:0"
+
+x-peakclip-develop: &peakclip-develop
+  watch:
+    - action: rebuild
+      path: ./requirements.txt
+    - action: rebuild
+      path: ./requirements-asr.txt
+    - action: rebuild
+      path: ./requirements-asr-gpu.txt
+    - action: rebuild
+      path: ./requirements-cv.txt
+    - action: rebuild
+      path: ./requirements-ml.txt
+    - action: rebuild
+      path: ./requirements-asd.txt
+    - action: rebuild
+      path: ./Dockerfile
+    - action: rebuild
+      path: ../frontend/src
+    - action: rebuild
+      path: ../frontend/package.json
+    - action: rebuild
+      path: ../frontend/index.html
+    - action: rebuild
+      path: ../frontend/vite.config.js
+
 services:
   peakclip:
+    # Один образ на приложение, воркер, уборщика и накат схемы: собирает его
+    # только эта служба, остальные берут готовый по имени. Раньше у каждой был
+    # свой build — compose собирал их параллельно, каждая сборка заново качала
+    # библиотеки CUDA, вместе они съели диск и уронили BuildKit через 38 минут.
+    image: peakclip-app:dev
     build:
       context: .
+      # Интерфейс собирается в образе из ../frontend (стадия frontend в Dockerfile).
+      additional_contexts:
+        frontend-src: ../frontend
       args:
         # Speech recognition for subtitles / auto-titles enabled by default
         WITH_ASR: "true"
@@ -9,63 +121,329 @@ services:
         # ASR: a plain `docker compose up --build` should give a working tool,
         # not one silently missing a mode the form offers. Costs ~40 MB of
         # image. Disable with: docker compose build --build-arg WITH_CV=false
-        # The YuNet model itself is mounted from bin/models below, not baked in.
+        # The YuNet model is baked in when present and mounted from bin/models.
         WITH_CV: "true"
+        # CUDA libraries for speech recognition on the GPU (~1.3 GB).
+        WITH_GPU: "true"
         # The production-v1 flow exposes the active local ranker on the main
         # page, so the default image must be able to run it as advertised.
         WITH_ML: "true"
+    deploy: *gpu
+    restart: unless-stopped
+    command: ["python", "app.py"]
+    user: *peakclip-user
     ports:
       # Host port can be changed here alone, e.g. "9090:8420".
       - "8420:8420"
-    volumes:
-      # Live reload: code and UI changes on host are immediately picked up without rebuild
-      - ./src:/app/src
-      - ./web:/app/web
-      - ./app.py:/app/app.py
-      - ./run.py:/app/run.py
-      # Finished clips and plots land on the host.
-      - ./output:/app/output
-      # The chat scan takes minutes to build — keep it across restarts.
-      - "${PEAKCLIP_CACHE_HOST_DIR:-./cache}:/app/cache"
-      # The YuNet model is optional and gitignored, so it is mounted rather
-      # than baked in: dropping the file into bin/models is enough, no rebuild.
-      # Missing folder is fine — the code reports faces as unavailable instead
-      # of failing.
-      - ./bin/models:/app/bin/models:ro
+    volumes: *peakclip-volumes
+    develop: *peakclip-develop
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    # Секреты машины разработчика — почта и вход через Google — берутся из
+    # app/.env целиком, файлом, а не подстановкой `${...}` в environment.
+    #
+    # Разница выяснилась на деле (2026-09-23): контейнер пересоздали из
+    # консоли, где переменная PEAKCLIP_SMTP_PASSWORD оказалась пустой, и
+    # подстановка молча взяла её, а не строку из app/.env. Приложение
+    # поднялось с пустым паролем, и Gmail отвечал «логин или пароль не
+    # приняты». Строки из env_file консоль перебить не может, и путь к файлу
+    # считается от этого файла — неважно, запущен стек из корня или из app/.
+    #
+    # required: false — без app/.env стек тоже поднимается: почта тогда в
+    # режиме журнала (см. PEAKCLIP_MAIL_BACKEND ниже), кнопки Google нет.
+    env_file:
+      - path: .env
+        required: false
     environment:
       - PYTHONUNBUFFERED=1
+      # Инструменты разработки: обучение, слепые сравнения, лор.
+      # Умолчание — выключено, см. app/settings.py.
+      - PEAKCLIP_LAB=true
       - PEAKCLIP_RELOAD=true
+      # Переключатель DEV в шапке снимает лимиты тарифа у любого вошедшего —
+      # на машине разработчика так и надо. В проде этой строки быть не должно:
+      # там лимиты снимает только администратор (см. app/settings.py).
+      - PEAKCLIP_DEV_UNLIMITED=true
+      # Вшивание выбранного трека в клип — только для личного просмотра (превью
+      # Deezer без лицензии, см. app/settings.py). В проде этой строки нет.
+      - PEAKCLIP_MUSIC_BURN=true
+      # Полный трек вместо 30-секундного превью: ищется на YouTube и SoundCloud
+      # через yt-dlp и лежит в cache/music (см. app/settings.py). Лицензии нет —
+      # тоже только для личного просмотра, в проде этой строки нет.
+      - PEAKCLIP_MUSIC_FULL=true
+      # Вкладка «Вставка»: библиотека чужих роликов (мыло, GTA, Subway Surfers)
+      # и своё видео по ссылке YouTube. Лицензии на них нет — только для личного
+      # просмотра (см. app/settings.py). В проде этих строк нет: там вставка
+      # работает на загруженном файлом.
+      - PEAKCLIP_FOOTAGE_PRESETS=true
+      - PEAKCLIP_FOOTAGE_LINKS=true
+      # Продуктовая база. Пароль здесь — для машины разработчика; в проде он
+      # приходит из .env, которого нет в репозитории (этап 6).
+      - PEAKCLIP_DATABASE_URL=postgresql+psycopg://peakclip:peakclip@postgres:5432/peakclip
+      # Счётчики попыток входа. Без него они считаются в памяти процесса —
+      # достаточно для одного процесса, но не для нескольких (см.
+      # app/auth/ratelimit.py). С этапа 3 здесь же будет очередь задач.
+      - PEAKCLIP_REDIS_URL=redis://redis:6379/0
+      # Откуда браузеру разрешено обращаться к API. Звёздочка вместе с
+      # аккаунтами запрещена (приложение откажется стартовать): она
+      # разрешает запросы с любого сайта. 3000 — для `npm run dev`,
+      # который ходит сюда через свой прокси и шлёт свой Origin.
+      - PEAKCLIP_CORS_ORIGINS=http://localhost:8420,http://localhost:3000
+      # Хранилище результатов. В разработке — MinIO из этого же файла; в проде
+      # сюда встают адрес и ключи R2. Сервер ходит по внутреннему адресу, а
+      # ссылки для браузера подписываются публичным: подпись включает имя
+      # хоста, и ссылка на minio:9000 в браузере бы не открылась.
+      - PEAKCLIP_STORAGE_BUCKET=peakclip
+      - PEAKCLIP_STORAGE_ENDPOINT=http://minio:9000
+      - PEAKCLIP_STORAGE_PUBLIC_ENDPOINT=http://localhost:9000
+      - PEAKCLIP_STORAGE_ACCESS_KEY=peakclip
+      - PEAKCLIP_STORAGE_SECRET_KEY=peakclip-dev-secret
+      # Способ отправки писем задаётся явно, умолчания нет: `log` печатает
+      # письмо в журнал вместе со ссылкой сброса пароля, и выбрать это
+      # можно только осознанно.
+      #
+      # Сами настройки почты (smtp, resend, адрес отправителя, логин и
+      # пароль) и ключи входа через Google приходят из app/.env через
+      # env_file выше — примеры в app/.env.example. Здесь остаётся только
+      # запасное значение способа отправки: без app/.env — журнал, как раньше,
+      # иначе приложение отказалось бы стартовать (способ обязан быть явным).
+      # Строка из environment сильнее строки из env_file, поэтому запасное
+      # значение подставляется так, чтобы app/.env его перекрывал.
+      - PEAKCLIP_MAIL_BACKEND=${PEAKCLIP_MAIL_BACKEND:-log}
+      - WATCHFILES_FORCE_POLLING=true
+      - WATCHFILES_POLL_DELAY_MS=1000
       - OLLAMA_HOST=http://ollama:11434
       - OLLAMA_URL=http://ollama:11434
       - OLLAMA_MODEL=qwen2.5:3b
-    depends_on:
-      - ollama
+
 
   # Run one web service at a time: all use the same local port.
   peakclip-ml:
     profiles: ["ml"]
     build:
       context: .
+      additional_contexts:
+        frontend-src: ../frontend
       args:
         WITH_ASR: "true"
         WITH_CV: "true"
         WITH_ML: "true"
+        WITH_GPU: "true"
+    deploy: *gpu
+    restart: unless-stopped
     ports:
       - "8420:8420"
-    volumes:
-      - ./output:/app/output
-      - "${PEAKCLIP_CACHE_HOST_DIR:-./cache}:/app/cache"
-      - ./bin/models:/app/bin/models:ro
+    volumes: *peakclip-volumes
+    develop: *peakclip-develop
+    environment:
+      - PYTHONUNBUFFERED=1
+      # Инструменты разработки: обучение, слепые сравнения, лор.
+      # Умолчание — выключено, см. app/settings.py.
+      - PEAKCLIP_LAB=true
+      - PEAKCLIP_RELOAD=true
+      - WATCHFILES_FORCE_POLLING=true
+      - WATCHFILES_POLL_DELAY_MS=1000
 
   peakclip-semantic:
     extends: peakclip-ml
     profiles: ["semantic"]
     environment:
+      PYTHONUNBUFFERED: 1
+      PEAKCLIP_RELOAD: "true"
+      WATCHFILES_FORCE_POLLING: "true"
+      WATCHFILES_POLL_DELAY_MS: 1000
       OLLAMA_URL: http://ollama:11434
       OLLAMA_HOST: http://ollama:11434
       OLLAMA_MODEL: qwen2.5:3b
     depends_on:
       - ollama
+
+  # Продуктовая база: пользователи, сессии, задачи, клипы, квоты.
+  # Порт наружу не публикуется намеренно: снаружи в неё ходить некому, а
+  # открытый 5432 на машине разработчика — это открытый 5432.
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    ports:
+      # Только петлевой адрес хоста. Локальный запуск (py app.py) и alembic с
+      # хоста должны доставать базу; снаружи машины она видна быть не должна —
+      # именно поэтому здесь 127.0.0.1, а не голое "5432:5432".
+      - "127.0.0.1:5432:5432"
+    environment:
+      - POSTGRES_USER=peakclip
+      - POSTGRES_PASSWORD=peakclip
+      - POSTGRES_DB=peakclip
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      # Приложение ждёт готовности базы, а не факта запуска контейнера:
+      # postgres принимает соединения на несколько секунд позже старта.
+      test: ["CMD-SHELL", "pg_isready -U peakclip -d peakclip"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Хранилище для разработки: тот же протокол S3, что у R2 в проде. Порт
+  # 9000 опубликован на петлевой адрес — по нему браузер открывает
+  # подписанные ссылки на клипы; 9001 — консоль, посмотреть на бакет глазами.
+  minio:
+    # Официальные образы MinIO закрыты/удалены с Docker Hub и Quay.io (401 Unauthorized).
+    # Используем публичный совместимый образ от Chainguard (включает minio и mc).
+    image: cgr.dev/chainguard/minio:latest
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      - MINIO_ROOT_USER=peakclip
+      - MINIO_ROOT_PASSWORD=peakclip-dev-secret
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Воркер: берёт прогоны из очереди и режет клипы. Видеокарта нужна
+  # здесь, а не в веб-процессе: считает теперь он.
+  #
+  # Один воркер — один прогон за раз, по числу видеокарт. Второй
+  # добавится вместе со второй картой (этап 9).
+  worker:
+    # Образ службы peakclip, см. комментарий там.
+    image: peakclip-app:dev
+    pull_policy: never
+    deploy: *gpu
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes: *peakclip-volumes
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PEAKCLIP_DATABASE_URL=postgresql+psycopg://peakclip:peakclip@postgres:5432/peakclip
+      - PEAKCLIP_REDIS_URL=redis://redis:6379/0
+      - PEAKCLIP_MAIL_BACKEND=log
+      - PEAKCLIP_CORS_ORIGINS=http://localhost:8420
+      # Хранилище результатов. В разработке — MinIO из этого же файла; в проде
+      # сюда встают адрес и ключи R2. Сервер ходит по внутреннему адресу, а
+      # ссылки для браузера подписываются публичным: подпись включает имя
+      # хоста, и ссылка на minio:9000 в браузере бы не открылась.
+      - PEAKCLIP_STORAGE_BUCKET=peakclip
+      - PEAKCLIP_STORAGE_ENDPOINT=http://minio:9000
+      - PEAKCLIP_STORAGE_PUBLIC_ENDPOINT=http://localhost:9000
+      - PEAKCLIP_STORAGE_ACCESS_KEY=peakclip
+      - PEAKCLIP_STORAGE_SECRET_KEY=peakclip-dev-secret
+      - OLLAMA_HOST=http://ollama:11434
+      - OLLAMA_URL=http://ollama:11434
+      - OLLAMA_MODEL=qwen2.5:3b
+    command: ["python", "worker.py", "gpu"]
+    user: *peakclip-user
+
+  # Перерисовка заголовка — свой воркер: прожиг идёт секунды, а у общего
+  # воркера он ждал бы окончания часового прогона. Видеокарта та же — NVENC
+  # делит её с прогоном без труда. Окружение — как у воркера: ему нужны база
+  # (владелец клипа), очередь и хранилище (новая версия файлов).
+  render-worker:
+    image: peakclip-app:dev
+    pull_policy: never
+    deploy: *gpu
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes: *peakclip-volumes
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PEAKCLIP_DATABASE_URL=postgresql+psycopg://peakclip:peakclip@postgres:5432/peakclip
+      - PEAKCLIP_REDIS_URL=redis://redis:6379/0
+      - PEAKCLIP_MAIL_BACKEND=log
+      - PEAKCLIP_CORS_ORIGINS=http://localhost:8420
+      - PEAKCLIP_STORAGE_BUCKET=peakclip
+      - PEAKCLIP_STORAGE_ENDPOINT=http://minio:9000
+      - PEAKCLIP_STORAGE_PUBLIC_ENDPOINT=http://localhost:9000
+      - PEAKCLIP_STORAGE_ACCESS_KEY=peakclip
+      - PEAKCLIP_STORAGE_SECRET_KEY=peakclip-dev-secret
+      # Прожиг идёт здесь, поэтому решение о вшивании музыки нужно и воркеру.
+      - PEAKCLIP_MUSIC_BURN=true
+      # И о полном треке: прожиг берёт его из того же cache/music.
+      - PEAKCLIP_MUSIC_FULL=true
+      # И о пресетах вставки: ролик из библиотеки воркер находит по каталогу сам.
+      - PEAKCLIP_FOOTAGE_PRESETS=true
+    command: ["python", "worker.py", "render"]
+    user: *peakclip-user
+
+  # Уборка по сроку хранения: объекты в бакете, строки в базе, локальные папки.
+  # Раз в час, а не раз в сутки: срок меряется днями, и час опоздания ничего
+  # не стоит, зато сутки простоя уборки после сбоя стоили бы места на диске.
+  cleaner:
+    image: peakclip-app:dev
+    pull_policy: never
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    volumes: *peakclip-volumes
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PEAKCLIP_DATABASE_URL=postgresql+psycopg://peakclip:peakclip@postgres:5432/peakclip
+      - PEAKCLIP_MAIL_BACKEND=log
+      - PEAKCLIP_CORS_ORIGINS=http://localhost:8420
+      - PEAKCLIP_STORAGE_BUCKET=peakclip
+      - PEAKCLIP_STORAGE_ENDPOINT=http://minio:9000
+      - PEAKCLIP_STORAGE_ACCESS_KEY=peakclip
+      - PEAKCLIP_STORAGE_SECRET_KEY=peakclip-dev-secret
+    command: ["sh", "-c", "while true; do python cli.py cleanup-expired; sleep 3600; done"]
+    user: *peakclip-user
+  # Счётчики попыток входа, а с этапа 3 — очередь задач. Порт наружу не
+  # публикуется: снаружи в него ходить некому.
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      # Только петлевой адрес хоста — как и у postgres, и по той же
+      # причине: локальный запуск должен доставать очередь.
+      - "127.0.0.1:6379:6379"
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Накат схемы — отдельная разовая служба, а не команда старта приложения.
+  # В старте она означала бы, что несколько процессов (а с этапа 3 ещё и
+  # воркеры) накатывают схему одновременно.
+  #
+  #     docker compose --profile migrate run --rm migrate
+  #
+  migrate:
+    profiles: ["migrate"]
+    # Образ службы peakclip: перед первым накатом нужен `docker compose build`.
+    # pull_policy: never — иначе compose пошёл бы искать peakclip-app:dev в
+    # Docker Hub и падал с непонятной ошибкой доступа вместо «образа нет».
+    image: peakclip-app:dev
+    pull_policy: never
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes: *peakclip-volumes
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PEAKCLIP_DATABASE_URL=postgresql+psycopg://peakclip:peakclip@postgres:5432/peakclip
+    command: ["alembic", "upgrade", "head"]
+    user: *peakclip-user
 
   ollama:
     image: ollama/ollama:latest
@@ -92,3 +470,5 @@ services:
 
 volumes:
   ollama_storage:
+  postgres_data:
+  minio_data:

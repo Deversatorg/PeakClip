@@ -23,9 +23,12 @@
 """
 import os
 import subprocess
+import time
+from collections import deque
 
 import numpy as np
 
+import framing
 from config import BIN_DIR, FFMPEG
 
 _MODEL_NAME = "active_speaker_light_asd.onnx"
@@ -74,8 +77,15 @@ MIN_CONFIDENCE = 0.5
 # Вывод на будущее: перебирать настройки на упрощённой модели пути нельзя,
 # только через framing_from_speakers целиком. Это дороже (полная приёмка ~12
 # минут на конфигурацию), но иначе замер меряет фантазию.
-HOLD_SAMPLES = 2
-DWELL_SAMPLES = 5
+HOLD_SAMPLES = 1
+DWELL_SAMPLES = 2
+MIN_SPEECH_SCORE = 0.25
+
+# Защита от зависшего/аномально медленного CPU inference. Обычный 45-секундный
+# клип получает 135 секунд; короткий — не меньше 90, длинный — не больше 180.
+WATCHDOG_MIN_SECONDS = 90.0
+WATCHDOG_FACTOR = 3.0
+WATCHDOG_MAX_SECONDS = 180.0
 
 _session = None
 _status = None
@@ -87,30 +97,50 @@ def model_path():
     return path if os.path.exists(path) else None
 
 
+def _import_error(module):
+    """Текст ошибки импорта или None, если модуль импортируется.
+
+    Текст, а не булев флаг, и это урок, а не украшение. В контейнере
+    python_speech_features стоял, но не импортировался: ему нужен scipy, а в
+    зависимостях пакета scipy не объявлен, и pip его не ставит. Отчёт говорил
+    «не хватает: mfcc», человек видел, что пакет установлен, и причина
+    оставалась невидимой — модель молча не работала несколько прогонов.
+    """
+    try:
+        __import__(module)
+        return None
+    except Exception as e:
+        return f"{type(e).__name__}: {e}"
+
+
+def problems():
+    """Чего не хватает, человеческим языком: {"часть": "причина"}; {} — всё на месте."""
+    found = {}
+    if model_path() is None:
+        found["model"] = f"нет файла bin/models/{_MODEL_NAME}"
+    for part, module in (("onnxruntime", "onnxruntime"),
+                         ("mfcc", "python_speech_features")):
+        error = _import_error(module)
+        if error:
+            found[part] = error
+    return found
+
+
 def status():
     """Чего именно не хватает: {"model": bool, "onnxruntime": bool, "mfcc": bool}.
 
     Три половины ставятся по-разному — модель лежит файлом, onnxruntime и
     python_speech_features приходят из pip, — и совет «доустановите пакет»
-    человеку, у которого нет файла модели, не помогает.
+    человеку, у которого нет файла модели, не помогает. Причины словами — в
+    problems().
     """
-    try:
-        import onnxruntime  # noqa: F401
-        has_runtime = True
-    except Exception:
-        has_runtime = False
-    try:
-        import python_speech_features  # noqa: F401
-        has_mfcc = True
-    except Exception:
-        has_mfcc = False
-    return {"model": model_path() is not None,
-            "onnxruntime": has_runtime, "mfcc": has_mfcc}
+    missing = problems()
+    return {part: part not in missing for part in ("model", "onnxruntime", "mfcc")}
 
 
 def available():
     """True, если распознавание говорящего вообще возможно."""
-    return all(status().values())
+    return not problems()
 
 
 def _get_session():
@@ -122,11 +152,19 @@ def _get_session():
     return _session
 
 
-def _read_frames(path, start, duration, width, height):
-    """Кадры отрезка в оттенках серого, 25 к/с, в разрешении источника.
+def _iter_frames(path, start, duration, width, height, limit):
+    """Кадры отрезка по одному: оттенки серого, 25 к/с, разрешение источника.
 
     Полное разрешение здесь обязательно: лицо занимает десятки пикселей, и на
     уменьшенном кадре вырез 112x112 стал бы растянутой кашей.
+
+    По одному, а не массивом, — из-за памяти. Весь клип целиком в полном
+    разрешении — это 2 МБ на кадр 1080p: 45 секунд клипа давали 2.3 ГБ, минута
+    в 4K — больше 12 ГБ, и контейнер с ограниченной памятью падал бы на ровном
+    месте. Модели же от кадра нужен только вырез лица.
+
+    Чтение обрывается на `limit` кадрах: дальше звука нет, и кадры всё равно
+    были бы отброшены.
     """
     cmd = [FFMPEG, "-v", "error"]
     if start:
@@ -136,11 +174,19 @@ def _read_frames(path, start, duration, width, height):
         cmd += ["-t", f"{duration:.3f}"]
     cmd += ["-vf", f"fps={FPS},scale={width}:{height}", "-pix_fmt", "gray",
             "-f", "rawvideo", "-"]
-    raw = subprocess.run(cmd, capture_output=True).stdout
-    n = len(raw) // (width * height)
-    if n == 0:
-        return np.empty((0, height, width), np.uint8)
-    return np.frombuffer(raw[:n * width * height], np.uint8).reshape(n, height, width)
+    size = width * height
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(limit):
+            raw = proc.stdout.read(size)
+            if len(raw) < size:
+                break
+            yield np.frombuffer(raw, np.uint8).reshape(height, width)
+    finally:
+        proc.stdout.close()
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
 
 
 def _read_mfcc(path, start, duration):
@@ -191,39 +237,107 @@ def _boxes_at_fps(tracks, n_frames, sample_fps, scale):
     return out
 
 
-def _face_crops(frames, boxes, t):
-    """Вырезы лица 112x112 для одного трека, компоновкой из оригинала."""
+# Окно медианного сглаживания рамки, в кадрах, — из оригинала.
+SMOOTH_WINDOW = 13
+_PAD_VALUE = 110
+
+
+def _padded_window(frame, pad, y0, y1, x0, x1):
+    """То же, что padded[y0:y1, x0:x1] у кадра, дополненного полями `pad`
+    цвета 110, но без построения дополненного кадра.
+
+    Оригинал дополнял ВЕСЬ кадр на каждом кадре для каждого человека — копия
+    2.5 МБ ради выреза в несколько килобайт. Здесь заполняется только само
+    окно. Границы разбираются тем же правилом, что у среза numpy
+    (slice.indices), поэтому результат совпадает до бита, включая крайние
+    случаи у края кадра.
+    """
+    height, width = frame.shape
+    ys = range(*slice(y0, y1).indices(height + 2 * pad))
+    xs = range(*slice(x0, x1).indices(width + 2 * pad))
+    out = np.full((len(ys), len(xs)), _PAD_VALUE, dtype=np.uint8)
+    if not len(ys) or not len(xs):
+        return out
+    fy0, fy1 = max(ys.start, pad), min(ys.stop, pad + height)
+    fx0, fx1 = max(xs.start, pad), min(xs.stop, pad + width)
+    if fy1 > fy0 and fx1 > fx0:
+        out[fy0 - ys.start:fy1 - ys.start, fx0 - xs.start:fx1 - xs.start] = \
+            frame[fy0 - pad:fy1 - pad, fx0 - pad:fx1 - pad]
+    return out
+
+
+def _face_crop(frame, box):
+    """Вырез лица 112x112 (uint8) по рамке (cx, cy, половина размера) или None."""
     import cv2
-    n = len(frames)
-    crops = np.zeros((n, 112, 112), dtype=np.float32)
+    cx, cy, bs = box
+    if bs <= 1:
+        return None
+    pad = int(bs * (1 + 2 * CROP_SCALE))
+    my, mx = cy + pad, cx + pad
+    # Вырез несимметричен по вертикали: сверху ровно до края рамки, снизу
+    # с запасом. После центрального выреза 112 это ставит в середину кадра
+    # рот, а не глаза, — по нему модель и работает.
+    face = _padded_window(frame, pad,
+                          int(my - bs), int(my + bs * (1 + 2 * CROP_SCALE)),
+                          int(mx - bs * (1 + CROP_SCALE)), int(mx + bs * (1 + CROP_SCALE)))
+    if face.size == 0:
+        return None
+    return cv2.resize(face, (224, 224))[56:168, 56:168]
 
-    # Медиана по времени: рамка детектора дрожит, а модель обучена на плавной.
-    smooth = boxes[t, :n, :3].copy()
-    if n >= 13:
+
+def _smoothed(boxes, n):
+    """Рамки, сглаженные медианой по времени, для первых `n` кадров.
+
+    Рамка детектора дрожит, а модель обучена на плавной. Первые и последние
+    SMOOTH_WINDOW // 2 кадров остаются как есть — окно туда не дотягивается.
+    """
+    smooth = boxes[:, :n, :3].copy()
+    if n >= SMOOTH_WINDOW:
         from numpy.lib.stride_tricks import sliding_window_view
-        win = sliding_window_view(boxes[t, :n, :3], 13, axis=0)
-        smooth[6:n - 6] = np.median(win, axis=-1)
+        half = SMOOTH_WINDOW // 2
+        win = sliding_window_view(boxes[:, :n, :3], SMOOTH_WINDOW, axis=1)
+        smooth[:, half:n - half] = np.median(win, axis=-1)
+    return smooth
 
-    for i in range(n):
-        cx, cy, bs = smooth[i]
-        if bs <= 1:
+
+def _stream_face_crops(frames, boxes, limit, deadline=None):
+    """Вырезы лица всех треков за один проход по кадрам: ((треков, кадров, 112, 112) uint8, кадров).
+
+    Сглаживание зависит от того, сколько кадров окажется в клипе (у последних
+    SMOOTH_WINDOW // 2 рамка не сглаживается), а это известно только в конце
+    потока. Поэтому вырезы считаются по сглаженной рамке, последние кадры
+    держатся в коротком буфере, и в конце хвост пересчитывается по сырой
+    рамке — ровно так, как посчитал бы прежний код, видевший все кадры сразу.
+    """
+    tracks = boxes.shape[0]
+    crops = np.zeros((tracks, limit, 112, 112), dtype=np.uint8)
+    smooth = _smoothed(boxes, limit)
+    recent = deque(maxlen=SMOOTH_WINDOW)
+    count = 0
+    for i, frame in enumerate(frames):
+        if deadline is not None and time.monotonic() > deadline:
+            raise TimeoutError("Light-ASD exceeded its analysis watchdog")
+        for t in range(tracks):
+            crop = _face_crop(frame, smooth[t, i])
+            if crop is not None:
+                crops[t, i] = crop
+        recent.append((i, frame))
+        count = i + 1
+
+    # Какие кадры прежний код взял бы с сырой рамкой: все, если кадров меньше
+    # окна, иначе хвост. Начало (первые half кадров) сырое и в `smooth`.
+    tail_from = 0 if count < SMOOTH_WINDOW else count - SMOOTH_WINDOW // 2
+    for i, frame in recent:
+        if i < tail_from:
             continue
-        pad = int(bs * (1 + 2 * CROP_SCALE))
-        padded = np.pad(frames[i], ((pad, pad), (pad, pad)), constant_values=110)
-        my, mx = cy + pad, cx + pad
-        # Вырез несимметричен по вертикали: сверху ровно до края рамки, снизу
-        # с запасом. После центрального выреза 112 это ставит в середину кадра
-        # рот, а не глаза, — по нему модель и работает.
-        face = padded[int(my - bs):int(my + bs * (1 + 2 * CROP_SCALE)),
-                      int(mx - bs * (1 + CROP_SCALE)):int(mx + bs * (1 + CROP_SCALE))]
-        if face.size == 0:
-            continue
-        face = cv2.resize(face, (224, 224))
-        crops[i] = face[56:168, 56:168].astype(np.float32)
-    return crops
+        for t in range(tracks):
+            crop = _face_crop(frame, boxes[t, i, :3])
+            crops[t, i] = crop if crop is not None else 0
+    return crops[:, :count], count
 
 
-def speaking_scores(clip_path, tracks, geom, sample_width, start=0.0, duration=None):
+def speaking_scores(clip_path, tracks, geom, sample_width, start=0.0, duration=None,
+                    speech_intervals=None):
     """Вероятность «говорит» для каждого трека на каждом кадре 25 к/с.
 
     Возвращает (треков, кадров) или None, если посчитать нечем. None — обычный
@@ -232,29 +346,50 @@ def speaking_scores(clip_path, tracks, geom, sample_width, start=0.0, duration=N
     if not available() or len(tracks) < 2:
         return None
     try:
-        frames = _read_frames(clip_path, start, duration, geom.src_w, geom.src_h)
-        if len(frames) < FPS:
-            return None
+        effective_duration = float(duration or geom.duration or 0.0)
+        watchdog = min(WATCHDOG_MAX_SECONDS,
+                       max(WATCHDOG_MIN_SECONDS, effective_duration * WATCHDOG_FACTOR))
+        deadline = time.monotonic() + watchdog
+        # Звук первым: он лёгкий, а его длина ограничивает, сколько кадров
+        # вообще понадобится, — дальше читать видео незачем.
         feats = _read_mfcc(clip_path, start, duration)
-        length = min(len(feats) // MFCC_PER_FRAME, len(frames))
+        limit = len(feats) // MFCC_PER_FRAME
+        if limit < FPS:
+            return None
+
+        scale = geom.src_w / float(sample_width)
+        boxes = _boxes_at_fps(tracks, limit, framing.SAMPLE_FPS, scale)
+        frames = _iter_frames(clip_path, start, duration, geom.src_w, geom.src_h, limit)
+        all_crops, length = _stream_face_crops(frames, boxes, limit, deadline=deadline)
         if length < FPS:
             return None
         feats = feats[:length * MFCC_PER_FRAME]
-        frames = frames[:length]
-
-        scale = geom.src_w / float(sample_width)
-        boxes = _boxes_at_fps(tracks, length, 4, scale)   # sample_fps = framing.SAMPLE_FPS
 
         session = _get_session()
         out = np.zeros((len(tracks), length), dtype=np.float32)
+        speech_mask = np.ones(length, dtype=bool)
+        if speech_intervals is not None:
+            speech_mask[:] = False
+            for lo, hi in speech_intervals:
+                a = max(0, int((float(lo) - 0.3) * FPS))
+                b = min(length, int(np.ceil((float(hi) + 0.3) * FPS)))
+                speech_mask[a:b] = True
         for t in range(len(tracks)):
-            crops = _face_crops(frames, boxes, t)
+            crops = all_crops[t].astype(np.float32)
             acc = np.zeros(length, dtype=np.float64)
             for seconds in DURATIONS:
                 step = seconds * FPS
                 piece = np.zeros(length, dtype=np.float32)
                 for lo in range(0, length, step):
                     hi = min(lo + step, length)
+                    if time.monotonic() > deadline:
+                        raise TimeoutError(
+                            f"Light-ASD exceeded {watchdog:.0f}s watchdog")
+                    # ASR already proved this entire window contains no speech.
+                    # Skipping inference preserves zeros there and avoids paying
+                    # for silence; without ASR every window is evaluated.
+                    if not speech_mask[lo:hi].any():
+                        continue
                     if hi - lo < 4:          # хвост короче четырёх кадров
                         piece[lo:hi] = piece[max(0, lo - 1)]
                         continue

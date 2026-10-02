@@ -1,0 +1,237 @@
+"""Безопасность к открытию: ссылки, границы, что видно постороннему (этап 8).
+
+    py tests/test_security.py
+
+Большая часть проверок — без базы: разбор ссылок, настройка контейнера и
+прокси. То, что требует аккаунтов (кому что показывает `/api/health`),
+идёт на своей базе и пропускается без `PEAKCLIP_DATABASE_URL`.
+
+Главная часть — первая. Прежняя проверка ссылки искала подстроку, и её
+проходили адреса вроде `https://evil.example/videos/1`, после чего сервер сам
+шёл по ним из своей сети. Такие случаи здесь перечислены поимённо: они
+должны отбиваться, а обычные ссылки — работать.
+"""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+APP = os.path.dirname(HERE)
+sys.path.insert(0, APP)
+sys.path.insert(0, os.path.join(APP, "src"))
+
+import config  # noqa: F401,E402 — UTF-8 в консоли Windows
+import sources  # noqa: E402
+
+failures = []
+
+
+def check(condition, message):
+    if not condition:
+        failures.append(message)
+
+
+# --- ссылки на видео (8.1) ---------------------------------------------------
+
+# Каждый случай — способ, которым обходили прежнюю проверку. Комментарий
+# объясняет чем, потому что без него строка выглядит случайной.
+REJECTED = [
+    # Есть подстрока «videos/<цифры>» — и этого прежней проверке хватало.
+    ("https://evil.example/videos/1", "twitch"),
+    # Есть подстрока «youtube.com», но в параметре, а не в адресе.
+    ("https://evil.example/?ref=youtube.com", "youtube"),
+    # Хост здесь evil.example: всё до @ — это логин, а не адрес.
+    ("https://twitch.tv@evil.example/videos/1", "twitch"),
+    # Внутренний адрес самой машины: то, ради чего такие обходы и ищут.
+    ("http://127.0.0.1:8420/videos/1", "twitch"),
+    ("http://169.254.169.254/videos/1", "twitch"),
+    ("http://[::1]/videos/1", "twitch"),
+    # Чужой домен, оканчивающийся на имя разрешённого.
+    ("https://twitch.tv.evil.example/videos/1", "twitch"),
+    ("https://notyoutube.com/watch?v=dQw4w9WgXcQ", "youtube"),
+    # Схема, по которой ходить вообще нельзя.
+    ("file:///etc/passwd", "twitch"),
+    ("gopher://twitch.tv/videos/1", "twitch"),
+    # Нестандартный порт у площадки — признак, что адрес ведёт не туда.
+    ("https://twitch.tv:8080/videos/1", "twitch"),
+    # Путь не той формы: это канал, а не запись.
+    ("https://www.twitch.tv/somestreamer", "twitch"),
+    ("https://www.youtube.com/watch?v=../../etc", "youtube"),
+    ("", "twitch"),
+]
+
+for url, platform in REJECTED:
+    try:
+        got = sources.normalize(url, platform)
+        failures.append(f"пропущена ссылка {url!r} ({platform}) → {got!r}")
+    except sources.SourceError:
+        pass
+
+ACCEPTED = {
+    ("https://www.twitch.tv/videos/2859763958", "twitch"):
+        "https://www.twitch.tv/videos/2859763958",
+    # Метка времени нужна, схема поднимается до https.
+    ("http://m.twitch.tv/videos/123?t=1h2m3s", "twitch"):
+        "https://m.twitch.tv/videos/123?t=1h2m3s",
+    # Чужие метки слежения отбрасываются: им незачем оседать в базе и журнале.
+    ("https://youtu.be/dQw4w9WgXcQ?si=abc123", "youtube"):
+        "https://youtu.be/dQw4w9WgXcQ",
+    ("https://www.youtube.com/watch?v=dQw4w9WgXcQ&utm_source=spam", "youtube"):
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    ("https://youtube.com/shorts/abc123DEF45", "youtube"):
+        "https://youtube.com/shorts/abc123DEF45",
+}
+
+for (url, platform), expected in ACCEPTED.items():
+    try:
+        got = sources.normalize(url, platform)
+        check(got == expected, f"{url!r} → {got!r}, ожидалось {expected!r}")
+    except sources.SourceError as exc:
+        failures.append(f"отбита обычная ссылка {url!r}: {exc}")
+
+# Проверка и использование не должны расходиться: маршруты обязаны брать
+# разобранный адрес, а не исходную строку. Иначе проверка теряет смысл —
+# именно так такие обходы и работают.
+routes = open(os.path.join(APP, "api", "routers", "public.py"), encoding="utf-8").read()
+check("sources.normalize(req.url" in routes,
+      "запуск прогона не заменяет ссылку разобранной")
+runner = open(os.path.join(APP, "jobs", "runner.py"), encoding="utf-8").read()
+check("sources.normalize(" in runner,
+      "воркер не перепроверяет ссылку перед тем, как по ней пойти")
+
+
+# --- потолки скачивания (8.1) ------------------------------------------------
+
+cutter_src = open(os.path.join(APP, "src", "cutter.py"), encoding="utf-8").read()
+check("--max-filesize" in cutter_src, "у скачивания нет потолка размера")
+check("--socket-timeout" in cutter_src, "у скачивания нет таймаута сети")
+
+
+# --- границы процесса (8.2) --------------------------------------------------
+
+dockerfile = open(os.path.join(APP, "Dockerfile"), encoding="utf-8").read()
+check("\nUSER " in dockerfile, "контейнер работает от root")
+check("useradd" in dockerfile, "в образе не заведён отдельный пользователь")
+
+compose = open(os.path.join(APP, "docker-compose.prod.yml"), encoding="utf-8").read()
+check("PEAKCLIP_WORKER_MEMORY" in compose, "у воркера нет потолка памяти")
+check("PEAKCLIP_WORKER_CPUS" in compose, "у воркера нет потолка по процессору")
+
+# Подсеть стека и подсеть в правилах исходящего трафика — это одно и то же
+# число в двух файлах. Разъехались — правило перестаёт защищать и молчит об
+# этом: трафик просто пойдёт мимо него.
+guard = open(os.path.join(APP, "scripts", "net", "egress-guard.sh"), encoding="utf-8").read()
+subnet = ""
+for line in guard.splitlines():
+    if line.startswith("SUBNET="):
+        subnet = line.split("=", 1)[1].strip().strip('"')
+check(bool(subnet), "в правилах исходящего трафика не задана подсеть")
+check(subnet and subnet in compose,
+      f"подсеть {subnet!r} из egress-guard.sh не совпадает с docker-compose.prod.yml")
+for blocked in ("10.0.0.0/8", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16"):
+    check(blocked in guard, f"внутренняя сеть {blocked} не закрыта воркеру")
+
+
+# --- браузерная часть (8.3, 8.5) ---------------------------------------------
+
+caddy = open(os.path.join(APP, "Caddyfile"), encoding="utf-8").read()
+check("Content-Security-Policy" in caddy, "нет политики содержимого")
+check("frame-ancestors 'none'" in caddy, "страницу можно вставить в чужую рамку")
+check("object-src 'none'" in caddy, "не запрещены встраиваемые объекты")
+# 'unsafe-inline' у скриптов обесценил бы всю политику: именно от подставленного
+# скрипта она и защищает.
+script_src = caddy.split("script-src", 1)[1].split(";", 1)[0] if "script-src" in caddy else ""
+check("unsafe-inline" not in script_src, f"скриптам разрешено inline: {script_src!r}")
+check("max_size" in caddy, "нет потолка размера запроса")
+check("respond 404" in caddy, "метрики не закрыты снаружи")
+
+
+# --- частота дорогих действий (8.5) ------------------------------------------
+
+check('spend(request, user, "jobs"' in routes, "у запуска прогона нет счётчика частоты")
+check('spend(request, user, "render"' in routes, "у перерисовки нет счётчика частоты")
+
+from fastapi import HTTPException  # noqa: E402
+
+from api import deps  # noqa: E402
+
+
+class _FakeRequest:
+    class client:
+        host = "203.0.113.7"
+
+
+too_many = None
+for attempt in range(7):
+    try:
+        deps.spend(_FakeRequest(), None, f"test-limit-{os.getpid()}", 5, window_seconds=60)
+    except HTTPException as exc:
+        too_many = exc
+        break
+check(too_many is not None and too_many.status_code == 429,
+      f"лимит не сработал после шести попыток при потолке в пять: {too_many}")
+
+
+# --- что сервис рассказывает постороннему (8.4) ------------------------------
+
+if os.environ.get("PEAKCLIP_DATABASE_URL"):
+    import uuid as uuid_mod
+
+    from fastapi.testclient import TestClient
+    from sqlalchemy import text as sql
+
+    import app as webapp
+    from auth import passwords, sessions
+    from db import session_factory
+    from models import User
+
+    client = TestClient(webapp.app)
+
+    # Гость: ни списка отсутствующих программ, ни причин словами, ни путей к
+    # файлам модели и номеров записей, на которых её учили.
+    guest = client.get("/api/health").json()
+    for field in ("missing_tools", "asd_problems", "faces_status", "context"):
+        check(field not in guest, f"гостю видно поле {field}")
+    check("asr" in guest and "lab" in guest and "auth" in guest,
+          "у гостя пропали поля, без которых форма запуска врёт про себя")
+    check(set(guest.get("local_ml", {})) <= {"available", "reason"},
+          f"гостю видно устройство модели: {guest.get('local_ml')}")
+
+    model = client.get("/api/model/status").json()
+    check(set(model) <= {"available", "reason"},
+          f"гостю видно состояние ранкера целиком: {sorted(model)}")
+
+    # Администратор: всё как раньше — иначе чинить установку нечем.
+    with session_factory()() as db:
+        admin = User(email=f"sec-{uuid_mod.uuid4().hex[:8]}@example.com",
+                     password_hash=passwords.hash_password("check-this-pass"),
+                     display_name="sec", role="admin")
+        db.add(admin)
+        db.flush()
+        token = sessions.create(db, admin, "test", None)
+        db.commit()
+        admin_id = admin.id
+
+    client.cookies.set(sessions.COOKIE_NAME, token)
+    seen = client.get("/api/health").json()
+    for field in ("missing_tools", "asd_problems", "faces_status"):
+        check(field in seen, f"администратору не видно поле {field}")
+    full = client.get("/api/model/status").json()
+    check("modes" in full or "reason" in full,
+          "администратору не видно состояние ранкера")
+
+    with session_factory()() as db:
+        db.execute(sql("DELETE FROM sessions WHERE user_id = :id"), {"id": admin_id})
+        db.execute(sql("DELETE FROM users WHERE id = :id"), {"id": admin_id})
+        db.commit()
+else:
+    print("  (проверки видимости пропущены: PEAKCLIP_DATABASE_URL не задан)")
+
+
+if failures:
+    print("ПРОВАЛЫ:")
+    for line in failures:
+        print(" -", line)
+    sys.exit(1)
+
+print("безопасность: обходы проверки ссылок отбиты, контейнер не от root, "
+      "политика содержимого на месте, посторонний не видит устройство установки")

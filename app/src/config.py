@@ -50,9 +50,14 @@ CACHE_DIR = os.path.abspath(
 
 def _resolve_tool(name):
     """Locate an external tool both in local Windows dev (bundled .exe in
-    bin/) and in a Linux container (installed on PATH via apt/pip)."""
+    bin/) and in a Linux container (installed on PATH via apt/pip).
+
+    The bundled .exe is only a candidate on Windows. The container mounts
+    parts of the host checkout, and a bin/ffmpeg.exe that happens to be
+    visible there would otherwise be picked over the real Linux ffmpeg and
+    fail on the first call with "Exec format error"."""
     bundled = os.path.join(BIN_DIR, f"{name}.exe")
-    if os.path.exists(bundled):
+    if os.name == "nt" and os.path.exists(bundled):
         return bundled
     # A venv-installed yt-dlp lives beside the active Python executable. A
     # launcher that calls `.venv\\Scripts\\python.exe app.py` directly does not
@@ -70,6 +75,31 @@ def _resolve_tool(name):
 FFMPEG = _resolve_tool("ffmpeg")
 FFPROBE = _resolve_tool("ffprobe")
 YT_DLP = _resolve_tool("yt-dlp")
+
+# YouTube время от времени отвечает «Sign in to confirm you're not a bot» на
+# любой запрос с адреса, который счёл подозрительным, — и тогда без входа не
+# отдаёт ни одного видео. Единственный выход у yt-dlp — cookies вошедшего
+# браузера (файл cookies.txt в формате Netscape). Путь задаётся переменной
+# PEAKCLIP_YTDLP_COOKIES; без неё берётся cache/youtube-cookies.txt, если он
+# есть. Папка cache в Docker смонтирована с хоста и доступна на запись — yt-dlp
+# дописывает в файл обновлённые cookies.
+DEFAULT_YT_DLP_COOKIES = os.path.join(CACHE_DIR, "youtube-cookies.txt")
+
+
+def yt_dlp_cookies():
+    """Путь к cookies.txt для yt-dlp или None. Проверяется при каждом вызове:
+    положить файл можно, не перезапуская воркер."""
+    path = os.environ.get("PEAKCLIP_YTDLP_COOKIES") or DEFAULT_YT_DLP_COOKIES
+    return path if os.path.isfile(path) else None
+
+
+def yt_dlp_cmd(*args):
+    """Команда yt-dlp с общими для всех вызовов параметрами (cookies)."""
+    cmd = [YT_DLP]
+    cookies = yt_dlp_cookies()
+    if cookies:
+        cmd += ["--cookies", cookies]
+    return cmd + list(args)
 
 
 def missing_tools():

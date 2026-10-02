@@ -29,6 +29,7 @@ from reranker import (
 )
 from storage import PeakclipStore
 from utils import acquire_run_lock, extract_vod_id, get_output_dir, release_run_lock
+from utils import source_credit as source_credit_text
 
 
 def _write_json(path, payload):
@@ -50,7 +51,7 @@ def unique_candidates(*groups):
 
 
 def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensation=15,
-                 max_duration=45, re_encode=True, use_asr=True, asr_model="small",
+                 max_duration=45, re_encode=True, use_asr=True, asr_model="large-v3-turbo",
                  language=None, subtitles=True, burn_subs=False, auto_title=True,
                  stride=None, use_cache=True, workers=5, ignore_end=0,
                  refine=True, fine_stride=5, vertical_mode="off",
@@ -58,17 +59,28 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                  comparison_mode=False, refinement_count=15, job_id=None,
                  ollama_url=None, ollama_model=DEFAULT_MODEL,
                  embedding_model=DEFAULT_EMBEDDING_MODEL,
-                 signal_mode="auto", audio_filter="clean+denoise", resolution="1080p",
+                 signal_mode="auto", audio_filter="clean", resolution="1080p",
                  platform="twitch", mode="highlights", seq_start=0,
-                 dynamic_duration=False, on_clip=None):
+                 dynamic_duration=False, on_clip=None, output_dir=None,
+                 source_credit=False):
     """Run one local VOD job with optional heuristic/Ollama reranking."""
-    dual_ml = reranker == 'local_ml'
+    # 'local_ml' unions the chat baseline with the model's own order (up to
+    # 2*top unique clips); 'local_ml_only' takes the model's order straight,
+    # same shape as ollama/heuristic. Both need the trained candidate ranker.
+    use_local_model = reranker in ('local_ml', 'local_ml_only')
+    union_mode = reranker == 'local_ml'
     model, model_status = None, None
-    if dual_ml:
-        if platform != 'twitch' or mode != 'highlights' or comparison_mode:
-            raise ValueError('Чат + МЛ доступен для Twitch highlights, без слепого comparison_mode')
-        top, candidate_count, signal_mode = 10, 80, 'early'
-        model, model_status = ready_model()
+    if use_local_model:
+        if mode != 'highlights' or comparison_mode:
+            raise ValueError('Локальная ML доступна только для режима highlights, '
+                             'без слепого comparison_mode')
+        min_pool, max_pool = 2 * top, 10 * top
+        if not (min_pool <= candidate_count <= max_pool):
+            raise ValueError(
+                f"candidate_count must be between {min_pool} and {max_pool} (2-10x top) "
+                f"for the local ML reranker")
+        signal_mode = 'early'
+        model, model_status = ready_model(platform)
     missing = missing_tools()
     if missing:
         raise RuntimeError(
@@ -77,7 +89,7 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
             f"In Docker they come from the image — rebuild with "
             f"'docker compose up --build'."
         )
-    if top < 1 or (platform == "twitch" and candidate_count < top):
+    if top < 1 or ((platform == "twitch" or use_local_model) and candidate_count < top):
         raise ValueError("candidate_count must be greater than or equal to output_count")
     if signal_mode not in {"auto", "early", "mature"}:
         raise ValueError("signal_mode must be auto, early, or mature")
@@ -86,7 +98,10 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
 
     print("=" * 60)
     print("Resolving stream title...")
-    output_dir = get_output_dir(url)
+    # Папку задаёт вызывающий (воркер — по идентификатору задачи, см.
+    # jobs/runner.py). Без неё — прежнее поведение: имя из названия стрима,
+    # как это делает CLI, где прогон на машине один.
+    output_dir = output_dir or get_output_dir(url)
     print(f"Output folder: {output_dir}")
     print("=" * 60)
 
@@ -107,7 +122,7 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
         "max_duration": max_duration, "vertical_mode": vertical_mode,
         "burn_subs": burn_subs, "subtitle_style": subtitle_style,
         "asr_model": asr_model, "language": language,
-        "ml_model": model_status,
+        "ml_model": model_status, "source_credit": bool(source_credit),
     }
     lock_path = acquire_run_lock(output_dir)
     try:
@@ -133,6 +148,12 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                     refine=refine,
                     fine_stride=fine_stride,
                     refinement_count=refinement_count,
+                    # Пул кандидатов уходит в переранжирование, а в «Найденные
+                    # пики» — столько, сколько человек заказал клипов. Если
+                    # отбор потом переделает модель, промежуточный топ по чату
+                    # не показываем вовсе: он сменился бы другим набором посреди
+                    # прогона. Итоговый список публикуется ниже, перед нарезкой.
+                    preview_count=top if reranker == "off" else 0,
                 ) or []
             elif platform == "youtube":
                 if mode == "sequential":
@@ -140,10 +161,13 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                     candidates = get_sequential_moments(
                         seq_start, max_duration, top, total_duration=get_vod_duration(url))
                 else:
+                    # Пул шире числа клипов нужен только модели: без неё режим
+                    # отдаёт ровно top моментов, как и до появления пула.
                     candidates = get_heatmap_moments(
                         url, top_k=top, window_seconds=15, output_dir=output_dir,
                         max_duration=max_duration, ignore_start=ignore_start,
-                        ignore_end=ignore_end, use_cache=use_cache)
+                        ignore_end=ignore_end, use_cache=use_cache,
+                        pool_size=candidate_count if use_local_model else None)
                 candidates = [dict(item, candidate_id=f"{vod_id}-youtube-{index}",
                                    vod_id=vod_id) for index, item in enumerate(candidates or [])]
             else:
@@ -156,8 +180,21 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
             return {"output_dir": output_dir, "moments": [], "candidates": [],
                     "clips": [], "status": "empty", "run_id": run_id}
 
+        if use_local_model and platform == 'youtube':
+            # Умный отбор на YouTube стоит на карте перемоток. Её нет примерно у
+            # каждого второго видео (короткие, свежие, малопросмотренные), и
+            # тогда кандидаты берутся из глав или ровной сетки — ранжировать их
+            # replay-моделью означало бы решать по пустым признакам.
+            sources = {item.get('replay_source') for item in candidates}
+            if sources != {'heatmap'}:
+                store.finish_run(run_id, 'failed')
+                raise ValueError(
+                    'У этого видео нет карты перемоток YouTube, поэтому умный отбор '
+                    'недоступен: моменты взяты из глав или ровной сетки'
+                )
+
         local_ranked = None
-        if dual_ml:
+        if use_local_model:
             with timings.track('ml_features_and_ranking'):
                 candidates, local_ranked = rank_pool(url, vod_id, candidates, model, model_status)
         ollama_health = client.health() if reranker == "ollama" else None
@@ -196,16 +233,16 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
         _write_json(os.path.join(output_dir, "rerank_bundle.json"), bundle)
         _write_json(os.path.join(output_dir, "candidates.json"), candidates)
 
-        provider = (SimpleNamespace(degraded=False, degradation_reason='') if dual_ml
+        provider = (SimpleNamespace(degraded=False, degradation_reason='') if use_local_model
                     else build_reranker(reranker, client=client if reranker == "ollama" else None))
-        reranked = local_ranked if dual_ml else provider.rerank(candidates, context)
+        reranked = local_ranked if use_local_model else provider.rerank(candidates, context)
         reranked_top = reranked[:top]
         status = "degraded" if provider.degraded else "ok"
         if provider.degraded:
             print(f"Reranker degraded ({provider.degradation_reason}); using baseline order.")
 
         comparison = None
-        if dual_ml:
+        if union_mode:
             selected = unique_candidates(baseline, reranked_top)
         elif comparison_mode and reranker != "off":
             comparison = store.create_comparison(
@@ -243,15 +280,24 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
         chat_ranks = {item['candidate_id']: rank for rank, item in enumerate(candidates, 1)}
         ml_ranks = {item['candidate_id']: rank for rank, item in enumerate(reranked, 1)}
 
+        ranking_mode = 'chat_ml_union' if union_mode else 'local_ml_only'
+
         def persist_clip(record):
-            if dual_ml:
+            if use_local_model:
                 cid = record['candidate_id']
                 record['chat_rank'] = chat_ranks.get(cid)
                 record['ml_rank'] = ml_ranks.get(cid)
-                record['ranking_mode'] = 'chat_ml_80'
+                record['ranking_mode'] = ranking_mode
             store.save_clip_version(run_id, record)
             if on_clip:
                 on_clip(record)
+
+        # Подпись автора — одна на прогон: все клипы из одной записи. Автора не
+        # удалось узнать — описания нет, а не «twitch: » без имени.
+        description = ""
+        if source_credit:
+            description = source_credit_text(url)
+            print(f"Source credit: {description or '(автор записи не определён)'}")
 
         clips = create_clips(
             url, selected, max_duration, output_dir=output_dir,
@@ -260,23 +306,32 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
             auto_title=auto_title, vertical_mode=vertical_mode,
             subtitle_style=subtitle_style, neutral_filenames=comparison is not None,
             audio_filter=audio_filter, resolution=resolution, dynamic_duration=dynamic_duration,
-            on_clip=persist_clip,
+            on_clip=persist_clip, description=description,
         ) or []
         # A callback failure must not silently leave successful output unrecorded.
         for clip in clips:
-            if dual_ml:
+            if use_local_model:
                 clip['chat_rank'] = chat_ranks.get(clip['candidate_id'])
                 clip['ml_rank'] = ml_ranks.get(clip['candidate_id'])
-                clip['ranking_mode'] = 'chat_ml_80'
+                clip['ranking_mode'] = ranking_mode
             store.save_clip_version(run_id, clip)
 
-        if dual_ml:
-            _write_json(os.path.join(output_dir, 'chat_ml_80.json'), {
+        if use_local_model:
+            _write_json(os.path.join(output_dir, 'local_ml_run.json'), {
                 'run_id': run_id, 'params': params, 'model': model_status,
+                'mode': ranking_mode,
                 'chat_order': [c['candidate_id'] for c in candidates],
                 'ml_order': [c['candidate_id'] for c in reranked], 'clips': clips})
             if len(clips) < len(selected):
                 status = 'partial'
+
+        # Моменты были, а клипов нет — это провал нарезки, а не «готово»:
+        # иначе прогон за 40 секунд рапортует об успехе с пустой папкой.
+        if selected and not clips:
+            raise RuntimeError(
+                f"Ни один из {len(selected)} клипов не удалось нарезать: "
+                "видео не скачалось или не обработалось. Подробности — в журнале прогона."
+            )
 
         print("\n" + "=" * 60)
         print(f"DONE! {len(clips)} unique clips are ready in:\n  {output_dir}")
@@ -293,12 +348,13 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
             "clips": clips,
             "comparison": comparison,
             "ranking_groups": ({
-                "mode": "chat_ml_80",
+                "mode": ranking_mode,
                 "pool_size": len(candidates),
-                "chat": [candidate["candidate_id"] for candidate in baseline],
+                "top": top,
+                "chat": [candidate["candidate_id"] for candidate in baseline] if union_mode else [],
                 "ml": [candidate["candidate_id"] for candidate in reranked_top],
                 "unique_render_count": len(selected),
-            } if dual_ml else None),
+            } if use_local_model else None),
             "status": status,
             "degradation_reason": provider.degradation_reason,
             "run_id": run_id,

@@ -208,6 +208,58 @@ finally:
 check("к Ollama обратились ровно один раз", calls["n"], 1)
 
 print()
+print("title quality: rejects subordinate clause starters and trailing ellipses")
+h, s = te._title_problems("Потому что мы не успеем")
+check_true("subordinate starter 'потому что' is a hard reject", any("придаточного" in x for x in h))
+h, s = te._title_problems("Когда он упал со сцены")
+check_true("subordinate starter 'когда' is a hard reject", any("придаточного" in x for x in h))
+h, s = te._title_problems("Я всё равно дотяну...")
+check_true("trailing ellipsis is a hard reject", any("многоточием" in x for x in h))
+
+print()
+print("chat cleaning: deduplicates and sorts by popularity")
+dup_chat = [
+    {"text": "он упал"},
+    {"text": "он упал"},
+    {"text": "он упал"},
+    {"text": "минус машина"},
+]
+cleaned_chat = te._clean_chat_messages(dup_chat)
+check("most frequent reaction comes first", cleaned_chat[0], "он упал")
+check("unique count matches", len(cleaned_chat), 2)
+
+print()
+print("offline fallback title generator in speech.py")
+import speech
+
+# 1. Strips leading filler words ("ну короче я упал" -> "Я упал")
+segs = [{"start": 10.0, "end": 13.0, "text": "ну короче я упал в яму!"}]
+fb_title = speech.pick_title(segs, punchline_time=11.0, llm_available=False)
+check("strips leading fillers cleanly", fb_title, "Я упал в яму")
+
+# 2. Strips trailing hanging words ("Я все равно дотинуть, да, не без" -> "Я все равно дотинуть")
+segs = [{"start": 10.0, "end": 13.0, "text": "Я все равно дотинуть, да, не без"}]
+fb_title = speech.pick_title(segs, punchline_time=11.0, llm_available=False)
+check("strips trailing hanging connectors", fb_title, "Я все равно дотинуть")
+
+# 3. Uses chat reaction when speech is absent
+chat_msgs = [
+    {"text": "АХАХАХ МИНУС КЛАВИАТУРА"},
+    {"text": "минус клавиатура"},
+    {"text": "минус клавиатура"},
+]
+fb_title = speech.pick_title([], punchline_time=11.0, chat_messages=chat_msgs, llm_available=False)
+check("derives title from chat consensus when speech is empty", fb_title, "Минус клавиатура")
+
+# 4. Respects used_titles to prevent duplicates
+segs = [
+    {"start": 5.0, "end": 8.0, "text": "Сломал стол"},
+    {"start": 10.0, "end": 13.0, "text": "Уронил микрофон на пол"},
+]
+fb_title = speech.pick_title(segs, punchline_time=6.0, used_titles=["Сломал стол"], llm_available=False)
+check("picks next best candidate when primary is in used_titles", fb_title, "Уронил микрофон на пол")
+
+print()
 if failures:
     print(f"{len(failures)} FAILED: {', '.join(failures)}")
     sys.exit(1)

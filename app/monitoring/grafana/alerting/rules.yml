@@ -1,0 +1,255 @@
+# Правила оповещений (7.6 плана).
+#
+# Правило здесь появляется только если на него будут реагировать. Оповещение,
+# которое приходит каждый день, — это фоновый шум, и первое, что с ним
+# делают, — перестают читать; после этого не читают и настоящее.
+#
+# Каждое правило устроено одинаково: запрос к Prometheus (QUERY), сведение к
+# одному числу (REDUCE) и порог (THRESHOLD). `for` — сколько беда должна
+# продержаться, прежде чем о ней сообщат: моргнувшее значение не повод будить
+# человека, кроме случаев, где даже один раз — уже беда.
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: peakclip
+    folder: Peakclip
+    interval: 1m
+    rules:
+
+      # 1. Сервис не отвечает. В списке плана этого пункта нет, но это первое,
+      # что человек хочет знать: остальные правила описывают, что сервису
+      # плохо, а это — что его нет.
+      - uid: peakclip-down
+        title: Сервис не отвечает
+        condition: THRESHOLD
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "API Peakclip не отвечает на опрос метрик уже 5 минут"
+          description: "Проверить: docker compose -f docker-compose.prod.yml ps и логи службы api."
+        noDataState: Alerting
+        execErrState: Alerting
+        data:
+          - refId: QUERY
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: peakclip-prometheus
+            model:
+              refId: QUERY
+              instant: true
+              expr: up{job="peakclip"}
+          - refId: REDUCE
+            datasourceUid: __expr__
+            model:
+              refId: REDUCE
+              type: reduce
+              reducer: last
+              expression: QUERY
+          - refId: THRESHOLD
+            datasourceUid: __expr__
+            model:
+              refId: THRESHOLD
+              type: threshold
+              expression: REDUCE
+              conditions:
+                - evaluator: { type: lt, params: [1] }
+
+      # 2. Очередь ждёт дольше 15 минут (7.6). Две разные беды дают одну и ту
+      # же картину — умер воркер или людей стало больше, чем тянет карта, — и
+      # обе требуют вмешательства, поэтому правило одно.
+      - uid: peakclip-queue-wait
+        title: Очередь ждёт дольше 15 минут
+        condition: THRESHOLD
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Самый старый прогон ждёт в очереди больше 15 минут"
+          description: "Либо воркер не берёт задачи (проверить службу worker), либо одной видеокарты уже не хватает — это условие запуска этапа 9 плана."
+        noDataState: OK
+        execErrState: Error
+        data:
+          - refId: QUERY
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: peakclip-prometheus
+            model:
+              refId: QUERY
+              instant: true
+              expr: peakclip_queue_wait_seconds
+          - refId: REDUCE
+            datasourceUid: __expr__
+            model:
+              refId: REDUCE
+              type: reduce
+              reducer: last
+              expression: QUERY
+          - refId: THRESHOLD
+            datasourceUid: __expr__
+            model:
+              refId: THRESHOLD
+              type: threshold
+              expression: REDUCE
+              conditions:
+                - evaluator: { type: gt, params: [900] }
+
+      # 3. Доля падений за час выше 20% (7.6). Знаменатель прижат снизу, иначе
+      # один упавший прогон в тихую ночь — это «100% падений».
+      - uid: peakclip-failure-ratio
+        title: Падает больше пятой части прогонов
+        condition: THRESHOLD
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "За последний час падает больше 20% прогонов"
+          description: "Смотреть причины на графике «Доля падений и их причины»: одна повторяющаяся причина — обычно площадка сменила выдачу (yt-dlp), россыпь разных — беда на самой машине."
+        noDataState: OK
+        execErrState: Error
+        data:
+          - refId: QUERY
+            relativeTimeRange: { from: 3600, to: 0 }
+            datasourceUid: peakclip-prometheus
+            model:
+              refId: QUERY
+              instant: true
+              expr: >-
+                (sum(increase(peakclip_jobs_total{status="error"}[1h]))
+                 / clamp_min(sum(increase(peakclip_jobs_total[1h])), 5))
+          - refId: REDUCE
+            datasourceUid: __expr__
+            model:
+              refId: REDUCE
+              type: reduce
+              reducer: last
+              expression: QUERY
+          - refId: THRESHOLD
+            datasourceUid: __expr__
+            model:
+              refId: THRESHOLD
+              type: threshold
+              expression: REDUCE
+              conditions:
+                - evaluator: { type: gt, params: [0.2] }
+
+      # 4. Хоть один прогон закодирован на процессоре (7.6). Без `for`: здесь
+      # даже один случай — это уже «карта пропала», а ждать подтверждения
+      # значит ждать, пока медленно отработают ещё несколько прогонов.
+      - uid: peakclip-cpu-encoding
+        title: Прогон кодировался на процессоре
+        condition: THRESHOLD
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Видеокарта не используется: прогон кодировался на процессоре"
+          description: "Норма — ноль. Это тихая деградация: прогоны идут, но в разы медленнее, и сами по себе они об этом не скажут. Проверить nvidia-smi на хосте и NVENC в контейнере воркера (6.1 плана)."
+        noDataState: OK
+        execErrState: Error
+        data:
+          - refId: QUERY
+            relativeTimeRange: { from: 3600, to: 0 }
+            datasourceUid: peakclip-prometheus
+            model:
+              refId: QUERY
+              instant: true
+              expr: peakclip_runs_cpu_encoded_window
+          - refId: REDUCE
+            datasourceUid: __expr__
+            model:
+              refId: REDUCE
+              type: reduce
+              reducer: last
+              expression: QUERY
+          - refId: THRESHOLD
+            datasourceUid: __expr__
+            model:
+              refId: THRESHOLD
+              type: threshold
+              expression: REDUCE
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+
+      # 5. Место на диске выше 80% (7.6). Диск кончается первым у воркера:
+      # буферы скачивания идут транзитом и весят больше готовых клипов.
+      - uid: peakclip-disk
+        title: На диске меньше 20% свободного
+        condition: THRESHOLD
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Диск сервера занят больше чем на 80%"
+          description: "Кончившееся место роняет все прогоны сразу. Проверить рабочие копии прогонов в томе output и кэш моделей."
+        noDataState: OK
+        execErrState: Error
+        data:
+          - refId: QUERY
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: peakclip-prometheus
+            model:
+              refId: QUERY
+              instant: true
+              expr: >-
+                max(100 * (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"}
+                 / node_filesystem_size_bytes{fstype!~"tmpfs|overlay"}))
+          - refId: REDUCE
+            datasourceUid: __expr__
+            model:
+              refId: REDUCE
+              type: reduce
+              reducer: last
+              expression: QUERY
+          - refId: THRESHOLD
+            datasourceUid: __expr__
+            model:
+              refId: THRESHOLD
+              type: threshold
+              expression: REDUCE
+              conditions:
+                - evaluator: { type: gt, params: [80] }
+
+      # 6. Ночной дамп не появился (7.6). Порог — 30 часов: дамп снимается раз
+      # в сутки, и запас в шесть часов не даёт правилу загораться от сдвига
+      # расписания. Бэкап ломается тихо и обнаруживается в тот день, когда
+      # понадобился, — поэтому проверяется не его содержимое, а сам факт.
+      - uid: peakclip-backup
+        title: Дамп базы не обновлялся сутки с лишним
+        condition: THRESHOLD
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Свежего дампа базы нет больше 30 часов"
+          description: "Проверить службы backup и cleaner (он отвозит дампы в хранилище командой cli.py sync-backups). Восстановление проверяется отдельно: scripts/db/restore-check.sh."
+        noDataState: OK
+        execErrState: Error
+        data:
+          - refId: QUERY
+            relativeTimeRange: { from: 3600, to: 0 }
+            datasourceUid: peakclip-prometheus
+            model:
+              refId: QUERY
+              instant: true
+              # Два состояния одним выражением. Дамп есть — берётся его
+              # возраст. Дампа нет вовсе — метрики возраста не существует, и
+              # правило молчало бы ровно в худшем случае; поэтому вторым
+              # слагаемым подставляется заведомо большое число.
+              expr: >-
+                max(peakclip_backup_age_seconds
+                 or (1 - peakclip_backup_present) * 999999)
+          - refId: REDUCE
+            datasourceUid: __expr__
+            model:
+              refId: REDUCE
+              type: reduce
+              reducer: last
+              expression: QUERY
+          - refId: THRESHOLD
+            datasourceUid: __expr__
+            model:
+              refId: THRESHOLD
+              type: threshold
+              expression: REDUCE
+              conditions:
+                - evaluator: { type: gt, params: [108000] }

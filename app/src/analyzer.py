@@ -748,7 +748,17 @@ def analyze_twitch_vod(url, window_seconds=15, top_k=5, ignore_start=300, reacti
                        delay_compensation=15, output_dir=None, baseline_seconds=180, method="spike",
                        stride=None, use_cache=True, workers=5, ignore_end=0,
                        refine=True, fine_stride=5, clip_gap_seconds=30,
-                       refinement_count=15):
+                       refinement_count=15, preview_count=None):
+    """preview_count — сколько моментов показать в интерфейсе.
+
+    top_k задаёт ПУЛ кандидатов, и при переранжировании он в разы больше числа
+    заказанных клипов (candidate_count до 10x от output_count). Возвращаем пул
+    целиком, но публикуем в прогресс только preview_count: остальное — рабочий
+    материал отбора, которого пользователь не заказывал. None — публиковать всё
+    (так работает CLI, где пул и есть результат). 0 — не публиковать вовсе:
+    так делает конвейер, когда пул потом переранжирует модель, — показанный
+    сейчас топ по чату всё равно сменился бы другим набором.
+    """
     match = re.search(r'videos/(\d+)', url)
     if not match:
         print("Invalid Twitch VOD URL. It should contain /videos/ID")
@@ -1003,7 +1013,20 @@ def analyze_twitch_vod(url, window_seconds=15, top_k=5, ignore_start=300, reacti
         json.dump(moments, f, ensure_ascii=False, indent=2)
     print(f"Candidate bundle saved to {candidates_path}")
 
-    progress.set_moments(moments)
+    # Та же кривая, что на engagement_plot.png, только прорежённая: интерфейс
+    # рисует по ней форму записи, а отметки пиков ложатся на неё сверху. Без
+    # кривой пики висели бы отдельными штрихами без всякого контекста.
+    progress.set_signal(progress.signal_preview(
+        zip(resampled.index.total_seconds(), resampled.values), duration))
+
+    # Возвращается пул целиком — он нужен переранжированию. Но в интерфейс
+    # уходит столько, сколько станет клипами: пул это внутренняя кухня отбора,
+    # а «Найденные пики» человек читает как список того, что он получит.
+    # Без среза режим «Модель» показывал 80 пиков при десяти заказанных.
+    if preview_count is None:
+        progress.set_moments(moments)
+    elif preview_count > 0:
+        progress.set_moments(moments[:preview_count])
     return moments
 
 if __name__ == "__main__":

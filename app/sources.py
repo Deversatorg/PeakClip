@@ -1,0 +1,141 @@
+"""Откуда сервису можно брать видео (8.1 плана).
+
+Здесь была настоящая дыра, и стоит объяснить её целиком, потому что выглядела
+она как работающая проверка. Было так:
+
+    if platform == "youtube":
+        return bool(re.search(r"(youtube\\.com|youtu\\.be)", url, re.I))
+    return bool(re.search(r"videos/\\d+", url))
+
+Это проверка не адреса, а формы строки. Её проходят, например:
+
+    https://evil.example/videos/1          — есть «videos/<цифры>»
+    https://evil.example/?ref=youtube.com  — есть «youtube.com»
+    https://twitch.tv@evil.example/videos/1 — хост тут evil.example
+
+После проверки по такому адресу идёт `yt-dlp` — от имени сервера, из его сети.
+Пока сервис был локальным, ссылку вводил его владелец, и это ничего не
+значило. С того момента, как ссылку вводит посторонний, это способ заставить
+чужую машину постучаться куда угодно, включая её собственную внутреннюю сеть.
+
+Поэтому адрес теперь разбирается, а не сопоставляется с образцом:
+
+    1. схема — только http или https (http переписывается на https);
+    2. в адресе нет логина с паролем (`user@host` — классический обход
+       проверки по подстроке);
+    3. хост совпадает со списком **точно**, а не входит в него подстрокой;
+    4. и только после этого — проверка вида пути (`videos/<цифры>` у Twitch,
+       `watch?v=…` и родня у YouTube);
+    5. из адреса вычищается всё лишнее: чужие параметры слежения, ссылки
+       внутри ссылки, якорь. В журнал и в базу уезжает то, что нужно для
+       работы, и ничего сверх.
+
+Чего этот модуль **не** закрывает: перенаправление. Список хостов проверяет
+первый адрес, а `yt-dlp` пойдёт туда, куда его перенаправят. Это лечится не
+здесь, а правилами исходящего трафика воркера (см. docs/DEPLOY.md и 8.1).
+"""
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+
+# Точный список. Не «домен и все поддомены»: у Twitch и YouTube поддоменов
+# много, и каждый из них — отдельное обещание, которое здесь незачем давать.
+# Нужен новый адрес — он добавляется строкой, и это видно в diff.
+ALLOWED_HOSTS = {
+    "twitch": (
+        "twitch.tv", "www.twitch.tv", "m.twitch.tv",
+    ),
+    "youtube": (
+        "youtube.com", "www.youtube.com", "m.youtube.com",
+        "music.youtube.com", "youtu.be", "www.youtu.be",
+    ),
+}
+
+# Параметры, которые имеют смысл для нас. Всё остальное отбрасывается: метки
+# кампаний, идентификаторы сессий площадки и прочий хвост, который иначе
+# осел бы в базе и в журнале (6.9 плана про то же).
+KEEP_QUERY = {"v", "t", "list", "index"}
+
+TWITCH_HINT = ("Ссылка не похожа на Twitch VOD (нужен адрес вида "
+               "twitch.tv/videos/12345)")
+YOUTUBE_HINT = ("Ссылка не похожа на YouTube (нужен адрес вида "
+                "youtube.com/watch?v=... или youtu.be/...)")
+
+
+class SourceError(ValueError):
+    """Ссылку брать нельзя. Текст — для человека, он уйдёт в ответ 400."""
+
+
+def hint(platform: str) -> str:
+    return YOUTUBE_HINT if platform == "youtube" else TWITCH_HINT
+
+
+def normalize(url: str, platform: str) -> str:
+    """Проверенный и очищенный адрес — или SourceError с объяснением.
+
+    Возвращает именно новый адрес, а не «да/нет»: дальше по коду должен идти
+    разобранный адрес, а не исходная строка. Иначе проверка и использование
+    расходятся — классический способ обойти любую проверку.
+    """
+    raw = (url or "").strip()
+    if not raw:
+        raise SourceError(hint(platform))
+    try:
+        parsed = urlparse(raw)
+    except ValueError:
+        raise SourceError(hint(platform)) from None
+
+    if parsed.scheme.lower() not in ("http", "https"):
+        # Сюда попадают file:, data:, gopher: и прочее, чем такие проверки
+        # обходят чаще всего.
+        raise SourceError(hint(platform))
+    if parsed.username or parsed.password:
+        raise SourceError(hint(platform))
+
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if host not in ALLOWED_HOSTS.get(platform, ()):
+        raise SourceError(hint(platform))
+    # Нестандартный порт у площадки — признак того, что адрес ведёт не туда,
+    # куда написано.
+    if parsed.port not in (None, 80, 443):
+        raise SourceError(hint(platform))
+
+    path = parsed.path
+    query = [(key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=False)
+             if key in KEEP_QUERY]
+    if not _path_fits(host, path, dict(query), platform):
+        raise SourceError(hint(platform))
+
+    # Схема всегда https: хост из списка, и отдавать его по открытому каналу
+    # незачем. Якорь отбрасывается — он живёт только в браузере.
+    return urlunparse(("https", host, path, "", urlencode(query), ""))
+
+
+def _path_fits(host, path, query, platform):
+    parts = [item for item in path.split("/") if item]
+    if platform == "twitch":
+        # Единственная форма, которую умеет пайплайн: запись по номеру.
+        return len(parts) == 2 and parts[0] == "videos" and parts[1].isdigit()
+    if host in ("youtu.be", "www.youtu.be"):
+        return len(parts) == 1 and _looks_like_video_id(parts[0])
+    if not parts:
+        return False
+    if parts[0] == "watch":
+        return _looks_like_video_id(query.get("v", ""))
+    # shorts/<id>, live/<id>, embed/<id> — те же формы, что понимает
+    # extract_vod_id в utils.py.
+    return len(parts) == 2 and parts[0] in ("shorts", "live", "embed") \
+        and _looks_like_video_id(parts[1])
+
+
+def _looks_like_video_id(value):
+    if not value or len(value) > 24:
+        return False
+    return all(char.isalnum() or char in "-_" for char in value)
+
+
+def is_allowed(url: str, platform: str) -> bool:
+    """Годится ли ссылка. Для мест, где нужен ответ, а не разобранный адрес."""
+    try:
+        normalize(url, platform)
+        return True
+    except SourceError:
+        return False

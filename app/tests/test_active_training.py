@@ -11,6 +11,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 sys.path.insert(0, ROOT)
 
+# Обучение — лабораторная часть, и в публичной сборке её маршрутов нет. Тест
+# проверяет именно её, поэтому просит её явно, до импорта приложения.
+os.environ.setdefault("PEAKCLIP_LAB", "true")
+
+import local_mode; local_mode.enable()
 import app as webapp
 import training
 from storage import PeakclipStore
@@ -190,7 +195,7 @@ class QuickPreviewTests(unittest.TestCase):
             self.assertEqual(result["selection"]["reason_counts"], training.ACTIVE_QUOTAS)
             self.assertTrue(all(clip["quick_preview"] == {"start": 4, "end": 16}
                                 for clip in result["clips"]))
-            stack.enter_context(mock.patch.object(webapp, "_store", store))
+            stack.enter_context(mock.patch("api.state._store", store))
             payload = webapp._training_public_vod(result)
             self.assertEqual(payload["clips"][0]["quick_preview"], {"start": 4, "end": 16})
             ratings = [{"candidate_id": item["candidate_id"], "relevance": 2,
@@ -205,7 +210,7 @@ class QuickPreviewTests(unittest.TestCase):
             urls=["https://twitch.tv/videos/123"], selection_mode="active12",
             candidate_count=10,
         )
-        with mock.patch.object(webapp, "missing_tools", return_value=[]):
+        with mock.patch("api.routers.lab.missing_tools", return_value=[]):
             with self.assertRaises(webapp.HTTPException) as error:
                 webapp.create_training_job(request)
         self.assertEqual(error.exception.status_code, 400)

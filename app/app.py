@@ -1,18 +1,26 @@
-"""Minimal browser front-end for Peakclip: paste a link, watch progress, get clips.
+"""Веб-приложение Peakclip: вставил ссылку, посмотрел на прогресс, забрал клипы.
+
+Здесь осталась только сборка: создать приложение, подключить маршруты, отдать
+файлы. Сами маршруты лежат в пакете api/ и разделены на две части:
+
+    api/routers/public.py   продукт: то, чем пользуется человек
+    api/routers/lab.py      инструменты разработки: обучение, слепые сравнения
+    api/routers/spa.py      отдача собранного интерфейса
+
+Лабораторная часть подключается только при PEAKCLIP_LAB=true. В публичной
+сборке её маршрутов в приложении нет вообще — это не проверка прав, а их
+отсутствие как таковое.
 
 One job runs at a time (this is a Phase 0 local tool, not a multi-user
 service) — a second submission is rejected with a clear message rather than
 silently corrupting output, the same failure mode the CLI's run-lock guards
 against.
 """
-import contextlib
-import io
 import os
-import re
 import sys
+import contextlib
 import threading
 import uuid
-from typing import Literal
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SRC_DIR = os.path.join(BASE_DIR, "src")
@@ -20,44 +28,101 @@ for _p in (BASE_DIR, SRC_DIR):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse
-from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
-import asd
-import framing
-import progress
-import speech
-from config import CACHE_DIR, OUTPUT_DIR, missing_tools
-from graded_evaluation import build_review_report, build_validation_summary
-from lore import LoreService
-from ml_inference import LocalCandidateRanker, read_registry, registry_path
-from ml_training import finalize_graded_v3_test, finalize_graded_v3_validation
-from model_comparison import prepare_model_comparison, resume_model_comparison_previews
-from pipeline import run_pipeline
-from reranker import OllamaClient
-from storage import PeakclipStore
-from training import prepare_training_vod
-from utils import extract_vod_id, get_output_dir
-from youtube_analyzer import fetch_youtube_metadata
+from api.routers import account, auth, metrics, public, spa
+from config import missing_tools
+from settings import settings
 
-app = FastAPI(title="Peakclip")
-app.mount("/files", StaticFiles(directory=OUTPUT_DIR), name="files")
-app.mount(
-    "/assets",
-    StaticFiles(directory=os.path.join(os.path.dirname(__file__), "web")),
-    name="assets",
+
+@contextlib.asynccontextmanager
+async def _lifespan(_app):
+    """Прогреть /api/health в фоне, как только сервер поднялся.
+
+    Первый вызов догружает распознавание речи, детектор лиц и спрашивает
+    Ollama — замер: 8 с, повторные — десятки миллисекунд. Без прогрева эти
+    8 секунд ждал бы первый посетитель после каждого выката, глядя на
+    страницу без кнопки входа. В фоне — чтобы не задерживать сам старт.
+    """
+    def run():
+        try:
+            public.health()
+        except Exception as exc:  # noqa: BLE001 — прогрев не должен ронять старт
+            print(f"Прогрев /api/health не удался ({exc})", flush=True)
+
+    threading.Thread(target=run, daemon=True, name="warm-up").start()
+    # Журнал настраивается здесь, а не при импорте, по той же причине, по
+    # которой ниже ставится фильтр: uvicorn поднимает свои обработчики при
+    # старте и снёс бы настройку, сделанную раньше.
+    from obs import journal
+    journal.configure("api")
+    # Токены из писем не должны оседать в журнале доступа (api/logs.py).
+    from api import logs
+    logs.install()
+    yield
+
+
+app = FastAPI(title="Peakclip", lifespan=_lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
-# Демо-ролик первого экрана. Каталог монтируется, только если он есть:
-# StaticFiles на отсутствующей директории падает при старте, а футаж может
-# быть заменён или удалён (права на него — у того, кто его кладёт, см.
-# web/demo/README.md). Без файла сцена показывает запасной рисованный кадр,
-# и страница не ломается.
-_DEMO_DIR = os.path.join(os.path.dirname(__file__), "web", "demo")
-if os.path.isdir(_DEMO_DIR):
-    app.mount("/demo", StaticFiles(directory=_DEMO_DIR), name="demo")
+# Сессия живёт в куках, а куки браузер отправляет и с чужой страницы. Проверка
+# Origin — это и есть защита от подделки межсайтовых запросов, вместе с
+# SameSite=Lax у самой куки. Запросы без Origin пропускаются: их шлют curl и
+# сам интерфейс при переходе по ссылке, а браузер межсайтовый POST без Origin
+# не отправляет.
+#
+# Проверка безусловная. Раньше она пропускала всё, пока в списке CORS стояла
+# звёздочка, — то есть ровно в конфигурации по умолчанию не работала вовсе.
+# Звёздочка теперь влияет только на заголовки CORS, а сервису с аккаунтами она
+# и вовсе запрещена (см. settings.service_problems).
+_SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def _allowed_origins(request: Request) -> set[str]:
+    listed = {origin.rstrip("/") for origin in settings.cors_origins if origin != "*"}
+    # Свой же адрес разрешён всегда: интерфейс раздаётся с него, и запрещать
+    # ему обращаться к собственному API было бы странно.
+    return listed | {settings.base_url.rstrip("/"), str(request.base_url).rstrip("/")}
+
+
+@app.middleware("http")
+async def check_origin(request: Request, call_next):
+    if request.method not in _SAFE_METHODS:
+        origin = request.headers.get("origin")
+        if origin and origin.rstrip("/") not in _allowed_origins(request):
+            return JSONResponse({"detail": "Запрос с чужого адреса"}, status_code=403)
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def tag_request(request: Request, call_next):
+    """Пометить запрос, чтобы его записи в журнале нашлись одним поиском.
+
+    Идентификатор берётся у обратного прокси, если он его выдал, и только
+    иначе выдумывается свой: так одна и та же строка связывает запись Caddy и
+    записи приложения. Ответу он тоже возвращается — человек, приславший
+    жалобу со скриншотом, приносит с ней и ключ к своему случаю.
+    """
+    from obs import journal
+    request_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:16]
+    journal.clear()
+    journal.bind(request_id=request_id)
+    response = await call_next(request)
+    response.headers["X-Request-Id"] = request_id
+    return response
+
+# Готовые клипы раздаёт маршрут в api/routers/public.py, а не StaticFiles.
+# Монтирование отдавало всю папку output кому угодно: маршруты API уже
+# требовали входа, а файлы, на которые они ссылаются, — нет.
 
 _MISSING = missing_tools()
 if _MISSING:
@@ -66,1172 +131,100 @@ if _MISSING:
     print("The pipeline cannot download or inspect video without them.")
     print("=" * 60)
 
-_lock = threading.Lock()
-_job = {"id": None, "status": None, "log": "", "clips": [], "error": None,
-        "plot_url": None, "result": None, "feedback_submitted": False}
-_training_job = {"id": None, "status": None, "log": "", "error": None,
-                 "current_index": 0, "total": 0, "vods": []}
-_model_comparison_job = {
-    "id": None, "status": None, "log": "", "error": None, "result": None,
-    "run_id": None,
-}
-_store = PeakclipStore()
+# Аккаунты существуют ровно тогда, когда настроена база. Без неё приложение
+# остаётся локальным инструментом на одного человека — тем, чем было: маршруты
+# открыты, входить некому и незачем. Об этом надо сказать вслух, иначе сервис,
+# случайно поднятый без PEAKCLIP_DATABASE_URL, окажется открытым наружу, и
+# понять это будет неоткуда.
+if settings.database_url:
+    # Сервис с аккаунтами обязан быть настроен явно. Отказ на старте
+    # неприятен, но он честнее открытой наружу двери, о которой никто не
+    # узнает: список причин — в settings.service_problems.
+    _problems = settings.service_problems()
+    if _problems:
+        print("=" * 60)
+        print("Сервис не поднят: настройки небезопасны для работы с аккаунтами.")
+        for _problem in _problems:
+            print(f"  - {_problem}")
+        print("=" * 60)
+        raise SystemExit(1)
+    for _warning in settings.service_warnings():
+        print(f"ВНИМАНИЕ: {_warning}")
+
+    app.include_router(auth.router)
+    # История прогонов, ссылки на файлы, занятое место. Существует только у
+    # сервиса: без базы нет ни владельцев, ни истории.
+    app.include_router(account.router)
+else:
+    print("=" * 60)
+    print("PEAKCLIP_DATABASE_URL не задан: аккаунтов нет, API открыт.")
+    print("Это режим локального инструмента. Для сервиса задайте адрес базы.")
+    print("=" * 60)
+
+app.include_router(public.router)
+# Метрики для Prometheus. Маршрут закрыт ключом и не виден снаружи (Caddy
+# отвечает на этом пути 404), но подключён всегда: наблюдаемость не должна
+# зависеть от того, вспомнили ли про неё при сборке.
+app.include_router(metrics.router)
 
 
-class JobRequest(BaseModel):
-    """User-tunable run parameters, mirroring the CLI flags."""
-    url: str
-    top: int = Field(5, ge=1, le=20, description="How many clips to produce")
-    candidate_count: int = Field(20, ge=5, le=80, description="Candidates to rerank")
-    reranker: Literal["off", "heuristic", "ollama", "local_ml"] = "off"
-    comparison_mode: bool = False
-    max_duration: int = Field(45, ge=5, le=180, description="Max clip length, seconds")
-    ignore_start: int = Field(300, ge=0, le=7200, description="Skip N seconds at the start")
-    ignore_end: int = Field(0, ge=0, le=7200, description="Skip N seconds at the end")
-    delay_compensation: int = Field(15, ge=0, le=60, description="Chat reaction delay")
-    burn_subs: bool = False
-    use_asr: bool = True
-    refine: bool = True
-    # static — ступень 1b (умная неподвижная рамка), smart — 2a (едущая).
-    # Обе доступны по API и в CLI; в веб-форме их карточек нет намеренно, там
-    # дверь одна — auto.
-    vertical: Literal["off", "blur", "crop", "static", "smart", "auto"] = "off"
-    resolution: Literal["1080p", "720p", "480p"] = "1080p"
-    subtitle_style: Literal["tiktok_classic", "minimal_pop", "neon_drop"] = "tiktok_classic"
-    audio_filter: Literal["raw", "clean", "clean+denoise"] = "clean+denoise"
-    language: str | None = Field("ru", description="ASR language override")
-    platform: Literal["twitch", "youtube"] = Field("twitch", description="Source platform")
-    mode: Literal["highlights", "sequential"] = Field("highlights", description="Slicing mode")
-    seq_start: int = Field(0, ge=0, description="Start time in seconds for sequential mode")
-    dynamic_duration: bool = Field(
-        False, description="Sequential mode only: let a clip run past max_duration "
-                            "to finish the sentence instead of cutting it off mid-phrase")
-    signal_mode: Literal["auto", "early", "mature"] = "auto"
-
-
-class CandidateFeedback(BaseModel):
-    candidate_id: str
-    verdict: Literal["approve", "reject", "skip"] = "skip"
-    start_delta: float = Field(0, ge=-30, le=30)
-    end_delta: float = Field(0, ge=-30, le=30)
-    note: str = Field("", max_length=2000)
-
-
-class FeedbackRequest(BaseModel):
-    overall_choice: Literal["A", "B", "tie"]
-    ratings: list[CandidateFeedback]
-
-
-class TrainingJobRequest(BaseModel):
-    urls: list[str]
-    preview_count: int = Field(10, ge=8, le=15)
-    candidate_count: int = Field(20, ge=10, le=60)
-    max_duration: int = Field(40, ge=20, le=60)
-    ignore_start: int = Field(300, ge=0, le=7200)
-    ignore_end: int = Field(0, ge=0, le=7200)
-    refine: bool = True
-    signal_mode: Literal["auto", "early", "mature"] = "auto"
-    selection_mode: Literal["active12", "informative", "baseline"] = "informative"
-
-
-class TrainingLabelsRequest(BaseModel):
-    ratings: list[CandidateFeedback]
-
-
-class ModelComparisonRequest(BaseModel):
-    url: str
-    output_count: int = Field(10, ge=1, le=10)
-    candidate_count: int = Field(40, ge=10, le=60)
-    max_duration: int = Field(40, ge=20, le=60)
-    ignore_start: int = Field(300, ge=0, le=7200)
-    ignore_end: int = Field(0, ge=0, le=7200)
-    refine: bool = True
-    signal_mode: Literal["auto", "early", "mature"] = "early"
-    review_all: bool = True
-    streamer_id: str = Field("buster", min_length=1, max_length=100)
-    label_source: Literal["training", "validation", "test"] = "validation"
-
-
-class GradedCandidateRating(BaseModel):
-    candidate_id: str
-    relevance: int | None = Field(None, ge=0, le=3)
-    review_status: Literal["graded", "invalid"] = "graded"
-    moment_types: list[str] = Field(default_factory=list)
-    issue_tags: list[str] = Field(default_factory=list)
-    known_viral: bool = False
-    external_url: str = Field("", max_length=2000)
-    start_delta: float = Field(0, ge=-30, le=30)
-    end_delta: float = Field(0, ge=-30, le=30)
-    note: str = Field("", max_length=2000)
-
-
-class GradedTrainingRating(GradedCandidateRating):
-    relevance: int | None = Field(None, ge=0, le=3, strict=True)
-    model_config = {"extra": "forbid"}
-
-
-class TrainingAnnotationsRequest(BaseModel):
-    ratings: list[GradedTrainingRating]
-
-
-class VersionRatingRequest(BaseModel):
-    model_config = {"extra": "forbid"}
-    relevance: int | None = Field(None, ge=0, le=3, strict=True)
-    review_status: Literal["graded", "invalid", "cleared"] = "graded"
-    issue_tags: list[str] = Field(default_factory=list, max_length=20)
-    note: str = Field("", max_length=2000)
-
-
-def _check_version_access(run_id, candidate_id):
-    # Existing app is local/single-user. Do not expose blind-review recipes via
-    # the new API; workspace/session authorization is a separate pilot stage.
-    session = _store.review_session(run_id)
-    if session:
-        raise HTTPException(409, "Версии слепого сравнения доступны только через его review-процесс")
-    if not any(item['candidate_id'] == candidate_id for item in _store.run_candidates(run_id)):
-        raise HTTPException(404, "Кандидат не найден")
-
-
-@app.get("/api/runs/{run_id}/candidates/{candidate_id}/versions")
-def stored_clip_versions(run_id: str, candidate_id: str):
-    _check_version_access(run_id, candidate_id)
-    return {"versions": _store.clip_versions(run_id, candidate_id)}
-
-
-@app.post("/api/runs/{run_id}/candidates/{candidate_id}/versions/{version_id}/ratings")
-def rate_stored_clip_version(run_id: str, candidate_id: str, version_id: str, payload: VersionRatingRequest):
-    _check_version_access(run_id, candidate_id)
-    try:
-        rating_id = _store.rate_clip_version(run_id, candidate_id, version_id,
-            reviewer_id="local-user", **payload.model_dump())
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    return {"rating_id": rating_id, "version_id": version_id}
-
-
-@app.get("/api/runs/{run_id}/candidates/{candidate_id}/versions/{version_id}/ratings")
-def stored_clip_ratings(run_id: str, candidate_id: str, version_id: str):
-    _check_version_access(run_id, candidate_id)
-    return {"ratings": _store.clip_rating_history(run_id, candidate_id, version_id)}
-
-
-class ReviewDraftRequest(BaseModel):
-    ratings: list[GradedCandidateRating]
-
-
-class ReviewSubmitRequest(BaseModel):
-    overall_choice: Literal["A", "B", "tie"]
-    ratings: list[GradedCandidateRating]
-
-
-class V3ValidationFeedbackRequest(BaseModel):
-    overall_choice: Literal["A", "B", "tie"]
-
-
-class ManualMomentRequest(BaseModel):
-    event_seconds: float = Field(ge=0)
-    start_seconds: float | None = Field(None, ge=0)
-    end_seconds: float | None = Field(None, ge=0)
-    relevance: int = Field(2, ge=2, le=3)
-    moment_types: list[str] = Field(default_factory=list)
-    known_viral: bool = False
-    external_url: str = Field("", max_length=2000)
-    note: str = Field("", max_length=2000)
-
-
-class _LogCapture(io.TextIOBase):
-    """Mirrors writes to the real stdout (visible in the server console) while
-    also collecting them for the job's on-screen log."""
-
-    def __init__(self, real_stdout, target):
-        self.real_stdout = real_stdout
-        self.target = target
-        self.buffer = []
-
-    def write(self, s):
-        self.real_stdout.write(s)
-        self.buffer.append(s)
-        self.target["log"] = "".join(self.buffer)
-        return len(s)
-
-    def flush(self):
-        self.real_stdout.flush()
-
-
-def _attach_urls(clip, output_dir):
-    """Дополняет запись клипа адресами, по которым страница его покажет.
-
-    Вынесено из общего разбора результата, потому что делается теперь дважды:
-    по каждому клипу сразу, как он готов, и по всему списку в конце (там могли
-    остаться записи, до которых обработчик не дошёл).
-    """
-    vod_folder = os.path.basename(output_dir)
-    clip["url"] = f"/files/{vod_folder}/{clip['clip']}"
-    # .ass is what the pipeline writes now; .srt is kept so clips from
-    # older runs still offer their subtitle file instead of a dead link.
-    for ext in (".ass", ".srt"):
-        sub = os.path.splitext(clip["clip"])[0] + ext
-        if os.path.exists(os.path.join(output_dir, sub)):
-            clip["subtitle_url"] = f"/files/{vod_folder}/{sub}"
-            break
-    if clip.get("vertical_file"):
-        clip["vertical_url"] = f"/files/{vod_folder}/{clip['vertical_file']}"
-    return clip
-
-
-def _run_job(req: JobRequest):
-    capture = _LogCapture(sys.stdout, _job)
-    try:
-        with contextlib.redirect_stdout(capture):
-            # Клип попадает на страницу сразу, как только готов, а не после
-            # всей нарезки: прогон из пяти клипов идёт минуты, и всё это время
-            # смотреть было не на что, хотя первый клип лежал на диске уже
-            # через минуту.
-            def publish(record):
-                _job["clips"] = _job["clips"] + [
-                    _attach_urls(dict(record), get_output_dir(req.url))]
-
-            result = run_pipeline(
-                req.url,
-                top=req.top,
-                candidate_count=req.candidate_count,
-                reranker=req.reranker,
-                comparison_mode=req.comparison_mode,
-                job_id=_job["id"],
-                max_duration=req.max_duration,
-                ignore_start=req.ignore_start,
-                ignore_end=req.ignore_end,
-                delay_compensation=req.delay_compensation,
-                burn_subs=req.burn_subs,
-                use_asr=req.use_asr,
-                refine=req.refine,
-                vertical_mode=req.vertical,
-                subtitle_style=req.subtitle_style,
-                signal_mode=req.signal_mode,
-                audio_filter=req.audio_filter,
-                language=req.language or None,
-                resolution=req.resolution,
-                platform=req.platform,
-                mode=req.mode,
-                seq_start=req.seq_start,
-                dynamic_duration=req.dynamic_duration,
-                on_clip=publish,
-            )
-        # Итоговый список всё равно собирается заново: он — источник истины, а
-        # опубликованные по ходу записи могли отстать (обработчик мог не
-        # сработать, а порядок должен быть тем же, что в clips.csv).
-        _job["clips"] = [_attach_urls(clip, result["output_dir"])
-                         for clip in result["clips"]]
-        _job["result"] = result
-
-        vod_folder = os.path.basename(result["output_dir"])
-        plot = os.path.join(result["output_dir"], "engagement_plot.png")
-        _job["plot_url"] = f"/files/{vod_folder}/engagement_plot.png" if os.path.exists(plot) else None
-        _job["status"] = "done"
-    except InterruptedError:
-        _job["error"] = "Задача отменена пользователем"
-        _job["status"] = "cancelled"
-    except Exception as e:
-        progress.fail()
-        _job["error"] = str(e)
-        _job["status"] = "error"
-
-
-def _training_public_vod(result):
-    try:
-        folder = os.path.relpath(result["output_dir"], OUTPUT_DIR).replace(os.sep, "/")
-    except ValueError:
-        folder = os.path.basename(result["output_dir"])
-    candidates = {candidate["candidate_id"]: {
-        key: candidate.get(key) for key in (
-            "candidate_id", "time", "event_seconds", "clip_start", "clip_end",
-            "raw_score", "z_score", "rank_score", "rank_percentile", "coverage",
-            "local_baseline", "unique_chatters", "reaction_users", "reaction_share",
-            "training_selection_rank", "training_baseline_rank", "selection_reason",
-            "selection_disagreement", "heuristic_rank", "heuristic_score",
-            "ml_rank", "ml_score", "model_signal_mode", "model_feature_set",
-        )
-    } for candidate in result.get("candidates", [])}
-    clips = []
-    for clip in result.get("clips", []):
-        public = dict(clip)
-        public["url"] = f"/files/{folder}/{clip['clip']}"
-        clips.append(public)
-    annotation_state = _store.training_annotation_state(result["run_id"])
-    labels = annotation_state["labels"]
-    return {
-        "run_id": result["run_id"],
-        "vod_id": result["vod_id"],
-        "title": result.get("title") or f"Twitch VOD {result['vod_id']}",
-        "status": result["status"],
-        "clips": clips,
-        "candidates": candidates,
-        **annotation_state,
-        "labels_submitted": bool(clips) and len(labels) == len(clips),
-        "context": result.get("context", {}),
-        "selection": result.get("selection", {}),
-    }
-
-
-def _run_training_batch(req: TrainingJobRequest):
-    capture = _LogCapture(sys.stdout, _training_job)
-    try:
-        with contextlib.redirect_stdout(capture):
-            for index, url in enumerate(req.urls, 1):
-                _training_job["current_index"] = index
-                progress.reset()
-                print(f"\nTraining stream {index}/{len(req.urls)}: {url}")
-                try:
-                    result = prepare_training_vod(
-                        url,
-                        preview_count=req.preview_count,
-                        candidate_count=req.candidate_count,
-                        max_duration=req.max_duration,
-                        ignore_start=req.ignore_start,
-                        ignore_end=req.ignore_end,
-                        refine=req.refine,
-                        store=_store,
-                        job_id=_training_job["id"],
-                        signal_mode=req.signal_mode,
-                        selection_mode=req.selection_mode,
-                    )
-                    _training_job["vods"].append(_training_public_vod(result))
-                except Exception as exc:
-                    _training_job["vods"].append({
-                        "run_id": None,
-                        "vod_id": extract_vod_id(url),
-                        "title": f"Twitch VOD {extract_vod_id(url)}",
-                        "status": "error",
-                        "error": str(exc),
-                        "clips": [],
-                        "candidates": {},
-                        "labels_submitted": False,
-                    })
-                    print(f"Training stream failed: {exc}")
-        _training_job["status"] = "done"
-    except Exception as exc:
-        progress.fail()
-        _training_job["error"] = str(exc)
-        _training_job["status"] = "error"
-
-
-def _review_public_payload(run_id, reveal=False):
-    session = _store.review_session(run_id, reveal=reveal)
-    run = _store.run(run_id)
-    if not session or not run:
-        return None
-    reveal = bool(reveal and session["submitted"])
-    candidates = {item["candidate_id"]: item for item in _store.run_candidates(run_id)}
-    previews = {item["candidate_id"]: item for item in _store.review_previews(run_id)}
-    folder = f"model-comparison/{run['vod_id']}"
-
-    def public_candidate(candidate_id):
-        source = candidates.get(candidate_id, {})
-        preview = previews.get(candidate_id, {})
-        clip = dict(preview.get("clip") or {})
-        if clip.get("clip"):
-            clip["url"] = f"/files/{folder}/{clip['clip']}"
-        public = {
-            "candidate_id": candidate_id,
-            "time": source.get("time") or clip.get("event_time"),
-            "event_seconds": source.get("event_seconds"),
-            "clip": clip,
-            "preview_status": preview.get("status", "pending"),
-            "preview_error": preview.get("error", ""),
-            "media_status": source.get("media_status", ""),
-        }
-        if reveal:
-            public.update({key: source.get(key) for key in (
-                "clip_start", "clip_end", "raw_score", "z_score", "rank_score",
-                "rank_percentile", "coverage", "unique_chatters", "reaction_users",
-                "reaction_share", "baseline_rank", "ml_rank", "ml_score",
-                "signal_mode", "twitch", "model_signal_mode", "model_feature_set",
-                "suggested_bounds", "timing_trace", "timing_baseline",
-                "timing_proposal", "timing_confidence",
-            )})
-        return public
-
-    display_order = list(session["display_order"])
-    ready_ids = [cid for cid in display_order
-                 if previews.get(cid, {}).get("status") == "ready"]
-    comparison = session.get("comparison") or {}
-    set_a = [public_candidate(cid) for cid in comparison.get("set_a", [])
-             if previews.get(cid, {}).get("status") == "ready"]
-    set_b = [public_candidate(cid) for cid in comparison.get("set_b", [])
-             if previews.get(cid, {}).get("status") == "ready"]
-    result = {
-        "run_id": run_id,
-        "comparison_id": session["comparison_id"],
-        "vod_id": run["vod_id"],
-        "title": run["params"].get("title") or f"Twitch VOD {run['vod_id']}",
-        "status": run["status"],
-        "streamer_id": session["streamer_id"],
-        "label_source": session["label_source"],
-        "submitted": session["submitted"],
-        "ready_count": len(ready_ids),
-        "review_count": len(session["review_ids"]),
-        "display_order": display_order,
-        "candidates": [public_candidate(cid) for cid in display_order],
-        "set_a": set_a,
-        "set_b": set_b,
-        "preview_failures": session["preview_failures"],
-        "draft": session["draft"],
-        "draft_updated_at": session["draft_updated_at"],
-        "overall_choice": session["overall_choice"],
-        "manual_moments": _store.manual_moments(run_id),
-    }
-    if reveal:
-        mapping = comparison.get("mapping", {})
-        result.update({
-            "mapping": mapping,
-            "model": LocalCandidateRanker(
-                model_track=run["params"].get("model_track", "active"),
-            ).status(),
-            "baseline": [public_candidate(cid) for cid in (
-                comparison.get("set_a", []) if mapping.get("A") == "baseline"
-                else comparison.get("set_b", [])
-            )],
-            "model_top": [public_candidate(cid) for cid in (
-                comparison.get("set_a", []) if mapping.get("A") == "reranked"
-                else comparison.get("set_b", [])
-            )],
-        })
-        result["overlap_ids"] = sorted(
-            {item["candidate_id"] for item in result["baseline"]}
-            & {item["candidate_id"] for item in result["model_top"]}
-        )
-        result["report"] = build_review_report(_store, run_id)
-    return result
-
-
-def _comparison_public_result(result):
-    return _review_public_payload(
-        result["run_id"], reveal=bool(result.get("submitted", False)),
+# Лаборатория — по флагу. Импорт тоже под флагом: в публичной сборке модуль не
+# загружается, а не просто остаётся без маршрутов.
+if settings.lab:
+    from api.routers import lab
+    app.include_router(lab.router)
+    # Тесты лаборатории зовут обработчики напрямую, как функции.
+    from api.routers.lab import (  # noqa: E402,F401
+        create_training_job, save_training_annotations, save_training_labels,
+        training_job_status, training_stats,
+        _review_public_payload, _training_public_vod, _v3_validation_public_payload,
     )
 
+# Интерфейс ловит все пути, поэтому подключается последним: стоя перед API, он
+# съел бы и его.
+app.include_router(spa.router)
 
-def _v3_validation_public_payload():
-    registry = read_registry() or {}
-    staged = registry.get("staged_v3")
-    if not staged:
-        return {
-            "available": False, "status": "not_trained",
-            "reason": "Graded v3 ещё не обучена", "comparisons": [],
-        }
-    experiment_id = staged.get("experiment_id", "")
-    comparisons = _store.v3_validation_comparisons(experiment_id)
-
-    def public_comparison(comparison):
-        run = _store.run(comparison["source_run_id"])
-        candidates = {
-            item["candidate_id"]: item
-            for item in _store.run_candidates(comparison["source_run_id"])
-        }
-        previews = {
-            item["candidate_id"]: item
-            for item in _store.review_previews(comparison["source_run_id"])
-        }
-        folder = f"model-comparison/{comparison['vod_id']}"
-
-        def public_candidate(candidate_id):
-            source = candidates.get(candidate_id, {})
-            preview = previews.get(candidate_id, {})
-            clip = dict(preview.get("clip") or {})
-            if clip.get("clip"):
-                clip["url"] = f"/files/{folder}/{clip['clip']}"
-            result = {
-                "candidate_id": candidate_id,
-                "time": source.get("time") or clip.get("event_time"),
-                "clip": clip,
-                "preview_status": preview.get("status", "missing"),
-            }
-            if comparison["revealed"]:
-                result.update(comparison.get("rankings", {}).get(candidate_id, {}))
-            return result
-
-        result = {
-            "comparison_id": comparison["comparison_id"],
-            "vod_id": comparison["vod_id"],
-            "title": (run or {}).get("params", {}).get("title")
-                     or f"Twitch VOD {comparison['vod_id']}",
-            "set_a": [public_candidate(cid) for cid in comparison["set_a"]],
-            "set_b": [public_candidate(cid) for cid in comparison["set_b"]],
-            "submitted": comparison["submitted"],
-            "revealed": comparison["revealed"],
-            "overall_choice": comparison["overall_choice"],
-        }
-        if comparison["revealed"]:
-            result["mapping"] = comparison.get("mapping", {})
-        return result
-
-    return {
-        "available": True,
-        "experiment_id": experiment_id,
-        "status": staged.get("status", ""),
-        "numeric_gate_passed": bool(staged.get("numeric_gate_passed")),
-        "eligible_for_test": bool(staged.get("eligible_for_test")),
-        "blind_validation": staged.get("blind_validation", {
-            "required": 3,
-            "submitted": sum(item["submitted"] for item in comparisons),
-        }),
-        "comparisons": [public_comparison(item) for item in comparisons],
-    }
-
-
-def _run_model_comparison(req: ModelComparisonRequest):
-    capture = _LogCapture(sys.stdout, _model_comparison_job)
-    try:
-        def on_preview(event):
-            _model_comparison_job["run_id"] = event["run_id"]
-
-        with contextlib.redirect_stdout(capture):
-            model_track = "staged_v3" if req.label_source == "test" else "active"
-            result = prepare_model_comparison(
-                req.url,
-                output_count=req.output_count,
-                candidate_count=req.candidate_count,
-                max_duration=req.max_duration,
-                ignore_start=req.ignore_start,
-                ignore_end=req.ignore_end,
-                refine=req.refine,
-                signal_mode=req.signal_mode,
-                collect_twitch=False,
-                store=_store,
-                review_all=req.review_all,
-                streamer_id=req.streamer_id,
-                label_source=req.label_source,
-                preview_callback=on_preview,
-                model=LocalCandidateRanker(
-                    signal_mode=req.signal_mode, model_track=model_track,
-                ),
-            )
-        _model_comparison_job["run_id"] = result["run_id"]
-        _model_comparison_job["result"] = _comparison_public_result(result)
-        _model_comparison_job["status"] = "done"
-    except Exception as exc:
-        progress.fail()
-        _model_comparison_job["error"] = str(exc)
-        _model_comparison_job["status"] = "error"
-
-
-# Страница и переводы правятся при каждом запуске (папка web смонтирована в
-# контейнер), поэтому браузеру нельзя разрешать решать самому, свежа ли копия.
-# Без Cache-Control он применяет эвристику — обычно десятую долю возраста файла
-# — и держит устаревший i18n.js, ничего не перепроверяя. На этом уже дважды
-# попадались: правка текста доезжала до сервера, но не до вкладки, и человек
-# видел старую подпись на карточке.
+# Дальше — имена для тестов: они импортируют app как модуль и зовут формы
+# запросов и обработчики по коротким именам.
 #
-# no-cache — это не «не кешируй», а «перед показом переспроси». ETag и
-# Last-Modified FileResponse уже отдаёт, так что переспрашивание стоит один
-# ответ 304 без тела.
-_REVALIDATE = {"Cache-Control": "no-cache"}
-_WEB_DIR = os.path.join(os.path.dirname(__file__), "web")
-
-
-@app.get("/")
-def index():
-    # Ссылка на переводы versioned-ом по времени правки файла.
-    #
-    # Одного Cache-Control мало, и это выяснилось на живом человеке: заголовок
-    # цепляется только к НОВЫМ ответам, а копия, уже лежащая в браузере, была
-    # сохранена без указаний — он продолжает считать её свежей по своей
-    # эвристике и не переспрашивает. Правка текста доехала до сервера, но не до
-    # вкладки, второй раз подряд.
-    #
-    # Другой адрес — другая ячейка кеша, поэтому старую копию просто не у чего
-    # спросить. Времени правки достаточно: адрес меняется ровно тогда, когда
-    # меняется файл, и не чаще.
-    html = open(os.path.join(_WEB_DIR, "index.html"), encoding="utf-8").read()
-    try:
-        version = int(os.path.getmtime(os.path.join(_WEB_DIR, "i18n.js")))
-    except OSError:
-        version = 0
-    html = html.replace('src="/i18n.js"', f'src="/i18n.js?v={version}"', 1)
-    return HTMLResponse(html, headers=_REVALIDATE)
-
-
-@app.get("/i18n.js")
-def get_i18n():
-    return FileResponse(os.path.join(_WEB_DIR, "i18n.js"), headers=_REVALIDATE)
-
-
-@app.get("/training")
-def training_page():
-    return FileResponse(os.path.join(os.path.dirname(__file__), "web", "training.html"))
-
-
-@app.get("/compare")
-def model_comparison_page():
-    page = os.path.join(os.path.dirname(__file__), "web", "comparison.html")
-    return FileResponse(page)
-
-
-@app.get("/api/health")
-def health():
-    # `asr` is reported separately from `ok`: the pipeline still runs without
-    # faster-whisper, it just silently produces no subtitles and no auto-titles
-    # (the Docker image skips it unless built with WITH_ASR=true). The page
-    # needs to know that up front instead of letting the user tick "burn
-    # subtitles" and get a clip with nothing on it.
-    # `faces` — по той же причине, что и `asr`: без opencv и модели YuNet режим
-    # «Умный 9:16» не падает, а тихо сводится к размытым полям. Человек выбирает
-    # умное кадрирование, получает блюр и не понимает почему — это должно быть
-    # видно в форме, а не только в журнале прогона.
-    # `asd` — третий по счёту и той же природы: без модели распознавания
-    # говорящего кадрирование не падает, а работает хуже (замер на 15
-    # размеченных клипах: 69% против 61% времени речи с говорящим в кадре).
-    # Разница видна только на готовом клипе, поэтому о ней надо сказать заранее.
-    missing = missing_tools()
-    ollama = OllamaClient().health()
-    model = LocalCandidateRanker().status()
-    return {
-        "ok": not missing, "missing_tools": missing, "asr": speech.is_available(),
-        "faces": framing.faces_available(),
-        "faces_status": framing.faces_status(),
-        "asd": asd.available(),
-        "asd_status": asd.status(),
-        "reranker": ollama,
-        "local_ml": model,
-        "context": {
-            "asr_available": speech.is_available(),
-            "twitch_clips": "public_graphql",
-            "model_modes": model.get("modes", {}),
-        },
-    }
-
-
-def _url_matches_platform(url, platform):
-    """Twitch VOD links and YouTube links have disjoint shapes; validate
-    against whichever platform the request actually claims, instead of
-    always checking for the Twitch `videos/<id>` pattern regardless of
-    `platform` (which used to reject every valid YouTube link)."""
-    if platform == "youtube":
-        return bool(re.search(r"(youtube\.com|youtu\.be)", url, re.I))
-    return bool(re.search(r"videos/\d+", url))
-
-
-@app.get("/api/youtube/info")
-def youtube_info(url: str):
-    """Duration + Most-Replayed heatmap for a YouTube video, fetched (and
-    cached, see fetch_youtube_metadata) ahead of a run so the 'Sequential'
-    mode timeline can be drawn before the user commits to a job."""
-    if not _url_matches_platform(url, "youtube"):
-        raise HTTPException(400, "Ссылка не похожа на YouTube (нужен адрес вида "
-                                  "youtube.com/watch?v=... или youtu.be/...)")
-    try:
-        data = fetch_youtube_metadata(url)
-    except Exception as e:
-        raise HTTPException(502, f"Не удалось получить данные видео: {e}")
-    return {
-        "id": data.get("id"),
-        "title": data.get("title"),
-        "duration": data.get("duration"),
-        "heatmap": data.get("heatmap"),
-    }
-
-
-@app.post("/api/jobs/cancel")
-def cancel_job():
-    if _job.get("status") == "running":
-        progress.request_cancel()
-        _job["status"] = "cancelled"
-        _job["error"] = "Задача отменена пользователем"
-        return {"ok": True, "status": "cancelled"}
-    return {"ok": False, "status": _job.get("status")}
-
-
-@app.post("/api/jobs")
-def create_job(req: JobRequest):
-    if req.reranker == 'local_ml':
-        if req.platform != 'twitch' or req.mode != 'highlights' or req.comparison_mode:
-            raise HTTPException(400, 'Чат + МЛ: только Twitch highlights, не слепое A/B')
-        from local_ml_output import ready_model
-        try:
-            ready_model()
-        except ValueError as exc:
-            raise HTTPException(503, str(exc)) from exc
-        req = req.model_copy(update={'top': 10, 'candidate_count': 80, 'signal_mode': 'early'})
-    missing = missing_tools()
-    if missing:
-        raise HTTPException(503, f"Не хватает инструментов: {', '.join(missing)}. "
-                                 f"Пересоберите образ: docker compose up --build")
-
-    if not _url_matches_platform(req.url, req.platform):
-        msg = ("Ссылка не похожа на YouTube (нужен адрес вида youtube.com/watch?v=... "
-               "или youtu.be/...)" if req.platform == "youtube" else
-               "Ссылка не похожа на Twitch VOD (нужен адрес вида twitch.tv/videos/12345)")
-        raise HTTPException(400, msg)
-    if req.platform == "twitch" and req.candidate_count < req.top:
-        raise HTTPException(400, "candidate_count must be at least top")
-
-    if not _lock.acquire(blocking=False):
-        raise HTTPException(409, "Уже выполняется другой запуск. Дождись его завершения.")
-
-    try:
-        vod_id = extract_vod_id(req.url)
-        job_id = f"{vod_id}-{uuid.uuid4().hex[:8]}"
-        _job.update(id=job_id, status="running", log="", clips=[], error=None,
-                    plot_url=None, result=None, feedback_submitted=False)
-        progress.reset()
-
-        def _worker():
-            try:
-                _run_job(req)
-            finally:
-                _lock.release()
-
-        threading.Thread(target=_worker, daemon=True).start()
-        return {"job_id": job_id}
-    except Exception:
-        _lock.release()
-        raise
-
-
-@app.post("/api/training/jobs")
-def create_training_job(req: TrainingJobRequest):
-    missing = missing_tools()
-    if missing:
-        raise HTTPException(503, f"Не хватает инструментов: {', '.join(missing)}")
-    urls = list(dict.fromkeys(url.strip() for url in req.urls if url.strip()))
-    if not urls or len(urls) > 10:
-        raise HTTPException(400, "Добавьте от 1 до 10 Twitch VOD")
-    invalid = [url for url in urls if not re.search(r"videos/\d+", url)]
-    if invalid:
-        raise HTTPException(400, "Все строки должны быть Twitch VOD-ссылками вида "
-                                  "twitch.tv/videos/12345")
-    if req.selection_mode == "active12":
-        req.preview_count = 12
-    if req.candidate_count < req.preview_count:
-        raise HTTPException(400, "Пул кандидатов не может быть меньше числа превью")
-    req.urls = urls
-
-    if not _lock.acquire(blocking=False):
-        raise HTTPException(409, "Уже выполняется другой запуск. Дождитесь его завершения.")
-    try:
-        job_id = f"training-{uuid.uuid4().hex[:10]}"
-        _training_job.update(
-            id=job_id, status="running", log="", error=None,
-            current_index=0, total=len(urls), vods=[],
-        )
-        progress.reset()
-
-        def _worker():
-            try:
-                _run_training_batch(req)
-            finally:
-                _lock.release()
-
-        threading.Thread(target=_worker, daemon=True).start()
-        return {"job_id": job_id}
-    except Exception:
-        _lock.release()
-        raise
-
-
-@app.get("/api/training/jobs/{job_id}")
-def training_job_status(job_id: str):
-    if _training_job["id"] != job_id:
-        raise HTTPException(404, "Обучающая задача не найдена")
-    return {
-        "status": _training_job["status"],
-        "error": _training_job["error"],
-        "log": _training_job["log"],
-        "current_index": _training_job["current_index"],
-        "total": _training_job["total"],
-        "progress": progress.snapshot(),
-        "vods": _training_job["vods"],
-        "dataset": _store.graded_training_stats(),
-    }
-
-
-@app.post("/api/training/runs/{run_id}/labels")
-def save_training_labels(run_id: str, payload: TrainingLabelsRequest):
-    try:
-        result = _store.save_training_labels(
-            run_id,
-            [rating.model_dump() if hasattr(rating, "model_dump") else rating.dict()
-             for rating in payload.ratings],
-        )
-    except KeyError as exc:
-        raise HTTPException(404, "Обучающий запуск не найден") from exc
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-
-    for vod in _training_job.get("vods", []):
-        if vod.get("run_id") == run_id:
-            vod["labels"] = _store.training_labels(run_id)
-            vod["labels_submitted"] = True
-            break
-    return {"ok": True, **result, "dataset": _store.training_stats()}
-
-
-@app.get("/api/training/stats")
-def training_stats():
-    return _store.graded_training_stats()
-
-
-@app.post("/api/training/runs/{run_id}/annotations")
-def save_training_annotations(run_id: str, payload: TrainingAnnotationsRequest):
-    try:
-        result = _store.save_training_annotations(
-            run_id, [rating.model_dump() for rating in payload.ratings],
-        )
-    except KeyError as exc:
-        raise HTTPException(404, "Обучающий запуск не найден") from exc
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    state = _store.training_annotation_state(run_id)
-    for vod in _training_job.get("vods", []):
-        if vod.get("run_id") == run_id:
-            vod.update(state, labels_submitted=True)
-            break
-    return {"ok": True, **result, **state, "dataset": _store.graded_training_stats()}
-
-
-@app.get("/api/model/status")
-def model_status(track: Literal["active", "staged_v3"] = "active"):
-    return LocalCandidateRanker(model_track=track).status()
-
-
-@app.get("/api/graded-v3/validation")
-def graded_v3_validation():
-    return _v3_validation_public_payload()
-
-
-@app.post("/api/graded-v3/validation/{comparison_id}/feedback")
-def save_graded_v3_validation_feedback(
-    comparison_id: str, payload: V3ValidationFeedbackRequest,
-):
-    current = _v3_validation_public_payload()
-    current_ids = {
-        item["comparison_id"] for item in current.get("comparisons", [])
-    }
-    if comparison_id not in current_ids:
-        raise HTTPException(404, "Слепое v3-сравнение не найдено для текущей модели")
-    try:
-        _store.save_v3_validation_feedback(comparison_id, payload.overall_choice)
-        gate = finalize_graded_v3_validation(_store)
-    except KeyError as exc:
-        raise HTTPException(404, "Слепое v3-сравнение не найдено") from exc
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    return {
-        "ok": True,
-        "submitted_comparison_id": comparison_id,
-        "gate": gate,
-        "result": _v3_validation_public_payload(),
-    }
-
-
-@app.post("/api/model-comparison/jobs")
-def create_model_comparison_job(req: ModelComparisonRequest):
-    missing = missing_tools()
-    if missing:
-        raise HTTPException(503, f"Не хватает инструментов: {', '.join(missing)}")
-    if not re.search(r"videos/\d+", req.url):
-        raise HTTPException(
-            400,
-            "Ссылка должна иметь вид twitch.tv/videos/12345",
-        )
-    if req.candidate_count < req.output_count:
-        raise HTTPException(400, "Пул кандидатов не может быть меньше top")
-    model_track = "staged_v3" if req.label_source == "test" else "active"
-    model = LocalCandidateRanker(signal_mode=req.signal_mode, model_track=model_track)
-    status = model.status()
-    if not status["available"]:
-        raise HTTPException(409, status["reason"])
-    if req.label_source == "test":
-        if not status.get("eligible_for_test"):
-            raise HTTPException(409, "Graded v3 ещё не прошла validation gate")
-        vod_id = extract_vod_id(req.url)
-        protected = {
-            *map(str, status.get("trained_vod_ids", [])),
-            *map(str, status.get("validation_vod_ids", [])),
-        }
-        if vod_id in protected:
-            raise HTTPException(409, "Этот VOD уже участвовал в training или validation")
-        with _store.connect() as db:
-            previous_test = db.execute(
-                """SELECT s.run_id, s.submitted
-                   FROM review_sessions s
-                   WHERE s.label_source='test'
-                   ORDER BY s.created_at LIMIT 1"""
-            ).fetchone()
-        if previous_test:
-            detail = (
-                "Одноразовый test уже использован"
-                if previous_test["submitted"]
-                else f"Test уже начат; продолжите run {previous_test['run_id']}"
-            )
-            raise HTTPException(409, detail)
-    if not _lock.acquire(blocking=False):
-        raise HTTPException(409, "Уже выполняется другой запуск")
-    try:
-        vod_id = extract_vod_id(req.url)
-        job_id = f"model-compare-{vod_id}-{uuid.uuid4().hex[:8]}"
-        _model_comparison_job.update(
-            id=job_id,
-            status="running",
-            log="",
-            error=None,
-            result=None,
-            run_id=None,
-        )
-        progress.reset()
-
-        def _worker():
-            try:
-                _run_model_comparison(req)
-            finally:
-                _lock.release()
-
-        threading.Thread(target=_worker, daemon=True).start()
-        return {"job_id": job_id}
-    except Exception:
-        _lock.release()
-        raise
-
-
-@app.get("/api/model-comparison/jobs/{job_id}")
-def model_comparison_job_status(job_id: str):
-    if _model_comparison_job["id"] != job_id:
-        raise HTTPException(404, "Сравнение не найдено")
-    live_result = _model_comparison_job["result"]
-    run_id = _model_comparison_job.get("run_id")
-    if run_id:
-        live_result = _review_public_payload(run_id, reveal=False)
-    return {
-        "status": _model_comparison_job["status"],
-        "error": _model_comparison_job["error"],
-        "log": _model_comparison_job["log"],
-        "progress": progress.snapshot(),
-        "result": live_result,
-    }
-
-
-@app.get("/api/model-comparison/runs/{run_id}")
-def model_comparison_run(run_id: str):
-    session = _store.review_session(run_id)
-    if not session:
-        raise HTTPException(404, "Review-запуск не найден")
-    return _review_public_payload(run_id, reveal=session["submitted"])
-
-
-@app.post("/api/model-comparison/runs/{run_id}/resume")
-def resume_model_comparison_run(run_id: str):
-    session = _store.review_session(run_id)
-    if not session:
-        raise HTTPException(404, "Review-запуск не найден")
-    if session["submitted"]:
-        raise HTTPException(409, "Review уже отправлен")
-    if (
-        _model_comparison_job.get("run_id") == run_id
-        and _model_comparison_job.get("status") == "running"
-    ):
-        return {"job_id": _model_comparison_job["id"], "already_running": True}
-    if not _lock.acquire(blocking=False):
-        raise HTTPException(409, "Уже выполняется другая тяжёлая задача")
-    job_id = f"resume-{run_id}-{uuid.uuid4().hex[:8]}"
-    _model_comparison_job.update(
-        id=job_id, status="running", log="", error=None, result=None, run_id=run_id,
-    )
-
-    def worker():
-        capture = _LogCapture(sys.stdout, _model_comparison_job)
-        try:
-            with contextlib.redirect_stdout(capture):
-                resume_model_comparison_previews(run_id, store=_store)
-            _model_comparison_job["result"] = _review_public_payload(run_id)
-            _model_comparison_job["status"] = "done"
-        except Exception as exc:
-            _model_comparison_job["error"] = str(exc)
-            _model_comparison_job["status"] = "error"
-        finally:
-            _lock.release()
-
-    threading.Thread(target=worker, daemon=True).start()
-    return {"job_id": job_id, "already_running": False}
-
-
-@app.put("/api/model-comparison/runs/{run_id}/draft")
-def save_model_comparison_draft(run_id: str, payload: ReviewDraftRequest):
-    try:
-        result = _store.save_review_draft(
-            run_id,
-            [rating.model_dump() if hasattr(rating, "model_dump") else rating.dict()
-             for rating in payload.ratings],
-        )
-    except KeyError as exc:
-        raise HTTPException(404, "Review-запуск не найден") from exc
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    return {"ok": True, **result}
-
-
-@app.post("/api/model-comparison/runs/{run_id}/submit")
-def submit_model_comparison(run_id: str, payload: ReviewSubmitRequest):
-    run = _store.run(run_id)
-    if not run:
-        raise HTTPException(404, "Review-запуск не найден")
-    if run["status"] == "running":
-        raise HTTPException(409, "Дождитесь подготовки всех превью")
-    try:
-        _store.submit_review(
-            run_id, payload.overall_choice,
-            [rating.model_dump() if hasattr(rating, "model_dump") else rating.dict()
-             for rating in payload.ratings],
-        )
-    except KeyError as exc:
-        raise HTTPException(404, "Review-запуск не найден") from exc
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    result = _review_public_payload(run_id, reveal=True)
-    session = _store.review_session(run_id)
-    if session and session["label_source"] == "test":
-        try:
-            result["frozen_test"] = finalize_graded_v3_test(_store, run_id)
-        except ValueError as exc:
-            # The annotations were already committed atomically. Preserve that
-            # user work even if the registry changed during a long review.
-            result["frozen_test"] = {"status": "error", "error": str(exc)}
-    return {"ok": True, "result": result}
-
-
-@app.post("/api/model-comparison/runs/{run_id}/missed-moments")
-def save_missed_moment(run_id: str, payload: ManualMomentRequest):
-    data = payload.model_dump() if hasattr(payload, "model_dump") else payload.dict()
-    if data.get("start_seconds") is not None and data.get("end_seconds") is not None:
-        if data["end_seconds"] <= data["start_seconds"]:
-            raise HTTPException(400, "Конец момента должен быть позже начала")
-    try:
-        return {"ok": True, "moment": _store.save_manual_moment(run_id, data)}
-    except KeyError as exc:
-        raise HTTPException(404, "Review-запуск не найден") from exc
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-
-
-@app.get("/api/data/status")
-def data_status():
-    model = LocalCandidateRanker().status()
-    alternate = os.path.abspath(os.path.join(
-        os.path.dirname(__file__), "cache", "peakclip.sqlite3",
-    ))
-    alternate_nonempty = (
-        os.path.normcase(alternate) != os.path.normcase(_store.path)
-        and os.path.exists(alternate) and os.path.getsize(alternate) > 0
-    )
-    return {
-        "cache_dir": CACHE_DIR,
-        "database_path": _store.path,
-        "model_registry_path": registry_path(),
-        "active_experiment_id": model.get("experiment_id"),
-        "stats": _store.annotation_stats(),
-        "alternate_cache": alternate if alternate_nonempty else None,
-        "warning": "Найдена вторая непустая база" if alternate_nonempty else "",
-    }
-
-
-@app.get("/api/model-comparison/validation-report")
-def validation_report():
-    return build_validation_summary(_store)
-
-
-@app.get("/api/jobs/{job_id}")
-def job_status(job_id: str):
-    if _job["id"] != job_id:
-        raise HTTPException(404, "Задача не найдена")
-    result = _job.get("result") or {}
-    reveal = bool(_job.get("feedback_submitted"))
-    comparison = result.get("comparison")
-    if comparison:
-        comparison = {key: value for key, value in comparison.items() if key != "mapping"}
-        if reveal:
-            comparison = _store.comparison(comparison["comparison_id"], reveal=True)
-
-    registry = {}
-    for candidate in result.get("candidates", []):
-        registry[candidate["candidate_id"]] = candidate
-    for candidate in result.get("reranked_all", result.get("reranked", [])):
-        registry[candidate["candidate_id"]] = candidate
-
-    public_candidates = {}
-    for cid, candidate in registry.items():
-        public = {key: candidate.get(key) for key in (
-            "candidate_id", "time", "event_seconds", "clip_start", "clip_end",
-            "rank_score", "rank_percentile", "coverage", "reaction_share",
-        )}
-        if reveal:
-            public["rerank"] = candidate.get("rerank", {})
-            public["lore"] = candidate.get("lore", [])
-            public["acoustic"] = candidate.get("acoustic", {})
-        public_candidates[cid] = public
-
-    return {
-        "status": _job["status"],
-        "run_id": result.get("run_id"),
-        "progress": progress.snapshot(),
-        "log": _job["log"],
-        "clips": _job["clips"],
-        "plot_url": _job["plot_url"],
-        "error": _job["error"],
-        "run_status": result.get("status"),
-        "degradation_reason": result.get("degradation_reason", ""),
-        "comparison": comparison,
-        "ranking_groups": result.get("ranking_groups"),
-        "candidates": public_candidates,
-        "feedback_submitted": reveal,
-    }
-
-
-@app.post("/api/jobs/{job_id}/feedback")
-def save_feedback(job_id: str, payload: FeedbackRequest):
-    if _job["id"] != job_id or not _job.get("result"):
-        raise HTTPException(404, "Задача не найдена")
-    comparison = _job["result"].get("comparison")
-    if not comparison:
-        raise HTTPException(409, "Для этого запуска A/B-сравнение не создавалось")
-    valid_ids = set(comparison["set_a"]) | set(comparison["set_b"])
-    submitted_ids = {rating.candidate_id for rating in payload.ratings}
-    if not submitted_ids.issubset(valid_ids):
-        raise HTTPException(400, "Оценка содержит неизвестного кандидата")
-    if len(submitted_ids) != len(payload.ratings):
-        raise HTTPException(400, "Каждый кандидат должен встречаться в оценке один раз")
-    if submitted_ids != valid_ids:
-        raise HTTPException(
-            400,
-            "Нужно оценить каждый показанный клип; если не уверены, выберите skip",
-        )
-    try:
-        revealed = _store.save_feedback(
-            comparison["comparison_id"], payload.overall_choice,
-            [rating.model_dump() if hasattr(rating, "model_dump") else rating.dict()
-             for rating in payload.ratings],
-        )
-    except (ValueError, KeyError) as exc:
-        raise HTTPException(400, str(exc)) from exc
-    _job["feedback_submitted"] = True
-    return {"ok": True, "comparison": revealed}
-
-
-@app.get("/api/lore/status")
-def lore_status():
-    return LoreService(store=_store).status()
-
-
-@app.post("/api/lore/refresh")
-def lore_refresh():
-    return LoreService(store=_store).refresh(force=True)
-
-
-# Override with the PEAKCLIP_PORT environment variable if 8420 is taken too.
-PORT = int(os.environ.get("PEAKCLIP_PORT", "8420"))
+# Состояние прогонов здесь НЕ реэкспортируется, и это не забывчивость. Словарь,
+# отданный по ссылке, работает ровно до первой подмены: тест, подставивший
+# вместо него свой, поменял бы имя только здесь, а маршрут продолжил бы писать в
+# старый объект — и проверка смотрела бы не туда, ничего не заметив. Состояние
+# берут из api.state, у него один владелец.
+from api.schemas import (  # noqa: E402,F401
+    CandidateFeedback, ColorGrade, FeedbackRequest, JobRequest, ModelComparisonRequest,
+    RerenderTitleRequest, TitleStyle, TrainingAnnotationsRequest,
+    TrainingJobRequest, TrainingLabelsRequest,
+)
+from api.helpers import _attach_urls, _measure_title_box  # noqa: E402,F401
+# Папка результатов: само приложение её больше не трогает (файлы раздаёт
+# маршрут в public.py), но тесты зовут её по короткому имени.
+from config import OUTPUT_DIR  # noqa: E402,F401
+from api.routers.public import (  # noqa: E402,F401
+    create_job, health, job_status, model_status, rerender_clip_title,
+    rerender_clip_title_batch, save_feedback, title_style_defaults,
+)
+
+PORT = settings.port
 
 if __name__ == "__main__":
     import uvicorn
     print(f"Peakclip UI: http://localhost:{PORT}")
-    reload_enabled = os.environ.get("PEAKCLIP_RELOAD", "true").lower() in ("1", "true", "yes")
-    if reload_enabled:
-        uvicorn.run("app:app", host="0.0.0.0", port=PORT, reload=True, reload_dirs=[BASE_DIR, SRC_DIR])
+    if settings.reload:
+        uvicorn.run(
+            "app:app",
+            host="0.0.0.0",
+            port=PORT,
+            reload=True,
+            reload_dirs=[BASE_DIR, SRC_DIR, os.path.join(BASE_DIR, "api")],
+            # dist — собранный интерфейс, а не код сервера. Он лежит внутри
+            # /app (в контейнере примонтирован), и без этой строки каждая
+            # пересборка интерфейса роняла сервер на десятки секунд: старт
+            # тянет torch и модели. В это окно страница не открывается вовсе —
+            # человек видит пустой экран и думает, что сломан сайт.
+            reload_excludes=["cache/*", "output/*", "dist/*", "bin/*",
+                             "*.pyc", "__pycache__/*", "*.log"],
+        )
     else:
         uvicorn.run(app, host="0.0.0.0", port=PORT)

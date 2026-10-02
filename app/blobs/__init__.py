@@ -1,0 +1,182 @@
+"""Хранилище готовых файлов: клипы, вертикали, субтитры, превью, графики.
+
+Пакет называется blobs, а не storage: `storage.py` уже есть в src/ — это база
+разметки (PeakclipStore), и тень на неё дала бы очень странные ошибки импорта.
+
+Два режима, как и у всего остального:
+
+    бакет задан  — файлы уезжают в S3-совместимое хранилище (R2, S3, MinIO) и
+                   отдаются подписанными ссылками на 15 минут, только владельцу;
+    бакета нет   — файлы остаются на диске и отдаются маршрутом /files.
+                   Это локальный инструмент, и так он работал всегда.
+
+Ключ объекта: users/<user_id>/runs/<job_id>/<имя файла>. Пользователь стоит в
+начале ключа намеренно: удаление аккаунта — это удаление одного префикса, а не
+обход таблицы с надеждой ничего не забыть.
+"""
+from urllib.parse import quote
+
+from settings import settings
+
+_client = None
+_signer = None
+
+
+def enabled() -> bool:
+    return bool(settings.storage_bucket)
+
+
+def key_for(user_id, job_id, filename) -> str:
+    return f"users/{user_id}/runs/{job_id}/{filename}"
+
+
+def user_prefix(user_id) -> str:
+    return f"users/{user_id}/"
+
+
+def _make_client(endpoint):
+    import boto3
+    from botocore.config import Config
+    return boto3.client(
+        "s3",
+        endpoint_url=endpoint or None,
+        aws_access_key_id=settings.storage_access_key or None,
+        aws_secret_access_key=settings.storage_secret_key or None,
+        region_name=settings.storage_region or None,
+        # Адресация путём, а не поддоменом: MinIO и локальные адреса
+        # поддоменов не знают, а R2 и S3 понимают оба способа.
+        config=Config(signature_version="s3v4", s3={"addressing_style": "path"},
+                      retries={"max_attempts": 3, "mode": "standard"}),
+    )
+
+
+def client():
+    """Клиент для заливки и удаления — ходит по внутреннему адресу."""
+    global _client
+    if _client is None:
+        _client = _make_client(settings.storage_endpoint)
+    return _client
+
+
+def signer():
+    """Клиент только для подписи ссылок — с адресом, который видит браузер.
+
+    Подпись S3 включает имя хоста. Ссылка, подписанная для `minio:9000`
+    (так контейнеры видят хранилище друг из друга), в браузере не откроется,
+    а переписать хост после подписи нельзя — подпись станет недействительной.
+    """
+    global _signer
+    if _signer is None:
+        _signer = _make_client(settings.storage_public_endpoint or settings.storage_endpoint)
+    return _signer
+
+
+def reset():
+    """Забыть клиентов — для тестов, меняющих настройки на ходу."""
+    global _client, _signer
+    _client, _signer = None, None
+
+
+def put_file(key, path, content_type=None):
+    extra = {}
+    if content_type:
+        extra["ContentType"] = content_type
+    client().upload_file(path, settings.storage_bucket, key, ExtraArgs=extra or None)
+
+
+def signed_url(key, download_name=None, seconds=None, disposition="inline") -> str:
+    """Ссылка на объект, живущая `storage_url_seconds`.
+
+    `download_name` — имя при скачивании. В нём фраза из клипа по-русски,
+    поэтому оно кодируется по RFC 5987: голый UTF-8 в заголовке ломается в
+    части браузеров.
+    """
+    params = {"Bucket": settings.storage_bucket, "Key": key}
+    if download_name:
+        params["ResponseContentDisposition"] = (
+            f"{disposition}; filename*=UTF-8''{quote(download_name)}")
+    return signer().generate_presigned_url(
+        "get_object", Params=params,
+        ExpiresIn=int(seconds or settings.storage_url_seconds))
+
+
+def delete_prefix(prefix) -> int:
+    """Удалить всё под префиксом. Возвращает число удалённых объектов."""
+    bucket = settings.storage_bucket
+    removed = 0
+    paginator = client().get_paginator("list_objects_v2")
+    for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+        keys = [{"Key": item["Key"]} for item in page.get("Contents", [])]
+        # Удаление пачками по тысяче — это предел одного запроса S3.
+        for start in range(0, len(keys), 1000):
+            batch = keys[start:start + 1000]
+            client().delete_objects(Bucket=bucket, Delete={"Objects": batch, "Quiet": True})
+            removed += len(batch)
+    return removed
+
+
+def _longest_retention():
+    """Самый долгий срок хранения, какой бывает у файла.
+
+    Правило бакета одно на всех, а сроки у тарифов разные (этап 5: 7 и 30
+    дней). Правило по сроку из настроек стирало бы файлы платного тарифа на
+    восьмой день — страховка удаляла бы то, за что человек заплатил. Поэтому
+    берётся наибольший срок среди тарифов; без базы — срок из настроек.
+    """
+    days = settings.retention_days
+    if not settings.database_url:
+        return days
+    try:
+        from db import session_factory
+        from jobs import quota
+        with session_factory()() as db:
+            return max(days, quota.longest_retention(db) or 0)
+    except Exception as exc:  # noqa: BLE001 — без базы страховка всё равно нужна
+        print(f"Хранилище: сроки тарифов не прочитаны ({exc}); правило по настройкам",
+              flush=True)
+        return days
+
+
+def ensure_bucket():
+    """Создать бакет, если его нет, и поставить правило жизненного цикла.
+
+    Правило — страховка, а не основной механизм уборки. Основной — задача
+    cleanup-expired, которая знает про базу: удаляет и файлы, и строки, и
+    пересчитывает занятое место. Но если она сломается и никто не заметит,
+    правило не даст счёту за хранение расти месяцами.
+
+    Срок у правила на сутки длиннее срока хранения: уборка обязана успевать
+    первой, иначе в базе останутся строки про файлы, которых уже нет.
+    """
+    from botocore.exceptions import ClientError
+
+    bucket = settings.storage_bucket
+    s3 = client()
+    try:
+        s3.head_bucket(Bucket=bucket)
+    except ClientError:
+        try:
+            s3.create_bucket(Bucket=bucket)
+        except ClientError as exc:
+            # Воркер и воркер перерисовки стартуют разом, оба видят, что
+            # бакета нет, и оба его создают. Опоздавший получает отказ «он уже
+            # ваш» — это не сбой: бакет есть, чего и добивались. Без этой
+            # ветки служба падала на старте и поднималась только перезапуском.
+            already = ("BucketAlreadyOwnedByYou", "BucketAlreadyExists")
+            if exc.response.get("Error", {}).get("Code") not in already:
+                raise
+
+    try:
+        s3.put_bucket_lifecycle_configuration(
+            Bucket=bucket,
+            LifecycleConfiguration={"Rules": [{
+                "ID": "peakclip-retention-safety-net",
+                "Status": "Enabled",
+                "Filter": {"Prefix": "users/"},
+                "Expiration": {"Days": _longest_retention() + 1},
+            }]},
+        )
+    except ClientError as exc:
+        # Не все совместимые хранилища понимают это правило. Без него сервис
+        # работает — просто без страховки, и об этом надо сказать.
+        print(f"Хранилище: правило жизненного цикла не поставлено ({exc})", flush=True)

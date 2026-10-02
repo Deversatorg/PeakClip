@@ -501,12 +501,10 @@ class ContextIntegrationTests(unittest.TestCase):
         self.assertLessEqual(len(result["key_disagreement_ids"]), 6)
 
     def test_context_controls_are_visible_without_main_page_ratings(self):
-        with open(os.path.join(ROOT, "web", "comparison.html"), encoding="utf-8") as handle:
-            comparison_page = handle.read()
-        with open(os.path.join(ROOT, "web", "training.html"), encoding="utf-8") as handle:
-            training_page = handle.read()
-        with open(os.path.join(ROOT, "web", "index.html"), encoding="utf-8") as handle:
-            main_page = handle.read()
+        from ui_sources import page_source
+        comparison_page = page_source("comparison")
+        training_page = page_source("training")
+        main_page = page_source("main")
         self.assertIn('id="signalMode"', comparison_page)
         self.assertIn('id="contextAvailability"', comparison_page)
         self.assertIn('id="signalMode"', training_page)

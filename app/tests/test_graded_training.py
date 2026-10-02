@@ -10,7 +10,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 sys.path.insert(0, ROOT)
 
+# Слепое сравнение и разметка — лабораторная часть: просим её явно.
+os.environ.setdefault("PEAKCLIP_LAB", "true")
+
+import local_mode; local_mode.enable()
 import app as webapp
+from api import state as api_state
 import ml_training
 from pydantic import ValidationError
 from storage import LABEL_SCHEMA_VERSION, PeakclipStore
@@ -128,15 +133,15 @@ class GradedTrainingTests(unittest.TestCase):
             self.assertEqual(ml_training.load_labeled_rows(path)[0], [])
 
     def test_api_saves_and_restores_grades_with_new_payload_not_binary_api(self):
-        with mock.patch.object(webapp, "_store", self.store), mock.patch.object(
-            webapp, "_training_job", {"vods": [{"run_id": "new"}]},
+        with mock.patch("api.state._store", self.store), mock.patch.object(
+            api_state, "_training_job", {"vods": [{"run_id": "new"}]},
         ):
             payload = webapp.TrainingAnnotationsRequest(ratings=self.ratings)
             response = webapp.save_training_annotations("new", payload)
             self.assertEqual(response["saved"], 5)
             self.assertEqual(response["dataset"]["invalid"], 1)
-            self.assertTrue(webapp._training_job["vods"][0]["labels_submitted"])
-            self.assertEqual(webapp._training_job["vods"][0]["labels"][0]["relevance"], 0)
+            self.assertTrue(api_state._training_job["vods"][0]["labels_submitted"])
+            self.assertEqual(api_state._training_job["vods"][0]["labels"][0]["relevance"], 0)
             result = {"run_id": "new", "vod_id": "123", "output_dir": webapp.OUTPUT_DIR,
                       "status": "ok", "clips": [{"clip": f"c{i}.mp4"} for i in range(5)]}
             public = webapp._training_public_vod(result)

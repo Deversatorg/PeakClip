@@ -9,7 +9,11 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src'))
+
+import local_mode; local_mode.enable()
+
+
 from clip_contract import clip_version, window, with_final_window
 from storage import PeakclipStore
 
@@ -123,7 +127,7 @@ class VersionStoreTests(unittest.TestCase):
         import app as webapp
         from fastapi.testclient import TestClient
         prefix = f'/api/runs/r1/candidates/c1/versions/{self.version["version_id"]}/ratings'
-        with patch.object(webapp, '_store', self.store), TestClient(webapp.app) as client:
+        with patch('api.state._store', self.store), TestClient(webapp.app) as client:
             self.assertEqual(client.post(prefix, json={'relevance': 2}).status_code, 200)
             self.assertEqual(client.get(prefix).json()['ratings'][0]['relevance'], 2)
             self.assertEqual(client.post(prefix, json={'relevance': True}).status_code, 422)
