@@ -13,6 +13,7 @@
 один: это машина разработчика.
 """
 import os
+import math
 import threading
 import sys
 import time
@@ -100,18 +101,35 @@ class _QuotaGate:
         self.user_id = user_id
         self.params = params
         self.refused = ""
+        self.failure_kind = "QuotaRefused"
+        self.failure_detail = ""
         self.checked = False
 
     def __call__(self, _title, duration):
         # Длительность приходит один раз, но пайплайн вправе переспросить.
-        if self.checked or not duration:
+        if self.checked:
             return
         self.checked = True
+        try:
+            length = float(duration)
+        except (TypeError, ValueError, OverflowError):
+            length = 0
+        if not math.isfinite(length) or length <= 0:
+            self.failure_kind = "UnknownDuration"
+            self.refused = ("Не удалось определить длительность записи. "
+                            "Попробуйте другую ссылку или позже; минуты не списаны.")
+            progress.request_cancel()
+            return
         from jobs import quota
         try:
-            refusal = quota.reserve(self.job_id, self.user_id, duration, self.params)
-        except Exception as exc:  # noqa: BLE001 — сбой учёта не должен ронять нарезку
-            print(f"Квота: резерв не записан ({exc})", flush=True)
+            refusal = quota.reserve(self.job_id, self.user_id, length, self.params)
+        except Exception as exc:  # noqa: BLE001 — при сбое учёта нарезку останавливаем
+            self.failure_kind = "QuotaUnavailable"
+            self.refused = ("Не удалось проверить остаток минут. Попробуйте позже; "
+                            "минуты не списаны.")
+            self.failure_detail = failures.describe(exc)["detail"]
+            journal.exception("quota_reserve_failed", exc)
+            progress.request_cancel()
             return
         if refusal:
             self.refused = refusal
@@ -260,7 +278,8 @@ def run_job(job_id: str):
             # за неё не списываются (резерва и не было).
             progress.fail()
             status = "error"
-            failure = {"kind": "QuotaRefused", "human": gate.refused, "detail": ""}
+            failure = {"kind": gate.failure_kind, "human": gate.refused,
+                       "detail": gate.failure_detail}
         else:
             status = "cancelled"
             failure = {"kind": "", "human": "Задача отменена пользователем", "detail": ""}

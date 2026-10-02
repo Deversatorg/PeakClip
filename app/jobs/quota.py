@@ -116,7 +116,11 @@ def billable_minutes(duration_seconds, params):
     нулевой прогон бесплатным быть не должен.
     """
     params = params or {}
-    skipped = float(params.get("ignore_start") or 0) + float(params.get("ignore_end") or 0)
+    # В sequential режиме ignore_start/end не применяются: клипы задаются
+    # seq_start. Вычитать эти поля означало бы дарить минуты, которые клиент
+    # не пропускал и которые при определении лимита VOD всё равно учитываются.
+    skipped = 0 if params.get("mode") == "sequential" else (
+        float(params.get("ignore_start") or 0) + float(params.get("ignore_end") or 0))
     seconds = max(0.0, float(duration_seconds or 0) - skipped)
     return max(1, math.ceil(seconds / 60))
 

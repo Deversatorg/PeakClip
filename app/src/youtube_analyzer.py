@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import subprocess
 from datetime import timedelta
@@ -197,7 +198,10 @@ def get_heatmap_moments(url, top_k=5, window_seconds=15, output_dir=None,
 
     duration = float(video_data.get('duration') or 0)
     title = video_data.get('title', 'Unknown Title')
-    progress.set_vod(title, int(duration))
+    if not math.isfinite(duration) or duration <= 0:
+        raise RuntimeError("Не удалось определить длительность записи YouTube")
+    progress.set_vod(title, duration)
+    progress.check_cancelled()
 
     heatmap = video_data.get('heatmap')
     chapters = video_data.get('chapters') or []

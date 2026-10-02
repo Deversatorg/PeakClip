@@ -19,6 +19,15 @@ from youtube_analyzer import (
 
 
 class TestYouTubeAnalyzer(unittest.TestCase):
+    @patch("youtube_analyzer.fetch_youtube_metadata")
+    def test_heatmap_without_duration_stops_before_candidates(self, mock_fetch):
+        mock_fetch.return_value = {
+            "title": "No duration", "duration": None,
+            "heatmap": [{"start_time": 0, "end_time": 10, "value": 1}],
+        }
+        with self.assertRaisesRegex(RuntimeError, "длительность"):
+            get_heatmap_moments("https://youtube.com/watch?v=abcdefghijk")
+
     def test_extract_vod_id_youtube_formats(self):
         cases = [
             ("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "dQw4w9WgXcQ"),

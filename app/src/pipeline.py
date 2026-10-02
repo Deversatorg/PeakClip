@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import uuid
 from types import SimpleNamespace
@@ -157,9 +158,18 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                 ) or []
             elif platform == "youtube":
                 if mode == "sequential":
-                    from utils import get_vod_duration
+                    from utils import get_vod_info
+                    title, duration = get_vod_info(url)
+                    try:
+                        duration = float(duration)
+                    except (TypeError, ValueError, OverflowError):
+                        duration = 0
+                    if not math.isfinite(duration) or duration <= 0:
+                        raise RuntimeError("Не удалось определить длительность записи YouTube")
+                    progress.set_vod(title, duration)
+                    progress.check_cancelled()
                     candidates = get_sequential_moments(
-                        seq_start, max_duration, top, total_duration=get_vod_duration(url))
+                        seq_start, max_duration, top, total_duration=duration)
                 else:
                     # Пул шире числа клипов нужен только модели: без неё режим
                     # отдаёт ровно top моментов, как и до появления пула.

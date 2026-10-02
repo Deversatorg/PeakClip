@@ -77,12 +77,23 @@ def run():
     from auth.sessions import now
     from db import session_factory
     from jobs import queue, quota, sweeper, uploads
-    from models import Job, UsageEvent, User
+    from models import Job, Plan, UsageEvent, User
     from sqlalchemy import select
 
     # Пайплайн не запускаем: очередь принимает задачу и молчит.
     queue.enqueue = lambda job_id: True
     queue.available = lambda: True
+
+    # Этот набор проверяет арифметику старого общего тарифа 300/180/5/1080.
+    # Пилотные 120/60/3/720 проверяет test_invited_pilot_flow.py. Явная
+    # фикстура не зависит от того, какой план дала последняя миграция.
+    with session_factory()() as db:
+        free = db.get(Plan, "free")
+        free.monthly_minutes = 300
+        free.max_vod_minutes = 180
+        free.max_clips = 5
+        free.max_height = 1080
+        db.commit()
 
     def make_user(email, plan="free"):
         with session_factory()() as db:
@@ -124,6 +135,8 @@ def run():
     check(quota.billable_minutes(61, {}) == 2, "доли минуты округляются вверх")
     check(quota.billable_minutes(10, {"ignore_start": 600}) == 1,
           "прогон не бывает бесплатным: меньше минуты — это минута")
+    check(quota.billable_minutes(HOUR, {"mode": "sequential", "ignore_start": 300}) == 60,
+          "sequential не должен получать скидку за неиспользуемый ignore_start")
 
     start = summary(free_id)
     check(start["remainingMinutes"] == 300 and start["plan"]["id"] == "free",
@@ -373,6 +386,34 @@ def run():
         progress.set_vod("Стрим", 2 * HOUR)
         check(gate.refused and progress.is_cancelled(),
               "отказ тарифа обязан останавливать прогон тем же путём, что и отмена")
+    finally:
+        progress.bind(None, None)
+        progress.reset()
+
+    unknown_job = make_job(free_id)
+    progress.reset()
+    gate = _QuotaGate(str(unknown_job), free_id, {})
+    progress.bind(vod_gate=gate)
+    try:
+        progress.set_vod("Неизвестная запись", None)
+        check(gate.failure_kind == "UnknownDuration" and progress.is_cancelled(),
+              "неизвестная длительность не должна проходить мимо резерва")
+    finally:
+        progress.bind(None, None)
+        progress.reset()
+
+    # Сбой базы в момент резерва не должен запускать бесплатную обработку.
+    from unittest.mock import patch
+    failed_job = make_job(free_id)
+    progress.reset()
+    gate = _QuotaGate(str(failed_job), free_id, {})
+    progress.bind(vod_gate=gate)
+    try:
+        with patch.object(quota, "reserve", side_effect=RuntimeError("database unavailable")):
+            progress.set_vod("Стрим", HOUR)
+        check(gate.refused and gate.failure_kind == "QuotaUnavailable"
+              and progress.is_cancelled(),
+              "сбой резерва обязан закрывать шлагбаум до нарезки")
     finally:
         progress.bind(None, None)
         progress.reset()

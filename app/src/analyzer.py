@@ -774,6 +774,7 @@ def analyze_twitch_vod(url, window_seconds=15, top_k=5, ignore_start=300, reacti
         print("Could not read the VOD duration; cannot scan the full stream.")
         return
     progress.set_vod(title, duration)
+    progress.check_cancelled()
 
     if stride is None:
         stride = window_seconds

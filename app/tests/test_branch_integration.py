@@ -16,6 +16,7 @@ import local_mode; local_mode.enable()
 import app as webapp
 import config
 import pipeline
+import progress
 from candidate_media import CandidateMediaCache
 from cutter import _normalize_moment
 from storage import PeakclipStore
@@ -58,7 +59,7 @@ class IntegrationTests(unittest.TestCase):
             for name, value in [("missing_tools", []), ("get_output_dir", tmp),
                                 ("PeakclipStore", store), ("acquire_run_lock", "lock")]:
                 stack.enter_context(mock.patch.object(pipeline, name, return_value=value))
-            stack.enter_context(mock.patch("utils.get_vod_duration", return_value=2000))
+            stack.enter_context(mock.patch("utils.get_vod_info", return_value=("Video", 2000)))
             release = stack.enter_context(mock.patch.object(pipeline, "release_run_lock"))
             twitch = stack.enter_context(mock.patch.object(pipeline, "analyze_twitch_vod"))
             cut = stack.enter_context(mock.patch.object(pipeline, "create_clips", return_value=[]))
@@ -79,6 +80,43 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(cut.call_args.kwargs["audio_filter"], "raw")
             twitch.assert_not_called()
             release.assert_called_once_with("lock")
+
+    def test_youtube_sequential_requires_known_duration_and_quota_gate(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            store = PeakclipStore(os.path.join(tmp, "test.sqlite3"))
+            for name, value in [("missing_tools", []), ("get_output_dir", tmp),
+                                ("PeakclipStore", store), ("acquire_run_lock", "lock")]:
+                stack.enter_context(mock.patch.object(pipeline, name, return_value=value))
+            metadata = stack.enter_context(mock.patch("utils.get_vod_info",
+                                                     return_value=("Video", 2000)))
+            cut = stack.enter_context(mock.patch.object(pipeline, "create_clips", return_value=[]))
+            stack.enter_context(mock.patch.object(pipeline, "release_run_lock"))
+            seen = []
+
+            def deny(_title, duration):
+                seen.append(duration)
+                progress.request_cancel()
+
+            progress.reset()
+            progress.bind(vod_gate=deny)
+            try:
+                with self.assertRaises(InterruptedError):
+                    pipeline.run_pipeline("https://youtube.com/watch?v=abcdefghijk",
+                                          platform="youtube", mode="sequential", top=1,
+                                          candidate_count=5, seq_start=60, max_duration=40)
+                self.assertEqual(seen, [2000])
+                cut.assert_not_called()
+            finally:
+                progress.bind(None, None)
+                progress.reset()
+
+            metadata.return_value = ("Video", None)
+            cut.reset_mock()
+            with self.assertRaisesRegex(RuntimeError, "длительность"):
+                pipeline.run_pipeline("https://youtube.com/watch?v=abcdefghijk",
+                                      platform="youtube", mode="sequential", top=1,
+                                      candidate_count=5, seq_start=60, max_duration=40)
+            cut.assert_not_called()
 
     def test_api_serves_main_and_ml_pages(self):
         # A stand-in for `npm run build`: the test must not depend on node.

@@ -58,6 +58,7 @@ os.environ["PEAKCLIP_REDIS_URL"] = REDIS_URL
 os.environ["PEAKCLIP_LAB"] = "false"
 os.environ["PEAKCLIP_MAIL_BACKEND"] = "log"
 os.environ["PEAKCLIP_CORS_ORIGINS"] = "http://testserver"
+os.environ["PEAKCLIP_JOB_STARTS_PER_MINUTE"] = "20"
 
 failures = []
 
@@ -329,6 +330,35 @@ def run():
                           f"неверная причина нулевого результата: {row.error_kind}")
                     check(usage is not None and usage.kind == "released",
                           "за нулевой результат нельзя списывать минуты")
+
+        with TestClient(webapp.app) as invited:
+            login(invited, "second@example.com")
+            created = invited.post("/api/jobs", json=payload)
+            check(created.status_code == 202,
+                  f"запуск для проверки недоступной квоты: {created.status_code} {created.text}")
+            if created.status_code == 202:
+                outage_id = created.json()["job_id"]
+                rendered.append(runner.job_output_dir(outage_id))
+
+                def needs_quota(*_args):
+                    import progress
+                    progress.set_vod("Запись", 3600)
+                    progress.check_cancelled()
+                    raise AssertionError("нарезка не должна начаться без резерва")
+
+                from jobs import quota
+                with patch.object(runner, "_run_pipeline", side_effect=needs_quota), \
+                     patch.object(quota, "reserve",
+                                  side_effect=RuntimeError("private database detail")), \
+                     patch.object(runner, "_facts", return_value={}):
+                    runner.run_job(outage_id)
+                state = invited.get(f"/api/jobs/{outage_id}").json()
+                with session_factory()() as db:
+                    row = db.get(Job, uuid.UUID(outage_id))
+                    check(row.status == "error" and row.error_kind == "QuotaUnavailable",
+                          "сбой резерва не остановил задание с правильной причиной")
+                check("private database detail" not in str(state),
+                      "техническая причина сбоя квоты не должна попасть в ответ или журнал пользователя")
 
 
 rendered = []
