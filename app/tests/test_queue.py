@@ -282,7 +282,7 @@ def run():
     # не считается успешной и не списывает резерв минут.
     if recovered_id:
         from unittest.mock import patch
-        from jobs import runner
+        from jobs import quota, runner
 
         partial = {"clips": [{"clip": "ready.mp4", "url": "/files/ready.mp4",
                               "files": {"horizontal": "stored-ready"}}]}
@@ -297,6 +297,38 @@ def run():
                   "частичная загрузка не должна выглядеть завершённой задачей")
             check(len((row.result or {}).get("clips") or []) == 1,
                   "готовый клип обязан остаться в истории после ошибки загрузки")
+
+        # Pipeline может закончиться без единого файла: пустые кандидаты и
+        # несработавшая нарезка — два разных объяснения для пользователя.
+        for pipeline_status, reason in (("empty", "NoMoments"),
+                                        ("ok", "NoClipsProduced")):
+            with TestClient(webapp.app) as invited:
+                login(invited, "second@example.com")
+                created = invited.post("/api/jobs", json=payload)
+                check(created.status_code == 202,
+                      f"повторный запуск после ошибки: {created.status_code} {created.text}")
+                if created.status_code != 202:
+                    continue
+                empty_id = created.json()["job_id"]
+                quota.reserve(empty_id, second, 60, payload)
+                rendered.append(runner.job_output_dir(empty_id))
+                result = {"clips": [], "status": pipeline_status,
+                          "output_dir": runner.job_output_dir(empty_id)}
+                with patch.object(runner, "_run_pipeline", return_value=result), \
+                     patch.object(runner, "_facts", return_value={}):
+                    runner.run_job(empty_id)
+                state = invited.get(f"/api/jobs/{empty_id}").json()
+                check(state["status"] == "error" and state["error"],
+                      f"ноль клипов ({pipeline_status}) должен объясняться как ошибка")
+                with session_factory()() as db:
+                    from models import UsageEvent
+                    usage = db.execute(select(UsageEvent).where(
+                        UsageEvent.job_id == uuid.UUID(empty_id))).scalars().first()
+                    row = db.get(Job, uuid.UUID(empty_id))
+                    check(row.error_kind == reason,
+                          f"неверная причина нулевого результата: {row.error_kind}")
+                    check(usage is not None and usage.kind == "released",
+                          "за нулевой результат нельзя списывать минуты")
 
 
 rendered = []

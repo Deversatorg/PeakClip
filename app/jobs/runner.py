@@ -232,6 +232,28 @@ def run_job(job_id: str):
     sys.stdout = stream
     try:
         result = _run_pipeline(url, params, job_id, output_dir)
+        if not result.get("clips"):
+            # Pipeline вправе вернуть пустой результат без исключения: нет
+            # кандидатов либо ни один найденный момент не удалось вырезать.
+            # Для сервиса это не успешное задание, даже если локальный pipeline
+            # закончил свою работу штатно.
+            progress.fail()
+            status = "error"
+            if result.get("status") == "empty":
+                failure = {
+                    "kind": "NoMoments",
+                    "human": ("Не удалось найти моменты для нарезки: запись могла быть "
+                              "недоступна или подходящих моментов нет. Минуты не списаны."),
+                    "detail": "Pipeline returned status=empty and no clips",
+                }
+            else:
+                failure = {
+                    "kind": "NoClipsProduced",
+                    "human": ("Моменты найдены, но ни один клип не удалось создать. "
+                              "Попробуйте ещё раз; минуты не списаны."),
+                    "detail": f"Pipeline returned status={result.get('status')} and no clips",
+                }
+            journal.event("job_empty_result", pipeline_status=result.get("status"))
     except InterruptedError:
         if gate.refused:
             # Остановил тариф, а не человек: это ошибка с причиной, и минуты
