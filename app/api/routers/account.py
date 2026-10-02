@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
 from api.deps import current_user
-from jobs import history, links
+from jobs import history, links, service
 
 router = APIRouter(prefix="/api", dependencies=[Depends(current_user)])
 
@@ -25,6 +25,12 @@ def get_run(run_id: str, user=Depends(current_user)):
     if run is None:
         raise HTTPException(404, "Прогон не найден")
     return run
+
+
+@router.get("/account/active-job")
+def active_job(user=Depends(current_user)):
+    """Find a queued/running job after the browser tab was closed."""
+    return {"job": service.active_for(user)}
 
 
 @router.get("/clips/{clip_id}/url")

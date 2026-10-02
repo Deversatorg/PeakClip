@@ -70,6 +70,10 @@ let RENDERED_CLIPS = 0;   // сколько клипов уже показано
                           // только когда появился новый, а не на каждый опрос
 let jobClock = null;      // интервал часов прогона
 let jobStartedAt = 0;
+let disposed = false;
+let activeAccountEmail = null;
+let resumingJob = false;
+let resumeAgain = false;
 
 /* Сцена — окно с одной карточкой. Порядок ключей повторяет порядок дека, и
    листание ‹ › работает по нему, а не по DOM: карточки лежат в #clipsList все
@@ -99,8 +103,9 @@ function tickJobClock() {
   $('stageTime').textContent = humanElapsed(Date.now() - jobStartedAt);
 }
 
-function startJobClock() {
-  jobStartedAt = Date.now();
+function startJobClock(queuedAt) {
+  jobStartedAt = queuedAt && Number.isFinite(Date.parse(queuedAt))
+    ? Date.parse(queuedAt) : Date.now();
   tickJobClock();
   clearInterval(jobClock);
   jobClock = setInterval(tickJobClock, 1000);
@@ -1506,6 +1511,7 @@ async function startJob() {
     askToSignIn();
     return;
   }
+  const accountEmailAtStart = (await loadAccount())?.email || null;
 
   const url = $('url').value.trim();
   if (!url) {
@@ -1609,6 +1615,7 @@ async function startJob() {
     headers: devHeaders(),
   });
   const data = await res.json();
+  if (disposed || accountEmailAtStart !== activeAccountEmail) return;
 
   if (!res.ok) {
     $('startBtn').disabled = false;
@@ -1633,6 +1640,7 @@ async function startJob() {
 
   CURRENT_JOB = data.job_id;
   CURRENT_RUN_ID = null;
+  window.dispatchEvent(new Event('peakclip:job-created'));
   const cBtn = $('cancelBtn');
   if (cBtn) {
     cBtn.style.display = 'inline-block';
@@ -1644,6 +1652,52 @@ async function startJob() {
   LOG_LINES = [];
   LOG_AT = 0;
   poller = setInterval(() => pollJob(data.job_id), 1200);
+}
+
+async function resumeActiveJob() {
+  if (!ON_FORM || disposed || poller) return;
+  if (resumingJob) { resumeAgain = true; return; }
+  resumingJob = true;
+  const email = activeAccountEmail;
+  try {
+    const response = await fetch('/api/account/active-job');
+    if (!response.ok) return;
+    const { job } = await response.json();
+    if (!job || disposed || poller || email !== activeAccountEmail) return;
+    CURRENT_JOB = job.jobId;
+    CURRENT_RUN_ID = null;
+    LOG_LINES = [];
+    LOG_AT = 0;
+    RENDERED_CLIPS = 0;
+    $('log').textContent = '';
+    hide('clips-section');
+    hide('plot-section');
+    show('status-section');
+    clearStatusFailure();
+    $('startBtn').disabled = true;
+    $('stageText').textContent = job.status === 'queued'
+      ? tk('active_job_queued', 'Задача в очереди') : tk('status_running');
+    $('stagePct').textContent = job.percent + '%';
+    $('barFill').style.width = job.percent + '%';
+    const cancel = $('cancelBtn');
+    if (cancel) {
+      cancel.style.display = 'inline-block';
+      cancel.disabled = false;
+      cancel.textContent = tk('btn_cancel', 'Остановить');
+    }
+    startJobClock(job.queuedAt);
+    await pollJob(job.jobId);
+    if (!disposed && $('startBtn').disabled) {
+      poller = setInterval(() => pollJob(job.jobId), 1200);
+    }
+  } catch { /* The next page visit or account event can retry. */ }
+  finally {
+    resumingJob = false;
+    if (resumeAgain && !disposed) {
+      resumeAgain = false;
+      resumeActiveJob();
+    }
+  }
 }
 
 function renderStats(p) {
@@ -6957,9 +7011,11 @@ async function cancelCurrentJob() {
 }
 
 async function pollJob(jobId) {
+  if (disposed) return;
   let data;
   try {
     const res = await fetch(`/api/jobs/${jobId}?log_from=${LOG_AT}`);
+    if (disposed || CURRENT_JOB !== jobId) return;
     if (res.status === 404) {
       // Сервер жив, но этой задачи не помнит: его перезапустили посреди работы.
       if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
@@ -6968,8 +7024,10 @@ async function pollJob(jobId) {
     }
     if (!res.ok) throw new Error('HTTP ' + res.status);
     data = await res.json();
+    if (disposed || CURRENT_JOB !== jobId) return;
     pollFails = 0;
   } catch (e) {
+    if (disposed || CURRENT_JOB !== jobId) return;
     // Одиночный сбой сети не повод пугать: ждём трёх подряд.
     pollFails++;
     if (pollFails >= 3) {
@@ -6999,7 +7057,9 @@ async function pollJob(jobId) {
     'error': 'err_title',
     'cancelled': 'status_cancelled'
   };
-  let translatedStage = tr[stageMap[p.stage]] || p.label || '—';
+  let translatedStage = data.status === 'queued'
+    ? tk('active_job_queued', 'Задача в очереди')
+    : (tr[stageMap[p.stage]] || p.label || '—');
   
   // Try to translate the step label inside cutting
   if (p.cutting) {
@@ -7040,7 +7100,9 @@ async function pollJob(jobId) {
 
   if (data.status === 'cancelled') {
     clearInterval(poller);
+    poller = null;
     stopJobClock();
+    window.dispatchEvent(new Event('peakclip:job-finished'));
     // Отмена списала прочитанную часть записи — остаток под кнопкой другой.
     refreshQuota();
     $('startBtn').disabled = false;
@@ -7061,7 +7123,9 @@ async function pollJob(jobId) {
 
   if (data.status === 'done' || data.status === 'error') {
     clearInterval(poller);
+    poller = null;
     stopJobClock();
+    window.dispatchEvent(new Event('peakclip:job-finished'));
     // Готово — минуты списаны; ошибка — вернулись. Остаток пересчитан сервером.
     refreshQuota();
     $('startBtn').disabled = false;
@@ -7294,8 +7358,40 @@ document.querySelectorAll('.lever__key').forEach(key => {
     window.burnSingleCard = burnSingleCard;
   }
 
+  function onAccountChange(event) {
+    if (!ON_FORM || disposed) return;
+    const email = event?.detail?.account?.email || null;
+    if (email === activeAccountEmail) return;
+    activeAccountEmail = email;
+    if (poller) clearInterval(poller);
+    poller = null;
+    CURRENT_JOB = null;
+    stopJobClock();
+    hide('status-section');
+    $('startBtn').disabled = false;
+    if (email) resumeActiveJob();
+  }
+  if (ON_FORM) {
+    window.addEventListener('peakclip:account', onAccountChange);
+    loadAccount().then(account => {
+      if (disposed) return;
+      activeAccountEmail = account?.email || null;
+      if (activeAccountEmail) resumeActiveJob();
+    });
+  }
+
   // Вкладка истории открывает окно правки этим вызовом (ClipHistoryTab).
-  return { openRunForEditing };
+  return {
+    openRunForEditing,
+    dispose() {
+      disposed = true;
+      if (poller) clearInterval(poller);
+      poller = null;
+      clearInterval(jobClock);
+      jobClock = null;
+      if (ON_FORM) window.removeEventListener('peakclip:account', onAccountChange);
+    },
+  };
 }
 
 /* Протухшая ссылка у открытой вкладки.

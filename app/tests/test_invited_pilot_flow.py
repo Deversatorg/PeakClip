@@ -124,16 +124,22 @@ def run():
         assert created.status_code == 202, created.text
         job_id = created.json()["job_id"]
         assert job_id in enqueued
+        active = first.get("/api/account/active-job")
+        assert active.status_code == 200 and active.json()["job"]["jobId"] == job_id
+        assert active.json()["job"]["status"] == "queued"
 
         second_token = invitation("second@example.com")
         second_verify = signup(second, "second@example.com", second_token)
         assert second.post("/api/auth/email/verify", json={"token": second_verify}).status_code == 204
         assert second.get(f"/api/jobs/{job_id}").status_code == 404
+        assert second.get("/api/account/active-job").json() == {"job": None}
         assert second.post(f"/api/jobs/{job_id}/cancel").status_code == 404
         assert first.get(f"/api/jobs/{job_id}").status_code == 200
         assert first.post(f"/api/jobs/{job_id}/cancel").status_code == 200
+        assert first.get("/api/account/active-job").json() == {"job": None}
         assert first.post("/api/auth/logout").status_code == 204
         assert first.get(f"/api/jobs/{job_id}").status_code == 401
+        assert first.get("/api/account/active-job").status_code == 401
 
         # Пять приглашённых: один GPU-прогон уже идёт, четыре ждут. Следующее
         # приглашение может создать аккаунт, но не переполнить очередь.
@@ -147,6 +153,8 @@ def run():
             row.status = "running"
             row.heartbeat_at = now()
             db.commit()
+        active = first.get("/api/account/active-job").json()["job"]
+        assert active["jobId"] == running.json()["job_id"] and active["status"] == "running"
 
         waiting = second.post("/api/jobs", json=payload)
         assert waiting.status_code == 202, waiting.text

@@ -20,11 +20,13 @@ export default function LandingPage() {
     }
 
     // 3. Boot legacy form handlers and studio previews
+    let legacy;
     try {
-      initLegacy();
+      legacy = initLegacy();
     } catch (e) {
       console.warn('Legacy init:', e);
     }
+    return () => legacy?.dispose();
   }, []);
 
   return (

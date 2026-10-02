@@ -53,6 +53,7 @@ export default function ProfilePage() {
     if (!account) return undefined;
     let alive = true;
     loadRuns();
+    window.addEventListener('peakclip:job-finished', loadRuns);
     fetch('/api/account/storage')
       .then((response) => (response.ok ? response.json() : null))
       .then((data) => { if (alive && data) setStorage(data); })
@@ -68,6 +69,7 @@ export default function ProfilePage() {
     return () => {
       alive = false;
       window.removeEventListener('peakclip:devmode', loadQuota);
+      window.removeEventListener('peakclip:job-finished', loadRuns);
     };
   }, [account, loadRuns]);
   const railRef = useRef(null);

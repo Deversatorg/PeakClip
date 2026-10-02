@@ -255,3 +255,40 @@ def recent(user, limit=20):
             "status": row.status,
             "clips": (row.result or {}).get("clips", []),
         } for row in rows]
+
+
+def active_for(user):
+    """Small owner-scoped status for a returning user's persistent job."""
+    from models import Job
+    with _session() as db:
+        row = db.execute(
+            select(Job).where(Job.user_id == user.id, Job.status.in_(ACTIVE))
+            .order_by(Job.queued_at.desc()).limit(1)
+        ).scalar_one_or_none()
+        if row is None:
+            return None
+        job_id = str(row.id)
+        status = row.status
+        platform = row.platform
+        title = row.title
+        queued_at = row.queued_at.isoformat()
+        stored_progress = row.progress or {}
+
+    progress = bus.read_progress(job_id) or stored_progress
+    if not isinstance(progress, dict):
+        progress = {}
+    try:
+        percent = max(0, min(100, int(progress.get("percent") or 0)))
+    except (TypeError, ValueError):
+        percent = 0
+    vod = progress.get("vod") or {}
+    if not isinstance(vod, dict):
+        vod = {}
+    return {
+        "jobId": job_id,
+        "status": status,
+        "platform": platform,
+        "title": title or vod.get("title") or "",
+        "queuedAt": queued_at,
+        "percent": percent,
+    }

@@ -8,6 +8,7 @@ import './header/header.css';
 import AuthModal from './auth/AuthModal';
 import SignInPrompt from './auth/SignInPrompt';
 import VerifyEmailNotice from './auth/VerifyEmailNotice';
+import ActiveJobNotice from './ActiveJobNotice';
 import { useAuthEnabled, useLab } from '../useLab';
 import { useSectionSpy } from '../useSectionSpy';
 import { useI18n } from '../useI18n';
@@ -143,6 +144,7 @@ export default function Layout() {
       {/* Под шапкой, а не в ней: у плашки есть кнопка и текст с адресом, и в
           строке шапки на телефоне им места нет. */}
       <VerifyEmailNotice />
+      <ActiveJobNotice />
 
       <main id="page-top">
         <Outlet />
