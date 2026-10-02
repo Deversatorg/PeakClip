@@ -17,6 +17,7 @@ import {
 } from './resendMail.js';
 import { submitJob } from './jobRequests.js';
 import { forceDownload } from './download.js';
+import { waitForRender } from './renderPolling.js';
 
 /* Оформление заголовка: умолчания приходят с сервера один раз за страницу,
    а состояние ручек живёт по карточке — клипы одного прогона можно оформить
@@ -5694,7 +5695,12 @@ async function rerenderSingleFraming(card, tr) {
       throw err;
     }
     if (res.status === 202 && data.render_id) {
-      data = await waitForRender(data.render_id);
+      if (statusEl) statusEl.textContent = t(tr, 'js_render_queued', 'Ожидает свободного GPU…');
+      data = await waitForRender(data.render_id, (state) => {
+        if (state === 'running' && statusEl) {
+          statusEl.textContent = t(tr, 'js_framing_processing', 'Рендер кадрирования в ffmpeg…');
+        }
+      });
     }
 
     [card].concat(twinCards(card)).forEach(target => {
@@ -6524,40 +6530,6 @@ async function handleRestoreTitle(e) {
   }
 }
 
-/* Дождаться перерисовки, поставленной в очередь (этап 4).
-
-   Опрос раз в секунду: прожиг идёт секунды, и чаще спрашивать незачем. Сеть
-   может моргнуть на одном опросе — это не повод объявлять прожиг проваленным,
-   поэтому несколько сбоев подряд прощаются. Ошибка клипа приходит строкой
-   итога с кодом, и burnErrorText переводит её так же, как прямой ответ. */
-async function waitForRender(renderId) {
-  const failure = (message, status, errorType) => Object.assign(new Error(message), { status, errorType });
-  let misses = 0;
-  for (;;) {
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    let res;
-    try {
-      res = await fetch('/api/renders/' + encodeURIComponent(renderId));
-    } catch (err) {
-      if (++misses >= 5) throw err;
-      continue;
-    }
-    misses = 0;
-    const state = await res.json().catch(() => ({}));
-    if (!res.ok) throw failure(state.detail ? String(state.detail) : `HTTP ${res.status}`, res.status, state.error_type);
-    if (state.status === 'done') {
-      const item = (state.results || [])[0];
-      if (!item) throw failure('render_empty', 500);
-      if (!item.ok) {
-        const errType = item.error_type || state.error_type || (item.status === 400 ? 'refusal' : 'error');
-        throw failure(item.refusal || item.error || 'render_failed', item.status || state.http_status || 500, errType);
-      }
-      return item;
-    }
-    if (state.status === 'error') throw failure(state.error || 'render_failed', 500, 'error');
-  }
-}
-
 async function burnSingleCard(card, tr) {
   const input = card.querySelector('.clip__title-input');
   if (!input) return { ok: false, error: new Error('no_input') };
@@ -6626,7 +6598,15 @@ async function burnSingleCard(card, tr) {
     }
     // Сервис прожигает в очереди и сразу отвечает 202 с номером задачи;
     // локальный инструмент — на месте и отвечает итогом.
-    if (res.status === 202 && data.render_id) data = await waitForRender(data.render_id);
+    if (res.status === 202 && data.render_id) {
+      stopTicker();
+      if (statusEl) statusEl.textContent = t(tr, 'js_render_queued', 'Ожидает свободного GPU…');
+      data = await waitForRender(data.render_id, (state) => {
+        if (state === 'running' && statusEl) {
+          statusEl.textContent = t(tr, 'js_burning', 'Вшиваю…');
+        }
+      });
+    }
 
     [card].concat(twinCards(card)).forEach(target => applyBurnResult(target, data, newTitle, tr));
     stopTicker();

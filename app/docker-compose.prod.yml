@@ -150,7 +150,9 @@ services:
     <<: [*image, *app-env]
     deploy: *gpu
     restart: unless-stopped
-    command: ["python", "worker.py", "gpu"]
+    # Пилот на одной карте: обе очереди выполняет один процесс. После
+    # завершения текущего прогона короткая правка клипа идёт первой.
+    command: ["python", "worker.py", "render", "gpu"]
     logging: *logging
     volumes: *data
     # По сигналу остановки RQ дорабатывает текущую задачу и не берёт новую.
@@ -165,6 +167,8 @@ services:
 
   render-worker:
     <<: [*image, *app-env]
+    # Включать только после замера RAM/VRAM/NVENC при параллельном анализе.
+    profiles: ["parallel-render"]
     deploy: *gpu
     restart: unless-stopped
     command: ["python", "worker.py", "render"]
