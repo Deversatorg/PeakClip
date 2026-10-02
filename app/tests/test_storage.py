@@ -167,6 +167,12 @@ def run():
     check("url" not in foreign[0] or foreign[0]["url"] == record.get("url"),
           "чужому человеку подписана ссылка на чужой клип")
 
+    missing = {**record, "files": {}, "url": f"/files/{job_id}/{clip_name}",
+               "vertical_url": f"/files/{job_id}/{vertical_name}"}
+    unsigned_missing, _ = links.sign([missing], None, owner_id)
+    check(not unsigned_missing[0].get("url") and not unsigned_missing[0].get("vertical_url"),
+          "сервис показал локальные ссылки на клип, который не попал в бакет")
+
     unsigned = signed[0]["url"].split("?")[0]
     check(fetch(unsigned)[0] == 403, "объект отдаётся без подписи — бакет не приватный")
 

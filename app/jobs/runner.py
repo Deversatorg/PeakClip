@@ -44,6 +44,16 @@ CANCEL_CACHE = 0.5
 HEARTBEAT_INTERVAL = 30
 
 
+class IncompleteUpload(Exception):
+    """Pipeline finished, but one or more clips are unavailable in storage."""
+
+    def __init__(self, result, failed, details):
+        super().__init__(f"Не удалось сохранить {failed} клип(ов). Попробуйте позже; уже доступные клипы показаны ниже.")
+        self.result = result
+        self.failed = failed
+        self.details = details
+
+
 class _Publisher:
     """Снимок прогресса в Redis, не чаще PUBLISH_INTERVAL."""
 
@@ -232,6 +242,14 @@ def run_job(job_id: str):
         else:
             status = "cancelled"
             failure = {"kind": "", "human": "Задача отменена пользователем", "detail": ""}
+    except IncompleteUpload as exc:
+        progress.fail()
+        status = "error"
+        result = exc.result
+        failure = {"kind": "IncompleteUpload", "human": str(exc),
+                   "detail": "\n".join(exc.details)}
+        sys.stdout = real_stdout
+        journal.event("job_storage_failed", failed_clips=exc.failed)
     except Exception as exc:  # noqa: BLE001 — граница задачи
         progress.fail()
         status = "error"
@@ -330,6 +348,7 @@ def _run_pipeline(url, params, job_id, output_dir):
     # Нужно, чтобы итоговый список, собранный заново после прогона, не заливал
     # те же файлы второй раз.
     stored = {}
+    upload_errors = []
     # Заливка идёт фоном, пока кодируется следующий клип: на критическом пути
     # она стоила ~2.5 с на клип. Поток один, так что карточки появляются в
     # своём порядке.
@@ -347,7 +366,8 @@ def _run_pipeline(url, params, job_id, output_dir):
                         stored[name] = uploads.store_clip(job_id, record, output_dir)
                 except Exception as exc:  # noqa: BLE001 — показ не должен ронять нарезку
                     print(f"  клип не залит в хранилище ({exc})")
-                    stored[name] = {}
+                    # Не кешировать провал: в конце пайплайна повторим попытку.
+                    upload_errors.append(f"{name}: {type(exc).__name__}: {exc}")
             entry["files"] = stored.get(name, {})
         return entry
 
@@ -358,7 +378,10 @@ def _run_pipeline(url, params, job_id, output_dir):
         # ждёт своей заливки — а следующий клип её уже не ждёт.
         def upload_and_show():
             try:
-                published.append(with_files(record, track=False))
+                entry = with_files(record, track=False)
+                if blobs.enabled() and not _stored_clip_ready(record, entry):
+                    return
+                published.append(entry)
                 _save_partial(job_id, published)
             except Exception as exc:  # noqa: BLE001 — показ не должен ронять нарезку
                 print(f"  (не удалось показать клип сразу: {exc})")
@@ -402,11 +425,37 @@ def _run_pipeline(url, params, job_id, output_dir):
     # Итоговый список собирается заново: он источник истины, а опубликованные
     # по ходу записи могли отстать — обработчик мог не сработать, а порядок
     # обязан совпадать с clips.csv.
-    result["clips"] = [with_files(clip) for clip in result["clips"]]
+    ready, missing = [], 0
+    for clip in result["clips"]:
+        entry = with_files(clip)
+        if blobs.enabled() and not _stored_clip_ready(clip, entry):
+            missing += 1
+            upload_errors.append(f"{clip.get('clip')}: required file missing from storage")
+        else:
+            ready.append(entry)
+    result["clips"] = ready
     if blobs.enabled():
-        with timings.track("upload"):
-            result["plot_id"] = uploads.store_plot(job_id, output_dir)
+        try:
+            with timings.track("upload"):
+                result["plot_id"] = uploads.store_plot(job_id, output_dir)
+        except Exception as exc:  # noqa: BLE001 — график не должен скрыть готовые клипы
+            print(f"  график не залит в хранилище ({exc})")
+            upload_errors.append(f"plot: {type(exc).__name__}: {exc}")
+    if missing:
+        raise IncompleteUpload(result, missing, upload_errors)
     return result
+
+
+def _stored_clip_ready(record, entry):
+    """Не публиковать ссылку /files, которую сервис с бакетом отдаёт как 404."""
+    files = entry.get("files") or {}
+    if not files.get("horizontal"):
+        return False
+    if record.get("vertical_file") and not files.get("vertical"):
+        return False
+    if entry.get("subtitle_url") and not files.get("subtitle"):
+        return False
+    return True
 
 
 def _save_partial(job_id, clips):

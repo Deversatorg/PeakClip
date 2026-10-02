@@ -229,8 +229,10 @@ def run():
                   f"брошенный прогон: статус {row.status}, причина «{row.error}»")
 
         # Место снова свободно — человек не заперт навсегда.
-        check(two.post("/api/jobs", json=payload).status_code == 202,
+        recovered = two.post("/api/jobs", json=payload)
+        check(recovered.status_code == 202,
               "после уборки второй человек обязан снова запускать прогоны")
+        recovered_id = recovered.json().get("job_id") if recovered.status_code == 202 else None
 
         # --- перерисовка заголовка уходит в свою очередь ----------------------
         # Прожиг здесь не выполняется: воркера нет, задача остаётся в очереди.
@@ -275,6 +277,26 @@ def run():
     with session_factory()() as db:
         total = len(db.execute(select(Job)).scalars().all())
         check(total == 4, f"задач в базе: {total}, ожидалось 4")
+
+    # Сбой загрузки итогового клипа оставляет доступный результат, но задача
+    # не считается успешной и не списывает резерв минут.
+    if recovered_id:
+        from unittest.mock import patch
+        from jobs import runner
+
+        partial = {"clips": [{"clip": "ready.mp4", "url": "/files/ready.mp4",
+                              "files": {"horizontal": "stored-ready"}}]}
+        failure = runner.IncompleteUpload(partial, 1, ["missing.mp4: upload failed"])
+        rendered.append(runner.job_output_dir(recovered_id))
+        with patch.object(runner, "_run_pipeline", side_effect=failure), \
+             patch.object(runner, "_facts", return_value={}):
+            runner.run_job(recovered_id)
+        with session_factory()() as db:
+            row = db.get(Job, uuid.UUID(recovered_id))
+            check(row.status == "error" and row.error_kind == "IncompleteUpload",
+                  "частичная загрузка не должна выглядеть завершённой задачей")
+            check(len((row.result or {}).get("clips") or []) == 1,
+                  "готовый клип обязан остаться в истории после ошибки загрузки")
 
 
 rendered = []

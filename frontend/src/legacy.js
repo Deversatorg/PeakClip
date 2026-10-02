@@ -7044,6 +7044,9 @@ async function pollJob(jobId) {
     if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
 
     if (data.status === 'error') {
+      // Если часть клипов уже сохранилась, оставляем их доступными и после
+      // обновления страницы. Ошибка хранилища не должна прятать рабочий файл.
+      if (data.clips && data.clips.length) renderClips(data.clips);
       failStatus(tk('err_title'), tk('err_failed') + (data.error || tk('err_unknown')));
       return;
     }

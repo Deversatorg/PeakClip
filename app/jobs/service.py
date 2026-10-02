@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
+import blobs
 from jobs import bus, links, queue
 from jobs.sweeper import sweep_stale
 from settings import settings
@@ -140,7 +141,7 @@ def view(job_id, user, log_from=0):
         "error": error,
         "clips": clips,
         "result": result,
-        "plot_url": signed_plot or result.get("plot_url"),
+        "plot_url": signed_plot if blobs.enabled() else result.get("plot_url"),
         "feedback_submitted": bool(submitted),
         "progress": live or stored_progress or {},
         "log_lines": lines,

@@ -71,11 +71,17 @@ def sign(records, plot_id=None, user_id=None):
             url = _url(row, disposition="inline")
             if url:
                 entry[field] = url
+            else:
+                # Локальные /files URL в сервисе с бакетом всегда отвечают
+                # 404. Не отдаём их как будто файл можно открыть.
+                entry.pop(field, None)
             # Для прямого скачивания — ссылка с заголовком attachment
             if kind in ("horizontal", "vertical"):
                 dl_url = _url(row, disposition="attachment")
                 if dl_url:
                     entry[f"{field}_download"] = dl_url
+                else:
+                    entry.pop(f"{field}_download", None)
         signed.append(entry)
     return signed, _url(rows.get(plot_id)) if plot_id else None
 
