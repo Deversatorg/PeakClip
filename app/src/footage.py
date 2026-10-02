@@ -430,3 +430,17 @@ def remove_own(owner, item_id):
     if item["kind"] != "own":
         raise FootageError(404, "Нет такого ролика")
     shutil.rmtree(_prepared_dir(item["id"], owner), ignore_errors=True)
+
+
+def remove_owner(owner):
+    """Удалить все загруженные ролики удаляемого аккаунта, без preset/local."""
+    try:
+        owner = str(uuid.UUID(str(owner)))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise FootageError(400, "Неизвестный владелец") from exc
+    root = os.path.abspath(os.path.join(STORE_DIR, "users"))
+    target = os.path.abspath(os.path.join(root, owner))
+    if not target.startswith(root + os.sep):
+        raise FootageError(400, "Неизвестный владелец")
+    if os.path.isdir(target):
+        shutil.rmtree(target)

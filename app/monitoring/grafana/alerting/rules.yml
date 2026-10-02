@@ -253,3 +253,40 @@ groups:
               expression: REDUCE
               conditions:
                 - evaluator: { type: gt, params: [108000] }
+
+      # 7. Завершённый прогон оставил резерв минут: пользователь видит меньше
+      # доступного, чем должен. Даже один такой случай требует сверки.
+      - uid: peakclip-quota-unsettled
+        title: Минуты остались зарезервированы после прогона
+        condition: THRESHOLD
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Завершённый прогон не закрыл резерв минут"
+          description: "Проверить usage_events и jobs для завершённых заданий, журналы quota.settle и причину ошибки базы; затем исправить учёт вручную или повторным безопасным действием."
+        noDataState: OK
+        execErrState: Error
+        data:
+          - refId: QUERY
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: peakclip-prometheus
+            model:
+              refId: QUERY
+              instant: true
+              expr: peakclip_quota_unsettled
+          - refId: REDUCE
+            datasourceUid: __expr__
+            model:
+              refId: REDUCE
+              type: reduce
+              reducer: last
+              expression: QUERY
+          - refId: THRESHOLD
+            datasourceUid: __expr__
+            model:
+              refId: THRESHOLD
+              type: threshold
+              expression: REDUCE
+              conditions:
+                - evaluator: { type: gt, params: [0] }

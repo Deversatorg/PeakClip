@@ -154,7 +154,7 @@ if database:
     from sqlalchemy import text as sql
 
     from db import session_factory
-    from models import Job, User
+    from models import Job, UsageEvent, User
 
     with session_factory()() as db:
         user = User(email=f"obs-{uuid_mod.uuid4().hex[:8]}@example.com",
@@ -170,7 +170,10 @@ if database:
                   timings={"stages": {"encode": [12.5, 2]}, "elapsed": 100.0})
         db.add(job)
         db.flush()
-        db.execute(sql("UPDATE jobs SET finished_at = now() WHERE id = :id"),
+        db.add(UsageEvent(user_id=user.id, job_id=job.id, period="2099-01",
+                          source_minutes=10, kind="reserved"))
+        db.execute(sql("UPDATE jobs SET finished_at = now() - interval '10 minutes' "
+                       "WHERE id = :id"),
                    {"id": job.id})
         db.commit()
         job_id, user_id = job.id, user.id
@@ -185,6 +188,9 @@ if database:
     check('peakclip_stage_seconds_avg{stage="encode"}' in text,
           "стадия прогона не попала в метрики")
     check("peakclip_runs_degraded_window" in text, "деградация не посчитана")
+    unsettled = re.search(r"peakclip_quota_unsettled (\d+)", text)
+    check(unsettled and int(unsettled.group(1)) >= 1,
+          "завершённый прогон с резервом минут не обнаружен")
     check("peakclip_storage_bytes" in text, "нет занятого места")
 
     # Ключ: сервису без ключа метрики отдавать нельзя, иначе посторонний

@@ -10,8 +10,10 @@ Postgres набор тестов обязан оставаться зелёны�
     py tests/test_auth.py
 """
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -78,6 +80,7 @@ def run():
 
     import app as webapp
     from auth import mail, sessions, tokens
+    import footage
     from config import OUTPUT_DIR
     from db import session_factory
     from models import Session as SessionRow, User
@@ -337,8 +340,22 @@ def run():
         check(refused.status_code == 401,
               f"удаление без пароля не должно проходить: {refused.status_code}")
 
-        removed = client.post("/api/auth/account/delete", json={"password": third_password})
-        check(removed.status_code == 204, f"удаление аккаунта: {removed.status_code} {removed.text}")
+        with session_factory()() as db:
+            deletion_id = db.execute(select(User.id).where(User.email == email)).scalar_one()
+        prior_store = footage.STORE_DIR
+        footage.STORE_DIR = tempfile.mkdtemp(prefix="peakclip-delete-footage-")
+        own_footage = os.path.join(footage.STORE_DIR, "users", str(deletion_id))
+        os.makedirs(own_footage)
+        with open(os.path.join(own_footage, "own.mp4"), "wb") as handle:
+            handle.write(b"own footage")
+        try:
+            removed = client.post("/api/auth/account/delete", json={"password": third_password})
+            check(removed.status_code == 204, f"удаление аккаунта: {removed.status_code} {removed.text}")
+            check(not os.path.exists(own_footage),
+                  "удаление аккаунта обязано удалить и собственный footage")
+        finally:
+            shutil.rmtree(footage.STORE_DIR, ignore_errors=True)
+            footage.STORE_DIR = prior_store
         check(client.get("/api/auth/me").status_code == 401,
               "после удаления сессия обязана кончиться")
 

@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import uuid
 from types import SimpleNamespace
 from unittest import mock
 
@@ -267,6 +268,21 @@ check("для вставки свои таймауты: минутный обо�
       "handle /api/footage/*" in caddy and "read_timeout 10m" in caddy, True)
 check("схема запроса позволяет загрузить ролик, а лимит приложения ниже потолка Caddy",
       settings.footage_upload_mb < 1000, True)
+
+print("удаление собственного footage вместе с аккаунтом")
+owner = str(uuid.uuid4())
+other = str(uuid.uuid4())
+own_dir = os.path.join(footage.STORE_DIR, "users", owner)
+other_dir = os.path.join(footage.STORE_DIR, "users", other)
+os.makedirs(own_dir)
+os.makedirs(other_dir)
+with open(os.path.join(own_dir, "clip.mp4"), "wb") as handle:
+    handle.write(b"user footage")
+footage.remove_owner(owner)
+check("папка удалённого аккаунта очищена", os.path.exists(own_dir), False)
+check("папка другого пользователя сохранена", os.path.isdir(other_dir), True)
+refused("путь вместо UUID не удаляет соседние файлы",
+        lambda: footage.remove_owner("../../local"), 400)
 
 if failures:
     print(f"\n{len(failures)} проверок не прошли: {', '.join(failures)}")

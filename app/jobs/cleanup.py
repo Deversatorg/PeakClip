@@ -103,4 +103,8 @@ def remove_user_files(user_id):
         db.commit()
     for job_id in job_ids:
         _remove_folder(job_id)
+    # Свой footage лежит в общем cache, а не в бакете клипов. Без этой строки
+    # удалённый аккаунт оставлял рабочие копии чужого видео на диске сервера.
+    import footage
+    footage.remove_owner(key)
     return removed

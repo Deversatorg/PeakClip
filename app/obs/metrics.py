@@ -163,6 +163,17 @@ def _jobs(out):
         out.gauge("peakclip_queue_wait_seconds", round(float((row and row[0]) or 0), 1),
                   "Сколько ждёт самый старый прогон в очереди")
 
+        # Если quota.settle не записал итог после завершения job, резерв
+        # продолжает отнимать минуты у пользователя. Пять минут даём на
+        # завершение транзакций, затем это уже задача для оператора.
+        row = db.execute(sql(
+            "SELECT count(*) FROM usage_events u JOIN jobs j ON j.id = u.job_id "
+            "WHERE u.kind = 'reserved' AND j.status IN ('done','error','cancelled') "
+            "AND j.finished_at < now() - interval '5 minutes'"
+        )).first()
+        out.gauge("peakclip_quota_unsettled", (row and row[0]) or 0,
+                  "Завершённые задания с неосвобождённым резервом минут")
+
 
 # --- очередь и воркеры --------------------------------------------------------
 
