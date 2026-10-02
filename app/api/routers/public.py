@@ -338,19 +338,21 @@ def health(user=Depends(optional_user)):
     return answer
 
 
-@router.get("/api/youtube/info", dependencies=[Depends(current_user)])
-def youtube_info(url: str):
+@router.get("/api/youtube/info")
+def youtube_info(url: str, request: Request, user=Depends(current_user)):
     """Duration + Most-Replayed heatmap for a YouTube video, fetched (and
     cached, see fetch_youtube_metadata) ahead of a run so the 'Sequential'
     mode timeline can be drawn before the user commits to a job."""
+    spend(request, user, "source-info:minute", 5, window_seconds=60)
+    spend(request, user, "source-info", 30)
     try:
         url = sources.normalize(url, "youtube")
     except sources.SourceError as exc:
         raise HTTPException(400, str(exc)) from None
     try:
         data = fetch_youtube_metadata(url)
-    except Exception as e:
-        raise HTTPException(502, f"Не удалось получить данные видео: {e}")
+    except Exception as exc:
+        raise HTTPException(502, "Не удалось получить данные видео. Проверьте ссылку или повторите позже") from exc
     return {
         "id": data.get("id"),
         "title": data.get("title"),
@@ -359,8 +361,8 @@ def youtube_info(url: str):
     }
 
 
-@router.get("/api/twitch/info", dependencies=[Depends(current_user)])
-def twitch_info(url: str):
+@router.get("/api/twitch/info")
+def twitch_info(url: str, request: Request, user=Depends(current_user)):
     """Название и длительность Twitch-записи — до запуска.
 
     Нужен форме, чтобы сказать «этот стрим — 4 часа, у вас осталось 2 часа 10
@@ -369,6 +371,8 @@ def twitch_info(url: str):
     неё весь POST /api/jobs нельзя. Ответ кешируется на диске — прогон потом
     возьмёт его же, второго похода на площадку не будет.
     """
+    spend(request, user, "source-info:minute", 5, window_seconds=60)
+    spend(request, user, "source-info", 30)
     try:
         url = sources.normalize(url, "twitch")
     except sources.SourceError as exc:
@@ -376,8 +380,8 @@ def twitch_info(url: str):
     from utils import get_vod_info
     try:
         title, duration = get_vod_info(url)
-    except Exception as e:
-        raise HTTPException(502, f"Не удалось получить данные записи: {e}")
+    except Exception as exc:
+        raise HTTPException(502, "Не удалось получить данные записи. Проверьте ссылку или повторите позже") from exc
     if not duration:
         raise HTTPException(502, "Площадка не отдала длительность записи")
     return {"title": title, "duration": duration}

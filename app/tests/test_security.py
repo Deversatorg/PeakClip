@@ -247,6 +247,31 @@ if os.environ.get("PEAKCLIP_DATABASE_URL"):
     check(not legacy.rate_clip_version.called,
           "оценка общей версии была записана из сервисного маршрута")
 
+    # Предварительная проверка VOD запускает yt-dlp из API. Ошибка внешней
+    # команды не должна возвращать путь к cookies, а число вызовов ограничено.
+    marker = "secret-cookie-path"
+    youtube = "/api/youtube/info?url=https://youtu.be/dQw4w9WgXcQ"
+    twitch = "/api/twitch/info?url=https://www.twitch.tv/videos/123"
+    with patch("api.routers.public.fetch_youtube_metadata", side_effect=RuntimeError(marker)):
+        response = client.get(youtube)
+        check(response.status_code == 502 and marker not in response.text,
+              f"ошибка YouTube раскрыла детали команды: {response.status_code} {response.text}")
+    with patch("utils.get_vod_info", side_effect=RuntimeError(marker)):
+        response = client.get(twitch)
+        check(response.status_code == 502 and marker not in response.text,
+              f"ошибка Twitch раскрыла детали команды: {response.status_code} {response.text}")
+    with patch("api.routers.public.fetch_youtube_metadata",
+               return_value={"id": "x", "duration": 100, "title": "test"}) as yt_fetch, \
+         patch("utils.get_vod_info", return_value=("test", 100)) as tw_fetch, \
+         TestClient(webapp.app) as peer:
+        peer.cookies.set(sessions.COOKIE_NAME, invited_token)
+        statuses = [peer.get(youtube).status_code for _ in range(3)]
+        statuses += [peer.get(twitch).status_code for _ in range(3)]
+        check(statuses == [200, 200, 200, 200, 200, 429],
+              f"предварительные проверки VOD не ограничены общим счётчиком: {statuses}")
+        check(yt_fetch.call_count + tw_fetch.call_count == 5,
+              "после исчерпания лимита вызван внешний источник")
+
     with session_factory()() as db:
         for user_id in (admin_id, invited_id):
             db.execute(sql("DELETE FROM sessions WHERE user_id = :id"), {"id": user_id})

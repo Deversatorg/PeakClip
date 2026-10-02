@@ -62,7 +62,8 @@ def fetch_youtube_metadata(url, use_cache=True):
             pass
 
     cmd = yt_dlp_cmd("--no-playlist", "--dump-single-json", url)
-    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True)
+    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                            errors="replace", check=True, timeout=120)
     full_data = json.loads(result.stdout)
 
     # Keep only essential fields to prevent megabyte-sized cache files
