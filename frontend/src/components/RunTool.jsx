@@ -187,6 +187,8 @@ export default function RunTool() {
                     <span className="seqtl__cursortime" id="seqCursorTime" aria-hidden="true">00:00:00</span>
                   </div>
                   <p className="seqtl__hint" id="seqHint" data-i18n="hint_seq_timeline_empty">Вставь ссылку на YouTube-видео выше — появится шкала для выбора точки старта.</p>
+                  <button className="seqtl__retry" id="seqRetry" type="button" hidden
+                          data-i18n="btn_seq_retry">Повторить проверку</button>
 
                   {/* На длинном видео (часы) N клипов по несколько десятков
                        секунд — доли процента шкалы, физически неразличимы на

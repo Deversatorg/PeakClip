@@ -2905,6 +2905,13 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
   line-height:1.4;
 }
 .seqtl__hint.is-error{color:var(--flare)}
+.seqtl__retry{
+  margin-top:6px; padding:5px 9px; border:1px solid var(--acid);
+  color:var(--acid); background:transparent; font:600 .7rem var(--font-mono);
+  cursor:pointer;
+}
+.seqtl__retry:disabled{opacity:.45; cursor:not-allowed}
+.seqtl__retry[hidden]{display:none}
 .seqtl__detail{margin-top:10px}
 .seqtl__detail-label{
   font-family:var(--font-mono); font-size:.64rem; color:var(--text-dim);

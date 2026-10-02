@@ -13,6 +13,8 @@
 """
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from threading import Event, Lock
 from unittest.mock import MagicMock, patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -170,6 +172,8 @@ for attempt in range(7):
         break
 check(too_many is not None and too_many.status_code == 429,
       f"лимит не сработал после шести попыток при потолке в пять: {too_many}")
+check(too_many is not None and too_many.headers.get("Retry-After") == "60",
+      "лимитер не сообщил браузеру, сколько ждать до повтора")
 
 
 # --- что сервис рассказывает постороннему (8.4) ------------------------------
@@ -181,7 +185,7 @@ if os.environ.get("PEAKCLIP_DATABASE_URL"):
     from sqlalchemy import text as sql
 
     import app as webapp
-    from auth import passwords, sessions
+    from auth import passwords, ratelimit, sessions
     from db import session_factory
     from models import User
 
@@ -271,6 +275,50 @@ if os.environ.get("PEAKCLIP_DATABASE_URL"):
               f"предварительные проверки VOD не ограничены общим счётчиком: {statuses}")
         check(yt_fetch.call_count + tw_fetch.call_count == 5,
               "после исчерпания лимита вызван внешний источник")
+
+    # Лимит частоты не ограничивает число одновременных yt-dlp. Две проверки
+    # держим внутри источника; следующая должна сразу освободить API-поток.
+    from api.routers import public
+    ratelimit.reset(f"source-info:minute:{admin_id}")
+    ratelimit.reset(f"source-info:{admin_id}")
+    release = Event()
+    entered = Event()
+    lock = Lock()
+    calls = [0]
+
+    def slow_metadata(_url):
+        with lock:
+            calls[0] += 1
+            if calls[0] == 2:
+                entered.set()
+        release.wait(5)
+        return {"id": "x", "duration": 100, "title": "test"}
+
+    with patch("api.source_preview.settings.redis_url", ""), \
+         patch("api.routers.public.fetch_youtube_metadata", side_effect=slow_metadata):
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            first = [pool.submit(public.youtube_info,
+                                 "https://youtu.be/dQw4w9WgXcQ", _FakeRequest(), admin)
+                     for _ in range(2)]
+            started = entered.wait(4)
+            third = pool.submit(public.youtube_info,
+                                "https://youtu.be/dQw4w9WgXcQ", _FakeRequest(), admin)
+            try:
+                third.result(timeout=1)
+                busy_status = 200
+            except HTTPException as exc:
+                busy_status = exc.status_code
+            except FutureTimeout:
+                busy_status = None
+            finally:
+                release.set()
+            for pending in first:
+                pending.result(timeout=5)
+            if busy_status != 503:
+                third.result(timeout=5)
+    check(started and busy_status == 503 and calls[0] == 2,
+          f"предварительные запросы выполнялись параллельно без потолка: "
+          f"started={started}, status={busy_status}, calls={calls[0]}")
 
     with session_factory()() as db:
         for user_id in (admin_id, invited_id):

@@ -101,7 +101,8 @@ def spend(request: Request, user: User | None, action: str, limit: int,
     who = str(user.id) if user is not None else (request.client.host
                                                  if request.client else "local")
     if not ratelimit.hit(f"{action}:{who}", limit, window_seconds):
-        raise HTTPException(429, "Слишком часто. Подождите немного и повторите.")
+        raise HTTPException(429, "Слишком часто. Подождите немного и повторите.",
+                            headers={"Retry-After": str(window_seconds)})
 
 
 def require_admin(user: User | None = Depends(current_user)) -> User | None:

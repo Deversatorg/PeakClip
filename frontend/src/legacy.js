@@ -1048,15 +1048,21 @@ function renderSeqTimeline() {
   const track = $('seqTrack');
   const marker = $('seqMarker');
   const hint = $('seqHint');
+  const retry = $('seqRetry');
   const tr = seqTr();
 
   const hasVideo = !!seqVideo.duration;
   track.classList.toggle('is-empty', !hasVideo);
   hint.classList.remove('is-error');
   $('seqPlayerWrap').hidden = !hasVideo;
+  retry.hidden = !seqVideo._error;
+  retry.disabled = !!(seqVideo._retryAt && Date.now() < seqVideo._retryAt);
 
   if (!hasVideo) {
-    hint.textContent = seqVideo._error ? tr['hint_seq_timeline_error']
+    hint.textContent = seqVideo._error
+      ? tr[seqVideo._errorKind === 'busy' ? 'hint_seq_timeline_busy'
+        : seqVideo._errorKind === 'limited' ? 'hint_seq_timeline_limited'
+          : 'hint_seq_timeline_error']
       : (seqVideo._loading ? tr['hint_seq_timeline_loading'] : tr['hint_seq_timeline_empty']);
     hint.classList.toggle('is-error', !!seqVideo._error);
     $('seqSegs').innerHTML = '';
@@ -1316,7 +1322,16 @@ async function fetchYoutubeInfo(url) {
     const data = await res.json();
     if (token !== seqFetchToken) return; // a newer request superseded this one
     if (!res.ok || !data.duration) {
-      seqVideo = { url, id: null, duration: null, heatmap: null, _loading: false, _error: true };
+      const retrySeconds = Number(res.headers.get('Retry-After'));
+      const fallback = res.status === 429 ? 60 : (res.status === 503 ? 10 : 0);
+      const delay = Number.isFinite(retrySeconds) && retrySeconds > 0
+        ? Math.min(retrySeconds, 3600) : fallback;
+      seqVideo = { url, id: null, duration: null, heatmap: null, _loading: false, _error: true,
+                   _errorKind: res.status === 429 ? 'limited' : (res.status === 503 ? 'busy' : 'error'),
+                   _retryAt: delay ? Date.now() + delay * 1000 : 0 };
+      if (delay) setTimeout(() => {
+        if (seqVideo.url === url && seqVideo._error && token === seqFetchToken) renderSeqTimeline();
+      }, delay * 1000 + 50);
     } else {
       seqVideo = { url, id: data.id, duration: data.duration, heatmap: data.heatmap || null,
                    _loading: false, _error: false };
@@ -1340,6 +1355,15 @@ function maybeFetchYoutubeInfo() {
 
 if (ON_FORM) $('url').addEventListener('input', maybeFetchYoutubeInfo);
 if (ON_FORM) $('url').addEventListener('change', maybeFetchYoutubeInfo);
+if (ON_FORM) $('seqRetry').addEventListener('click', () => {
+  if ($('seqRetry').disabled) return;
+  const url = $('url').value.trim();
+  if (looksLikeYoutubeUrl(url)) fetchYoutubeInfo(url);
+});
+if (ON_FORM) window.addEventListener('focus', () => {
+  // Background tabs can delay timers; refresh the button when the user returns.
+  if (seqVideo._error) renderSeqTimeline();
+});
 
 /* Ссылка появилась в поле — вставкой, подсказкой браузера или вводом с
    пустого — рамка вспыхивает, по полю проходит полоса света. Это

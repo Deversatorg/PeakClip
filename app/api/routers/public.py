@@ -30,6 +30,7 @@ from api.schemas import (
     RerenderTitleBatchRequest, RerenderTitleRequest, RestoreTitleRequest, VersionRatingRequest,
 )
 from api.state import store as store_db
+from api.source_preview import slot as source_preview_slot
 from config import OUTPUT_DIR, missing_tools
 from ml_inference import LocalCandidateRanker
 from reranker import OllamaClient
@@ -349,10 +350,11 @@ def youtube_info(url: str, request: Request, user=Depends(current_user)):
         url = sources.normalize(url, "youtube")
     except sources.SourceError as exc:
         raise HTTPException(400, str(exc)) from None
-    try:
-        data = fetch_youtube_metadata(url)
-    except Exception as exc:
-        raise HTTPException(502, "Не удалось получить данные видео. Проверьте ссылку или повторите позже") from exc
+    with source_preview_slot():
+        try:
+            data = fetch_youtube_metadata(url)
+        except Exception as exc:
+            raise HTTPException(502, "Не удалось получить данные видео. Проверьте ссылку или повторите позже") from exc
     return {
         "id": data.get("id"),
         "title": data.get("title"),
@@ -378,10 +380,11 @@ def twitch_info(url: str, request: Request, user=Depends(current_user)):
     except sources.SourceError as exc:
         raise HTTPException(400, str(exc)) from None
     from utils import get_vod_info
-    try:
-        title, duration = get_vod_info(url)
-    except Exception as exc:
-        raise HTTPException(502, "Не удалось получить данные записи. Проверьте ссылку или повторите позже") from exc
+    with source_preview_slot():
+        try:
+            title, duration = get_vod_info(url)
+        except Exception as exc:
+            raise HTTPException(502, "Не удалось получить данные записи. Проверьте ссылку или повторите позже") from exc
     if not duration:
         raise HTTPException(502, "Площадка не отдала длительность записи")
     return {"title": title, "duration": duration}
