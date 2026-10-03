@@ -91,7 +91,12 @@ def run():
         verify = sent[-1][1].split(mail.VERIFY_PATH, 1)[1].split()[0]
         return verify
 
-    with TestClient(webapp.app) as first, TestClient(webapp.app) as second:
+    # The full suite shares Redis across test processes. Use a distinct client IP
+    # for this scenario so earlier signup tests do not consume its 10/min limit.
+    def pilot_client():
+        return TestClient(webapp.app, client=("198.51.100.73", 50000))
+
+    with pilot_client() as first, pilot_client() as second:
         missing = first.post("/api/auth/signup", json={
             "email": "first@example.com", "password": "good pilot password",
             "terms": True,
@@ -160,7 +165,7 @@ def run():
         assert waiting.status_code == 202, waiting.text
         with ExitStack() as stack:
             for number in range(3, 7):
-                client = stack.enter_context(TestClient(webapp.app))
+                client = stack.enter_context(pilot_client())
                 email = f"pilot{number}@example.com"
                 verify = signup(client, email, invitation(email))
                 assert client.post("/api/auth/email/verify", json={
