@@ -201,7 +201,7 @@ export default function ProfilePage() {
         aria-labelledby={`prof-tab-${active}`}
         tabIndex={-1}
       >
-        {active === 'history' ? <ClipHistoryTab runs={runs} t={t} onEdited={loadRuns} /> : null}
+        {active === 'history' ? <ClipHistoryTab runs={runs} t={t} lang={lang} onEdited={loadRuns} /> : null}
         {active === 'presets' ? <PresetsTab presets={presets} t={t} /> : null}
         {active === 'settings' ? (
           <SettingsTab account={account} storage={storage} onSignOut={signOut} t={t}

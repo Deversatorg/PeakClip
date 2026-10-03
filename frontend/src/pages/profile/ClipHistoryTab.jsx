@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  dayLabel, duration, groupByDay, hms, methodLabel, statusLabel, timeLabel, verticalLabel,
+  dayLabel, duration, groupByDay, hms, methodLabel, runCountLabel, statusLabel, timeLabel,
+  verticalLabel,
 } from './format';
 import { forceDownload } from '../../download';
 import ClipStage from '../../components/ClipStage';
 import { initLegacy } from '../../legacy';
+import PilotFeedback from './PilotFeedback';
 
 /* История клипов.
 
@@ -20,7 +22,7 @@ import { initLegacy } from '../../legacy';
 
 const ALL = 'all';
 
-export default function ClipHistoryTab({ runs, t, onEdited }) {
+export default function ClipHistoryTab({ runs, t, lang, onEdited }) {
   const [platform, setPlatform] = useState(ALL);
   const [method, setMethod] = useState(ALL);
 
@@ -127,7 +129,7 @@ export default function ClipHistoryTab({ runs, t, onEdited }) {
             <h3 className="prof__dayhead">
               <span>{dayLabel(day.iso)}</span>
               <span className="prof__daymeta">
-                {day.runs.length} {t('prof_count_runs', 'прогонов')}
+                {runCountLabel(day.runs.length, t, lang)}
               </span>
             </h3>
 
@@ -256,6 +258,8 @@ export default function ClipHistoryTab({ runs, t, onEdited }) {
                     );
                   })}
                 </ul>
+                <PilotFeedback key={run.runId} runId={run.runId}
+                               initialFeedback={run.feedback} t={t} />
               </article>
             ))}
           </section>

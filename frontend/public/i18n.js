@@ -3157,6 +3157,62 @@ Object.assign(translations['fr'], {
   "err_edit_empty": "Ce traitement n'a plus de clips : la durée de conservation est sans doute écoulée.",
 });
 
+/* Отзыв о завершённом прогоне закрытого пилота. */
+Object.assign(translations['ru'], {
+  "prof_count_runs_one": "прогон",
+  "prof_count_runs_few": "прогона",
+  "prof_count_runs_many": "прогонов",
+  "prof_count_runs_other": "прогонов",
+  "pilot_feedback_open": "Оценить результат нарезки",
+  "pilot_feedback_edit": "Ваш отзыв · изменить",
+  "pilot_feedback_intro": "Оцените выбор момента, субтитры, кадрирование и время ожидания. Можно оставить только оценку или комментарий.",
+  "pilot_feedback_score": "Оценка результата",
+  "pilot_feedback_of_five": "из 5",
+  "pilot_feedback_note": "Комментарий",
+  "pilot_feedback_placeholder": "Например: момент выбран хорошо, но субтитры закрывают лицо",
+  "pilot_feedback_submit": "Отправить отзыв",
+  "pilot_feedback_saving": "Сохраняем…",
+  "pilot_feedback_saved": "Спасибо, отзыв сохранён. Его можно изменить.",
+  "pilot_feedback_failed": "Не удалось сохранить отзыв. Попробуйте ещё раз.",
+  "pilot_feedback_required": "Поставьте оценку или напишите комментарий.",
+});
+Object.assign(translations['en'], {
+  "prof_count_runs_one": "run",
+  "prof_count_runs_few": "runs",
+  "prof_count_runs_many": "runs",
+  "prof_count_runs_other": "runs",
+  "pilot_feedback_open": "Rate this run",
+  "pilot_feedback_edit": "Your feedback · edit",
+  "pilot_feedback_intro": "How were the moment, subtitles, framing and waiting time? You can leave just a rating or a comment.",
+  "pilot_feedback_score": "Result rating",
+  "pilot_feedback_of_five": "out of 5",
+  "pilot_feedback_note": "Comment",
+  "pilot_feedback_placeholder": "For example: a good moment, but the subtitles cover the face",
+  "pilot_feedback_submit": "Send feedback",
+  "pilot_feedback_saving": "Saving…",
+  "pilot_feedback_saved": "Thanks, your feedback was saved. You can edit it.",
+  "pilot_feedback_failed": "Could not save your feedback. Please try again.",
+  "pilot_feedback_required": "Choose a rating or write a comment.",
+});
+Object.assign(translations['pl'], {
+  "prof_count_runs_one": "przebieg",
+  "prof_count_runs_few": "przebiegi",
+  "prof_count_runs_many": "przebiegów",
+  "prof_count_runs_other": "przebiegu",
+  "pilot_feedback_open": "Oceń wynik",
+  "pilot_feedback_edit": "Twoja opinia · edytuj",
+  "pilot_feedback_intro": "Oceń wybrany moment, napisy, kadrowanie i czas oczekiwania. Możesz podać tylko ocenę lub komentarz.",
+  "pilot_feedback_score": "Ocena wyniku",
+  "pilot_feedback_of_five": "na 5",
+  "pilot_feedback_note": "Komentarz",
+  "pilot_feedback_placeholder": "Na przykład: dobry moment, ale napisy zasłaniają twarz",
+  "pilot_feedback_submit": "Wyślij opinię",
+  "pilot_feedback_saving": "Zapisywanie…",
+  "pilot_feedback_saved": "Dziękujemy, opinia została zapisana. Możesz ją edytować.",
+  "pilot_feedback_failed": "Nie udało się zapisać opinii. Spróbuj ponownie.",
+  "pilot_feedback_required": "Wybierz ocenę lub napisz komentarz.",
+});
+
 /* Вкладка «Музыка» в окне клипа: подсказка трендового трека из чарта Deezer.
    Трек добавляют в приложении площадки — так видео не заглушат. */
 Object.assign(translations['ru'], {

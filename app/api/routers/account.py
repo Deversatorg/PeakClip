@@ -4,13 +4,36 @@
 без базы нет ни истории, ни владельцев, ни хранилища с подписанными ссылками.
 Роутер подключается вместе с аккаунтами (см. app.py).
 """
+import uuid
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from api.deps import current_user
+from api.deps import current_user, db_session, spend, verified_user
 from jobs import history, links, service
 
 router = APIRouter(prefix="/api", dependencies=[Depends(current_user)])
+
+
+class PilotFeedbackRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    rating: int | None = Field(default=None, ge=1, le=5, strict=True)
+    note: str = Field(default="")
+
+    @field_validator("note")
+    @classmethod
+    def trim_note(cls, value):
+        value = value.strip()
+        if len(value) > 2000:
+            raise ValueError("note must be at most 2000 characters")
+        return value
+
+    @model_validator(mode="after")
+    def require_content(self):
+        if self.rating is None and not self.note:
+            raise ValueError("rating or note is required")
+        return self
 
 
 @router.get("/runs")
@@ -25,6 +48,42 @@ def get_run(run_id: str, user=Depends(current_user)):
     if run is None:
         raise HTTPException(404, "Прогон не найден")
     return run
+
+
+@router.put("/runs/{run_id}/pilot-feedback")
+def put_pilot_feedback(run_id: str, payload: PilotFeedbackRequest,
+                       request: Request, user=Depends(verified_user),
+                       db=Depends(db_session)):
+    """Create or edit the signed-in user's feedback for one finished run."""
+    from sqlalchemy import select
+    from models import Job, PilotFeedback
+
+    spend(request, user, "pilot-feedback", 20)
+    try:
+        key = uuid.UUID(run_id)
+    except ValueError:
+        raise HTTPException(404, "Прогон не найден") from None
+    job = db.execute(select(Job).where(
+        Job.id == key, Job.user_id == user.id,
+        Job.status.in_(("done", "error", "cancelled")),
+    ).with_for_update()).scalar_one_or_none()
+    if job is None:
+        raise HTTPException(404, "Прогон не найден")
+    row = db.execute(select(PilotFeedback).where(
+        PilotFeedback.job_id == job.id,
+        PilotFeedback.user_id == user.id,
+    ).with_for_update()).scalar_one_or_none()
+    if row is None:
+        row = PilotFeedback(job_id=job.id, user_id=user.id,
+                            rating=payload.rating, note=payload.note)
+        db.add(row)
+    else:
+        row.rating = payload.rating
+        row.note = payload.note
+    db.commit()
+    db.refresh(row)
+    return {"feedback": {"rating": row.rating, "note": row.note,
+                          "updatedAt": row.updated_at.isoformat()}}
 
 
 @router.get("/account/active-job")
@@ -92,12 +151,16 @@ def export_account(user=Depends(current_user)):
     from sqlalchemy import select
 
     from db import session_factory
-    from models import AuditLog, Clip, Invitation, Job, Preset, Session, UsageEvent
+    from models import (AuditLog, Clip, Invitation, Job, PilotFeedback, Preset,
+                        Session, UsageEvent)
 
     with session_factory()() as db:
         jobs = db.execute(
             select(Job).where(Job.user_id == user.id).order_by(Job.queued_at.desc())
         ).scalars().all()
+        feedback_by_job = {row.job_id: row for row in db.execute(
+            select(PilotFeedback).where(PilotFeedback.user_id == user.id)
+        ).scalars().all()}
         clips = db.execute(
             select(Clip).where(Clip.user_id == user.id)
         ).scalars().all()
@@ -144,6 +207,7 @@ def export_account(user=Depends(current_user)):
                 # Ни стека падения, ни внутренних сведений о прогоне: это наша
                 # кухня, а не данные человека (8.4).
                 "error": job.error,
+                "feedback": _export_feedback(feedback_by_job.get(job.id)),
                 "clips": by_job.get(str(job.id), []),
             } for job in jobs],
             "usage": [{
@@ -183,6 +247,13 @@ def export_account(user=Depends(current_user)):
                 "revoked_at": _stamp(invite.revoked_at),
             } for invite in invitations],
         }
+
+
+def _export_feedback(row):
+    if row is None:
+        return None
+    return {"rating": row.rating, "note": row.note,
+            "updated_at": _stamp(row.updated_at)}
 
 
 def _stamp(value):

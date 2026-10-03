@@ -26,6 +26,7 @@ from config import OUTPUT_DIR
 # RQ may finish an already queued re-render after account deletion. Keep only
 # scrubbed job IDs long enough for the hourly sweep to find late local files.
 DELETED_JOB_GRACE = timedelta(days=8)
+PILOT_FEEDBACK_RETENTION = timedelta(days=90)
 
 
 def _session():
@@ -46,10 +47,11 @@ def _remove_folder(job_id):
 def cleanup_expired():
     """Убрать прогоны, у которых истёк срок. Возвращает сводку."""
     from auth.sessions import now
-    from models import Clip, Job
+    from models import Clip, Job, PilotFeedback
 
     removed_objects = 0
     removed_folders = 0
+    removed_feedback = 0
     with _session() as db:
         expired_jobs = db.execute(
             select(Clip.job_id, Job.user_id)
@@ -88,11 +90,18 @@ def cleanup_expired():
                 job.result = payload
             db.commit()
 
+    with _session() as db:
+        removed_feedback = db.execute(delete(PilotFeedback).where(
+            PilotFeedback.updated_at < now() - PILOT_FEEDBACK_RETENTION
+        )).rowcount or 0
+        db.commit()
+
     deleted_accounts = cleanup_deleted_accounts()
     import footage
     footage_files = footage.cleanup_expired()
     return {"jobs": len(expired_jobs), "objects": removed_objects,
             "folders": removed_folders, "deleted_accounts": deleted_accounts,
+            "pilot_feedback": removed_feedback,
             "footage": footage_files}
 
 
@@ -116,7 +125,8 @@ def cleanup_deleted_accounts():
 def remove_user_files(user_id):
     """Убрать данные аккаунта; повторить сбои и поздние файлы через sweeper."""
     from auth.sessions import now
-    from models import Clip, EmailToken, Job, Preset, Session, UsageEvent, User
+    from models import (Clip, EmailToken, Job, PilotFeedback, Preset, Session,
+                        UsageEvent, User)
     from jobs import bus
     import footage
 
@@ -151,6 +161,7 @@ def remove_user_files(user_id):
     with _session() as db:
         db.execute(delete(Clip).where(Clip.user_id == key))
         db.execute(delete(UsageEvent).where(UsageEvent.user_id == key))
+        db.execute(delete(PilotFeedback).where(PilotFeedback.user_id == key))
         db.execute(delete(Preset).where(Preset.user_id == key))
         db.execute(delete(EmailToken).where(EmailToken.user_id == key))
         db.execute(delete(Session).where(Session.user_id == key))

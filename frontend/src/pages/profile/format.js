@@ -51,6 +51,11 @@ export function timeLabel(iso) {
   return date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
 }
 
+export function runCountLabel(count, t, lang = 'ru') {
+  const form = new Intl.PluralRules(lang).select(count);
+  return `${count} ${t(`prof_count_runs_${form}`, 'прогонов')}`;
+}
+
 /* Названия методов отбора — те же слова, что в форме запуска: человек не должен
    догадываться, что «local_ml» в истории и «Чат + ML» в форме одно и то же. */
 export const METHOD_LABEL = {

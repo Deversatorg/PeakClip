@@ -11,6 +11,7 @@ from models.clip import Clip
 from models.invitation import Invitation
 from models.job import Job
 from models.plan import Plan
+from models.pilot_feedback import PilotFeedback
 from models.preset import Preset
 from models.session import EmailToken, Session
 from models.usage import UsageEvent
@@ -18,5 +19,5 @@ from models.user import OAuthAccount, User
 
 __all__ = [
     "AuditLog", "Clip", "EmailToken", "Invitation", "Job", "OAuthAccount", "Plan", "Preset",
-    "Session", "UsageEvent", "User",
+    "PilotFeedback", "Session", "UsageEvent", "User",
 ]

@@ -98,7 +98,7 @@ def _run(job, clips):
 
 def runs_for(user, limit=50, job_id=None):
     """Законченные прогоны человека, свежие сверху, со свежими ссылками."""
-    from models import Clip, Job
+    from models import Clip, Job, PilotFeedback
 
     query = select(Job).where(Job.user_id == user.id, Job.status.in_(FINISHED))
     expiry_query = select(Clip.job_id, func.min(Clip.expires_at)).where(Clip.user_id == user.id)
@@ -108,17 +108,31 @@ def runs_for(user, limit=50, job_id=None):
     with _session() as db:
         jobs = db.execute(query.order_by(Job.queued_at.desc()).limit(limit)).scalars().all()
         expiry = dict(db.execute(expiry_query.group_by(Clip.job_id)).all())
+        feedback = {row.job_id: row for row in db.execute(
+            select(PilotFeedback).where(
+                PilotFeedback.user_id == user.id,
+                PilotFeedback.job_id.in_([job.id for job in jobs]))
+        ).scalars().all()} if jobs else {}
         # Строки отвязываются от сессии: ссылки подписываются уже после неё.
-        snapshot = [(job, list((job.result or {}).get("clips", []))) for job in jobs]
+        snapshot = [(job, list((job.result or {}).get("clips", [])), feedback.get(job.id))
+                    for job in jobs]
 
     runs = []
-    for job, clips in snapshot:
+    for job, clips, submitted_feedback in snapshot:
         signed, _plot = links.sign(clips, None, user.id)
         run = _run(job, signed)
         moment = expiry.get(job.id)
         run["expiresAt"] = moment.isoformat() if moment else None
+        run["feedback"] = _feedback(submitted_feedback)
         runs.append(run)
     return runs
+
+
+def _feedback(row):
+    if row is None:
+        return None
+    return {"rating": row.rating, "note": row.note,
+            "updatedAt": row.updated_at.isoformat() if row.updated_at else None}
 
 
 def run_for(job_id, user):
