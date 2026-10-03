@@ -84,7 +84,8 @@ def run():
     import footage
     from config import OUTPUT_DIR
     from db import session_factory
-    from models import Clip, Invitation, Job, Preset, Session as SessionRow, UsageEvent, User
+    from models import (AuditLog, Clip, Invitation, Job, Preset,
+                        Session as SessionRow, UsageEvent, User)
     from jobs import cleanup, uploads
     import blobs
     from settings import settings
@@ -361,6 +362,18 @@ def run():
                           params={"url": "private-source"}))
             db.add(Invitation(email=email, token_hash=uuid.uuid4().hex * 2,
                               expires_at=sessions.now()))
+            db.add(AuditLog(user_id=deletion_id, action="account.link.google",
+                            meta={"email": email, "provider": "google"},
+                            ip="203.0.113.10"))
+            unrelated_email = "unrelated@example.com"
+            unrelated_user = User(email=unrelated_email, password_hash=None,
+                                  display_name="Unrelated")
+            db.add(unrelated_user)
+            db.flush()
+            unrelated_user_id = unrelated_user.id
+            db.add(AuditLog(user_id=unrelated_user_id, action="account.link.google",
+                            meta={"email": unrelated_email, "provider": "google"},
+                            ip="203.0.113.11"))
             db.commit()
         exported = client.get("/api/account/export")
         check(exported.status_code == 200, "владелец должен выгрузить данные до удаления")
@@ -409,6 +422,23 @@ def run():
                       "сохранённые настройки удалённого аккаунта должны быть удалены")
                 check(not db.execute(select(Invitation).where(Invitation.email == email)).first(),
                       "инвайт не должен хранить адрес удалённого аккаунта")
+                deleted_audit = db.execute(select(AuditLog).where(
+                    AuditLog.user_id == deletion_id)).scalars().all()
+                check(deleted_audit and all(
+                    row.meta.get("email") != email and row.ip is None
+                    for row in deleted_audit),
+                    "email и IP удалённого аккаунта не должны оставаться в журнале")
+                linked_audit = next((row for row in deleted_audit
+                                     if row.action == "account.link.google"), None)
+                check(linked_audit is not None
+                      and linked_audit.meta == {"provider": "google"},
+                      "удаление должно сохранить несекретные подробности старого события")
+                unrelated_audit = db.execute(select(AuditLog).where(
+                    AuditLog.user_id == unrelated_user_id)).scalars().all()
+                check(len(unrelated_audit) == 1
+                      and unrelated_audit[0].meta.get("email") == unrelated_email
+                      and str(unrelated_audit[0].ip) == "203.0.113.11",
+                      "удаление не должно менять журнал другого аккаунта")
             blobs.delete_prefix = lambda prefix: (deleted_prefixes.append(prefix), 1)[1]
             cleanup.cleanup_expired()
             with session_factory()() as db:

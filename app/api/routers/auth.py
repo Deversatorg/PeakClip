@@ -445,8 +445,8 @@ def delete_account(payload: DeleteAccountRequest, request: Request,
 
     Адрес почты освобождается заменой на надгробие. Иначе получился бы тупик:
     уникальность адреса не дала бы зарегистрироваться заново, а вход отвечал
-    бы «не подошло», потому что удалённых он не ищет. Настоящий адрес остаётся
-    в журнале действий — по нему видно, чей это был аккаунт.
+    бы «не подошло», потому что удалённых он не ищет. Журнал действий остаётся
+    привязан к user_id, но email и IP удаляются из его записей.
     """
     # Та же блокировка строки, что и при постановке новой задачи. Удаление
     # не должно соревноваться с запросом, который ещё ставит её в очередь.
@@ -465,8 +465,17 @@ def delete_account(payload: DeleteAccountRequest, request: Request,
     elif not passwords.verify_password(user.password_hash, payload.password):
         raise fail("credentials_invalid", 401)
 
+    # Keep the event history under the tombstone user ID, but remove direct
+    # identifiers from older rows and avoid writing them to the deletion event.
+    # Assignment is required for SQLAlchemy JSON columns to persist changes.
+    for entry in db.execute(
+            select(AuditLog).where(AuditLog.user_id == user.id)).scalars():
+        if isinstance(entry.meta, dict) and "email" in entry.meta:
+            entry.meta = {key: value for key, value in entry.meta.items()
+                          if key != "email"}
+        entry.ip = None
     db.add(AuditLog(user_id=user.id, action="account.delete",
-                    meta={"email": user.email}, ip=_client_ip(request)))
+                    meta={}, ip=None))
 
     # Приглашение хранит адрес отдельно от строки пользователя. После
     # надгробия его уже нельзя найти по email, поэтому убираем сейчас.
