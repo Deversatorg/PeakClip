@@ -40,7 +40,7 @@ except ImportError as exc:  # pragma: no cover — окружение без req
 
 failures = []
 # Таблиц после наката вместе с alembic_version.
-TABLES = 12
+TABLES = 13
 
 
 def check(condition, message):
@@ -88,7 +88,7 @@ try:
     check(up.returncode == 0, f"upgrade head упал:\n{up.stdout}\n{up.stderr}")
 
     after_upgrade = table_count(temp_url.render_as_string(hide_password=False))
-    # Одиннадцать таблиц схемы (включая инвайты и тарифы) плюс alembic_version.
+    # Двенадцать таблиц схемы (включая отзывы, инвайты и тарифы) плюс alembic_version.
     check(after_upgrade == TABLES,
           f"после наката таблиц {after_upgrade}, ожидалось {TABLES}")
 
@@ -124,8 +124,9 @@ try:
     with probe.begin() as connection:
         connection.execute(text("UPDATE plans SET monthly_minutes = 130 WHERE id = 'free'"))
     probe.dispose()
-    one_down = alembic(["downgrade", "-1"], temp_url.render_as_string(hide_password=False))
-    check(one_down.returncode == 0, f"откат пилотной миграции упал: {one_down.stderr}")
+    one_down = alembic(["downgrade", "e71f83a21b40"],
+                       temp_url.render_as_string(hide_password=False))
+    check(one_down.returncode == 0, f"откат пилотных миграций упал: {one_down.stderr}")
     one_up = alembic(["upgrade", "head"], temp_url.render_as_string(hide_password=False))
     check(one_up.returncode == 0, f"повтор пилотной миграции упал: {one_up.stderr}")
     probe = create_engine(temp_url)
