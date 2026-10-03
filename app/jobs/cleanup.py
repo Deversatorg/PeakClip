@@ -89,8 +89,11 @@ def cleanup_expired():
             db.commit()
 
     deleted_accounts = cleanup_deleted_accounts()
+    import footage
+    footage_files = footage.cleanup_expired()
     return {"jobs": len(expired_jobs), "objects": removed_objects,
-            "folders": removed_folders, "deleted_accounts": deleted_accounts}
+            "folders": removed_folders, "deleted_accounts": deleted_accounts,
+            "footage": footage_files}
 
 
 def cleanup_deleted_accounts():

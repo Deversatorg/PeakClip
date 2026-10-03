@@ -4145,8 +4145,10 @@ async function fillFootageGrid(card) {
   panel.querySelector('.clip__foot-add').hidden = cat !== 'own';
   panel.querySelector('.clip__foot-linkrow').hidden = !data.links;
   panel.querySelector('.clip__foot-filehint').textContent = t(tr, 'js_foot_file_hint',
-    'mp4, mov или webm до {n} МБ. Из длинного ролика берутся первые три минуты.')
-    .replace('{n}', panel.dataset.uploadMb);
+    'mp4, mov или webm до {n} МБ; до {m} своих роликов. Из длинного ролика берутся первые три минуты. Свои ролики удаляются через {d} суток.')
+    .replace('{n}', panel.dataset.uploadMb)
+    .replace('{m}', String(data.own_limit || 30))
+    .replace('{d}', String(data.own_retention_days || 10));
 
   const shown = items.filter(item => cat === 'all' || item.category === cat);
   const plus = cat === 'all' ? `<li class="clip__foot-tile"><button type="button"

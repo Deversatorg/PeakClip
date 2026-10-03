@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from types import SimpleNamespace
 from unittest import mock
@@ -283,6 +284,34 @@ check("папка удалённого аккаунта очищена", os.path
 check("папка другого пользователя сохранена", os.path.isdir(other_dir), True)
 refused("путь вместо UUID не удаляет соседние файлы",
         lambda: footage.remove_owner("../../local"), 400)
+
+print("уборка старых собственных роликов и прерванных загрузок")
+old = os.path.join(own_dir, "abcdef123456")
+fresh = os.path.join(other_dir, "abcdef123456")
+for folder, created in ((old, time.time() - 11 * 86400), (fresh, time.time())):
+    os.makedirs(folder)
+    with open(os.path.join(folder, "meta.json"), "w", encoding="utf-8") as handle:
+        json.dump({"title": "own", "created": created}, handle)
+    with open(os.path.join(folder, "work.mp4"), "wb") as handle:
+        handle.write(b"prepared")
+stale_upload = footage.new_upload_path()
+fresh_upload = footage.new_upload_path()
+for path in (stale_upload, fresh_upload):
+    with open(path, "wb") as handle:
+        handle.write(b"upload")
+os.utime(stale_upload, (time.time() - 2 * 86400,) * 2)
+stale_stage = os.path.join(own_dir, "abcdef123456.tmpabcdef")
+os.makedirs(stale_stage)
+os.utime(stale_stage, (time.time() - 2 * 86400,) * 2)
+unrelated = os.path.join(own_dir, "notes")
+os.makedirs(unrelated)
+os.utime(unrelated, (time.time() - 20 * 86400,) * 2)
+summary = footage.cleanup_expired()
+check("старый ролик и два временных остатка удалены",
+      (summary["own"], summary["temporary"], summary["errors"]), (1, 2, 0))
+check("свежий ролик другого владельца сохранён", os.path.isdir(fresh), True)
+check("свежая загрузка сохранена", os.path.isfile(fresh_upload), True)
+check("посторонняя папка не тронута", os.path.isdir(unrelated), True)
 
 if failures:
     print(f"\n{len(failures)} проверок не прошли: {', '.join(failures)}")

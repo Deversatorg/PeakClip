@@ -39,6 +39,8 @@ STORE_DIR = os.path.join(CACHE_DIR, "footage")
 
 MAX_SECONDS = 180          # длиннее трёх минут вставка не нужна: дальше она идёт по кругу
 OWN_LIMIT = 30             # своих роликов у одного владельца
+OWN_RETENTION_DAYS = 10    # после 7 суток клипов ещё запас для позднего render
+INCOMING_RETENTION_HOURS = 24
 # Полоса вставки при наибольшей доле: 60% кадра 1080x1920. Рабочая копия
 # уменьшается так, чтобы покрывать её, — и никогда не увеличивается.
 WORK_W, WORK_H = 1080, 1152
@@ -444,3 +446,98 @@ def remove_owner(owner):
         raise FootageError(400, "Неизвестный владелец")
     if os.path.isdir(target):
         shutil.rmtree(target)
+
+
+def cleanup_expired():
+    """Удалить старые собственные ролики и брошенные временные загрузки.
+
+    Пресеты и локальная библиотека не относятся к данным аккаунтов. Имена
+    проверяются до удаления; симлинки и посторонние файлы не обходятся.
+    """
+    cutoff_own = time.time() - OWN_RETENTION_DAYS * 86400
+    cutoff_incoming = time.time() - INCOMING_RETENTION_HOURS * 3600
+    counts = {"own": 0, "temporary": 0, "errors": 0}
+
+    def entries(path):
+        try:
+            with os.scandir(path) as scanned:
+                return list(scanned)
+        except FileNotFoundError:
+            return []
+        except OSError as exc:
+            counts["errors"] += 1
+            print(f"Уборка footage: {path} не прочитан ({exc})", flush=True)
+            return []
+
+    def older(entry, cutoff):
+        try:
+            return entry.stat(follow_symlinks=False).st_mtime < cutoff
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            counts["errors"] += 1
+            print(f"Уборка footage: {entry.path} не проверен ({exc})", flush=True)
+            return False
+
+    def entry_is(entry, directory):
+        try:
+            return (entry.is_dir if directory else entry.is_file)(follow_symlinks=False)
+        except OSError as exc:
+            counts["errors"] += 1
+            print(f"Уборка footage: {entry.path} не проверен ({exc})", flush=True)
+            return False
+
+    def remove(path, directory, key):
+        try:
+            if directory:
+                shutil.rmtree(path)
+            else:
+                os.remove(path)
+            counts[key] += 1
+        except FileNotFoundError:
+            pass  # другой процесс уже закончил или убрал временный файл
+        except OSError as exc:
+            counts["errors"] += 1
+            print(f"Уборка footage: {path} не удалён ({exc})", flush=True)
+
+    incoming = os.path.join(STORE_DIR, "incoming")
+    if os.path.isdir(incoming):
+        for entry in entries(incoming):
+            if (re.fullmatch(r"[a-f0-9]{32}\.(?:upload|mp4|mp4\.part)", entry.name)
+                    and entry_is(entry, False)
+                    and older(entry, cutoff_incoming)):
+                remove(entry.path, False, "temporary")
+
+    users = os.path.join(STORE_DIR, "users")
+    if not os.path.isdir(users):
+        return counts
+    for owner in entries(users):
+        try:
+            valid_owner = str(uuid.UUID(owner.name)) == owner.name
+        except ValueError:
+            valid_owner = False
+        if not valid_owner or not entry_is(owner, True):
+            continue
+        for entry in entries(owner.path):
+            if not entry_is(entry, True):
+                continue
+            if re.fullmatch(r"[a-f0-9]{12}\.tmp[a-f0-9]{6}", entry.name):
+                if older(entry, cutoff_incoming):
+                    remove(entry.path, True, "temporary")
+                continue
+            if not re.fullmatch(r"[a-f0-9]{12}", entry.name):
+                continue
+            meta = _read_meta(entry.path)
+            if meta is None:
+                # После убийства процесса могла остаться папка без готовой
+                # рабочей копии. За сутки новый ffmpeg не должен ещё работать.
+                if older(entry, cutoff_incoming):
+                    remove(entry.path, True, "temporary")
+                continue
+            try:
+                created = float(meta["created"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if 0 < created < cutoff_own:
+                remove(entry.path, True, "own")
+    return counts

@@ -747,7 +747,8 @@ def footage_catalog(user=Depends(current_user)):
         raise _footage_refusal(exc) from exc
     return {"items": footage.catalog(owner, settings.footage_presets),
             "presets": settings.footage_presets, "links": settings.footage_links,
-            "upload_mb": settings.footage_upload_mb, "own_limit": footage.OWN_LIMIT}
+            "upload_mb": settings.footage_upload_mb, "own_limit": footage.OWN_LIMIT,
+            "own_retention_days": footage.OWN_RETENTION_DAYS}
 
 
 @router.get("/api/footage/{item_id}/thumb")
