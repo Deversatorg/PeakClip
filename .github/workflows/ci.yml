@@ -59,11 +59,18 @@ jobs:
           docker run -d --name redis --network ci redis:7-alpine
           docker run -d --name minio --network ci \
             -e MINIO_ROOT_USER=peakclip -e MINIO_ROOT_PASSWORD=peakclip-dev-secret \
-            quay.io/minio/minio:latest server /data
+            cgr.dev/chainguard/minio:latest server /data
           for i in $(seq 1 30); do
             docker exec postgres pg_isready -U peakclip -d peakclip && break
             sleep 2
           done
+          docker exec postgres pg_isready -U peakclip -d peakclip
+          # Storage tests skip when MinIO is unreachable; make that a CI failure.
+          for i in $(seq 1 30); do
+            docker exec minio mc ready local && break
+            sleep 2
+          done
+          docker exec minio mc ready local
 
       # tests/, frontend/, monitoring/ и файлы окружения (Caddyfile, compose.prod,
       # scripts/, tools/, bench/) в образ не входят — подключаются из checkout,
