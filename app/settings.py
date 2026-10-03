@@ -269,14 +269,19 @@ class Settings(BaseSettings):
     def service_problems(self) -> list[str]:
         """Настройки, с которыми сервис с аккаунтами поднимать нельзя.
 
-        Проверяется только режим сервиса (задана база). Локальный инструмент
-        без базы живёт как жил: ни аккаунтов, ни писем, ни чужих браузеров.
+        Локальный инструмент без базы живёт как жил лишь на локальном адресе:
+        при публичном адресе отсутствие базы открыло бы API без авторизации.
 
         Это единственное место, где приложение отказывается стартовать.
-        Причина у обоих пунктов одна: молчаливое умолчание здесь означает не
-        неудобство, а открытую дверь, и узнать о ней постфактум неоткуда.
+        Причина одна: небезопасное умолчание здесь может открыть доступ к API.
         """
         if not self.database_url:
+            local_hosts = {"localhost", "127.0.0.1", "::1"}
+            base_host = urlsplit(self.base_url).hostname
+            site_host = (urlsplit("//" + self.site_address).hostname
+                         if self.site_address else None)
+            if base_host not in local_hosts or (self.site_address and site_host not in local_hosts):
+                return ["Публичный адрес требует PEAKCLIP_DATABASE_URL: без базы API открыт без входа."]
             return []
         problems = []
         if "*" in self.cors_origins:
@@ -331,6 +336,18 @@ class Settings(BaseSettings):
             problems.append("Публичный сервис требует HTTPS и Secure-куки.")
         if public_address and self.dev_unlimited:
             problems.append("PEAKCLIP_DEV_UNLIMITED нельзя включать в публичном сервисе.")
+        if public_address and not self.invites_required:
+            problems.append("Публичный пилот требует PEAKCLIP_INVITES_REQUIRED=true.")
+        if public_address and self.lab:
+            problems.append("PEAKCLIP_LAB нельзя включать в публичном пилоте.")
+        for name, enabled in (
+            ("PEAKCLIP_MUSIC_BURN", self.music_burn),
+            ("PEAKCLIP_MUSIC_FULL", self.music_full),
+            ("PEAKCLIP_FOOTAGE_PRESETS", self.footage_presets),
+            ("PEAKCLIP_FOOTAGE_LINKS", self.footage_links),
+        ):
+            if public_address and enabled:
+                problems.append(f"{name} нельзя включать в публичном пилоте.")
         return problems
 
     def service_warnings(self) -> list[str]:

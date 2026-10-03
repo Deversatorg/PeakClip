@@ -22,6 +22,10 @@ def service(**changes):
 
 
 with patch.dict(os.environ, {}, clear=True):
+    assert Settings(_env_file=None).service_problems() == []
+    assert any("PEAKCLIP_DATABASE_URL" in issue for issue in
+               Settings(_env_file=None, base_url="https://clips.example.com")
+               .service_problems())
     assert service().invites_required is True
     assert service().service_problems() == []
     assert any("MAIL_BACKEND=log" in issue for issue in
@@ -30,6 +34,21 @@ with patch.dict(os.environ, {}, clear=True):
                service(base_url="http://peakclip.example").service_problems())
     assert any("DEV_UNLIMITED" in issue for issue in
                service(dev_unlimited=True).service_problems())
+    for option, name in (
+        ("invites_required", "INVITES_REQUIRED"),
+        ("lab", "PEAKCLIP_LAB"),
+        ("music_burn", "PEAKCLIP_MUSIC_BURN"),
+        ("music_full", "PEAKCLIP_MUSIC_FULL"),
+        ("footage_presets", "PEAKCLIP_FOOTAGE_PRESETS"),
+        ("footage_links", "PEAKCLIP_FOOTAGE_LINKS"),
+    ):
+        unsafe_value = False if option == "invites_required" else True
+        assert any(name in issue for issue in
+                   service(**{option: unsafe_value}).service_problems())
+        assert not any(name in issue for issue in
+                       service(base_url="https://localhost",
+                               cors_origins=["https://localhost"],
+                               **{option: unsafe_value}).service_problems())
     assert not any("MAIL_BACKEND=log" in issue for issue in
                    service(base_url="https://localhost", mail_backend="log").service_problems())
     public_site = service(site_address="clips.example.com",
