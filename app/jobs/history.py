@@ -61,11 +61,19 @@ def _run(job, clips):
     if duration <= 0:
         duration = max([_seconds(clip.get("event_time")) + float(clip.get("duration_s") or 0)
                         for clip in clips] or [1.0])
+    # Пайплайн записывает одну и ту же подпись автора в каждый готовый клип.
+    # В частичном результате первый клип может её не содержать.
+    source_credit = ""
+    for clip in clips:
+        source_credit = (clip.get("description") or "").strip()
+        if source_credit:
+            break
     return {
         "runId": str(job.id),
         "vodId": job.vod_id,
         "platform": job.platform,
         "title": job.title or vod.get("title") or job.source_url,
+        "sourceCredit": source_credit,
         "startedAt": (job.started_at or job.queued_at).isoformat(),
         "vodDurationSec": duration,
         "status": _run_status(job),

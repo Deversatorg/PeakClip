@@ -36,7 +36,7 @@ PLATFORM = {"twitch", "youtube"}
 # Поля, которые читают ClipHistoryTab и шапка профиля. Лишнее — можно,
 # недостающее — пустое место на экране.
 RUN_FIELDS = {"runId", "vodId", "platform", "title", "startedAt", "vodDurationSec",
-              "status", "reranker", "elapsedSec", "expiresAt", "clips"}
+              "sourceCredit", "status", "reranker", "elapsedSec", "expiresAt", "clips"}
 CLIP_FIELDS = {"candidateId", "atSec", "durationSec", "title", "vertical",
                "subtitleStyle", "resolution", "burnSubs", "thumb", "url", "clipIds"}
 
@@ -64,6 +64,7 @@ def job(status="done", result=None, progress=None, params=None, finished=True):
 clips = [
     {"candidate_id": "c1", "clip": "clip_1.mp4", "event_time": "1:25:45",
      "duration_s": 32.5, "title": "Момент", "vertical_mode": "smart",
+     "description": "twitch: ninja",
      "url": "https://storage/clip_1.mp4?X-Amz-Signature=1", "thumb_url": "https://storage/clip_1.jpg",
      "files": {"horizontal": "a", "thumb": "b"}},
     {"clip": "clip_2.mp4", "event_time": "25:45", "duration_s": 20},
@@ -78,6 +79,7 @@ check(run["status"] == "degraded", "статус пайплайна потеря
 check(run["reranker"] in RERANKER, f"метод отбора: {run['reranker']}")
 check(run["platform"] in PLATFORM, f"платформа: {run['platform']}")
 check(run["title"] == "Стрим", "название записи не взято из анализа")
+check(run["sourceCredit"] == "twitch: ninja", "подпись автора не дошла до истории")
 check(run["vodDurationSec"] > 0, "длительность записи не положительна")
 check(run["elapsedSec"] == 420, f"время прогона: {run['elapsedSec']}")
 check(run["startedAt"].startswith("2026-09-08T19:12:04"), f"дата старта: {run['startedAt']}")
@@ -109,6 +111,12 @@ check(history._run(job(result={"status": "unknown_new"}), [])["status"] == "ok",
       "незнакомый статус пайплайна обязан сводиться к известному")
 check(history._run(job(params={}), clips)["reranker"] == "off",
       "прогон без параметров обязан показывать метод по умолчанию")
+partial_credit = history._run(job(), [{"description": ""},
+                                      {"description": "youtube: MrBeast"}])
+check(partial_credit["sourceCredit"] == "youtube: MrBeast",
+      "подпись автора из частичного результата потеряна")
+check(history._run(job(), [{"description": ""}])["sourceCredit"] == "",
+      "выключенная подпись автора не должна выдумываться")
 
 if failures:
     print("ПРОВАЛЫ:")

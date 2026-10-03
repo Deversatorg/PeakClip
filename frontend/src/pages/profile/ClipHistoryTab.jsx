@@ -144,6 +144,9 @@ export default function ClipHistoryTab({ runs, t, lang, onEdited }) {
                     {statusLabel(run.status)}
                   </span>
                 </header>
+                {run.sourceCredit ? (
+                  <p className="prof__runcredit">{run.sourceCredit}</p>
+                ) : null}
 
                 <p className="prof__runmeta">
                   {timeLabel(run.startedAt)} · {methodLabel(run.reranker)} ·{' '}

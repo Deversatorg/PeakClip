@@ -237,6 +237,13 @@
 .prof__status--degraded, .prof__status--partial { color: var(--res-fast) }
 .prof__status--error, .prof__status--empty { color: var(--signal) }
 
+.prof__runcredit {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: .78rem;
+  color: var(--text-muted);
+}
+
 .prof__runmeta {
   margin: 0;
   font-family: var(--font-mono);
