@@ -5788,7 +5788,7 @@ async function rerenderSingleFraming(card, tr) {
     });
 
     if (statusEl) {
-      statusEl.textContent = `✓ Готово: версия ${data.version_id} (${data.template || data.mode})`;
+      statusEl.textContent = `✓ ${t(tr, 'js_framing_ready_version', 'Готово: версия')} ${data.version_id} (${data.template || data.mode})`;
       statusEl.className = 'clip__framing-status is-success';
     }
   } catch (err) {
@@ -5798,7 +5798,7 @@ async function rerenderSingleFraming(card, tr) {
         statusEl.textContent = err.message || String(err);
         statusEl.className = 'clip__framing-status is-refusal';
       } else {
-        statusEl.textContent = `Ошибка: ${err.message || String(err)}`;
+        statusEl.textContent = `${t(tr, 'js_framing_error_prefix', 'Ошибка:')} ${err.message || String(err)}`;
         statusEl.className = 'clip__framing-status is-error';
       }
     }
@@ -5844,12 +5844,12 @@ async function switchCardVersion(card, verId, tr) {
     });
 
     if (statusEl) {
-      statusEl.textContent = `✓ Активна версия ${verId}`;
+      statusEl.textContent = `✓ ${t(tr, 'js_framing_active_version', 'Активна версия')} ${verId}`;
       statusEl.className = 'clip__framing-status is-success';
     }
   } catch (err) {
     if (statusEl) {
-      statusEl.textContent = `Ошибка переключения: ${err.message || String(err)}`;
+      statusEl.textContent = `${t(tr, 'js_framing_switch_error', 'Ошибка переключения:')} ${err.message || String(err)}`;
       statusEl.className = 'clip__framing-status is-error';
     }
   }
