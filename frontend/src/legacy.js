@@ -2290,7 +2290,7 @@ function clipSignature(c) {
           stablePart(c.subtitle_url), c.subtitle_style, c.subtitle_lines, c.duration_s,
           c.event_time, c.boundary_source, c.chat_rank, c.ml_rank,
           JSON.stringify(c.title_style || null), JSON.stringify(c.color_grade || null),
-          c.title || c.clip || ''].join('|');
+          c.title || c.clip || '', !!c.restorable].join('|');
 }
 
 /* Момент, вошедший в оба топа, — это один файл на диске, показанный дважды.
@@ -2656,7 +2656,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
                 ${t(tr, 'js_burn_all_short', 'Вшить во все')}
               </button>
             </div>
-            <button type="button" class="clip__restore hidden" data-clip-id="${esc(domKey)}">
+            <button type="button" class="clip__restore${c.restorable ? '' : ' hidden'}" data-clip-id="${esc(domKey)}">
               ${t(tr, 'js_restore_btn', 'Вернуть исходное видео')}
             </button>
           </footer>

@@ -249,6 +249,19 @@ def run():
             check(clip["title"] == "Через очередь"
                   and clip["clipIds"].get("vertical") == burned["files"]["vertical"],
                   f"история не увидела перерисовку: {clip}")
+            reopened = mine.get(f"/api/jobs/{job_id}")
+            check(reopened.status_code == 200 and reopened.json()["clips"][0]["restorable"],
+                  "после повторного открытия задачи нет кнопки возврата")
+            check(theirs.get(f"/api/jobs/{job_id}").status_code == 404,
+                  "чужому пользователю доступна точка возврата")
+
+            restored = rerender.restore({"clip_url": burned["url"],
+                                         "vertical_url": burned.get("vertical_url")}, owner)
+            check(restored.get("ok") is True and restored.get("restorable") is False,
+                  f"возврат исходного клипа не удался: {restored}")
+            reopened = mine.get(f"/api/jobs/{job_id}")
+            check(reopened.status_code == 200 and not reopened.json()["clips"][0]["restorable"],
+                  "после возврата задача всё ещё предлагает возврат")
 
         stranger = rerender.run_batch([item], str(other_id))["results"][0]
         check(stranger.get("ok") is False and stranger.get("status") == 404,

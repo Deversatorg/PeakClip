@@ -642,6 +642,29 @@ def _restore_manifest(folder, clean_base):
     return os.path.join(folder, f"{clean_base}.restore.json")
 
 
+def restore_available(job_id, clip):
+    """Whether a saved clip still has a complete local restore point."""
+    filename = clip.get("clip") or clip.get("vertical_file")
+    if not isinstance(filename, str) or os.path.basename(filename) != filename:
+        return False
+    folder = os.path.join(OUTPUT_DIR, str(job_id))
+    base_name = os.path.splitext(filename)[0]
+    clean_base = base_name[:-9] if base_name.endswith("_vertical") else base_name
+    manifest = _restore_manifest(folder, clean_base)
+    try:
+        import json
+        with open(manifest, encoding="utf-8") as f:
+            videos = json.load(f).get("videos")
+        return bool(videos) and all(
+            isinstance(name, str) and os.path.basename(name) == name
+            and os.path.isfile(os.path.join(folder, name))
+            and os.path.isfile(os.path.join(folder, name) + _RESTORE_SUFFIX)
+            for name in videos
+        )
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def _csv_row(folder, target_base):
     csv_path = os.path.join(folder, "clips.csv")
     if not os.path.isfile(csv_path):
@@ -781,10 +804,9 @@ def restore(item, user):
         result["vertical_url"] = (f"{item['vertical_url'].split('?')[0]}?t={ts}"
                                   if item.get("vertical_url") else None)
 
-    if title:
-        from jobs import store
-        store.rename_clip(os.path.basename(folder), os.path.basename(target_file),
-                          title, user, files=files)
+    from jobs import store
+    store.rename_clip(os.path.basename(folder), os.path.basename(target_file),
+                      title, user, files=files)
     return result
 
 

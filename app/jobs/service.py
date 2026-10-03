@@ -127,7 +127,8 @@ def view(job_id, user, log_from=0):
         if job is None:
             return None
         result = dict(job.result or {})
-        clips = result.pop("clips", [])
+        clips = [dict(clip) for clip in result.pop("clips", [])]
+        folder = str(job.id)
         status = job.status
         error = job.error
         submitted = job.feedback_submitted
@@ -137,6 +138,9 @@ def view(job_id, user, log_from=0):
     # Снимок из Redis — пока прогон идёт; после завершения он там ещё сутки, но
     # итоговый снимок лежит в базе и переживает их.
     live = bus.read_progress(job_id)
+    from jobs.rerender import restore_available
+    for clip in clips:
+        clip["restorable"] = restore_available(folder, clip)
     # Ссылки на файлы подписываются при чтении: сохранённая ссылка протухла бы
     # через 15 минут у человека на глазах.
     clips, signed_plot = links.sign(clips, result.get("plot_id"),
