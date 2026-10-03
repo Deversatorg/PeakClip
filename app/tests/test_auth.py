@@ -103,6 +103,11 @@ def run():
     password = "correct horse battery"
 
     with TestClient(webapp.app) as client:
+        unpublished = client.get("/api/auth/legal")
+        check(unpublished.status_code == 200 and unpublished.json() == {
+            "published": False, "termsVersion": None,
+            "termsUrl": None, "privacyUrl": None},
+            f"unpublished legal details must remain hidden: {unpublished.text}")
         # --- регистрация -------------------------------------------------
         no_terms = client.post("/api/auth/signup", json={
             "name": "Тестер", "email": email, "password": password, "terms": False})
@@ -117,6 +122,48 @@ def run():
         check(account["email"] == email, "в ответе не тот адрес")
         check(account["fresh"] is True, "свежий аккаунт должен быть помечен fresh")
         check(account["emailVerified"] is False, "адрес не может быть подтверждён сразу")
+        from settings import settings
+        with session_factory()() as db:
+            accepted = db.execute(select(User).where(User.email == email)).scalar_one()
+            check(accepted.accepted_terms_version == "local-preview",
+                  "локальная регистрация должна хранить local-preview")
+
+        # The public route publishes a version only when all three values are
+        # present and valid. Signup must bind the exact version in the database.
+        settings.legal_terms_version = "pilot-v1"
+        settings.legal_terms_url = "https://peakclip.example/terms/v1"
+        settings.legal_privacy_url = "https://peakclip.example/privacy/v1"
+        with TestClient(webapp.app) as legal_client:
+            legal = legal_client.get("/api/auth/legal")
+            check(legal.status_code == 200 and legal.json() == {
+                "published": True, "termsVersion": "pilot-v1",
+                "termsUrl": "https://peakclip.example/terms/v1",
+                "privacyUrl": "https://peakclip.example/privacy/v1"},
+                f"published legal payload: {legal.text}")
+            stale = legal_client.post("/api/auth/signup", json={
+                "name": "Stale", "email": "stale-terms@example.com",
+                "password": password, "terms": True, "terms_version": "draft"})
+            check(stale.status_code == 400 and stale.json()["detail"] == "terms_outdated",
+                  f"stale legal version must be rejected: {stale.status_code} {stale.text}")
+            matching = legal_client.post("/api/auth/signup", json={
+                "name": "Versioned", "email": "versioned@example.com",
+                "password": password, "terms": True, "terms_version": "pilot-v1"})
+            check(matching.status_code == 201,
+                  f"matching legal version must register: {matching.status_code} {matching.text}")
+            with session_factory()() as db:
+                versioned = db.execute(select(User).where(
+                    User.email == "versioned@example.com")).scalar_one_or_none()
+                check(versioned is not None and
+                      versioned.accepted_terms_version == "pilot-v1",
+                      "matching version must be stored for the account")
+            if matching.status_code == 201:
+                exported_version = legal_client.get("/api/account/export")
+                check(exported_version.status_code == 200 and
+                      exported_version.json()["account"]["accepted_terms_version"] == "pilot-v1",
+                      "account export must include the accepted terms version")
+        settings.legal_terms_version = ""
+        settings.legal_terms_url = ""
+        settings.legal_privacy_url = ""
         check(bool(sent), "письмо с подтверждением не ушло")
 
         # Сессия выдана сразу: человек после регистрации уже внутри.
@@ -309,6 +356,8 @@ def run():
         check(user.password_hash.startswith("$argon2id$"),
               "пароль обязан храниться хешем argon2id")
         check(user.accepted_terms_at is not None, "согласие с условиями не сохранено")
+        check(user.accepted_terms_version == "local-preview",
+              "локальная регистрация должна сохранить версию preview")
         check(user.role == "user", "по умолчанию человек не администратор")
 
         rows = db.execute(select(SessionRow).where(SessionRow.user_id == user.id)).scalars().all()
@@ -519,7 +568,10 @@ def run():
     # А заданный явно — не мешает.
     relaxed = Settings(database_url="postgresql+psycopg://x:y@localhost/z",
                        cors_origins=["https://peakclip.example"],
-                       mail_backend="resend")
+                       mail_backend="resend",
+                       legal_terms_version="pilot-v1",
+                       legal_terms_url="https://peakclip.example/terms/v1",
+                       legal_privacy_url="https://peakclip.example/privacy/v1")
     check(relaxed.service_problems() == [],
           f"явно настроенный сервис не должен жаловаться: {relaxed.service_problems()}")
 

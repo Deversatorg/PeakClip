@@ -91,6 +91,14 @@ try:
     # Двенадцать таблиц схемы (включая отзывы, инвайты и тарифы) плюс alembic_version.
     check(after_upgrade == TABLES,
           f"после наката таблиц {after_upgrade}, ожидалось {TABLES}")
+    probe = create_engine(temp_url)
+    with probe.connect() as connection:
+        user_columns = {row[0]: row[1] for row in connection.execute(text(
+            "SELECT column_name, is_nullable FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = 'users'"))}
+    probe.dispose()
+    check(user_columns.get("accepted_terms_version") == "YES",
+          "legal acceptance migration must add a nullable users version column")
 
     down = alembic(["downgrade", "base"], temp_url.render_as_string(hide_password=False))
     check(down.returncode == 0, f"downgrade base упал:\n{down.stdout}\n{down.stderr}")

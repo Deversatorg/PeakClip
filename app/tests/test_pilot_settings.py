@@ -16,6 +16,9 @@ def service(**changes):
         base_url="https://peakclip.example",
         mail_backend="smtp",
         smtp_host="smtp.example",
+        legal_terms_version="pilot-v1",
+        legal_terms_url="https://peakclip.example/terms/v1",
+        legal_privacy_url="https://peakclip.example/privacy/v1",
     )
     defaults.update(changes)
     return Settings(_env_file=None, **defaults)
@@ -28,6 +31,19 @@ with patch.dict(os.environ, {}, clear=True):
                .service_problems())
     assert service().invites_required is True
     assert service().service_problems() == []
+    unpublished = service(legal_terms_version="", legal_terms_url="",
+                          legal_privacy_url="")
+    assert not unpublished.legal_published
+    assert any("PEAKCLIP_LEGAL_TERMS_VERSION" in issue
+               for issue in unpublished.service_problems())
+    published = service()
+    assert published.legal_published
+    assert published.service_problems() == []
+    assert any("PEAKCLIP_LEGAL_TERMS_URL" in issue for issue in
+               service(legal_terms_version="pilot-1",
+                       legal_terms_url="http://peakclip.example/terms",
+                       legal_privacy_url="https://peakclip.example/privacy")
+               .service_problems())
     assert any("MAIL_BACKEND=log" in issue for issue in
                service(mail_backend="log").service_problems())
     assert any("HTTPS" in issue for issue in

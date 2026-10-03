@@ -62,6 +62,12 @@ class Settings(BaseSettings):
     # которой не пользуется.
     database_url: str = ""
 
+    # Public legal documents are configured explicitly for a pilot. Drafts are
+    # never bundled or synthesized here: empty values mean unpublished.
+    legal_terms_version: str = ""
+    legal_terms_url: str = ""
+    legal_privacy_url: str = ""
+
     # --- аккаунты ---------------------------------------------------------
 
     # Сколько живёт сессия без входа заново.
@@ -266,6 +272,17 @@ class Settings(BaseSettings):
             return self.cookie_secure
         return self.base_url.strip().lower().startswith("https://")
 
+    @property
+    def legal_published(self) -> bool:
+        """Whether the exact legal version and both public documents exist."""
+        if not self.legal_terms_version.strip():
+            return False
+        for value in (self.legal_terms_url, self.legal_privacy_url):
+            parsed = urlsplit(value.strip())
+            if parsed.scheme != "https" or not parsed.hostname:
+                return False
+        return True
+
     def service_problems(self) -> list[str]:
         """Настройки, с которыми сервис с аккаунтами поднимать нельзя.
 
@@ -308,6 +325,14 @@ class Settings(BaseSettings):
         local_hosts = {"localhost", "127.0.0.1", "::1"}
         public_address = hostname not in local_hosts or bool(
             site and site_host not in local_hosts)
+        if public_address:
+            if not self.legal_terms_version.strip():
+                problems.append("PEAKCLIP_LEGAL_TERMS_VERSION обязателен на публичном сервисе.")
+            for option, value in (("PEAKCLIP_LEGAL_TERMS_URL", self.legal_terms_url),
+                                  ("PEAKCLIP_LEGAL_PRIVACY_URL", self.legal_privacy_url)):
+                parsed = urlsplit(value.strip())
+                if parsed.scheme != "https" or not parsed.hostname:
+                    problems.append(f"{option} должен быть полным HTTPS-адресом на публичном сервисе.")
         if site_host and site_host != hostname:
             problems.append(
                 "PEAKCLIP_SITE_ADDRESS и PEAKCLIP_BASE_URL должны указывать "

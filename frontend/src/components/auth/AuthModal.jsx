@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useI18n } from '../../useI18n';
 import { useAccount } from '../../useAccount';
 import { useGoogleAuth } from '../../useLab';
@@ -80,6 +80,23 @@ export default function AuthModal({ mode, onModeChange, onClose }) {
   const [values, setValues] = useState(EMPTY_VALUES);
   const [touched, setTouched] = useState({ login: {}, signup: {} });
   const [submitted, setSubmitted] = useState({ login: false, signup: false });
+  const [legal, setLegal] = useState({ status: 'loading' });
+
+  const loadLegal = useCallback(async () => {
+    try {
+      const response = await fetch('/api/auth/legal', { cache: 'no-store' });
+      if (!response.ok) throw new Error('legal_unavailable');
+      const data = await response.json();
+      if (typeof data?.published !== 'boolean'
+          || (data.published && (!data.termsVersion || !data.termsUrl || !data.privacyUrl))) {
+        throw new Error('legal_unavailable');
+      }
+      setLegal({ ...data, status: 'ready' });
+    } catch {
+      setLegal({ status: 'error' });
+    }
+  }, []);
+  useEffect(() => { loadLegal(); }, [loadLegal]);
 
   const windowRef = useRef(null);
   const loginRef = useRef(null);
@@ -203,6 +220,7 @@ export default function AuthModal({ mode, onModeChange, onClose }) {
 
   function submit(event) {
     event.preventDefault();
+    if (mode === 'signup' && legal.status !== 'ready') return;
     setSubmitted((all) => ({ ...all, [mode]: true }));
     if (!isValid(errors)) {
       // Фокус на первое непринятое поле: список ошибок под полями бесполезен,
@@ -215,8 +233,16 @@ export default function AuthModal({ mode, onModeChange, onClose }) {
       return;
     }
     const send = mode === 'signup' ? signUp : signIn;
-    send(values[mode]).then((outcome) => {
+    const submittedValues = mode === 'signup'
+      ? { ...values.signup, termsVersion: legal.published ? legal.termsVersion : null }
+      : values.login;
+    send(submittedValues).then((outcome) => {
       if (outcome.ok) onClose();
+      else if (outcome.error === 'terms_outdated') {
+        setValues((all) => ({ ...all, signup: { ...all.signup, terms: false } }));
+        setLegal({ status: 'loading' });
+        loadLegal();
+      }
     });
   }
 
@@ -281,11 +307,9 @@ export default function AuthModal({ mode, onModeChange, onClose }) {
           </p>
         ) : null}
 
-        {/* Google — над формами, одна кнопка на обе дорожки: для него нет
-            разницы между входом и регистрацией, неизвестный аккаунт просто
-            заводится. Это обычная ссылка, а не запрос из скрипта: вход — это
-            переход на страницу Google и обратно. */}
-        {google ? (
+        {/* В пилоте Google оставлен только на входе: новый аккаунт создаётся
+            по приглашению и после принятия опубликованных условий. */}
+        {google && mode === 'login' ? (
           <div className="auth__alt">
             <a className="auth__google" href={googleStartUrl()}>
               <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
@@ -297,7 +321,7 @@ export default function AuthModal({ mode, onModeChange, onClose }) {
               <span>{t('auth_google', 'Продолжить с Google')}</span>
             </a>
             <p className="auth__alt-note">
-              {t('auth_google_note', 'Продолжая, вы принимаете правила сервиса.')}
+              {t('auth_google_pilot_note', 'Первый вход в пилот — по приглашению и через регистрацию. Google доступен для существующего аккаунта.')}
             </p>
             <p className="auth__or" aria-hidden="true"><span>{t('auth_or', 'или')}</span></p>
           </div>
@@ -317,6 +341,7 @@ export default function AuthModal({ mode, onModeChange, onClose }) {
               <SignupPane
                 {...paneProps}
                 values={values.signup}
+                legal={legal}
                 titleId={titleIds.signup}
                 onSwitch={() => switchMode('login')}
               />

@@ -21,6 +21,7 @@ class SignupRequest(BaseModel):
     # Галочка согласия в форме уже есть; без отметки аккаунт не создаётся, а
     # отметка сохраняется временем (users.accepted_terms_at).
     terms: bool = False
+    terms_version: str | None = Field(None, max_length=64)
     invite_token: str | None = Field(None, max_length=128)
 
     @field_validator("name")

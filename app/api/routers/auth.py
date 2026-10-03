@@ -98,6 +98,10 @@ def signup(payload: SignupRequest, request: Request, response: Response,
            background: BackgroundTasks, db=Depends(db_session)):
     if not payload.terms:
         raise fail("terms_required")
+    if settings.legal_published and payload.terms_version != settings.legal_terms_version:
+        raise fail("terms_outdated")
+    accepted_terms_version = (
+        settings.legal_terms_version if settings.legal_published else "local-preview")
 
     email = payload.email.strip().lower()
     # Частота — и на адрес, и на IP: иначе регистрацией забивают базу.
@@ -128,6 +132,7 @@ def signup(payload: SignupRequest, request: Request, response: Response,
         password_hash=passwords.hash_password(payload.password),
         display_name=payload.name or email.split("@")[0],
         accepted_terms_at=sessions.now(),
+        accepted_terms_version=accepted_terms_version,
     )
     db.add(user)
     try:
@@ -356,12 +361,17 @@ def _google_user(db, data: dict, ip: str | None) -> User:
         # сначала регистрируются по инвайту; затем Google можно привязать.
         if settings.invites_required:
             raise google.GoogleError("google_invite_required")
+        if settings.legal_published:
+            # Google sign-in has no legal-version acknowledgement parameter.
+            # Public deployments must not create an account through this path.
+            raise google.GoogleError("terms_required")
         name = str(data.get("name") or "").strip() or email.split("@")[0]
         user = User(email=email, password_hash=None, display_name=name[:80],
                     email_verified_at=sessions.now(),
-                    # Согласие — надписью под кнопкой Google в окне входа:
-                    # «продолжая, вы принимаете правила».
-                    accepted_terms_at=sessions.now())
+                    # Локальный preview без опубликованных документов; публичный
+                    # сервис выше блокирует создание через Google.
+                    accepted_terms_at=sessions.now(),
+                    accepted_terms_version="local-preview")
         db.add(user)
         db.flush()
         action = "account.create.google"

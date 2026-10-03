@@ -144,6 +144,7 @@ export function useAccount() {
     email: String(values.email ?? '').trim(),
     password: String(values.password ?? ''),
     terms: Boolean(values.terms),
+    ...(values.termsVersion ? { terms_version: String(values.termsVersion) } : {}),
     ...(values.invite_token || values.inviteToken ? { invite_token: String(values.invite_token || values.inviteToken).trim() } : {}),
   }), [submit]);
 

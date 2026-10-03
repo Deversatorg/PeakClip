@@ -194,6 +194,7 @@ def export_account(user=Depends(current_user)):
                 "created_at": _stamp(user.created_at),
                 "email_verified_at": _stamp(user.email_verified_at),
                 "accepted_terms_at": _stamp(user.accepted_terms_at),
+                "accepted_terms_version": user.accepted_terms_version,
             },
             "runs": [{
                 "id": str(job.id),

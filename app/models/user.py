@@ -26,6 +26,7 @@ class User(Base):
     # Согласие с условиями: галочка в форме регистрации уже есть, и её отметка
     # должна где-то храниться, иначе спрашивать было незачем.
     accepted_terms_at: Mapped[datetime | None] = ts_column()
+    accepted_terms_version: Mapped[str | None] = mapped_column(String(64))
 
     role: Mapped[str] = mapped_column(String(16), nullable=False, default="user")
     # Ссылка на таблицу тарифов, а не свободная строка: опечатка в команде

@@ -413,6 +413,10 @@
 
 .auth__check input:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px }
 
+.auth__check a { color: var(--text); text-decoration: underline; text-underline-offset: 3px }
+.auth__check a:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px }
+.auth__legal-status { margin: var(--s2) 0 0; font-size: .85rem; line-height: 1.45 }
+
 /* --- кнопка отправки --- */
 
 .auth__submit {

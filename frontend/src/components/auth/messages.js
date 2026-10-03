@@ -15,6 +15,7 @@ const TEXT = {
   name_short: ['auth_err_name_short', 'Имя из двух символов и длиннее'],
   name_long: ['auth_err_name_long', 'Имя не длиннее 40 символов'],
   terms_required: ['auth_err_terms_required', 'Без согласия аккаунт не создать'],
+  terms_outdated: ['auth_err_terms_outdated', 'Условия пилота изменились. Прочитайте их и подтвердите снова'],
   server_unreachable: ['auth_err_server', 'Сервер аккаунтов не ответил. Попробуйте ещё раз'],
 
   /* Дальше — коды, которые присылает сервер (app/api/routers/auth.py). Формы

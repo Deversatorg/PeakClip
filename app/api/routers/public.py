@@ -40,6 +40,18 @@ from youtube_analyzer import fetch_youtube_metadata
 router = APIRouter()
 
 
+@router.get("/api/auth/legal")
+def legal_status():
+    """Expose only fully published legal URLs; never leak partial drafts."""
+    if not settings.legal_published:
+        return {"published": False, "termsVersion": None,
+                "termsUrl": None, "privacyUrl": None}
+    return {"published": True,
+            "termsVersion": settings.legal_terms_version,
+            "termsUrl": settings.legal_terms_url,
+            "privacyUrl": settings.legal_privacy_url}
+
+
 def _check_version_access(run_id, candidate_id):
     # Existing app is local/single-user. Do not expose blind-review recipes via
     # the new API; workspace/session authorization is a separate pilot stage.
