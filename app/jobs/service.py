@@ -48,7 +48,7 @@ def create(req, user, unmetered=False):
     параметрах прогона, но полем JobRequest не является: его ставит сервер
     после проверки прав, а не присылает браузер.
     """
-    from models import Job
+    from models import Job, User
 
     params = req.model_dump(mode="json")
     if unmetered:
@@ -68,6 +68,11 @@ def create(req, user, unmetered=False):
         # могут одновременно увидеть свободное последнее место и переполнить
         # очередь. Воркеры и чтение состояния этот замок не задерживает.
         db.execute(text("SELECT pg_advisory_xact_lock(806049271)"))
+        owner = db.execute(
+            select(User).where(User.id == user.id).with_for_update()
+        ).scalar_one_or_none()
+        if owner is None or owner.deleted_at is not None:
+            raise HTTPException(401, "Нужно войти")
 
         # Ограничение ёмкости очереди: не накапливаем хвост задач при загруженном воркере
         queued_count = db.scalar(select(func.count()).select_from(Job).where(Job.status == "queued")) or 0

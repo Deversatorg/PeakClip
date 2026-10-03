@@ -35,9 +35,8 @@ class User(Base):
 
     created_at: Mapped[datetime] = now_column()
     updated_at: Mapped[datetime] = updated_column()
-    # Удаление аккаунта — не «строку стёрли»: у человека есть право передумать,
-    # у сервиса — обязанность убрать файлы. Пометка ставится сразу, уборка
-    # доводится до конца фоном (этап 8).
+    # Удаление аккаунта оставляет маркер для повторной уборки файлов.
+    # Вход и восстановление невозможны; уборку доводит до конца sweeper.
     deleted_at: Mapped[datetime | None] = ts_column()
 
     sessions: Mapped[list["Session"]] = relationship(  # noqa: F821

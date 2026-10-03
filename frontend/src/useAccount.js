@@ -33,6 +33,13 @@ async function readError(response) {
     const body = await response.json();
     const detail = body && body.detail;
     if (typeof detail === 'string') return detail;
+    if (Array.isArray(detail)) {
+      // FastAPI returns structured 422 errors. A reserved email domain, for
+      // example, passes the deliberately simple browser check but fails on
+      // the server; that is an input error, not a network outage.
+      if (detail.some((item) => item?.loc?.at(-1) === 'email')) return 'email_malformed';
+      return 'invalid_input';
+    }
   } catch { /* ответ без тела или не JSON */ }
   return 'server_unreachable';
 }

@@ -42,7 +42,13 @@ def _expires_at(db=None, user_id=None):
 
 def _put(db, job, path, name, kind, **fields):
     """Залить файл под ключом прогона и завести строку clips. Возвращает строку."""
-    from models import Clip
+    from models import Clip, User
+
+    # Lock the owner just like account deletion: a late render must not put
+    # files back into storage after the account has been closed.
+    owner = db.get(User, job.user_id, with_for_update=True)
+    if owner is None or owner.deleted_at is not None:
+        raise RuntimeError("account_deleted")
 
     key = blobs.key_for(job.user_id, job.id, name)
     extension = os.path.splitext(path)[1].lower()

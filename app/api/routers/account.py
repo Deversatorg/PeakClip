@@ -79,8 +79,8 @@ def storage_usage(user=Depends(current_user)):
 def export_account(user=Depends(current_user)):
     """Забрать свои данные одним файлом (8.6 плана).
 
-    Отдаётся то, что сервис о человеке хранит: профиль, прогоны с клипами и
-    расход по месяцам. Файлы сюда не кладутся — они тяжёлые и лежат по
+    Отдаётся профиль, прогоны с клипами, расход, сохранённые настройки,
+    устройства входа и журнал действий. Файлы сюда не кладутся — они тяжёлые и лежат по
     подписанным ссылкам, которые живут пятнадцать минут; в выгрузке вместо
     них список с названиями, размерами и сроком хранения.
 
@@ -92,7 +92,7 @@ def export_account(user=Depends(current_user)):
     from sqlalchemy import select
 
     from db import session_factory
-    from models import Clip, Job, UsageEvent
+    from models import AuditLog, Clip, Invitation, Job, Preset, Session, UsageEvent
 
     with session_factory()() as db:
         jobs = db.execute(
@@ -105,6 +105,12 @@ def export_account(user=Depends(current_user)):
             select(UsageEvent).where(UsageEvent.user_id == user.id)
             .order_by(UsageEvent.created_at.desc())
         ).scalars().all()
+        presets = db.execute(select(Preset).where(Preset.user_id == user.id)).scalars().all()
+        sessions = db.execute(select(Session).where(Session.user_id == user.id)).scalars().all()
+        audit = db.execute(select(AuditLog).where(AuditLog.user_id == user.id)
+                           .order_by(AuditLog.created_at.desc())).scalars().all()
+        invitations = db.execute(select(Invitation).where(Invitation.email == user.email)
+                                 .order_by(Invitation.created_at.desc())).scalars().all()
 
         by_job = {}
         for clip in clips:
@@ -147,6 +153,35 @@ def export_account(user=Depends(current_user)):
                 "clips": event.clips,
                 "created_at": _stamp(event.created_at),
             } for event in usage],
+            "presets": [{
+                "id": str(preset.id),
+                "name": preset.name,
+                "params": preset.params,
+                "is_default": preset.is_default,
+                "used_count": preset.used_count,
+                "created_at": _stamp(preset.created_at),
+                "updated_at": _stamp(preset.updated_at),
+            } for preset in presets],
+            "sessions": [{
+                "user_agent": session.user_agent,
+                "ip": str(session.ip) if session.ip is not None else None,
+                "created_at": _stamp(session.created_at),
+                "last_seen_at": _stamp(session.last_seen_at),
+                "expires_at": _stamp(session.expires_at),
+                "revoked_at": _stamp(session.revoked_at),
+            } for session in sessions],
+            "audit": [{
+                "action": entry.action,
+                "meta": entry.meta,
+                "ip": str(entry.ip) if entry.ip is not None else None,
+                "created_at": _stamp(entry.created_at),
+            } for entry in audit],
+            "invitations": [{
+                "created_at": _stamp(invite.created_at),
+                "expires_at": _stamp(invite.expires_at),
+                "used_at": _stamp(invite.used_at),
+                "revoked_at": _stamp(invite.revoked_at),
+            } for invite in invitations],
         }
 
 

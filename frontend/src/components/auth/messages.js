@@ -9,6 +9,7 @@
 const TEXT = {
   email_required: ['auth_err_email_required', 'Укажите адрес почты'],
   email_malformed: ['auth_err_email_malformed', 'Похоже, в адресе опечатка'],
+  invalid_input: ['auth_err_invalid_input', 'Проверьте введённые данные'],
   password_required: ['auth_err_password_required', 'Введите пароль'],
   password_short: ['auth_err_password_short', 'Не меньше 8 символов'],
   name_short: ['auth_err_name_short', 'Имя из двух символов и длиннее'],
@@ -46,6 +47,7 @@ const TEXT = {
 
   // Удаление аккаунта без пароля (вход через Google) подтверждается адресом.
   confirm_mismatch: ['auth_err_confirm_mismatch', 'Адрес почты не совпал'],
+  active_job: ['auth_err_active_job', 'Сначала остановите текущую нарезку и дождитесь её завершения'],
 
   /* Вход через Google. Эти коды приходят не ответом API, а в адресе возврата
      на окно входа (/login?auth_error=...): обмен с Google идёт переходами

@@ -16,11 +16,16 @@
 import os
 import shutil
 import uuid
+from datetime import timedelta
 
 from sqlalchemy import delete, select
 
 import blobs
 from config import OUTPUT_DIR
+
+# RQ may finish an already queued re-render after account deletion. Keep only
+# scrubbed job IDs long enough for the hourly sweep to find late local files.
+DELETED_JOB_GRACE = timedelta(days=8)
 
 
 def _session():
@@ -34,7 +39,7 @@ def _remove_folder(job_id):
     folder = os.path.abspath(os.path.join(root, str(job_id)))
     if not folder.startswith(root + os.sep) or not os.path.isdir(folder):
         return False
-    shutil.rmtree(folder, ignore_errors=True)
+    shutil.rmtree(folder)
     return True
 
 
@@ -63,8 +68,12 @@ def cleanup_expired():
             except Exception as exc:  # noqa: BLE001 — уборка следующего не должна вставать
                 print(f"Уборка: объекты прогона {job_id} не удалены ({exc})", flush=True)
                 continue
-        if _remove_folder(job_id):
-            removed_folders += 1
+        try:
+            if _remove_folder(job_id):
+                removed_folders += 1
+        except OSError as exc:
+            print(f"Уборка: папка прогона {job_id} не удалена ({exc})", flush=True)
+            continue
         with _session() as db:
             db.execute(delete(Clip).where(Clip.job_id == job_id))
             job = db.get(Job, job_id)
@@ -79,32 +88,95 @@ def cleanup_expired():
                 job.result = payload
             db.commit()
 
+    deleted_accounts = cleanup_deleted_accounts()
     return {"jobs": len(expired_jobs), "objects": removed_objects,
-            "folders": removed_folders}
+            "folders": removed_folders, "deleted_accounts": deleted_accounts}
+
+
+def cleanup_deleted_accounts():
+    """Повторять уборку удалённых аккаунтов после сбоя бакета или диска."""
+    from models import User
+
+    with _session() as db:
+        user_ids = list(db.scalars(select(User.id).where(User.deleted_at.is_not(None))))
+    completed = 0
+    for user_id in user_ids:
+        try:
+            remove_user_files(user_id)
+            completed += 1
+        except Exception as exc:  # noqa: BLE001 — один аккаунт не блокирует остальных
+            print(f"Уборка: данные удалённого аккаунта {user_id} не убраны ({exc})",
+                  flush=True)
+    return completed
 
 
 def remove_user_files(user_id):
-    """Всё, что осталось от человека: объекты, строки, локальные папки.
-
-    Зовётся при удалении аккаунта. Интерфейс обещает «готовые клипы удаляются
-    вместе с аккаунтом», и обещание обязано быть правдой в ту же секунду, а не
-    через неделю, когда до них дойдёт уборка по сроку.
-    """
-    from models import Clip, Job
+    """Убрать данные аккаунта; повторить сбои и поздние файлы через sweeper."""
+    from auth.sessions import now
+    from models import Clip, EmailToken, Job, Preset, Session, UsageEvent, User
+    from jobs import bus
+    import footage
 
     key = uuid.UUID(str(user_id))
     removed = 0
-    if blobs.enabled():
-        removed = blobs.delete_prefix(blobs.user_prefix(key))
+    errors = []
     with _session() as db:
-        job_ids = [row for row in db.execute(
-            select(Job.id).where(Job.user_id == key)).scalars()]
-        db.execute(delete(Clip).where(Clip.user_id == key))
-        db.commit()
+        job_ids = list(db.scalars(select(Job.id).where(Job.user_id == key)))
+
+    if blobs.enabled():
+        try:
+            removed = blobs.delete_prefix(blobs.user_prefix(key))
+        except Exception as exc:  # noqa: BLE001 — локальный диск чистим и при сбое бакета
+            errors.append(f"объекты: {exc}")
+
     for job_id in job_ids:
-        _remove_folder(job_id)
-    # Свой footage лежит в общем cache, а не в бакете клипов. Без этой строки
-    # удалённый аккаунт оставлял рабочие копии чужого видео на диске сервера.
-    import footage
-    footage.remove_owner(key)
+        try:
+            _remove_folder(job_id)
+        except OSError as exc:
+            errors.append(f"папка {job_id}: {exc}")
+        try:
+            bus.clear(str(job_id))
+        except Exception as exc:  # noqa: BLE001 — Redis хранит журнал лишь сутки
+            print(f"Уборка: журнал задачи {job_id} не очищен ({exc})", flush=True)
+
+    # Свой footage лежит в общем cache. Сбой бакета не должен оставить и его.
+    try:
+        footage.remove_owner(key)
+    except Exception as exc:  # noqa: BLE001 — повторит часовая уборка
+        errors.append(f"footage: {exc}")
+
+    with _session() as db:
+        db.execute(delete(Clip).where(Clip.user_id == key))
+        db.execute(delete(UsageEvent).where(UsageEvent.user_id == key))
+        db.execute(delete(Preset).where(Preset.user_id == key))
+        db.execute(delete(EmailToken).where(EmailToken.user_id == key))
+        db.execute(delete(Session).where(Session.user_id == key))
+        # Уже поставленный re-render может закончиться после удаления и
+        # записать локальную папку снова. ID нужны уборщику ещё восемь дней;
+        # содержимое задачи и метаданные очищаем сразу, даже при сбое бакета.
+        owner = db.get(User, key)
+        for job in db.scalars(select(Job).where(Job.user_id == key)):
+            job.platform = ""
+            job.source_url = ""
+            job.vod_id = ""
+            job.title = ""
+            job.params = {}
+            job.progress = None
+            job.result = None
+            job.feedback_submitted = False
+            job.timings = None
+            job.facts = None
+            job.error = ""
+            job.error_kind = ""
+            job.error_detail = ""
+            job.worker = ""
+            job.started_at = None
+            job.finished_at = None
+            job.heartbeat_at = None
+        if not errors and (owner is None or owner.deleted_at is None
+                           or owner.deleted_at < now() - DELETED_JOB_GRACE):
+            db.execute(delete(Job).where(Job.user_id == key))
+        db.commit()
+    if errors:
+        raise RuntimeError("; ".join(errors))
     return removed

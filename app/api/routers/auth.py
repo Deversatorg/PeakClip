@@ -30,7 +30,7 @@ from api.schemas_auth import (
     ResetRequest, SignupRequest, TokenRequest,
 )
 from auth import google, mail, passwords, ratelimit, sessions, tokens
-from models import AuditLog, Invitation, OAuthAccount, User
+from models import AuditLog, Invitation, Job, OAuthAccount, User
 from settings import settings
 
 router = APIRouter(prefix="/api/auth")
@@ -438,19 +438,24 @@ def google_callback(request: Request, code: str | None = None,
 def delete_account(payload: DeleteAccountRequest, request: Request,
                    response: Response, user: User = Depends(current_user),
                    db=Depends(db_session)):
-    """Удаление аккаунта: вход прекращается сразу, файлы убираются позже.
+    """Удаление аккаунта: вход прекращается сразу, очистка повторяется при сбое.
 
-    Строка не стирается, а помечается `deleted_at`: у человека есть право
-    передумать в течение месяца, а у сервиса — обязанность довести уборку до
-    конца (клипы в хранилище, этап 8). Ни войти, ни восстановить сессию после
-    этого нельзя: пароль стёрт, все сессии отозваны.
+    Строка помечается `deleted_at` как маркер для повторной уборки. Ни войти,
+    ни восстановить сессию после этого нельзя: пароль стёрт, сессии удалены.
 
     Адрес почты освобождается заменой на надгробие. Иначе получился бы тупик:
     уникальность адреса не дала бы зарегистрироваться заново, а вход отвечал
     бы «не подошло», потому что удалённых он не ищет. Настоящий адрес остаётся
     в журнале действий — по нему видно, чей это был аккаунт.
     """
-    user = db.merge(user)
+    # Та же блокировка строки, что и при постановке новой задачи. Удаление
+    # не должно соревноваться с запросом, который ещё ставит её в очередь.
+    user = db.execute(select(User).where(User.id == user.id).with_for_update()).scalar_one()
+    active = db.execute(select(Job.id).where(
+        Job.user_id == user.id, Job.status.in_(("queued", "running")))
+        .limit(1)).first()
+    if active:
+        raise fail("active_job", 409)
     if user.password_hash is None:
         # Аккаунт из входа через Google: пароля нет и не было. Подтверждение —
         # собственный адрес почты: его помнит владелец, а случайное нажатие
@@ -463,6 +468,10 @@ def delete_account(payload: DeleteAccountRequest, request: Request,
     db.add(AuditLog(user_id=user.id, action="account.delete",
                     meta={"email": user.email}, ip=_client_ip(request)))
 
+    # Приглашение хранит адрес отдельно от строки пользователя. После
+    # надгробия его уже нельзя найти по email, поэтому убираем сейчас.
+    db.execute(delete(Invitation).where(Invitation.email == user.email))
+
     # Привязки к Google — сразу: иначе следующий вход тем же Google-аккаунтом
     # нашёл бы удалённый профиль вместо того, чтобы завести новый.
     db.execute(delete(OAuthAccount).where(OAuthAccount.user_id == user.id))
@@ -473,10 +482,8 @@ def delete_account(payload: DeleteAccountRequest, request: Request,
     sessions.revoke_all(db, user)
     db.commit()
 
-    # Файлы — сразу, а не когда до них дойдёт уборка по сроку: интерфейс
-    # обещает «готовые клипы удаляются вместе с аккаунтом». Сбой хранилища не
-    # отменяет удаление аккаунта — вход уже прекращён, — но остаётся в журнале,
-    # и объекты доберёт правило жизненного цикла бакета.
+    # Файлы чистим сразу. Сбой бакета не отменяет закрытие аккаунта: локальные
+    # файлы и данные в БД очищаются сейчас, а часовая уборка повторит бакет.
     from jobs.cleanup import remove_user_files
     try:
         remove_user_files(user.id)

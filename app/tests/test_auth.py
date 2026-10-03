@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from datetime import timedelta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.dirname(HERE)
@@ -83,7 +84,9 @@ def run():
     import footage
     from config import OUTPUT_DIR
     from db import session_factory
-    from models import Session as SessionRow, User
+    from models import Clip, Invitation, Job, Preset, Session as SessionRow, UsageEvent, User
+    from jobs import cleanup, uploads
+    import blobs
     from settings import settings
     from sqlalchemy import select
 
@@ -342,18 +345,94 @@ def run():
 
         with session_factory()() as db:
             deletion_id = db.execute(select(User.id).where(User.email == email)).scalar_one()
+            old_job = Job(user_id=deletion_id, status="queued", platform="twitch",
+                          source_url="https://twitch.tv/videos/private-source",
+                          title="Private title", params={"url": "private-source"},
+                          result={"clips": [{"title": "Private clip"}]})
+            db.add(old_job)
+            db.flush()
+            deletion_job_id = old_job.id
+            db.add(Clip(job_id=deletion_job_id, user_id=deletion_id,
+                        kind="horizontal", storage_key="private/clip.mp4", bytes=12,
+                        title="Private clip"))
+            db.add(UsageEvent(user_id=deletion_id, job_id=deletion_job_id,
+                              source_minutes=4, period="2026-10", kind="final"))
+            db.add(Preset(user_id=deletion_id, name="Private preset",
+                          params={"url": "private-source"}))
+            db.add(Invitation(email=email, token_hash=uuid.uuid4().hex * 2,
+                              expires_at=sessions.now()))
+            db.commit()
+        exported = client.get("/api/account/export")
+        check(exported.status_code == 200, "владелец должен выгрузить данные до удаления")
+        if exported.status_code == 200:
+            data = exported.json()
+            check(data["presets"] and data["presets"][0]["name"] == "Private preset",
+                  "выгрузка должна включать сохранённые настройки")
+            check(data["sessions"] and "token_hash" not in data["sessions"][0],
+                  "выгрузка должна включать устройства без секретов сессии")
+            check("audit" in data and data["invitations"],
+                  "выгрузка должна раскрывать журнал действий и сведения об инвайтах")
+        active_refused = client.post("/api/auth/account/delete", json={"password": third_password})
+        check(active_refused.status_code == 409 and active_refused.json()["detail"] == "active_job",
+              "активный прогон нужно завершить до удаления аккаунта")
+        with session_factory()() as db:
+            db.get(Job, deletion_job_id).status = "done"
+            db.commit()
         prior_store = footage.STORE_DIR
         footage.STORE_DIR = tempfile.mkdtemp(prefix="peakclip-delete-footage-")
         own_footage = os.path.join(footage.STORE_DIR, "users", str(deletion_id))
         os.makedirs(own_footage)
         with open(os.path.join(own_footage, "own.mp4"), "wb") as handle:
             handle.write(b"own footage")
+        original_enabled, original_delete = blobs.enabled, blobs.delete_prefix
+        deleted_prefixes = []
+        blobs.enabled = lambda: True
+        def unavailable_storage(prefix):
+            deleted_prefixes.append(prefix)
+            raise RuntimeError("temporary storage outage")
+        blobs.delete_prefix = unavailable_storage
         try:
             removed = client.post("/api/auth/account/delete", json={"password": third_password})
             check(removed.status_code == 204, f"удаление аккаунта: {removed.status_code} {removed.text}")
             check(not os.path.exists(own_footage),
                   "удаление аккаунта обязано удалить и собственный footage")
+            with session_factory()() as db:
+                surviving_job = db.get(Job, deletion_job_id)
+                check(surviving_job is not None and surviving_job.source_url == ""
+                      and surviving_job.params == {} and surviving_job.result is None,
+                      "при сбое бакета задача остаётся только как очищенный маркер для повтора")
+                check(not db.execute(select(Clip).where(Clip.user_id == deletion_id)).first(),
+                      "строки файлов не должны переживать удаление аккаунта")
+                check(not db.execute(select(UsageEvent).where(UsageEvent.user_id == deletion_id)).first(),
+                      "учёт минут удалённого аккаунта должен быть удалён")
+                check(not db.execute(select(Preset).where(Preset.user_id == deletion_id)).first(),
+                      "сохранённые настройки удалённого аккаунта должны быть удалены")
+                check(not db.execute(select(Invitation).where(Invitation.email == email)).first(),
+                      "инвайт не должен хранить адрес удалённого аккаунта")
+            blobs.delete_prefix = lambda prefix: (deleted_prefixes.append(prefix), 1)[1]
+            cleanup.cleanup_expired()
+            with session_factory()() as db:
+                marker = db.get(Job, deletion_job_id)
+                check(marker is not None and marker.source_url == ""
+                      and marker.platform == "" and marker.started_at is None,
+                      "маркер задачи нужен для уборки позднего re-render")
+                try:
+                    uploads._put(db, marker, "nonexistent.mp4", "late.mp4", "horizontal")
+                    check(False, "поздняя перерисовка не должна заливать файл")
+                except RuntimeError as exc:
+                    check(str(exc) == "account_deleted",
+                          "поздняя заливка должна останавливаться на удалённом аккаунте")
+            check(len(deleted_prefixes) >= 2,
+                  "уборка должна повторить удаление объектов после сбоя")
+            with session_factory()() as db:
+                db.get(User, deletion_id).deleted_at = sessions.now() - timedelta(days=9)
+                db.commit()
+            cleanup.cleanup_expired()
+            with session_factory()() as db:
+                check(db.get(Job, deletion_job_id) is None,
+                      "по окончании окна поздней перерисовки маркер удаляется")
         finally:
+            blobs.enabled, blobs.delete_prefix = original_enabled, original_delete
             shutil.rmtree(footage.STORE_DIR, ignore_errors=True)
             footage.STORE_DIR = prior_store
         check(client.get("/api/auth/me").status_code == 401,
