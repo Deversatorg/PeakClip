@@ -25,6 +25,14 @@ jobs:
 
       - uses: docker/setup-buildx-action@v3
 
+      - name: Caddyfile syntax
+        run: |
+          docker run --rm \
+            -e PEAKCLIP_SITE_ADDRESS=localhost \
+            -e PEAKCLIP_STORAGE_PUBLIC_ENDPOINT=https://storage.localhost \
+            -v "$PWD/app/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile
+
       - name: Образ приложения без CUDA
         uses: docker/build-push-action@v6
         with:

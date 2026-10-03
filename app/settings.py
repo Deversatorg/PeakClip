@@ -76,6 +76,9 @@ class Settings(BaseSettings):
     # Адрес сервиса: из него собираются ссылки в письмах и берётся решение
     # про Secure выше.
     base_url: str = "http://localhost:8420"
+    # Публичный адрес Caddy из .env.prod. Если он отличается от base_url,
+    # письма и проверки безопасности могут считать публичный сервис локальным.
+    site_address: str = ""
 
     # Куда уходят письма. `log` печатает письмо в журнал целиком — этого
     # достаточно, чтобы пройти весь путь подтверждения и сброса пароля без
@@ -289,13 +292,41 @@ class Settings(BaseSettings):
                 "письма печатаются в журнал. Умолчания здесь нет намеренно: "
                 "письмо со ссылкой сброса пароля не должно уезжать в журнал "
                 "по недосмотру.")
-        hostname = urlsplit(self.base_url).hostname
-        public_address = hostname not in {"localhost", "127.0.0.1", "::1"}
+        base = urlsplit(self.base_url)
+        hostname = base.hostname
+        site = urlsplit("//" + self.site_address) if self.site_address else None
+        site_host = site.hostname if site else None
+        if not hostname or base.scheme not in {"http", "https"}:
+            problems.append("PEAKCLIP_BASE_URL должен быть полным http(s)-адресом сервиса.")
+        if site and not site_host:
+            problems.append("PEAKCLIP_SITE_ADDRESS должен содержать адрес Caddy.")
+        local_hosts = {"localhost", "127.0.0.1", "::1"}
+        public_address = hostname not in local_hosts or bool(
+            site and site_host not in local_hosts)
+        if site_host and site_host != hostname:
+            problems.append(
+                "PEAKCLIP_SITE_ADDRESS и PEAKCLIP_BASE_URL должны указывать "
+                "на один и тот же домен.")
+        if public_address:
+            origin = f"{base.scheme}://{site.netloc if site_host else base.netloc}"
+            if origin not in self.cors_origins:
+                problems.append(
+                    "PEAKCLIP_CORS_ORIGINS должен включать публичный адрес "
+                    "PEAKCLIP_BASE_URL.")
         if public_address and self.mail_backend == "log":
             problems.append(
                 "PEAKCLIP_MAIL_BACKEND=log нельзя на публичном адресе: "
                 "ссылки подтверждения и сброса пароля попадают в журнал. "
                 "Настройте smtp или resend.")
+        if public_address and self.mail_backend == "smtp":
+            if not self.smtp_host:
+                problems.append("Для публичной SMTP-почты нужен PEAKCLIP_SMTP_HOST.")
+            if bool(self.smtp_username) != bool(self.smtp_password):
+                problems.append(
+                    "Для SMTP задайте PEAKCLIP_SMTP_USERNAME и "
+                    "PEAKCLIP_SMTP_PASSWORD вместе либо не задавайте оба.")
+        if public_address and self.mail_backend == "resend" and not self.resend_api_key:
+            problems.append("Для публичной почты Resend нужен PEAKCLIP_RESEND_API_KEY.")
         if public_address and not self.secure_cookies:
             problems.append("Публичный сервис требует HTTPS и Secure-куки.")
         if public_address and self.dev_unlimited:

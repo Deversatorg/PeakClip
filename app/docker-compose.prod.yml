@@ -82,6 +82,7 @@ x-app-env: &app-env
     PEAKCLIP_RELOAD: "false"
     PEAKCLIP_LAB: "false"
     PEAKCLIP_INVITES_REQUIRED: "true"
+    PEAKCLIP_SITE_ADDRESS: ${PEAKCLIP_SITE_ADDRESS:-localhost}
     # Журнал — объектами по строке на запись (7.2 плана). Только так история
     # прогона собирается из журналов API и воркера: у записей общий job_id.
     PEAKCLIP_LOG_FORMAT: "json"
