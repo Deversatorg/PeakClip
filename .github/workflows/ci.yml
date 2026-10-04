@@ -91,6 +91,7 @@ jobs:
             -v "$PWD/app/docker-compose.cpu.yml:/app/docker-compose.cpu.yml:ro" \
             -v "$PWD/app/docker-compose.prod.yml:/app/docker-compose.prod.yml:ro" \
             -v "$PWD/app/Caddyfile:/app/Caddyfile:ro" \
+            -v "$PWD/app/.env.prod.example:/app/.env.prod.example:ro" \
             -v "$PWD/app/monitoring:/app/monitoring:ro" \
             -v "$PWD/app/scripts:/app/scripts:ro" \
             -v "$PWD/app/tools:/app/tools:ro" \
