@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  dayLabel, duration, groupByDay, hms, methodLabel, runCountLabel, statusLabel, timeLabel,
+  clipCountLabel, dayLabel, duration, groupByDay, hms, methodLabel, runCountLabel, statusLabel, timeLabel,
   verticalLabel,
 } from './format';
 import { forceDownload } from '../../download';
@@ -114,7 +114,7 @@ export default function ClipHistoryTab({ runs, t, lang, onEdited }) {
           </div>
 
           <p className="prof__count" aria-live="polite">
-            {clipCount} {t('prof_count_clips', 'клипов')}
+            {clipCountLabel(clipCount, t, lang)}
           </p>
         </div>
 

@@ -184,6 +184,32 @@ test('длительности пишутся одинаково во всех �
   assert.equal(duration(95), '1:35');
 });
 
+test('счётчик клипов в истории склоняется по выбранному языку', () => {
+  const { clipCountLabel } = format;
+  const russian = {
+    prof_count_clips_one: 'клип', prof_count_clips_few: 'клипа',
+    prof_count_clips_many: 'клипов', prof_count_clips_other: 'клипов',
+  };
+  const polish = {
+    prof_count_clips_one: 'klip', prof_count_clips_few: 'klipy',
+    prof_count_clips_many: 'klipów', prof_count_clips_other: 'klipu',
+  };
+  const translate = (words) => (key, fallback) => words[key] ?? fallback;
+  for (const [count, expected] of [[1, '1 клип'], [2, '2 клипа'], [5, '5 клипов'],
+                                    [11, '11 клипов'], [21, '21 клип']]) {
+    assert.equal(clipCountLabel(count, translate(russian), 'ru'), expected);
+  }
+  assert.equal(clipCountLabel(2, translate(polish), 'pl'), '2 klipy');
+  assert.equal(clipCountLabel(5, translate(polish), 'pl'), '5 klipów');
+  const dict = require('node:fs').readFileSync(
+    path.join(SRC, '../public/i18n.js'), 'utf8');
+  for (const form of ['one', 'few', 'many', 'other']) {
+    const key = `prof_count_clips_${form}`;
+    assert.equal(dict.split(`"${key}":`).length - 1, 3,
+      `${key} должен быть в русском, английском и польском словарях`);
+  }
+});
+
 test('прогоны группируются по дням, свежие сверху', () => {
   const { groupByDay, dayKey } = format;
   const runs = [

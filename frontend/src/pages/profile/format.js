@@ -51,9 +51,17 @@ export function timeLabel(iso) {
   return date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
 }
 
-export function runCountLabel(count, t, lang = 'ru') {
+function pluralCountLabel(count, key, t, lang, fallback) {
   const form = new Intl.PluralRules(lang).select(count);
-  return `${count} ${t(`prof_count_runs_${form}`, 'прогонов')}`;
+  return `${count} ${t(`${key}_${form}`, fallback)}`;
+}
+
+export function runCountLabel(count, t, lang = 'ru') {
+  return pluralCountLabel(count, 'prof_count_runs', t, lang, 'прогонов');
+}
+
+export function clipCountLabel(count, t, lang = 'ru') {
+  return pluralCountLabel(count, 'prof_count_clips', t, lang, 'клипов');
 }
 
 /* Названия методов отбора — те же слова, что в форме запуска: человек не должен

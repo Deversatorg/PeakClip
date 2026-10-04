@@ -3211,6 +3211,10 @@ Object.assign(translations['fr'], {
 
 /* Отзыв о завершённом прогоне закрытого пилота. */
 Object.assign(translations['ru'], {
+  "prof_count_clips_one": "клип",
+  "prof_count_clips_few": "клипа",
+  "prof_count_clips_many": "клипов",
+  "prof_count_clips_other": "клипов",
   "prof_count_runs_one": "прогон",
   "prof_count_runs_few": "прогона",
   "prof_count_runs_many": "прогонов",
@@ -3229,6 +3233,10 @@ Object.assign(translations['ru'], {
   "pilot_feedback_required": "Поставьте оценку или напишите комментарий.",
 });
 Object.assign(translations['en'], {
+  "prof_count_clips_one": "clip",
+  "prof_count_clips_few": "clips",
+  "prof_count_clips_many": "clips",
+  "prof_count_clips_other": "clips",
   "prof_count_runs_one": "run",
   "prof_count_runs_few": "runs",
   "prof_count_runs_many": "runs",
@@ -3247,6 +3255,10 @@ Object.assign(translations['en'], {
   "pilot_feedback_required": "Choose a rating or write a comment.",
 });
 Object.assign(translations['pl'], {
+  "prof_count_clips_one": "klip",
+  "prof_count_clips_few": "klipy",
+  "prof_count_clips_many": "klipów",
+  "prof_count_clips_other": "klipu",
   "prof_count_runs_one": "przebieg",
   "prof_count_runs_few": "przebiegi",
   "prof_count_runs_many": "przebiegów",
