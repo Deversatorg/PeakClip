@@ -265,10 +265,14 @@ caddy = open(os.path.join(BASE, "Caddyfile"), encoding="utf-8").read()
 check("общий потолок тела запроса не тронут и не касается загрузки ролика",
       "request_body @small" in caddy and "not {\n\t\t\tpath /api/footage/upload" in caddy, True)
 check("загрузка ролика проходит выше мегабайта", "request_body /api/footage/upload" in caddy, True)
-check("для вставки свои таймауты: минутный оборвал бы подготовку",
-      "handle /api/footage/*" in caddy and "read_timeout 10m" in caddy, True)
-check("схема запроса позволяет загрузить ролик, а лимит приложения ниже потолка Caddy",
-      settings.footage_upload_mb < 1000, True)
+check("для вставки свои таймауты на последовательные стадии",
+      "handle /api/footage/*" in caddy and "read_timeout 25m" in caddy
+      and "write_timeout 11m" in caddy, True)
+pilot_env = open(os.path.join(BASE, ".env.prod.example"), encoding="utf-8").read()
+check("пилотный лимит загрузки ниже потолка Caddy",
+      "PEAKCLIP_FOOTAGE_UPLOAD_MB=100" in pilot_env
+      and "PEAKCLIP_FOOTAGE_PROXY_MAX=110MB" in pilot_env
+      and "max_size {$PEAKCLIP_FOOTAGE_PROXY_MAX:110MB}" in caddy, True)
 
 print("удаление собственного footage вместе с аккаунтом")
 owner = str(uuid.uuid4())
