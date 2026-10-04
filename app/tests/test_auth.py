@@ -270,6 +270,16 @@ def run():
                   f"forgot для {address} обязан отвечать 204, а ответил {answer.status_code}")
 
         reset_token = token_from_last_letter(mail.RESET_PATH)
+        reset_letters = len(sent)
+        # A second request for the same address (including another case)
+        # must neither send another message nor revoke the first link.
+        repeated = client.post("/api/auth/password/forgot", json={"email": email.upper()})
+        check(repeated.status_code == 204 and len(sent) == reset_letters,
+              "повтор сброса должен отвечать 204 без нового письма")
+        unknown_again = client.post("/api/auth/password/forgot",
+                                    json={"email": "никого@example.com"})
+        check(unknown_again.status_code == 204,
+              "повтор неизвестного адреса должен оставаться неотличимым")
         new_password = "новый пароль подлиннее"
         done = client.post("/api/auth/password/reset",
                            json={"token": reset_token, "password": new_password})

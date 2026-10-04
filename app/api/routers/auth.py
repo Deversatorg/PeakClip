@@ -14,6 +14,7 @@ email_not_verified, rate_limited, token_expired. Тексты и язык — д
     По той же причине. И раз ответы неразличимы на вид, они сделаны
     неразличимыми и по времени — см. auth/passwords.verify_password.
 """
+import hashlib
 import ipaddress
 from urllib.parse import quote
 
@@ -269,6 +270,15 @@ def forgot_password(payload: ForgotRequest, request: Request,
     email = payload.email.strip().lower()
     if not ratelimit.hit(f"forgot:ip:{_client_ip(request)}", 5):
         raise fail("rate_limited", 429)
+
+    # Limit each address across IPs. Keep the same 204 for registered and
+    # unknown addresses, and leave the previous reset link valid during the
+    # cooldown. The digest keeps email addresses out of Redis key names.
+    email_key = hashlib.sha256(email.encode("utf-8")).hexdigest()
+    if not ratelimit.hit(f"forgot:email:{email_key}:10m", 1, window_seconds=600):
+        return
+    if not ratelimit.hit(f"forgot:email:{email_key}:1h", 3, window_seconds=3600):
+        return
 
     user = db.execute(
         select(User).where(User.email == email, User.deleted_at.is_(None))
