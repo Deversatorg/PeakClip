@@ -102,6 +102,7 @@ services:
       # Адрес хранилища нужен политике содержимого: видео играет со своего
       # домена, и без него браузер его заблокирует (8.3 плана).
       PEAKCLIP_STORAGE_PUBLIC_ENDPOINT: ${PEAKCLIP_STORAGE_PUBLIC_ENDPOINT:-https://storage.localhost}
+      PEAKCLIP_FOOTAGE_PROXY_MAX: ${PEAKCLIP_FOOTAGE_PROXY_MAX:-110MB}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

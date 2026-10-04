@@ -1,0 +1,76 @@
+"""Bound simultaneous footage uploads and preparation across API processes."""
+from contextlib import contextmanager
+from secrets import token_hex
+from threading import BoundedSemaphore
+
+from fastapi import Depends, HTTPException
+
+from api.deps import verified_user
+from jobs import bus
+from settings import settings
+
+
+SLOTS = 2
+# A link download and its ffmpeg preparation can each take up to ten minutes.
+# The API upload itself has a ten-minute deadline before the same preparation.
+LEASE_SECONDS = 30 * 60
+KEY_PREFIX = "footage:slot"
+_local_slots = BoundedSemaphore(SLOTS)
+_RELEASE = """
+if redis.call('get', KEYS[1]) == ARGV[1] then
+    return redis.call('del', KEYS[1])
+end
+return 0
+"""
+
+
+def _busy():
+    return HTTPException(503, "footage_busy", headers={"Retry-After": "15"})
+
+
+@contextmanager
+def slot():
+    """Lease one slot; a crashed API process cannot hold it forever."""
+    if not settings.redis_url:
+        if not _local_slots.acquire(blocking=False):
+            raise _busy()
+        try:
+            yield
+        finally:
+            _local_slots.release()
+        return
+
+    try:
+        connection = bus.raw_client()
+    except Exception as exc:
+        raise _busy() from exc
+    if connection is None:
+        raise _busy()
+    token = token_hex(16)
+    key = None
+    try:
+        for number in range(SLOTS):
+            candidate = f"{KEY_PREFIX}:{number}"
+            if connection.set(candidate, token, nx=True, ex=LEASE_SECONDS):
+                key = candidate
+                break
+    except Exception as exc:
+        raise _busy() from exc
+    if key is None:
+        raise _busy()
+    try:
+        yield
+    finally:
+        try:
+            connection.eval(_RELEASE, 1, key, token)
+        except Exception:
+            # An outage must not hide the upload result. The lease expires.
+            pass
+
+
+def capacity(_user=Depends(verified_user)):
+    """FastAPI yield dependency: authenticate before reserving capacity."""
+    if settings.pilot_paused:
+        raise HTTPException(503, "pilot_paused")
+    with slot():
+        yield

@@ -2,6 +2,7 @@
 
 Лабораторные маршруты — в соседнем lab.py, и подключаются они отдельно.
 """
+import asyncio
 import os
 import threading
 import time
@@ -22,6 +23,7 @@ import speech
 import subtitles as subs
 from api.deps import (accounts_enabled, current_user, optional_user, spend,
                       verified_user)
+from api.footage_slots import capacity as footage_capacity
 from jobs import rerender, store
 import sources
 from api.helpers import _IMMUTABLE, _url_matches_platform  # noqa: F401 — имя зовут тесты
@@ -791,7 +793,7 @@ def footage_preview(item_id: str, user=Depends(current_user)):
                         headers={"Cache-Control": "private, max-age=3600"})
 
 
-@router.post("/api/footage/{item_id}/prepare")
+@router.post("/api/footage/{item_id}/prepare", dependencies=[Depends(footage_capacity)])
 def footage_prepare(item_id: str, request: Request, user=Depends(verified_user)):
     """Подготовить рабочую копию и копию для предпросмотра. Пресет в 4K
     готовится до минуты — один раз, дальше ответ приходит с диска."""
@@ -804,7 +806,7 @@ def footage_prepare(item_id: str, request: Request, user=Depends(verified_user))
     return {key: ready[key] for key in ("id", "title", "duration", "has_audio")}
 
 
-@router.post("/api/footage/upload")
+@router.post("/api/footage/upload", dependencies=[Depends(footage_capacity)])
 async def footage_upload(request: Request, user=Depends(verified_user)):
     """Загрузить своё видео. Тело запроса и есть файл, название — в заголовке
     X-Footage-Name: разбор multipart потребовал бы новой зависимости в образе.
@@ -826,19 +828,22 @@ async def footage_upload(request: Request, user=Depends(verified_user)):
     path = footage.new_upload_path()
     size = 0
     try:
-        with open(path, "wb") as out:
-            async for chunk in request.stream():
-                size += len(chunk)
-                if size > limit:
-                    raise too_big
-                out.write(chunk)
+        async with asyncio.timeout(600):
+            with open(path, "wb") as out:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > limit:
+                        raise too_big
+                    out.write(chunk)
         if not size:
             raise HTTPException(400, "Файл пустой")
-    except BaseException:
+    except BaseException as exc:
         try:
             os.remove(path)
         except OSError:
             pass
+        if isinstance(exc, TimeoutError):
+            raise HTTPException(408, "Загрузка заняла слишком много времени") from exc
         raise
     name = unquote(request.headers.get("x-footage-name", ""))
     try:
@@ -848,7 +853,7 @@ async def footage_upload(request: Request, user=Depends(verified_user)):
         raise _footage_refusal(exc) from exc
 
 
-@router.post("/api/footage/link")
+@router.post("/api/footage/link", dependencies=[Depends(footage_capacity)])
 def footage_link(payload: FootageLinkRequest, request: Request, user=Depends(verified_user)):
     """Своё видео по ссылке YouTube (PEAKCLIP_FOOTAGE_LINKS). Адрес проходит
     ту же проверку, что ссылка на запись для нарезки: хост из списка, и дальше

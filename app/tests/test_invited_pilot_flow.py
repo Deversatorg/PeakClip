@@ -50,6 +50,7 @@ def run():
 
     from fastapi.testclient import TestClient
     import app as webapp
+    from api import footage_slots
     from api.routers import public
     from auth import mail
     from cli import invite_create
@@ -158,6 +159,11 @@ def run():
             assert first.get(f"/api/jobs/{job_id}").status_code == 200
         finally:
             settings.pilot_paused = False
+        footage_slots.KEY_PREFIX = f"test-invited-footage:{uuid.uuid4().hex}"
+        with footage_slots.slot(), footage_slots.slot():
+            saturated = first.post("/api/footage/upload", content=b"test")
+            assert saturated.status_code == 503
+            assert saturated.json()["detail"] == "footage_busy"
         active = first.get("/api/account/active-job")
         assert active.status_code == 200 and active.json()["job"]["jobId"] == job_id
         assert active.json()["job"]["status"] == "queued"

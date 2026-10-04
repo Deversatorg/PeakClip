@@ -151,8 +151,14 @@ function pilotPauseMessage() {
     'Новые задачи временно приостановлены. Готовые клипы и история доступны.');
 }
 
+function footageBusyMessage() {
+  return t(currentTr(), 'js_footage_busy',
+    'Сейчас готовятся другие ролики. Повторите через несколько минут.');
+}
+
 function workErrorMessage(detail, fallback = '') {
   return detail === 'pilot_paused' ? pilotPauseMessage()
+    : detail === 'footage_busy' ? footageBusyMessage()
     : typeof detail === 'string' ? detail : fallback;
 }
 
@@ -4378,7 +4384,8 @@ async function prepareFootage(card) {
   } catch (err) {
     const current = footageState(key).pick;
     if (current && current.id === id) {
-      setFootageStatus(card, err.message === pilotPauseMessage() ? err.message
+      setFootageStatus(card, [pilotPauseMessage(), footageBusyMessage()].includes(err.message)
+        ? err.message
         : t(tr, 'js_foot_prepare_err',
           'Не удалось подготовить ролик. Выберите другой или повторите позже.'), 'error');
     }
