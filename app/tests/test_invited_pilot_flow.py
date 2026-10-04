@@ -6,12 +6,13 @@ GPU-очередь. Реальные Postgres/API/сессии/проверки 
 import os
 import subprocess
 import sys
+import tempfile
 import uuid
 from contextlib import ExitStack, redirect_stdout
 from io import StringIO
 from urllib.parse import parse_qs, urlsplit
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import make_url
 
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -24,6 +25,7 @@ if not source_url:
 
 source = make_url(source_url)
 name = f"peakclip_pilotflow_{uuid.uuid4().hex[:8]}"
+output_tmp = tempfile.TemporaryDirectory(prefix="peakclip-pilotflow-")
 admin = create_engine(source.set(database="postgres"), isolation_level="AUTOCOMMIT")
 with admin.connect() as connection:
     connection.execute(text(f'CREATE DATABASE "{name}"'))
@@ -36,6 +38,7 @@ os.environ.update({
     "PEAKCLIP_INVITES_REQUIRED": "true",
     "PEAKCLIP_LAB": "false",
     "PEAKCLIP_STORAGE_BUCKET": "",
+    "PEAKCLIP_OUTPUT_DIR": output_tmp.name,
     "PEAKCLIP_JOB_STARTS_PER_MINUTE": "20",
     "PEAKCLIP_QUEUE_MAX_WAITING": "4",
 })
@@ -56,7 +59,7 @@ def run():
     from cli import invite_create
     from db import session_factory
     from jobs import queue
-    from models import Job, Plan
+    from models import Job, Plan, User
     from auth.sessions import now
     from settings import settings
 
@@ -97,10 +100,12 @@ def run():
         verify = sent[-1][1].split(mail.VERIFY_PATH, 1)[1].split()[0]
         return verify
 
-    # The full suite shares Redis across test processes. Use a distinct client IP
-    # for this scenario so earlier signup tests do not consume its 10/min limit.
+    # Redis persists between runs. Give this invocation its own test client IP
+    # so a quick rerun cannot consume the previous run's 10/min signup limit.
+    marker = uuid.uuid4().hex
+    client_ip = "2001:db8:" + ":".join(marker[i:i + 4] for i in range(0, 24, 4))
     def pilot_client():
-        return TestClient(webapp.app, client=("198.51.100.73", 50000))
+        return TestClient(webapp.app, client=(client_ip, 50000))
 
     with pilot_client() as first, pilot_client() as second:
         missing = first.post("/api/auth/signup", json={
@@ -171,6 +176,45 @@ def run():
         second_token = invitation("second@example.com")
         second_verify = signup(second, "second@example.com", second_token)
         assert second.post("/api/auth/email/verify", json={"token": second_verify}).status_code == 204
+
+        # Exercise the invited owner's completed-run journey and file boundary,
+        # rather than inferring it from separate account and storage tests.
+        with session_factory()() as db:
+            owner_id = db.execute(select(User.id).where(
+                User.email == "first@example.com")).scalar_one()
+            finished_id = uuid.uuid4()
+            clip_url = f"/files/{finished_id}/pilot-clip.txt"
+            db.add(Job(
+                id=finished_id, user_id=owner_id, status="done", platform="twitch",
+                source_url=payload["url"], title="Pilot completed run",
+                params={"resolution": "720p", "vertical": "off", "reranker": "off"},
+                progress={"vod": {"title": "Pilot completed run", "duration": 60}},
+                result={"status": "ok", "clips": [{
+                    "candidate_id": "pilot-clip", "clip": "pilot-clip.txt",
+                    "event_time": "0:10", "duration_s": 15, "title": "Pilot clip",
+                    "url": clip_url, "vertical_mode": "off",
+                }]},
+                started_at=now(), finished_at=now(),
+            ))
+            db.commit()
+        clip_dir = os.path.join(output_tmp.name, str(finished_id))
+        os.makedirs(clip_dir)
+        with open(os.path.join(clip_dir, "pilot-clip.txt"), "w", encoding="utf-8") as clip:
+            clip.write("owned pilot clip")
+
+        mine = first.get("/api/runs")
+        assert mine.status_code == 200 and len(mine.json()["runs"]) == 1
+        assert mine.json()["runs"][0]["runId"] == str(finished_id)
+        assert mine.json()["runs"][0]["clips"][0]["url"] == clip_url
+        assert second.get("/api/runs").json()["runs"] == []
+        assert first.get(f"/api/runs/{finished_id}").status_code == 200
+        assert second.get(f"/api/runs/{finished_id}").status_code == 404
+        owned_file = first.get(clip_url)
+        assert owned_file.status_code == 200 and owned_file.text == "owned pilot clip"
+        assert first.head(clip_url).status_code == 200
+        assert second.get(clip_url).status_code == 404
+        assert second.head(clip_url).status_code == 404
+
         assert second.get(f"/api/jobs/{job_id}").status_code == 404
         assert second.get("/api/account/active-job").json() == {"job": None}
         assert second.post(f"/api/jobs/{job_id}/cancel").status_code == 404
@@ -228,5 +272,6 @@ finally:
             f"WHERE datname = '{name}'"))
         connection.execute(text(f'DROP DATABASE IF EXISTS "{name}"'))
     admin.dispose()
+    output_tmp.cleanup()
 
 print("путь приглашённого пользователя: ok")

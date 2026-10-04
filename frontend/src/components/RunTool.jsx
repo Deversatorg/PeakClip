@@ -698,7 +698,7 @@ export default function RunTool() {
 
       <div className="run-actions hidden" id="runActions">
         <button className="btn" id="startBtn" onClick={() => window.startJob && window.startJob()} data-i18n="btn_start">Запустить</button>
-        <span className="muted" data-i18n="note_start">Первый прогон длинного VOD или видео — около минуты, повтор из кэша — секунды.</span>
+        <span className="muted" data-i18n="note_start">Время зависит от записи и загрузки сервера. После запуска покажем статус очереди и ход обработки.</span>
         {/* Остаток минут и цена этой записи — до нажатия (этап 5, quotaForm.js).
             Скрыта у гостя и у локального инструмента: там считать нечего. */}
         <p className="quota-line" id="quotaLine" hidden aria-live="polite"></p>
