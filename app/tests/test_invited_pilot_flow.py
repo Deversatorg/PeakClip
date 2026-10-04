@@ -50,12 +50,14 @@ def run():
 
     from fastapi.testclient import TestClient
     import app as webapp
+    from api.routers import public
     from auth import mail
     from cli import invite_create
     from db import session_factory
     from jobs import queue
     from models import Job, Plan
     from auth.sessions import now
+    from settings import settings
 
     sent = []
     mail._send_log = lambda to, subject, body: sent.append((to, body))
@@ -63,6 +65,9 @@ def run():
     queue.available = lambda: True
     queue.enqueue = lambda job_id: (enqueued.append(str(job_id)), True)[1]
     queue.stop = lambda _job_id: True
+    # The queue is stubbed and no media is processed in this API scenario.
+    # Keep it runnable on hosts without ffmpeg/ffprobe/yt-dlp as well as CI.
+    public.missing_tools = lambda: []
 
     with session_factory()() as db:
         free = db.get(Plan, "free")
@@ -129,6 +134,30 @@ def run():
         assert created.status_code == 202, created.text
         job_id = created.json()["job_id"]
         assert job_id in enqueued
+        settings.pilot_paused = True
+        try:
+            assert first.get("/api/health").json()["pilotPaused"] is True
+            blocked = first.post("/api/jobs", json=payload)
+            assert blocked.status_code == 503 and blocked.json()["detail"] == "pilot_paused"
+            paused_posts = (
+                ("/api/clips/rerender-title", {"clip_url": "clip.mp4", "new_title": "Pilot"}),
+                ("/api/clips/rerender-title-batch", {"items": []}),
+                ("/api/clips/restore-title", {"clip_url": "clip.mp4"}),
+                ("/api/clips/rerender-framing", {"clip_url": "clip.mp4", "mode": "auto"}),
+                ("/api/footage/link", {"url": "https://youtube.com/watch?v=123"}),
+            )
+            for path, body in paused_posts:
+                refusal = first.post(path, json=body)
+                assert refusal.status_code == 503, (path, refusal.text)
+                assert refusal.json()["detail"] == "pilot_paused"
+            prepare = first.post("/api/footage/p_sample/prepare")
+            assert prepare.status_code == 503 and prepare.json()["detail"] == "pilot_paused"
+            upload = first.post("/api/footage/upload", content=b"test")
+            assert upload.status_code == 503 and upload.json()["detail"] == "pilot_paused"
+            assert enqueued == [job_id]
+            assert first.get(f"/api/jobs/{job_id}").status_code == 200
+        finally:
+            settings.pilot_paused = False
         active = first.get("/api/account/active-job")
         assert active.status_code == 200 and active.json()["job"]["jobId"] == job_id
         assert active.json()["job"]["status"] == "queued"

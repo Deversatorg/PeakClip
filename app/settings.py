@@ -147,6 +147,9 @@ class Settings(BaseSettings):
     # Закрытая бета: требовать ли действующий инвайт-код при регистрации.
     invites_required: bool = True
     invite_default_hours: int = 72
+    # Emergency operator switch for a closed pilot. Recreate the API container
+    # after changing .env.prod; existing worker jobs continue to completion.
+    pilot_paused: bool = False
 
     # --- хранилище результатов ----------------------------------------------
 

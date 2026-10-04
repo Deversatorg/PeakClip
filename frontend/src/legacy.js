@@ -146,6 +146,16 @@ function showStartError(text, { resend = false } = {}) {
   el.classList.remove('hidden');
 }
 
+function pilotPauseMessage() {
+  return t(currentTr(), 'js_pilot_paused',
+    'Новые задачи временно приостановлены. Готовые клипы и история доступны.');
+}
+
+function workErrorMessage(detail, fallback = '') {
+  return detail === 'pilot_paused' ? pilotPauseMessage()
+    : typeof detail === 'string' ? detail : fallback;
+}
+
 /* «Отправить письмо ещё раз» прямо в отказе запуска.
 
    Человек с неподтверждённым адресом узнаёт об этом именно здесь — нажав
@@ -210,6 +220,7 @@ document.querySelectorAll('input[type=number]').forEach(el => {
    клипов, лента = что выбрасываем из стрима, превью = как ляжет текст.
    Значения по-прежнему живут в тех же полях, что уходят в /api/jobs. */
 let ASR_OK = true;   // уточняется /api/health при загрузке страницы
+let PILOT_PAUSED = false;
 let LOCAL_ML_OK = null;  // null — health ещё не ответил, вариант пока не блокируем
 let DEV_MODE = false;    // режим разработчика: переключатель в шапке, см. setDevMode
 
@@ -1401,6 +1412,12 @@ if (ON_FORM) $('urlField').addEventListener('animationend', e => {
 if (ON_FORM) (async function checkHealth() {
   try {
     const data = await (await fetch('/api/health')).json();
+    if (data.pilotPaused) {
+      PILOT_PAUSED = true;
+      showBanner(pilotPauseMessage());
+      showStartError(pilotPauseMessage());
+      $('startBtn').disabled = true;
+    }
     if (!data.ok) {
       // Список недостающих программ и команду пересборки сервер теперь
       // показывает только владельцу машины и администратору (8.4 плана):
@@ -1618,7 +1635,8 @@ async function startJob() {
   if (disposed || accountEmailAtStart !== activeAccountEmail) return;
 
   if (!res.ok) {
-    $('startBtn').disabled = false;
+    if (data.detail === 'pilot_paused') PILOT_PAUSED = true;
+    $('startBtn').disabled = PILOT_PAUSED;
     hide('status-section');
     // 401 — сессия кончилась, пока страница была открыта: разговор тот же,
     // что с гостем.
@@ -1630,7 +1648,8 @@ async function startJob() {
     // интерфейс. Коды аккаунта (адрес не подтверждён) переводит та же таблица,
     // что и окно входа. Остальные ответы — готовая строка, как и раньше.
     const detail = data.detail;
-    showStartError(res.status === 402 ? quotaRefusal(detail)
+    showStartError(detail === 'pilot_paused' ? pilotPauseMessage()
+                   : res.status === 402 ? quotaRefusal(detail)
                    : (errorText(tk, detail) || detail || tk('err_start')),
                    // Адрес не подтверждён — рядом с отказом сразу кнопка
                    // нового письма, а не отсылка искать её где-то ещё.
@@ -4343,7 +4362,7 @@ async function prepareFootage(card) {
   try {
     const res = await fetch(`/api/footage/${encodeURIComponent(id)}/prepare`, { method: 'POST' });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.detail ? String(data.detail) : String(res.status));
+    if (!res.ok) throw new Error(workErrorMessage(data.detail, String(res.status)));
     const current = footageState(key).pick;
     if (!current || current.id !== id) return;   // пока ждали, выбрали другой ролик
     current.ready = true;
@@ -4356,11 +4375,12 @@ async function prepareFootage(card) {
     if (item) { item.ready = true; item.duration = current.duration; }
     setFootageStatus(card, '');
     syncFootagePick(card);
-  } catch {
+  } catch (err) {
     const current = footageState(key).pick;
     if (current && current.id === id) {
-      setFootageStatus(card, t(tr, 'js_foot_prepare_err',
-        'Не удалось подготовить ролик. Выберите другой или повторите позже.'), 'error');
+      setFootageStatus(card, err.message === pilotPauseMessage() ? err.message
+        : t(tr, 'js_foot_prepare_err',
+          'Не удалось подготовить ролик. Выберите другой или повторите позже.'), 'error');
     }
   }
 }
@@ -4431,7 +4451,7 @@ function uploadFootage(card, file) {
     let data = {};
     try { data = JSON.parse(xhr.responseText); } catch { /* не JSON — общий текст ошибки */ }
     if (xhr.status >= 200 && xhr.status < 300) footageAdded(card, data);
-    else fail(typeof data.detail === 'string' ? data.detail : '');
+    else fail(workErrorMessage(data.detail));
   };
   xhr.onerror = () => fail('');
   setFootageAddStatus(card, t(tr, 'js_foot_uploading', 'Загружаю: {n}%').replace('{n}', 0), 'busy');
@@ -4453,7 +4473,7 @@ async function addFootageLink(card) {
       body: JSON.stringify({ url }),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : '');
+    if (!res.ok) throw new Error(workErrorMessage(data.detail));
     field.value = '';
     await footageAdded(card, data);
   } catch (err) {
@@ -5769,7 +5789,7 @@ async function rerenderSingleFraming(card, tr) {
     });
     let data = await res.json();
     if (!res.ok) {
-      const err = new Error(data.detail ? String(data.detail) : `HTTP ${res.status}`);
+      const err = new Error(workErrorMessage(data.detail, `HTTP ${res.status}`));
       err.status = res.status;
       err.errorType = res.status === 400 ? 'refusal' : 'error';
       throw err;
@@ -6672,7 +6692,7 @@ async function burnSingleCard(card, tr) {
     });
     let data = await res.json();
     if (!res.ok) {
-      const failure = new Error(data.detail ? String(data.detail) : `HTTP ${res.status}`);
+      const failure = new Error(workErrorMessage(data.detail, `HTTP ${res.status}`));
       failure.status = res.status;
       throw failure;
     }
@@ -6988,7 +7008,7 @@ function failStatus(title, detail) {
   }
   if (poller) { clearInterval(poller); poller = null; }
   stopJobClock();
-  $('startBtn').disabled = false;
+  $('startBtn').disabled = PILOT_PAUSED;
 }
 
 function clearStatusFailure() {
@@ -7107,7 +7127,7 @@ async function pollJob(jobId) {
     window.dispatchEvent(new Event('peakclip:job-finished'));
     // Отмена списала прочитанную часть записи — остаток под кнопкой другой.
     refreshQuota();
-    $('startBtn').disabled = false;
+    $('startBtn').disabled = PILOT_PAUSED;
     if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
     failStatus(tk('status_cancelled', 'Отменено'), tk('msg_cancelled', 'Задача отменена'));
     return;
@@ -7130,7 +7150,7 @@ async function pollJob(jobId) {
     window.dispatchEvent(new Event('peakclip:job-finished'));
     // Готово — минуты списаны; ошибка — вернулись. Остаток пересчитан сервером.
     refreshQuota();
-    $('startBtn').disabled = false;
+    $('startBtn').disabled = PILOT_PAUSED;
     if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
 
     if (data.status === 'error') {
@@ -7370,7 +7390,7 @@ document.querySelectorAll('.lever__key').forEach(key => {
     CURRENT_JOB = null;
     stopJobClock();
     hide('status-section');
-    $('startBtn').disabled = false;
+    $('startBtn').disabled = PILOT_PAUSED;
     if (email) resumeActiveJob();
   }
   if (ON_FORM) {

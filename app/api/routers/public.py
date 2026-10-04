@@ -40,6 +40,12 @@ from youtube_analyzer import fetch_youtube_metadata
 router = APIRouter()
 
 
+def _require_pilot_open():
+    """Reject new work while preserving history, downloads and cancellation."""
+    if settings.pilot_paused:
+        raise HTTPException(503, "pilot_paused")
+
+
 @router.get("/api/auth/legal")
 def legal_status():
     """Expose only fully published legal URLs; never leak partial drafts."""
@@ -318,6 +324,7 @@ def health(user=Depends(optional_user)):
         # тем, чем было раньше. Интерфейс по этому полю решает, показывать ли
         # кнопку входа вообще.
         "auth": bool(settings.database_url),
+        "pilotPaused": settings.pilot_paused,
         # Можно ли войти через Google: заданы ли ключи клиента. Без них кнопки
         # в окне входа нет — она вела бы в отказ.
         "google": settings.google_enabled,
@@ -417,6 +424,7 @@ def cancel_job(job_id: str, user=Depends(current_user)):
 
 @router.post("/api/jobs", status_code=202)
 def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
+    _require_pilot_open()
     if req.reranker in ('local_ml', 'local_ml_only'):
         if req.platform != 'twitch' or req.mode != 'highlights' or req.comparison_mode:
             raise HTTPException(400, 'Локальная ML: только Twitch highlights, не слепое A/B')
@@ -787,6 +795,7 @@ def footage_preview(item_id: str, user=Depends(current_user)):
 def footage_prepare(item_id: str, request: Request, user=Depends(verified_user)):
     """Подготовить рабочую копию и копию для предпросмотра. Пресет в 4K
     готовится до минуты — один раз, дальше ответ приходит с диска."""
+    _require_pilot_open()
     spend(request, user, "footage-prepare", 120)
     try:
         ready = footage.ensure(item_id, footage.owner_of(user), settings.footage_presets)
@@ -803,6 +812,7 @@ async def footage_upload(request: Request, user=Depends(verified_user)):
     Размер считается по пришедшим байтам, а не по заголовку Content-Length:
     заголовку верить нельзя, а диск у сервера один на всех.
     """
+    _require_pilot_open()
     spend(request, user, "footage-upload", 30)
     try:
         owner = footage.owner_of(user)
@@ -843,6 +853,7 @@ def footage_link(payload: FootageLinkRequest, request: Request, user=Depends(ver
     """Своё видео по ссылке YouTube (PEAKCLIP_FOOTAGE_LINKS). Адрес проходит
     ту же проверку, что ссылка на запись для нарезки: хост из списка, и дальше
     идёт разобранный адрес, а не строка из запроса."""
+    _require_pilot_open()
     if not settings.footage_links:
         raise HTTPException(404, "Вставка по ссылке на этом сервере выключена")
     spend(request, user, "footage-link", 20)
@@ -900,6 +911,7 @@ def rerender_clip_title(payload: RerenderTitleRequest, request: Request, respons
     `GET /api/renders/{id}`. Пустое название и чужой клип отклоняются сразу,
     до очереди: ждать отказа через опрос незачем.
     """
+    _require_pilot_open()
     user = optional_user(request)
     spend(request, user, "render", settings.renders_per_hour)
     item = payload.model_dump()
@@ -921,6 +933,7 @@ def restore_clip_title(payload: RestoreTitleRequest, request: Request):
     Без очереди даже в сервисе: возврат — это переименование файлов на диске
     (и выгрузка версии в хранилище), без ffmpeg, так что ждать нечего.
     """
+    _require_pilot_open()
     user = optional_user(request)
     try:
         return rerender.restore(payload.model_dump(), user)
@@ -932,6 +945,7 @@ def restore_clip_title(payload: RestoreTitleRequest, request: Request):
 def rerender_clip_title_batch(payload: RerenderTitleBatchRequest, request: Request,
                               response: Response):
     """Пакетное вшивание заголовков: одна задача очереди на всю пачку."""
+    _require_pilot_open()
     user = optional_user(request)
     # У пачки свой счётчик и он строже: одна такая кнопка прожигает все клипы
     # прогона разом, то есть стоит как десяток одиночных.
@@ -947,6 +961,7 @@ def rerender_clip_title_batch(payload: RerenderTitleBatchRequest, request: Reque
 @router.post("/api/clips/rerender-framing", dependencies=[Depends(verified_user)])
 def rerender_clip_framing(payload: RerenderFramingRequest, request: Request, response: Response):
     """Перекадрировать клип: ручная рамка, ASD, smart, blur, layout и сохранение новой версии."""
+    _require_pilot_open()
     user = optional_user(request)
     spend(request, user, "render", settings.renders_per_hour)
     item = payload.model_dump()
