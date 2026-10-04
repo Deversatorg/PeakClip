@@ -47,18 +47,37 @@ def _remove_folder(job_id):
 def cleanup_expired():
     """Убрать прогоны, у которых истёк срок. Возвращает сводку."""
     from auth.sessions import now
-    from models import Clip, Job, PilotFeedback
+    from models import Clip, Job, PilotFeedback, User
+    from jobs import quota
 
     removed_objects = 0
     removed_folders = 0
     removed_feedback = 0
+    moment = now()
     with _session() as db:
         expired_jobs = db.execute(
             select(Clip.job_id, Job.user_id)
             .join(Job, Job.id == Clip.job_id)
-            .where(Clip.expires_at < now())
+            .where(Clip.expires_at < moment)
             .group_by(Clip.job_id, Job.user_id)
         ).all()
+        # Failed, cancelled and empty runs can leave output/<job_id> without
+        # ever creating a Clip row. They need the same retention path.
+        no_clip_jobs = db.execute(
+            select(Job.id, Job.user_id, Job.finished_at, Job.result, User.plan)
+            .join(User, User.id == Job.user_id)
+            .where(Job.status.in_(("done", "error", "cancelled")),
+                   Job.finished_at.is_not(None),
+                   ~select(Clip.id).where(Clip.job_id == Job.id).exists())
+        ).all()
+        plan_days = {}
+        for job_id, user_id, finished_at, result, plan_id in no_clip_jobs:
+            if (result or {}).get("expired"):
+                continue
+            if plan_id not in plan_days:
+                plan_days[plan_id] = quota.plan_of(db, plan_id).retention_days
+            if finished_at < moment - timedelta(days=plan_days[plan_id]):
+                expired_jobs.append((job_id, user_id))
 
     for job_id, user_id in expired_jobs:
         # Файлы прогона уходят целиком, одним префиксом: срок у всех файлов
