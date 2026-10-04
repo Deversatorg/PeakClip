@@ -64,7 +64,13 @@ async def _lifespan(_app):
     yield
 
 
-app = FastAPI(title="Peakclip", lifespan=_lifespan)
+# The interactive API schema exposes the pilot's internal routes. Keep it for
+# the local tool, but do not publish it with the account-backed service.
+app = FastAPI(
+    title="Peakclip",
+    lifespan=_lifespan,
+    openapi_url=None if settings.database_url else "/openapi.json",
+)
 
 app.add_middleware(
     CORSMiddleware,

@@ -103,6 +103,10 @@ def run():
     password = "correct horse battery"
 
     with TestClient(webapp.app) as client:
+        for schema_path in ("/openapi.json", "/docs", "/redoc"):
+            schema = client.get(schema_path)
+            check(schema.status_code == 404,
+                  f"служебная документация не должна быть публичной: {schema_path}")
         unpublished = client.get("/api/auth/legal")
         check(unpublished.status_code == 200 and unpublished.json() == {
             "published": False, "termsVersion": None,
