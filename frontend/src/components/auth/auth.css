@@ -744,3 +744,35 @@
 @media (prefers-reduced-motion: reduce) {
   .gate__cut { animation: none; background-position: 100% 0 }
 }
+
+/* Standalone reset link page uses the same account form language as the modal. */
+.auth-page {
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+  padding: var(--s4);
+}
+
+.auth-page__card {
+  width: min(100%, 480px);
+  padding: clamp(var(--s4), 6vw, var(--s6));
+  background: var(--surface);
+  box-shadow: 10px 10px 0 rgba(8, 8, 10, .55);
+}
+
+.auth-page__card h1 {
+  margin: 0 0 var(--s2);
+  font-family: var(--font-display);
+  font-size: clamp(1.65rem, 7vw, 2.2rem);
+  line-height: 1.08;
+}
+
+.auth-page__card > p { color: var(--text-muted); line-height: 1.5 }
+.auth-page__card form { display: grid; gap: var(--s4); margin-top: var(--s5) }
+.auth-page__card .auth__submit { width: 100%; margin-top: 0 }
+.auth-page__error { margin: 0; color: var(--signal); line-height: 1.45 }
+
+@media (max-width: 480px) {
+  .auth-page { padding: var(--s3) }
+  .auth-page__card { padding: var(--s4) }
+}
