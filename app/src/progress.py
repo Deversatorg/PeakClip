@@ -9,6 +9,9 @@ One job runs at a time, so a single module-level state guarded by a lock is
 enough — no need for per-job plumbing through every function signature.
 """
 import threading
+import subprocess
+
+_ORIGINAL_SUBPROCESS_RUN = subprocess.run
 
 _lock = threading.Lock()
 
@@ -144,6 +147,34 @@ def add_active_process(proc):
 def remove_active_process(proc):
     with _lock:
         _active_procs.discard(proc)
+
+
+def run_cancellable(cmd, **kwargs):
+    """Run a captured subprocess that request_cancel can stop promptly."""
+    # Keep module-level subprocess.run doubles used by existing tests usable.
+    if subprocess.run is not _ORIGINAL_SUBPROCESS_RUN:
+        return subprocess.run(cmd, **kwargs)
+    check = kwargs.pop("check", False)
+    capture_output = kwargs.pop("capture_output", False)
+    if capture_output:
+        if kwargs.get("stdout") is not None or kwargs.get("stderr") is not None:
+            raise ValueError("stdout and stderr arguments may not be used with capture_output")
+        kwargs["stdout"] = subprocess.PIPE
+        kwargs["stderr"] = subprocess.PIPE
+    check_cancelled()
+    proc = subprocess.Popen(cmd, **kwargs)
+    add_active_process(proc)
+    try:
+        stdout, stderr = proc.communicate()
+        result = subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+    finally:
+        remove_active_process(proc)
+    if is_cancelled():
+        raise InterruptedError("Job was cancelled by user")
+    if check and result.returncode:
+        raise subprocess.CalledProcessError(result.returncode, cmd,
+                                            output=result.stdout, stderr=result.stderr)
+    return result
 
 
 def _blank():

@@ -113,6 +113,9 @@ services:
 
   api:
     <<: [*image, *app-env]
+    networks:
+      default:
+        ipv4_address: 172.31.240.10
     build:
       context: .
       additional_contexts:
@@ -213,6 +216,9 @@ services:
 
   postgres:
     image: postgres:16-alpine
+    networks:
+      default:
+        ipv4_address: 172.31.240.11
     restart: unless-stopped
     environment:
       POSTGRES_USER: peakclip
@@ -245,6 +251,9 @@ services:
 
   redis:
     image: redis:7-alpine
+    networks:
+      default:
+        ipv4_address: 172.31.240.12
     restart: unless-stopped
     # Очередь и счётчики попыток входа. Сохранение на диск выключено
     # намеренно: итог прогона живёт в базе, а в Redis — то, на что смотрят,
@@ -264,6 +273,9 @@ services:
 
   prometheus:
     image: prom/prometheus:v3.1.0
+    networks:
+      default:
+        ipv4_address: 172.31.240.14
     restart: unless-stopped
     # Ключ к /metrics кладётся файлом при старте: Prometheus не умеет
     # подставлять переменные окружения в свою настройку, а держать ключ
@@ -289,6 +301,9 @@ services:
 
   grafana:
     image: grafana/grafana:11.4.0
+    networks:
+      default:
+        ipv4_address: 172.31.240.13
     restart: unless-stopped
     environment:
       # Вход один и с паролем: дашборд показывает обороты сервиса.
@@ -340,6 +355,9 @@ services:
   # этом надо заранее, а не когда место кончилось и упали все прогоны сразу.
   node-exporter:
     image: prom/node-exporter:v1.8.2
+    networks:
+      default:
+        ipv4_address: 172.31.240.15
     restart: unless-stopped
     command:
       - --path.rootfs=/host
@@ -366,6 +384,9 @@ services:
   gpu-exporter:
     profiles: ["gpu-metrics"]
     image: utkuozdemir/nvidia_gpu_exporter:1.2.1
+    networks:
+      default:
+        ipv4_address: 172.31.240.16
     restart: unless-stopped
     deploy: *gpu
     logging: *logging
@@ -375,6 +396,9 @@ services:
   minio:
     profiles: ["rehearsal"]
     image: cgr.dev/chainguard/minio:latest
+    networks:
+      default:
+        ipv4_address: 172.31.240.17
     restart: unless-stopped
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
@@ -397,6 +421,9 @@ networks:
   # туда, куда его перенаправят, — поэтому «не ходить во внутренние сети»
   # решается не в коде, а на сетевом уровне.
   default:
+    # The host egress guard below is IPv4-only. Keep IPv6 unavailable on this
+    # bridge until equivalent IPv6 destination filtering is deployed.
+    enable_ipv6: false
     ipam:
       config:
         - subnet: 172.31.240.0/24

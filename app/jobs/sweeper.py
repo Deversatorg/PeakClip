@@ -33,7 +33,7 @@ MESSAGE = ("Прогон прервался: воркер перестал от�
 
 
 def sweep_stale(db) -> int:
-    """Пометить брошенные прогоны ошибкой. Возвращает число помеченных."""
+    """Закрыть брошенные задачи и восстановить учёт терминальных прогонов."""
     from auth.sessions import now
     from models import Job
 
@@ -52,6 +52,12 @@ def sweep_stale(db) -> int:
         # Воркер умер — это авария сервиса, и занятые под прогон минуты
         # возвращаются: человек не платит за нашу аварию (5.3 плана).
         quota.release(db, job.id)
-    if stale:
+
+    # Worker persists the terminal Job before settling usage. If that second
+    # transaction transiently fails, the reserved row is recoverable from the
+    # durable status/progress/result on the next sweep.
+    repaired = quota.reconcile_terminal_reservations(db)
+
+    if stale or repaired:
         db.commit()
     return len(stale)

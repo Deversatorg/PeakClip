@@ -261,6 +261,47 @@ def run():
         sweeper.sweep_stale(db)
     check(row(ghost).kind == "released", "сборщик не вернул минуты умершего прогона")
 
+    # A transient settlement failure happens after the worker has durably
+    # recorded terminal job state. The next sweep must reconstruct the charge.
+    reconcile_user_id = make_user("reconcile@example.com")
+    reconcile_job = make_job(reconcile_user_id, status="running")
+    quota.reserve(reconcile_job, reconcile_user_id, HOUR, {})
+    with session_factory()() as db:
+        job = db.get(Job, reconcile_job)
+        job.status = "done"
+        job.started_at = now() - timedelta(seconds=12)
+        job.finished_at = now()
+        job.progress = {"stage": "done"}
+        job.result = {"clips": [{"id": 1}, {"id": 2}]}
+        db.commit()
+    from unittest.mock import patch
+    import progress
+    from jobs import runner
+    with patch.object(quota, "settle", side_effect=RuntimeError("temporary database error")), \
+         patch.object(progress, "snapshot", return_value={"stage": "done"}):
+        runner._settle(reconcile_job, "done", {"clips": [{}, {}]}, 12)
+    check(row(reconcile_job).kind == "reserved",
+          "one-shot settlement failure leaves a durable reservation to reconcile")
+    with session_factory()() as db:
+        sweeper.sweep_stale(db)
+    reconciled = row(reconcile_job)
+    check(reconciled.kind == "final" and reconciled.source_minutes == 60
+          and reconciled.clips == 2 and reconciled.gpu_seconds >= 11,
+          f"sweeper settles terminal job from saved result: {reconciled.kind}")
+
+    # A quota read must repair the same failure before showing a stale limit.
+    read_user_id = make_user("reconcile-read@example.com")
+    read_job = make_job(read_user_id, status="running")
+    quota.reserve(read_job, read_user_id, HOUR, {})
+    with session_factory()() as db:
+        job = db.get(Job, read_job)
+        job.status = "error"
+        job.finished_at = now()
+        db.commit()
+    read_summary = summary(read_user_id)
+    check(row(read_job).kind == "released" and read_summary["reservedMinutes"] == 0,
+          f"quota read must release stranded minutes before responding: {read_summary}")
+
     # Итог без резерва (отказ тарифа случился раньше) ничего не записывает.
     quota.settle(long_job, "error", {})
     check(row(long_job) is None, "итог без резерва завёл строку расхода")

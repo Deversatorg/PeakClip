@@ -157,6 +157,8 @@ def summary(user, unlimited=False):
     """
     period = period_of()
     with _session() as db:
+        if reconcile_terminal_reservations(db, user.id, period):
+            db.commit()
         plan = plan_of(db, user)
         spent, reserved = _spent(db, user.id, period)
     remaining = max(0.0, plan.monthly_minutes - spent - reserved)
@@ -189,6 +191,8 @@ def check_start(user, req, unlimited=False):
         return
     period = period_of()
     with _session() as db:
+        if reconcile_terminal_reservations(db, user.id, period):
+            db.commit()
         plan = plan_of(db, user)
         spent, reserved = _spent(db, user.id, period)
     common = {"plan": plan.id, "resetsAt": resets_at(period).isoformat()}
@@ -287,36 +291,63 @@ def settle(job_id, status, snapshot=None, clips=0, seconds=0.0):
     `seconds` — сколько прогон держал слот видеокарты; идёт в gpu_seconds для
     сверки цены с затратами, в остаток не входит.
     """
-    from models import UsageEvent
     with _session() as db:
-        row = db.execute(
-            select(UsageEvent).where(UsageEvent.job_id == _uuid(job_id))
-        ).scalars().first()
-        if row is None or row.kind not in ("reserved", "unmetered"):
-            return
-        if row.kind == "unmetered":
-            # Прогон разработчика ничего не списывает — строка только
-            # уточняется до фактических минут, клипов и времени слота.
-            if status == "cancelled":
-                row.source_minutes = round(row.source_minutes * scanned_fraction(snapshot), 1)
-        elif status == "done" and not clips:
-            # «Готово» без единого клипа — это не результат, а незамеченная
-            # авария. Пойманный случай: Twitch не ответил при скачивании куска
-            # записи, клип не вырезался, а пайплайн закончил прогон как «ok».
-            # Брать за это минуты — брать с человека за отвалившуюся площадку.
-            row.kind = "released"
-            row.source_minutes = 0.0
-        elif status == "done":
-            row.kind = "final"
-        elif status == "cancelled":
-            row.kind = "final"
-            row.source_minutes = round(row.source_minutes * scanned_fraction(snapshot), 1)
-        else:
-            row.kind = "released"
-            row.source_minutes = 0.0
-        row.clips = int(clips or 0)
-        row.gpu_seconds = float(seconds or 0)
+        settle_in_session(db, job_id, status, snapshot, clips, seconds)
         db.commit()
+
+
+def settle_in_session(db, job_id, status, snapshot=None, clips=0, seconds=0.0):
+    """Settle a usage row using a caller's transaction."""
+    from models import UsageEvent
+    row = db.execute(
+        select(UsageEvent).where(UsageEvent.job_id == _uuid(job_id)).with_for_update()
+    ).scalars().first()
+    if row is None or row.kind not in ("reserved", "unmetered"):
+        return False
+    if row.kind == "unmetered":
+        if status == "cancelled":
+            row.source_minutes = round(row.source_minutes * scanned_fraction(snapshot), 1)
+    elif status == "done" and not clips:
+        row.kind = "released"
+        row.source_minutes = 0.0
+    elif status == "done":
+        row.kind = "final"
+    elif status == "cancelled":
+        row.kind = "final"
+        row.source_minutes = round(row.source_minutes * scanned_fraction(snapshot), 1)
+    else:
+        row.kind = "released"
+        row.source_minutes = 0.0
+    row.clips = int(clips or 0)
+    row.gpu_seconds = float(seconds or 0)
+    return True
+
+
+def reconcile_terminal(db, job):
+    """Settle a stranded reservation from the terminal job record."""
+    result = job.result or {}
+    clips = len(result.get("clips") or [])
+    seconds = 0.0
+    if job.started_at is not None and job.finished_at is not None:
+        seconds = max(0.0, (job.finished_at - job.started_at).total_seconds())
+    return settle_in_session(db, job.id, job.status, job.progress,
+                             clips=clips, seconds=seconds)
+
+
+def reconcile_terminal_reservations(db, user_id=None, period=None):
+    """Repair committed terminal jobs whose usage transaction failed."""
+    from models import Job, UsageEvent
+    query = select(Job).join(UsageEvent, UsageEvent.job_id == Job.id).where(
+        Job.status.in_(("done", "error", "cancelled")),
+        Job.finished_at.is_not(None),
+        UsageEvent.kind == "reserved",
+    )
+    if user_id is not None:
+        query = query.where(UsageEvent.user_id == _uuid(user_id))
+    if period is not None:
+        query = query.where(UsageEvent.period == period)
+    jobs = db.execute(query).scalars().all()
+    return sum(bool(reconcile_terminal(db, job)) for job in jobs)
 
 
 def release(db, job_id):

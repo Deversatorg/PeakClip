@@ -11,7 +11,9 @@
 шёл по ним из своей сети. Такие случаи здесь перечислены поимённо: они
 должны отбиваться, а обычные ссылки — работать.
 """
+import ipaddress
 import os
+import re
 import sys
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from threading import Event, Lock
@@ -132,6 +134,19 @@ check(subnet and subnet in compose,
       f"подсеть {subnet!r} из egress-guard.sh не совпадает с docker-compose.prod.yml")
 for blocked in ("10.0.0.0/8", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16"):
     check(blocked in guard, f"внутренняя сеть {blocked} не закрыта воркеру")
+check('iptables -I "$CHAIN" 1 -s "$SUBNET" -d "$SUBNET" -j RETURN' not in guard,
+      "широкое разрешение всей сети обходит запрет приватных адресов")
+check(re.search(r"enable_ipv6:\s*false", compose) is not None,
+      "IPv4-фильтр нельзя использовать при включённом IPv6 на сети стека")
+static_ips = set(re.findall(r"ipv4_address:\s*([0-9.]+)", compose))
+permits = next((line.split('=', 1)[1].strip().strip('"').split()
+                for line in guard.splitlines() if line.startswith("PERMITS=")), [])
+check(bool(permits), "для служебных соединений нужны точные исключения")
+for entry in permits:
+    address, _, port = entry.partition(":")
+    check(address in static_ips and ipaddress.ip_address(address) in ipaddress.ip_network(subnet)
+          and port.isdigit(),
+          f"исключение {entry!r} не привязано к статическому IP стека")
 
 
 # --- браузерная часть (8.3, 8.5) ---------------------------------------------

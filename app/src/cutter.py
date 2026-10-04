@@ -339,8 +339,8 @@ def _run_quiet(cmd, cwd=None):
     # Cyrillic and emoji. Windows would otherwise decode that output as
     # cp1252, blow up in subprocess' reader thread and leave us with no
     # stderr to report when a pass actually fails.
-    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace")
+    return progress.run_cancellable(cmd, cwd=cwd, capture_output=True, text=True,
+                                    encoding="utf-8", errors="replace")
 
 
 def _render_wide(buffer_file, clean_path, burned_path, clip_start, clip_end, output_dir,
@@ -1356,6 +1356,8 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                                 f"{key}={value:.2f}s"
                                 for key, value in report["timing_breakdown"].items())
                             print(f"  Framing timing: {timing_text}")
+                except InterruptedError:
+                    raise
                 except Exception as e:
                     print(f"  Vertical rendering failed: {e}")
                     report = None
@@ -1377,9 +1379,10 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                                                    burn_filter=wide_burn, output_args=meta_args)
                     else:
                         with timings.track("encode"):
-                            subprocess.run(_build_trim_cmd(buffer_file, clean_output_file,
-                                                           clip_start, clip_end,
-                                                           output_args=meta_args), check=True)
+                            progress.run_cancellable(
+                                _build_trim_cmd(buffer_file, clean_output_file,
+                                                clip_start, clip_end,
+                                                output_args=meta_args), check=True)
                 if wide_burned:
                     print("  Subtitles burned in.")
                 elif os.path.exists(clean_output_file):
