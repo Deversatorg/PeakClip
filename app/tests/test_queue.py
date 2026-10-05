@@ -639,6 +639,63 @@ def run():
                     check(db.get(Job, uuid.UUID(waiting_id)).status == "queued",
                           "долгое ожидание в живой RQ не должно выглядеть потерей задания")
 
+        # An edit is a separate RQ job, not a row in Job. Account deletion
+        # must wait for it instead of returning success while GPU work remains.
+        queue.render_queue().empty()
+        deleting_id = make_user("render-delete@example.com")
+        with TestClient(webapp.app) as deleting:
+            login(deleting, "render-delete@example.com")
+            pending_render = queue.enqueue_render([{"new_title": "test"}], deleting_id)
+            refused = deleting.post("/api/auth/account/delete",
+                                   json={"password": "dlinnyiparol"})
+            check(refused.status_code == 409 and
+                  refused.json().get("detail") == "active_job",
+                  "удаление аккаунта обязано ждать своей перерисовки в RQ")
+            queue.render_queue().remove(pending_render)
+            from rq.job import JobStatus
+            from rq.registry import StartedJobRegistry
+            running_id = queue.enqueue_render([{"new_title": "test"}], deleting_id)
+            running_job = RQJob.fetch(running_id, connection=queue.render_queue().connection)
+            queue.render_queue().remove(running_id)
+            running_job.set_status(JobStatus.STARTED)
+            registry = StartedJobRegistry(queue.RENDER_QUEUE,
+                                          connection=queue.render_queue().connection)
+            import time
+            execution_key = f"{running_id}:{uuid.uuid4()}"
+            registry.connection.zadd(registry.key, {execution_key: time.time() + 30})
+            refused_running = deleting.post("/api/auth/account/delete",
+                                           json={"password": "dlinnyiparol"})
+            check(refused_running.status_code == 409,
+                  "удаление аккаунта обязано ждать уже выполняемую перерисовку")
+            registry.connection.zrem(registry.key, execution_key)
+            running_job.set_status(JobStatus.FINISHED)
+            with patch.object(queue, "render_queue", return_value=None):
+                outage = deleting.post("/api/auth/account/delete",
+                                       json={"password": "dlinnyiparol"})
+                check(outage.status_code == 503,
+                      "при недоступной очереди нельзя подтвердить безопасное удаление")
+            removed = deleting.post("/api/auth/account/delete",
+                                    json={"password": "dlinnyiparol"})
+            check(removed.status_code == 204,
+                  "после завершения перерисовки аккаунт должен удаляться")
+            from jobs import rerender, rerender_framing
+            with patch.object(rerender, "attempt") as late_title, \
+                 patch.object(rerender_framing, "render_framing") as late_framing:
+                try:
+                    rerender.run_batch([{"new_title": "test"}], deleting_id)
+                except rerender.RerenderError:
+                    pass
+                rerender_framing.run_framing({"mode": "blur"}, deleting_id)
+                check(not late_title.called and not late_framing.called,
+                      "запоздалый RQ-воркер не должен писать файлы удалённого аккаунта")
+            try:
+                queue.enqueue_render([{"new_title": "test"}], deleting_id)
+                admitted_after_delete = True
+            except queue.RenderOwnerDeleted:
+                admitted_after_delete = False
+            check(not admitted_after_delete,
+                  "запоздалый API-запрос не должен поставить перерисовку удалённого аккаунта")
+
 
 rendered = []
 

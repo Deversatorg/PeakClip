@@ -531,13 +531,8 @@ def switch_version(item, user):
 
 def run_framing(item, user_id):
     """Точка входа для RQ-воркера."""
-    user = None
-    if _service():
-        from db import session_factory
-        from models import User
-        with session_factory()() as db:
-            user = db.get(User, user_id)
     try:
+        user = rerender.render_owner(user_id)
         return render_framing(item, user)
     except RerenderError as exc:
         if exc.status < 500 or exc.error_type == "capacity":

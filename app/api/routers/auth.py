@@ -485,6 +485,17 @@ def delete_account(payload: DeleteAccountRequest, request: Request,
     elif not passwords.verify_password(user.password_hash, payload.password):
         raise fail("credentials_invalid", 401)
 
+    # Renders have no Job row: they live in RQ. Never remove a user's files
+    # while a queued or running render can still write another version.
+    from jobs import queue
+    from redis.exceptions import RedisError
+    try:
+        if queue.has_active_render(user.id):
+            raise fail("active_job", 409)
+    except (queue.RenderQueueUnavailable, RedisError) as exc:
+        raise HTTPException(503, "render_queue_unavailable",
+                            headers={"Retry-After": "30"}) from exc
+
     # Keep the event history under the tombstone user ID, but remove direct
     # identifiers from older rows and avoid writing them to the deletion event.
     # Assignment is required for SQLAlchemy JSON columns to persist changes.

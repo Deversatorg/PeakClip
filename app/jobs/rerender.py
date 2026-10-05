@@ -54,6 +54,20 @@ def _service():
     return bool(settings.database_url)
 
 
+def render_owner(user_id):
+    """Recheck the account when RQ starts work, after any queue wait."""
+    if not _service():
+        return None
+    from db import session_factory
+    from models import User
+    key = uuid.UUID(str(user_id))
+    with session_factory()() as db:
+        owner = db.get(User, key)
+        if owner is None or owner.deleted_at is not None:
+            raise RerenderError(404, "Аккаунт удалён")
+    return SimpleNamespace(id=key)
+
+
 def relative_clip_path(url):
     """Путь файла относительно output из ссылки, которую прислал интерфейс.
 
@@ -869,7 +883,5 @@ def run_batch(items, user_id):
     Одна задача на пакет, а не по задаче на клип: кнопка «вшить все» иначе
     ставила бы в очередь двадцать задач разом и отодвигала всех остальных.
     """
-    # Маршрутам и хранилищу от человека нужен только идентификатор, поэтому
-    # строку пользователя из базы ради этого не читаем.
-    user = SimpleNamespace(id=uuid.UUID(str(user_id)))
+    user = render_owner(user_id)
     return {"results": [attempt(item, user) for item in items]}

@@ -181,6 +181,10 @@ def owns_folder(folder, user):
     if user is None:
         return False
     with _session() as db:
+        from models import User
+        owner = db.get(User, user.id)
+        if owner is None or owner.deleted_at is not None:
+            return False
         return _job_or_none(db, folder, user) is not None
 
 

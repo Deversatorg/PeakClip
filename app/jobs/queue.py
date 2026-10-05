@@ -113,6 +113,10 @@ class RenderQueueUnavailable(Exception):
     """A render may still exist, but Redis cannot answer its status now."""
 
 
+class RenderOwnerDeleted(Exception):
+    """The account was deleted while its render request was being admitted."""
+
+
 def render_queue():
     global _render_queue
     if _render_queue is not None:
@@ -140,34 +144,66 @@ def enqueue_framing_render(item, user_id):
 def _enqueue_render(func, args, user_id):
     """Bound waiting GPU edits across API processes before RQ accepts them."""
     import uuid
+    from sqlalchemy import select
+    from db import session_factory
+    from models import User
 
+    # Account deletion takes the same row lock. Either the render is admitted
+    # before deletion checks RQ, or this request sees the tombstone and stops.
+    with session_factory()() as db:
+        owner = db.execute(select(User).where(
+            User.id == uuid.UUID(str(user_id))).with_for_update()).scalar_one_or_none()
+        if owner is None or owner.deleted_at is not None:
+            raise RenderOwnerDeleted
+        target = render_queue()
+        if target is None:
+            return None
+        # Queue.count and enqueue must be one admission decision. The Redis lock
+        # is shared by every API process, while the worker may dequeue at any time.
+        lock = target.connection.lock("peakclip:render:admit", timeout=60)
+        if not lock.acquire(blocking=True, blocking_timeout=3):
+            raise RenderQueueFull
+        try:
+            if target.count >= settings.render_queue_max_waiting:
+                raise RenderQueueFull
+            from rq.job import Job as RQJob
+            queued = RQJob.fetch_many(target.job_ids, connection=target.connection)
+            own_waiting = sum(job is not None and job.meta.get("user_id") == str(user_id)
+                              for job in queued)
+            if own_waiting >= settings.render_queue_max_per_user:
+                raise RenderQueueUserBusy
+            render_id = str(uuid.uuid4())
+            target.enqueue(
+                func, *args, job_id=render_id, job_timeout=RENDER_TIMEOUT,
+                result_ttl=RENDER_RESULT_TTL, failure_ttl=RESULT_TTL,
+                # The status endpoint checks this owner before returning URLs.
+                meta={"user_id": str(user_id)},
+            )
+            return render_id
+        finally:
+            lock.release()
+
+
+def has_active_render(user_id):
+    """Whether this account has queued or running RQ edits.
+
+    Read queued IDs before started IDs: a worker may move a job from the
+    former to the latter while we inspect them. A lost Redis connection must
+    raise, so deletion never confirms safety from an incomplete snapshot.
+    """
     target = render_queue()
     if target is None:
-        return None
-    # Queue.count and enqueue must be one admission decision. The Redis lock
-    # is shared by every API process, while the worker may dequeue at any time.
-    lock = target.connection.lock("peakclip:render:admit", timeout=60)
-    if not lock.acquire(blocking=True, blocking_timeout=3):
-        raise RenderQueueFull
-    try:
-        if target.count >= settings.render_queue_max_waiting:
-            raise RenderQueueFull
-        from rq.job import Job as RQJob
-        queued = RQJob.fetch_many(target.job_ids, connection=target.connection)
-        own_waiting = sum(job is not None and job.meta.get("user_id") == str(user_id)
-                          for job in queued)
-        if own_waiting >= settings.render_queue_max_per_user:
-            raise RenderQueueUserBusy
-        render_id = str(uuid.uuid4())
-        target.enqueue(
-            func, *args, job_id=render_id, job_timeout=RENDER_TIMEOUT,
-            result_ttl=RENDER_RESULT_TTL, failure_ttl=RESULT_TTL,
-            # The status endpoint checks this owner before returning URLs.
-            meta={"user_id": str(user_id)},
-        )
-        return render_id
-    finally:
-        lock.release()
+        raise RenderQueueUnavailable
+    from rq.job import Job as RQJob, JobStatus
+    from rq.registry import StartedJobRegistry
+    queued_ids = target.job_ids
+    started_ids = StartedJobRegistry(target.name, connection=target.connection).get_job_ids()
+    ids = list(dict.fromkeys([*queued_ids, *started_ids]))
+    for job in RQJob.fetch_many(ids, connection=target.connection):
+        if job is not None and job.meta.get("user_id") == str(user_id):
+            if job.get_status() in (JobStatus.QUEUED, JobStatus.STARTED):
+                return True
+    return False
 
 
 def render_status(render_id, user_id):
