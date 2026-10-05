@@ -696,6 +696,49 @@ def run():
             check(not admitted_after_delete,
                   "запоздалый API-запрос не должен поставить перерисовку удалённого аккаунта")
 
+        # Hold deletion after it locks User, before it reads RQ. A concurrent
+        # render admission must wait for the commit and then see the tombstone.
+        race_id = make_user("render-delete-race@example.com")
+        with TestClient(webapp.app) as racing:
+            login(racing, "render-delete-race@example.com")
+            from concurrent.futures import TimeoutError as FutureTimeout
+            from threading import Event
+            checking, release = Event(), Event()
+            original_check = queue.has_active_render
+            def pause_check(user_id):
+                if str(user_id) == race_id:
+                    checking.set()
+                    if not release.wait(5):
+                        raise RuntimeError("deletion race test timed out")
+                return original_check(user_id)
+            with patch.object(queue, "has_active_render", side_effect=pause_check):
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    deleting_future = pool.submit(
+                        racing.post, "/api/auth/account/delete",
+                        json={"password": "dlinnyiparol"})
+                    reached = checking.wait(5)
+                    check(reached, "удаление не дошло до проверки RQ")
+                    if reached:
+                        admitting_future = pool.submit(
+                            queue.enqueue_render, [{"new_title": "test"}], race_id)
+                        try:
+                            admitting_future.result(timeout=0.25)
+                            check(False, "постановка обошла блокировку удаляемого аккаунта")
+                        except FutureTimeout:
+                            pass
+                        except queue.RenderOwnerDeleted:
+                            check(False, "постановка увидела удаление до его завершения")
+                    release.set()
+                    deleted = deleting_future.result(timeout=5)
+                    check(deleted.status_code == 204,
+                          "удаление должно завершиться после проверки очереди")
+                    if reached:
+                        try:
+                            admitting_future.result(timeout=5)
+                            check(False, "после удаления нельзя принять параллельную перерисовку")
+                        except queue.RenderOwnerDeleted:
+                            pass
+
 
 rendered = []
 
