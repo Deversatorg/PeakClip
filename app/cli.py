@@ -151,6 +151,8 @@ def cleanup_expired():
     print(f"Историй старше срока удалено: {summary['history_pruned']}, "
           f"старых отзывов: {summary['pilot_feedback']}, "
           f"записей аудита: {summary['audit_log']}")
+    print(f"Старых записей учёта: {summary['usage_events']}, "
+          f"маркеров удалённых аккаунтов: {summary['tombstones_pruned']}")
     print(f"Просроченных сессий: {summary['sessions']}, почтовых токенов: "
           f"{summary['email_tokens']}, старых приглашений: {summary['invitations']}")
 

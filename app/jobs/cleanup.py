@@ -50,7 +50,7 @@ def cleanup_expired():
     from auth.sessions import now
     from jobs.sweeper import sweep_stale
     from models import (AuditLog, Clip, EmailToken, Invitation, Job,
-                        PilotFeedback, Session, User)
+                        PilotFeedback, Session, UsageEvent, User)
     from jobs import quota
 
     removed_objects = 0
@@ -145,6 +145,12 @@ def cleanup_expired():
             audit_cutoff = moment - timedelta(days=settings.audit_retention_days)
             removed_audit = db.execute(delete(AuditLog).where(
                 AuditLog.created_at < audit_cutoff)).rowcount or 0
+        removed_usage = 0
+        if settings.usage_retention_days:
+            usage_cutoff = moment - timedelta(days=settings.usage_retention_days)
+            removed_usage = db.execute(delete(UsageEvent).where(
+                UsageEvent.created_at < usage_cutoff,
+                UsageEvent.kind != "reserved")).rowcount or 0
         # Expired credentials cannot authenticate again. Keeping their hashes
         # and the session's IP/user agent indefinitely serves no pilot need.
         removed_sessions = db.execute(delete(Session).where(
@@ -161,7 +167,7 @@ def cleanup_expired():
         ))).rowcount or 0
         db.commit()
 
-    deleted_accounts = cleanup_deleted_accounts()
+    deleted_accounts, tombstones_pruned = cleanup_deleted_accounts()
     import footage
     footage_files = footage.cleanup_expired()
     return {"jobs": len(expired_jobs), "stale_jobs": stale_jobs,
@@ -170,6 +176,8 @@ def cleanup_expired():
             "folders": removed_folders, "deleted_accounts": deleted_accounts,
             "pilot_feedback": removed_feedback,
             "audit_log": removed_audit,
+            "usage_events": removed_usage,
+            "tombstones_pruned": tombstones_pruned,
             "sessions": removed_sessions, "email_tokens": removed_email_tokens,
             "invitations": removed_invitations,
             "footage": footage_files}
@@ -177,11 +185,14 @@ def cleanup_expired():
 
 def cleanup_deleted_accounts():
     """Повторять уборку удалённых аккаунтов после сбоя бакета или диска."""
-    from models import User
+    from auth.sessions import now
+    from models import Job, User
 
     with _session() as db:
         user_ids = list(db.scalars(select(User.id).where(User.deleted_at.is_not(None))))
     completed = 0
+    pruned = 0
+    cutoff = now() - timedelta(days=settings.deleted_account_retention_days)
     for user_id in user_ids:
         try:
             remove_user_files(user_id)
@@ -189,7 +200,23 @@ def cleanup_deleted_accounts():
         except Exception as exc:  # noqa: BLE001 — один аккаунт не блокирует остальных
             print(f"Уборка: данные удалённого аккаунта {user_id} не убраны ({exc})",
                   flush=True)
-    return completed
+            continue
+        if not settings.deleted_account_retention_days:
+            continue
+        with _session() as db:
+            user = db.execute(select(User).where(
+                User.id == user_id, User.deleted_at < cutoff
+            ).with_for_update()).scalar_one_or_none()
+            if user is None:
+                continue
+            # The scrubbed job IDs are retained for eight days to catch a
+            # late re-render. All jobs must be gone before the retry marker.
+            if db.execute(select(Job.id).where(Job.user_id == user_id).limit(1)).first():
+                continue
+            db.delete(user)
+            db.commit()
+            pruned += 1
+    return completed, pruned
 
 
 def remove_user_files(user_id):

@@ -23,6 +23,8 @@ def service(**changes):
         candidate_cache_max_age_days=14,
         history_retention_days=90,
         audit_retention_days=90,
+        usage_retention_days=90,
+        deleted_account_retention_days=90,
         min_free_disk_gib=10,
     )
     defaults.update(changes)
@@ -63,6 +65,10 @@ with patch.dict(os.environ, {}, clear=True):
                service(history_retention_days=0).service_problems())
     assert any("AUDIT_RETENTION_DAYS" in issue for issue in
                service(audit_retention_days=0).service_problems())
+    assert any("USAGE_RETENTION_DAYS" in issue for issue in
+               service(usage_retention_days=0).service_problems())
+    assert any("DELETED_ACCOUNT_RETENTION_DAYS" in issue for issue in
+               service(deleted_account_retention_days=0).service_problems())
     assert any("MIN_FREE_DISK_GIB" in issue for issue in
                service(min_free_disk_gib=0).service_problems())
     for option, name in (

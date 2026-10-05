@@ -5,6 +5,7 @@ import sys
 import tempfile
 import uuid
 from datetime import timedelta
+from unittest.mock import patch
 
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import make_url
@@ -33,6 +34,8 @@ with tempfile.TemporaryDirectory(prefix="peakclip-authprune-") as temp:
         "PEAKCLIP_LAB": "false",
         "PEAKCLIP_MAIL_BACKEND": "log",
         "PEAKCLIP_AUDIT_RETENTION_DAYS": "90",
+        "PEAKCLIP_USAGE_RETENTION_DAYS": "90",
+        "PEAKCLIP_DELETED_ACCOUNT_RETENTION_DAYS": "90",
     })
     os.makedirs(os.environ["PEAKCLIP_OUTPUT_DIR"])
     os.makedirs(os.environ["PEAKCLIP_CACHE_DIR"])
@@ -46,15 +49,25 @@ with tempfile.TemporaryDirectory(prefix="peakclip-authprune-") as temp:
         from auth.sessions import now
         from db import session_factory
         from jobs.cleanup import cleanup_expired
-        from models import AuditLog, EmailToken, Invitation, Session, User
+        from models import (AuditLog, EmailToken, Invitation, Session,
+                            UsageEvent, User)
         from settings import settings
+        import footage
 
         assert settings.invite_record_grace_days == 30
         moment = now()
         with session_factory()() as db:
             user = User(email="prune@example.com", display_name="Pilot")
-            db.add(user)
+            old_deleted = User(email="old-deleted@example.invalid", display_name="",
+                               deleted_at=moment - timedelta(days=91))
+            recent_deleted = User(email="recent-deleted@example.invalid", display_name="",
+                                  deleted_at=moment - timedelta(days=1))
+            failed_deleted = User(email="failed-deleted@example.invalid", display_name="",
+                                  deleted_at=moment - timedelta(days=91))
+            db.add_all((user, old_deleted, recent_deleted, failed_deleted))
             db.flush()
+            old_deleted_id, recent_deleted_id = old_deleted.id, recent_deleted.id
+            failed_deleted_id = failed_deleted.id
 
             expired_session = Session(user_id=user.id, token_hash="a" * 64,
                                       user_agent="old device", ip="198.51.100.10",
@@ -95,13 +108,31 @@ with tempfile.TemporaryDirectory(prefix="peakclip-authprune-") as temp:
                          meta={"email": user.email}, ip="198.51.100.13",
                          created_at=moment - timedelta(days=1)),
             ])
+            db.add_all([
+                UsageEvent(user_id=user.id, period="2026-01", kind="final",
+                           source_minutes=12, created_at=moment - timedelta(days=91)),
+                UsageEvent(user_id=user.id, period="2026-01", kind="reserved",
+                           source_minutes=5, created_at=moment - timedelta(days=91)),
+                UsageEvent(user_id=user.id, period=moment.strftime("%Y-%m"),
+                           kind="final", source_minutes=7,
+                           created_at=moment - timedelta(days=1)),
+            ])
             db.commit()
 
-        summary = cleanup_expired()
+        real_remove_owner = footage.remove_owner
+        def remove_owner_with_failure(owner):
+            if owner == failed_deleted_id:
+                raise OSError("temporary footage cleanup error")
+            return real_remove_owner(owner)
+
+        with patch.object(footage, "remove_owner", side_effect=remove_owner_with_failure):
+            summary = cleanup_expired()
         assert summary["sessions"] == 1, summary
         assert summary["email_tokens"] == 1, summary
         assert summary["invitations"] == 3, summary
         assert summary["audit_log"] == 1, summary
+        assert summary["usage_events"] == 1, summary
+        assert summary["tombstones_pruned"] == 1, summary
         with session_factory()() as db:
             assert list(db.scalars(select(Session.token_hash))) == ["b" * 64]
             assert list(db.scalars(select(EmailToken.token_hash))) == ["d" * 64]
@@ -111,10 +142,18 @@ with tempfile.TemporaryDirectory(prefix="peakclip-authprune-") as temp:
             }
             remaining_ips = list(db.scalars(select(AuditLog.ip)))
             assert list(map(str, remaining_ips)) == ["198.51.100.13"]
+            assert set(db.scalars(select(UsageEvent.kind))) == {"reserved", "final"}
+            assert db.get(User, old_deleted_id) is None
+            assert db.get(User, recent_deleted_id) is not None
+            assert db.get(User, failed_deleted_id) is not None
         repeat = cleanup_expired()
         assert repeat["sessions"] == 0 and repeat["email_tokens"] == 0
         assert repeat["invitations"] == 0
         assert repeat["audit_log"] == 0
+        assert repeat["usage_events"] == 0
+        assert repeat["tombstones_pruned"] == 1
+        with session_factory()() as db:
+            assert db.get(User, failed_deleted_id) is None
         print("auth artifacts: expired credentials, invitation grace and idempotence OK")
     finally:
         admin.dispose()
