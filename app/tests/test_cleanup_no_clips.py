@@ -28,6 +28,7 @@ try:
             "PEAKCLIP_OUTPUT_DIR": output_dir,
             "PEAKCLIP_STORAGE_BUCKET": "",
             "PEAKCLIP_LAB": "false",
+            "PEAKCLIP_HISTORY_RETENTION_DAYS": "90",
         })
         sys.path[:0] = [APP, os.path.join(APP, "src")]
         migrated = subprocess.run(
@@ -39,7 +40,7 @@ try:
         from db import session_factory
         from jobs import quota, runner, sweeper
         from jobs.cleanup import cleanup_expired
-        from models import Clip, Job, UsageEvent, User
+        from models import Clip, Job, PilotFeedback, UsageEvent, User
 
         with session_factory()() as db:
             owner = User(email="cleanup@example.com", password_hash="unused",
@@ -58,9 +59,10 @@ try:
                 ("expired_cancelled", owner_id, "cancelled", 8),
                 ("recent_error", owner_id, "error", 1),
                 ("active", owner_id, "running", 8),
-                ("has_clip", owner_id, "done", 8),
+                ("has_clip", owner_id, "done", 91),
                 ("pro_recent", long_owner.id, "error", 8),
                 ("pro_expired", long_owner.id, "error", 31),
+                ("history_old", owner_id, "done", 91),
             ):
                 job = Job(user_id=user_id, status=status, platform="twitch",
                           source_url="https://twitch.tv/videos/1", vod_id="1",
@@ -75,6 +77,14 @@ try:
                 os.makedirs(folder)
                 with open(os.path.join(folder, "artifact.txt"), "w", encoding="utf-8") as file:
                     file.write("left by pipeline")
+            db.add(PilotFeedback(job_id=jobs["history_old"], user_id=owner_id,
+                                 rating=5, note="late pilot feedback"))
+            usage_row = UsageEvent(user_id=owner_id, job_id=jobs["history_old"],
+                                   source_minutes=1, period=now().strftime("%Y-%m"),
+                                   kind="final")
+            db.add(usage_row)
+            db.flush()
+            usage_id = usage_row.id
             db.add(Clip(job_id=jobs["has_clip"], user_id=owner_id,
                         kind="horizontal", storage_key="test/keep", bytes=1,
                         expires_at=now() + timedelta(days=1)))
@@ -89,11 +99,13 @@ try:
         assert quota.reserve(ghost_id, ghost_owner_id, 3600, {}) is None
 
         summary = cleanup_expired()
-        assert summary["jobs"] == 3 and summary["stale_jobs"] == 1, summary
+        assert summary["jobs"] == 4 and summary["stale_jobs"] == 1, summary
+        assert summary["history_pruned"] == 1, summary
         for name in ("expired_error", "expired_cancelled", "pro_expired"):
             assert not os.path.exists(os.path.join(output_dir, str(jobs[name])))
         for name in ("recent_error", "active", "has_clip", "pro_recent"):
             assert os.path.isdir(os.path.join(output_dir, str(jobs[name])))
+        assert not os.path.exists(os.path.join(output_dir, str(jobs["history_old"])))
         with session_factory()() as db:
             for name in ("expired_error", "expired_cancelled", "pro_expired"):
                 job = db.get(Job, jobs[name])
@@ -101,7 +113,12 @@ try:
                 assert job.result["clips"] == [] and "plot_id" not in job.result
             assert db.execute(select(Clip).where(
                 Clip.job_id == jobs["has_clip"])).scalar_one_or_none() is not None
+            assert db.get(Job, jobs["has_clip"]) is not None
             assert db.get(Job, jobs["active"]).status == "running"
+            assert db.get(Job, jobs["history_old"]) is None
+            assert db.execute(select(PilotFeedback).where(
+                PilotFeedback.job_id == jobs["history_old"])).scalar_one_or_none() is None
+            assert db.get(UsageEvent, usage_id).job_id is None
             ghost = db.get(Job, ghost_id)
             usage = db.execute(select(UsageEvent).where(
                 UsageEvent.job_id == ghost_id)).scalar_one()
@@ -119,6 +136,7 @@ try:
 
         again = cleanup_expired()
         assert again["jobs"] == 0 and again["stale_jobs"] == 0
+        assert again["history_pruned"] == 0
         from cli import main as cli_main
         assert cli_main(["sweep-stale"]) == 0
         # A heartbeat arriving after a stale candidate was read must win over

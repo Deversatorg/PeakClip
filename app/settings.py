@@ -159,6 +159,9 @@ class Settings(BaseSettings):
     # Absolute lifetime of stored audio/transcript files, even when a VOD is
     # reused. Zero is for local research; public pilots must choose a period.
     candidate_cache_max_age_days: int = Field(default=0, ge=0)
+    # Terminal job metadata is retained for support, then removed after media
+    # cleanup. Zero disables the policy for local research databases.
+    history_retention_days: int = Field(default=0, ge=0)
     # Reserve on each volume that accepts new media work. Zero disables the
     # guard for local development; the pilot template sets a host-sized value.
     min_free_disk_gib: float = Field(default=0, ge=0)
@@ -389,6 +392,10 @@ class Settings(BaseSettings):
             problems.append(
                 "Публичный пилот требует PEAKCLIP_CANDIDATE_CACHE_MAX_AGE_DAYS > 0: "
                 "аудио и транскрипты иначе хранятся без предельного срока.")
+        if public_address and self.history_retention_days <= 0:
+            problems.append(
+                "Публичный пилот требует PEAKCLIP_HISTORY_RETENTION_DAYS > 0: "
+                "история заданий иначе хранится без предельного срока.")
         if public_address and self.min_free_disk_gib <= 0:
             problems.append(
                 "Публичный пилот требует PEAKCLIP_MIN_FREE_DISK_GIB > 0: "

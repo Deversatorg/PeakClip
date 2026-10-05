@@ -55,6 +55,7 @@ def cleanup_expired():
     removed_objects = 0
     removed_folders = 0
     removed_feedback = 0
+    history_pruned = 0
     with _session() as db:
         stale_jobs = sweep_stale(db)
     moment = now()
@@ -113,6 +114,27 @@ def cleanup_expired():
                 job.result = payload
             db.commit()
 
+    if settings.history_retention_days:
+        # A job ID must survive failed object/folder cleanup so the next pass
+        # can retry. `expired` is written only after both removals succeed.
+        cutoff = moment - timedelta(days=settings.history_retention_days)
+        with _session() as db:
+            old_jobs = db.scalars(select(Job).where(
+                Job.status.in_(("done", "error", "cancelled")),
+                Job.finished_at < cutoff,
+            )).all()
+            for job in old_jobs:
+                if not (job.result or {}).get("expired"):
+                    continue
+                # A changed plan can make file retention longer than history.
+                # Keep the job until its clips have really been removed.
+                if db.execute(select(Clip.id).where(
+                    Clip.job_id == job.id).limit(1)).first():
+                    continue
+                db.delete(job)
+                history_pruned += 1
+            db.commit()
+
     with _session() as db:
         removed_feedback = db.execute(delete(PilotFeedback).where(
             PilotFeedback.updated_at < now() - PILOT_FEEDBACK_RETENTION
@@ -137,6 +159,7 @@ def cleanup_expired():
     import footage
     footage_files = footage.cleanup_expired()
     return {"jobs": len(expired_jobs), "stale_jobs": stale_jobs,
+            "history_pruned": history_pruned,
             "objects": removed_objects,
             "folders": removed_folders, "deleted_accounts": deleted_accounts,
             "pilot_feedback": removed_feedback,
