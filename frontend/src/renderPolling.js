@@ -14,8 +14,17 @@ export async function waitForRender(renderId, onStatus = () => {},
       if (++misses >= 5) throw err;
       continue;
     }
-    misses = 0;
     const state = await res.json().catch(() => ({}));
+    if (res.status === 503 && state.detail === 'render_queue_unavailable') {
+      if (lastStatus !== 'unavailable') {
+        lastStatus = 'unavailable';
+        onStatus('unavailable');
+      }
+      if (++misses >= 5) throw failure('render_queue_unavailable', 503, 'busy');
+      await delay(30000);
+      continue;
+    }
+    misses = 0;
     if (!res.ok) throw failure(state.detail ? String(state.detail) : `HTTP ${res.status}`, res.status, state.error_type);
     if (state.status !== lastStatus) {
       lastStatus = state.status;

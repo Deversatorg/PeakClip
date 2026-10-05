@@ -109,6 +109,10 @@ class RenderQueueUserBusy(RenderQueueFull):
     """This account already has its allowed number of waiting edits."""
 
 
+class RenderQueueUnavailable(Exception):
+    """A render may still exist, but Redis cannot answer its status now."""
+
+
 def render_queue():
     global _render_queue
     if _render_queue is not None:
@@ -167,7 +171,7 @@ def _enqueue_render(func, args, user_id):
 
 
 def render_status(render_id, user_id):
-    """Состояние перерисовки для того, кто её поставил. None — нет такой."""
+    """Состояние своей перерисовки; None означает только «нет такой»."""
     import uuid
     try:
         uuid.UUID(str(render_id))
@@ -176,7 +180,7 @@ def render_status(render_id, user_id):
     from jobs import bus
     connection = bus.raw_client()
     if connection is None:
-        return None
+        raise RenderQueueUnavailable
     from rq.exceptions import NoSuchJobError
     from rq.job import Job as RQJob, JobStatus
     try:

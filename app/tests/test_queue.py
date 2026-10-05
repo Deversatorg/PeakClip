@@ -308,6 +308,25 @@ def run():
         check(one.get(f"/api/renders/{uuid.uuid4()}").status_code == 404,
               "несуществующая перерисовка обязана отвечать 404")
 
+        with patch.object(bus, "raw_client", return_value=None):
+            outage = one.get(f"/api/renders/{render_id}")
+            check(outage.status_code == 503 and
+                  outage.json().get("detail") == "render_queue_unavailable" and
+                  outage.headers.get("Retry-After") == "30",
+                  "потеря Redis во время опроса не должна выглядеть как исчезнувшая задача")
+        from rq.job import Job as RQJob
+        with TestClient(webapp.app, raise_server_exceptions=False) as outage_client:
+            login(outage_client, "first@example.com")
+            with patch.object(RQJob, "fetch",
+                              side_effect=redis_lib.exceptions.ConnectionError("test outage")):
+                outage = outage_client.get(f"/api/renders/{render_id}")
+                check(outage.status_code == 503 and
+                      outage.json().get("detail") == "render_queue_unavailable",
+                      "ошибка чтения статуса из Redis должна быть временным отказом")
+        recovered = one.get(f"/api/renders/{render_id}")
+        check(recovered.status_code == 200 and recovered.json().get("status") == "queued",
+              "после восстановления опрос должен снова найти принятую задачу")
+
         batch = one.post("/api/clips/rerender-title-batch", json={"items": [item, item]})
         check(batch.status_code == 202 and batch.json().get("render_id"),
               f"пакет — одна задача очереди: {batch.status_code} {batch.text}")

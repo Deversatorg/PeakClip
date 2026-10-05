@@ -132,7 +132,12 @@ def render_status(render_id: str, user=Depends(current_user)):
     со свежими подписанными ссылками на новую версию.
     """
     from jobs import queue
-    state = queue.render_status(render_id, user.id)
+    from redis.exceptions import RedisError
+    try:
+        state = queue.render_status(render_id, user.id)
+    except (queue.RenderQueueUnavailable, RedisError) as exc:
+        raise HTTPException(503, "render_queue_unavailable",
+                            headers={"Retry-After": "30"}) from exc
     if state is None:
         raise HTTPException(404, "Перерисовка не найдена")
     return state

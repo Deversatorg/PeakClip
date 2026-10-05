@@ -5864,6 +5864,8 @@ async function rerenderSingleFraming(card, tr) {
       data = await waitForRender(data.render_id, (state) => {
         if (state === 'running' && statusEl) {
           statusEl.textContent = t(tr, 'js_framing_processing', 'Рендер кадрирования в ffmpeg…');
+        } else if (state === 'unavailable' && statusEl) {
+          statusEl.textContent = renderQueueUnavailableMessage();
         }
       });
     }
@@ -5881,7 +5883,8 @@ async function rerenderSingleFraming(card, tr) {
       const isRefusal = err.errorType === 'refusal' || err.errorType === 'capacity'
         || err.errorType === 'busy' || err.status === 400;
       if (isRefusal) {
-        statusEl.textContent = err.errorType === 'capacity' ? diskSpaceMessage() : (err.message || String(err));
+        statusEl.textContent = err.errorType === 'capacity' ? diskSpaceMessage()
+          : workErrorMessage(err.message, err.message || String(err));
         statusEl.className = 'clip__framing-status is-refusal';
       } else {
         statusEl.textContent = `${t(tr, 'js_framing_error_prefix', 'Ошибка:')} ${err.message || String(err)}`;
@@ -6483,7 +6486,7 @@ function burnTicker(statusEl, label) {
    причину и понятное следующее действие; исходная строка остаётся в title. */
 function burnErrorText(err, tr) {
   const status = err && err.status;
-  if (err && err.errorType === 'busy') return err.message;
+  if (err && err.errorType === 'busy') return workErrorMessage(err.message, err.message);
   if (status === 503 && (err.errorType === 'capacity' || err.message === diskSpaceMessage())) {
     return diskSpaceMessage();
   }
@@ -6781,6 +6784,8 @@ async function burnSingleCard(card, tr) {
       data = await waitForRender(data.render_id, (state) => {
         if (state === 'running' && statusEl) {
           statusEl.textContent = t(tr, 'js_burning', 'Вшиваю…');
+        } else if (state === 'unavailable' && statusEl) {
+          statusEl.textContent = renderQueueUnavailableMessage();
         }
       });
     }

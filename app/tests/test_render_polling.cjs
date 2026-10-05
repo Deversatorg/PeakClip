@@ -35,3 +35,26 @@ test('transient network failure does not hide a render failure', async () => {
     /Перерисовка не завершилась/);
   assert.equal(calls, 2);
 });
+
+test('temporary queue outage keeps polling the accepted render', async () => {
+  const { waitForRender } = await import(moduleUrl.href);
+  const states = [
+    { ok: false, status: 503, json: async () => ({ detail: 'render_queue_unavailable' }) },
+    response({ status: 'done', results: [{ ok: true, version_id: 8 }] }),
+  ];
+  const delays = [];
+  const result = await waitForRender('accepted', () => {}, async () => states.shift(),
+    async (ms) => { delays.push(ms); });
+  assert.equal(result.version_id, 8);
+  assert.ok(delays.some((ms) => ms >= 30000), 'Retry-After should slow outage polling');
+});
+
+test('prolonged queue outage eventually gives a retryable error', async () => {
+  const { waitForRender } = await import(moduleUrl.href);
+  let calls = 0;
+  await assert.rejects(waitForRender('accepted', () => {}, async () => {
+    calls += 1;
+    return { ok: false, status: 503, json: async () => ({ detail: 'render_queue_unavailable' }) };
+  }, noWait), (err) => err.status === 503 && err.errorType === 'busy');
+  assert.equal(calls, 5);
+});
