@@ -25,6 +25,7 @@ export async function waitForRender(renderId, onStatus = () => {},
       continue;
     }
     misses = 0;
+    if (res.status === 404) throw failure('render_result_unavailable', 404, 'busy');
     if (!res.ok) throw failure(state.detail ? String(state.detail) : `HTTP ${res.status}`, res.status, state.error_type);
     if (state.status !== lastStatus) {
       lastStatus = state.status;

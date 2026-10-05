@@ -177,6 +177,11 @@ function renderQueueUnavailableMessage() {
     'Очередь обработки клипов временно недоступна. Повторите позже.');
 }
 
+function renderResultUnavailableMessage() {
+  return t(currentTr(), 'js_render_result_unavailable',
+    'Не удалось найти результат перерисовки. Обновите страницу и проверьте, сохранился ли клип, прежде чем повторить запрос.');
+}
+
 function workErrorMessage(detail, fallback = '') {
   return detail === 'pilot_paused' ? pilotPauseMessage()
     : detail === 'disk_space_low' ? diskSpaceMessage()
@@ -184,6 +189,7 @@ function workErrorMessage(detail, fallback = '') {
     : detail === 'render_queue_full' ? renderQueueFullMessage()
     : detail === 'render_already_queued' ? renderAlreadyQueuedMessage()
     : detail === 'render_queue_unavailable' ? renderQueueUnavailableMessage()
+    : detail === 'render_result_unavailable' ? renderResultUnavailableMessage()
     : typeof detail === 'string' ? detail : fallback;
 }
 
