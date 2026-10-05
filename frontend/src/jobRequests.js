@@ -1,6 +1,14 @@
 /* Сохранение попытки отправки в sessionStorage и защита от дублирования */
 const PREFIX = 'peakclip:job-attempt:';
 
+export function clearJobAttempt(actor) {
+  try {
+    sessionStorage.removeItem(PREFIX + (actor || 'anon'));
+  } catch {
+    // Ignore sessionStorage exceptions.
+  }
+}
+
 export function jobError(detail, retryAfter) {
   const code = typeof detail === 'object' ? detail?.code : detail;
   const messages = {
@@ -52,7 +60,9 @@ async function transmit(storageKey, attempt) {
 }
 
 export async function submitJob(url, payload, options = {}) {
-  const actor = await identity();
+  // Prefer the current server identity, but keep the account already shown in
+  // the form if this separate lookup fails just before the POST.
+  const actor = await identity() || options.actor;
   const storageKey = PREFIX + (actor || 'anon');
   const body = JSON.stringify(payload);
   let attempt = null;

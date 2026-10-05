@@ -15,7 +15,7 @@ import { errorText } from './components/auth/messages.js';
 import {
   RESEND_COOLDOWN, requestResend, resendButtonLabel, resendResultText,
 } from './resendMail.js';
-import { submitJob } from './jobRequests.js';
+import { clearJobAttempt, submitJob } from './jobRequests.js';
 import { forceDownload } from './download.js';
 import { waitForRender } from './renderPolling.js';
 
@@ -1540,7 +1540,8 @@ async function startJob() {
     askToSignIn();
     return;
   }
-  const accountEmailAtStart = (await loadAccount())?.email || null;
+  const accountAtStart = await loadAccount();
+  const accountEmailAtStart = accountAtStart?.email || null;
 
   const url = $('url').value.trim();
   if (!url) {
@@ -1639,11 +1640,27 @@ async function startJob() {
   clearStatusFailure();
   $('status-section').scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'start' });
 
-  const res = await submitJob('/api/jobs', body, {
-    // devHeaders — режим разработчика: сервер снимет лимиты, если разрешено.
-    headers: devHeaders(),
-  });
-  const data = await res.json();
+  let res;
+  let data;
+  try {
+    res = await submitJob('/api/jobs', body, {
+      actor: accountAtStart?.id || accountAtStart?.email,
+      // devHeaders — режим разработчика: сервер снимет лимиты, если разрешено.
+      headers: devHeaders(),
+    });
+    data = await res.json();
+  } catch {
+    if (disposed || accountEmailAtStart !== activeAccountEmail) return;
+    // The HTTP reply can be lost after the server accepted the job. Check the
+    // owner's active job before turning the form back on; the stored attempt
+    // keeps its Idempotency-Key for a deliberate retry with the same settings.
+    if (await resumeActiveJob()) return;
+    hide('status-section');
+    $('startBtn').disabled = PILOT_PAUSED;
+    showStartError(tk('js_start_connection_lost',
+      'Связь прервалась. Задача могла быть принята. Проверьте историю перед повторным запуском.'));
+    return;
+  }
   if (disposed || accountEmailAtStart !== activeAccountEmail) return;
 
   if (!res.ok) {
@@ -1687,15 +1704,18 @@ async function startJob() {
 }
 
 async function resumeActiveJob() {
-  if (!ON_FORM || disposed || poller) return;
-  if (resumingJob) { resumeAgain = true; return; }
+  if (!ON_FORM || disposed || poller) return Boolean(poller);
+  if (resumingJob) { resumeAgain = true; return false; }
   resumingJob = true;
   const email = activeAccountEmail;
   try {
     const response = await fetch('/api/account/active-job');
-    if (!response.ok) return;
+    if (!response.ok) return false;
     const { job } = await response.json();
-    if (!job || disposed || poller || email !== activeAccountEmail) return;
+    if (!job || disposed || poller || email !== activeAccountEmail) return false;
+    const account = await loadAccount();
+    clearJobAttempt(account?.id || email);
+    clearStartError();
     CURRENT_JOB = job.jobId;
     CURRENT_RUN_ID = null;
     LOG_LINES = [];
@@ -1722,7 +1742,11 @@ async function resumeActiveJob() {
     if (!disposed && $('startBtn').disabled) {
       poller = setInterval(() => pollJob(job.jobId), 1200);
     }
-  } catch { /* The next page visit or account event can retry. */ }
+    return true;
+  } catch {
+    // The next page visit or account event can retry.
+    return false;
+  }
   finally {
     resumingJob = false;
     if (resumeAgain && !disposed) {
