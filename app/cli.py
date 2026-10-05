@@ -167,15 +167,18 @@ def prune_candidate_cache():
     from models import Job
 
     limit = int(settings.candidate_cache_max_gib * 1024 ** 3)
-    if not limit:
-        print("Кэш кандидатов: лимит выключен")
+    max_age_seconds = settings.candidate_cache_max_age_days * 86400
+    if not limit and not max_age_seconds:
+        print("Кэш кандидатов: очистка выключена")
         return
     with session_factory()() as db:
         active = set(db.scalars(select(Job.vod_id).where(
             Job.status.in_(("queued", "running")))))
-    summary = prune(candidates_root(), limit, active)
+    summary = prune(candidates_root(), limit, active,
+                    max_age_seconds=max_age_seconds)
     print("Кэш кандидатов: удалено VOD {removed_vods}, освобождено {removed_bytes} Б, "
-          "осталось {after_bytes} Б; активных пропущено {skipped_active}, "
+          "по возрасту {expired_vods}, осталось {after_bytes} Б; "
+          "активных пропущено {skipped_active}, "
           "занятых {skipped_locked}, небезопасных {skipped_unsafe}".format(**summary))
 
 

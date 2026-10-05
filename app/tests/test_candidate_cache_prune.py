@@ -15,8 +15,10 @@ from candidate_media import CandidateMediaCache
 def vod(root, name, size, age):
     folder = root / name
     (folder / "candidate").mkdir(parents=True)
-    (folder / "candidate" / "audio.wav").write_bytes(b"x" * size)
+    audio = folder / "candidate" / "audio.wav"
+    audio.write_bytes(b"x" * size)
     stamp = time.time() - age
+    os.utime(audio, (stamp, stamp))
     os.utime(folder, (stamp, stamp))
     return folder
 
@@ -95,6 +97,24 @@ class PruneTests(unittest.TestCase):
             with cache.lease():
                 pass
             self.assertGreater(folder.stat().st_mtime, before)
+
+    def test_age_limit_removes_old_audio_under_byte_budget(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "candidates"
+            old = vod(root, "old", 6, 15 * 86400)
+            fresh = vod(root, "fresh", 6, 86400)
+            with CandidateMediaCache("https://example.test", "old",
+                                     cache_root=str(old)).lease():
+                pass  # A recent cache hit must not extend stored audio lifetime.
+            protected = prune_candidate_cache(str(root), 100,
+                                              {"old"}, max_age_seconds=14 * 86400)
+            self.assertTrue(old.exists())
+            self.assertEqual(protected["skipped_active"], 1)
+            result = prune_candidate_cache(str(root), 100,
+                                           max_age_seconds=14 * 86400)
+            self.assertEqual(result["expired_vods"], 1)
+            self.assertFalse(old.exists())
+            self.assertTrue(fresh.exists())
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ import hashlib
 import os
 import re
 import shutil
+import time
 
 from config import CACHE_DIR
 
@@ -51,9 +52,10 @@ def _unsafe_entry(entry):
     return entry.is_symlink() or junction(entry.path)
 
 
-def _tree_bytes(path):
-    """Return None for a tree with links/reparse points; never follow them."""
+def _tree_stats(path):
+    """Return bytes and oldest stored file time; never follow links."""
     total = 0
+    oldest = None
     stack = [path]
     while stack:
         current = stack.pop()
@@ -64,12 +66,14 @@ def _tree_bytes(path):
                 if entry.is_dir(follow_symlinks=False):
                     stack.append(entry.path)
                 elif entry.is_file(follow_symlinks=False):
-                    total += entry.stat(follow_symlinks=False).st_size
-    return total
+                    stat = entry.stat(follow_symlinks=False)
+                    total += stat.st_size
+                    oldest = min(oldest, stat.st_mtime_ns) if oldest else stat.st_mtime_ns
+    return total, oldest
 
 
-def prune_candidate_cache(root, max_bytes, active_vod_ids=()):
-    """Evict least-recently-used inactive VOD folders above a byte budget.
+def prune_candidate_cache(root, max_bytes, active_vod_ids=(), max_age_seconds=0):
+    """Evict inactive VODs above a byte budget or stored-media age limit.
 
     The cap is eventually consistent: an active run may make it temporarily
     higher. A later pass converges once that run becomes idle.
@@ -78,11 +82,13 @@ def prune_candidate_cache(root, max_bytes, active_vod_ids=()):
         raise RuntimeError("Automatic candidate-cache pruning requires Linux")
     if os.path.basename(os.path.normpath(root)) != "candidates":
         raise ValueError("Expected the candidates cache directory")
-    if max_bytes <= 0:
+    if max_bytes <= 0 and max_age_seconds <= 0:
         return {"before_bytes": 0, "after_bytes": 0, "removed_vods": 0,
                 "removed_bytes": 0, "skipped_active": 0, "skipped_locked": 0,
-                "skipped_unsafe": 0}
+                "skipped_unsafe": 0, "expired_vods": 0}
     os.makedirs(root, exist_ok=True)
+    age_cutoff_ns = (time.time_ns() - int(max_age_seconds * 1_000_000_000)
+                     if max_age_seconds > 0 else None)
     active = {str(item) for item in active_vod_ids if item}
     records = []
     skipped_unsafe = 0
@@ -96,20 +102,23 @@ def prune_candidate_cache(root, max_bytes, active_vod_ids=()):
                 continue
             try:
                 stat = entry.stat(follow_symlinks=False)
-                size = _tree_bytes(entry.path)
+                stats = _tree_stats(entry.path)
             except OSError:
                 skipped_unsafe += 1
                 continue
-            if size is None:
+            if stats is None:
                 skipped_unsafe += 1
                 continue
-            records.append((stat.st_mtime_ns, entry.name, stat.st_ino, size))
+            size, oldest = stats
+            records.append((stat.st_mtime_ns, entry.name, stat.st_ino,
+                            size, oldest or stat.st_mtime_ns))
     total = sum(record[3] for record in records)
     before = total
-    removed = skipped_active = skipped_locked = 0
-    for mtime, name, inode, measured_size in sorted(records):
-        if total <= max_bytes:
-            break
+    removed = skipped_active = skipped_locked = expired_vods = 0
+    for mtime, name, inode, measured_size, oldest in sorted(records):
+        expired = age_cutoff_ns is not None and oldest < age_cutoff_ns
+        if not expired and (max_bytes <= 0 or total <= max_bytes):
+            continue
         if name in active:
             skipped_active += 1
             continue
@@ -126,17 +135,23 @@ def prune_candidate_cache(root, max_bytes, active_vod_ids=()):
                 # A cache hit since the scan makes this VOD newly recent.
                 if not os.path.isdir(path) or stat.st_ino != inode or stat.st_mtime_ns != mtime:
                     continue
-                current_size = _tree_bytes(path)
-                if current_size is None:
+                current_stats = _tree_stats(path)
+                if current_stats is None:
                     skipped_unsafe += 1
+                    continue
+                current_size, current_oldest = current_stats
+                current_expired = (age_cutoff_ns is not None
+                                   and (current_oldest or stat.st_mtime_ns) < age_cutoff_ns)
+                if not current_expired and (max_bytes <= 0 or total <= max_bytes):
                     continue
                 shutil.rmtree(path)
                 total -= measured_size
                 removed += 1
+                expired_vods += int(current_expired)
             except OSError:
                 skipped_unsafe += 1
                 continue
     return {"before_bytes": before, "after_bytes": max(0, total),
             "removed_vods": removed, "removed_bytes": before - max(0, total),
             "skipped_active": skipped_active, "skipped_locked": skipped_locked,
-            "skipped_unsafe": skipped_unsafe}
+            "skipped_unsafe": skipped_unsafe, "expired_vods": expired_vods}

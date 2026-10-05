@@ -20,6 +20,7 @@ def service(**changes):
         legal_terms_url="https://peakclip.example/terms/v1",
         legal_privacy_url="https://peakclip.example/privacy/v1",
         candidate_cache_max_gib=8,
+        candidate_cache_max_age_days=14,
         min_free_disk_gib=10,
     )
     defaults.update(changes)
@@ -54,6 +55,8 @@ with patch.dict(os.environ, {}, clear=True):
                service(dev_unlimited=True).service_problems())
     assert any("CANDIDATE_CACHE_MAX_GIB" in issue for issue in
                service(candidate_cache_max_gib=0).service_problems())
+    assert any("CANDIDATE_CACHE_MAX_AGE_DAYS" in issue for issue in
+               service(candidate_cache_max_age_days=0).service_problems())
     assert any("MIN_FREE_DISK_GIB" in issue for issue in
                service(min_free_disk_gib=0).service_problems())
     for option, name in (
