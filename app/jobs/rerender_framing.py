@@ -253,6 +253,7 @@ def locate_and_validate(item, user):
 
 def render_framing(item, user):
     """Выполнить перекадрирование клипа и сохранить новую версию."""
+    rerender.require_render_disk()
     clean_master, folder, clean_base, mode = locate_and_validate(item, user)
 
     geom = vertical.probe_geometry(clean_master)
@@ -539,7 +540,7 @@ def run_framing(item, user_id):
     try:
         return render_framing(item, user)
     except RerenderError as exc:
-        if exc.status < 500:
+        if exc.status < 500 or exc.error_type == "capacity":
             error_msg = exc.message
             err_type = getattr(exc, "error_type", None) or "refusal"
             res_entry = {

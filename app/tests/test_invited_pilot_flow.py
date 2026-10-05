@@ -10,6 +10,8 @@ import tempfile
 import uuid
 from contextlib import ExitStack, redirect_stdout
 from io import StringIO
+from types import SimpleNamespace
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from sqlalchemy import create_engine, select, text
@@ -133,6 +135,28 @@ def run():
         assert quota.json()["plan"]["monthlyMinutes"] == 120
         assert quota.json()["plan"]["maxVodMinutes"] == 60
         assert quota.json()["plan"]["maxClips"] == 3
+
+        # Reject all new disk-growing work before a Job or upload is created.
+        settings.min_free_disk_gib = 1
+        try:
+            with patch("disk_capacity.shutil.disk_usage",
+                       return_value=SimpleNamespace(free=0)):
+                blocked = first.post("/api/jobs", json=payload)
+                assert blocked.status_code == 503, blocked.text
+                assert blocked.json()["detail"] == "disk_space_low"
+                assert blocked.headers["retry-after"] == "300"
+                for path, body in (
+                    ("/api/clips/rerender-title-batch", {"items": []}),
+                    ("/api/footage/p_sample/prepare", None),
+                    ("/api/footage/upload", b"test"),
+                ):
+                    refusal = (first.post(path, json=body) if isinstance(body, dict)
+                               else first.post(path, content=body or b""))
+                    assert refusal.status_code == 503, (path, refusal.text)
+                    assert refusal.json()["detail"] == "disk_space_low"
+                assert enqueued == []
+        finally:
+            settings.min_free_disk_gib = 0
 
         over = first.post("/api/jobs", json={**payload, "top": 4})
         assert over.status_code == 402 and over.json()["detail"]["code"] == "plan_clips"

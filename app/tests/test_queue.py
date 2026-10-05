@@ -360,6 +360,27 @@ def run():
                 check("private database detail" not in str(state),
                       "техническая причина сбоя квоты не должна попасть в ответ или журнал пользователя")
 
+        # The queue may wait while other work fills the disk. The worker must
+        # recheck capacity and skip the pipeline even after API admission.
+        with TestClient(webapp.app) as invited:
+            login(invited, "second@example.com")
+            created = invited.post("/api/jobs", json=payload)
+            check(created.status_code == 202,
+                  f"запуск для проверки места: {created.status_code} {created.text}")
+            if created.status_code == 202:
+                low_id = created.json()["job_id"]
+                rendered.append(runner.job_output_dir(low_id))
+                from disk_capacity import DiskCapacityError
+                with patch.object(runner, "require_free_disk",
+                                  side_effect=DiskCapacityError("output", 1, 0)), \
+                     patch.object(runner, "_run_pipeline") as pipeline:
+                    runner.run_job(low_id)
+                pipeline.assert_not_called()
+                with session_factory()() as db:
+                    row = db.get(Job, uuid.UUID(low_id))
+                    check(row.status == "error" and row.error_kind == "DiskCapacityError",
+                          "воркер должен отказать до скачивания при малом месте")
+
 
 rendered = []
 

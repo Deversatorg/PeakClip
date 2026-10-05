@@ -34,6 +34,7 @@ from api.schemas import (
 from api.state import store as store_db
 from api.source_preview import slot as source_preview_slot
 from config import OUTPUT_DIR, missing_tools
+from disk_capacity import DiskCapacityError, require_free_disk
 from ml_inference import LocalCandidateRanker
 from reranker import OllamaClient
 from settings import settings
@@ -46,6 +47,10 @@ def _require_pilot_open():
     """Reject new work while preserving history, downloads and cancellation."""
     if settings.pilot_paused:
         raise HTTPException(503, "pilot_paused")
+    try:
+        require_free_disk()
+    except DiskCapacityError as exc:
+        raise HTTPException(503, exc.code, headers={"Retry-After": "300"}) from exc
 
 
 @router.get("/api/auth/legal")

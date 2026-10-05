@@ -28,6 +28,7 @@ import subtitles as subs
 import vertical
 from api.helpers import _ass_canvas, _drop_lines, _measure_title_box, _put_event, _put_style
 from config import FFMPEG, FFPROBE, OUTPUT_DIR
+from disk_capacity import DiskCapacityError, require_free_disk
 from settings import settings
 
 
@@ -39,6 +40,14 @@ class RerenderError(Exception):
         self.status = status
         self.message = message
         self.error_type = error_type
+
+
+def require_render_disk():
+    """Recheck disk in the render worker after waiting in the queue."""
+    try:
+        require_free_disk()
+    except DiskCapacityError as exc:
+        raise RerenderError(503, str(exc), error_type="capacity") from exc
 
 
 def _service():
@@ -293,6 +302,7 @@ def _is_vertical(path):
 
 def burn(item, user):
     """Перерисовать заголовок одного клипа. Возвращает итог для интерфейса."""
+    require_render_disk()
     target_file = locate(item, user)
     new_title = item["new_title"].strip()
 
@@ -845,10 +855,11 @@ def attempt(item, user):
     try:
         return burn(item, user)
     except RerenderError as exc:
-        error, status = exc.message, exc.status
+        error, status, error_type = exc.message, exc.status, exc.error_type
     except Exception as exc:  # noqa: BLE001 — один клип не должен ронять остальные
-        error, status = str(exc), 500
+        error, status, error_type = str(exc), 500, "error"
     return {"ok": False, "status": status, "error": error,
+            "error_type": error_type,
             "clip_url": item.get("clip_url"), "title": item.get("new_title")}
 
 

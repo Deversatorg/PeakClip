@@ -29,6 +29,7 @@ import progress  # noqa: E402
 import timings  # noqa: E402
 from api.schemas import JobRequest  # noqa: E402
 from config import OUTPUT_DIR  # noqa: E402
+from disk_capacity import require_free_disk  # noqa: E402
 import blobs  # noqa: E402
 from jobs import bus, uploads  # noqa: E402
 from obs import failures, journal  # noqa: E402
@@ -249,6 +250,9 @@ def run_job(job_id: str):
     failure = {"kind": "", "human": "", "detail": ""}
     sys.stdout = stream
     try:
+        # A queued job may start long after API admission, when another job
+        # has consumed the remaining disk. Fail before downloading media.
+        require_free_disk()
         result = _run_pipeline(url, params, job_id, output_dir)
         if not result.get("clips"):
             # Pipeline вправе вернуть пустой результат без исключения: нет

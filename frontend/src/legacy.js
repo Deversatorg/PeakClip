@@ -151,6 +151,11 @@ function pilotPauseMessage() {
     'Новые задачи временно приостановлены. Готовые клипы и история доступны.');
 }
 
+function diskSpaceMessage() {
+  return t(currentTr(), 'js_disk_space_low',
+    'На сервере мало свободного места. Новые задачи временно недоступны. Повторите позже.');
+}
+
 function footageBusyMessage() {
   return t(currentTr(), 'js_footage_busy',
     'Сейчас готовятся другие ролики. Повторите через несколько минут.');
@@ -158,6 +163,7 @@ function footageBusyMessage() {
 
 function workErrorMessage(detail, fallback = '') {
   return detail === 'pilot_paused' ? pilotPauseMessage()
+    : detail === 'disk_space_low' ? diskSpaceMessage()
     : detail === 'footage_busy' ? footageBusyMessage()
     : typeof detail === 'string' ? detail : fallback;
 }
@@ -1655,6 +1661,7 @@ async function startJob() {
     // что и окно входа. Остальные ответы — готовая строка, как и раньше.
     const detail = data.detail;
     showStartError(detail === 'pilot_paused' ? pilotPauseMessage()
+                   : detail === 'disk_space_low' ? diskSpaceMessage()
                    : res.status === 402 ? quotaRefusal(detail)
                    : (errorText(tk, detail) || detail || tk('err_start')),
                    // Адрес не подтверждён — рядом с отказом сразу кнопка
@@ -5820,9 +5827,9 @@ async function rerenderSingleFraming(card, tr) {
     }
   } catch (err) {
     if (statusEl) {
-      const isRefusal = err.errorType === 'refusal' || err.status === 400;
+      const isRefusal = err.errorType === 'refusal' || err.errorType === 'capacity' || err.status === 400;
       if (isRefusal) {
-        statusEl.textContent = err.message || String(err);
+        statusEl.textContent = err.errorType === 'capacity' ? diskSpaceMessage() : (err.message || String(err));
         statusEl.className = 'clip__framing-status is-refusal';
       } else {
         statusEl.textContent = `${t(tr, 'js_framing_error_prefix', 'Ошибка:')} ${err.message || String(err)}`;
@@ -6424,6 +6431,9 @@ function burnTicker(statusEl, label) {
    причину и понятное следующее действие; исходная строка остаётся в title. */
 function burnErrorText(err, tr) {
   const status = err && err.status;
+  if (status === 503 && (err.errorType === 'capacity' || err.message === diskSpaceMessage())) {
+    return diskSpaceMessage();
+  }
   if (!status) {
     return t(tr, 'js_burn_err_net',
              'не удалось связаться с сервером — проверьте, что он запущен.');
