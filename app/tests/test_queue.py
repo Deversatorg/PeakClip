@@ -251,6 +251,22 @@ def run():
         check(one.post("/api/clips/rerender-title",
                        json={**item, "new_title": "  "}).status_code == 400,
               "пустое название обязано отбиваться до очереди")
+        enormous_batch = one.post("/api/clips/rerender-title-batch",
+                                  json={"items": [item] * 21})
+        check(enormous_batch.status_code == 422,
+              "абсолютный предел пакета должен сработать ещё в схеме запроса")
+        # One batch is one RQ job, so an unbounded list would monopolize the
+        # GPU despite the per-hour request limit. Pilot free permits 3 clips.
+        oversized_batch = one.post("/api/clips/rerender-title-batch",
+                                   json={"items": [item] * 4})
+        detail = oversized_batch.json().get("detail")
+        check(oversized_batch.status_code == 402 and isinstance(detail, dict)
+              and detail.get("code") == "plan_clips" and detail.get("allowed") == 3,
+              "пакет сверх тарифа должен получить 402 до постановки в RQ")
+        if oversized_batch.status_code == 202:
+            queue.render_queue().remove(oversized_batch.json()["render_id"])
+        from auth import ratelimit
+        ratelimit.reset(f"render-batch:{first}")
 
         # A service without Redis must fail closed. Otherwise each API worker
         # runs FFmpeg itself and bypasses the pilot GPU queue entirely.

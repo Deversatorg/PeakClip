@@ -1028,10 +1028,16 @@ def rerender_clip_title_batch(payload: RerenderTitleBatchRequest, request: Reque
     """Пакетное вшивание заголовков: одна задача очереди на всю пачку."""
     _require_pilot_open()
     user = optional_user(request)
+    items = [item.model_dump() for item in payload.items]
+    if accounts_enabled() and items:
+        from jobs import quota
+        try:
+            quota.check_clip_count(user, len(items))
+        except quota.QuotaError as exc:
+            raise HTTPException(402, exc.payload()) from exc
     # У пачки свой счётчик и он строже: одна такая кнопка прожигает все клипы
     # прогона разом, то есть стоит как десяток одиночных.
     rate_token = spend(request, user, "render-batch", max(1, settings.renders_per_hour // 10))
-    items = [item.model_dump() for item in payload.items]
     if items and _render_in_queue(rate_token):
         from jobs import queue
         response.status_code = 202

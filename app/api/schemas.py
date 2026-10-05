@@ -137,7 +137,9 @@ class FootageLinkRequest(BaseModel):
 
 
 class RerenderTitleBatchRequest(BaseModel):
-    items: list[RerenderTitleRequest]
+    # One RQ job encodes every item in sequence. Keep even a misconfigured
+    # plan from accepting an arbitrarily large GPU task.
+    items: list[RerenderTitleRequest] = Field(max_length=20)
 
 
 class RestoreTitleRequest(BaseModel):

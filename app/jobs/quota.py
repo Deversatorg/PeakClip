@@ -217,6 +217,17 @@ def check_start(user, req, unlimited=False):
                          monthlyMinutes=plan.monthly_minutes, **common)
 
 
+def check_clip_count(user, requested):
+    """Bound a batch edit by the account's output clip limit before RQ."""
+    with _session() as db:
+        plan = plan_of(db, user)
+    if requested > plan.max_clips:
+        period = period_of()
+        raise QuotaError("plan_clips", requested=requested,
+                         allowed=plan.max_clips, plan=plan.id,
+                         resetsAt=resets_at(period).isoformat())
+
+
 def reserve(job_id, user_id, duration_seconds, params):
     """Занять минуты под прогон. None — занято; иначе текст отказа.
 
