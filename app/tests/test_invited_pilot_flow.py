@@ -166,6 +166,12 @@ def run():
 
         over = first.post("/api/jobs", json={**payload, "top": 4})
         assert over.status_code == 402 and over.json()["detail"]["code"] == "plan_clips"
+        doubled = first.post("/api/jobs", json={
+            **payload, "top": 2, "comparison_mode": True, "reranker": "heuristic"})
+        assert doubled.status_code == 402, doubled.text
+        assert doubled.json()["detail"]["code"] == "plan_clips"
+        assert doubled.json()["detail"]["requested"] == 4
+        assert enqueued == []
         created = first.post("/api/jobs", json=payload)
         assert created.status_code == 202, created.text
         job_id = created.json()["job_id"]

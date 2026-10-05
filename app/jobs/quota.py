@@ -197,8 +197,16 @@ def check_start(user, req, unlimited=False):
         spent, reserved = _spent(db, user.id, period)
     common = {"plan": plan.id, "resetsAt": resets_at(period).isoformat()}
 
-    if req.top > plan.max_clips:
-        raise QuotaError("plan_clips", requested=req.top, allowed=plan.max_clips, **common)
+    # A/B comparison and the dual local-ML mode cut the union of two top-N
+    # lists. Their worst case is 2*N outputs, even though the request says N.
+    # Charge admission against actual render capacity, not just the form value.
+    reranker = getattr(req, "reranker", "off")
+    doubled = reranker == "local_ml" or (
+        getattr(req, "comparison_mode", False) and reranker != "off")
+    requested_clips = req.top * (2 if doubled else 1)
+    if requested_clips > plan.max_clips:
+        raise QuotaError("plan_clips", requested=requested_clips,
+                         allowed=plan.max_clips, **common)
     height = HEIGHTS.get(req.resolution, 1080)
     if height > plan.max_height:
         raise QuotaError("plan_resolution", requested=req.resolution,

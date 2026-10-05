@@ -155,6 +155,24 @@ def run():
         check(detail.get("code") == "plan_clips" and detail.get("allowed") == 5,
               f"отказ по клипам без чисел: {detail}")
 
+        # These modes render the union of two top-N lists. Billing only top
+        # would let a user request six output clips under a five-clip plan.
+        with session_factory()() as db:
+            free_user = db.get(User, free_id)
+            for reranker, comparison in (("local_ml", False), ("heuristic", True)):
+                request = SimpleNamespace(top=3, resolution="720p",
+                                          reranker=reranker, comparison_mode=comparison)
+                try:
+                    quota.check_start(free_user, request)
+                    check(False, f"{reranker}: двойной рендер обошёл предел клипов")
+                except quota.QuotaError as exc:
+                    check(exc.code == "plan_clips" and exc.details.get("requested") == 6,
+                          f"{reranker}: отказ должен показывать шесть итоговых клипов")
+            quota.check_start(free_user, SimpleNamespace(
+                top=2, resolution="720p", reranker="local_ml", comparison_mode=False))
+            quota.check_start(free_user, SimpleNamespace(
+                top=5, resolution="720p", reranker="off", comparison_mode=True))
+
         # Бесплатный тариф пока берёт любое качество (миграция 9d3f6b1a4c27).
         with session_factory()() as db:
             free_user = db.get(User, free_id)
