@@ -8,6 +8,7 @@
     py cli.py list-plans
     py cli.py plan-set free monthly_minutes 400  # поменять потолок тарифа
     py cli.py cleanup-expired       # уборка по сроку хранения
+    py cli.py sweep-stale           # закрыть потерянные прогоны и вернуть минуты
     py cli.py sync-backups          # дампы базы — в хранилище, 14 последних
     py cli.py init-storage          # бакет и правило жизненного цикла
     py cli.py invite-create alex@example.com   # создать инвайт в закрытую бету
@@ -145,7 +146,16 @@ def cleanup_expired():
     from jobs.cleanup import cleanup_expired as run
     summary = run()
     print(f"Прогонов убрано: {summary['jobs']}, объектов: {summary['objects']}, "
-          f"папок: {summary['folders']}")
+          f"папок: {summary['folders']}, потерянных воркеров: {summary['stale_jobs']}")
+
+
+def sweep_stale():
+    """Закрыть прогоны без heartbeat, не дожидаясь следующего запуска."""
+    from jobs.sweeper import sweep_stale as run
+    with session_factory()() as db:
+        count = run(db)
+    if count:
+        print(f"Потерянных прогонов закрыто: {count}")
 
 
 # Где лежат дампы базы: в томе, куда их пишет служба backup (scripts/db), и
@@ -291,6 +301,7 @@ COMMANDS = {
     "list-plans": (list_plans, 0),
     "plan-set": (plan_set, 3),
     "cleanup-expired": (cleanup_expired, 0),
+    "sweep-stale": (sweep_stale, 0),
     "sync-backups": (sync_backups, 0),
     "init-storage": (init_storage, 0),
     "invite-create": (invite_create, 1),

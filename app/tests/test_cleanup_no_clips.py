@@ -37,8 +37,9 @@ try:
 
         from auth.sessions import now
         from db import session_factory
+        from jobs import quota, runner, sweeper
         from jobs.cleanup import cleanup_expired
-        from models import Clip, Job, User
+        from models import Clip, Job, UsageEvent, User
 
         with session_factory()() as db:
             owner = User(email="cleanup@example.com", password_hash="unused",
@@ -46,7 +47,9 @@ try:
             long_owner = User(email="cleanup-long@example.com", password_hash="unused",
                               display_name="Long retention", email_verified_at=now(),
                               plan="pro")
-            db.add_all((owner, long_owner))
+            ghost_owner = User(email="cleanup-ghost@example.com", password_hash="unused",
+                               display_name="Ghost", email_verified_at=now())
+            db.add_all((owner, long_owner, ghost_owner))
             db.flush()
             owner_id = owner.id
             jobs = {}
@@ -62,6 +65,7 @@ try:
                 job = Job(user_id=user_id, status=status, platform="twitch",
                           source_url="https://twitch.tv/videos/1", vod_id="1",
                           params={}, result={"clips": [], "plot_id": "stale"},
+                          heartbeat_at=now() if status == "running" else None,
                           finished_at=now() - timedelta(days=days_old)
                           if status != "running" else None)
                 db.add(job)
@@ -74,10 +78,18 @@ try:
             db.add(Clip(job_id=jobs["has_clip"], user_id=owner_id,
                         kind="horizontal", storage_key="test/keep", bytes=1,
                         expires_at=now() + timedelta(days=1)))
+            ghost = Job(user_id=ghost_owner.id, status="running", platform="twitch",
+                        source_url="https://twitch.tv/videos/2", vod_id="2", params={},
+                        started_at=now() - timedelta(hours=1),
+                        heartbeat_at=now() - timedelta(hours=1))
+            db.add(ghost)
             db.commit()
+            ghost_id = ghost.id
+            ghost_owner_id = ghost_owner.id
+        assert quota.reserve(ghost_id, ghost_owner_id, 3600, {}) is None
 
         summary = cleanup_expired()
-        assert summary["jobs"] == 3, summary
+        assert summary["jobs"] == 3 and summary["stale_jobs"] == 1, summary
         for name in ("expired_error", "expired_cancelled", "pro_expired"):
             assert not os.path.exists(os.path.join(output_dir, str(jobs[name])))
         for name in ("recent_error", "active", "has_clip", "pro_recent"):
@@ -89,9 +101,78 @@ try:
                 assert job.result["clips"] == [] and "plot_id" not in job.result
             assert db.execute(select(Clip).where(
                 Clip.job_id == jobs["has_clip"])).scalar_one_or_none() is not None
+            assert db.get(Job, jobs["active"]).status == "running"
+            ghost = db.get(Job, ghost_id)
+            usage = db.execute(select(UsageEvent).where(
+                UsageEvent.job_id == ghost_id)).scalar_one()
+            assert ghost.status == "error" and ghost.error_kind == "WorkerLost"
+            assert ghost.finished_at is not None and usage.kind == "released"
 
-        assert cleanup_expired()["jobs"] == 0
-        print("cleanup without clips: expired terminal folders removed; others kept")
+        # A delayed worker can still return after the sweeper claimed its job.
+        # Its late result must not turn the released run into a free success.
+        runner._finish(ghost_id, "done", {"kind": "", "human": "", "detail": ""},
+                       {"clips": [{"clip": "late.mp4"}], "status": "ok"})
+        with session_factory()() as db:
+            ghost = db.get(Job, ghost_id)
+            assert ghost.status == "error" and ghost.error_kind == "WorkerLost"
+            assert not (ghost.result or {}).get("clips")
+
+        again = cleanup_expired()
+        assert again["jobs"] == 0 and again["stale_jobs"] == 0
+        from cli import main as cli_main
+        assert cli_main(["sweep-stale"]) == 0
+        # A heartbeat arriving after a stale candidate was read must win over
+        # the sweeper. The transition must recheck the timestamp in SQL.
+        with session_factory()() as db:
+            race_owner = User(email="cleanup-race@example.com", password_hash="unused",
+                              display_name="Race", email_verified_at=now())
+            db.add(race_owner)
+            db.flush()
+            race = Job(user_id=race_owner.id, status="running", platform="twitch",
+                       source_url="https://twitch.tv/videos/3", vod_id="3", params={},
+                       started_at=now() - timedelta(hours=1),
+                       heartbeat_at=now() - timedelta(hours=1))
+            db.add(race)
+            db.commit()
+            race_id, race_owner_id = race.id, race_owner.id
+        assert quota.reserve(race_id, race_owner_id, 3600, {}) is None
+
+        from sqlalchemy.sql.dml import Update
+
+        with session_factory()() as db:
+            execute = db.execute
+            scalars = db.scalars
+            refreshed = [False]
+
+            def refresh_heartbeat():
+                with session_factory()() as other:
+                    row = other.get(Job, race_id)
+                    row.heartbeat_at = now()
+                    other.commit()
+                refreshed[0] = True
+
+            def intercept_execute(statement, *args, **kwargs):
+                result = execute(statement, *args, **kwargs)
+                if not refreshed[0]:
+                    refresh_heartbeat()
+                return result
+
+            def intercept_scalars(statement, *args, **kwargs):
+                if not refreshed[0] and isinstance(statement, Update):
+                    refresh_heartbeat()
+                return scalars(statement, *args, **kwargs)
+
+            db.execute = intercept_execute
+            db.scalars = intercept_scalars
+            sweeper.sweep_stale(db)
+            assert refreshed[0]
+        with session_factory()() as db:
+            race = db.get(Job, race_id)
+            usage = db.execute(select(UsageEvent).where(
+                UsageEvent.job_id == race_id)).scalar_one()
+            assert race.status == "running" and usage.kind == "reserved"
+
+        print("cleanup: expired folders, lost worker, heartbeat race and late finish OK")
 finally:
     admin.dispose()
     with admin.connect() as connection:

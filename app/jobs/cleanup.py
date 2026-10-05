@@ -47,12 +47,15 @@ def _remove_folder(job_id):
 def cleanup_expired():
     """Убрать прогоны, у которых истёк срок. Возвращает сводку."""
     from auth.sessions import now
+    from jobs.sweeper import sweep_stale
     from models import Clip, Job, PilotFeedback, User
     from jobs import quota
 
     removed_objects = 0
     removed_folders = 0
     removed_feedback = 0
+    with _session() as db:
+        stale_jobs = sweep_stale(db)
     moment = now()
     with _session() as db:
         expired_jobs = db.execute(
@@ -118,7 +121,8 @@ def cleanup_expired():
     deleted_accounts = cleanup_deleted_accounts()
     import footage
     footage_files = footage.cleanup_expired()
-    return {"jobs": len(expired_jobs), "objects": removed_objects,
+    return {"jobs": len(expired_jobs), "stale_jobs": stale_jobs,
+            "objects": removed_objects,
             "folders": removed_folders, "deleted_accounts": deleted_accounts,
             "pilot_feedback": removed_feedback,
             "footage": footage_files}

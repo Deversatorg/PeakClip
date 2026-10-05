@@ -306,7 +306,10 @@ def run_job(job_id: str):
         stream.close()
         progress.bind(None, None)
 
-    _finish(job_id, status, failure, result, params)
+    if not _finish(job_id, status, failure, result, params):
+        journal.event("job_late_finish_ignored", requested_status=status)
+        journal.clear()
+        return
     _settle(job_id, status, result, time.monotonic() - started)
     journal.event("job_finished", status=status, error_kind=failure["kind"],
                   clips=len((result or {}).get("clips") or []),
@@ -515,15 +518,17 @@ def _save_partial(job_id, clips):
 
 
 def _finish(job_id, status, failure, result, params=None):
-    """Записать итог. Отдельной функцией: её зовут из finally."""
+    """Записать итог только живого прогона; вернуть False для позднего воркера."""
     from db import session_factory
     from models import Job
     import timings
 
     with session_factory()() as db:
-        job = db.get(Job, job_id)
-        if job is None:
-            return
+        # Serialize with the sweeper's conditional UPDATE. A worker that
+        # resumes after WorkerLost must not replace the error with free success.
+        job = db.get(Job, job_id, with_for_update=True)
+        if job is None or job.status != "running":
+            return False
         job.status = status
         job.error = failure.get("human", "")
         job.error_kind = (failure.get("kind") or "")[:64]
@@ -545,6 +550,7 @@ def _finish(job_id, status, failure, result, params=None):
                 vod = (job.progress or {}).get("vod") or {}
                 job.title = vod.get("title", "")
         db.commit()
+        return True
 
 
 def _facts(result, params=None):

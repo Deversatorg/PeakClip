@@ -9,12 +9,12 @@
 сильнее, чем на STALE_AFTER, прогона нет: помечаем ошибкой и освобождаем
 человеку возможность запустить заново.
 
-Отдельного планировщика ради этого не заводим: уборка зовётся перед
-постановкой новой задачи. Момент подходящий — именно тогда призрак и мешает.
+Уборка зовётся перед постановкой новой задачи и ежеминутным cleaner. Второй
+путь закрывает призраков, даже если человек больше не нажимает «Запустить».
 """
 from datetime import timedelta
 
-from sqlalchemy import select
+from sqlalchemy import update
 
 # Шесть промежутков между стуками (HEARTBEAT_INTERVAL = 30 с).
 #
@@ -37,27 +37,29 @@ def sweep_stale(db) -> int:
     from auth.sessions import now
     from models import Job
 
-    edge = now() - STALE_AFTER
-    stale = db.execute(
-        select(Job).where(Job.status == "running", Job.heartbeat_at < edge)
-    ).scalars().all()
+    finished_at = now()
+    edge = finished_at - STALE_AFTER
+    # The heartbeat can refresh while a SELECT result is being processed.
+    # Claim only rows still stale at the UPDATE itself; concurrent sweepers
+    # then cannot both release the same reservation.
+    stale_ids = list(db.scalars(
+        update(Job)
+        .where(Job.status == "running", Job.heartbeat_at < edge)
+        .values(status="error", error=MESSAGE, error_kind="WorkerLost",
+                finished_at=finished_at)
+        .returning(Job.id)
+    ))
     from jobs import quota
-    for job in stale:
-        job.status = "error"
-        job.error = MESSAGE
-        # Отдельная причина в метриках: смерть воркера — это не падение
-        # пайплайна, и лечится она не там (7.4 плана, разбор падений).
-        job.error_kind = "WorkerLost"
-        job.finished_at = now()
+    for job_id in stale_ids:
         # Воркер умер — это авария сервиса, и занятые под прогон минуты
         # возвращаются: человек не платит за нашу аварию (5.3 плана).
-        quota.release(db, job.id)
+        quota.release(db, job_id)
 
     # Worker persists the terminal Job before settling usage. If that second
     # transaction transiently fails, the reserved row is recoverable from the
     # durable status/progress/result on the next sweep.
     repaired = quota.reconcile_terminal_reservations(db)
 
-    if stale or repaired:
+    if stale_ids or repaired:
         db.commit()
-    return len(stale)
+    return len(stale_ids)

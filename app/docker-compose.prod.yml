@@ -190,9 +190,24 @@ services:
   cleaner:
     <<: [*image, *app-env]
     restart: unless-stopped
-    # Раз в час: уборка по сроку хранения и отвоз свежих дампов базы в
-    # хранилище (их снимает служба backup; у уборщика есть доступ к бакету).
-    command: ["sh", "-c", "while true; do python cli.py cleanup-expired; python cli.py sync-backups; sleep 3600; done"]
+    # Heartbeat — каждую минуту; файлы и дампы — каждый шестидесятый проход.
+    # cleanup-expired тоже запускает sweep, поэтому в первый проход отдельно
+    # вызывать его не нужно.
+    command:
+      - sh
+      - -c
+      - |
+        n=0
+        while true; do
+          if [ "$$n" -eq 0 ]; then
+            python cli.py cleanup-expired
+            python cli.py sync-backups
+          else
+            python cli.py sweep-stale
+          fi
+          n=$$(( (n + 1) % 60 ))
+          sleep 60
+        done
     volumes:
       - peakclip_output:/app/output
       - peakclip_cache:/app/cache
