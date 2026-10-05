@@ -7245,7 +7245,9 @@ async function pollJob(jobId) {
       // Если часть клипов уже сохранилась, оставляем их доступными и после
       // обновления страницы. Ошибка хранилища не должна прятать рабочий файл.
       if (data.clips && data.clips.length) renderClips(data.clips);
-      failStatus(tk('err_title'), tk('err_failed') + (data.error || tk('err_unknown')));
+      const explanation = data.error_code === 'queue_lost'
+        ? tk('err_queue_lost') : (data.error || tk('err_unknown'));
+      failStatus(tk('err_title'), tk('err_failed') + explanation);
       return;
     }
     renderPlot(data.plot_url);

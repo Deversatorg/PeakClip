@@ -7,14 +7,15 @@
 
 Метка `heartbeat_at` обновляется воркером по ходу работы. Если она отстала
 сильнее, чем на STALE_AFTER, прогона нет: помечаем ошибкой и освобождаем
-человеку возможность запустить заново.
+человеку возможность запустить заново. Ожидающая запись Postgres тоже может
+осиротеть после потери данных Redis; при живом Redis сверяем её с RQ.
 
 Уборка зовётся перед постановкой новой задачи и ежеминутным cleaner. Второй
 путь закрывает призраков, даже если человек больше не нажимает «Запустить».
 """
 from datetime import timedelta
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 # Шесть промежутков между стуками (HEARTBEAT_INTERVAL = 30 с).
 #
@@ -30,6 +31,51 @@ STALE_AFTER = timedelta(minutes=3)
 
 MESSAGE = ("Прогон прервался: воркер перестал отвечать. Запустите заново — "
            "скачанное и распознанное осталось в кэше, поэтому будет быстрее.")
+QUEUE_LOST_MESSAGE = ("Очередь потеряла ожидавший прогон. Запустите его заново "
+                      "после восстановления сервиса; минуты записи не списаны.")
+
+
+def _lost_queued_ids(db, edge):
+    """Find old DB intents absent from a healthy Redis queue and worker."""
+    from jobs import bus, queue
+    from models import Job
+
+    candidates = [str(job_id) for job_id in db.scalars(
+        select(Job.id).where(Job.status == "queued", Job.queued_at < edge))]
+    if not candidates:
+        return []
+
+    connection = bus.raw_client()
+    if connection is None:
+        return []  # An outage is not proof that RQ lost these jobs.
+
+    from redis.exceptions import RedisError
+    from rq import Queue
+    from rq.exceptions import NoSuchJobError
+    from rq.job import Job as RQJob, JobStatus
+
+    try:
+        waiting = Queue(queue.QUEUE_NAME, connection=connection).job_ids
+        waiting = {item.decode() if isinstance(item, bytes) else str(item)
+                   for item in waiting}
+        lost = []
+        for job_id in candidates:
+            if job_id in waiting:
+                continue
+            try:
+                rq_job = RQJob.fetch(job_id, connection=connection)
+            except NoSuchJobError:
+                lost.append(job_id)
+                continue
+            # A worker can dequeue immediately before its DB transition. RQ
+            # marks it started first, so do not race that worker into error.
+            if rq_job.get_status() not in (JobStatus.STARTED, JobStatus.DEFERRED,
+                                           JobStatus.SCHEDULED):
+                lost.append(job_id)
+        return lost
+    except RedisError as exc:
+        print(f"queue_reconcile_skipped error_kind={type(exc).__name__}", flush=True)
+        return []
 
 
 def sweep_stale(db) -> int:
@@ -49,10 +95,21 @@ def sweep_stale(db) -> int:
                 finished_at=finished_at)
         .returning(Job.id)
     ))
+    lost_queue_ids = _lost_queued_ids(db, edge)
+    lost_ids = []
+    if lost_queue_ids:
+        lost_ids = list(db.scalars(
+            update(Job)
+            .where(Job.id.in_(lost_queue_ids), Job.status == "queued",
+                   Job.queued_at < edge)
+            .values(status="error", error=QUEUE_LOST_MESSAGE,
+                    error_kind="QueueLost", finished_at=finished_at)
+            .returning(Job.id)
+        ))
     from jobs import quota
-    for job_id in stale_ids:
-        # Воркер умер — это авария сервиса, и занятые под прогон минуты
-        # возвращаются: человек не платит за нашу аварию (5.3 плана).
+    for job_id in (*stale_ids, *lost_ids):
+        # При аварии сервиса занятые под прогон минуты возвращаются:
+        # человек не платит за потерю воркера или очереди (5.3 плана).
         quota.release(db, job_id)
 
     # Worker persists the terminal Job before settling usage. If that second
@@ -60,6 +117,6 @@ def sweep_stale(db) -> int:
     # durable status/progress/result on the next sweep.
     repaired = quota.reconcile_terminal_reservations(db)
 
-    if stale_ids or repaired:
+    if stale_ids or lost_ids or repaired:
         db.commit()
-    return len(stale_ids)
+    return len(stale_ids) + len(lost_ids)

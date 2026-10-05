@@ -190,7 +190,7 @@ services:
     restart: unless-stopped
     logging: *logging
     # Heartbeat — каждую минуту; кэш кандидатов — каждые 10 минут;
-    # файлы и дампы — каждый шестидесятый проход.
+    # файлы и дампы — каждый шестидесятый проход, AOF Redis — раз в сутки.
     # cleanup-expired тоже запускает sweep, поэтому в первый проход отдельно
     # вызывать его не нужно.
     command:
@@ -199,7 +199,7 @@ services:
       - |
         n=0
         while true; do
-          if [ "$$n" -eq 0 ]; then
+          if [ "$$((n % 60))" -eq 0 ]; then
             python cli.py cleanup-expired
             python cli.py sync-backups
           else
@@ -208,7 +208,10 @@ services:
           if [ "$$((n % 10))" -eq 0 ]; then
             python cli.py prune-candidate-cache
           fi
-          n=$$(( (n + 1) % 60 ))
+          if [ "$$n" -eq 0 ]; then
+            python cli.py compact-redis-aof
+          fi
+          n=$$(( (n + 1) % 1440 ))
           sleep 60
         done
     volumes:
@@ -277,10 +280,13 @@ services:
         ipv4_address: 172.31.240.12
     restart: unless-stopped
     logging: *logging
-    # Очередь и счётчики попыток входа. Сохранение на диск выключено
-    # намеренно: итог прогона живёт в базе, а в Redis — то, на что смотрят,
-    # пока ждут.
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    # Ожидающие RQ-задания существуют только здесь. AOF и отдельный том
+    # сохраняют их при пересоздании контейнера; fsync раз в секунду ограничивает
+    # окно потери при внезапном отключении питания.
+    command: ["redis-server", "--save", "", "--appendonly", "yes",
+              "--appendfsync", "everysec"]
+    volumes:
+      - redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -452,6 +458,7 @@ networks:
 
 volumes:
   postgres_data:
+  redis_data:
   prometheus_data:
   grafana_data:
   peakclip_backups:

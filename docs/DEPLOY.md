@@ -28,7 +28,7 @@ alias pc='docker compose -f docker-compose.prod.yml --env-file .env.prod'
 | `cleaner` | каждую минуту проверяет потерянные прогоны; раз в час убирает истёкшие файлы, сессии, токены и старые приглашения, отвозит дампы в хранилище | нет |
 | `backup` | раз в сутки: дамп базы, 14 последних | нет |
 | `migrate` | накат схемы при каждом `up`, остальные ждут его | нет |
-| `postgres`, `redis` | база и очередь | нет |
+| `postgres`, `redis` | база и очередь; Redis AOF в отдельном томе | нет |
 | `prometheus` | собирает метрики раз в минуту, хранит 30 дней | нет |
 | `grafana` | дашборд и оповещения, вход по `/grafana` | через Caddy |
 | `node-exporter` | диск и память машины | нет |
@@ -36,10 +36,21 @@ alias pc='docker compose -f docker-compose.prod.yml --env-file .env.prod'
 | `minio` | хранилище — **только для репетиции** (профиль `rehearsal`) | нет |
 
 Код едет в образе; с диска подключаются только `Caddyfile` и скрипты дампа.
-Данные — в томах: база, дампы, рабочие копии прогонов, кэш моделей.
+Данные — в томах: база, Redis AOF, дампы, рабочие копии прогонов, кэш моделей.
 Caddy, Postgres и Redis закреплены digest в Compose и CI. При плановом
 обновлении менять обе ссылки вместе, проверять CI и восстановление дампа;
 не подменять digest только на сервере.
+
+Ожидающие задания RQ живут в Redis. Продовый Redis пишет AOF в том
+`redis_data` с `appendfsync everysec`: обычное пересоздание контейнера
+сохраняет очередь, а внезапная потеря питания может потерять примерно
+последнюю секунду записей. Ежедневный проход `cleaner` переписывает AOF,
+убирая из файла истёкшие ключи прогресса и очереди. Если том потерян,
+ожидающие прогоны старше трёх минут от постановки в Postgres при следующем
+проходе уборщика получают `QueueLost` и освобождают место пользователя;
+перерисовки, существовавшие только в Redis, придётся повторить. Не удалять
+тома командой
+`docker compose down -v` при обновлении.
 
 ## Машина
 
@@ -79,6 +90,8 @@ curl -s https://ваш-домен/api/live     # процесс жив
 curl -s https://ваш-домен/api/ready    # база, очередь, хранилище, воркеры с GPU
 pc exec worker ffmpeg -hide_banner -encoders | grep nvenc
 pc ps -q api | xargs docker inspect --format '{{.HostConfig.LogConfig.Type}}'  # journald
+pc exec redis redis-cli CONFIG GET appendonly   # yes
+pc exec redis redis-cli INFO persistence         # aof_enabled:1, aof_last_bgrewrite_status:ok
 sudo journalctl --disk-usage
 sudo journalctl CONTAINER_ID_FULL="$(pc ps -q api)" --since '1 day ago' --no-pager | tail
 ```

@@ -142,6 +142,7 @@ def view(job_id, user, log_from=0):
         folder = str(job.id)
         status = job.status
         error = job.error
+        error_kind = job.error_kind
         submitted = job.feedback_submitted
         stored_progress = job.progress
 
@@ -159,6 +160,7 @@ def view(job_id, user, log_from=0):
     return {
         "status": status,
         "error": error,
+        "error_kind": error_kind,
         "clips": clips,
         "result": result,
         "plot_url": signed_plot if blobs.enabled() else result.get("plot_url"),

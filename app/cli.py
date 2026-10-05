@@ -10,6 +10,7 @@
     py cli.py cleanup-expired       # уборка по сроку хранения
     py cli.py sweep-stale           # закрыть потерянные прогоны и вернуть минуты
     py cli.py prune-candidate-cache # ограничить кэш кандидатов без активных VOD
+    py cli.py compact-redis-aof     # убрать истёкшие ключи из файла Redis AOF
     py cli.py sync-backups          # дампы базы — в хранилище, 14 последних
     py cli.py init-storage          # бакет и правило жизненного цикла
     py cli.py invite-create alex@example.com   # создать инвайт в закрытую бету
@@ -187,6 +188,25 @@ def prune_candidate_cache():
           "занятых {skipped_locked}, небезопасных {skipped_unsafe}".format(**summary))
 
 
+def compact_redis_aof():
+    """Rewrite AOF so expired queue/progress keys leave the durable file."""
+    from jobs import bus
+
+    connection = bus.raw_client()
+    if connection is None:
+        print("Redis AOF: очередь недоступна, повторить при следующем проходе")
+        return
+    persistence = connection.info("persistence")
+    if not persistence.get("aof_enabled"):
+        print("Redis AOF: выключен, компактация не требуется")
+        return
+    if persistence.get("aof_rewrite_in_progress"):
+        print("Redis AOF: компактация уже идёт")
+        return
+    connection.bgrewriteaof()
+    print("Redis AOF: запущена компактация")
+
+
 # Где лежат дампы базы: в томе, куда их пишет служба backup (scripts/db), и
 # под каким префиксом они живут в хранилище. Префикс не users/: правило
 # жизненного цикла бакета стирает users/ по сроку хранения клипов, а дампы
@@ -332,6 +352,7 @@ COMMANDS = {
     "cleanup-expired": (cleanup_expired, 0),
     "sweep-stale": (sweep_stale, 0),
     "prune-candidate-cache": (prune_candidate_cache, 0),
+    "compact-redis-aof": (compact_redis_aof, 0),
     "sync-backups": (sync_backups, 0),
     "init-storage": (init_storage, 0),
     "invite-create": (invite_create, 1),

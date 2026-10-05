@@ -612,6 +612,7 @@ def job_status(job_id: str, request: Request, log_from: int = 0):
         "clips": state["clips"],
         "plot_url": state["plot_url"],
         "error": state["error"],
+        "error_code": "queue_lost" if state.get("error_kind") == "QueueLost" else None,
         "run_status": result.get("status"),
         "degradation_reason": result.get("degradation_reason", ""),
         "comparison": comparison,

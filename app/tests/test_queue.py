@@ -589,6 +589,56 @@ def run():
             finally:
                 settings.job_starts_per_minute = prior_limit
 
+        # A Redis data loss can leave a durable queued DB row without its RQ
+        # job. Wait through a short outage, then free the account to retry.
+        make_user("lost-queue@example.com")
+        with TestClient(webapp.app) as invited:
+            login(invited, "lost-queue@example.com")
+            accepted = invited.post("/api/jobs", json=payload)
+            check(accepted.status_code == 202, "проверка потерянной очереди: задача принята")
+            if accepted.status_code == 202:
+                lost_id = accepted.json()["job_id"]
+                with session_factory()() as db:
+                    row = db.get(Job, uuid.UUID(lost_id))
+                    row.queued_at = now() - timedelta(minutes=4)
+                    db.commit()
+                with patch.object(bus, "raw_client", return_value=None):
+                    with session_factory()() as db:
+                        service.sweep_stale(db)
+                        check(db.get(Job, uuid.UUID(lost_id)).status == "queued",
+                              "при недоступном Redis ожидающую задачу нельзя объявлять потерянной")
+                with session_factory()() as db:
+                    service.sweep_stale(db)
+                    row = db.get(Job, uuid.UUID(lost_id))
+                    check(row.status == "error" and row.error_kind == "QueueLost",
+                          "после потери записи RQ старый queued-прогон должен освободить аккаунт")
+                visible = invited.get(f"/api/jobs/{lost_id}")
+                check(visible.status_code == 200 and
+                      visible.json().get("error_code") == "queue_lost",
+                      "пользователь должен получить переводимый код потерянной очереди")
+                retry = invited.post("/api/jobs", json=payload)
+                check(retry.status_code == 202,
+                      "после очистки потерянной очереди человек должен повторить прогон")
+                if retry.status_code == 202:
+                    invited.post(f"/api/jobs/{retry.json()['job_id']}/cancel")
+
+        make_user("waiting-queue@example.com")
+        with TestClient(webapp.app) as invited:
+            login(invited, "waiting-queue@example.com")
+            accepted = invited.post("/api/jobs", json=payload)
+            check(accepted.status_code == 202, "проверка живой очереди: задача принята")
+            if accepted.status_code == 202:
+                waiting_id = accepted.json()["job_id"]
+                queue.queue().enqueue("jobs.runner.run_job", waiting_id, job_id=waiting_id)
+                with session_factory()() as db:
+                    row = db.get(Job, uuid.UUID(waiting_id))
+                    row.queued_at = now() - timedelta(minutes=4)
+                    db.commit()
+                with session_factory()() as db:
+                    service.sweep_stale(db)
+                    check(db.get(Job, uuid.UUID(waiting_id)).status == "queued",
+                          "долгое ожидание в живой RQ не должно выглядеть потерей задания")
+
 
 rendered = []
 
