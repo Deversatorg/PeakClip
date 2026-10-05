@@ -3,6 +3,8 @@
 Лабораторные маршруты — в соседнем lab.py, и подключаются они отдельно.
 """
 import asyncio
+import hashlib
+import json
 import os
 import threading
 import time
@@ -437,6 +439,33 @@ def cancel_job(job_id: str, user=Depends(current_user)):
 
 @router.post("/api/jobs", status_code=202)
 def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
+    idempotency_key = request.headers.get("Idempotency-Key") or request.headers.get("X-Idempotency-Key")
+    redis_client = None
+    idempotency_cache_key = None
+    request_hash = None
+    if idempotency_key and len(idempotency_key) <= 128 and accounts_enabled():
+        from jobs import bus
+        redis_client = bus.raw_client()
+        if redis_client:
+            key_hash = hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()
+            request_bytes = json.dumps(req.model_dump(mode="json"), sort_keys=True,
+                                       separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            request_hash = hashlib.sha256(request_bytes).hexdigest()
+            idempotency_cache_key = f"idempotency:job:{user.id}:{key_hash}"
+            try:
+                cached = redis_client.get(idempotency_cache_key)
+                if cached:
+                    record = json.loads(cached)
+                    if record["request_hash"] != request_hash:
+                        raise HTTPException(409, "idempotency_conflict")
+                    return {"job_id": record["job_id"]}
+            except HTTPException:
+                raise
+            except Exception:
+                # A failed lookup cannot admit work on its own; normal checks
+                # and the one-active-job DB constraint still apply below.
+                pass
+
     _require_pilot_open()
     if req.reranker in ('local_ml', 'local_ml_only'):
         if req.platform != 'twitch' or req.mode != 'highlights' or req.comparison_mode:
@@ -461,22 +490,6 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
     # остальных (8.5 плана). Часовой лимит защищает от перегрузки, минутный — от клик-спама.
     spend(request, user, "jobs:minute", settings.job_starts_per_minute, window_seconds=60)
     spend(request, user, "jobs", settings.job_starts_per_hour)
-
-    idempotency_key = request.headers.get("Idempotency-Key") or request.headers.get("X-Idempotency-Key")
-    redis_client = None
-    idempotency_cache_key = None
-    if idempotency_key and len(idempotency_key) <= 128 and accounts_enabled():
-        from jobs import bus
-        redis_client = bus.raw_client()
-        if redis_client:
-            user_prefix = str(user.id) if user else "anon"
-            idempotency_cache_key = f"idempotency:job:{user_prefix}:{idempotency_key}"
-            try:
-                cached_job_id = redis_client.get(idempotency_cache_key)
-                if cached_job_id:
-                    return {"job_id": cached_job_id.decode("utf-8") if isinstance(cached_job_id, bytes) else str(cached_job_id)}
-            except Exception:
-                pass
 
     # Разобранный и очищенный адрес заменяет присланный. Не «проверили и
     # пошли дальше со старой строкой»: именно расхождение между тем, что
@@ -512,7 +525,8 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
 
     if idempotency_cache_key and redis_client:
         try:
-            redis_client.setex(idempotency_cache_key, 60, job_id)
+            redis_client.setex(idempotency_cache_key, 24 * 3600,
+                               json.dumps({"job_id": job_id, "request_hash": request_hash}))
         except Exception:
             pass
 

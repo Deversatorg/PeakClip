@@ -424,6 +424,42 @@ def run():
                     row = db.get(Job, uuid.UUID(uncertain.json()["job_id"]))
                     check(row.status == "running", "принятый воркером прогон должен остаться активным")
 
+        # Pilot allows only one start per minute. Retrying a lost HTTP reply
+        # with the same key is a lookup, not another GPU start or rate-limit hit.
+        make_user("idemp@example.com")
+        with TestClient(webapp.app) as invited:
+            login(invited, "idemp@example.com")
+            prior_limit = settings.job_starts_per_minute
+            settings.job_starts_per_minute = 1
+            try:
+                key = f"pilot-{uuid.uuid4().hex}"
+                first_try = invited.post("/api/jobs", json=payload,
+                                         headers={"Idempotency-Key": key})
+                check(first_try.status_code == 202,
+                      f"первый запуск с ключом: {first_try.status_code}")
+                if first_try.status_code == 202:
+                    same = invited.post("/api/jobs", json=payload,
+                                        headers={"Idempotency-Key": key})
+                    check(same.status_code == 202
+                          and same.json()["job_id"] == first_try.json()["job_id"],
+                          f"повтор того же запуска при лимите 1/мин: {same.status_code}")
+                    settings.pilot_paused = True
+                    try:
+                        paused_retry = invited.post("/api/jobs", json=payload,
+                                                   headers={"Idempotency-Key": key})
+                        check(paused_retry.status_code == 202
+                              and paused_retry.json()["job_id"] == first_try.json()["job_id"],
+                              "пауза пилота не должна прятать уже принятый запуск")
+                    finally:
+                        settings.pilot_paused = False
+                    different = invited.post("/api/jobs", json={**payload, "top": 2},
+                                             headers={"Idempotency-Key": key})
+                    check(different.status_code == 409
+                          and different.json().get("detail") == "idempotency_conflict",
+                          "тот же ключ с другими параметрами должен отвечать 409")
+            finally:
+                settings.job_starts_per_minute = prior_limit
+
 
 rendered = []
 
