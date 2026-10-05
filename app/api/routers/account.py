@@ -112,7 +112,16 @@ def download_clip(clip_id: str, user=Depends(current_user)):
     url = links.clip_url(clip_id, user.id, disposition="attachment")
     if url is None:
         raise HTTPException(404, "Файл не найден")
-    return RedirectResponse(url, status_code=307)
+    return RedirectResponse(url, status_code=307, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/clips/{clip_id}/open")
+def open_clip(clip_id: str, user=Depends(current_user)):
+    """Свежая ссылка при каждом открытии клипа или миниатюры из истории."""
+    url = links.clip_url(clip_id, user.id)
+    if url is None:
+        raise HTTPException(404, "Файл не найден")
+    return RedirectResponse(url, status_code=307, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/renders/{render_id}")

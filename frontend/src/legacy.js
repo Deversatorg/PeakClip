@@ -2569,12 +2569,16 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
   // отличаются. Теперь в подвале только то, чего кнопка не даёт.
   const mainUrl = vert || wide;
   const mainFmt = (vert || native) ? '9:16' : '16:9';
+  const fileIds = c.files || {};
+  const freshDownload = (kind, fallback) => fileIds[kind]
+    ? `/api/clips/${encodeURIComponent(fileIds[kind])}/download` : fallback;
   const files = [];
-  if (vert) files.push(`<a href="${wide}" download>${native ? '9:16' : '16:9'}</a>`);
+  if (vert) files.push(`<a href="${esc(freshDownload('horizontal', wide))}" download>${native ? '9:16' : '16:9'}</a>`);
   if (c.subtitle_url) {
-    files.push(`<a href="${mediaUrl(c.subtitle_url)}" download>` +
+    files.push(`<a href="${esc(freshDownload('subtitle', mediaUrl(c.subtitle_url)))}" download>` +
                `${t(tr, 'js_dl_subs', 'Субтитры')}</a>`);
   }
+  const mainDownloadUrl = freshDownload(vert ? 'vertical' : 'horizontal', mainUrl);
 
   const crown = hero
     ? `<span class="clip__tag clip__crown">${t(tr, 'js_top_moment', 'Сильнейший сигнал зрителей')}</span>` : '';
@@ -2701,7 +2705,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
           <footer class="clip__foot">
             <div class="clip__title-status" aria-live="polite"></div>
             <div class="clip__cta">
-              <a class="btn btn--sm clip__download" href="${mainUrl}"
+              <a class="btn btn--sm clip__download" href="${esc(mainDownloadUrl)}"
                  download="${esc(downloadName(titleVal, mainUrl))}">
                 ${t(tr, 'js_dl_169', 'Скачать')} ${mainFmt}</a>
               <button type="button" class="btn--rerender"
@@ -6508,13 +6512,15 @@ function applyBurnResult(card, data, newTitle, tr) {
     disarmRestore(card);
   }
 
+  const files = data.files || {};
+  const freshDownload = (kind, fallback) => files[kind]
+    ? `/api/clips/${encodeURIComponent(files[kind])}/download` : fallback;
   const player = card.querySelector('.clip__player');
   if (player) {
     const curTime = player.currentTime || 0;
     const isPaused = player.paused;
     // Новая версия — новые строки файлов в сервисе. Через 15 минут ссылка
     // протухнет, и обновлять её надо уже на новую версию, а не на прежнюю.
-    const files = data.files || {};
     if (files.vertical || files.horizontal) player.dataset.fileId = files.vertical || files.horizontal;
     const activeVideo = (isNonEmptyString(data.vertical_url) && data.vertical_url) ||
                         (isNonEmptyString(data.url) && data.url) ||
@@ -6538,13 +6544,16 @@ function applyBurnResult(card, data, newTitle, tr) {
                       (isNonEmptyString(data.url) && data.url) ||
                       (field && (field.dataset.vurl || field.dataset.url));
     if (activeCta) {
-      ctaBtn.href = activeCta;
-      ctaBtn.download = downloadName(newTitle || (field ? field.value.trim() : ''), ctaBtn.href);
+      ctaBtn.href = freshDownload(isNonEmptyString(data.vertical_url) ? 'vertical' : 'horizontal', activeCta);
+      ctaBtn.download = downloadName(newTitle || (field ? field.value.trim() : ''), activeCta);
     }
   }
   card.querySelectorAll('.clip__files a').forEach(a => {
-    if (a.textContent.includes('9:16') && isNonEmptyString(data.vertical_url)) a.href = data.vertical_url;
-    else if (a.textContent.includes('16:9') && isNonEmptyString(data.url)) a.href = data.url;
+    if (a.textContent.includes('9:16') && isNonEmptyString(data.vertical_url)) {
+      a.href = freshDownload('vertical', data.vertical_url);
+    } else if (a.textContent.includes('16:9') && isNonEmptyString(data.url)) {
+      a.href = freshDownload('horizontal', data.url);
+    }
   });
 
   // Во второй карточке прожиг никто не запускал, и её статус обязан сказать,
@@ -7501,6 +7510,9 @@ document.addEventListener('click', (event) => {
   const btn = event.target.closest('.clip__download, a[download]');
   if (!btn || !btn.href) return;
   if (btn.href.startsWith('blob:') || btn.href.startsWith('data:')) return;
+  // Сервер проверяет владельца и делает 307 на свежую ссылку с attachment.
+  // Пусть браузер скачает её напрямую, без загрузки всего MP4 в память JS.
+  if (btn.origin === location.origin && /^\/api\/clips\/[^/]+\/download$/.test(btn.pathname)) return;
 
   event.preventDefault();
   event.stopPropagation();

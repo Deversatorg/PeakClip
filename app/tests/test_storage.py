@@ -196,6 +196,18 @@ def run():
               f"свежая ссылка владельцу: {fresh.status_code}")
         check(theirs.get(f"/api/clips/{files['horizontal']}/url").status_code == 404,
               "свежую ссылку на чужой файл получить нельзя")
+        opened = mine.get(f"/api/clips/{files['horizontal']}/open", follow_redirects=False)
+        check(opened.status_code == 307 and opened.headers.get("cache-control") == "no-store" and
+              fetch(opened.headers.get("location", ""))[0] == 200,
+              "открытие через постоянную ссылку должно дать свежую подпись")
+        check(theirs.get(f"/api/clips/{files['horizontal']}/open").status_code == 404,
+              "чужой клип нельзя открыть через постоянную ссылку")
+        downloaded = mine.get(f"/api/clips/{files['horizontal']}/download", follow_redirects=False)
+        check(downloaded.status_code == 307 and downloaded.headers.get("cache-control") == "no-store" and
+              "attachment" in downloaded.headers.get("location", ""),
+              "скачивание через постоянную ссылку должно запросить attachment")
+        check(theirs.get(f"/api/clips/{files['horizontal']}/download").status_code == 404,
+              "чужой клип нельзя скачать через постоянную ссылку")
 
         # С хранилищем /files молчит для всех, включая владельца: все ссылки
         # сервиса подписанные, и обход подписи через диск закрыт целиком.

@@ -21,6 +21,8 @@ import PilotFeedback from './PilotFeedback';
    истории и «Умный отбор» в форме читались как одно и то же. */
 
 const ALL = 'all';
+const clipRoute = (fileId, action, fallback) => fileId
+  ? `/api/clips/${encodeURIComponent(fileId)}/${action}` : fallback;
 
 export default function ClipHistoryTab({ runs, t, lang, onEdited }) {
   const [platform, setPlatform] = useState(ALL);
@@ -165,16 +167,22 @@ export default function ClipHistoryTab({ runs, t, lang, onEdited }) {
                     const hasVertical = !!clip.verticalUrl;
                     const hasHorizontal = !!clip.url;
                     const isVerticalPrimary = hasVertical && clip.vertical && clip.vertical !== 'off';
+                    const ids = clip.clipIds || {};
+                    const mainId = isVerticalPrimary ? ids.vertical : (ids.horizontal || ids.vertical);
+                    const alternateId = isVerticalPrimary ? ids.horizontal : ids.vertical;
+                    const openUrl = clipRoute(mainId, 'open', mainUrl);
+                    const downloadUrl = clipRoute(mainId, 'download', dlUrl);
+                    const thumbUrl = clipRoute(ids.thumb, 'open', clip.thumb);
 
                     return (
                       <li className="clipline" key={clip.candidateId}>
                         {/* Превью — ссылка на главный вариант клипа (9:16 если заказывался). */}
                         {mainUrl ? (
-                          <a href={mainUrl} target="_blank" rel="noopener noreferrer"
+                          <a href={openUrl} target="_blank" rel="noopener noreferrer"
                              className="clipline__thumblink"
                              aria-label={t('prof_clip_open', 'Открыть клип')}>
                             {clip.thumb ? (
-                              <img className="clipline__thumb" src={clip.thumb} alt=""
+                              <img className="clipline__thumb" src={thumbUrl} alt=""
                                    width="112" height="63" loading="lazy" />
                             ) : <span className="clipline__thumb" aria-hidden="true" />}
                           </a>
@@ -211,11 +219,12 @@ export default function ClipHistoryTab({ runs, t, lang, onEdited }) {
 
                           <div className="clipline__actions">
                             {dlUrl ? (
-                              <button
-                                type="button"
+                              <a
+                                href={downloadUrl}
                                 className="btn btn--sm clipline__dlbtn"
-                                onClick={(e) => {
+                                onClick={mainId ? undefined : (e) => {
                                   e.preventDefault();
+                                  e.stopPropagation();
                                   forceDownload(dlUrl, `${clip.title || 'clip'}.mp4`);
                                 }}
                               >
@@ -225,7 +234,7 @@ export default function ClipHistoryTab({ runs, t, lang, onEdited }) {
                                   <line x1="12" y1="15" x2="12" y2="3" />
                                 </svg>
                                 {t('prof_clip_download', 'Скачать')} {isVerticalPrimary ? '9:16' : '16:9'}
-                              </button>
+                              </a>
                             ) : null}
                             {/* Правка — в том же окне, что сразу после нарезки, и
                                 прямо здесь: открывает прогон с этим клипом в окне
@@ -246,7 +255,8 @@ export default function ClipHistoryTab({ runs, t, lang, onEdited }) {
                             ) : null}
                             {hasVertical && hasHorizontal ? (
                               <a
-                                href={isVerticalPrimary ? clip.url : clip.verticalUrl}
+                                href={clipRoute(alternateId, 'open',
+                                  isVerticalPrimary ? clip.url : clip.verticalUrl)}
                                 className="clipline__altlink"
                                 target="_blank"
                                 rel="noopener noreferrer"
