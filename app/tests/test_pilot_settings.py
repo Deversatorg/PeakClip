@@ -86,6 +86,16 @@ with patch.dict(os.environ, {}, clear=True):
                service(base_url="").service_problems())
     assert any("PEAKCLIP_SMTP_HOST" in issue for issue in
                service(smtp_host="").service_problems())
+    assert any("PEAKCLIP_SMTP_SECURITY" in issue for issue in
+               service(smtp_security="none").service_problems())
+    assert any("PEAKCLIP_SMTP_SECURITY" in issue for issue in
+               service(mail_backend="resend", resend_api_key="test-key",
+                       smtp_security="none").service_problems())
+    assert service(smtp_security="ssl").service_problems() == []
+    assert not any("PEAKCLIP_SMTP_SECURITY" in issue for issue in
+                   service(base_url="https://localhost",
+                           cors_origins=["https://localhost"],
+                           smtp_security="none").service_problems())
     assert any("PEAKCLIP_SMTP_PASSWORD" in issue for issue in
                service(smtp_username="operator").service_problems())
     assert any("PEAKCLIP_RESEND_API_KEY" in issue for issue in

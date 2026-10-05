@@ -364,6 +364,11 @@ class Settings(BaseSettings):
                 problems.append(
                     "Для SMTP задайте PEAKCLIP_SMTP_USERNAME и "
                     "PEAKCLIP_SMTP_PASSWORD вместе либо не задавайте оба.")
+        if public_address and (self.mail_backend == "smtp" or self.smtp_host):
+            if self.smtp_security == "none":
+                problems.append(
+                    "Публичная SMTP-почта требует PEAKCLIP_SMTP_SECURITY=starttls "
+                    "или ssl: письма приложения и Grafana нельзя отправлять без TLS.")
         if public_address and self.mail_backend == "resend" and not self.resend_api_key:
             problems.append("Для публичной почты Resend нужен PEAKCLIP_RESEND_API_KEY.")
         if public_address and not self.secure_cookies:
