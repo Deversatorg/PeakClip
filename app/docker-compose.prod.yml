@@ -46,17 +46,12 @@ x-gpu: &gpu
 
 # Сколько журнала хранить (7.2 плана требует 30 дней).
 #
-# Docker считает не дни, а мегабайты, и это честнее подогнать, чем обойти:
-# пять файлов по 50 МБ — это 250 МБ на службу. При нынешнем потоке прогонов
-# такого объёма хватает заметно дольше месяца, а при всплеске он ограничивает
-# рост диска — чего ограничение по дням как раз не делает. Верхняя граница
-# важнее точного срока: бесконечный журнал забивает диск, а диск здесь и так
-# кончается первым.
+# Журналы прод-контейнеров идут в journald на хосте. До открытия пилота
+# администратор выделенной машины должен задать MaxRetentionSec=30day,
+# MaxFileSec=1day и предел размера: Compose сам не задаёт срок по дням.
+# Это требование относится ко всему journal хоста; см. docs/DEPLOY.md.
 x-logging: &logging
-  driver: json-file
-  options:
-    max-size: "50m"
-    max-file: "5"
+  driver: ${PEAKCLIP_LOG_DRIVER:-journald}
 
 # Один образ на всё: API, воркеры, уборщик и накат схемы. Собирает его служба
 # api, остальные берут готовый по имени — так в стеке не бывает двух разных
@@ -93,6 +88,7 @@ services:
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
+    logging: *logging
     ports:
       - "80:80"
       - "443:443"
@@ -190,6 +186,7 @@ services:
   cleaner:
     <<: [*image, *app-env]
     restart: unless-stopped
+    logging: *logging
     # Heartbeat — каждую минуту; кэш кандидатов — каждые 10 минут;
     # файлы и дампы — каждый шестидесятый проход.
     # cleanup-expired тоже запускает sweep, поэтому в первый проход отдельно
@@ -228,6 +225,7 @@ services:
   migrate:
     <<: [*image, *app-env]
     restart: "no"
+    logging: *logging
     command: ["alembic", "upgrade", "head"]
     depends_on:
       postgres:
@@ -239,6 +237,7 @@ services:
       default:
         ipv4_address: 172.31.240.11
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_USER: peakclip
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?задайте POSTGRES_PASSWORD в .env.prod}
@@ -258,6 +257,7 @@ services:
   backup:
     image: postgres:16-alpine
     restart: unless-stopped
+    logging: *logging
     environment:
       PGPASSWORD: ${POSTGRES_PASSWORD:?задайте POSTGRES_PASSWORD в .env.prod}
     entrypoint: ["sh", "/scripts/backup.sh"]
@@ -274,6 +274,7 @@ services:
       default:
         ipv4_address: 172.31.240.12
     restart: unless-stopped
+    logging: *logging
     # Очередь и счётчики попыток входа. Сохранение на диск выключено
     # намеренно: итог прогона живёт в базе, а в Redis — то, на что смотрят,
     # пока ждут.
@@ -418,6 +419,7 @@ services:
       default:
         ipv4_address: 172.31.240.17
     restart: unless-stopped
+    logging: *logging
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
       MINIO_ROOT_USER: ${PEAKCLIP_STORAGE_ACCESS_KEY:-peakclip}

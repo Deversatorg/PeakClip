@@ -41,6 +41,13 @@ alias pc='docker compose -f docker-compose.prod.yml --env-file .env.prod'
 ## Машина
 
 - Ubuntu LTS, драйвер NVIDIA, `nvidia-container-toolkit`, Docker с compose.
+- На выделенной Linux VM журнал контейнеров должен идти в `journald`.
+  До запуска администратор согласует и применяет
+  `app/scripts/ops/journald-retention.conf`: 30 суток по времени, ротация
+  файла раз в сутки и предел размера. Это настройки **всего journal хоста**;
+  на общем университетском сервере менять их без администратора нельзя.
+  Если хост не даёт такого управления, нужен согласованный эквивалент с
+  30-дневным удалением журналов до выдачи приглашений.
 - Проверить до всего остального:
 
   ```bash
@@ -68,6 +75,9 @@ pc exec api python cli.py grant-admin ваш@адрес   # после реги�
 curl -s https://ваш-домен/api/live     # процесс жив
 curl -s https://ваш-домен/api/ready    # база, очередь, хранилище, воркеры с GPU
 pc exec worker ffmpeg -hide_banner -encoders | grep nvenc
+pc ps -q api | xargs docker inspect --format '{{.HostConfig.LogConfig.Type}}'  # journald
+sudo journalctl --disk-usage
+sudo journalctl CONTAINER_ID_FULL="$(pc ps -q api)" --since '1 day ago' --no-pager | tail
 ```
 
 `/api/ready` отвечает 503, если что-то из нужного не отвечает, и показывает
@@ -318,6 +328,13 @@ readonly database`, а воркер — на записи в `output`. На чи
 pc logs api worker --since 2h | grep <job_id>
 ```
 
+`docker compose logs` продолжает читать записи из `journald`. Срок 30 суток
+задаётся на Linux-хосте через `MaxRetentionSec=30day`, а `MaxFileSec=1day`
+не оставляет один активный файл надолго. Проверить фактическую конфигурацию
+`systemd-analyze cat-config systemd/journald.conf` и наблюдать размер
+`journalctl --disk-usage`. Если университет запрещает изменение глобального
+`journald`, согласовать другой механизм с тем же сроком до пилота.
+
 Загрузка видеокарты собирается отдельным профилем — она нужна для
 планирования, а не для тревоги:
 
@@ -335,13 +352,18 @@ pc --profile gpu-metrics up -d gpu-exporter
 
 ```bash
 cp .env.prod.example .env.prod   # значения по умолчанию годятся для репетиции
-docker compose -f docker-compose.prod.yml -p peakclip-prod --env-file .env.prod \
+PEAKCLIP_LOG_DRIVER=local docker compose -f docker-compose.prod.yml -p peakclip-prod --env-file .env.prod \
     --profile rehearsal up -d --build
 ```
 
 Браузер один раз спросит, доверять ли локальному сертификату Caddy. Ссылки на
 клипы открываются с `https://storage.localhost` — Chrome и Edge понимают такой
-адрес сами. Остановить: та же команда с `down` (с `-v` — вместе с данными).
+адрес сами. `local` здесь нужен для репетиции на Docker Desktop; публичный
+Linux-стек использует `journald`. Остановить: та же команда с `down`
+(с `-v` — вместе с данными).
+В PowerShell перед локальной репетицией задайте
+`$env:PEAKCLIP_LOG_DRIVER = 'local'`, затем запустите тот же `docker compose`
+без Bash-префикса переменной. На настоящем сервере эту переменную не задавать.
 
 ## Секреты
 
