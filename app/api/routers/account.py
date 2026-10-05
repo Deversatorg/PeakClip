@@ -4,10 +4,11 @@
 без базы нет ни истории, ни владельцев, ни хранилища с подписанными ссылками.
 Роутер подключается вместе с аккаунтами (см. app.py).
 """
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 
 from api.deps import current_user
+from api.schemas import ClipFavoriteRequest, RunPinRequest
 from jobs import history, links
 
 router = APIRouter(prefix="/api", dependencies=[Depends(current_user)])
@@ -15,8 +16,12 @@ router = APIRouter(prefix="/api", dependencies=[Depends(current_user)])
 
 @router.get("/runs")
 def list_runs(user=Depends(current_user)):
-    """История прогонов для вкладки профиля. Форма — см. jobs/history.py."""
-    return {"runs": history.runs_for(user)}
+    """История прогонов для вкладки профиля. Форма — см. jobs/history.py.
+
+    `total` — сколько нарезок в истории всего: показываются свежие и
+    закреплённые, а окно очистки называет число всего, что удалит.
+    """
+    return {"runs": history.runs_for(user), "total": history.count_for(user)}
 
 
 @router.get("/runs/{run_id}")
@@ -25,6 +30,57 @@ def get_run(run_id: str, user=Depends(current_user)):
     if run is None:
         raise HTTPException(404, "Прогон не найден")
     return run
+
+
+# Действия в истории (план 2026-10-05): jobs/history_manage.py. Отказы —
+# {code, message}, как у удаления клипа: по коду страница выбирает текст.
+# Подтверждённая почта не нужна: свои отметки и удаление своих файлов не
+# тратят ничего общего.
+
+@router.post("/runs/clear")
+def clear_history(user=Depends(current_user)):
+    """Очистить всю историю — после окна подтверждения на странице.
+
+    POST, а не DELETE /runs: случайный запрос к списку не должен его стирать,
+    а у очистки свой ответ — сколько удалено и сколько пропущено (занятые
+    дорезкой или перерисовкой).
+    """
+    from jobs import history_manage
+    return history_manage.clear_all(user)
+
+
+@router.delete("/runs/{run_id}", status_code=204)
+def delete_run(run_id: str, user=Depends(current_user)):
+    """Удалить нарезку навсегда — с клипами, версиями и местом в хранилище.
+    «Отменить» живёт на странице: запрос уходит через 5 секунд после нажатия."""
+    from jobs import history_manage
+    from jobs.clip_manage import ClipManageError
+    try:
+        history_manage.delete_run(run_id, user)
+    except ClipManageError as exc:
+        raise HTTPException(exc.status, exc.payload()) from exc
+    return Response(status_code=204)
+
+
+@router.put("/runs/{run_id}/pin")
+def pin_run(run_id: str, payload: RunPinRequest, user=Depends(current_user)):
+    from jobs import history_manage
+    from jobs.clip_manage import ClipManageError
+    try:
+        return history_manage.set_pinned(run_id, user, payload.pinned)
+    except ClipManageError as exc:
+        raise HTTPException(exc.status, exc.payload()) from exc
+
+
+@router.put("/runs/{run_id}/clips/{key}/favorite")
+def favorite_clip(run_id: str, key: str, payload: ClipFavoriteRequest,
+                  user=Depends(current_user)):
+    from jobs import history_manage
+    from jobs.clip_manage import ClipManageError
+    try:
+        return history_manage.set_favorite(run_id, user, key, payload.favorite)
+    except ClipManageError as exc:
+        raise HTTPException(exc.status, exc.payload()) from exc
 
 
 @router.get("/clips/{clip_id}/url")
@@ -120,8 +176,12 @@ def export_account(user=Depends(current_user)):
                 "email_verified_at": _stamp(user.email_verified_at),
                 "accepted_terms_at": _stamp(user.accepted_terms_at),
             },
+            # Все задачи, включая дорезки клипов: выгрузка — это всё, что на
+            # человека заведено, а не только то, что показывает история.
             "runs": [{
                 "id": str(job.id),
+                "kind": job.kind,
+                "parent_id": str(job.parent_id) if job.parent_id else None,
                 "status": job.status,
                 "platform": job.platform,
                 "title": job.title,

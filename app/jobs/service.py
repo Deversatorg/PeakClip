@@ -69,12 +69,16 @@ def create(req, user, unmetered=False):
             raise HTTPException(503, "Очередь заполнена. Попробуйте позже.",
                                 headers={"Retry-After": "30"})
 
+        from utils import get_cached_vod_title
+        cached_title = get_cached_vod_title(req.url)
+
         job = Job(
             user_id=user.id,
             status="queued",
             platform=req.platform,
             source_url=req.url,
             vod_id=_vod_id(req.url),
+            title=cached_title or "",
             params=params,
         )
         db.add(job)
@@ -121,6 +125,8 @@ def view(job_id, user, log_from=0):
         error = job.error
         submitted = job.feedback_submitted
         stored_progress = job.progress
+        extension = latest_extension(db, job.id) if job.kind == "run" else None
+        params = dict(job.params or {})
 
     lines, total = bus.read_log(job_id, log_from)
     # Снимок из Redis — пока прогон идёт; после завершения он там ещё сутки, но
@@ -140,7 +146,35 @@ def view(job_id, user, log_from=0):
         "progress": live or stored_progress or {},
         "log_lines": lines,
         "log_total": total,
+        "extension": extension,
+        # «Подряд» — части записи по порядку: их не заменяют, а дорезают
+        # следующие; странице это надо знать до первого нажатия.
+        "sequential": _sequential(result, params),
     }
+
+
+def _sequential(result, params):
+    from jobs import moment_pool
+    return moment_pool.is_sequential(result, params)
+
+
+def latest_extension(db, job_id):
+    """Активная или последняя дорезка прогона — для страницы, или None.
+
+    Страница по ней узнаёт, какие клипы ещё режутся и какие операции не
+    удались (план управления клипами, этап 6). Последняя по времени
+    постановки: активная всегда новее законченных — две активные сразу не
+    пускает уникальный индекс «один активный прогон на человека».
+    """
+    from models import Job
+    row = db.execute(
+        select(Job).where(Job.parent_id == job_id, Job.kind == "extend")
+        .order_by(Job.queued_at.desc()).limit(1)
+    ).scalar_one_or_none()
+    if row is None:
+        return None
+    return {"id": str(row.id), "status": row.status, "error": row.error,
+            "ops": list((row.params or {}).get("ops") or [])}
 
 
 def owns_folder(folder, user):
@@ -203,9 +237,14 @@ def rename_clip(folder, filename, new_title, user, files=None):
     `files` — строки clips новой версии файлов. Запись прогона начинает
     указывать на них: история в профиле и повторное открытие страницы должны
     показывать клип с новым заголовком, а не прежнюю версию.
+
+    Под блокировкой строки — как и удаление клипа (jobs/clip_manage): обе
+    правки читают весь список и пишут его целиком, и без очереди между ними
+    удалённый клип вернулся бы в список.
     """
+    from jobs.clip_manage import locked_job
     with _session() as db:
-        job = _job_or_none(db, folder, user)
+        job = locked_job(db, folder, user)
         if job is None:
             return
         payload = dict(job.result or {})
@@ -232,12 +271,49 @@ def mark_feedback(job_id, user):
         db.commit()
 
 
+def busy_moments(extension):
+    """Моменты операций активной дорезки, которые ещё не дорезаны."""
+    if not extension or extension.get("status") not in ACTIVE:
+        return []
+    return [op.get("candidate_id") for op in extension.get("ops") or []
+            if op.get("state") in ("pending", "working") and op.get("candidate_id")]
+
+
+def moments_for(job_id, user):
+    """Свободные моменты прогона — для панели «Выбрать момент» (этап 4).
+
+    Пул здесь не расширяется: расширение — пересчёт по чату или карте
+    перемоток, ему место в воркере дорезки, а не в запросе страницы.
+    """
+    from jobs import moment_pool
+    from jobs.clip_manage import ClipManageError
+    with _session() as db:
+        job = _job_or_none(db, job_id, user)
+        if job is None or job.kind != "run":
+            raise ClipManageError(404, "not_found", "Задача не найдена")
+        result = dict(job.result or {})
+        params = dict(job.params or {})
+        extension = latest_extension(db, job.id)
+    if result.get("comparison"):
+        raise ClipManageError(409, "comparison",
+                              "В слепом сравнении набор клипов не меняется")
+    sequential = moment_pool.is_sequential(result, params)
+    return {"mode": "sequential" if sequential else "highlights",
+            "moments": moment_pool.public_remaining(result, busy_moments(extension), params)}
+
+
+def delete_clip(job_id, user, key):
+    """Удалить клип из набора прогона (jobs/clip_manage)."""
+    from jobs import clip_manage
+    return clip_manage.delete_clip(job_id, user, key)
+
+
 def recent(user, limit=20):
     """История прогонов человека — для вкладки профиля (этап 4)."""
     from models import Job
     with _session() as db:
         rows = db.execute(
-            select(Job).where(Job.user_id == user.id)
+            select(Job).where(Job.user_id == user.id, Job.kind == "run")
             .order_by(Job.queued_at.desc()).limit(limit)
         ).scalars().all()
         return [{

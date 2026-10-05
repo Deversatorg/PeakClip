@@ -35,7 +35,8 @@ def main():
                         help="Disable faster-whisper phrase-boundary snapping")
     parser.add_argument("--asr-model", default="small",
                         help="Whisper model size: tiny/base/small/medium (default: small)")
-    parser.add_argument("--language", default="ru", help="Force ASR language, e.g. 'ru' or 'en' (default: 'ru')")
+    parser.add_argument("--language", default=None,
+                        help="Force ASR language, e.g. 'ru' or 'en' (default: auto-detect)")
     parser.add_argument("--copy", action="store_true",
                         help="Fast stream-copy trim instead of frame-accurate re-encode")
     parser.add_argument("--no-subs", action="store_true", help="Don't write .srt subtitle files")

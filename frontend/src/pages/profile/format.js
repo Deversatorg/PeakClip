@@ -30,6 +30,19 @@ export function gigabytes(bytes) {
     { maximumFractionDigits: 1 });
 }
 
+/* Объём для человека: «340 МБ», «3,2 ГБ». Окно очистки истории говорит,
+   сколько места освободится, и «0 ГБ» на сотне мегабайт читалось бы как
+   «нечего освобождать». */
+export function humanBytes(bytes, lang = 'ru') {
+  const value = Math.max(0, Number(bytes) || 0);
+  const ru = lang === 'ru';
+  const [size, unit] = value >= 1e9 ? [value / 1e9, ru ? 'ГБ' : 'GB']
+    : value >= 1e6 ? [value / 1e6, ru ? 'МБ' : 'MB']
+      : [value / 1e3, ru ? 'КБ' : 'KB'];
+  const digits = size < 10 && value >= 1e9 ? 1 : 0;
+  return `${size.toLocaleString(ru ? 'ru-RU' : 'en-US', { maximumFractionDigits: digits })} ${unit}`;
+}
+
 const DAY = { day: 'numeric', month: 'long' };
 
 /* Дата без года, если год текущий: «8 сентября» читается быстрее, чем

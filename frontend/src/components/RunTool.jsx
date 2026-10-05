@@ -82,6 +82,14 @@ export default function RunTool() {
             <input type="url" id="url" placeholder="https://www.twitch.tv/videos/..." />
           </div>
           <p className="hint" data-i18n="hint_url">Нужен адрес записи стрима, а не канала: twitch.tv/videos/12345. Enter запускает сразу, с параметрами ниже.</p>
+          {/* Озвучка — только у видео YouTube с несколькими дорожками (свой
+               дубляж автора или автодубляж). Пока сведений о видео нет или
+               дорожка одна, блока нет: выбирать не из чего. */}
+          <div className="dubbox" id="dubBox" hidden>
+            <label htmlFor="audioLanguage" data-i18n="lbl_dub">Озвучка</label>
+            <div className="dubbox__field"><select id="audioLanguage" /></div>
+            <p className="hint" data-i18n="hint_dub">Звук готовых клипов. Лучшие моменты всё равно ищутся по оригиналу.</p>
+          </div>
         </div>
 
         {/* —— пресеты —— */}
@@ -836,6 +844,24 @@ export default function RunTool() {
              приходилось выводить его из того, какой плеер шире. */}
         <div className="verdict" id="clipsVerdict"></div>
       </div>
+      {/* Дорезка к готовому прогону: «ещё клипы» и выбор момента вручную.
+           Скрыта, пока набор менять нельзя (legacy.js: syncManage). В режиме
+           «подряд» кнопка дорезает следующие части, а выбора момента нет. */}
+      <div className="clipbar" id="clipManageBar" hidden>
+        <button type="button" className="clipbar__add" id="clipAddBtn"
+                data-i18n="js_clip_add">+ Ещё клип</button>
+        <select className="clipbar__count" id="clipAddCount"
+                data-i18n-aria="js_clip_add_count" aria-label="Сколько клипов дорезать">
+          <option value="1">1</option>
+          <option value="2">2</option>
+          <option value="3">3</option>
+          <option value="5">5</option>
+        </select>
+        <button type="button" className="clipbar__pick" id="clipPickBtn"
+                aria-expanded="false" aria-controls="clipMoments"
+                data-i18n="js_clip_pick">Выбрать момент…</button>
+      </div>
+      <div className="clipmoments" id="clipMoments" hidden></div>
       <div className="clipdeck" id="clipDeck"></div>
 
       {/* Окно правки — общее с вкладкой истории, см. ClipStage.jsx. */}

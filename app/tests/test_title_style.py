@@ -212,6 +212,16 @@ check(int(tuned[2]) == round(108 * 1.5), f"кегль с множителем 1.
 event = subs.title_event_line("Проверка", override={"duration": 6})
 check("0:00:06.00" in event, f"длительность не доехала до события: {event}")
 
+# Потолок ручки — длина клипа, а не 8 с: заголовок может висеть весь ролик.
+long_event = subs.title_event_line("Проверка", override={"duration": 30}, clip_duration=42.75)
+check("0:00:30.00" in long_event, f"длительность больше 8 с должна доезжать: {long_event}")
+# Оформление общее на прогон: на клипе короче заданного заголовок кончается с ним.
+cut_event = subs.title_event_line("Проверка", override={"duration": 30}, clip_duration=12.5)
+check("0:00:12.50" in cut_event, f"заголовок не должен висеть за концом клипа: {cut_event}")
+cut_plate = subs.plate_event_line((200, 800, 880, 1000), {"plate": True, "duration": 30},
+                                  style_key="tiktok_classic", clip_duration=12.5)
+check("0:00:12.50" in cut_plate, f"подложка должна кончаться вместе с клипом: {cut_plate}")
+
 # Постоянный заголовок живёт до конца самого клипа и не мигает fade-анимацией.
 static_event = subs.title_event_line(
     "Проверка", override={"mode": "static"}, clip_duration=42.75)

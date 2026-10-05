@@ -44,6 +44,31 @@ def get_vod_title(url):
     return get_vod_info(url)[0]
 
 
+def get_cached_vod_title(url):
+    """Быстрый поиск названия видео без вызова yt-dlp и сети (только память и локальный кэш)."""
+    if not url:
+        return ""
+    vod_id = extract_vod_id(url)
+    if not vod_id:
+        return ""
+    cached_info = _META_CACHE.get(vod_id)
+    if cached_info and cached_info.get("title") and cached_info["title"] != "Unknown Title":
+        return cached_info["title"]
+    cache_dir = os.path.join(BASE_DIR, "cache")
+    for fname in (f"meta_{vod_id}.json", f"yt_{vod_id}.json"):
+        path = os.path.join(cache_dir, fname)
+        if os.path.exists(path):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    data = json.load(f) or {}
+                    title = data.get("title")
+                    if title and title != "Unknown Title":
+                        return title
+            except (OSError, ValueError):
+                pass
+    return ""
+
+
 _META_CACHE = {}
 
 
@@ -82,6 +107,20 @@ def _vod_meta(url, need_author=False):
                 cached = json.load(f) or {}
         except (OSError, ValueError):
             cached = {}
+    if not cached.get("title") or cached.get("title") == "Unknown Title":
+        yt_path = os.path.join(cache_dir, f"yt_{vod_id}.json")
+        if os.path.exists(yt_path):
+            try:
+                with open(yt_path, encoding="utf-8") as f:
+                    yt_cached = json.load(f) or {}
+                    if yt_cached.get("title") and yt_cached.get("title") != "Unknown Title":
+                        cached = {
+                            "title": yt_cached.get("title"),
+                            "duration": yt_cached.get("duration") or cached.get("duration"),
+                            **cached,
+                        }
+            except (OSError, ValueError):
+                pass
     if cached.get("duration") and ("author" in cached or not need_author):
         info = {"title": cached.get("title") or "", "duration": cached.get("duration"),
                 "author": cached.get("author") or {}}

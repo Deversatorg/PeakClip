@@ -52,6 +52,13 @@ def sweep_stale(db) -> int:
         # Воркер умер — это авария сервиса, и занятые под прогон минуты
         # возвращаются: человек не платит за нашу аварию (5.3 плана).
         quota.release(db, job.id)
+        if job.kind == "extend":
+            # Несделанные операции дорезки — «не удалось»: иначе страница
+            # вечно показывала бы заглушку «Режу…».
+            ops = [dict(op, state="failed", error=MESSAGE)
+                   if op.get("state") in ("pending", "working") else dict(op)
+                   for op in (job.params or {}).get("ops") or []]
+            job.params = {**(job.params or {}), "ops": ops}
     if stale:
         db.commit()
     return len(stale)

@@ -43,3 +43,11 @@ def mark_feedback(job_id, user):
 
 def rename_clip(folder, filename, new_title, user, files=None):
     return _backend().rename_clip(folder, filename, new_title, user, files=files)
+
+
+def delete_clip(job_id, user, key):
+    return _backend().delete_clip(job_id, user, key)
+
+
+def moments_for(job_id, user):
+    return _backend().moments_for(job_id, user)

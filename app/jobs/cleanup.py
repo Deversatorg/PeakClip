@@ -28,7 +28,7 @@ def _session():
     return session_factory()()
 
 
-def _remove_folder(job_id):
+def remove_run_folder(job_id):
     """Локальная рабочая копия прогона. Путь сверяется с разделителем."""
     root = os.path.abspath(OUTPUT_DIR)
     folder = os.path.abspath(os.path.join(root, str(job_id)))
@@ -63,7 +63,7 @@ def cleanup_expired():
             except Exception as exc:  # noqa: BLE001 — уборка следующего не должна вставать
                 print(f"Уборка: объекты прогона {job_id} не удалены ({exc})", flush=True)
                 continue
-        if _remove_folder(job_id):
+        if remove_run_folder(job_id):
             removed_folders += 1
         with _session() as db:
             db.execute(delete(Clip).where(Clip.job_id == job_id))
@@ -102,5 +102,5 @@ def remove_user_files(user_id):
         db.execute(delete(Clip).where(Clip.user_id == key))
         db.commit()
     for job_id in job_ids:
-        _remove_folder(job_id)
+        remove_run_folder(job_id)
     return removed

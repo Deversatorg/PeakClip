@@ -23,17 +23,30 @@ import { forceDownload } from './download.js';
    по-разному. */
 let titleStyleMeta = null;
 const titleStyles = new Map();
+/* Клипы, у которых заголовок убран из кадра крестиком на вкладке «Заголовок».
+   Отдельно от titleStyles, и это не случайность: оформление общее на прогон
+   (syncAllStyles копирует его во все карточки) и запоминается для следующих
+   прогонов (rememberStyle), а «убрать заголовок» — решение про один клип.
+   В запрос прожига оно уходит режимом off (см. titleStyleForBurn). */
+const titleOff = new Set();
+/* История версий клипа: { versions, active }. Приходит с прогоном (сервер
+   читает манифест рядом с файлом, jobs/clip_versions) и после каждого прожига,
+   перекадрирования и переключения. Пара карточек одного момента — один клип,
+   у них общая история. */
+const clipVersions = new Map();
 const colorGrades = new Map();
 const framingStates = new Map();
 const CLIP_STORE = new Map();
 
 
 let clipClickHandlers = null; // обработчики клика по карточкам клипов, см. конец initLegacy
+let downloadClickHandler = null; // «Скачать»: один на документ, сколько бы раз ни звали initLegacy
 let clipInputHandlers = null;
 let cropPointerHandlers = null;
 let lanePointerHandlers = null; // перетаскивание ленты трека под рамкой клипа, вкладка «Музыка»
 let laneResizeHandler = null;
-let footageMediaHandler = null; // вставка в предпросмотре идёт в ногу с плеером, вкладка «Вставка»
+let footageMediaHandler = null;
+let footageHoverHandler = null; // вставка в предпросмотре идёт в ногу с плеером, вкладка «Вставка»
 let clipKeydownHandlers = null;
 let clipChangeHandlers = null;
 let railHoverHandlers = null;
@@ -81,6 +94,36 @@ let STAGE_KEY = null;     // какая карточка сейчас на сц�
    так окно и открывается. Живёт вне DOM, потому что карточка может
    пересобраться на пополнении списка. */
 let STAGE_TAB = null;
+
+/* Управление набором клипов: удаление (план управления клипами, этап 2).
+   Удаление навсегда, а «передумать» даёт задержка: запрос уходит через
+   DELETE_DELAY после нажатия, и «Отменить» в эти секунды его просто не шлёт.
+   Ключ клипа — серверный (uid, у старых прогонов — имя файла), а в картах
+   ниже перед ним стоит прогон: имя файла у двух прогонов одной записи
+   совпадает. */
+const DELETE_DELAY = 5000;
+let SERVICE_MODE = false;     // аккаунты и база есть (/api/health → auth): удалять есть где
+let RUN_SETTLED = false;      // прогон закончен — набор больше не пополняется
+let RUN_COMPARISON = false;   // слепое сравнение: оценка идёт по всему набору, удалять нельзя
+let LAST_CLIPS = [];          // последний список клипов с сервера, как есть
+let LAST_PARTIAL = false;
+const PENDING_DELETES = new Map();  // «прогон:ключ» → {timer, toast}
+const GONE_CLIPS = new Set();       // «прогон:ключ» удалённых на сервере
+
+/* Дорезка и замена (план управления клипами, этап 6). Правду о том, что
+   режется, держит сервер — поле extension прогона: операции с состоянием
+   pending/working/done/failed. Страница рисует по ним заготовки «Режу клип…»
+   и пометки «Заменяю…», а набор клипов берёт из того же ответа: место нового
+   клипа (замена — на место старого) задаёт сервер. */
+let RUN_SEQUENTIAL = false;   // «подряд»: части не заменяются, дорезаются следующие
+let RUN_UNION = false;        // два топа: набор только уменьшается
+let EXTENSION = null;         // {id, status, ops} — активная или последняя дорезка
+const OP_STATES = new Map();  // id операции → последнее виденное состояние
+const LOCAL_OP_HOLD = 15000;  // сколько держать принятую операцию, которой нет в опросе
+const EXT_POLL_MS = 2000;
+let EXT_POLLER = null;
+let EXT_POLL_BUSY = false;
+let EXT_SEEN = '';            // подпись последнего применённого ответа опроса
 
 /* Сколько идёт прогон. Нарезка часового стрима — это минуты ожидания, и по
    одному проценту непонятно, сколько уже потрачено: сканирование чата может
@@ -628,6 +671,7 @@ window.updateDynamicI18n = function() {
   if (!document.getElementById('top')) return;
   renderStudio();
   updateResHint();
+  renderDubOptions();   // названия языков — на языке интерфейса
 };
 /* Распознавание речи всегда включено — это основа качественной нарезки
    (субтитры, названия по реплике, рез по фразам), выключать его незачем.
@@ -1309,6 +1353,7 @@ function looksLikeYoutubeUrl(url) {
 async function fetchYoutubeInfo(url) {
   const token = ++seqFetchToken;
   seqVideo = { url, id: null, duration: null, heatmap: null, _loading: true, _error: false };
+  setDubTracks([]);
   renderSeqTimeline();
   try {
     const res = await fetch('/api/youtube/info?url=' + encodeURIComponent(url));
@@ -1319,6 +1364,7 @@ async function fetchYoutubeInfo(url) {
     } else {
       seqVideo = { url, id: data.id, duration: data.duration, heatmap: data.heatmap || null,
                    _loading: false, _error: false };
+      setDubTracks(data.audio_tracks);
       setSeqStart(seqStartSeconds); // reclamp to the now-known duration
     }
   } catch (e) {
@@ -1339,6 +1385,55 @@ function maybeFetchYoutubeInfo() {
 
 if (ON_FORM) $('url').addEventListener('input', maybeFetchYoutubeInfo);
 if (ON_FORM) $('url').addEventListener('change', maybeFetchYoutubeInfo);
+
+/* Озвучка. У видео YouTube бывает несколько дорожек — свой дубляж автора или
+   автодубляж; сервер отдаёт их в /api/youtube/info (оригинал первым, пусто,
+   если дорожка одна). Выбор меняет только звук готовых клипов: моменты
+   ищутся по оригиналу. Оригинал уходит пустым значением — сервер тогда
+   скачивает звук как раньше. */
+let dubTracks = [];
+
+function dubLanguageName(code) {
+  const ui = localStorage.getItem('ui_lang') || 'ru';
+  try {
+    const name = new Intl.DisplayNames([ui], { type: 'language' }).of(code);
+    if (name && name !== code) return name.charAt(0).toLocaleUpperCase(ui) + name.slice(1);
+  } catch { /* старый браузер или код, которого Intl не знает */ }
+  return code;
+}
+
+function renderDubOptions() {
+  const box = $('dubBox');
+  const select = $('audioLanguage');
+  if (!box || !select) return;
+  const kept = select.value;
+  select.innerHTML = '';
+  dubTracks.forEach(track => {
+    const option = document.createElement('option');
+    option.value = track.original ? '' : track.language;
+    option.textContent = `${dubLanguageName(track.language)} (${tk(track.original ? 'dub_original' : 'dub_dubbed')})`;
+    select.appendChild(option);
+  });
+  if ([...select.options].some(option => option.value === kept)) select.value = kept;
+  box.hidden = !(radioValue('platform') === 'youtube' && dubTracks.length > 1);
+}
+
+function setDubTracks(tracks) {
+  dubTracks = Array.isArray(tracks) ? tracks : [];
+  if ($('audioLanguage')) $('audioLanguage').innerHTML = '';
+  renderDubOptions();
+}
+
+/* Выбранная дорожка — только если список виден и относится к ссылке в поле:
+   сведения о прошлой ссылке к новой не применяются. */
+function chosenAudioLanguage() {
+  const box = $('dubBox');
+  if (!box || box.hidden || seqVideo.url !== $('url').value.trim()) return undefined;
+  return $('audioLanguage').value || undefined;
+}
+
+if (ON_FORM) document.querySelectorAll('input[name="platform"]')
+  .forEach(el => el.addEventListener('change', renderDubOptions));
 
 /* Ссылка появилась в поле — вставкой, подсказкой браузера или вводом с
    пустого — рамка вспыхивает, по полю проходит полоса света. Это
@@ -1387,6 +1482,10 @@ if (ON_FORM) (async function checkHealth() {
       showStartError(broken);
       $('startBtn').disabled = true;
     }
+    // Удалять клипы есть где только у сервиса: локальный инструмент держит
+    // прогон в памяти и кнопок удаления не показывает.
+    SERVICE_MODE = data.auth === true;
+    syncManage();
     // Без faster-whisper пайплайн доходит до конца, но молча отдаёт клипы без
     // текста: раньше об этом знал только журнал, теперь — сама форма.
     if (data.asr === false) {
@@ -1519,6 +1618,22 @@ async function startJob() {
     }
   }
 
+  // Старт «Подряд» — то, что видно в поле «Старт», а не скрытое значение:
+  // поле применяется по change (уход фокуса), и запуск, не дождавшийся его
+  // (Ctrl+Enter прямо из поля), отправлял прежний старт — нарезка шла с нуля,
+  // хотя в поле стояло другое время. Неразборчивое время не отправляем вовсе.
+  if (radioValue('platform') === 'youtube' && radioValue('mode') === 'sequential') {
+    const typed = parseHMS($('seqStartText').value);
+    if (typed === null) {
+      $('seqStartText').classList.add('is-invalid');
+      showStartError(tk('err_seq_start', 'Старт указан неверно: нужно время вида чч:мм:сс.'));
+      $('seqStartText').focus({ preventScroll: true });
+      return;
+    }
+    $('seqStartText').classList.remove('is-invalid');
+    if (typed !== seqStartSeconds) setSeqStart(typed, { fromText: true });
+  }
+
   const body = {
     url,
     top: +$('top').value,
@@ -1545,6 +1660,7 @@ async function startJob() {
     seq_start: +$('seqStart').value,
     dynamic_duration: $('dynamicDuration').checked,
     source_credit: $('sourceCredit').checked,
+    audio_language: chosenAudioLanguage(),
   };
   LAST_BURN = body.burn_subs;
   LAST_VERTICAL = body.vertical;
@@ -1571,8 +1687,23 @@ async function startJob() {
   // Ключи карточек теперь держатся за candidate_id прошлого прогона: без
   // очистки карта росла бы от запуска к запуску.
   titleStyles.clear();
+  titleOff.clear();
+  clipVersions.clear();
   colorGrades.clear();
   RENDERED_CLIPS = 0;
+  // Набор нового прогона пополняется до самого конца: удалять из него можно
+  // только потом. Отложенные удаления прошлого прогона доходят сами — у
+  // каждого свой прогон в ключе.
+  LAST_CLIPS = [];
+  RUN_SETTLED = false;
+  RUN_COMPARISON = false;
+  RUN_SEQUENTIAL = false;
+  RUN_UNION = false;
+  stopExtensionWatch();
+  EXTENSION = null;
+  OP_STATES.clear();
+  closeMoments();
+  syncManage();
   $('log').textContent = '';
   $('stageText').textContent = tk('status_running');
   $('stageTime').textContent = '0:00';
@@ -2134,6 +2265,12 @@ function clock(value) {
 function renderVerdict(clips, tr, wantVertical) {
   const box = $('clipsVerdict');
   if (!box) return;
+  // Клипов не осталось (удалили все): про формат и субтитры сказать нечего,
+  // а «9:16 не вышло» над пустой колодой было бы неправдой.
+  if (!clips.length) {
+    box.innerHTML = `<span class="chip">${t(tr, 'js_clips_count', 'Клипов')} 0</span>`;
+    return;
+  }
   const gotVertical = clips.some(c => c.vertical_url || isNativeVertical(c));
   const withSubs = clips.filter(c => c.subtitle_lines > 0);
   const chips = [];
@@ -2160,6 +2297,14 @@ function renderVerdict(clips, tr, wantVertical) {
     ? `<span class="chip">${t(tr, 'js_dl_subs', 'Субтитры')}` +
       `${styleName ? ' ' + styleName : ''}</span>`
     : `<span class="chip">${t(tr, 'js_no_subs', 'Без субтитров')}</span>`);
+
+  // Язык речи определяется сам (выбора в форме нет) — чип показывает, что
+  // определилось, чтобы промах автоопределения было видно сразу.
+  const lang = (clips.find(c => c.language) || {}).language;
+  if (lang) {
+    chips.push(`<span class="chip">${t(tr, 'js_verdict_lang', 'Язык')} ` +
+               `${esc(String(lang).toUpperCase())}</span>`);
+  }
 
   box.innerHTML = chips.join('');
 }
@@ -2501,7 +2646,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
   // там же — предупреждение «файл будет заменён» появляется там, куда нажали.
   // Раньше «Скачать» стояло под тремя раскрывашками и уезжало за край экрана.
   return `<article class="clip clip--${isVertical ? 'v' : 'h'}${hero ? ' clip--hero' : ''}"
-      data-clip-key="${esc(domKey)}"
+      data-clip-key="${esc(domKey)}" data-server-key="${esc(clipServerKey(c))}"
       data-candidate="${esc(c.candidate_id || '')}"
       data-run-id="${esc(effectiveRunId)}"
       data-rank="${i + 1}" data-src-name="${esc(srcName)}"
@@ -2517,6 +2662,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
               <span class="clip__title-overlay-text">${esc(titleDisplay)}</span>
             </div>
           </div>
+          ${versionStrip(domKey, c, tr)}
         </div>
         <div class="clip__info">
           <header class="clip__head">
@@ -2542,7 +2688,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
                    data-style="${esc(c.subtitle_style || '')}">
           </header>
           ${clipTabs(domKey, tr, {
-            title: titleStyleControls(domKey, styleId, tr, c.title_style),
+            title: titleStyleControls(domKey, styleId, tr, c.title_style, c.duration_s),
             color: colorGradeControls(domKey, tr, initialGrade),
             frame: framingControls(domKey, c, tr),
             music: musicControls(domKey, c, tr),
@@ -2577,9 +2723,6 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
                 ${t(tr, 'js_burn_all_short', 'Вшить во все')}
               </button>
             </div>
-            <button type="button" class="clip__restore hidden" data-clip-id="${esc(domKey)}">
-              ${t(tr, 'js_restore_btn', 'Вернуть исходное видео')}
-            </button>
           </footer>
         </div>
       </div>
@@ -2622,6 +2765,9 @@ function tabSummary(domKey, id, tr) {
   if (id === 'title') {
     const values = titleStyles.get(domKey);
     if (!values) return { value: '', style: '' };
+    if (titleOff.has(domKey)) {
+      return { value: t(tr, 'js_title_off_val', 'нет в кадре'), style: '', off: true };
+    }
     const stroke = Number(values.outline) > 0 ? '-webkit-text-stroke:1px #000;' : '';
     const plate = values.plate ? `background:${rgbaOf(values.plate_colour, values.plate_alpha)};` : '';
     return {
@@ -2670,7 +2816,81 @@ function syncTabSummary(card, id) {
   const value = tab.querySelector('.clip__tab-val');
   if (value) value.textContent = sum.value;
   const pv = tab.querySelector('.clip__tab-pv');
-  if (pv && sum.style) pv.style.cssText = sum.style;
+  if (pv) pv.style.cssText = sum.style || '';
+  tab.classList.toggle('is-off', Boolean(sum.off));
+}
+
+function titleOffButton(domKey, tr) {
+  const off = titleOff.has(domKey);
+  const label = off ? t(tr, 'js_title_on', 'Вернуть заголовок в видео')
+                    : t(tr, 'js_title_off', 'Убрать заголовок из видео');
+  return `<button type="button" class="clip__tab-x" data-title-off
+      aria-pressed="${off}" aria-label="${esc(label)}" title="${esc(label)}">
+      <svg class="clip__tab-x-ico clip__tab-x-ico--x" viewBox="0 0 12 12" aria-hidden="true">
+        <path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+      <svg class="clip__tab-x-ico clip__tab-x-ico--back" viewBox="0 0 14 14" aria-hidden="true">
+        <path d="M5 2L1.5 5.5 5 9M1.5 5.5h7a4 4 0 010 8H6"/></svg>
+    </button>`;
+}
+
+/* Всё, что зависит от «заголовок убран», у одной карточки: превью, вкладка,
+   крестик, панель. Зовётся и при переключении, и после пересборки карточки. */
+function syncTitleOff(card, tr = currentTr()) {
+  const input = card && card.querySelector('.clip__title-input');
+  if (!input) return;
+  const key = input.dataset.clipId;
+  const off = titleOff.has(key);
+  const overlay = card.querySelector('.clip__title-overlay');
+  if (overlay) overlay.classList.toggle('is-off', off);
+  const x = card.querySelector('.clip__tab-x');
+  if (x) {
+    const label = off ? t(tr, 'js_title_on', 'Вернуть заголовок в видео')
+                      : t(tr, 'js_title_off', 'Убрать заголовок из видео');
+    x.setAttribute('aria-pressed', String(off));
+    x.setAttribute('aria-label', label);
+    x.title = label;
+  }
+  const style = card.querySelector('.clip__style');
+  if (style) {
+    style.classList.toggle('is-title-off', off);
+    // Ручки ни на что не влияют, пока заголовка нет: fieldset disabled гасит
+    // их разом и убирает из обхода клавишей Tab.
+    style.querySelectorAll('.clip__group').forEach(group => { group.disabled = off; });
+    const note = style.querySelector('.clip__title-offnote');
+    if (note) note.hidden = !off;
+  }
+  syncTabSummary(card, 'title');
+}
+
+/* Крестик на вкладке и «Вернуть» в панели. Пара карточек одного момента
+   (горизонталь и вертикаль) — один клип, поэтому решение общее у пары. */
+function handleTitleOffClick(e) {
+  const btn = e.target.closest('[data-title-off]');
+  if (!btn) return;
+  const card = btn.closest('.clip');
+  const input = card && card.querySelector('.clip__title-input');
+  if (!input) return;
+  e.preventDefault();
+  const off = !titleOff.has(input.dataset.clipId);
+  const tr = currentTr();
+  [card, ...twinCards(card)].forEach(one => {
+    const field = one.querySelector('.clip__title-input');
+    if (!field) return;
+    if (off) titleOff.add(field.dataset.clipId);
+    else titleOff.delete(field.dataset.clipId);
+    one.dataset.touched = '1';
+    disarmRerender(one);
+    syncTitleOff(one, tr);
+  });
+  // Вернули заголовок — показываем его сразу, а не только до конца интро.
+  if (!off) applyTitlePreview(card, true);
+}
+
+/* Оформление для запроса прожига: убранный заголовок уходит режимом off. */
+function titleStyleForBurn(domKey) {
+  const style = pickStyle(titleStyles.get(domKey));
+  if (!style || !titleOff.has(domKey)) return style;
+  return { ...style, mode: 'off' };
 }
 
 function clipTabs(domKey, tr, panels) {
@@ -2685,15 +2905,21 @@ function clipTabs(domKey, tr, panels) {
     <div class="clip__tabs" role="group" aria-labelledby="cliptabs-${key}">
       ${CLIP_TABS.map(([id, labelKey, label]) => {
         const sum = tabSummary(domKey, id, tr);
-        return `<button type="button"
-          class="clip__tab clip__tab--${id}" id="cliptab-${key}-${id}" data-tab="${id}"
+        const tab = `<button type="button"
+          class="clip__tab clip__tab--${id}${sum.off ? ' is-off' : ''}" id="cliptab-${key}-${id}" data-tab="${id}"
           aria-controls="clippanel-${key}-${id}" aria-expanded="${id === active}">
           <span class="clip__tab-pv clip__tab-pv--${id}" style="${esc(sum.style)}" aria-hidden="true">${glyph[id]}</span>
           <span class="clip__tab-txt">
             <span class="clip__tab-name">${esc(t(tr, labelKey, label))}</span>
             <span class="clip__tab-val">${esc(sum.value)}</span>
           </span>
+          ${id === 'title' ? '<i class="clip__tab-xslot" aria-hidden="true"></i>' : ''}
           <i class="clip__tab-chev" aria-hidden="true"></i></button>`;
+        // Кнопка в кнопке недопустима, поэтому крестик — соседняя кнопка,
+        // положенная поверх пустого места во вкладке (clip__tab-xslot).
+        return id === 'title'
+          ? `<div class="clip__tabcell">${tab}${titleOffButton(domKey, tr)}</div>`
+          : tab;
       }).join('')}
     </div>
     ${CLIP_TABS.map(([id]) => `<div class="clip__panel" role="region" data-tab="${id}"
@@ -3847,7 +4073,7 @@ function handleMusicInput(e) {
    мастер вертикали, иначе готовый сплит делился бы надвое ещё раз. */
 const footageStates = new Map();       // domKey -> {pick: {...}|null, burned: раскладка в файле|null}
 let footageCatalog = null;             // Promise ответа /api/footage
-const FOOTAGE_DEFAULTS = { position: 'bottom', share: 0.45, focus: 0.5, start: 0, volume: 0 };
+const FOOTAGE_DEFAULTS = { position: 'bottom', share: 0.45, focus: 0.5, start: 0, volume: 0, scale: 1 };
 const FOOTAGE_CATS = [
   ['all', 'js_foot_cat_all', 'Все'],
   ['games', 'js_foot_cat_games', 'Игры'],
@@ -3903,8 +4129,12 @@ function commitFootage(card) {
 /* Раскладка одной строкой: по ней видно, совпадает ли выбор с тем, что уже
    вшито в файл. */
 function footageLayoutKey(pick) {
+  const scale = Number(pick.scale) || 1;
+  // Масштаб 100% в строку не пишется: отметки «вшито», сделанные до появления
+  // масштаба, остаются верными.
   return [pick.id, pick.position, Number(pick.share).toFixed(2), Number(pick.focus).toFixed(2),
-          Number(pick.start).toFixed(1), Number(pick.volume).toFixed(2)].join('|');
+          Number(pick.start).toFixed(1), Number(pick.volume).toFixed(2)]
+    .concat(Math.abs(scale - 1) > 0.001 ? [scale.toFixed(2)] : []).join('|');
 }
 
 /* Где должен быть ролик вставки, когда клип на секунде clipTime: ролик идёт
@@ -3938,7 +4168,8 @@ function footageForBurn(card) {
   if (!pick || !card.classList.contains('clip--v')) return null;
   return { id: pick.id, position: pick.position === 'top' ? 'top' : 'bottom',
            share: Number(pick.share), focus: Number(pick.focus),
-           start: Number(pick.start) || 0, volume: Number(pick.volume) || 0 };
+           start: Number(pick.start) || 0, volume: Number(pick.volume) || 0,
+           scale: Number(pick.scale) || 1 };
 }
 
 function footageControls(domKey, c, tr, isVertical) {
@@ -3976,6 +4207,7 @@ function footageControls(domKey, c, tr, isVertical) {
         </div>
         <div class="clip__grid clip__foot-set">
           ${knob('share', 'js_foot_share', 'Доля кадра', 0.3, 0.6, 0.01)}
+          ${knob('scale', 'js_foot_scale', 'Масштаб вставки', 0.5, 2, 0.05)}
           ${knob('focus', 'js_foot_focus', 'Кадр клипа', 0, 1, 0.01)}
           ${knob('start', 'js_foot_start', 'Начало вставки', 0, 59, 0.5)}
           ${knob('volume', 'js_foot_volume', 'Звук вставки', 0, 1, 0.05)}
@@ -3985,6 +4217,8 @@ function footageControls(domKey, c, tr, isVertical) {
             ${t(tr, 'js_foot_remove', 'Убрать вставку')}</button>
           <p class="clip__foot-status" aria-live="polite"></p>
         </div>
+        <p class="clip__foot-subnote">${t(tr, 'js_foot_nosubs',
+          'В предпросмотре кадр собран из чистого видео, без субтитров: при прожиге они лягут поверх готового кадра.')}</p>
       </div>
       <p class="clip__foot-state" aria-live="polite"></p>
 
@@ -4029,7 +4263,7 @@ function footageTile(item, tr) {
   const own = item.kind === 'own';
   return `<li class="clip__foot-tile" data-foot-id="${esc(item.id)}">
       <button type="button" class="clip__foot-tilebtn" data-foot-id="${esc(item.id)}" aria-pressed="false">
-        <img src="${footageThumb(item.id)}" alt="" loading="lazy">
+        <span class="clip__foot-tilemedia"><img src="${footageThumb(item.id)}" alt="" loading="lazy"></span>
         <span class="clip__foot-tilename">${esc(item.title)}</span>
       </button>
       ${own ? `<button type="button" class="clip__foot-del" data-foot-id="${esc(item.id)}"
@@ -4107,6 +4341,7 @@ function syncFootagePick(card) {
       box.querySelectorAll('[data-foot]').forEach(input => { input.value = String(pick[input.dataset.foot]); });
       const out = name => box.querySelector(`[data-foot-out="${name}"]`);
       out('share').textContent = percent(pick.share);
+      out('scale').textContent = percent(Number(pick.scale) || 1);
       out('focus').textContent = pick.focus <= 0.02 ? t(tr, 'js_foot_focus_top', 'верх')
         : pick.focus >= 0.98 ? t(tr, 'js_foot_focus_low', 'низ')
         : Math.abs(pick.focus - 0.5) <= 0.02 ? t(tr, 'js_foot_focus_mid', 'центр') : percent(pick.focus);
@@ -4132,10 +4367,132 @@ function syncFootagePick(card) {
   applyFootagePreview(card);
 }
 
-/* Под предпросмотр другой вставки поверх уже вшитой плеер переходит на чистый
-   мастер вертикали и возвращается на готовый файл, когда предпросмотр снят.
-   Чистого мастера может не быть (старый клип, ссылка хранилища): тогда плеер
-   остаётся на готовом файле. */
+/* ---- Предпросмотр вставки: кадр собирается на холсте ----
+   Первая версия сжимала сам плеер в его полосу (object-fit) и ставила ролик
+   рядом. Выглядело это как два видео в одной рамке: кнопки плеера жили только
+   в полосе клипа, а в полосу попадал готовый файл — с уже вшитым заголовком и
+   субтитрами, которые после сдвига полосы оказывались не там, где их рисует
+   превью заголовка поверх. Получались два заголовка и куски текста в
+   случайных местах.
+
+   Теперь кадр собирает холст тем же способом, что ffmpeg при прожиге
+   (jobs/rerender.py, footage_graph): из вертикали вырезается полоса во всю
+   ширину (focus — какая), ролик заполняет свою часть с обрезкой по центру,
+   цветокор — только клипу. Источник клипа — чистый мастер вертикали, без
+   вшитого текста, как и при прожиге; заголовок рисует то же превью поверх,
+   что и без вставки. Плеер остаётся на своём месте и своего размера (по нему
+   меряется рамка и кегль заголовка), но его закрывает холст, а управление —
+   одна полоса на весь кадр: пуск, время, перемотка, звук. */
+const footageComposites = new Set();   // карточки, у которых сейчас играет собранный кадр
+let footageRaf = 0;
+const VOLUME_ON_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6h3l4-3v10L5 10H2z" fill="currentColor"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.5a6 6 0 0 1 0 9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+const VOLUME_OFF_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6h3l4-3v10L5 10H2z" fill="currentColor"/><path d="M11 6l4 4M15 6l-4 4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+
+/* Раскладка холста W x H: где полоса клипа и где ролик. */
+function footageGeometry(width, height, pick) {
+  const footH = height * (Number(pick.share) || 0.45);
+  const clipH = height - footH;
+  const bottom = pick.position !== 'top';
+  return { clipY: bottom ? 0 : footH, clipH, footY: bottom ? clipH : 0, footH };
+}
+
+/* Какую часть кадра клипа (vw x vh) показать в полосе width x bandH: во всю
+   ширину, высота — сколько влезает, сдвиг по высоте — focus. Как crop в ffmpeg. */
+function footageBand(vw, vh, width, bandH, focus) {
+  const sh = Math.min(vh, (bandH * vw) / Math.max(1, width));
+  return { sx: 0, sy: (vh - sh) * Math.min(1, Math.max(0, Number(focus) || 0)), sw: vw, sh };
+}
+
+/* Ролик w x h «с заполнением» в окно width x height, обрезка по центру. Как
+   scale=…:force_original_aspect_ratio=increase,crop в ffmpeg. */
+function footageCover(w, h, width, height) {
+  const scale = Math.max(width / w, height / h);
+  const sw = width / scale, sh = height / scale;
+  return { sx: (w - sw) / 2, sy: (h - sh) / 2, sw, sh };
+}
+
+/* Ролик w x h в окне width x height с масштабом zoom, по центру.
+
+   zoom 1 — «с заполнением» (как без масштаба); больше 1 — крупнее, края
+   уходят за окно поровну. Меньше 1 — ролик мельче окна и виден целиком или
+   почти: по краям остаётся место, его заполняет размытая копия того же ролика
+   (fill), как размытые поля у вертикали. Где на холсте рисуется сам ролик —
+   dest; он может выходить за окно, лишнее срезает рамка окна. Та же
+   арифметика — в jobs/rerender.py (footage_graph). */
+function footagePlacement(w, h, width, height, zoom) {
+  const scale = Math.max(width / w, height / h) * (Number(zoom) || 1);
+  const dw = w * scale, dh = h * scale;
+  return { dx: (width - dw) / 2, dy: (height - dh) / 2, dw, dh,
+           fill: dw < width - 0.5 || dh < height - 0.5 };
+}
+
+function compositeParts(card) {
+  const box = card.querySelector('.clip__preview-box');
+  return {
+    box,
+    player: card.querySelector('.clip__player'),
+    canvas: box && box.querySelector('.clip__composite'),
+    video: box && box.querySelector('.clip__footage'),
+    bar: box && box.querySelector('.clip__compbar'),
+  };
+}
+
+function compBarMarkup(tr) {
+  return `
+    <button type="button" class="clip__compbtn clip__compplay" aria-label="${esc(t(tr, 'js_foot_play', 'Смотреть'))}">${PLAY_ICON}</button>
+    <span class="clip__comptime">0:00 / 0:00</span>
+    <input type="range" class="clip__compseek" min="0" max="1000" step="1" value="0"
+           aria-label="${esc(t(tr, 'js_foot_seek', 'Перемотка'))}">
+    <button type="button" class="clip__compbtn clip__compmute" aria-pressed="false"
+            aria-label="${esc(t(tr, 'js_foot_mute', 'Без звука'))}">${VOLUME_ON_ICON}</button>`;
+}
+
+/* Холст, ролик под ним и полоса управления — один раз на карточку. */
+function ensureComposite(card) {
+  const { box } = compositeParts(card);
+  const key = card.dataset.clipKey;
+  let video = box.querySelector('.clip__footage');
+  if (!video) {
+    video = document.createElement('video');
+    video.className = 'clip__footage';
+    video.muted = true;
+    video.loop = true;
+    video.playsInline = true;
+    video.preload = 'auto';
+    video.tabIndex = -1;
+    video.setAttribute('aria-hidden', 'true');
+    // Выбор хранится дольше, чем живёт копия для предпросмотра на сервере:
+    // не загрузилась — один раз просим подготовить ролик заново.
+    video.addEventListener('error', () => {
+      const current = footageState(key).pick;
+      if (!current || !current.ready || video.dataset.retried === current.id) return;
+      video.dataset.retried = current.id;
+      video.dataset.src = '';
+      current.ready = false;
+      prepareFootage(card);
+    });
+    // Пока клип стоит, кадр перерисовывается по готовности ролика.
+    ['loadeddata', 'seeked'].forEach(name => video.addEventListener(name, () => drawFootage(card)));
+    box.insertBefore(video, box.querySelector('.clip__title-overlay'));
+  }
+  if (!box.querySelector('.clip__composite')) {
+    const canvas = document.createElement('canvas');
+    canvas.className = 'clip__composite';
+    canvas.setAttribute('aria-hidden', 'true');
+    box.insertBefore(canvas, box.querySelector('.clip__title-overlay'));
+    const bar = document.createElement('div');
+    bar.className = 'clip__compbar';
+    bar.innerHTML = compBarMarkup(currentTr());
+    box.append(bar);
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(() => drawFootage(card)).observe(box);
+    }
+  }
+}
+
+/* Чистый мастер вертикали — тот же исходник, что берёт прожиг: без вшитого
+   заголовка и субтитров. Сосед файла клипа (*.clean.mp4); нет его (старый
+   клип, ссылка хранилища) — плеер остаётся на готовом файле. */
 function swapFootageBase(player, clean) {
   const base = player.dataset.footBase;
   const at = Math.max(0.1, player.currentTime || 0);
@@ -4162,84 +4519,306 @@ function swapFootageBase(player, clean) {
 }
 
 function applyFootagePreview(card) {
-  const box = card.querySelector('.clip__preview-box');
-  const player = card.querySelector('.clip__player');
+  const { box, player } = compositeParts(card);
   if (!box || !player) return;
-  const key = card.dataset.clipKey;
-  const state = footageState(key);
+  const state = footageState(card.dataset.clipKey);
   const pick = state.pick;
   const show = !!pick && card.classList.contains('clip--v') && state.burned !== footageLayoutKey(pick);
-  let video = box.querySelector('.clip__footage');
   if (!show) {
+    if (!box.classList.contains('has-footage')) return;
     box.classList.remove('has-footage');
-    if (video) { video.pause(); video.hidden = true; }
+    footageComposites.delete(card);
+    const { video } = compositeParts(card);
+    if (video) video.pause();
+    player.controls = true;
+    player.removeAttribute('tabindex');
     swapFootageBase(player, false);
     return;
   }
-  if (!video) {
-    video = document.createElement('video');
-    video.className = 'clip__footage';
-    video.muted = true;
-    video.loop = true;
-    video.playsInline = true;
-    video.preload = 'auto';
-    video.tabIndex = -1;
-    video.setAttribute('aria-hidden', 'true');
-    // Выбор хранится дольше, чем живёт копия для предпросмотра на сервере:
-    // не загрузилась — один раз просим подготовить ролик заново.
-    video.addEventListener('error', () => {
-      const current = footageState(key).pick;
-      if (!current || !current.ready || video.dataset.retried === current.id) return;
-      video.dataset.retried = current.id;
-      video.dataset.src = '';
-      current.ready = false;
-      prepareFootage(card);
-    });
-    box.insertBefore(video, box.querySelector('.clip__title-overlay'));
-  }
+  ensureComposite(card);
+  const { video } = compositeParts(card);
   box.classList.add('has-footage');
-  box.dataset.footage = pick.position === 'top' ? 'top' : 'bottom';
-  box.style.setProperty('--footage-share', String(pick.share));
-  box.style.setProperty('--footage-focus', `${Math.round(pick.focus * 100)}%`);
-  video.hidden = false;
-  video.poster = footageThumb(pick.id);
+  // Свои кнопки плеера закрыты холстом; управляет полоса на весь кадр.
+  player.controls = false;
+  player.tabIndex = -1;
   const src = pick.ready ? `/api/footage/${encodeURIComponent(pick.id)}/preview` : '';
   if (video.dataset.src !== src) {
     video.dataset.src = src;
     if (src) video.src = src;
     else { video.removeAttribute('src'); video.load(); }
   }
-  video.muted = !(pick.volume > 0);
+  if (!card._footThumb || card._footThumb.dataset.footId !== pick.id) {
+    const thumb = new Image();
+    thumb.dataset.footId = pick.id;
+    thumb.onload = () => drawFootage(card);
+    thumb.src = footageThumb(pick.id);
+    card._footThumb = thumb;
+  }
   video.volume = Math.min(1, Math.max(0, Number(pick.volume) || 0));
-  swapFootageBase(player, !!state.burned);
+  video.muted = player.muted || !(pick.volume > 0);
+  swapFootageBase(player, true);
   syncFootageClock(card);
+  if (!player.paused && !player.ended) startFootageLoop(card);
+  drawFootage(card);
+  syncCompBar(card);
 }
 
-/* Вставка в предпросмотре идёт в ногу с клипом: стоит, когда он стоит, и
-   показывает ту же секунду, что окажется рядом с этим кадром после прожига. */
-function syncFootageClock(card) {
-  const box = card.querySelector('.clip__preview-box');
-  const video = box && box.querySelector('.clip__footage');
-  const player = card.querySelector('.clip__player');
+/* Фильтр цветокора для полосы клипа: на чистом мастере — весь, на готовом
+   файле — только разница с тем, что уже вшито (как у превью без вставки). */
+function footageGradeFilter(card, player) {
+  const input = card.querySelector('.clip__title-input');
+  const values = input && colorGrades.get(input.dataset.clipId);
+  if (!values) return 'none';
+  return previewFilter(values, player.dataset.footBase ? null : bakedGradeOf(player)) || 'none';
+}
+
+function drawFootage(card) {
+  const { box, player, canvas, video } = compositeParts(card);
   const pick = footageState(card.dataset.clipKey).pick;
-  if (!video || video.hidden || !player || !pick) return;
-  const want = footageClock(pick.start, player.currentTime, pick.duration);
-  if (Math.abs((video.currentTime || 0) - want) > 0.35) {
-    try { video.currentTime = want; } catch { /* метаданные ещё не пришли */ }
+  if (!canvas || !pick || !box.classList.contains('has-footage')) return;
+  const width = canvas.clientWidth, height = canvas.clientHeight;
+  if (!width || !height) return;   // карточка скрыта: нарисуем, когда покажут
+  const ratio = window.devicePixelRatio || 1;
+  const w = Math.round(width * ratio), h = Math.round(height * ratio);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, width, height);
+  const geo = footageGeometry(width, height, pick);
+  if (player.readyState >= 2 && player.videoWidth) {
+    const band = footageBand(player.videoWidth, player.videoHeight, width, geo.clipH, pick.focus);
+    ctx.filter = footageGradeFilter(card, player);
+    ctx.drawImage(player, band.sx, band.sy, band.sw, band.sh, 0, geo.clipY, width, geo.clipH);
+    ctx.filter = 'none';
   }
-  if (player.paused || player.ended) {
-    if (!video.paused) video.pause();
-  } else if (video.paused && video.getAttribute('src')) {
-    video.play().catch(() => {});
+  const media = footageFrame(card, video, pick.id);
+  if (media) {
+    const w = media.videoWidth || media.naturalWidth || media.width;
+    const h = media.videoHeight || media.naturalHeight || media.height;
+    const place = footagePlacement(w, h, width, geo.footH, pick.scale);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, geo.footY, width, geo.footH);
+    ctx.clip();
+    if (place.fill) {
+      const cover = footageCover(w, h, width, geo.footH);
+      ctx.filter = 'blur(12px) brightness(0.85)';
+      ctx.drawImage(media, cover.sx, cover.sy, cover.sw, cover.sh, 0, geo.footY, width, geo.footH);
+      ctx.filter = 'none';
+    }
+    ctx.drawImage(media, place.dx, geo.footY + place.dy, place.dw, place.dh);
+    ctx.restore();
   }
 }
+
+/* Кадр ролика для холста. Пока ролик перематывается или подгружается, кадра
+   у него нет, и прежде на это время в полосе вставала обложка: при частой
+   подгонке ролик из неё почти не выходил и выглядел картинкой. Теперь
+   последний настоящий кадр запоминается и держится до следующего. Обложка —
+   только пока у ролика не было ни одного кадра. */
+function footageFrame(card, video, id) {
+  let frame = card._footFrame;
+  if (video && video.readyState >= 2 && video.videoWidth && !video.seeking) {
+    if (!frame) frame = card._footFrame = document.createElement('canvas');
+    if (frame.width !== video.videoWidth || frame.height !== video.videoHeight) {
+      frame.width = video.videoWidth;
+      frame.height = video.videoHeight;
+    }
+    frame.getContext('2d').drawImage(video, 0, 0);
+    frame.dataset.footId = id;
+    return frame;
+  }
+  if (frame && frame.dataset.footId === id) return frame;
+  const thumb = card._footThumb;
+  return thumb && thumb.complete && thumb.naturalWidth ? thumb : null;
+}
+
+function syncCompBar(card) {
+  const { player, bar, video } = compositeParts(card);
+  if (!bar || !player) return;
+  const tr = currentTr();
+  const playing = !player.paused && !player.ended;
+  const play = bar.querySelector('.clip__compplay');
+  if (play.dataset.state !== String(playing)) {
+    play.dataset.state = String(playing);
+    play.innerHTML = playing ? PAUSE_ICON : PLAY_ICON;
+    play.setAttribute('aria-label', playing ? t(tr, 'js_foot_pause', 'Пауза') : t(tr, 'js_foot_play', 'Смотреть'));
+  }
+  const duration = Number.isFinite(player.duration) ? player.duration : 0;
+  const now = player.currentTime || 0;
+  const time = `${clock(now)} / ${clock(duration)}`;
+  const label = bar.querySelector('.clip__comptime');
+  if (label.textContent !== time) label.textContent = time;
+  const seek = bar.querySelector('.clip__compseek');
+  if (document.activeElement !== seek) seek.value = String(duration ? Math.round((now / duration) * 1000) : 0);
+  seek.setAttribute('aria-valuetext', time);
+  const mute = bar.querySelector('.clip__compmute');
+  if (mute.dataset.state !== String(player.muted)) {
+    mute.dataset.state = String(player.muted);
+    mute.innerHTML = player.muted ? VOLUME_OFF_ICON : VOLUME_ON_ICON;
+    mute.setAttribute('aria-pressed', String(player.muted));
+  }
+  if (video) {
+    const pick = footageState(card.dataset.clipKey).pick;
+    video.muted = player.muted || !(pick && pick.volume > 0);
+  }
+}
+
+function footageLoop() {
+  footageRaf = 0;
+  footageComposites.forEach(card => {
+    const { player } = compositeParts(card);
+    if (!card.isConnected || !player || player.paused || player.ended) {
+      footageComposites.delete(card);
+      return;
+    }
+    syncFootageClock(card);
+    drawFootage(card);
+    syncCompBar(card);
+  });
+  if (footageComposites.size) footageRaf = requestAnimationFrame(footageLoop);
+}
+
+function startFootageLoop(card) {
+  footageComposites.add(card);
+  if (!footageRaf) footageRaf = requestAnimationFrame(footageLoop);
+}
+
+/* Ролик в предпросмотре идёт в ногу с клипом: стоит, когда он стоит, и
+   показывает ту же секунду, что окажется рядом с этим кадром после прожига.
+
+   Прежде он подгонялся перемоткой при любом отставании больше 0,35 с. Ролик
+   стартует на долю секунды позже клипа, отставал, перематывался, на время
+   перемотки терял кадр и снова отставал — и так по кругу: в полосе стояла
+   обложка вместо видео. Теперь небольшое расхождение выбирается скоростью
+   (ролик чуть быстрее или медленнее, на глаз незаметно), перемотка — только
+   при большом, при остановке клипа и не поверх незаконченной. */
+function syncFootageClock(card) {
+  const { player, video } = compositeParts(card);
+  const pick = footageState(card.dataset.clipKey).pick;
+  if (!video || !player || !pick || !video.getAttribute('src')) return;
+  const want = footageClock(pick.start, player.currentTime, pick.duration);
+  const drift = footageDrift(want, video.currentTime || 0, video.duration || pick.duration);
+  const seek = () => {
+    if (video.seeking) return;
+    try { video.currentTime = want; } catch { /* метаданные ещё не пришли */ }
+  };
+  if (player.paused || player.ended) {
+    video.playbackRate = 1;
+    if (!video.paused) video.pause();
+    if (Math.abs(drift) > 0.05) seek();
+    return;
+  }
+  if (Math.abs(drift) > 1.5) {
+    video.playbackRate = 1;
+    seek();
+  } else {
+    video.playbackRate = footageCatchUp(drift);
+  }
+  if (video.paused) video.play().catch(() => {});
+}
+
+/* На сколько ролик должен уйти вперёд (минус — назад), с учётом круга: на
+   стыке 59,9 и 0,1 — это 0,2 с, а не минута. */
+function footageDrift(want, now, duration) {
+  let drift = want - now;
+  const length = Number(duration) || 0;
+  if (length > 0) {
+    if (drift > length / 2) drift -= length;
+    else if (drift < -length / 2) drift += length;
+  }
+  return drift;
+}
+
+/* Скорость ролика, чтобы догнать клип за пару секунд: не больше ±40%. */
+function footageCatchUp(drift) {
+  if (Math.abs(drift) < 0.04) return 1;
+  return Math.min(1.4, Math.max(0.6, 1 + drift * 0.8));
+}
+
+const FOOTAGE_MEDIA_EVENTS = ['play', 'pause', 'seeked', 'timeupdate', 'ended',
+                              'loadeddata', 'durationchange', 'volumechange'];
 
 function handleFootageMedia(e) {
   const player = e.target;
   if (!player || !player.matches || !player.matches('.clip__player')) return;
   const box = player.closest('.clip__preview-box');
   if (!box || !box.classList.contains('has-footage')) return;
-  syncFootageClock(player.closest('.clip'));
+  const card = player.closest('.clip');
+  syncFootageClock(card);
+  if (e.type === 'play') startFootageLoop(card);
+  drawFootage(card);
+  syncCompBar(card);
+}
+
+/* Полоса управления и щелчок по кадру: пуск и пауза, перемотка, звук. */
+function handleCompositeClick(e) {
+  const box = e.target.closest && e.target.closest('.clip__preview-box.has-footage');
+  if (!box) return;
+  const player = box.querySelector('.clip__player');
+  if (e.target.closest('.clip__compmute')) {
+    player.muted = !player.muted;
+    syncCompBar(box.closest('.clip'));
+    return;
+  }
+  if (e.target.closest('.clip__compplay') || e.target.closest('.clip__composite')) {
+    if (player.paused || player.ended) player.play().catch(() => {});
+    else player.pause();
+  }
+}
+
+function handleCompositeInput(e) {
+  const seek = e.target;
+  if (!seek.matches || !seek.matches('.clip__compseek')) return;
+  const box = seek.closest('.clip__preview-box');
+  const player = box && box.querySelector('.clip__player');
+  if (!player || !Number.isFinite(player.duration)) return;
+  player.currentTime = (Number(seek.value) / 1000) * player.duration;
+}
+
+/* Наведение на обложку в библиотеке — короткий немой отрывок ролика вместо
+   кадра: что внутри, видно без выбора. Отрывок сервер делает один раз
+   (/api/footage/{id}/teaser), до его готовности остаётся обложка. Задержка —
+   чтобы проход курсора через сетку не запускал десяток загрузок. */
+let footageHoverTimer = 0;
+const reduceMotion = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function startTeaser(button) {
+  const media = button.querySelector('.clip__foot-tilemedia');
+  if (!media || media.querySelector('.clip__foot-teaser') || reduceMotion()) return;
+  const video = document.createElement('video');
+  video.className = 'clip__foot-teaser';
+  video.muted = true;
+  video.loop = true;
+  video.playsInline = true;
+  video.setAttribute('aria-hidden', 'true');
+  video.addEventListener('playing', () => video.classList.add('is-on'));
+  video.src = `/api/footage/${encodeURIComponent(button.dataset.footId)}/teaser`;
+  media.append(video);
+  video.play().catch(() => {});
+}
+
+function stopTeaser(button) {
+  const video = button.querySelector('.clip__foot-teaser');
+  if (!video) return;
+  video.pause();
+  video.removeAttribute('src');
+  video.load();
+  video.remove();
+}
+
+function handleFootageHover(e) {
+  const button = e.target.closest && e.target.closest('.clip__foot-tilebtn[data-foot-id]');
+  if (!button || (e.pointerType && e.pointerType !== 'mouse')) return;
+  const related = e.relatedTarget;
+  if (related && button.contains(related)) return;   // переход между детьми плитки
+  clearTimeout(footageHoverTimer);
+  if (e.type === 'pointerover' || e.type === 'focusin') {
+    footageHoverTimer = setTimeout(() => startTeaser(button), 150);
+  } else {
+    stopTeaser(button);
+  }
 }
 
 function setFootageStatus(card, text, kind) {
@@ -4294,7 +4873,7 @@ async function pickFootage(card, id) {
   // Начало — с нуля: у другого ролика оно своё.
   const keep = state.pick
     ? { position: state.pick.position, share: state.pick.share, focus: state.pick.focus,
-        volume: state.pick.volume } : {};
+        volume: state.pick.volume, scale: state.pick.scale } : {};
   state.pick = { ...FOOTAGE_DEFAULTS, ...keep, id: item.id, title: item.title, kind: item.kind,
                  duration: Number(item.duration) || 60, ready: !!item.ready, start: 0,
                  hasAudio: item.has_audio === false ? false : undefined };
@@ -4482,6 +5061,38 @@ function settleFootage(card, data) {
   syncFootagePick(card);
 }
 
+/* Вернулись к исходнику (полоса «Версии» → «Исходник»): видео без правок, и
+   поверх него тоже ничего. Всё выбранное для этой карточки снимается — трек,
+   вставка, цветокоррекция, заголовок в кадре, — иначе предпросмотр показывал
+   бы исходник с прежними слоями, будто они ещё на месте. Те же действия, что
+   у «убрать трек», «Убрать вставку», «Сбросить» и крестика заголовка; их
+   можно вернуть так же, как выбирали. Зовётся для каждой карточки пары. */
+function clearClipPicks(card) {
+  const input = card.querySelector('.clip__title-input');
+  if (!input) return;
+  if (musicPlay.card === card) stopMusic();
+  if (musicPicks.has(card.dataset.clipKey)) {
+    saveMusicPick(card, null);
+    syncMusicPick(card);
+  }
+  const foot = footageState(card.dataset.clipKey);
+  if (foot.pick || foot.burned) {
+    foot.pick = null;
+    foot.burned = null;
+    commitFootage(card);
+    syncFootagePick(card);
+  }
+  const grade = colorGrades.get(input.dataset.clipId);
+  const neutral = colorDefaults(titleStyleMeta);
+  if (grade && neutral) {
+    Object.assign(grade, neutral);
+    syncColorControls(card, grade);
+    applyColorPreview(card);
+  }
+  titleOff.add(input.dataset.clipId);
+  syncTitleOff(card);
+}
+
 function handleClipTabClick(e) {
   const btn = e.target.closest && e.target.closest('.clip__tab');
   if (!btn) return;
@@ -4531,6 +5142,10 @@ function clipTile(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
   // «Открыть» двадцать раз подряд не говорит ничего.
   const openLabel = t(tr, 'js_tile_open', 'Открыть: {rank}')
     .replace('{rank}', rankLabel) + (titleVal ? `. ${titleVal}` : '');
+  const deleteLabel = t(tr, 'js_clip_delete_n', 'Удалить: {rank}')
+    .replace('{rank}', rankLabel) + (titleVal ? `. ${titleVal}` : '');
+  const replaceLabel = t(tr, 'js_clip_replace_n', 'Заменить: {rank}')
+    .replace('{rank}', rankLabel) + (titleVal ? `. ${titleVal}` : '');
 
   const marks = [];
   if (opts.twin) {
@@ -4541,28 +5156,65 @@ function clipTile(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
     marks.push(`<span class="cliptile__mark cliptile__mark--warn">${
       t(tr, 'js_vert_failed', '9:16 не вышло')}</span>`);
   }
+  // Дорезанный клип отличим от нарезанных прогоном: человек только что
+  // попросил его и ищет глазами. «Слабее» — момент нашёлся повторным поиском,
+  // когда сильные моменты прогона кончились: честнее сказать заранее.
+  if (c.added_by === 'extend') {
+    marks.push(`<span class="cliptile__mark cliptile__mark--new">${
+      t(tr, 'js_clip_new', 'Новый')}</span>`);
+  }
+  if (c.weak) {
+    marks.push(`<span class="cliptile__mark" title="${esc(t(tr, 'js_clip_weak_h',
+      'Сильные моменты прогона закончились — этот нашёлся повторным поиском'))}">${
+      t(tr, 'js_clip_weak', 'Момент слабее')}</span>`);
+  }
 
-  return `<button type="button" class="cliptile${hero ? ' cliptile--top' : ''}"
-      data-clip-key="${esc(domKey)}"
-      data-rank="${i + 1}" data-src-name="${esc(srcName)}"
-      aria-label="${esc(openLabel)}">
-      <span class="cliptile__frame cliptile__frame--${isVertical ? 'v' : 'h'}">
-        <video class="cliptile__still" preload="none" muted playsinline
-               data-file-id="${esc(fileIdOf(c))}"
-               tabindex="-1" src="${main}"></video>
-      </span>
-      <span class="cliptile__rank${hero ? ' cliptile__rank--top' : ''}" aria-hidden="true">${i + 1}</span>
-      <span class="cliptile__body">
-        <span class="cliptile__name">${esc(titleVal)}</span>
-        <span class="cliptile__meta" aria-hidden="true">
-          <span>${clock(c.event_time)}</span>
-          <span>${c.duration_s} ${t(tr, 'js_sec', 'с')}</span>
-          ${srcName ? `<span class="cliptile__src">${esc(srcName)}</span>` : ''}
+  // Плитка — не кнопка, а группа: внутри кнопки нельзя держать другую кнопку,
+  // а у плитки их две — открыть клип и удалить его. Панель действий в разметке
+  // всегда, видна она только в колоде с классом clipdeck--manage (syncManage):
+  // окончание прогона не пересобирает плитки ради одной кнопки.
+  return `<div class="cliptile${hero ? ' cliptile--top' : ''}"
+      data-clip-key="${esc(domKey)}" data-server-key="${esc(clipServerKey(c))}"
+      data-rank="${i + 1}" data-src-name="${esc(srcName)}">
+      <button type="button" class="cliptile__open" aria-label="${esc(openLabel)}">
+        <span class="cliptile__frame cliptile__frame--${isVertical ? 'v' : 'h'}">
+          <video class="cliptile__still" preload="none" muted playsinline
+                 data-file-id="${esc(fileIdOf(c))}"
+                 tabindex="-1" src="${main}"></video>
         </span>
-        ${marks.join('')}
-      </span>
-    </button>`;
+        <span class="cliptile__rank${hero ? ' cliptile__rank--top' : ''}" aria-hidden="true">${i + 1}</span>
+        <span class="cliptile__body">
+          <span class="cliptile__name">${esc(titleVal)}</span>
+          <span class="cliptile__meta" aria-hidden="true">
+            <span>${clock(c.event_time)}</span>
+            <span>${c.duration_s} ${t(tr, 'js_sec', 'с')}</span>
+            ${srcName ? `<span class="cliptile__src">${esc(srcName)}</span>` : ''}
+          </span>
+          ${marks.join('')}
+        </span>
+      </button>
+      <div class="cliptile__actions">
+        <button type="button" class="cliptile__act cliptile__act--replace"
+                aria-label="${esc(replaceLabel)}" title="${esc(t(tr, 'js_clip_replace', 'Заменить клип'))}">
+          ${SWAP_ICON}
+        </button>
+        <button type="button" class="cliptile__act cliptile__act--delete"
+                aria-label="${esc(deleteLabel)}" title="${esc(t(tr, 'js_clip_delete', 'Удалить клип'))}">
+          ${TRASH_ICON}
+        </button>
+      </div>
+    </div>`;
 }
+
+const SWAP_ICON = `<svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+  <path d="M4 7.5h10.5M12 4.5l3 3-3 3M16 12.5H5.5M8 9.5l-3 3 3 3"
+        fill="none" stroke="currentColor" stroke-width="1.8"
+        stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+const TRASH_ICON = `<svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+  <path d="M3.5 5.5h13M8 5.5V3.8h4v1.7M5.2 5.5l.9 11h7.8l.9-11M8.4 8.5v5.5M11.6 8.5v5.5"
+        fill="none" stroke="currentColor" stroke-width="1.8"
+        stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 /* Ниже сгиба может лежать десяток плееров. Первый кадр каждого стоит запроса
    к серверу, поэтому запрашивается он не раньше, чем плитка появится на
@@ -4668,6 +5320,13 @@ function reconcileClips(list, entries) {
 }
 
 function renderClips(clips, partial) {
+  // Список с сервера запоминается целиком: «Отменить» возвращает клип из
+  // него, а не просит сервер заново. Рисуются только клипы, которые сейчас не
+  // удаляются и не удалены.
+  LAST_CLIPS = clips || [];
+  LAST_PARTIAL = !!partial;
+  clips = LAST_CLIPS.filter(c => !clipHidden(c));
+
   // Раздела «Готовые клипы» с деком и итогом нет в истории: там окно правки
   // открывается само по себе (ClipStage без дека), и карточки нужны только
   // в стопке окна. Всё, что про дек и итог, делается, только если они есть.
@@ -4751,15 +5410,27 @@ function renderClips(clips, partial) {
 
   // Одна подпись на плитку и карточку: opts входит в неё, потому что место в
   // чужом топе приходит отдельным клипом позже, и узел, отрисованный до этого,
-  // обязан пересобраться с бейджем.
+  // обязан пересобраться с бейджем. Место — тоже: после удаления клипа
+  // соседи сдвигаются вверх. Тронутые узлы не пересобираются, им место
+  // переписывает syncRanks.
   const cards = [];
   const tiles = [];
   for (const entry of entries) {
     if (!entry.key) { tiles.push(entry); continue; }   // заголовок группы — только в деке
     const { clip, rank, key, opts } = entry;
-    const sig = clipSignature(clip) + '|' + JSON.stringify(opts);
+    const sig = clipSignature(clip) + '|' + JSON.stringify(opts) + '|' + rank;
     cards.push({ key, sig, html: clipCard(clip, rank, tr, wantVertical, key, opts) });
     tiles.push({ key, sig, html: clipTile(clip, rank, tr, wantVertical, key, opts) });
+  }
+  // Добавления, которые ещё режутся, — заготовки в конце колоды. Карточек на
+  // сцене у них нет: открывать пока нечего.
+  const placeholders = pendingTiles(tr, clips);
+  placeholders.forEach(entry => tiles.push(entry));
+  // Удалили всё: пустая колода без слов выглядела бы поломкой.
+  if (!cards.length && !placeholders.length && (LAST_CLIPS.length ||
+      Array.from(GONE_CLIPS).some(k => k.startsWith(CURRENT_JOB + ':')))) {
+    tiles.push({ html: `<p class="clipdeck__empty">${
+      esc(t(tr, 'js_clips_all_deleted', 'Все клипы удалены'))}</p>` });
   }
 
   // Ширина колонки зависит от пропорции кадров, а она в прогоне одна на всех.
@@ -4775,15 +5446,19 @@ function renderClips(clips, partial) {
   const fresh = reconcileClips($('clipsList'), cards);
   if (deck) reconcileClips(deck, tiles);
   STAGE_KEYS = cards.map(entry => entry.key);
+  syncRanks(entries);
   // Порядок и состав могли измениться, а сцена держит ключ: пересобранная
   // карточка приходит скрытой, и показать её заново обязан именно этот вызов.
   syncStage();
+  syncManage();
   observeClipPlayers();
   // Оформление заголовка применяется сразу после вставки: до этого карточка
   // показывала бы умолчания профиля вместо выбранного оформления. Уже стоящим
   // карточкам оно применено при их появлении — повторять нечего.
   fresh.forEach(card => {
     applyTitlePreview(card);
+    // Заголовок, убранный крестиком, остаётся убранным и в новой разметке.
+    syncTitleOff(card);
     applyColorPreview(card);
     // Вставка, выбранная для клипа раньше, видна в плеере сразу, а не после
     // открытия вкладки: «Вшить в MP4» вшил бы её, и человек должен это видеть.
@@ -4854,6 +5529,7 @@ function syncStage() {
     const btn = $(id);
     if (btn) btn.disabled = single;
   });
+  syncOpsMarks();
 
   if (dialog.open && !card) closeStage();
 }
@@ -4875,6 +5551,7 @@ function openStage(key) {
     if (typeof dialog.showModal === 'function') dialog.showModal();
     else dialog.setAttribute('open', '');
   }
+  placeClipToasts();
 
   // Кадр карточки до этого момента не запрашивался: внутри закрытого окна она
   // на экране не появляется, и наблюдатель до неё не доходит.
@@ -4906,6 +5583,7 @@ function closeStage() {
 
 function releaseStage() {
   stopStagePlayer();
+  placeClipToasts();
   // В деке на двадцать плиток вернувшийся взгляд теряет место, откуда ушёл.
   // Подсветка держится ровно столько, сколько нужно, чтобы его найти.
   const tile = stageTile(STAGE_KEY);
@@ -4926,8 +5604,10 @@ function stepStage(delta) {
 }
 
 function handleTileClick(e) {
+  // Вся плитка открывает клип, кроме панели действий — у неё своё
+  // (handleClipManageClick).
   const tile = e.target.closest('.cliptile');
-  if (!tile) return;
+  if (!tile || e.target.closest('.cliptile__actions')) return;
   openStage(tile.dataset.clipKey);
 }
 
@@ -4988,6 +5668,803 @@ function unmarkTileBurned(card) {
   const tile = stageTile(card && card.dataset.clipKey);
   const mark = tile && tile.querySelector('.cliptile__mark--burned');
   if (mark) mark.remove();
+}
+
+/* ---------------- Набор клипов: удаление ----------------
+   План управления клипами, этап 2. Сервер удаляет навсегда
+   (DELETE /api/jobs/{id}/clips/{ключ}); «передумать» живёт здесь: плитка
+   исчезает сразу, а запрос уходит через DELETE_DELAY. «Отменить» в эти
+   секунды не шлёт его вовсе — поэтому и закрытая до срока вкладка ничего не
+   удаляет. */
+
+/* Ключ клипа на сервере: uid, у прогонов до него — имя файла (jobs/clip_files). */
+function clipServerKey(c) {
+  return (c && (c.uid || c.clip)) || '';
+}
+
+function clipHidden(c) {
+  const key = clipServerKey(c);
+  if (!key || !CURRENT_JOB) return false;
+  const pkey = CURRENT_JOB + ':' + key;
+  return PENDING_DELETES.has(pkey) || GONE_CLIPS.has(pkey);
+}
+
+/* Удалять можно у сервиса, после конца прогона (итог прогона пишется
+   целиком и вернул бы удалённое), не в слепом сравнении и только на главной:
+   в окне из истории список прогона живёт в другом месте и не узнал бы об
+   удалении. */
+function manageAllowed() {
+  return SERVICE_MODE && RUN_SETTLED && !RUN_COMPARISON && !!CURRENT_JOB && !!$('clipDeck');
+}
+
+function syncManage() {
+  const on = manageAllowed();
+  const deck = $('clipDeck');
+  if (deck) {
+    deck.classList.toggle('clipdeck--manage', on);
+    deck.classList.toggle('clipdeck--replace', replaceAllowed());
+  }
+  const del = $('clipStageDelete');
+  if (del) del.hidden = !on;
+  const swap = $('clipStageReplace');
+  if (swap) swap.hidden = !replaceAllowed();
+
+  const bar = $('clipManageBar');
+  if (bar) bar.hidden = !extendAllowed();
+  const add = $('clipAddBtn');
+  if (add) {
+    // В «подряд» добавляются не «ещё моменты», а следующие части записи.
+    const key = RUN_SEQUENTIAL ? 'js_clip_add_seq' : 'js_clip_add';
+    add.setAttribute('data-i18n', key);
+    add.textContent = tk(key, RUN_SEQUENTIAL ? '+ Следующие части' : '+ Ещё клип');
+  }
+  const pick = $('clipPickBtn');
+  if (pick) pick.hidden = RUN_SEQUENTIAL;
+  if (!extendAllowed() || RUN_SEQUENTIAL) closeMoments();
+  syncOpsMarks();
+}
+
+/* Прогон закончился любым исходом: набор больше не пополняется. */
+function settleRun(data) {
+  RUN_SETTLED = true;
+  RUN_COMPARISON = !!(data && data.comparison);
+  RUN_SEQUENTIAL = !!(data && data.sequential);
+  RUN_UNION = !!(data && data.ranking_groups && data.ranking_groups.mode === 'chat_ml_union');
+  // Дорезка, начатая раньше (до перезагрузки страницы, в другой вкладке), —
+  // её заготовки видны сразу, а сообщения о прошлых исходах не всплывают.
+  adoptExtension(data && data.extension, false);
+  syncManage();
+  if (manageAllowed() && extensionBusy()) watchExtension();
+}
+
+/* Место клипа после удаления соседа. Нетронутые узлы пересобирает
+   reconcileClips (место входит в подпись), а тронутые — с правкой названия,
+   оформлением, прожигом — пересобирать нельзя: правка уехала бы вместе со
+   старым DOM. Им переписывается ровно то, что про место. */
+function syncRanks(entries) {
+  const tr = currentTr();
+  for (const entry of entries) {
+    if (!entry.key) continue;
+    const n = entry.rank + 1;
+    const hero = entry.opts.hero !== undefined ? entry.opts.hero : entry.rank === 0;
+    const srcName = entry.opts.source
+      ? t(tr, 'js_rank_src_' + entry.opts.source, RANK_SRC[entry.opts.source]) : '';
+    const rankLabel = (srcName ? srcName + ', ' : '') + `${t(tr, 'js_rank', 'Место')} ${n}`;
+
+    const tile = stageTile(entry.key);
+    if (tile && tile.dataset.rank !== String(n)) {
+      tile.dataset.rank = String(n);
+      const medal = tile.querySelector('.cliptile__rank');
+      if (medal) medal.textContent = String(n);
+      const name = tile.querySelector('.cliptile__name');
+      const title = name ? name.textContent.trim() : '';
+      const open = tile.querySelector('.cliptile__open');
+      if (open) open.setAttribute('aria-label', t(tr, 'js_tile_open', 'Открыть: {rank}')
+        .replace('{rank}', rankLabel) + (title ? `. ${title}` : ''));
+      const del = tile.querySelector('.cliptile__act--delete');
+      if (del) del.setAttribute('aria-label', t(tr, 'js_clip_delete_n', 'Удалить: {rank}')
+        .replace('{rank}', rankLabel) + (title ? `. ${title}` : ''));
+      const swap = tile.querySelector('.cliptile__act--replace');
+      if (swap) swap.setAttribute('aria-label', t(tr, 'js_clip_replace_n', 'Заменить: {rank}')
+        .replace('{rank}', rankLabel) + (title ? `. ${title}` : ''));
+    }
+    if (tile) {
+      tile.classList.toggle('cliptile--top', hero);
+      const medal = tile.querySelector('.cliptile__rank');
+      if (medal) medal.classList.toggle('cliptile__rank--top', hero);
+    }
+
+    const card = stageCard(entry.key);
+    if (!card) continue;
+    if (card.dataset.rank !== String(n)) {
+      card.dataset.rank = String(n);
+      const rank = card.querySelector('.clip__rank');
+      if (rank) {
+        rank.textContent = '#' + n;
+        rank.setAttribute('aria-label', rankLabel);
+      }
+    }
+    card.classList.toggle('clip--hero', hero);
+    const crown = card.querySelector('.clip__crown');
+    if (!hero && crown) {
+      const tags = crown.parentElement;
+      crown.remove();
+      if (tags && !tags.children.length) tags.remove();
+    } else if (hero && !crown) {
+      let tags = card.querySelector('.clip__tags');
+      if (!tags) {
+        const meta = card.querySelector('.clip__meta');
+        if (!meta) continue;
+        tags = document.createElement('div');
+        tags.className = 'clip__tags';
+        meta.after(tags);
+      }
+      const tag = document.createElement('span');
+      tag.className = 'clip__tag clip__crown';
+      tag.textContent = t(tr, 'js_top_moment', 'Сильнейший сигнал зрителей');
+      tags.prepend(tag);
+    }
+  }
+}
+
+/* Всплывающие сообщения внизу экрана. Контейнер один на страницу и
+   объявляется читалке: плитка исчезла, и сказать «клип удалён» больше негде. */
+function clipToastBox() {
+  let box = document.getElementById('clipToasts');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'clipToasts';
+    box.className = 'cliptoasts';
+    box.setAttribute('role', 'status');
+    box.setAttribute('aria-live', 'polite');
+    document.body.appendChild(box);
+  }
+  placeClipToasts();
+  return box;
+}
+
+/* Окно клипа — модальный <dialog>: он рисуется поверх всей страницы, а всё
+   вне его недоступно. Сообщение «Отменить», оставленное в body, оказалось бы
+   под окном, и нажать его было бы нельзя. Поэтому контейнер живёт в окне,
+   пока оно открыто, и возвращается в body, когда закрыто. */
+function placeClipToasts() {
+  const box = document.getElementById('clipToasts');
+  if (!box) return;
+  const dialog = $('clipStage');
+  const host = dialog && dialog.open ? dialog : document.body;
+  if (box.parentElement !== host) host.appendChild(box);
+}
+
+function showClipToast(text, { undoKey = '', error = false } = {}) {
+  const tr = currentTr();
+  const toast = document.createElement('div');
+  toast.className = 'cliptoast' + (error ? ' cliptoast--error' : '');
+  const label = document.createElement('span');
+  label.className = 'cliptoast__text';
+  label.textContent = text;
+  toast.appendChild(label);
+  if (undoKey) {
+    const undo = document.createElement('button');
+    undo.type = 'button';
+    undo.className = 'cliptoast__undo';
+    undo.dataset.undoKey = undoKey;
+    undo.textContent = t(tr, 'js_undo', 'Отменить');
+    toast.appendChild(undo);
+    // Полоска убывает ровно за DELETE_DELAY: видно, сколько осталось передумать.
+    const timer = document.createElement('span');
+    timer.className = 'cliptoast__timer';
+    timer.setAttribute('aria-hidden', 'true');
+    timer.style.animationDuration = DELETE_DELAY + 'ms';
+    toast.appendChild(timer);
+  } else {
+    setTimeout(() => toast.remove(), 6000);
+  }
+  clipToastBox().appendChild(toast);
+  return toast;
+}
+
+/* Причина отказа — по коду сервера (jobs/clip_manage.ClipManageError). */
+function deleteRefusalText(code) {
+  const tr = currentTr();
+  const known = {
+    run_active: ['js_del_err_run_active', 'Дождитесь конца нарезки: пока она идёт, клипы удалять нельзя'],
+    comparison: ['js_del_err_comparison', 'В слепом сравнении клипы не удаляются'],
+    render_pending: ['js_del_err_render', 'Клип сейчас перерисовывается — удалите его, когда перерисовка закончится'],
+    clip_busy: ['js_del_err_busy', 'Клип сейчас заменяется — удалите его, когда замена закончится'],
+  };
+  const [key, text] = known[code] || ['js_del_err', 'Клип не удалён. Попробуйте ещё раз.'];
+  return t(tr, key, text);
+}
+
+/* Плитка, на которую перевести фокус, когда удаляемая исчезнет: следующая,
+   а у последней — предыдущая. Иначе фокус клавиатуры падал бы в начало
+   страницы вместе с исчезнувшей кнопкой. */
+function neighbourTile(serverKey) {
+  const tiles = Array.from(document.querySelectorAll('#clipDeck .cliptile[data-server-key]'));
+  const at = tiles.findIndex(tile => tile.dataset.serverKey === serverKey);
+  if (at < 0) return null;
+  const rest = tile => tile.dataset.serverKey !== serverKey;
+  return tiles.slice(at + 1).find(rest) || tiles.slice(0, at).reverse().find(rest) || null;
+}
+
+function focusTile(tile) {
+  const open = tile && tile.querySelector('.cliptile__open');
+  if (open) open.focus();
+}
+
+function requestClipDelete(serverKey, fromTile) {
+  if (!serverKey || !manageAllowed()) return;
+  const jobId = CURRENT_JOB;
+  const pkey = jobId + ':' + serverKey;
+  if (PENDING_DELETES.has(pkey) || GONE_CLIPS.has(pkey)) return;
+
+  // Открытый на сцене клип уступает место следующему, а если клип последний —
+  // окно закрывается: показывать в нём больше нечего.
+  const dialog = $('clipStage');
+  const open = stageCard(STAGE_KEY);
+  if (dialog && dialog.open && open && open.dataset.serverKey === serverKey) {
+    const at = STAGE_KEYS.indexOf(STAGE_KEY);
+    const order = STAGE_KEYS.slice(at + 1).concat(STAGE_KEYS.slice(0, at));
+    const next = order.find(key => {
+      const card = stageCard(key);
+      return card && card.dataset.serverKey !== serverKey;
+    });
+    stopStagePlayer();
+    if (next) openStage(next);
+    else closeStage();
+  }
+
+  // Соседа запоминаем ключом, а не узлом: у него сменится место, и
+  // перерисовка заменит его плитку новой — старый узел уйдёт со страницы.
+  const neighbour = fromTile ? neighbourTile(serverKey) : null;
+  const neighbourKey = neighbour ? neighbour.dataset.serverKey : '';
+  const tr = currentTr();
+  const toast = showClipToast(t(tr, 'js_clip_deleted', 'Клип удалён'), { undoKey: pkey });
+  const timer = setTimeout(() => commitClipDelete(pkey, jobId, serverKey), DELETE_DELAY);
+  PENDING_DELETES.set(pkey, { timer, toast });
+  renderClips(LAST_CLIPS, LAST_PARTIAL);
+  if (neighbourKey) focusTile(tileOf(neighbourKey));
+}
+
+async function commitClipDelete(pkey, jobId, serverKey) {
+  const pending = PENDING_DELETES.get(pkey);
+  if (!pending) return;   // успели отменить
+  let res = null;
+  try {
+    res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/clips/${encodeURIComponent(serverKey)}`,
+                      { method: 'DELETE' });
+  } catch (e) {
+    console.error('Clip delete failed', e);
+  }
+  PENDING_DELETES.delete(pkey);
+  pending.toast.remove();
+  const here = jobId === CURRENT_JOB;
+
+  // 404 — клипа на сервере уже нет (удалён из другой вкладки): цель достигнута.
+  if (res && (res.status === 204 || res.status === 404)) {
+    GONE_CLIPS.add(pkey);
+    if (here) {
+      LAST_CLIPS = LAST_CLIPS.filter(c => clipServerKey(c) !== serverKey);
+      renderClips(LAST_CLIPS, LAST_PARTIAL);
+    }
+    return;
+  }
+
+  // Не удалён — клип возвращается на место, а причина — в сообщении.
+  if (here) renderClips(LAST_CLIPS, LAST_PARTIAL);
+  if (res && res.status === 401) { askToSignIn(); return; }
+  let code = '';
+  try { code = ((await res.json()).detail || {}).code || ''; } catch { code = ''; }
+  showClipToast(deleteRefusalText(code), { error: true });
+}
+
+function undoClipDelete(pkey) {
+  const pending = PENDING_DELETES.get(pkey);
+  if (!pending) return;
+  clearTimeout(pending.timer);
+  PENDING_DELETES.delete(pkey);
+  pending.toast.remove();
+  const sep = pkey.indexOf(':');
+  const jobId = pkey.slice(0, sep);
+  if (jobId !== CURRENT_JOB) return;
+  renderClips(LAST_CLIPS, LAST_PARTIAL);
+  // Фокус был на «Отменить», а она исчезла — он возвращается к клипу.
+  focusTile(tileOf(pkey.slice(sep + 1)));
+}
+
+function tileOf(serverKey) {
+  return Array.from(document.querySelectorAll('#clipDeck .cliptile[data-server-key]'))
+    .find(tile => tile.dataset.serverKey === serverKey) || null;
+}
+
+/* ---------------- Дорезка и замена ----------------
+   Нажатие отправляет операцию, сервер отвечает 202 и режет в очереди видеокарты
+   (jobs/extend.py). Дальше страница опрашивает прогон, пока у его дорезки есть
+   несделанные операции: заготовка добавления сменяется клипом, пометка
+   «Заменяю…» снимается, когда новый клип встал на место старого. */
+
+/* Два топа — один пул в двух порядках: добавленный клип не вписать ни в
+   один из них. Поэтому там набор только уменьшается. */
+function extendAllowed() {
+  return manageAllowed() && !RUN_UNION;
+}
+
+/* «Подряд» — части записи по порядку, заменить часть другой нечем. */
+function replaceAllowed() {
+  return extendAllowed() && !RUN_SEQUENTIAL;
+}
+
+function extensionActive(ext) {
+  return !!ext && (ext.status === 'queued' || ext.status === 'running');
+}
+
+function openOps() {
+  return ((EXTENSION && EXTENSION.ops) || [])
+    .filter(op => op.state === 'pending' || op.state === 'working');
+}
+
+function extensionBusy() {
+  return extensionActive(EXTENSION) || openOps().length > 0;
+}
+
+function replacingTargets() {
+  return new Set(openOps().filter(op => op.op === 'replace').map(op => op.target));
+}
+
+/* Принять дорезку из ответа сервера. Возвращает операции, которые с прошлого
+   раза закончились, — о них говорится сообщением. announce=false — первое
+   знакомство с прогоном: исходы, случившиеся без этой вкладки, не новость. */
+function adoptExtension(ext, announce) {
+  const now = Date.now();
+  const server = (ext && ext.ops) || [];
+  const ids = new Set(server.map(op => op.id));
+  // Операция принята (202), а опрос, ушедший до приёма, её ещё не знает:
+  // без удержания заготовка мигнула бы и пропала до следующего опроса.
+  const held = ((EXTENSION && EXTENSION.ops) || [])
+    .filter(op => op.local && !ids.has(op.id) && now - op.local < LOCAL_OP_HOLD);
+  const done = [];
+  const failed = [];
+  for (const op of server) {
+    const prev = OP_STATES.get(op.id);
+    if (announce && prev && prev !== op.state) {
+      if (op.state === 'done') done.push(op);
+      else if (op.state === 'failed') failed.push(op);
+    }
+    OP_STATES.set(op.id, op.state);
+  }
+  EXTENSION = ext || held.length
+    ? Object.assign({ status: 'queued' }, ext || {}, { ops: server.concat(held) })
+    : null;
+  return { done, failed };
+}
+
+function announceOps({ done, failed }) {
+  const tr = currentTr();
+  if (failed.length) {
+    // Причину пишет сервер, по-русски: на других языках её заменяет общая
+    // фраза, а не русский текст посреди перевода.
+    const reason = failed[0].error && (localStorage.getItem('ui_lang') || 'ru') === 'ru'
+      ? ' ' + failed[0].error : '';
+    const text = failed.length > 1
+      ? t(tr, 'js_ops_failed_n', 'Не получилось клипов: {n}.').replace('{n}', failed.length)
+      : failed[0].op === 'replace'
+        ? t(tr, 'js_ops_failed_replace', 'Клип не заменён.')
+        : t(tr, 'js_ops_failed_add', 'Новый клип не получился.');
+    showClipToast(text + reason, { error: true });
+  }
+  if (done.length) {
+    showClipToast(done.length > 1
+      ? t(tr, 'js_ops_done_n', 'Готово клипов: {n}').replace('{n}', done.length)
+      : done[0].op === 'replace'
+        ? t(tr, 'js_ops_done_replace', 'Клип заменён')
+        : t(tr, 'js_ops_done_add', 'Новый клип готов'));
+  }
+}
+
+/* Заготовки добавлений в конце колоды. Ключ — id операции: клип придёт с
+   другим ключом (uid), и заготовка уйдёт сама, когда операция станет done. */
+function pendingTiles(tr, clips) {
+  if (!manageAllowed()) return [];
+  const vertical = clips.filter(c => c.vertical_url || isNativeVertical(c)).length * 2 > clips.length;
+  return openOps().filter(op => op.op === 'add').map(op => {
+    const working = op.state === 'working';
+    const label = working ? t(tr, 'js_clip_cutting', 'Режу клип…')
+                          : t(tr, 'js_clip_queued', 'Ждёт очереди…');
+    return {
+      key: 'op-' + op.id,
+      sig: 'op|' + op.state,
+      html: `<div class="cliptile cliptile--pending${working ? ' is-working' : ''}"
+          data-clip-key="op-${esc(op.id)}" aria-busy="true">
+          <span class="cliptile__frame cliptile__frame--${vertical ? 'v' : 'h'}">
+            <span class="cliptile__spinner" aria-hidden="true"></span>
+          </span>
+          <span class="cliptile__body">
+            <span class="cliptile__name">${esc(label)}</span>
+          </span>
+        </div>`,
+    };
+  });
+}
+
+/* Пометка «Заменяю…» и выключенные кнопки у клипа, который заменяется. Не в
+   разметке плитки: тронутые плитки не пересобираются, а пометка обязана
+   появиться и сняться у любой. */
+function syncOpsMarks() {
+  const tr = currentTr();
+  const busy = manageAllowed() ? replacingTargets() : new Set();
+  document.querySelectorAll('#clipDeck .cliptile[data-server-key]').forEach(tile => {
+    const on = busy.has(tile.dataset.serverKey);
+    tile.classList.toggle('cliptile--replacing', on);
+    tile.querySelectorAll('.cliptile__act').forEach(btn => { btn.disabled = on; });
+    let mark = tile.querySelector('.cliptile__mark--busy');
+    if (on && !mark) {
+      const body = tile.querySelector('.cliptile__body');
+      if (body) {
+        mark = document.createElement('span');
+        mark.className = 'cliptile__mark cliptile__mark--busy';
+        mark.textContent = t(tr, 'js_clip_replacing', 'Заменяю…');
+        body.appendChild(mark);
+      }
+    } else if (!on && mark) {
+      mark.remove();
+    }
+  });
+  const card = stageCard(STAGE_KEY);
+  const busyCard = !!card && busy.has(card.dataset.serverKey);
+  ['clipStageDelete', 'clipStageReplace'].forEach(id => {
+    const btn = $(id);
+    if (btn) btn.disabled = busyCard;
+  });
+}
+
+/* Отказ сервера — словами: коды jobs/extend.request_ops и лимиты тарифа. */
+function clipOpsRefusal(status, detail) {
+  const tr = currentTr();
+  const d = detail && typeof detail === 'object' ? detail : {};
+  if (d.code === 'plan_clips') {
+    return t(tr, 'js_ops_err_plan_clips', 'По тарифу в прогоне может быть до {n} клипов.')
+      .replace('{n}', d.allowed);
+  }
+  if (d.code === 'plan_clip_ops') {
+    return t(tr, 'js_ops_err_plan_ops', 'По тарифу в прогоне до {n} замен и добавлений — они закончились.')
+      .replace('{n}', d.allowed);
+  }
+  if (status === 402) return quotaRefusal(d);
+  if (status === 429) return t(tr, 'js_ops_err_rate', 'Слишком часто — попробуйте через несколько минут.');
+  if (typeof detail === 'string') {
+    const text = errorText(tk, detail);
+    if (text) return text;
+  }
+  const known = {
+    run_active: ['js_ops_err_run_active', 'Дождитесь конца нарезки — потом можно дорезать.'],
+    busy: ['js_ops_err_busy', 'Сейчас идёт другая нарезка — дорежем, когда она закончится.'],
+    comparison: ['js_ops_err_comparison', 'В слепом сравнении набор клипов не меняется.'],
+    union: ['js_ops_err_union', 'В режиме двух топов клипы можно только удалять.'],
+    sequential_replace: ['js_ops_err_sequential', 'В режиме «подряд» части не заменяются — дорежьте следующие.'],
+    clip_not_found: ['js_ops_err_not_found', 'Клип не найден — возможно, он уже удалён.'],
+    clip_busy: ['js_ops_err_clip_busy', 'Этот клип уже заменяется.'],
+    moment_unavailable: ['js_ops_err_moment', 'Этот момент уже занят — выберите другой.'],
+    queue: ['js_ops_err_queue', 'Очередь недоступна — попробуйте чуть позже.'],
+  };
+  const [key, text] = known[d.code] || ['js_ops_err', 'Не получилось — попробуйте ещё раз.'];
+  return t(tr, key, text);
+}
+
+/* Отправить операцию. Возвращает ответ 202 или null — отказ уже объяснён
+   сообщением. */
+async function requestClipOps(path, body) {
+  if (!extendAllowed()) return null;
+  const jobId = CURRENT_JOB;
+  let res = null;
+  try {
+    res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}${path}`, {
+      method: 'POST',
+      // devHeaders — режим разработчика: сервер снимет лимиты, если разрешено.
+      headers: Object.assign({ 'Content-Type': 'application/json' }, devHeaders()),
+      body: JSON.stringify(body),
+    });
+  } catch (e) {
+    console.error('Clip operation request failed', e);
+  }
+  if (res && res.status === 401) { askToSignIn(); return null; }
+  let data = null;
+  try { data = res ? await res.json() : null; } catch { data = null; }
+  if (!res || res.status !== 202 || !data) {
+    showClipToast(clipOpsRefusal(res ? res.status : 0, data && data.detail), { error: true });
+    return null;
+  }
+  if (jobId !== CURRENT_JOB) return data;
+
+  const now = Date.now();
+  const fresh = (data.ops || []).map(op => Object.assign({}, op, { local: now }));
+  fresh.forEach(op => OP_STATES.set(op.id, op.state));
+  EXTENSION = {
+    id: data.extension_id,
+    status: extensionActive(EXTENSION) ? EXTENSION.status : 'queued',
+    ops: ((EXTENSION && EXTENSION.ops) || []).concat(fresh),
+  };
+  EXT_SEEN = '';
+  renderClips(LAST_CLIPS, LAST_PARTIAL);
+  watchExtension();
+  return data;
+}
+
+async function requestClipAdd(button) {
+  const field = $('clipAddCount');
+  const count = Math.max(1, Math.min(20, parseInt(field ? field.value : '1', 10) || 1));
+  if (button) button.disabled = true;
+  try {
+    const data = await requestClipOps('/clips', { count });
+    if (data) {
+      const tr = currentTr();
+      showClipToast(t(tr, 'js_ops_added', 'Режу — новые клипы появятся в конце колоды'));
+    }
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+async function requestClipReplace(serverKey, candidateId = null) {
+  if (!serverKey || !replaceAllowed()) return null;
+  if (replacingTargets().has(serverKey) || clipHidden({ uid: serverKey })) return null;
+  const data = await requestClipOps('/clips/' + encodeURIComponent(serverKey) + '/replace',
+                                    candidateId ? { candidate_id: candidateId } : {});
+  if (data) {
+    const tr = currentTr();
+    showClipToast(t(tr, 'js_ops_replacing', 'Режу замену — старый клип останется, пока новый не готов'));
+  }
+  return data;
+}
+
+function watchExtension() {
+  if (EXT_POLLER || !CURRENT_JOB) return;
+  const jobId = CURRENT_JOB;
+  EXT_POLLER = setInterval(() => pollExtension(jobId), EXT_POLL_MS);
+}
+
+function stopExtensionWatch() {
+  if (EXT_POLLER) clearInterval(EXT_POLLER);
+  EXT_POLLER = null;
+}
+
+async function pollExtension(jobId) {
+  if (jobId !== CURRENT_JOB) { stopExtensionWatch(); return; }
+  // Медленный ответ не обгоняется следующим: старый набор поверх нового
+  // вернул бы заменённый клип на секунду.
+  if (EXT_POLL_BUSY) return;
+  EXT_POLL_BUSY = true;
+  try {
+    const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}?log_from=${LOG_AT}`);
+    if (res.status === 401) { stopExtensionWatch(); askToSignIn(); return; }
+    if (res.status === 404) { stopExtensionWatch(); return; }
+    if (!res.ok) return;   // одиночный сбой — следующий опрос
+    const data = await res.json();
+    if (jobId === CURRENT_JOB) applyRunUpdate(data);
+  } catch {
+    // Сеть моргнула — следующий опрос.
+  } finally {
+    EXT_POLL_BUSY = false;
+  }
+}
+
+/* Ответ опроса: набор и дорезка. Набор рисуется заново, только если что-то
+   поменялось, — reconcileClips бережёт узлы, но и ему незачем работать раз в
+   две секунды впустую. */
+function applyRunUpdate(data) {
+  const clips = data.clips || [];
+  const ext = data.extension;
+  const news = adoptExtension(ext, true);
+  const sig = JSON.stringify([
+    clips.map(c => clipServerKey(c) + '|' + clipSignature(c)),
+    (EXTENSION && EXTENSION.ops || []).map(op => op.id + ':' + op.state),
+  ]);
+  if (sig !== EXT_SEEN || news.done.length || news.failed.length) {
+    EXT_SEEN = sig;
+    // Окно открыто на клипе, который только что заменили: оно переходит на
+    // замену, а не закрывается от того, что открытая карточка исчезла.
+    const dialog = $('clipStage');
+    const open = dialog && dialog.open ? stageCard(STAGE_KEY) : null;
+    let follow = null;
+    if (open) {
+      const op = news.done.find(o => o.op === 'replace' && o.target === open.dataset.serverKey);
+      const at = op ? clips.findIndex(c => c.uid === op.result_uid) : -1;
+      if (at >= 0) { follow = clipDomKey(clips[at], at); STAGE_KEY = follow; }
+    }
+    renderClips(clips, false);
+    if (follow) openStage(follow);
+    announceOps(news);
+    if (MOMENTS_LIST && (news.done.length || news.failed.length)) loadMoments();
+  }
+  if (!extensionBusy()) stopExtensionWatch();
+}
+
+/* ---------------- Панель «Выбрать момент» ----------------
+   Свободные моменты прогона (GET /api/jobs/{id}/moments): время, сила,
+   несколько сообщений чата. Из неё момент добавляется в конец набора или
+   ставится вместо выбранного клипа. */
+let MOMENTS_LIST = null;
+let MOMENTS_TOKEN = 0;
+
+function closeMoments() {
+  MOMENTS_TOKEN++;
+  MOMENTS_LIST = null;
+  const box = $('clipMoments');
+  if (box && !box.hidden) { box.hidden = true; box.innerHTML = ''; }
+  const btn = $('clipPickBtn');
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+
+function toggleMoments() {
+  const box = $('clipMoments');
+  if (!box) return;
+  if (!box.hidden) { closeMoments(); return; }
+  box.hidden = false;
+  const btn = $('clipPickBtn');
+  if (btn) btn.setAttribute('aria-expanded', 'true');
+  loadMoments();
+}
+
+async function loadMoments() {
+  const box = $('clipMoments');
+  if (!box || box.hidden) return;
+  const tr = currentTr();
+  const token = ++MOMENTS_TOKEN;
+  const jobId = CURRENT_JOB;
+  if (!MOMENTS_LIST) {
+    box.innerHTML = `<p class="clipmoments__note">${
+      esc(t(tr, 'js_moments_loading', 'Загружаю моменты…'))}</p>`;
+  }
+  let data = null;
+  let status = 0;
+  try {
+    const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/moments`);
+    status = res.status;
+    if (res.ok) data = await res.json();
+  } catch {
+    data = null;
+  }
+  if (token !== MOMENTS_TOKEN || jobId !== CURRENT_JOB) return;
+  if (status === 401) { closeMoments(); askToSignIn(); return; }
+  if (!data) {
+    box.innerHTML = `<p class="clipmoments__note clipmoments__note--error">${
+      esc(t(tr, 'js_moments_err', 'Не удалось загрузить моменты. Попробуйте ещё раз.'))}</p>`;
+    return;
+  }
+  renderMomentList(data.moments || []);
+}
+
+/* Клипы, вместо которых можно поставить момент: видимые и не занятые заменой. */
+function replaceChoices(tr) {
+  const busy = replacingTargets();
+  return LAST_CLIPS.filter(c => !clipHidden(c))
+    .map((c, i) => ({ key: clipServerKey(c), label: `${i + 1}. ${c.title || c.clip || ''}` }))
+    .filter(choice => choice.key && !busy.has(choice.key))
+    .map(choice => `<option value="${esc(choice.key)}">${esc(choice.label)}</option>`)
+    .join('');
+}
+
+function momentRow(m, tr, top, choices) {
+  const when = clock(m.event_seconds != null ? m.event_seconds : m.time);
+  const share = Math.round(Math.max(0, Math.min(1, (Number(m.strength) || 0) / top)) * 100);
+  const facts = [];
+  if (m.part_number != null) {
+    facts.push(t(tr, 'js_moment_part', 'Часть {n}').replace('{n}', m.part_number));
+  }
+  if (m.chapter_title) facts.push(m.chapter_title);
+  if (m.clip_start != null && m.clip_end != null) {
+    facts.push(`${Math.round(m.clip_end - m.clip_start)} ${t(tr, 'js_sec', 'с')}`);
+  }
+  if (m.widened) facts.push(t(tr, 'js_clip_weak', 'Момент слабее'));
+  const chat = (m.chat || []).slice(0, 3).map(line => `<li>${esc(line)}</li>`).join('');
+  const strength = t(tr, 'js_moment_strength', 'Сила: {n}%').replace('{n}', share);
+  const replace = choices ? `
+      <select class="clipmoment__target" aria-label="${esc(t(tr, 'js_moment_target', 'Какой клип заменить'))}">
+        <option value="">${esc(t(tr, 'js_moment_instead', 'Поставить вместо…'))}</option>
+        ${choices}
+      </select>
+      <button type="button" class="clipmoment__replace">${esc(t(tr, 'js_moment_replace', 'Заменить'))}</button>` : '';
+  return `<li class="clipmoment" data-candidate-id="${esc(m.candidate_id)}">
+      <div class="clipmoment__top">
+        <span class="clipmoment__time">${esc(when)}</span>
+        <span class="clipmoment__strength" role="img" aria-label="${esc(strength)}" title="${esc(strength)}">
+          <span class="clipmoment__bar" style="width:${share}%"></span>
+        </span>
+        ${facts.map(f => `<span class="clipmoment__fact">${esc(f)}</span>`).join('')}
+      </div>
+      ${chat ? `<ul class="clipmoment__chat">${chat}</ul>` : ''}
+      <div class="clipmoment__actions">
+        <button type="button" class="clipmoment__add">${esc(t(tr, 'js_moment_add', 'Добавить'))}</button>
+        ${replace}
+      </div>
+    </li>`;
+}
+
+function renderMomentList(list) {
+  const box = $('clipMoments');
+  if (!box) return;
+  MOMENTS_LIST = list;
+  const tr = currentTr();
+  const head = `<div class="clipmoments__head">
+      <h3 class="clipmoments__title">${esc(t(tr, 'js_moments_title', 'Свободные моменты'))}</h3>
+      <button type="button" class="clipmoments__close"
+              aria-label="${esc(t(tr, 'js_moments_close', 'Закрыть'))}">×</button>
+    </div>`;
+  if (!list.length) {
+    box.innerHTML = head + `<p class="clipmoments__note">${esc(t(tr, 'js_moments_empty',
+      'Свободных моментов не осталось. «+ Ещё клип» поищет новые — они будут слабее.'))}</p>`;
+    return;
+  }
+  const top = Math.max(...list.map(m => Number(m.strength) || 0)) || 1;
+  const choices = replaceAllowed() ? replaceChoices(tr) : '';
+  box.innerHTML = head +
+    `<p class="clipmoments__note">${esc(t(tr, 'js_moments_note',
+      'Моменты прогона, которых нет в наборе, — от сильных к слабым. Клип режется около минуты.'))}</p>
+    <ol class="clipmoments__list">${list.map(m => momentRow(m, tr, top, choices)).join('')}</ol>`;
+}
+
+async function pickMoment(button, kind) {
+  const row = button.closest('.clipmoment');
+  if (!row) return;
+  const candidate = row.dataset.candidateId;
+  let target = '';
+  if (kind === 'replace') {
+    const field = row.querySelector('.clipmoment__target');
+    target = field ? field.value : '';
+    if (!target) { if (field) field.focus(); return; }
+  }
+  const controls = Array.from(row.querySelectorAll('button, select'));
+  controls.forEach(el => { el.disabled = true; });
+  const data = kind === 'replace'
+    ? await requestClipReplace(target, candidate)
+    : await requestClipOps('/clips', { candidate_id: candidate });
+  if (data && kind === 'add') {
+    showClipToast(t(currentTr(), 'js_ops_added', 'Режу — новые клипы появятся в конце колоды'));
+  }
+  if (data && MOMENTS_LIST) {
+    renderMomentList(MOMENTS_LIST.filter(m => String(m.candidate_id) !== candidate));
+  } else {
+    controls.forEach(el => { el.disabled = false; });
+  }
+}
+
+function handleClipManageClick(e) {
+  const undo = e.target.closest('.cliptoast__undo');
+  if (undo) { undoClipDelete(undo.dataset.undoKey); return; }
+  const del = e.target.closest('.cliptile__act--delete');
+  if (del) {
+    const tile = del.closest('.cliptile');
+    if (tile) requestClipDelete(tile.dataset.serverKey, true);
+    return;
+  }
+  if (e.target.closest('#clipStageDelete')) {
+    const card = stageCard(STAGE_KEY);
+    if (card) requestClipDelete(card.dataset.serverKey, false);
+    return;
+  }
+  const swap = e.target.closest('.cliptile__act--replace');
+  if (swap) {
+    const tile = swap.closest('.cliptile');
+    if (tile) requestClipReplace(tile.dataset.serverKey);
+    return;
+  }
+  if (e.target.closest('#clipStageReplace')) {
+    const card = stageCard(STAGE_KEY);
+    if (card) requestClipReplace(card.dataset.serverKey);
+    return;
+  }
+  const add = e.target.closest('#clipAddBtn');
+  if (add) { requestClipAdd(add); return; }
+  if (e.target.closest('#clipPickBtn')) { toggleMoments(); return; }
+  if (e.target.closest('.clipmoments__close')) {
+    closeMoments();
+    const pick = $('clipPickBtn');
+    if (pick) pick.focus();
+    return;
+  }
+  const momentAdd = e.target.closest('.clipmoment__add');
+  if (momentAdd) { pickMoment(momentAdd, 'add'); return; }
+  const momentReplace = e.target.closest('.clipmoment__replace');
+  if (momentReplace) pickMoment(momentReplace, 'replace');
 }
 
 // Раскрытие деталей больше не нуждается в обработчике: <details> открывается
@@ -5068,8 +6545,15 @@ function titleStyleState(domKey, styleId, initial = null) {
     if (typeof initial === 'string') {
       try { initial = JSON.parse(initial); } catch { initial = null; }
     }
-    titleStyles.set(domKey, Object.assign(base, recallStyle() || {},
-      initial && typeof initial === 'object' ? initial : {}));
+    const own = initial && typeof initial === 'object' ? { ...initial } : {};
+    // Клип уже прожгли без заголовка — сервер вернул режим off. В общее
+    // оформление он не попадает (иначе разошёлся бы по всем карточкам),
+    // а становится пометкой этого клипа.
+    if (own.mode === 'off') {
+      titleOff.add(domKey);
+      delete own.mode;
+    }
+    titleStyles.set(domKey, Object.assign(base, recallStyle() || {}, own));
   }
   return titleStyles.get(domKey);
 }
@@ -5088,13 +6572,25 @@ function knobBounds(name, fallbackMin, fallbackMax) {
   };
 }
 
-function titleStyleControls(domKey, styleId, tr, initial = null) {
+/* Потолок «Держится в кадре» — длина самого клипа: заголовок может провисеть
+   весь ролик. Длина неизвестна — прежние 8 с. Шаг ползунка 0.5, поэтому
+   длина округляется вверх; лишнюю долю секунды сервер срежет по концу клипа. */
+function titleDurationBounds(clipSeconds) {
+  const bounds = knobBounds('duration', 0.5, 8);
+  const length = Number(clipSeconds);
+  const max = Number.isFinite(length) && length > bounds.min
+    ? Math.min(bounds.max, Math.ceil(length * 2) / 2)
+    : Math.min(bounds.max, 8);
+  return { min: bounds.min, max };
+}
+
+function titleStyleControls(domKey, styleId, tr, initial = null, clipSeconds = null) {
   const values = titleStyleState(domKey, styleId, initial);
   if (!values) return '';   // сервер не ответил — карточка просто без ручек
   const size = knobBounds('size', 0.6, 1.8);
   const outline = knobBounds('outline', 0, 16);
   const shadow = knobBounds('shadow', 0, 16);
-  const duration = knobBounds('duration', 0.5, 8);
+  const duration = titleDurationBounds(clipSeconds);
   const radius = knobBounds('plate_radius', 0, 48);
   const positions = [
     ['top', t(tr, 'js_title_pos_top', 'Сверху')],
@@ -5108,6 +6604,10 @@ function titleStyleControls(domKey, styleId, tr, initial = null) {
   // перескакивала с двух колонок на четыре по ширине окна.
   const sec = t(tr, 'js_sec', 'с');
   return `<div class="clip__style" data-clip-id="${esc(domKey)}">
+      <div class="clip__title-offnote" role="status" ${titleOff.has(domKey) ? '' : 'hidden'}>
+        <span>${t(tr, 'js_title_off_note', 'Заголовок убран: в видео его не будет. Название клипа останется.')}</span>
+        <button type="button" class="clip__ghost" data-title-off>${t(tr, 'js_title_return', 'Вернуть')}</button>
+      </div>
       <div class="clip__panel-head">
         <p class="clip__panel-hint">${t(tr, 'js_title_shared',
           'Одно оформление на все клипы прогона.')}</p>
@@ -5193,7 +6693,7 @@ function titleStyleControls(domKey, styleId, tr, initial = null) {
           </div>
           <label class="clip__knob clip__knob--wide">
             <span>${t(tr, 'js_title_duration', 'Держится в кадре')}
-                  <b data-out="duration">${values.duration.toFixed(1)} ${sec}</b></span>
+                  <b data-out="duration">${Math.min(values.duration, duration.max).toFixed(1)} ${sec}</b></span>
             <input type="range" data-knob="duration" min="${duration.min}" max="${duration.max}" step="0.5"
                    value="${values.duration}" ${values.mode === 'static' ? 'disabled' : ''}>
           </label>
@@ -5349,7 +6849,6 @@ function framingControls(domKey, c, tr) {
 
   const isManual = currentMode === 'manual';
   const crop = fState.manual_crop || { x: 0.3418, y: 0.0, width: 0.3164, height: 1.0 };
-  const versions = fState.versions || [];
   const locked = fState.aspect_locked !== false;
 
   // Режимы названы словами. Коды (smart, asd…) и эмодзи-значки на кнопках
@@ -5418,17 +6917,7 @@ function framingControls(domKey, c, tr) {
           <div class="clip__framing-status" aria-live="polite"></div>
         </div>
 
-        <div class="clip__versions-container${versions.length > 1 ? '' : ' hidden'}" data-clip-id="${esc(domKey)}">
-          <span class="clip__versions-label">${t(tr, 'js_framing_versions', 'Версии:')}</span>
-          <div class="clip__versions-pills">
-            ${versions.map(v => `
-              <button type="button" class="clip__version-pill${v.version_id === (fState.active_version || 'v1') ? ' is-active' : ''}"
-                      data-version-id="${esc(v.version_id)}" data-clip-id="${esc(domKey)}">
-                ${esc(v.version_id)} (${esc(v.mode || 'auto')})
-              </button>
-            `).join('')}
-          </div>
-        </div>
+
       </div>
     </div>
   `;
@@ -5634,12 +7123,6 @@ function handleFramingClick(e) {
     return;
   }
 
-  const verPill = target.closest && target.closest('.clip__version-pill');
-  if (verPill) {
-    const card = verPill.closest('.clip');
-    if (card) switchCardVersion(card, verPill.dataset.versionId, currentTr());
-    return;
-  }
 }
 
 async function rerenderSingleFraming(card, tr) {
@@ -5724,10 +7207,145 @@ async function rerenderSingleFraming(card, tr) {
   }
 }
 
+/* Что применено в версии — подписи с цветной меткой под номером: музыка,
+   вставка, кадр, заголовок (цвета вкладок внизу окна). Сервер помнит, что
+   сделал каждый шаг (jobs/clip_versions.public): прожиг — музыку, вставку и
+   заголовок (если его не убрали крестиком), перекадрирование — кадр. */
+const VERSION_LAYERS = [
+  ['music', 'js_ver_music', 'музыка', v => Boolean(v.music)],
+  ['footage', 'js_ver_footage', 'вставка', v => Boolean(v.footage)],
+  ['frame', 'js_ver_frame', 'кадр', v => v.kind === 'framing'],
+  ['title', 'js_ver_title', 'заголовок', v => v.kind === 'burn' && !v.title_off],
+];
+
+/* Значки слоёв — те же рисунки, что на вкладках внизу окна: столбики
+   музыки, кадр с роликом под ним, пунктирная рамка кадрирования, «Aa». */
+const VERSION_ICONS = {
+  music: `<svg viewBox="0 0 10 10"><path d="M1 9V6" stroke-width="1.6"
+    style="stroke:var(--azure)"/><path d="M3.7 9V3" stroke-width="1.6" style="stroke:var(--acid)"/>
+    <path d="M6.3 9V1" stroke-width="1.6" style="stroke:var(--flare)"/><path d="M9 9V5" stroke-width="1.6"
+    style="stroke:var(--punch)"/></svg>`,
+  footage: `<svg viewBox="0 0 10 11"><rect x="1.5" y="1" width="7" height="4" fill="none"
+    stroke-width="1.2" style="stroke:var(--paper-500, #c9c6bf)"/><rect x="1.5" y="6.5" width="7"
+    height="3.5" style="fill:var(--acid)"/></svg>`,
+  frame: `<svg viewBox="0 0 9 12"><rect x="1" y="1" width="7" height="10" fill="none" stroke-width="1.2"
+    stroke-dasharray="2 1.4" style="stroke:var(--punch)"/></svg>`,
+  title: '<b>Aa</b>',
+  off: '<b class="is-struck">Aa</b>',
+};
+
+/* Что в версии словами — для подсказки и экранного диктора. */
+function versionDetails(v, tr) {
+  if (v.kind === 'original') return t(tr, 'js_ver_none', 'без правок');
+  const parts = [];
+  if (v.music) parts.push(t(tr, 'js_ver_music', 'музыка'));
+  if (v.footage) parts.push(t(tr, 'js_ver_footage', 'вставка'));
+  if (v.kind === 'framing') {
+    const labels = framingModeLabels(tr);
+    parts.push(`${t(tr, 'js_ver_frame', 'кадр')}: ${labels[v.mode] || v.mode || labels.auto}`);
+  }
+  if (v.kind === 'burn') {
+    parts.push(v.title_off ? t(tr, 'js_ver_title_off', 'без заголовка')
+                           : t(tr, 'js_ver_title', 'заголовок'));
+  }
+  return parts.join(', ');
+}
+
+/* Время версии: сегодняшняя — часы и минуты, давняя — число и месяц. */
+function versionTime(v) {
+  const when = v.created_at ? new Date(v.created_at) : null;
+  if (!when || isNaN(when)) return { short: '', full: '' };
+  const today = new Date().toDateString() === when.toDateString();
+  const pad = n => String(n).padStart(2, '0');
+  return {
+    short: today ? `${pad(when.getHours())}:${pad(when.getMinutes())}`
+                 : `${pad(when.getDate())}.${pad(when.getMonth() + 1)}`,
+    full: when.toLocaleString(undefined, { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }),
+  };
+}
+
+/* Версия — номер и время: по ним человек и ориентируется, состав — значки
+   под ними и подсказка. Служебное «v2» наружу не выходит: исходник подписан
+   словом, а правки считаются от него с единицы — v2 на сервере это «01». */
+function versionPills(domKey, tr) {
+  const state = clipVersions.get(domKey);
+  const list = (state && state.versions) || [];
+  return list.map(v => {
+    const id = v.version_id || v.id;
+    const active = id === state.active;
+    const original = v.kind === 'original';
+    const n = Math.max(1, (Number(v.n) || Number(String(id || '').replace(/^v/, '')) || 2) - 1);
+    const number = original ? t(tr, 'js_ver_original', 'Исходник') : String(n).padStart(2, '0');
+    const name = original ? t(tr, 'js_ver_original', 'Исходник')
+                          : `${t(tr, 'js_ver_n', 'Версия')} ${n}`;
+    const time = versionTime(v);
+    const hint = [name, time.full].filter(Boolean).join(' · ') + ' — ' + versionDetails(v, tr);
+    const applied = VERSION_LAYERS.filter(([, , , on]) => on(v))
+      .map(([key, labelKey, label]) =>
+        `<span class="clip__ver-tag is-${key}"><i>${VERSION_ICONS[key]}</i>${esc(t(tr, labelKey, label))}</span>`);
+    if (v.kind === 'burn' && v.title_off) {
+      applied.push(`<span class="clip__ver-tag is-off"><i>${VERSION_ICONS.off}</i>${esc(t(tr, 'js_ver_title_off', 'без заголовка'))}</span>`);
+    }
+    const what = applied.length ? applied.join('')
+      : `<span class="clip__ver-tag is-none">${esc(original ? t(tr, 'js_ver_none', 'без правок')
+                                                            : t(tr, 'js_ver_burn', 'прожиг'))}</span>`;
+    return `<button type="button" class="clip__ver${active ? ' is-active' : ''}${original ? ' is-original' : ''}"
+        data-version-id="${esc(id)}" aria-pressed="${active}" title="${esc(hint)}" aria-label="${esc(hint)}">
+        <span class="clip__ver-top" aria-hidden="true">
+          <span class="clip__ver-n">${esc(number)}</span>
+          <span class="clip__ver-t">${esc(time.short)}</span>
+        </span>
+        <span class="clip__ver-what" aria-hidden="true">${what}</span>
+      </button>`;
+  }).join('');
+}
+
+/* Полоса «Версии» под плеером. Видна, когда есть из чего выбирать: исходник
+   и хотя бы одна правка. Исходник первый — вернуться к нему можно всегда. */
+function versionStrip(domKey, c, tr) {
+  if (c && Array.isArray(c.versions) && !clipVersions.has(domKey)) {
+    clipVersions.set(domKey, { versions: c.versions, active: c.active_version || null });
+  }
+  const state = clipVersions.get(domKey);
+  const many = state && state.versions && state.versions.length > 1;
+  return `<div class="clip__vers"${many ? '' : ' hidden'}>
+      <span class="clip__vers-label" id="clipvers-${esc(domKey)}">${t(tr, 'js_versions', 'Версии')}</span>
+      <div class="clip__vers-list" role="group" aria-labelledby="clipvers-${esc(domKey)}">${many ? versionPills(domKey, tr) : ''}</div>
+      <span class="clip__vers-status" aria-live="polite"></span>
+    </div>`;
+}
+
+function syncVersionStrip(card, tr = currentTr()) {
+  const input = card && card.querySelector('.clip__title-input');
+  const strip = card && card.querySelector('.clip__vers');
+  if (!input || !strip) return;
+  const state = clipVersions.get(input.dataset.clipId);
+  const many = Boolean(state && state.versions && state.versions.length > 1);
+  strip.hidden = !many;
+  const list = strip.querySelector('.clip__vers-list');
+  if (list) list.innerHTML = many ? versionPills(input.dataset.clipId, tr) : '';
+}
+
+function setClipVersions(card, versions, active) {
+  if (!Array.isArray(versions)) return;
+  const input = card && card.querySelector('.clip__title-input');
+  if (!input) return;
+  const current = active || (versions.find(v => v.active) || {}).version_id || null;
+  clipVersions.set(input.dataset.clipId, { versions, active: current });
+  syncVersionStrip(card);
+}
+
+function handleVersionClick(e) {
+  const pill = e.target.closest('.clip__ver');
+  if (!pill || pill.disabled || pill.classList.contains('is-active')) return;
+  const card = pill.closest('.clip');
+  if (card) switchCardVersion(card, pill.dataset.versionId, currentTr());
+}
+
 async function switchCardVersion(card, verId, tr) {
   const input = card.querySelector('.clip__title-input');
   if (!input) return;
-  const statusEl = card.querySelector('.clip__framing-status');
+  const statusEl = card.querySelector('.clip__vers-status');
 
   let clipUrl = input.dataset.url;
   if (!isValidClipUrl(clipUrl)) {
@@ -5736,11 +7354,19 @@ async function switchCardVersion(card, verId, tr) {
   if (!isValidClipUrl(clipUrl)) {
     if (statusEl) {
       statusEl.textContent = t(tr, 'js_clip_url_damaged', 'Ссылка на исходный клип утеряна. Пожалуйста, обновите список клипов (перезагрузите страницу).');
-      statusEl.className = 'clip__framing-status is-error';
+      statusEl.className = 'clip__vers-status is-error';
     }
     return;
   }
 
+  const pills = [...card.querySelectorAll('.clip__ver')];
+  pills.forEach(pill => { pill.disabled = true; });
+  if (statusEl) {
+    // Ожидание — кольцом, как у плиток в нарезке. Слова остаются только для
+    // экранного диктора: на экране они лишь дёргали строку.
+    statusEl.innerHTML = `<span class="vh">${esc(t(tr, 'js_ver_switching', 'Переключаю…'))}</span>`;
+    statusEl.className = 'clip__vers-status is-busy';
+  }
   try {
     const res = await fetch('/api/clips/switch-version', {
       method: 'POST',
@@ -5758,14 +7384,16 @@ async function switchCardVersion(card, verId, tr) {
     });
 
     if (statusEl) {
-      statusEl.textContent = `✓ Активна версия ${verId}`;
-      statusEl.className = 'clip__framing-status is-success';
+      statusEl.textContent = '';
+      statusEl.className = 'clip__vers-status';
     }
   } catch (err) {
     if (statusEl) {
-      statusEl.textContent = `Ошибка переключения: ${err.message || String(err)}`;
-      statusEl.className = 'clip__framing-status is-error';
+      statusEl.textContent = `${t(tr, 'js_ver_switch_err', 'Не удалось переключить')}: ${err.message || String(err)}`;
+      statusEl.className = 'clip__vers-status is-error';
     }
+  } finally {
+    card.querySelectorAll('.clip__ver').forEach(pill => { pill.disabled = false; });
   }
 }
 
@@ -5785,18 +7413,7 @@ function applyFramingResult(card, data, title, tr) {
 
   applyBurnResult(card, data, title, tr);
 
-  const container = card.querySelector('.clip__versions-container');
-  const pillsEl = card.querySelector('.clip__versions-pills');
   const activeVer = fState.active_version;
-  if (container && pillsEl && data.versions && data.versions.length > 1) {
-    container.classList.remove('hidden');
-    pillsEl.innerHTML = data.versions.map(v => `
-      <button type="button" class="clip__version-pill${v.version_id === activeVer ? ' is-active' : ''}"
-              data-version-id="${esc(v.version_id)}" data-clip-id="${esc(domKey)}">
-        ${esc(v.version_id)} (${esc(v.mode || 'auto')})
-      </button>
-    `).join('');
-  }
 
   const badge = card.querySelector('[data-framing-badge]');
   if (badge) {
@@ -5850,6 +7467,9 @@ function applyTitlePreview(card, reveal = false) {
   // Открывать заголовок имеет смысл только когда его правят: наблюдатель за
   // размером не должен возвращать его на экран посреди воспроизведения.
   if (reveal) overlay.classList.remove('is-hidden');
+  // Убранный заголовок — отдельный класс: таймер воспроизведения снимает и
+  // ставит is-hidden и вернул бы надпись на экран.
+  overlay.classList.toggle('is-off', titleOff.has(key));
 }
 
 function syncKnobLabels(card, values, tr) {
@@ -5860,7 +7480,13 @@ function syncKnobLabels(card, values, tr) {
   out('size', `×${Number(values.size).toFixed(2)}`);
   out('outline', String(values.outline));
   out('shadow', String(values.shadow));
-  out('duration', `${Number(values.duration).toFixed(1)} ${t(tr, 'js_sec', 'с')}`);
+  // Оформление общее на прогон, а клипы разной длины: на коротком клипе
+  // показываем, сколько заголовок провисит именно здесь.
+  const durationKnob = card.querySelector('[data-knob="duration"]');
+  const shown = durationKnob
+    ? Math.min(Number(values.duration), Number(durationKnob.max))
+    : Number(values.duration);
+  out('duration', `${shown.toFixed(1)} ${t(tr, 'js_sec', 'с')}`);
   out('plate_alpha', `${Math.round(values.plate_alpha * 100)}%`);
   out('plate_radius', String(values.plate_radius));
   const swatch = card.querySelector('[data-sum="colour"]');
@@ -6350,12 +7976,8 @@ function applyBurnResult(card, data, newTitle, tr) {
   if (data.restored) unmarkTileBurned(card);
   else markTileBurned(card, tr);
 
-  // Кнопка возврата живёт ровно пока у сервера есть точка возврата.
-  const restoreBtn = card.querySelector('.clip__restore');
-  if (restoreBtn) {
-    restoreBtn.classList.toggle('hidden', !data.restorable);
-    disarmRestore(card);
-  }
+  // Прожиг, перекадрирование и переключение отвечают свежей историей версий.
+  if (data.versions) setClipVersions(card, data.versions, data.active_version || data.version_id);
 
   const player = card.querySelector('.clip__player');
   if (player) {
@@ -6380,6 +8002,7 @@ function applyBurnResult(card, data, newTitle, tr) {
     }
   }
   settleFootage(card, data);
+  if (data.restored) clearClipPicks(card);
 
   const ctaBtn = card.querySelector('.clip__cta a');
   if (ctaBtn) {
@@ -6400,7 +8023,7 @@ function applyBurnResult(card, data, newTitle, tr) {
   // почему её файл вдруг изменился.
   const status = card.querySelector('.clip__title-status');
   if (status && !card.querySelector('.btn--rerender:disabled')
-      && !card.querySelector('.clip__restore:disabled')) {
+      && !card.querySelector('.clip__ver:disabled')) {
     status.textContent = data.restored
       ? t(tr, 'js_restored_twin', '✓ Обновлено: во второй карточке вернули исходное видео')
       : t(tr, 'js_burned_twin', '✓ Обновлено: заголовок вшит во второй карточке');
@@ -6437,91 +8060,6 @@ async function handleCopyDescription(e) {
     : t(tr, 'js_desc_select', 'Выделено — нажмите Ctrl+C');
   clearTimeout(btn._reset);
   btn._reset = setTimeout(() => { btn.textContent = idle; }, 1800);
-}
-
-/* Возврат к виду до первого прожига.
-
-   Заменяет файл так же, как прожиг, поэтому и подтверждается так же: первый
-   клик говорит, что произойдёт, второй делает. */
-function disarmRestore(card) {
-  const btn = card.querySelector('.clip__restore');
-  if (!btn || btn.dataset.armed !== '1') return;
-  btn.dataset.armed = '';
-  btn.textContent = btn.dataset.idleText || btn.textContent;
-  btn.classList.remove('is-armed');
-}
-
-async function handleRestoreTitle(e) {
-  const btn = e.target.closest('.clip__restore');
-  if (!btn) return;
-  const card = btn.closest('.clip');
-  const input = card && card.querySelector('.clip__title-input');
-  if (!input) return;
-  const tr = currentTr();
-
-  if (btn.dataset.armed !== '1') {
-    btn.dataset.armed = '1';
-    if (!btn.dataset.idleText) btn.dataset.idleText = btn.textContent.trim();
-    btn.textContent = t(tr, 'js_restore_confirm',
-      'Вернуть? Вшитый заголовок пропадёт, название станет прежним');
-    btn.classList.add('is-armed');
-    return;
-  }
-
-  const statusEl = card.querySelector('.clip__title-status');
-
-  let clipUrl = input.dataset.url;
-  if (!isValidClipUrl(clipUrl)) {
-    clipUrl = recoverClipUrl(card);
-  }
-  if (!isValidClipUrl(clipUrl)) {
-    if (statusEl) {
-      statusEl.textContent = t(tr, 'js_clip_url_damaged', 'Ссылка на исходный клип утеряна. Пожалуйста, обновите список клипов (перезагрузите страницу).');
-      statusEl.className = 'clip__title-status is-error';
-    }
-    btn.disabled = false;
-    btn.dataset.armed = '';
-    btn.classList.remove('is-armed');
-    btn.textContent = btn.dataset.idleText || t(tr, 'js_restore_btn', 'Вернуть исходное видео');
-    return;
-  }
-
-  btn.disabled = true;
-  btn.textContent = t(tr, 'js_restoring', 'Возвращаю…');
-  try {
-    const res = await fetch('/api/clips/restore-title', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        clip_url: decodeURI(clipUrl),
-        vertical_url: isValidClipUrl(input.dataset.vurl) ? decodeURI(input.dataset.vurl) : null,
-      }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw Object.assign(new Error(data.detail ? String(data.detail) : `HTTP ${res.status}`),
-                          { status: res.status });
-    }
-    [card].concat(twinCards(card)).forEach(target => applyBurnResult(target, data, data.title || '', tr));
-    if (statusEl) {
-      statusEl.textContent = t(tr, 'js_restored_ok', '✓ Возвращено исходное видео');
-      statusEl.className = 'clip__title-status is-success';
-    }
-  } catch (err) {
-    if (statusEl) {
-      // 409 — точки возврата нет: это уже осмысленный текст сервера.
-      statusEl.textContent = `${t(tr, 'js_restore_err', 'Не удалось вернуть')}: ` +
-        (err.status === 409 ? err.message : burnErrorText(err, tr));
-      statusEl.className = 'clip__title-status is-error';
-      statusEl.title = err.message || String(err);
-    }
-    if (err.status === 409) btn.classList.add('hidden');
-  } finally {
-    btn.disabled = false;
-    btn.dataset.armed = '';
-    btn.classList.remove('is-armed');
-    btn.textContent = btn.dataset.idleText || t(tr, 'js_restore_btn', 'Вернуть исходное видео');
-  }
 }
 
 /* Дождаться перерисовки, поставленной в очередь (этап 4).
@@ -6591,7 +8129,7 @@ async function burnSingleCard(card, tr) {
     subtitle_url: isValidClipUrl(input.dataset.sub) ? decodeURI(input.dataset.sub) : null,
     new_title: newTitle,
     subtitle_style: input.dataset.style || 'tiktok_classic',
-    title_style: pickStyle(titleStyles.get(input.dataset.clipId)),
+    title_style: titleStyleForBurn(input.dataset.clipId),
     color_grade: pickColorGrade(colorGrades.get(input.dataset.clipId)),
     // Трек из вкладки «Музыка» — если выбран и сервер разрешает вшивание.
     music: await musicForBurn(card),
@@ -6816,12 +8354,13 @@ async function handleBurnAllTitles(e) {
 // дольше: без снятия старых обработчиков «детали» переключались бы дважды
 // (то есть не открывались), а оценка уходила бы на сервер повторно.
 if (clipClickHandlers) clipClickHandlers.forEach(h => document.removeEventListener('click', h));
-clipClickHandlers = [handleRerenderTitle, handleRestoreTitle, handleCopyDescription,
+clipClickHandlers = [handleRerenderTitle, handleCopyDescription,
                      handleBurnAllTitles, handleTitleStyleClick, handleTitlePresetClick,
                      handleColorGradeClick, handleMomentClick,
                      handleRevealTab, handleTileClick, handleStageClick,
                      handleFramingClick, handleClipTabClick, handleMusicClick,
-                     handleFootageClick];
+                     handleFootageClick, handleCompositeClick, handleClipManageClick,
+                     handleTitleOffClick, handleVersionClick];
 clipClickHandlers.forEach(h => document.addEventListener('click', h));
 
 // Окно результатов. Уборка после закрытия висит на самом окне, а не на
@@ -6879,7 +8418,7 @@ window.addEventListener('resize', laneResizeHandler);
 
 if (clipInputHandlers) clipInputHandlers.forEach(h => document.removeEventListener('input', h));
 clipInputHandlers = [handleTitleInput, handleTitleStyleInput, handleColorGradeInput, handleFramingInput,
-                     handleMusicInput, handleFootageInput];
+                     handleMusicInput, handleFootageInput, handleCompositeInput];
 clipInputHandlers.forEach(h => document.addEventListener('input', h));
 
 if (clipChangeHandlers) clipChangeHandlers.forEach(h => document.removeEventListener('change', h));
@@ -6900,12 +8439,19 @@ clipPauseHandler = handlePlayerPause;
 document.addEventListener('pause', clipPauseHandler, true);
 
 // События плеера не всплывают, поэтому слушаются на захвате, как и два выше.
-const FOOTAGE_MEDIA_EVENTS = ['play', 'pause', 'seeked', 'timeupdate', 'ended'];
 if (footageMediaHandler) {
   FOOTAGE_MEDIA_EVENTS.forEach(name => document.removeEventListener(name, footageMediaHandler, true));
 }
 footageMediaHandler = handleFootageMedia;
 FOOTAGE_MEDIA_EVENTS.forEach(name => document.addEventListener(name, footageMediaHandler, true));
+
+// Отрывок ролика при наведении на обложку во вкладке «Вставка».
+const FOOTAGE_HOVER_EVENTS = ['pointerover', 'pointerout', 'focusin', 'focusout'];
+if (footageHoverHandler) {
+  FOOTAGE_HOVER_EVENTS.forEach(name => document.removeEventListener(name, footageHoverHandler));
+}
+footageHoverHandler = handleFootageHover;
+FOOTAGE_HOVER_EVENTS.forEach(name => document.addEventListener(name, footageHoverHandler));
 function renderPlot(url) {
   if (!url) return;
   show('plot-section');
@@ -7042,6 +8588,8 @@ async function pollJob(jobId) {
     $('startBtn').disabled = false;
     if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
     failStatus(tk('status_cancelled', 'Отменено'), tk('msg_cancelled', 'Задача отменена'));
+    // Клипы, успевшие нарезаться до отмены, остаются — и ими можно управлять.
+    settleRun(data);
     return;
   }
 
@@ -7062,6 +8610,7 @@ async function pollJob(jobId) {
     refreshQuota();
     $('startBtn').disabled = false;
     if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
+    settleRun(data);
 
     if (data.status === 'error') {
       failStatus(tk('err_title'), tk('err_failed') + (data.error || tk('err_unknown')));
@@ -7253,9 +8802,12 @@ document.querySelectorAll('.lever__key').forEach(key => {
     await titleMetaReady;
     // Другой прогон — другие карточки: состояние ручек прошлого открытого
     // прогона держалось бы за его ключи и копилось бы от раза к разу.
-    if (CURRENT_JOB !== jobId) { titleStyles.clear(); colorGrades.clear(); }
+    if (CURRENT_JOB !== jobId) { titleStyles.clear(); titleOff.clear(); clipVersions.clear(); colorGrades.clear(); }
     CURRENT_JOB = jobId;
     CURRENT_RUN_ID = data.run_id || null;
+    // История показывает только законченные прогоны. Колоды здесь нет, и
+    // удаление в этом окне выключено (manageAllowed), но состояние — честное.
+    settleRun(data);
     // Какой формат заказывали, ответ не говорит; «9:16 не вышло» имеет смысл,
     // только если вертикаль у прогона вообще есть.
     LAST_VERTICAL = clips.some(c => c.vertical_url || isNativeVertical(c)) ? 'auto' : 'off';
@@ -7320,8 +8872,35 @@ function refreshExpiredMedia(event) {
 // Ошибки медиа не всплывают, поэтому слушаем на погружении.
 document.addEventListener('error', refreshExpiredMedia, true);
 
-// Принудительное скачивание медиафайла вместо открытия в новой вкладке
-document.addEventListener('click', (event) => {
+/* Свежая подписанная ссылка на файл, который играет плеер карточки.
+
+   Ссылка в карточке живёт 15 минут, а окно клипа держат открытым часами.
+   Плеер обновляет её сам по ошибке загрузки (refreshExpiredMedia), а
+   скачивание раньше брало то, что лежало в href: хранилище отвечало
+   «Request has expired», и человеку открывалась страница с XML. Главная
+   «Скачать» качает тот же файл, что играет плеер, — его id и спрашиваем. */
+async function freshDownloadUrl(btn) {
+  if (!btn.classList.contains('clip__download')) return null;
+  const card = btn.closest('.clip');
+  const player = card && card.querySelector('.clip__player');
+  const fileId = player && player.dataset.fileId;
+  if (!fileId) return null;   // локальный инструмент: ссылки не подписаны и не протухают
+  try {
+    const res = await fetch('/api/clips/' + encodeURIComponent(fileId) + '/url');
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data && data.url ? data.url : null;
+  } catch {
+    return null;
+  }
+}
+
+// Принудительное скачивание медиафайла вместо открытия в новой вкладке.
+// initLegacy зовут при каждом заходе на главную и в историю, а document
+// живёт дольше: без снятия прежнего обработчика один клик качал файл столько
+// раз, сколько раз открывали страницу.
+if (downloadClickHandler) document.removeEventListener('click', downloadClickHandler);
+downloadClickHandler = (event) => {
   const btn = event.target.closest('.clip__download, a[download]');
   if (!btn || !btn.href) return;
   if (btn.href.startsWith('blob:') || btn.href.startsWith('data:')) return;
@@ -7333,11 +8912,17 @@ document.addEventListener('click', (event) => {
   btn.style.pointerEvents = 'none';
   btn.style.opacity = '0.7';
 
-  forceDownload(btn.href, filename).finally(() => {
-    btn.style.pointerEvents = '';
-    btn.style.opacity = '';
-    btn.innerHTML = prevText;
-  });
-});
+  freshDownloadUrl(btn)
+    .then((fresh) => {
+      if (fresh) btn.href = fresh;
+      return forceDownload(fresh || btn.href, filename);
+    })
+    .finally(() => {
+      btn.style.pointerEvents = '';
+      btn.style.opacity = '';
+      btn.innerHTML = prevText;
+    });
+};
+document.addEventListener('click', downloadClickHandler);
 
 

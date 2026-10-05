@@ -1,0 +1,160 @@
+/* Раскладка истории: что показать, в каком порядке и что сосчитать.
+
+   Чистые функции без DOM и без React — их проверяет app/tests/test_account_ui.cjs.
+
+   Удаляемое не выбрасывается из раскладки, а помечается `gone`. Карточка
+   стоит в разметке, пока идут пять секунд «Отменить», и схлопывается по CSS:
+   если бы она исчезала из списка, соседи прыгали бы на её место скачком, а
+   «Отменить» возвращало бы её так же резко. Счётчики при этом её уже не
+   видят — для человека она удалена с момента нажатия.
+
+   Закрепление и избранное разведены по уровням (решение 2026-10-05):
+   закреплённая нарезка стоит в блоке «Закреплено» над датами, звезда —
+   отметка клипа, по ней работает фильтр «Избранное». */
+
+import { groupByDay } from './format.js';
+
+export const ALL = 'all';
+
+/* Ключ клипа на странице: ключ клипа на сервере совпадает у двух прогонов
+   одной записи (имя файла), поэтому перед ним стоит прогон. */
+export function clipRef(runId, key) {
+  return `${runId}:${key}`;
+}
+
+/* Отметки, нажатые на странице, поверх ответа сервера. Нажатие видно сразу, а
+   не через круг до сервера; если сервер откажет, отметка просто снимается из
+   `pins` / `favs`, и карточка возвращается к тому, что сказал сервер. */
+export function applyMarks(runs, pins = new Map(), favs = new Map()) {
+  if (!pins.size && !favs.size) return runs;
+  return runs.map((run) => {
+    const pin = pins.get(run.runId);
+    const clips = (run.clips || []).map((clip) => {
+      const fav = favs.get(clipRef(run.runId, clip.key));
+      return fav === undefined || fav === clip.favorite ? clip : { ...clip, favorite: fav };
+    });
+    return { ...run, ...(pin || {}), clips };
+  });
+}
+
+/* Отметки, которые сервер уже подтвердил новым ответом, — больше не нужны. */
+export function settledMarks(runs, pins, favs) {
+  const byId = new Map(runs.map((run) => [run.runId, run]));
+  const nextPins = new Map([...pins].filter(([runId, pin]) => {
+    const run = byId.get(runId);
+    return run && !!run.pinned !== pin.pinned;
+  }));
+  const nextFavs = new Map([...favs].filter(([ref, favorite]) => {
+    const sep = ref.indexOf(':');
+    const run = byId.get(ref.slice(0, sep));
+    const clip = run && (run.clips || []).find((c) => c.key === ref.slice(sep + 1));
+    return clip && !!clip.favorite !== favorite;
+  }));
+  return { pins: nextPins, favs: nextFavs };
+}
+
+/* Звёзды во всей истории — число на фильтре «Избранное». Фильтры площадки и
+   метода его не трогают: звезда — отметка клипа, а не результат поиска. */
+export function countFavorites(runs, goneRuns = new Set(), goneClips = new Set()) {
+  let total = 0;
+  for (const run of runs) {
+    if (goneRuns.has(run.runId)) continue;
+    for (const clip of run.clips || []) {
+      if (clip.favorite && !goneClips.has(clipRef(run.runId, clip.key))) total += 1;
+    }
+  }
+  return total;
+}
+
+/* Сама раскладка.
+
+   favoritesOnly — только клипы со звездой и нарезки, где они есть. Снятая в
+   этом режиме звезда не уносит клип из списка сразу (`keepClips`): иначе
+   промах мимо звезды стоил бы клипа, которого больше не видно и не вернуть.
+   Он уходит, когда фильтр переключат.
+
+   Возвращает { pinned, days, runs, clips, pinnedGone }: `runs` и `clips` —
+   сколько видно человеку (без удаляемых), `pinnedGone` — весь блок
+   закреплённых удаляется, и его заголовок схлопывается вместе с ним. */
+export function arrangeHistory(runs, {
+  platform = ALL, method = ALL, favoritesOnly = false,
+  goneRuns = new Set(), goneClips = new Set(), keepClips = new Set(),
+} = {}) {
+  const shown = [];
+  for (const run of runs) {
+    if (platform !== ALL && run.platform !== platform) continue;
+    if (method !== ALL && run.reranker !== method) continue;
+    let clips = run.clips || [];
+    if (favoritesOnly) {
+      clips = clips.filter((clip) => clip.favorite || keepClips.has(clipRef(run.runId, clip.key)));
+      if (!clips.length) continue;
+    }
+    const live = clips.filter((clip) => !goneClips.has(clipRef(run.runId, clip.key)));
+    // В «Избранном» нарезка без оставшихся клипов схлопывается целиком: пустая
+    // карточка там ничего не значит.
+    const gone = goneRuns.has(run.runId) || (favoritesOnly && !live.length);
+    shown.push({ ...run, clips, gone, liveClips: gone ? 0 : live.length });
+  }
+
+  const pinned = shown.filter((run) => run.pinned)
+    .sort((a, b) => String(b.pinnedAt || '').localeCompare(String(a.pinnedAt || '')));
+  const days = groupByDay(shown.filter((run) => !run.pinned))
+    .map((day) => ({ ...day, gone: day.runs.every((run) => run.gone) }));
+  const live = shown.filter((run) => !run.gone);
+  return {
+    pinned,
+    pinnedGone: pinned.every((run) => run.gone),
+    days,
+    runs: live.length,
+    clips: live.reduce((sum, run) => sum + run.liveClips, 0),
+  };
+}
+
+/* Что сказать на пустом месте. Пустота бывает трёх видов, и у каждого свой
+   ответ: «ещё ничего нет» зовёт нарезать первую запись, «история пуста» —
+   подтверждает, что удалённое удалено, «в избранном пусто» — объясняет звезду.
+
+   `runs` — нарезок в ответе сервера, `live` — из них не удаляемых сейчас (по
+   всей истории, без фильтров площадки и метода: те дают «ничего не подошло»,
+   а не пустоту), `shown` — нарезок на экране после всех фильтров, `emptied` —
+   историю опустошили в этом заходе. В «Избранном» пусто, только если нет ни
+   звёзд, ни клипов на экране: клип, у которого звезду сняли прямо здесь, ещё
+   стоит, и надпись «пусто» рядом с ним была бы неправдой. */
+export function emptyKind({ runs, live, shown = 0, favoritesOnly, favorites, emptied }) {
+  if (favoritesOnly) return favorites || shown ? null : 'favorites';
+  if (live > 0) return null;
+  return emptied || runs > 0 ? 'emptied' : 'fresh';
+}
+
+/* Форма слова при числе: 1 нарезка, 2 нарезки, 5 нарезок. Формы — по
+   правилам языка (Intl.PluralRules), сами слова — из словаря. */
+export function pluralForm(count, lang = 'ru') {
+  try {
+    return new Intl.PluralRules(lang).select(count);
+  } catch {
+    return count === 1 ? 'one' : 'other';
+  }
+}
+
+/* «12 нарезок», «1 клип» — число со словом в нужной форме.
+
+   Словарь держит формы ключами `<base>_one|few|many|other`. По-русски форма —
+   по русским правилам; на остальных языках экраны аккаунта отвечают
+   английским (useI18n), и форма — английская: польские правила выбрали бы
+   few, которого в английском словаре нет, и подпись съехала бы на русскую. */
+export function countText(t, lang, count, base, forms) {
+  const form = lang === 'ru' ? pluralForm(count, 'ru') : (count === 1 ? 'one' : 'other');
+  const fallback = forms[form] || forms.other || '';
+  return t(`${base}_${form}`, fallback)
+    .replace('{n}', Number(count).toLocaleString(lang === 'ru' ? 'ru-RU' : 'en-US'));
+}
+
+/* Ключи localStorage, которые legacy.js заводит на клип прогона: выбранная
+   музыка и вставка (peakclip:music|footage:<прогон>:<кандидат>). Удалённой
+   нарезке они не нужны, а копились бы в браузере навсегда. */
+export function storedKeysFor(keys, runId, candidateId = '') {
+  const prefixes = ['music', 'footage'].map((kind) =>
+    `peakclip:${kind}:${runId}:` + candidateId);
+  return keys.filter((key) => prefixes.some((prefix) =>
+    candidateId ? key === prefix : key.startsWith(prefix)));
+}

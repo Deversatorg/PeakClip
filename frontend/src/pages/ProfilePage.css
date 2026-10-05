@@ -173,7 +173,10 @@
 
 /* --- история --- */
 
-.prof__day { display: grid; gap: var(--s4) }
+/* Колонки истории — flex, а не grid: схлопнутая карточка гасит зазор до
+   соседа отрицательным отступом (--fold-gap, см. .prof__fold), а в сетке
+   трек не бывает отрицательным, и зазор оставался бы дырой. */
+.prof__day { display: flex; flex-direction: column; gap: var(--s4); --fold-gap: var(--s4) }
 
 .prof__dayhead {
   margin: 0;
@@ -195,47 +198,147 @@
 }
 
 .prof__run {
-  padding: var(--s4);
   background: var(--surface);
   border-left: 3px solid var(--border);
   display: grid;
-  gap: var(--s3);
+  transition: border-color var(--dur) var(--ease);
 }
 
 .prof__runhead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3) }
 
-/* Источник отмечен цветом сигнала, а не логотипом платформы: всплеск чата и
-   пик перемоток — это два разных сигнала, и на графике они уже так окрашены. */
+/* Источник — фирменным значком и цветом площадки, чтобы запись узнавалась с
+   одного взгляда. Но спокойно: тонированный фон и тонкая рамка в цвет
+   площадки, а не сплошная заливка — в длинной истории десятки ярких плашек
+   перетянули бы внимание с названий. Цвета — фирменные Twitch (#9146FF) и
+   YouTube (#FF0000). */
 .prof__src {
-  padding: 3px 8px;
-  font-family: var(--font-mono);
-  font-size: .68rem;
-  letter-spacing: .1em;
-  text-transform: uppercase;
-  color: var(--on-accent);
-  background: var(--sig-chat);
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 9px 4px 7px;
+  border-radius: 4px;
+  font-family: var(--font-ui);
+  font-size: .76rem;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: .01em;
+  white-space: nowrap;
+}
+.prof__srcmark { flex: none; display: block }
+/* Свечение под плашкой — мягкий ореол в цвет площадки, смещённый вниз, будто
+   плашка подсвечивает строку под собой. Медленно «дышит» (5 с), при наведении
+   на запись становится чуть ярче. Тихое: заметно, только если смотреть.
+
+   Ореол — тень отдельного слоя (::after), и «дышит» он прозрачностью, а не
+   цветом тени. Раньше анимировалась прозрачность самого цвета в box-shadow
+   (через @property): такое видеокарта не берёт, и браузер каждый кадр
+   пересчитывал стили и перерисовывал тени всех плашек на странице — даже в
+   покое. На длинной истории это съедало кадры у любой другой анимации.
+   Прозрачность слоя считает видеокарта; вид тот же: .44 → 1 от тени с
+   альфой .5 — это прежние .22 → .5. */
+.prof__src {
+  --src-rgb: 145, 70, 255;
+  position: relative;
+  box-shadow: inset 0 0 0 1px rgba(var(--src-rgb), .45);
+  transition: box-shadow .3s ease;
+}
+.prof__src::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: 0 6px 14px -6px rgba(var(--src-rgb), .5);
+  opacity: .7;
+  animation: prof-src-glow 5s ease-in-out infinite alternate;
+  transition: box-shadow .3s ease, opacity .3s ease;
+}
+.prof__src--twitch {
+  --src-hole: #16101f;   /* «экран» в значке Twitch — в цвет фона плашки */
+  color: #e6dcff;
+  background: #16101f;
+}
+.prof__src--youtube {
+  --src-rgb: 255, 0, 0;
+  color: #ffe1e1;
+  background: #1c0d0e;
+}
+.prof__run:hover .prof__src { box-shadow: inset 0 0 0 1px rgba(var(--src-rgb), .6) }
+.prof__run:hover .prof__src::after {
+  box-shadow: 0 7px 18px -6px rgba(var(--src-rgb), .6);
+  animation: none;
+  opacity: 1;
+}
+@keyframes prof-src-glow {
+  from { opacity: .44 }
+  to   { opacity: 1 }
+}
+@media (prefers-reduced-motion: reduce) {
+  .prof__src::after { animation: none }
 }
 
-.prof__src--youtube { background: var(--sig-replay); color: var(--paper-100) }
-
 .prof__runtitle {
+  /* Длинное название переносится внутри своей колонки, а не выталкивает
+     плитку итога на отдельную строку: она всегда справа от названия. */
+  flex: 1 1 220px;
   margin: 0;
   font-family: var(--font-ui);
   font-size: 1rem;
   font-weight: 700;
+  min-width: 0;
 }
 
+.prof__runlink {
+  color: inherit;
+  text-decoration: none;
+  transition: color .15s ease;
+}
+
+.prof__runlink:hover {
+  color: var(--acid);
+  text-decoration: underline;
+}
+
+/* Итог прогона — кольцо завершения (см. StatusMark). Цвет — смысл:
+   салатовый — готово, жёлтый — готово с оговоркой, сигнальный — ничего не
+   вышло, серый — отменён человеком. Удачное кольцо чуть светится: глаз
+   находит его в длинной истории без чтения. При появлении полное кольцо
+   один раз дорисовывается по кругу, затем вычерчивается галочка. */
 .prof__status {
-  margin-left: auto;
-  font-family: var(--font-mono);
-  font-size: .7rem;
-  letter-spacing: .08em;
-  text-transform: uppercase;
-  color: var(--ok);
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  color: var(--acid);
+  cursor: help;
 }
-
+.prof__ring { display: block; overflow: visible }
+.prof__status--ok .prof__ring { filter: drop-shadow(0 0 5px rgba(216, 255, 62, .45)) }
+.prof__ring-track { stroke: currentColor; opacity: .22 }   /* целое, от которого дуга — часть */
+.prof__ring-num {
+  fill: currentColor;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+}
+.prof__ring-full {
+  stroke-dasharray: 69.2;
+  animation: prof-ring-fill .7s cubic-bezier(.6, 0, .2, 1) both;
+}
+.prof__ring-check {
+  stroke-dasharray: 16;
+  animation: prof-ring-check .35s .6s ease-out both;
+}
 .prof__status--degraded, .prof__status--partial { color: var(--res-fast) }
 .prof__status--error, .prof__status--empty { color: var(--signal) }
+.prof__status--cancelled { color: var(--paper-700) }
+@keyframes prof-ring-fill { from { stroke-dashoffset: 69.2 } to { stroke-dashoffset: 0 } }
+@keyframes prof-ring-check { from { stroke-dashoffset: 16 } to { stroke-dashoffset: 0 } }
+@media (prefers-reduced-motion: reduce) {
+  .prof__ring-full, .prof__ring-check { animation: none }
+}
 
 .prof__runmeta {
   margin: 0;
@@ -245,7 +348,10 @@
   color: var(--text-muted);
 }
 
-.cliplist { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s2) }
+.cliplist {
+  list-style: none; margin: 0; padding: 0;
+  display: flex; flex-direction: column; gap: var(--s2); --fold-gap: var(--s2);
+}
 
 .clipline {
   display: grid;
@@ -575,3 +681,559 @@
    превью, которого нет: сломанная картинка выглядела бы как ошибка. */
 .clipline__thumblink { display: block; flex: none; line-height: 0 }
 span.clipline__thumb { display: block; width: 112px; height: 63px; background: var(--line) }
+
+/* --- сводка нарезки: раскрывается вся карточка ---
+   Раньше клипы прятались за маленькой кнопкой «Показать клипы» в углу, и
+   было непонятно, что карточка вообще раскрывается. Теперь вся её верхняя
+   часть (.prof__runsum) — одна большая цель: наведение подсвечивает её
+   целиком, шеврон наливается кислотным, кадры на плёнке приподнимаются
+   волной. Клавиатуре — настоящая кнопка внизу (.prof__cliptoggle), и её
+   фокус рисуется рамкой всей сводки: раскрывается карточка, а не кнопка. */
+.prof__runsum {
+  display: grid;
+  gap: var(--s3);
+  padding: var(--s4);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color var(--dur) var(--ease);
+}
+.prof__runsum.is-static { cursor: default }
+.prof__runsum:not(.is-static):hover { background: rgba(244, 241, 234, .025) }
+.prof__runsum:not(.is-static):active { background: rgba(244, 241, 234, .045) }
+.prof__runsum:has(.prof__cliptoggle:focus-visible) { outline: 2px solid var(--focus); outline-offset: -2px }
+.prof__run.is-open:not(.is-pinned) { border-left-color: var(--border-strong) }
+
+/* --- плёнка: кадры клипов на тёмной ленте с перфорацией сверху и снизу ---
+   Клипы здесь буквально нарезка, и лента говорит это без слов. */
+.prof__strip {
+  justify-self: start;   /* сводка — сетка: без этого лента тянется на всю ширину */
+  display: flex;
+  gap: 4px;
+  padding: 9px 6px;
+  background-color: #0a0a0d;
+  background-image:
+    radial-gradient(circle, rgba(244, 241, 234, .17) 1.3px, transparent 1.9px),
+    radial-gradient(circle, rgba(244, 241, 234, .17) 1.3px, transparent 1.9px);
+  background-size: 9px 9px, 9px 9px;
+  background-position: 2px 0, 2px 100%;
+  background-repeat: repeat-x;
+  border-radius: 2px;
+}
+.prof__frame {
+  width: 64px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  object-fit: cover;
+  background: var(--ink-600);
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-size: .72rem;
+  font-weight: 600;
+  border-radius: 1px;
+  transition: transform .32s cubic-bezier(.34, 1.56, .64, 1);
+}
+.prof__frame--more { width: 40px; background: var(--ink-700); color: var(--text-muted) }
+/* Наведение — кадры приподнимаются волной, слева направо. */
+.prof__runsum:not(.is-static):hover .prof__frame { transform: translateY(-2px) }
+.prof__frame:nth-child(2) { transition-delay: 35ms }
+.prof__frame:nth-child(3) { transition-delay: 70ms }
+.prof__frame:nth-child(4) { transition-delay: 105ms }
+.prof__frame:nth-child(5) { transition-delay: 140ms }
+
+/* --- кнопка раскрытия: шеврон в круге и «Показать 3 клипа» --- */
+.prof__cliptoggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 0 12px 0 0;
+  background: none;
+  border: 0;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: .95rem;
+  font-weight: 700;
+  letter-spacing: -.01em;
+  cursor: pointer;
+}
+.prof__cliptoggle:focus-visible { outline: none }   /* рамка — у всей сводки */
+.prof__cliptoggle-text { transition: color var(--dur) var(--ease) }
+.prof__cliptoggle-chev {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  transition: transform .35s cubic-bezier(.34, 1.56, .64, 1), background-color var(--dur) var(--ease),
+              color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+.prof__cliptoggle-chev svg { display: block }
+.prof__runsum:not(.is-static):hover .prof__cliptoggle-chev {
+  color: var(--on-accent);
+  background: var(--acid);
+  border-color: var(--acid);
+  transform: translateY(2px);
+}
+.prof__runsum:not(.is-static):hover .prof__cliptoggle-text { color: var(--acid) }
+.prof__cliptoggle[aria-expanded="true"] .prof__cliptoggle-chev {
+  color: var(--acid);
+  border-color: rgba(216, 255, 62, .5);
+  transform: rotate(180deg);
+}
+.prof__runsum:not(.is-static):hover .prof__cliptoggle[aria-expanded="true"] .prof__cliptoggle-chev {
+  color: var(--on-accent);
+  transform: rotate(180deg) translateY(2px);
+}
+
+/* --- список клипов: выезжает под сводкой, строки — лесенкой --- */
+.prof__clipwrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows .35s cubic-bezier(.2, .8, .2, 1);
+}
+.prof__clipwrap[data-open="true"] { grid-template-rows: 1fr }
+.prof__clipinner { min-height: 0; overflow: hidden }
+/* Отступы — у самого списка, внутри обрезки: так они схлопываются вместе
+   с ним, а не исчезают рывком в первом кадре сворачивания. */
+.prof__clipinner > .cliplist { padding: 0 var(--s4) var(--s4) }
+@media (prefers-reduced-motion: no-preference) {
+  .prof__clipwrap[data-open="true"] .cliplist > li {
+    animation: clip-in .4s cubic-bezier(.2, .8, .2, 1) backwards;
+    animation-delay: calc(min(var(--i, 0), 8) * 45ms + 40ms);
+  }
+}
+@keyframes clip-in { from { opacity: 0; transform: translateY(-8px) } }
+@media (prefers-reduced-motion: reduce) {
+  .prof__clipwrap, .prof__cliptoggle-chev, .prof__frame { transition: none }
+}
+@media (max-width: 720px) {
+  .prof__frame { width: 56px; height: 32px }
+}
+
+/* ============================================================
+   История: закрепление, избранное, удаление, очистка (план 2026-10-05)
+   ============================================================ */
+
+/* Колонка всей вкладки. Flex и --fold-gap — по той же причине, что у
+   .prof__day: схлопнутое гасит свой зазор. */
+.prof__hist { display: flex; flex-direction: column; gap: var(--s5); --fold-gap: var(--s5); min-width: 0 }
+
+/* Схлопываемая обёртка (Fold.jsx). Высота — через ряд сетки 1fr → 0fr, без
+   замера в JS. Обрезка — clip с запасом в 8px: у фильтров и кнопок внутри
+   есть подъём при наведении и рамка фокуса, и обрезать их по краю было бы
+   видно; где запаса нет (старый Safari), обрезка просто по краю. */
+.prof__fold { display: grid; grid-template-rows: 1fr; min-width: 0 }
+.prof__foldin {
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  overflow: clip;
+  overflow-clip-margin: 8px;
+}
+/* Нарезка за пределами экрана не раскладывается и не рисуется
+   (content-visibility): раскрытие клипов, удаление и «Отменить» меняют
+   высоту, и без этого каждый кадр анимации пересчитывал бы все карточки
+   истории, включая сотни строк ниже экрана. Место под пропущенную карточку
+   держит её последний настоящий размер (auto), до первого показа — 230px
+   (столько занимает карточка с плёнкой).
+   Схлопывающейся — не нужно: дойдя до нулевой высоты, она выпадала бы из
+   видимых, браузер подставлял бы ей запомненный размер, и весь список
+   перекладывался бы заново в последнем кадре удаления. */
+.prof__fold[data-run-id]:not([data-gone="true"]) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 230px;
+}
+.prof__fold[data-gone="true"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  margin-bottom: calc(-1 * var(--fold-gap, 0px));
+  pointer-events: none;
+}
+
+/* --- панель действий: отметка и удаление ---
+   Одна и та же у нарезки (булавка) и у клипа (звезда): сегменты в общей
+   рамке, как у переключателя. Отметка — со значком и подписью, удаление —
+   квадратный сегмент за чертой, последним. Вид — как у «Редактировать»
+   рядом: моно, рамка в 1px, высота 40px; панель — продолжение той же строки
+   кнопок, а не россыпь значков по углам карточки. */
+.hicon { display: block; flex: none }
+
+.hbar {
+  flex: none;
+  margin-left: auto;   /* к правому краю строки: слева — основное действие */
+  display: inline-flex;
+  align-items: stretch;
+  background: var(--ink-850);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+}
+
+.hbtn {
+  position: relative;
+  min-height: 38px;
+  min-width: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 12px;
+  background: transparent;
+  color: var(--text-muted);
+  border: 0;
+  font-family: var(--font-mono);
+  font-size: .75rem;
+  font-weight: 700;
+  letter-spacing: .02em;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.hbtn + .hbtn { border-left: 1px solid var(--border) }
+.hbtn--danger { padding: 0; width: 40px }
+.hbtn__ico { position: relative; display: inline-grid; place-items: center }
+/* Палец толще курсора: на сенсорном экране цель не меньше 44px. */
+@media (pointer: coarse) {
+  .hbtn { min-height: 44px }
+  .hbtn--danger { width: 44px }
+}
+
+/* Включённая отметка — словом и цветом: «Закреплено» / «В избранном»
+   кислотным на лёгком кислотном фоне. */
+.hbtn--star[aria-pressed="true"],
+.hbtn--pin[aria-pressed="true"] { color: var(--acid); background: rgba(216, 255, 62, .07) }
+
+/* --- нарезка: низ карточки --- */
+.prof__runhead .prof__status { margin-left: auto }
+
+.prof__runfoot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s3);
+  margin-top: var(--s2);
+}
+
+/* Закреплённая — кислотная кромка слева и едва заметный отсвет от неё: видно
+   и в блоке «Закреплено», и если блок пролистали. */
+.prof__run.is-pinned {
+  border-left-color: var(--acid);
+  background: linear-gradient(90deg, rgba(216, 255, 62, .05), transparent 45%), var(--surface);
+}
+
+.prof__dayicon { color: var(--acid); align-self: center }
+.prof__day--pinned .prof__dayhead { align-items: center }
+
+/* Звёзды внутри свёрнутой нарезки — рядом с числом клипов. */
+.prof__cliptoggle-fav {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: var(--font-mono);
+  font-size: .72rem;
+  color: var(--acid);
+}
+
+/* --- клип: панель действий — в конце строки «Скачать · Редактировать» --- */
+.clipline__actions { flex-wrap: wrap }
+/* Клип в избранном — тонкая кислотная черта слева, как у закреплённой
+   нарезки, только тише: отметка видна и без взгляда на звезду. */
+.clipline.is-fav { box-shadow: inset 2px 0 0 rgba(216, 255, 62, .55) }
+
+/* --- фильтр «Избранное» --- */
+.prof__chip--fav { display: inline-flex; align-items: center; gap: 8px }
+.prof__chip--fav .hicon { color: var(--acid) }
+.prof__chip--fav.is-on .hicon { color: inherit }
+.prof__chipcount {
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: 9px;
+  background: var(--ink-600);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: .7rem;
+  text-align: center;
+}
+.prof__chip--fav.is-on .prof__chipcount { background: rgba(8, 8, 10, .16); color: var(--on-accent) }
+
+/* --- подвал истории: всего и «Очистить историю…» ---
+   Самое тихое на странице: пунктирная черта, мелкий моно-текст и кнопка
+   без рамки. Заметна тому, кто её ищет, и не мешает тому, кто листает. */
+.prof__histfoot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3) var(--s5);
+  margin-top: var(--s3);
+  padding-top: var(--s4);
+  border-top: 1px dashed var(--border);
+}
+.prof__histtotal {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: .72rem;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+.prof__clearbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 4px;
+  background: none;
+  border: none;
+  color: var(--text-dim);
+  font-family: var(--font-ui);
+  font-size: .84rem;
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 4px;
+  cursor: pointer;
+}
+
+/* --- окно «Очистить всю историю?» ---
+   Как окно клипа: ровная рамка и жёсткая смещённая тень, без рукописной
+   обводки — это рабочее окно, а не рисунок. Сигнальная кромка сверху и
+   значок говорят «осторожно» раньше, чем прочитан заголовок. */
+.histdialog {
+  width: min(480px, calc(100vw - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 0;
+  overflow: auto;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-top: 3px solid var(--signal);
+  border-radius: 2px;
+  box-shadow: 10px 10px 0 rgba(8, 8, 10, .55);
+}
+.histdialog:not([open]) { display: none }
+.histdialog::backdrop { background: rgba(8, 8, 10, .8); backdrop-filter: blur(6px) }
+
+.histdialog__panel { display: grid; gap: var(--s4); padding: var(--s6) var(--s6) var(--s5) }
+.histdialog__icon {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  color: var(--signal);
+  background: rgba(255, 77, 46, .1);
+  border: 1px solid rgba(255, 77, 46, .35);
+}
+.histdialog__title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(1.3rem, 4vw, 1.6rem);
+  font-weight: 800;
+  letter-spacing: -.02em;
+  line-height: 1.1;
+}
+.histdialog__body { display: grid; gap: var(--s3); color: var(--text-muted); font-size: .94rem; line-height: 1.55 }
+.histdialog__body p { margin: 0 }
+.histdialog__facts {
+  list-style: none;
+  margin: 0;
+  padding: var(--s3) var(--s4);
+  display: grid;
+  gap: 6px;
+  background: var(--ink-850);
+  border-left: 3px solid var(--signal);
+  font-family: var(--font-mono);
+  font-size: .78rem;
+  line-height: 1.5;
+  color: var(--text);
+}
+.histdialog__warn { color: var(--text); font-weight: 700 }
+.histdialog__note { font-size: .84rem; color: var(--text-dim) }
+.histdialog__error {
+  margin: 0;
+  padding: var(--s3);
+  border: 1px solid var(--signal);
+  color: var(--signal);
+  font-size: .88rem;
+}
+.histdialog__acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s3); margin-top: var(--s2) }
+/* Удаление — заливка сигнальным цветом и тёмный текст: белый на флейре не
+   дотягивает до 4.5:1, тёмный — 6:1. Тень при наведении — того же цвета, но
+   тише, чтобы кнопка «давила», а не горела. */
+.histdialog__confirm { --shadow-c: rgba(255, 77, 46, .35); background: var(--signal); color: var(--ink-900) }
+.histdialog__confirm:disabled { background: rgba(255, 77, 46, .45); color: var(--ink-900); cursor: progress }
+@media (max-width: 480px) {
+  .histdialog__panel { padding: var(--s5) var(--s4) var(--s4) }
+  .histdialog__acts .btn { flex: 1 1 auto }
+}
+
+/* --- пустые состояния истории --- */
+.prof__emptyart { display: block; overflow: visible }
+.prof__emptyart-track { fill: var(--ink-600) }
+.prof__emptyart-slot { fill: none; stroke: var(--paper-700); stroke-width: 1.5; stroke-dasharray: 4 3 }
+.prof__emptyart-head { fill: var(--acid) }
+.prof__emptystar { color: var(--acid) }
+
+/* ============================================================
+   История: движение и состояния кнопок (план 2026-10-05, этап 4)
+   Уход быстрее прихода: удаляемое исчезает за ~0,25 с, возвращённое
+   «Отменить» раскрывается за ~0,35 с. Всё выключается при
+   prefers-reduced-motion — состояние меняется сразу.
+   ============================================================ */
+
+.prof__hist {
+  --fold-in: cubic-bezier(.2, .8, .2, 1);
+  --fold-out: cubic-bezier(.4, 0, .6, 1);
+  --pop: cubic-bezier(.34, 1.56, .64, 1);   /* с перелётом — «щелчок» */
+}
+
+/* --- 4.3 удаление: схлопывание и возвращение ---
+   Уход: карточка сдвигается влево и гаснет, следом смыкается место — соседи
+   подтягиваются плавно. Возвращение — наоборот: сначала место, потом она. */
+.prof__fold {
+  transition:
+    grid-template-rows .34s var(--fold-in),
+    margin-bottom .34s var(--fold-in),
+    opacity .24s ease .1s,
+    transform .34s var(--fold-in);
+}
+.prof__fold[data-gone="true"] {
+  transform: translateX(-14px) scale(.985);
+  transition:
+    grid-template-rows .24s var(--fold-out) .06s,
+    margin-bottom .24s var(--fold-out) .06s,
+    opacity .16s ease,
+    transform .2s var(--fold-out);
+}
+
+/* Сообщение «Удалено — Отменить» выезжает снизу: глаз замечает движение там,
+   куда не смотрел. */
+.proftoasts .cliptoast { animation: proftoast-in .28s var(--fold-in, ease) both }
+@keyframes proftoast-in { from { opacity: 0; transform: translateY(12px) } }
+
+/* Пустое состояние после удаления появляется, а не возникает. */
+.prof__empty--anim { animation: profempty-in .42s cubic-bezier(.2, .8, .2, 1) both }
+@keyframes profempty-in { from { opacity: 0; transform: translateY(10px) } }
+
+/* --- 4.5 кнопки-значки: наведение, нажатие, фокус ---
+   Тихие в покое; наведение на карточку чуть проявляет их, наведение на саму
+   кнопку — даёт цвет смысла: кислотный у отметок, сигнальный у удаления. */
+.hbtn {
+  transition: color var(--dur) var(--ease), background-color var(--dur) var(--ease),
+              border-color var(--dur) var(--ease), transform .12s var(--ease);
+}
+.hbar { transition: border-color var(--dur) var(--ease) }
+.hbar:hover { border-color: var(--border-strong) }
+.hbtn--star:hover, .hbtn--pin:hover { color: var(--acid); background: rgba(216, 255, 62, .1) }
+.hbtn--danger:hover { color: var(--signal); background: rgba(255, 77, 46, .1) }
+/* Нажатие — значок проседает внутри сегмента; сам сегмент на месте, иначе
+   общая рамка панели дёргалась бы. */
+.hbtn:active .hicon { transform: scale(.86) }
+.hbtn:active { background: rgba(244, 241, 234, .06) }
+.hbtn:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px }
+.hbtn--danger:focus-visible { outline-color: var(--signal) }
+/* Отмеченная звезда чуть светится — как удачное кольцо итога. */
+.hbtn--star[aria-pressed="true"] .hicon { filter: drop-shadow(0 0 5px rgba(216, 255, 62, .45)) }
+
+/* --- 4.1 звезда: «щелчок» с перелётом и вспышка искр ---
+   Только от нажатия (data-anim ставит HistoryRun.replay), а не при каждом
+   появлении отмеченной звезды на экране. */
+.hbtn__burst {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 4px;
+  height: 4px;
+  margin: -2px 0 0 -2px;
+  border-radius: 50%;
+  color: var(--acid);
+  opacity: 0;
+  pointer-events: none;
+  box-shadow:
+    0 -14px 0 0 currentColor, 10px -10px 0 -.5px currentColor,
+    14px 0 0 0 currentColor, 10px 10px 0 -.5px currentColor,
+    0 14px 0 0 currentColor, -10px 10px 0 -.5px currentColor,
+    -14px 0 0 0 currentColor, -10px -10px 0 -.5px currentColor;
+}
+.hbtn--star[data-anim="on"] .hicon { animation: hstar-pop .5s var(--pop) }
+.hbtn--star[data-anim="on"] .hbtn__burst { animation: hstar-burst .5s cubic-bezier(.2, .8, .2, 1) }
+.hbtn--star[data-anim="off"] .hicon { animation: hstar-off .22s ease-out }
+@keyframes hstar-pop {
+  0% { transform: scale(1) }
+  35% { transform: scale(1.38) rotate(-8deg) }
+  65% { transform: scale(.9) rotate(3deg) }
+  100% { transform: scale(1) rotate(0) }
+}
+@keyframes hstar-burst {
+  0% { opacity: 1; transform: scale(.35) }
+  70% { opacity: .9 }
+  100% { opacity: 0; transform: scale(1.25) }
+}
+@keyframes hstar-off {
+  0% { transform: scale(.8); opacity: .5 }
+  100% { transform: scale(1); opacity: 1 }
+}
+
+/* --- 4.2 булавка: наклонена — свободна, прямо — воткнута ---
+   Нажатие вдавливает её (сжатие вниз), и только потом карточка переезжает
+   в блок «Закреплено» (PRESS_MS в useHistoryActions). */
+.hbtn--pin .hicon { transform: rotate(32deg); transition: transform .32s var(--pop) }
+.hbtn--pin[aria-pressed="true"] .hicon { transform: none }
+.hbtn--pin[data-anim="on"] .hicon { animation: hpin-press .2s cubic-bezier(.4, 0, .2, 1) }
+@keyframes hpin-press {
+  0% { transform: rotate(32deg) translateY(0) }
+  55% { transform: rotate(0) translateY(-3px) }
+  100% { transform: rotate(0) translateY(2px) scaleY(.88) }
+}
+
+/* Переезд карточки — FLIP (animateLayout в useHistoryActions). Пока карточки
+   едут, блоки дней их не обрезают: иначе переезжающая нарезка появлялась бы
+   только на границе блока «Закреплено». Летящая — поверх соседей, с тенью и
+   отрисованной даже за краем экрана (content-visibility), иначе на старте
+   полёта она была бы пустым местом. */
+.prof__hist.is-reflowing .prof__fold:not([data-gone="true"]) > .prof__foldin { overflow: visible }
+.prof__fold.is-flying { position: relative; z-index: 3; content-visibility: visible }
+.prof__fold.is-flying .prof__run { box-shadow: 0 18px 36px -14px rgba(8, 8, 10, .75) }
+
+/* --- подвал и фильтр --- */
+.prof__clearbtn {
+  transition: color var(--dur) var(--ease), text-decoration-color var(--dur) var(--ease),
+              transform .12s var(--ease);
+}
+.prof__clearbtn:hover { color: var(--signal); text-decoration-color: currentColor }
+.prof__clearbtn:active { transform: translateY(1px) }
+.prof__clearbtn:focus-visible { outline: 2px solid var(--signal); outline-offset: 3px }
+.prof__chip--fav .hicon { transition: transform .3s var(--pop) }
+.prof__chip--fav:hover .hicon { transform: rotate(-14deg) scale(1.12) }
+
+/* --- 4.4 окно подтверждения: появление и уход ---
+   Фон проявляется, окно поднимается и чуть увеличивается до своего размера;
+   значок «осторожно» встаёт на место с перелётом. Закрытие короче открытия. */
+@media (prefers-reduced-motion: no-preference) {
+  .histdialog[open] { animation: histdlg-in .26s cubic-bezier(.2, .8, .2, 1) }
+  .histdialog[open]::backdrop { animation: histdlg-fade .26s ease }
+  .histdialog[open] .histdialog__icon { animation: histdlg-icon .5s .1s var(--pop, ease) both }
+  .histdialog.is-closing { animation: histdlg-out .16s cubic-bezier(.4, 0, 1, 1) forwards }
+  .histdialog.is-closing::backdrop { animation: histdlg-fade-out .16s ease forwards }
+}
+@keyframes histdlg-in { from { opacity: 0; transform: translateY(14px) scale(.97) } }
+@keyframes histdlg-out { to { opacity: 0; transform: translateY(8px) scale(.98) } }
+@keyframes histdlg-fade { from { opacity: 0 } }
+@keyframes histdlg-fade-out { to { opacity: 0 } }
+@keyframes histdlg-icon {
+  from { opacity: 0; transform: scale(.5) rotate(-12deg) }
+  to { opacity: 1; transform: none }
+}
+.histdialog { --pop: cubic-bezier(.34, 1.56, .64, 1) }
+
+@media (prefers-reduced-motion: reduce) {
+  .prof__fold, .prof__fold[data-gone="true"], .hbtn, .hbtn--pin .hicon,
+  .prof__clearbtn, .prof__chip--fav .hicon { transition: none }
+  .proftoasts .cliptoast, .prof__empty--anim,
+  .hbtn[data-anim] .hicon, .hbtn[data-anim] .hbtn__burst { animation: none }
+  .prof__fold[data-gone="true"] { transform: none }
+}

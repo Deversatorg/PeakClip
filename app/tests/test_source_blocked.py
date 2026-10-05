@@ -120,6 +120,19 @@ try:
                is cutter.SourceBlocked and seen == ["x"], repr(seen))
     subprocess.Popen = real_popen
 
+    print("IPv6 по переменной")
+    os.environ.pop("PEAKCLIP_YTDLP_FORCE_IPV6", None)
+    check_true("без переменной — без --force-ipv6",
+               "--force-ipv6" not in config.yt_dlp_cmd("--version"))
+    os.environ["PEAKCLIP_YTDLP_FORCE_IPV6"] = "1"
+    cmd = cutter._download_cmd("https://youtu.be/x", "buf.mp4", 0, 60)
+    check_true("с переменной — загрузка буфера идёт с --force-ipv6",
+               "--force-ipv6" in cmd and cmd[-1] == "https://youtu.be/x", repr(cmd[:4]))
+    os.environ["PEAKCLIP_YTDLP_FORCE_IPV6"] = "0"
+    check_true("PEAKCLIP_YTDLP_FORCE_IPV6=0 выключает",
+               "--force-ipv6" not in config.yt_dlp_cmd("--version"))
+    os.environ.pop("PEAKCLIP_YTDLP_FORCE_IPV6", None)
+
     print("журнал упавшей загрузки")
     tail = cutter._stderr_tail("Input #0, mov from 'https://rr1.googlevideo.com/x?sig=1':\n"
                                "frame= 10 fps=1\rframe= 20 fps=2\nERROR: fragment 3 not found\n")
@@ -128,6 +141,7 @@ try:
 finally:
     subprocess.Popen = real_popen
     os.environ.pop("PEAKCLIP_YTDLP_COOKIES", None)
+    os.environ.pop("PEAKCLIP_YTDLP_FORCE_IPV6", None)
 
 print()
 if failures:

@@ -36,8 +36,8 @@ PLATFORM = {"twitch", "youtube"}
 # Поля, которые читают ClipHistoryTab и шапка профиля. Лишнее — можно,
 # недостающее — пустое место на экране.
 RUN_FIELDS = {"runId", "vodId", "platform", "title", "startedAt", "vodDurationSec",
-              "status", "reranker", "elapsedSec", "expiresAt", "clips"}
-CLIP_FIELDS = {"candidateId", "atSec", "durationSec", "title", "vertical",
+              "status", "reranker", "elapsedSec", "expiresAt", "clips", "pinned", "pinnedAt"}
+CLIP_FIELDS = {"key", "favorite", "candidateId", "atSec", "durationSec", "title", "vertical",
                "subtitleStyle", "resolution", "burnSubs", "thumb", "url", "clipIds"}
 
 failures = []
@@ -48,11 +48,13 @@ def check(condition, message):
         failures.append(message)
 
 
-def job(status="done", result=None, progress=None, params=None, finished=True):
+def job(status="done", result=None, progress=None, params=None, finished=True, title="",
+        pinned_at=None, favorite_clips=None):
     started = datetime(2026, 9, 8, 19, 12, 4, tzinfo=timezone.utc)
     return SimpleNamespace(
+        pinned_at=pinned_at, favorite_clips=favorite_clips or [],
         id="7d7c3f0e-0000-4000-8000-000000000001", vod_id="2859763958",
-        platform="twitch", title="", source_url="https://twitch.tv/videos/2859763958",
+        platform="twitch", title=title, source_url="https://twitch.tv/videos/2859763958",
         status=status, result=result or {}, progress=progress or {},
         params=params if params is not None else {"reranker": "local_ml", "vertical": "blur",
                                                   "subtitle_style": "neon_drop",
@@ -109,6 +111,27 @@ check(history._run(job(result={"status": "unknown_new"}), [])["status"] == "ok",
       "незнакомый статус пайплайна обязан сводиться к известному")
 check(history._run(job(params={}), clips)["reranker"] == "off",
       "прогон без параметров обязан показывать метод по умолчанию")
+
+# Отметки человека (план 2026-10-05). Ключ клипа — uid, у старых прогонов —
+# имя файла: по нему же клип удаляют, и отметка обязана совпасть с ним.
+check(run["pinned"] is False and run["pinnedAt"] is None, "незакреплённая нарезка показана закреплённой")
+check(run["clips"][0]["key"] == "clip_1.mp4", f"ключ клипа без uid: {run['clips'][0]['key']}")
+check(not any(clip["favorite"] for clip in run["clips"]), "избранное без отметки")
+pinned_at = datetime(2026, 10, 5, 9, 30, tzinfo=timezone.utc)
+marked_clips = [dict(clips[0], uid="u-1"), clips[1]]
+marked = history._run(job(pinned_at=pinned_at, favorite_clips=["u-1", "gone-key"]), marked_clips)
+check(marked["pinned"] is True, "закреплённая нарезка не показана закреплённой")
+check(marked["pinnedAt"].startswith("2026-10-05T09:30"), f"время закрепления: {marked['pinnedAt']}")
+check(marked["clips"][0]["key"] == "u-1", "ключом клипа с uid обязан быть uid")
+check([clip["favorite"] for clip in marked["clips"]] == [True, False],
+      "звезда стоит не у того клипа")
+
+# Прогон, где вместо названия была ссылка, а в клипах — "Часть 1. Название стрима"
+seq_clips = [{"clip": "c1.mp4", "title": "Часть 1. Lex Fridman Podcast #500", "event_time": "10:00", "duration_s": 30}]
+run_from_clip = history._run(job(title="https://youtube.com/watch?v=123", progress={}), seq_clips)
+check(run_from_clip["title"] == "Lex Fridman Podcast #500",
+      f"название не извлечено из клипа: {run_from_clip['title']}")
+check(run_from_clip["sourceUrl"] == "https://twitch.tv/videos/2859763958", "sourceUrl потерян")
 
 if failures:
     print("ПРОВАЛЫ:")

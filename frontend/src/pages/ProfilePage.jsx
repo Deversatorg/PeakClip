@@ -34,6 +34,7 @@ export default function ProfilePage() {
   /* История прогонов и занятое место — с сервера (этап 4). Форму ответа
      задал бывший мок профиля, поэтому вкладки при подключении не менялись. */
   const [runs, setRuns] = useState([]);
+  const [runsTotal, setRunsTotal] = useState(null);
   const [storage, setStorage] = useState({ outputBytes: 0, cacheBytes: 0, freeBytes: 0 });
   const [quota, setQuota] = useState(null);
   // История перечитывается и после окна правки (ClipHistoryTab): новое
@@ -42,9 +43,25 @@ export default function ProfilePage() {
   const loadRuns = useCallback(() => {
     fetch('/api/runs')
       .then((response) => (response.ok ? response.json() : { runs: [] }))
-      .then((data) => { if (aliveRef.current) setRuns(Array.isArray(data.runs) ? data.runs : []); })
+      .then((data) => {
+        if (!aliveRef.current) return;
+        setRuns(Array.isArray(data.runs) ? data.runs : []);
+        setRunsTotal(Number.isFinite(data.total) ? data.total : null);
+      })
       .catch(() => {});
   }, []);
+  const loadStorage = useCallback(() => {
+    fetch('/api/account/storage')
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => { if (aliveRef.current && data) setStorage(data); })
+      .catch(() => {});
+  }, []);
+  // После удаления в истории меняется и список, и занятое место (план
+  // 2026-10-05): вкладка «Настройки» и окно очистки показывают свежее число.
+  const reloadAfterChange = useCallback(() => {
+    loadRuns();
+    loadStorage();
+  }, [loadRuns, loadStorage]);
   useEffect(() => {
     aliveRef.current = true;
     return () => { aliveRef.current = false; };
@@ -53,10 +70,7 @@ export default function ProfilePage() {
     if (!account) return undefined;
     let alive = true;
     loadRuns();
-    fetch('/api/account/storage')
-      .then((response) => (response.ok ? response.json() : null))
-      .then((data) => { if (alive && data) setStorage(data); })
-      .catch(() => {});
+    loadStorage();
     // Остаток минут (этап 5): узнавать о лимите в момент отказа поздно.
     const loadQuota = () => fetch('/api/account/quota', { headers: devHeaders() })
       .then((response) => (response.ok ? response.json() : null))
@@ -69,7 +83,7 @@ export default function ProfilePage() {
       alive = false;
       window.removeEventListener('peakclip:devmode', loadQuota);
     };
-  }, [account, loadRuns]);
+  }, [account, loadRuns, loadStorage]);
   const railRef = useRef(null);
 
   const requested = params.get('tab');
@@ -199,7 +213,10 @@ export default function ProfilePage() {
         aria-labelledby={`prof-tab-${active}`}
         tabIndex={-1}
       >
-        {active === 'history' ? <ClipHistoryTab runs={runs} t={t} onEdited={loadRuns} /> : null}
+        {active === 'history' ? (
+          <ClipHistoryTab runs={runs} total={runsTotal} storage={storage} t={t} lang={lang}
+                          onEdited={loadRuns} onChanged={reloadAfterChange} />
+        ) : null}
         {active === 'presets' ? <PresetsTab presets={presets} t={t} /> : null}
         {active === 'settings' ? (
           <SettingsTab account={account} storage={storage} onSignOut={signOut} t={t}

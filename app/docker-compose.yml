@@ -218,6 +218,8 @@ services:
       - OLLAMA_HOST=http://ollama:11434
       - OLLAMA_URL=http://ollama:11434
       - OLLAMA_MODEL=qwen2.5:3b
+      # yt-dlp ходит в YouTube по IPv6 — см. networks внизу и app/src/config.py.
+      - PEAKCLIP_YTDLP_FORCE_IPV6=1
 
 
   # Run one web service at a time: all use the same local port.
@@ -344,6 +346,8 @@ services:
       - OLLAMA_HOST=http://ollama:11434
       - OLLAMA_URL=http://ollama:11434
       - OLLAMA_MODEL=qwen2.5:3b
+      # yt-dlp ходит в YouTube по IPv6 — см. networks внизу и app/src/config.py.
+      - PEAKCLIP_YTDLP_FORCE_IPV6=1
     command: ["python", "worker.py", "gpu"]
     user: *peakclip-user
 
@@ -379,6 +383,8 @@ services:
       - PEAKCLIP_MUSIC_FULL=true
       # И о пресетах вставки: ролик из библиотеки воркер находит по каталогу сам.
       - PEAKCLIP_FOOTAGE_PRESETS=true
+      # yt-dlp ходит в YouTube по IPv6 — см. networks внизу и app/src/config.py.
+      - PEAKCLIP_YTDLP_FORCE_IPV6=1
     command: ["python", "worker.py", "render"]
     user: *peakclip-user
 
@@ -467,6 +473,17 @@ services:
       curl -s http://ollama:11434/api/pull -d '{\"name\": \"qwen2.5:3b\"}';
       echo 'Model qwen2.5:3b ready!';
       "
+
+# IPv6 в сети стека. YouTube блокирует «подтвердите, что вы не бот» по адресу,
+# и 2026-10-04 был заблокирован только IPv4 этой машины: по IPv6 видео
+# отдавалось. Без IPv6 у контейнеров один выход наружу — заблокированный IPv4.
+# Сама сеть IPv6 ещё не заставляет им пользоваться: адрес контейнера внутренний,
+# и система предпочитает IPv4, — поэтому у служб с yt-dlp ещё стоит
+# PEAKCLIP_YTDLP_FORCE_IPV6=1. Смена этой настройки требует пересоздать сеть:
+# `docker compose down`, затем `up` (тома при этом сохраняются).
+networks:
+  default:
+    enable_ipv6: true
 
 volumes:
   ollama_storage:

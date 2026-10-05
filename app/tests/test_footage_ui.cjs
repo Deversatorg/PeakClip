@@ -34,7 +34,8 @@ const sandbox = {
   localStorage: { getItem: key => (stored.has(key) ? stored.get(key) : null) },
 };
 ['footageStoreKey', 'footageState', 'restoreFootageState', 'footageLayoutKey', 'footageClock',
- 'footageCleanUrl', 'footagePositionLabel', 'footageSummary', 'footageForBurn']
+ 'footageCleanUrl', 'footagePositionLabel', 'footageSummary', 'footageForBurn',
+ 'footageGeometry', 'footageBand', 'footageCover', 'footagePlacement', 'footageDrift', 'footageCatchUp']
   .forEach(name => vm.runInNewContext(matchFn(name), sandbox));
 
 function card(key, vertical = true) {
@@ -47,7 +48,8 @@ const pick = { id: 'p_gta5_mega_ramp', title: 'GTA 5', position: 'bottom', share
 test('в прожиг уходит ролик и раскладка, без лишних полей', () => {
   sandbox.footageState('a').pick = { ...pick, ready: true, duration: 60, kind: 'preset' };
   assert.deepEqual({ ...sandbox.footageForBurn(card('a')) },
-                   { id: 'p_gta5_mega_ramp', position: 'bottom', share: 0.45, focus: 0.5, start: 12, volume: 0 });
+                   { id: 'p_gta5_mega_ramp', position: 'bottom', share: 0.45, focus: 0.5, start: 12, volume: 0,
+                     scale: 1 });
 });
 
 test('без выбора и без вертикали вставки нет', () => {
@@ -97,6 +99,70 @@ test('выбор и отметка «вшито» возвращаются по�
   assert.equal(state.pick.id, 'u_abc');
   assert.equal(state.pick.position, 'bottom', 'недостающее — из умолчаний');
   assert.equal(state.burned, sandbox.footageLayoutKey(state.pick), 'та же раскладка уже в файле');
+});
+
+// Холст предпросмотра обязан резать кадр так же, как ffmpeg при прожиге
+// (jobs/rerender.py: split_heights, footage_graph), иначе предпросмотр врёт.
+const close = (got, want, what) => assert.ok(Math.abs(got - want) < 0.51, `${what}: ${got} ≈ ${want}`);
+
+test('холст: вставка снизу и сверху делят кадр так же, как прожиг', () => {
+  const bottom = sandbox.footageGeometry(1080, 1920, { share: 0.45, position: 'bottom' });
+  close(bottom.clipH, 1056, 'полоса клипа'); close(bottom.footH, 864, 'вставка');
+  assert.equal(bottom.clipY, 0); close(bottom.footY, 1056, 'вставка под клипом');
+  const top = sandbox.footageGeometry(1080, 1920, { share: 0.45, position: 'top' });
+  close(top.clipY, 864, 'клип под вставкой'); assert.equal(top.footY, 0);
+});
+
+test('холст: полоса клипа — как crop в ffmpeg', () => {
+  // Прожиг: crop=1080:1056:0:(1920-1056)*focus на кадре 1080x1920.
+  for (const focus of [0, 0.3, 0.5, 1]) {
+    const band = sandbox.footageBand(1080, 1920, 1080, 1056, focus);
+    assert.deepEqual([band.sx, band.sw], [0, 1080]);
+    close(band.sh, 1056, 'высота полосы');
+    close(band.sy, (1920 - 1056) * focus, `сдвиг при focus=${focus}`);
+  }
+  // Холст в окне меньше кадра — та же доля кадра, другой масштаб.
+  const small = sandbox.footageBand(720, 1280, 281, 281 * 16 / 9 * 0.55, 0.5);
+  close(small.sh, 1280 * 0.55, 'на маленьком холсте полоса — та же доля кадра');
+});
+
+test('холст: ролик заполняет свою часть с обрезкой по центру', () => {
+  // 4K 16:9 в полосу 1080x864: по высоте целиком, бока срезаны поровну.
+  const wide = sandbox.footageCover(3840, 2160, 1080, 864);
+  close(wide.sh, 2160, 'высота'); close(wide.sw, 2700, 'ширина'); close(wide.sx, 570, 'срез слева');
+  assert.equal(wide.sy, 0);
+  // Вертикальный ролик в ту же полосу: по ширине целиком, срез сверху и снизу.
+  const tall = sandbox.footageCover(1080, 1920, 1080, 864);
+  assert.equal(tall.sx, 0); close(tall.sh, 864, 'высота'); close(tall.sy, 528, 'срез сверху');
+});
+
+test('масштаб вставки: по центру, как в прожиге (footage_placement)', () => {
+  // Те же случаи, что в test_footage.py: ролик 1920x1080 в полосе 1080x864.
+  const full = sandbox.footagePlacement(1920, 1080, 1080, 864, 1);
+  close(full.dw, 1536, '100%: ширина'); close(full.dh, 864, '100%: высота');
+  close(full.dx, -228, '100%: поровну за края'); assert.equal(full.fill, false);
+  const big = sandbox.footagePlacement(1920, 1080, 1080, 864, 1.5);
+  close(big.dw, 2304, '150%'); close(big.dy, -216, '150%: и сверху, и снизу'); assert.equal(big.fill, false);
+  const small = sandbox.footagePlacement(1920, 1080, 1080, 864, 0.5);
+  close(small.dw, 768, '50%'); close(small.dx, 156, '50%: по центру'); close(small.dy, 216, '50%: по центру');
+  assert.equal(small.fill, true, 'по краям — размытая подложка');
+  assert.equal(sandbox.footagePlacement(1920, 1080, 1080, 864, undefined).fill, false, 'без масштаба — 100%');
+});
+
+test('ролик догоняет клип скоростью, а не перемоткой', () => {
+  close(sandbox.footageDrift(10.3, 10, 60), 0.3, 'отстаёт');
+  close(sandbox.footageDrift(0.1, 59.9, 60), 0.2, 'стык круга — это рядом, а не минута');
+  close(sandbox.footageDrift(59.9, 0.1, 60), -0.2, 'и в обратную сторону');
+  assert.equal(sandbox.footageCatchUp(0.01), 1, 'в пределах кадра — как есть');
+  assert.ok(sandbox.footageCatchUp(0.3) > 1 && sandbox.footageCatchUp(-0.3) < 1);
+  assert.equal(sandbox.footageCatchUp(5), 1.4, 'не быстрее +40%');
+  assert.equal(sandbox.footageCatchUp(-5), 0.6, 'не медленнее −40%');
+});
+
+test('отметка «вшито» без масштаба не меняется, с масштабом — различается', () => {
+  assert.equal(sandbox.footageLayoutKey({ ...pick, scale: 1 }), sandbox.footageLayoutKey(pick));
+  assert.notEqual(sandbox.footageLayoutKey({ ...pick, scale: 1.5 }), sandbox.footageLayoutKey(pick));
+  assert.equal(sandbox.footageForBurn(card('a')).scale, 1);
 });
 
 test('мусор в памяти браузера не ломает вкладку', () => {

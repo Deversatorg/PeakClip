@@ -292,7 +292,9 @@ TITLE_STYLE_BOUNDS = {
     "shadow": (0, 16),
     "plate_alpha": (0.0, 1.0),
     "plate_radius": (0, 48),   # скругление углов в единицах холста
-    "duration": (0.5, 8.0),
+    # Верх — с запасом на самый длинный клип: интерфейс ставит потолок
+    # ползунка по длине клипа, а событие всё равно режется по его концу.
+    "duration": (0.5, 600.0),
 }
 
 # Поля подложки вокруг измеренного текста, долями кегля. Не ручка: подложка
@@ -346,9 +348,19 @@ def title_defaults(style_key=None):
         "plate_radius": 16.0,
         "position": "center",
         "duration": TITLE_DURATION,
-        # intro — привычная плашка в начале; static — держится до конца клипа.
+        # intro — привычная плашка в начале; static — держится до конца клипа;
+        # off — заголовка в кадре нет (крестик на вкладке «Заголовок»). Само
+        # название клипа при этом остаётся: имя файла, список, история.
         "mode": "intro",
     }
+
+
+TITLE_MODES = ("intro", "static", "off")
+
+
+def title_hidden(override=None):
+    """Убран ли заголовок из кадра."""
+    return bool(override) and dict(override).get("mode") == "off"
 
 
 def normalize_title_style(override=None, style_key=None):
@@ -377,7 +389,7 @@ def normalize_title_style(override=None, style_key=None):
 
     if raw.get("position") in TITLE_POSITIONS:
         values["position"] = raw["position"]
-    if raw.get("mode") in ("intro", "static"):
+    if raw.get("mode") in TITLE_MODES:
         values["mode"] = raw["mode"]
     if raw.get("plate") is not None:
         values["plate"] = bool(raw["plate"])
@@ -475,6 +487,8 @@ def plate_event_line(box, values, k=1.0, duration=None, style_key=None,
         duration = clip_duration
     elif duration is None:
         duration = values["duration"]
+    if clip_duration is not None:
+        duration = min(duration, clip_duration)
     style = STYLES.get(style_key or DEFAULT_STYLE_ID, STYLES[DEFAULT_STYLE_ID])
     font_size = style["Fontsize"] * TITLE_SIZE_RATIO * values["size"] * k
     pad_x = round(font_size * PLATE_PAD_X)
@@ -496,6 +510,10 @@ def title_event_line(title_text, duration=TITLE_DURATION, override=None,
         duration = clip_duration
     elif override:
         duration = values["duration"]
+    # Оформление общее на прогон: «весь клип» длинного ролика на коротком
+    # обязан закончиться вместе с ним, а не висеть за концом видео.
+    if clip_duration is not None:
+        duration = min(duration, clip_duration)
     fade = ("" if values["mode"] == "static" else
             f"{{\\fad({TITLE_FADE_IN_MS},{TITLE_FADE_OUT_MS})}}")
     return (f"Dialogue: 2,0:00:00.00,{_ass_timestamp(duration)},TitleOverlay,,0,0,0,,"
@@ -735,6 +753,10 @@ def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=No
                 
     if not all_words and not title_text:
         return 0
+    # Заголовок убран из кадра: файл всё равно пишется (прожиг «только
+    # заголовка» ждёт его), но без надписи и подложки.
+    if title_hidden(title_style):
+        title_text = None
         
     chunks = group_words_into_chunks(all_words,
                                      max_words=style.get("MaxWords", DEFAULT_MAX_WORDS)) if all_words else []

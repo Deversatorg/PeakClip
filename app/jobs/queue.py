@@ -38,13 +38,18 @@ def available() -> bool:
     return bool(settings.redis_url) and queue() is not None
 
 
-def enqueue(job_id) -> bool:
-    """Поставить прогон в очередь. False — очереди нет."""
+# Дорезка клипов к готовому прогону (план управления клипами, этап 5): та же
+# очередь видеокарты — она тоже скачивает, распознаёт и кодирует.
+EXTEND_FUNC = "jobs.extend.run_extend"
+
+
+def enqueue(job_id, func="jobs.runner.run_job") -> bool:
+    """Поставить прогон (или дорезку, func=EXTEND_FUNC) в очередь. False — очереди нет."""
     target = queue()
     if target is None:
         return False
     target.enqueue(
-        "jobs.runner.run_job",
+        func,
         str(job_id),
         job_id=str(job_id),          # идентификатор в RQ совпадает с нашим
         job_timeout=JOB_TIMEOUT,
@@ -192,6 +197,53 @@ def render_status(render_id, user_id):
     if status == JobStatus.STARTED:
         return {"status": "running"}
     return {"status": "queued", "position": rq_job.get_position()}
+
+
+def items_touch_clip(items, job_id, names):
+    """Пишет ли перерисовка с такими `items` файлы клипа `names` прогона `job_id`.
+
+    `items` — первый аргумент задачи перерисовки: список клипов у пакетного
+    прожига, один клип у перекадрирования. Ссылки в них бывают всех трёх видов
+    (rerender.relative_clip_path): /files/…, подписанная и подписанная версии.
+    `names=None` — любой файл прогона: так спрашивает удаление нарезки целиком.
+    """
+    from jobs.rerender import relative_clip_path
+    wanted = None if names is None else set(names)
+    for item in items if isinstance(items, list) else [items]:
+        if not isinstance(item, dict):
+            continue
+        for field in ("clip_url", "vertical_url"):
+            folder, _, name = relative_clip_path(str(item.get(field) or "")).partition("/")
+            if folder == str(job_id) and (wanted is None or name in wanted):
+                return True
+    return False
+
+
+def render_touches(job_id, names, user_id):
+    """Ждёт или идёт ли перерисовка, которая пишет файлы этого клипа.
+
+    `names` — имена файлов клипа (jobs/clip_files.stored_names), None — любой
+    клип прогона. Удалять клип, пока его прожигают, нельзя: перерисовка
+    допишет новые файлы версии в папку и в хранилище уже удалённого клипа.
+    То же и с нарезкой целиком. Сбой Redis отвечает «нет»:
+    без Redis перерисовка не идёт вовсе.
+    """
+    target = render_queue()
+    if target is None:
+        return False
+    try:
+        from rq.job import Job as RQJob
+        from rq.registry import StartedJobRegistry
+
+        ids = list(target.get_job_ids()) + list(StartedJobRegistry(queue=target).get_job_ids())
+        for rq_job in RQJob.fetch_many(ids, connection=target.connection):
+            if rq_job is None or rq_job.meta.get("user_id") != str(user_id):
+                continue
+            if items_touch_clip(rq_job.args[0] if rq_job.args else [], job_id, names):
+                return True
+    except Exception as exc:  # noqa: BLE001 — проверка не должна ронять удаление
+        print(f"Очередь: перерисовки не проверены ({exc})", flush=True)
+    return False
 
 
 def reset():

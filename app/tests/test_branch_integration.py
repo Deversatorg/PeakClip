@@ -25,7 +25,7 @@ from fastapi.testclient import TestClient
 class IntegrationTests(unittest.TestCase):
     def test_default_transcriber_unpacks_main_asr_response(self):
         segments = [{"start": 1.0, "end": 3.0, "text": "hello"}]
-        with mock.patch("candidate_media.speech.get_speech_segments", return_value=(segments, "en")):
+        with mock.patch("candidate_media.speech.get_speech_segments", return_value=(segments, "en", 1.0)):
             self.assertEqual(CandidateMediaCache("url", "123")._transcribe("audio.wav"), segments)
 
     def test_cache_preserves_legacy_data_in_nested_worktree(self):

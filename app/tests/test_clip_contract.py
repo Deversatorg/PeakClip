@@ -93,7 +93,7 @@ class ContractTests(unittest.TestCase):
             stack.enter_context(patch.object(cutter.subprocess, 'run', side_effect=fake_ffmpeg))
             stack.enter_context(patch.object(cutter.speech, 'is_available', return_value=True))
             stack.enter_context(patch.object(cutter.speech, 'preload'))
-            stack.enter_context(patch.object(cutter.speech, 'get_speech_segments', return_value=([{'start': 0, 'end': 200, 'text': 'speech'}], 'ru')))
+            stack.enter_context(patch.object(cutter.speech, 'get_speech_segments', return_value=([{'start': 0, 'end': 200, 'text': 'speech'}], 'ru', 1.0)))
             snap = stack.enter_context(patch.object(cutter.speech, 'snap_to_phrases', side_effect=AssertionError('Must not snap')))
             silence = stack.enter_context(patch.object(cutter, 'measure_silences', side_effect=AssertionError('Must not snap')))
             captions = stack.enter_context(patch.object(cutter.subs, 'write_ass', return_value=1))

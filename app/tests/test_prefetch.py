@@ -273,11 +273,12 @@ asr_calls = []  # (буфер, окно, в главном ли потоке)
 llm_calls = []
 
 
-def fake_asr(path, model, language, audio_filter=None, window=None):
+def fake_asr(path, model, language, audio_filter=None, window=None, with_confidence=False):
     asr_calls.append((os.path.basename(path), window,
                       threading.current_thread() is threading.main_thread()))
     time.sleep(0.05)
-    return [{'start': 0.0, 'end': 200.0, 'text': 'речь', 'words': []}], 'ru'
+    segs = [{'start': 0.0, 'end': 200.0, 'text': 'речь', 'words': []}]
+    return (segs, 'ru', 1.0) if with_confidence else (segs, 'ru')
 
 
 saved_speech = (cutter.speech.is_available, cutter.speech.get_speech_segments,

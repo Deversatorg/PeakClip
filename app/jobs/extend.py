@@ -1,0 +1,481 @@
+"""Дорезка: новые клипы к готовому прогону и замена клипов в нём.
+
+План управления клипами, этап 5. Дорезка — строка jobs (kind='extend',
+parent_id = прогон) в той же очереди видеокарты, что и прогоны: она тоже
+скачивает кусок записи, распознаёт речь и кодирует. Минуты не списываются
+(решение пользователя 2026-10-04) — запись уже прочитана и оплачена, — но
+живых клипов и операций на прогон не больше max_clips тарифа.
+
+Операция — словарь в params.ops:
+
+    {"id", "op": "add"|"replace", "target": ключ заменяемого клипа | None,
+     "candidate_id": момент (ручной выбор или назначенный воркером) | None,
+     "state": "pending"|"working"|"done"|"failed", "error", "result_uid"}
+
+Нажатия, пока дорезка идёт, дописывают операции в неё же: воркер берёт
+следующую, перечитывая список после каждой, — три «Заменить» подряд это одна
+задача, а не три в очереди.
+
+Порядок блокировок везде один — строка прогона, потом строка дорезки, — чтобы
+страница и воркер не ждали друг друга по кругу. Выбор момента и слияние клипа
+в прогон — под ними; нарезка и заливка — без них: минута кодирования не
+должна держать запись прогона, которую в это время читает страница.
+"""
+import hashlib
+import os
+import sys
+import threading
+import time
+import uuid
+
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+
+from config import OUTPUT_DIR
+from jobs import clip_files
+from jobs.clip_manage import (ACTIVE, ClipManageError, active_extension, drop_record,
+                              find_clip, locked_job, open_ops, purge)
+
+CANCELLED = "Дорезка отменена"
+
+
+def _session():
+    from db import session_factory
+    return session_factory()()
+
+
+def _new_op(op, target=None, candidate_id=None):
+    return {"id": uuid.uuid4().hex[:12], "op": op, "target": target,
+            "candidate_id": candidate_id, "state": "pending", "error": "", "result_uid": None}
+
+
+# --- приём операций (API) --------------------------------------------------------
+
+def request_ops(job_id, user, specs, unlimited=False):
+    """Принять операции дорезки. `specs` — [{"op", "target", "candidate_id"}].
+
+    Возвращает {"extension_id", "ops": [принятые операции]}. Поднимает
+    ClipManageError или quota.QuotaError (лимиты тарифа).
+    """
+    from jobs import moment_pool, quota, queue
+    from jobs.sweeper import sweep_stale
+    from models import Job
+
+    # Призрак умершего воркера держал бы место единственной активной задачи.
+    with _session() as db:
+        sweep_stale(db)
+
+    with _session() as db:
+        parent = locked_job(db, job_id, user)
+        if parent is None or parent.kind != "run":
+            raise ClipManageError(404, "not_found", "Задача не найдена")
+        if parent.status in ACTIVE:
+            raise ClipManageError(409, "run_active",
+                                  "Дождитесь конца нарезки: пока она идёт, набор клипов меняется")
+        result = dict(parent.result or {})
+        params = dict(parent.params or {})
+        if result.get("comparison"):
+            raise ClipManageError(409, "comparison",
+                                  "В слепом сравнении набор клипов не меняется")
+        if (result.get("ranking_groups") or {}).get("mode") == "chat_ml_union":
+            raise ClipManageError(409, "union",
+                                  "В режиме двух топов клипы можно только удалять")
+        sequential = moment_pool.is_sequential(result, params)
+
+        extension = active_extension(db, parent.id, lock=True)
+        pending = open_ops(extension)
+        clips = result.get("clips") or []
+        busy_targets = {op.get("target") for op in pending if op.get("op") == "replace"}
+        busy_moments = {op.get("candidate_id") for op in pending if op.get("candidate_id")}
+        free = {str(c.get("candidate_id")) for c in moment_pool.remaining(result, busy_moments, params)}
+
+        new = []
+        for spec in specs:
+            target = None
+            if spec.get("op") == "replace":
+                if sequential:
+                    raise ClipManageError(409, "sequential_replace",
+                                          "В режиме «подряд» части не заменяются — "
+                                          "дорежьте следующие")
+                record = find_clip(clips, spec.get("target"))
+                if record is None:
+                    raise ClipManageError(404, "clip_not_found",
+                                          "Клип не найден — возможно, он уже удалён")
+                target = clip_files.clip_key(record)
+                if target in busy_targets:
+                    raise ClipManageError(409, "clip_busy", "Этот клип уже заменяется")
+                busy_targets.add(target)
+            candidate = spec.get("candidate_id")
+            if candidate:
+                if str(candidate) not in free or candidate in busy_moments:
+                    raise ClipManageError(409, "moment_unavailable",
+                                          "Этот момент уже занят или его нет в прогоне")
+                busy_moments.add(candidate)
+            new.append(_new_op(spec.get("op"), target, candidate))
+
+        quota.check_clip_ops(
+            user,
+            live=len(clips) + sum(op.get("op") == "add" for op in pending),
+            adding=sum(op["op"] == "add" for op in new),
+            ops_used=int(result.get("ops_used") or 0) + len(pending),
+            new_ops=len(new), unlimited=unlimited)
+
+        if extension is not None:
+            ext_params = dict(extension.params or {})
+            ext_params["ops"] = list(ext_params.get("ops") or []) + new
+            extension.params = ext_params
+            db.commit()
+            return {"extension_id": str(extension.id), "ops": new}
+
+        extension = Job(user_id=parent.user_id, kind="extend", parent_id=parent.id,
+                        status="queued", platform=parent.platform, source_url=parent.source_url,
+                        vod_id=parent.vod_id, title=parent.title,
+                        params={"ops": new, "unmetered": bool(unlimited)})
+        db.add(extension)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            # Уникальный индекс: одна активная задача на человека — прогон
+            # другой записи или дорезка другого прогона.
+            raise ClipManageError(409, "busy", "Дождитесь конца текущей нарезки — "
+                                               "потом дорежем") from None
+        extension_id = str(extension.id)
+
+    if not queue.enqueue(extension_id, func=queue.EXTEND_FUNC):
+        with _session() as db:
+            row = db.get(Job, uuid.UUID(extension_id))
+            if row is not None:
+                row.status = "error"
+                row.error = "Очередь недоступна: дорезка не поставлена"
+                row.error_kind = "QueueUnavailable"
+                ops = [dict(op, state="failed", error=row.error)
+                       for op in (row.params or {}).get("ops") or []]
+                row.params = {**(row.params or {}), "ops": ops}
+                db.commit()
+        raise ClipManageError(503, "queue", "Очередь недоступна: дорезка не поставлена")
+    return {"extension_id": extension_id, "ops": new}
+
+
+# --- воркер ----------------------------------------------------------------------
+
+def _locked_extension(db, extension_id):
+    from models import Job
+    return db.execute(select(Job).where(Job.id == uuid.UUID(str(extension_id)))
+                      .with_for_update()).scalar_one_or_none()
+
+
+def _set_op(extension, op_id, **fields):
+    ops = [dict(op, **fields) if op.get("id") == op_id else dict(op)
+           for op in (extension.params or {}).get("ops") or []]
+    extension.params = {**(extension.params or {}), "ops": ops}
+
+
+def _claim(extension_id):
+    """Следующая операция → «режется». Нет её — дорезка закрывается тут же,
+    в той же транзакции: нажатие, пришедшее после этого, увидит законченную
+    дорезку и заведёт новую, а не допишет операцию в закрытую."""
+    from auth.sessions import now
+    with _session() as db:
+        extension = _locked_extension(db, extension_id)
+        if extension is None:
+            return None
+        ops = (extension.params or {}).get("ops") or []
+        op = next((dict(o) for o in ops if o.get("state") == "pending"), None)
+        if op is not None:
+            _set_op(extension, op["id"], state="working")
+            db.commit()
+            return op
+        done = sum(o.get("state") == "done" for o in ops)
+        extension.status = "done" if done or not ops else "error"
+        if extension.status == "error":
+            extension.error = "Ни один клип не дорезан"
+            extension.error_kind = "ExtendFailed"
+        extension.finished_at = now()
+        db.commit()
+        return None
+
+
+def _settle_op(extension_id, op_id, **fields):
+    with _session() as db:
+        extension = _locked_extension(db, extension_id)
+        if extension is not None:
+            _set_op(extension, op_id, **fields)
+            db.commit()
+
+
+def _abort(extension_id, status, message, failure=None):
+    """Дорезка оборвалась (отмена, авария): несделанное — «не удалось»."""
+    from auth.sessions import now
+    with _session() as db:
+        extension = _locked_extension(db, extension_id)
+        if extension is None:
+            return
+        ops = [dict(op, state="failed", error=message)
+               if op.get("state") in ("pending", "working") else dict(op)
+               for op in (extension.params or {}).get("ops") or []]
+        extension.params = {**(extension.params or {}), "ops": ops}
+        extension.status = status
+        extension.error = message
+        if failure:
+            extension.error_kind = (failure.get("kind") or "")[:64]
+            extension.error_detail = failure.get("detail", "")
+        extension.finished_at = now()
+        db.commit()
+
+
+def _language(clips):
+    """Язык речи прогона: его определил и закрепил прогон (cutter), дорезке
+    голосовать заново незачем."""
+    return next((c.get("language") for c in clips if c.get("language")), None)
+
+
+def _choose(extension_id, parent_id, op):
+    """Момент для операции, отмеченный в ней как занятый. Пул кончился —
+    расширяется (moment_pool.widen) вне блокировок: пересчёт по чату идёт
+    секунды, и держать всё это время запись прогона незачем."""
+    from jobs import moment_pool
+    from models import Job
+
+    def busy_of(extension):
+        # Занятые другими операциями — и те, на которых нарезка в этой
+        # дорезке уже упала: «битый» кусок записи не должен доставаться
+        # каждой следующей операции. Вручную его можно выбрать снова.
+        ops = (extension.params or {}).get("ops") or []
+        return [o.get("candidate_id") for o in ops
+                if o.get("id") != op["id"] and o.get("candidate_id")
+                and o.get("state") in ("pending", "working", "failed")]
+
+    def check_target(result):
+        if op.get("op") == "replace" and find_clip(result.get("clips") or [], op.get("target")) is None:
+            raise ClipManageError(404, "clip_not_found", "Заменяемый клип уже удалён")
+
+    with _session() as db:
+        parent = locked_job(db, parent_id, None)
+        extension = _locked_extension(db, extension_id)
+        if parent is None or extension is None:
+            raise ClipManageError(404, "not_found", "Прогон удалён")
+        result, params = dict(parent.result or {}), dict(parent.params or {})
+        check_target(result)
+        try:
+            moment, _ = moment_pool.pick(result, busy_of(extension), params,
+                                         candidate_id=op.get("candidate_id"))
+            _set_op(extension, op["id"], candidate_id=moment["candidate_id"])
+            db.commit()
+            return dict(moment), dict(result), params
+        except moment_pool.PoolError as exc:
+            if exc.code != "pool_exhausted":
+                raise ClipManageError(409, exc.code, exc.message) from exc
+        snapshot = (dict(result), params, parent.source_url, parent.platform, parent.vod_id,
+                    ((parent.progress or {}).get("vod") or {}).get("duration"))
+
+    print("Свободных моментов не осталось — ищу ещё в записи...", flush=True)
+    found = moment_pool.widen(*snapshot[:5], duration=snapshot[5])
+
+    with _session() as db:
+        parent = locked_job(db, parent_id, None)
+        extension = _locked_extension(db, extension_id)
+        if parent is None or extension is None:
+            raise ClipManageError(404, "not_found", "Прогон удалён")
+        result, params = dict(parent.result or {}), dict(parent.params or {})
+        check_target(result)
+        added = moment_pool.fresh(found, result.get("candidates") or [])
+        if added:
+            result["candidates"] = list(result.get("candidates") or []) + added
+            parent.result = result
+            print(f"В запись добавлено моментов: {len(added)}", flush=True)
+        try:
+            moment, _ = moment_pool.pick(result, busy_of(extension), params)
+        except moment_pool.PoolError as exc:
+            db.commit()   # найденное сохраняется, даже если всё занято
+            raise ClipManageError(409, exc.code, exc.message) from exc
+        _set_op(extension, op["id"], candidate_id=moment["candidate_id"])
+        db.commit()
+        return dict(moment), dict(result), params
+
+
+def _file_token(candidate_id):
+    """Имя файла клипа дорезки — по моменту, а не по порядку: «1» в папке
+    готового прогона уже занят. Хэш, а не сам идентификатор: у YouTube он
+    длиннее 20 символов, и обрезанный совпал бы у всех моментов видео."""
+    return "x" + hashlib.sha1(str(candidate_id).encode("utf-8")).hexdigest()[:8]
+
+
+def _cut(parent_id, url, moment, result, params):
+    """Нарезать один клип в папку прогона. Возвращает запись клипа."""
+    import cutter
+    from jobs import clip_versions
+
+    folder = os.path.join(OUTPUT_DIR, str(parent_id))
+    os.makedirs(folder, exist_ok=True)
+    clips = result.get("clips") or []
+    description = ""
+    if params.get("source_credit"):
+        try:
+            from utils import source_credit
+            description = source_credit(url)
+        except Exception:  # noqa: BLE001 — подпись автора не стоит клипа
+            description = ""
+    records = cutter.create_clips(
+        url, [{**moment, "file_token": _file_token(moment["candidate_id"])}],
+        max_duration=int(params.get("max_duration") or 45), output_dir=folder, re_encode=True,
+        use_asr=params.get("use_asr", True), asr_model=params.get("asr_model") or "large-v3-turbo",
+        language=_language(clips), subtitles=True, burn_subs=bool(params.get("burn_subs")),
+        auto_title=True, vertical_mode=params.get("vertical") or "off",
+        subtitle_style=params.get("subtitle_style"),
+        audio_filter=params.get("audio_filter") or "clean",
+        resolution=params.get("resolution") or "1080p",
+        dynamic_duration=bool(params.get("dynamic_duration")), description=description,
+        used_titles=[c.get("title") for c in clips if c.get("title")], write_index=False,
+        # Дорезанный клип — с той же озвучкой, что и остальные клипы прогона.
+        audio_language=(params.get("audio_language") or None)
+        if params.get("platform") == "youtube" else None) or []
+    try:
+        cutter.sweep_work_files(folder)
+    except Exception:  # noqa: BLE001
+        pass
+    if not records:
+        raise ClipManageError(500, "cut_failed",
+                              "Клип не нарезался: кусок записи не скачался или не обработался")
+    record = records[0]
+    clip_versions.append_row(folder, record)
+    return record, folder
+
+
+def _expiry(parent_id):
+    """Срок хранения клипов прогона: дорезанный живёт столько же."""
+    from models import Clip
+    with _session() as db:
+        return db.execute(select(func.min(Clip.expires_at))
+                          .where(Clip.job_id == uuid.UUID(str(parent_id)))).scalar()
+
+
+def _merge(extension_id, parent_id, op, moment, entry):
+    """Клип — в набор прогона: замена — на место заменяемого, добавление —
+    в конец. Заменённый клип удаляется тем же путём, что и кнопкой «Удалить»."""
+    with _session() as db:
+        parent = locked_job(db, parent_id, None)
+        extension = _locked_extension(db, extension_id)
+        if parent is None or extension is None:
+            raise ClipManageError(404, "not_found", "Прогон удалён")
+        payload = dict(parent.result or {})
+        payload["clips"] = [dict(c) for c in payload.get("clips") or []]
+        keys, old = [], None
+        if op.get("op") == "replace":
+            old = find_clip(payload["clips"], op.get("target"))
+        if old is not None:
+            at = payload["clips"].index(old)
+            keys = drop_record(db, parent, payload, old)
+            payload["clips"].insert(at, entry)
+        else:
+            # Заменяемый клип успели удалить, пока резалась замена: человек
+            # всё равно получает новый клип — в конце набора.
+            payload["clips"].append(entry)
+        payload["ops_used"] = int(payload.get("ops_used") or 0) + 1
+        parent.result = payload
+        _set_op(extension, op["id"], state="done", result_uid=entry["uid"],
+                candidate_id=moment["candidate_id"], error="")
+        db.commit()
+    if old is not None:
+        purge(keys, parent_id, old)
+
+
+def _run_op(extension_id, parent_id, op):
+    import blobs
+    from api.helpers import _attach_urls
+    from jobs import uploads
+
+    moment, result, params = _choose(extension_id, parent_id, op)
+    url = None
+    with _session() as db:
+        from models import Job
+        parent = db.get(Job, uuid.UUID(str(parent_id)))
+        url = parent.source_url if parent is not None else None
+    if url is None:
+        raise ClipManageError(404, "not_found", "Прогон удалён")
+    print(f"\n=== {'Замена клипа' if op.get('op') == 'replace' else 'Новый клип'}: "
+          f"момент {moment.get('time')} ===", flush=True)
+    record, folder = _cut(parent_id, url, moment, result, params)
+
+    entry = _attach_urls(dict(record), folder)
+    entry["uid"] = uuid.uuid4().hex
+    entry["added_by"] = "extend"
+    if moment.get("widened"):
+        entry["weak"] = True
+    if blobs.enabled():
+        entry["files"] = uploads.store_clip(parent_id, record, folder, expires_at=_expiry(parent_id))
+    _merge(extension_id, parent_id, op, moment, entry)
+    return entry
+
+
+def run_extend(extension_id: str):
+    """Точка входа задачи RQ: операции дорезки — по одной, пока есть."""
+    from jobs import quota, runner   # runner первым: он кладёт src в путь
+    import progress
+    from models import Job
+    from obs import failures, journal
+
+    extension_id = str(extension_id)
+    with _session() as db:
+        extension = db.get(Job, uuid.UUID(extension_id))
+        if extension is None or extension.status == "cancelled":
+            return
+        parent_id, user_id = extension.parent_id, extension.user_id
+        extension.status = "running"
+        extension.started_at = runner.progress_now()
+        extension.heartbeat_at = extension.started_at
+        extension.worker = os.environ.get("HOSTNAME", "")[:64]
+        db.commit()
+
+    journal.bind(job_id=extension_id, user_id=str(user_id))
+    journal.event("extend_started", parent=str(parent_id))
+    real_stdout = sys.stdout
+    stream = runner._LogStream(extension_id, real_stdout)
+    progress.reset()
+    progress.bind(publisher=runner._Publisher(extension_id),
+                  cancel_checker=runner._CancelWatcher(extension_id))
+    beating = threading.Event()
+    threading.Thread(target=runner._supervisor, args=(extension_id, beating), daemon=True).start()
+    started = time.monotonic()
+    done = 0
+    sys.stdout = stream
+    try:
+        while True:
+            progress.check_cancelled()
+            op = _claim(extension_id)
+            if op is None:
+                break
+            try:
+                _run_op(extension_id, parent_id, op)
+                done += 1
+            except InterruptedError:
+                raise
+            except ClipManageError as exc:
+                print(f"Операция не выполнена: {exc.message}", flush=True)
+                _settle_op(extension_id, op["id"], state="failed", error=exc.message)
+            except Exception as exc:  # noqa: BLE001 — одна операция не роняет остальные
+                sys.stdout = real_stdout
+                journal.exception("extend_op_failed", exc)
+                sys.stdout = stream
+                _settle_op(extension_id, op["id"], state="failed",
+                           error="Клип не нарезался. Попробуйте ещё раз.")
+    except InterruptedError:
+        _abort(extension_id, "cancelled", CANCELLED)
+    except Exception as exc:  # noqa: BLE001 — граница задачи
+        sys.stdout = real_stdout
+        journal.exception("extend_failed", exc)
+        _abort(extension_id, "error", "Дорезка прервалась из-за ошибки сервиса",
+               failures.describe(exc))
+    finally:
+        beating.set()
+        sys.stdout = real_stdout
+        stream.close()
+        progress.bind(None, None)
+
+    seconds = time.monotonic() - started
+    try:
+        quota.record_unmetered(extension_id, user_id, clips=done, seconds=seconds)
+    except Exception as exc:  # noqa: BLE001 — учёт не стоит результата
+        print(f"Квота: расход дорезки не записан ({exc})", flush=True)
+    journal.event("extend_finished", clips=done, seconds=round(seconds, 1))
+    journal.clear()

@@ -149,6 +149,10 @@ check("already-pinned language is never overwritten",
       _adopt_detected_language("ru", "en"), "ru")
 check("a user's explicit --language is never touched by later detections",
       _adopt_detected_language("en", "ru"), "en")
+# 5 с речи дали ru с уверенностью 0.31 — верно, но ставить на это весь прогон
+# нельзя: такой клип берёт язык себе, а закрепляет следующий.
+check("unsure detection is not pinned", _adopt_detected_language(None, "ru", 0.31), None)
+check("confident detection is pinned", _adopt_detected_language(None, "en", 0.97), "en")
 
 print("filename sanitising")
 check("strips illegal chars", sanitize_filename('  Ранкед!! *топ1*? <chill>  '), 'Ранкед!! топ1 chill')

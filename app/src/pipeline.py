@@ -62,12 +62,15 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                  signal_mode="auto", audio_filter="clean", resolution="1080p",
                  platform="twitch", mode="highlights", seq_start=0,
                  dynamic_duration=False, on_clip=None, output_dir=None,
-                 source_credit=False):
+                 source_credit=False, audio_language=None):
     """Run one local VOD job with optional heuristic/Ollama reranking."""
     # 'local_ml' unions the chat baseline with the model's own order (up to
     # 2*top unique clips); 'local_ml_only' takes the model's order straight,
     # same shape as ollama/heuristic. Both need the trained candidate ranker.
     use_local_model = reranker in ('local_ml', 'local_ml_only')
+    # Дорожки озвучки есть только у YouTube; моменты ищутся по оригиналу,
+    # выбранная дорожка нужна лишь при скачивании самих клипов.
+    audio_language = (audio_language or None) if platform == "youtube" else None
     union_mode = reranker == 'local_ml'
     model, model_status = None, None
     if use_local_model:
@@ -123,6 +126,7 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
         "burn_subs": burn_subs, "subtitle_style": subtitle_style,
         "asr_model": asr_model, "language": language,
         "ml_model": model_status, "source_credit": bool(source_credit),
+        "audio_language": audio_language,
     }
     lock_path = acquire_run_lock(output_dir)
     try:
@@ -157,9 +161,13 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                 ) or []
             elif platform == "youtube":
                 if mode == "sequential":
-                    from utils import get_vod_duration
+                    from utils import get_vod_duration, get_vod_title
+                    total_dur = get_vod_duration(url)
+                    vod_title = get_vod_title(url) or ""
+                    if total_dur:
+                        progress.set_vod(vod_title, int(total_dur))
                     candidates = get_sequential_moments(
-                        seq_start, max_duration, top, total_duration=get_vod_duration(url))
+                        seq_start, max_duration, top, total_duration=total_dur)
                 else:
                     # Пул шире числа клипов нужен только модели: без неё режим
                     # отдаёт ровно top моментов, как и до появления пула.
@@ -307,6 +315,7 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
             subtitle_style=subtitle_style, neutral_filenames=comparison is not None,
             audio_filter=audio_filter, resolution=resolution, dynamic_duration=dynamic_duration,
             on_clip=persist_clip, description=description,
+            audio_language=audio_language,
         ) or []
         # A callback failure must not silently leave successful output unrecorded.
         for clip in clips:

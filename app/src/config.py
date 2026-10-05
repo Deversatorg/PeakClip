@@ -93,12 +93,26 @@ def yt_dlp_cookies():
     return path if os.path.isfile(path) else None
 
 
+# Блокировка «подтвердите, что вы не бот» вешается на адрес, и IPv4 и IPv6
+# у одной машины YouTube оценивает порознь: 2026-10-04 домашний IPv4 был
+# заблокирован, а IPv6 того же подключения отдавал видео без cookies. В
+# Docker у контейнеров адрес IPv6 внутренний (fd00::/8), и система выбирает
+# IPv4, даже когда IPv6 есть, — поэтому IPv6 приходится требовать явно.
+# Включается PEAKCLIP_YTDLP_FORCE_IPV6=1; без IPv6 в сети yt-dlp с этим
+# флагом не скачает ничего.
+def yt_dlp_force_ipv6():
+    value = os.environ.get("PEAKCLIP_YTDLP_FORCE_IPV6", "")
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
 def yt_dlp_cmd(*args):
-    """Команда yt-dlp с общими для всех вызовов параметрами (cookies)."""
+    """Команда yt-dlp с общими для всех вызовов параметрами (cookies, IPv6)."""
     cmd = [YT_DLP]
     cookies = yt_dlp_cookies()
     if cookies:
         cmd += ["--cookies", cookies]
+    if yt_dlp_force_ipv6():
+        cmd.append("--force-ipv6")
     return cmd + list(args)
 
 

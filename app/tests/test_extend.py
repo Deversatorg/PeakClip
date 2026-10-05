@@ -1,0 +1,370 @@
+"""Дорезка и замена клипов (план управления клипами, этап 5).
+
+Своя база Postgres (как test_storage.py), без хранилища и без очереди:
+постановка в очередь подменена, воркер дорезки идёт в этом же процессе, а
+нарезка клипа подменена — она пишет файлы в папку прогона и отдаёт запись,
+как настоящая. Проверяется всё, что решает, какой набор клипов человек
+увидит: лимиты, отказы, место заменённого клипа, судьба упавшей операции,
+нажатие во время работы, расширение пула, отмена, сборщик зависших.
+
+    py tests/test_extend.py
+"""
+import csv
+import os
+import shutil
+import subprocess
+import sys
+import uuid
+from datetime import timedelta
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+APP = os.path.dirname(HERE)
+sys.path.insert(0, APP)
+sys.path.insert(0, os.path.join(APP, "src"))
+
+import config  # noqa: F401,E402 — UTF-8 в консоли Windows
+
+SOURCE_URL = os.environ.get("PEAKCLIP_DATABASE_URL", "").strip()
+if not SOURCE_URL:
+    print("пропущен: не задан PEAKCLIP_DATABASE_URL")
+    sys.exit(0)
+
+from sqlalchemy import create_engine, text  # noqa: E402
+from sqlalchemy.engine import make_url  # noqa: E402
+
+source = make_url(SOURCE_URL)
+temp_name = f"peakclip_extendtest_{uuid.uuid4().hex[:8]}"
+admin_engine = create_engine(source.set(database="postgres"), isolation_level="AUTOCOMMIT")
+with admin_engine.connect() as connection:
+    connection.execute(text(f'CREATE DATABASE "{temp_name}"'))
+os.environ.update({
+    "PEAKCLIP_DATABASE_URL": source.set(database=temp_name).render_as_string(hide_password=False),
+    "PEAKCLIP_LAB": "false",
+    "PEAKCLIP_MAIL_BACKEND": "log",
+    "PEAKCLIP_CORS_ORIGINS": "http://testserver",
+    "PEAKCLIP_STORAGE_BUCKET": "",
+})
+
+failures = []
+
+
+def check(name, got, expected):
+    if got == expected:
+        print(f"  ok   {name}")
+    else:
+        print(f"  FAIL {name}: получено {got!r}, ожидалось {expected!r}")
+        failures.append(name)
+
+
+def cand(cid, start, rank):
+    return {"candidate_id": cid, "clip_start": start, "clip_end": start + 30,
+            "event_seconds": start + 10, "rank_score": rank, "time": f"0:{start // 60:02d}:00"}
+
+
+def run():
+    migrate = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"], cwd=APP,
+        env=dict(os.environ, PYTHONIOENCODING="utf-8"),
+        capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if migrate.returncode != 0:
+        check("схема накатилась", migrate.stderr[-500:], "")
+        return
+
+    from fastapi.testclient import TestClient
+    from sqlalchemy import select
+
+    import app as webapp
+    import cutter
+    from auth import passwords
+    from auth.sessions import now
+    from config import OUTPUT_DIR
+    from db import session_factory
+    from jobs import extend, moment_pool, queue, service, sweeper
+    from models import Job, UsageEvent, User
+
+    with session_factory()() as db:
+        user = User(email="owner@example.com", password_hash=passwords.hash_password("dlinnyiparol"),
+                    display_name="owner", email_verified_at=now(), accepted_terms_at=now())
+        db.add(user)
+        db.commit()
+        user_id = user.id
+
+    folders = []
+
+    def make_run(clip_ids, pool, **result_extra):
+        """Готовый прогон: клипы с файлами в папке, пул моментов."""
+        job_id = uuid.uuid4()
+        folder = os.path.join(OUTPUT_DIR, str(job_id))
+        os.makedirs(folder, exist_ok=True)
+        folders.append(folder)
+        clips = []
+        for n, cid in enumerate(clip_ids, 1):
+            name = f"clip_{n}_0-0{n}-00_Клип {cid}"
+            for suffix in (".mp4", ".clean.mp4", ".ass"):
+                with open(os.path.join(folder, name + suffix), "w") as fh:
+                    fh.write("x")
+            clips.append({"uid": f"uid-{cid}", "clip": name + ".mp4", "candidate_id": cid,
+                          "title": f"Клип {cid}", "language": "ru"})
+        with open(os.path.join(folder, "clips.csv"), "w", encoding="utf-8-sig", newline="") as fh:
+            writer = csv.DictWriter(fh, fieldnames=["clip", "title", "candidate_id"])
+            writer.writeheader()
+            for clip in clips:
+                writer.writerow({k: clip[k] for k in ("clip", "title", "candidate_id")})
+        with session_factory()() as db:
+            db.add(Job(id=job_id, user_id=user_id, status="done", platform="twitch",
+                       source_url="https://www.twitch.tv/videos/1", vod_id="1", title="Стрим",
+                       params={"max_duration": 30, "vertical": "off", "top": len(clip_ids)},
+                       result={"clips": clips, "candidates": pool, "status": "ok", **result_extra},
+                       started_at=now(), finished_at=now()))
+            db.commit()
+        return job_id, folder
+
+    def result_of(job_id):
+        with session_factory()() as db:
+            return dict(db.get(Job, job_id).result or {})
+
+    def extension_of(job_id):
+        with session_factory()() as db:
+            row = db.execute(select(Job).where(Job.parent_id == job_id)
+                             .order_by(Job.queued_at.desc())).scalars().first()
+            return (str(row.id), row.status, list((row.params or {}).get("ops") or [])) if row else None
+
+    # --- подмены: очередь и нарезка ---------------------------------------------
+    enqueued = []
+    queue.enqueue = lambda job_id, func="jobs.runner.run_job": enqueued.append((job_id, func)) or True
+
+    cut_calls = []
+    behaviour = {}
+
+    def fake_create_clips(url, timestamps, output_dir=None, used_titles=None, write_index=True,
+                          language=None, **kw):
+        moment = timestamps[0]
+        cid = moment["candidate_id"]
+        cut_calls.append({"cid": cid, "token": moment.get("file_token"), "write_index": write_index,
+                          "used_titles": list(used_titles or []), "language": language})
+        action = behaviour.pop(cid, None)
+        if callable(action):
+            action()
+        elif action == "fail":
+            raise RuntimeError("скачивание упало")
+        elif action == "cancel":
+            raise InterruptedError("отмена")
+        name = f"clip_{moment['file_token']}_{moment['time'].replace(':', '-')}_Новый {cid}"
+        with open(os.path.join(output_dir, name + ".mp4"), "w") as fh:
+            fh.write("x")
+        return [{"clip": name + ".mp4", "vertical_file": "", "candidate_id": cid,
+                 "title": f"Новый {cid}", "duration_s": 30, "event_time": moment["time"],
+                 "subtitle_lines": 3}]
+
+    cutter.create_clips = fake_create_clips
+
+    pool = [cand(f"c{n}", n * 300, 100 - n) for n in range(1, 9)]
+
+    with TestClient(webapp.app) as client:
+        client.post("/api/auth/login", json={"email": "owner@example.com", "password": "dlinnyiparol"})
+
+        print("отказы до постановки")
+        parent, folder = make_run(["c1", "c2", "c3"], pool)
+        url = f"/api/jobs/{parent}/clips"
+
+        def code(answer):
+            body = answer.json()
+            detail = body.get("detail")
+            return answer.status_code, (detail.get("code") if isinstance(detail, dict) else detail)
+
+        check("больше клипов, чем даёт тариф (3 + 3 > 5) — 402",
+              code(client.post(url, json={"count": 3})), (402, "plan_clips"))
+        check("занятый момент вручную — 409",
+              code(client.post(url, json={"candidate_id": "c1"})), (409, "moment_unavailable"))
+        check("выбранный момент — это один клип — 400",
+              client.post(url, json={"count": 2, "candidate_id": "c4"}).status_code, 400)
+        check("заменить несуществующий клип — 404",
+              code(client.post(f"{url}/nope/replace", json={})), (404, "clip_not_found"))
+
+        other, _ = make_run(["c1"], pool)
+        with session_factory()() as db:
+            db.get(Job, other).status = "running"
+            db.commit()
+        check("у человека идёт другой прогон — 409 busy",
+              code(client.post(url, json={"count": 1})), (409, "busy"))
+        check("сам прогон ещё идёт — 409 run_active",
+              code(client.post(f"/api/jobs/{other}/clips", json={"count": 1})), (409, "run_active"))
+        with session_factory()() as db:
+            db.get(Job, other).status = "done"
+            db.commit()
+        for extra, expected in (({"comparison": {"comparison_id": "x"}}, "comparison"),
+                                ({"ranking_groups": {"mode": "chat_ml_union"}}, "union")):
+            special, _ = make_run(["c1"], pool, **extra)
+            check(f"{expected} — 409", code(client.post(f"/api/jobs/{special}/clips",
+                                                        json={"count": 1})), (409, expected))
+        seq_pool = [{**cand("p1", 0, 0), "mode": "sequential", "part_number": 1}]
+        seq_run, _ = make_run(["p1"], seq_pool)
+        check("«подряд» части не заменяются — 409",
+              code(client.post(f"/api/jobs/{seq_run}/clips/uid-p1/replace", json={})),
+              (409, "sequential_replace"))
+        check("ничего не поставлено в очередь", enqueued, [])
+
+        print()
+        print("постановка и приписывание к ждущей дорезке")
+        answer = client.post(url, json={"count": 2})
+        check("202 и две операции", (answer.status_code, len(answer.json()["ops"])), (202, 2))
+        extension_id = answer.json()["extension_id"]
+        check("в очередь поставлена дорезка", enqueued, [(extension_id, queue.EXTEND_FUNC)])
+        answer = client.post(f"{url}/uid-c1/replace", json={})
+        check("замена дописана в ту же дорезку, вторая задача не заведена",
+              (answer.status_code, answer.json()["extension_id"], len(enqueued)),
+              (202, extension_id, 1))
+        check("тот же клип второй раз — 409 clip_busy",
+              code(client.post(f"{url}/uid-c1/replace", json={})), (409, "clip_busy"))
+        check("удалить заменяемый клип — 409 clip_busy",
+              code(client.delete(f"{url}/uid-c1")), (409, "clip_busy"))
+        check("ещё один клип сверх тарифа: 3 + 2 в работе + 1 > 5 — 402",
+              code(client.post(url, json={"count": 1})), (402, "plan_clips"))
+        ops = client.get(f"/api/jobs/{parent}").json()["extension"]["ops"]
+        check("страница видит операции", [(op["op"], op["state"]) for op in ops],
+              [("add", "pending"), ("add", "pending"), ("replace", "pending")])
+
+        print()
+        print("воркер: добавление, сбой одной операции, замена, нажатие во время работы")
+        # Второе добавление падает один раз; во время замены человек жмёт
+        # «Ещё клип» — операция должна попасть в эту же дорезку.
+        behaviour["c5"] = "fail"
+
+        with session_factory()() as db:
+            owner = db.get(User, user_id)
+            db.expunge(owner)
+
+        def click_during_cut():
+            accepted = extend.request_ops(parent, owner, [{"op": "add"}])
+            check("нажатие во время работы приписано к идущей дорезке",
+                  accepted["extension_id"], extension_id)
+
+        behaviour["c6"] = click_during_cut
+        extend.run_extend(extension_id)
+
+        ext = extension_of(parent)
+        check("дорезка закончена", ext[1], "done")
+        check("операции: добавлено, упало, заменено, добавлено после нажатия; "
+              "упавший момент повторно не берётся",
+              [(op["op"], op["state"], op["candidate_id"]) for op in ext[2]],
+              [("add", "done", "c4"), ("add", "failed", "c5"), ("replace", "done", "c6"),
+               ("add", "done", "c7")])
+        check("у упавшей — понятная причина",
+              ext[2][1]["error"], "Клип не нарезался. Попробуйте ещё раз.")
+        result = result_of(parent)
+        check("замена встала на место заменённого, добавленные — в конец",
+              [c["candidate_id"] for c in result["clips"]], ["c6", "c2", "c3", "c4", "c7"])
+        check("момент заменённого клипа — в отвергнутых", result.get("rejected"), ["c1"])
+        check("счётчик операций прогона", result.get("ops_used"), 3)
+        new = [c for c in result["clips"] if c.get("added_by") == "extend"]
+        check("у новых клипов свой uid и ссылка на файл",
+              all(c.get("uid") and c.get("url", "").startswith(f"/files/{parent}/") for c in new), True)
+        check("операции знают, какой клип получился",
+              {op["result_uid"] for op in ext[2] if op["state"] == "done"} == {c["uid"] for c in new},
+              True)
+        on_disk = set(os.listdir(folder))
+        check("файлы заменённого клипа удалены", any(n.startswith("clip_1_") for n in on_disk), False)
+        check("файлы новых клипов на месте",
+              all(c["clip"] in on_disk for c in new), True)
+        check("имя файла — по моменту, а не по порядку",
+              all(call["token"] and call["token"].startswith("x") for call in cut_calls), True)
+        check("индекс папки не перезаписывался нарезкой",
+              {call["write_index"] for call in cut_calls}, {False})
+        with open(os.path.join(folder, "clips.csv"), encoding="utf-8-sig", newline="") as fh:
+            rows = [row["candidate_id"] for row in csv.DictReader(fh)]
+        check("clips.csv: прежние строки целы, заменённая убрана, новые дописаны",
+              sorted(rows), ["c2", "c3", "c4", "c6", "c7"])
+        check("названия набора переданы, чтобы не повторяться",
+              "Клип c2" in cut_calls[0]["used_titles"], True)
+        check("язык прогона передан, повторного определения нет",
+              {call["language"] for call in cut_calls}, {"ru"})
+        with session_factory()() as db:
+            usage = db.execute(select(UsageEvent)
+                               .where(UsageEvent.job_id == uuid.UUID(extension_id))).scalar_one()
+        check("учёт: минут ноль, без счёта, клипов 3",
+              (usage.kind, usage.source_minutes, usage.clips), ("unmetered", 0.0, 3))
+
+        print()
+        print("лимит операций на прогон")
+        check("5 клипов в наборе — ещё один не добавить",
+              code(client.post(url, json={"count": 1})), (402, "plan_clips"))
+        client.post(f"{url}/uid-c2/replace", json={})
+        client.post(f"{url}/uid-c3/replace", json={})
+        check("операций уже 3 + 2 = 5 — шестая не принимается",
+              code(client.post(f"{url}/{new[0]['uid']}/replace", json={})), (402, "plan_clip_ops"))
+        queued_ext = extension_of(parent)
+        cancel = client.post(f"/api/jobs/{queued_ext[0]}/cancel")
+        check("ждущую дорезку можно отменить", cancel.json().get("status"), "cancelled")
+        extend.run_extend(queued_ext[0])
+        check("отменённая до старта не запускается", extension_of(parent)[1], "cancelled")
+
+        print()
+        print("пул кончился: расширение и исчерпание")
+        full, _ = make_run(["c1", "c2"], pool[:2])
+        widened = cand("w1", 5000, 1)
+        moment_pool.widen = lambda *a, **kw: [{**widened, "widened": True}]
+        ext_id = client.post(f"/api/jobs/{full}/clips", json={"count": 1}).json()["extension_id"]
+        extend.run_extend(ext_id)
+        result = result_of(full)
+        check("найденный момент дописан в пул прогона",
+              [c["candidate_id"] for c in result["candidates"]], ["c1", "c2", "w1"])
+        check("клип из расширенного пула помечен «слабее»",
+              [(c["candidate_id"], c.get("weak")) for c in result["clips"]][-1], ("w1", True))
+        moment_pool.widen = lambda *a, **kw: []
+        ext_id = client.post(f"/api/jobs/{full}/clips", json={"count": 1}).json()["extension_id"]
+        extend.run_extend(ext_id)
+        ext = extension_of(full)
+        check("моментов больше нет — операция не удалась, дорезка — ошибка",
+              (ext[1], ext[2][0]["state"], ext[2][0]["error"]),
+              ("error", "failed", "Больше моментов в записи нет"))
+
+        print()
+        print("отмена посреди нарезки")
+        third, _ = make_run(["c1"], pool)
+        ext_id = client.post(f"/api/jobs/{third}/clips", json={"count": 2}).json()["extension_id"]
+        behaviour["c2"] = "cancel"
+        extend.run_extend(ext_id)
+        ext = extension_of(third)
+        check("дорезка отменена, обе операции — «не удалось»",
+              (ext[1], [op["state"] for op in ext[2]]), ("cancelled", ["failed", "failed"]))
+        check("набор прогона не тронут", [c["candidate_id"] for c in result_of(third)["clips"]], ["c1"])
+
+        print()
+        print("сборщик зависших")
+        fourth, _ = make_run(["c1"], pool)
+        ext_id = client.post(f"/api/jobs/{fourth}/clips", json={"count": 1}).json()["extension_id"]
+        with session_factory()() as db:
+            row = db.get(Job, uuid.UUID(ext_id))
+            row.status = "running"
+            row.heartbeat_at = now() - timedelta(minutes=10)
+            row.params = {"ops": [dict(op, state="working") for op in row.params["ops"]]}
+            db.commit()
+            sweeper.sweep_stale(db)
+        ext = extension_of(fourth)
+        check("умерший воркер: дорезка — ошибка, операция — «не удалось»",
+              (ext[1], ext[2][0]["state"]), ("error", "failed"))
+
+    for path in folders:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+try:
+    run()
+finally:
+    try:
+        import db as db_module
+        db_module.reset()
+    except Exception:  # noqa: BLE001
+        pass
+    with admin_engine.connect() as connection:
+        connection.execute(text(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+            f"WHERE datname = '{temp_name}'"))
+        connection.execute(text(f'DROP DATABASE IF EXISTS "{temp_name}"'))
+    admin_engine.dispose()
+
+print()
+if failures:
+    print(f"{len(failures)} FAILED: {', '.join(failures)}")
+    sys.exit(1)
+print("all checks passed")

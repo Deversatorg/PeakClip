@@ -7,7 +7,7 @@
 """
 from sqlalchemy import func, select
 
-from jobs import links
+from jobs import clip_files, links
 
 # Прогон в истории — только законченный. Идущий или стоящий в очереди ещё не
 # дал ни клипов, ни длительности, а место для него — на главной, где виден
@@ -47,6 +47,42 @@ def _run_status(job):
     return status if status in KNOWN_RUN_STATUSES else "ok"
 
 
+def _resolve_title(job, clips, vod):
+    """Человеческое название видео/стрима вместо сырой ссылки (source_url)."""
+    import re
+
+    # 1. Если в задаче уже сохранено валидное название (не URL и не заглушка)
+    title = getattr(job, "title", None)
+    if title and not title.startswith(("http://", "https://")) and title != "Unknown Title":
+        return title
+
+    # 2. Название из метаданных анализатора (progress.vod)
+    vod_title = vod.get("title") if isinstance(vod, dict) else None
+    if vod_title and not vod_title.startswith(("http://", "https://")) and vod_title != "Unknown Title":
+        return vod_title
+
+    # 3. Названия нарезанных клипов (в режиме «подряд» cutter формирует «Часть N. Название видео»)
+    for clip in (clips or []):
+        ctitle = clip.get("title") or ""
+        m = re.match(r"^Часть\s+\d+[\.:\s\-]+(.+)$", ctitle, re.IGNORECASE)
+        if m and m.group(1).strip():
+            return m.group(1).strip()
+
+    # 4. Локальный кэш метаданных (cache/meta_*.json, cache/yt_*.json)
+    source_url = getattr(job, "source_url", "")
+    if source_url:
+        try:
+            from utils import get_cached_vod_title
+            cached = get_cached_vod_title(source_url)
+            if cached and not cached.startswith(("http://", "https://")) and cached != "Unknown Title":
+                return cached
+        except Exception:
+            pass
+
+    # 5. Крайний fallback — что есть (title или source_url)
+    return title or source_url or ""
+
+
 def _run(job, clips):
     params = job.params or {}
     progress = job.progress or {}
@@ -55,24 +91,35 @@ def _run(job, clips):
     if job.started_at and job.finished_at:
         elapsed = round((job.finished_at - job.started_at).total_seconds())
     # Длительность записи — знаменатель в отрезке «где в эфире нашёлся
-    # момент». Её пишет анализатор, но у отменённого на раннем шаге прогона её
+    # момент». Её пишет анализатора, но у отменённого на раннем шаге прогона её
     # нет, и деление на ноль нарисовало бы в профиле NaN вместо отрезка.
     duration = float(vod.get("duration") or 0)
     if duration <= 0:
         duration = max([_seconds(clip.get("event_time")) + float(clip.get("duration_s") or 0)
                         for clip in clips] or [1.0])
+    # Отметки человека (план 2026-10-05). getattr — у задачи до миграции и у
+    # заглушек в тестах контракта этих полей нет.
+    pinned_at = getattr(job, "pinned_at", None)
+    favorites = set(getattr(job, "favorite_clips", None) or [])
     return {
         "runId": str(job.id),
         "vodId": job.vod_id,
         "platform": job.platform,
-        "title": job.title or vod.get("title") or job.source_url,
+        "title": _resolve_title(job, clips, vod),
+        "sourceUrl": getattr(job, "source_url", ""),
         "startedAt": (job.started_at or job.queued_at).isoformat(),
         "vodDurationSec": duration,
         "status": _run_status(job),
         "reranker": params.get("reranker", "off"),
         "elapsedSec": elapsed,
         "expiresAt": None,
+        "pinned": pinned_at is not None,
+        "pinnedAt": pinned_at.isoformat() if pinned_at else None,
         "clips": [{
+            # Ключ, по которому клип удаляют и отмечают звездой: uid, у
+            # прогонов до него — имя файла (jobs/clip_files.clip_key).
+            "key": clip_files.clip_key(clip),
+            "favorite": clip_files.clip_key(clip) in favorites,
             "candidateId": clip.get("candidate_id") or clip.get("clip"),
             "atSec": _seconds(clip.get("event_time")),
             "durationSec": float(clip.get("duration_s") or 0),
@@ -96,20 +143,68 @@ def _run(job, clips):
     }
 
 
+def _finished_runs(user):
+    """Законченные прогоны человека — то, из чего состоит история.
+
+    Только прогоны: дорезка (kind='extend') кладёт клипы в свой прогон и
+    отдельной строкой истории не бывает — человек нарезал одну запись.
+    """
+    from models import Job
+    return select(Job).where(Job.user_id == user.id, Job.status.in_(FINISHED),
+                             Job.kind == "run")
+
+
+def count_for(user):
+    """Сколько нарезок в истории всего — и за пределами показанных свежих.
+
+    Окно «Очистить всю историю» называет число того, что удалит, и оно
+    обязано быть правдой, а не числом загруженных строк.
+    """
+    with _session() as db:
+        return db.execute(
+            select(func.count()).select_from(_finished_runs(user).subquery())
+        ).scalar_one()
+
+
 def runs_for(user, limit=50, job_id=None):
-    """Законченные прогоны человека, свежие сверху, со свежими ссылками."""
+    """Законченные прогоны человека, свежие сверху, со свежими ссылками.
+
+    Закреплённые приходят всегда, даже если старше `limit` свежих.
+    """
     from models import Clip, Job
 
-    query = select(Job).where(Job.user_id == user.id, Job.status.in_(FINISHED))
+    query = _finished_runs(user)
     expiry_query = select(Clip.job_id, func.min(Clip.expires_at)).where(Clip.user_id == user.id)
     if job_id is not None:
         query = query.where(Job.id == job_id)
         expiry_query = expiry_query.where(Clip.job_id == job_id)
     with _session() as db:
         jobs = db.execute(query.order_by(Job.queued_at.desc()).limit(limit)).scalars().all()
+        if job_id is None:
+            # Закреплённые — все, а не только попавшие в свежие: закрепляют
+            # как раз то, что не должно уехать вниз, и старая закреплённая
+            # нарезка не может пропасть из истории из-за лимита.
+            seen = {job.id for job in jobs}
+            jobs += [job for job in db.execute(
+                query.where(Job.pinned_at.is_not(None)).order_by(Job.pinned_at.desc())
+            ).scalars() if job.id not in seen]
         expiry = dict(db.execute(expiry_query.group_by(Clip.job_id)).all())
-        # Строки отвязываются от сессии: ссылки подписываются уже после неё.
-        snapshot = [(job, list((job.result or {}).get("clips", []))) for job in jobs]
+        updated = False
+        snapshot = []
+        for job in jobs:
+            clips_list = list((job.result or {}).get("clips", []))
+            progress = job.progress or {}
+            vod = progress.get("vod") or {}
+            resolved_title = _resolve_title(job, clips_list, vod)
+            if (not job.title or job.title.startswith(("http://", "https://"))) and resolved_title and not resolved_title.startswith(("http://", "https://")):
+                job.title = resolved_title
+                updated = True
+            snapshot.append((job, clips_list))
+        if updated:
+            try:
+                db.commit()
+            except Exception:
+                db.rollback()
 
     runs = []
     for job, clips in snapshot:

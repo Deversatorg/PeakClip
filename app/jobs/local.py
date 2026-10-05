@@ -95,6 +95,7 @@ def create(req, _user=None, unmetered=False):
                     platform=req.platform, mode=req.mode, seq_start=req.seq_start,
                     dynamic_duration=req.dynamic_duration, on_clip=publish,
                     source_credit=req.source_credit,
+                    audio_language=req.audio_language,
                 )
             _job["clips"] = [_attach_urls(clip, result["output_dir"])
                              for clip in result["clips"]]
@@ -153,6 +154,19 @@ def cancel(job_id, _user=None):
 def mark_feedback(job_id, _user=None):
     if _job["id"] == job_id:
         _job["feedback_submitted"] = True
+
+
+def delete_clip(_job_id, _user=None, _key=None):
+    """Удаления клипа у локального инструмента нет (план управления клипами:
+    вне первой версии) — кнопок на странице здесь тоже нет."""
+    from jobs.clip_manage import ClipManageError
+    raise ClipManageError(501, "local_mode", "Удаление клипов есть только в режиме сервиса")
+
+
+def moments_for(_job_id, _user=None):
+    """Пула моментов для дорезки у локального инструмента нет (вне первой версии)."""
+    from jobs.clip_manage import ClipManageError
+    raise ClipManageError(501, "local_mode", "Дорезка клипов есть только в режиме сервиса")
 
 
 def rename_clip(_folder, filename, new_title, _user=None, files=None):

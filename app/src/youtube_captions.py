@@ -43,20 +43,53 @@ def fetch_info(url, save_to=None):
         return None
 
 
-def _track(tracks, language):
-    """(language key, first format's URL) for `language` in a
-    subtitles/automatic_captions dict, or for whatever language happens to be
-    first if `language` isn't listed; (None, None) if there is nothing. Any
-    listed format is an equally good starting point — see _json3_url, which
-    turns it into the one we actually want."""
-    if not tracks:
-        return None, None
-    langs = list(tracks.keys())
-    lang = language if language in tracks else (langs[0] if langs else None)
-    if lang is None:
-        return None, None
-    formats = tracks.get(lang) or []
-    return (lang, formats[0]["url"]) if formats else (None, None)
+def _base_language(key):
+    """'en-orig' / 'en-US' / 'EN' -> 'en'."""
+    return (key or "").split("-")[0].lower() or None
+
+
+def original_language(info):
+    """Язык, на котором ГОВОРЯТ в видео, или None, если понять нельзя.
+
+    У видео с автосубтитрами YouTube в `automatic_captions` лежат не только
+    они, но и их машинные переводы на ~150 языков, и ключ `ru` у английского
+    видео — это перевод (проверено 2026-10-04 на QMzxNfX-uAg: 157 дорожек,
+    оригинал помечен `en-orig`). Поэтому язык речи берётся из пометки
+    `-orig`, затем из поля `language` самого видео, затем — если дорожка одна,
+    переводам взяться неоткуда — из неё.
+    """
+    auto = info.get("automatic_captions") or {}
+    orig = [k for k in auto if k.endswith("-orig")]
+    if orig:
+        return _base_language(orig[0][:-len("-orig")])
+    if info.get("language"):
+        return _base_language(info["language"])
+    if len(auto) == 1:
+        return _base_language(next(iter(auto)))
+    return None
+
+
+def _first_url(tracks, key):
+    formats = tracks.get(key) or []
+    return formats[0]["url"] if formats else None
+
+
+def _pick_track(subs, auto, target, original):
+    """(ключ дорожки, URL, автоматическая ли) на языке `target`, или (None, None, False).
+
+    Авторская дорожка — если она на нужном языке. Автоматическая — только
+    оригинал: `<язык>-orig`, а без пометки — ключ языка, и то лишь когда это
+    язык речи видео, а не перевод на него.
+    """
+    for key in sorted(subs, key=lambda k: (k != target, k)):
+        if _base_language(key) == target and _first_url(subs, key):
+            return key, _first_url(subs, key), False
+    for key in (f"{target}-orig", target):
+        if key == target and target != original:
+            continue
+        if _first_url(auto, key):
+            return key, _first_url(auto, key), True
+    return None, None, False
 
 
 def _json3_url(url):
@@ -139,8 +172,11 @@ def _parse_json3(data):
 def fetch_captions(url, language=None, info=None, info_path=None):
     """(segments, used_language) for the WHOLE video, in absolute seconds —
     slice_to_window() carves out one clip's buffer-relative window from it.
-    Prefers a creator-uploaded track over auto-generated captions in
-    `language`; ([], None) on anything short of a clean parse. `info` — уже
+    Prefers a creator-uploaded track over auto-generated captions, and only
+    ever in the language actually spoken (see original_language) — never a
+    machine translation. `language` forces that language; None means "find
+    out". ([], None) on anything short of a clean parse, or when there is no
+    track in the spoken language: the caller then runs ASR. `info` — уже
     полученный JSON видео (fetch_info), чтобы не спрашивать YouTube дважды;
     `info_path` — его копия на диске для запасного пути через yt-dlp.
     """
@@ -153,11 +189,15 @@ def fetch_captions(url, language=None, info=None, info_path=None):
 
     subs = info.get("subtitles") or {}
     auto = info.get("automatic_captions") or {}
-    lang, track_url = _track(subs, language)
-    automatic = track_url is None
-    if automatic:
-        lang, track_url = _track(auto, language)
+    original = original_language(info)
+    target = _base_language(language) or original
+    if target is None:
+        print("YouTube captions: spoken language unknown; using local ASR instead.")
+        return [], None
+    lang, track_url, automatic = _pick_track(subs, auto, target, original)
     if not track_url:
+        print(f"YouTube captions: no track in the spoken language ({target}); "
+              f"using local ASR instead.")
         return [], None
 
     try:
@@ -173,9 +213,8 @@ def fetch_captions(url, language=None, info=None, info_path=None):
     if not segments:
         return [], None
 
-    print(f"Using YouTube's own captions ({len(segments)} cues) instead of local ASR.")
-    used_lang = language if (language in subs or language in auto) else None
-    return segments, used_lang
+    print(f"Using YouTube's own captions ({len(segments)} cues, {lang}) instead of local ASR.")
+    return segments, target
 
 
 def slice_to_window(segments, window_start, window_end):

@@ -30,8 +30,10 @@ PAGES = {
              "components/auth/AccountChip.jsx", "components/auth/auth.css",
              "components/auth/account-chip.css"],
     "profile": ["pages/ProfilePage.jsx", "pages/ProfilePage.css", "components/ClipStage.jsx",
-                "pages/profile/ClipHistoryTab.jsx", "pages/profile/PresetsTab.jsx",
-                "pages/profile/SettingsTab.jsx", "pages/profile/format.js"],
+                "pages/profile/ClipHistoryTab.jsx", "pages/profile/HistoryRun.jsx",
+                "pages/profile/HistoryEmpty.jsx", "pages/profile/ClearHistoryDialog.jsx",
+                "pages/profile/PresetsTab.jsx", "pages/profile/SettingsTab.jsx",
+                "pages/profile/format.js"],
 }
 
 
