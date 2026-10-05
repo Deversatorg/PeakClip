@@ -932,8 +932,8 @@ def subtitle_font():
     return FileResponse(path, media_type="font/ttf", headers=_IMMUTABLE)
 
 
-def _render_in_queue():
-    """Прожигать в очереди или на месте.
+def _render_in_queue(rate_token):
+    """Use RQ in service mode, or refuse work when its Redis is unavailable.
 
     Очередь есть только у сервиса: локальный инструмент прожигает, как прежде,
     в своём процессе — там человек один, и ждёт он ровно свою кнопку.
@@ -941,7 +941,12 @@ def _render_in_queue():
     if not accounts_enabled():
         return False
     from jobs import queue
-    return queue.available()
+    if not queue.available():
+        from auth import ratelimit
+        ratelimit.refund(*rate_token)
+        raise HTTPException(503, "render_queue_unavailable",
+                            headers={"Retry-After": "30"})
+    return True
 
 
 def _submit_render(enqueue, rate_token, *args):
@@ -962,12 +967,14 @@ def _submit_render(enqueue, rate_token, *args):
         raise HTTPException(503, "render_queue_full",
                             headers={"Retry-After": "120"}) from exc
     except RedisError as exc:
-        raise HTTPException(503, "Очередь перерисовки недоступна. Повторите позже.",
+        from auth import ratelimit
+        ratelimit.refund(*rate_token)
+        raise HTTPException(503, "render_queue_unavailable",
                             headers={"Retry-After": "30"}) from exc
     if render_id is None:
         from auth import ratelimit
         ratelimit.refund(*rate_token)
-        raise HTTPException(503, "Очередь перерисовки недоступна. Повторите позже.",
+        raise HTTPException(503, "render_queue_unavailable",
                             headers={"Retry-After": "30"})
     return {"render_id": render_id}
 
@@ -986,7 +993,7 @@ def rerender_clip_title(payload: RerenderTitleRequest, request: Request, respons
     item = payload.model_dump()
     try:
         rerender.locate(item, user)
-        if _render_in_queue():
+        if _render_in_queue(rate_token):
             from jobs import queue
             response.status_code = 202
             return _submit_render(queue.enqueue_render, rate_token, [item], user.id)
@@ -1020,7 +1027,7 @@ def rerender_clip_title_batch(payload: RerenderTitleBatchRequest, request: Reque
     # прогона разом, то есть стоит как десяток одиночных.
     rate_token = spend(request, user, "render-batch", max(1, settings.renders_per_hour // 10))
     items = [item.model_dump() for item in payload.items]
-    if items and _render_in_queue():
+    if items and _render_in_queue(rate_token):
         from jobs import queue
         response.status_code = 202
         return _submit_render(queue.enqueue_render, rate_token, items, user.id)
@@ -1037,7 +1044,7 @@ def rerender_clip_framing(payload: RerenderFramingRequest, request: Request, res
     try:
         from jobs import rerender_framing
         rerender_framing.locate_and_validate(item, user)
-        if _render_in_queue():
+        if _render_in_queue(rate_token):
             from jobs import queue
             response.status_code = 202
             return _submit_render(queue.enqueue_framing_render, rate_token, item, user.id)

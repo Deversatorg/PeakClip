@@ -172,12 +172,18 @@ function renderAlreadyQueuedMessage() {
     'У вас уже ожидает перерисовка клипа. Дождитесь её начала и повторите.');
 }
 
+function renderQueueUnavailableMessage() {
+  return t(currentTr(), 'js_render_queue_unavailable',
+    'Очередь обработки клипов временно недоступна. Повторите позже.');
+}
+
 function workErrorMessage(detail, fallback = '') {
   return detail === 'pilot_paused' ? pilotPauseMessage()
     : detail === 'disk_space_low' ? diskSpaceMessage()
     : detail === 'footage_busy' ? footageBusyMessage()
     : detail === 'render_queue_full' ? renderQueueFullMessage()
     : detail === 'render_already_queued' ? renderAlreadyQueuedMessage()
+    : detail === 'render_queue_unavailable' ? renderQueueUnavailableMessage()
     : typeof detail === 'string' ? detail : fallback;
 }
 
@@ -5849,7 +5855,7 @@ async function rerenderSingleFraming(card, tr) {
     if (!res.ok) {
       const err = new Error(workErrorMessage(data.detail, `HTTP ${res.status}`));
       err.status = res.status;
-      err.errorType = ['render_queue_full', 'render_already_queued'].includes(data.detail) ? 'busy'
+      err.errorType = ['render_queue_full', 'render_already_queued', 'render_queue_unavailable'].includes(data.detail) ? 'busy'
         : res.status === 400 ? 'refusal' : 'error';
       throw err;
     }
@@ -6763,7 +6769,7 @@ async function burnSingleCard(card, tr) {
     if (!res.ok) {
       const failure = new Error(workErrorMessage(data.detail, `HTTP ${res.status}`));
       failure.status = res.status;
-      failure.errorType = ['render_queue_full', 'render_already_queued'].includes(data.detail)
+      failure.errorType = ['render_queue_full', 'render_already_queued', 'render_queue_unavailable'].includes(data.detail)
         ? 'busy' : 'error';
       throw failure;
     }

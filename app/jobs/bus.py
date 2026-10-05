@@ -12,6 +12,7 @@
 библиотеке, и тень на него — источник очень странных ошибок импорта.
 """
 import json
+import time
 
 from settings import settings
 
@@ -22,7 +23,8 @@ TTL_SECONDS = 24 * 3600
 
 _client = None
 _raw_client = None
-_broken = False
+_retry_at = 0.0
+_RETRY_SECONDS = 5
 
 
 def _key(job_id, suffix):
@@ -35,8 +37,8 @@ def client():
     None — рабочее состояние для локального инструмента без очереди: тогда
     прогресс и журнал живут в памяти процесса, как и раньше (см. memory.py).
     """
-    global _client, _broken
-    if _broken or not settings.redis_url:
+    global _client, _retry_at
+    if not settings.redis_url or time.monotonic() < _retry_at:
         return None
     if _client is None:
         try:
@@ -46,10 +48,11 @@ def client():
                                            socket_timeout=2,
                                            socket_connect_timeout=2)
             _client.ping()
+            _retry_at = 0.0
         except Exception as exc:
             print(f"Очередь: Redis недоступен ({exc})", flush=True)
             _client = None
-            _broken = True
+            _retry_at = time.monotonic() + _RETRY_SECONDS
     return _client
 
 
@@ -79,8 +82,8 @@ def available() -> bool:
 
 def reset():
     """Забыть клиентов — для тестов, меняющих адрес на ходу."""
-    global _client, _raw_client, _broken
-    _client, _raw_client, _broken = None, None, False
+    global _client, _raw_client, _retry_at
+    _client, _raw_client, _retry_at = None, None, 0.0
 
 
 # --- прогресс -------------------------------------------------------------

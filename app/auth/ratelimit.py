@@ -16,23 +16,27 @@ from settings import settings
 _local_hits: dict[str, list[float]] = {}
 _local_lock = threading.Lock()
 _redis = None
-_redis_broken = False
+_redis_retry_at = 0.0
+_RETRY_SECONDS = 5
 
 
 def _client():
     """Клиент Redis или None. Создаётся при первом обращении, не на импорте."""
-    global _redis, _redis_broken
-    if _redis_broken or not settings.redis_url:
+    global _redis, _redis_retry_at
+    if not settings.redis_url or time.monotonic() < _redis_retry_at:
         return None
     if _redis is None:
         try:
             import redis
             _redis = redis.Redis.from_url(settings.redis_url, socket_timeout=1,
                                           socket_connect_timeout=1)
+            _redis.ping()
+            _redis_retry_at = 0.0
         except Exception as exc:
             print(f"Лимитер: Redis недоступен ({exc}), считаю в памяти процесса",
                   flush=True)
-            _redis_broken = True
+            _redis = None
+            _redis_retry_at = time.monotonic() + _RETRY_SECONDS
             return None
     return _redis
 
@@ -49,6 +53,7 @@ def hit(key: str, limit: int, window_seconds: int = 60) -> bool:
 
 def charge(key: str, limit: int, window_seconds: int = 60) -> tuple[bool, str]:
     """Count an attempt and identify where it was stored for a possible refund."""
+    global _redis, _redis_retry_at
     client = _client()
     if client is not None:
         try:
@@ -69,6 +74,8 @@ def charge(key: str, limit: int, window_seconds: int = 60) -> tuple[bool, str]:
         except Exception as exc:
             print(f"Лимитер: ошибка Redis ({exc}), считаю в памяти процесса",
                   flush=True)
+            _redis = None
+            _redis_retry_at = time.monotonic() + _RETRY_SECONDS
 
     now = time.monotonic()
     with _local_lock:

@@ -252,6 +252,37 @@ def run():
                        json={**item, "new_title": "  "}).status_code == 400,
               "пустое название обязано отбиваться до очереди")
 
+        # A service without Redis must fail closed. Otherwise each API worker
+        # runs FFmpeg itself and bypasses the pilot GPU queue entirely.
+        from unittest.mock import patch
+        from jobs import rerender, rerender_framing
+        with patch.object(queue, "available", return_value=False), \
+             patch.object(rerender, "burn", return_value={"ok": True}) as direct_title, \
+             patch.object(rerender, "attempt", return_value={"ok": True}) as direct_batch, \
+             patch.object(rerender_framing, "locate_and_validate"), \
+             patch.object(rerender_framing, "render_framing", return_value={"ok": True}) as direct_framing:
+            unavailable = [
+                one.post("/api/clips/rerender-title", json=item),
+                one.post("/api/clips/rerender-title-batch", json={"items": [item]}),
+                one.post("/api/clips/rerender-framing",
+                         json={"clip_url": item["clip_url"], "mode": "blur"}),
+            ]
+            check(all(res.status_code == 503 and
+                      res.json().get("detail") == "render_queue_unavailable" and
+                      res.headers.get("Retry-After") == "30" for res in unavailable),
+                  "без Redis все перерисовки сервиса обязаны вернуть 503")
+            check(not direct_title.called and not direct_batch.called and
+                  not direct_framing.called,
+                  "без Redis API не должен запускать FFmpeg напрямую")
+        with patch.object(queue, "enqueue_render",
+                          side_effect=redis_lib.exceptions.ConnectionError("test outage")), \
+             patch.object(rerender, "burn", return_value={"ok": True}) as direct_title:
+            enqueue_failed = one.post("/api/clips/rerender-title", json=item)
+            check(enqueue_failed.status_code == 503 and
+                  enqueue_failed.json().get("detail") == "render_queue_unavailable" and
+                  not direct_title.called,
+                  "разрыв Redis при постановке не должен запускать FFmpeg в API")
+
         from auth import ratelimit
         ratelimit.reset(f"render:{first}")
         previous_render_hour = settings.renders_per_hour
