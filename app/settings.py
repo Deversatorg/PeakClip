@@ -143,6 +143,7 @@ class Settings(BaseSettings):
     # Защита от клик-спама (минутный лимит) и общий потолок ожидающих задач.
     job_starts_per_minute: int = 5
     queue_max_waiting: int = 10
+    render_queue_max_waiting: int = Field(default=3, ge=1)
 
     # Закрытая бета: требовать ли действующий инвайт-код при регистрации.
     invites_required: bool = True

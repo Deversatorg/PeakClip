@@ -252,6 +252,8 @@ def run():
                        json={**item, "new_title": "  "}).status_code == 400,
               "пустое название обязано отбиваться до очереди")
 
+        previous_render_limit = settings.render_queue_max_waiting
+        settings.render_queue_max_waiting = 2
         accepted = one.post("/api/clips/rerender-title", json=item)
         check(accepted.status_code == 202 and accepted.json().get("render_id"),
               f"перерисовка в сервисе обязана уходить в очередь: "
@@ -274,6 +276,46 @@ def run():
               f"пакет — одна задача очереди: {batch.status_code} {batch.text}")
         check(len(queue.render_queue().job_ids) == 2,
               "пакет обязан ставиться одной задачей, а не задачей на клип")
+        saturated = one.post("/api/clips/rerender-title", json=item)
+        check(saturated.status_code == 503 and
+              saturated.json().get("detail") == "render_queue_full" and
+              saturated.headers.get("Retry-After") == "120" and
+              len(queue.render_queue().job_ids) == 2,
+              "полная очередь перерисовок должна отказать без третьей задачи")
+        try:
+            queue.enqueue_framing_render({}, second)
+            framing_full = False
+        except queue.RenderQueueFull:
+            framing_full = True
+        check(framing_full, "кадрирование должно делить тот же предел очереди")
+        queue.render_queue().remove(render_id)
+        available_again = one.post("/api/clips/rerender-title", json=item)
+        check(available_again.status_code == 202 and
+              len(queue.render_queue().job_ids) == 2,
+              "после взятия перерисовки воркером место в очереди освобождается")
+        settings.render_queue_max_waiting = previous_render_limit
+
+        # Several API handlers can arrive together. Admission uses a shared
+        # Redis lock, so they cannot all observe the same free slot.
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        queue.render_queue().empty()
+        settings.render_queue_max_waiting = 1
+        barrier = Barrier(4)
+        def submit_concurrently(index):
+            barrier.wait(timeout=5)
+            try:
+                return queue.enqueue_render([item], first if index % 2 else second)
+            except queue.RenderQueueFull:
+                return None
+        try:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                admitted = list(pool.map(submit_concurrently, range(4)))
+            check(sum(value is not None for value in admitted) == 1 and
+                  len(queue.render_queue().job_ids) == 1,
+                  "одновременные запросы не должны переполнить очередь")
+        finally:
+            settings.render_queue_max_waiting = previous_render_limit
 
     with session_factory()() as db:
         total = len(db.execute(select(Job)).scalars().all())

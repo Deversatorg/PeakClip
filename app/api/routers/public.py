@@ -944,6 +944,25 @@ def _render_in_queue():
     return queue.available()
 
 
+def _submit_render(enqueue, *args):
+    """Give a retryable refusal when the shared render queue is saturated."""
+    from redis.exceptions import RedisError
+    from jobs.queue import RenderQueueFull
+
+    try:
+        render_id = enqueue(*args)
+    except RenderQueueFull as exc:
+        raise HTTPException(503, "render_queue_full",
+                            headers={"Retry-After": "120"}) from exc
+    except RedisError as exc:
+        raise HTTPException(503, "Очередь перерисовки недоступна. Повторите позже.",
+                            headers={"Retry-After": "30"}) from exc
+    if render_id is None:
+        raise HTTPException(503, "Очередь перерисовки недоступна. Повторите позже.",
+                            headers={"Retry-After": "30"})
+    return {"render_id": render_id}
+
+
 @router.post("/api/clips/rerender-title", dependencies=[Depends(verified_user)])
 def rerender_clip_title(payload: RerenderTitleRequest, request: Request, response: Response):
     """Перерисовать заголовок клипа. Сам прожиг — в jobs/rerender.py.
@@ -961,7 +980,7 @@ def rerender_clip_title(payload: RerenderTitleRequest, request: Request, respons
         if _render_in_queue():
             from jobs import queue
             response.status_code = 202
-            return {"render_id": queue.enqueue_render([item], user.id)}
+            return _submit_render(queue.enqueue_render, [item], user.id)
         return rerender.burn(item, user)
     except rerender.RerenderError as exc:
         raise HTTPException(exc.status, exc.message) from exc
@@ -995,7 +1014,7 @@ def rerender_clip_title_batch(payload: RerenderTitleBatchRequest, request: Reque
     if items and _render_in_queue():
         from jobs import queue
         response.status_code = 202
-        return {"render_id": queue.enqueue_render(items, user.id)}
+        return _submit_render(queue.enqueue_render, items, user.id)
     return {"ok": True, "results": [rerender.attempt(item, user) for item in items]}
 
 
@@ -1012,7 +1031,7 @@ def rerender_clip_framing(payload: RerenderFramingRequest, request: Request, res
         if _render_in_queue():
             from jobs import queue
             response.status_code = 202
-            return {"render_id": queue.enqueue_framing_render(item, user.id)}
+            return _submit_render(queue.enqueue_framing_render, item, user.id)
         return rerender_framing.render_framing(item, user)
     except rerender_framing.RerenderError as exc:
         raise HTTPException(exc.status, exc.message) from exc

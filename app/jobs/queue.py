@@ -101,6 +101,10 @@ RENDER_RESULT_TTL = 3600
 _render_queue = None
 
 
+class RenderQueueFull(Exception):
+    """The pilot GPU cannot accept another waiting edit yet."""
+
+
 def render_queue():
     global _render_queue
     if _render_queue is not None:
@@ -117,40 +121,39 @@ def render_queue():
 
 def enqueue_render(items, user_id):
     """Поставить перерисовку пакета клипов. Возвращает идентификатор или None."""
-    import uuid
-    target = render_queue()
-    if target is None:
-        return None
-    render_id = str(uuid.uuid4())
-    target.enqueue(
-        RENDER_FUNC, items, str(user_id),
-        job_id=render_id,
-        job_timeout=RENDER_TIMEOUT,
-        result_ttl=RENDER_RESULT_TTL,
-        failure_ttl=RESULT_TTL,
-        # Владелец — в метаданных задачи: опрос итога проверяет его, иначе
-        # чужой идентификатор отдавал бы чужие подписанные ссылки.
-        meta={"user_id": str(user_id)},
-    )
-    return render_id
+    return _enqueue_render(RENDER_FUNC, (items, str(user_id)), user_id)
 
 
 def enqueue_framing_render(item, user_id):
     """Поставить перекадрирование клипа. Возвращает идентификатор или None."""
+    return _enqueue_render(RENDER_FRAMING_FUNC, (item, str(user_id)), user_id)
+
+
+def _enqueue_render(func, args, user_id):
+    """Bound waiting GPU edits across API processes before RQ accepts them."""
     import uuid
+
     target = render_queue()
     if target is None:
         return None
-    render_id = str(uuid.uuid4())
-    target.enqueue(
-        RENDER_FRAMING_FUNC, item, str(user_id),
-        job_id=render_id,
-        job_timeout=RENDER_TIMEOUT,
-        result_ttl=RENDER_RESULT_TTL,
-        failure_ttl=RESULT_TTL,
-        meta={"user_id": str(user_id)},
-    )
-    return render_id
+    # Queue.count and enqueue must be one admission decision. The Redis lock
+    # is shared by every API process, while the worker may dequeue at any time.
+    lock = target.connection.lock("peakclip:render:admit", timeout=60)
+    if not lock.acquire(blocking=True, blocking_timeout=3):
+        raise RenderQueueFull
+    try:
+        if target.count >= settings.render_queue_max_waiting:
+            raise RenderQueueFull
+        render_id = str(uuid.uuid4())
+        target.enqueue(
+            func, *args, job_id=render_id, job_timeout=RENDER_TIMEOUT,
+            result_ttl=RENDER_RESULT_TTL, failure_ttl=RESULT_TTL,
+            # The status endpoint checks this owner before returning URLs.
+            meta={"user_id": str(user_id)},
+        )
+        return render_id
+    finally:
+        lock.release()
 
 
 def render_status(render_id, user_id):

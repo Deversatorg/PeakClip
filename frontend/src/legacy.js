@@ -162,10 +162,16 @@ function footageBusyMessage() {
     'Сейчас готовятся другие ролики. Повторите через несколько минут.');
 }
 
+function renderQueueFullMessage() {
+  return t(currentTr(), 'js_render_queue_full',
+    'Очередь обработки клипов заполнена. Повторите через несколько минут.');
+}
+
 function workErrorMessage(detail, fallback = '') {
   return detail === 'pilot_paused' ? pilotPauseMessage()
     : detail === 'disk_space_low' ? diskSpaceMessage()
     : detail === 'footage_busy' ? footageBusyMessage()
+    : detail === 'render_queue_full' ? renderQueueFullMessage()
     : typeof detail === 'string' ? detail : fallback;
 }
 
@@ -5837,7 +5843,8 @@ async function rerenderSingleFraming(card, tr) {
     if (!res.ok) {
       const err = new Error(workErrorMessage(data.detail, `HTTP ${res.status}`));
       err.status = res.status;
-      err.errorType = res.status === 400 ? 'refusal' : 'error';
+      err.errorType = data.detail === 'render_queue_full' ? 'busy'
+        : res.status === 400 ? 'refusal' : 'error';
       throw err;
     }
     if (res.status === 202 && data.render_id) {
@@ -5859,7 +5866,8 @@ async function rerenderSingleFraming(card, tr) {
     }
   } catch (err) {
     if (statusEl) {
-      const isRefusal = err.errorType === 'refusal' || err.errorType === 'capacity' || err.status === 400;
+      const isRefusal = err.errorType === 'refusal' || err.errorType === 'capacity'
+        || err.errorType === 'busy' || err.status === 400;
       if (isRefusal) {
         statusEl.textContent = err.errorType === 'capacity' ? diskSpaceMessage() : (err.message || String(err));
         statusEl.className = 'clip__framing-status is-refusal';
@@ -6463,6 +6471,7 @@ function burnTicker(statusEl, label) {
    причину и понятное следующее действие; исходная строка остаётся в title. */
 function burnErrorText(err, tr) {
   const status = err && err.status;
+  if (err && err.errorType === 'busy') return renderQueueFullMessage();
   if (status === 503 && (err.errorType === 'capacity' || err.message === diskSpaceMessage())) {
     return diskSpaceMessage();
   }
@@ -6748,6 +6757,7 @@ async function burnSingleCard(card, tr) {
     if (!res.ok) {
       const failure = new Error(workErrorMessage(data.detail, `HTTP ${res.status}`));
       failure.status = res.status;
+      failure.errorType = data.detail === 'render_queue_full' ? 'busy' : 'error';
       throw failure;
     }
     // Сервис прожигает в очереди и сразу отвечает 202 с номером задачи;
