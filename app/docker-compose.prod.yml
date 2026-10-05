@@ -190,7 +190,8 @@ services:
   cleaner:
     <<: [*image, *app-env]
     restart: unless-stopped
-    # Heartbeat — каждую минуту; файлы и дампы — каждый шестидесятый проход.
+    # Heartbeat — каждую минуту; кэш кандидатов — каждые 10 минут;
+    # файлы и дампы — каждый шестидесятый проход.
     # cleanup-expired тоже запускает sweep, поэтому в первый проход отдельно
     # вызывать его не нужно.
     command:
@@ -204,6 +205,9 @@ services:
             python cli.py sync-backups
           else
             python cli.py sweep-stale
+          fi
+          if [ "$$((n % 10))" -eq 0 ]; then
+            python cli.py prune-candidate-cache
           fi
           n=$$(( (n + 1) % 60 ))
           sleep 60
@@ -332,9 +336,8 @@ services:
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
       GF_NEWS_NEWS_FEED_ENABLED: "false"
-      # Почта для оповещений. Пока ключа Resend нет, отправка выключена:
-      # оповещения считаются и видны красным, но письма не уходят (см.
-      # docs/PRE_DEPLOY_CHECKLIST.md).
+      # Почта для оповещений. Пока PEAKCLIP_ALERT_SMTP=false, оповещения
+      # считаются и видны красным, но письма не уходят (см. чек-лист).
       #
       # Почтовый сервер — тот же, что у приложения (PEAKCLIP_SMTP_*): одна
       # почта на письма людям и на оповещения. Пока SMTP не задан, остаётся

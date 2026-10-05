@@ -27,6 +27,28 @@ def wav(path, duration, samples=None):
 
 
 class TimingTests(unittest.TestCase):
+    def test_candidate_cache_rejects_path_components(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for vod_id in ("../outside", "..", "a/b", r"a\b"):
+                with self.subTest(vod_id=vod_id), self.assertRaises(ValueError):
+                    CandidateMediaCache("https://example.test", vod_id)
+            cache = CandidateMediaCache("https://example.test", "safe-vod",
+                                        cache_root=folder)
+            for candidate_id in ("../outside", "..", "a/b", r"a\b"):
+                with self.subTest(candidate_id=candidate_id), self.assertRaises(ValueError):
+                    cache._paths(candidate_id, 10, 50)
+            folder_path, _, _ = cache._paths("safe_candidate-1", 10, 50)
+            self.assertEqual(Path(folder_path).parent, Path(folder))
+            with tempfile.TemporaryDirectory() as external:
+                link = Path(folder) / "linked"
+                try:
+                    link.symlink_to(external, target_is_directory=True)
+                except OSError:
+                    pass  # Windows without developer-mode symlink permission
+                else:
+                    with self.assertRaises(ValueError):
+                        cache._paths("linked", 10, 50)
+
     def test_fifty_seconds_cannot_be_accepted_as_forty(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)/"bad.wav"

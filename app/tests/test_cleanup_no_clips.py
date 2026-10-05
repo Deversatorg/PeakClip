@@ -172,6 +172,29 @@ try:
                 UsageEvent.job_id == race_id)).scalar_one()
             assert race.status == "running" and usage.kind == "reserved"
 
+        # The CLI must pass active VOD IDs from PostgreSQL into the pruner.
+        # This exercises the production path, not only the standalone scanner.
+        import candidate_cache_store
+        from settings import settings
+        with tempfile.TemporaryDirectory(prefix="peakclip_candidate_prune_") as cache_dir:
+            old_cache_dir = candidate_cache_store.CACHE_DIR
+            old_limit = settings.candidate_cache_max_gib
+            candidate_cache_store.CACHE_DIR = cache_dir
+            settings.candidate_cache_max_gib = 10 / (1024 ** 3)
+            try:
+                root = os.path.join(cache_dir, "candidates")
+                for name in ("3", "unused"):
+                    folder = os.path.join(root, name)
+                    os.makedirs(folder)
+                    with open(os.path.join(folder, "audio.wav"), "wb") as handle:
+                        handle.write(b"123456")
+                assert cli_main(["prune-candidate-cache"]) == 0
+                assert os.path.isdir(os.path.join(root, "3"))
+                assert not os.path.exists(os.path.join(root, "unused"))
+            finally:
+                candidate_cache_store.CACHE_DIR = old_cache_dir
+                settings.candidate_cache_max_gib = old_limit
+
         print("cleanup: expired folders, lost worker, heartbeat race and late finish OK")
 finally:
     admin.dispose()

@@ -46,14 +46,15 @@ def rank_pool(url, vod_id, candidates, model, status):
         # (small ASR, denoise, captions, resolution) are intentionally separate.
         media = CandidateMediaCache(url, vod_id, model_size='base', language=None)
         enriched = []
-        for index, candidate in enumerate(pool, 1):
-            progress.check_cancelled()
-            print(f'ML features {index}/{len(pool)}: {candidate["time"]}')
-            item = media.enrich(candidate, max_duration=40)
-            if item.get('media_status') not in {'ok', 'no_speech'}:
-                raise ValueError(f'Не удалось подготовить признаки МЛ для {candidate["time"]}: '
-                                 f'{item.get("media_status", "unknown")}')
-            enriched.append(item)
+        with media.lease():
+            for index, candidate in enumerate(pool, 1):
+                progress.check_cancelled()
+                print(f'ML features {index}/{len(pool)}: {candidate["time"]}')
+                item = media.enrich(candidate, max_duration=40)
+                if item.get('media_status') not in {'ok', 'no_speech'}:
+                    raise ValueError(f'Не удалось подготовить признаки МЛ для {candidate["time"]}: '
+                                     f'{item.get("media_status", "unknown")}')
+                enriched.append(item)
         pool = enriched
     ranked = model.rerank(pool)
     if {item['candidate_id'] for item in ranked} != {item['candidate_id'] for item in pool} or len(ranked) != len(pool):

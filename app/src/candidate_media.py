@@ -7,16 +7,27 @@ import math
 import os
 import re
 import subprocess
+import threading
 import wave
+from contextlib import contextmanager
 
 import numpy as np
 import speech
 from config import CACHE_DIR, FFMPEG
+from candidate_cache_store import vod_lease
 from media_timing import download_exact_media, timing_record, save_timing, verified_timing
 
 MEDIA_CACHE_VERSION = "candidate-media-v3-exact"
 DEFAULT_MAX_DURATION = 40
 BOUNDARY_VERSION = "context-boundaries-v1"
+
+
+def _cache_component(value, name):
+    """IDs become directory names; reject separators and traversal on every OS."""
+    value = str(value)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value):
+        raise ValueError(f"Invalid {name} for candidate cache")
+    return value
 
 
 def bounded_transcript(segments, duration):
@@ -285,16 +296,44 @@ class CandidateMediaCache:
     def __init__(self, url, vod_id, model_size="base", language=None,
                  downloader=None, transcriber=None, cache_root=None):
         self.url = url
-        self.vod_id = str(vod_id)
+        self.vod_id = _cache_component(vod_id, "vod_id")
         self.model_size = model_size
         self.language = language
         self.root = cache_root or os.path.join(CACHE_DIR, "candidates", self.vod_id)
+        self._lease_state = threading.local()
         self.downloader = downloader or self._download_audio
         self.uses_default_transcriber = transcriber is None
         self.transcriber = transcriber or self._transcribe
 
+    @contextmanager
+    def lease(self):
+        """Protect this VOD's cache throughout a read/write batch."""
+        depth = getattr(self._lease_state, "depth", 0)
+        if depth:
+            self._lease_state.depth = depth + 1
+            try:
+                yield
+            finally:
+                self._lease_state.depth -= 1
+            return
+        with vod_lease(os.path.dirname(self.root), self.vod_id):
+            self._lease_state.depth = 1
+            try:
+                os.makedirs(self.root, exist_ok=True)
+                os.utime(self.root, None)  # cache hits count as recent use
+                yield
+            finally:
+                try:
+                    os.utime(self.root, None)  # detect writes after a cleaner scan
+                except OSError:
+                    pass
+                self._lease_state.depth = 0
+
     def _paths(self, candidate_id, start, end):
-        folder = os.path.join(self.root, candidate_id)
+        folder = os.path.join(self.root, _cache_component(candidate_id, "candidate_id"))
+        root = os.path.realpath(self.root)
+        if os.path.commonpath((root, os.path.realpath(folder))) != root:
+            raise ValueError("Candidate cache path leaves its root")
         digest = hashlib.sha1(
             f"{MEDIA_CACHE_VERSION}:{start:.3f}:{end:.3f}:{self.model_size}:"
             f"{self.language or 'auto'}".encode()
@@ -322,6 +361,10 @@ class CandidateMediaCache:
         )
 
     def enrich(self, candidate, media_path=None, bounds=None, max_duration=DEFAULT_MAX_DURATION):
+        with self.lease():
+            return self._enrich_locked(candidate, media_path, bounds, max_duration)
+
+    def _enrich_locked(self, candidate, media_path, bounds, max_duration):
         enriched = dict(candidate)
         cid = candidate["candidate_id"]
         start, end = bounds or analysis_bounds(candidate, max_duration=max_duration)
@@ -453,11 +496,13 @@ class CandidateMediaCache:
 
     def enrich_all(self, candidates, media_paths=None, max_duration=DEFAULT_MAX_DURATION):
         media_paths = media_paths or {}
-        return [
-            self.enrich(
-                candidate,
-                media_path=media_paths.get(candidate["candidate_id"]),
-                max_duration=max_duration,
-            )
-            for candidate in candidates
-        ]
+        with self.lease():
+            return [
+                self._enrich_locked(
+                    candidate,
+                    media_path=media_paths.get(candidate["candidate_id"]),
+                    bounds=None,
+                    max_duration=max_duration,
+                )
+                for candidate in candidates
+            ]

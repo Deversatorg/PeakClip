@@ -9,6 +9,7 @@
     py cli.py plan-set free monthly_minutes 400  # поменять потолок тарифа
     py cli.py cleanup-expired       # уборка по сроку хранения
     py cli.py sweep-stale           # закрыть потерянные прогоны и вернуть минуты
+    py cli.py prune-candidate-cache # ограничить кэш кандидатов без активных VOD
     py cli.py sync-backups          # дампы базы — в хранилище, 14 последних
     py cli.py init-storage          # бакет и правило жизненного цикла
     py cli.py invite-create alex@example.com   # создать инвайт в закрытую бету
@@ -158,6 +159,24 @@ def sweep_stale():
         print(f"Потерянных прогонов закрыто: {count}")
 
 
+def prune_candidate_cache():
+    """Ограничить кэш аудио/транскриптов, сохранив активные VOD."""
+    from candidate_cache_store import candidates_root, prune_candidate_cache as prune
+    from models import Job
+
+    limit = int(settings.candidate_cache_max_gib * 1024 ** 3)
+    if not limit:
+        print("Кэш кандидатов: лимит выключен")
+        return
+    with session_factory()() as db:
+        active = set(db.scalars(select(Job.vod_id).where(
+            Job.status.in_(("queued", "running")))))
+    summary = prune(candidates_root(), limit, active)
+    print("Кэш кандидатов: удалено VOD {removed_vods}, освобождено {removed_bytes} Б, "
+          "осталось {after_bytes} Б; активных пропущено {skipped_active}, "
+          "занятых {skipped_locked}, небезопасных {skipped_unsafe}".format(**summary))
+
+
 # Где лежат дампы базы: в томе, куда их пишет служба backup (scripts/db), и
 # под каким префиксом они живут в хранилище. Префикс не users/: правило
 # жизненного цикла бакета стирает users/ по сроку хранения клипов, а дампы
@@ -302,6 +321,7 @@ COMMANDS = {
     "plan-set": (plan_set, 3),
     "cleanup-expired": (cleanup_expired, 0),
     "sweep-stale": (sweep_stale, 0),
+    "prune-candidate-cache": (prune_candidate_cache, 0),
     "sync-backups": (sync_backups, 0),
     "init-storage": (init_storage, 0),
     "invite-create": (invite_create, 1),

@@ -150,6 +150,9 @@ class Settings(BaseSettings):
     # Emergency operator switch for a closed pilot. Recreate the API container
     # after changing .env.prod; existing worker jobs continue to completion.
     pilot_paused: bool = False
+    # Zero keeps the shared research cache untouched. The pilot template sets
+    # a byte budget for cache/candidates; the cleaner evicts idle VODs above it.
+    candidate_cache_max_gib: float = Field(default=0, ge=0)
 
     # --- хранилище результатов ----------------------------------------------
 
@@ -364,6 +367,10 @@ class Settings(BaseSettings):
             problems.append("Публичный сервис требует HTTPS и Secure-куки.")
         if public_address and self.dev_unlimited:
             problems.append("PEAKCLIP_DEV_UNLIMITED нельзя включать в публичном сервисе.")
+        if public_address and self.candidate_cache_max_gib <= 0:
+            problems.append(
+                "Публичный пилот требует PEAKCLIP_CANDIDATE_CACHE_MAX_GIB > 0: "
+                "кэш аудио кандидатов иначе растёт без ограничений.")
         if public_address and not self.invites_required:
             problems.append("Публичный пилот требует PEAKCLIP_INVITES_REQUIRED=true.")
         if public_address and self.lab:

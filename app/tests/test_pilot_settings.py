@@ -19,6 +19,7 @@ def service(**changes):
         legal_terms_version="pilot-v1",
         legal_terms_url="https://peakclip.example/terms/v1",
         legal_privacy_url="https://peakclip.example/privacy/v1",
+        candidate_cache_max_gib=8,
     )
     defaults.update(changes)
     return Settings(_env_file=None, **defaults)
@@ -50,6 +51,8 @@ with patch.dict(os.environ, {}, clear=True):
                service(base_url="http://peakclip.example").service_problems())
     assert any("DEV_UNLIMITED" in issue for issue in
                service(dev_unlimited=True).service_problems())
+    assert any("CANDIDATE_CACHE_MAX_GIB" in issue for issue in
+               service(candidate_cache_max_gib=0).service_problems())
     for option, name in (
         ("invites_required", "INVITES_REQUIRED"),
         ("lab", "PEAKCLIP_LAB"),
