@@ -147,6 +147,9 @@ class Settings(BaseSettings):
     # Закрытая бета: требовать ли действующий инвайт-код при регистрации.
     invites_required: bool = True
     invite_default_hours: int = 72
+    # Keep closed-pilot invitation records briefly for support, then remove
+    # invitee email addresses once the invite is no longer usable.
+    invite_record_grace_days: int = Field(default=30, ge=0)
     # Emergency operator switch for a closed pilot. Recreate the API container
     # after changing .env.prod; existing worker jobs continue to completion.
     pilot_paused: bool = False

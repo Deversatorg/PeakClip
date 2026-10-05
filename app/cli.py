@@ -148,6 +148,8 @@ def cleanup_expired():
     summary = run()
     print(f"Прогонов убрано: {summary['jobs']}, объектов: {summary['objects']}, "
           f"папок: {summary['folders']}, потерянных воркеров: {summary['stale_jobs']}")
+    print(f"Просроченных сессий: {summary['sessions']}, почтовых токенов: "
+          f"{summary['email_tokens']}, старых приглашений: {summary['invitations']}")
 
 
 def sweep_stale():

@@ -1,0 +1,112 @@
+"""Expired login records and old invitation emails leave the pilot database."""
+import os
+import subprocess
+import sys
+import tempfile
+import uuid
+from datetime import timedelta
+
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.engine import make_url
+
+APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [APP, os.path.join(APP, "src")]
+
+source_url = os.environ.get("PEAKCLIP_DATABASE_URL", "").strip()
+if not source_url:
+    print("пропущен: нужен PEAKCLIP_DATABASE_URL")
+    raise SystemExit(0)
+
+source = make_url(source_url)
+name = f"peakclip_authprune_{uuid.uuid4().hex[:8]}"
+admin = create_engine(source.set(database="postgres"), isolation_level="AUTOCOMMIT")
+with admin.connect() as connection:
+    connection.execute(text(f'CREATE DATABASE "{name}"'))
+
+with tempfile.TemporaryDirectory(prefix="peakclip-authprune-") as temp:
+    os.environ.update({
+        "PEAKCLIP_DATABASE_URL": source.set(database=name).render_as_string(
+            hide_password=False),
+        "PEAKCLIP_OUTPUT_DIR": os.path.join(temp, "output"),
+        "PEAKCLIP_CACHE_DIR": os.path.join(temp, "cache"),
+        "PEAKCLIP_STORAGE_BUCKET": "",
+        "PEAKCLIP_LAB": "false",
+        "PEAKCLIP_MAIL_BACKEND": "log",
+    })
+    os.makedirs(os.environ["PEAKCLIP_OUTPUT_DIR"])
+    os.makedirs(os.environ["PEAKCLIP_CACHE_DIR"])
+
+    try:
+        migrated = subprocess.run(
+            [sys.executable, "-m", "alembic", "upgrade", "head"], cwd=APP,
+            capture_output=True, text=True, encoding="utf-8", errors="replace")
+        assert migrated.returncode == 0, migrated.stdout + migrated.stderr
+
+        from auth.sessions import now
+        from db import session_factory
+        from jobs.cleanup import cleanup_expired
+        from models import EmailToken, Invitation, Session, User
+        from settings import settings
+
+        assert settings.invite_record_grace_days == 30
+        moment = now()
+        with session_factory()() as db:
+            user = User(email="prune@example.com", display_name="Pilot")
+            db.add(user)
+            db.flush()
+
+            expired_session = Session(user_id=user.id, token_hash="a" * 64,
+                                      user_agent="old device", ip="198.51.100.10",
+                                      expires_at=moment - timedelta(seconds=1))
+            active_session = Session(user_id=user.id, token_hash="b" * 64,
+                                     user_agent="active device", ip="198.51.100.11",
+                                     expires_at=moment + timedelta(days=1))
+            expired_token = EmailToken(user_id=user.id, kind="reset",
+                                       token_hash="c" * 64,
+                                       expires_at=moment - timedelta(seconds=1))
+            active_token = EmailToken(user_id=user.id, kind="verify",
+                                      token_hash="d" * 64,
+                                      expires_at=moment + timedelta(hours=1))
+            invites = [
+                Invitation(email="old-expired@example.com", token_hash="e" * 64,
+                           expires_at=moment - timedelta(days=31)),
+                Invitation(email="recent-expired@example.com", token_hash="f" * 64,
+                           expires_at=moment - timedelta(days=1)),
+                Invitation(email="active@example.com", token_hash="1" * 64,
+                           expires_at=moment + timedelta(days=1)),
+                Invitation(email="old-used@example.com", token_hash="2" * 64,
+                           expires_at=moment + timedelta(days=60),
+                           used_at=moment - timedelta(days=31)),
+                Invitation(email="old-revoked@example.com", token_hash="3" * 64,
+                           expires_at=moment + timedelta(days=60),
+                           revoked_at=moment - timedelta(days=31)),
+                Invitation(email="recent-used@example.com", token_hash="4" * 64,
+                           expires_at=moment + timedelta(days=60),
+                           used_at=moment - timedelta(days=1)),
+            ]
+            db.add_all([expired_session, active_session, expired_token,
+                        active_token, *invites])
+            db.commit()
+
+        summary = cleanup_expired()
+        assert summary["sessions"] == 1, summary
+        assert summary["email_tokens"] == 1, summary
+        assert summary["invitations"] == 3, summary
+        with session_factory()() as db:
+            assert list(db.scalars(select(Session.token_hash))) == ["b" * 64]
+            assert list(db.scalars(select(EmailToken.token_hash))) == ["d" * 64]
+            assert set(db.scalars(select(Invitation.email))) == {
+                "recent-expired@example.com", "active@example.com",
+                "recent-used@example.com",
+            }
+        repeat = cleanup_expired()
+        assert repeat["sessions"] == 0 and repeat["email_tokens"] == 0
+        assert repeat["invitations"] == 0
+        print("auth artifacts: expired credentials, invitation grace and idempotence OK")
+    finally:
+        admin.dispose()
+        with admin.connect() as connection:
+            connection.execute(text(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                "WHERE datname = :name AND pid <> pg_backend_pid()"), {"name": name})
+            connection.execute(text(f'DROP DATABASE IF EXISTS "{name}"'))

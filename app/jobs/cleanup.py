@@ -18,10 +18,11 @@ import shutil
 import uuid
 from datetime import timedelta
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 
 import blobs
 from config import OUTPUT_DIR
+from settings import settings
 
 # RQ may finish an already queued re-render after account deletion. Keep only
 # scrubbed job IDs long enough for the hourly sweep to find late local files.
@@ -48,7 +49,7 @@ def cleanup_expired():
     """Убрать прогоны, у которых истёк срок. Возвращает сводку."""
     from auth.sessions import now
     from jobs.sweeper import sweep_stale
-    from models import Clip, Job, PilotFeedback, User
+    from models import Clip, EmailToken, Invitation, Job, PilotFeedback, Session, User
     from jobs import quota
 
     removed_objects = 0
@@ -116,6 +117,20 @@ def cleanup_expired():
         removed_feedback = db.execute(delete(PilotFeedback).where(
             PilotFeedback.updated_at < now() - PILOT_FEEDBACK_RETENTION
         )).rowcount or 0
+        # Expired credentials cannot authenticate again. Keeping their hashes
+        # and the session's IP/user agent indefinitely serves no pilot need.
+        removed_sessions = db.execute(delete(Session).where(
+            Session.expires_at < moment)).rowcount or 0
+        removed_email_tokens = db.execute(delete(EmailToken).where(
+            EmailToken.expires_at < moment)).rowcount or 0
+        # Invitations contain a prospective user's email even if they never
+        # sign up. Give operators a short support window after invalidation.
+        invite_cutoff = moment - timedelta(days=settings.invite_record_grace_days)
+        removed_invitations = db.execute(delete(Invitation).where(or_(
+            Invitation.expires_at < invite_cutoff,
+            Invitation.used_at < invite_cutoff,
+            Invitation.revoked_at < invite_cutoff,
+        ))).rowcount or 0
         db.commit()
 
     deleted_accounts = cleanup_deleted_accounts()
@@ -125,6 +140,8 @@ def cleanup_expired():
             "objects": removed_objects,
             "folders": removed_folders, "deleted_accounts": deleted_accounts,
             "pilot_feedback": removed_feedback,
+            "sessions": removed_sessions, "email_tokens": removed_email_tokens,
+            "invitations": removed_invitations,
             "footage": footage_files}
 
 
