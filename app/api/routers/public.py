@@ -947,10 +947,15 @@ def _render_in_queue():
 def _submit_render(enqueue, rate_token, *args):
     """Give a retryable refusal when the shared render queue is saturated."""
     from redis.exceptions import RedisError
-    from jobs.queue import RenderQueueFull
+    from jobs.queue import RenderQueueFull, RenderQueueUserBusy
 
     try:
         render_id = enqueue(*args)
+    except RenderQueueUserBusy as exc:
+        from auth import ratelimit
+        ratelimit.refund(*rate_token)
+        raise HTTPException(503, "render_already_queued",
+                            headers={"Retry-After": "120"}) from exc
     except RenderQueueFull as exc:
         from auth import ratelimit
         ratelimit.refund(*rate_token)

@@ -257,7 +257,9 @@ def run():
         previous_render_hour = settings.renders_per_hour
         settings.renders_per_hour = 2
         previous_render_limit = settings.render_queue_max_waiting
+        previous_per_user = settings.render_queue_max_per_user
         settings.render_queue_max_waiting = 2
+        settings.render_queue_max_per_user = 2
         accepted = one.post("/api/clips/rerender-title", json=item)
         check(accepted.status_code == 202 and accepted.json().get("render_id"),
               f"перерисовка в сервисе обязана уходить в очередь: "
@@ -302,6 +304,7 @@ def run():
         check(not redis_lib.Redis.from_url(REDIS_URL).exists(missing_key),
               "возврат после истечения окна не должен создавать вечный отрицательный счётчик")
         settings.render_queue_max_waiting = previous_render_limit
+        settings.render_queue_max_per_user = previous_per_user
         settings.renders_per_hour = previous_render_hour
 
         # Several API handlers can arrive together. Admission uses a shared
@@ -325,6 +328,31 @@ def run():
                   "одновременные запросы не должны переполнить очередь")
         finally:
             settings.render_queue_max_waiting = previous_render_limit
+
+        queue.render_queue().empty()
+        ratelimit.reset(f"render:{first}")
+        settings.render_queue_max_waiting = 3
+        settings.render_queue_max_per_user = 1
+        settings.renders_per_hour = 2
+        try:
+            own_first = one.post("/api/clips/rerender-title", json=item)
+            own_again = one.post("/api/clips/rerender-title", json=item)
+            check(own_first.status_code == 202 and own_again.status_code == 503 and
+                  own_again.json().get("detail") == "render_already_queued" and
+                  own_again.headers.get("Retry-After") == "120",
+                  "один аккаунт не должен занимать несколько мест ожидания")
+            other_render = queue.enqueue_render([item], second)
+            check(other_render and len(queue.render_queue().job_ids) == 2,
+                  "второй приглашённый сохраняет свободное место в очереди")
+            if own_first.status_code == 202:
+                queue.render_queue().remove(own_first.json()["render_id"])
+            own_retry = one.post("/api/clips/rerender-title", json=item)
+            check(own_retry.status_code == 202,
+                  "после освобождения своего места повторная попытка проходит")
+        finally:
+            settings.render_queue_max_waiting = previous_render_limit
+            settings.render_queue_max_per_user = previous_per_user
+            settings.renders_per_hour = previous_render_hour
 
     with session_factory()() as db:
         total = len(db.execute(select(Job)).scalars().all())

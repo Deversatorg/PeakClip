@@ -167,11 +167,17 @@ function renderQueueFullMessage() {
     'Очередь обработки клипов заполнена. Повторите через несколько минут.');
 }
 
+function renderAlreadyQueuedMessage() {
+  return t(currentTr(), 'js_render_already_queued',
+    'У вас уже ожидает перерисовка клипа. Дождитесь её начала и повторите.');
+}
+
 function workErrorMessage(detail, fallback = '') {
   return detail === 'pilot_paused' ? pilotPauseMessage()
     : detail === 'disk_space_low' ? diskSpaceMessage()
     : detail === 'footage_busy' ? footageBusyMessage()
     : detail === 'render_queue_full' ? renderQueueFullMessage()
+    : detail === 'render_already_queued' ? renderAlreadyQueuedMessage()
     : typeof detail === 'string' ? detail : fallback;
 }
 
@@ -5843,7 +5849,7 @@ async function rerenderSingleFraming(card, tr) {
     if (!res.ok) {
       const err = new Error(workErrorMessage(data.detail, `HTTP ${res.status}`));
       err.status = res.status;
-      err.errorType = data.detail === 'render_queue_full' ? 'busy'
+      err.errorType = ['render_queue_full', 'render_already_queued'].includes(data.detail) ? 'busy'
         : res.status === 400 ? 'refusal' : 'error';
       throw err;
     }
@@ -6471,7 +6477,7 @@ function burnTicker(statusEl, label) {
    причину и понятное следующее действие; исходная строка остаётся в title. */
 function burnErrorText(err, tr) {
   const status = err && err.status;
-  if (err && err.errorType === 'busy') return renderQueueFullMessage();
+  if (err && err.errorType === 'busy') return err.message;
   if (status === 503 && (err.errorType === 'capacity' || err.message === diskSpaceMessage())) {
     return diskSpaceMessage();
   }
@@ -6757,7 +6763,8 @@ async function burnSingleCard(card, tr) {
     if (!res.ok) {
       const failure = new Error(workErrorMessage(data.detail, `HTTP ${res.status}`));
       failure.status = res.status;
-      failure.errorType = data.detail === 'render_queue_full' ? 'busy' : 'error';
+      failure.errorType = ['render_queue_full', 'render_already_queued'].includes(data.detail)
+        ? 'busy' : 'error';
       throw failure;
     }
     // Сервис прожигает в очереди и сразу отвечает 202 с номером задачи;

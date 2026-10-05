@@ -144,6 +144,7 @@ class Settings(BaseSettings):
     job_starts_per_minute: int = 5
     queue_max_waiting: int = 10
     render_queue_max_waiting: int = Field(default=3, ge=1)
+    render_queue_max_per_user: int = Field(default=1, ge=1)
 
     # Закрытая бета: требовать ли действующий инвайт-код при регистрации.
     invites_required: bool = True

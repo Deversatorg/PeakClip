@@ -105,6 +105,10 @@ class RenderQueueFull(Exception):
     """The pilot GPU cannot accept another waiting edit yet."""
 
 
+class RenderQueueUserBusy(RenderQueueFull):
+    """This account already has its allowed number of waiting edits."""
+
+
 def render_queue():
     global _render_queue
     if _render_queue is not None:
@@ -144,6 +148,12 @@ def _enqueue_render(func, args, user_id):
     try:
         if target.count >= settings.render_queue_max_waiting:
             raise RenderQueueFull
+        from rq.job import Job as RQJob
+        queued = RQJob.fetch_many(target.job_ids, connection=target.connection)
+        own_waiting = sum(job is not None and job.meta.get("user_id") == str(user_id)
+                          for job in queued)
+        if own_waiting >= settings.render_queue_max_per_user:
+            raise RenderQueueUserBusy
         render_id = str(uuid.uuid4())
         target.enqueue(
             func, *args, job_id=render_id, job_timeout=RENDER_TIMEOUT,
