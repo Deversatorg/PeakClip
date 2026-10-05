@@ -944,7 +944,7 @@ def _render_in_queue():
     return queue.available()
 
 
-def _submit_render(enqueue, *args):
+def _submit_render(enqueue, rate_token, *args):
     """Give a retryable refusal when the shared render queue is saturated."""
     from redis.exceptions import RedisError
     from jobs.queue import RenderQueueFull
@@ -952,12 +952,16 @@ def _submit_render(enqueue, *args):
     try:
         render_id = enqueue(*args)
     except RenderQueueFull as exc:
+        from auth import ratelimit
+        ratelimit.refund(*rate_token)
         raise HTTPException(503, "render_queue_full",
                             headers={"Retry-After": "120"}) from exc
     except RedisError as exc:
         raise HTTPException(503, "Очередь перерисовки недоступна. Повторите позже.",
                             headers={"Retry-After": "30"}) from exc
     if render_id is None:
+        from auth import ratelimit
+        ratelimit.refund(*rate_token)
         raise HTTPException(503, "Очередь перерисовки недоступна. Повторите позже.",
                             headers={"Retry-After": "30"})
     return {"render_id": render_id}
@@ -973,14 +977,14 @@ def rerender_clip_title(payload: RerenderTitleRequest, request: Request, respons
     """
     _require_pilot_open()
     user = optional_user(request)
-    spend(request, user, "render", settings.renders_per_hour)
+    rate_token = spend(request, user, "render", settings.renders_per_hour)
     item = payload.model_dump()
     try:
         rerender.locate(item, user)
         if _render_in_queue():
             from jobs import queue
             response.status_code = 202
-            return _submit_render(queue.enqueue_render, [item], user.id)
+            return _submit_render(queue.enqueue_render, rate_token, [item], user.id)
         return rerender.burn(item, user)
     except rerender.RerenderError as exc:
         raise HTTPException(exc.status, exc.message) from exc
@@ -1009,12 +1013,12 @@ def rerender_clip_title_batch(payload: RerenderTitleBatchRequest, request: Reque
     user = optional_user(request)
     # У пачки свой счётчик и он строже: одна такая кнопка прожигает все клипы
     # прогона разом, то есть стоит как десяток одиночных.
-    spend(request, user, "render-batch", max(1, settings.renders_per_hour // 10))
+    rate_token = spend(request, user, "render-batch", max(1, settings.renders_per_hour // 10))
     items = [item.model_dump() for item in payload.items]
     if items and _render_in_queue():
         from jobs import queue
         response.status_code = 202
-        return _submit_render(queue.enqueue_render, items, user.id)
+        return _submit_render(queue.enqueue_render, rate_token, items, user.id)
     return {"ok": True, "results": [rerender.attempt(item, user) for item in items]}
 
 
@@ -1023,7 +1027,7 @@ def rerender_clip_framing(payload: RerenderFramingRequest, request: Request, res
     """Перекадрировать клип: ручная рамка, ASD, smart, blur, layout и сохранение новой версии."""
     _require_pilot_open()
     user = optional_user(request)
-    spend(request, user, "render", settings.renders_per_hour)
+    rate_token = spend(request, user, "render", settings.renders_per_hour)
     item = payload.model_dump()
     try:
         from jobs import rerender_framing
@@ -1031,7 +1035,7 @@ def rerender_clip_framing(payload: RerenderFramingRequest, request: Request, res
         if _render_in_queue():
             from jobs import queue
             response.status_code = 202
-            return _submit_render(queue.enqueue_framing_render, item, user.id)
+            return _submit_render(queue.enqueue_framing_render, rate_token, item, user.id)
         return rerender_framing.render_framing(item, user)
     except rerender_framing.RerenderError as exc:
         raise HTTPException(exc.status, exc.message) from exc

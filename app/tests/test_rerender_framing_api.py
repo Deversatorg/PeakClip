@@ -205,6 +205,8 @@ def test_rerender_framing_api_and_versions():
         assert data_manual["ok"] is True
         assert data_manual["version_id"] == "v2"
         assert data_manual["mode"] == "manual"
+        assert data_manual["results"][0]["version_id"] == "v2", \
+            "опрос очереди отдаёт results[0] даже для одиночного кадрирования"
         assert os.path.isfile(os.path.join(test_dir, "test_clip_vertical.v2.mp4"))
         assert os.path.isfile(os.path.join(test_dir, "test_clip_vertical.clean.v2.mp4"))
 

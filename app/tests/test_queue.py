@@ -252,6 +252,10 @@ def run():
                        json={**item, "new_title": "  "}).status_code == 400,
               "пустое название обязано отбиваться до очереди")
 
+        from auth import ratelimit
+        ratelimit.reset(f"render:{first}")
+        previous_render_hour = settings.renders_per_hour
+        settings.renders_per_hour = 2
         previous_render_limit = settings.render_queue_max_waiting
         settings.render_queue_max_waiting = 2
         accepted = one.post("/api/clips/rerender-title", json=item)
@@ -292,8 +296,13 @@ def run():
         available_again = one.post("/api/clips/rerender-title", json=item)
         check(available_again.status_code == 202 and
               len(queue.render_queue().job_ids) == 2,
-              "после взятия перерисовки воркером место в очереди освобождается")
+              "после взятия задачи место освобождается, а отказ 503 не расходует часовой лимит")
+        missing_key = f"render-refund-missing:{uuid.uuid4()}"
+        ratelimit.refund(missing_key, "redis")
+        check(not redis_lib.Redis.from_url(REDIS_URL).exists(missing_key),
+              "возврат после истечения окна не должен создавать вечный отрицательный счётчик")
         settings.render_queue_max_waiting = previous_render_limit
+        settings.renders_per_hour = previous_render_hour
 
         # Several API handlers can arrive together. Admission uses a shared
         # Redis lock, so they cannot all observe the same free slot.
