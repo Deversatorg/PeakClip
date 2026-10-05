@@ -15,7 +15,7 @@ import { errorText } from './components/auth/messages.js';
 import {
   RESEND_COOLDOWN, requestResend, resendButtonLabel, resendResultText,
 } from './resendMail.js';
-import { clearJobAttempt, submitJob } from './jobRequests.js';
+import { clearJobAttempt, fetchWithTimeout, submitJob } from './jobRequests.js';
 import { forceDownload } from './download.js';
 import { waitForRender } from './renderPolling.js';
 
@@ -55,6 +55,7 @@ export function initLegacy() {
   const titleMetaReady = loadTitleStyleMeta().then(meta => { titleStyleMeta = meta; });
   const STAGE_ORDER = ['resolving','scanning','scoring','refining','moments','cutting','done'];
 let poller = null;
+let pollRequestInFlight = false;
 let pollFails = 0;       // подряд идущие неудачные опросы, см. pollJob
 let lastLiveStage = null; // последний непровальный этап, для подсветки места сбоя
 let LAST_BURN = false;   // что просили в последнем запуске, для проверки результата
@@ -1709,7 +1710,7 @@ async function resumeActiveJob() {
   resumingJob = true;
   const email = activeAccountEmail;
   try {
-    const response = await fetch('/api/account/active-job');
+    const response = await fetchWithTimeout('/api/account/active-job');
     if (!response.ok) return false;
     const { job } = await response.json();
     if (!job || disposed || poller || email !== activeAccountEmail) return false;
@@ -7074,10 +7075,11 @@ async function cancelCurrentJob() {
 }
 
 async function pollJob(jobId) {
-  if (disposed) return;
+  if (disposed || pollRequestInFlight) return;
+  pollRequestInFlight = true;
   let data;
   try {
-    const res = await fetch(`/api/jobs/${jobId}?log_from=${LOG_AT}`);
+    const res = await fetchWithTimeout(`/api/jobs/${jobId}?log_from=${LOG_AT}`);
     if (disposed || CURRENT_JOB !== jobId) return;
     if (res.status === 404) {
       // Сервер жив, но этой задачи не помнит: его перезапустили посреди работы.
@@ -7098,6 +7100,8 @@ async function pollJob(jobId) {
       failStatus(tk('err_title'), tk('err_offline'));
     }
     return;
+  } finally {
+    pollRequestInFlight = false;
   }
 
   const p = data.progress || {};

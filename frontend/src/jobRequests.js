@@ -1,5 +1,16 @@
 /* Сохранение попытки отправки в sessionStorage и защита от дублирования */
 const PREFIX = 'peakclip:job-attempt:';
+const LAUNCH_TIMEOUT_MS = 30_000;
+
+export async function fetchWithTimeout(url, options = {}, timeoutMs = 8_000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export function clearJobAttempt(actor) {
   try {
@@ -29,7 +40,7 @@ export function jobError(detail, retryAfter) {
 
 async function identity() {
   try {
-    const response = await fetch('/api/auth/me', {credentials: 'same-origin'});
+    const response = await fetchWithTimeout('/api/auth/me', {credentials: 'same-origin'});
     if (!response.ok) return null;
     const data = await response.json();
     return String(data.id || data.email || 'user');
@@ -39,7 +50,7 @@ async function identity() {
 }
 
 async function transmit(storageKey, attempt) {
-  const response = await fetch(attempt.url, {
+  const response = await fetchWithTimeout(attempt.url, {
     method: 'POST',
     credentials: 'same-origin',
     headers: {
@@ -47,7 +58,7 @@ async function transmit(storageKey, attempt) {
       'Idempotency-Key': attempt.key,
     },
     body: attempt.body,
-  });
+  }, LAUNCH_TIMEOUT_MS);
 
   if (response.ok || (response.status >= 400 && response.status < 500 && response.status !== 429)) {
     try {
@@ -98,12 +109,12 @@ export async function submitJob(url, payload, options = {}) {
     ...(options.headers || {}),
   };
 
-  const response = await fetch(attempt.url, {
+  const response = await fetchWithTimeout(attempt.url, {
     method: 'POST',
     credentials: 'same-origin',
     headers,
     body: attempt.body,
-  });
+  }, options.timeoutMs ?? LAUNCH_TIMEOUT_MS);
 
   if (response.ok || (response.status >= 400 && response.status < 500 && response.status !== 429)) {
     try {
