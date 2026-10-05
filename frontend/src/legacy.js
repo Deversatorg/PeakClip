@@ -1710,9 +1710,10 @@ async function resumeActiveJob() {
   resumingJob = true;
   const email = activeAccountEmail;
   try {
-    const response = await fetchWithTimeout('/api/account/active-job');
-    if (!response.ok) return false;
-    const { job } = await response.json();
+    const active = await fetchWithTimeout('/api/account/active-job', {}, 8_000,
+      async (response) => response.ok ? response.json() : null);
+    if (!active) return false;
+    const { job } = active;
     if (!job || disposed || poller || email !== activeAccountEmail) return false;
     const account = await loadAccount();
     clearJobAttempt(account?.id || email);
@@ -7079,16 +7080,19 @@ async function pollJob(jobId) {
   pollRequestInFlight = true;
   let data;
   try {
-    const res = await fetchWithTimeout(`/api/jobs/${jobId}?log_from=${LOG_AT}`);
+    const { status, ok, body } = await fetchWithTimeout(
+      `/api/jobs/${jobId}?log_from=${LOG_AT}`, {}, 8_000,
+      async (response) => ({ status: response.status, ok: response.ok,
+                             body: response.ok ? await response.json() : null }));
     if (disposed || CURRENT_JOB !== jobId) return;
-    if (res.status === 404) {
+    if (status === 404) {
       // Сервер жив, но этой задачи не помнит: его перезапустили посреди работы.
       if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
       failStatus(tk('err_title'), tk('err_restarted'));
       return;
     }
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    data = await res.json();
+    if (!ok) throw new Error('HTTP ' + status);
+    data = body;
     if (disposed || CURRENT_JOB !== jobId) return;
     pollFails = 0;
   } catch (e) {

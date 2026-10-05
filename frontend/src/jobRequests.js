@@ -2,14 +2,22 @@
 const PREFIX = 'peakclip:job-attempt:';
 const LAUNCH_TIMEOUT_MS = 30_000;
 
-export async function fetchWithTimeout(url, options = {}, timeoutMs = 8_000) {
+export async function fetchWithTimeout(url, options = {}, timeoutMs = 8_000,
+                                       readResponse = (response) => response) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...options, signal: controller.signal });
+    const response = await fetch(url, { ...options, signal: controller.signal });
+    return await readResponse(response);
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function cacheJson(response) {
+  const data = await response.json();
+  return { ok: response.ok, status: response.status, headers: response.headers,
+           json: async () => data };
 }
 
 export function clearJobAttempt(actor) {
@@ -40,9 +48,9 @@ export function jobError(detail, retryAfter) {
 
 async function identity() {
   try {
-    const response = await fetchWithTimeout('/api/auth/me', {credentials: 'same-origin'});
-    if (!response.ok) return null;
-    const data = await response.json();
+    const data = await fetchWithTimeout('/api/auth/me', {credentials: 'same-origin'},
+      8_000, (response) => response.ok ? response.json() : null);
+    if (!data) return null;
     return String(data.id || data.email || 'user');
   } catch {
     return null;
@@ -58,7 +66,7 @@ async function transmit(storageKey, attempt) {
       'Idempotency-Key': attempt.key,
     },
     body: attempt.body,
-  }, LAUNCH_TIMEOUT_MS);
+  }, LAUNCH_TIMEOUT_MS, cacheJson);
 
   if (response.ok || (response.status >= 400 && response.status < 500 && response.status !== 429)) {
     try {
@@ -114,7 +122,7 @@ export async function submitJob(url, payload, options = {}) {
     credentials: 'same-origin',
     headers,
     body: attempt.body,
-  }, options.timeoutMs ?? LAUNCH_TIMEOUT_MS);
+  }, options.timeoutMs ?? LAUNCH_TIMEOUT_MS, cacheJson);
 
   if (response.ok || (response.status >= 400 && response.status < 500 && response.status !== 429)) {
     try {
