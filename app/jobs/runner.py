@@ -207,12 +207,14 @@ def run_job(job_id: str):
     stream = _LogStream(job_id, real_stdout)
 
     with session_factory()() as db:
-        job = db.get(Job, job_id)
+        # Serialize pickup with API reconciliation after an uncertain Redis
+        # enqueue. A late RQ delivery must not revive a failed/cancelled job.
+        job = db.get(Job, job_id, with_for_update=True)
         if job is None:
             print(f"Задача {job_id} не найдена в базе — пропускаю", flush=True)
             return
-        if job.status == "cancelled":
-            # Сняли, пока она стояла в очереди.
+        if job.status != "queued":
+            # Cancelled or failed before pickup, or already picked up once.
             return
         params = dict(job.params or {})
         url = job.source_url

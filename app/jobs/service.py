@@ -99,16 +99,27 @@ def create(req, user, unmetered=False):
                                      "Дождитесь его завершения.") from None
         job_id = str(job.id)
 
-    if not queue.enqueue(job_id):
+    try:
+        enqueued = queue.enqueue(job_id)
+    except Exception as exc:  # noqa: BLE001 — Redis may fail after DB commit
+        # The command might have reached Redis even if its reply was lost.
+        # Reconcile against the DB below instead of leaving a queued ghost.
+        print(f"queue_enqueue_failed error_kind={type(exc).__name__}", flush=True)
+        enqueued = False
+    if not enqueued:
         with _session() as db:
-            job = db.get(type(job), uuid.UUID(job_id))
-            if job is not None:
+            job = db.execute(select(Job).where(Job.id == uuid.UUID(job_id))
+                             .with_for_update()).scalar_one_or_none()
+            if job is not None and job.status == "queued":
                 job.status = "error"
                 job.error = "Очередь недоступна: задача не поставлена"
                 # Причиной в метриках: это поломка самого сервиса, а не
                 # прогона, и разбирается она отдельно от падений пайплайна.
                 job.error_kind = "QueueUnavailable"
                 db.commit()
+            elif job is not None:
+                # A worker already picked it up before the Redis reply failed.
+                return job_id
         raise HTTPException(503, "Очередь недоступна: задача не поставлена")
     return job_id
 

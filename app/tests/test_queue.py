@@ -381,6 +381,49 @@ def run():
                     check(row.status == "error" and row.error_kind == "DiskCapacityError",
                           "воркер должен отказать до скачивания при малом месте")
 
+        # Redis can disappear between the availability check and RQ enqueue.
+        # The failed attempt must not strand the user's only active job.
+        with TestClient(webapp.app, raise_server_exceptions=False) as invited:
+            login(invited, "second@example.com")
+            with patch.object(queue, "enqueue", side_effect=ConnectionError("private redis detail")):
+                failed = invited.post("/api/jobs", json=payload)
+            check(failed.status_code == 503,
+                  f"сбой Redis при постановке должен дать 503: {failed.status_code}")
+            check("private redis detail" not in failed.text,
+                  "детали Redis не должны попадать в ответ")
+            with session_factory()() as db:
+                latest = db.execute(select(Job).where(Job.user_id == uuid.UUID(second))
+                                    .order_by(Job.queued_at.desc())).scalars().first()
+                check(latest is not None and latest.status == "error"
+                      and latest.error_kind == "QueueUnavailable",
+                      "сбой Redis оставил задание активным в базе")
+                failed_id = str(latest.id) if latest is not None else None
+            if failed_id:
+                with patch.object(runner, "_run_pipeline") as pipeline:
+                    runner.run_job(failed_id)
+                pipeline.assert_not_called()
+            retried = invited.post("/api/jobs", json=payload)
+            check(retried.status_code == 202,
+                  f"после восстановления очереди запуск должен работать: {retried.status_code}")
+            if retried.status_code == 202:
+                invited.post(f"/api/jobs/{retried.json()['job_id']}/cancel")
+
+            def accepted_without_reply(job_id):
+                with session_factory()() as db:
+                    row = db.get(Job, uuid.UUID(str(job_id)))
+                    row.status = "running"
+                    db.commit()
+                raise ConnectionError("reply lost after worker pickup")
+
+            with patch.object(queue, "enqueue", side_effect=accepted_without_reply):
+                uncertain = invited.post("/api/jobs", json=payload)
+            check(uncertain.status_code == 202,
+                  "если воркер уже взял задание, потерянный ответ Redis не должен закрывать его")
+            if uncertain.status_code == 202:
+                with session_factory()() as db:
+                    row = db.get(Job, uuid.UUID(uncertain.json()["job_id"]))
+                    check(row.status == "running", "принятый воркером прогон должен остаться активным")
+
 
 rendered = []
 
