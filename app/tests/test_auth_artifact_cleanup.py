@@ -32,6 +32,7 @@ with tempfile.TemporaryDirectory(prefix="peakclip-authprune-") as temp:
         "PEAKCLIP_STORAGE_BUCKET": "",
         "PEAKCLIP_LAB": "false",
         "PEAKCLIP_MAIL_BACKEND": "log",
+        "PEAKCLIP_AUDIT_RETENTION_DAYS": "90",
     })
     os.makedirs(os.environ["PEAKCLIP_OUTPUT_DIR"])
     os.makedirs(os.environ["PEAKCLIP_CACHE_DIR"])
@@ -45,7 +46,7 @@ with tempfile.TemporaryDirectory(prefix="peakclip-authprune-") as temp:
         from auth.sessions import now
         from db import session_factory
         from jobs.cleanup import cleanup_expired
-        from models import EmailToken, Invitation, Session, User
+        from models import AuditLog, EmailToken, Invitation, Session, User
         from settings import settings
 
         assert settings.invite_record_grace_days == 30
@@ -86,12 +87,21 @@ with tempfile.TemporaryDirectory(prefix="peakclip-authprune-") as temp:
             ]
             db.add_all([expired_session, active_session, expired_token,
                         active_token, *invites])
+            db.add_all([
+                AuditLog(user_id=user.id, action="account.login",
+                         meta={"email": user.email}, ip="198.51.100.12",
+                         created_at=moment - timedelta(days=91)),
+                AuditLog(user_id=user.id, action="account.login",
+                         meta={"email": user.email}, ip="198.51.100.13",
+                         created_at=moment - timedelta(days=1)),
+            ])
             db.commit()
 
         summary = cleanup_expired()
         assert summary["sessions"] == 1, summary
         assert summary["email_tokens"] == 1, summary
         assert summary["invitations"] == 3, summary
+        assert summary["audit_log"] == 1, summary
         with session_factory()() as db:
             assert list(db.scalars(select(Session.token_hash))) == ["b" * 64]
             assert list(db.scalars(select(EmailToken.token_hash))) == ["d" * 64]
@@ -99,9 +109,12 @@ with tempfile.TemporaryDirectory(prefix="peakclip-authprune-") as temp:
                 "recent-expired@example.com", "active@example.com",
                 "recent-used@example.com",
             }
+            remaining_ips = list(db.scalars(select(AuditLog.ip)))
+            assert list(map(str, remaining_ips)) == ["198.51.100.13"]
         repeat = cleanup_expired()
         assert repeat["sessions"] == 0 and repeat["email_tokens"] == 0
         assert repeat["invitations"] == 0
+        assert repeat["audit_log"] == 0
         print("auth artifacts: expired credentials, invitation grace and idempotence OK")
     finally:
         admin.dispose()

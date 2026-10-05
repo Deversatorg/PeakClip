@@ -162,6 +162,9 @@ class Settings(BaseSettings):
     # Terminal job metadata is retained for support, then removed after media
     # cleanup. Zero disables the policy for local research databases.
     history_retention_days: int = Field(default=0, ge=0)
+    # Security audit rows contain IPs and sometimes email in metadata.
+    # Public pilots must bound their lifetime; zero serves local research.
+    audit_retention_days: int = Field(default=0, ge=0)
     # Reserve on each volume that accepts new media work. Zero disables the
     # guard for local development; the pilot template sets a host-sized value.
     min_free_disk_gib: float = Field(default=0, ge=0)
@@ -396,6 +399,10 @@ class Settings(BaseSettings):
             problems.append(
                 "Публичный пилот требует PEAKCLIP_HISTORY_RETENTION_DAYS > 0: "
                 "история заданий иначе хранится без предельного срока.")
+        if public_address and self.audit_retention_days <= 0:
+            problems.append(
+                "Публичный пилот требует PEAKCLIP_AUDIT_RETENTION_DAYS > 0: "
+                "журнал безопасности иначе хранится без предельного срока.")
         if public_address and self.min_free_disk_gib <= 0:
             problems.append(
                 "Публичный пилот требует PEAKCLIP_MIN_FREE_DISK_GIB > 0: "

@@ -49,7 +49,8 @@ def cleanup_expired():
     """Убрать прогоны, у которых истёк срок. Возвращает сводку."""
     from auth.sessions import now
     from jobs.sweeper import sweep_stale
-    from models import Clip, EmailToken, Invitation, Job, PilotFeedback, Session, User
+    from models import (AuditLog, Clip, EmailToken, Invitation, Job,
+                        PilotFeedback, Session, User)
     from jobs import quota
 
     removed_objects = 0
@@ -139,6 +140,11 @@ def cleanup_expired():
         removed_feedback = db.execute(delete(PilotFeedback).where(
             PilotFeedback.updated_at < now() - PILOT_FEEDBACK_RETENTION
         )).rowcount or 0
+        removed_audit = 0
+        if settings.audit_retention_days:
+            audit_cutoff = moment - timedelta(days=settings.audit_retention_days)
+            removed_audit = db.execute(delete(AuditLog).where(
+                AuditLog.created_at < audit_cutoff)).rowcount or 0
         # Expired credentials cannot authenticate again. Keeping their hashes
         # and the session's IP/user agent indefinitely serves no pilot need.
         removed_sessions = db.execute(delete(Session).where(
@@ -163,6 +169,7 @@ def cleanup_expired():
             "objects": removed_objects,
             "folders": removed_folders, "deleted_accounts": deleted_accounts,
             "pilot_feedback": removed_feedback,
+            "audit_log": removed_audit,
             "sessions": removed_sessions, "email_tokens": removed_email_tokens,
             "invitations": removed_invitations,
             "footage": footage_files}

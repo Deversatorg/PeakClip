@@ -149,7 +149,8 @@ def cleanup_expired():
     print(f"Прогонов убрано: {summary['jobs']}, объектов: {summary['objects']}, "
           f"папок: {summary['folders']}, потерянных воркеров: {summary['stale_jobs']}")
     print(f"Историй старше срока удалено: {summary['history_pruned']}, "
-          f"старых отзывов: {summary['pilot_feedback']}")
+          f"старых отзывов: {summary['pilot_feedback']}, "
+          f"записей аудита: {summary['audit_log']}")
     print(f"Просроченных сессий: {summary['sessions']}, почтовых токенов: "
           f"{summary['email_tokens']}, старых приглашений: {summary['invitations']}")
 
