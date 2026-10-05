@@ -145,6 +145,10 @@ def run():
                 assert blocked.status_code == 503, blocked.text
                 assert blocked.json()["detail"] == "disk_space_low"
                 assert blocked.headers["retry-after"] == "300"
+                readiness = first.get("/api/ready")
+                assert readiness.status_code == 503
+                assert readiness.json()["checks"]["disk"] is False
+                assert "free" not in readiness.text and "output" not in readiness.text
                 for path, body in (
                     ("/api/clips/rerender-title-batch", {"items": []}),
                     ("/api/footage/p_sample/prepare", None),
@@ -157,6 +161,8 @@ def run():
                 assert enqueued == []
         finally:
             settings.min_free_disk_gib = 0
+
+        assert first.get("/api/ready").json()["checks"]["disk"] is True
 
         over = first.post("/api/jobs", json={**payload, "top": 4})
         assert over.status_code == 402 and over.json()["detail"]["code"] == "plan_clips"

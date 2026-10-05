@@ -237,6 +237,12 @@ def ready(response: Response):
         except Exception:  # noqa: BLE001
             checks["storage"] = False
 
+    try:
+        require_free_disk()
+        checks["disk"] = True
+    except DiskCapacityError:
+        checks["disk"] = False
+
     required = [value for key, value in checks.items() if key != "workers"]
     workers = checks.get("workers")
     # Без воркера очереди `gpu` прогон примут и он будет стоять вечно — это
