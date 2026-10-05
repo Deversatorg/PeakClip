@@ -585,7 +585,8 @@ def run():
                        mail_backend="resend",
                        legal_terms_version="pilot-v1",
                        legal_terms_url="https://peakclip.example/terms/v1",
-                       legal_privacy_url="https://peakclip.example/privacy/v1")
+                       legal_privacy_url="https://peakclip.example/privacy/v1",
+                       music_trends=False)
     check(relaxed.service_problems() == [],
           f"явно настроенный сервис не должен жаловаться: {relaxed.service_problems()}")
 

@@ -2682,7 +2682,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
             title: titleStyleControls(domKey, styleId, tr, c.title_style),
             color: colorGradeControls(domKey, tr, initialGrade),
             frame: framingControls(domKey, c, tr),
-            music: musicControls(domKey, c, tr),
+            music: MUSIC_TRENDS_ENABLED ? musicControls(domKey, c, tr) : '',
             footage: footageControls(domKey, c, tr, isVertical),
           })}
           ${c.description || details || files.length || rating ? `<div class="clip__extra">
@@ -2733,11 +2733,12 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
    сворачивает её. Раз выбранной вкладки может не быть, это не шаблон tabs из
    WAI-ARIA (там одна вкладка выбрана всегда), а группа кнопок-раскрывашек с
    aria-expanded; стрелки только переводят фокус между ними. */
+const MUSIC_TRENDS_ENABLED = import.meta.env.VITE_MUSIC_TRENDS_ENABLED !== 'false';
 const CLIP_TABS = [
   ['title', 'js_tab_title', 'Заголовок'],
   ['color', 'js_tab_color', 'Цвет'],
   ['frame', 'js_tab_frame', 'Кадр 9:16'],
-  ['music', 'js_tab_music', 'Музыка'],
+  ...(MUSIC_TRENDS_ENABLED ? [['music', 'js_tab_music', 'Музыка']] : []),
   ['footage', 'js_tab_footage', 'Вставка'],
 ];
 
@@ -2903,6 +2904,7 @@ function musicFullAllowed() {
 /* Что уходит в прожиг вместе с заголовком: выбранный трек и как его свести.
    null — звук клипа остаётся как есть. */
 async function musicForBurn(card) {
+  if (!MUSIC_TRENDS_ENABLED) return null;
   const pick = musicPicks.get(card.dataset.clipKey);
   if (!pick || pick.burn === false || !(await musicBurnAllowed())) return null;
   const f = musicFragment(card, pick);

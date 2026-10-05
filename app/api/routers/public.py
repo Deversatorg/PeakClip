@@ -689,6 +689,11 @@ def title_style_defaults():
     }
 
 
+def _require_music_trends():
+    if not settings.music_trends:
+        raise HTTPException(404, "Музыкальный каталог на этом сервере выключен")
+
+
 @router.get("/api/music/trends")
 def music_trends_list():
     """Популярные треки для вкладки «Музыка» в окне клипа (music_trends.py).
@@ -700,6 +705,7 @@ def music_trends_list():
     (PEAKCLIP_MUSIC_BURN), `full` — доступен ли полный трек вместо превью
     (PEAKCLIP_MUSIC_FULL). Оба — только для личного просмотра.
     """
+    _require_music_trends()
     try:
         return {**music_trends.trends(), "burn": settings.music_burn,
                 "full": settings.music_full}
@@ -711,6 +717,7 @@ def music_trends_list():
 def music_search(q: str, request: Request):
     """Поиск трека для вкладки «Музыка». Запрос уходит только в Deezer (адрес
     зашит в music_trends.py), но это ввод человека — поэтому счётчик частоты."""
+    _require_music_trends()
     spend(request, optional_user(request), "music-search", 300)
     try:
         return music_trends.search(q)
@@ -723,6 +730,7 @@ def music_search(q: str, request: Request):
 @router.get("/api/music/peaks/{track_id}")
 def music_peaks(track_id: str, request: Request):
     """Форма звука превью для дорожки выбора фрагмента — только числа, без звука."""
+    _require_music_trends()
     spend(request, optional_user(request), "music-search", 300)
     try:
         return music_trends.peaks(track_id)
@@ -740,6 +748,7 @@ def music_full_track(track_id: str, request: Request):
     следующие берутся из кэша. Звук отдаёт соседний маршрут. Только при
     PEAKCLIP_MUSIC_FULL; без него интерфейс работает на превью.
     """
+    _require_music_trends()
     if not settings.music_full:
         raise HTTPException(404, "Полный трек на этом сервере выключен")
     spend(request, optional_user(request), "music-full", 60)
@@ -756,6 +765,7 @@ def music_full_track(track_id: str, request: Request):
 def music_full_audio(track_id: str):
     """Звук полного трека из кэша — для примерки на клипе. Сам ничего не качает:
     файл появляется после `/api/music/full/{id}`."""
+    _require_music_trends()
     path = music_full.audio_path(track_id) if settings.music_full else None
     if not path:
         raise HTTPException(404, "Трек не загружен")
@@ -766,6 +776,7 @@ def music_full_audio(track_id: str):
 @router.get("/api/music/track/{track_id}")
 def music_track(track_id: str, request: Request):
     """Свежая ссылка на превью выбранного трека (старая живёт около суток)."""
+    _require_music_trends()
     spend(request, optional_user(request), "music-search", 300)
     try:
         return music_trends.track(track_id)

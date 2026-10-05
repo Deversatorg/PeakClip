@@ -76,6 +76,7 @@ x-app-env: &app-env
     PYTHONUNBUFFERED: "1"
     PEAKCLIP_RELOAD: "false"
     PEAKCLIP_LAB: "false"
+    PEAKCLIP_MUSIC_TRENDS: "false"
     PEAKCLIP_INVITES_REQUIRED: "true"
     PEAKCLIP_SITE_ADDRESS: ${PEAKCLIP_SITE_ADDRESS:-localhost}
     # Журнал — объектами по строке на запись (7.2 плана). Только так история
@@ -117,6 +118,7 @@ services:
       additional_contexts:
         frontend-src: ../frontend
       args:
+        VITE_MUSIC_TRENDS_ENABLED: "false"
         WITH_ASR: "true"
         WITH_CV: "true"
         WITH_GPU: "true"

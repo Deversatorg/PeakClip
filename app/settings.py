@@ -238,6 +238,11 @@ class Settings(BaseSettings):
     # а не в проде: там она значила бы «тарифы можно не платить».
     dev_unlimited: bool = False
 
+    # Каталог и превью Deezer оставляем только для локального режима. Условия
+    # Deezer for Developers ограничивают использование личной некоммерческой
+    # средой; публичный пилот не должен обращаться к этим данным.
+    music_trends: bool = True
+
     # Вшивать ли выбранный во вкладке «Музыка» трек в MP4 (jobs/rerender.py).
     #
     # Трек — 30-секундное превью чарта Deezer, лицензии на вшивание у него нет:
@@ -253,7 +258,7 @@ class Settings(BaseSettings):
     # настройкой трек ищется на YouTube и SoundCloud через yt-dlp, лежит в
     # cache/music и отдаётся странице: фрагмент выбирается из всего трека.
     # Лицензии на такой звук нет — как и music_burn, это только для машины,
-    # где клипы режут для себя. В проде выключено: вкладка работает на превью.
+    # где клипы режут для себя. В публичном пилоте вся вкладка выключена.
     music_full: bool = False
 
     # Вкладка «Вставка»: залипательное видео под клипом или над ним
@@ -424,6 +429,7 @@ class Settings(BaseSettings):
         if public_address and self.lab:
             problems.append("PEAKCLIP_LAB нельзя включать в публичном пилоте.")
         for name, enabled in (
+            ("PEAKCLIP_MUSIC_TRENDS", self.music_trends),
             ("PEAKCLIP_MUSIC_BURN", self.music_burn),
             ("PEAKCLIP_MUSIC_FULL", self.music_full),
             ("PEAKCLIP_FOOTAGE_PRESETS", self.footage_presets),

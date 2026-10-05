@@ -31,6 +31,8 @@ RUN npm ci --no-audit --no-fund
 COPY --from=frontend-src index.html vite.config.js ./
 COPY --from=frontend-src public/ ./public/
 COPY --from=frontend-src src/ ./src/
+ARG VITE_MUSIC_TRENDS_ENABLED=true
+ENV VITE_MUSIC_TRENDS_ENABLED=${VITE_MUSIC_TRENDS_ENABLED}
 RUN npm run build
 
 

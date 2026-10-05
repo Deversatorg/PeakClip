@@ -26,6 +26,7 @@ def service(**changes):
         usage_retention_days=90,
         deleted_account_retention_days=90,
         min_free_disk_gib=10,
+        music_trends=False,
     )
     defaults.update(changes)
     return Settings(_env_file=None, **defaults)
@@ -74,6 +75,7 @@ with patch.dict(os.environ, {}, clear=True):
     for option, name in (
         ("invites_required", "INVITES_REQUIRED"),
         ("lab", "PEAKCLIP_LAB"),
+        ("music_trends", "PEAKCLIP_MUSIC_TRENDS"),
         ("music_burn", "PEAKCLIP_MUSIC_BURN"),
         ("music_full", "PEAKCLIP_MUSIC_FULL"),
         ("footage_presets", "PEAKCLIP_FOOTAGE_PRESETS"),
