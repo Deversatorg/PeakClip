@@ -247,7 +247,12 @@ def _backups(out):
         answer = blobs.client().list_objects_v2(
             Bucket=settings.storage_bucket, Prefix="backups/", MaxKeys=1000)
     except Exception:  # noqa: BLE001
+        # An unreadable bucket is not an empty metric: the backup alert uses
+        # backup_present=0 to wake operators, while this gauge tells them why.
+        out.gauge("peakclip_backup_readable", 0, "Удалось ли проверить бакет дампов")
+        out.gauge("peakclip_backup_present", 0, "Есть ли хоть один дамп базы")
         return
+    out.gauge("peakclip_backup_readable", 1, "Удалось ли проверить бакет дампов")
     newest = None
     for item in answer.get("Contents", []):
         stamp = item.get("LastModified")

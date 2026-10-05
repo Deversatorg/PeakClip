@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import sys
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.dirname(HERE)
@@ -142,6 +143,32 @@ check(len(declared) == len(set(declared)), f"повторные объявлен
 for name in set(declared):
     check(re.search(rf"^# TYPE {name} (gauge|counter)$", text, re.M) is not None,
           f"у {name} нет типа")
+
+# A storage outage must produce an alertable value. Previously the metric
+# vanished, while Grafana's noDataState=OK silently cleared the backup alert.
+with patch("blobs.enabled", return_value=True), \
+     patch("blobs.client", side_effect=RuntimeError("bucket unreachable")):
+    writer = metrics._Writer()
+    metrics._backups(writer)
+    backup_text = writer.text()
+    check("peakclip_backup_readable 0" in backup_text,
+          "недоступный бакет не отмечен в метриках")
+    check("peakclip_backup_present 0" in backup_text,
+          "недоступный бакет не включил правило отсутствия дампа")
+
+class EmptyBucket:
+    def list_objects_v2(self, **_kwargs):
+        return {"Contents": []}
+
+with patch("blobs.enabled", return_value=True), \
+     patch("blobs.client", return_value=EmptyBucket()):
+    writer = metrics._Writer()
+    metrics._backups(writer)
+    backup_text = writer.text()
+    check("peakclip_backup_readable 1" in backup_text,
+          "доступный пустой бакет назван недоступным")
+    check("peakclip_backup_present 0" in backup_text,
+          "пустой бакет не включил правило отсутствия дампа")
 
 
 # --- метрики на настоящей базе ----------------------------------------------

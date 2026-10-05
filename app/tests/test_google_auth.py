@@ -17,6 +17,8 @@ import subprocess
 import sys
 import time
 import uuid
+from contextlib import redirect_stdout
+from io import StringIO
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
@@ -113,6 +115,22 @@ def run():
         return SimpleNamespace(status_code=200, text="",
                                json=lambda: {"id_token": next_token["value"]})
 
+    google.requests.post = fake_post
+
+    # The provider may echo submitted values in an error response. Keep its
+    # body out of logs even when token exchange fails.
+    marker = "private-code-do-not-log"
+    google.requests.post = lambda *_args, **_kwargs: SimpleNamespace(
+        status_code=400, text=marker)
+    captured = StringIO()
+    with redirect_stdout(captured):
+        try:
+            google.exchange(marker, "verifier")
+            check(False, "отказ Google принят как успешный вход")
+        except google.GoogleError:
+            pass
+    check(marker not in captured.getvalue(),
+          "тело отказа Google с кодом попало в журнал")
     google.requests.post = fake_post
 
     def users_count():
