@@ -24,6 +24,14 @@ def test_rerender_clip_title_api():
     })
     assert res_empty.status_code == 400, f"Expected 400 for empty title, got {res_empty.status_code}"
 
+    # A very long title should fail validation before libass/FFmpeg receives it.
+    res_long = client.post("/api/clips/rerender-title", json={
+        "clip_url": "/files/non_existent.mp4", "new_title": "X" * 201})
+    assert res_long.status_code == 422, res_long.text
+    res_at_limit = client.post("/api/clips/rerender-title", json={
+        "clip_url": "/files/non_existent.mp4", "new_title": "X" * 200})
+    assert res_at_limit.status_code == 404, res_at_limit.text
+
     # 2. Validation test: non-existent file
     res_missing = client.post("/api/clips/rerender-title", json={
         "clip_url": "/files/definitely_missing_12345.mp4",

@@ -2840,7 +2840,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
             <label class="clip__title-label" for="cliptitle-${domKey}">
               ${t(tr, 'js_title_label', 'Название')}
             </label>
-            <input type="text" id="cliptitle-${domKey}" class="clip__title-input"
+            <input type="text" id="cliptitle-${domKey}" class="clip__title-input" maxlength="200"
                    value="${esc(titleVal)}"
                    placeholder="${t(tr, 'js_edit_title_ph', 'Название клипа...')}"
                    data-clip-id="${esc(domKey)}"

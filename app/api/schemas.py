@@ -160,7 +160,7 @@ class RerenderTitleRequest(BaseModel):
     clip_url: str
     vertical_url: str | None = None
     subtitle_url: str | None = None
-    new_title: str
+    new_title: str = Field(max_length=200)
     subtitle_style: Literal["tiktok_classic", "minimal_pop", "neon_drop"] = "tiktok_classic"
     # Пусто — значит «как в профиле»: старый клиент и старые ссылки продолжают
     # работать ровно как раньше.
