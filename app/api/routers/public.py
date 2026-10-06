@@ -137,11 +137,10 @@ def clip_file(path: str, user=Depends(current_user)):
         if not owns_folder(path.split("/", 1)[0], user):
             raise HTTPException(404, "Файл не найден")
 
-    target = os.path.normpath(os.path.join(OUTPUT_DIR, *path.split("/")))
-    root = os.path.abspath(OUTPUT_DIR)
-    # Сравнение с разделителем, а не по префиксу строки: иначе соседняя папка
-    # `output-что-нибудь` прошла бы проверку как «внутри output».
-    if not os.path.abspath(target).startswith(root + os.sep) or not os.path.isfile(target):
+    from jobs.file_access import output_file
+    target = output_file(path, expected_folder=path.split("/", 1)[0]
+                         if accounts_enabled() else None)
+    if target is None or not os.path.isfile(target):
         raise HTTPException(404, "Файл не найден")
     return FileResponse(target)
 
@@ -1044,7 +1043,8 @@ def _render_in_queue(rate_token):
 def _submit_render(enqueue, rate_token, *args):
     """Give a retryable refusal when the shared render queue is saturated."""
     from redis.exceptions import RedisError
-    from jobs.queue import RenderOwnerDeleted, RenderQueueFull, RenderQueueUserBusy
+    from jobs.queue import (RenderOwnerDeleted, RenderQueueFull, RenderQueueUserBusy,
+                            RenderTargetDeleted)
 
     try:
         render_id = enqueue(*args)
@@ -1052,6 +1052,10 @@ def _submit_render(enqueue, rate_token, *args):
         from auth import ratelimit
         ratelimit.refund(*rate_token)
         raise HTTPException(401, "Нужно войти") from exc
+    except RenderTargetDeleted as exc:
+        from auth import ratelimit
+        ratelimit.refund(*rate_token)
+        raise HTTPException(404, "Файл клипа не найден") from exc
     except RenderQueueUserBusy as exc:
         from auth import ratelimit
         ratelimit.refund(*rate_token)

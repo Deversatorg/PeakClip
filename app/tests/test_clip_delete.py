@@ -382,6 +382,17 @@ def run_service():
                       True)
             check("объекты ещё ждут повтора",
                   all(exists(key) for key in keys_by_tag["ten"]), True)
+            from jobs import rerender
+            from types import SimpleNamespace
+            try:
+                rerender.locate({"clip_url": f"/files/{job_id}/{records['ten']['clip']}",
+                                 "new_title": "Поздний прожиг"},
+                                SimpleNamespace(id=owner_id))
+            except rerender.RerenderError as exc:
+                check("удалённый клип не перерисовывается до очистки",
+                      exc.status, 404)
+            else:
+                check("удалённый клип не перерисовывается до очистки", False, True)
             from jobs.deletion_tasks import retry_pending
             check("уборка завершает очистку", retry_pending()["completed"], 1)
             check("объекты удалены после повтора",

@@ -33,7 +33,7 @@ import encoder
 import vertical
 from config import OUTPUT_DIR
 from jobs import clip_versions, rerender
-from jobs.rerender import RerenderError, _inside_output, _service, relative_clip_path
+from jobs.rerender import RerenderError, _service
 from settings import settings
 
 
@@ -165,15 +165,7 @@ def locate_and_validate(item, user):
     if not clip_url or str(clip_url).strip() in ("", "undefined", "null"):
         raise RerenderError(400, "Не указан адрес клипа (clip_url)")
 
-    rel_sub = relative_clip_path(clip_url)
-    if _service():
-        from jobs.service import owns_folder
-        if not owns_folder(rel_sub.split("/", 1)[0], user):
-            raise RerenderError(404, "Файл клипа не найден")
-
-    target_file = os.path.normpath(os.path.join(OUTPUT_DIR, *rel_sub.split("/")))
-    if not _inside_output(target_file) or not os.path.isfile(target_file):
-        raise RerenderError(404, f"Файл клипа не найден: {os.path.basename(target_file)}")
+    target_file = rerender._find_clip(clip_url, user)
 
     folder = os.path.dirname(target_file)
     base_name = os.path.splitext(os.path.basename(target_file))[0]

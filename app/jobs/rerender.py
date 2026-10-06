@@ -97,13 +97,6 @@ def relative_clip_path(url):
     return path.lstrip("/")
 
 
-def _inside_output(path):
-    root = os.path.abspath(OUTPUT_DIR)
-    # Сравнение с разделителем, а не по префиксу строки: иначе соседняя папка
-    # `output-что-нибудь` прошла бы проверку как «внутри output».
-    return os.path.abspath(path).startswith(root + os.sep)
-
-
 def locate(item, user):
     """Проверить запрос и найти файл клипа. Дёшево: без ffmpeg и без хранилища.
 
@@ -121,16 +114,36 @@ def _find_clip(clip_url, user):
     if not clip_url or str(clip_url).strip() in ("", "undefined", "null"):
         raise RerenderError(400, "Не указан адрес клипа (clip_url)")
     rel_sub = relative_clip_path(clip_url)
-    # Чужой клип перерисовывать нельзя: без этой проверки любой вошедший
-    # человек, зная адрес, прожигал бы свой заголовок в чужое видео.
+    from jobs.file_access import output_file
+    expected = rel_sub.split("/", 1)[0] if _service() else None
+    target_file = output_file(rel_sub, expected_folder=expected)
+    if target_file is None or not os.path.isfile(target_file):
+        raise RerenderError(404, "Файл клипа не найден")
     if _service():
-        from jobs.service import owns_folder
-        if not owns_folder(rel_sub.split("/", 1)[0], user):
-            raise RerenderError(404, "Файл клипа не найден")
-
-    target_file = os.path.normpath(os.path.join(OUTPUT_DIR, *rel_sub.split("/")))
-    if not _inside_output(target_file) or not os.path.isfile(target_file):
-        raise RerenderError(404, f"Файл клипа не найден: {os.path.basename(target_file)}")
+        # A deleted clip can remain on disk while the durable cleanup task
+        # waits for S3. Ownership of the run alone is insufficient here.
+        from db import session_factory
+        from jobs import clip_files
+        from models import DeletionTask, Job, User
+        from sqlalchemy import select
+        try:
+            job_id = uuid.UUID(expected)
+        except ValueError:
+            raise RerenderError(404, "Файл клипа не найден") from None
+        with session_factory()() as db:
+            owner = db.get(User, user.id) if user is not None else None
+            job = db.get(Job, job_id)
+            if (owner is None or owner.deleted_at is not None or job is None
+                    or job.user_id != user.id or job.kind != "run"):
+                raise RerenderError(404, "Файл клипа не найден")
+            if db.execute(select(DeletionTask.id).where(
+                    DeletionTask.job_id == job_id).limit(1)).first():
+                raise RerenderError(404, "Файл клипа не найден")
+            folder = os.path.dirname(target_file)
+            if not target_file.lower().endswith(".mp4") or not any(
+                    target_file in clip_files.clip_files(folder, record)
+                    for record in (job.result or {}).get("clips") or []):
+                raise RerenderError(404, "Файл клипа не найден")
     return target_file
 
 
@@ -366,18 +379,20 @@ def burn(item, user):
     ass_path = os.path.join(folder, f"{clean_base}.ass")
     if not os.path.exists(ass_path) and item.get("subtitle_url"):
         sub_rel = relative_clip_path(item["subtitle_url"])
-        cand_ass = os.path.normpath(os.path.join(OUTPUT_DIR, *sub_rel.split("/")))
-        if _inside_output(cand_ass) and os.path.exists(cand_ass):
+        from jobs.file_access import output_file
+        cand_ass = output_file(sub_rel, expected_folder=os.path.basename(folder))
+        if cand_ass and os.path.exists(cand_ass):
             ass_path = cand_ass
 
     targets = [target_file]
     if item.get("vertical_url"):
         v_rel = relative_clip_path(item["vertical_url"])
-        v_file = os.path.normpath(os.path.join(OUTPUT_DIR, *v_rel.split("/")))
+        from jobs.file_access import output_file
+        v_file = output_file(v_rel, expected_folder=os.path.basename(folder))
         # Вертикаль обязана лежать в той же папке прогона, что и горизонталь:
         # владелец проверен по папке горизонтали, и чужая вертикаль в запросе
         # иначе прошла бы мимо этой проверки.
-        if (_inside_output(v_file) and os.path.dirname(v_file) == folder
+        if (v_file and os.path.dirname(v_file) == folder
                 and os.path.isfile(v_file)):
             targets.append(v_file)
 

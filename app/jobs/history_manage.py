@@ -22,7 +22,7 @@ ondelete=SET NULL, расход за месяц остаётся каким бы
 """
 from sqlalchemy import select
 
-from jobs.clip_manage import ClipManageError, active_extension, find_clip, locked_job
+from jobs.clip_manage import ClipManageError, active_extension, find_clip, lock_owner, locked_job
 from jobs.history import FINISHED
 
 
@@ -108,6 +108,7 @@ def delete_run(job_id, user):
     законченные дорезки. Возвращает {"removed_objects", "removed_folder"}.
     """
     with _session() as db:
+        lock_owner(db, user)
         job = _run(db, job_id, user)
         refusal = _busy(db, job)
         if refusal is not None:

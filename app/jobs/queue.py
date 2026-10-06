@@ -122,6 +122,46 @@ class RenderOwnerDeleted(Exception):
     """The account was deleted while its render request was being admitted."""
 
 
+class RenderTargetDeleted(Exception):
+    """A clip or run disappeared between API validation and RQ admission."""
+
+
+def _render_targets_available(db, args, user_id):
+    """Recheck file identity under the same owner lock used by deletion."""
+    import os
+    import uuid
+    from sqlalchemy import select
+    from jobs.file_access import output_file
+    from jobs.rerender import relative_clip_path
+    from models import DeletionTask, Job
+
+    items = args[0] if args else []
+    for item in items if isinstance(items, list) else [items]:
+        if not isinstance(item, dict):
+            continue
+        for field in ("clip_url", "vertical_url"):
+            url = item.get(field)
+            if not url:
+                continue
+            folder, slash, name = relative_clip_path(str(url)).partition("/")
+            if not slash or not name:
+                return False
+            try:
+                job_id = uuid.UUID(folder)
+            except ValueError:
+                return False
+            job = db.get(Job, job_id)
+            if job is None or str(job.user_id) != str(user_id):
+                return False
+            if db.execute(select(DeletionTask.id).where(
+                    DeletionTask.job_id == job_id).limit(1)).first():
+                return False
+            path = output_file(f"{folder}/{name}", expected_folder=folder)
+            if path is None or not os.path.isfile(path):
+                return False
+    return True
+
+
 def render_queue():
     global _render_queue
     if _render_queue is not None:
@@ -160,6 +200,8 @@ def _enqueue_render(func, args, user_id):
             User.id == uuid.UUID(str(user_id))).with_for_update()).scalar_one_or_none()
         if owner is None or owner.deleted_at is not None:
             raise RenderOwnerDeleted
+        if not _render_targets_available(db, args, user_id):
+            raise RenderTargetDeleted
         target = render_queue()
         if target is None:
             return None

@@ -39,6 +39,17 @@ def _session():
     return session_factory()()
 
 
+def lock_owner(db, user):
+    """Serialize manual deletion with render admission and account deletion."""
+    from models import User
+
+    owner = db.execute(select(User).where(
+        User.id == user.id).with_for_update()).scalar_one_or_none()
+    if owner is None or owner.deleted_at is not None:
+        raise ClipManageError(404, "not_found", "Задача не найдена")
+    return owner
+
+
 def locked_job(db, job_id, user):
     """Задача этого человека под блокировкой строки — или None.
 
@@ -141,6 +152,7 @@ def delete_clip(job_id, user, key):
     from jobs import queue
 
     with _session() as db:
+        lock_owner(db, user)
         job = locked_job(db, job_id, user)
         if job is None or job.kind != "run":
             raise ClipManageError(404, "not_found", "Задача не найдена")

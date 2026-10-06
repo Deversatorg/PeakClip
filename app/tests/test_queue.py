@@ -244,7 +244,48 @@ def run():
         rendered.append(folder)
         with open(os.path.join(folder, "clip_1.mp4"), "wb") as fh:
             fh.write(b"\0")
+        with session_factory()() as db:
+            row = db.get(Job, uuid.UUID(job_id))
+            row.result = {"clips": [{"clip": "clip_1.mp4"}]}
+            db.commit()
         item = {"clip_url": f"/files/{job_id}/clip_1.mp4", "new_title": "Новое название"}
+
+        # A path that starts with an owned run must not escape into another
+        # user's run after normalization, including through a symlink.
+        other_folder = os.path.join(OUTPUT_DIR, other_id)
+        os.makedirs(other_folder, exist_ok=True)
+        rendered.append(other_folder)
+        other_file = os.path.join(other_folder, "private.mp4")
+        with open(other_file, "wb") as fh:
+            fh.write(b"private")
+        from jobs.file_access import output_file
+        traversal = f"{job_id}/../{other_id}/private.mp4"
+        check(output_file(traversal, expected_folder=job_id) is None,
+              "путь собственного прогона не должен выходить в чужую папку")
+        check(one.post("/api/clips/rerender-title", json={
+            **item, "clip_url": f"/files/{traversal}"}).status_code == 404,
+            "перерисовка не должна читать чужой файл через ../")
+        from api.routers.public import clip_file
+        from fastapi import HTTPException
+        from types import SimpleNamespace
+        try:
+            clip_file(traversal, user=SimpleNamespace(id=uuid.UUID(first)))
+        except HTTPException as exc:
+            check(exc.status_code == 404,
+                  "маршрут файлов не должен отдавать чужой файл через ../")
+        else:
+            check(False, "маршрут файлов отдал чужой файл через ../")
+        link = os.path.join(folder, "linked.mp4")
+        try:
+            os.symlink(other_file, link)
+        except OSError:
+            pass  # Windows without Developer Mode cannot create symlinks.
+        else:
+            check(output_file(f"{job_id}/linked.mp4", expected_folder=job_id) is None,
+                  "символическая ссылка не должна обходить папку прогона")
+        check(output_file(f"{job_id}/clip_1.mp4", expected_folder=job_id)
+              == os.path.realpath(os.path.join(folder, "clip_1.mp4")),
+              "обычный файл своего прогона остаётся доступен")
 
         check(two.post("/api/clips/rerender-title", json=item).status_code == 404,
               "чужой клип обязан отбиваться до очереди")
@@ -383,7 +424,10 @@ def run():
         def submit_concurrently(index):
             barrier.wait(timeout=5)
             try:
-                return queue.enqueue_render([item], first if index % 2 else second)
+                # Capacity-only probe: the second user has no file in this
+                # fixture; a real API request validates ownership first.
+                return queue.enqueue_render([{"new_title": "test"}],
+                                            first if index % 2 else second)
             except queue.RenderQueueFull:
                 return None
         try:
@@ -407,7 +451,7 @@ def run():
                   own_again.json().get("detail") == "render_already_queued" and
                   own_again.headers.get("Retry-After") == "120",
                   "один аккаунт не должен занимать несколько мест ожидания")
-            other_render = queue.enqueue_render([item], second)
+            other_render = queue.enqueue_render([{"new_title": "test"}], second)
             check(other_render and len(queue.render_queue().job_ids) == 2,
                   "второй приглашённый сохраняет свободное место в очереди")
             if own_first.status_code == 202:
@@ -423,6 +467,47 @@ def run():
     with session_factory()() as db:
         total = len(db.execute(select(Job)).scalars().all())
         check(total == 4, f"задач в базе: {total}, ожидалось 4")
+
+    # Deletion and render admission share the owner row lock. Pause deletion
+    # after it has the lock, then attempt to enqueue a render of that run.
+    # The late render must not be accepted after the run is removed.
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    import time
+    entered_delete, release_delete, started_enqueue = Event(), Event(), Event()
+    original_touches = queue.render_touches
+    queue.render_queue().empty()
+    def pause_touches(*args):
+        entered_delete.set()
+        release_delete.wait(timeout=5)
+        return original_touches(*args)
+    queue.render_touches = pause_touches
+    try:
+        with TestClient(webapp.app) as deleting_client, ThreadPoolExecutor(max_workers=2) as pool:
+            login(deleting_client, "first@example.com")
+            deletion = pool.submit(deleting_client.delete, f"/api/runs/{job_id}")
+            check(entered_delete.wait(timeout=5),
+                  "удаление не дошло до проверки RQ под блокировкой аккаунта")
+            def enqueue_during_delete():
+                started_enqueue.set()
+                try:
+                    queue.enqueue_render([item], first)
+                except queue.RenderTargetDeleted:
+                    return "deleted"
+                return "accepted"
+            late_render = pool.submit(enqueue_during_delete)
+            started_enqueue.wait(timeout=5)
+            time.sleep(0.1)
+            check(not late_render.done(),
+                  "новая перерисовка прошла, пока удаление держало блокировку")
+            release_delete.set()
+            check(deletion.result(timeout=10).status_code == 204,
+                  "удаление прогона должно завершиться после проверки RQ")
+            check(late_render.result(timeout=10) == "deleted",
+                  "после удаления нельзя принять перерисовку старого файла")
+    finally:
+        release_delete.set()
+        queue.render_touches = original_touches
 
     # Сбой загрузки итогового клипа оставляет доступный результат, но задача
     # не считается успешной и не списывает резерв минут.
