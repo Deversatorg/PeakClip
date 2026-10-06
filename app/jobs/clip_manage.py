@@ -152,6 +152,10 @@ def delete_clip(job_id, user, key):
     from jobs import queue
 
     with _session() as db:
+        from jobs.edit_lock import try_user_edit_lock
+        if not try_user_edit_lock(db, user.id):
+            raise ClipManageError(409, "version_active",
+                                  "Клип сейчас переключает версию — попробуйте позже")
         lock_owner(db, user)
         job = locked_job(db, job_id, user)
         if job is None or job.kind != "run":

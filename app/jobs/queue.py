@@ -200,6 +200,9 @@ def _enqueue_render(func, args, user_id):
             User.id == uuid.UUID(str(user_id))).with_for_update()).scalar_one_or_none()
         if owner is None or owner.deleted_at is not None:
             raise RenderOwnerDeleted
+        from jobs.edit_lock import try_user_edit_lock
+        if not try_user_edit_lock(db, user_id):
+            raise RenderQueueUserBusy
         if not _render_targets_available(db, args, user_id):
             raise RenderTargetDeleted
         target = render_queue()

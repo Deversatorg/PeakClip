@@ -507,6 +507,33 @@ def switch(item, user):
     vid = str(item.get("version_id") or "").strip()
     if not vid:
         raise rerender.RerenderError(400, "Не указана версия (version_id)")
+    if rerender._service() and user is not None:
+        # This synchronous edit does not appear in RQ. Keep the transaction
+        # advisory lock through local file changes and any S3 upload, so
+        # manual/account deletion cannot remove the run underneath it.
+        from db import session_factory
+        from jobs import queue
+        from jobs.edit_lock import try_user_edit_lock
+        try:
+            job_id = uuid.UUID(rerender.relative_clip_path(
+                item.get("clip_url") or "").split("/", 1)[0])
+        except ValueError:
+            raise rerender.RerenderError(404, "Файл клипа не найден") from None
+        with session_factory()() as db:
+            if not try_user_edit_lock(db, user.id):
+                raise rerender.RerenderError(409, "Дождитесь другой операции с клипом")
+            try:
+                if queue.render_touches(job_id, None, user.id):
+                    raise rerender.RerenderError(409, "Клип сейчас перерисовывается")
+            except queue.RenderQueueUnavailable as exc:
+                raise rerender.RerenderError(
+                    503, "Не удалось проверить очередь перерисовок") from exc
+            return _switch_now(item, user, vid)
+    return _switch_now(item, user, vid)
+
+
+def _switch_now(item, user, vid):
+    from jobs import rerender
     target = rerender._find_clip(item.get("clip_url") or "", user)
     folder = os.path.dirname(target)
     cb = clean_base_of(target)

@@ -108,6 +108,10 @@ def delete_run(job_id, user):
     законченные дорезки. Возвращает {"removed_objects", "removed_folder"}.
     """
     with _session() as db:
+        from jobs.edit_lock import try_user_edit_lock
+        if not try_user_edit_lock(db, user.id):
+            raise ClipManageError(409, "version_active",
+                                  "Клип сейчас переключает версию — попробуйте позже")
         lock_owner(db, user)
         job = _run(db, job_id, user)
         refusal = _busy(db, job)

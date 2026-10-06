@@ -376,6 +376,71 @@ def run_service():
             check("уборка повторила удаление папки", retry_pending()["completed"], 1)
             check("папка удалена",
                   os.path.isdir(os.path.join(OUTPUT_DIR, str(retry_folder_run))), False)
+
+            print()
+            print("прямое переключение версии и удаление")
+            edit_run = make_run(owner_id, "Версия", clips=("version",))
+            from concurrent.futures import ThreadPoolExecutor
+            from threading import Event
+            from jobs import clip_versions
+            entered_edit, release_edit = Event(), Event()
+            original_switch = clip_versions._switch_now
+            def paused_switch(*_args):
+                entered_edit.set()
+                release_edit.wait(timeout=5)
+                return {"ok": True}
+            clip_versions._switch_now = paused_switch
+            try:
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    version = pool.submit(clip_versions.switch,
+                                          {"clip_url": f"/files/{edit_run}/clip_1.mp4",
+                                           "version_id": "v1"},
+                                          SimpleNamespace(id=owner_id))
+                    check("переключение удерживает блокировку",
+                          entered_edit.wait(timeout=5), True)
+                    refused = mine.delete(f"/api/runs/{edit_run}")
+                    check("удаление ждёт конца переключения",
+                          (refused.status_code, refused.json()["detail"]["code"]),
+                          (409, "version_active"))
+                    clip_refused = mine.delete(
+                        f"/api/jobs/{edit_run}/clips/version")
+                    check("удаление клипа тоже ждёт конца переключения",
+                          (clip_refused.status_code,
+                           clip_refused.json()["detail"]["code"]),
+                          (409, "version_active"))
+                    try:
+                        queue.enqueue_render([{"new_title": "test"}], owner_id)
+                    except queue.RenderQueueUserBusy:
+                        check("новый GPU-прожиг не входит в прямую правку", True, True)
+                    else:
+                        check("новый GPU-прожиг не входит в прямую правку", False, True)
+                    release_edit.set()
+                    check("переключение завершилось", version.result(timeout=10), {"ok": True})
+                edit_account_id = make_user("edit-account@example.com")
+                entered_edit.clear()
+                release_edit.clear()
+                with TestClient(webapp.app) as edit_account:
+                    edit_account.post("/api/auth/login", json={
+                        "email": "edit-account@example.com", "password": "dlinnyiparol"})
+                    with ThreadPoolExecutor(max_workers=1) as pool:
+                        version = pool.submit(clip_versions.switch,
+                                              {"clip_url": f"/files/{uuid.uuid4()}/clip_1.mp4",
+                                               "version_id": "v1"},
+                                              SimpleNamespace(id=edit_account_id))
+                        check("переключение другого аккаунта началось",
+                              entered_edit.wait(timeout=5), True)
+                        account_refused = edit_account.post(
+                            "/api/auth/account/delete", json={"password": "dlinnyiparol"})
+                        check("аккаунт нельзя удалить во время переключения",
+                              account_refused.status_code, 409)
+                        release_edit.set()
+                        check("второе переключение завершилось",
+                              version.result(timeout=10), {"ok": True})
+            finally:
+                release_edit.set()
+                clip_versions._switch_now = original_switch
+            check("после переключения удалить можно",
+                  mine.delete(f"/api/runs/{edit_run}").status_code, 204)
     finally:
         for folder in folders:
             shutil.rmtree(folder, ignore_errors=True)

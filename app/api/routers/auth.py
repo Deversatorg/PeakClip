@@ -485,6 +485,12 @@ def delete_account(payload: DeleteAccountRequest, request: Request,
     elif not passwords.verify_password(user.password_hash, payload.password):
         raise fail("credentials_invalid", 401)
 
+    # A direct version switch/restore is not represented by a Job or RQ row.
+    # It holds this nonblocking advisory lock until its S3 writes finish.
+    from jobs.edit_lock import try_user_edit_lock
+    if not try_user_edit_lock(db, user.id):
+        raise fail("active_job", 409)
+
     # Renders have no Job row: they live in RQ. Never remove a user's files
     # while a queued or running render can still write another version.
     from jobs import queue
