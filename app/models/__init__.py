@@ -8,6 +8,7 @@ autogenerate не как ошибка, а как «таблицу надо уд�
 """
 from models.audit import AuditLog
 from models.clip import Clip
+from models.deletion import DeletionTask
 from models.invitation import Invitation
 from models.job import Job
 from models.plan import Plan
@@ -18,6 +19,6 @@ from models.usage import UsageEvent
 from models.user import OAuthAccount, User
 
 __all__ = [
-    "AuditLog", "Clip", "EmailToken", "Invitation", "Job", "OAuthAccount", "Plan", "Preset",
+    "AuditLog", "Clip", "DeletionTask", "EmailToken", "Invitation", "Job", "OAuthAccount", "Plan", "Preset",
     "PilotFeedback", "Session", "UsageEvent", "User",
 ]

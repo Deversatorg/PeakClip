@@ -219,6 +219,8 @@ if database:
     check(unsettled and int(unsettled.group(1)) >= 1,
           "завершённый прогон с резервом минут не обнаружен")
     check("peakclip_storage_bytes" in text, "нет занятого места")
+    check("peakclip_deletions_pending" in text,
+          "нет счётчика неоконченных удалений")
 
     # Ключ: сервису без ключа метрики отдавать нельзя, иначе посторонний
     # узнаёт обороты и состав установки.

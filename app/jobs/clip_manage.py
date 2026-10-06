@@ -5,20 +5,17 @@
 
 Удаление — навсегда. Возможность передумать даёт страница: запрос уходит через
 5 секунд после нажатия, и «Отменить» в эти секунды просто его не отправляет.
-Поэтому сервер ничего не прячет «в корзину» и освобождает место сразу.
+Поэтому сервер ничего не прячет «в корзину» и при доступном хранилище
+освобождает место сразу; временный сбой повторит часовая уборка.
 
-Порядок, как у ночной уборки (jobs/cleanup.py): сначала база, потом хранилище
-и диск. Сбой хранилища после коммита оставит объект без строки — его подберёт
-правило жизненного цикла бакета. Обратный порядок оставил бы строку без файла:
-клип в списке, ссылка в никуда.
+Сначала запись клипа уходит из истории вместе с долговечной задачей очистки,
+потом стираются файлы. Если хранилище недоступно, часовая уборка повторит
+операцию по сохранённым ключам и именам файлов.
 """
-import os
 import uuid
 
 from sqlalchemy import select
 
-import blobs
-from config import OUTPUT_DIR
 from jobs import clip_files
 
 ACTIVE = ("queued", "running")
@@ -92,8 +89,8 @@ def open_ops(extension):
 
 def drop_record(db, job, payload, record):
     """Убрать клип из записи прогона и его строки хранилища — в открытой
-    транзакции, под блокировкой строки прогона. Возвращает ключи хранилища,
-    которые надо стереть ПОСЛЕ коммита (purge)."""
+    транзакции, под блокировкой строки прогона. Возвращает ID долговечной
+    задачи удаления файлов, которую исполняют ПОСЛЕ коммита."""
     from models import Clip
 
     names = clip_files.stored_names(record)
@@ -124,20 +121,15 @@ def drop_record(db, job, payload, record):
     if candidate and candidate not in rejected:
         rejected.append(candidate)
     payload["rejected"] = rejected
-    return keys
+    from jobs.deletion_tasks import schedule_clip
+    return schedule_clip(db, job, keys, record)
 
 
-def purge(keys, job_id, record):
-    """Стереть файлы клипа в хранилище и на диске. После коммита."""
-    removed_objects = 0
-    if keys and blobs.enabled():
-        try:
-            removed_objects = blobs.delete_keys(keys)
-        except Exception as exc:  # noqa: BLE001 — клип из набора уже убран
-            print(f"Хранилище: файлы удалённого клипа не стёрты ({exc}); "
-                  f"их уберёт правило бакета", flush=True)
-    removed_files = clip_files.remove_clip_files(os.path.join(OUTPUT_DIR, str(job_id)), record)
-    return {"removed_files": removed_files, "removed_objects": removed_objects}
+def purge(task_id):
+    """Try the committed cleanup now; the hourly cleaner retries failures."""
+    from jobs.deletion_tasks import process_one
+
+    return process_one(task_id) or {"removed_files": 0, "removed_objects": 0}
 
 
 def delete_clip(job_id, user, key):
@@ -183,9 +175,7 @@ def delete_clip(job_id, user, key):
             raise ClipManageError(409, "render_pending",
                                   "Клип сейчас перерисовывается. Дождитесь конца перерисовки")
 
-        keys = drop_record(db, job, payload, record)
+        task_id = drop_record(db, job, payload, record)
         job.result = payload
         db.commit()
-        job_id = job.id
-
-    return purge(keys, job_id, record)
+    return purge(task_id)

@@ -376,12 +376,12 @@ def _merge(extension_id, parent_id, op, moment, entry):
             raise ClipManageError(404, "not_found", "Прогон удалён")
         payload = dict(parent.result or {})
         payload["clips"] = [dict(c) for c in payload.get("clips") or []]
-        keys, old = [], None
+        deletion_id, old = None, None
         if op.get("op") == "replace":
             old = find_clip(payload["clips"], op.get("target"))
         if old is not None:
             at = payload["clips"].index(old)
-            keys = drop_record(db, parent, payload, old)
+            deletion_id = drop_record(db, parent, payload, old)
             payload["clips"].insert(at, entry)
         else:
             # Заменяемый клип успели удалить, пока резалась замена: человек
@@ -393,7 +393,7 @@ def _merge(extension_id, parent_id, op, moment, entry):
                 candidate_id=moment["candidate_id"], error="")
         db.commit()
     if old is not None:
-        purge(keys, parent_id, old)
+        purge(deletion_id)
 
 
 def _run_op(extension_id, parent_id, op):

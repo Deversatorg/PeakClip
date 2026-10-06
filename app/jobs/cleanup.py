@@ -167,6 +167,8 @@ def cleanup_expired():
         ))).rowcount or 0
         db.commit()
 
+    from jobs.deletion_tasks import retry_pending
+    pending_deletions = retry_pending()
     deleted_accounts, tombstones_pruned = cleanup_deleted_accounts()
     import footage
     footage_files = footage.cleanup_expired()
@@ -180,7 +182,9 @@ def cleanup_expired():
             "tombstones_pruned": tombstones_pruned,
             "sessions": removed_sessions, "email_tokens": removed_email_tokens,
             "invitations": removed_invitations,
-            "footage": footage_files}
+            "footage": footage_files,
+            "deletions_attempted": pending_deletions["attempted"],
+            "deletions_completed": pending_deletions["completed"]}
 
 
 def cleanup_deleted_accounts():

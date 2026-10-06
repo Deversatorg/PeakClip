@@ -131,16 +131,20 @@ def clip_files(folder, record):
     return sorted(paths)
 
 
-def remove_clip_files(folder, record):
+def remove_clip_files(folder, record, strict=False):
     """Удалить файлы клипа и его строку в clips.csv. Возвращает число файлов."""
     removed = 0
+    errors = []
     for path in clip_files(folder, record):
         try:
             os.remove(path)
             removed += 1
         except OSError as exc:
             print(f"  файл клипа не удалён ({os.path.basename(path)}: {exc})")
+            errors.append(exc)
     cb = base_of(record)
     if cb:
-        clip_versions.drop_row(folder, cb)
+        clip_versions.drop_row(folder, cb, strict=strict)
+    if strict and errors:
+        raise OSError(f"Не удалено файлов клипа: {len(errors)}") from errors[0]
     return removed

@@ -110,7 +110,9 @@ def delete_prefix(prefix) -> int:
         # Удаление пачками по тысяче — это предел одного запроса S3.
         for start in range(0, len(keys), 1000):
             batch = keys[start:start + 1000]
-            client().delete_objects(Bucket=bucket, Delete={"Objects": batch, "Quiet": True})
+            response = client().delete_objects(
+                Bucket=bucket, Delete={"Objects": batch, "Quiet": True})
+            _check_delete_response(response)
             removed += len(batch)
     return removed
 
@@ -126,8 +128,19 @@ def delete_keys(keys) -> int:
     bucket = settings.storage_bucket
     for start in range(0, len(keys), 1000):
         batch = [{"Key": key} for key in keys[start:start + 1000]]
-        client().delete_objects(Bucket=bucket, Delete={"Objects": batch, "Quiet": True})
+        response = client().delete_objects(
+            Bucket=bucket, Delete={"Objects": batch, "Quiet": True})
+        _check_delete_response(response)
     return len(keys)
+
+
+def _check_delete_response(response):
+    # Multi-Object Delete can return HTTP 200 while individual keys fail.
+    # With Quiet=True, successful keys are omitted and Errors is authoritative.
+    errors = (response or {}).get("Errors") or []
+    if errors:
+        codes = ", ".join(sorted({str(item.get("Code") or "unknown") for item in errors}))
+        raise RuntimeError(f"S3 deletion failed for {len(errors)} object(s): {codes}")
 
 
 def _longest_retention():

@@ -107,7 +107,7 @@ def run_service():
     from config import OUTPUT_DIR
     from db import session_factory
     from jobs import history
-    from models import Clip, Job, UsageEvent, User
+    from models import Clip, DeletionTask, Job, UsageEvent, User
 
     blobs.ensure_bucket()
 
@@ -323,6 +323,59 @@ def run_service():
             check("история пуста", (answer["runs"], answer["total"]), ([], 0))
             check("пустая история очищается без ошибок", mine.post("/api/runs/clear").json(),
                   {"deleted": 0, "skipped": 0})
+
+            print()
+            print("сбой бакета при удалении нарезки повторяется")
+            retry_run = make_run(owner_id, "Повтор", clips=("retry",))
+            original_delete = blobs.delete_prefix
+            def unavailable(_prefix):
+                raise ConnectionError("storage unavailable")
+            blobs.delete_prefix = unavailable
+            try:
+                check("запись исчезла из истории при сбое бакета",
+                      mine.delete(f"/api/runs/{retry_run}").status_code, 204)
+            finally:
+                blobs.delete_prefix = original_delete
+            with session_factory()() as db:
+                check("намерение очистки сохранено после коммита",
+                      db.execute(select(DeletionTask).where(
+                          DeletionTask.job_id == retry_run)).scalar_one_or_none() is not None,
+                      True)
+                check("удалённая нарезка не вернулась",
+                      db.get(Job, retry_run), None)
+            check("объект пережил сбой для повтора", objects(owner_id, retry_run), 1)
+            from obs import metrics
+            check("неоконченная очистка видна оператору",
+                  "peakclip_deletions_pending 1" in metrics.render(), True)
+            from jobs.deletion_tasks import retry_pending
+            check("уборка повторила удаление", retry_pending()["completed"], 1)
+            check("объект удалён после повтора", objects(owner_id, retry_run), 0)
+            with session_factory()() as db:
+                check("намерение убрано после успешной очистки",
+                      db.execute(select(DeletionTask).where(
+                          DeletionTask.job_id == retry_run)).scalar_one_or_none(), None)
+            check("метрика снова нулевая",
+                  "peakclip_deletions_pending 0" in metrics.render(), True)
+
+            print()
+            print("сбой диска при удалении нарезки повторяется")
+            retry_folder_run = make_run(owner_id, "Повтор диска", clips=("disk",))
+            import jobs.cleanup as cleaner
+            original_remove = cleaner.remove_run_folder
+            def locked_folder(_job_id):
+                raise OSError("folder is busy")
+            cleaner.remove_run_folder = locked_folder
+            try:
+                check("история удалена при занятой папке",
+                      mine.delete(f"/api/runs/{retry_folder_run}").status_code, 204)
+            finally:
+                cleaner.remove_run_folder = original_remove
+            check("объект уже убран", objects(owner_id, retry_folder_run), 0)
+            check("папка осталась для повтора",
+                  os.path.isdir(os.path.join(OUTPUT_DIR, str(retry_folder_run))), True)
+            check("уборка повторила удаление папки", retry_pending()["completed"], 1)
+            check("папка удалена",
+                  os.path.isdir(os.path.join(OUTPUT_DIR, str(retry_folder_run))), False)
     finally:
         for folder in folders:
             shutil.rmtree(folder, ignore_errors=True)

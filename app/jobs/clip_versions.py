@@ -191,7 +191,7 @@ def append_row(folder, record):
         return False
 
 
-def drop_row(folder, cb):
+def drop_row(folder, cb, strict=False):
     """Убрать строку клипа из clips.csv: клип удалён из набора прогона.
 
     Возвращает True, если строка была. Сбой чтения или записи не должен
@@ -216,6 +216,8 @@ def drop_row(folder, cb):
         return True
     except Exception as e:  # noqa: BLE001
         print(f"Warning: could not update clips.csv: {e}")
+        if strict:
+            raise
         return False
 
 

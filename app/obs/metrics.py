@@ -232,10 +232,18 @@ def _storage(out):
     with session_factory()() as db:
         row = db.execute(sql(
             "SELECT coalesce(sum(bytes),0), count(*) FROM clips")).first()
+        deletions = db.execute(sql(
+            "SELECT count(*), coalesce(extract(epoch from now() - min(created_at)),0) "
+            "FROM deletion_tasks")).first()
     out.gauge("peakclip_storage_bytes", (row and row[0]) or 0,
               "Занято готовыми клипами")
     out.gauge("peakclip_storage_objects", (row and row[1]) or 0,
               "Объектов в хранилище")
+    out.gauge("peakclip_deletions_pending", (deletions and deletions[0]) or 0,
+              "Удаления файлов, ожидающие повтора")
+    out.gauge("peakclip_deletion_oldest_seconds", round(float(
+        (deletions and deletions[1]) or 0)),
+        "Возраст самого старого незавершённого удаления")
 
 
 def _backups(out):

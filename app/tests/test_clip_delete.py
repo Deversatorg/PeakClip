@@ -178,6 +178,23 @@ def run_service():
 
     blobs.ensure_bucket()
 
+    # S3 Multi-Object Delete can report a failed key inside a successful HTTP
+    # response. It must keep the durable cleanup task pending for a retry.
+    original_client = blobs.client
+    class PartialDelete:
+        def delete_objects(self, **_kwargs):
+            return {"Errors": [{"Key": "a", "Code": "AccessDenied"}]}
+    blobs.client = lambda: PartialDelete()
+    try:
+        try:
+            blobs.delete_keys(["a"])
+        except RuntimeError as exc:
+            check("частичный отказ S3 обнаружен", "AccessDenied" in str(exc), True)
+        else:
+            check("частичный отказ S3 обнаружен", False, True)
+    finally:
+        blobs.client = original_client
+
     def make_user(email):
         with session_factory()() as db:
             user = User(email=email, password_hash=passwords.hash_password("dlinnyiparol"),
@@ -348,7 +365,27 @@ def run_service():
             print()
             print("удаление клипа старого прогона по имени файла")
             legacy = urllib.parse.quote(records["ten"]["clip"], safe="")
-            check("ответ 204", mine.delete(url + legacy).status_code, 204)
+            original_delete_keys = blobs.delete_keys
+            def failed_delete(_keys):
+                raise ConnectionError("storage unavailable")
+            blobs.delete_keys = failed_delete
+            try:
+                check("ответ 204 при временном сбое бакета",
+                      mine.delete(url + legacy).status_code, 204)
+            finally:
+                blobs.delete_keys = original_delete_keys
+            from models import DeletionTask
+            with session_factory()() as db:
+                check("ключи удалённого клипа сохранены для повтора",
+                      db.execute(select(DeletionTask).where(
+                          DeletionTask.job_id == job_id)).scalar_one_or_none() is not None,
+                      True)
+            check("объекты ещё ждут повтора",
+                  all(exists(key) for key in keys_by_tag["ten"]), True)
+            from jobs.deletion_tasks import retry_pending
+            check("уборка завершает очистку", retry_pending()["completed"], 1)
+            check("объекты удалены после повтора",
+                  [key for key in keys_by_tag["ten"] if exists(key)], [])
             check("набор пуст", mine.get(f"/api/jobs/{job_id}").json()["clips"], [])
             runs = mine.get("/api/runs").json()["runs"]
             check("история показывает прогон без клипов", [len(run["clips"]) for run in runs], [0])
