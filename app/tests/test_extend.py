@@ -16,6 +16,7 @@ import subprocess
 import sys
 import uuid
 from datetime import timedelta
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.dirname(HERE)
@@ -82,6 +83,7 @@ def run():
     from db import session_factory
     from jobs import extend, moment_pool, queue, service, sweeper
     from models import Job, Plan, UsageEvent, User
+    from settings import settings
 
     with session_factory()() as db:
         # The invited pilot migrates free to three clips. Exercise the richer
@@ -208,6 +210,28 @@ def run():
               code(client.post(f"/api/jobs/{seq_run}/clips/uid-p1/replace", json={})),
               (409, "sequential_replace"))
         check("ничего не поставлено в очередь", enqueued, [])
+
+        print()
+        print("общая ёмкость GPU-очереди")
+        with session_factory()() as db:
+            waiting_owner = User(email="waiting@example.com",
+                                 password_hash=passwords.hash_password("dlinnyiparol"),
+                                 display_name="waiting", email_verified_at=now(),
+                                 accepted_terms_at=now())
+            db.add(waiting_owner)
+            db.flush()
+            waiting = Job(user_id=waiting_owner.id, kind="run", status="queued",
+                          platform="twitch", source_url="https://www.twitch.tv/videos/2")
+            db.add(waiting)
+            db.commit()
+            waiting_id = waiting.id
+        with patch.object(settings, "queue_max_waiting", 1):
+            check("дорезка не обходит общий предел ожидания",
+                  code(client.post(url, json={"count": 1})), (503, "queue_full"))
+        check("отказ не создал дорезку", extension_of(parent), None)
+        with session_factory()() as db:
+            db.delete(db.get(Job, waiting_id))
+            db.commit()
 
         print()
         print("постановка и приписывание к ждущей дорезке")
@@ -348,6 +372,25 @@ def run():
         ext = extension_of(fourth)
         check("умерший воркер: дорезка — ошибка, операция — «не удалось»",
               (ext[1], ext[2][0]["state"]), ("error", "failed"))
+
+        print()
+        print("ответ Redis потерян при постановке")
+        fifth, _ = make_run(["c1"], pool)
+        original_enqueue = queue.enqueue
+        try:
+            queue.enqueue = lambda *_args, **_kwargs: (_ for _ in ()).throw(
+                ConnectionError("Redis reply lost"))
+            check("API возвращает временный отказ",
+                  code(client.post(f"/api/jobs/{fifth}/clips", json={"count": 1})),
+                  (503, "queue"))
+        finally:
+            queue.enqueue = original_enqueue
+        failed = extension_of(fifth)
+        check("запись и операция закрыты после неясного ответа",
+              (failed[1], failed[2][0]["state"]), ("error", "failed"))
+        extend.run_extend(failed[0])
+        check("поздняя копия в RQ не запускает отклонённую дорезку",
+              extension_of(fifth)[1], "error")
 
     for path in folders:
         shutil.rmtree(path, ignore_errors=True)
