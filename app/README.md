@@ -70,7 +70,7 @@ docker compose up --build
 - тесты смонтированы в контейнер и запускаются там той же командой:
 
 ```bash
-docker compose exec peakclip python tests/run_all.py
+docker compose exec peakclip python tests/run_all.py --python-only
 ```
 
 Без NVIDIA: `docker compose -f docker-compose.yml -f docker-compose.cpu.yml up --build`.
@@ -101,7 +101,6 @@ docker compose exec peakclip python tests/run_all.py
 $env:MPLBACKEND = 'Agg'
 $env:PYTHONIOENCODING = 'utf-8'
 .\app\.venv\Scripts\python.exe app\tests\run_all.py
-node --test app\tests\test_training_preview.cjs
 ```
 
 Навигация по ML и экспериментальным документам находится в
@@ -182,8 +181,9 @@ immediately. Score the result with `py bench/score_speakers.py`.
 
 ## Tests
 ```bash
-py tests/run_all.py              # everything, with a summary
+py tests/run_all.py              # Python and Node.js tests, with a summary
 py tests/run_all.py framing asr  # only files matching those names
+py tests/run_all.py --python-only # app container without Node.js
 py tests/test_framing.py         # one file, while working on it
 ```
 Tests are scripts with their own checks, not pytest functions — they read as

@@ -104,7 +104,7 @@ jobs:
             -e PEAKCLIP_TEST_STORAGE_SECRET=peakclip-dev-secret \
             -e PEAKCLIP_MAIL_BACKEND=log \
             -e PEAKCLIP_CORS_ORIGINS=http://localhost:8420 \
-            "$IMAGE" python tests/run_all.py
+            "$IMAGE" python tests/run_all.py --python-only
 
   # Известные дыры в зависимостях (8.7 плана). Отдельной работой, а не шагом
   # внутри тестов: у неё своя причина краснеть — не «мы сломали код», а «вышла
