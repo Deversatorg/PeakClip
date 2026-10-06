@@ -79,6 +79,7 @@ def run():
     import cutter
     from auth import passwords
     from auth.sessions import now
+    from auth import ratelimit
     from config import OUTPUT_DIR
     from db import session_factory
     from jobs import extend, moment_pool, queue, service, sweeper
@@ -171,6 +172,8 @@ def run():
         client.post("/api/auth/login", json={"email": "owner@example.com", "password": "dlinnyiparol"})
 
         print("отказы до постановки")
+        rate_key = f"clip-ops:{user_id}"
+        ratelimit.reset(rate_key)
         parent, folder = make_run(["c1", "c2", "c3"], pool)
         url = f"/api/jobs/{parent}/clips"
 
@@ -179,14 +182,17 @@ def run():
             detail = body.get("detail")
             return answer.status_code, (detail.get("code") if isinstance(detail, dict) else detail)
 
-        check("больше клипов, чем даёт тариф (3 + 3 > 5) — 402",
-              code(client.post(url, json={"count": 3})), (402, "plan_clips"))
-        check("занятый момент вручную — 409",
-              code(client.post(url, json={"candidate_id": "c1"})), (409, "moment_unavailable"))
-        check("выбранный момент — это один клип — 400",
-              client.post(url, json={"count": 2, "candidate_id": "c4"}).status_code, 400)
-        check("заменить несуществующий клип — 404",
-              code(client.post(f"{url}/nope/replace", json={})), (404, "clip_not_found"))
+        with patch.object(ratelimit, "_client", return_value=None):
+            check("больше клипов, чем даёт тариф (3 + 3 > 5) — 402",
+                  code(client.post(url, json={"count": 3})), (402, "plan_clips"))
+            check("занятый момент вручную — 409",
+                  code(client.post(url, json={"candidate_id": "c1"})), (409, "moment_unavailable"))
+            check("выбранный момент — это один клип — 400",
+                  client.post(url, json={"count": 2, "candidate_id": "c4"}).status_code, 400)
+            check("заменить несуществующий клип — 404",
+                  code(client.post(f"{url}/nope/replace", json={})), (404, "clip_not_found"))
+        check("rejected clip operations refund their hourly rate-limit charge",
+              len(ratelimit._local_hits.get(rate_key, [])), 0)
 
         other, _ = make_run(["c1"], pool)
         with session_factory()() as db:
@@ -235,7 +241,11 @@ def run():
 
         print()
         print("постановка и приписывание к ждущей дорезке")
-        answer = client.post(url, json={"count": 2})
+        ratelimit.reset(rate_key)
+        with patch.object(ratelimit, "_client", return_value=None):
+            answer = client.post(url, json={"count": 2})
+        check("accepted clip operation consumes one hourly rate-limit slot",
+              len(ratelimit._local_hits.get(rate_key, [])), 1)
         check("202 и две операции", (answer.status_code, len(answer.json()["ops"])), (202, 2))
         extension_id = answer.json()["extension_id"]
         check("в очередь поставлена дорезка", enqueued, [(extension_id, queue.EXTEND_FUNC)])

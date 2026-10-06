@@ -462,15 +462,19 @@ def _clip_ops(job_id, user, request, specs):
         raise HTTPException(501, {"code": "local_mode",
                                   "message": "Дорезка клипов есть только в режиме сервиса"})
     # Дорезка занимает видеокарту, как перерисовка: тот же часовой счётчик.
-    spend(request, user, "clip-ops", settings.renders_per_hour)
+    rate_token = spend(request, user, "clip-ops", settings.renders_per_hour)
     from jobs import extend, quota
     from jobs.clip_manage import ClipManageError
     try:
         return extend.request_ops(job_id, user, specs,
                                   unlimited=quota.unlimited(user, request))
     except ClipManageError as exc:
+        from auth import ratelimit
+        ratelimit.refund(*rate_token)
         raise HTTPException(exc.status, exc.payload()) from exc
     except quota.QuotaError as exc:
+        from auth import ratelimit
+        ratelimit.refund(*rate_token)
         raise HTTPException(402, exc.payload()) from exc
 
 
