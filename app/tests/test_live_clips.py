@@ -59,7 +59,8 @@ finished = {"done": False}
 
 
 def fake_speech_segments(path, model, language, audio_filter, **kwargs):
-    return [{'start': 0.0, 'end': 14.0, 'text': 'фраза', 'words': []}], 'ru'
+    segs = [{'start': 0.0, 'end': 14.0, 'text': 'фраза', 'words': []}]
+    return (segs, 'ru', 1.0) if kwargs.get('with_confidence') else (segs, 'ru')
 
 
 saved = (cutter._run_download, cutter.subprocess.run,

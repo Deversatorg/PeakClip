@@ -17,6 +17,7 @@ import math
 import threading
 import sys
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 
@@ -399,6 +400,11 @@ def _run_pipeline(url, params, job_id, output_dir):
     # те же файлы второй раз.
     stored = {}
     upload_errors = []
+    # Постоянный идентификатор клипа в прогоне: по нему клип удаляют (а позже —
+    # заменяют). Один на файл, поэтому одинаковый в частичном списке и в
+    # итоговом, который собирается заново. У прогонов до 2026-10-04 его нет —
+    # там ключом служит имя файла (jobs/clip_files.clip_key).
+    uids = {}
     # Заливка идёт фоном, пока кодируется следующий клип: на критическом пути
     # она стоила ~2.5 с на клип. Поток один, так что карточки появляются в
     # своём порядке.
@@ -406,6 +412,8 @@ def _run_pipeline(url, params, job_id, output_dir):
 
     def with_files(record, track=True):
         entry = _attach_urls(dict(record), output_dir)
+        if record.get("clip"):
+            entry["uid"] = uids.setdefault(record["clip"], uuid.uuid4().hex)
         if blobs.enabled():
             name = record.get("clip")
             if name and name not in stored:
@@ -462,6 +470,7 @@ def _run_pipeline(url, params, job_id, output_dir):
             resolution=request.resolution,
             platform=request.platform,
             source_credit=getattr(request, "source_credit", False),
+            audio_language=getattr(request, "audio_language", None),
             mode=request.mode,
             seq_start=request.seq_start,
             dynamic_duration=request.dynamic_duration,
@@ -552,9 +561,27 @@ def _finish(job_id, status, failure, result, params=None):
             payload = _public_result(result)
             payload["clips"] = result.get("clips", [])
             job.result = payload
-            if not job.title:
+            if not job.title or job.title == "Unknown Title" or job.title.startswith(("http://", "https://")):
                 vod = (job.progress or {}).get("vod") or {}
-                job.title = vod.get("title", "")
+                cand_title = vod.get("title", "")
+                if not cand_title or cand_title == "Unknown Title" or cand_title.startswith(("http://", "https://")):
+                    from utils import get_cached_vod_title
+                    cand_title = get_cached_vod_title(job.source_url)
+                if not cand_title:
+                    try:
+                        from utils import get_vod_title
+                        cand_title = get_vod_title(job.source_url) or ""
+                    except Exception:
+                        cand_title = ""
+                if not cand_title:
+                    import re
+                    for clip in result.get("clips", []):
+                        m = re.match(r"^Часть\s+\d+[\.:\s\-]+(.+)$", clip.get("title", ""), re.IGNORECASE)
+                        if m and m.group(1).strip():
+                            cand_title = m.group(1).strip()
+                            break
+                if cand_title and cand_title != "Unknown Title":
+                    job.title = cand_title
         db.commit()
         return True
 

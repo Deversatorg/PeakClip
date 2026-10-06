@@ -67,6 +67,42 @@ with mock.patch.object(yc, "_fetch_json3", return_value=JSON3), \
 check("реплика есть", len(segments), 1)
 check("yt-dlp не вызывался", ytdlp_cmds, [])
 
+print("дорожка — только оригинал на языке речи, не машинный перевод (2026-10-04)")
+# Так YouTube отдаёт английское видео (QMzxNfX-uAg): оригинал помечен -orig,
+# рядом ~150 переводов, среди них `ru`. Прежний выбор по language="ru" брал перевод.
+EN_INFO = {"language": "en", "subtitles": {},
+           "automatic_captions": {k: [{"url": f"https://yt.invalid/tt?lang={k}"}]
+                                  for k in ("en-orig", "en", "ru", "de", "ab")}}
+requested = []
+
+
+def remember_url(url):
+    requested.append(url)
+    return JSON3
+
+
+with mock.patch.object(yc, "_fetch_json3", side_effect=remember_url):
+    segments, lang = yc.fetch_captions("https://youtube.com/watch?v=x", None, info=EN_INFO)
+check("язык речи определён сам", lang, "en")
+check("взят оригинал en-orig", requested[-1].startswith("https://yt.invalid/tt?lang=en-orig"), True)
+check("язык речи из пометки -orig", yc.original_language(EN_INFO), "en")
+
+with mock.patch.object(yc, "_fetch_json3", side_effect=remember_url):
+    check("просьба о ru на английском видео — не перевод, а отказ (будет ASR)",
+          yc.fetch_captions("https://youtube.com/watch?v=x", "ru", info=EN_INFO), ([], None))
+
+MANUAL = {"language": "en", "subtitles": {"ru": [{"url": "https://yt.invalid/m?lang=ru"}],
+                                          "en-US": [{"url": "https://yt.invalid/m?lang=en-US"}]},
+          "automatic_captions": EN_INFO["automatic_captions"]}
+with mock.patch.object(yc, "_fetch_json3", side_effect=remember_url):
+    segments, lang = yc.fetch_captions("https://youtube.com/watch?v=x", None, info=MANUAL)
+check("авторская дорожка на языке речи важнее автоматической",
+      requested[-1].startswith("https://yt.invalid/m?lang=en-US"), True)
+
+UNKNOWN = {"subtitles": {}, "automatic_captions": {"ru": [{"url": "u"}], "en": [{"url": "u"}]}}
+check("язык речи не понять — ASR, а не случайная дорожка",
+      yc.fetch_captions("https://youtube.com/watch?v=x", None, info=UNKNOWN), ([], None))
+
 print()
 if failures:
     print(f"{len(failures)} FAILED: {', '.join(failures)}")

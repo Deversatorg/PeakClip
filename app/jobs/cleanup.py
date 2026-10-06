@@ -35,7 +35,7 @@ def _session():
     return session_factory()()
 
 
-def _remove_folder(job_id):
+def remove_run_folder(job_id):
     """Локальная рабочая копия прогона. Путь сверяется с разделителем."""
     root = os.path.abspath(OUTPUT_DIR)
     folder = os.path.abspath(os.path.join(root, str(job_id)))
@@ -96,7 +96,7 @@ def cleanup_expired():
                 print(f"Уборка: объекты прогона {job_id} не удалены ({exc})", flush=True)
                 continue
         try:
-            if _remove_folder(job_id):
+            if remove_run_folder(job_id):
                 removed_folders += 1
         except OSError as exc:
             print(f"Уборка: папка прогона {job_id} не удалена ({exc})", flush=True)
@@ -241,7 +241,7 @@ def remove_user_files(user_id):
 
     for job_id in job_ids:
         try:
-            _remove_folder(job_id)
+            remove_run_folder(job_id)
         except OSError as exc:
             errors.append(f"папка {job_id}: {exc}")
         try:

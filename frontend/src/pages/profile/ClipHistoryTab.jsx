@@ -1,32 +1,115 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
-import {
-  clipCountLabel, dayLabel, duration, groupByDay, hms, methodLabel, runCountLabel, statusLabel, timeLabel,
-  verticalLabel,
-} from './format';
-import { forceDownload } from '../../download';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { dayLabel, humanBytes, methodLabel } from './format';
 import ClipStage from '../../components/ClipStage';
 import { initLegacy } from '../../legacy';
+import Fold from './Fold';
+import HistoryRun from './HistoryRun';
+import HistoryEmpty from './HistoryEmpty';
+import HistoryToasts from './HistoryToasts';
+import ClearHistoryDialog from './ClearHistoryDialog';
+import { PinIcon, StarIcon, TrashIcon } from './HistoryIcons';
+import {
+  ALL, applyMarks, arrangeHistory, clipRef, countFavorites, countText, emptyKind,
+} from './historyView.js';
+import { useHistoryActions } from './useHistoryActions';
 import PilotFeedback from './PilotFeedback';
 
-/* История клипов.
-
-   Главное решение вкладки: клип показан не карточкой с превью, а полосой, на
-   которой видно ЕГО МЕСТО В ЗАПИСИ. Превью отвечает на «что это», а отрезок на
-   линии — на «откуда это взято»: момент на пятом часу эфира и момент на второй
-   минуте различаются по смыслу, и в сетке одинаковых карточек эта разница
-   исчезает.
-
-   Мета набрана моно и повторяет слова формы запуска, чтобы «Умный отбор» в
-   истории и «Умный отбор» в форме читались как одно и то же. */
-
-const ALL = 'all';
 const clipRoute = (fileId, action, fallback) => fileId
   ? `/api/clips/${encodeURIComponent(fileId)}/${action}` : fallback;
 
-export default function ClipHistoryTab({ runs, t, lang, onEdited }) {
+/* История клипов.
+
+   Нарезки по дням, свежие сверху; закреплённые — отдельным блоком над датами.
+   Каждая нарезка — полоса с местом клипов в записи (HistoryRun.jsx).
+
+   Действия (план 2026-10-05):
+   - звезда у клипа и фильтр «Избранное» — отбор лучшего;
+   - булавка у нарезки — держать её наверху, пока не открепят;
+   - удаление нарезки или клипа — сразу, с «Отменить» на 5 секунд, как в окне
+     прогона: действие частое, и окно на каждый клик приучило бы жать «Да» не
+     читая;
+   - «Очистить историю…» — в самом низу, после всех нарезок, вдали от частых
+     действий, и только через окно подтверждения. */
+
+const RUN_FORMS = { one: '{n} нарезка', few: '{n} нарезки', many: '{n} нарезок', other: '{n} нарезки' };
+const CLIP_FORMS = { one: '{n} клип', few: '{n} клипа', many: '{n} клипов', other: '{n} клипа' };
+
+/* Куда деть фокус клавиатуры, когда нажатая кнопка схлопнулась вместе с
+   карточкой: на соседнюю карточку (следующую, у последней — предыдущую), а
+   не в начало страницы. */
+function focusNeighbour(button, selector, fallback) {
+  const fold = button && button.closest(selector);
+  if (!fold) return;
+  const all = [...document.querySelectorAll(selector)]
+    .filter((node) => node === fold || node.dataset.gone !== 'true');
+  const at = all.indexOf(fold);
+  const next = all[at + 1] || all[at - 1];
+  const target = next && next.querySelector('a[href], button:not([disabled])');
+  if (target) target.focus();
+  else if (fallback) fallback.focus();
+}
+
+/* Фокус — на кнопку, которая переехала вместе с карточкой. Без прокрутки:
+   закреплённая нарезка улетает в блок наверху, и страница не должна
+   прыгать за ней — человек продолжает с того места, где был. */
+function focusNow(selector) {
+  const node = document.querySelector(selector);
+  if (node) node.focus({ preventScroll: true });
+}
+
+function focusLater(selector) {
+  requestAnimationFrame(() => focusNow(selector));
+}
+
+export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, lang = 'ru',
+                                         onEdited, onChanged }) {
   const [platform, setPlatform] = useState(ALL);
   const [method, setMethod] = useState(ALL);
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  // Клипы, у которых сняли звезду прямо в «Избранном»: стоят до смены фильтра.
+  const [keepClips, setKeepClips] = useState(() => new Set());
+  const [clearOpen, setClearOpen] = useState(false);
+  /* Клипы прогона свёрнуты, пока их не раскроют: в истории десятки прогонов,
+     и развёрнутые по пять клипов каждый превращали её в простыню, где не
+     найти нужную запись. Раскрытые запоминаются до ухода со страницы. */
+  const [openRuns, setOpenRuns] = useState(() => new Set());
+  /* В «Избранном» наоборот: нарезки раскрыты сразу (там важны сами клипы), но
+     свернуть любую можно — вся карточка раскрывает и сворачивает, и щелчок,
+     который ничего не делает, выглядел бы поломкой. */
+  const [favClosed, setFavClosed] = useState(() => new Set());
+  const favRef = useRef(favoritesOnly);
+  useLayoutEffect(() => { favRef.current = favoritesOnly; }, [favoritesOnly]);
+  const toggleRun = useCallback((runId) => {
+    const flip = (prev) => {
+      const next = new Set(prev);
+      if (next.has(runId)) next.delete(runId); else next.add(runId);
+      return next;
+    };
+    if (favRef.current) setFavClosed(flip); else setOpenRuns(flip);
+  }, []);
+
+  const actions = useHistoryActions({ runs: serverRuns, t, onChanged });
+  const { goneRuns, goneClips } = actions;
+  const runs = useMemo(() => applyMarks(serverRuns, actions.pins, actions.favs),
+    [serverRuns, actions.pins, actions.favs]);
+  // Serve files through the account-scoped clip endpoints when IDs are
+  // available; retain legacy URLs only for older history records.
+  const routedRuns = useMemo(() => runs.map((run) => ({
+    ...run,
+    clips: run.clips.map((clip) => {
+      const ids = clip.clipIds || {};
+      const verticalPrimary = !!(clip.verticalUrl && clip.vertical && clip.vertical !== 'off');
+      const primaryId = verticalPrimary ? ids.vertical : (ids.horizontal || ids.vertical);
+      return {
+        ...clip,
+        url: clipRoute(ids.horizontal, 'open', clip.url),
+        verticalUrl: clipRoute(ids.vertical, 'open', clip.verticalUrl),
+        mainUrl: clipRoute(primaryId, 'open', clip.mainUrl || clip.verticalUrl || clip.url),
+        downloadUrl: clipRoute(primaryId, 'download', clip.downloadUrl || clip.mainUrl || clip.verticalUrl || clip.url),
+        thumb: clipRoute(ids.thumb, 'open', clip.thumb),
+      };
+    }),
+  })), [runs]);
 
   /* Правка клипа — в том же окне, что сразу после нарезки, но здесь, на
      месте: ClipStage стоит на странице всегда, а initLegacy без формы запуска
@@ -54,230 +137,263 @@ export default function ClipHistoryTab({ runs, t, lang, onEdited }) {
   const methods = useMemo(
     () => [...new Set(runs.map((run) => run.reranker))], [runs]);
 
-  const filtered = useMemo(() => runs.filter(
-    (run) => (platform === ALL || run.platform === platform)
-      && (method === ALL || run.reranker === method),
-  ), [runs, platform, method]);
+  const view = useMemo(() => arrangeHistory(runs, {
+    platform, method, favoritesOnly, goneRuns, goneClips, keepClips,
+  }), [runs, platform, method, favoritesOnly, goneRuns, goneClips, keepClips]);
 
-  const days = useMemo(() => groupByDay(filtered), [filtered]);
-  const clipCount = filtered.reduce((sum, run) => sum + run.clips.length, 0);
+  const favorites = countFavorites(runs, goneRuns, goneClips);
+  const liveRuns = runs.filter((run) => !goneRuns.has(run.runId));
+  // Всего в истории — по серверу (показаны свежие и закреплённые), без удаляемых.
+  const totalLive = Math.max(liveRuns.length, (total ?? runs.length) - (runs.length - liveRuns.length));
+  const empty = emptyKind({ runs: runs.length, live: liveRuns.length, shown: view.runs,
+                            favoritesOnly, favorites, emptied: actions.emptied });
+  const nomatch = !empty && liveRuns.length > 0 && view.runs === 0;
 
-  // Окно правки стоит в разметке всегда и на одном месте — последним, после
-  // пустого экрана или списка. initLegacy ищет #clipStage один раз при
-  // монтировании, а история сначала приходит пустой: если бы окно стояло в
-  // двух ветках по-разному, React пересоздал бы его, и обработчики остались
-  // бы на старом узле.
+  function setFavoritesFilter(on) {
+    setFavoritesOnly(on);
+    setKeepClips(new Set());
+    setFavClosed(new Set());
+  }
+
+  function onFavorite(run, clip) {
+    if (favoritesOnly && clip.favorite) {
+      setKeepClips((prev) => new Set(prev).add(clipRef(run.runId, clip.key)));
+    }
+    actions.toggleFavorite(run, clip);
+  }
+
+  function onPin(run) {
+    // Нарезка переезжает в другой блок, и нажатая кнопка пересоздаётся там:
+    // фокус — на новую, когда переезд случился.
+    actions.togglePin(run, () => focusNow(`[data-run-id="${run.runId}"] .hbtn--pin`));
+  }
+
+  function onDeleteRun(run, title, button) {
+    focusNeighbour(button, '[data-run-id]');
+    actions.deleteRun(run, title, () => focusLater(`[data-run-id="${run.runId}"] .hbtn--pin`));
+  }
+
+  function onDeleteClip(run, clip, button) {
+    const toggle = button.closest('.prof__run')?.querySelector('.prof__cliptoggle');
+    focusNeighbour(button, `[data-run-id="${run.runId}"] [data-clip-ref]`, toggle);
+    const ref = clipRef(run.runId, clip.key);
+    actions.deleteClip(run, clip, () => focusLater(`[data-clip-ref="${ref}"] .hbtn--star`));
+  }
+
+  /* Что именно удалит очистка — словами и числами, для окна подтверждения. */
+  const facts = useMemo(() => {
+    const runsText = countText(t, lang, totalLive, 'prof_n_runs', RUN_FORMS);
+    const allLoaded = totalLive <= liveRuns.length;
+    const clipCount = liveRuns.reduce((sum, run) => sum + run.clips
+      .filter((clip) => !goneClips.has(clipRef(run.runId, clip.key))).length, 0);
+    const lede = allLoaded
+      ? t('prof_clear_lede',
+        'Удалятся все нарезки из истории — {runs} и {clips} — вместе с видеофайлами, субтитрами, превью и версиями правок.')
+        .replace('{runs}', runsText)
+        .replace('{clips}', countText(t, lang, clipCount, 'prof_n_clips', CLIP_FORMS))
+      : t('prof_clear_lede_all',
+        'Удалятся все нарезки из истории — {runs} — со всеми клипами, видеофайлами, субтитрами, превью и версиями правок.')
+        .replace('{runs}', runsText);
+    const list = [];
+    if (storage && storage.outputBytes > 0) {
+      list.push(t('prof_clear_space', 'Освободится {size} в хранилище.')
+        .replace('{size}', humanBytes(storage.outputBytes, lang)));
+    }
+    const pinned = liveRuns.filter((run) => run.pinned).length;
+    const parts = [];
+    if (pinned) parts.push(t('prof_clear_part_pinned', 'закреплённых нарезок — {n}').replace('{n}', pinned));
+    if (favorites) parts.push(t('prof_clear_part_favs', 'клипов в избранном — {n}').replace('{n}', favorites));
+    if (parts.length) {
+      // Без согласования с числом («1 … удалит и их»): отметки — перечнем.
+      list.push(t('prof_clear_marked', 'Отметки от очистки не защищают: {parts}.')
+        .replace('{parts}', parts.join(', ')));
+    }
+    return { lede, list, confirm: t('prof_clear_confirm', 'Удалить всё') };
+  }, [t, lang, totalLive, liveRuns, goneClips, storage, favorites]);
+
+  async function confirmClear() {
+    const result = await actions.clearAll(runs.map((run) => run.runId));
+    setClearOpen(false);
+    setFavoritesFilter(false);
+    actions.toast(t('prof_cleared', 'История очищена. Удалено нарезок: {n}.')
+      .replace('{n}', result.deleted));
+    if (result.skipped) {
+      actions.toast(t('prof_cleared_skipped',
+        'Не удалено нарезок: {n} — по ним ещё режутся или перерисовываются клипы. Удалите их, когда работа над ними закончится.')
+        .replace('{n}', result.skipped), { error: true });
+    }
+  }
+
+  /* Обработчики карточек — постоянные функции, которые зовут свежие версии.
+     Иначе каждая перерисовка вкладки (окно очистки, раскрытие клипов, звезда)
+     давала бы карточкам новые функции, memo в HistoryRun не срабатывал бы, и
+     ради одной нарезки React заново строил бы все — на длинной истории это
+     сотни миллисекунд в первом кадре любой анимации. */
+  const latest = useRef(null);
+  useLayoutEffect(() => {
+    latest.current = {
+      onPin, onDeleteRun, onDeleteClip, onFavorite,
+      onEdit: (target, clip) => openEditor(target.runId, clip.candidateId),
+    };
+  });
+  const card = useMemo(() => ({
+    onPin: (...args) => latest.current.onPin(...args),
+    onDelete: (...args) => latest.current.onDeleteRun(...args),
+    onDeleteClip: (...args) => latest.current.onDeleteClip(...args),
+    onFavorite: (...args) => latest.current.onFavorite(...args),
+    onEdit: (...args) => latest.current.onEdit(...args),
+  }), []);
+
+  function renderRun(run) {
+    return (
+      <div key={run.runId}>
+        <HistoryRun
+          run={routedRuns.find((item) => item.runId === run.runId) || run}
+          open={favoritesOnly ? !favClosed.has(run.runId) : openRuns.has(run.runId)}
+          goneClips={goneClips}
+          t={t}
+          lang={lang}
+          onToggle={toggleRun}
+          onPin={card.onPin}
+          onDelete={card.onDelete}
+          onEdit={card.onEdit}
+          onFavorite={card.onFavorite}
+          onDeleteClip={card.onDeleteClip}
+        />
+        <PilotFeedback runId={run.runId} initialFeedback={run.feedback} t={t} />
+      </div>
+    );
+  }
+
+  // Окно правки стоит в разметке всегда и на одном месте — сразу после
+  // списка. initLegacy ищет #clipStage один раз при монтировании, а история
+  // сначала приходит пустой: если бы окно стояло в двух ветках по-разному,
+  // React пересоздал бы его, и обработчики остались бы на старом узле.
   return (
     <>
-      {runs.length ? renderList() : (
-        <div className="prof__empty gcard sketchy">
-          <h3>{t('prof_hist_empty_title', 'Здесь появятся ваши клипы')}</h3>
-          <p>
-            {t('prof_hist_empty_text',
-              'Каждый прогон остаётся в истории: откуда взят момент, каким методом выбран и что получилось на выходе.')}
-          </p>
-          <Link className="btn" to="/#run">{t('prof_hist_empty_cta', 'Нарезать первую запись')}</Link>
-        </div>
-      )}
-      <ClipStage />
-    </>
-  );
+      <div className="prof__hist">
+        {serverRuns.length ? (
+          <Fold gone={!liveRuns.length}>
+            <div className="prof__filters">
+              <div className="prof__filter" role="group" aria-label={t('prof_filter_platform', 'Платформа')}>
+                {[ALL, 'twitch', 'youtube'].map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={'prof__chip' + (platform === value ? ' is-on' : '')}
+                    aria-pressed={platform === value}
+                    onClick={() => setPlatform(value)}
+                  >
+                    {value === ALL ? t('prof_filter_any', 'Все') : value === 'twitch' ? 'Twitch' : 'YouTube'}
+                  </button>
+                ))}
+              </div>
 
-  function renderList() {
-    return (
-      <>
-        <div className="prof__filters">
-          <div className="prof__filter" role="group" aria-label={t('prof_filter_platform', 'Платформа')}>
-            {[ALL, 'twitch', 'youtube'].map((value) => (
+              <div className="prof__filter" role="group" aria-label={t('prof_filter_method', 'Метод отбора')}>
+                {[ALL, ...methods].map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={'prof__chip' + (method === value ? ' is-on' : '')}
+                    aria-pressed={method === value}
+                    onClick={() => setMethod(value)}
+                  >
+                    {value === ALL ? t('prof_filter_any_method', 'Любой метод') : methodLabel(value)}
+                  </button>
+                ))}
+              </div>
+
+              {/* Избранное — отдельным переключателем: это не ещё один
+                  способ сортировки, а «показать только отмеченное». */}
               <button
-                key={value}
                 type="button"
-                className={'prof__chip' + (platform === value ? ' is-on' : '')}
-                aria-pressed={platform === value}
-                onClick={() => setPlatform(value)}
+                className={'prof__chip prof__chip--fav' + (favoritesOnly ? ' is-on' : '')}
+                aria-pressed={favoritesOnly}
+                title={t('prof_filter_fav_hint', 'Только клипы, отмеченные звездой')}
+                onClick={() => setFavoritesFilter(!favoritesOnly)}
               >
-                {value === ALL ? t('prof_filter_any', 'Все') : value === 'twitch' ? 'Twitch' : 'YouTube'}
+                <StarIcon size={14} filled={favoritesOnly || favorites > 0} />
+                {t('prof_filter_fav', 'Избранное')}
+                <span className="prof__chipcount">{favorites}</span>
               </button>
-            ))}
-          </div>
 
-          <div className="prof__filter" role="group" aria-label={t('prof_filter_method', 'Метод отбора')}>
-            {[ALL, ...methods].map((value) => (
-              <button
-                key={value}
-                type="button"
-                className={'prof__chip' + (method === value ? ' is-on' : '')}
-                aria-pressed={method === value}
-                onClick={() => setMethod(value)}
-              >
-                {value === ALL ? t('prof_filter_any_method', 'Любой метод') : methodLabel(value)}
-              </button>
-            ))}
-          </div>
+              <p className="prof__count" aria-live="polite">
+                {view.clips} {t('prof_count_clips', 'клипов')}
+              </p>
+            </div>
+          </Fold>
+        ) : null}
 
-          <p className="prof__count" aria-live="polite">
-            {clipCountLabel(clipCount, t, lang)}
-          </p>
-        </div>
+        {empty ? (
+          <HistoryEmpty kind={empty} t={t} onShowAll={() => setFavoritesFilter(false)} />
+        ) : null}
 
-        {!filtered.length ? (
+        {nomatch ? (
           <p className="prof__nomatch">
             {t('prof_hist_nomatch', 'Под эти условия ничего не подошло. Снимите один из фильтров.')}
           </p>
         ) : null}
 
-        {days.map((day) => (
-          <section className="prof__day" key={day.key}>
-            <h3 className="prof__dayhead">
-              <span>{dayLabel(day.iso)}</span>
-              <span className="prof__daymeta">
-                {runCountLabel(day.runs.length, t, lang)}
-              </span>
-            </h3>
+        {view.pinned.length ? (
+          <Fold gone={view.pinnedGone}>
+            <section className="prof__day prof__day--pinned"
+                     aria-label={t('prof_pinned', 'Закреплено')}>
+              <h3 className="prof__dayhead">
+                <PinIcon size={16} filled className="prof__dayicon" />
+                <span>{t('prof_pinned', 'Закреплено')}</span>
+                <span className="prof__daymeta">
+                  {countText(t, lang, view.pinned.filter((run) => !run.gone).length,
+                    'prof_n_runs', RUN_FORMS)}
+                  {' · '}{t('prof_pinned_hint', 'держатся наверху, пока не открепите')}
+                </span>
+              </h3>
+              {view.pinned.map(renderRun)}
+            </section>
+          </Fold>
+        ) : null}
 
-            {day.runs.map((run) => (
-              <article className="prof__run" key={run.runId}>
-                <header className="prof__runhead">
-                  <span className={'prof__src prof__src--' + run.platform}>
-                    {run.platform === 'twitch' ? 'Twitch' : 'YouTube'}
-                  </span>
-                  <h4 className="prof__runtitle">{run.title}</h4>
-                  <span className={'prof__status prof__status--' + run.status}>
-                    {statusLabel(run.status)}
-                  </span>
-                </header>
-                {run.sourceCredit ? (
-                  <p className="prof__runcredit">{run.sourceCredit}</p>
-                ) : null}
-
-                <p className="prof__runmeta">
-                  {timeLabel(run.startedAt)} · {methodLabel(run.reranker)} ·{' '}
-                  {t('prof_run_len', 'запись')} {hms(run.vodDurationSec)} ·{' '}
-                  {t('prof_run_spent', 'нарезка')} {duration(run.elapsedSec)}
-                  {/* Когда клипы исчезнут. Узнавать об этом постфактум — это потеря
-                      данных глазами человека, который их ждал. */}
-                  {run.expiresAt ? (<>{' · '}{t('prof_run_expires', 'хранится до')}{' '}
-                    {new Date(run.expiresAt).toLocaleDateString()}</>) : null}
-                </p>
-
-                <ul className="cliplist">
-                  {run.clips.map((clip) => {
-                    const mainUrl = clip.mainUrl || clip.verticalUrl || clip.url;
-                    const dlUrl = clip.downloadUrl || mainUrl;
-                    const hasVertical = !!clip.verticalUrl;
-                    const hasHorizontal = !!clip.url;
-                    const isVerticalPrimary = hasVertical && clip.vertical && clip.vertical !== 'off';
-                    const ids = clip.clipIds || {};
-                    const mainId = isVerticalPrimary ? ids.vertical : (ids.horizontal || ids.vertical);
-                    const alternateId = isVerticalPrimary ? ids.horizontal : ids.vertical;
-                    const openUrl = clipRoute(mainId, 'open', mainUrl);
-                    const downloadUrl = clipRoute(mainId, 'download', dlUrl);
-                    const thumbUrl = clipRoute(ids.thumb, 'open', clip.thumb);
-
-                    return (
-                      <li className="clipline" key={clip.candidateId}>
-                        {/* Превью — ссылка на главный вариант клипа (9:16 если заказывался). */}
-                        {mainUrl ? (
-                          <a href={openUrl} target="_blank" rel="noopener noreferrer"
-                             className="clipline__thumblink"
-                             aria-label={t('prof_clip_open', 'Открыть клип')}>
-                            {clip.thumb ? (
-                              <img className="clipline__thumb" src={thumbUrl} alt=""
-                                   width="112" height="63" loading="lazy" />
-                            ) : <span className="clipline__thumb" aria-hidden="true" />}
-                          </a>
-                        ) : <span className="clipline__thumb" aria-hidden="true" />}
-
-                        <div className="clipline__body">
-                          <p className="clipline__title">{clip.title}</p>
-
-                          {/* Отрезок на линии всей записи: где именно в эфире нашёлся момент. */}
-                          <div
-                            className="clipline__span"
-                            role="img"
-                            aria-label={`${t('prof_clip_at', 'Момент на')} ${hms(clip.atSec)} ${t('prof_clip_of', 'из')} ${hms(run.vodDurationSec)}`}
-                          >
-                            <span
-                              className="clipline__mark"
-                              style={{
-                                left: `${(clip.atSec / run.vodDurationSec) * 100}%`,
-                                width: `${Math.max(1.5, (clip.durationSec / run.vodDurationSec) * 100)}%`,
-                              }}
-                            />
-                          </div>
-
-                          {/* Мета: таймкод, длительность и параметры рендера. */}
-                          <p className="clipline__meta">
-                            {hms(clip.atSec)} · {duration(clip.durationSec)}
-                          </p>
-                          <p className="clipline__meta clipline__meta--dim">
-                            {verticalLabel(clip.vertical)} · {clip.resolution} ·{' '}
-                            {clip.burnSubs
-                              ? t('prof_clip_subs_on', 'субтитры в кадре')
-                              : t('prof_clip_subs_off', 'субтитры файлом')}
-                          </p>
-
-                          <div className="clipline__actions">
-                            {dlUrl ? (
-                              <a
-                                href={downloadUrl}
-                                className="btn btn--sm clipline__dlbtn"
-                                onClick={mainId ? undefined : (e) => {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  forceDownload(dlUrl, `${clip.title || 'clip'}.mp4`);
-                                }}
-                              >
-                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ marginRight: '6px', verticalAlign: '-1px' }}>
-                                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                                  <polyline points="7 10 12 15 17 10" />
-                                  <line x1="12" y1="15" x2="12" y2="3" />
-                                </svg>
-                                {t('prof_clip_download', 'Скачать')} {isVerticalPrimary ? '9:16' : '16:9'}
-                              </a>
-                            ) : null}
-                            {/* Правка — в том же окне, что сразу после нарезки, и
-                                прямо здесь: открывает прогон с этим клипом в окне
-                                (openRunForEditing в legacy.js). Пока файлов нет
-                                (срок хранения вышел), править нечего. */}
-                            {mainUrl ? (
-                              <button
-                                type="button"
-                                className="clipline__editbtn"
-                                onClick={() => openEditor(run.runId, clip.candidateId)}
-                              >
-                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                  <path d="M12 20h9" />
-                                  <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
-                                </svg>
-                                {t('prof_clip_edit', 'Редактировать')}
-                              </button>
-                            ) : null}
-                            {hasVertical && hasHorizontal ? (
-                              <a
-                                href={clipRoute(alternateId, 'open',
-                                  isVerticalPrimary ? clip.url : clip.verticalUrl)}
-                                className="clipline__altlink"
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                title={isVerticalPrimary ? t('prof_clip_open_wide', 'Открыть версию 16:9') : t('prof_clip_open_vert', 'Открыть версию 9:16')}
-                              >
-                                {isVerticalPrimary ? '16:9' : '9:16'}
-                              </a>
-                            ) : null}
-                          </div>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-                <PilotFeedback key={run.runId} runId={run.runId}
-                               initialFeedback={run.feedback} t={t} />
-              </article>
-            ))}
-          </section>
+        {view.days.map((day) => (
+          <Fold key={day.key} gone={day.gone}>
+            <section className="prof__day">
+              <h3 className="prof__dayhead">
+                <span>{dayLabel(day.iso)}</span>
+                <span className="prof__daymeta">
+                  {day.runs.filter((run) => !run.gone).length} {t('prof_count_runs', 'прогонов')}
+                </span>
+              </h3>
+              {day.runs.map(renderRun)}
+            </section>
+          </Fold>
         ))}
-      </>
-    );
-  }
+
+        {/* Очистка — в самом низу и тихо: до неё нужно пролистать всю
+            историю, и рядом нет ни одного частого действия. В «Избранном»
+            её нет: там видна только часть истории, а удалит она всё. */}
+        {serverRuns.length ? (
+          <Fold gone={!liveRuns.length || favoritesOnly}>
+            <footer className="prof__histfoot">
+              <p className="prof__histtotal">
+                {t('prof_hist_total', 'Всего в истории')}:{' '}
+                {countText(t, lang, totalLive, 'prof_n_runs', RUN_FORMS)}
+              </p>
+              <button type="button" className="prof__clearbtn" onClick={() => setClearOpen(true)}
+                      aria-haspopup="dialog">
+                <TrashIcon size={14} />
+                {t('prof_clear_open', 'Очистить историю…')}
+              </button>
+            </footer>
+          </Fold>
+        ) : null}
+      </div>
+      <ClipStage />
+      <ClearHistoryDialog
+        open={clearOpen}
+        facts={facts}
+        t={t}
+        onCancel={() => setClearOpen(false)}
+        onConfirm={confirmClear}
+      />
+      <HistoryToasts toasts={actions.toasts} t={t} />
+    </>
+  );
 }

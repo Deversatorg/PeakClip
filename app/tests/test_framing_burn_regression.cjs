@@ -42,7 +42,8 @@ function createSandbox() {
     // Вкладка «Вставка» после прожига отмечает, что теперь вшито в файл
     // (legacy.js: settleFootage). Ссылкам клипа это не нужно.
     settleFootage: () => {},
-    disarmRestore: () => {},
+    // Полоса «Версии» под плеером (legacy.js: setClipVersions) — ссылкам не нужна.
+    setClipVersions: () => {},
     burnTicker: () => () => {},
     pickStyle: () => 'tiktok_classic',
     pickColorGrade: () => null,

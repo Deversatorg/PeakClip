@@ -111,6 +111,15 @@ def sweep_stale(db) -> int:
         # При аварии сервиса занятые под прогон минуты возвращаются:
         # человек не платит за потерю воркера или очереди (5.3 плана).
         quota.release(db, job_id)
+        job = db.get(Job, job_id)
+        if job is not None and job.kind == "extend":
+            # A lost worker or queue must not leave pending clip operations
+            # displayed as permanently running in the editor.
+            message = MESSAGE if job_id in stale_ids else QUEUE_LOST_MESSAGE
+            ops = [dict(op, state="failed", error=message)
+                   if op.get("state") in ("pending", "working") else dict(op)
+                   for op in (job.params or {}).get("ops") or []]
+            job.params = {**(job.params or {}), "ops": ops}
 
     # Worker persists the terminal Job before settling usage. If that second
     # transaction transiently fails, the reserved row is recoverable from the

@@ -367,3 +367,138 @@ test('подписи методов и статусов не оставляют 
   // новый метод в API должен быть виден в истории, пусть и кодом.
   assert.equal(methodLabel('brand_new'), 'brand_new');
 });
+
+/* История: закрепление, избранное, удаление (план 2026-10-05).
+   Раскладка — чистые функции pages/profile/historyView.js. */
+const HIST = [
+  { runId: 'old', platform: 'twitch', reranker: 'off', startedAt: '2026-09-01T10:00:00Z',
+    pinned: true, pinnedAt: '2026-10-05T09:00:00Z', vodDurationSec: 60,
+    clips: [{ key: 'a', favorite: true }, { key: 'b', favorite: false }] },
+  { runId: 'mid', platform: 'youtube', reranker: 'local_ml', startedAt: '2026-10-04T10:00:00Z',
+    pinned: false, pinnedAt: null, vodDurationSec: 60, clips: [{ key: 'c', favorite: false }] },
+  { runId: 'new', platform: 'twitch', reranker: 'off', startedAt: '2026-10-05T08:00:00Z',
+    pinned: true, pinnedAt: '2026-10-05T10:00:00Z', vodDurationSec: 60,
+    clips: [{ key: 'a', favorite: false }] },
+];
+
+test('история: закреплённые наверху в порядке закрепления, остальные по дням', async () => {
+  const { arrangeHistory } = await load('pages/profile/historyView.js');
+  const view = arrangeHistory(HIST);
+  assert.deepEqual(view.pinned.map((run) => run.runId), ['new', 'old'],
+    'последней закреплённая — первой, а не по дате нарезки');
+  assert.deepEqual(view.days.map((day) => day.runs.map((run) => run.runId)), [['mid']],
+    'закреплённая не повторяется в своём дне');
+  assert.equal(view.runs, 3);
+  assert.equal(view.clips, 4);
+  const twitch = arrangeHistory(HIST, { platform: 'twitch' });
+  assert.deepEqual(twitch.days, [], 'фильтр площадки работает и по закреплённым');
+  assert.equal(twitch.runs, 2);
+});
+
+test('история: удаляемое остаётся в разметке, но не в счёте', async () => {
+  const { arrangeHistory, clipRef } = await load('pages/profile/historyView.js');
+  const view = arrangeHistory(HIST, { goneRuns: new Set(['mid']),
+                                      goneClips: new Set([clipRef('old', 'b')]) });
+  const mid = view.days[0].runs[0];
+  assert.equal(mid.gone, true, 'карточка схлопывается, а не исчезает скачком');
+  assert.equal(view.days[0].gone, true, 'день без живых нарезок схлопывается с заголовком');
+  assert.equal(view.runs, 2);
+  assert.equal(view.clips, 2, 'удаляемый клип и клипы удаляемой нарезки не считаются');
+  assert.equal(view.pinned.find((run) => run.runId === 'old').clips.length, 2,
+    'удаляемый клип стоит на месте до конца «Отменить»');
+  const all = arrangeHistory(HIST, { goneRuns: new Set(['old', 'new']) });
+  assert.equal(all.pinnedGone, true, 'блок закреплённых схлопывается целиком');
+});
+
+test('история: фильтр «Избранное» и звезда, снятая в нём', async () => {
+  const { arrangeHistory, countFavorites, clipRef } = await load('pages/profile/historyView.js');
+  const view = arrangeHistory(HIST, { favoritesOnly: true });
+  assert.deepEqual(view.pinned.map((run) => run.runId), ['old'], 'нарезки без звёзд скрыты');
+  assert.deepEqual(view.pinned[0].clips.map((clip) => clip.key), ['a'], 'только клипы со звездой');
+  assert.deepEqual(view.days, []);
+  const unstarred = HIST.map((run) => (run.runId === 'old'
+    ? { ...run, clips: run.clips.map((clip) => ({ ...clip, favorite: false })) } : run));
+  const kept = arrangeHistory(unstarred, { favoritesOnly: true,
+                                           keepClips: new Set([clipRef('old', 'a')]) });
+  assert.deepEqual(kept.pinned[0].clips.map((clip) => clip.key), ['a'],
+    'снятая в «Избранном» звезда не уносит клип, пока фильтр не переключат');
+  const goneFav = arrangeHistory(HIST, { favoritesOnly: true,
+                                         goneClips: new Set([clipRef('old', 'a')]) });
+  assert.equal(goneFav.pinned[0].gone, true, 'нарезка без оставшихся избранных схлопывается');
+  assert.equal(countFavorites(HIST), 1);
+  assert.equal(countFavorites(HIST, new Set(['old'])), 0, 'звёзды удаляемой нарезки не считаются');
+});
+
+test('история: отметки страницы поверх ответа сервера и их уборка', async () => {
+  const { applyMarks, settledMarks, clipRef } = await load('pages/profile/historyView.js');
+  assert.equal(applyMarks(HIST), HIST, 'без отметок — тот же массив, без копий');
+  const pins = new Map([['mid', { pinned: true, pinnedAt: '2026-10-05T11:00:00Z' }]]);
+  const favs = new Map([[clipRef('new', 'a'), true]]);
+  const marked = applyMarks(HIST, pins, favs);
+  assert.equal(marked[1].pinned, true);
+  assert.equal(marked[2].clips[0].favorite, true);
+  assert.equal(marked[0].clips[0].favorite, true, 'ключ «a» другой нарезки не задет');
+  const settled = settledMarks(marked, pins, favs);
+  assert.equal(settled.pins.size + settled.favs.size, 0, 'сервер подтвердил — отметки убраны');
+  const pending = settledMarks(HIST, pins, favs);
+  assert.equal(pending.pins.size + pending.favs.size, 2, 'пока сервер не ответил — отметки живут');
+});
+
+test('история: пустота трёх видов', async () => {
+  const { emptyKind } = await load('pages/profile/historyView.js');
+  assert.equal(emptyKind({ runs: 0, live: 0, favoritesOnly: false, favorites: 0, emptied: false }),
+    'fresh');
+  assert.equal(emptyKind({ runs: 0, live: 0, favoritesOnly: false, favorites: 0, emptied: true }),
+    'emptied');
+  assert.equal(emptyKind({ runs: 2, live: 0, favoritesOnly: false, favorites: 0, emptied: false }),
+    'emptied', 'всё удаляется — пусто уже сейчас, а не через пять секунд');
+  assert.equal(emptyKind({ runs: 2, live: 2, shown: 0, favoritesOnly: true, favorites: 0,
+                          emptied: false }), 'favorites');
+  assert.equal(emptyKind({ runs: 2, live: 2, shown: 1, favoritesOnly: true, favorites: 0,
+                          emptied: false }), null,
+    'звезду сняли в «Избранном», клип ещё на экране — «пусто» было бы неправдой');
+  assert.equal(emptyKind({ runs: 2, live: 2, favoritesOnly: false, favorites: 0, emptied: false }),
+    null);
+});
+
+test('история: формы слов, объём и ключи браузера удалённого', async () => {
+  const { pluralForm, storedKeysFor } = await load('pages/profile/historyView.js');
+  assert.deepEqual([1, 2, 5, 21, 11].map((n) => pluralForm(n, 'ru')),
+    ['one', 'few', 'many', 'one', 'many']);
+  assert.deepEqual([1, 2].map((n) => pluralForm(n, 'en')), ['one', 'other']);
+  assert.equal(format.humanBytes(340e6), '340 МБ');
+  assert.equal(format.humanBytes(3.24e9), '3,2 ГБ');
+  assert.equal(format.humanBytes(0), '0 КБ');
+  assert.equal(format.humanBytes(12.4e9, 'en'), '12 GB');
+  const keys = ['peakclip:music:r1:c1', 'peakclip:footage:r1:c2', 'peakclip:music:r10:c1',
+                'peakclip:music:r1:c10', 'ui_lang'];
+  assert.deepEqual(storedKeysFor(keys, 'r1'),
+    ['peakclip:music:r1:c1', 'peakclip:footage:r1:c2', 'peakclip:music:r1:c10'],
+    'нарезка — все её клипы, но не чужой прогон r10');
+  assert.deepEqual(storedKeysFor(keys, 'r1', 'c1'), ['peakclip:music:r1:c1'],
+    'клип — только он, не c10');
+});
+
+test('история: у каждого текста действий есть ru и en', () => {
+  const fs = require('node:fs');
+  const read = (rel) => fs.readFileSync(path.join(SRC, rel), 'utf8');
+  const code = ['ClipHistoryTab.jsx', 'HistoryRun.jsx', 'HistoryEmpty.jsx', 'ClearHistoryDialog.jsx',
+                'HistoryToasts.jsx', 'useHistoryActions.js']
+    .map((name) => read('pages/profile/' + name)).join('\n');
+  const dict = fs.readFileSync(path.join(SRC, '../public/i18n.js'), 'utf8');
+  const keys = new Set([...code.matchAll(/(?:t\(|\[)'((?:prof|js)_[a-z_]+)'/g)].map((m) => m[1]));
+  assert.ok(keys.size >= 40, `ключей нашлось ${keys.size}`);
+  // Подписи строки клипа, у которых перевода не было и до плана 2026-10-05:
+  // экран показывает их русский запасной текст. Не часть этой работы.
+  const older = new Set(['prof_clip_download', 'prof_clip_open_vert', 'prof_clip_open_wide']);
+  for (const key of keys) {
+    if (older.has(key)) continue;
+    const count = dict.split(`"${key}":`).length - 1;
+    assert.ok(count >= 2, `ключа ${key} нет в словаре (ru и en): найдено ${count}`);
+  }
+  // Формы чисел собираются из основы (countText): у русского их три, у английского две.
+  for (const base of ['prof_n_runs', 'prof_n_clips']) {
+    for (const form of ['one', 'few', 'many']) assert.ok(dict.includes(`"${base}_${form}":`), base + form);
+    assert.equal(dict.split(`"${base}_other":`).length - 1, 2, `${base}_other в ru и en`);
+  }
+});

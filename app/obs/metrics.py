@@ -93,18 +93,21 @@ def _jobs(out):
 
     window = f"now() - interval '{WINDOW_HOURS} hours'"
     with session_factory()() as db:
-        # Итоги за всё время — единственные настоящие counter здесь.
-        for status, count in db.execute(sql(
-                "SELECT status, count(*) FROM jobs GROUP BY status")):
+        # Итоги за всё время — единственные настоящие counter здесь. Метка
+        # kind отделяет дорезки клипов (extend) от прогонов: и то и другое
+        # занимает карту, но это разная работа. Панели суммируют по меткам,
+        # поэтому новая метка их не ломает.
+        for status, kind, count in db.execute(sql(
+                "SELECT status, kind, count(*) FROM jobs GROUP BY status, kind")):
             out.counter("peakclip_jobs_total", count,
-                        "Прогонов по итоговому состоянию за всё время", status=status)
+                        "Прогонов по итоговому состоянию за всё время", status=status, kind=kind)
 
         # Сейчас в работе — по этому числу видно, занята ли карта.
-        for status, count in db.execute(sql(
-                "SELECT status, count(*) FROM jobs "
-                "WHERE status IN ('queued','running') GROUP BY status")):
+        for status, kind, count in db.execute(sql(
+                "SELECT status, kind, count(*) FROM jobs "
+                "WHERE status IN ('queued','running') GROUP BY status, kind")):
             out.gauge("peakclip_jobs_active", count,
-                      "Прогоны, которые ещё не закончились", status=status)
+                      "Прогоны, которые ещё не закончились", status=status, kind=kind)
 
         # Причины падений: «CalledProcessError» и «WorkerLost» — разные беды,
         # и лечатся они в разных местах. Ради этого разделения и заведена
@@ -119,12 +122,15 @@ def _jobs(out):
         # Тихие деградации (7.5). Норма для процессорного кодирования — ноль:
         # не ноль значит, что контейнер потерял видеокарту, и сервис стал
         # втрое медленнее, никому об этом не сказав.
+        #
+        # Здесь и ниже — только прогоны (kind='run'): дорезка режет один-два
+        # клипа без скана записи, и её время и стадии смазали бы средние.
         row = db.execute(sql(
             f"SELECT count(*) FILTER (WHERE facts->>'cpu_encoded' = 'true'), "
             f"       count(*) FILTER (WHERE coalesce(facts->>'degradation_reason','') <> ''), "
             f"       count(*) FILTER (WHERE facts->>'asr' = 'false'), "
             f"       count(*) "
-            f"FROM jobs WHERE finished_at > {window}")).first()
+            f"FROM jobs WHERE finished_at > {window} AND kind = 'run'")).first()
         cpu, degraded, no_asr, total = (row or (0, 0, 0, 0))
         out.gauge("peakclip_runs_window", total or 0,
                   f"Законченных прогонов за {WINDOW_HOURS} ч")
@@ -140,7 +146,7 @@ def _jobs(out):
         for stage, seconds, runs in db.execute(sql(
                 f"SELECT key, avg((value->>0)::float), count(*) "
                 f"FROM jobs, jsonb_each(coalesce(timings->'stages','{{}}'::jsonb)) "
-                f"WHERE finished_at > {window} AND jsonb_typeof(value) = 'array' "
+                f"WHERE finished_at > {window} AND kind = 'run' AND jsonb_typeof(value) = 'array' "
                 f"GROUP BY key")):
             out.gauge("peakclip_stage_seconds_avg", round(float(seconds or 0), 2),
                       "Среднее время стадии прогона", stage=stage)
@@ -150,7 +156,7 @@ def _jobs(out):
         # Прогон целиком: по нему видно замедление раньше, чем по очереди.
         row = db.execute(sql(
             f"SELECT avg((timings->>'elapsed')::float) FROM jobs "
-            f"WHERE finished_at > {window} AND timings ? 'elapsed'")).first()
+            f"WHERE finished_at > {window} AND kind = 'run' AND timings ? 'elapsed'")).first()
         if row and row[0]:
             out.gauge("peakclip_run_seconds_avg", round(float(row[0]), 1),
                       "Среднее время прогона целиком")

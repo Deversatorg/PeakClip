@@ -77,7 +77,7 @@ def run_with(segments):
     # распознавание (это забота test_asr_window.py) — но подмена не должна
     # разваливаться каждый раз, когда у get_speech_segments появляется параметр.
     def fake_speech_segments(path, model, language, audio_filter, **kwargs):
-        return list(segments), 'ru'
+        return (list(segments), 'ru', 1.0) if kwargs.get('with_confidence') else (list(segments), 'ru')
 
     saved = (cutter._run_download, cutter.get_mean_volume, cutter.get_silences,
              cutter.subprocess.run, cutter.speech.is_available,

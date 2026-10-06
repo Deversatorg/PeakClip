@@ -342,6 +342,8 @@ def ensure(item_id, owner, with_presets):
             meta = _prepare(item["source"], folder, item["title"], thumb=not item.get("thumb"))
     return {"id": item["id"], "title": meta.get("title") or item.get("title") or "",
             "duration": float(meta["duration"]), "has_audio": bool(meta.get("has_audio")),
+            # Размер рабочей копии: по нему прожиг считает масштаб меньше 100%.
+            "width": int(meta.get("width") or 0), "height": int(meta.get("height") or 0),
             "work": os.path.join(folder, "work.mp4"),
             "preview": os.path.join(folder, "preview.mp4")}
 
@@ -366,6 +368,78 @@ def thumb_path(item_id, owner, with_presets):
         if path and os.path.isfile(path):
             return path
     return None
+
+
+TEASER_SECONDS = 6
+TEASER_SIDE = 240
+_warming = threading.Lock()
+
+
+def teaser_path(item_id, owner, with_presets):
+    """Короткий немой отрывок ролика для обложки при наведении в библиотеке.
+
+    Шесть секунд, короткая сторона 240 пикселей, без звука — сотня-другая
+    килобайт: сетка обложек не грузит настоящие ролики, а наведение не ждёт
+    подготовки 4K-пресета. Делается один раз из самого лёгкого, что есть:
+    готовой копии для предпросмотра, иначе из исходника (у 4K это пара секунд
+    — читаются только нужные шесть).
+    """
+    item = _find(item_id, owner, with_presets)
+    folder = os.path.join(STORE_DIR, "teasers", "presets" if item["kind"] == "preset" else owner)
+    path = os.path.join(folder, item["id"] + ".mp4")
+    if os.path.isfile(path):
+        return path
+    with _item_lock(path):
+        if os.path.isfile(path):
+            return path
+        prepared = os.path.join(_prepared_dir(item["id"], owner), "preview.mp4")
+        source = prepared if os.path.isfile(prepared) else item.get("source")
+        if not source or not os.path.isfile(source):
+            raise FootageError(404, "Нет такого ролика")
+        info = _probe(source)
+        width, height = info["width"], info["height"]
+        factor = min(1.0, TEASER_SIDE / min(width, height))
+        # Отрывок не с первого кадра: у роликов бывает заставка, а суть — дальше.
+        start = min(5.0, max(0.0, info["duration"] * 0.15))
+        os.makedirs(folder, exist_ok=True)
+        temporary = path + f".tmp{uuid.uuid4().hex[:6]}.mp4"
+        try:
+            subprocess.run(
+                [FFMPEG, "-y", "-v", "error", "-nostdin", "-ss", f"{start:.2f}",
+                 "-t", str(TEASER_SECONDS), "-i", source, "-an",
+                 "-vf", f"fps=24,scale={_even(width * factor)}:{_even(height * factor)},"
+                        "setsar=1,format=yuv420p",
+                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "32",
+                 "-movflags", "+faststart", temporary],
+                capture_output=True, timeout=120, check=True)
+            os.replace(temporary, path)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise FootageError(502, "Не удалось сделать отрывок") from exc
+        finally:
+            try:
+                os.remove(temporary)
+            except OSError:
+                pass
+    return path
+
+
+def warm_teasers(owner, with_presets):
+    """Отрывки для всей библиотеки — в фоне, по одному. Первое наведение на
+    обложку тогда не ждёт ffmpeg. Второй прогрев, пока идёт первый, не нужен."""
+    if not _warming.acquire(blocking=False):
+        return
+
+    def run():
+        try:
+            for item in catalog(owner, with_presets):
+                try:
+                    teaser_path(item["id"], owner, with_presets)
+                except FootageError:
+                    pass
+        finally:
+            _warming.release()
+
+    threading.Thread(target=run, name="footage-teasers", daemon=True).start()
 
 
 def new_upload_path():
@@ -432,6 +506,10 @@ def remove_own(owner, item_id):
     if item["kind"] != "own":
         raise FootageError(404, "Нет такого ролика")
     shutil.rmtree(_prepared_dir(item["id"], owner), ignore_errors=True)
+    try:
+        os.remove(os.path.join(STORE_DIR, "teasers", owner, item["id"] + ".mp4"))
+    except OSError:
+        pass
 
 
 def remove_owner(owner):
@@ -446,6 +524,12 @@ def remove_owner(owner):
         raise FootageError(400, "Неизвестный владелец")
     if os.path.isdir(target):
         shutil.rmtree(target)
+    teaser_root = os.path.abspath(os.path.join(STORE_DIR, "teasers"))
+    teaser_target = os.path.abspath(os.path.join(teaser_root, owner))
+    if not teaser_target.startswith(teaser_root + os.sep):
+        raise FootageError(400, "Неизвестный владелец")
+    if os.path.isdir(teaser_target):
+        shutil.rmtree(teaser_target)
 
 
 def cleanup_expired():
@@ -540,4 +624,8 @@ def cleanup_expired():
                 continue
             if 0 < created < cutoff_own:
                 remove(entry.path, True, "own")
+                teaser = os.path.join(STORE_DIR, "teasers", owner.name,
+                                      entry.name + ".mp4")
+                if os.path.isfile(teaser):
+                    remove(teaser, False, "own")
     return counts

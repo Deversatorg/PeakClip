@@ -115,6 +115,21 @@ def delete_prefix(prefix) -> int:
     return removed
 
 
+def delete_keys(keys) -> int:
+    """Удалить объекты по точным ключам. Возвращает, сколько ключей отправлено.
+
+    Для удаления одного клипа из набора: его файлы — несколько ключей внутри
+    папки прогона, а не целый префикс (delete_prefix стёр бы весь прогон).
+    Отсутствующий ключ ошибкой не считается — так ведёт себя и само S3.
+    """
+    keys = [key for key in dict.fromkeys(keys or []) if key]
+    bucket = settings.storage_bucket
+    for start in range(0, len(keys), 1000):
+        batch = [{"Key": key} for key in keys[start:start + 1000]]
+        client().delete_objects(Bucket=bucket, Delete={"Objects": batch, "Quiet": True})
+    return len(keys)
+
+
 def _longest_retention():
     """Самый долгий срок хранения, какой бывает у файла.
 

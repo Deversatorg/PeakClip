@@ -14,6 +14,11 @@ from models.common import JSON_COLUMN, UUID_PK, now_column, ts_column, uuid_pk
 # таблицу от несуществующего кода.
 STATUSES = ("queued", "running", "done", "error", "cancelled")
 
+# run — прогон; extend — дорезка: новые клипы к готовому прогону и замена
+# клипов в нём (план управления клипами, 2026-10-04). Дорезка — та же задача
+# той же очереди, но у человека в истории её нет: её клипы живут в прогоне.
+KINDS = ("run", "extend")
+
 
 class Job(Base):
     __tablename__ = "jobs"
@@ -23,6 +28,14 @@ class Job(Base):
         UUID_PK, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
 
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="queued")
+    # server_default — как у error_kind: колонка добавлена к таблице, где уже
+    # лежат прогоны, и модель обязана говорить то же, что миграция.
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, default="run",
+                                      server_default=text("'run'"))
+    # Прогон, к которому относится дорезка. Удалён прогон — удалены и дорезки:
+    # им некуда класть клипы.
+    parent_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID_PK, ForeignKey("jobs.id", ondelete="CASCADE"))
     platform: Mapped[str] = mapped_column(String(16), nullable=False)
     source_url: Mapped[str] = mapped_column(Text, nullable=False)
     vod_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
@@ -48,6 +61,13 @@ class Job(Base):
     # набор, нельзя.
     feedback_submitted: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false"))
+    # Отметки человека в истории (план 2026-10-05): когда нарезку закрепили
+    # наверху списка и какие клипы он отметил звездой (ключи
+    # jobs/clip_files.clip_key). Не в `result`: его целиком переписывают
+    # нарезка, дорезка и перерисовка, и отметка пропала бы при первой правке.
+    pinned_at: Mapped[datetime | None] = ts_column()
+    favorite_clips: Mapped[list] = mapped_column(
+        JSON_COLUMN, nullable=False, default=list, server_default=text("'[]'::jsonb"))
     # Разбивка по стадиям из timings.py: сейчас она печатается в отчёт и
     # умирает вместе с прогоном (этап 7).
     timings: Mapped[dict | None] = mapped_column(JSON_COLUMN)
@@ -98,4 +118,7 @@ class Job(Base):
               postgresql_where="status IN ('queued', 'running')"),
         # Очередь и сборщик зависших ходят по статусу.
         Index("ix_jobs_status", "status"),
+        # Дорезки прогона: активная — чтобы дописывать в неё операции,
+        # последняя — для ответа страницы.
+        Index("ix_jobs_parent_id", "parent_id"),
     )

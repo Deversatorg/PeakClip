@@ -195,7 +195,7 @@ print("после сбоя остальные попытки не тратятс
 saved_gen = te._ollama_generate_one
 calls = {"n": 0}
 try:
-    def failing(host, model, prompt, timeout):
+    def failing(host, model, prompt, timeout, system=None):
         calls["n"] += 1
         raise TimeoutError("timed out")
 
@@ -258,6 +258,42 @@ segs = [
 ]
 fb_title = speech.pick_title(segs, punchline_time=6.0, used_titles=["Сломал стол"], llm_available=False)
 check("picks next best candidate when primary is in used_titles", fb_title, "Уронил микрофон на пол")
+
+print()
+print("название на языке видео (2026-10-04)")
+# Прогон af7dc2b3: английское интервью. Проверки «чужого алфавита» писались под
+# русские клипы и выкинули бы весь английский транскрипт из подсказки, а модель
+# получила бы русскую инструкцию. Для языка видео всё должно быть зеркально.
+en_segs = [{"start": 9.0, "end": 12.0, "text": "She was a great ear for broken hearts"},
+           {"start": 13.0, "end": 15.0, "text": "Get out of bed, quit moping"}]
+check("английский транскрипт не выкидывается при language=en",
+      te._clean_transcript_segments(en_segs, "en"),
+      ["She was a great ear for broken hearts", "Get out of bed, quit moping"])
+check("...а при неизвестном языке (прежнее поведение) — выкидывается",
+      te._clean_transcript_segments(en_segs), [])
+check("русская вставка в английском тексте — признак сбитого языка",
+      te._clean_transcript_segments([{"text": "Я пишу первые поэмы в них"}], "en"), [])
+check("фраза-кульминация берётся и из английского",
+      te._get_punchline_phrase(en_segs, 10.0, "en"), "She was a great ear for broken hearts")
+check("чистое английское название без проблем",
+      te._title_problems("Mom's breakup rule", "en"), ([], []))
+h, _s = te._title_problems("Mom's правило", "en")
+check_true("кириллица в английском названии — брак", any("кириллица" in x for x in h), str(h))
+h, _s = te._title_problems("Because she said so", "en")
+check_true("английское придаточное — брак", any("придаточного" in x for x in h), str(h))
+check("латиница в русском названии по-прежнему допустима (бренды)",
+      te._title_problems("Купил новый Dodge", "ru"), ([], []))
+check("японский транскрипт не режется проверкой алфавита",
+      te._clean_transcript_segments([{"text": "これはテストです 本当に"}], "ja"), ["これはテストです 本当に"])
+check("эхо английской подсказки снимается", te._strip_prompt_echo("Title: Mom saves the day"),
+      "Mom saves the day")
+check_true("русская инструкция для ru — прежняя", te._system_instruction("ru") is te._SYS_INSTRUCTION)
+check_true("для en — инструкция с требованием английского",
+           "ONLY in English" in te._system_instruction("en"))
+prompt = te._build_user_prompt({"language": "en", "transcript_text": "hello there",
+                                "punchline_phrase": "", "chat_sample": [], "used_titles": []})
+check_true("пользовательская подсказка для en — по-английски",
+           "in English" in prompt and "hello there" in prompt and "Название" not in prompt, prompt)
 
 print()
 if failures:

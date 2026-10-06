@@ -250,10 +250,7 @@ def _digest(path):
 
 
 def test_restore_title_api():
-    """Возврат к виду до первого прожига: видео, .ass и строка clips.csv.
-
-    Возвращается именно исходник, а не предпоследняя правка: второй прожиг
-    точку возврата не перезаписывает."""
+    """Return to the original version after two burns, preserving its media and metadata."""
     client = TestClient(app.app)
     folder = "_test_restore_run"
     test_dir = os.path.join(OUTPUT_DIR, folder)
@@ -277,15 +274,18 @@ def test_restore_title_api():
         before = _digest(clip_path)
         url = f"/files/{folder}/clip_r.mp4"
 
-        # До прожига возвращать нечего.
-        assert client.post("/api/clips/restore-title", json={"clip_url": url}).status_code == 409
+        # Selecting the already active original is harmless and idempotent.
+        original = client.post("/api/clips/restore-title", json={"clip_url": url})
+        assert original.status_code == 200, original.text
+        assert original.json()["active_version"] == "v1"
 
         for title in ("Первая правка", "Вторая правка"):
             res = client.post("/api/clips/rerender-title", json={
                 "clip_url": url, "subtitle_url": f"/files/{folder}/clip_r.ass",
                 "new_title": title})
             assert res.status_code == 200, res.text
-            assert res.json()["restorable"] is True
+            assert res.json()["active_version"] != "v1"
+            assert any(version["id"] == "v1" for version in res.json()["versions"])
         assert _digest(clip_path) != before, "прожиг должен был изменить файл"
 
         res = client.post("/api/clips/restore-title", json={"clip_url": url})
@@ -299,11 +299,13 @@ def test_restore_title_api():
             assert f.read() == original_ass
         with open(csv_path, encoding="utf-8-sig") as f:
             assert list(csv.DictReader(f))[0]["title"] == "Исходное название"
-        assert not os.path.exists(clip_path + ".restore.mp4")
-        assert not os.path.exists(os.path.join(test_dir, "clip_r.restore.json"))
+        from jobs import clip_versions
+        history = clip_versions.load(test_dir, "clip_r")
+        assert history["active"] == "v1"
+        assert len(history["versions"]) == 3
 
-        # Точка возврата израсходована: второй возврат — отказ, а не порча.
-        assert client.post("/api/clips/restore-title", json={"clip_url": url}).status_code == 409
+        # The original stays selectable after another visit to the editor.
+        assert client.post("/api/clips/restore-title", json={"clip_url": url}).status_code == 200
     finally:
         shutil.rmtree(test_dir, ignore_errors=True)
 

@@ -9,7 +9,8 @@
   - manual: ручная рамка кадрирования (координаты x, y, width, height)
 
 При явном выборе (asd, layout, smart) отказ возвращается как явная ошибка (без тихого отката в blur).
-Каждая версия сохраняется независимо, позволяя просматривать историю и переключаться между версиями.
+Результат — новая версия в общей истории клипа (jobs/clip_versions.py): прежняя
+вертикаль не затирается, на неё можно переключиться.
 """
 import json
 import os
@@ -31,30 +32,9 @@ import cutter
 import encoder
 import vertical
 from config import OUTPUT_DIR
-from jobs import rerender
+from jobs import clip_versions, rerender
 from jobs.rerender import RerenderError, _inside_output, _service, relative_clip_path
 from settings import settings
-
-
-def _versions_manifest(folder, clean_base):
-    return os.path.join(folder, f"{clean_base}.framing_versions.json")
-
-
-def load_framing_versions(folder, clean_base):
-    manifest = _versions_manifest(folder, clean_base)
-    if os.path.isfile(manifest):
-        try:
-            with open(manifest, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            pass
-    return []
-
-
-def save_framing_versions(folder, clean_base, versions):
-    manifest = _versions_manifest(folder, clean_base)
-    with open(manifest, "w", encoding="utf-8") as f:
-        json.dump(versions, f, ensure_ascii=False, indent=2)
 
 
 def extract_clip_speech_intervals(folder, clean_base, duration):
@@ -308,36 +288,11 @@ def render_framing(item, user):
     color_filter = encoder.color_grade_filter(color_values)
     sub_filter = ",".join(p for p in (color_filter, sub_expr) if p) or None
 
-    # Подготовка версий
-    existing_versions = load_framing_versions(folder, clean_base)
+    # История заводится до того, как тронута вертикаль: при первом обращении
+    # она снимает текущие файлы исходником (см. clip_versions).
+    clip_versions.ensure(folder, clean_base)
     orig_vertical = os.path.join(folder, f"{clean_base}_vertical.mp4")
     orig_clean_v = os.path.join(folder, f"{clean_base}_vertical.clean.mp4")
-
-    if not existing_versions and os.path.isfile(orig_vertical):
-        v1_path = os.path.join(folder, f"{clean_base}_vertical.v1.mp4")
-        if not os.path.isfile(v1_path):
-            shutil.copy2(orig_vertical, v1_path)
-        v1_clean_path = os.path.join(folder, f"{clean_base}_vertical.clean.v1.mp4")
-        if os.path.isfile(orig_clean_v) and not os.path.isfile(v1_clean_path):
-            shutil.copy2(orig_clean_v, v1_clean_path)
-        existing_versions.append({
-            "version": 1,
-            "version_id": "v1",
-            "id": "v1",
-            "active": False,
-            "mode": "auto",
-            "template": "original",
-            "confidence": 1.0,
-            "reason": "исходная версия нарезки",
-            "file": os.path.basename(v1_path),
-            "created_at": datetime.now(timezone.utc).isoformat(),
-        })
-
-    next_num = len(existing_versions) + 1
-    version_id = f"v{next_num}"
-
-    v_version_file = os.path.join(folder, f"{clean_base}_vertical.{version_id}.mp4")
-    v_clean_version_file = os.path.join(folder, f"{clean_base}_vertical.clean.{version_id}.mp4")
 
     # Временные файлы для безопасного кодирования
     temp_clean = os.path.join(folder, f".temp_clean_{uuid.uuid4().hex[:8]}.mp4")
@@ -408,10 +363,8 @@ def render_framing(item, user):
             shutil.copy2(temp_clean, temp_burned)
             report = report_clean
 
-        # Сохраняем версию в файл версии и обновляем активный клип
-        shutil.copy2(temp_clean, v_clean_version_file)
-        shutil.copy2(temp_burned, v_version_file)
-
+        # Под главные имена — только через os.replace: старые данные остаются
+        # у файлов прежней версии (см. clip_versions).
         os.replace(temp_clean, orig_clean_v)
         os.replace(temp_burned, orig_vertical)
 
@@ -424,59 +377,56 @@ def render_framing(item, user):
                     pass
         cutter._cleanup_burn_assets(staged_assets)
 
-    # Помечаем предыдущие версии неактивными
-    for v in existing_versions:
-        v["active"] = False
-
-    # Запись в историю версий
-    version_entry = {
-        "version": next_num,
-        "version_id": version_id,
-        "id": version_id,
-        "active": True,
-        "mode": report.get("mode_used", mode),
-        "template": report.get("template_used", mode),
-        "confidence": report.get("confidence", 1.0),
-        "reason": report.get("decision_reason", ""),
-        "manual_crop": item.get("manual_crop") if mode == "manual" else None,
-        "file": os.path.basename(v_version_file),
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
-    existing_versions.append(version_entry)
-    save_framing_versions(folder, clean_base, existing_versions)
+    entry, history = clip_versions.add(folder, clean_base, "framing",
+                                       changed=("vertical", "vertical_clean"), details={
+        "framing": {
+            "mode": report.get("mode_used", mode),
+            "template": report.get("template_used", mode),
+            "confidence": report.get("confidence", 1.0),
+            "reason": report.get("decision_reason", ""),
+            "manual_crop": item.get("manual_crop") if mode == "manual" else None,
+        },
+    })
+    version_id = entry["id"]
+    versions, active = clip_versions.public(history)
 
     # Формирование ссылок для ответа
     folder_name = os.path.basename(folder)
     ts = int(time.time())
 
     active_vurl = f"/files/{folder_name}/{clean_base}_vertical.mp4?t={ts}"
-    version_vurl = f"/files/{folder_name}/{os.path.basename(v_version_file)}?t={ts}"
+    files = None
 
     # Если включен сервис и S3-хранилище
     import blobs
     if _service() and blobs.enabled() and user is not None:
         from jobs import uploads
+        # Горизонталь кадр не меняет — в версию хранилища идут вертикаль и
+        # субтитры, а запись прогона начинает указывать на них.
         paths = {
             "vertical": orig_vertical,
-            "horizontal": clean_master,
             "subtitle": ass_path if os.path.isfile(ass_path) else None,
         }
-        title = item.get("title") or clean_base
+        title = (entry.get("row") or {}).get("title") or item.get("title") or clean_base
         files, urls = uploads.store_version(folder_name, paths, title)
+        clip_versions.set_blob(folder, clean_base, version_id, files)
         if urls.get("vertical"):
             active_vurl = urls["vertical"]
-            version_vurl = urls["vertical"]
+        from jobs import store
+        store.rename_clip(folder_name, os.path.basename(orig_vertical), title, user, files=files)
 
     result = {
         "ok": True,
         "version_id": version_id,
+        "active_version": active,
         "mode": report.get("mode_used", mode),
         "template": report.get("template_used", mode),
         "confidence": report.get("confidence", 1.0),
         "reason": report.get("decision_reason", ""),
         "vertical_url": active_vurl,
-        "version_url": version_vurl,
-        "versions": existing_versions,
+        "version_url": active_vurl,
+        "versions": versions,
+        "files": files,
     }
     # Для совместимости со схемой waitForRender (которая ожидает results[0])
     result["results"] = [dict(result)]
@@ -484,49 +434,8 @@ def render_framing(item, user):
 
 
 def switch_version(item, user):
-    """Переключить активное вертикальное видео клипа на одну из ранее отрендеренных версий."""
-    clip_url = item.get("clip_url") or ""
-    version_id = item.get("version_id")
-    if not clip_url or str(clip_url).strip() in ("", "undefined", "null") or not version_id:
-        raise RerenderError(400, "Требуется clip_url и version_id")
-
-    rel_sub = relative_clip_path(clip_url)
-    if _service():
-        from jobs.service import owns_folder
-        if not owns_folder(rel_sub.split("/", 1)[0], user):
-            raise RerenderError(404, "Файл клипа не найден")
-
-    target_file = os.path.normpath(os.path.join(OUTPUT_DIR, *rel_sub.split("/")))
-    folder = os.path.dirname(target_file)
-    base_name = os.path.splitext(os.path.basename(target_file))[0]
-    clean_base = base_name[:-9] if base_name.endswith("_vertical") else base_name
-
-    v_version_file = os.path.join(folder, f"{clean_base}_vertical.{version_id}.mp4")
-    if not os.path.isfile(v_version_file):
-        raise RerenderError(404, f"Версия {version_id} не найдена на диске")
-
-    orig_vertical = os.path.join(folder, f"{clean_base}_vertical.mp4")
-    orig_clean_v = os.path.join(folder, f"{clean_base}_vertical.clean.mp4")
-
-    shutil.copy2(v_version_file, orig_vertical)
-    v_clean_version = os.path.join(folder, f"{clean_base}_vertical.clean.{version_id}.mp4")
-    if os.path.isfile(v_clean_version):
-        shutil.copy2(v_clean_version, orig_clean_v)
-
-    ts = int(time.time())
-    folder_name = os.path.basename(folder)
-    active_vurl = f"/files/{folder_name}/{clean_base}_vertical.mp4?t={ts}"
-    versions = load_framing_versions(folder, clean_base)
-    for v in versions:
-        v["active"] = (v.get("id") == version_id or v.get("version_id") == version_id)
-    save_framing_versions(folder, clean_base, versions)
-
-    return {
-        "ok": True,
-        "active_version": version_id,
-        "vertical_url": active_vurl,
-        "versions": versions,
-    }
+    """Переключить клип на одну из версий истории (прожиг или кадрирование)."""
+    return clip_versions.switch(item, user)
 
 
 def run_framing(item, user_id):

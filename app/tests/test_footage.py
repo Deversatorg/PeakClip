@@ -175,10 +175,27 @@ with mock.patch.object(footage, "OWN_LIMIT", 1):
         handle.write(b"x")
     refused("сверх лимита библиотеки — отказ", lambda: footage.add_own(alice, extra, "ещё"), 409)
 
+print("отрывок для наведения")
+teaser = footage.teaser_path("p_soap_cubes", "local", True)
+info = probe(teaser)
+check("отрывок немой, короткая сторона 240, не длиннее 6 с",
+      (info["audio"], min(info["size"]), info["duration"] <= 6.1), (False, 240, True))
+check("отрывок пресета не требует подготовки ролика",
+      footage.preview_path("p_soap_cubes", "local", True), None)
+with mock.patch.object(footage.subprocess, "run") as run:
+    footage.teaser_path("p_soap_cubes", "local", True)
+check("второй раз отрывок берётся с диска", run.call_count, 0)
+own_teaser = footage.teaser_path(mine["id"], alice, False)
+check("отрывок своего ролика — в папке владельца",
+      os.path.basename(os.path.dirname(own_teaser)), alice)
+refused("чужой ролик — без отрывка", lambda: footage.teaser_path(mine["id"], bob, False), 404)
+refused("выключенный пресет — без отрывка", lambda: footage.teaser_path("p_soap_cubes", "local", False), 404)
+
 refused("пресет удалить нельзя", lambda: footage.remove_own(alice, "p_gta5_mega_ramp"), 404)
 refused("чужой ролик удалить нельзя", lambda: footage.remove_own(bob, mine["id"]), 404)
 footage.remove_own(alice, mine["id"])
 check("свой ролик удалён", footage.catalog(alice, False), [])
+check("и его отрывок тоже", os.path.exists(own_teaser), False)
 
 print("раскладка кадра")
 check("45% кадра 1080x1920 — чётные высоты", rerender.split_heights(1920, 0.45), (1056, 864))
@@ -202,6 +219,25 @@ check("звук клипа, музыка и вставка — одним amix",
        "[o][m][fa]amix=inputs=3:duration=first" in loud), (True, True, True, True))
 mute, mixed = rerender.footage_graph((1080, 1920), {**pick, "volume": 0.5, "has_audio": False}, 1)
 check("у ролика без звука сводить нечего", mixed, False)
+
+print("масштаб вставки")
+check("100% — заполнить полосу без подложки", rerender.footage_placement((1920, 1080), 1080, 864, 1.0),
+      (1536, 864, False))
+check("150% — крупнее полосы, подложка не нужна", rerender.footage_placement((1920, 1080), 1080, 864, 1.5),
+      (2304, 1296, False))
+check("50% — ролик мельче полосы, нужна подложка", rerender.footage_placement((1920, 1080), 1080, 864, 0.5),
+      (768, 432, True))
+plain, _ = rerender.footage_graph((1080, 1920), {**pick, "scale": 1.0, "size": (1920, 1080)}, 1)
+check("100% — граф как без масштаба", "force_original_aspect_ratio=increase,crop=1080:864" in plain, True)
+big, _ = rerender.footage_graph((1080, 1920), {**pick, "scale": 1.5, "size": (1920, 1080)}, 1)
+check("150% — увеличить и срезать по центру", "scale=2304:1296,crop=1080:864," in big, True)
+small, _ = rerender.footage_graph((1080, 1920), {**pick, "scale": 0.5, "size": (1920, 1080)}, 1)
+check("50% — ролик по центру поверх размытой копии",
+      ("boxblur" in small, "scale=768:432,crop=768:432" in small, "overlay=(W-w)/2:(H-h)/2" in small),
+      (True, True, True))
+mid, _ = rerender.footage_graph((1080, 1920), {**pick, "scale": 0.8, "size": (1920, 1080)}, 1)
+check("80% у широкого ролика: по высоте мельче, по ширине шире — бока срезаются",
+      "scale=1228:692,crop=1080:692" in mid, True)
 
 print("настоящий ffmpeg: клип 3 с 360x640 + вставка 1 с по кругу")
 clip = os.path.join(work, "clip.mp4")
@@ -232,6 +268,11 @@ done, info = run_burn("top.mp4", {**pick, "position": "top", "share": 0.6, "volu
 check("вставка сверху со звуком: граф принят", (done.returncode, done.stderr.strip()), (0, ""))
 check("частоту кадров задаёт клип, а не вставка на 60",
       (info["size"], info["rate"], abs(info["duration"] - 3.0) < 0.25), ((360, 640), "30/1", True))
+for zoom in (0.6, 1.7):
+    done, info = run_burn(f"zoom_{zoom}.mp4", {**pick, "scale": zoom, "size": (640, 360), "start": 0.2})
+    check(f"масштаб {int(zoom * 100)}%: граф принят, кадр 360x640, длина по клипу",
+          (done.returncode, done.stderr.strip(), info and info["size"],
+           info and abs(info["duration"] - 3.0) < 0.25), (0, "", (360, 640), True))
 music = os.path.join(work, "music.mp3")
 subprocess.run([config.FFMPEG, "-y", "-v", "error", "-f", "lavfi", "-i",
                 "sine=frequency=220:duration=5", music], check=True)
@@ -254,6 +295,8 @@ with mock.patch.object(settings, "footage_presets", True):
 check("раскладка из запроса, доля — в своих границах",
       (got["position"], got["share"], got["focus"], got["volume"], got["has_audio"]),
       ("top", 0.6, 0.5, 0.25, True))
+check("масштаб по умолчанию 100%, размер рабочей копии известен",
+      (got["scale"], got["size"]), (1.0, (640, 360)))
 check("начало дальше конца ролика — то же место на следующем круге",
       0 <= got["start"] < 2.2, True)
 check("файл — рабочая копия из хранилища", got["work"], ready["work"])

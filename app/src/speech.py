@@ -368,17 +368,317 @@ def _get_batched(model):
     return _batched_cache[key]
 
 
+# --- Язык речи ------------------------------------------------------------------
+#
+# До 2026-10-04 язык по умолчанию был жёстко "ru" (умолчание API), и английское
+# интервью распознавалось как русское: Whisper то писал по-английски, то
+# переводил на русский посреди клипа, то выдавал «Субтитры сделал DimaTorzok»
+# и терял целые 30-секундные куски. Теперь язык определяется сам.
+#
+# Встроенное определение faster-whisper не годится как есть: оно смотрит на
+# первые 30 с и останавливается на первом куске, где уверено больше 0.5, —
+# одна игровая заставка в начале решает за весь прогон. Здесь голосуют до трёх
+# кусков РЕЧИ (после VAD), вероятности усредняются по всем языкам.
+#
+# Замер на 60 готовых клипах (EN-интервью, RU YouTube, RU Twitch с игрой и IRL):
+# язык верный на всех. Самый слабый случай — клип в 5 с речи (ru, 0.31), отсюда
+# порог закрепления: ниже него язык берётся только для этого клипа, а на весь
+# прогон закрепляется по следующему, где речи больше (см. cutter).
+LANGUAGE_VOTE_PIECES = 3
+LANGUAGE_PIN_MIN = 0.6
+_SAMPLE_RATE = 16000
+
+
+def _load_audio(wav_path):
+    """16 кГц моно как numpy, или None — голосование и починка тогда молча
+    пропускаются, а распознавание идёт как раньше."""
+    try:
+        from faster_whisper.audio import decode_audio
+        return decode_audio(wav_path, sampling_rate=_SAMPLE_RATE)
+    except Exception:
+        return None
+
+
+def _speech_spans(audio):
+    """Участки речи по Silero VAD (тот же, что внутри faster-whisper), в секундах."""
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+    return [(t["start"] / _SAMPLE_RATE, t["end"] / _SAMPLE_RATE)
+            for t in get_speech_timestamps(audio, VadOptions())]
+
+
+def _vote_language(model, audio):
+    """(язык, уверенность) по нескольким кускам речи или (None, 0.0)."""
+    import numpy as np
+    spans = _speech_spans(audio)
+    if not spans:
+        return None, 0.0
+    speech_audio = np.concatenate([audio[int(s * _SAMPLE_RATE):int(e * _SAMPLE_RATE)]
+                                   for s, e in spans])
+    piece = 30 * _SAMPLE_RATE
+    pieces = [speech_audio[i:i + piece] for i in range(0, len(speech_audio), piece)]
+    pieces = pieces[:LANGUAGE_VOTE_PIECES]
+    # Огрызок в секунду-две голосует наравне с полным куском и тянет вниз —
+    # его не считаем, если есть из чего выбрать.
+    pieces = [p for p in pieces if len(p) >= 3 * _SAMPLE_RATE] or pieces[:1]
+    # Кусок стоит ~0.55 с (энкодер large-v3-turbo на RTX 3050 Ti). Если первые
+    # два уверенно согласны, третий уже ничего не решит.
+    sums, tops = {}, []
+    for p in pieces:
+        lang, prob, all_probs = model.detect_language(audio=p)
+        tops.append((lang, prob))
+        for code, pr in all_probs:
+            sums[code] = sums.get(code, 0.0) + pr
+        if len(tops) == 2 and tops[0][0] == tops[1][0] and min(tops[0][1], tops[1][1]) >= 0.9:
+            break
+    if not sums:
+        return None, 0.0
+    best = max(sums, key=sums.get)
+    return best, sums[best] / len(tops)
+
+
+# --- Галлюцинации Whisper -------------------------------------------------------
+#
+# Whisper учили в том числе на русских видео YouTube с любительскими субтитрами,
+# и подпись из их конца («Субтитры сделал DimaTorzok», «Редактор субтитров
+# А.Синецкая») модель выдаёт там, где не понимает звук. Прогон af7dc2b3: такая
+# строка стала и субтитрами, и названием двух клипов.
+#
+# Два списка, потому что цена ошибки разная:
+#   * ПОДПИСИ — никто их вслух не произносит, вырезаются где угодно в тексте
+#     (в пакетном режиме сегмент длиной ~30 с, рядом бывает настоящая речь);
+#   * ОБЩИЕ ФРАЗЫ («спасибо за просмотр», «подписывайтесь на канал») стример
+#     может сказать и сам, поэтому сегмент выкидывается, только если кроме них
+#     в нём ничего нет.
+# Сравнение — после нормализации (нижний регистр, ё→е, без знаков).
+_HALLUCINATION_SIGNATURES = [re.compile(p) for p in (
+    r"dima ?torzok",
+    # Эхо собственной подсказки последовательного режима (initial_prompt ниже):
+    # на трудном звуке модель повторяет её вместо речи.
+    r"продолжай на русском языке",
+    r"это запись трансляции,? ?стрим",
+    r"субтитр\w* (?:сделал|делал|создал|создавал|подготовил|добавил|"
+    r"предоставил|выполнил|редактировал)\w*(?: \w+){0,2}",
+    r"(?:добавил|сделал|создал|подготовил)\w* субтитр\w*(?: \w+){0,2}",
+    r"(?:редактор|корректор|автор)\w* субтитр\w*(?: \w+){0,2}",
+    r"\bкорректор (?:\w )?\w+",
+    r"subtitles by (?:the )?amara ?org(?: community)?",
+    r"amara ?org",
+)]
+_HALLUCINATION_PHRASES = [re.compile(p) for p in (
+    r"продолжение следует",
+    r"спасибо за просмотр\w*",
+    r"подписывайтесь на (?:мой |наш )?канал\w*",
+    r"подписывайся на (?:мой |наш )?канал\w*",
+    r"ставьте лайки?",
+    r"до новых встреч",
+    r"thanks? (?:you )?for watching",
+    r"please subscribe",
+    r"like and subscribe",
+    r"subscribe to (?:my|the|our) channel",
+)]
+# Стандартный порог самого Whisper: «тишина, и текст ей не верен».
+_NO_SPEECH_MAX = 0.6
+_LOGPROB_MIN = -1.0
+# Пять одинаковых слов подряд — зацикливание («снова, снова, снова…» в клипе 8
+# прогона af7dc2b3), а не речь: живое «нет, нет, нет» короче.
+_LOOP_RUN = 5
+_NORM_SPLIT = re.compile(r"[^\w]+", re.UNICODE)
+
+
+def _norm_word(word):
+    return _NORM_SPLIT.sub(" ", word.lower().replace("ё", "е")).strip()
+
+
+def _is_unsure(seg):
+    return (seg.get("no_speech_prob", 0.0) > _NO_SPEECH_MAX
+            and seg.get("avg_logprob", 0.0) < _LOGPROB_MIN)
+
+
+def _clean_words(words):
+    """Слова без подписей-галлюцинаций и без зацикливаний."""
+    normed = [_norm_word(w["word"]) for w in words]
+    joined, spans, pos = [], [], 0
+    for n in normed:
+        spans.append((pos, pos + len(n)))
+        joined.append(n)
+        pos += len(n) + 1
+    text = " ".join(joined)
+    drop = set()
+    for pattern in _HALLUCINATION_SIGNATURES:
+        for m in pattern.finditer(text):
+            drop.update(i for i, (a, b) in enumerate(spans)
+                        if a < m.end() and b > m.start())
+    kept = [(w, n) for i, (w, n) in enumerate(zip(words, normed)) if i not in drop]
+
+    out, i = [], 0
+    while i < len(kept):
+        j = i
+        while j + 1 < len(kept) and kept[j + 1][1] and kept[j + 1][1] == kept[i][1]:
+            j += 1
+        out.extend([kept[i][0]] if j - i + 1 >= _LOOP_RUN else [w for w, _n in kept[i:j + 1]])
+        i = j + 1
+    return out
+
+
+def drop_hallucinations(segments):
+    """Сегменты без известных галлюцинаций Whisper (см. списки выше).
+
+    Сегменты — словари get_speech_segments; служебные `no_speech_prob` и
+    `avg_logprob`, если есть, учитываются. Сегмент без слов проверяется по
+    тексту целиком.
+    """
+    clean = []
+    for seg in segments:
+        if _is_unsure(seg):
+            continue
+        words = seg.get("words") or []
+        if words:
+            kept = _clean_words(words)
+            if not any(_norm_word(w["word"]) for w in kept):
+                continue
+            if len(kept) != len(words):
+                seg = {**seg, "words": kept,
+                       "text": " ".join(w["word"] for w in kept),
+                       "start": kept[0]["start"], "end": kept[-1]["end"]}
+        rest = _norm_word(seg.get("text", ""))
+        if any(p.search(rest) for p in _HALLUCINATION_SIGNATURES):
+            continue
+        for p in _HALLUCINATION_PHRASES:
+            rest = p.sub(" ", rest)
+        if not rest.strip():
+            continue
+        clean.append(seg)
+    return clean
+
+
+# --- Страховка от провала куска --------------------------------------------------
+#
+# Пакетный режим режет звук на куски ~30 с и разбирает каждый отдельно. Если
+# кусок «провалился» (галлюцинация, зацикливание, пустой ответ), теряется весь
+# кусок — в субтитрах это дыра, после которой текста больше нет. Где это
+# случится, зависит от того, как легли границы кусков, и чаще всего — от
+# неверного языка (af7dc2b3, клип 7: 27.8 с речи из 36 с без единого слова).
+#
+# Проверка: участки, где VAD слышит речь, а слов нет дольше GAP_REPAIR_MIN,
+# переразбираются отдельно последовательным режимом с тем же языком и той же
+# нулевой температурой — повторяемость прогона не страдает. Лестница
+# температур сюда не взята сознательно (см. ASR_TEMPERATURE).
+#
+# БЕЗ initial_prompt — замер, а не вкус. Игровой клип ravshan 1-48-15, провал
+# 0-19 с при верном языке ru:
+#   последовательный + подсказка   «Продолжай на русском языке.» ×9 — эхо подсказки
+#   последовательный без подсказки «Танцуй, Пантера! Всё, всё, всё, Пантера!» — речь
+#   пакетный на том же куске       «Субтитры делал DimaTorzok»
+# Лестница температур дала тот же текст, что и без неё. На соседнем провале
+# 26-33 с все варианты выдали подпись-галлюцинацию — она отфильтровывается, и
+# дыра честно остаётся дырой.
+#
+# Настоящие паузы не трогаются: на эталоне 7520d387 в дырах по 12-28 с VAD
+# слышит 0-4 с речи — там шум мотора, и субтитров там быть не должно.
+GAP_REPAIR_MIN = 4.0
+GAP_REPAIR_MAX_HOLES = 5
+_WORD_PAD = 0.6
+
+
+def _covered(segments):
+    spans = []
+    for seg in segments:
+        words = seg.get("words") or []
+        if words:
+            spans += [(w["start"] - _WORD_PAD, w["end"] + _WORD_PAD) for w in words]
+        else:
+            spans.append((seg["start"], seg["end"]))
+    spans.sort()
+    merged = []
+    for a, b in spans:
+        if merged and a <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged
+
+
+def speech_holes(speech_spans, segments, min_len=GAP_REPAIR_MIN):
+    """Участки речи по VAD, не покрытые ни одним словом, длиной от `min_len` с."""
+    covered = _covered(segments)
+    holes = []
+    for a, b in speech_spans:
+        cursor = a
+        for c0, c1 in covered:
+            if c1 <= cursor or c0 >= b:
+                continue
+            if c0 > cursor:
+                holes.append((cursor, c0))
+            cursor = max(cursor, c1)
+        if cursor < b:
+            holes.append((cursor, b))
+    merged = []
+    for a, b in holes:
+        if merged and a - merged[-1][1] < 1.0:
+            merged[-1] = (merged[-1][0], b)
+        else:
+            merged.append((a, b))
+    return [(a, b) for a, b in merged if b - a >= min_len]
+
+
+def _segment_dicts(raw_segments, offset=0.0):
+    out = []
+    for s in raw_segments:
+        out.append({
+            "start": s.start + offset,
+            "end": s.end + offset,
+            "text": s.text.strip(),
+            "words": [{"word": w.word.strip(), "start": w.start + offset,
+                       "end": w.end + offset, "probability": w.probability}
+                      for w in (getattr(s, "words", None) or [])],
+            "no_speech_prob": getattr(s, "no_speech_prob", 0.0),
+            "avg_logprob": getattr(s, "avg_logprob", 0.0),
+        })
+    return out
+
+
+def _repair_holes(model, audio, segments, language):
+    """Переразбирает провалы (см. speech_holes) и вставляет найденные слова."""
+    holes = speech_holes(_speech_spans(audio), segments)[:GAP_REPAIR_MAX_HOLES]
+    if not holes:
+        return segments
+    duration = len(audio) / _SAMPLE_RATE
+    added = []
+    for h0, h1 in holes:
+        a, b = max(0.0, h0 - 0.5), min(duration, h1 + 0.5)
+        raw, _info = model.transcribe(
+            audio[int(a * _SAMPLE_RATE):int(b * _SAMPLE_RATE)],
+            language=language, vad_filter=False, word_timestamps=True,
+            temperature=ASR_TEMPERATURE, repetition_penalty=ASR_REPETITION_PENALTY,
+            condition_on_previous_text=False, initial_prompt=None)
+        found = []
+        for seg in drop_hallucinations(_segment_dicts(raw, offset=a)):
+            words = [w for w in seg["words"] if h0 - 0.3 <= w["start"] and w["end"] <= h1 + 0.3]
+            if words:
+                found.append({**seg, "words": words,
+                              "text": " ".join(w["word"] for w in words),
+                              "start": words[0]["start"], "end": words[-1]["end"]})
+        n = sum(len(s["words"]) for s in found)
+        print(f"  ASR: провал {h0:.1f}-{h1:.1f} с (речь есть, слов нет) — "
+              + (f"восстановлено слов: {n}." if n else "распознать не удалось."))
+        added += found
+    return sorted(segments + added, key=lambda s: s["start"])
+
+
 def get_speech_segments(video_path, model_size="large-v3-turbo", language=None, audio_filter=None,
-                        window=None):
-    """Transcribe a buffer. Returns (segments, detected_language).
+                        window=None, with_confidence=False):
+    """Transcribe a buffer. Returns (segments, detected_language), or
+    (segments, detected_language, confidence) with `with_confidence=True`.
 
     `segments` is a list of dicts with start, end, text, and words in
     buffer-relative seconds. `detected_language` is what Whisper actually used
-    for this call — either `language` echoed back, or its own guess when
-    `language` was None. Callers doing several clips from the same VOD should
-    pin the first detected language and pass it in for the rest: language ID
-    on a lone 15-45s buffer full of game/music audio is unreliable, and only
-    the first call needs to take that risk.
+    for this call — either `language` echoed back (confidence 1.0), or the
+    vote of _vote_language when `language` was None. Callers doing several
+    clips from the same VOD should pin the first confident detection (see
+    LANGUAGE_PIN_MIN) and pass it in for the rest.
+
+    Known Whisper hallucinations are dropped (drop_hallucinations), and speech
+    the batch lost is re-recognised (_repair_holes) before anything returns.
 
     `window` is an optional (start, end) pair in those SAME buffer-relative
     seconds, limiting what Whisper actually listens to. The buffer is
@@ -391,8 +691,11 @@ def get_speech_segments(video_path, model_size="large-v3-turbo", language=None, 
 
     Returns ([], None) on any failure so the caller can fall back.
     """
+    def result(segments, lang, confidence):
+        return (segments, lang, confidence) if with_confidence else (segments, lang)
+
     if not is_available():
-        return [], None
+        return result([], None, 0.0)
 
     # Окно, у которого конец не позже начала, — это не «пустой запрос», а
     # испорченный: отдать по нему пустой транскрипт значило бы превратить
@@ -411,7 +714,17 @@ def get_speech_segments(video_path, model_size="large-v3-turbo", language=None, 
                        start=offset if duration is not None else None,
                        duration=duration)
         model = _get_model(model_size)
-        
+        audio = _load_audio(wav_path)
+
+        confidence = 1.0 if language else 0.0
+        if language is None and audio is not None:
+            try:
+                language, confidence = _vote_language(model, audio)
+            except Exception as e:
+                # Не вышло — Whisper определит сам, как раньше.
+                print(f"  Language vote failed ({e}); letting Whisper detect it.")
+                language, confidence = None, 0.0
+
         # Prevent hallucinations (Latin gibberish for Russian speech) by providing
         # a strong prior for conversational Russian.
         initial_prompt = "Продолжай на русском языке. Это запись трансляции, стрим." if language == "ru" else None
@@ -432,42 +745,43 @@ def get_speech_segments(video_path, model_size="large-v3-turbo", language=None, 
         if batched is not None:
             # Без initial_prompt — и это не забывчивость, а измеренное условие:
             # в батчевом режиме подсказка съедает речь (см. ASR_BATCH_SIZE).
-            segments, info = batched.transcribe(
+            raw, info = batched.transcribe(
                 wav_path, batch_size=ASR_BATCH_SIZE, **common)
         else:
-            segments, info = model.transcribe(
+            raw, info = model.transcribe(
                 wav_path,
                 condition_on_previous_text=False,
                 initial_prompt=initial_prompt,
                 **common)
+        segments = drop_hallucinations(_segment_dicts(raw))
+        if language is None:
+            language = info.language
+            confidence = getattr(info, "language_probability", 0.0) or 0.0
+
+        if audio is not None:
+            try:
+                segments = _repair_holes(model, audio, segments, language)
+            except Exception as e:
+                # Страховка, не основной путь: её сбой не стоит распознанного.
+                print(f"  ASR gap repair skipped ({e}).")
+
         # Whisper видел вырезанное окно и считает время от его начала. Сдвиг
         # возвращает все отметки в координаты буфера — те же, в которых их
         # ждут границы клипа и субтитры. Пропущенный сдвиг ничего не ломает
         # заметно: клип просто уезжает ровно на `offset` секунд, а субтитры
         # встают не на те слова. Поэтому сдвигаются ОБА уровня — и фразы, и
-        # слова внутри них.
-        segments_with_words = []
-        for s in segments:
-            # s.words is a list of Word objects if word_timestamps=True
-            word_list = []
-            if getattr(s, "words", None):
-                for w in s.words:
-                    word_list.append({
-                        "word": w.word.strip(),
-                        "start": w.start + offset,
-                        "end": w.end + offset,
-                        "probability": w.probability
-                    })
-            segments_with_words.append({
-                "start": s.start + offset,
-                "end": s.end + offset,
-                "text": s.text.strip(),
-                "words": word_list
-            })
-        return segments_with_words, info.language
+        # слова внутри них. Служебные оценки Whisper наружу не уходят.
+        segments_with_words = [{
+            "start": s["start"] + offset,
+            "end": s["end"] + offset,
+            "text": s["text"],
+            "words": [{**w, "start": w["start"] + offset, "end": w["end"] + offset}
+                      for w in s["words"]],
+        } for s in segments]
+        return result(segments_with_words, language, confidence)
     except Exception as e:
         print(f"ASR unavailable for this clip ({e}); falling back to silence detection.")
-        return [], None
+        return result([], None, 0.0)
     finally:
         if os.path.exists(wav_path):
             try:
@@ -720,10 +1034,14 @@ def check_llm_backend():
 
 
 def pick_title(segments, punchline_time, max_len=60, chat_messages=None, vod_title=None,
-               used_titles=None, llm_available=False):
+               used_titles=None, llm_available=False, language=None):
     """Pick or generate a clip title. Tries the LLM title engine first (only
     if llm_available — see check_llm_backend), falls back to the intelligent
-    phrase and chat analyzer if it's unavailable or returns nothing."""
+    phrase and chat analyzer if it's unavailable or returns nothing.
+
+    `language` — язык речи клипа: название пишется на нём (решение
+    пользователя 2026-10-04). Запасной путь берёт фразу из транскрипта, так
+    что он на языке речи и без этого параметра."""
     if llm_available:
         try:
             import title_engine
@@ -732,7 +1050,8 @@ def pick_title(segments, punchline_time, max_len=60, chat_messages=None, vod_tit
                                                       vod_title=vod_title,
                                                       used_titles=used_titles,
                                                       max_len=max_len,
-                                                      llm_available=True)
+                                                      llm_available=True,
+                                                      language=language)
             if title:
                 return title
         except Exception as e:

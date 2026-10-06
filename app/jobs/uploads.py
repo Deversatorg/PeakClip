@@ -101,8 +101,12 @@ def thumbnail(output_dir, clip_file, duration):
     return name if os.path.isfile(target) else None
 
 
-def store_clip(job_id, record, output_dir):
-    """Все файлы одного клипа. Возвращает {вид: id} для записи клипа."""
+def store_clip(job_id, record, output_dir, expires_at=None):
+    """Все файлы одного клипа. Возвращает {вид: id} для записи клипа.
+
+    `expires_at` — срок хранения, если он должен совпасть с чужим: клип,
+    дорезанный к прогону, живёт столько же, сколько остальные клипы прогона,
+    а не неделю от дня дорезки."""
     from db import session_factory
     from models import Job
 
@@ -117,6 +121,8 @@ def store_clip(job_id, record, output_dir):
         "candidate_id": str(record.get("candidate_id") or "")[:64],
         "duration_sec": record.get("duration_s"),
     }
+    if expires_at is not None:
+        common["expires_at"] = expires_at
 
     with session_factory()() as db:
         job = db.get(Job, job_id)

@@ -227,6 +227,46 @@ def check_clip_count(user, requested):
                          allowed=plan.max_clips, plan=plan.id,
                          resetsAt=resets_at(period).isoformat())
 
+def check_clip_ops(user, *, live, adding, ops_used, new_ops, unlimited=False):
+    """Лимиты дорезки и замены клипов (план управления клипами, решение
+    пользователя 2026-10-04): минуты не списываются — запись уже прочитана и
+    оплачена, — но и бесконечно гонять видеокарту по одному прогону нельзя.
+
+    live      — клипов в наборе плюс добавлений, которые уже режутся;
+    adding    — сколько клипов добавит этот запрос (замена набор не растит);
+    ops_used  — добавлений и замен за жизнь прогона, включая идущие;
+    new_ops   — сколько операций добавит этот запрос.
+
+    Оба потолка — max_clips тарифа. Поднимает QuotaError.
+    """
+    if unlimited:
+        return
+    with _session() as db:
+        plan = plan_of(db, user)
+    if live + adding > plan.max_clips:
+        raise QuotaError("plan_clips", requested=live + adding, allowed=plan.max_clips,
+                         plan=plan.id)
+    if ops_used + new_ops > plan.max_clips:
+        raise QuotaError("plan_clip_ops", requested=ops_used + new_ops,
+                         allowed=plan.max_clips, plan=plan.id)
+
+
+def record_unmetered(job_id, user_id, clips=0, seconds=0.0):
+    """Строка расхода дорезки: минут ноль, но клипы и время видеокарты
+    записаны — по ним видно, во что дорезка обходится (сверка цены)."""
+    from models import UsageEvent
+    with _session() as db:
+        exists = db.execute(
+            select(UsageEvent).where(UsageEvent.job_id == _uuid(job_id))).scalars().first()
+        if exists is not None:
+            exists.clips = int(clips or 0)
+            exists.gpu_seconds = float(seconds or 0)
+        else:
+            db.add(UsageEvent(user_id=_uuid(user_id), job_id=_uuid(job_id), source_minutes=0.0,
+                              clips=int(clips or 0), gpu_seconds=float(seconds or 0),
+                              period=period_of(), kind="unmetered"))
+        db.commit()
+
 
 def reserve(job_id, user_id, duration_seconds, params):
     """Занять минуты под прогон. None — занято; иначе текст отказа.

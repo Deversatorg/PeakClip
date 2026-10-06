@@ -33,7 +33,17 @@ class JobRequest(BaseModel):
     subtitle_style: Literal["tiktok_classic", "minimal_pop", "neon_drop"] = "tiktok_classic"
     audio_filter: Literal["raw", "clean", "clean+denoise"] = "clean"
     asr_model: Literal["large-v3-turbo", "medium", "small", "base"] = "large-v3-turbo"
-    language: str | None = Field("ru", description="ASR language override")
+    # Язык речи определяется сам (по нескольким кускам речи, см.
+    # speech._vote_language). Умолчание "ru" делало из английского видео
+    # русские субтитры — перевод посреди клипа и потерю кусков речи. Явное
+    # значение осталось только для отладки: в форме выбора языка нет.
+    language: str | None = Field(None, description="ASR language override (default: auto-detect)")
+    # Дорожка озвучки YouTube для готовых клипов (код языка из
+    # /api/youtube/info). Пусто — оригинал. Моменты ищутся по оригиналу
+    # всегда: дубляж ровнее по эмоциям, и смех в нём слышно хуже.
+    audio_language: str | None = Field(
+        None, max_length=20, pattern=r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$",
+        description="YouTube audio track language for clips (default: original)")
     platform: Literal["twitch", "youtube"] = Field("twitch", description="Source platform")
     mode: Literal["highlights", "sequential"] = Field("highlights", description="Slicing mode")
     seq_start: int = Field(0, ge=0, description="Start time in seconds for sequential mode")
@@ -44,6 +54,33 @@ class JobRequest(BaseModel):
     # Подпись автора записи в описании клипа: «twitch: ninja», «youtube: MrBeast».
     # Выключено по умолчанию: старые клиенты API получают ровно прежний результат.
     source_credit: bool = False
+
+
+class ClipAddRequest(BaseModel):
+    """Дорезать клипы к готовому прогону (план управления клипами, этап 5).
+    Момент — следующий по силе или выбранный в панели (candidate_id; тогда
+    клип один)."""
+    model_config = {"extra": "forbid"}
+    count: int = Field(1, ge=1, le=20)
+    candidate_id: str | None = Field(None, max_length=128)
+
+
+class ClipReplaceRequest(BaseModel):
+    """Заменить клип: момент — следующий по силе или выбранный."""
+    model_config = {"extra": "forbid"}
+    candidate_id: str | None = Field(None, max_length=128)
+
+
+class RunPinRequest(BaseModel):
+    """Закрепить нарезку наверху истории или открепить (план 2026-10-05)."""
+    model_config = {"extra": "forbid"}
+    pinned: bool
+
+
+class ClipFavoriteRequest(BaseModel):
+    """Отметить клип звездой или снять отметку (план 2026-10-05)."""
+    model_config = {"extra": "forbid"}
+    favorite: bool
 
 
 class CandidateFeedback(BaseModel):
@@ -76,8 +113,8 @@ class TitleStyle(BaseModel):
     plate_alpha: float = Field(0.55, ge=0, le=1)
     plate_radius: float = Field(16, ge=0, le=48, description="скругление углов подложки")
     position: Literal["top", "center", "bottom"] = "center"
-    duration: float = Field(2.5, ge=0.5, le=8)
-    mode: Literal["intro", "static"] = "intro"
+    duration: float = Field(2.5, ge=0.5, le=600)
+    mode: Literal["intro", "static", "off"] = "intro"
 
 
 class ColorGrade(BaseModel):
@@ -114,6 +151,9 @@ class FootagePick(BaseModel):
     focus: float = Field(0.5, ge=0, le=1)            # какая полоса клипа остаётся: 0 — верх, 1 — низ
     start: float = Field(0.0, ge=0, le=600)          # с какой секунды ролика начать
     volume: float = Field(0.0, ge=0, le=1)           # громкость звука вставки; 0 — без звука
+    # Масштаб ролика в его полосе, по центру: 1 — заполнить полосу, больше —
+    # крупнее с обрезкой краёв, меньше — ролик целиком на размытой копии себя.
+    scale: float = Field(1.0, ge=0.5, le=2.0)
 
 
 class RerenderTitleRequest(BaseModel):

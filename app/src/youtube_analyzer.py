@@ -43,10 +43,32 @@ def get_sequential_moments(start_time_seconds, clip_duration_seconds, num_clips,
     return moments
 
 
+def audio_tracks(formats):
+    """Дорожки озвучки видео: [{"language": "ru", "original": False}, ...].
+
+    У роликов с многоязычной озвучкой (свой дубляж автора или автодубляж
+    YouTube) каждая дорожка — отдельный набор аудиоформатов со своим полем
+    language. Оригинал yt-dlp помечает приоритетом language_preference 10 и
+    словом original в format_note. Одна дорожка — выбирать не из чего, и
+    список пустой: форма тогда выбор не показывает. Оригинал идёт первым."""
+    tracks = {}
+    for fmt in formats or []:
+        language = fmt.get("language")
+        if not language or fmt.get("acodec") in (None, "none") or fmt.get("vcodec") not in (None, "none"):
+            continue
+        note = (fmt.get("format_note") or "").lower()
+        original = (fmt.get("language_preference") or 0) >= 10 or "original" in note
+        tracks[language] = tracks.get(language, False) or original
+    if len(tracks) < 2:
+        return []
+    ordered = sorted(tracks.items(), key=lambda item: (not item[1], item[0]))
+    return [{"language": language, "original": original} for language, original in ordered]
+
+
 def fetch_youtube_metadata(url, use_cache=True):
     """
-    Fetch and cache YouTube video metadata (heatmap, chapters, duration, title).
-    Uses cache/yt_{vod_id}.json for instant lookups on subsequent runs.
+    Fetch and cache YouTube video metadata (heatmap, chapters, duration, title,
+    audio tracks). Uses cache/yt_{vod_id}.json for instant lookups on subsequent runs.
     """
     vod_id = extract_vod_id(url)
     cache_dir = os.path.join(BASE_DIR, "cache")
@@ -56,7 +78,8 @@ def fetch_youtube_metadata(url, use_cache=True):
         try:
             with open(cache_file, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                if data and isinstance(data, dict) and "duration" in data:
+                # Записи до выбора озвучки дорожек не знают — их запрашиваем заново.
+                if data and isinstance(data, dict) and "duration" in data and "audio_tracks" in data:
                     return data
         except Exception:
             pass
@@ -73,6 +96,7 @@ def fetch_youtube_metadata(url, use_cache=True):
         "duration": full_data.get("duration", 0),
         "heatmap": full_data.get("heatmap"),
         "chapters": full_data.get("chapters") or [],
+        "audio_tracks": audio_tracks(full_data.get("formats")),
     }
 
     try:

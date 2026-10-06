@@ -10,11 +10,13 @@
 Новая версия в хранилище не затирает старую: ключ получает каталог версии
 (`.../runs/<задача>/v2/<файл>`), а в таблице clips появляются новые строки.
 Прежняя ссылка, уже открытая в чужой вкладке или отправленная кому-то, не
-начинает вдруг показывать другое видео. Локальная рабочая копия при этом одна —
-последняя: прожигать заново всё равно из неё.
+начинает вдруг показывать другое видео. Локально прожиг тоже ничего не затирает:
+результат становится новой версией в истории клипа (см. clip_versions), а под
+главными именами файлов стоит активная версия.
 """
 import csv
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -29,6 +31,7 @@ import vertical
 from api.helpers import _ass_canvas, _drop_lines, _measure_title_box, _put_event, _put_style
 from config import FFMPEG, FFPROBE, OUTPUT_DIR
 from disk_capacity import DiskCapacityError, require_free_disk
+from jobs import clip_versions
 from settings import settings
 
 
@@ -176,6 +179,42 @@ def split_heights(frame_h, share):
     return frame_h - foot, foot
 
 
+def footage_placement(size, width, height, zoom):
+    """Ролик size=(w, h) в полосе width x height с масштабом zoom, по центру.
+
+    (ширина, высота) ролика в кадре и признак «нужна подложка». zoom 1 —
+    заполнить полосу с обрезкой; больше — крупнее, края срезаются поровну;
+    меньше — ролик мельче полосы, свободное место закрывает размытая копия.
+    Та же арифметика — у предпросмотра (legacy.js: footagePlacement).
+    """
+    w, h = size
+    scale = max(width / w, height / h) * zoom
+    return (int(round(w * scale / 2.0)) * 2, int(round(h * scale / 2.0)) * 2,
+            w * scale < width - 0.5 or h * scale < height - 0.5)
+
+
+def _footage_fit(index, lead, width, height, pick):
+    """Ветка графа с роликом вставки, приведённым к полосе width x height → [f]."""
+    zoom = pick.get("scale") or 1.0
+    size = pick.get("size") or (0, 0)
+    fill = (f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+            f"crop={width}:{height}")
+    if abs(zoom - 1) < 1e-3 or not all(size):
+        return f"[{index}:v]{lead}{fill},setsar=1,format=yuv420p[f];"
+    shown_w, shown_h, padded = footage_placement(size, width, height, zoom)
+    if not padded:
+        # Крупнее полосы: увеличить и срезать поровну со всех сторон.
+        return (f"[{index}:v]{lead}scale={shown_w}:{shown_h},crop={width}:{height},"
+                f"setsar=1,format=yuv420p[f];")
+    # Мельче полосы: ролик по центру поверх размытой копии самого себя. Если
+    # по одной стороне он всё ещё шире полосы, лишнее срезается.
+    return (f"[{index}:v]{lead}split=2[fa][fb];"
+            f"[fa]{fill},boxblur=20:2,eq=brightness=-0.08,setsar=1[fbg];"
+            f"[fb]scale={shown_w}:{shown_h},crop={min(shown_w, width)}:{min(shown_h, height)},"
+            f"setsar=1[ffg];"
+            f"[fbg][ffg]overlay=(W-w)/2:(H-h)/2,format=yuv420p[f];")
+
+
 def footage_graph(frame, pick, index, color_filter="", subtitle_filter="", fps=0.0,
                   music_chain=None, clip_volume=1.0):
     """Граф сплит-скрина: полоса клипа и вставка друг над другом, поверх — текст.
@@ -203,9 +242,7 @@ def footage_graph(frame, pick, index, color_filter="", subtitle_filter="", fps=0
     rate = f"fps={fps:.3f}," if fps > 0 else ""
     order = "[c][f]" if pick["position"] == "bottom" else "[f][c]"
     graph = (f"[0:v]crop={width}:{clip_h}:0:{top}{colour},setsar=1,format=yuv420p[c];"
-             f"[{index}:v]{video_skip}{rate}scale={width}:{foot_h}:"
-             f"force_original_aspect_ratio=increase,crop={width}:{foot_h},"
-             f"setsar=1,format=yuv420p[f];"
+             f"{_footage_fit(index, video_skip + rate, width, foot_h, pick)}"
              f"{order}vstack=inputs=2:shortest=1{text}[v]")
     sounds = pick["volume"] > 0 and pick["has_audio"]
     if not music_chain and not sounds:
@@ -303,7 +340,9 @@ def _fetch_footage(item, user):
             "focus": min(1.0, max(0.0, float(pick.get("focus", 0.5)))),
             # Начало дальше конца ролика — это то же место на следующем круге.
             "start": float(pick.get("start") or 0) % duration,
-            "volume": min(1.0, max(0.0, float(pick.get("volume") or 0)))}
+            "volume": min(1.0, max(0.0, float(pick.get("volume") or 0))),
+            "scale": min(2.0, max(0.5, float(pick.get("scale") or 1))),
+            "size": (ready.get("width") or 0, ready.get("height") or 0)}
 
 
 def _is_vertical(path):
@@ -350,13 +389,14 @@ def burn(item, user):
                                  "а у этого клипа её нет")
     music = _fetch_music(item, folder)
 
-    # Точка возврата снимается ДО того, как тронут .ass и видео: после этого
-    # прежнего состояния уже нет нигде.
+    # История заводится ДО того, как тронут .ass и видео: при первом прожиге
+    # она снимает исходник, и после этого прежнее состояние уже не потерять.
     try:
-        _snapshot(folder, clean_base, target_file, targets, ass_path)
+        history = clip_versions.ensure(folder, clean_base)
     except Exception:
         _drop_music(music)
         raise
+    was_active = history.get("active")
 
     # --- заголовок в .ass ------------------------------------------------
     # Стиль и событие собирает subtitles.py и только он. Раньше эндпоинт имел
@@ -396,8 +436,9 @@ def burn(item, user):
             # Подложка рисуется фигурой под измеренным текстом, поэтому сначала
             # меряем заголовок на сетке этого же файла.
             values = subs.normalize_title_style(override, style_key)
+            hidden = subs.title_hidden(override)
             plate_box = (_measure_title_box(folder, style_key, override, new_title, ass_canvas)
-                         if values["plate"] else None)
+                         if values["plate"] and not hidden else None)
 
             # Стиль переписывается целиком, а не дописывается при отсутствии:
             # иначе клип, нарезанный прошлой версией, навсегда остался бы со
@@ -405,9 +446,15 @@ def burn(item, user):
             content = _put_style(content, "TitleOverlay",
                                  subs.title_style_line(style_key, family, k, override=override,
                                                        plate_drawn=plate_box is not None))
-            content = _put_event(content, "TitleOverlay",
-                                 subs.title_event_line(new_title, override=override,
-                                                       clip_duration=clip_duration))
+            if hidden:
+                # Крестик на вкладке «Заголовок»: надписи в кадре нет. Стиль
+                # остаётся (вернуть заголовок — та же правка), событие уходит.
+                content = re.sub(r"^Dialogue:\s*\d+,[^,]+,[^,]+,TitleOverlay,.*\n?", "",
+                                 content, flags=re.M)
+            else:
+                content = _put_event(content, "TitleOverlay",
+                                     subs.title_event_line(new_title, override=override,
+                                                           clip_duration=clip_duration))
             if plate_box:
                 content = _put_style(content, "TitlePlate",
                                      subs.plate_style_line(values, family))
@@ -478,7 +525,7 @@ def burn(item, user):
                 # заголовок ломается по-другому, и коробка была бы не та.
                 values = subs.normalize_title_style(override, style_key)
                 box = (_measure_title_box(folder, style_key, override, new_title, frame)
-                       if values["plate"] else None)
+                       if values["plate"] and not subs.title_hidden(override) else None)
                 subs.write_ass(segments=[], clip_start=0, clip_end=target_duration,
                                ass_path=burn_ass, style_id=style_key,
                                canvas=frame, title_text=new_title, title_style=override,
@@ -597,6 +644,14 @@ def burn(item, user):
                 list(pool.map(_burn_single_target, indexed_targets))
         elif indexed_targets:
             _burn_single_target(indexed_targets[0])
+    except Exception:
+        # Одна из целей могла уже встать под главное имя, а .ass переписан.
+        # Возвращаем всё к активной версии: полупрожжённый клип хуже отказа.
+        try:
+            clip_versions.activate(folder, clean_base, was_active)
+        except Exception as e:  # noqa: BLE001 — исходная ошибка важнее
+            print(f"Could not roll back {clean_base} to {was_active}: {e}")
+        raise
     finally:
         _drop_music(music)
 
@@ -604,13 +659,26 @@ def burn(item, user):
     _update_csv(folder, os.path.basename(target_file), new_title,
                 title_style=norm_title_style, color_values=color_values)
 
+    # Прожиг не затирает прежний клип: результат — новая версия в истории.
+    main = clip_versions.main_names(clean_base)
+    burned = {os.path.basename(path) for path in targets}
+    changed = ["ass"] + [role for role in ("horizontal", "vertical") if main[role] in burned]
+    entry, history = clip_versions.add(folder, clean_base, "burn", changed, details={
+        "music": {"track_id": music["track_id"]} if music else None,
+        "footage": {"id": footage["id"]} if footage else None,
+        # Подпись версии в полосе «Версии»: заголовок убран крестиком.
+        "title_off": subs.title_hidden(override) or None,
+    })
+    versions, active = clip_versions.public(history)
+
     result = {
         "ok": True,
         "title": new_title,
         "title_style": norm_title_style,
         "color_grade": color_values,
-        # Интерфейс по этому флагу показывает «Вернуть как было».
-        "restorable": os.path.isfile(_restore_manifest(folder, clean_base)),
+        "version_id": entry["id"],
+        "active_version": active,
+        "versions": versions,
         # Какой трек вшит — интерфейс помечает им клип.
         "music": {"track_id": music["track_id"]} if music else None,
         "footage": {"id": footage["id"]} if footage else None,
@@ -627,6 +695,7 @@ def burn(item, user):
                  "subtitle": ass_path if os.path.isfile(ass_path) else None}
         job_id = os.path.basename(folder)
         files, urls = uploads.store_version(job_id, paths, new_title)
+        clip_versions.set_blob(folder, clean_base, entry["id"], files)
         result.update({"url": urls.get("horizontal"), "vertical_url": urls.get("vertical"),
                        "subtitle_url": urls.get("subtitle"), "files": files})
     else:
@@ -644,195 +713,24 @@ def burn(item, user):
     return result
 
 
-# --- возврат к состоянию до первого прожига ------------------------------
-#
-# Прожиг заменяет mp4 на месте (os.replace), и до сих пор вернуть прежний файл
-# было нечем: `.orig.mp4` создаётся не всегда (при чистом мастере его нет
-# намеренно) и служит источником для повторного прожига, а не точкой возврата.
-#
-# Поэтому при ПЕРВОМ прожиге клипа снимается отдельная точка возврата: видео,
-# .ass и строка clips.csv, какими они были. Повторные прожиги её не трогают —
-# возвращают всегда к исходнику, а не к предпоследней правке: именно исходник
-# и нельзя было получить никак иначе.
-#
-# Видео сохраняется жёсткой ссылкой, а не копией. Прожиг подменяет файл через
-# os.replace, то есть меняет запись каталога, а ссылка продолжает указывать на
-# прежние данные. Места на диске это не стоит; копия — запасной путь для
-# файловых систем без ссылок.
-_RESTORE_SUFFIX = ".restore.mp4"
-
-
-def _restore_manifest(folder, clean_base):
-    return os.path.join(folder, f"{clean_base}.restore.json")
-
-
 def restore_available(job_id, clip):
-    """Whether a saved clip still has a complete local restore point."""
+    """Whether the original version can be selected for this clip."""
     filename = clip.get("clip") or clip.get("vertical_file")
     if not isinstance(filename, str) or os.path.basename(filename) != filename:
         return False
     folder = os.path.join(OUTPUT_DIR, str(job_id))
-    base_name = os.path.splitext(filename)[0]
-    clean_base = base_name[:-9] if base_name.endswith("_vertical") else base_name
-    manifest = _restore_manifest(folder, clean_base)
-    try:
-        import json
-        with open(manifest, encoding="utf-8") as f:
-            videos = json.load(f).get("videos")
-        return bool(videos) and all(
-            isinstance(name, str) and os.path.basename(name) == name
-            and os.path.isfile(os.path.join(folder, name))
-            and os.path.isfile(os.path.join(folder, name) + _RESTORE_SUFFIX)
-            for name in videos
-        )
-    except (OSError, ValueError, AttributeError):
-        return False
-
-
-def _csv_row(folder, target_base):
-    csv_path = os.path.join(folder, "clips.csv")
-    if not os.path.isfile(csv_path):
-        return None
-    try:
-        with open(csv_path, "r", encoding="utf-8-sig", newline="") as f:
-            for row in csv.DictReader(f):
-                if row.get("clip") == target_base or row.get("vertical_file") == target_base:
-                    return row
-    except Exception as e:
-        print(f"Warning: could not read clips.csv: {e}")
-    return None
-
-
-def _snapshot(folder, clean_base, target_file, targets, ass_path):
-    import json
-    manifest = _restore_manifest(folder, clean_base)
-    if os.path.exists(manifest):
-        return
-    videos = []
-    for tf in targets:
-        backup = tf + _RESTORE_SUFFIX
-        try:
-            if os.path.exists(backup):
-                os.remove(backup)
-            try:
-                os.link(tf, backup)
-            except OSError:
-                shutil.copy2(tf, backup)
-            videos.append(os.path.basename(tf))
-        except OSError as e:
-            # Без точки возврата прожиг всё равно идёт: он и до этого был
-            # необратимым. Кнопка «вернуть» просто не появится.
-            print(f"Could not snapshot {tf} for restore: {e}")
-            return
-    ass_existed = os.path.isfile(ass_path)
-    if ass_existed:
-        shutil.copy2(ass_path, ass_path + ".restore")
-    row = _csv_row(folder, os.path.basename(target_file)) or {}
-    data = {
-        "videos": videos,
-        "ass": os.path.basename(ass_path),
-        "ass_existed": ass_existed,
-        # Значения строки как есть, строками: вернуть нужно ровно то, что было,
-        # включая «поля не было».
-        "row": {key: row.get(key) for key in ("title", "title_style", "color_grade")},
-    }
-    with open(manifest, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False)
-
-
-def _restore_csv(folder, target_base, row):
-    csv_path = os.path.join(folder, "clips.csv")
-    if not os.path.isfile(csv_path):
-        return
-    try:
-        with open(csv_path, "r", encoding="utf-8-sig", newline="") as f:
-            reader = csv.DictReader(f)
-            rows = list(reader)
-            fields = list(reader.fieldnames or [])
-        for r in rows:
-            if r.get("clip") == target_base or r.get("vertical_file") == target_base:
-                for key, value in row.items():
-                    if key in fields:
-                        r[key] = value if value is not None else ""
-        with open(csv_path, "w", encoding="utf-8-sig", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=fields)
-            writer.writeheader()
-            writer.writerows(rows)
-    except Exception as e:
-        print(f"Warning: could not restore clips.csv: {e}")
+    clean_base = clip_versions.clean_base_of(filename)
+    history = clip_versions.load(folder, clean_base)
+    if history:
+        return (history.get("active") != "v1"
+                and clip_versions.entry_of(history, "v1") is not None)
+    # Older runs may still have the original pre-version restore snapshot.
+    return os.path.isfile(os.path.join(folder, clean_base + ".restore.json"))
 
 
 def restore(item, user):
-    """Вернуть клип к состоянию до первого прожига заголовка."""
-    import json
-    target_file = _find_clip(item.get("clip_url") or "", user)
-    folder = os.path.dirname(target_file)
-    base_name = os.path.splitext(os.path.basename(target_file))[0]
-    clean_base = base_name[:-9] if base_name.endswith("_vertical") else base_name
-    manifest = _restore_manifest(folder, clean_base)
-    if not os.path.isfile(manifest):
-        raise RerenderError(409, "Заголовок этого клипа не перерисовывали — возвращать нечего")
-    with open(manifest, encoding="utf-8") as f:
-        data = json.load(f)
-
-    restored = []
-    for name in data.get("videos") or []:
-        # Имена из манифеста, а не из запроса, и только внутри той же папки:
-        # манифест лежит рядом с клипом и путь за её пределы не укажет, но
-        # проверка дешевле, чем объяснение, почему она не нужна.
-        tf = os.path.normpath(os.path.join(folder, os.path.basename(name)))
-        backup = tf + _RESTORE_SUFFIX
-        if os.path.dirname(tf) == folder and os.path.isfile(backup):
-            os.replace(backup, tf)
-            restored.append(tf)
-    if not restored:
-        raise RerenderError(409, "Точка возврата повреждена: исходного видео нет")
-
-    ass_path = os.path.join(folder, os.path.basename(data.get("ass") or f"{clean_base}.ass"))
-    if os.path.isfile(ass_path + ".restore"):
-        os.replace(ass_path + ".restore", ass_path)
-    elif not data.get("ass_existed") and os.path.isfile(ass_path):
-        # .ass создал сам прожиг — до него файла не было, и его быть не должно.
-        os.remove(ass_path)
-
-    row = data.get("row") or {}
-    _restore_csv(folder, os.path.basename(target_file), row)
-    os.remove(manifest)
-
-    title = row.get("title") or ""
-    parse = lambda raw: json.loads(raw) if raw else None  # noqa: E731
-    try:
-        title_style, color_grade = parse(row.get("title_style")), parse(row.get("color_grade"))
-    except ValueError:
-        title_style = color_grade = None
-
-    horizontal = next((p for p in restored if p == target_file), restored[0])
-    vertical_file = next((p for p in restored if p != horizontal), None)
-    result = {"ok": True, "restored": True, "restorable": False, "title": title,
-              "title_style": title_style, "color_grade": color_grade}
-    files = None
-    import blobs
-    if _service() and blobs.enabled() and user is not None:
-        # В хранилище прежняя версия никуда не делась, но ссылки интерфейса уже
-        # смотрят на новую. Возврат — ещё одна версия из восстановленных файлов:
-        # так он проходит тем же путём, что и прожиг, и ссылки снова свежие.
-        from jobs import uploads
-        paths = {"horizontal": horizontal, "vertical": vertical_file,
-                 "subtitle": ass_path if os.path.isfile(ass_path) else None}
-        files, urls = uploads.store_version(os.path.basename(folder), paths, title)
-        result.update({"url": urls.get("horizontal"), "vertical_url": urls.get("vertical"),
-                       "subtitle_url": urls.get("subtitle"), "files": files})
-    else:
-        ts = int(time.time())
-        result["url"] = f"{item['clip_url'].split('?')[0]}?t={ts}"
-        result["vertical_url"] = (f"{item['vertical_url'].split('?')[0]}?t={ts}"
-                                  if item.get("vertical_url") else None)
-
-    from jobs import store
-    store.rename_clip(os.path.basename(folder), os.path.basename(target_file),
-                      title, user, files=files)
-    return result
-
+    """Select the original version, including migrated legacy snapshots."""
+    return clip_versions.switch({**item, "version_id": "v1"}, user)
 
 def _update_csv(folder, target_base, new_title, title_style=None, color_values=None):
     csv_path = os.path.join(folder, "clips.csv")

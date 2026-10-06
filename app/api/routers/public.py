@@ -26,10 +26,11 @@ import subtitles as subs
 from api.deps import (accounts_enabled, current_user, optional_user, spend,
                       verified_user)
 from api.footage_slots import capacity as footage_capacity
-from jobs import rerender, store
+from jobs import clip_versions, rerender, store
 import sources
 from api.helpers import _IMMUTABLE, _url_matches_platform  # noqa: F401 — имя зовут тесты
 from api.schemas import (
+    ClipAddRequest, ClipReplaceRequest,
     FeedbackRequest, FootageLinkRequest, JobRequest, RerenderFramingRequest,
     RerenderTitleBatchRequest, RerenderTitleRequest, RestoreTitleRequest, VersionRatingRequest,
 )
@@ -394,6 +395,8 @@ def youtube_info(url: str, request: Request, user=Depends(current_user)):
         "title": data.get("title"),
         "duration": data.get("duration"),
         "heatmap": data.get("heatmap"),
+        # Пусто, если дорожка одна: форма тогда выбор озвучки не показывает.
+        "audio_tracks": data.get("audio_tracks") or [],
     }
 
 
@@ -435,6 +438,73 @@ def cancel_job(job_id: str, user=Depends(current_user)):
     if answer is None:
         raise HTTPException(404, "Задача не найдена")
     return answer
+
+
+@router.delete("/api/jobs/{job_id}/clips/{key}", status_code=204)
+def delete_job_clip(job_id: str, key: str, user=Depends(current_user)):
+    """Удалить клип из набора прогона — навсегда, вместе с версиями и местом.
+
+    `key` — `uid` клипа, у прогонов до него — имя файла (jobs/clip_files).
+    «Отменить» живёт на странице: запрос уходит через 5 секунд после нажатия.
+    Подтверждённая почта не нужна: удаление своих файлов не тратит ничего
+    общего, в отличие от прогона и перерисовки.
+    """
+    from jobs.clip_manage import ClipManageError
+    try:
+        store.delete_clip(job_id, user, key)
+    except ClipManageError as exc:
+        raise HTTPException(exc.status, exc.payload()) from exc
+    return Response(status_code=204)
+
+
+def _clip_ops(job_id, user, request, specs):
+    """Общее у «дорезать» и «заменить»: только сервис, частота, тариф."""
+    if not store.service_mode():
+        raise HTTPException(501, {"code": "local_mode",
+                                  "message": "Дорезка клипов есть только в режиме сервиса"})
+    # Дорезка занимает видеокарту, как перерисовка: тот же часовой счётчик.
+    spend(request, user, "clip-ops", settings.renders_per_hour)
+    from jobs import extend, quota
+    from jobs.clip_manage import ClipManageError
+    try:
+        return extend.request_ops(job_id, user, specs,
+                                  unlimited=quota.unlimited(user, request))
+    except ClipManageError as exc:
+        raise HTTPException(exc.status, exc.payload()) from exc
+    except quota.QuotaError as exc:
+        raise HTTPException(402, exc.payload()) from exc
+
+
+@router.post("/api/jobs/{job_id}/clips", status_code=202)
+def add_job_clips(job_id: str, payload: ClipAddRequest, request: Request,
+                  user=Depends(verified_user)):
+    """Дорезать клипы к готовому прогону. 202 — операции приняты, режутся в
+    очереди; страница следит за ними по полю `extension` прогона."""
+    if payload.candidate_id and payload.count != 1:
+        raise HTTPException(400, "Выбранный момент — это один клип")
+    specs = ([{"op": "add", "candidate_id": payload.candidate_id}] if payload.candidate_id
+             else [{"op": "add"} for _ in range(payload.count)])
+    return _clip_ops(job_id, user, request, specs)
+
+
+@router.post("/api/jobs/{job_id}/clips/{key}/replace", status_code=202)
+def replace_job_clip(job_id: str, key: str, payload: ClipReplaceRequest, request: Request,
+                     user=Depends(verified_user)):
+    """Заменить клип другим моментом. Старый остаётся, пока новый не готов."""
+    return _clip_ops(job_id, user, request,
+                     [{"op": "replace", "target": key, "candidate_id": payload.candidate_id}])
+
+
+@router.get("/api/jobs/{job_id}/moments")
+def job_moments(job_id: str, user=Depends(current_user)):
+    """Свободные моменты прогона для панели «Выбрать момент»: время, сила,
+    несколько сообщений чата. Без моментов клипов набора, отвергнутых и тех,
+    что режутся сейчас (jobs/moment_pool)."""
+    from jobs.clip_manage import ClipManageError
+    try:
+        return store.moments_for(job_id, user)
+    except ClipManageError as exc:
+        raise HTTPException(exc.status, exc.payload()) from exc
 
 
 @router.post("/api/jobs", status_code=202)
@@ -609,7 +679,10 @@ def job_status(job_id: str, request: Request, log_from: int = 0):
         # всего. Клиент возвращает log_total в следующем запросе как log_from.
         "log_lines": state["log_lines"],
         "log_total": state["log_total"],
-        "clips": state["clips"],
+        # История версий каждого клипа (исходник, прожиги, перекадрирование)
+        # живёт на диске рядом с ним — полоса «Версии» под плеером берёт её
+        # отсюда. Папка результата прогона называется его идентификатором.
+        "clips": clip_versions.attach(state["clips"], job_id) if state["clips"] else state["clips"],
         "plot_url": state["plot_url"],
         "error": state["error"],
         "error_code": "queue_lost" if state.get("error_kind") == "QueueLost" else None,
@@ -619,6 +692,10 @@ def job_status(job_id: str, request: Request, log_from: int = 0):
         "ranking_groups": result.get("ranking_groups"),
         "candidates": public_candidates,
         "feedback_submitted": reveal,
+        # Дорезка клипов этого прогона (активная или последняя) — у локального
+        # инструмента её не бывает.
+        "extension": state.get("extension"),
+        "sequential": bool(state.get("sequential")),
     }
 
 
@@ -804,6 +881,9 @@ def footage_catalog(user=Depends(current_user)):
         owner = footage.owner_of(user)
     except footage.FootageError as exc:
         raise _footage_refusal(exc) from exc
+    # Отрывки для наведения на обложки готовятся в фоне, пока человек смотрит
+    # на сетку: первое наведение тогда не ждёт ffmpeg.
+    footage.warm_teasers(owner, settings.footage_presets)
     return {"items": footage.catalog(owner, settings.footage_presets),
             "presets": settings.footage_presets, "links": settings.footage_links,
             "upload_mb": settings.footage_upload_mb, "own_limit": footage.OWN_LIMIT,
@@ -828,6 +908,17 @@ def footage_preview(item_id: str, user=Depends(current_user)):
         raise HTTPException(404, "Ролик не подготовлен")
     return FileResponse(path, media_type="video/mp4",
                         headers={"Cache-Control": "private, max-age=3600"})
+
+
+@router.get("/api/footage/{item_id}/teaser")
+def footage_teaser(item_id: str, user=Depends(current_user)):
+    """Немой отрывок на шесть секунд — играет на обложке при наведении."""
+    try:
+        path = footage.teaser_path(item_id, footage.owner_of(user), settings.footage_presets)
+    except footage.FootageError as exc:
+        raise _footage_refusal(exc) from exc
+    return FileResponse(path, media_type="video/mp4",
+                        headers={"Cache-Control": "private, max-age=86400"})
 
 
 @router.post("/api/footage/{item_id}/prepare", dependencies=[Depends(footage_capacity)])

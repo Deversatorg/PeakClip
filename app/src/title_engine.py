@@ -30,6 +30,42 @@ from speech import foreign_script_ratio, repetition_ratio
 _TITLE_TRIM = re.compile(r'^[\s\-–—,.!?:;"\']+|[\s\-–—,.:;"\']+$')
 
 
+# --- Язык названия ------------------------------------------------------------
+#
+# Название пишется на языке речи клипа (решение пользователя 2026-10-04). Все
+# проверки ниже «на чужой алфавит» были написаны под русские клипы: для
+# английского видео они выкидывали из подсказки весь транскрипт как «латиницу
+# посреди кириллицы». Теперь они смотрят на алфавит языка видео.
+#
+# None — язык не известен; поведение прежнее, «русское» (так было до того, как
+# язык вообще стал определяться).
+_CYRILLIC_LANGS = {"ru", "uk", "be", "bg", "sr", "mk", "kk", "ky", "tg", "mn", "ba", "tt"}
+_LATIN_LANGS = {
+    "en", "de", "fr", "es", "it", "pt", "nl", "pl", "cs", "sk", "sl", "hr", "ro", "hu",
+    "fi", "sv", "no", "nn", "da", "is", "et", "lv", "lt", "tr", "az", "uz", "id", "ms",
+    "vi", "tl", "ca", "eu", "gl", "af", "sw", "sq", "bs", "cy", "ga", "la", "lb", "mt",
+}
+_LANGUAGE_NAMES = {
+    "en": "English", "de": "German", "fr": "French", "es": "Spanish", "it": "Italian",
+    "pt": "Portuguese", "nl": "Dutch", "pl": "Polish", "cs": "Czech", "tr": "Turkish",
+    "uk": "Ukrainian", "kk": "Kazakh", "be": "Belarusian", "ja": "Japanese",
+    "ko": "Korean", "zh": "Chinese", "ar": "Arabic", "hi": "Hindi",
+}
+
+
+def _script(language):
+    """'cyrillic', 'latin' или None (алфавит не проверяется вовсе)."""
+    if language is None or language in _CYRILLIC_LANGS:
+        return "cyrillic"
+    if language in _LATIN_LANGS:
+        return "latin"
+    return None
+
+
+def _is_russian(language):
+    return language in (None, "ru")
+
+
 def external_llm_allowed():
     """Можно ли отправлять расшифровку в облачную модель (8.6 плана).
 
@@ -82,7 +118,7 @@ def _clean_chat_messages(chat_messages):
     return [txt for _, txt in sorted_unique]
 
 
-def _get_punchline_phrase(segments, punchline_time):
+def _get_punchline_phrase(segments, punchline_time, language=None):
     """The spoken line right at the reaction point — the single strongest
     hint of what actually happened, independent of chat noise."""
     if not segments:
@@ -98,8 +134,7 @@ def _get_punchline_phrase(segments, punchline_time):
             # kind of hallucinated fragment the prompt is meant to summarize,
             # not describe verbatim.
             if (len(t.split()) >= 2 and not t.endswith("...")
-                    and foreign_script_ratio(t) == 0
-                    and _latin_word_ratio(t) <= _MAX_SEGMENT_LATIN_RATIO):
+                    and not _off_script(t, language)):
                 candidates.append((abs(start - punchline_time), t))
     if candidates:
         candidates.sort(key=lambda x: x[0])
@@ -130,6 +165,31 @@ def _latin_word_ratio(text):
     return latin / len(words)
 
 
+_CYRILLIC_WORD = re.compile(r'^[а-яА-ЯёЁ]+$')
+_CYRILLIC_LETTER = re.compile(r'[а-яА-ЯёЁ]')
+
+
+def _cyrillic_word_ratio(text):
+    """Зеркало _latin_word_ratio для языков на латинице: русские слова в
+    английском тексте — тот же признак сбитого языка, что «hago» в русском."""
+    words = re.findall(r"[^\W\d_]+", text, re.UNICODE)
+    if not words:
+        return 0.0
+    return sum(1 for w in words if _CYRILLIC_WORD.match(w)) / len(words)
+
+
+def _off_script(text, language):
+    """True, если в тексте чужой для языка видео алфавит (см. _script)."""
+    script = _script(language)
+    if script is None:
+        return False
+    if foreign_script_ratio(text) > 0:
+        return True
+    if script == "cyrillic":
+        return _latin_word_ratio(text) > _MAX_SEGMENT_LATIN_RATIO
+    return _cyrillic_word_ratio(text) > _MAX_SEGMENT_LATIN_RATIO
+
+
 # Individual segments, not the whole concatenated transcript: a real clip can
 # be legitimately ~30% ASR garbage on noisy audio, diluted into a much longer
 # string that a whole-transcript check would wave through. Checking each
@@ -139,7 +199,7 @@ _MAX_SEGMENT_REPETITION = 0.6
 _MAX_SEGMENT_LATIN_RATIO = 0.3
 
 
-def _clean_transcript_segments(segments):
+def _clean_transcript_segments(segments, language=None):
     """Drop segments that are themselves ASR hallucination artifacts before
     they can pollute the title prompt. Returns a list of clean text strings.
 
@@ -154,11 +214,9 @@ def _clean_transcript_segments(segments):
         text = (s.get("text") or "").strip()
         if not text:
             continue
-        if foreign_script_ratio(text) > 0:
-            continue
         if repetition_ratio(text) > _MAX_SEGMENT_REPETITION:
             continue
-        if _latin_word_ratio(text) > _MAX_SEGMENT_LATIN_RATIO:
+        if _off_script(text, language):
             continue
         clean.append(text)
     return clean
@@ -194,9 +252,12 @@ _BANNED_WORDS = ("ржомба", "ржака", "смеяка")
 _SUBORDINATE_STARTS = (
     "потому что", "так как", "из-за того что", "когда", "если", "хотя", "чтобы", "поскольку"
 )
+_SUBORDINATE_STARTS_EN = (
+    "because", "when", "if", "although", "though", "so that", "since", "while", "unless"
+)
 
 
-def _title_problems(title):
+def _title_problems(title, language=None):
     """Mechanical defects in a candidate title. Returns (hard, soft) lists
     of human-readable problem descriptions.
 
@@ -211,9 +272,12 @@ def _title_problems(title):
     words = title.split()
     if len(words) < 2:
         hard.append("меньше 2 слов")
-    fr = foreign_script_ratio(title)
+    script = _script(language)
+    fr = foreign_script_ratio(title) if script else 0.0
     if fr > 0:
         hard.append(f"посторонний алфавит ({fr:.0%})")
+    if script == "latin" and _CYRILLIC_LETTER.search(title):
+        hard.append(f"кириллица в названии на языке видео ({language})")
     # A single word is trivially "100% repeated" (it IS the whole text) —
     # that's the same defect the word-count check above already reports,
     # not a second, distinct one. Only meaningful with something to repeat.
@@ -229,7 +293,8 @@ def _title_problems(title):
 
     # Incomplete sentence detection: reject subordinate starters and broken trailing ellipses
     t_lower = title.lower()
-    for bs in _SUBORDINATE_STARTS:
+    starts = _SUBORDINATE_STARTS_EN if language == "en" else _SUBORDINATE_STARTS
+    for bs in starts:
         if t_lower.startswith(bs + " ") or t_lower == bs:
             hard.append(f"обрывок придаточного: начинается с '{bs}'")
             break
@@ -244,17 +309,21 @@ _PROMPT_ECHO = re.compile(
 _SURROUNDING_QUOTES = re.compile(r'^[«"\'“](.*)[»"\'”]$')
 
 
+_PROMPT_ECHO_EN = re.compile(r'^\s*(?:clip\s+)?title\s*[:\-–—]\s*', re.IGNORECASE)
+
+
 def _strip_prompt_echo(text):
     """Strip leaked echo of prompt cues, numbering, and surrounding quotation marks."""
     text = re.sub(r'^\s*\d+[\.\)]\s*', '', text)
     text = _PROMPT_ECHO.sub("", text).strip()
+    text = _PROMPT_ECHO_EN.sub("", text).strip()
     m = _SURROUNDING_QUOTES.match(text)
     if m:
         text = m.group(1).strip()
     return text
 
 
-def _best_of(candidates, used_titles):
+def _best_of(candidates, used_titles, language=None):
     """Pick the best usable title out of several raw candidates.
 
     Prefers one with no problems at all, then one with only soft problems,
@@ -266,7 +335,7 @@ def _best_of(candidates, used_titles):
     candidates = [_strip_prompt_echo(c) for c in candidates if c]
     scored = []
     for t in candidates:
-        hard, soft = _title_problems(t)
+        hard, soft = _title_problems(t, language)
         dup = _is_too_similar(t, used_titles)
         scored.append((t, hard, soft, dup))
 
@@ -311,9 +380,51 @@ _SYS_INSTRUCTION = (
     "Выведи ТОЛЬКО само название. Без кавычек, без пояснений."
 )
 
+# Для видео не на русском. Русский текст выше откалиброван на qwen2.5:3b и не
+# трогается; этот — его перевод с явным требованием языка: русская инструкция
+# с просьбой «пиши по-английски» тянула бы ответ модели этого размера в русский.
+_SYS_INSTRUCTION_OTHER = (
+    "You are a sharp editor of short TikTok/Shorts clips from streams and videos. Your job is to "
+    "write a SUPER-SHORT, catchy title for this moment.\n\n"
+    "Requirements:\n"
+    "1. ESSENCE AND ACTION: the title must capture what happens (an action, event, fail or win). "
+    "If chat reacts strongly to a specific event, use it as the main key. The speaker's line adds "
+    "context, but do NOT quote unfinished fragments.\n"
+    "2. LENGTH: STRICTLY 2-5 words, at most 35 characters. It must read instantly on a thumbnail.\n"
+    "3. FORMAT: [Action] + [Detail] or [Event].\n"
+    "4. STYLE: natural spoken {name}, light irony or energy. No clichés like 'SHOCKING' or 'INSANE'.\n"
+    "5. FORBIDDEN: incomplete phrases, fragments starting with a conjunction, ellipses.\n"
+    "6. LANGUAGE: write the title ONLY in {name}.\n\n"
+    "Output ONLY the title itself. No quotes, no explanations."
+)
+
+
+def _language_name(language):
+    return _LANGUAGE_NAMES.get(language, language or "English")
+
+
+def _system_instruction(language):
+    if _is_russian(language):
+        return _SYS_INSTRUCTION
+    return _SYS_INSTRUCTION_OTHER.format(name=_language_name(language))
+
 
 def _build_user_prompt(prompt_data):
     used_titles = prompt_data.get("used_titles", [])
+    language = prompt_data.get("language")
+    if not _is_russian(language):
+        used_en = ("\n[ALREADY USED TITLES (DO NOT REPEAT)]\n- " + "\n- ".join(used_titles)
+                   ) if used_titles else ""
+        return (
+            f"[STREAM CONTEXT]\nVideo title: {prompt_data.get('vod_title', '')}\n\n"
+            f"[CLIP ESSENCE]\n"
+            f"Speech (transcript): {prompt_data.get('transcript_text', '')}\n"
+            f"Key line (climax): {prompt_data.get('punchline_phrase', '')}\n"
+            f"Viewer reaction (chat): {', '.join(prompt_data.get('chat_sample', []))}\n"
+            f"{used_en}\n\n"
+            f"Write an ultra-short (2-5 words), catchy and accurate clip title in "
+            f"{_language_name(language)} (no ellipses, no quotes):"
+        )
     used_str = (
         "\n[УЖЕ ИСПОЛЬЗОВАННЫЕ НАЗВАНИЯ (ИЗБЕГАЙ ПОВТОРОВ)]\n- " + "\n- ".join(used_titles)
     ) if used_titles else ""
@@ -473,14 +584,14 @@ def check_llm_backend():
     return False
 
 
-def _ollama_generate_one(host, model, user_prompt, timeout):
+def _ollama_generate_one(host, model, user_prompt, timeout, system=_SYS_INSTRUCTION):
     """One raw call to Ollama's /api/generate. Returns the trimmed response
     text (possibly empty); raises on a transport/HTTP failure. Split out
     from call_llm_title_api so multiple attempts share one implementation
     instead of a copy-pasted request per attempt."""
     payload = {
         "model": model,
-        "system": _SYS_INSTRUCTION,
+        "system": system,
         "prompt": user_prompt,
         "stream": False,
         "keep_alive": _KEEP_ALIVE,
@@ -502,6 +613,8 @@ def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=Non
     response left no trace anywhere in the log.
     """
     used_titles = prompt_data.get("used_titles", [])
+    language = prompt_data.get("language")
+    system = _system_instruction(language)
     user_prompt = _build_user_prompt(prompt_data)
     if timeout is None:
         timeout = _generate_timeout
@@ -512,7 +625,8 @@ def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=Non
     candidates = []
     for i in range(_CANDIDATE_ATTEMPTS):
         try:
-            raw = _ollama_generate_one(ollama_host, ollama_model, user_prompt, timeout)
+            raw = _ollama_generate_one(ollama_host, ollama_model, user_prompt, timeout,
+                                       system=system)
         except Exception as e:
             # Попытки прекращаются на первом же сбое, а не идут до конца.
             # Вторая попытка нужна, чтобы выбрать лучший из двух вариантов, —
@@ -529,7 +643,7 @@ def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=Non
             print(f"Заголовки: попытка {i + 1}/{_CANDIDATE_ATTEMPTS} у Ollama вернула пустой ответ.")
 
     if candidates:
-        best, notes = _best_of(candidates, used_titles)
+        best, notes = _best_of(candidates, used_titles, language)
         if best:
             return best
         print("Заголовки: все варианты от Ollama забракованы — " + "; ".join(notes) + ".")
@@ -544,7 +658,7 @@ def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=Non
             payload = {
                 "model": model_name,
                 "messages": [
-                    {"role": "system", "content": _SYS_INSTRUCTION},
+                    {"role": "system", "content": system},
                     {"role": "user", "content": user_prompt},
                 ],
                 "max_tokens": 30,
@@ -557,7 +671,7 @@ def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=Non
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 res_data = json.loads(resp.read().decode("utf-8"))
             title = res_data["choices"][0]["message"]["content"].strip().strip('"\'')
-            best, notes = _best_of([title], used_titles) if title else (None, ["пустой ответ"])
+            best, notes = _best_of([title], used_titles, language) if title else (None, ["пустой ответ"])
             if best:
                 return best
             print("Заголовки: локальный LLM-сервер дал брак — " + "; ".join(notes) + ".")
@@ -583,7 +697,7 @@ def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=Non
             payload = {
                 "model": "gpt-4o-mini",
                 "messages": [
-                    {"role": "system", "content": _SYS_INSTRUCTION},
+                    {"role": "system", "content": system},
                     {"role": "user", "content": user_prompt},
                 ],
                 "max_tokens": 30,
@@ -599,7 +713,7 @@ def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=Non
             url = ("https://generativelanguage.googleapis.com/v1beta/models/"
                   f"gemini-2.5-flash:generateContent?key={key}")
             payload = {
-                "contents": [{"parts": [{"text": f"{_SYS_INSTRUCTION}\n\n{user_prompt}"}]}],
+                "contents": [{"parts": [{"text": f"{system}\n\n{user_prompt}"}]}],
                 "generationConfig": {"maxOutputTokens": 30, "temperature": 0.3},
             }
             req = urllib.request.Request(
@@ -609,7 +723,7 @@ def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=Non
                 res_data = json.loads(resp.read().decode("utf-8"))
             title = res_data["candidates"][0]["content"]["parts"][0]["text"].strip().strip('"\'')
 
-        best, notes = _best_of([title], used_titles) if title else (None, ["пустой ответ"])
+        best, notes = _best_of([title], used_titles, language) if title else (None, ["пустой ответ"])
         if best:
             return best
         print("Заголовки: облачный API дал брак — " + "; ".join(notes) + ".")
@@ -621,7 +735,7 @@ def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=Non
 
 def generate_clip_title(segments, punchline_time, chat_messages=None, vod_title=None,
                         used_titles=None, provider="hybrid", api_key=None, max_len=60,
-                        llm_available=True):
+                        llm_available=True, language=None):
     """Generate a clip title via LLM. Returns None if no backend is
     available (see check_llm_backend, called once per run by the caller) or
     the LLM couldn't produce a usable title — speech.pick_title() has its
@@ -631,8 +745,8 @@ def generate_clip_title(segments, punchline_time, chat_messages=None, vod_title=
         return None
 
     used = list(used_titles or [])
-    punchline_phrase = _get_punchline_phrase(segments, punchline_time)
-    transcript_text = " ".join(_clean_transcript_segments(segments))
+    punchline_phrase = _get_punchline_phrase(segments, punchline_time, language)
+    transcript_text = " ".join(_clean_transcript_segments(segments, language))
     chat_sample = _clean_chat_messages(chat_messages)[:20]
 
     prompt_data = {
@@ -641,6 +755,7 @@ def generate_clip_title(segments, punchline_time, chat_messages=None, vod_title=
         "chat_sample": chat_sample,
         "transcript_text": transcript_text,
         "used_titles": used,
+        "language": language,
     }
     ai_title = call_llm_title_api(prompt_data, api_key=api_key, provider=provider)
     if not ai_title or len(ai_title.strip()) <= 3:

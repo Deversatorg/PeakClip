@@ -348,8 +348,15 @@ class CandidateMediaCache:
         return download_exact_media(self.url, start, end, wav_path, kind="audio")
 
     def _transcribe(self, wav_path):
-        segments, _detected_language = speech.get_speech_segments(
-            wav_path, self.model_size, self.language)
+        # Язык один на запись: первый уверенный ответ голосования (~1.6 с на
+        # кандидата) закрепляется для остальных — как в cutter. Ключ кэша и
+        # проверка сохранённой расшифровки остаются на self.language (выбор
+        # пользователя), иначе кэш промахивался бы до и после закрепления.
+        language = self.language or getattr(self, "_pinned_language", None)
+        segments, detected, confidence = speech.get_speech_segments(
+            wav_path, self.model_size, language, with_confidence=True)
+        if language is None and detected and confidence >= speech.LANGUAGE_PIN_MIN:
+            self._pinned_language = detected
         return segments
 
     @staticmethod

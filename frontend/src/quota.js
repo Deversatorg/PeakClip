@@ -112,6 +112,10 @@ export function quotaErrorText(detail, t = fallbackT, lang = 'ru') {
     case 'plan_clips':
       return t('quota_err_clips', 'Тариф нарезает до {n} клипов за прогон, а выбрано {req}.')
         .replace('{n}', detail.allowed).replace('{req}', detail.requested);
+    case 'plan_clip_ops':
+      // Дорезка и замена клипов готового прогона (jobs/quota.check_clip_ops).
+      return t('js_ops_err_plan_ops', 'По тарифу в прогоне до {n} замен и добавлений — они закончились.')
+        .replace('{n}', detail.allowed);
     case 'plan_resolution':
       return t('quota_err_res', 'Качество {req} — в платном тарифе. Сейчас доступно до {n}.')
         .replace('{req}', detail.requested).replace('{n}', detail.allowed);

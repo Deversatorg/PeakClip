@@ -167,6 +167,9 @@ def _normalize_moment(item):
             'chapter_title': item.get('chapter_title', None),
             'final_window': item.get('final_window'),
             'vod_duration': item.get('vod_duration'),
+            # Дорезка задаёт имя файла сама: порядковый номер «1» в папке
+            # готового прогона уже занят (план управления клипами, этап 5).
+            'file_token': item.get('file_token'),
         }
     return {'candidate_id': '', 'label': item, 'event_sec': float(parse_time(item)), 'clip_start': None, 'clip_end': None, 'mode': 'highlights', 'part_number': None, 'chapter_title': None}
 
@@ -456,18 +459,41 @@ def sweep_work_files(output_dir):
     return removed, bytes_freed
 
 
-def _adopt_detected_language(effective_language, detected_lang):
+def dub_asr_language(audio_language):
+    """Язык распознавания для выбранной дорожки озвучки или None.
+
+    Язык дубляжа известен заранее — подсказка надёжнее автоопределения по
+    короткому буферу (музыка, крик). Только базовый код (en-US → en) и только
+    из тех, что знает faster-whisper: незнакомый код уронил бы распознавание,
+    а без подсказки язык определится сам.
+    """
+    if not audio_language:
+        return None
+    base = audio_language.split("-")[0].lower()
+    try:
+        from faster_whisper.tokenizer import _LANGUAGE_CODES
+    except Exception:  # noqa: BLE001 — нет faster-whisper или поменялось устройство
+        return None
+    return base if base in _LANGUAGE_CODES else None
+
+
+def _adopt_detected_language(effective_language, detected_lang, confidence=1.0):
     """Decide whether to start pinning an auto-detected language for the rest
     of the run.
 
-    Only the FIRST successful detection sticks — later clips reuse it instead
+    Only the FIRST confident detection sticks — later clips reuse it instead
     of re-running language ID on their own short, noisy buffer, which is both
     more reliable (one confident guess beats several risky ones) and cheaper
-    (skips the language-ID pass entirely on the rest). A user-supplied
-    `--language` is never touched: `effective_language` starts equal to it,
-    so this function only ever fires when it started out None.
+    (skips the language-ID pass entirely on the rest). A guess below
+    speech.LANGUAGE_PIN_MIN serves only its own clip; the next clip votes
+    again (5 s of speech gave ru at 0.31 — right, but not something to bet a
+    whole run on). A user-supplied `--language` is never touched:
+    `effective_language` starts equal to it, so this function only ever fires
+    when it started out None.
     """
-    return detected_lang if effective_language is None and detected_lang else effective_language
+    if effective_language is None and detected_lang and confidence >= speech.LANGUAGE_PIN_MIN:
+        return detected_lang
+    return effective_language
 
 
 def _target_window(m, event_sec, mode, max_duration, last_snapped_end_abs):
@@ -577,20 +603,38 @@ MAX_BUFFER_SIZE = "1G"
 DOWNLOAD_SOCKET_TIMEOUT = 30
 
 
-def _download_cmd(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution="1080p",
-                  info_json=None):
-    max_h = 1080
-    if resolution == "720p":
-        max_h = 720
-    elif resolution == "480p":
-        max_h = 480
+def _format_selector(max_h, audio_language=None):
+    """Формат yt-dlp для буфера клипа.
 
+    С `audio_language` впереди встают варианты с этой дорожкой озвучки, за
+    ними — прежняя цепочка. Дорожки не оказалось (видео перезалили, язык
+    убрали) — клип скачивается со звуком по умолчанию, то есть с оригиналом,
+    а не падает.
+    """
     fmt = (
         f"bestvideo[height<={max_h}][ext=mp4]+bestaudio[ext=m4a]/"
         f"bestvideo[height<={max_h}]+bestaudio/"
         f"best[height<={max_h}][ext=mp4]/"
         f"best[height<={max_h}]/best"
     )
+    if not audio_language:
+        return fmt
+    lang = f"[language={audio_language}]"
+    return (
+        f"bestvideo[height<={max_h}][ext=mp4]+bestaudio[ext=m4a]{lang}/"
+        f"bestvideo[height<={max_h}]+bestaudio{lang}/" + fmt
+    )
+
+
+def _download_cmd(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution="1080p",
+                  info_json=None, audio_language=None):
+    max_h = 1080
+    if resolution == "720p":
+        max_h = 720
+    elif resolution == "480p":
+        max_h = 480
+
+    fmt = _format_selector(max_h, audio_language)
 
     # С готовым JSON видео yt-dlp не разбирает страницу YouTube заново: это
     # ~5 с на каждый буфер и лишние запросы к площадке, которая за частые
@@ -634,7 +678,7 @@ def _stderr_tail(err, limit=15):
 
 
 def _run_download(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution="1080p",
-                  info_json=None):
+                  info_json=None, audio_language=None):
     """Скачивает один буфер: Popen + wait, поднимает исключение при ошибке.
 
     Вынесено из create_clips, чтобы им можно было пользоваться и синхронно
@@ -648,17 +692,20 @@ def _run_download(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution
     if info_json:
         try:
             _download_once(url, buffer_file, buffer_start_sec, buffer_end_sec,
-                           resolution, info_json)
+                           resolution, info_json, audio_language)
             return
         except subprocess.CalledProcessError:
             progress.check_cancelled()
             print("  Загрузка по сохранённому JSON видео не удалась — пробую по ссылке.")
-    _download_once(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution, None)
+    _download_once(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution, None,
+                   audio_language)
 
 
-def _download_once(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution, info_json):
+def _download_once(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution, info_json,
+                   audio_language=None):
     cmd_dl = _download_cmd(url, buffer_file, buffer_start_sec, buffer_end_sec,
-                           resolution=resolution, info_json=info_json)
+                           resolution=resolution, info_json=info_json,
+                           audio_language=audio_language)
     # stderr перехватывается, чтобы узнать причину отказа: блокировку YouTube
     # нельзя пережидать клип за клипом, её надо назвать человеку.
     proc_dl = subprocess.Popen(cmd_dl, stderr=subprocess.PIPE, text=True,
@@ -746,8 +793,9 @@ class _Prefetcher:
     """
 
     def __init__(self, url, moments, output_dir, *, max_duration, dynamic_duration,
-                 resolution, info_json, depth):
+                 resolution, info_json, depth, audio_language=None):
         self.url, self.moments, self.output_dir = url, moments, output_dir
+        self.audio_language = audio_language
         self.max_duration, self.dynamic_duration = max_duration, dynamic_duration
         self.resolution, self.info_json, self.depth = resolution, info_json, depth
         self.pool = ThreadPoolExecutor(max_workers=depth) if depth else None
@@ -783,7 +831,8 @@ class _Prefetcher:
                 print(f"Prefetching buffer {j+1} {format_time_int(start)}-"
                       f"{format_time_int(end)} in the background...")
             future = self.pool.submit(_run_download, self.url, path, start, end,
-                                      self.resolution, info_json=self.info_json)
+                                      self.resolution, info_json=self.info_json,
+                                      audio_language=self.audio_language)
             self.entries[j] = {'future': future, 'buffer_file': path, 'window': (start, end)}
 
     def take(self, i):
@@ -846,7 +895,7 @@ class _AsrAhead:
             entry['future'].result()   # буфер докачан (или его ошибка — здесь же)
             return speech.get_speech_segments(buffer_file, asr_model, language,
                                               speech.build_audio_filter(audio_filter),
-                                              window=window)
+                                              window=window, with_confidence=True)
 
         print(f"Recognising speech of the next clip in the background "
               f"({os.path.basename(buffer_file)}, window {window[0]:.1f}-{window[1]:.1f}s)...")
@@ -880,7 +929,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                  vertical_mode="off", subtitle_style=None,
                  audio_filter="clean", resolution="1080p",
                  dynamic_duration=False, neutral_filenames=False, on_clip=None,
-                 description=""):
+                 description="", used_titles=None, write_index=True, audio_language=None):
     # Validate every explicit window before downloads or partial output. Copy
     # mode seeks to keyframes and cannot honour the final-window contract.
     for item in timestamps:
@@ -906,6 +955,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
     # Тот же запрос отдаёт полный JSON видео, и он сохраняется: буферы потом
     # качаются по нему (--load-info-json), не разбирая страницу заново.
     youtube_segments = None
+    captions_language = None
     info_json = None
     if timestamps and _normalize_moment(timestamps[0]).get('mode') == 'sequential':
         with timings.track("captions"):
@@ -913,10 +963,18 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
             info = youtube_captions.fetch_info(url, save_to=info_path)
             if info is not None:
                 info_json = info_path
-                captions, _ = youtube_captions.fetch_captions(url, language, info=info,
-                                                              info_path=info_path)
+            # Субтитры YouTube написаны под речь оригинала: с дубляжом они на
+            # другом языке и по таймингам расходятся с звуком клипа (фразы
+            # дубляжа длиннее или короче). Тогда речь распознаётся по звуку
+            # самого буфера — текст и границы фраз совпадут с дубляжом.
+            if info is not None and not audio_language:
+                captions, captions_language = youtube_captions.fetch_captions(
+                    url, language, info=info, info_path=info_path)
             else:
                 captions = []
+                if audio_language:
+                    print(f"Озвучка {audio_language}: субтитры YouTube не подходят, "
+                          "распознаю речь по звуку клипа.")
         youtube_segments = captions or None
 
     asr_on = use_asr and speech.is_available() and youtube_segments is None
@@ -926,11 +984,20 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
               "      Install with:  py -m pip install faster-whisper")
 
     clip_records = []
-    session_titles = []
+    # Названия, которые уже есть в наборе: дорезка не должна повторять
+    # названия клипов своего прогона.
+    session_titles = list(used_titles or [])
 
     # Pinned across the loop once ASR detects it for the first clip (see
     # _adopt_detected_language). Stays as the user's own --language if given.
-    effective_language = language
+    # Субтитры YouTube выбраны на языке речи — он и есть язык прогона.
+    effective_language = language or (captions_language if youtube_segments else None)
+    if effective_language and not language:
+        print(f"Язык речи: {effective_language} (по субтитрам YouTube).")
+    dub_language = None if language else dub_asr_language(audio_language)
+    if dub_language:
+        effective_language = dub_language
+        print(f"Язык речи: {effective_language} (по выбранной озвучке).")
 
     # Checked ONCE per run, not per clip: an unreachable Ollama used to cost
     # a silent ~4s timeout on every single clip (40s of dead time on a
@@ -958,7 +1025,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
     prefetcher = _Prefetcher(
         url, timestamps, output_dir, max_duration=max_duration,
         dynamic_duration=dynamic_duration, resolution=resolution, info_json=info_json,
-        depth=_prefetch_depth() if PREFETCH_NEXT_BUFFER else 0)
+        depth=_prefetch_depth() if PREFETCH_NEXT_BUFFER else 0, audio_language=audio_language)
 
     with prefetcher, _AsrAhead(asr_on and prefetcher.depth > 0) as asr_ahead:
         for i, moment in enumerate(timestamps):
@@ -981,7 +1048,9 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
             prefetcher.schedule(i, target_start_abs if mode == 'sequential' else None)
 
             buffer_file = prefetcher.buffer_path(i)
-            file_token = sanitize_filename(m['candidate_id'])[:20] if neutral_filenames and m['candidate_id'] else str(i + 1)
+            file_token = (m.get('file_token')
+                          or (sanitize_filename(m['candidate_id'])[:20]
+                              if neutral_filenames and m['candidate_id'] else str(i + 1)))
             base_name = f"clip_{file_token}_{t.replace(':', '-')}"  # title may be appended later
             locked = final_window(m, max_duration)
             if locked is not None:
@@ -994,7 +1063,9 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                               'asr_model': asr_model, 'language': language,
                               'use_asr': use_asr, 'audio_filter': audio_filter,
                               'subtitles': subtitles, 'burn_subs': burn_subs,
-                              'subtitle_style': subtitle_style, 'auto_title': auto_title})['version_id']
+                              'subtitle_style': subtitle_style, 'auto_title': auto_title,
+                              # Только при дубляже: у прежних клипов id версии не меняется.
+                              **({'audio_language': audio_language} if audio_language else {})})['version_id']
                 base_name += f"_v{edit_id}"
 
             progress.set_cutting(i + 1, len(timestamps), t, "скачиваю фрагмент")
@@ -1035,7 +1106,8 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                         print(f"Downloading buffer {format_time_int(buffer_start_sec)} "
                               f"to {format_time_int(buffer_end_sec)}...")
                         _run_download(url, buffer_file, buffer_start_sec, buffer_end_sec,
-                                      resolution=resolution, info_json=info_json)
+                                      resolution=resolution, info_json=info_json,
+                                      audio_language=audio_language)
 
                 progress.check_cancelled()
 
@@ -1053,6 +1125,7 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
 
                 # --- Level 3: snap to phrase boundaries so we never cut mid-sentence ---
                 from_captions = youtube_segments is not None
+                detected_conf = 0.0
                 if from_captions:
                     segments = youtube_captions.slice_to_window(
                         youtube_segments, buffer_start_sec, buffer_end_sec)
@@ -1067,17 +1140,23 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                         ahead = asr_ahead.take((buffer_file, window, asr_model,
                                                 effective_language, audio_filter))
                         if ahead is not None:
-                            segments, detected_lang = ahead
+                            segments, detected_lang, detected_conf = ahead
                             print(f"Speech recognised in the background ({len(segments)} phrases).")
                         else:
-                            segments, detected_lang = speech.get_speech_segments(
+                            segments, detected_lang, detected_conf = speech.get_speech_segments(
                                 buffer_file, asr_model, effective_language,
-                                speech.build_audio_filter(audio_filter), window=window)
+                                speech.build_audio_filter(audio_filter), window=window,
+                                with_confidence=True)
                 was_unset = effective_language is None
-                effective_language = _adopt_detected_language(effective_language, detected_lang)
+                effective_language = _adopt_detected_language(effective_language, detected_lang,
+                                                               detected_conf)
                 if was_unset and effective_language:
-                    print(f"ASR detected language '{effective_language}' — "
-                          f"reusing it for the rest of this run.")
+                    print(f"Язык речи: {effective_language} (уверенность {detected_conf:.2f}) — "
+                          f"закреплён на весь прогон.")
+                elif was_unset and detected_lang:
+                    print(f"Язык речи этого клипа: {detected_lang} (уверенность "
+                          f"{detected_conf:.2f}) — мало, на следующем клипе определю заново.")
+                clip_language = effective_language or detected_lang
                 if locked is not None:
                     source = locked['source']
                 elif segments:
@@ -1180,7 +1259,8 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                                                   chat_messages=chat_msgs,
                                                   vod_title=get_vod_title(url),
                                                   used_titles=session_titles,
-                                                  llm_available=llm_available)
+                                                  llm_available=llm_available,
+                                                  language=clip_language)
                     if not title and m.get('chapter_title'):
                         title = m['chapter_title']
                     if title:
@@ -1425,7 +1505,8 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                               'use_asr': use_asr, 'audio_filter': audio_filter,
                               'vertical_mode': vertical_mode, 'subtitles': subtitles,
                               'subtitle_style': subtitle_style, 'burn_subs': burn_subs,
-                              'auto_title': auto_title, 'dynamic_duration': dynamic_duration})
+                              'auto_title': auto_title, 'dynamic_duration': dynamic_duration,
+                              **({'audio_language': audio_language} if audio_language else {})})
                 clip_records.append({
                     'clip_version': version,
                     'version_manifest': save_version(output_dir, version),
@@ -1443,6 +1524,9 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                     'vertical_reason': vertical_reason,
                     'subtitle_style': (subtitle_style or subs.DEFAULT_STYLE_ID) if sub_count else "",
                     'audio_filter': audio_filter if asr_on else "",
+                    # Язык речи клипа (определён сам, см. _adopt_detected_language) —
+                    # страница показывает его чипом в шапке результатов.
+                    'language': clip_language or "",
                     # Текст для публикации («twitch: ninja», «youtube: MrBeast»). Колонка есть
                     # всегда, пустая при выключенной опции: у clips.csv одна
                     # шапка на все строки.
@@ -1465,7 +1549,10 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                 _cleanup_burn_assets(burn_assets)
                 remove_buffer_leftovers(buffer_file)
 
-    if clip_records:
+    # Индекс папки пишется заново целиком — для прогона. Дорезка кладёт клип
+    # в папку готового прогона, и перезапись стёрла бы строки всех прежних
+    # клипов: она дописывает свою строку сама (clip_versions.append_row).
+    if clip_records and write_index:
         index_path = os.path.join(output_dir, "clips.csv")
         with open(index_path, "w", encoding="utf-8-sig", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=list(clip_records[0].keys()))

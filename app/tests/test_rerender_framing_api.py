@@ -14,7 +14,7 @@ import local_mode; local_mode.enable()
 import app
 from config import FFMPEG, OUTPUT_DIR
 import vertical as v
-from jobs import rerender_framing, rerender
+from jobs import clip_versions, rerender_framing, rerender
 
 
 def test_outside_motion_alignment_and_veto_removal():
@@ -268,11 +268,11 @@ def test_rerender_framing_api_and_versions():
         })
         assert res_fail.status_code == 500, f"Expected 500 on subtitle failure, got {res_fail.status_code}: {res_fail.text}"
 
-        # Проверяем, что манифест версий не был поврежден, и активной осталась версия v2
-        manifest = rerender_framing.load_framing_versions(test_dir, "test_clip")
-        assert len(manifest) == 4, f"Expected 4 versions, got {len(manifest)}"
-        active_ver = next((v for v in manifest if v["active"]), None)
-        assert active_ver is not None and active_ver["version_id"] == "v2", f"Expected v2 active, got {active_ver}"
+        # The title burn is itself a version. Failed framing must neither add
+        # another version nor move the active pointer away from that burn.
+        manifest = clip_versions.load(test_dir, "test_clip")
+        assert len(manifest["versions"]) == 5, manifest
+        assert manifest["active"] == res_title.json()["version_id"], manifest
 
         print("test_rerender_framing_api_and_versions PASSED")
     finally:
