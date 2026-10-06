@@ -33,6 +33,14 @@ jobs:
             -v "$PWD/app/Caddyfile:/etc/caddy/Caddyfile:ro" \
             caddy:2-alpine@sha256:d44355d3c2149dc580ce2cac735955d1c08d3d00882c30489c241aa51a5c10d9 caddy validate --config /etc/caddy/Caddyfile
 
+      - name: Production Compose syntax
+        run: |
+          cd app
+          cp .env.prod.example .env.prod
+          trap 'rm -f .env.prod' EXIT
+          docker compose -f docker-compose.prod.yml --env-file .env.prod config --quiet
+          docker compose -f docker-compose.prod.yml --env-file .env.prod --profile rehearsal config --quiet
+
       - name: Образ приложения без CUDA
         uses: docker/build-push-action@v6
         with:
