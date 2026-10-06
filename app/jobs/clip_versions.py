@@ -533,6 +533,7 @@ def response(folder, cb, entry, data, user, item=None):
     result = {"ok": True, "version_id": entry["id"], "active_version": active,
               "versions": versions, "title": title, "title_style": title_style,
               "color_grade": color_grade, "restored": entry.get("kind") == "original",
+              "restorable": active != "v1" and entry_of(data, "v1") is not None,
               "music": details.get("music"), "footage": details.get("footage")}
     main = main_names(cb)
     paths = {"horizontal": os.path.join(folder, main["horizontal"]),
