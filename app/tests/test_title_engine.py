@@ -259,6 +259,30 @@ segs = [
 fb_title = speech.pick_title(segs, punchline_time=6.0, used_titles=["Сломал стол"], llm_available=False)
 check("picks next best candidate when primary is in used_titles", fb_title, "Уронил микрофон на пол")
 
+# 5. Batch ASR often puts several sentences in one long segment. The old
+# fallback cut the full segment at 60 characters, leaving a dangling title.
+segs = [{"start": 0.0, "end": 30.0,
+         "text": "I come back that night. We eat. I get on the roof of the"}]
+fb_title = speech.pick_title(segs, punchline_time=10.0, llm_available=False)
+check("long ASR segment yields a complete sentence", fb_title, "I come back that night")
+
+# 6. A real punchline within a batch segment should beat earlier narration.
+segs = [{"start": 0.0, "end": 30.0,
+         "text": "I kept talking for ten minutes. The roof collapsed! Then I ran away"}]
+fb_title = speech.pick_title(segs, punchline_time=16.0, llm_available=False)
+check("sentence near punchline wins", fb_title, "The roof collapsed")
+
+# 7. When the ASR has no sentence punctuation, truncation still must not end
+# on a dangling English connector.
+segs = [{"start": 0.0, "end": 30.0,
+         "text": "I get on the roof of the building and then something happens"}]
+fb_title = speech.pick_title(segs, punchline_time=10.0, max_len=27,
+                             llm_available=False)
+check("English truncation drops hanging connector", fb_title, "I get on the roof")
+fb_title = speech.pick_title(segs, punchline_time=10.0, max_len=27,
+                             used_titles=["I get on the roof"], llm_available=False)
+check("truncated title does not repeat a used title", fb_title, None)
+
 print()
 print("название на языке видео (2026-10-04)")
 # Прогон af7dc2b3: английское интервью. Проверки «чужого алфавита» писались под

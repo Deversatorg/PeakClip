@@ -871,6 +871,10 @@ _TRAILING_CONNECTORS = re.compile(
     r'[\s,.-]+(?:и|а|но|что|чтобы|если|как|или|даже|потому(?:\s+что)?|когда|'
     r'хотя|хоть|да|не|без|в|на|с|по|к|из|о|об)\b[\s.!?…]*$', re.IGNORECASE)
 
+_TRAILING_CONNECTORS_EN = re.compile(
+    r'[\s,.-]+(?:and|or|but|the|a|an|of|to|in|on|at|for|with|from|by|'
+    r'if|because|that)\b[\s.!?…]*$', re.IGNORECASE)
+
 _CHAT_STOPWORDS = {
     "ахаха", "ахах", "лол", "kekw", "lul", "xd", "xdd", "omegalul", "rofl", "omg",
     "да", "нет", "не", "же", "он", "она", "они", "мы", "вы", "это", "тут", "там",
@@ -893,6 +897,7 @@ def _clean_fallback_phrase(text):
 
     for _ in range(3):
         cleaned = _TRAILING_CONNECTORS.sub("", text).strip()
+        cleaned = _TRAILING_CONNECTORS_EN.sub("", cleaned).strip()
         if cleaned == text:
             break
         text = cleaned
@@ -944,55 +949,77 @@ def _pick_fallback_title(segments, punchline_time, max_len=60, chat_messages=Non
     scored_candidates = []
     for s in raw_candidates:
         orig = s["text"].strip()
-        cleaned = _clean_fallback_phrase(orig)
-        if not cleaned:
-            continue
-        words = cleaned.split()
-        if len(words) < 2:
-            continue
+        # ASR can put ~30 seconds of speech in one segment. Score its sentences
+        # separately instead of cutting the full segment at max_len mid-thought.
+        spans = []
+        start = 0
+        for boundary in re.finditer(r'[.!?]+(?=\s|$)', orig):
+            spans.append((start, boundary.end()))
+            start = boundary.end()
+        if start < len(orig):
+            spans.append((start, len(orig)))
+        spans = [(begin, end) for begin, end in spans if orig[begin:end].strip()]
+        has_complete_sentence = any(orig[begin:end].rstrip().endswith((".", "!", "?"))
+                                    for begin, end in spans)
 
-        if cleaned.lower() in used:
-            continue
+        for begin, end in spans:
+            phrase = orig[begin:end].strip()
+            cleaned = _clean_fallback_phrase(phrase)
+            if not cleaned:
+                continue
+            words = cleaned.split()
+            if len(words) < 2:
+                continue
 
-        # Score calculation
-        score = 0.0
-        # Ideal word count is 3-6 words
-        if 3 <= len(words) <= 6:
-            score += 6.0
-        elif len(words) == 2 or len(words) == 7:
-            score += 3.5
-        elif len(words) <= 9:
-            score += 2.0
-        else:
-            score += 0.5  # Heavy penalty for run-on sentences
+            title = cleaned
+            if len(title) > max_len:
+                title = title[:max_len].rsplit(" ", 1)[0].rstrip(" ,.-")
+                title = _clean_fallback_phrase(title)
+            if len(title.split()) < 2 or title.lower() in used:
+                continue
 
-        # Closeness to punchline (gradient bonus up to +4.0)
-        dist = abs(s.get("start", punchline_time) - punchline_time)
-        if dist <= 5.0:
-            score += 4.0
-        elif dist <= 10.0:
-            score += 2.5
-        elif dist <= 18.0:
-            score += 1.0
+            score = 0.0
+            if 3 <= len(words) <= 6:
+                score += 6.0
+            elif len(words) == 2 or len(words) == 7:
+                score += 3.5
+            elif len(words) <= 9:
+                score += 2.0
+            else:
+                score += 0.5
+            if len(cleaned) > max_len:
+                score -= 4.0
 
-        # Punctuation completeness (exclamation or question)
-        if orig.endswith("!") or orig.endswith("?"):
-            score += 2.5
+            # A multi-sentence ASR segment has only outer timestamps; estimate
+            # each phrase's position from its character offset within it.
+            phrase_time = s.get("start", punchline_time)
+            if len(spans) > 1:
+                segment_end = s.get("end")
+                duration = max(0.0, segment_end - phrase_time) if segment_end is not None else 0.0
+                phrase_time += duration * ((begin + end) / 2) / len(orig)
+            dist = abs(phrase_time - punchline_time)
+            if dist <= 5.0:
+                score += 4.0
+            elif dist <= 10.0:
+                score += 2.5
+            elif dist <= 18.0:
+                score += 1.0
 
-        # Chat keyword overlap (bonus if streamer says what chat is spamming)
-        lower_cleaned = cleaned.lower()
-        for cw in top_chat_words:
-            if cw in lower_cleaned:
+            if phrase.endswith(("!", "?")):
+                score += 2.5
+            elif phrase.endswith("."):
+                score += 1.0
+            elif has_complete_sentence:
+                score -= 2.0  # dangling final ASR fragment
+
+            lower_cleaned = cleaned.lower()
+            if any(cw in lower_cleaned for cw in top_chat_words):
                 score += 3.0
-                break
-
-        scored_candidates.append((score, cleaned))
+            scored_candidates.append((score, title))
 
     if scored_candidates:
         scored_candidates.sort(key=lambda x: x[0], reverse=True)
         best_title = scored_candidates[0][1]
-        if len(best_title) > max_len:
-            best_title = best_title[:max_len].rsplit(" ", 1)[0].rstrip(" ,.-")
         if best_title:
             return best_title[0].upper() + best_title[1:]
 
@@ -1009,10 +1036,11 @@ def _pick_fallback_title(segments, punchline_time, max_len=60, chat_messages=Non
     # 3. Last resort from raw segments
     for s in raw_candidates:
         cleaned = s.get("text", "").strip().strip(" .,!?:;…")
-        if cleaned and len(cleaned.split()) >= 2 and cleaned.lower() not in used:
+        if cleaned and len(cleaned.split()) >= 2:
             if len(cleaned) > max_len:
                 cleaned = cleaned[:max_len].rsplit(" ", 1)[0].rstrip(" ,.-")
-            if cleaned:
+            cleaned = _clean_fallback_phrase(cleaned)
+            if len(cleaned.split()) >= 2 and cleaned.lower() not in used:
                 return cleaned[0].upper() + cleaned[1:]
 
     return None
