@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { dayLabel, humanBytes, methodLabel } from './format';
+import { clipCountLabel, dayLabel, humanBytes, methodLabel } from './format';
 import ClipStage from '../../components/ClipStage';
 import { initLegacy } from '../../legacy';
 import Fold from './Fold';
@@ -318,7 +318,7 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
               </button>
 
               <p className="prof__count" aria-live="polite">
-                {view.clips} {t('prof_count_clips', 'клипов')}
+                {clipCountLabel(view.clips, t, lang)}
               </p>
             </div>
           </Fold>
