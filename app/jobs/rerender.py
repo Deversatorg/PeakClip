@@ -32,6 +32,7 @@ from api.helpers import _ass_canvas, _drop_lines, _measure_title_box, _put_event
 from config import FFMPEG, FFPROBE, OUTPUT_DIR
 from disk_capacity import DiskCapacityError, require_free_disk
 from jobs import clip_versions
+from jobs.output_budget import OutputBudgetExceeded
 from settings import settings
 
 
@@ -683,7 +684,7 @@ def burn(item, user):
         "footage": {"id": footage["id"]} if footage else None,
         # Подпись версии в полосе «Версии»: заголовок убран крестиком.
         "title_off": subs.title_hidden(override) or None,
-    })
+    }, prune=False)
     versions, active = clip_versions.public(history)
 
     result = {
@@ -709,7 +710,11 @@ def burn(item, user):
                  "vertical": targets[1] if len(targets) > 1 else None,
                  "subtitle": ass_path if os.path.isfile(ass_path) else None}
         job_id = os.path.basename(folder)
-        files, urls = uploads.store_version(job_id, paths, new_title)
+        try:
+            files, urls = uploads.store_version(job_id, paths, new_title)
+        except OutputBudgetExceeded as exc:
+            clip_versions.rollback_add(folder, clean_base, entry["id"], was_active)
+            raise RerenderError(402, str(exc), error_type="storage") from exc
         clip_versions.set_blob(folder, clean_base, entry["id"], files)
         result.update({"url": urls.get("horizontal"), "vertical_url": urls.get("vertical"),
                        "subtitle_url": urls.get("subtitle"), "files": files})
@@ -725,6 +730,9 @@ def burn(item, user):
     from jobs import store
     store.rename_clip(os.path.basename(folder), os.path.basename(target_file),
                       new_title, user, files=files)
+    clip_versions.finish_add(folder, clean_base)
+    result["versions"], result["active_version"] = clip_versions.public(
+        clip_versions.load(folder, clean_base))
     return result
 
 

@@ -159,6 +159,9 @@ class Settings(BaseSettings):
     # Zero keeps the shared research cache untouched. The pilot template sets
     # a byte budget for cache/candidates; the cleaner evicts idle VODs above it.
     candidate_cache_max_gib: float = Field(default=0, ge=0)
+    # Per-account budget for completed output and versions. Zero keeps local
+    # research unrestricted; public pilots must set a nonzero limit.
+    output_max_gib: float = Field(default=0, ge=0)
     # Absolute lifetime of stored audio/transcript files, even when a VOD is
     # reused. Zero is for local research; public pilots must choose a period.
     candidate_cache_max_age_days: int = Field(default=0, ge=0)
@@ -423,6 +426,10 @@ class Settings(BaseSettings):
             problems.append(
                 "Публичный пилот требует PEAKCLIP_CANDIDATE_CACHE_MAX_GIB > 0: "
                 "кэш аудио кандидатов иначе растёт без ограничений.")
+        if public_address and self.output_max_gib <= 0:
+            problems.append(
+                "Публичный пилот требует PEAKCLIP_OUTPUT_MAX_GIB > 0: "
+                "готовые клипы и версии иначе не ограничены по объёму.")
         if public_address and self.candidate_cache_max_age_days <= 0:
             problems.append(
                 "Публичный пилот требует PEAKCLIP_CANDIDATE_CACHE_MAX_AGE_DAYS > 0: "

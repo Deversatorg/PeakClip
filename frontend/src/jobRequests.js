@@ -41,6 +41,7 @@ export function jobError(detail, retryAfter) {
     clip_limit_exceeded: 'Превышен доступный аккаунту лимит клипов.',
     email_not_verified: 'Подтвердите адрес электронной почты перед запуском.',
     quota_exhausted: 'Исчерпан лимит минут по тарифу.',
+    storage_exhausted: 'Лимит хранения готовых клипов исчерпан. Удалите старые нарезки или дождитесь их очистки.',
   };
   return (messages[code] || (typeof code === 'string' ? code : 'Не удалось принять задачу'))
     + (retryAfter ? ` Повторите через ${retryAfter} с.` : '');

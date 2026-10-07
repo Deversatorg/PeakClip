@@ -117,10 +117,11 @@ def delete_run(job_id, user):
         refusal = _busy(db, job)
         if refusal is not None:
             raise refusal
-        from models import Job
+        from models import Clip, Job
         children = list(db.execute(select(Job.id).where(Job.parent_id == job.id)).scalars())
+        bytes_pending = sum(db.scalars(select(Clip.bytes).where(Clip.job_id == job.id)))
         from jobs.deletion_tasks import schedule_run
-        task_id = schedule_run(db, job, children)
+        task_id = schedule_run(db, job, children, bytes_pending=bytes_pending)
         db.delete(job)
         db.commit()
     return _purge(task_id)

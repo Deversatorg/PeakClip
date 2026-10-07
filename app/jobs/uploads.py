@@ -11,6 +11,7 @@
 """
 import os
 import subprocess
+import uuid
 from datetime import timedelta
 
 import blobs
@@ -40,9 +41,10 @@ def _expires_at(db=None, user_id=None):
     return now() + timedelta(days=days)
 
 
-def _put(db, job, path, name, kind, **fields):
+def _put(db, job, path, name, kind, *, expected_bytes=None, uploaded=None, **fields):
     """Залить файл под ключом прогона и завести строку clips. Возвращает строку."""
-    from models import Clip, User
+    from sqlalchemy import select
+    from models import Clip, DeletionTask, User
 
     # Lock the owner just like account deletion: a late render must not put
     # files back into storage after the account has been closed.
@@ -50,20 +52,34 @@ def _put(db, job, path, name, kind, **fields):
     if owner is None or owner.deleted_at is not None:
         raise RuntimeError("account_deleted")
 
+    size = os.path.getsize(path)
+    if uploaded is None or expected_bytes is None:
+        raise RuntimeError("upload_budget_preflight_required")
+    if expected_bytes is not None and size > expected_bytes:
+        raise RuntimeError("output_changed_during_upload")
     key = blobs.key_for(job.user_id, job.id, name)
+    if db.scalar(select(Clip.id).where(Clip.storage_key == key)) is not None:
+        raise RuntimeError("output_key_already_recorded")
+    if any(key in (payload or {}).get("keys", []) for payload in db.scalars(
+            select(DeletionTask.payload).where(DeletionTask.user_id == job.user_id))):
+        raise RuntimeError("output_key_pending_cleanup")
     extension = os.path.splitext(path)[1].lower()
+    # Include the key before PUT: a transport error can occur after S3
+    # accepted the object but before the client received its response.
+    uploaded.append((key, size))
     blobs.put_file(key, path, CONTENT_TYPES.get(extension))
 
     if "expires_at" not in fields:
         fields["expires_at"] = _expires_at(db, job.user_id)
     clip = Clip(job_id=job.id, user_id=job.user_id, kind=kind, storage_key=key,
-                bytes=os.path.getsize(path), **fields)
+                bytes=size, **fields)
     db.add(clip)
     db.flush()
     return clip
 
 
-def _store(db, job, output_dir, filename, kind, **fields):
+def _store(db, job, output_dir, filename, kind, *, expected_bytes=None,
+           uploaded=None, **fields):
     """Один файл: залить и завести строку. Возвращает id строки или None."""
     # Имени может не быть вовсе: у клипа без вертикали vertical_file пуст, а
     # это самый частый случай. Проверка — до сборки пути, иначе os.path.join
@@ -73,7 +89,66 @@ def _store(db, job, output_dir, filename, kind, **fields):
     path = os.path.join(output_dir, filename)
     if not os.path.isfile(path):
         return None
-    return str(_put(db, job, path, filename, kind, **fields).id)
+    if expected_bytes is None:
+        raise RuntimeError("output_appeared_after_budget_check")
+    return str(_put(db, job, path, filename, kind,
+                    expected_bytes=expected_bytes, uploaded=uploaded, **fields).id)
+
+
+def _compensate_failed_upload(user_id, job_id, uploaded):
+    """Delete PUTs whose Clip transaction failed; retry durably if S3 is down."""
+    if not uploaded:
+        return
+    from sqlalchemy import select
+    from db import session_factory
+    from models import Clip, DeletionTask
+
+    sizes = dict(uploaded)
+    keys = list(sizes)
+    try:
+        # A commit error can mean that its response was lost after a successful
+        # commit. Never delete an object that a new transaction sees in Clip.
+        with session_factory()() as db:
+            recorded = set(db.scalars(select(Clip.storage_key).where(
+                Clip.storage_key.in_(keys))))
+        keys = [key for key in keys if key not in recorded]
+    except Exception as exc:  # noqa: BLE001 — ambiguous commit; keep the data
+        print(f"Не удалось проверить откат загрузки {job_id} "
+              f"({type(exc).__name__}: {exc}); нужна сверка бакета", flush=True)
+        return
+    if not keys:
+        return
+    try:
+        blobs.delete_keys(keys)
+        return
+    except Exception as exc:  # noqa: BLE001 — preserve a retry intent below
+        print(f"Не удалось откатить загрузку {job_id} ({type(exc).__name__}: {exc})",
+              flush=True)
+    try:
+        with session_factory()() as db:
+            db.add(DeletionTask(kind="objects", user_id=user_id,
+                                job_id=uuid.UUID(str(job_id)),
+                                payload={"bucket": settings.storage_bucket or "",
+                                         "keys": keys,
+                                         "bytes": sum(sizes[key] for key in keys)}))
+            db.commit()
+    except Exception as exc:  # noqa: BLE001 — storage audit finds any orphan
+        print(f"Не удалось записать повтор очистки {job_id} "
+              f"({type(exc).__name__}: {exc})", flush=True)
+
+
+def _prepare_upload(db, job, paths):
+    """Lock owner and reserve room for every existing file before the first PUT."""
+    from models import User
+    from jobs import output_budget
+
+    owner = db.get(User, job.user_id, with_for_update=True)
+    if owner is None or owner.deleted_at is not None:
+        raise RuntimeError("account_deleted")
+    sizes = {path: os.path.getsize(path) for path in paths if path and os.path.isfile(path)}
+    output_budget.require_room(db, job.user_id, sum(sizes[path] for path in paths
+                                                     if path in sizes))
+    return sizes
 
 
 def thumbnail(output_dir, clip_file, duration):
@@ -124,18 +199,37 @@ def store_clip(job_id, record, output_dir, expires_at=None):
     if expires_at is not None:
         common["expires_at"] = expires_at
 
-    with session_factory()() as db:
-        job = db.get(Job, job_id)
-        if job is None:
-            return {}
-        ids = {
-            "horizontal": _store(db, job, output_dir, clip_file, "horizontal", **common),
-            "vertical": _store(db, job, output_dir, record.get("vertical_file"),
-                               "vertical", **common),
-            "subtitle": _store(db, job, output_dir, subtitle, "subtitle", **common),
-            "thumb": _store(db, job, output_dir, thumb, "thumb", **common),
-        }
-        db.commit()
+    uploaded = []
+    owner_id = None
+    try:
+        with session_factory()() as db:
+            job = db.get(Job, job_id)
+            if job is None:
+                return {}
+            owner_id = job.user_id
+            names = (clip_file, record.get("vertical_file"), subtitle, thumb)
+            sizes = _prepare_upload(db, job, [os.path.join(output_dir, name)
+                                              for name in names if name])
+            def size_of(name):
+                return sizes.get(os.path.join(output_dir, name)) if name else None
+            ids = {
+                "horizontal": _store(db, job, output_dir, clip_file, "horizontal",
+                                     expected_bytes=size_of(clip_file), uploaded=uploaded,
+                                     **common),
+                "vertical": _store(db, job, output_dir, record.get("vertical_file"),
+                                   "vertical", expected_bytes=size_of(record.get("vertical_file")),
+                                   uploaded=uploaded, **common),
+                "subtitle": _store(db, job, output_dir, subtitle, "subtitle",
+                                   expected_bytes=size_of(subtitle), uploaded=uploaded,
+                                   **common),
+                "thumb": _store(db, job, output_dir, thumb, "thumb",
+                                expected_bytes=size_of(thumb), uploaded=uploaded,
+                                **common),
+            }
+            db.commit()
+    except Exception:
+        _compensate_failed_upload(owner_id, job_id, uploaded)
+        raise
     return {kind: value for kind, value in ids.items() if value}
 
 
@@ -144,12 +238,22 @@ def store_plot(job_id, output_dir):
     from db import session_factory
     from models import Job
 
-    with session_factory()() as db:
-        job = db.get(Job, job_id)
-        if job is None:
-            return None
-        plot_id = _store(db, job, output_dir, "engagement_plot.png", "plot")
-        db.commit()
+    uploaded = []
+    owner_id = None
+    try:
+        with session_factory()() as db:
+            job = db.get(Job, job_id)
+            if job is None:
+                return None
+            owner_id = job.user_id
+            plot = os.path.join(output_dir, "engagement_plot.png")
+            sizes = _prepare_upload(db, job, [plot])
+            plot_id = _store(db, job, output_dir, "engagement_plot.png", "plot",
+                             expected_bytes=sizes.get(plot), uploaded=uploaded)
+            db.commit()
+    except Exception:
+        _compensate_failed_upload(owner_id, job_id, uploaded)
+        raise
     return plot_id
 
 
@@ -169,27 +273,36 @@ def store_version(job_id, paths, title):
     from models import Clip, Job
 
     ids, urls = {}, {}
-    with session_factory()() as db:
-        job = db.get(Job, job_id)
-        if job is None:
-            return ids, urls
-        for kind, path in paths.items():
-            if not path or not os.path.isfile(path):
-                continue
-            name = os.path.basename(path)
-            # Сравнение имени — в Python, а не через LIKE: в именах клипов
-            # полно подчёркиваний, а в LIKE это «любой символ».
-            same = [row for row in db.execute(
-                select(Clip).where(Clip.job_id == job.id, Clip.kind == kind)
-                .order_by(Clip.created_at)).scalars()
-                if row.storage_key.rsplit("/", 1)[-1] == name]
-            fields = {"title": title}
-            if same:
-                fields.update(candidate_id=same[-1].candidate_id,
-                              duration_sec=same[-1].duration_sec,
-                              expires_at=same[-1].expires_at)
-            clip = _put(db, job, path, f"v{len(same) + 1}/{name}", kind, **fields)
-            ids[kind] = str(clip.id)
-            urls[kind] = blobs.signed_url(clip.storage_key, download_name=name)
-        db.commit()
+    uploaded = []
+    owner_id = None
+    try:
+        with session_factory()() as db:
+            job = db.get(Job, job_id)
+            if job is None:
+                return ids, urls
+            owner_id = job.user_id
+            sizes = _prepare_upload(db, job, list(paths.values()))
+            for kind, path in paths.items():
+                if not path or not os.path.isfile(path):
+                    continue
+                name = os.path.basename(path)
+                # Сравнение имени — в Python, а не через LIKE: в именах клипов
+                # полно подчёркиваний, а в LIKE это «любой символ».
+                same = [row for row in db.execute(
+                    select(Clip).where(Clip.job_id == job.id, Clip.kind == kind)
+                    .order_by(Clip.created_at)).scalars()
+                    if row.storage_key.rsplit("/", 1)[-1] == name]
+                fields = {"title": title}
+                if same:
+                    fields.update(candidate_id=same[-1].candidate_id,
+                                  duration_sec=same[-1].duration_sec,
+                                  expires_at=same[-1].expires_at)
+                clip = _put(db, job, path, f"v{len(same) + 1}/{name}", kind,
+                            expected_bytes=sizes[path], uploaded=uploaded, **fields)
+                ids[kind] = str(clip.id)
+                urls[kind] = blobs.signed_url(clip.storage_key, download_name=name)
+            db.commit()
+    except Exception:
+        _compensate_failed_upload(owner_id, job_id, uploaded)
+        raise
     return ids, urls

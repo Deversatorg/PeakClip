@@ -16,13 +16,14 @@ from models import DeletionTask
 from settings import settings
 
 
-def schedule_clip(db, job, keys, record):
+def schedule_clip(db, job, keys, record, bytes_pending=0):
     version_id = clip_files._version_id(record)
     task = DeletionTask(
         kind="clip", user_id=job.user_id, job_id=job.id,
         payload={
             "bucket": settings.storage_bucket or "",
             "keys": list(dict.fromkeys(keys)),
+            "bytes": int(bytes_pending),
             # Only file identity is needed to retry; omit title/transcript.
             "record": {**{name: record[name] for name in
                           ("clip", "vertical_file") if name in record},
@@ -34,10 +35,11 @@ def schedule_clip(db, job, keys, record):
     return task.id
 
 
-def schedule_run(db, job, children):
+def schedule_run(db, job, children, bytes_pending=0):
     task = DeletionTask(kind="run", user_id=job.user_id, job_id=job.id,
                         payload={"bucket": settings.storage_bucket or "",
-                                 "children": [str(child) for child in children]})
+                                 "children": [str(child) for child in children],
+                                 "bytes": int(bytes_pending)})
     db.add(task)
     db.flush()
     return task.id
@@ -59,13 +61,14 @@ def _remove(task):
         removed_folder = remove_run_folder(task.job_id)
         for child in task.payload.get("children") or []:
             remove_run_folder(child)
-    elif task.kind == "clip":
+    elif task.kind in ("clip", "objects"):
         keys = task.payload.get("keys") or []
         if keys and bucket:
             removed_objects = blobs.delete_keys(keys)
-        folder = os.path.join(OUTPUT_DIR, str(task.job_id))
-        removed_files = clip_files.remove_clip_files(
-            folder, task.payload.get("record") or {}, strict=True)
+        if task.kind == "clip":
+            folder = os.path.join(OUTPUT_DIR, str(task.job_id))
+            removed_files = clip_files.remove_clip_files(
+                folder, task.payload.get("record") or {}, strict=True)
     else:
         raise ValueError(f"Unknown deletion task kind: {task.kind}")
     return {"removed_objects": removed_objects,

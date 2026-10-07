@@ -33,6 +33,7 @@ import encoder
 import vertical
 from config import OUTPUT_DIR
 from jobs import clip_versions, rerender
+from jobs.output_budget import OutputBudgetExceeded
 from jobs.rerender import RerenderError, _service
 from settings import settings
 
@@ -227,6 +228,7 @@ def render_framing(item, user):
     """Выполнить перекадрирование клипа и сохранить новую версию."""
     rerender.require_render_disk()
     clean_master, folder, clean_base, mode = locate_and_validate(item, user)
+    was_active = clip_versions.ensure(folder, clean_base).get("active")
 
     geom = vertical.probe_geometry(clean_master)
     crop = vertical.crop_geometry(geom)
@@ -378,7 +380,7 @@ def render_framing(item, user):
             "reason": report.get("decision_reason", ""),
             "manual_crop": item.get("manual_crop") if mode == "manual" else None,
         },
-    })
+    }, prune=False)
     version_id = entry["id"]
     versions, active = clip_versions.public(history)
 
@@ -400,13 +402,19 @@ def render_framing(item, user):
             "subtitle": ass_path if os.path.isfile(ass_path) else None,
         }
         title = (entry.get("row") or {}).get("title") or item.get("title") or clean_base
-        files, urls = uploads.store_version(folder_name, paths, title)
+        try:
+            files, urls = uploads.store_version(folder_name, paths, title)
+        except OutputBudgetExceeded as exc:
+            clip_versions.rollback_add(folder, clean_base, version_id, was_active)
+            raise RerenderError(402, str(exc), error_type="storage") from exc
         clip_versions.set_blob(folder, clean_base, version_id, files)
         if urls.get("vertical"):
             active_vurl = urls["vertical"]
         from jobs import store
         store.rename_clip(folder_name, os.path.basename(orig_vertical), title, user, files=files)
 
+    clip_versions.finish_add(folder, clean_base)
+    versions, active = clip_versions.public(clip_versions.load(folder, clean_base))
     result = {
         "ok": True,
         "version_id": version_id,

@@ -26,7 +26,7 @@ import subtitles as subs
 from api.deps import (accounts_enabled, current_user, optional_user, spend,
                       verified_user)
 from api.footage_slots import capacity as footage_capacity
-from jobs import clip_versions, rerender, store
+from jobs import clip_versions, output_budget, rerender, store
 import sources
 from api.helpers import _IMMUTABLE, _url_matches_platform  # noqa: F401 — имя зовут тесты
 from api.schemas import (
@@ -54,6 +54,17 @@ def _require_pilot_open():
         require_free_disk()
     except DiskCapacityError as exc:
         raise HTTPException(503, exc.code, headers={"Retry-After": "300"}) from exc
+
+
+def _require_output_admission(user):
+    """Avoid starting GPU work for an account already at its storage limit."""
+    if not accounts_enabled():
+        return
+    try:
+        output_budget.require_admission(user.id)
+    except output_budget.OutputBudgetExceeded as exc:
+        raise HTTPException(402, {"code": "storage_exhausted",
+                                  "usedBytes": exc.used, "limitBytes": exc.limit}) from exc
 
 
 @router.get("/api/auth/legal")
@@ -461,6 +472,7 @@ def _clip_ops(job_id, user, request, specs):
     if not store.service_mode():
         raise HTTPException(501, {"code": "local_mode",
                                   "message": "Дорезка клипов есть только в режиме сервиса"})
+    _require_output_admission(user)
     # Дорезка занимает видеокарту, как перерисовка: тот же часовой счётчик.
     rate_token = spend(request, user, "clip-ops", settings.renders_per_hour)
     from jobs import extend, quota
@@ -558,6 +570,7 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
     if missing:
         raise HTTPException(503, f"Не хватает инструментов: {', '.join(missing)}. "
                                  f"Пересоберите образ: docker compose up --build")
+    _require_output_admission(user)
 
     # Прогон занимает видеокарту, то есть стоит денег и места в очереди для
     # остальных (8.5 плана). Часовой лимит защищает от перегрузки, минутный — от клик-спама.
@@ -1093,6 +1106,7 @@ def rerender_clip_title(payload: RerenderTitleRequest, request: Request, respons
     """
     _require_pilot_open()
     user = optional_user(request)
+    _require_output_admission(user)
     rate_token = spend(request, user, "render", settings.renders_per_hour)
     item = payload.model_dump()
     try:
@@ -1119,6 +1133,9 @@ def restore_clip_title(payload: RestoreTitleRequest, request: Request):
         return rerender.restore(payload.model_dump(), user)
     except rerender.RerenderError as exc:
         raise HTTPException(exc.status, exc.message) from exc
+    except output_budget.OutputBudgetExceeded as exc:
+        raise HTTPException(402, {"code": "storage_exhausted",
+                                  "usedBytes": exc.used, "limitBytes": exc.limit}) from exc
 
 
 @router.post("/api/clips/rerender-title-batch", dependencies=[Depends(verified_user)])
@@ -1128,6 +1145,7 @@ def rerender_clip_title_batch(payload: RerenderTitleBatchRequest, request: Reque
     _require_pilot_open()
     user = optional_user(request)
     items = [item.model_dump() for item in payload.items]
+    _require_output_admission(user)
     if accounts_enabled() and items:
         from jobs import quota
         try:
@@ -1149,6 +1167,7 @@ def rerender_clip_framing(payload: RerenderFramingRequest, request: Request, res
     """Перекадрировать клип: ручная рамка, ASD, smart, blur, layout и сохранение новой версии."""
     _require_pilot_open()
     user = optional_user(request)
+    _require_output_admission(user)
     rate_token = spend(request, user, "render", settings.renders_per_hour)
     item = payload.model_dump()
     try:
@@ -1172,3 +1191,6 @@ def switch_clip_version(payload: dict, request: Request):
         return rerender_framing.switch_version(payload, user)
     except rerender_framing.RerenderError as exc:
         raise HTTPException(exc.status, exc.message) from exc
+    except output_budget.OutputBudgetExceeded as exc:
+        raise HTTPException(402, {"code": "storage_exhausted",
+                                  "usedBytes": exc.used, "limitBytes": exc.limit}) from exc

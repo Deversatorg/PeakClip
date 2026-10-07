@@ -256,7 +256,7 @@ def usage_for(user):
     Считается по таблице, а не обходом бакета: обход — это запросы к хранилищу
     на каждый показ вкладки, а размеры и так записаны при заливке.
     """
-    from jobs import quota
+    from jobs import output_budget, quota
     from models import Clip
 
     with _session() as db:
@@ -264,7 +264,9 @@ def usage_for(user):
             select(func.coalesce(func.sum(Clip.bytes), 0))
             .where(Clip.user_id == user.id)
         ).scalar_one()
+        charged = output_budget.charged_bytes(db, user.id)
         # Срок — по тарифу человека: у платного он дольше (этап 5).
         days = quota.retention_days(db, user.id)
-    return {"outputBytes": int(total), "cacheBytes": 0, "freeBytes": 0,
-            "retentionDays": days}
+    return {"outputBytes": int(total), "outputChargedBytes": charged,
+            "outputLimitBytes": output_budget.limit_bytes(),
+            "cacheBytes": 0, "freeBytes": 0, "retentionDays": days}

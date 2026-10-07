@@ -50,8 +50,13 @@ HEARTBEAT_INTERVAL = 30
 class IncompleteUpload(Exception):
     """Pipeline finished, but one or more clips are unavailable in storage."""
 
-    def __init__(self, result, failed, details):
-        super().__init__(f"Не удалось сохранить {failed} клип(ов). Попробуйте позже; уже доступные клипы показаны ниже.")
+    def __init__(self, result, failed, details, budget_exhausted=False):
+        message = ("Лимит хранения готовых клипов исчерпан. Удалите старые нарезки "
+                   "или дождитесь их очистки; уже доступные клипы показаны ниже."
+                   if budget_exhausted else
+                   f"Не удалось сохранить {failed} клип(ов). Попробуйте позже; "
+                   "уже доступные клипы показаны ниже.")
+        super().__init__(message)
         self.result = result
         self.failed = failed
         self.details = details
@@ -399,6 +404,7 @@ def _run_pipeline(url, params, job_id, output_dir):
     # Нужно, чтобы итоговый список, собранный заново после прогона, не заливал
     # те же файлы второй раз.
     stored = {}
+    budget_exhausted = False
     upload_errors = []
     # Постоянный идентификатор клипа в прогоне: по нему клип удаляют (а позже —
     # заменяют). Один на файл, поэтому одинаковый в частичном списке и в
@@ -411,6 +417,7 @@ def _run_pipeline(url, params, job_id, output_dir):
     upload_pool = ThreadPoolExecutor(max_workers=1)
 
     def with_files(record, track=True):
+        nonlocal budget_exhausted
         entry = _attach_urls(dict(record), output_dir)
         if record.get("clip"):
             entry["uid"] = uids.setdefault(record["clip"], uuid.uuid4().hex)
@@ -423,6 +430,9 @@ def _run_pipeline(url, params, job_id, output_dir):
                     with timings.track("upload") if track else nullcontext():
                         stored[name] = uploads.store_clip(job_id, record, output_dir)
                 except Exception as exc:  # noqa: BLE001 — показ не должен ронять нарезку
+                    from jobs.output_budget import OutputBudgetExceeded
+                    if isinstance(exc, OutputBudgetExceeded):
+                        budget_exhausted = True
                     print(f"  клип не залит в хранилище ({exc})")
                     # Не кешировать провал: в конце пайплайна повторим попытку.
                     upload_errors.append(f"{name}: {type(exc).__name__}: {exc}")
@@ -501,7 +511,8 @@ def _run_pipeline(url, params, job_id, output_dir):
             print(f"  график не залит в хранилище ({exc})")
             upload_errors.append(f"plot: {type(exc).__name__}: {exc}")
     if missing:
-        raise IncompleteUpload(result, missing, upload_errors)
+        raise IncompleteUpload(result, missing, upload_errors,
+                               budget_exhausted=budget_exhausted)
     return result
 
 

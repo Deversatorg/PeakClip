@@ -133,7 +133,8 @@ def drop_record(db, job, payload, record):
         rejected.append(candidate)
     payload["rejected"] = rejected
     from jobs.deletion_tasks import schedule_clip
-    return schedule_clip(db, job, keys, record)
+    return schedule_clip(db, job, keys, record,
+                         bytes_pending=sum(row.bytes or 0 for row in rows))
 
 
 def purge(task_id):

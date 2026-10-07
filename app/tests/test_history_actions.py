@@ -337,10 +337,10 @@ def run_service():
             finally:
                 blobs.delete_prefix = original_delete
             with session_factory()() as db:
-                check("намерение очистки сохранено после коммита",
-                      db.execute(select(DeletionTask).where(
-                          DeletionTask.job_id == retry_run)).scalar_one_or_none() is not None,
-                      True)
+                task = db.execute(select(DeletionTask).where(
+                    DeletionTask.job_id == retry_run)).scalar_one_or_none()
+                check("намерение очистки сохранено после коммита", task is not None, True)
+                check("байты нарезки заняты до очистки", task.payload.get("bytes"), 5)
                 check("удалённая нарезка не вернулась",
                       db.get(Job, retry_run), None)
             check("объект пережил сбой для повтора", objects(owner_id, retry_run), 1)

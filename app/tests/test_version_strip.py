@@ -78,6 +78,33 @@ with tempfile.TemporaryDirectory() as out:
     check_true("имён файлов на диске в ответе нет",
                all("files" not in v for v in versions), repr(versions[0]))
 
+    print("отказ хранения откатывает локальную версию")
+    rollback_folder = os.path.join(out, "rollback")
+    os.makedirs(rollback_folder)
+    rollback_base = "clip_rollback"
+    main = os.path.join(rollback_folder, rollback_base + ".mp4")
+    with open(main, "wb") as f:
+        f.write(b"original")
+    before = clip_versions.ensure(rollback_folder, rollback_base)
+    staged = main + ".new"
+    with open(staged, "wb") as f:
+        f.write(b"rendered")
+    os.replace(staged, main)
+    added, _ = clip_versions.add(rollback_folder, rollback_base, "burn",
+                                 changed=("horizontal",), prune=False)
+    clip_versions.rollback_add(rollback_folder, rollback_base, added["id"],
+                               before["active"])
+    after = clip_versions.load(rollback_folder, rollback_base)
+    with open(main, "rb") as f:
+        content = f.read()
+    check_true("исходное видео восстановлено", content == b"original")
+    check_true("отказанная версия исчезла из истории",
+               after["active"] == "v1" and len(after["versions"]) == 1)
+    check_true("отказанный файл освобождён",
+               not os.path.exists(os.path.join(rollback_folder,
+                                               clip_versions.version_names(
+                                                   rollback_base, added["id"])["horizontal"])))
+
 print()
 if failures:
     print(f"{len(failures)} FAILED: {', '.join(failures)}")

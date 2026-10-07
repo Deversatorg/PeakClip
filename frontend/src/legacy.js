@@ -7373,10 +7373,13 @@ async function rerenderSingleFraming(card, tr) {
   } catch (err) {
     if (statusEl) {
       const isRefusal = err.errorType === 'refusal' || err.errorType === 'capacity'
-        || err.errorType === 'busy' || err.status === 400;
+        || err.errorType === 'storage' || err.errorType === 'busy'
+        || err.status === 400 || err.status === 402;
       if (isRefusal) {
-        statusEl.textContent = err.errorType === 'capacity' ? diskSpaceMessage()
-          : workErrorMessage(err.message, err.message || String(err));
+        statusEl.textContent = err.status === 402 ? t(tr, 'quota_storage_empty',
+          'Лимит хранения готовых клипов исчерпан. Удалите старые нарезки или дождитесь их очистки.')
+          : err.errorType === 'capacity' ? diskSpaceMessage()
+            : workErrorMessage(err.message, err.message || String(err));
         statusEl.className = 'clip__framing-status is-refusal';
       } else {
         statusEl.textContent = `${t(tr, 'js_framing_error_prefix', 'Ошибка:')} ${err.message || String(err)}`;
@@ -7561,7 +7564,9 @@ async function switchCardVersion(card, verId, tr) {
       })
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.detail ? String(data.detail) : `HTTP ${res.status}`);
+    if (!res.ok) throw Object.assign(
+      new Error(data.detail ? String(data.detail) : `HTTP ${res.status}`),
+      { status: res.status });
 
     [card].concat(twinCards(card)).forEach(target => {
       applyFramingResult(target, data, input.value.trim(), tr);
@@ -7573,7 +7578,10 @@ async function switchCardVersion(card, verId, tr) {
     }
   } catch (err) {
     if (statusEl) {
-      statusEl.textContent = `${t(tr, 'js_ver_switch_err', 'Не удалось переключить')}: ${err.message || String(err)}`;
+      statusEl.textContent = `${t(tr, 'js_ver_switch_err', 'Не удалось переключить')}: `
+        + (err.status === 402 ? t(tr, 'quota_storage_empty',
+          'Лимит хранения готовых клипов исчерпан. Удалите старые нарезки или дождитесь их очистки.')
+          : err.message || String(err));
       statusEl.className = 'clip__vers-status is-error';
     }
   } finally {
@@ -8122,6 +8130,8 @@ function burnTicker(statusEl, label) {
 function burnErrorText(err, tr) {
   const status = err && err.status;
   if (err && err.errorType === 'busy') return workErrorMessage(err.message, err.message);
+  if (status === 402) return t(tr, 'quota_storage_empty',
+    'Лимит хранения готовых клипов исчерпан. Удалите старые нарезки или дождитесь их очистки.');
   if (status === 503 && (err.errorType === 'capacity' || err.message === diskSpaceMessage())) {
     return diskSpaceMessage();
   }

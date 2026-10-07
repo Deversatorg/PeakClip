@@ -16,6 +16,7 @@ import sys
 import urllib.error
 import urllib.request
 import uuid
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.dirname(HERE)
@@ -95,7 +96,8 @@ def run():
     from config import FFMPEG, OUTPUT_DIR
     from datetime import timedelta
     from db import session_factory
-    from jobs import cleanup, links, storage_audit, uploads
+    from jobs import cleanup, links, output_budget, storage_audit, uploads
+    from settings import settings
     from models import Clip, Job, User
     from sqlalchemy import select
 
@@ -167,6 +169,83 @@ def run():
           f"объект без строки clips не найден: {inventory}")
     blobs.delete_keys([untracked_key])
 
+    # The whole multi-file version must be refused before its first PUT.
+    prior_limit = settings.output_max_gib
+    settings.output_max_gib = (recorded_bytes + os.path.getsize(
+        os.path.join(folder, clip_name))) / 1024 ** 3
+    try:
+        try:
+            uploads.store_version(str(job_id), {
+                "horizontal": os.path.join(folder, clip_name),
+                "vertical": os.path.join(folder, vertical_name)}, "Too large")
+        except output_budget.OutputBudgetExceeded:
+            pass
+        else:
+            check(False, "многофайловая версия обошла лимит аккаунта")
+        inventory = storage_audit.snapshot()
+        check(inventory["dbObjects"] == 4 and inventory["userBytes"] == recorded_bytes
+              and inventory["untrackedUserObjects"] == 0,
+              f"отказ по лимиту оставил частичную версию: {inventory}")
+    finally:
+        settings.output_max_gib = prior_limit
+
+    # If the database cannot commit after S3 accepted a file, compensate
+    # immediately rather than leaving an invisible, billable object.
+    from sqlalchemy.orm import Session
+    try:
+        with patch.object(Session, "commit", side_effect=RuntimeError("commit failed")):
+            uploads.store_version(str(job_id), {
+                "horizontal": os.path.join(folder, clip_name)}, "DB failure")
+    except RuntimeError as exc:
+        check(str(exc) == "commit failed", f"неожиданный отказ БД: {exc}")
+    else:
+        check(False, "сбой фиксации БД не прошёл через откат S3")
+    inventory = storage_audit.snapshot()
+    check(inventory["dbObjects"] == 4 and inventory["untrackedUserObjects"] == 0,
+          f"сбой БД оставил объект без учёта: {inventory}")
+
+    # If compensation itself fails, a durable task retains the byte charge
+    # until the hourly cleaner succeeds.
+    original_put, original_delete = blobs.put_file, blobs.delete_keys
+    def accepted_then_lost_reply(key, path, content_type=None):
+        original_put(key, path, content_type)
+        raise ConnectionError("reply lost after PUT")
+    def delete_unavailable(_keys):
+        raise ConnectionError("bucket unavailable")
+    blobs.put_file, blobs.delete_keys = accepted_then_lost_reply, delete_unavailable
+    try:
+        try:
+            uploads.store_version(str(job_id), {
+                "horizontal": os.path.join(folder, clip_name)}, "Cleanup retry")
+        except ConnectionError:
+            pass
+        else:
+            check(False, "сбой после PUT не передан вызывающему коду")
+    finally:
+        blobs.put_file, blobs.delete_keys = original_put, original_delete
+    from models import DeletionTask
+    with session_factory()() as db:
+        tasks = list(db.scalars(select(DeletionTask).where(
+            DeletionTask.user_id == owner_id, DeletionTask.kind == "objects")))
+        check(len(tasks) == 1 and tasks[0].payload.get("bytes", 0) > 0,
+              "не записана задача повторной очистки после сбоя бакета")
+        check(output_budget.charged_bytes(db, owner_id) > recorded_bytes,
+              "объект в очереди удаления не занимает квоту")
+    try:
+        uploads.store_version(str(job_id), {
+            "horizontal": os.path.join(folder, clip_name)}, "Retry before cleanup")
+    except RuntimeError as exc:
+        check(str(exc) == "output_key_pending_cleanup",
+              f"неожиданный отказ повтора до очистки: {exc}")
+    else:
+        check(False, "повтор перезаписал объект, ожидающий удаления")
+    from jobs.deletion_tasks import retry_pending
+    check(retry_pending()["completed"] == 1,
+          "повторная очистка объекта не завершилась")
+    inventory = storage_audit.snapshot()
+    check(inventory["dbObjects"] == 4 and inventory["untrackedUserObjects"] == 0,
+          f"повторная очистка оставила объект: {inventory}")
+
     record["files"] = files
     with session_factory()() as db:
         job = db.get(Job, job_id)
@@ -236,7 +315,7 @@ def run():
         # --- версия после перерисовки ---------------------------------------
         # Новая версия ложится рядом, а не поверх: старая ссылка продолжает
         # показывать то, что показывала, а прогон начинает указывать на новую.
-        from jobs import rerender, service
+        from jobs import clip_versions, rerender, service
         old_url = signed[0]["url"]
         ids, urls = uploads.store_version(
             str(job_id), {"horizontal": os.path.join(folder, clip_name)}, "Новый заголовок")
@@ -291,6 +370,29 @@ def run():
             reopened = mine.get(f"/api/jobs/{job_id}")
             check(reopened.status_code == 200 and not reopened.json()["clips"][0]["restorable"],
                   "после возврата задача всё ещё предлагает возврат")
+
+            # A late quota refusal after encoding must restore the active
+            # local version and leave the bucket unchanged.
+            prior_limit = settings.output_max_gib
+            with session_factory()() as db:
+                used = output_budget.charged_bytes(db, owner_id)
+            settings.output_max_gib = used / 1024 ** 3
+            try:
+                before_history = clip_versions.load(folder,
+                    clip_versions.clean_base_of(clip_name))
+                before_objects = storage_audit.snapshot()["dbObjects"]
+                rejected = rerender.run_batch([item], str(owner_id))["results"][0]
+                after = clip_versions.load(folder,
+                    clip_versions.clean_base_of(clip_name))
+                check(rejected.get("ok") is False and rejected.get("status") == 402,
+                      f"поздний отказ по месту не показан: {rejected}")
+                check(after["active"] == before_history["active"] and
+                      len(after["versions"]) == len(before_history["versions"]),
+                      "поздний отказ оставил новую версию активной")
+                check(storage_audit.snapshot()["dbObjects"] == before_objects,
+                      "поздний отказ создал частичный объект")
+            finally:
+                settings.output_max_gib = prior_limit
 
         stranger = rerender.run_batch([item], str(other_id))["results"][0]
         check(stranger.get("ok") is False and stranger.get("status") == 404,

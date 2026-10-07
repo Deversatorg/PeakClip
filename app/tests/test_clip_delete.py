@@ -376,10 +376,14 @@ def run_service():
                 blobs.delete_keys = original_delete_keys
             from models import DeletionTask
             with session_factory()() as db:
-                check("ключи удалённого клипа сохранены для повтора",
-                      db.execute(select(DeletionTask).where(
-                          DeletionTask.job_id == job_id)).scalar_one_or_none() is not None,
+                task = db.execute(select(DeletionTask).where(
+                    DeletionTask.job_id == job_id)).scalar_one_or_none()
+                check("ключи удалённого клипа сохранены для повтора", task is not None, True)
+                check("байты клипа заняты до очистки", (task.payload.get("bytes") or 0) > 0,
                       True)
+            usage = mine.get("/api/account/storage").json()
+            check("очередь удаления остаётся в квоте",
+                  usage["outputChargedBytes"] > usage["outputBytes"], True)
             check("объекты ещё ждут повтора",
                   all(exists(key) for key in keys_by_tag["ten"]), True)
             from jobs import rerender
@@ -395,6 +399,9 @@ def run_service():
                 check("удалённый клип не перерисовывается до очистки", False, True)
             from jobs.deletion_tasks import retry_pending
             check("уборка завершает очистку", retry_pending()["completed"], 1)
+            usage = mine.get("/api/account/storage").json()
+            check("квота освобождена после удаления объекта",
+                  usage["outputChargedBytes"], usage["outputBytes"])
             check("объекты удалены после повтора",
                   [key for key in keys_by_tag["ten"] if exists(key)], [])
             check("набор пуст", mine.get(f"/api/jobs/{job_id}").json()["clips"], [])

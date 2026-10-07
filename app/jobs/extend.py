@@ -33,7 +33,7 @@ from sqlalchemy.exc import IntegrityError
 
 from config import OUTPUT_DIR
 from settings import settings
-from jobs import clip_files
+from jobs import clip_files, output_budget
 from jobs.clip_manage import (ACTIVE, ClipManageError, active_extension, drop_record,
                               find_clip, locked_job, open_ops, purge)
 
@@ -469,6 +469,8 @@ def run_extend(extension_id: str):
             except ClipManageError as exc:
                 print(f"Операция не выполнена: {exc.message}", flush=True)
                 _settle_op(extension_id, op["id"], state="failed", error=exc.message)
+            except output_budget.OutputBudgetExceeded as exc:
+                _settle_op(extension_id, op["id"], state="failed", error=str(exc))
             except Exception as exc:  # noqa: BLE001 — одна операция не роняет остальные
                 sys.stdout = real_stdout
                 journal.exception("extend_op_failed", exc)

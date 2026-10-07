@@ -153,6 +153,15 @@ export default function SettingsTab({ account, storage, onSignOut, t,
           {t('set_delete_lede',
             'Вход прекратится сразу. Удаление клипов начнётся сразу и повторится при сбое хранилища; восстановить аккаунт будет нельзя.')}
         </p>
+        {storage.outputLimitBytes > 0 && (
+          <p className="setgroup__lede">
+            {t('set_output_limit', 'Лимит готовых файлов пилота: {used} из {limit} ГБ.')
+              .replace('{used}', gigabytes(storage.outputChargedBytes ?? storage.outputBytes))
+              .replace('{limit}', gigabytes(storage.outputLimitBytes))}
+            {(storage.outputChargedBytes ?? 0) > storage.outputBytes && ' '
+              + t('set_output_pending', 'Удалённые файлы учитываются до завершения очистки.')}
+          </p>
+        )}
         <div className="setgroup__acts">
           <button type="button" className="prof__chip prof__chip--danger"
                   onClick={() => openPrompt('delete')}>

@@ -30,6 +30,8 @@ import time
 import uuid
 from datetime import datetime, timezone
 
+from jobs.output_budget import OutputBudgetExceeded
+
 KEEP = 10
 ROLES = ("horizontal", "vertical", "vertical_clean", "ass")
 # Временные имена при подмене файла. Префикс знает и уборка папки прогона
@@ -386,7 +388,7 @@ def entry_of(data, vid):
     return next((e for e in data.get("versions") or [] if e.get("id") == vid), None)
 
 
-def add(folder, cb, kind, changed, details=None):
+def add(folder, cb, kind, changed, details=None, *, prune=True):
     """Записать текущие главные файлы новой версией и сделать её активной.
 
     `changed` — какие роли правка действительно переписала; остальные версия
@@ -400,9 +402,36 @@ def add(folder, cb, kind, changed, details=None):
     entry = _entry(n, kind, files, read_row(folder, cb), details)
     data["versions"].append(entry)
     data["active"] = vid
-    _prune(folder, cb, data)
+    if prune:
+        _prune(folder, cb, data)
     _save(folder, cb, data)
     return entry, data
+
+
+def finish_add(folder, cb):
+    """Prune older local versions after the new version reached storage."""
+    data = ensure(folder, cb)
+    _prune(folder, cb, data)
+    _save(folder, cb, data)
+
+
+def rollback_add(folder, cb, vid, previous):
+    """Undo a version whose storage upload was refused before any PUT."""
+    activate(folder, cb, previous)
+    data = ensure(folder, cb)
+    failed = entry_of(data, vid)
+    if failed is None:
+        return
+    data["versions"] = [entry for entry in data["versions"] if entry.get("id") != vid]
+    used = {name for entry in data["versions"]
+            for name in (entry.get("files") or {}).values()}
+    _save(folder, cb, data)
+    for name in (failed.get("files") or {}).values():
+        if name not in used:
+            try:
+                os.remove(os.path.join(folder, name))
+            except OSError:
+                pass
 
 
 def activate(folder, cb, vid):
@@ -540,8 +569,13 @@ def _switch_now(item, user, vid):
     data = ensure(folder, cb)
     if entry_of(data, vid) is None:
         raise rerender.RerenderError(404, f"Версии {vid} у этого клипа нет")
+    previous = data.get("active")
     entry, data = activate(folder, cb, vid)
-    return response(folder, cb, entry, data, user, item)
+    try:
+        return response(folder, cb, entry, data, user, item)
+    except OutputBudgetExceeded:
+        activate(folder, cb, previous)
+        raise
 
 
 def response(folder, cb, entry, data, user, item=None):
