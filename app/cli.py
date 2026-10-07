@@ -13,6 +13,7 @@
     py cli.py compact-redis-aof     # убрать истёкшие ключи из файла Redis AOF
     py cli.py sync-backups          # дампы базы — в хранилище, 14 последних
     py cli.py init-storage          # бакет и правило жизненного цикла
+    py cli.py storage-audit         # сверить объекты бакета с учётом в БД
     py cli.py invite-create alex@example.com   # создать инвайт в закрытую бету
     py cli.py invite-list           # список инвайтов
     py cli.py invite-revoke alex@example.com   # отозвать инвайты
@@ -264,6 +265,14 @@ def init_storage():
     print(f"Бакет {settings.storage_bucket} готов")
 
 
+def storage_audit():
+    """Read-only bucket inventory for the pilot storage budget."""
+    import json
+    from jobs.storage_audit import snapshot
+
+    print(json.dumps(snapshot(), ensure_ascii=False, sort_keys=True))
+
+
 def invite_create(email, hours=None):
     """Создать приглашение в закрытую бету."""
     import secrets
@@ -355,6 +364,7 @@ COMMANDS = {
     "compact-redis-aof": (compact_redis_aof, 0),
     "sync-backups": (sync_backups, 0),
     "init-storage": (init_storage, 0),
+    "storage-audit": (storage_audit, 0),
     "invite-create": (invite_create, 1),
     "invite-list": (invite_list, 0),
     "invite-revoke": (invite_revoke, 1),

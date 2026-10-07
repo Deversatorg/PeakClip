@@ -95,7 +95,7 @@ def run():
     from config import FFMPEG, OUTPUT_DIR
     from datetime import timedelta
     from db import session_factory
-    from jobs import cleanup, links, uploads
+    from jobs import cleanup, links, storage_audit, uploads
     from models import Clip, Job, User
     from sqlalchemy import select
 
@@ -149,6 +149,23 @@ def run():
               "ключи обязаны начинаться с пользователя и задачи")
         check(all(row.expires_at is not None and row.bytes > 0 for row in rows),
               "у каждого файла должны быть срок хранения и размер")
+        recorded_bytes = sum(row.bytes for row in rows)
+
+    inventory = storage_audit.snapshot()
+    check(inventory["dbObjects"] == 4 and inventory["userBytes"] == recorded_bytes
+          and inventory["missingDbObjects"] == 0
+          and inventory["untrackedUserObjects"] == 0,
+          f"сверка бакета и БД после заливки: {inventory}")
+    # An S3 upload can outlive a rolled-back database transaction. Keep this
+    # object outside Clip, then classify it only after the one-hour grace.
+    untracked_key = f"users/{owner_id}/runs/{job_id}/untracked-check.bin"
+    blobs.client().put_object(Bucket=bucket, Key=untracked_key, Body=b"probe")
+    inventory = storage_audit.snapshot(at=now() + timedelta(hours=2))
+    check(inventory["untrackedUserObjects"] == 1
+          and inventory["untrackedUserBytes"] == 5
+          and inventory["userBytes"] == recorded_bytes + 5,
+          f"объект без строки clips не найден: {inventory}")
+    blobs.delete_keys([untracked_key])
 
     record["files"] = files
     with session_factory()() as db:
