@@ -16,6 +16,8 @@ def service(**changes):
         base_url="https://peakclip.example",
         mail_backend="smtp",
         smtp_host="smtp.example",
+        storage_bucket="pilot-clips",
+        storage_public_endpoint="https://storage.example",
         legal_terms_version="pilot-v1",
         legal_terms_url="https://peakclip.example/terms/v1",
         legal_privacy_url="https://peakclip.example/privacy/v1",
@@ -54,6 +56,15 @@ with patch.dict(os.environ, {}, clear=True):
                .service_problems())
     assert any("MAIL_BACKEND=log" in issue for issue in
                service(mail_backend="log").service_problems())
+    assert any("PEAKCLIP_STORAGE_BUCKET" in issue for issue in
+               service(storage_bucket="").service_problems())
+    for endpoint in ("", "http://storage.example", "https://storage.localhost"):
+        assert any("PEAKCLIP_STORAGE_PUBLIC_ENDPOINT" in issue for issue in
+                   service(storage_public_endpoint=endpoint).service_problems())
+    assert not any("PEAKCLIP_STORAGE_BUCKET" in issue or
+                   "PEAKCLIP_STORAGE_PUBLIC_ENDPOINT" in issue for issue in
+                   service(base_url="https://localhost", cors_origins=["https://localhost"],
+                           storage_bucket="", storage_public_endpoint="").service_problems())
     assert any("HTTPS" in issue for issue in
                service(base_url="http://peakclip.example").service_problems())
     assert any("DEV_UNLIMITED" in issue for issue in

@@ -380,6 +380,18 @@ class Settings(BaseSettings):
                 "PEAKCLIP_MAIL_BACKEND=log нельзя на публичном адресе: "
                 "ссылки подтверждения и сброса пароля попадают в журнал. "
                 "Настройте smtp или resend.")
+        if public_address and not self.storage_bucket.strip():
+            problems.append(
+                "Публичный пилот требует PEAKCLIP_STORAGE_BUCKET: "
+                "локальные файлы не подходят для хранения клипов приглашённых.")
+        if public_address:
+            storage_public = urlsplit(self.storage_public_endpoint.strip())
+            storage_host = (storage_public.hostname or "").lower()
+            if (storage_public.scheme != "https" or not storage_host
+                    or storage_host in local_hosts or storage_host.endswith(".localhost")):
+                problems.append(
+                    "PEAKCLIP_STORAGE_PUBLIC_ENDPOINT должен быть публичным "
+                    "HTTPS-адресом бакета для ссылок на клипы.")
         if public_address and self.mail_backend == "smtp":
             if not self.smtp_host:
                 problems.append("Для публичной SMTP-почты нужен PEAKCLIP_SMTP_HOST.")
