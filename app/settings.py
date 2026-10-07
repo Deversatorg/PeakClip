@@ -15,6 +15,7 @@ lab выключен, адрес базы пуст. Локальная разр�
 это перезапуск.
 """
 import os
+from ipaddress import ip_address
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
@@ -385,10 +386,18 @@ class Settings(BaseSettings):
                 "Публичный пилот требует PEAKCLIP_STORAGE_BUCKET: "
                 "локальные файлы не подходят для хранения клипов приглашённых.")
         if public_address:
-            storage_public = urlsplit(self.storage_public_endpoint.strip())
-            storage_host = (storage_public.hostname or "").lower()
-            if (storage_public.scheme != "https" or not storage_host
-                    or storage_host in local_hosts or storage_host.endswith(".localhost")):
+            try:
+                storage_public = urlsplit(self.storage_public_endpoint.strip())
+                storage_host = (storage_public.hostname or "").lower().rstrip(".")
+            except ValueError:
+                storage_public, storage_host = None, ""
+            try:
+                storage_host_public = ip_address(storage_host).is_global
+            except ValueError:
+                storage_host_public = ("." in storage_host and not storage_host.endswith(
+                    (".localhost", ".local", ".internal", ".lan")))
+            if (storage_public is None or storage_public.scheme != "https"
+                    or not storage_host_public):
                 problems.append(
                     "PEAKCLIP_STORAGE_PUBLIC_ENDPOINT должен быть публичным "
                     "HTTPS-адресом бакета для ссылок на клипы.")

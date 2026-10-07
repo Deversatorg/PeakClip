@@ -58,7 +58,10 @@ with patch.dict(os.environ, {}, clear=True):
                service(mail_backend="log").service_problems())
     assert any("PEAKCLIP_STORAGE_BUCKET" in issue for issue in
                service(storage_bucket="").service_problems())
-    for endpoint in ("", "http://storage.example", "https://storage.localhost"):
+    for endpoint in ("", "http://storage.example", "https://storage.localhost",
+                     "https://192.168.1.10", "https://10.0.0.5", "https://[fd00::1]",
+                     "https://minio:9000", "https://storage.internal",
+                     "https://storage.local", "https://[broken"):
         assert any("PEAKCLIP_STORAGE_PUBLIC_ENDPOINT" in issue for issue in
                    service(storage_public_endpoint=endpoint).service_problems())
     assert not any("PEAKCLIP_STORAGE_BUCKET" in issue or
