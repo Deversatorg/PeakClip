@@ -13,27 +13,22 @@ import { duration, methodLabel, verticalLabel } from './format';
    — а про подстановку сказано прямым текстом сверху, а не обещано кнопкой
    «Применить», которая ничего не применяет. */
 
-const SUBTITLE_LABEL = {
-  tiktok_classic: 'крупные',
-  minimal_pop: 'сдержанные',
-  neon_drop: 'неон',
-};
-
-function rows(params, t) {
+/* Субтитров в наборе нет: их стиль и положение выбирают у каждого клипа
+   после нарезки (план 2026-10-07, этап 6). */
+function rows(params, t, lang = 'ru') {
   return [
     [t('preset_top', 'клипов'), params.top],
     [t('preset_pool', 'пул кандидатов'), params.candidate_count],
-    [t('preset_len', 'длина'), duration(params.max_duration)],
-    [t('preset_method', 'метод'), methodLabel(params.reranker)],
-    [t('preset_vertical', 'формат'), verticalLabel(params.vertical)],
-    [t('preset_subs', 'субтитры'), SUBTITLE_LABEL[params.subtitle_style] || params.subtitle_style],
+    [t('preset_len', 'длина'), duration(params.max_duration, lang)],
+    [t('preset_method', 'метод'), methodLabel(params.reranker, lang)],
+    [t('preset_vertical', 'формат'), verticalLabel(params.vertical, lang)],
     [t('preset_res', 'качество'), params.resolution],
     [t('preset_audio', 'звук'), params.audio_filter],
-    [t('preset_skip', 'пропуск начала'), duration(params.ignore_start)],
+    [t('preset_skip', 'пропуск начала'), duration(params.ignore_start, lang)],
   ];
 }
 
-export default function PresetsTab({ presets: initial, t }) {
+export default function PresetsTab({ presets: initial, t, lang = 'ru' }) {
   const [presets, setPresets] = useState(initial);
   const [editing, setEditing] = useState(null);
   const [draft, setDraft] = useState('');
@@ -104,7 +99,7 @@ export default function PresetsTab({ presets: initial, t }) {
             </header>
 
             <dl className="preset__rows">
-              {rows(preset.params, t).map(([label, value]) => (
+              {rows(preset.params, t, lang).map(([label, value]) => (
                 <div className="preset__row" key={label}>
                   <dt>{label}</dt>
                   <dd>{String(value)}</dd>

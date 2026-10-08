@@ -29,7 +29,8 @@ from jobs import history  # noqa: E402
 RUN_STATUS = {"ok", "degraded", "partial", "empty", "error", "cancelled"}
 RERANKER = {"off", "heuristic", "ollama", "local_ml", "local_ml_only"}
 VERTICAL = {"off", "blur", "crop", "static", "smart", "speakers", "asd", "auto"}
-SUBTITLE_STYLE = {"tiktok_classic", "minimal_pop", "neon_drop", ""}
+SUBTITLE_STYLE = {"tiktok_classic", "minimal_pop", "neon_drop",
+                  "marker_box", "hype_bounce", "editorial_serif", ""}
 RESOLUTION = {"1080p", "720p", "480p"}
 PLATFORM = {"twitch", "youtube"}
 
@@ -39,7 +40,9 @@ RUN_FIELDS = {"runId", "vodId", "platform", "title", "startedAt", "vodDurationSe
               "sourceCredit", "status", "reranker", "elapsedSec", "expiresAt",
               "clips", "pinned", "pinnedAt"}
 CLIP_FIELDS = {"key", "favorite", "candidateId", "atSec", "durationSec", "title", "vertical",
-               "subtitleStyle", "resolution", "burnSubs", "thumb", "url", "clipIds"}
+               "subtitleStyle", "resolution", "burnSubs", "thumb", "url", "clipIds",
+               # «Скачать» у клипа без вшитого оформления спрашивает (этап 6 субтитров).
+               "words", "bare", "subtitlesBurned"}
 
 failures = []
 
@@ -93,6 +96,9 @@ for clip in run["clips"]:
     check(clip["subtitleStyle"] in SUBTITLE_STYLE, f"стиль субтитров: {clip['subtitleStyle']}")
     check(clip["resolution"] in RESOLUTION, f"разрешение: {clip['resolution']}")
     check(isinstance(clip["burnSubs"], bool), "burnSubs обязан быть булевым")
+    # Клипы образца нарезаны до переноса субтитров: слов нет — и спрашивать
+    # перед скачиванием нечего.
+    check((clip["words"], clip["bare"]) == (False, False), f"старый клип не голый: {clip['candidateId']}")
     # Отрезок положения рисуется от atSec на длину записи: клип за её
     # пределами дал бы полосу, уезжающую за край.
     check(0 <= clip["atSec"] and clip["atSec"] + clip["durationSec"] <= run["vodDurationSec"],

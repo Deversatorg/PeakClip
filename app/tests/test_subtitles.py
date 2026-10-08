@@ -9,7 +9,8 @@ import os
 import re
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(APP, "src"))
 
 import tempfile
 
@@ -251,6 +252,99 @@ with tempfile.TemporaryDirectory() as tmp:
     flat = [l for l in body.splitlines() if l.startswith("Dialogue:")]
     check("still one dialogue per event", len(flat), n)
     check_true("and still laid out by alignment, not \\pos", "\\pos(" not in body)
+
+print("neon: a top anchor stays at the top")
+# The webcam + screen layout anchors captions from the top (position_y). The
+# stacked passes used to compute \pos as "height minus margin" regardless, so
+# neon landed mirrored away from the seam.
+with tempfile.TemporaryDirectory() as tmp:
+    path = os.path.join(tmp, "neon_top.ass")
+    s.write_ass(segs, 0.0, 3.0, path, style_id="neon_drop", position_y=740)
+    body = open(path, encoding="utf-8").read()
+    check_true("anchored at the seam", "\\an8\\pos(540,740)" in body,
+               f"(got {set(re.findall(r'an[0-9]+.pos[(][^)]*[)]', body))})")
+
+print("second set: every profile ships its own font files")
+for sid in ("marker_box", "hype_bounce", "editorial_serif"):
+    faces = s.font_faces(s.STYLES[sid])
+    check_true(f"{sid}: font found in the project folder",
+               faces and all(os.path.normcase(os.path.dirname(f)) == os.path.normcase(s.PROJECT_FONT_DIR)
+                             for f in faces), f"(got {faces})")
+check("editorial ships its italic face beside the upright one",
+      [os.path.basename(f) for f in s.font_faces(s.STYLES["editorial_serif"])],
+      ["Lora-Bold.ttf", "Lora-BoldItalic.ttf"])
+
+print("the request schema lists exactly the profiles subtitles.py knows")
+with open(os.path.join(APP, "api", "schemas.py"), encoding="utf-8") as handle:
+    schema_src = handle.read()
+declared = re.search(r"SubtitleStyleId = Literal\[(.*?)\]", schema_src, re.S)
+check("SubtitleStyleId == STYLE_IDS",
+      tuple(re.findall(r'"([a-z_]+)"', declared.group(1))) if declared else None,
+      s.STYLE_IDS)
+
+
+def layered(style_id, **kwargs):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, style_id + ".ass")
+        n = s.write_ass(segs, 0.0, 3.0, path, style_id=style_id, **kwargs)
+        body = open(path, encoding="utf-8").read()
+    return n, body, [l for l in body.splitlines() if l.startswith("Dialogue:")]
+
+
+def text_of(line):
+    return line.split(",,0,0,0,,", 1)[1]
+
+
+print("marker: the plate sits under the beat word only")
+n, body, rows = layered("marker_box")
+check("four passes per event: backing, plate shadow, plate, word", len(rows), n * 4)
+check_true("the plate has its own BorderStyle=3 style",
+           any(l.startswith("Style: MarkerBoxPlate,") and ",3,0,0,2," in l
+               for l in body.splitlines()))
+plates = [text_of(l) for l in rows if l.startswith("Dialogue: 2,")]
+check_true("exactly one opaque plate per event",
+           all(t.count("\\3a&H00&") == 1 for t in plates), f"(got {plates[:2]})")
+stamp = f"\\fscy{s.STYLES['marker_box']['PlateStamp'][0]}"
+sealed = []
+for t in plates:
+    rest = t[t.index(stamp):]
+    if "\\fsp0" in rest:          # a word follows the beat, so a space does too
+        sealed.append(bool(re.match(r"[^}]*\}[^{ ]+\{[^}]*\\3a&HFF&", rest)))
+check_true("the plate is sealed before the following space", sealed and all(sealed),
+           f"(got {sealed})")
+check_true("words are uppercased for this profile", "РАЗ" in body and "раз" not in body)
+check_true("spaces are widened, words are not",
+           all("\\fsp0" in t and "\\fsp22}" in t for t in plates if t.count("{") > 2))
+anchors = {re.search(r"\\pos\([^)]*\)", l).group(0) for l in rows if not l.startswith("Dialogue: 1,")}
+check("text, backing and plate share one anchor", len(anchors), 1)
+
+print("hype: words arrive one by one and keep their place")
+n, body, rows = layered("hype_bounce")
+check("three depth passes plus the face", len(rows), n * 4)
+faces_ = [text_of(l) for l in rows if l.startswith("Dialogue: 3,")]
+first_screen = [t for t in faces_ if "РАЗ" in t][0]
+check_true("words not yet said are hidden but laid out",
+           "\\alpha&HFF&" in first_screen.split("ДВА")[0].rsplit("{", 1)[-1])
+check_true("the beat word pops vertically only",
+           all("\\fscx" not in t for t in faces_) and all("\\fscy40" in t for t in faces_))
+tilts = [re.search(r"\\frz(-?[\d.]+)", t).group(1) for t in faces_]
+check_true("the screens lean in alternating directions",
+           len(set(tilts)) == 2, f"(got {sorted(set(tilts))})")
+
+print("editorial: the beat word fills while it is spoken")
+n, body, rows = layered("editorial_serif")
+check("backing plus text per event", len(rows), n * 2)
+words_ = [text_of(l) for l in rows if l.startswith("Dialogue: 1,")]
+check_true("the beat word is italic and swept with \\kf",
+           all(re.search(r"\\i1[^}]*\\kf\d+\}", t) for t in words_))
+check_true("words after the beat stay unsung (dimmed) until the event ends",
+           all("\\k1000" in t for t in words_ if t.index("\\kf") < t.rindex("{")))
+check_true("the backing pass uses the same italic switch, so both lay out alike",
+           all(l.count("\\i1") == 1 for l in rows))
+check_true("normal case is kept", "раз" in body)
+check_true("the style asks for the bold face it ships",
+           any(l.startswith("Style: EditorialSerif,Lora,108,") and ",-1,0,0,0," in l
+               for l in body.splitlines()))
 
 print()
 if failures:

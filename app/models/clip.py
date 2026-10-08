@@ -10,7 +10,7 @@ from models.common import UUID_PK, now_column, ts_column, uuid_pk
 
 # Что именно за файл. Вертикаль — отдельная запись, а не поле у горизонтали:
 # она у каждого клипа своя, весит столько же, и удаляться они могут порознь.
-KINDS = ("horizontal", "vertical", "subtitle", "plot", "thumb")
+KINDS = ("horizontal", "vertical", "subtitle", "plot", "thumb", "words")
 
 
 class Clip(Base):

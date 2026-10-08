@@ -29,10 +29,12 @@
 		#
 		# media-src и connect-src включают хранилище: видео лежит в бакете и
 		# отдаётся по подписанной ссылке с его собственного адреса.
+		# Предпросмотр субтитров использует локальный JASSUB/WebAssembly.
+		# Разрешаем компиляцию WASM, не разрешая JavaScript eval.
 		# *.dzcdn.net в img-src и media-src — обложки и 30-секундные превью
 		# чарта Deezer во вкладке «Музыка» окна клипа (music_trends.py). Звук
 		# только слушается на странице, в клипы он не попадает.
-		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://*.dzcdn.net; media-src 'self' blob: https://*.dzcdn.net {$PEAKCLIP_STORAGE_PUBLIC_ENDPOINT:https://storage.localhost}; connect-src 'self' {$PEAKCLIP_STORAGE_PUBLIC_ENDPOINT:https://storage.localhost}; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://*.dzcdn.net; media-src 'self' blob: https://*.dzcdn.net {$PEAKCLIP_STORAGE_PUBLIC_ENDPOINT:https://storage.localhost}; connect-src 'self' {$PEAKCLIP_STORAGE_PUBLIC_ENDPOINT:https://storage.localhost}; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 		# Заголовок сервера ничего не должен рассказывать о версиях.
 		-Server
 		# HSTS («только https, запомни на год») — на этапе 10, вместе с

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import { useI18n } from '../../useI18n';
+import { useAccount } from '../../useAccount';
+import { useRunActive } from '../../useRunActive';
 
 /* Навигация шапки: две группы ссылок и одна бегущая черта под ними.
 
@@ -18,6 +20,10 @@ import { useI18n } from '../../useI18n';
 export default function TopNav({ section, lab, authEnabled }) {
   const { t, lang } = useI18n();
   const location = useLocation();
+  const { account } = useAccount();
+  // Точка у «Истории», пока идёт нарезка: прогон живёт на сервере, и с любой
+  // страницы видно, что работа идёт и где на неё смотреть (план 2026-10-07).
+  const run = useRunActive(!!authEnabled && !!account);
   const navRef = useRef(null);
   const inkRef = useRef(null);
 
@@ -88,12 +94,21 @@ export default function TopNav({ section, lab, authEnabled }) {
       {/* Обучение и сравнение — инструменты разработки. Ссылка рисуется,
           только когда лаборатория есть на сервере, а видна — только в режиме
           разработчика (.dev-only прячет body без is-dev). */}
-      {lab && <NavLink className="topnav__link dev-only" to="/training">Обучение</NavLink>}
-      {lab && <NavLink className="topnav__link dev-only" to="/compare">Сравнение</NavLink>}
+      {lab && <NavLink className="topnav__link dev-only" to="/training">{t('nav_training', 'Обучение')}</NavLink>}
+      {lab && <NavLink className="topnav__link dev-only" to="/compare">{t('nav_compare', 'Сравнение')}</NavLink>}
       {/* История принадлежит аккаунту: у локального инструмента без
           аккаунтов её нет, и ссылка вела бы в объяснение, а не в раздел. */}
       {authEnabled && (
-        <NavLink className="topnav__link" to="/history">{t('nav_history', 'История')}</NavLink>
+        <NavLink className={'topnav__link' + (run.active ? ' is-live' : '')} to="/history"
+                 title={run.active ? t('nav_run_live', 'Идёт нарезка') : undefined}>
+          {t('nav_history', 'История')}
+          {run.active ? (
+            <>
+              <span className="topnav__live" aria-hidden="true" />
+              <span className="vh">{', ' + t('nav_run_live', 'Идёт нарезка')}</span>
+            </>
+          ) : null}
+        </NavLink>
       )}
 
       <span className="topnav__ink" ref={inkRef} aria-hidden="true" />

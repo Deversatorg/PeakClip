@@ -136,11 +136,57 @@ def _vod_id(url):
         return ""
 
 
+def _iso(moment):
+    return moment.isoformat() if moment else None
+
+
+def describe(job):
+    """Прогон глазами страницы, которая открылась заново (план 2026-10-07).
+
+    Время старта — серверное: часы прогона на странице идут от него, а не от
+    момента, когда человек перезашёл. У дорезки есть родитель — восстанавливать
+    страница будет его.
+    """
+    from jobs.store import public_params
+    return {
+        "job_id": str(job.id),
+        "kind": job.kind,
+        "parent_id": str(job.parent_id) if job.parent_id else None,
+        "status": job.status,
+        "title": job.title or "",
+        "queued_at": _iso(job.queued_at),
+        "started_at": _iso(job.started_at),
+        "finished_at": _iso(job.finished_at),
+        "params": public_params(job.params),
+    }
+
+
+def active_for(user):
+    """Идущий или ждущий очереди прогон человека — или None.
+
+    Уборка призраков — перед поиском, как и перед постановкой: прогон
+    умершего воркера иначе числился бы идущим, и вернувшаяся страница
+    показывала бы его вечно застывшим. Активный у человека один — это держит
+    уникальный индекс, так что limit(1) ничего не прячет.
+    """
+    from models import Job
+    if user is None:
+        return None
+    with _session() as db:
+        sweep_stale(db)
+        job = db.execute(
+            select(Job).where(Job.user_id == user.id, Job.status.in_(ACTIVE))
+            .order_by(Job.queued_at.desc()).limit(1)
+        ).scalar_one_or_none()
+        return describe(job) if job is not None else None
+
+
 def view(job_id, user, log_from=0):
     with _session() as db:
         job = _job_or_none(db, job_id, user)
         if job is None:
             return None
+        meta = describe(job)
         result = dict(job.result or {})
         clips = [dict(clip) for clip in result.pop("clips", [])]
         folder = str(job.id)
@@ -178,6 +224,7 @@ def view(job_id, user, log_from=0):
         # «Подряд» — части записи по порядку: их не заменяют, а дорезают
         # следующие; странице это надо знать до первого нажатия.
         "sequential": _sequential(result, params),
+        "job": meta,
     }
 
 

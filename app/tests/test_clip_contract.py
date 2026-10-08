@@ -96,7 +96,10 @@ class ContractTests(unittest.TestCase):
             stack.enter_context(patch.object(cutter.speech, 'get_speech_segments', return_value=([{'start': 0, 'end': 200, 'text': 'speech'}], 'ru', 1.0)))
             snap = stack.enter_context(patch.object(cutter.speech, 'snap_to_phrases', side_effect=AssertionError('Must not snap')))
             silence = stack.enter_context(patch.object(cutter, 'measure_silences', side_effect=AssertionError('Must not snap')))
-            captions = stack.enter_context(patch.object(cutter.subs, 'write_ass', return_value=1))
+            # Слова для субтитров берутся тем же окном, что режется клип
+            # (план 2026-10-07: субтитры — из words.json, а не вшитые при нарезке).
+            captions = stack.enter_context(patch.object(cutter.subs, 'clip_words',
+                                                        wraps=cutter.subs.clip_words))
             stack.enter_context(patch.object(cutter.vertical, 'probe_geometry', return_value=None))
             vertical = stack.enter_context(patch.object(cutter.vertical, 'render_vertical_from_source', return_value={
                 'fallback_from': [], 'mode_used': 'blur', 'out_path': None}))

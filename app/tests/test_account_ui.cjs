@@ -466,10 +466,12 @@ test('история: формы слов, объём и ключи браузе
   assert.deepEqual([1, 2, 5, 21, 11].map((n) => pluralForm(n, 'ru')),
     ['one', 'few', 'many', 'one', 'many']);
   assert.deepEqual([1, 2].map((n) => pluralForm(n, 'en')), ['one', 'other']);
+  assert.deepEqual([1, 2, 5, 22].map((n) => pluralForm(n, 'pl')), ['one', 'few', 'many', 'few']);
   assert.equal(format.humanBytes(340e6), '340 МБ');
   assert.equal(format.humanBytes(3.24e9), '3,2 ГБ');
   assert.equal(format.humanBytes(0), '0 КБ');
   assert.equal(format.humanBytes(12.4e9, 'en'), '12 GB');
+  assert.equal(format.humanBytes(12.4e9, 'pl'), '12 GB');
   const keys = ['peakclip:music:r1:c1', 'peakclip:footage:r1:c2', 'peakclip:music:r10:c1',
                 'peakclip:music:r1:c10', 'ui_lang'];
   assert.deepEqual(storedKeysFor(keys, 'r1'),
@@ -499,6 +501,71 @@ test('история: у каждого текста действий есть r
   // Формы чисел собираются из основы (countText): у русского их три, у английского две.
   for (const base of ['prof_n_runs', 'prof_n_clips']) {
     for (const form of ['one', 'few', 'many']) assert.ok(dict.includes(`"${base}_${form}":`), base + form);
-    assert.equal(dict.split(`"${base}_other":`).length - 1, 2, `${base}_other в ru и en`);
+    assert.ok(dict.split(`"${base}_other":`).length - 1 >= 2, `${base}_other в словаре`);
+  }
+});
+
+// --- идущий прогон в истории (план 2026-10-07) ------------------------------
+
+const LIVE = {
+  runId: 'live', platform: 'twitch', startedAt: '2026-10-07T10:00:00Z', vodDurationSec: 5400,
+  reranker: 'off', status: 'running', clips: [{ key: 'a1' }, { key: 'a2' }],
+  live: { stage: 'cutting', percent: 71, cutting: { current: 3, total: 5 }, queued: false,
+          stale: false, expected: 6, moments: 5 },
+};
+
+test('история: идущий прогон стоит первым в своём дне, даже если сосед «новее»', async () => {
+  const { arrangeHistory, withActive } = await load('pages/profile/historyView.js');
+  const done = { runId: 'done', platform: 'twitch', reranker: 'off', status: 'ok',
+                 startedAt: '2026-10-07T10:05:00Z', vodDurationSec: 60, clips: [] };
+  const view = arrangeHistory(withActive([done], LIVE));
+  assert.equal(view.days.length, 1);
+  assert.deepEqual(view.days[0].runs.map((run) => run.runId), ['live', 'done'],
+    'часы сервера и браузера могли разойтись — идущий всё равно первый');
+});
+
+test('история: законченный вариант прогона важнее идущего на стыке опросов', async () => {
+  const { withActive } = await load('pages/profile/historyView.js');
+  const finished = { ...LIVE, live: undefined, status: 'ok' };
+  assert.deepEqual(withActive([finished], LIVE), [finished]);
+  assert.deepEqual(withActive([finished], null), [finished]);
+});
+
+test('история: ход идущего прогона — этап, «клип N из M» и заготовки', async () => {
+  const { liveStage, liveTotal, liveCounter, livePlaceholders } = await load('pages/profile/historyView.js');
+  assert.deepEqual(liveStage(LIVE), ['step_cut', 'Нарезка']);
+  assert.equal(liveTotal(LIVE), 5, 'на нарезке — сколько моментов реально режется, а не заказано');
+  assert.deepEqual(liveCounter(LIVE), { current: 3, total: 5 });
+  assert.equal(livePlaceholders(LIVE), 3, 'пять минус два готовых');
+
+  const scanning = { ...LIVE, platform: 'youtube', clips: [],
+                     live: { ...LIVE.live, stage: 'scanning', cutting: null } };
+  assert.deepEqual(liveStage(scanning), ['step_scan_youtube', 'Анализ видео'],
+    'у YouTube скан — не чат');
+  assert.equal(liveCounter(scanning), null, 'до нарезки считать клипы нечего');
+  assert.equal(liveTotal(scanning), 6, 'до нарезки известно только, сколько заказали');
+
+  const queued = { ...LIVE, clips: [], live: { ...LIVE.live, queued: true, stage: 'queued' } };
+  assert.deepEqual(liveStage(queued), ['status_queued', 'В очереди…']);
+
+  const stale = { ...LIVE, live: { ...LIVE.live, stale: true } };
+  assert.deepEqual(liveStage(stale), ['hist_live_stale', 'Похоже, нарезка прервалась']);
+  assert.equal(livePlaceholders(stale), 0, 'прервавшийся прогон никто не дорежет');
+  assert.equal(livePlaceholders({ ...LIVE, clips: new Array(7).fill({}) }), 0, 'не меньше нуля');
+});
+
+test('идущий прогон: тексты главной, истории и шапки есть на ru и en', () => {
+  const fs = require('node:fs');
+  const read = (rel) => fs.readFileSync(path.join(SRC, rel), 'utf8');
+  const code = ['legacy.js', 'pages/profile/HistoryRun.jsx', 'pages/profile/historyView.js',
+                'components/header/TopNav.jsx', 'components/auth/AccountChip.jsx']
+    .map(read).join('\n');
+  const dict = fs.readFileSync(path.join(SRC, '../public/i18n.js'), 'utf8');
+  const keys = new Set([...code.matchAll(/'((?:run_note|hist_live|nav_run)_[a-z_]+|status_queued)'/g)]
+    .map((m) => m[1]));
+  assert.ok(keys.size >= 15, `ключей нашлось ${keys.size}`);
+  for (const key of keys) {
+    const count = dict.split(`"${key}":`).length - 1;
+    assert.ok(count >= 2, `ключа ${key} нет в словаре (ru и en): найдено ${count}`);
   }
 });

@@ -35,6 +35,9 @@ export default function ProfilePage() {
      задал бывший мок профиля, поэтому вкладки при подключении не менялись. */
   const [runs, setRuns] = useState([]);
   const [runsTotal, setRunsTotal] = useState(null);
+  // Идущий прогон (план 2026-10-07): сервер отдаёт его рядом с историей, а
+  // не в ней. Карточка «режется» стоит первой в своём дне.
+  const [activeRun, setActiveRun] = useState(null);
   const [storage, setStorage] = useState({ outputBytes: 0, cacheBytes: 0, freeBytes: 0 });
   const [quota, setQuota] = useState(null);
   // История перечитывается и после окна правки (ClipHistoryTab): новое
@@ -47,6 +50,7 @@ export default function ProfilePage() {
         if (!aliveRef.current) return;
         setRuns(Array.isArray(data.runs) ? data.runs : []);
         setRunsTotal(Number.isFinite(data.total) ? data.total : null);
+        setActiveRun(data.active || null);
       })
       .catch(() => {});
   }, []);
@@ -90,6 +94,56 @@ export default function ProfilePage() {
 
   const requested = params.get('tab');
   const active = TABS.some((tab) => tab.id === requested) ? requested : 'history';
+
+  /* Опрос идущего прогона — пока открыта вкладка истории. Лёгкий ответ
+     (/api/runs/active), раз в 2.5 с; в фоне вкладки браузера — пропуск
+     тактов: смотреть некому. Прогон закончился — история перечитывается
+     целиком, и та же карточка (тот же ключ) становится законченной на своём
+     месте: прогресс сменяется кольцом итога, а не карточка исчезает и
+     появляется заново. */
+  const activeId = activeRun ? activeRun.runId : null;
+  useEffect(() => {
+    if (!activeId || active !== 'history') return undefined;
+    let alive = true;
+    let timer = null;
+    const tick = async () => {
+      if (!document.hidden) {
+        try {
+          const response = await fetch('/api/runs/active');
+          const data = response.ok ? await response.json() : null;
+          if (!alive) return;
+          if (data) {
+            if (data.run && data.run.runId === activeId) {
+              setActiveRun(data.run);
+            } else {
+              reloadAfterChange();
+              window.dispatchEvent(new CustomEvent('peakclip:run',
+                { detail: { jobId: activeId, active: false } }));
+              return;
+            }
+          }
+        } catch {
+          // Сеть моргнула — следующий такт спросит снова.
+        }
+      }
+      if (alive) timer = setTimeout(tick, 2500);
+    };
+    timer = setTimeout(tick, 2500);
+    return () => { alive = false; clearTimeout(timer); };
+  }, [activeId, active, reloadAfterChange]);
+
+  /* «Остановить» на карточке: та же мягкая отмена, что и кнопкой на главной.
+     Нарезанное до остановки остаётся в истории. */
+  const stopRun = useCallback(async (run) => {
+    try {
+      await fetch('/api/jobs/' + encodeURIComponent(run.runId) + '/cancel', { method: 'POST' });
+    } catch {
+      return false;
+    }
+    setActiveRun((current) => (current && current.runId === run.runId
+      ? { ...current, live: { ...current.live, stopping: true } } : current));
+    return true;
+  }, []);
 
   function select(id) {
     if (id === 'history') setParams({});
@@ -164,11 +218,11 @@ export default function ProfilePage() {
             <span>{t('prof_stat_clips', 'клипов нарезано')}</span>
           </div>
           <div className="stat">
-            <b>{hours(stats.scannedHours)}</b>
+            <b>{hours(stats.scannedHours, lang)}</b>
             <span>{t('prof_stat_hours', 'часов записи просмотрено')}</span>
           </div>
           <div className="stat">
-            <b>{stats.lastRunAt ? dayLabel(stats.lastRunAt) : '—'}</b>
+            <b>{stats.lastRunAt ? dayLabel(stats.lastRunAt, undefined, lang) : '—'}</b>
             <span>{t('prof_stat_last', 'последний прогон')}</span>
           </div>
           {quota && quota.unlimited ? (
@@ -217,11 +271,12 @@ export default function ProfilePage() {
       >
         {active === 'history' ? (
           <ClipHistoryTab runs={runs} total={runsTotal} storage={storage} t={t} lang={lang}
+                          active={activeRun} onStopRun={stopRun}
                           onEdited={loadRuns} onChanged={reloadAfterChange} />
         ) : null}
-        {active === 'presets' ? <PresetsTab presets={presets} t={t} /> : null}
+        {active === 'presets' ? <PresetsTab presets={presets} t={t} lang={lang} /> : null}
         {active === 'settings' ? (
-          <SettingsTab account={account} storage={storage} onSignOut={signOut} t={t}
+          <SettingsTab account={account} storage={storage} onSignOut={signOut} t={t} lang={lang}
                        pending={pending} error={error}
                        onChangePassword={changePassword}
                        onDeleteAccount={deleteAccount}

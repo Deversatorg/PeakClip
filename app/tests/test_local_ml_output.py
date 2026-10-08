@@ -35,7 +35,7 @@ def candidates(count=12):
     ]
 
 
-def _run_with_mocks(tmp, source, ranked, **run_kwargs):
+def _run_with_mocks(tmp, source, ranked, *, enriched=None, **run_kwargs):
     store = PeakclipStore(os.path.join(tmp, "test.sqlite3"))
     with ExitStack() as stack:
         stack.enter_context(mock.patch.object(pipeline, "missing_tools", return_value=[]))
@@ -50,7 +50,7 @@ def _run_with_mocks(tmp, source, ranked, **run_kwargs):
                 "available": True, "feature_set": "media", "experiment_id": "active-1",
             })))
         stack.enter_context(mock.patch.object(
-            pipeline, "rank_pool", return_value=(source, ranked)))
+            pipeline, "rank_pool", return_value=(source if enriched is None else enriched, ranked)))
 
         rendered = []
 
@@ -91,6 +91,68 @@ class LocalMlOutputTests(unittest.TestCase):
         self.assertEqual([row["candidate_id"] for row in ranked],
                          ["candidate-03", "candidate-02", "candidate-01"])
         self.assertTrue(all(row["signal_mode"] == "early" for row in pool))
+
+    def test_transient_audio_failure_is_retried(self):
+        source = candidates(3)
+        model = mock.Mock()
+        model.rerank.side_effect = lambda rows: list(rows)
+        calls = {}
+
+        def enrich(candidate, **_kwargs):
+            cid = candidate["candidate_id"]
+            calls[cid] = calls.get(cid, 0) + 1
+            if cid == "candidate-02" and calls[cid] == 1:
+                return dict(candidate, media_status="audio_error")
+            return dict(candidate, media_status="ok", acoustic={"speech_ratio": 0.5})
+
+        with mock.patch.object(local_ml_output, "CandidateMediaCache") as media:
+            media.return_value.enrich.side_effect = enrich
+            pool, ranked = local_ml_output.rank_pool(
+                "url", "123", source, model, {"feature_set": "media"}, output_count=2)
+
+        self.assertEqual(calls, {"candidate-01": 1, "candidate-02": 2, "candidate-03": 1})
+        self.assertEqual(len(pool), 3)
+        self.assertEqual(len(ranked), 3)
+
+    def test_persistent_audio_failure_skips_only_bad_candidate(self):
+        source = candidates(3)
+        model = mock.Mock()
+        model.rerank.side_effect = lambda rows: list(rows)
+
+        def enrich(candidate, **_kwargs):
+            if candidate["candidate_id"] == "candidate-02":
+                return dict(candidate, media_status="audio_error", media_error_type="ValueError")
+            return dict(candidate, media_status="ok", acoustic={"speech_ratio": 0.5})
+
+        with mock.patch.object(local_ml_output, "CandidateMediaCache") as media:
+            media.return_value.enrich.side_effect = enrich
+            pool, ranked = local_ml_output.rank_pool(
+                "url", "123", source, model, {"feature_set": "media"}, output_count=2)
+            self.assertEqual(media.return_value.enrich.call_count, 4)
+
+        self.assertEqual([row["candidate_id"] for row in pool],
+                         ["candidate-01", "candidate-03"])
+        self.assertEqual([row["candidate_id"] for row in ranked],
+                         ["candidate-01", "candidate-03"])
+
+        with mock.patch.object(local_ml_output, "CandidateMediaCache") as media:
+            media.return_value.enrich.side_effect = enrich
+            with self.assertRaisesRegex(ValueError, "Недостаточно кандидатов"):
+                local_ml_output.rank_pool(
+                    "url", "123", source, model, {"feature_set": "media"}, output_count=3)
+
+    def test_pipeline_uses_remaining_candidates_after_media_failure(self):
+        source = candidates(12)
+        usable = [row for row in source if row["candidate_id"] != "candidate-01"]
+        ranked = [dict(row, ml_rank=rank) for rank, row in enumerate(usable, 1)]
+        with tempfile.TemporaryDirectory() as tmp:
+            result, rendered, _analyze, _cut = _run_with_mocks(
+                tmp, source, ranked, enriched=usable,
+                reranker="local_ml", top=2, candidate_count=12)
+
+        self.assertEqual(rendered, ["candidate-02", "candidate-03"])
+        self.assertEqual(result["ranking_groups"]["pool_size"], 11)
+        self.assertNotIn("candidate-01", result["ranking_groups"]["chat"])
 
     def test_top_and_candidate_count_pass_through_for_union_mode(self):
         """top/candidate_count are no longer hardcoded to 10/80 — the caller's

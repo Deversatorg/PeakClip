@@ -13,7 +13,7 @@ from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 import asd
 import encoder
@@ -644,6 +644,23 @@ def model_status(track: Literal["active", "staged_v3"] = "active",
             "reason": status.get("reason", "")}
 
 
+# Объявлен раньше /api/jobs/{job_id} намеренно: маршруты сверяются по порядку,
+# и иначе слово «active» ушло бы туда идентификатором задачи.
+@router.get("/api/jobs/active")
+def active_job(request: Request):
+    """Идущий прогон человека — или {"job": null} (план 2026-10-07).
+
+    По нему главная, открытая заново, возвращается к прогону, который не
+    прерывался, а шапка сайта показывает, что нарезка идёт. «Прогона нет» —
+    обычный ответ, а не 404. Гость получает тот же пустой ответ, а не 401:
+    шапка спрашивает на каждой странице, и отказ сыпался бы в консоль.
+    """
+    user = optional_user(request)
+    if accounts_enabled() and user is None:
+        return {"job": None}
+    return {"job": store.active_for(user)}
+
+
 @router.get("/api/jobs/{job_id}")
 def job_status(job_id: str, request: Request, log_from: int = 0):
     """Состояние прогона: прогресс, журнал, готовые клипы.
@@ -712,6 +729,9 @@ def job_status(job_id: str, request: Request, log_from: int = 0):
         # инструмента её не бывает.
         "extension": state.get("extension"),
         "sequential": bool(state.get("sequential")),
+        # Время старта и параметры запуска: страница, открытая заново посреди
+        # прогона, восстанавливает по ним часы и ожидания без формы.
+        "job": state.get("job"),
     }
 
 
@@ -774,6 +794,10 @@ def title_style_defaults():
         # коэффициента превью рисует заголовок в полтора раза крупнее кадра.
         "em_scale": round(subs.font_em_scale(
             subs.resolve_font(subs.STYLES[subs.DEFAULT_STYLE_ID])[0]), 4),
+        # У профилей второго набора свои шрифты, и коэффициент у каждого свой:
+        # у Russo One он 0.83 против 0.64 у Montserrat.
+        "em_scales": {key: round(subs.font_em_scale(subs.resolve_font(subs.STYLES[key])[0]), 4)
+                      for key in subs.STYLE_IDS},
         "plate_pad": {"x": subs.PLATE_PAD_X, "y": subs.PLATE_PAD_Y},
         "color_grade": {
             "defaults": dict(encoder.COLOR_GRADE_DEFAULTS),
@@ -1038,6 +1062,75 @@ def subtitle_font():
     if not path or not os.path.isfile(path):
         raise HTTPException(404, "Шрифт субтитров не найден")
     return FileResponse(path, media_type="font/ttf", headers=_IMMUTABLE)
+
+
+@router.get("/fonts/subtitle/{face}.ttf", include_in_schema=False)
+def subtitle_style_font(face: str):
+    """Шрифт конкретного профиля: `marker_box.ttf`, курсив — `editorial_serif-italic.ttf`.
+
+    Превью карточек и заголовка рисуется тем же файлом, что уходит в прожиг.
+    Имя проверяется по списку профилей: путь к файлу собирает только
+    font_faces, из запроса в него ничего не попадает.
+    """
+    style_key, _, variant = face.partition("-")
+    style = subs.STYLES.get(style_key)
+    index = {"": 0, "italic": 1}.get(variant)
+    faces = subs.font_faces(style) if style and index is not None else []
+    if index is None or index >= len(faces) or not os.path.isfile(faces[index]):
+        raise HTTPException(404, "Шрифт субтитров не найден")
+    return FileResponse(faces[index], media_type="font/ttf", headers=_IMMUTABLE)
+
+
+@router.get("/api/clips/subtitles")
+def clip_subtitles(clip: str, request: Request,
+                   style: str = subs.DEFAULT_STYLE_ID,
+                   target: Literal["horizontal", "vertical"] = "vertical",
+                   position: Literal["auto", "bottom", "middle", "top"] = "auto"):
+    """Субтитры клипа выбранным стилем — для живого предпросмотра (план 2026-10-07).
+
+    Собираются из слов клипа (words.json) той же функцией, что и для прожига
+    (subtitles.subtitles_ass), под геометрию выбранной версии клипа. Браузер
+    рисует их libass-ом в WebAssembly поверх играющего клипа, поэтому то, что
+    человек видит, совпадает с тем, что ляжет в кадр. Смена стиля — новый
+    запрос (миллисекунды), а не рендер.
+
+    `fonts` — файлы шрифта профиля: libass в браузере, как и ffmpeg с
+    fontsdir, ищет начертание среди переданных ему файлов.
+
+    404 — клипа нет, он чужой или у него нет слов (нарезан до переноса
+    субтитров): у таких клипов предпросмотра нет, и это не ошибка.
+    """
+    user = optional_user(request)
+    if accounts_enabled() and user is None:
+        raise HTTPException(401, "Нужно войти")
+    if style not in subs.STYLES:
+        raise HTTPException(422, "Неизвестный стиль субтитров")
+    try:
+        clip_file = rerender._find_clip(clip, user)
+    except rerender.RerenderError as exc:
+        raise HTTPException(exc.status, exc.message) from exc
+
+    base = os.path.splitext(os.path.basename(clip_file))[0]
+    for suffix in (".clean", "_vertical"):
+        if base.endswith(suffix):
+            base = base[:-len(suffix)]
+    doc = subs.load_words(os.path.join(os.path.dirname(clip_file), base + ".words.json"))
+    if doc is None:
+        raise HTTPException(404, {"code": "no_words",
+                                  "message": "У этого клипа нет слов для субтитров"})
+
+    ass = subs.subtitles_ass(doc, style, target, position)
+    faces = subs.font_faces(subs.STYLES[style])
+    fonts = [f"/fonts/subtitle/{style}{'' if i == 0 else '-italic'}.ttf"
+             for i in range(min(len(faces), 2))]
+    body = {"style": style, "target": target, "position": position, "ass": ass, "fonts": fonts,
+            "words": len(doc.get("words") or [])}
+    # Ответ меняется, только если поменялись слова или код стилей: ETag по
+    # самому тексту отдаёт повторный выбор стиля из кэша браузера.
+    tag = '"' + hashlib.sha1(json.dumps(body, ensure_ascii=False).encode("utf-8")).hexdigest()[:20] + '"'
+    if request.headers.get("if-none-match") == tag:
+        return Response(status_code=304, headers={"ETag": tag})
+    return JSONResponse(body, headers={"ETag": tag, "Cache-Control": "private, no-cache"})
 
 
 def _render_in_queue(rate_token):

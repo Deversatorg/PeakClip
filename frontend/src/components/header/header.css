@@ -326,3 +326,23 @@
   .hset__lang,
   .hset__led { animation: none !important }
 }
+
+/* Идёт нарезка (план 2026-10-07): кислотная точка у «Истории». Прогон живёт
+   на сервере, и с любой страницы видно, что работа идёт и где на неё
+   смотреть. Точка дышит — это состояние «сейчас», а не пометка. */
+.topnav__link.is-live { padding-right: 12px }
+.topnav__live {
+  position: absolute;
+  top: 6px;
+  right: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--acid);
+  box-shadow: 0 0 0 2px var(--ink-900);
+}
+.pop__item .topnav__live { position: static; flex: none; box-shadow: none }
+@media (prefers-reduced-motion: no-preference) {
+  .topnav__live { animation: topnav-live 2.2s ease-in-out infinite }
+}
+@keyframes topnav-live { 50% { opacity: .35; transform: scale(.75) } }

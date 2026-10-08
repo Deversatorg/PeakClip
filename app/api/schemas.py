@@ -8,6 +8,12 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+# Профили субтитров — ключи subtitles.STYLES. Список один на все запросы: он
+# стоял копией в двух формах, и новый профиль легко было добавить в одну.
+# Совпадение со STYLES проверяет tests/test_subtitles.py.
+SubtitleStyleId = Literal["tiktok_classic", "minimal_pop", "neon_drop",
+                          "marker_box", "hype_bounce", "editorial_serif"]
+
 
 class JobRequest(BaseModel):
     """User-tunable run parameters, mirroring the CLI flags."""
@@ -30,7 +36,7 @@ class JobRequest(BaseModel):
     # (тест test_vertical это проверяет).
     vertical: Literal["off", "blur", "crop", "static", "smart", "speakers", "asd", "layout", "auto", "manual"] = "off"
     resolution: Literal["1080p", "720p", "480p"] = "1080p"
-    subtitle_style: Literal["tiktok_classic", "minimal_pop", "neon_drop"] = "tiktok_classic"
+    subtitle_style: SubtitleStyleId = "tiktok_classic"
     audio_filter: Literal["raw", "clean", "clean+denoise"] = "clean"
     asr_model: Literal["large-v3-turbo", "medium", "small", "base"] = "large-v3-turbo"
     # Язык речи определяется сам (по нескольким кускам речи, см.
@@ -156,12 +162,23 @@ class FootagePick(BaseModel):
     scale: float = Field(1.0, ge=0.5, le=2.0)
 
 
+class SubtitlesPick(BaseModel):
+    """Вкладка «Субтитры» окна клипа (план 2026-10-07): включены ли, каким
+    стилем и где. Нет блока — субтитров в кадре нет: клип после нарезки
+    чистый, пока их не включили."""
+    model_config = {"extra": "forbid"}
+
+    enabled: bool = False
+    style: SubtitleStyleId = "tiktok_classic"
+    position: Literal["auto", "bottom", "middle", "top"] = "auto"
+
+
 class RerenderTitleRequest(BaseModel):
     clip_url: str
     vertical_url: str | None = None
     subtitle_url: str | None = None
     new_title: str = Field(max_length=200)
-    subtitle_style: Literal["tiktok_classic", "minimal_pop", "neon_drop"] = "tiktok_classic"
+    subtitle_style: SubtitleStyleId = "tiktok_classic"
     # Пусто — значит «как в профиле»: старый клиент и старые ссылки продолжают
     # работать ровно как раньше.
     title_style: TitleStyle | None = None
@@ -170,6 +187,12 @@ class RerenderTitleRequest(BaseModel):
     music: MusicPick | None = None
     # Пусто — кадр как есть. Вставка ложится только на вертикальную версию.
     footage: FootagePick | None = None
+    # Субтитры после рендера (план 2026-10-07). У клипов, нарезанных раньше,
+    # не действует: их субтитры вшиты при нарезке.
+    subtitles: SubtitlesPick | None = None
+    # Профиль заголовка — отдельно от стиля субтитров: заголовок от них не
+    # зависит. Пусто — subtitle_style, как у старых клиентов.
+    title_profile: SubtitleStyleId | None = None
 
 
 class FootageLinkRequest(BaseModel):

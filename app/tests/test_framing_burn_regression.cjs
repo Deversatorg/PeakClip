@@ -44,6 +44,10 @@ function createSandbox() {
     settleFootage: () => {},
     // Полоса «Версии» под плеером (legacy.js: setClipVersions) — ссылкам не нужна.
     setClipVersions: () => {},
+    // Наложение субтитров в окне клипа (legacy.js: applySubtitlePreview) — ссылкам не нужно.
+    applySubtitlePreview: () => {},
+    // Отметка «что вшито в файл» для выбора перед скачиванием (legacy.js: markBaked).
+    markBaked: () => {},
     burnTicker: () => () => {},
     pickStyle: () => 'tiktok_classic',
     pickColorGrade: () => null,

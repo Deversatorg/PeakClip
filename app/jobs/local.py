@@ -18,6 +18,7 @@ import io
 import sys
 import threading
 import uuid
+from datetime import datetime, timezone
 
 import progress
 from utils import extract_vod_id
@@ -25,7 +26,7 @@ from utils import extract_vod_id
 _lock = threading.Lock()
 _job = {
     "id": None, "status": None, "clips": [], "error": None, "result": None,
-    "feedback_submitted": False, "lines": [],
+    "feedback_submitted": False, "lines": [], "params": {}, "started_at": None,
 }
 
 
@@ -65,8 +66,13 @@ def create(req, _user=None, unmetered=False):
 
     try:
         job_id = f"{extract_vod_id(req.url)}-{uuid.uuid4().hex[:8]}"
+        # Параметры и время старта — для страницы, открытой заново посреди
+        # прогона (план 2026-10-07): формы у неё уже нет, а часы прогона
+        # должны идти от настоящего начала.
         _job.update(id=job_id, status="running", clips=[], error=None,
-                    result=None, feedback_submitted=False, lines=[])
+                    result=None, feedback_submitted=False, lines=[],
+                    params=req.model_dump(mode="json"),
+                    started_at=datetime.now(timezone.utc).isoformat())
         progress.reset()
     except Exception:
         _lock.release()
@@ -137,7 +143,30 @@ def view(job_id, _user=None, log_from=0):
         "progress": progress.snapshot(),
         "log_lines": lines[start:],
         "log_total": len(lines),
+        "job": _describe(),
     }
+
+
+def _describe():
+    from jobs.store import public_params
+    return {
+        "job_id": _job["id"],
+        "kind": "run",
+        "parent_id": None,
+        "status": _job["status"],
+        "title": "",
+        "queued_at": _job.get("started_at"),
+        "started_at": _job.get("started_at"),
+        "finished_at": None,
+        "params": public_params(_job.get("params")),
+    }
+
+
+def active_for(_user=None):
+    """Идущий прогон — или None. Прогон на машине один, человек тоже."""
+    if _job["id"] is None or _job.get("status") != "running":
+        return None
+    return _describe()
 
 
 def cancel(job_id, _user=None):

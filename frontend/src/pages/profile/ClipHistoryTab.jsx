@@ -9,7 +9,7 @@ import HistoryToasts from './HistoryToasts';
 import ClearHistoryDialog from './ClearHistoryDialog';
 import { PinIcon, StarIcon, TrashIcon } from './HistoryIcons';
 import {
-  ALL, applyMarks, arrangeHistory, clipRef, countFavorites, countText, emptyKind,
+  ALL, applyMarks, arrangeHistory, clipRef, countFavorites, countText, emptyKind, withActive,
 } from './historyView.js';
 import { useHistoryActions } from './useHistoryActions';
 import PilotFeedback from './PilotFeedback';
@@ -62,7 +62,7 @@ function focusLater(selector) {
 }
 
 export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, lang = 'ru',
-                                         onEdited, onChanged }) {
+                                         active = null, onStopRun, onEdited, onChanged }) {
   const [platform, setPlatform] = useState(ALL);
   const [method, setMethod] = useState(ALL);
   const [favoritesOnly, setFavoritesOnly] = useState(false);
@@ -88,13 +88,32 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
     if (favRef.current) setFavClosed(flip); else setOpenRuns(flip);
   }, []);
 
-  const actions = useHistoryActions({ runs: serverRuns, t, onChanged });
+  /* Идущий прогон (план 2026-10-07) стоит среди нарезок, первым в своём
+     дне, но в счётчики, очистку и пустые состояния истории не входит: там
+     только законченные. Поэтому два списка — законченные (runs) и то, что
+     на экране (shownRuns). Звезду клипу идущего прогона ставить можно, и
+     отметки страницы сверяются с обоими. */
+  const withLive = useMemo(() => withActive(serverRuns, active), [serverRuns, active]);
+  const actions = useHistoryActions({ runs: withLive, t, onChanged });
   const { goneRuns, goneClips } = actions;
   const runs = useMemo(() => applyMarks(serverRuns, actions.pins, actions.favs),
     [serverRuns, actions.pins, actions.favs]);
+  const shownRuns = useMemo(() => applyMarks(withLive, actions.pins, actions.favs),
+    [withLive, actions.pins, actions.favs]);
+  /* Клипы идущего прогона раскрыты сразу: ради них вкладку и открыли —
+     смотреть, как они появляются. Раскрытой карточка остаётся и после конца
+     прогона: свернуть её — решение человека, а не таймера. */
+  const seenLive = useRef(null);
+  const activeId = active ? active.runId : null;
+  useEffect(() => {
+    if (!activeId || seenLive.current === activeId) return;
+    seenLive.current = activeId;
+    setOpenRuns((prev) => new Set(prev).add(activeId));
+  }, [activeId]);
+
   // Serve files through the account-scoped clip endpoints when IDs are
   // available; retain legacy URLs only for older history records.
-  const routedRuns = useMemo(() => runs.map((run) => ({
+  const routedRuns = useMemo(() => shownRuns.map((run) => ({
     ...run,
     clips: run.clips.map((clip) => {
       const ids = clip.clipIds || {};
@@ -109,7 +128,7 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
         thumb: clipRoute(ids.thumb, 'open', clip.thumb),
       };
     }),
-  })), [runs]);
+  })), [shownRuns]);
 
   /* Правка клипа — в том же окне, что сразу после нарезки, но здесь, на
      месте: ClipStage стоит на странице всегда, а initLegacy без формы запуска
@@ -130,22 +149,27 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
     return () => { if (stage) stage.removeEventListener('close', onClose); };
   }, []);
 
-  function openEditor(runId, candidateId) {
-    if (editor.current) editor.current.openRunForEditing(runId, candidateId);
+  // intent: 'edit' — открыть на вкладке правки, 'burn' — вшить и скачать
+  // (выбор у «Скачать» клипа, в который ничего не вшито).
+  function openEditor(runId, candidateId, intent = null) {
+    if (editor.current) editor.current.openRunForEditing(runId, candidateId, intent);
   }
 
   const methods = useMemo(
-    () => [...new Set(runs.map((run) => run.reranker))], [runs]);
+    () => [...new Set(shownRuns.map((run) => run.reranker))], [shownRuns]);
 
-  const view = useMemo(() => arrangeHistory(runs, {
+  const view = useMemo(() => arrangeHistory(shownRuns, {
     platform, method, favoritesOnly, goneRuns, goneClips, keepClips,
-  }), [runs, platform, method, favoritesOnly, goneRuns, goneClips, keepClips]);
+  }), [shownRuns, platform, method, favoritesOnly, goneRuns, goneClips, keepClips]);
 
-  const favorites = countFavorites(runs, goneRuns, goneClips);
+  const favorites = countFavorites(shownRuns, goneRuns, goneClips);
   const liveRuns = runs.filter((run) => !goneRuns.has(run.runId));
   // Всего в истории — по серверу (показаны свежие и закреплённые), без удаляемых.
   const totalLive = Math.max(liveRuns.length, (total ?? runs.length) - (runs.length - liveRuns.length));
-  const empty = emptyKind({ runs: runs.length, live: liveRuns.length, shown: view.runs,
+  // Идущий прогон — уже не пустота: «нарежьте первую запись» рядом с ним
+  // была бы неправдой.
+  const empty = emptyKind({ runs: runs.length, live: liveRuns.length + (active ? 1 : 0),
+                            shown: view.runs,
                             favoritesOnly, favorites, emptied: actions.emptied });
   const nomatch = !empty && liveRuns.length > 0 && view.runs === 0;
 
@@ -233,7 +257,8 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
   useLayoutEffect(() => {
     latest.current = {
       onPin, onDeleteRun, onDeleteClip, onFavorite,
-      onEdit: (target, clip) => openEditor(target.runId, clip.candidateId),
+      onStop: (run) => (onStopRun ? onStopRun(run) : null),
+      onEdit: (target, clip, intent) => openEditor(target.runId, clip.candidateId, intent),
     };
   });
   const card = useMemo(() => ({
@@ -242,6 +267,7 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
     onDeleteClip: (...args) => latest.current.onDeleteClip(...args),
     onFavorite: (...args) => latest.current.onFavorite(...args),
     onEdit: (...args) => latest.current.onEdit(...args),
+    onStop: (...args) => latest.current.onStop(...args),
   }), []);
 
   function renderRun(run) {
@@ -259,6 +285,7 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
           onEdit={card.onEdit}
           onFavorite={card.onFavorite}
           onDeleteClip={card.onDeleteClip}
+          onStop={card.onStop}
         />
         <PilotFeedback runId={run.runId} initialFeedback={run.feedback} t={t} />
       </div>
@@ -298,7 +325,7 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
                     aria-pressed={method === value}
                     onClick={() => setMethod(value)}
                   >
-                    {value === ALL ? t('prof_filter_any_method', 'Любой метод') : methodLabel(value)}
+                    {value === ALL ? t('prof_filter_any_method', 'Любой метод') : methodLabel(value, lang)}
                   </button>
                 ))}
               </div>
@@ -356,7 +383,7 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
           <Fold key={day.key} gone={day.gone}>
             <section className="prof__day">
               <h3 className="prof__dayhead">
-                <span>{dayLabel(day.iso)}</span>
+                <span>{dayLabel(day.iso, undefined, lang)}</span>
                 <span className="prof__daymeta">
                   {day.runs.filter((run) => !run.gone).length} {t('prof_count_runs', 'прогонов')}
                 </span>

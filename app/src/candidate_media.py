@@ -21,6 +21,25 @@ MEDIA_CACHE_VERSION = "candidate-media-v3-exact"
 DEFAULT_MAX_DURATION = 40
 BOUNDARY_VERSION = "context-boundaries-v1"
 
+# Extraction errors from media_timing deliberately contain no resolved media
+# URL. Other downloader exceptions can contain temporary signed URLs, so they
+# must remain type-only in the job log.
+_SAFE_MEDIA_ERRORS = (
+    r"Media URL resolution failed \(exit \d+\)",
+    r"FFmpeg extraction failed \(exit \d+\)",
+    r"Media duration mismatch: requested \d+\.\d+s, got \d+\.\d+s",
+    r"Expected one HTTP media stream; refusing ambiguous extraction",
+    r"Expected mono PCM16 WAV at 16000 Hz",
+)
+
+
+def _safe_media_error(exc):
+    detail = str(exc)
+    if isinstance(exc, ValueError) and any(
+            re.fullmatch(pattern, detail) for pattern in _SAFE_MEDIA_ERRORS):
+        return detail
+    return type(exc).__name__
+
 
 def _cache_component(value, name):
     """IDs become directory names; reject separators and traversal on every OS."""
@@ -395,7 +414,7 @@ class CandidateMediaCache:
             enriched["media_timing"] = media_timing
         except Exception as exc:
             # Downloader exceptions may contain temporary signed media URLs.
-            print(f"Audio unavailable for {cid}: {type(exc).__name__}")
+            print(f"Audio unavailable for {cid}: {_safe_media_error(exc)}")
             enriched.update(transcript=[], transcript_text="", acoustic={}, media_status="audio_error",
                             media_error_type=type(exc).__name__)
             return attach_timing_diagnostic(enriched, max_duration=max_duration)

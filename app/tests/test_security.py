@@ -159,6 +159,8 @@ check("object-src 'none'" in caddy, "не запрещены встраивае�
 # скрипта она и защищает.
 script_src = caddy.split("script-src", 1)[1].split(";", 1)[0] if "script-src" in caddy else ""
 check("unsafe-inline" not in script_src, f"скриптам разрешено inline: {script_src!r}")
+check("'wasm-unsafe-eval'" in script_src,
+      "предпросмотр субтитров JASSUB заблокирован политикой CSP")
 check("max_size" in caddy, "нет потолка размера запроса")
 check("respond 404" in caddy, "метрики не закрыты снаружи")
 

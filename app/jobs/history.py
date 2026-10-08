@@ -7,12 +7,16 @@
 """
 from sqlalchemy import func, select
 
-from jobs import clip_files, links
+from jobs import clip_files, clip_versions, links
 
 # Прогон в истории — только законченный. Идущий или стоящий в очереди ещё не
 # дал ни клипов, ни длительности, а место для него — на главной, где виден
 # прогресс.
 FINISHED = ("done", "error", "cancelled")
+# Идущий прогон показывается отдельно от истории — полем `active` (план
+# 2026-10-07): в счётчики, очистку и закрепление он не входит, а клипы его
+# появляются в карточке по мере нарезки.
+ACTIVE = ("queued", "running")
 # Статус прогона глазами человека. Пайплайн различает хороший результат,
 # результат без переранжирования и частичный; задача — только «сделано / нет».
 KNOWN_RUN_STATUSES = ("ok", "degraded", "partial", "empty")
@@ -83,9 +87,23 @@ def _resolve_title(job, clips, vod):
     return title or source_url or ""
 
 
-def _run(job, clips):
+def _decor(clip, job_id):
+    """Что вшито в клип, нарезанный после переноса субтитров (у него есть
+    слова, и оформление вшивается в окне клипа). bare — в файле пока ничего
+    не вшито, и «Скачать» сначала предлагает вшить (план субтитров, этап 6).
+    У старых клипов субтитры вшиты при нарезке — им ничего не предлагаем.
+    """
+    if not clip.get("words"):
+        return {"words": False, "bare": False, "subtitlesBurned": None}
+    burned = clip_versions.burned_subtitles(clip, job_id)
+    return {"words": True, "bare": burned is None, "subtitlesBurned": burned}
+
+
+def _run(job, clips, progress=None):
     params = job.params or {}
-    progress = job.progress or {}
+    # У идущего прогона снимок в базе пишется только в конце (runner._finish),
+    # и длительность записи с названием берутся из живого снимка в Redis.
+    progress = progress if progress is not None else (job.progress or {})
     vod = progress.get("vod") or {}
     elapsed = 0
     if job.started_at and job.finished_at:
@@ -137,6 +155,7 @@ def _run(job, clips):
             "subtitleStyle": clip.get("subtitle_style") or params.get("subtitle_style", ""),
             "resolution": params.get("resolution", "1080p"),
             "burnSubs": bool(params.get("burn_subs")),
+            **_decor(clip, job.id),
             "thumb": clip.get("thumb_url"),
             "url": clip.get("url"),
             "verticalUrl": clip.get("vertical_url"),
@@ -237,6 +256,66 @@ def _feedback(row):
         return None
     return {"rating": row.rating, "note": row.note,
             "updatedAt": row.updated_at.isoformat() if row.updated_at else None}
+def _live(job, progress):
+    """Ход идущего прогона — для карточки «режется» в истории.
+
+    `expected` — сколько клипов заказано: карточка ставит заготовки под ещё не
+    нарезанные. `stale` — воркер давно не стучал: сборщик закроет прогон на
+    следующем запросе, а пока карточка честно говорит, что он, похоже,
+    прервался, а не рисует застывший процент.
+    """
+    from auth.sessions import now
+    from jobs.sweeper import STALE_AFTER
+
+    cutting = progress.get("cutting") or {}
+    stale = bool(job.status == "running" and job.heartbeat_at is not None
+                 and now() - job.heartbeat_at > STALE_AFTER)
+    return {
+        "stage": "queued" if job.status == "queued" else (progress.get("stage") or "resolving"),
+        "percent": int(progress.get("percent") or 0),
+        "cutting": ({"current": cutting.get("current"), "total": cutting.get("total")}
+                    if cutting else None),
+        "queued": job.status == "queued",
+        "stale": stale,
+        "expected": int((job.params or {}).get("top") or 0),
+        "moments": len(progress.get("moments") or []),
+    }
+
+
+def active_run(user):
+    """Идущий или ждущий очереди прогон в форме истории — или None.
+
+    Сборщик призраков — перед поиском, как и перед постановкой задачи: прогон
+    умершего воркера иначе висел бы в истории идущим, пока кто-нибудь не
+    запустит новый. Активный прогон у человека один (уникальный индекс).
+    Клипы — частичный список: раннер дописывает его после заливки каждого
+    клипа (runner._save_partial).
+    """
+    from jobs import bus
+    from jobs.sweeper import sweep_stale
+    from models import Clip, Job
+
+    with _session() as db:
+        sweep_stale(db)
+        job = db.execute(
+            select(Job).where(Job.user_id == user.id, Job.kind == "run",
+                              Job.status.in_(ACTIVE))
+            .order_by(Job.queued_at.desc()).limit(1)
+        ).scalar_one_or_none()
+        if job is None:
+            return None
+        clips = list((job.result or {}).get("clips", []))
+        expires = db.execute(
+            select(func.min(Clip.expires_at)).where(Clip.job_id == job.id)
+        ).scalar()
+
+    progress = bus.read_progress(str(job.id)) or {}
+    signed, _plot = links.sign(clips, None, user.id)
+    run = _run(job, signed, progress=progress)
+    run["status"] = job.status
+    run["live"] = _live(job, progress)
+    run["expiresAt"] = expires.isoformat() if expires else None
+    return run
 
 
 def run_for(job_id, user):

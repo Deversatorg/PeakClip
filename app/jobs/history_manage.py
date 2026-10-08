@@ -22,8 +22,9 @@ ondelete=SET NULL, расход за месяц остаётся каким бы
 """
 from sqlalchemy import select
 
+import blobs
 from jobs.clip_manage import ClipManageError, active_extension, find_clip, lock_owner, locked_job
-from jobs.history import FINISHED
+from jobs.history import ACTIVE, FINISHED
 
 
 def _session():
@@ -36,14 +37,17 @@ def _now():
     return now()
 
 
-def _run(db, job_id, user):
+def _run(db, job_id, user, live=False):
     """Нарезка из истории этого человека под блокировкой строки.
 
-    Дорезка, идущий прогон, чужой и кривой идентификатор отвечают одинаково:
-    в истории такой нарезки нет.
+    Дорезка, чужой и кривой идентификатор отвечают одинаково: в истории
+    такой нарезки нет. Идущий прогон — тоже, кроме `live=True`: звезду клипу
+    можно поставить, пока нарезка ещё идёт (решение 2026-10-07), а закрепить
+    или удалить — только законченную.
     """
+    allowed = FINISHED + ACTIVE if live else FINISHED
     job = locked_job(db, job_id, user)
-    if job is None or job.kind != "run" or job.status not in FINISHED:
+    if job is None or job.kind != "run" or job.status not in allowed:
         raise ClipManageError(404, "not_found", "Нарезка не найдена")
     return job
 
@@ -64,8 +68,11 @@ def set_pinned(job_id, user, pinned):
 
 def set_favorite(job_id, user, key, favorite):
     """Отметить клип звездой или снять отметку. Ключ — jobs/clip_files.clip_key."""
+    # Звезда у идущего прогона безопасна: отметки живут в своей колонке, а
+    # раннер переписывает только `result`, и ключ клипа (uid) в частичном и
+    # итоговом списке один и тот же (runner._run_pipeline).
     with _session() as db:
-        job = _run(db, job_id, user)
+        job = _run(db, job_id, user, live=True)
         if find_clip((job.result or {}).get("clips") or [], key) is None:
             raise ClipManageError(404, "clip_not_found",
                                   "Клип не найден — возможно, он уже удалён")

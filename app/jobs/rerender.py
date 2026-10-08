@@ -367,6 +367,22 @@ def _is_vertical(path):
         return False
 
 
+def subtitle_choice(raw):
+    """Блок `subtitles` запроса прожига → {style, position} или None.
+
+    None — субтитров в кадре нет: выключены во вкладке или блока нет вовсе
+    (клип после нарезки чистый, пока субтитры не включили). Неизвестный стиль
+    или положение не роняют прожиг, а заменяются умолчанием.
+    """
+    if hasattr(raw, "model_dump"):
+        raw = raw.model_dump()
+    if not raw or not raw.get("enabled"):
+        return None
+    style = raw.get("style") if raw.get("style") in subs.STYLES else subs.DEFAULT_STYLE_ID
+    position = raw.get("position") if raw.get("position") in subs.PLACEMENTS else "auto"
+    return {"style": style, "position": position}
+
+
 def burn(item, user):
     """Перерисовать заголовок одного клипа. Возвращает итог для интерфейса."""
     require_render_disk()
@@ -414,6 +430,20 @@ def burn(item, user):
         raise
     was_active = history.get("active")
 
+    # --- субтитры после рендера (план 2026-10-07) ---------------------------
+    # У клипа, нарезанного после переноса, есть слова (words.json), а главные
+    # файлы — чистые. Тогда оформление каждой версии собирается заново под её
+    # кадр из чистого мастера: заголовок своим профилем и — если их включили во
+    # вкладке «Субтитры» — субтитры выбранным стилем и положением. У старых
+    # клипов (слов нет) всё идёт прежним путём ниже, ничего не меняется.
+    words_doc = subs.load_words(os.path.join(folder, f"{clean_base}.words.json"))
+    composed = words_doc is not None
+    sub_choice = subtitle_choice(item.get("subtitles")) if composed else None
+    # Заголовок независим от субтитров: у него свой профиль. Старый клиент
+    # его не присылает — тогда профиль, под которым клип нарезан.
+    title_profile = (item.get("title_profile") if item.get("title_profile") in subs.STYLES
+                     else None) or item.get("subtitle_style") or subs.DEFAULT_STYLE_ID
+
     # --- заголовок в .ass ------------------------------------------------
     # Стиль и событие собирает subtitles.py и только он. Раньше эндпоинт имел
     # свою копию этого кода, и копии разошлись: здесь не было множителя холста,
@@ -438,7 +468,11 @@ def burn(item, user):
         clip_duration = 10 * 60 * 60
 
     ass_canvas = (subs.CANVAS_W, subs.CANVAS_H)
-    if os.path.exists(ass_path):
+    if composed:
+        # .ass не правится, а собирается заново после прожига (composed_ass):
+        # в нём остаётся ровно то, что вшито в вертикаль.
+        pass
+    elif os.path.exists(ass_path):
         try:
             with open(ass_path, "r", encoding="utf-8-sig") as f:
                 content = f.read()
@@ -493,6 +527,29 @@ def burn(item, user):
         except Exception as e:
             print(f"Error writing new ASS: {e}")
 
+    def composed_ass(frame, duration, path):
+        """Оформление одной версии клипа — .ass под её кадр. Путь или None.
+
+        Субтитры — из слов клипа, если их включили; заголовок — своим профилем
+        (подложка меряется по этому же кадру). Нечего рисовать — None: версия
+        выходит чистой (с цветом, музыкой или вставкой, если они есть).
+        """
+        vertical_frame = frame[1] > frame[0]
+        values = subs.normalize_title_style(override, title_profile)
+        box = (_measure_title_box(folder, title_profile, override, new_title, frame)
+               if values["plate"] and not subs.title_hidden(override) else None)
+        text, count = subs.build_ass(
+            [{"words": words_doc.get("words") or []}] if sub_choice else [], 0.0, duration,
+            style_id=(sub_choice or {}).get("style") or title_profile, canvas=frame,
+            title_text=new_title, title_style=override, plate_box=box,
+            position_y=words_doc.get("anchor_y") if vertical_frame else None,
+            placement=(sub_choice or {}).get("position"), title_profile=title_profile)
+        if text is None or not count:
+            return None
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return path
+
     def _burn_single_target(idx_tf):
         idx, tf = idx_tf
         clean_master = os.path.splitext(tf)[0] + ".clean.mp4"
@@ -516,7 +573,19 @@ def burn(item, user):
         same_grid = abs(frame[0] / frame[1] - ass_canvas[0] / ass_canvas[1]) < 0.01
 
         target_scratch = []
-        if is_clean and same_grid:
+        # Какими профилями набран .ass этой цели: шрифты обоих кладутся рядом.
+        burn_styles = (style_key, ())
+        if composed and is_clean:
+            # Субтитры после рендера: всё оформление — заново из чистого
+            # мастера, под геометрию этой версии.
+            src_video = clean_master
+            burn_ass = composed_ass(
+                frame, target_duration,
+                os.path.join(folder, f"_compose_{idx}_{uuid.uuid4().hex[:4]}.ass"))
+            if burn_ass:
+                target_scratch.append(burn_ass)
+            burn_styles = ((sub_choice or {}).get("style") or title_profile, (title_profile,))
+        elif is_clean and same_grid:
             # Чистый мастер без прожига: субтитры и заголовок ложатся одним
             # проходом из нетронутого исходника.
             src_video = clean_master
@@ -556,8 +625,13 @@ def burn(item, user):
         # выходит не тем начертанием, которым нарезан клип.
         tag_name = f"title_{idx}_{uuid.uuid4().hex[:4]}"
         try:
-            filter_expr, staged = cutter.prepare_subtitle_burn(
-                burn_ass, folder, style_key, tag=tag_name)
+            if burn_ass is None:
+                # Рисовать нечего (субтитры выключены, заголовок убран).
+                filter_expr, staged = "", []
+            else:
+                filter_expr, staged = cutter.prepare_subtitle_burn(
+                    burn_ass, folder, burn_styles[0], tag=tag_name,
+                    extra_styles=burn_styles[1])
         except OSError as e:
             print(f"Could not stage subtitles for burning ({e}); using the raw path")
             escaped = burn_ass.replace("\\", "/").replace(":", "\\:")
@@ -623,7 +697,7 @@ def burn(item, user):
             cmd = [
                 FFMPEG, "-y",
                 "-i", src_video,
-                "-vf", filter_chain,
+                "-vf", filter_chain or "null",
                 *encoder.title_burn_args(),
                 "-c:a", "copy",
                 "-movflags", "+faststart",
@@ -671,9 +745,22 @@ def burn(item, user):
     finally:
         _drop_music(music)
 
-    norm_title_style = subs.normalize_title_style(override, style_key)
+    norm_title_style = subs.normalize_title_style(override, title_profile)
     _update_csv(folder, os.path.basename(target_file), new_title,
                 title_style=norm_title_style, color_values=color_values)
+
+    if composed:
+        # .ass клипа — то, что теперь вшито в вертикаль: его берёт
+        # перекадрирование, чтобы новый кадр получил то же оформление. Нечего
+        # вшивать — файла нет, и перекадрирование оставит вертикаль чистой.
+        canvas_v = tuple((words_doc.get("canvas") or {}).get("vertical")
+                         or (subs.CANVAS_W, subs.CANVAS_H))
+        try:
+            duration_v = float(words_doc.get("duration") or 0) or clip_duration
+            if not composed_ass(canvas_v, duration_v, ass_path) and os.path.exists(ass_path):
+                os.remove(ass_path)
+        except Exception as e:  # noqa: BLE001 — прожиг уже сделан
+            print(f"Could not write the burned .ass for {clean_base}: {e}")
 
     # Прожиг не затирает прежний клип: результат — новая версия в истории.
     main = clip_versions.main_names(clean_base)
@@ -684,6 +771,10 @@ def burn(item, user):
         "footage": {"id": footage["id"]} if footage else None,
         # Подпись версии в полосе «Версии»: заголовок убран крестиком.
         "title_off": subs.title_hidden(override) or None,
+        # Какие субтитры вшиты: стиль и положение или "off". По ним полоса
+        # «Версии» подписывает версию, а вкладка восстанавливает ручки.
+        "subtitles": (sub_choice or "off") if composed else None,
+        "title_profile": title_profile if composed else None,
     }, prune=False)
     versions, active = clip_versions.public(history)
 
@@ -698,6 +789,8 @@ def burn(item, user):
         # Какой трек вшит — интерфейс помечает им клип.
         "music": {"track_id": music["track_id"]} if music else None,
         "footage": {"id": footage["id"]} if footage else None,
+        "subtitles": (sub_choice or "off") if composed else None,
+        "restorable": True,
     }
     files = None
     import blobs
@@ -752,8 +845,21 @@ def restore_available(job_id, clip):
 
 
 def restore(item, user):
-    """Select the original version, including migrated legacy snapshots."""
-    return clip_versions.switch({**item, "version_id": "v1"}, user)
+    """Вернуть клип к исходнику — то есть сделать активной версию v1.
+
+    Раньше это была отдельная точка возврата, снятая при первом прожиге. Теперь
+    исходник — первая версия истории (см. clip_versions), и возврат к нему —
+    обычное переключение версии. Маршрут остался ради уже открытых вкладок.
+    """
+    target = _find_clip(item.get("clip_url") or "", user)
+    folder = os.path.dirname(target)
+    cb = clip_versions.clean_base_of(target)
+    data = clip_versions.ensure(folder, cb)
+    if data.get("active") == "v1":
+        raise RerenderError(409, "Заголовок этого клипа не перерисовывали — возвращать нечего")
+    res = clip_versions.switch({**item, "version_id": "v1"}, user)
+    res["restorable"] = False
+    return res
 
 def _update_csv(folder, target_base, new_title, title_style=None, color_values=None):
     csv_path = os.path.join(folder, "clips.csv")

@@ -915,6 +915,18 @@ select option{background:var(--ink-850); color:var(--text)}
 .stage-pct{font-family:var(--font-mono); color:var(--accent); font-size:1rem; flex:none}
 .bar{height:8px; background:var(--ink-600); overflow:hidden; margin:var(--s3) 0 var(--s5)}
 .bar>div{height:100%; width:0%; background:var(--accent); transition:width .45s var(--ease)}
+/* Полоса прогона — через scaleX, а не width: значение меняется каждую секунду
+   (creepBar в legacy.js), и width пересчитывал бы раскладку на каждом кадре
+   перехода, а transform собирает композитор. Переход линейный и длиной в тик:
+   секундные шаги сливаются в непрерывное движение. Значение приходит
+   переменной --fill, а не инлайновым transform — так правило сбоя ниже
+   перебивает его без !important. */
+#barFill{position:relative; width:100%; overflow:hidden;
+         transform:scaleX(var(--fill, 0)); transform-origin:left; transition:transform 1s linear}
+/* Блик по залитой части: работа идёт, даже когда число стоит. Вне анимации
+   он за левым краем заливки и не виден. */
+#barFill::after{content:''; position:absolute; inset:0; transform:translateX(-100%);
+                background:linear-gradient(90deg, transparent 25%, rgba(255,255,255,.55) 50%, transparent 75%)}
 
 /* Сбой: полоса заливается сигнальным цветом целиком, рядом рисованный крест.
    Раньше об обрыве говорил только баннер наверху страницы, а сам статус
@@ -922,12 +934,34 @@ select option{background:var(--ink-850); color:var(--text)}
 .stage-x{display:none; flex:none}
 .stage-detail{margin:calc(-1 * var(--s3)) 0 var(--s5); font-size:.9rem; line-height:1.5;
               color:#ffc9bd; max-width:70ch}
+/* Прогон идёт на сервере, а не во вкладке (план 2026-10-07): строка под
+   полосой говорит, что вкладку можно закрыть, а после перезахода — что это
+   тот же прогон. Тихая, приглушённым текстом: она снимает тревогу, а не зовёт
+   к действию. Точка — признак «идёт сейчас» и дышит, пока прогон живой. */
+/* Обычный поток текста, а не флекс: во флексе текст и ссылка внутри него
+   становились отдельными блоками и переносились каждый сам по себе. */
+.run-note{position:relative; max-width:72ch; padding-left:16px;
+          margin:calc(-1 * var(--s3)) 0 var(--s5); font-size:.84rem; line-height:1.5;
+          color:var(--text-muted)}
+.run-note::before{content:''; position:absolute; left:0; top:.55em; width:6px; height:6px;
+                  border-radius:50%; background:var(--acid)}
+.run-note[data-kind="finished"]::before{background:var(--text-dim)}
+.run-note__link{color:var(--text); text-decoration:underline; text-underline-offset:3px;
+                text-decoration-color:rgba(216,255,62,.5);
+                transition:color var(--dur) var(--ease)}
+.run-note__link:hover{color:var(--acid)}
+.is-failed .run-note{display:none}
+@media (prefers-reduced-motion: no-preference){
+  .is-live .run-note::before{animation:run-note-breathe 2.4s ease-in-out infinite}
+}
+@keyframes run-note-breathe{50%{opacity:.35}}
 .is-failed .stage-x{display:block}
 .is-failed .stage-name{color:var(--signal)}
 .is-failed .stage-pct{color:var(--signal)}
 .is-failed .stage-time{color:var(--signal)}
 .is-failed .bar > div{width:100% !important; background:var(--signal);
                       transition:width .3s var(--ease), background .3s var(--ease)}
+.is-failed #barFill{transform:none; transition:transform .3s var(--ease), background .3s var(--ease)}
 .is-failed .steps li.active{background:var(--signal); border-color:var(--signal);
                             color:var(--paper-100)}
 .steps{display:flex; gap:var(--s2); flex-wrap:wrap; margin:0; padding:0; list-style:none}
@@ -938,6 +972,103 @@ select option{background:var(--ink-850); color:var(--text)}
 }
 .steps li.active{color:var(--on-accent); background:var(--accent); border-color:var(--accent)}
 .steps li.done{color:var(--ok); border-color:rgba(93,242,179,.4)}
+
+/* --- шаги прогона в панели статуса (#steps) ---
+   Степпер вместо шести одинаковых таблеток: кружок с номером и линия до
+   следующего шага. Пройденный — мятная галочка, и линия к следующему
+   заливается; текущий — кислотный кружок с ореолом; впереди — пустые.
+   Порядок и место «сейчас» читаются с одного взгляда.
+
+   Всё нарисовано псевдоэлементами: текст шага меняет setLanguage
+   (data-i18n, textContent), и разметка внутри подписи стёрлась бы при первой
+   смене языка. Подпись — вложенный <span>: его псевдоэлемент рисует кольцо
+   текущего шага, у самого <li> оба уже заняты кружком и линией. По id, а не
+   по .steps: тот же класс у шагов страницы сравнения, со своим видом. */
+#steps{
+  --step-check:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2308080a' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E");
+  display:grid; grid-template-columns:repeat(6, minmax(0, 1fr)); gap:0;
+  counter-reset:step;
+}
+#steps li{
+  position:relative; counter-increment:step;
+  padding:34px 12px 0 0; border:0; background:none;
+  font-family:var(--font-ui); font-size:.8rem; font-weight:600; letter-spacing:0;
+  text-transform:none; line-height:1.3; color:var(--text-dim);
+}
+#steps li::before{
+  content:counter(step); position:absolute; top:0; left:0;
+  width:24px; height:24px; box-sizing:border-box; display:grid; place-items:center;
+  border:1.5px solid var(--ink-500); border-radius:50%; background:var(--ink-850);
+  font-family:var(--font-mono); font-size:.66rem; font-weight:700; color:var(--text-dim);
+  transition:background-color .3s var(--ease), border-color .3s var(--ease), color .3s var(--ease),
+             box-shadow .3s var(--ease);
+}
+/* Линия до следующего шага; у пройденного заливается мятным слева направо. */
+#steps li::after{
+  content:''; position:absolute; top:11px; left:32px; right:8px; height:2px; border-radius:1px;
+  background:var(--ink-600) linear-gradient(var(--ok), var(--ok)) no-repeat left / 0% 100%;
+  transition:background-size .5s cubic-bezier(.2,.8,.2,1);
+}
+#steps li:last-child::after{display:none}
+
+#steps li.done{color:var(--text-muted)}
+#steps li.done::before{
+  content:''; border-color:var(--ok);
+  background:var(--ok) var(--step-check) center / 13px no-repeat;
+}
+#steps li.done::after{background-size:100% 100%}
+
+#steps li.active{color:var(--text); background:none}
+#steps li.active::before{
+  border-color:var(--acid); background:var(--acid); color:var(--on-accent);
+  box-shadow:0 0 0 5px rgba(216,255,62,.14);
+}
+
+/* Сбой: шаг, на котором всё встало, — сигнальный кружок с «!». */
+.is-failed #steps li.active{color:var(--signal); background:none}
+.is-failed #steps li.active::before{
+  content:'!'; border-color:var(--signal); background:var(--signal); color:var(--ink-900);
+  box-shadow:0 0 0 5px rgba(255,77,46,.16);
+}
+
+/* Смена шага — короткий «щелчок» кружка, один раз. Опрос прогресса снимает и
+   ставит классы в одной задаче, поэтому анимация не перезапускается на
+   каждый ответ сервера, а только когда шаг действительно сменился. */
+@media (prefers-reduced-motion:no-preference){
+  #steps li.active::before{animation:step-pop .45s cubic-bezier(.34,1.56,.64,1)}
+  #steps li.done::before{animation:step-pop .35s cubic-bezier(.34,1.56,.64,1)}
+}
+@keyframes step-pop{0%{transform:scale(.6)} 100%{transform:none}}
+
+/* Пока прогон жив (.is-live, ставят часы прогона в legacy.js): по заливке
+   бежит блик, вокруг текущего шага крутится дуга. Это знак «работа идёт»
+   там, где число подолгу стоит. Дуга лежит на внешнем крае ореола кружка
+   (24px + 5px с каждой стороны), ореол служит ей дорожкой. Обе анимации —
+   только transform: страница не перерисовывается на каждом кадре (так
+   тормозила история профиля, см. ProfilePage.css). На готово, сбое и отмене
+   класс снимается, и всё замирает. При «уменьшить движение» дуги нет вовсе,
+   а полоса только доползает. */
+@media (prefers-reduced-motion:no-preference){
+  .is-live:not(.is-failed) #barFill::after{animation:bar-sheen 2.4s cubic-bezier(.4,0,.2,1) infinite}
+  .is-live:not(.is-failed) #steps li.active > span::before{
+    content:''; position:absolute; top:-5px; left:-5px; width:34px; height:34px;
+    box-sizing:border-box; border-radius:50%; pointer-events:none;
+    border:2px solid transparent; border-top-color:var(--acid);
+    border-right-color:rgba(216,255,62,.4);
+    animation:step-spin 1s linear infinite;
+  }
+}
+@keyframes bar-sheen{0%{transform:translateX(-100%)} 60%,100%{transform:translateX(100%)}}
+@keyframes step-spin{to{transform:rotate(360deg)}}
+
+/* Телефон: шаги столбиком, линия — вертикально между кружками. */
+@media (max-width:560px){
+  #steps{grid-template-columns:1fr}
+  #steps li{padding:3px 0 14px 36px; min-height:38px}
+  #steps li::after{top:28px; bottom:2px; left:11px; right:auto; width:2px; height:auto;
+                   background-position:top; background-size:100% 0%}
+  #steps li.done::after{background-size:100% 100%}
+}
 .stats{display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:1px;
        background:var(--border); margin-top:var(--s5); border:1px solid var(--border)}
 .stat{background:var(--ink-850); padding:var(--s4)}
@@ -993,61 +1124,120 @@ pre#log{
   gap: var(--s2);
 }
 
+/* Корешок — тот же язык, что у шапки «Готовые клипы»: ровная рамка в 1px,
+   обычный шрифт вместо моно-капса, один кислотный акцент. Слева плитка со
+   значком (кривая пиков, строки журнала) — корешки различаются с одного
+   взгляда, а не только по слову. Справа шеврон в круге, как у раскрытия
+   нарезок в истории: одна механика — один знак по всему сайту.
+
+   Открытый корешок — светлее фон, кислотные значок, название и шеврон
+   (перевёрнут), а по низу — кислотный отрезок: тот же знак «здесь», что под
+   шапкой результатов. Полка под ним проявляется, а не возникает. */
 .reveal__tab {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: var(--s2);
-  min-height: 40px;
-  padding: 8px 12px;
+  gap: 12px;
+  min-height: 52px;
+  padding: 8px 12px 8px 8px;
   cursor: pointer;
   text-align: left;
   background: var(--reveal-bg);
-  border: 3px solid transparent;
-  border-image: var(--sketch) 22 / 22px / 0 stretch;
-  font-family: var(--font-mono);
-  font-size: 0.74rem;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--reveal-ink);
-  transition: color var(--dur) var(--ease), background var(--dur) var(--ease);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  font-family: var(--font-ui);
+  font-size: .92rem;
+  font-weight: 600;
+  letter-spacing: -.005em;
+  color: var(--reveal-ink-hi);
+  transition: border-color var(--dur) var(--ease), background-color var(--dur) var(--ease),
+              color var(--dur) var(--ease);
 }
-.reveal__tab:hover { color: var(--reveal-ink-hi); }
+.reveal__tab::after {
+  content: '';
+  position: absolute;
+  left: -1px;
+  bottom: -1px;
+  width: 56px;
+  height: 2px;
+  background: var(--acid);
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform .35s cubic-bezier(.2, .8, .2, 1);
+}
+.reveal__tab:hover { border-color: var(--border-strong); background: var(--ink-850) }
+.reveal__tab:active { background: var(--ink-800) }
 .reveal__tab:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 .reveal__tab[aria-expanded="true"] {
   color: var(--reveal-ink-on);
   background: var(--reveal-bg-on);
-  border-image: var(--sketch-on) 22 / 22px / 0 stretch;
+  border-color: rgba(216, 255, 62, .35);
 }
+.reveal__tab[aria-expanded="true"]::after { transform: scaleX(1) }
 
-/* Знак раскрытия — «+» и «−», как у раскрывашек в карточке клипа: две похожие
-   механики на странице обязаны и говорить одинаково. */
-.reveal__tab::after {
-  content: '+';
-  margin-left: auto;
-  font-size: 1.05rem;
-  line-height: 1;
+.reveal__tab-ico {
+  width: 34px;
+  height: 34px;
   flex: none;
+  display: grid;
+  place-items: center;
+  background: var(--ink-850);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  color: var(--text-muted);
+  transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease),
+              background-color var(--dur) var(--ease);
 }
-.reveal__tab[aria-expanded="true"]::after { content: '\2212'; }
+.reveal__tab-ico svg { display: block }
+.reveal__tab:hover .reveal__tab-ico { color: var(--acid); border-color: rgba(216, 255, 62, .35) }
+.reveal__tab[aria-expanded="true"] .reveal__tab-ico {
+  color: var(--on-accent);
+  background: var(--acid);
+  border-color: var(--acid);
+}
 
 .reveal__tab-name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 /* Число пиков: счётчик, а не подпись — плюрализация на семи языках не стоит
-   того, что сообщает. */
+   того, что сообщает. Капсула кислотным — единственный цветной знак корешка. */
 .reveal__tab-count {
   flex: none;
-  padding: 1px 6px;
-  border: 1px solid var(--border-strong);
-  font-size: 0.7rem;
-  letter-spacing: 0.04em;
-  color: var(--text-muted);
-}
-.reveal__tab[aria-expanded="true"] .reveal__tab-count {
-  border-color: var(--acid-deep);
+  min-width: 22px;
+  padding: 2px 7px;
+  border-radius: 10px;
+  background: rgba(216, 255, 62, .12);
   color: var(--acid);
+  font-family: var(--font-mono);
+  font-size: .7rem;
+  font-weight: 700;
+  text-align: center;
+}
+.reveal__tab-count:empty { display: none }
+.reveal__tab[aria-expanded="true"] .reveal__tab-count { background: var(--acid); color: var(--on-accent) }
+
+.reveal__tab-chev {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  margin-left: auto;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  color: var(--text-muted);
+  transition: transform .35s cubic-bezier(.34, 1.56, .64, 1), color var(--dur) var(--ease),
+              border-color var(--dur) var(--ease);
+}
+.reveal__tab-chev svg { display: block }
+.reveal__tab:hover .reveal__tab-chev { color: var(--text); transform: translateY(1px) }
+.reveal__tab[aria-expanded="true"] .reveal__tab-chev {
+  color: var(--acid);
+  border-color: rgba(216, 255, 62, .5);
+  transform: rotate(180deg);
 }
 
 /* Полка: продолжение открытого корешка, а не отдельная врезка — поэтому без
@@ -1055,203 +1245,533 @@ pre#log{
 .reveal__pane {
   padding: var(--s4) 0 0;
 }
+@media (prefers-reduced-motion: no-preference) {
+  .reveal__pane:not(.hidden) { animation: reveal-pane-in .3s cubic-bezier(.2, .8, .2, 1) both }
+}
+@keyframes reveal-pane-in { from { opacity: 0; transform: translateY(-6px) } }
 .reveal__pane #log { margin-top: 0; }
 
-/* Строка подробностей графика. Живёт в полке, а не в корешке: словесная сводка
-   в половину ширины не влезает, а укорачивать её значит терять именно то, ради
-   чего её читают. */
-.peakchart__readout {
-  display: block;
-  min-width: 0;
-  margin-bottom: 6px;
-  font-family: var(--font-mono);
-  font-size: 0.76rem;
-  color: var(--text-muted);
-  text-align: right;
+/* --- график вовлечённости ---------------------------------------------- */
+/* Три яруса сверху вниз — три вопроса человека. Шапка: что за кривая и как её
+   читать. Рамка: вся запись, номера моментов над ней и яркие куски кривой там,
+   где вырезаны клипы. Строка подробностей: что за момент выбран и кнопка к его
+   клипу.
+
+   Кислотный здесь — только данные и выбор: кривая, окна клипов, выбранный
+   номер. Подписи, оси и сетка — нейтральные чернила и бумага: текст не носит
+   цвет данных, иначе подпись спорила бы с тем, что подписывает. */
+.peakchart {
+  --pc-pad: 14px;              /* поля рамки по горизонтали: в них входят крайние номера */
+  --lane-h: 24px;              /* высота ряда номеров */
+  --plot: 148px;               /* высота самой кривой */
+  position: relative;
 }
 
-.peakchart {
+.peakchart__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px 28px;
+  margin-bottom: 14px;
+}
+.peakchart__intro { flex: 1 1 340px; min-width: 0; }
+.peakchart__title {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: .98rem;
+  font-weight: 700;
+  letter-spacing: -.01em;
+  color: var(--text);
+}
+.peakchart__lede {
+  margin: 4px 0 0;
+  max-width: 80ch;
+  font-family: var(--font-ui);
+  font-size: .8rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+.peakchart__lede:empty { display: none; }
+
+/* Легенда повторяет сами метки, а не условные квадратики: линия с заливкой,
+   яркий кусок кривой, пунктир обычного уровня. */
+.peakchart__legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-family: var(--font-ui);
+  font-size: .74rem;
+  color: var(--text-muted);
+}
+.peakchart__legend li { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+.peakchart__key { display: block; flex: none; }
+.peakchart__key--curve {
+  width: 16px;
+  height: 9px;
+  border-top: 2px solid var(--acid-deep);
+  background: linear-gradient(to bottom, rgba(216, 255, 62, .2), rgba(216, 255, 62, 0));
+}
+.peakchart__key--clip {
+  width: 10px;
+  height: 10px;
+  border-top: 2px solid var(--acid);
+  background: linear-gradient(to bottom, rgba(216, 255, 62, .55), rgba(216, 255, 62, .1));
+}
+.peakchart__key--typical { width: 16px; height: 0; border-top: 1px dashed rgba(244, 241, 234, .5); }
+/* Без кривой (старый прогон, хронологический режим) обозначать нечего. */
+.peakchart:not(.has-curve) .peakchart__legend { display: none; }
+
+/* Рамка. Сверху — полоса номеров (один или два ряда, см. layoutPins), под ней
+   кривая. Подложка чуть теплеет кверху: там живут номера, и полоса читается
+   как часть графика, а не пустое поле над ним. */
+.peakchart__frame {
+  --lanes: 1;
+  --rail: calc(var(--lanes) * var(--lane-h) + 8px);
   position: relative;
-  padding-bottom: 20px;          /* 14px ось + 6px зазор */
+  padding: var(--rail) var(--pc-pad) 0;
+  background:
+    linear-gradient(to bottom, rgba(216, 255, 62, .028), rgba(216, 255, 62, 0) 42%),
+    var(--ink-850);
+  border: 1px solid var(--border);
+  border-radius: 2px;
 }
 
 .peakchart__svg {
   display: block;
   width: 100%;
-  height: 72px;
+  height: var(--plot);
   overflow: visible;
-  background: var(--ink-850);
-  border: 1px solid var(--border);
 }
 
-/* Шкала: основание и половина. Двух линий достаточно, чтобы понять, насколько
-   высок пик; четыре превращались в штриховку на семидесяти пикселях. */
-.peakchart__grid {
-  stroke: rgba(244, 241, 234, 0.06);
+/* Сетка — вертикали на четвертях записи, бледнее всего остального: они нужны,
+   только чтобы сопоставить пик со временем на оси. */
+.peakchart__grid { stroke: rgba(244, 241, 234, .05); stroke-width: 1; }
+.peakchart__base { stroke: rgba(244, 241, 234, .18); stroke-width: 1; }
+/* Обычный уровень — единственная пунктирная линия: пунктир здесь значит
+   «опорное значение», а не сетку. */
+.peakchart__typical {
+  stroke: rgba(244, 241, 234, .36);
   stroke-width: 1;
-}
-.peakchart__base {
-  stroke: var(--border);
-  stroke-width: 1;
+  stroke-dasharray: 3 4;
 }
 
-/* Подсветка найденного пика: мягкий столб, гаснущий к краям. Без граней
-   намеренно — грань читалась бы как точка входа клипа, а ширина столба не
-   равна длительности (см. momentBands в legacy.js). Столб отмечает МЕСТО. */
-.peakchart__band-core { stop-color: var(--acid); stop-opacity: 0.18; }
-.peakchart__band-edge { stop-color: var(--acid); stop-opacity: 0; }
-
-.peakchart__band {
-  fill: url(#peakBand);
-  fill-opacity: 0.5;
-  transition: fill-opacity var(--dur) var(--ease);
-}
-.peakchart__band--top { fill-opacity: 0.75; }
-.peakchart__band.is-active { fill-opacity: 1; }
-
-/* Заливка под кривой. Цвет задаётся здесь, а не атрибутом stop-color: через
+/* Заливки. Цвет задаётся здесь, а не атрибутом stop-color: через
    presentation-атрибут var() работает не везде. */
-.peakchart__stop-a { stop-color: var(--acid); stop-opacity: 0.16; }
+.peakchart__stop-a { stop-color: var(--acid); stop-opacity: .12; }
 .peakchart__stop-b { stop-color: var(--acid); stop-opacity: 0; }
+.peakchart__stop-clip-a { stop-color: var(--acid); stop-opacity: .5; }
+.peakchart__stop-clip-b { stop-color: var(--acid); stop-opacity: .08; }
 
 .peakchart__area { fill: url(#peakFill); }
+.peakchart__area--clip { fill: url(#peakFillClip); }
+/* Вне клипов линия приглушена — это фон записи. В окнах клипов та же линия
+   кислотная и толще: глаз сразу находит, что из записи стало клипами. */
 .peakchart__line {
   fill: none;
   stroke: var(--acid-deep);
+  stroke-opacity: .7;
   stroke-width: 1.5;
   stroke-linejoin: round;
   stroke-linecap: round;
 }
+.peakchart__line--clip { stroke: var(--acid); stroke-opacity: 1; stroke-width: 2; }
 
-/* Появление привязано к показу полки, а не к вставке в DOM: разметка
-   собирается, пока полка закрыта, и анимация там прошла бы вхолостую. Снятие
-   .hidden переводит элемент из display:none в поток, и анимация стартует
-   заново — ровно в тот момент, когда график открывают. */
-@media (prefers-reduced-motion: no-preference) {
-  .reveal__pane .peakchart__area,
-  .reveal__pane .peakchart__line { animation: peak-rise 420ms var(--ease) both; }
-}
-@keyframes peak-rise {
-  from { opacity: 0; }
-  to   { opacity: 1; }
-}
-
-/* --- отметки пиков ------------------------------------------------------ */
-/* Слой лежит поверх кривой ровно в её границах, поэтому --at и --y считаются в
-   тех же долях, что и точки пути. overflow видимый: точка сильнейшего пика
-   выходит за верхний край на пару пикселей. */
-.peakchart__marks {
+/* Столб света под выбранным моментом. Шире самого окна и гаснет к краям:
+   отмечает место, а не размечает интервал. Переезжает от момента к моменту, а
+   не появляется заново — видно, куда ушёл выбор. */
+.peakchart__spot {
   position: absolute;
-  left: 0; right: 0; top: 0;
-  height: 72px;
-  overflow: visible;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--pc-pad) + (100% - 2 * var(--pc-pad)) * var(--f, 0));
+  width: calc(max(12px, (100% - 2 * var(--pc-pad)) * var(--w, 0)) + 40px);
+  transform: translateX(-50%);
+  background: linear-gradient(90deg, rgba(216, 255, 62, 0), rgba(216, 255, 62, .085) 50%, rgba(216, 255, 62, 0));
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .25s var(--ease), left .4s cubic-bezier(.32, .72, 0, 1),
+              width .4s cubic-bezier(.32, .72, 0, 1);
+}
+.peakchart__spot.is-on { opacity: 1; }
+
+/* --- номера моментов ---------------------------------------------------- */
+/* Слой лежит ровно над кривой (те же поля), поэтому --at и --yf считаются в
+   тех же долях, что и точки пути. Сам слой мимо указателя: ловят его только
+   кнопки, а между ними работает перекрестие. */
+.peakchart__pins {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--pc-pad);
+  right: var(--pc-pad);
+  pointer-events: none;
 }
 
-.peakmark {
+/* Отметка — одна кнопка от номера до точки на кривой; номер во втором ряду
+   (--lane 1) сидит выше, и ножка у него длиннее. Указатель ловят только номер и
+   точка, а не вся высота: у двух моментов в десятке секунд друг от друга
+   столбец верхнего номера лёг бы поверх нижнего, и навести на нижний было бы
+   нельзя. Между ними по ножке работает перекрестие. */
+.peakpin {
+  --top: calc((var(--lanes) - 1 - var(--lane, 0)) * var(--lane-h) + 6px);
   position: absolute;
   left: var(--at);
-  top: 0;
-  height: 100%;
-  width: 22px;                   /* цель нажатия 22x72, видимая точка 8px */
+  top: var(--top);
+  width: 24px;
+  height: calc(var(--rail) + var(--plot) * var(--yf) - var(--top));
   transform: translateX(-50%);
+  margin: 0;
   padding: 0;
   background: none;
   border: 0;
   cursor: pointer;
+  pointer-events: none;
 }
-/* Ножка от точки до основания: привязывает отметку к шкале времени, иначе
-   точка висит над кривой и непонятно, к какой секунде относится. */
-.peakmark__stem {
+.peakpin.is-on { z-index: 1; }
+
+.peakpin__badge {
+  pointer-events: auto;
   position: absolute;
   left: 50%;
-  top: var(--y);
-  bottom: 4%;
+  top: 0;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  transform: translateX(-50%);
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  font-family: var(--font-mono);
+  font-size: .68rem;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  background: var(--ink-800);
+  /* Внутренний контур вместо рамки и кольцо цветом подложки снаружи: где два
+     номера легли вплотную, видно, что их два. */
+  box-shadow: inset 0 0 0 1px rgba(244, 241, 234, .26), 0 0 0 2px var(--ink-850);
+  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease),
+              box-shadow var(--dur) var(--ease), transform .3s cubic-bezier(.34, 1.56, .64, 1);
+}
+/* Сильнейший момент узнаётся и без выбора: кислотный контур. */
+.peakpin--top .peakpin__badge,
+.peakpin:hover .peakpin__badge {
+  color: var(--acid);
+  box-shadow: inset 0 0 0 1.5px var(--acid), 0 0 0 2px var(--ink-850);
+}
+/* Залит всегда ровно один номер — тот, что показан в строке подробностей. */
+.peakpin.is-on .peakpin__badge {
+  color: var(--on-accent);
+  background: var(--acid);
+  box-shadow: 0 0 0 2px var(--ink-850), 0 0 0 5px rgba(216, 255, 62, .2);
+  transform: translateX(-50%) scale(1.1);
+}
+
+/* Ножка привязывает номер к его месту на кривой: без неё номер во втором ряду
+   висел бы над соседним пиком. */
+.peakpin__stem {
+  position: absolute;
+  left: 50%;
+  top: 20px;
+  bottom: 0;
   width: 1px;
   transform: translateX(-50%);
-  background: rgba(216, 255, 62, 0.28);
+  background: linear-gradient(to bottom, rgba(244, 241, 234, .18), rgba(216, 255, 62, .38));
 }
-.peakmark__dot {
+.peakpin.is-on .peakpin__stem { background: linear-gradient(to bottom, var(--acid), rgba(216, 255, 62, .55)); }
+
+.peakpin__dot {
   position: absolute;
   left: 50%;
-  top: var(--y);
+  bottom: 0;
   width: 8px;
   height: 8px;
-  margin: -4px 0 0 -4px;
+  margin: 0 0 -4px -4px;
   border-radius: 50%;
   background: var(--acid-deep);
-  /* Кольцо цветом подложки: там, где две отметки почти совпали по времени,
-     видно, что их две, а не одна. */
   box-shadow: 0 0 0 2px var(--ink-850);
-  transition: background var(--dur) var(--ease), transform var(--dur) var(--ease);
+  pointer-events: auto;
+  transition: transform var(--dur) var(--ease), background-color var(--dur) var(--ease);
 }
-.peakmark--top .peakmark__dot {
-  width: 11px;
-  height: 11px;
-  margin: -5.5px 0 0 -5.5px;
-  background: var(--acid);
+/* Точка в 8px — не цель для пальца: ловит указатель круг в 24px вокруг неё. */
+.peakpin__dot::before {
+  content: '';
+  position: absolute;
+  inset: -8px;
+  border-radius: 50%;
 }
-.peakmark:hover .peakmark__dot,
-.peakmark:focus-visible .peakmark__dot,
-.peakmark.is-pinned .peakmark__dot {
-  background: var(--acid);
-  transform: scale(1.2);
-}
-.peakmark:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
-.peakmark.is-pinned .peakmark__stem { background: var(--acid); }
+.peakpin:hover .peakpin__dot,
+.peakpin.is-on .peakpin__dot { background: var(--acid); transform: scale(1.3); }
+
+.peakpin:focus-visible { outline: none; }
+.peakpin:focus-visible .peakpin__badge { outline: 2px solid var(--focus); outline-offset: 3px; }
 
 /* --- перекрестие -------------------------------------------------------- */
-/* Читается вся запись, а не только отобранные пики: под указателем всегда есть
-   время и уровень активности этой секунды. */
+/* Читается вся запись, а не только отобранные моменты: под указателем всегда
+   есть время и уровень этой секунды. Ярлык сидит у точки на кривой — глазу не
+   нужно бегать к подписи под графиком. */
 .peakchart__cursor {
   position: absolute;
-  left: var(--at);
-  top: 0;
-  height: 72px;
-  width: 1px;
-  background: rgba(244, 241, 234, 0.18);
+  top: var(--rail);
+  left: calc(var(--pc-pad) + (100% - 2 * var(--pc-pad)) * var(--f, 0));
+  width: 0;
+  height: var(--plot);
   pointer-events: none;
+  z-index: 2;
+}
+.peakchart__cursor[hidden] { display: none; }
+.peakchart__cursor::before {
+  content: '';
+  position: absolute;
+  left: -.5px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: linear-gradient(to bottom, rgba(244, 241, 234, 0), rgba(244, 241, 234, .34) 28%);
 }
 .peakchart__cursor::after {
   content: '';
   position: absolute;
-  left: 50%;
-  top: var(--y);
-  width: 6px;
-  height: 6px;
-  margin: -3px 0 0 -3px;
+  left: 0;
+  top: calc(var(--yf, 0) * 100%);
+  width: 9px;
+  height: 9px;
+  margin: -4.5px 0 0 -4.5px;
   border-radius: 50%;
-  border: 1px solid var(--text);
   background: var(--ink-900);
+  box-shadow: inset 0 0 0 2px var(--text), 0 0 0 2px var(--ink-850);
+}
+.peakchart__tag {
+  position: absolute;
+  left: 12px;
+  top: calc(var(--yf, 0) * 100%);
+  transform: translateY(-50%);
+  display: grid;
+  gap: 2px;
+  padding: 6px 9px;
+  white-space: nowrap;
+  background: rgba(8, 8, 10, .94);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .4);
+}
+.peakchart__cursor.is-flip .peakchart__tag { left: auto; right: 12px; }
+.peakchart__tag-time {
+  font-family: var(--font-mono);
+  font-size: .76rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.peakchart__tag-level {
+  font-family: var(--font-ui);
+  font-size: .7rem;
+  color: var(--text-muted);
 }
 
 /* --- ось ---------------------------------------------------------------- */
-/* Три подписи — начало, середина, конец: достаточно, чтобы прочитать положение
-   пика, и не шум на четырнадцати пикселях. */
+/* Те же поля, что у кривой (рамка 1px + отступ), поэтому подпись стоит ровно
+   под своей вертикалью. Крайние подписи прижаты к краям рамки, а не центрованы
+   по ним: «1:25:48» по центру края вылезал бы за рамку. */
 .peakchart__axis {
-  position: absolute;
-  left: 0; right: 0; bottom: 0;
-  height: 14px;
+  position: relative;
+  height: 26px;
+  margin: 0 calc(var(--pc-pad) + 1px);
   font-family: var(--font-mono);
-  font-size: 0.74rem;
+  font-size: .7rem;
+  font-variant-numeric: tabular-nums;
   color: var(--text-dim);
 }
-.peakchart__tick { position: absolute; top: 0; white-space: nowrap; }
-.peakchart__tick--a { left: 0; }
-.peakchart__tick--b { left: 50%; transform: translateX(-50%); }
-.peakchart__tick--c { right: 0; }
+.peakchart__tick {
+  position: absolute;
+  top: 9px;
+  left: calc(var(--f) * 100%);
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+.peakchart__tick::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: -9px;
+  width: 1px;
+  height: 5px;
+  background: rgba(244, 241, 234, .22);
+}
+.peakchart__tick--start { transform: translateX(calc(-1 * (var(--pc-pad) + 1px))); }
+.peakchart__tick--start::before { left: calc(var(--pc-pad) + 1px); }
+.peakchart__tick--end { transform: translateX(calc(-100% + var(--pc-pad) + 1px)); }
+.peakchart__tick--end::before { left: auto; right: calc(var(--pc-pad) + 1px); }
+
+/* --- строка подробностей ----------------------------------------------- */
+/* Показанный момент целиком: номер, время, длина клипа, сила, число
+   отреагировавших, глава. Раньше это была одна моноширинная строка через
+   точки, прижатая вправо над графиком, — её не читали. */
+.peakchart__detail {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.peakchart__nav { display: flex; gap: 4px; flex: none; }
+.peakchart__step {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  color: var(--text-muted);
+  background: var(--ink-850);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  cursor: pointer;
+  transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease),
+              background-color var(--dur) var(--ease);
+}
+.peakchart__step svg { display: block; }
+.peakchart__step:hover:not(:disabled) { color: var(--acid); border-color: rgba(216, 255, 62, .4); }
+.peakchart__step:active:not(:disabled) { background: var(--ink-800); transform: translateY(1px); }
+.peakchart__step:disabled { opacity: .35; cursor: default; }
+.peakchart__step:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.peakchart__readout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--font-ui);
+  font-size: .82rem;
+  color: var(--text-muted);
+}
+.peakchart__badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 11px;
+  font-family: var(--font-mono);
+  font-size: .72rem;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--on-accent);
+  background: var(--acid);
+}
+.peakchart__time {
+  font-family: var(--font-mono);
+  font-size: .92rem;
+  font-weight: 600;
+  letter-spacing: -.01em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.peakchart__facts { display: flex; flex-wrap: wrap; align-items: center; row-gap: 4px; min-width: 0; }
+/* Факты — строчные элементы, а не флекс: иначе пробел между словом и числом
+   («клип 45 с») съедался бы на границе текстового узла. */
+.peakchart__fact { white-space: nowrap; }
+.peakchart__fact b { font-weight: 650; color: var(--text); }
+.peakchart__fact + .peakchart__fact::before {
+  content: '';
+  display: inline-block;
+  width: 1px;
+  height: 12px;
+  margin: 0 12px;
+  vertical-align: -1px;
+  background: rgba(244, 241, 234, .18);
+}
+.peakchart__fact--chapter {
+  max-width: 34ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+
+.peakchart__open {
+  flex: none;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 12px 0 14px;
+  font-family: var(--font-ui);
+  font-size: .8rem;
+  font-weight: 700;
+  color: var(--acid);
+  background: rgba(216, 255, 62, .06);
+  border: 1px solid rgba(216, 255, 62, .4);
+  border-radius: 2px;
+  cursor: pointer;
+  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease),
+              border-color var(--dur) var(--ease);
+}
+.peakchart__open[hidden] { display: none; }
+.peakchart__open svg { display: block; transition: transform .3s cubic-bezier(.34, 1.56, .64, 1); }
+.peakchart__open:hover { color: var(--on-accent); background: var(--acid); border-color: var(--acid); }
+.peakchart__open:hover svg { transform: translate(1px, -1px); }
+.peakchart__open:active { transform: translateY(1px); }
+.peakchart__open:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* Появление привязано к показу полки, а не к вставке в DOM: разметка
+   собирается, пока полка закрыта, и анимация там прошла бы вхолостую. Снятие
+   .hidden переводит элемент из display:none в поток, и анимация стартует
+   заново — ровно в тот момент, когда график открывают.
+
+   Кривая проявляется слева направо, как идёт сама запись, а номера встают по
+   мере того, как до них доходит волна: задержка — доля времени момента. Режим
+   backwards, а не both: после проявления обрезка снимается, иначе она резала бы
+   кружки крайних точек. */
+@media (prefers-reduced-motion: no-preference) {
+  .reveal__pane .peakchart__svg {
+    animation: peak-wipe .9s cubic-bezier(.32, .72, 0, 1) backwards;
+  }
+  .reveal__pane .peakpin {
+    animation: peak-pin-in .5s cubic-bezier(.34, 1.56, .64, 1) backwards;
+    animation-delay: calc(120ms + var(--f, 0) * 650ms);
+  }
+}
+@keyframes peak-wipe {
+  from { clip-path: inset(0 100% 0 0); }
+  to   { clip-path: inset(0 0 0 0); }
+}
+@keyframes peak-pin-in {
+  from { opacity: 0; transform: translate(-50%, 8px); }
+  to   { opacity: 1; transform: translate(-50%, 0); }
+}
 
 @media (max-width: 560px) {
   /* Узкий экран: корешки в столбик — два по 40px читаются лучше, чем два
      обрезанных заголовка в одну строку. */
   .reveal__tabs { grid-template-columns: 1fr; }
-  .peakchart__readout { text-align: left; }
+  .reveal__tab { min-height: 48px }
+  /* Кривая ниже, поля уже, на оси три подписи вместо пяти. В строке
+     подробностей сначала сам момент во всю ширину, под ним — стрелки и кнопка
+     клипа одной строкой, под большой палец: стрелки в 40px, кнопка забирает
+     остаток ширины. */
+  .peakchart { --plot: 112px; --pc-pad: 12px; }
+  .peakchart__legend { gap: 6px 12px; }
+  .peakchart__tick--q { display: none; }
+  .peakchart__detail { flex-wrap: wrap; row-gap: 12px; }
+  .peakchart__readout { order: -1; flex-basis: 100%; }
+  .peakchart__step { width: 40px; height: 40px; }
+  .peakchart__open { flex: 1 1 auto; height: 40px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .peakmark__dot { transition: none; }
+  .peakpin__badge,
+  .peakpin__dot,
+  .peakchart__spot { transition: none; }
 }
 
 /* ============================================================
@@ -1274,10 +1794,96 @@ pre#log{
    ============================================================ */
 
 /* --- вердикт прогона: формат назван один раз, до всех карточек --- */
-.verdict{display:flex; gap:var(--s2); flex-wrap:wrap; align-items:center}
-.verdict .chip{color:var(--text)}
-.verdict .chip--key{border-color:var(--acid-deep); color:var(--acid)}
-.verdict .chip--warn{border-color:var(--signal); color:#ffc3b6}
+/* --- шапка «Готовые клипы» ---
+   Минимализм с одним акцентом: крупный заголовок, рядом число готовых
+   клипов кислотным с мазком маркера (тот же мазок, что под подписями
+   разделов), итог — тихой моно-строкой, справа одно действие. Внимание
+   притягивает число и линия под шапкой: её кислотный отрезок
+   прорисовывается, когда появляются результаты. */
+.clipshead{
+  position:relative; align-items:flex-end; gap:var(--s4) var(--s5);
+  padding-bottom:var(--s4); border-bottom:1px solid var(--border);
+}
+.clipshead::after{
+  content:''; position:absolute; left:0; bottom:-1px; width:72px; height:2px;
+  background:var(--acid); transform-origin:left center;
+}
+.clipshead__main{display:grid; gap:12px; min-width:0}
+.clipshead__title{
+  display:flex; align-items:baseline; flex-wrap:wrap; gap:6px 14px; margin:0;
+  font-family:var(--font-display); font-size:clamp(1.35rem, 2.6vw, 1.85rem); font-weight:800;
+  letter-spacing:-.02em; line-height:1.08;
+}
+.clipshead__count{
+  position:relative; display:inline-block; padding:0 3px;
+  color:var(--acid); font-variant-numeric:tabular-nums;
+}
+.clipshead__count:empty{display:none}
+.clipshead__count::after{
+  content:''; position:absolute; left:-5px; right:-5px; bottom:-7px; height:9px;
+  background:var(--brush) center / 100% 9px no-repeat;
+}
+.clipshead__acts{align-self:center}
+
+/* Итог прогона: факты в одну строку через тонкие черты. Подпись тише,
+   значение ярче; предупреждение — сигнальным, со значком. */
+/* Черта — слева у каждого факта, а у первого в строке она уходит за край
+   обрезки (сдвиг -13px и clip-path): при переносе на телефоне строка не
+   начинается с черты. column-gap, а не отступы, — так перенесённая строка
+   начинается ровно под первой. */
+.verdict{
+  display:flex; flex-wrap:wrap; align-items:center; column-gap:12px; row-gap:6px;
+  margin-left:-13px; clip-path:inset(-8px -8px -8px 13px);
+  font-family:var(--font-mono); font-size:.74rem; letter-spacing:.03em; color:var(--text-muted);
+}
+.verdict:empty{display:none}
+.vfact{display:inline-flex; align-items:center; gap:7px; white-space:nowrap;
+       padding-left:12px; border-left:1px solid var(--border)}
+.vfact__k{color:var(--text-dim)}
+.vfact b{color:var(--text); font-weight:600}
+.vfact--warn b{color:#ffb4a3}
+.vfact--warn::before{
+  content:'!'; width:16px; height:16px; flex:none; display:grid; place-items:center;
+  border-radius:50%; background:var(--signal); color:var(--ink-900);
+  font-weight:800; font-size:.66rem; line-height:1;
+}
+
+/* Действие раздела — со значком «заголовок в кадре». Значок нарисован
+   маской в ::before: legacy.js меняет текст кнопки целиком (textContent),
+   и значок внутри разметки исчез бы при первом нажатии. */
+.clipshead .btn--burn-all{
+  display:inline-flex; align-items:center; gap:9px; min-height:40px; padding:0 16px;
+  font-size:.86rem; letter-spacing:0;
+}
+.clipshead .btn--burn-all::before{
+  content:''; width:16px; height:16px; flex:none; background:currentColor;
+  -webkit-mask:var(--ico-title) center / contain no-repeat;
+  mask:var(--ico-title) center / contain no-repeat;
+}
+.clipshead .btn--burn-all:not(.is-armed):not(.is-burning):not(.is-success)::before{color:var(--acid)}
+.clipshead{
+  --ico-title:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.5' y='4' width='19' height='16' rx='1.5'/%3E%3Cpath d='M8 9.5h8M12 9.5v6'/%3E%3C/svg%3E");
+}
+
+/* Появление: заголовок и итог поднимаются, отрезок на линии прорисовывается;
+   число подпрыгивает, когда приходит новый клип. Один раз, без петель. */
+@media (prefers-reduced-motion:no-preference){
+  #clips-section:not(.hidden) .clipshead__title{animation:clipshead-in .5s cubic-bezier(.2,.8,.2,1) both}
+  #clips-section:not(.hidden) .verdict{animation:clipshead-in .5s .08s cubic-bezier(.2,.8,.2,1) both}
+  #clips-section:not(.hidden) .clipshead::after{animation:clipshead-line .8s .15s cubic-bezier(.2,.8,.2,1) both}
+  .clipshead__count.is-bump{animation:clipshead-bump .45s cubic-bezier(.34,1.56,.64,1)}
+}
+@keyframes clipshead-in{from{opacity:0; transform:translateY(8px)}}
+@keyframes clipshead-line{from{transform:scaleX(0)}}
+@keyframes clipshead-bump{
+  0%{transform:none}
+  40%{transform:translateY(-3px) scale(1.22)}
+  100%{transform:none}
+}
+@media (max-width:720px){
+  .clipshead{align-items:flex-start}
+  .clipshead__acts{align-self:stretch}
+}
 
 /* --- дек: все клипы одинаковыми плитками --- */
 /* Ширина колонки зависит от пропорции кадра, а она в прогоне одна на всех.
@@ -1732,6 +2338,35 @@ pre#log{
   font-weight:400 900;
   font-display:swap;
 }
+/* Шрифты профилей второго набора — те же файлы, что уходят в прожиг
+   (subtitles.font_faces, маршрут /fonts/subtitle/<профиль>.ttf). Ими набраны
+   и превью карточек в форме, и заголовок в окне клипа. */
+@font-face{
+  font-family:"Peakclip Sub Marker";
+  src:url("/fonts/subtitle/marker_box.ttf") format("truetype");
+  font-weight:400 900;
+  font-display:swap;
+}
+@font-face{
+  font-family:"Peakclip Sub Hype";
+  src:url("/fonts/subtitle/hype_bounce.ttf") format("truetype");
+  font-weight:400 900;
+  font-display:swap;
+}
+@font-face{
+  font-family:"Peakclip Sub Editorial";
+  src:url("/fonts/subtitle/editorial_serif.ttf") format("truetype");
+  font-weight:400 900;
+  font-style:normal;
+  font-display:swap;
+}
+@font-face{
+  font-family:"Peakclip Sub Editorial";
+  src:url("/fonts/subtitle/editorial_serif-italic.ttf") format("truetype");
+  font-weight:400 900;
+  font-style:italic;
+  font-display:swap;
+}
 
 .clip__title-overlay{
   position:absolute; top:50%; left:50%; transform:translate(-50%, -50%);
@@ -1771,6 +2406,28 @@ pre#log{
   --title-shadow:0.037em;
   --title-shadow-ink:rgba(216, 255, 62, 0.75);
 }
+/* Второй набор: кегль в кадре 92/84/108 × 1.08, обводка и тень — доли его. */
+.clip__title-overlay[data-style="marker_box"]{
+  --title-ink:#FFFFFF;
+  --title-stroke:0.050em;
+  --title-shadow:0.070em;
+  --title-shadow-ink:#7B5CFF;
+  --title-font:"Peakclip Sub Marker";
+}
+.clip__title-overlay[data-style="hype_bounce"]{
+  --title-ink:#FFD60A;
+  --title-stroke:0.088em;
+  --title-shadow:0.066em;
+  --title-shadow-ink:#0B0B10;
+  --title-font:"Peakclip Sub Hype";
+}
+.clip__title-overlay[data-style="editorial_serif"]{
+  --title-ink:#F6F1E7;
+  --title-stroke:0.026em;
+  --title-shadow:0.034em;
+  --title-shadow-ink:rgba(0, 0, 0, 0.5);
+  --title-font:"Peakclip Sub Editorial";
+}
 .clip__title-overlay.is-hidden{opacity:0}
 
 /* Положение заголовка в кадре: те же три места, что у ASS (Alignment 8/5/2),
@@ -1783,7 +2440,8 @@ pre#log{
 .clip__title-overlay-text{
   display:inline-block;
   /* Тот же файл, которым текст вжигается в видео: его отдаёт /fonts/subtitle.ttf. */
-  font-family:"Peakclip Title", "Montserrat Black", var(--font-display), "Arial Black", sans-serif;
+  font-family:var(--title-font, "Peakclip Title"), "Peakclip Title", "Montserrat Black",
+              var(--font-display), "Arial Black", sans-serif;
   font-size:var(--title-size);
   font-weight:400;                          /* начертание и так чёрное */
   color:var(--title-ink);
@@ -1904,6 +2562,11 @@ pre#log{
              transform .12s var(--ease);
 }
 .clip__tab:hover{border-color:var(--border-strong); background:var(--ink-800)}
+/* Включённое (заголовок в кадре, субтитры, правка цвета, трек, вставка) —
+   тонкая кислотная рамка вполсилы: видно, что ляжет в видео, не открывая
+   вкладок. Открытая вкладка ниже — та же рамка в полную силу, с подсветкой. */
+.clip__tab.is-on{border-color:rgba(216,255,62,.42)}
+.clip__tab.is-on:not([aria-expanded="true"]):hover{border-color:rgba(216,255,62,.7)}
 .clip__tab:active{transform:translateY(1px) scale(.99)}
 .clip__tab[aria-expanded="true"]{border-color:var(--acid); background:rgba(216,255,62,.05)}
 .clip__tab:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
@@ -1939,7 +2602,84 @@ pre#log{
 .clip__tab-pv--footage i{display:block; width:14px; border-radius:1px; box-sizing:border-box}
 .clip__tab-pv--footage i:nth-child(1){height:11px; border:1.5px solid var(--paper-500)}
 .clip__tab-pv--footage i:nth-child(2){height:9px; background:var(--acid)}
+/* «Субтитры» — две буквы шрифтом выбранного стиля, внизу кадра, как подпись. */
+.clip__tab-pv--subs{
+  display:flex; align-items:flex-end; justify-content:center; padding-bottom:6px;
+  font-size:.78rem; font-weight:800; line-height:1; color:var(--paper-100);
+  text-shadow:0 0 2px #000, 0 1px 2px #000;
+}
+
+/* --- Вкладка «Субтитры» (план 2026-10-07) ---------------------------------
+   Переключатель сверху — главное решение; стили — плитки с образцом,
+   набранным тем же шрифтом, что ляжет в кадр; положение — сегменты.
+   Выключенные субтитры гасят обе группы (fieldset disabled). */
+.clip__subs{display:grid; gap:var(--s4)}
+.clip__subs-on{
+  justify-self:start; display:inline-flex; align-items:center; gap:10px;
+  min-height:40px; padding:6px 12px 6px 8px; cursor:pointer;
+  background:var(--ink-850); color:var(--text);
+  border:1px solid var(--border); border-radius:2px;
+  font:inherit; font-size:.86rem; font-weight:600;
+  transition:border-color var(--dur) var(--ease);
+}
+.clip__subs-on:hover{border-color:var(--border-strong)}
+.clip__subs-on:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
+.clip__subs-switch{
+  position:relative; width:30px; height:16px; flex:none; border-radius:8px;
+  background:var(--ink-600); transition:background var(--dur) var(--ease);
+}
+.clip__subs-switch::after{
+  content:''; position:absolute; top:2px; left:2px; width:12px; height:12px; border-radius:50%;
+  background:var(--paper-500); transition:transform .25s cubic-bezier(.34,1.56,.64,1), background var(--dur) var(--ease);
+}
+.clip__subs-on[aria-pressed="true"] .clip__subs-switch{background:rgba(216,255,62,.25)}
+.clip__subs-on[aria-pressed="true"] .clip__subs-switch::after{transform:translateX(14px); background:var(--acid)}
+.clip__subs .clip__group{transition:opacity var(--dur) var(--ease)}
+.clip__subs .clip__group:disabled{opacity:.4}
+
+.clip__subs-styles{display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:6px}
+.clip__subs-style{
+  display:grid; gap:4px; justify-items:center; padding:10px 6px 8px; cursor:pointer;
+  background:var(--ink-850); color:var(--text-muted);
+  border:1px solid var(--border); border-radius:2px;
+  transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+.clip__subs-style:hover{border-color:var(--border-strong); color:var(--text)}
+.clip__subs-style[aria-pressed="true"]{background:rgba(216,255,62,.06); border-color:var(--acid); color:var(--text)}
+.clip__subs-style:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
+.clip__subs-sample{font-size:1.25rem; font-weight:900; line-height:1.1; color:var(--paper-100)}
+.clip__subs-name{font-size:.76rem; font-weight:600}
+/* Образец намекает на характер стиля, как карточки в форме: ударное у
+   «Неона» кислотное и светится, у «Плашки» — на фиолетовой плашке, у «Хайпа»
+   бирюзовое, у «Редакции» — курсив. Точный вид — на самом клипе. */
+.clip__subs-style--tiktok_classic .clip__subs-sample{-webkit-text-stroke:1px #000; paint-order:stroke fill}
+.clip__subs-style--minimal_pop .clip__subs-sample{color:var(--acid)}
+.clip__subs-style--neon_drop .clip__subs-sample{color:var(--acid); text-shadow:0 0 8px rgba(216,255,62,.7)}
+.clip__subs-style--marker_box .clip__subs-sample{padding:0 5px; background:#6f5cff; border-radius:3px}
+.clip__subs-style--hype_bounce .clip__subs-sample{color:#24d9d0; text-shadow:2px 2px 0 #000}
+.clip__subs-style--editorial_serif .clip__subs-sample{font-style:italic; font-weight:700; color:#f3ead7}
+
+.clip__subs-positions{display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:6px}
+.clip__subs-pos{
+  min-height:38px; padding:6px; cursor:pointer;
+  background:var(--ink-850); color:var(--text-muted);
+  border:1px solid var(--border); border-radius:2px;
+  font:inherit; font-size:.82rem; font-weight:600;
+  transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+.clip__subs-pos:hover{border-color:var(--border-strong); color:var(--text)}
+.clip__subs-pos[aria-pressed="true"]{background:rgba(216,255,62,.06); border-color:var(--acid); color:var(--text)}
+.clip__subs-pos:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
+.clip__subs-note{margin:0; font-size:.8rem; line-height:1.45; color:var(--text-muted)}
+@media (max-width:560px){
+  .clip__subs-styles{grid-template-columns:repeat(2, minmax(0,1fr))}
+  .clip__subs-positions{grid-template-columns:repeat(2, minmax(0,1fr))}
+}
+@media (prefers-reduced-motion:reduce){
+  .clip__subs-switch::after{transition:none}
+}
 .clip__tab-txt{display:grid; gap:2px; min-width:0}
+.clip__tab-val:empty{display:none}
 .clip__tab-name{font-family:var(--font-ui); font-size:.88rem; font-weight:700; line-height:1.2}
 .clip__tab-val{
   font-family:var(--font-mono); font-size:.72rem; color:var(--text-muted);
@@ -1953,16 +2693,17 @@ pre#log{
 }
 .clip__tab[aria-expanded="true"] .clip__tab-chev{color:var(--acid); transform:translateY(1px) rotate(225deg)}
 
-/* --- крестик «убрать заголовок из видео» ---
+/* --- крестик «убрать» на кнопке вкладки ---
    Вкладка — сама кнопка, а кнопка в кнопке недопустима. Поэтому крестик —
-   соседняя кнопка в общей ячейке, положенная поверх пустого места во
-   вкладке (xslot) — прямо перед шевроном, где его видно всегда, и на
-   телефоне тоже: наведения там нет. Квадрат и рамка — как у самой вкладки.
-   Убран заголовок — «Aa» зачёркнута, значение горит оранжевым, а на месте
-   крестика стрелка «вернуть»: одно место, одно действие туда и обратно. */
+   соседняя кнопка в общей ячейке, положенная поверх места во вкладке
+   (xslot) — прямо перед шевроном, где его видно всегда, и на телефоне тоже:
+   наведения там нет. Квадрат и рамка — как у самой вкладки. Есть, только
+   пока функция включена (has-x); убрали — место под него схлопывается, и
+   кнопка вкладки снова чистая. */
 .clip__tabcell{position:relative; display:grid; min-width:0}
-.clip__tab--title{grid-template-columns:auto minmax(0,1fr) 26px auto}
+.clip__tab.has-x{grid-template-columns:auto minmax(0,1fr) 26px auto}
 .clip__tab-xslot{display:block; width:26px; height:26px}  /* 27 = рамка 1 + поле 10 + шеврон 6 + зазор 10 */
+.clip__tab:not(.has-x) .clip__tab-xslot{display:none}
 .clip__tab-x{
   position:absolute; top:50%; right:27px; width:26px; height:26px; margin-top:-13px;
   display:grid; place-items:center; padding:0; cursor:pointer;
@@ -1971,19 +2712,12 @@ pre#log{
   transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease),
              background var(--dur) var(--ease), transform .12s var(--ease);
 }
+.clip__tab-x[hidden]{display:none}
 .clip__tab-x:hover{color:var(--flare); border-color:var(--flare); background:rgba(255,77,46,.08)}
 .clip__tab-x:active{transform:translateY(1px) scale(.94)}
 .clip__tab-x:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
 .clip__tab-x-ico{width:12px; height:12px; fill:none; stroke:currentColor; stroke-width:1.8;
                  stroke-linecap:round; stroke-linejoin:round}
-.clip__tab-x-ico--back{display:none; width:13px; height:13px}
-.clip__tab-x[aria-pressed="true"]{color:var(--acid); border-color:rgba(216,255,62,.45)}
-.clip__tab-x[aria-pressed="true"]:hover{color:var(--ink-900); background:var(--acid); border-color:var(--acid)}
-.clip__tab-x[aria-pressed="true"] .clip__tab-x-ico--x{display:none}
-.clip__tab-x[aria-pressed="true"] .clip__tab-x-ico--back{display:block}
-.clip__tab.is-off .clip__tab-pv--title{color:var(--text-dim); text-decoration:line-through;
-                                       text-decoration-thickness:1.5px; background:var(--ink-700)}
-.clip__tab.is-off .clip__tab-val{color:var(--flare)}
 .clip__title-overlay.is-off{display:none}
 
 /* Панель «Заголовок», когда он убран: строка с объяснением и «Вернуть»,
@@ -2778,6 +3512,57 @@ pre#log{
   .btn--burn-all.is-burning{animation:none}
 }
 
+/* Выбор перед скачиванием (план субтитров, этап 6): в файле не то, что
+   видно в окне. Встаёт над кнопками подвала, там, куда человек смотрел,
+   нажимая «Скачать». Главное действие — «Вшить и скачать»: залито, как сама
+   «Скачать», и под ним мелко — что именно ляжет в файл. «Подредактировать» —
+   контур, как «Вшить в MP4». Скачать как есть — тихая ссылка: это отказ от
+   того, ради чего человек правил клип. */
+.clip__dlask{
+  display:grid; gap:var(--s2);
+  padding:var(--s3); border:1px solid var(--border-strong); border-radius:2px;
+  background:var(--ink-850);
+  animation:dlask-in .18s var(--ease) both;
+}
+.clip__dlask-head{margin:0; font-size:.86rem; font-weight:700; line-height:1.4; color:var(--text)}
+.clip__dlask-acts{display:flex; flex-wrap:wrap; gap:var(--s2); align-items:stretch}
+.clip__dlask-burn,
+.clip__dlask-edit{
+  display:inline-flex; flex-direction:column; justify-content:center; align-items:flex-start;
+  min-height:44px; padding:6px 14px; cursor:pointer; border-radius:2px; text-align:left;
+  font-family:var(--font-ui); font-size:.88rem; font-weight:700; line-height:1.25;
+  transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease),
+             background var(--dur) var(--ease), transform .12s var(--ease);
+}
+.clip__dlask-burn{flex:1 1 220px; min-width:0; gap:2px; background:var(--btn-bg); color:var(--btn-fg); border:none}
+.clip__dlask-burn:hover{filter:brightness(1.08)}
+.clip__dlask-sum{
+  max-width:100%; font-family:var(--font-mono); font-size:.72rem; font-weight:500;
+  opacity:.78; overflow-wrap:anywhere;
+}
+.clip__dlask-edit{background:transparent; color:var(--text); border:1px solid var(--border-strong)}
+.clip__dlask-edit:hover{color:var(--acid); border-color:var(--acid)}
+.clip__dlask-burn:active,
+.clip__dlask-edit:active{transform:translateY(1px) scale(.98)}
+.clip__dlask-raw{
+  justify-self:start; padding:2px 0; background:none; border:none; cursor:pointer;
+  font-family:var(--font-ui); font-size:.8rem; color:var(--text-muted);
+  text-decoration:underline; text-underline-offset:3px; text-decoration-color:var(--border-strong);
+}
+.clip__dlask-raw:hover{color:var(--text); text-decoration-color:currentColor}
+.clip__dlask button:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
+.clip__download[aria-expanded="true"]{box-shadow:inset 0 0 0 2px var(--btn-fg)}
+@keyframes dlask-in{
+  from{opacity:0; transform:translateY(6px)}
+  to{opacity:1; transform:none}
+}
+@media (prefers-reduced-motion:reduce){
+  .clip__dlask{animation:none}
+}
+@media (max-width:480px){
+  .clip__dlask-edit{flex:1 1 100%; align-items:center}
+}
+
 /* Статус прожига: пуст — места не занимает. */
 .clip__title-status{font-family:var(--font-mono); font-size:.8rem; line-height:1.45; color:var(--text-muted)}
 .clip__title-status:empty{display:none}
@@ -2972,6 +3757,33 @@ pre#log{
 .preset__meta{display:block; font-family:var(--font-mono); font-size:.68rem; letter-spacing:.06em;
               color:var(--text-muted); margin-top:3px}
 .preset.is-on .preset__name{color:var(--acid)}
+
+/* Пресеты формы запуска — карточками: значок сверху, название крупно, мета
+   моно под ним. Раньше этот вид приходил сюда случайно — из стилей пресетов
+   профиля с теми же классами (ProfilePage.css попадает в общий бандл): правка
+   профиля перекроила бы форму. Теперь он задан явно и по id, а четыре
+   карточки стоят в один ряд — шкалой «сколько клипов»: 1 → 3 → 5 → 10. */
+#presets{display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:var(--s3)}
+#presets .preset{
+  display:grid; align-content:start; justify-items:start; gap:var(--s4);
+  width:auto; min-height:0; padding:var(--s5) var(--s4);
+}
+#presets .preset__name{
+  margin:0; font-family:var(--font-display); font-size:1.15rem; font-weight:700;
+  letter-spacing:-.01em; line-height:1.15;
+}
+#presets .preset > span{max-width:100%; min-width:0}
+#presets .preset__meta{margin-top:5px; white-space:nowrap}
+@media (max-width:900px){
+  #presets{grid-template-columns:repeat(2, minmax(0, 1fr))}
+}
+/* В две колонки на телефоне строка «1 шт · 45 с · 9:16» в одну строку не
+   влезает — переносится, а не вылезает за рамку. */
+@media (max-width:560px){
+  #presets .preset{gap:var(--s3); padding:var(--s4)}
+  #presets .preset__name{font-size:1rem}
+  #presets .preset__meta{white-space:normal}
+}
 
 /* --- карточки-группы --- */
 /* stretch: «Сколько» и «Где искать» стоят парой и должны кончаться на одной
@@ -3459,47 +4271,10 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
   color: var(--paper-100);
 }
 
-/* превью субтитров рисуем настоящим текстом — так видно, что получится */
-.subprev{
-  height:74px; background:var(--ink-700); display:flex; align-items:flex-end;
-  justify-content:center; padding:8px 6px; overflow:hidden; position:relative;
-}
-.subprev i{position:absolute; left:10px; top:10px; width:26px; height:26px; border-radius:50%;
-           background:var(--ink-500); font-style:normal}
-/* Превью повторяет механику .ass, а не просто показывает картинку: слова
-   идут окном по MaxWords из subtitles.py (3 у классического и неона, 1 у
-   крупного), активное слово красится HighlightColour и подрастает на
-   HighlightScale. Иначе карточка обещает одно, а клип отдаёт другое. */
-.subprev__line{display:flex; flex-wrap:wrap; gap:.28em; justify-content:center;
-               font-weight:800; font-size:.78rem; line-height:1.15; font-family:var(--font-ui)}
-.subprev__w{display:inline-block; transform-origin:center bottom;
-            transition:color 160ms var(--ease), transform 160ms var(--ease),
-                       text-shadow 160ms var(--ease)}
-.subprev__line.is-fresh{animation:subline 260ms var(--ease)}
-.subprev__line.is-idle{opacity:.4; transition:opacity 320ms var(--ease)}
-@keyframes subline{from{opacity:0; transform:translateY(6px)} to{opacity:1; transform:none}}
-.subprev--classic .subprev__line{color:#fff; text-shadow:0 1px 0 #000}
-.subprev--classic .is-hot{color:#ffd93d; transform:scale(1.06)}
-.subprev--pop{align-items:center}
-.subprev--pop .subprev__line{font-size:1.15rem; text-transform:uppercase; letter-spacing:-.02em;
-                             color:var(--acid); -webkit-text-stroke:2px #000; paint-order:stroke fill}
-.subprev--pop .is-hot{transform:scale(1.12)}
-/* Неон повторяет три слоя, которыми его собирает .ass: размытая тёмная
-   подложка под всей строкой (она держит белый белым, а не серым, и заменяет
-   обводку), затем ореол акцентного цвета с затуханием, затем чёткая буква.
-   Радиусы в em — карточка маленькая, а в кадре шрифт 100pt: в пикселях
-   свечение здесь выглядело бы кляксой. */
-.subprev--neon .subprev__line{color:#fff; text-shadow:0 0 .16em rgba(0,0,0,.55)}
-.subprev--neon .is-hot{
-  color:var(--acid); transform:scale(1.06);
-  text-shadow:0 0 .09em rgba(216,255,62,.95), 0 0 .28em rgba(216,255,62,.75),
-              0 0 .65em rgba(216,255,62,.4);
-}
-/* Переключатель вшивания живёт над стилями и не гаснет вместе с ними: он и
-   есть то, чем гашение включается. */
+/* Тумблер подписи автора — отдельной строкой с отступом от групп формы. */
 .subs-lead{margin-top:var(--s6)}
-.substyles{margin-top:var(--s5); transition:opacity var(--dur) var(--ease)}
-.substyles.is-off{opacity:.58}
+/* Строка вместо выбора субтитров: где их теперь настраивают. */
+.subs-note{margin:var(--s4) 0 0; font-size:.88rem; line-height:1.5; color:var(--text-muted)}
 .subs-warn{
   margin-top:var(--s4); padding:10px 14px; font-size:.85rem; line-height:1.45;
   color:#ffc9bd; background:rgba(255,77,46,.1); border-left:3px solid var(--signal);

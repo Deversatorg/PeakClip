@@ -42,8 +42,25 @@ def list_runs(user=Depends(current_user)):
 
     `total` — сколько нарезок в истории всего: показываются свежие и
     закреплённые, а окно очистки называет число всего, что удалит.
+
+    `active` — идущий прогон (или null): карточка «режется» первой в своём
+    дне. В `runs` и `total` он не входит — очистка и счётчики про
+    законченное (план 2026-10-07).
     """
-    return {"runs": history.runs_for(user), "total": history.count_for(user)}
+    return {"runs": history.runs_for(user), "total": history.count_for(user),
+            "active": history.active_run(user)}
+
+
+# Раньше /runs/{run_id}: маршруты сверяются по порядку, и «active» ушло бы
+# туда идентификатором.
+@router.get("/runs/active")
+def active_run(user=Depends(current_user)):
+    """Только идущий прогон — для опроса карточки «режется», раз в пару секунд.
+
+    Лёгкий ответ: без всей истории, журнала и кандидатов. {"run": null} —
+    прогон закончился (или его не было), и страница перечитывает историю.
+    """
+    return {"run": history.active_run(user)}
 
 
 @router.get("/runs/{run_id}")

@@ -30,6 +30,7 @@ for _p in (_APP_DIR, os.path.join(_APP_DIR, "src")):
 import asd
 import cutter
 import encoder
+import subtitles as subs
 import vertical
 from config import OUTPUT_DIR
 from jobs import clip_versions, rerender
@@ -57,8 +58,21 @@ def extract_clip_speech_intervals(folder, clean_base, duration):
     has_ass = False
     intervals = []
 
-    # 1. Primary: candidates.json + local_ml_run.json
+    # 0. Слова клипа (words.json, план 2026-10-07) — уже в шкале клипа и
+    # точнее всего остального: тайминги по словам, а не по фразам.
+    doc = subs.load_words(os.path.join(folder, f"{clean_base}.words.json"))
+    if doc is not None:
+        has_metadata = True
+        for w in doc.get("words") or []:
+            loc_s = max(0.0, min(float(duration), float(w["start"])))
+            loc_e = max(0.0, min(float(duration), float(w["end"])))
+            if loc_e > loc_s:
+                intervals.append((loc_s, loc_e))
+
+    # 1. candidates.json + local_ml_run.json — у клипов без words.json.
     try:
+        if has_metadata:
+            raise StopIteration
         cand_path = os.path.join(folder, "candidates.json")
         ml_path = os.path.join(folder, "local_ml_run.json")
         if os.path.isfile(cand_path) and os.path.isfile(ml_path):
@@ -97,6 +111,9 @@ def extract_clip_speech_intervals(folder, clean_base, duration):
                             loc_e = max(0.0, min(float(duration), loc_e))
                             if loc_e > loc_s:
                                 intervals.append((loc_s, loc_e))
+    except StopIteration:
+        # Слова клипа уже дали ответ (шаг 0) — метаданные анализа не нужны.
+        pass
     except Exception:
         has_metadata = False
 
@@ -269,8 +286,13 @@ def render_framing(item, user):
     if os.path.isfile(ass_path):
         tag_name = f"f_{uuid.uuid4().hex[:4]}"
         try:
+            # Шрифты всех профилей: в .ass бывают стиль субтитров и
+            # независимый профиль заголовка (план 2026-10-07), а раньше сюда
+            # клался только шрифт профиля по умолчанию — и вертикаль с другим
+            # стилем после перекадрирования выходила не тем начертанием.
             sub_expr, staged_assets = cutter.prepare_subtitle_burn(
-                ass_path, folder, style_id=None, tag=tag_name
+                ass_path, folder, style_id=None, tag=tag_name,
+                extra_styles=tuple(subs.STYLES)
             )
         except Exception as e:
             raise RerenderError(500, f"Не удалось подготовить субтитры для наложения: {e}") from e
@@ -371,8 +393,15 @@ def render_framing(item, user):
                     pass
         cutter._cleanup_burn_assets(staged_assets)
 
+    # Тот же .ass лёг и на новую вертикаль — значит, вшито то же, что было.
+    inherited = {}
+    if report.get("subs_burned"):
+        prev = clip_versions.active_details(folder, clean_base)
+        inherited = {key: prev[key] for key in clip_versions.DECOR_FIELDS
+                     if prev.get(key) is not None}
     entry, history = clip_versions.add(folder, clean_base, "framing",
                                        changed=("vertical", "vertical_clean"), details={
+        **inherited,
         "framing": {
             "mode": report.get("mode_used", mode),
             "template": report.get("template_used", mode),
@@ -436,6 +465,13 @@ def render_framing(item, user):
 def switch_version(item, user):
     """Переключить клип на одну из версий истории (прожиг или кадрирование)."""
     return clip_versions.switch(item, user)
+
+
+def load_framing_versions(folder, clean_base):
+    """Список версий клипа (для обратной совместимости)."""
+    data = clip_versions.load(folder, clean_base)
+    versions, _ = clip_versions.public(data)
+    return versions
 
 
 def run_framing(item, user_id):

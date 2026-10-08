@@ -13,7 +13,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import media_timing as timing
-from candidate_media import CandidateMediaCache, bounded_transcript
+from candidate_media import CandidateMediaCache, bounded_transcript, _safe_media_error
 from boundary_experiment import context_bounds, propose_bounds
 
 
@@ -48,6 +48,14 @@ class TimingTests(unittest.TestCase):
                 else:
                     with self.assertRaises(ValueError):
                         cache._paths("linked", 10, 50)
+
+    def test_audio_error_diagnostic_never_exposes_signed_urls(self):
+        self.assertEqual(_safe_media_error(ValueError(
+            "Media duration mismatch: requested 26.000s, got 25.000s")),
+            "Media duration mismatch: requested 26.000s, got 25.000s")
+        self.assertEqual(_safe_media_error(ValueError(
+            "FFmpeg extraction failed (exit 1) https://media.test/?token=secret")),
+            "ValueError")
 
     def test_fifty_seconds_cannot_be_accepted_as_forty(self):
         with tempfile.TemporaryDirectory() as folder:

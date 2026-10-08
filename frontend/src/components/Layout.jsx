@@ -108,7 +108,7 @@ export default function Layout() {
       <header className={'topbar' + (scrolled ? ' is-scrolled' : '')}>
         <div className="shell topbar__in">
           {/* Знак — домой. Столбики при наведении вздрагивают (header.css). */}
-          <Link to="/" className="brand" aria-label="Peakclip, главная">
+          <Link to="/" className="brand" aria-label={t('brand_aria', 'Peakclip, главная')}>
             <svg className="brand__mark" width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
               <rect className="brand__bar" style={{ '--i': 0 }} x="0" y="14" width="5" height="12" fill="#3da9fc" />
               <rect className="brand__bar" style={{ '--i': 1 }} x="7" y="8" width="5" height="18" fill="#d8ff3e" />

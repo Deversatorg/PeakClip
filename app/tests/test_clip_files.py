@@ -94,7 +94,7 @@ try:
     print()
     print("имена в хранилище — без каталога версии")
     check("основные файлы, превью и субтитры", clip_files.stored_names(rec_one),
-          {f"{one}.mp4", f"{one}_vertical.mp4", f"{one}.ass", f"{one}.srt", f"{one}.jpg"})
+          {f"{one}.mp4", f"{one}_vertical.mp4", f"{one}.ass", f"{one}.srt", f"{one}.jpg", f"{one}.words.json"})
 
     print()
     print("ключ клипа")

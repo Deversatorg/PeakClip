@@ -28,6 +28,7 @@ CONTENT_TYPES = {
     ".jpg": "image/jpeg",
     ".png": "image/png",
     ".csv": "text/csv; charset=utf-8",
+    ".json": "application/json",
 }
 
 
@@ -189,6 +190,9 @@ def store_clip(job_id, record, output_dir, expires_at=None):
     base = os.path.splitext(clip_file or "")[0]
     subtitle = next((base + ext for ext in (".ass", ".srt")
                      if os.path.isfile(os.path.join(output_dir, base + ext))), None)
+    # Слова клипа — данные для вкладки «Субтитры» (план 2026-10-07): из них
+    # субтитры собираются любым стилем после нарезки.
+    words = base + ".words.json"
     thumb = thumbnail(output_dir, clip_file, record.get("duration_s"))
 
     common = {
@@ -207,7 +211,7 @@ def store_clip(job_id, record, output_dir, expires_at=None):
             if job is None:
                 return {}
             owner_id = job.user_id
-            names = (clip_file, record.get("vertical_file"), subtitle, thumb)
+            names = (clip_file, record.get("vertical_file"), subtitle, words, thumb)
             sizes = _prepare_upload(db, job, [os.path.join(output_dir, name)
                                               for name in names if name])
             def size_of(name):
@@ -222,6 +226,9 @@ def store_clip(job_id, record, output_dir, expires_at=None):
                 "subtitle": _store(db, job, output_dir, subtitle, "subtitle",
                                    expected_bytes=size_of(subtitle), uploaded=uploaded,
                                    **common),
+                "words": _store(db, job, output_dir, words, "words",
+                                expected_bytes=size_of(words), uploaded=uploaded,
+                                **common),
                 "thumb": _store(db, job, output_dir, thumb, "thumb",
                                 expected_bytes=size_of(thumb), uploaded=uploaded,
                                 **common),

@@ -15,6 +15,12 @@ export default defineConfig({
         target: 'http://localhost:8420',
         changeOrigin: true,
       },
+      // Шрифты прожига (заголовок и субтитры) отдаёт бэкенд: превью в
+      // dev-режиме обязано набирать текст теми же файлами.
+      '/fonts': {
+        target: 'http://localhost:8420',
+        changeOrigin: true,
+      },
     }
   }
 })

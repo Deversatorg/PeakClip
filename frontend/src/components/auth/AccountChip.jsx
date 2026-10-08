@@ -7,6 +7,7 @@ import { initialOf } from '../../pages/profile/format';
 import { humanMinutes, resetLabel } from '../../quota';
 import { devHeaders } from '../../quotaForm';
 import { usePopover } from '../header/usePopover';
+import { useRunActive } from '../../useRunActive';
 import './account-chip.css';
 
 /* Аккаунт в шапке: гостю — «Войти», вошедшему — инициал с меню.
@@ -70,6 +71,8 @@ export default function AccountChip({ onOpenAuth }) {
     return () => window.removeEventListener('peakclip:devmode', refresh);
   }, [signedIn, refresh]);
   useEffect(() => { if (open && signedIn) refresh(); }, [open, signedIn, refresh]);
+  // Идёт ли нарезка (план 2026-10-07) — тот же источник, что у навигации.
+  const run = useRunActive(!!authEnabled && signedIn);
 
   /* Аккаунтов нет вовсе — значит, и кнопки входа быть не должно: она вела бы в
      отказ. Так бывает при локальном запуске без базы, и это рабочее состояние,
@@ -104,7 +107,8 @@ export default function AccountChip({ onOpenAuth }) {
         className={'rail__cell acct__btn' + (open ? ' is-on' : '')}
         aria-label={`${t('acct_menu', 'Аккаунт')}: ${account.name}`
           + (quotaText ? `, ${t('acct_quota_title', 'осталось в этом месяце')} ${quotaText}` : '')
-          + (unverified ? `, ${t('acct_unverified', 'почта не подтверждена')}` : '')}
+          + (unverified ? `, ${t('acct_unverified', 'почта не подтверждена')}` : '')
+          + (run.active ? `, ${t('nav_run_live', 'Идёт нарезка')}` : '')}
         {...buttonProps}
       >
         <span className="acct__badge" data-level={ring ? ring.level : undefined}>
@@ -117,6 +121,10 @@ export default function AccountChip({ onOpenAuth }) {
           )}
           <span className="acct__ava" aria-hidden="true">{initialOf(account.name)}</span>
           {unverified && <span className="acct__dot" aria-hidden="true" />}
+          {/* Идёт нарезка: на телефоне навигации с «Историей» нет, и точка
+              встаёт на значок аккаунта (на широком экране её прячет CSS —
+              там она у ссылки «История»). */}
+          {run.active && <span className="acct__live" aria-hidden="true" />}
         </span>
       </button>
 
@@ -158,8 +166,15 @@ export default function AccountChip({ onOpenAuth }) {
           <Link className="pop__item" role="menuitem" to="/profile" onClick={() => close()}>
             {t('acct_profile', 'Профиль')}
           </Link>
-          <Link className="pop__item" role="menuitem" to="/history" onClick={() => close()}>
+          <Link className={'pop__item' + (run.active ? ' is-live' : '')} role="menuitem" to="/history"
+                onClick={() => close()}>
             {t('nav_history', 'История')}
+            {run.active ? (
+              <span className="pop__live">
+                <span className="topnav__live" aria-hidden="true" />
+                {t('nav_run_live', 'Идёт нарезка')}
+              </span>
+            ) : null}
           </Link>
           <button
             type="button"
