@@ -5529,6 +5529,22 @@ Object.assign(translations['pl'], {
   "brand_aria": "Peakclip, strona główna",
   "devbtn_title_on": "Tryb programisty włączony: widoczne ustawienia techniczne do porównywania i debugowania metod",
   "devbtn_title_off": "Tryb programisty: pokaż ustawienia techniczne do porównywania i debugowania metod",
+  "hint_seq_timeline_busy": "Sprawdzanie wideo jest zajęte. Spróbuj ponownie za kilka sekund lub wpisz czas rozpoczęcia ręcznie.",
+  "hint_seq_timeline_limited": "Limit sprawdzania wideo został wyczerpany. Spróbuj później lub wpisz czas rozpoczęcia ręcznie.",
+  "btn_seq_retry": "Sprawdź ponownie",
+  "auth_recovery_title": "Zresetuj hasło",
+  "auth_recovery_lede": "Podaj adres e-mail konta. Jeśli konto istnieje, wyślemy link do zresetowania hasła.",
+  "auth_recovery_sent": "Jeśli konto istnieje dla tego adresu, sprawdź pocztę. Jeśli link był już zamawiany, użyj wcześniejszej wiadomości lub spróbuj ponownie za 10 minut.",
+  "auth_recovery_submit": "Wyślij link do resetowania",
+  "auth_recovery_pending": "Wysyłanie",
+  "auth_recovery_back": "Wróć do logowania",
+  "auth_err_invalid_input": "Sprawdź wprowadzone dane",
+  "auth_err_active_job": "Poczekaj na zakończenie bieżącego zadania lub edycji klipu, a potem spróbuj ponownie usunąć konto",
+  "auth_err_render_queue_unavailable": "Kolejka przetwarzania jest tymczasowo niedostępna. Konto nie zostało usunięte; spróbuj później",
+  "set_export_label": "Twoje dane",
+  "set_export": "Pobierz JSON",
+  "set_export_done": "Eksport jest gotowy. Sprawdź pobrane pliki w przeglądarce.",
+  "set_export_failed": "Nie udało się pobrać danych. Spróbuj ponownie.",
 });
 
 function setLanguage(lang) {
