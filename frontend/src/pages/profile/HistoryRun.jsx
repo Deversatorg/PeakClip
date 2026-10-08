@@ -221,7 +221,7 @@ function subsLabel(clip, t) {
     : t('prof_clip_subs_on', 'субтитры в кадре');
 }
 
-function ClipLine({ run, clip, index, gone, t, onEdit, onFavorite, onDelete, live = false }) {
+function ClipLine({ run, clip, index, gone, t, lang, onEdit, onFavorite, onDelete, live = false }) {
   const mainUrl = clip.mainUrl || clip.verticalUrl || clip.url;
   const dlUrl = clip.downloadUrl || mainUrl;
   const hasVertical = !!clip.verticalUrl;
@@ -271,10 +271,10 @@ function ClipLine({ run, clip, index, gone, t, onEdit, onFavorite, onDelete, liv
 
           {/* Мета: таймкод, длительность и параметры рендера. */}
           <p className="clipline__meta">
-            {hms(clip.atSec)} · {duration(clip.durationSec)}
+            {hms(clip.atSec)} · {duration(clip.durationSec, lang)}
           </p>
           <p className="clipline__meta clipline__meta--dim">
-            {verticalLabel(clip.vertical)} · {clip.resolution} ·{' '}
+            {verticalLabel(clip.vertical, lang)} · {clip.resolution} ·{' '}
             {subsLabel(clip, t)}
           </p>
 
@@ -518,7 +518,7 @@ function HistoryRun({
             </span>
           ) : (
             <span className={'prof__status prof__status--' + run.status}
-                  role="img" aria-label={statusLabel(run.status)} title={statusLabel(run.status)}>
+                  role="img" aria-label={statusLabel(run.status, lang)} title={statusLabel(run.status, lang)}>
               <StatusMark status={run.status} clips={(run.clips || []).length} />
             </span>
           )}
@@ -526,7 +526,7 @@ function HistoryRun({
 
         {isLive ? (
           <p className="prof__runmeta">
-            {timeLabel(run.startedAt)} · {methodLabel(run.reranker)}
+            {timeLabel(run.startedAt, lang)} · {methodLabel(run.reranker, lang)}
             {/* Длина записи известна не сразу: её узнаёт первый шаг прогона. */}
             {run.vodDurationSec > 1 ? (<>{' · '}{t('prof_run_len', 'запись')} {hms(run.vodDurationSec)}</>) : null}
             {liveInfo.queued ? null : (
@@ -535,13 +535,13 @@ function HistoryRun({
           </p>
         ) : (
           <p className="prof__runmeta">
-            {timeLabel(run.startedAt)} · {methodLabel(run.reranker)} ·{' '}
+            {timeLabel(run.startedAt, lang)} · {methodLabel(run.reranker, lang)} ·{' '}
             {t('prof_run_len', 'запись')} {hms(run.vodDurationSec)} ·{' '}
-            {t('prof_run_spent', 'нарезка')} {duration(run.elapsedSec)}
+            {t('prof_run_spent', 'нарезка')} {duration(run.elapsedSec, lang)}
             {/* Когда клипы исчезнут. Узнавать об этом постфактум — это потеря
                 данных глазами человека, который их ждал. */}
             {run.expiresAt ? (<>{' · '}{t('prof_run_expires', 'хранится до')}{' '}
-              {new Date(run.expiresAt).toLocaleDateString()}</>) : null}
+              {new Date(run.expiresAt).toLocaleDateString(lang === 'pl' ? 'pl-PL' : (lang === 'en' ? 'en-US' : 'ru-RU'))}</>) : null}
           </p>
         )}
 
@@ -693,6 +693,7 @@ function HistoryRun({
                   index={index}
                   gone={goneClips.has(clipRef(run.runId, clip.key))}
                   t={t}
+                  lang={lang}
                   onEdit={(target, intent) => onEdit(run, target, intent)}
                   onFavorite={(target) => onFavorite(run, target)}
                   onDelete={(target, button) => onDeleteClip(run, target, button)}

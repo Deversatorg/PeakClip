@@ -440,10 +440,12 @@ test('история: формы слов, объём и ключи браузе
   assert.deepEqual([1, 2, 5, 21, 11].map((n) => pluralForm(n, 'ru')),
     ['one', 'few', 'many', 'one', 'many']);
   assert.deepEqual([1, 2].map((n) => pluralForm(n, 'en')), ['one', 'other']);
+  assert.deepEqual([1, 2, 5, 22].map((n) => pluralForm(n, 'pl')), ['one', 'few', 'many', 'few']);
   assert.equal(format.humanBytes(340e6), '340 МБ');
   assert.equal(format.humanBytes(3.24e9), '3,2 ГБ');
   assert.equal(format.humanBytes(0), '0 КБ');
   assert.equal(format.humanBytes(12.4e9, 'en'), '12 GB');
+  assert.equal(format.humanBytes(12.4e9, 'pl'), '12 GB');
   const keys = ['peakclip:music:r1:c1', 'peakclip:footage:r1:c2', 'peakclip:music:r10:c1',
                 'peakclip:music:r1:c10', 'ui_lang'];
   assert.deepEqual(storedKeysFor(keys, 'r1'),
@@ -473,7 +475,7 @@ test('история: у каждого текста действий есть r
   // Формы чисел собираются из основы (countText): у русского их три, у английского две.
   for (const base of ['prof_n_runs', 'prof_n_clips']) {
     for (const form of ['one', 'few', 'many']) assert.ok(dict.includes(`"${base}_${form}":`), base + form);
-    assert.equal(dict.split(`"${base}_other":`).length - 1, 2, `${base}_other в ru и en`);
+    assert.ok(dict.split(`"${base}_other":`).length - 1 >= 2, `${base}_other в словаре`);
   }
 });
 

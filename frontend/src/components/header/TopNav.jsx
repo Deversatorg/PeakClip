@@ -94,8 +94,8 @@ export default function TopNav({ section, lab, authEnabled }) {
       {/* Обучение и сравнение — инструменты разработки. Ссылка рисуется,
           только когда лаборатория есть на сервере, а видна — только в режиме
           разработчика (.dev-only прячет body без is-dev). */}
-      {lab && <NavLink className="topnav__link dev-only" to="/training">Обучение</NavLink>}
-      {lab && <NavLink className="topnav__link dev-only" to="/compare">Сравнение</NavLink>}
+      {lab && <NavLink className="topnav__link dev-only" to="/training">{t('nav_training', 'Обучение')}</NavLink>}
+      {lab && <NavLink className="topnav__link dev-only" to="/compare">{t('nav_compare', 'Сравнение')}</NavLink>}
       {/* История принадлежит аккаунту: у локального инструмента без
           аккаунтов её нет, и ссылка вела бы в объяснение, а не в раздел. */}
       {authEnabled && (

@@ -1,4 +1,5 @@
 import { applyDevMode, useDevMode } from '../useDevMode';
+import { useI18n } from '../useI18n';
 
 /* Кнопка режима разработчика — в настройках профиля. В шапке режим теперь
    живёт в меню «язык и режим» (header/HeaderSettings.jsx): это не действие,
@@ -9,16 +10,17 @@ import { applyDevMode, useDevMode } from '../useDevMode';
    нарезку двумя способами, ручной пул кандидатов. */
 export default function DevModeToggle() {
   const on = useDevMode();
+  const { t } = useI18n();
 
   return (
     <button
       type="button"
       className={'devbtn' + (on ? ' is-on' : '')}
       aria-pressed={on}
-      aria-label="Режим разработчика"
+      aria-label={t('hdr_dev_title', 'Режим разработчика')}
       title={on
-        ? 'Режим разработчика включён: видны служебные настройки для сравнения и отладки методов'
-        : 'Режим разработчика: показать служебные настройки для сравнения и отладки методов'}
+        ? t('devbtn_title_on', 'Режим разработчика включён: видны служебные настройки для сравнения и отладки методов')
+        : t('devbtn_title_off', 'Режим разработчика: показать служебные настройки для сравнения и отладки методов')}
       onClick={() => applyDevMode(!on)}
     >
       <svg className="devbtn__ico" viewBox="0 0 16 16" fill="none" stroke="currentColor"

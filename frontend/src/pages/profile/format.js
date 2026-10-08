@@ -14,19 +14,21 @@ export function hms(totalSeconds) {
   return (h ? `${h}:` : '') + `${mm}:${String(s).padStart(2, '0')}`;
 }
 
-export function duration(seconds) {
+export function duration(seconds, lang = 'ru') {
   const value = Math.max(0, Math.round(Number(seconds) || 0));
-  return value < 60 ? `${value} с` : hms(value);
+  const sUnit = (lang === 'en' || lang === 'pl') ? 's' : 'с';
+  return value < 60 ? `${value} ${sUnit}` : hms(value);
 }
 
-export function hours(value) {
+export function hours(value, lang = 'ru') {
   const number = Number(value) || 0;
-  // Одна цифра после запятой: «12,4 часа» — это ответ, «12,43» — уже отчёт.
-  return number.toLocaleString('ru-RU', { maximumFractionDigits: 1 });
+  const locale = lang === 'en' ? 'en-US' : (lang === 'pl' ? 'pl-PL' : 'ru-RU');
+  return number.toLocaleString(locale, { maximumFractionDigits: 1 });
 }
 
-export function gigabytes(bytes) {
-  return (Math.max(0, Number(bytes) || 0) / 1e9).toLocaleString('ru-RU',
+export function gigabytes(bytes, lang = 'ru') {
+  const locale = lang === 'en' ? 'en-US' : (lang === 'pl' ? 'pl-PL' : 'ru-RU');
+  return (Math.max(0, Number(bytes) || 0) / 1e9).toLocaleString(locale,
     { maximumFractionDigits: 1 });
 }
 
@@ -36,32 +38,40 @@ export function gigabytes(bytes) {
 export function humanBytes(bytes, lang = 'ru') {
   const value = Math.max(0, Number(bytes) || 0);
   const ru = lang === 'ru';
+  const pl = lang === 'pl';
   const [size, unit] = value >= 1e9 ? [value / 1e9, ru ? 'ГБ' : 'GB']
     : value >= 1e6 ? [value / 1e6, ru ? 'МБ' : 'MB']
       : [value / 1e3, ru ? 'КБ' : 'KB'];
   const digits = size < 10 && value >= 1e9 ? 1 : 0;
-  return `${size.toLocaleString(ru ? 'ru-RU' : 'en-US', { maximumFractionDigits: digits })} ${unit}`;
+  const locale = ru ? 'ru-RU' : (pl ? 'pl-PL' : 'en-US');
+  return `${size.toLocaleString(locale, { maximumFractionDigits: digits })} ${unit}`;
 }
 
 const DAY = { day: 'numeric', month: 'long' };
 
 /* Дата без года, если год текущий: «8 сентября» читается быстрее, чем
    «8 сентября 2026 г.», а год важен только для прошлогодних прогонов. */
-export function dayLabel(iso, now = new Date()) {
+export function dayLabel(iso, now = new Date(), lang = 'ru') {
+  if (typeof now === 'string') {
+    lang = now;
+    now = new Date();
+  }
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
   const options = date.getFullYear() === now.getFullYear() ? DAY : { ...DAY, year: 'numeric' };
-  return date.toLocaleDateString('ru-RU', options);
+  const locale = lang === 'pl' ? 'pl-PL' : (lang === 'en' ? 'en-US' : 'ru-RU');
+  return date.toLocaleDateString(locale, options);
 }
 
 export function dayKey(iso) {
   return String(iso || '').slice(0, 10);
 }
 
-export function timeLabel(iso) {
+export function timeLabel(iso, lang = 'ru') {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  const locale = lang === 'pl' ? 'pl-PL' : (lang === 'en' ? 'en-US' : 'ru-RU');
+  return date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
 }
 
 /* Названия методов отбора — те же слова, что в форме запуска: человек не должен
@@ -72,6 +82,22 @@ export const METHOD_LABEL = {
   ollama: 'AI-редактор',
   local_ml: 'Чат и ML',
   local_ml_only: 'Умный отбор',
+};
+
+export const METHOD_LABEL_PL = {
+  off: 'Według reakcji czatu',
+  heuristic: 'Formuła weryfikacyjna',
+  ollama: 'Edytor AI',
+  local_ml: 'Czat i ML',
+  local_ml_only: 'Inteligentny wybór',
+};
+
+export const METHOD_LABEL_EN = {
+  off: 'By chat reaction',
+  heuristic: 'Verification formula',
+  ollama: 'AI editor',
+  local_ml: 'Chat and ML',
+  local_ml_only: 'Smart selection',
 };
 
 export const STATUS_LABEL = {
@@ -85,6 +111,24 @@ export const STATUS_LABEL = {
   cancelled: 'отменён',
 };
 
+export const STATUS_LABEL_PL = {
+  ok: 'gotowe',
+  degraded: 'bez ponownego rankingu',
+  partial: 'część klipów',
+  empty: 'nic nie znaleziono',
+  error: 'błąd',
+  cancelled: 'anulowano',
+};
+
+export const STATUS_LABEL_EN = {
+  ok: 'ready',
+  degraded: 'no reranking',
+  partial: 'partial clips',
+  empty: 'nothing found',
+  error: 'error',
+  cancelled: 'cancelled',
+};
+
 export const VERTICAL_LABEL = {
   off: 'горизонт',
   blur: '9:16 размытие',
@@ -96,16 +140,41 @@ export const VERTICAL_LABEL = {
   auto: '9:16 авто',
 };
 
-export function methodLabel(reranker) {
-  return METHOD_LABEL[reranker] || reranker;
+export const VERTICAL_LABEL_PL = {
+  off: 'poziomo',
+  blur: '9:16 rozmycie',
+  crop: '9:16 kadrowanie',
+  static: '9:16 ramka',
+  smart: '9:16 śledzenie',
+  speakers: '9:16 ruch warg',
+  asd: '9:16 mówca',
+  auto: '9:16 auto',
+};
+
+export const VERTICAL_LABEL_EN = {
+  off: 'horizontal',
+  blur: '9:16 blur',
+  crop: '9:16 crop',
+  static: '9:16 frame',
+  smart: '9:16 tracking',
+  speakers: '9:16 by lips',
+  asd: '9:16 active speaker',
+  auto: '9:16 auto',
+};
+
+export function methodLabel(reranker, lang = 'ru') {
+  const dict = lang === 'pl' ? METHOD_LABEL_PL : (lang === 'en' ? METHOD_LABEL_EN : METHOD_LABEL);
+  return dict?.[reranker] || METHOD_LABEL[reranker] || reranker;
 }
 
-export function statusLabel(status) {
-  return STATUS_LABEL[status] || status;
+export function statusLabel(status, lang = 'ru') {
+  const dict = lang === 'pl' ? STATUS_LABEL_PL : (lang === 'en' ? STATUS_LABEL_EN : STATUS_LABEL);
+  return dict?.[status] || STATUS_LABEL[status] || status;
 }
 
-export function verticalLabel(vertical) {
-  return VERTICAL_LABEL[vertical] || vertical;
+export function verticalLabel(vertical, lang = 'ru') {
+  const dict = lang === 'pl' ? VERTICAL_LABEL_PL : (lang === 'en' ? VERTICAL_LABEL_EN : VERTICAL_LABEL);
+  return dict?.[vertical] || VERTICAL_LABEL[vertical] || vertical;
 }
 
 /* Прогоны по дням, свежие сверху. Группировка нужна истории: без неё двадцать

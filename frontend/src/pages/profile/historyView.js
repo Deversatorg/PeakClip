@@ -207,10 +207,11 @@ export function pluralForm(count, lang = 'ru') {
    английским (useI18n), и форма — английская: польские правила выбрали бы
    few, которого в английском словаре нет, и подпись съехала бы на русскую. */
 export function countText(t, lang, count, base, forms) {
-  const form = lang === 'ru' ? pluralForm(count, 'ru') : (count === 1 ? 'one' : 'other');
+  const form = (lang === 'ru' || lang === 'pl') ? pluralForm(count, lang) : (count === 1 ? 'one' : 'other');
   const fallback = forms[form] || forms.other || '';
+  const locale = lang === 'ru' ? 'ru-RU' : (lang === 'pl' ? 'pl-PL' : 'en-US');
   return t(`${base}_${form}`, fallback)
-    .replace('{n}', Number(count).toLocaleString(lang === 'ru' ? 'ru-RU' : 'en-US'));
+    .replace('{n}', Number(count).toLocaleString(locale));
 }
 
 /* Ключи localStorage, которые legacy.js заводит на клип прогона: выбранная

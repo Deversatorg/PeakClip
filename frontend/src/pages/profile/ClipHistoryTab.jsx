@@ -301,7 +301,7 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
                     aria-pressed={method === value}
                     onClick={() => setMethod(value)}
                   >
-                    {value === ALL ? t('prof_filter_any_method', 'Любой метод') : methodLabel(value)}
+                    {value === ALL ? t('prof_filter_any_method', 'Любой метод') : methodLabel(value, lang)}
                   </button>
                 ))}
               </div>
@@ -359,7 +359,7 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
           <Fold key={day.key} gone={day.gone}>
             <section className="prof__day">
               <h3 className="prof__dayhead">
-                <span>{dayLabel(day.iso)}</span>
+                <span>{dayLabel(day.iso, undefined, lang)}</span>
                 <span className="prof__daymeta">
                   {day.runs.filter((run) => !run.gone).length} {t('prof_count_runs', 'прогонов')}
                 </span>

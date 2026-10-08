@@ -230,7 +230,7 @@ export default function RunTool() {
                   <span className="seqtl__startin">
                     <label htmlFor="seqStartText" data-i18n="lbl_seq_start_manual">Старт</label>
                     <input type="text" id="seqStartText" className="seqtl__timeinput" defaultValue="00:00:00"
-                           placeholder="чч:мм:сс" inputMode="numeric" autoComplete="off" spellCheck="false" />
+                           placeholder="чч:мм:сс" data-i18n-placeholder="plc_time" inputMode="numeric" autoComplete="off" spellCheck="false" />
                   </span>
                 </div>
 
@@ -295,7 +295,7 @@ export default function RunTool() {
           <fieldset className="gcard sketchy" id="whereCard">
             <legend className="vh" data-i18n="hdr_where">Где искать на стриме</legend>
             <h3 className="gcard__t" aria-hidden="true" data-i18n="hdr_where">Где искать на стриме</h3>
-            <p className="hint gcard__lead">В начале и в конце стрима обычно заставка и прощание — их лучше пропустить.</p>
+            <p className="hint gcard__lead" data-i18n="hint_where_lead">В начале и в конце стрима обычно заставка и прощание — их лучше пропустить.</p>
 
             <div className="strip" aria-hidden="true">
               <div className="strip__cut" id="stripStart"></div>
@@ -329,16 +329,16 @@ export default function RunTool() {
             </div>
 
             <details>
-              <summary>Тонкая настройка поиска</summary>
+              <summary data-i18n="sum_delay">Тонкая настройка поиска</summary>
               <div>
-                <label className="gcard__label" htmlFor="delay">Задержка чата</label>
+                <label className="gcard__label" htmlFor="delay" data-i18n="lbl_delay">Задержка чата</label>
                 <div className="slider-wrap">
                   <span className="slider-bubble" id="delayBubble">15 с</span>
                   <input type="range" className="slider" id="delay" defaultValue="15" min="0" max="60" step="1"
                          aria-describedby="delayHint" />
                   <div className="scale" aria-hidden="true"><span>0</span><span>30</span><span>60</span></div>
                 </div>
-                <p className="metric" id="delayHint">Через сколько секунд после события зрители начинают писать в чат. 15 с подходят почти всегда — меняйте, только если клипы стабильно начинаются раньше или позже самого события.</p>
+                <p className="metric" id="delayHint" data-i18n="hint_delay_full">Через сколько секунд после события зрители начинают писать в чат. 15 с подходят почти всегда — меняйте, только если клипы стабильно начинаются раньше или позже самого события.</p>
               </div>
             </details>
           </fieldset>
@@ -350,10 +350,10 @@ export default function RunTool() {
                строку. Как и «Где искать», метод что-то значит только на Twitch —
                на YouTube кандидатов ровно N, переставлять нечего, карточка скрыта. */}
           <fieldset className="gcard sketchy" id="methodCard">
-            <legend className="vh">Как отбирать моменты</legend>
+            <legend className="vh" data-i18n="hdr_method">Как отбирать моменты</legend>
             <div className="mcard__head">
-              <h3 className="gcard__t" aria-hidden="true">Как отбирать моменты</h3>
-              <p className="hint">Метод решает, какие из найденных всплесков станут клипами.</p>
+              <h3 className="gcard__t" aria-hidden="true" data-i18n="hdr_method">Как отбирать моменты</h3>
+              <p className="hint" data-i18n="hint_method">Метод решает, какие из найденных всплесков станут клипами.</p>
             </div>
 
             <div className="mlist" id="methodList">
@@ -362,12 +362,12 @@ export default function RunTool() {
                        aria-labelledby="mName-chat" aria-describedby="mHint-chat" />
                 <span className="mopt__box sketchy">
                   <span className="mopt__dot" aria-hidden="true"></span>
-                  <span className="mopt__name" id="mName-chat">По реакции чата</span>
+                  <span className="mopt__name" id="mName-chat" data-i18n="mopt_chat_name">По реакции чата</span>
                   <span className="mopt__tag mopt__tag--fast" aria-hidden="true">
                     <svg viewBox="0 0 12 12" fill="currentColor"><path d="M6.5 1L2 6.5h3l-.7 4.5L9 5H6l.5-4z"/></svg>
-                    быстро
+                    <span data-i18n="mopt_chat_tag">быстро</span>
                   </span>
-                  <span className="mopt__hint" id="mHint-chat">Берём моменты, где чат взорвался сильнее всего. Работает на любом стриме без настройки — начните с него.</span>
+                  <span className="mopt__hint" id="mHint-chat" data-i18n="mopt_chat_hint">Берём моменты, где чат взорвался сильнее всего. Работает на любом стриме без настройки — начните с него.</span>
                 </span>
               </label>
 
@@ -376,13 +376,13 @@ export default function RunTool() {
                        aria-labelledby="mName-ml" aria-describedby="methodMlHint methodMlWhy" />
                 <span className="mopt__box sketchy">
                   <span className="mopt__dot" aria-hidden="true"></span>
-                  <span className="mopt__name" id="mName-ml">Умный отбор</span>
+                  <span className="mopt__name" id="mName-ml" data-i18n="mopt_ml_name">Умный отбор</span>
                   <span className="mopt__tag mopt__tag--smart" aria-hidden="true">
                     <svg viewBox="0 0 20 20" fill="currentColor"><path d="M10 1.5l1.7 5.1 5.1 1.7-5.1 1.7L10 15.1l-1.7-5.1-5.1-1.7 5.1-1.7z"/></svg>
                     ML
                   </span>
-                  <span className="mopt__hint" id="methodMlHint">Модель, обученная на оценках людей, пересматривает больше громких всплесков, чем нужно клипов, и оставляет самые смотрибельные. Насколько тщательно — выберите ниже.</span>
-                  <span className="mopt__why hidden" id="methodMlWhy">Сейчас недоступно: в этой установке нет обученной модели.<code className="dev-only" id="methodMlReason"></code></span>
+                  <span className="mopt__hint" id="methodMlHint" data-i18n="mopt_ml_hint">Модель, обученная на оценках людей, пересматривает больше громких всплесков, чем нужно клипов, и оставляет самые смотрибельные. Насколько тщательно — выберите ниже.</span>
+                  <span className="mopt__why hidden" id="methodMlWhy" data-i18n="mopt_ml_why">Сейчас недоступно: в этой установке нет обученной модели.<code className="dev-only" id="methodMlReason"></code></span>
                 </span>
               </label>
 
@@ -394,9 +394,9 @@ export default function RunTool() {
                        aria-labelledby="mName-ai ollamaStatus" aria-describedby="mHint-ai" />
                 <span className="mopt__box sketchy">
                   <span className="mopt__dot" aria-hidden="true"></span>
-                  <span className="mopt__name" id="mName-ai">AI-редактор</span>
-                  <span className="mopt__tag" id="ollamaStatus">Ollama · проверяю</span>
-                  <span className="mopt__hint" id="mHint-ai">Нейросеть на вашем компьютере читает, о чём говорят в каждом моменте, и берёт понятные без контекста стрима. Самый медленный вариант.</span>
+                  <span className="mopt__name" id="mName-ai" data-i18n="mopt_ai_name">AI-редактор</span>
+                  <span className="mopt__tag" id="ollamaStatus" data-i18n="mopt_ai_status">Ollama · проверяю</span>
+                  <span className="mopt__hint" id="mHint-ai" data-i18n="mopt_ai_hint">Нейросеть на вашем компьютере читает, о чём говорят в каждом моменте, и берёт понятные без контекста стрима. Самый медленный вариант.</span>
                 </span>
               </label>
 
@@ -405,9 +405,9 @@ export default function RunTool() {
                        aria-labelledby="mName-formula" aria-describedby="mHint-formula" />
                 <span className="mopt__box sketchy">
                   <span className="mopt__dot" aria-hidden="true"></span>
-                  <span className="mopt__name" id="mName-formula">Проверочная формула</span>
+                  <span className="mopt__name" id="mName-formula" data-i18n="mopt_formula_name">Проверочная формула</span>
                   <span className="mopt__tag mopt__tag--dev" aria-hidden="true">DEV</span>
-                  <span className="mopt__hint" id="mHint-formula">Не AI: пересортировка по формуле 0,65·ранг + 0,20·доля реакций + 0,15·покрытие. Проверяет сам конвейер переранжирования.</span>
+                  <span className="mopt__hint" id="mHint-formula" data-i18n="mopt_formula_hint">Не AI: пересортировка по формуле 0,65·ранг + 0,20·доля реакций + 0,15·покрытие. Проверяет сам конвейер переранжирования.</span>
                 </span>
               </label>
             </div>
@@ -418,8 +418,8 @@ export default function RunTool() {
                  видео (те же значки и цвета ступеней). Числа — только в DEV. */}
             <div className="depth hidden" id="depthBox">
               <div className="depth__head">
-                <p className="gcard__label" id="depthLabel">Тщательность умного отбора</p>
-                <p className="hint">Чем тщательнее, тем больше моментов модель пересмотрит, прежде чем выбрать клипы, — и тем дольше анализ.</p>
+                <p className="gcard__label" id="depthLabel" data-i18n="depth_label">Тщательность умного отбора</p>
+                <p className="hint" data-i18n="depth_hint">Чем тщательнее, тем больше моментов модель пересмотрит, прежде чем выбрать клипы, — и тем дольше анализ.</p>
               </div>
               <div className="depth__opts" role="radiogroup" aria-labelledby="depthLabel">
                 <label className="dopt">
@@ -428,10 +428,10 @@ export default function RunTool() {
                   <span className="dopt__box sketchy">
                     <span className="dopt__name dopt__name--fast">
                       <svg viewBox="0 0 22 28" fill="currentColor" aria-hidden="true"><path d="M13 1L3 16h6l-2 11L19 11h-7z"/></svg>
-                      Быстро
+                      <span data-i18n="dopt_fast_name">Быстро</span>
                     </span>
-                    <span className="dopt__hint" id="dHint-fast">Меньше вариантов — результат раньше. Хорошо, когда на стриме много явных пиков.</span>
-                    <span className="dopt__dev dev-only">пул ×4 клипа</span>
+                    <span className="dopt__hint" id="dHint-fast" data-i18n="dopt_fast_hint">Меньше вариантов — результат раньше. Хорошо, когда на стриме много явных пиков.</span>
+                    <span className="dopt__dev dev-only" data-i18n="dopt_fast_dev">пул ×4 клипа</span>
                   </span>
                 </label>
                 <label className="dopt">
@@ -440,10 +440,10 @@ export default function RunTool() {
                   <span className="dopt__box sketchy">
                     <span className="dopt__name dopt__name--rec">
                       <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0l2.05 4.51L15 5.27l-3.5 3.64L12.4 14 8 11.6 3.6 14l.9-5.09L1 5.27l4.95-.76z"/></svg>
-                      Стандарт
+                      <span data-i18n="dopt_std_name">Стандарт</span>
                     </span>
-                    <span className="dopt__hint" id="dHint-standard">Баланс времени и выбора. Подходит почти всегда.</span>
-                    <span className="dopt__dev dev-only">пул ×6 клипов</span>
+                    <span className="dopt__hint" id="dHint-standard" data-i18n="dopt_std_hint">Баланс времени и выбора. Подходит почти всегда.</span>
+                    <span className="dopt__dev dev-only" data-i18n="dopt_std_dev">пул ×6 клипов</span>
                   </span>
                 </label>
                 <label className="dopt">
@@ -452,10 +452,10 @@ export default function RunTool() {
                   <span className="dopt__box sketchy">
                     <span className="dopt__name dopt__name--pro">
                       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M3 6l5-5 5 5-5 8z"/><path d="M3 6h10M5.5 6L8 1l2.5 5"/></svg>
-                      Максимум
+                      <span data-i18n="dopt_max_name">Максимум</span>
                     </span>
-                    <span className="dopt__hint" id="dHint-max">Больше всего вариантов — найдёт и неочевидные моменты. Самый долгий анализ.</span>
-                    <span className="dopt__dev dev-only">пул ×8 клипов</span>
+                    <span className="dopt__hint" id="dHint-max" data-i18n="dopt_max_hint">Больше всего вариантов — найдёт и неочевидные моменты. Самый долгий анализ.</span>
+                    <span className="dopt__dev dev-only" data-i18n="dopt_max_dev">пул ×8 клипов</span>
                   </span>
                 </label>
               </div>
@@ -476,22 +476,22 @@ export default function RunTool() {
               <label className="tgl" id="dualCutTgl">
                 <input type="checkbox" id="dualCut" className="vh" aria-describedby="dualCutHint" />
                 <span className="tgl__sw" aria-hidden="true"></span>
-                <span className="tgl__txt"><span>Нарезать двумя способами</span>
-                  <small id="dualCutHint">Топ чата и топ модели в одном прогоне: до 2×N клипов двумя группами, совпадения режутся один раз. Только для «Умного отбора».</small></span>
+                <span className="tgl__txt"><span data-i18n="dual_cut_title">Нарезать двумя способами</span>
+                  <small id="dualCutHint" data-i18n="dual_cut_hint">Топ чата и топ модели в одном прогоне: до 2×N клипов двумя группами, совпадения режутся один раз. Только для «Умного отбора».</small></span>
               </label>
 
               <div className="devzone__pool">
                 <div>
-                  <label className="gcard__label" htmlFor="candidateCount">Пул кандидатов</label>
-                  <p className="hint" id="candidateCountHint">Столько самых громких всплесков чата метод пересматривает, прежде чем оставить N клипов.</p>
+                  <label className="gcard__label" htmlFor="candidateCount" data-i18n="lbl_candidate_count">Пул кандидатов</label>
+                  <p className="hint" id="candidateCountHint" data-i18n="hint_candidate_count">Столько самых громких всплесков чата метод пересматривает, прежде чем оставить N клипов.</p>
                 </div>
                 <div className="stepper">
                   <button type="button" className="stepper__btn" data-step="-5" data-target="candidateCount"
-                          aria-label="Меньше кандидатов">−</button>
+                          aria-label="Меньше кандидатов" data-i18n-aria="aria_less_candidates">−</button>
                   <input type="number" id="candidateCount" defaultValue="20" min="5" max="200"
                          aria-describedby="candidateCountHint" />
                   <button type="button" className="stepper__btn" data-step="5" data-target="candidateCount"
-                          aria-label="Больше кандидатов">+</button>
+                          aria-label="Больше кандидатов" data-i18n-aria="aria_more_candidates">+</button>
                 </div>
               </div>
             </div>
@@ -806,13 +806,13 @@ export default function RunTool() {
         <div className="peakchart" id="momentsRail">
           <div className="peakchart__head">
             <div className="peakchart__intro">
-              <p className="peakchart__title" id="momentsTitle">Активность по ходу записи</p>
+              <p className="peakchart__title" id="momentsTitle" data-i18n="moments_title">Активность по ходу записи</p>
               <p className="peakchart__lede" id="momentsLede"></p>
             </div>
             <ul className="peakchart__legend">
               <li>
                 <i className="peakchart__key peakchart__key--curve" aria-hidden="true"></i>
-                <span id="momentsKeyCurve">Активность</span>
+                <span id="momentsKeyCurve" data-i18n="moments_key_curve">Активность</span>
               </li>
               <li>
                 <i className="peakchart__key peakchart__key--clip" aria-hidden="true"></i>
@@ -921,6 +921,7 @@ export default function RunTool() {
         <div className="panel__title-group clipshead__acts">
           <button type="button" className="btn btn--burn-all" id="burnAllTitlesBtn"
                   title="Вшить названия во все готовые клипы и заменить файлы"
+                  data-i18n-title="js_burn_all_title"
                   data-i18n="js_burn_all_btn">
             Вшить все названия
           </button>

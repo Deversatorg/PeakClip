@@ -216,11 +216,11 @@ export default function ProfilePage() {
             <span>{t('prof_stat_clips', 'клипов нарезано')}</span>
           </div>
           <div className="stat">
-            <b>{hours(stats.scannedHours)}</b>
+            <b>{hours(stats.scannedHours, lang)}</b>
             <span>{t('prof_stat_hours', 'часов записи просмотрено')}</span>
           </div>
           <div className="stat">
-            <b>{stats.lastRunAt ? dayLabel(stats.lastRunAt) : '—'}</b>
+            <b>{stats.lastRunAt ? dayLabel(stats.lastRunAt, undefined, lang) : '—'}</b>
             <span>{t('prof_stat_last', 'последний прогон')}</span>
           </div>
           {quota && quota.unlimited ? (
@@ -272,9 +272,9 @@ export default function ProfilePage() {
                           active={activeRun} onStopRun={stopRun}
                           onEdited={loadRuns} onChanged={reloadAfterChange} />
         ) : null}
-        {active === 'presets' ? <PresetsTab presets={presets} t={t} /> : null}
+        {active === 'presets' ? <PresetsTab presets={presets} t={t} lang={lang} /> : null}
         {active === 'settings' ? (
-          <SettingsTab account={account} storage={storage} onSignOut={signOut} t={t}
+          <SettingsTab account={account} storage={storage} onSignOut={signOut} t={t} lang={lang}
                        pending={pending} error={error}
                        onChangePassword={changePassword}
                        onDeleteAccount={deleteAccount}

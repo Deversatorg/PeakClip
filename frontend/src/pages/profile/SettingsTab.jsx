@@ -18,7 +18,7 @@ import { gigabytes } from './format';
    ещё раз: открытая вкладка на чужом компьютере — обычное дело, а удаление
    необратимо. */
 
-export default function SettingsTab({ account, storage, onSignOut, t,
+export default function SettingsTab({ account, storage, onSignOut, t, lang = 'ru',
                                       pending, error, onChangePassword,
                                       onDeleteAccount, onClearError }) {
   const [notice, setNotice] = useState('');
@@ -101,11 +101,14 @@ export default function SettingsTab({ account, storage, onSignOut, t,
         <div className="setgroup__row">
           <span className="setgroup__label">{t('set_lang', 'Язык')}</span>
           <span className="setgroup__pair">
-            <button type="button" className="prof__chip" onClick={() => setLanguage('ru')}>
-              Русский
+            <button type="button" className={'prof__chip' + (lang === 'pl' ? ' is-on' : '')} onClick={() => setLanguage('pl')}>
+              Polski
             </button>
-            <button type="button" className="prof__chip" onClick={() => setLanguage('en')}>
+            <button type="button" className={'prof__chip' + (lang === 'en' ? ' is-on' : '')} onClick={() => setLanguage('en')}>
               English
+            </button>
+            <button type="button" className={'prof__chip' + (lang === 'ru' ? ' is-on' : '')} onClick={() => setLanguage('ru')}>
+              Русский
             </button>
           </span>
         </div>
@@ -156,24 +159,31 @@ export default function SettingsTab({ account, storage, onSignOut, t,
             'Клипы и кэш лежат на этой машине. Кэш чата и распознавания — причина, по которой повторный прогон занимает секунды вместо минут.')}
         </p>
 
-        <div className="storagebar" role="img"
-             aria-label={`${t('set_storage_used', 'Занято')} ${gigabytes(used)} ГБ: `
-               + `${t('set_storage_output', 'готовые клипы')} ${gigabytes(storage.outputBytes)}, `
-               + `${t('set_storage_cache', 'кэш чата и речи')} ${gigabytes(storage.cacheBytes)}`}>
-          <span className="storagebar__part storagebar__part--out"
-                style={{ width: `${outputShare}%` }} />
-          <span className="storagebar__part storagebar__part--cache"
-                style={{ width: `${cacheShare}%` }} />
-        </div>
+        {(() => {
+          const gbUnit = lang === 'ru' ? 'ГБ' : 'GB';
+          return (
+            <>
+              <div className="storagebar" role="img"
+                   aria-label={`${t('set_storage_used', 'Занято')} ${gigabytes(used, lang)} ${gbUnit}: `
+                     + `${t('set_storage_output', 'готовые клипы')} ${gigabytes(storage.outputBytes, lang)}, `
+                     + `${t('set_storage_cache', 'кэш чата и речи')} ${gigabytes(storage.cacheBytes, lang)}`}>
+                <span className="storagebar__part storagebar__part--out"
+                      style={{ width: `${outputShare}%` }} />
+                <span className="storagebar__part storagebar__part--cache"
+                      style={{ width: `${cacheShare}%` }} />
+              </div>
 
-        <ul className="storage__legend">
-          <li><i className="storage__dot storage__dot--out" />
-            {t('set_storage_output', 'готовые клипы')}: {gigabytes(storage.outputBytes)} ГБ</li>
-          <li><i className="storage__dot storage__dot--cache" />
-            {t('set_storage_cache', 'кэш чата и речи')}: {gigabytes(storage.cacheBytes)} ГБ</li>
-          <li><i className="storage__dot storage__dot--free" />
-            {t('set_storage_free', 'свободно на диске')}: {gigabytes(storage.freeBytes)} ГБ</li>
-        </ul>
+              <ul className="storage__legend">
+                <li><i className="storage__dot storage__dot--out" />
+                  {t('set_storage_output', 'готовые клипы')}: {gigabytes(storage.outputBytes, lang)} {gbUnit}</li>
+                <li><i className="storage__dot storage__dot--cache" />
+                  {t('set_storage_cache', 'кэш чата и речи')}: {gigabytes(storage.cacheBytes, lang)} {gbUnit}</li>
+                <li><i className="storage__dot storage__dot--free" />
+                  {t('set_storage_free', 'свободно на диске')}: {gigabytes(storage.freeBytes, lang)} {gbUnit}</li>
+              </ul>
+            </>
+          );
+        })()}
 
         <div className="setgroup__acts">
           <button
