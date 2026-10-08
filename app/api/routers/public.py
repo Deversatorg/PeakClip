@@ -8,6 +8,7 @@ import json
 import os
 import threading
 import time
+import uuid
 from typing import Literal
 from urllib.parse import unquote
 
@@ -665,6 +666,56 @@ def active_job(request: Request):
         from jobs.service import resume_active_for
         return {"job": resume_active_for(user)}
     return {"job": store.active_for(user)}
+
+
+@router.api_route("/api/jobs/{job_id}/clean/{filename}", methods=["GET", "HEAD"])
+def clean_clip_master(job_id: str, filename: str, user=Depends(current_user)):
+    """Private clean master for live subtitle and split preview in service mode."""
+    if user is None or filename != os.path.basename(filename) or "\\" in filename \
+            or not filename.endswith(".mp4") or filename.endswith(".clean.mp4"):
+        raise HTTPException(404, "Файл не найден")
+    try:
+        key = uuid.UUID(job_id)
+    except (ValueError, AttributeError):
+        raise HTTPException(404, "Файл не найден") from None
+
+    from auth.sessions import now
+    from db import session_factory
+    from jobs.file_access import output_file
+    from models import Clip, Job
+
+    with session_factory()() as db:
+        job = db.get(Job, key)
+        if job is None or job.user_id != user.id or job.kind != "run":
+            raise HTTPException(404, "Файл не найден")
+        allowed = False
+        for record in (job.result or {}).get("clips", []):
+            if not isinstance(record, dict) or not record.get("words"):
+                continue
+            for field, kind in (("clip", "horizontal"), ("vertical_file", "vertical")):
+                if record.get(field) != filename:
+                    continue
+                try:
+                    file_id = uuid.UUID(str((record.get("files") or {}).get(kind)))
+                except (ValueError, AttributeError, TypeError):
+                    continue
+                row = db.get(Clip, file_id)
+                if (row is not None and row.user_id == user.id and row.job_id == key
+                        and row.kind == kind and row.expires_at is not None
+                        and row.expires_at > now()
+                        and os.path.basename(row.storage_key) == filename):
+                    allowed = True
+                    break
+            if allowed:
+                break
+    if not allowed:
+        raise HTTPException(404, "Файл не найден")
+    clean_name = os.path.splitext(filename)[0] + ".clean.mp4"
+    target = output_file(f"{key}/{clean_name}", expected_folder=str(key))
+    if target is None or not os.path.isfile(target):
+        raise HTTPException(404, "Файл не найден")
+    return FileResponse(target, media_type="video/mp4",
+                        headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/api/jobs/{job_id}")

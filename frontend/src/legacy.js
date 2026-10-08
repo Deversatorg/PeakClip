@@ -3006,7 +3006,8 @@ function fileIdOf(c) {
    пересобирать нечего, и узел можно оставить нетронутым вместе с плеером,
    набранным названием и раскрытыми блоками. */
 function clipSignature(c) {
-  return [stablePart(c.url), stablePart(c.vertical_url), c.vertical_mode,
+  return [stablePart(c.url), stablePart(c.vertical_url),
+          c.clean_url, c.clean_vertical_url, c.vertical_mode,
           c.vertical_confidence, c.vertical_template, c.vertical_reason,
           stablePart(c.subtitle_url), c.subtitle_style, c.subtitle_lines, c.duration_s,
           c.event_time, c.boundary_source, c.chat_rank, c.ml_rank,
@@ -3174,6 +3175,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
   const vert = mediaUrl(c.vertical_url);
   const native = isNativeVertical(c);
   const isVertical = !!vert || native;
+  const cleanUrl = vert ? c.clean_vertical_url : c.clean_url;
   // #t=0.1 просит браузер отмотать на кадр вглубь, иначе он рисует чёрный
   // прямоугольник вместо первого кадра.
   const main = (vert || wide) + '#t=0.1';
@@ -3318,6 +3320,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
           <div class="clip__preview-box clip__preview-box--${isVertical ? 'v' : 'h'}" data-clip-id="${esc(domKey)}">
             <video class="clip__player clip__player--${isVertical ? 'v' : 'h'}"
                    data-file-id="${esc(fileIdOf(c))}"
+                   data-clean-url="${esc(cleanUrl || '')}"
                    data-baked-grade="${bakedGrade}"
                    controls playsinline preload="${preload}" src="${main}"></video>
             <div class="clip__title-overlay" data-style="${esc(styleId)}" aria-hidden="true">
@@ -3823,12 +3826,11 @@ function subtitlesForBurn(card) {
   return { enabled: st.enabled, style: st.style, position: st.position };
 }
 
-/* Плеер — на чистом мастере, когда в файле уже вшиты другие субтитры
-   (иначе предпросмотр лёг бы поверх вшитых). Тот же сосед *.clean.mp4, что
-   берёт превью вставки; у ссылки хранилища его не вывести — тогда false. */
+/* После прожига показываем новые субтитры поверх чистого мастера. В сервисе
+   его URL отдаёт API, в локальном режиме это соседний *.clean.mp4. */
 function ensureSubtitleCleanBase(player) {
   if (player.dataset.footBase) return true;
-  if (!footageCleanUrl(player.getAttribute('src') || '')) return false;
+  if (!cleanUrlFor(player)) return false;
   swapFootageBase(player, true);
   player.dataset.subsClean = '1';
   return true;
@@ -5175,6 +5177,10 @@ function footageCleanUrl(url) {
   return path.replace(/\.mp4$/i, '.clean.mp4');
 }
 
+function cleanUrlFor(player) {
+  return player.dataset.cleanUrl || footageCleanUrl(player.getAttribute('src') || '');
+}
+
 function footagePositionLabel(tr, position) {
   return position === 'top' ? t(tr, 'js_foot_top', 'Сверху') : t(tr, 'js_foot_bottom', 'Снизу');
 }
@@ -5515,9 +5521,8 @@ function ensureComposite(card) {
   }
 }
 
-/* Чистый мастер вертикали — тот же исходник, что берёт прожиг: без вшитого
-   заголовка и субтитров. Сосед файла клипа (*.clean.mp4); нет его (старый
-   клип, ссылка хранилища) — плеер остаётся на готовом файле. */
+/* Чистый мастер — тот же исходник, что берёт прожиг: без вшитого заголовка и
+   субтитров. В сервисе его отдаёт API; в локальном режиме это соседний файл. */
 function swapFootageBase(player, clean) {
   const base = player.dataset.footBase;
   const at = Math.max(0.1, player.currentTime || 0);
@@ -5530,7 +5535,7 @@ function swapFootageBase(player, clean) {
   }
   if (base) return;
   const current = player.getAttribute('src') || '';
-  const cleanUrl = footageCleanUrl(current);
+  const cleanUrl = cleanUrlFor(player);
   if (!cleanUrl) return;
   player.dataset.footBase = current;
   player.addEventListener('error', () => {

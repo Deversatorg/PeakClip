@@ -134,6 +134,8 @@ def run():
         subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi",
                         "-i", "color=c=blue:s=320x180:d=1", "-pix_fmt", "yuv420p",
                         os.path.join(folder, name)], check=True)
+        shutil.copy2(os.path.join(folder, name),
+                     os.path.join(folder, name[:-4] + ".clean.mp4"))
     with open(os.path.join(folder, "clip_1_0-01-00_Проверка.ass"), "w", encoding="utf-8") as fh:
         fh.write("[Script Info]\n")
 
@@ -311,6 +313,54 @@ def run():
               "маршрут /files отдаёт чужую папку")
         check(mine.get(f"/files/{job_id}/{clip_name}").status_code == 404,
               "маршрут /files отдаёт файл в обход подписанных ссылок")
+
+        # Подписанная ссылка на готовый MP4 не позволяет вывести URL чистого
+        # мастера. Для новой схемы субтитров сервис выдаёт отдельный маршрут,
+        # где проверяются вход, владелец, текущий клип и срок хранения.
+        clean_record = {**record, "words": True}
+        with session_factory()() as db:
+            job = db.get(Job, job_id)
+            job.result = {"clips": [clean_record], "status": "ok"}
+            db.commit()
+        clean_signed, _ = links.sign([clean_record], None, owner_id, job_id)
+        clean_url = clean_signed[0].get("clean_url")
+        clean_vertical_url = clean_signed[0].get("clean_vertical_url")
+        check(clean_url and clean_vertical_url, "сервис не выдал ссылки на чистые мастера")
+        state = mine.get(f"/api/jobs/{job_id}")
+        check(state.status_code == 200 and state.json()["clips"][0].get("clean_url") == clean_url,
+              "ответ задачи не передал ссылку чистого мастера в интерфейс")
+        for url in (clean_url, clean_vertical_url):
+            response = mine.get(url)
+            check(response.status_code == 200 and response.content
+                  and response.headers.get("cache-control") == "private, no-store",
+                  f"чистый мастер владельцу не отдан: {url} ({response.status_code})")
+            check(mine.head(url).status_code == 200, "HEAD чистого мастера не работает")
+            check(theirs.get(url).status_code == 404, "чужому отдан чистый мастер")
+        with TestClient(webapp.app) as guest:
+            check(guest.get(clean_url).status_code == 401,
+                  "чистый мастер доступен без входа")
+        check(mine.get(f"/api/jobs/{job_id}/clean/{clip_name[:-4]}.clean.mp4").status_code == 404,
+              "имя чистого мастера позволило обойти проверку записи клипа")
+        foreign_clean, _ = links.sign([clean_record], None, other_id, job_id)
+        check(not foreign_clean[0].get("clean_url"),
+              "чужому подписана ссылка на чистый мастер")
+        with session_factory()() as db:
+            row = db.get(Clip, uuid.UUID(files["horizontal"]))
+            valid_until = row.expires_at
+            row.expires_at = now() - timedelta(seconds=1)
+            db.commit()
+        check(mine.get(clean_url).status_code == 404,
+              "истёкший клип всё ещё отдаёт чистый мастер")
+        with session_factory()() as db:
+            row = db.get(Clip, uuid.UUID(files["horizontal"]))
+            row.expires_at = valid_until
+            db.commit()
+        with session_factory()() as db:
+            job = db.get(Job, job_id)
+            job.result = {"clips": [record], "status": "ok"}
+            db.commit()
+        check(mine.get(clean_url).status_code == 404,
+              "мастер доступен после удаления клипа из результатов")
 
         # --- версия после перерисовки ---------------------------------------
         # Новая версия ложится рядом, а не поверх: старая ссылка продолжает

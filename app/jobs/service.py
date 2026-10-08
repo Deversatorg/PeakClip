@@ -208,7 +208,7 @@ def view(job_id, user, log_from=0):
     # Ссылки на файлы подписываются при чтении: сохранённая ссылка протухла бы
     # через 15 минут у человека на глазах.
     clips, signed_plot = links.sign(clips, result.get("plot_id"),
-                                    user.id if user is not None else None)
+                                    user.id if user is not None else None, job.id)
     return {
         "status": status,
         "error": error,

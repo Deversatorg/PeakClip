@@ -34,7 +34,7 @@ const sandbox = {
   localStorage: { getItem: key => (stored.has(key) ? stored.get(key) : null) },
 };
 ['footageStoreKey', 'footageState', 'restoreFootageState', 'footageLayoutKey', 'footageClock',
- 'footageCleanUrl', 'footagePositionLabel', 'footageSummary', 'footageForBurn',
+ 'footageCleanUrl', 'cleanUrlFor', 'footagePositionLabel', 'footageSummary', 'footageForBurn',
  'footageGeometry', 'footageBand', 'footageCover', 'footagePlacement', 'footageDrift', 'footageCatchUp']
   .forEach(name => vm.runInNewContext(matchFn(name), sandbox));
 
@@ -83,6 +83,17 @@ test('чистый мастер вертикали — сосед файла к�
   assert.equal(sandbox.footageCleanUrl('https://storage.example/b/runs/1/v2/clip.mp4?X-Amz-Signature=1'), '',
                'подписанную ссылку хранилища не переделать');
   assert.equal(sandbox.footageCleanUrl(''), '');
+});
+
+test('сервисный плеер берёт явную ссылку на чистый мастер', () => {
+  const player = {
+    dataset: { cleanUrl: '/api/jobs/run/clean/clip_vertical.mp4' },
+    getAttribute: () => 'https://storage.example/clip.mp4?X-Amz-Signature=1',
+  };
+  assert.equal(sandbox.cleanUrlFor(player), player.dataset.cleanUrl);
+  delete player.dataset.cleanUrl;
+  player.getAttribute = () => '/files/run/clip_vertical.mp4';
+  assert.equal(sandbox.cleanUrlFor(player), '/files/run/clip_vertical.clean.mp4');
 });
 
 test('сводка на кнопке вкладки', () => {

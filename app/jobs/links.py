@@ -10,6 +10,7 @@
 """
 import os
 import uuid
+from urllib.parse import quote
 
 import blobs
 
@@ -39,7 +40,7 @@ def _url(row, disposition="inline"):
                             disposition=disposition)
 
 
-def sign(records, plot_id=None, user_id=None):
+def sign(records, plot_id=None, user_id=None, job_id=None):
     """Подставить подписанные ссылки в записи клипов. Возвращает (клипы, график).
 
     Без хранилища записи остаются как есть — у них уже ссылки /files, и это
@@ -82,6 +83,16 @@ def sign(records, plot_id=None, user_id=None):
                     entry[f"{field}_download"] = dl_url
                 else:
                     entry.pop(f"{field}_download", None)
+                clean_field = "clean_url" if kind == "horizontal" else "clean_vertical_url"
+                filename = entry.get("clip" if kind == "horizontal" else "vertical_file")
+                if (entry.get("words") and job_id and user_id and row is not None
+                        and str(row.job_id) == str(job_id) and row.kind == kind
+                        and isinstance(filename, str) and filename.endswith(".mp4")
+                        and os.path.basename(row.storage_key) == filename):
+                    entry[clean_field] = (f"/api/jobs/{job_id}/clean/"
+                                          f"{quote(filename, safe='')}")
+                else:
+                    entry.pop(clean_field, None)
         signed.append(entry)
     return signed, _url(rows.get(plot_id)) if plot_id else None
 
