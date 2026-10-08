@@ -39,7 +39,7 @@ def ready_model(platform='twitch'):
     return model, status
 
 
-def rank_pool(url, vod_id, candidates, model, status):
+def rank_pool(url, vod_id, candidates, model, status, output_count=1):
     pool = [dict(item, signal_mode='early') for item in candidates]
     if status['feature_set'] in NEEDS_MEDIA:
         # Same feature recipe as the existing comparison path; render settings
@@ -50,10 +50,21 @@ def rank_pool(url, vod_id, candidates, model, status):
             progress.check_cancelled()
             print(f'ML features {index}/{len(pool)}: {candidate["time"]}')
             item = media.enrich(candidate, max_duration=40)
+            if item.get('media_status') == 'audio_error':
+                # One short-lived source/FFmpeg failure must not discard the
+                # rest of an already analysed VOD. Re-resolve the media URL.
+                print(f'ML audio retry for {candidate["candidate_id"]}')
+                progress.check_cancelled()
+                item = media.enrich(candidate, max_duration=40)
             if item.get('media_status') not in {'ok', 'no_speech'}:
-                raise ValueError(f'Не удалось подготовить признаки МЛ для {candidate["time"]}: '
-                                 f'{item.get("media_status", "unknown")}')
+                print(f'ML candidate skipped {candidate["candidate_id"]}: '
+                      f'{item.get("media_status", "unknown")} '
+                      f'({item.get("media_error_type", "unknown")})')
+                continue
             enriched.append(item)
+        if len(enriched) < output_count:
+            raise ValueError(f'Недостаточно кандидатов с проверенными признаками МЛ: '
+                             f'{len(enriched)} из {output_count} требуемых')
         pool = enriched
     ranked = model.rerank(pool)
     if {item['candidate_id'] for item in ranked} != {item['candidate_id'] for item in pool} or len(ranked) != len(pool):

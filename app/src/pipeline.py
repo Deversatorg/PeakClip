@@ -204,7 +204,8 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
         local_ranked = None
         if use_local_model:
             with timings.track('ml_features_and_ranking'):
-                candidates, local_ranked = rank_pool(url, vod_id, candidates, model, model_status)
+                candidates, local_ranked = rank_pool(
+                    url, vod_id, candidates, model, model_status, output_count=top)
         ollama_health = client.health() if reranker == "ollama" else None
         if reranker == "ollama" and ollama_health["reachable"] and ollama_health["model_available"]:
             print("\nSTEP 2/3: Building local semantic context...")
