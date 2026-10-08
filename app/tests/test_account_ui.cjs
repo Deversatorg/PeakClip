@@ -15,6 +15,23 @@ const { pathToFileURL } = require('node:url');
 const SRC = path.join(__dirname, '../../frontend/src');
 const load = (name) => import(pathToFileURL(path.join(SRC, name)).href);
 
+test('пилот: итоговые переводы входа и хранения не перекрыты старыми строками', () => {
+  const fs = require('node:fs');
+  const vm = require('node:vm');
+  const window = { translations: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(SRC, '../public/i18n.js'), 'utf8'), {
+    window,
+    document: { addEventListener() {} },
+  });
+  const { pl, en } = window.translations;
+  assert.match(pl.gate_note, /zaproszenie/i);
+  assert.match(pl.auth_login_lede, /konta Peakclip/i);
+  assert.match(pl.auth_terms, /serwerze Peakclip/i);
+  assert.match(pl.set_storage_lede, /Peakclip przechowuje klipy/i);
+  assert.match(pl.auth_invite_ph, /wymagany/i);
+  assert.match(en.auth_invite_ph, /required/i);
+});
+
 // Все значения, которые сервер может прислать в истории. Подпись для каждого
 // обязана быть словом, а не кодом. cancelled — задача, отменённая человеком
 // (этап 3): история показывает её честно, а не сбоем.
