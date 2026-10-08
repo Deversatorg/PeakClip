@@ -1,8 +1,11 @@
-import { memo, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { duration, hms, methodLabel, statusLabel, timeLabel, verticalLabel } from './format';
 import { forceDownload } from '../../download';
 import Fold from './Fold';
-import { clipRef, countText } from './historyView.js';
+import {
+  clipRef, countText, liveCounter, livePlaceholders, liveStage,
+} from './historyView.js';
 import { PinIcon, StarIcon, TrashIcon } from './HistoryIcons';
 
 /* Нарезка в истории и её клипы.
@@ -94,6 +97,84 @@ function StatusMark({ status, clips = 0 }) {
   );
 }
 
+/* Идущий прогон (план 2026-10-07): то же место, что у кольца итога, но
+   кольцо заполняется по ходу прогона, а в центре дышит точка — «идёт сейчас».
+   Прервавшийся — пунктирное сигнальное кольцо; в очереди — пустое кольцо и
+   точка. Когда прогон закончится, на этом месте встанет кольцо итога. */
+function LiveMark({ percent = 0, queued = false, stale = false }) {
+  const share = Math.max(0.04, Math.min(1, (Number(percent) || 0) / 100));
+  return (
+    <svg className={'prof__ring prof__ring--live' + (stale ? ' is-stale' : '')}
+         width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
+      <circle cx="14" cy="14" r="11" className="prof__ring-track" fill="none" strokeWidth="2.5"
+              strokeDasharray={stale ? '5 3.6' : undefined} />
+      {queued || stale ? null : (
+        <circle cx="14" cy="14" r="11" className="prof__ring-arc" fill="none" stroke="currentColor"
+                strokeWidth="2.5" strokeLinecap="round"
+                strokeDasharray={`${RING * share} ${RING}`} transform="rotate(-90 14 14)" />
+      )}
+      <circle cx="14" cy="14" r="3" className="prof__ring-dot" fill="currentColor" />
+    </svg>
+  );
+}
+
+/* Сколько идёт прогон — своими часами: перерисовывается только эта строчка,
+   а не вся карточка с клипами. */
+function LiveClock({ since }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const start = Date.parse(since);
+  if (!Number.isFinite(start)) return null;
+  return <span className="prof__liveclock">{hms(Math.max(0, (now - start) / 1000))}</span>;
+}
+
+/* «Остановить» в два нажатия: первое спрашивает «Точно?», второе
+   останавливает. Окно подтверждения здесь тяжеловато, а одно нажатие —
+   слишком легко: остановку не отменить. Через четыре секунды вопрос снимается
+   сам. */
+function StopButton({ run, stopping, t, onStop }) {
+  const [armed, setArmed] = useState(false);
+  const timer = useRef(null);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const title = run.title || '';
+  if (stopping) {
+    return (
+      <button type="button" className="hbtn hbtn--danger hbtn--wide" disabled>
+        <span className="hbtn__label">{t('status_cancelling', 'Останавливаю...')}</span>
+      </button>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className={'hbtn hbtn--danger hbtn--wide' + (armed ? ' is-armed' : '')}
+      aria-label={(armed ? t('hist_live_stop_sure', 'Точно остановить?')
+        : t('btn_cancel', 'Остановить')) + (title ? ': ' + title : '')}
+      title={t('hist_live_stop_hint', 'Остановить нарезку. Уже готовые клипы останутся')}
+      onClick={() => {
+        clearTimeout(timer.current);
+        if (!armed) {
+          setArmed(true);
+          timer.current = setTimeout(() => setArmed(false), 4000);
+          return;
+        }
+        setArmed(false);
+        onStop(run);
+      }}
+    >
+      <svg className="hicon" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
+      </svg>
+      <span className="hbtn__label">
+        {armed ? t('hist_live_stop_sure', 'Точно остановить?') : t('btn_cancel', 'Остановить')}
+      </span>
+    </button>
+  );
+}
+
 function getRunDisplayTitle(run) {
   if (run.title && !run.title.startsWith('http://') && !run.title.startsWith('https://')) {
     return run.title;
@@ -126,13 +207,33 @@ function replay(node, name) {
   node.setAttribute('data-anim', name);
 }
 
-function ClipLine({ run, clip, index, gone, t, onEdit, onFavorite, onDelete }) {
+/* Строка про субтитры в мете клипа. Старые клипы: что заказали в форме.
+   Нарезанные после переноса субтитров: что вшито в файл сейчас. */
+function subsLabel(clip, t) {
+  if (!clip.words) {
+    return clip.burnSubs
+      ? t('prof_clip_subs_on', 'субтитры в кадре')
+      : t('prof_clip_subs_off', 'субтитры файлом');
+  }
+  if (clip.bare) return t('prof_clip_decor_none', 'оформление не вшито');
+  return clip.subtitlesBurned === 'off'
+    ? t('prof_clip_subs_none', 'без субтитров')
+    : t('prof_clip_subs_on', 'субтитры в кадре');
+}
+
+function ClipLine({ run, clip, index, gone, t, onEdit, onFavorite, onDelete, live = false }) {
   const mainUrl = clip.mainUrl || clip.verticalUrl || clip.url;
   const dlUrl = clip.downloadUrl || mainUrl;
   const hasVertical = !!clip.verticalUrl;
   const hasHorizontal = !!clip.url;
   const isVerticalPrimary = hasVertical && clip.vertical && clip.vertical !== 'off';
   const title = clip.title || t('prof_clip_untitled', 'Клип без названия');
+  // В файл клипа, нарезанного после переноса субтитров, пока ничего не
+  // вшито: «Скачать» сначала спрашивает (план субтитров, этап 6). Идущий
+  // прогон править нельзя — его клип качается как есть.
+  const canAsk = !!clip.bare && !live && !!mainUrl;
+  const [asking, setAsking] = useState(false);
+  const download = () => forceDownload(dlUrl, `${clip.title || 'clip'}.mp4`);
 
   return (
     <Fold as="li" gone={gone} data-clip-ref={clipRef(run.runId, clip.key)}
@@ -174,9 +275,7 @@ function ClipLine({ run, clip, index, gone, t, onEdit, onFavorite, onDelete }) {
           </p>
           <p className="clipline__meta clipline__meta--dim">
             {verticalLabel(clip.vertical)} · {clip.resolution} ·{' '}
-            {clip.burnSubs
-              ? t('prof_clip_subs_on', 'субтитры в кадре')
-              : t('prof_clip_subs_off', 'субтитры файлом')}
+            {subsLabel(clip, t)}
           </p>
 
           <div className="clipline__actions">
@@ -184,9 +283,11 @@ function ClipLine({ run, clip, index, gone, t, onEdit, onFavorite, onDelete }) {
               <button
                 type="button"
                 className="btn btn--sm clipline__dlbtn"
+                aria-expanded={canAsk ? asking : undefined}
                 onClick={(e) => {
                   e.preventDefault();
-                  forceDownload(dlUrl, `${clip.title || 'clip'}.mp4`);
+                  if (canAsk) setAsking((open) => !open);
+                  else download();
                 }}
               >
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ marginRight: '6px', verticalAlign: '-1px' }}>
@@ -201,7 +302,7 @@ function ClipLine({ run, clip, index, gone, t, onEdit, onFavorite, onDelete }) {
                 прямо здесь: открывает прогон с этим клипом в окне
                 (openRunForEditing в legacy.js). Пока файлов нет
                 (срок хранения вышел), править нечего. */}
-            {mainUrl ? (
+            {mainUrl && !live ? (
               <button
                 type="button"
                 className="clipline__editbtn"
@@ -255,20 +356,71 @@ function ClipLine({ run, clip, index, gone, t, onEdit, onFavorite, onDelete }) {
                   {clip.favorite ? t('prof_faved_label', 'В избранном') : t('prof_fav_label', 'В избранное')}
                 </span>
               </button>
-              <button
-                type="button"
-                className="hbtn hbtn--danger"
-                aria-label={t('prof_clip_delete', 'Удалить клип') + ': ' + title}
-                title={t('prof_clip_delete_hint', 'Удалить клип вместе с файлами. 5 секунд можно отменить')}
-                onClick={(event) => onDelete(clip, event.currentTarget)}
-              >
-                <TrashIcon />
-              </button>
+              {/* Пока нарезка идёт, набор клипов меняется, и сервер удаление
+                  не принимает (409 run_active). Правка — тоже после конца:
+                  окно правки работает с законченным прогоном. */}
+              {live ? null : (
+                <button
+                  type="button"
+                  className="hbtn hbtn--danger"
+                  aria-label={t('prof_clip_delete', 'Удалить клип') + ': ' + title}
+                  title={t('prof_clip_delete_hint', 'Удалить клип вместе с файлами. 5 секунд можно отменить')}
+                  onClick={(event) => onDelete(clip, event.currentTarget)}
+                >
+                  <TrashIcon />
+                </button>
+              )}
             </div>
           </div>
+
+          {/* Выбор перед скачиванием — те же три пути, что в окне клипа.
+              Вшивает и правит окно клипа: в нём видно, что ляжет в файл. */}
+          {canAsk && asking ? (
+            <div className="clipline__dlask" role="group"
+                 aria-label={t('js_dl_ask_label', 'Что скачать')}
+                 onKeyDown={(event) => { if (event.key === 'Escape') setAsking(false); }}>
+              <p className="clipline__dlask-head">
+                {t('prof_dl_ask', 'В файл ещё не вшиты заголовок и субтитры — они видны только в окне клипа.')}
+              </p>
+              <div className="clipline__dlask-acts">
+                <button type="button" className="clipline__dlask-burn"
+                        onClick={() => { setAsking(false); onEdit(clip, 'burn'); }}>
+                  {t('js_dl_burn', 'Вшить и скачать')}
+                </button>
+                <button type="button" className="clipline__dlask-edit"
+                        onClick={() => { setAsking(false); onEdit(clip, 'edit'); }}>
+                  {t('js_dl_edit', 'Сначала подредактировать')}
+                </button>
+                <button type="button" className="clipline__dlask-raw"
+                        onClick={() => { setAsking(false); download(); }}>
+                  {t('js_dl_raw_fresh', 'Скачать без оформления')}
+                </button>
+              </div>
+            </div>
+          ) : null}
         </div>
       </div>
     </Fold>
+  );
+}
+
+/* Заготовка под клип, которого ещё нет. Первая — «режу сейчас», с бегущим
+   бликом; остальные тише — ждут своей очереди. До нарезки (ищем моменты)
+   заготовка одна и говорит, что клипы появятся здесь. */
+function ClipPlaceholder({ number, current, waiting, t }) {
+  let text;
+  if (waiting) text = t('hist_live_soon', 'Ищу моменты. Клипы появятся здесь по мере нарезки');
+  else if (current) text = t('hist_live_cutting', 'Режу клип {n}…').replace('{n}', number);
+  else text = t('hist_live_queued_clip', 'Клип {n} ждёт своей очереди').replace('{n}', number);
+  return (
+    <li className={'clipline clipline--wait' + (current || waiting ? ' is-current' : '')}
+        aria-hidden={!current && !waiting}>
+      <span className="clipline__thumb clipline__thumb--wait" aria-hidden="true" />
+      <div className="clipline__body">
+        <p className="clipline__title">{text}</p>
+        <div className="clipline__span clipline__span--wait" aria-hidden="true" />
+      </div>
+    </li>
   );
 }
 
@@ -279,8 +431,13 @@ const STRIP = 4;
 
 function HistoryRun({
   run, open, goneClips, t, lang, onToggle, onPin, onDelete, onEdit, onFavorite, onDeleteClip,
+  onStop,
 }) {
   const displayTitle = getRunDisplayTitle(run);
+  // Идущий прогон (план 2026-10-07): те же место и вид, что у законченной
+  // нарезки, но вместо итога — ход прогона, а клипы появляются по одному.
+  const liveInfo = run.live || null;
+  const isLive = !!liveInfo;
   const sourceUrl = run.sourceUrl || (run.title && run.title.startsWith('http') ? run.title : null);
   const live = run.clips.filter((clip) => !goneClips.has(clipRef(run.runId, clip.key)));
   const favorites = live.filter((clip) => clip.favorite).length;
@@ -301,7 +458,14 @@ function HistoryRun({
     setClosing(!open && !reducedMotion());
   }
   const listShown = open || closing;
-  const hasClips = run.clips.length > 0;
+  const waiting = isLive ? livePlaceholders(run) : 0;
+  // Пока моменты не найдены, клипов не будет ещё долго — но место под них
+  // есть сразу: одна заготовка «клипы появятся здесь».
+  const searching = isLive && !liveInfo.stale && liveInfo.stage !== 'cutting' && !run.clips.length;
+  const hasClips = run.clips.length > 0 || waiting > 0 || searching;
+  const stage = isLive ? liveStage(run) : null;
+  const stageText = stage ? t(stage[0], stage[1]) : '';
+  const counter = isLive ? liveCounter(run) : null;
 
   /* Вся верхняя часть карточки раскрывает клипы: попасть в маленькую кнопку
      больше не нужно. Ссылки и кнопки внутри живут своей жизнью, а
@@ -321,7 +485,8 @@ function HistoryRun({
       {/* Имя для View Transitions ставится только на время переезда
           (useHistoryActions.animateLayout): постоянное имя на каждой
           карточке заставляло браузер снимать их все. */}
-      <article className={'prof__run' + (run.pinned ? ' is-pinned' : '') + (open ? ' is-open' : '')}>
+      <article className={'prof__run' + (run.pinned ? ' is-pinned' : '') + (open ? ' is-open' : '')
+                          + (isLive ? ' is-live' : '') + (liveInfo && liveInfo.stale ? ' is-stale' : '')}>
         <div className={'prof__runsum' + (hasClips ? '' : ' is-static')} onClick={onSummaryClick}>
         <header className="prof__runhead">
           <span className={'prof__src prof__src--' + run.platform}>
@@ -345,21 +510,64 @@ function HistoryRun({
           </h4>
           {/* Кольцо — только итог прогона. Действий рядом нет: булавка у
               кольца читалась как часть статуса. */}
-          <span className={'prof__status prof__status--' + run.status}
-                role="img" aria-label={statusLabel(run.status)} title={statusLabel(run.status)}>
-            <StatusMark status={run.status} clips={(run.clips || []).length} />
-          </span>
+          {isLive ? (
+            <span className="prof__status prof__status--live" role="img"
+                  aria-label={stageText + (liveInfo.queued ? '' : ` · ${liveInfo.percent}%`)}
+                  title={stageText}>
+              <LiveMark percent={liveInfo.percent} queued={liveInfo.queued} stale={liveInfo.stale} />
+            </span>
+          ) : (
+            <span className={'prof__status prof__status--' + run.status}
+                  role="img" aria-label={statusLabel(run.status)} title={statusLabel(run.status)}>
+              <StatusMark status={run.status} clips={(run.clips || []).length} />
+            </span>
+          )}
         </header>
 
-        <p className="prof__runmeta">
-          {timeLabel(run.startedAt)} · {methodLabel(run.reranker)} ·{' '}
-          {t('prof_run_len', 'запись')} {hms(run.vodDurationSec)} ·{' '}
-          {t('prof_run_spent', 'нарезка')} {duration(run.elapsedSec)}
-          {/* Когда клипы исчезнут. Узнавать об этом постфактум — это потеря
-              данных глазами человека, который их ждал. */}
-          {run.expiresAt ? (<>{' · '}{t('prof_run_expires', 'хранится до')}{' '}
-            {new Date(run.expiresAt).toLocaleDateString()}</>) : null}
-        </p>
+        {isLive ? (
+          <p className="prof__runmeta">
+            {timeLabel(run.startedAt)} · {methodLabel(run.reranker)}
+            {/* Длина записи известна не сразу: её узнаёт первый шаг прогона. */}
+            {run.vodDurationSec > 1 ? (<>{' · '}{t('prof_run_len', 'запись')} {hms(run.vodDurationSec)}</>) : null}
+            {liveInfo.queued ? null : (
+              <>{' · '}{t('hist_live_running', 'идёт')} <LiveClock since={run.startedAt} /></>
+            )}
+          </p>
+        ) : (
+          <p className="prof__runmeta">
+            {timeLabel(run.startedAt)} · {methodLabel(run.reranker)} ·{' '}
+            {t('prof_run_len', 'запись')} {hms(run.vodDurationSec)} ·{' '}
+            {t('prof_run_spent', 'нарезка')} {duration(run.elapsedSec)}
+            {/* Когда клипы исчезнут. Узнавать об этом постфактум — это потеря
+                данных глазами человека, который их ждал. */}
+            {run.expiresAt ? (<>{' · '}{t('prof_run_expires', 'хранится до')}{' '}
+              {new Date(run.expiresAt).toLocaleDateString()}</>) : null}
+          </p>
+        )}
+
+        {/* Ход прогона: этап теми же словами, что шаги на главной, «клип 3
+            из 5» на нарезке и полоса. Полоса — та же величина, что процент
+            на главной: два экрана одного прогона не должны спорить. */}
+        {isLive ? (
+          <div className="prof__live">
+            <div className="prof__livehead">
+              <span className="prof__livestage">{stageText}</span>
+              {counter ? (
+                <span className="prof__livecount">
+                  {t('hist_live_clip', 'клип {n} из {m}')
+                    .replace('{n}', counter.current).replace('{m}', counter.total)}
+                </span>
+              ) : null}
+              {liveInfo.queued || liveInfo.stale ? null : (
+                <span className="prof__livepct">{liveInfo.percent}%</span>
+              )}
+            </div>
+            <div className="prof__livebar" role="progressbar" aria-label={stageText}
+                 aria-valuemin={0} aria-valuemax={100} aria-valuenow={liveInfo.percent}>
+              <span style={{ transform: `scaleX(${(liveInfo.stale ? 1 : liveInfo.percent / 100)})` }} />
+            </div>
+          </div>
+        ) : null}
 
         {/* Плёнка — что внутри, ещё до раскрытия: кадры первых клипов на
             ленте с перфорацией, остальные — плиткой «+N». Где каждый момент
@@ -370,8 +578,16 @@ function HistoryRun({
               ? <img key={clip.key || i} className="prof__frame" src={clip.thumb} alt=""
                      width="64" height="36" loading="lazy" />
               : <span key={clip.key || i} className="prof__frame prof__frame--blank">{i + 1}</span>))}
-            {live.length > STRIP ? (
-              <span className="prof__frame prof__frame--more">+{live.length - STRIP}</span>
+            {isLive ? Array.from({ length: Math.max(0, Math.min(waiting, STRIP - live.length)) },
+              (_, i) => (
+                <span key={'wait' + i} className="prof__frame prof__frame--wait">
+                  {live.length + i + 1}
+                </span>
+              )) : null}
+            {live.length + (isLive ? waiting : 0) > STRIP ? (
+              <span className="prof__frame prof__frame--more">
+                +{live.length + (isLive ? waiting : 0) - STRIP}
+              </span>
             ) : null}
           </div>
         ) : null}
@@ -391,8 +607,10 @@ function HistoryRun({
               <span className="prof__cliptoggle-text">
                 {open
                   ? t('prof_clips_hide', 'Скрыть клипы')
-                  : t('prof_clips_show_n', 'Показать {clips}')
-                    .replace('{clips}', countText(t, lang, live.length, 'prof_n_clips', CLIP_FORMS))}
+                  : live.length
+                    ? t('prof_clips_show_n', 'Показать {clips}')
+                      .replace('{clips}', countText(t, lang, live.length, 'prof_n_clips', CLIP_FORMS))
+                    : t('hist_live_show', 'Показать ход нарезки')}
               </span>
               {/* Звёзды внутри видны и у свёрнутой нарезки. */}
               {favorites ? (
@@ -406,6 +624,24 @@ function HistoryRun({
           {/* Управление нарезкой — одной панелью справа: булавка с подписью
               (состояние видно словом, а не только заливкой значка) и удаление
               отдельным сегментом за чертой — рядом, но не впритык. */}
+          {isLive ? (
+            <div className="hbar" role="group" aria-label={t('prof_run_actions', 'Действия с нарезкой')}>
+              {/* Главная по этому адресу сама вернётся к идущему прогону
+                  (resumeRun в legacy.js): тот же экран, что был до ухода. */}
+              <Link className="hbtn hbtn--open" to="/#run">
+                <svg className="hicon" width="14" height="14" viewBox="0 0 24 24" fill="none"
+                     stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"
+                     strokeLinejoin="round" aria-hidden="true">
+                  <path d="M7 17L17 7M9 7h8v8" />
+                </svg>
+                <span className="hbtn__label">{t('hist_live_open', 'Открыть прогон')}</span>
+              </Link>
+              {liveInfo.stale ? null : (
+                <StopButton run={{ ...run, title: displayTitle }} stopping={!!liveInfo.stopping}
+                            t={t} onStop={onStop} />
+              )}
+            </div>
+          ) : (
           <div className="hbar" role="group" aria-label={t('prof_run_actions', 'Действия с нарезкой')}>
             <button
               type="button"
@@ -437,6 +673,7 @@ function HistoryRun({
               <TrashIcon />
             </button>
           </div>
+          )}
         </div>
         </div>
 
@@ -456,10 +693,16 @@ function HistoryRun({
                   index={index}
                   gone={goneClips.has(clipRef(run.runId, clip.key))}
                   t={t}
-                  onEdit={(target) => onEdit(run, target)}
+                  onEdit={(target, intent) => onEdit(run, target, intent)}
                   onFavorite={(target) => onFavorite(run, target)}
                   onDelete={(target, button) => onDeleteClip(run, target, button)}
+                  live={isLive}
                 />
+              )) : null}
+              {listShown && searching ? <ClipPlaceholder waiting t={t} /> : null}
+              {listShown && waiting ? Array.from({ length: waiting }, (_, i) => (
+                <ClipPlaceholder key={'wait' + i} number={run.clips.length + i + 1}
+                                 current={i === 0} t={t} />
               )) : null}
             </ul>
           </div>
@@ -475,13 +718,14 @@ function HistoryRun({
    сравнение по полям и по самим клипам (их объекты переиспользуются)
    отсекает такие пустые перерисовки. */
 const RUN_FIELDS = ['runId', 'title', 'sourceUrl', 'platform', 'status', 'reranker', 'startedAt',
-  'vodDurationSec', 'elapsedSec', 'expiresAt', 'pinned', 'pinnedAt', 'gone', 'liveClips'];
+  'vodDurationSec', 'elapsedSec', 'expiresAt', 'pinned', 'pinnedAt', 'gone', 'liveClips', 'live'];
 
 function sameCard(prev, next) {
   if (prev.open !== next.open || prev.t !== next.t || prev.lang !== next.lang
       || prev.onToggle !== next.onToggle
       || prev.onPin !== next.onPin || prev.onDelete !== next.onDelete || prev.onEdit !== next.onEdit
-      || prev.onFavorite !== next.onFavorite || prev.onDeleteClip !== next.onDeleteClip) return false;
+      || prev.onFavorite !== next.onFavorite || prev.onDeleteClip !== next.onDeleteClip
+      || prev.onStop !== next.onStop) return false;
   const a = prev.run;
   const b = next.run;
   if (a !== b) {

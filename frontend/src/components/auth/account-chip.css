@@ -120,3 +120,34 @@
   .acct__fill,
   .acct__meter i { animation: none }
 }
+
+/* Идёт нарезка (план 2026-10-07). В меню — подпись рядом с «Историей»; на
+   значке аккаунта — точка, но только на телефоне: там навигации с
+   «Историей» нет, а на широком экране точка уже стоит у ссылки. */
+.pop__item.is-live { display: flex; align-items: center; gap: 10px }
+.pop__live {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: .7rem;
+  color: var(--acid);
+}
+.acct__live {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--acid);
+  border: 2px solid var(--ink-850);
+  display: none;
+}
+@media (max-width: 640px) {
+  .acct__live { display: block }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .acct__live { animation: topnav-live 2.2s ease-in-out infinite }
+}

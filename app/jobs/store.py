@@ -51,3 +51,24 @@ def delete_clip(job_id, user, key):
 
 def moments_for(job_id, user):
     return _backend().moments_for(job_id, user)
+
+
+def active_for(user):
+    """Идущий прогон человека — или None (план 2026-10-07, этап 1).
+
+    По нему страница, открытая заново, находит прогон, который не прерывался:
+    перезагрузка вкладки уносит только её память, а не работу воркера.
+    """
+    return _backend().active_for(user)
+
+
+# Что из параметров запуска нужно странице, чтобы восстановить экран прогона
+# без формы: площадка и режим (подписи графика, «подряд»), сколько клипов ждать
+# (заготовки), вшиты ли субтитры и какой формат (проверка результата), ссылка
+# (поле формы). Остальное — внутренняя кухня пайплайна и наружу не нужно.
+PUBLIC_PARAMS = ("url", "platform", "mode", "top", "burn_subs", "vertical")
+
+
+def public_params(params):
+    params = params or {}
+    return {key: params.get(key) for key in PUBLIC_PARAMS if key in params}

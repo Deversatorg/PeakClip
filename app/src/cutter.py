@@ -192,11 +192,13 @@ def _safe_sub_name(sub_path, tag=""):
     return f"_burn_subs{suffix}" + os.path.splitext(sub_path)[1].lower()
 
 
-def _burn_font_name(tag=""):
-    return f"_burn_font{'_' + tag if tag else ''}.ttf"
+def _burn_font_name(tag="", index=0):
+    # Второе и следующие начертания (курсив «Редакции») — со своим номером:
+    # libass читает имя семейства из самого файла, имя на диске ему не важно.
+    return f"_burn_font{'_' + tag if tag else ''}{'_' + str(index) if index else ''}.ttf"
 
 
-def prepare_subtitle_burn(sub_path, output_dir, style_id, tag=""):
+def prepare_subtitle_burn(sub_path, output_dir, style_id, tag="", extra_styles=()):
     """Stage a subtitle file (and its font) under neutral, tag-suffixed names
     inside output_dir, and return (filter_expr, cleanup_paths).
 
@@ -209,6 +211,10 @@ def prepare_subtitle_burn(sub_path, output_dir, style_id, tag=""):
     a `-vf` or `-filter_complex` argument run with cwd=output_dir. Raises
     OSError if the files can't be copied; callers decide whether that should
     cost the whole pass or just its captions.
+
+    `extra_styles` — ещё профили, чьи шрифты нужны в этом же .ass: заголовок
+    независим от субтитров (план 2026-10-07), и в одном прожиге встречаются
+    шрифт стиля субтитров и шрифт профиля заголовка.
     """
     safe_sub = _safe_sub_name(sub_path, tag)
     safe_sub_path = os.path.join(output_dir, safe_sub)
@@ -217,20 +223,41 @@ def prepare_subtitle_burn(sub_path, output_dir, style_id, tag=""):
 
     style = subs.STYLES.get(style_id or subs.DEFAULT_STYLE_ID,
                             subs.STYLES[subs.DEFAULT_STYLE_ID])
-    font_src, _family = subs.resolve_font(style)
+    faces = list(subs.font_faces(style))
+    for extra in extra_styles or ():
+        if extra not in subs.STYLES:
+            continue
+        for face in subs.font_faces(subs.STYLES[extra]):
+            if face not in faces:
+                faces.append(face)
     filter_expr = f"ass={safe_sub}" if safe_sub.endswith(".ass") else f"subtitles={safe_sub}"
-    if font_src:
+    if faces:
         font_dir = os.path.join(output_dir, "_fonts")
         os.makedirs(font_dir, exist_ok=True)
-        font_name = _burn_font_name(tag)
-        font_path = os.path.join(font_dir, font_name)
-        shutil.copyfile(font_src, font_path)
-        cleanup.append(font_path)
+        for index, font_src in enumerate(faces):
+            font_path = os.path.join(font_dir, _burn_font_name(tag, index))
+            shutil.copyfile(font_src, font_path)
+            cleanup.append(font_path)
         filter_expr += ":fontsdir=_fonts"
     else:
         print("  No suitable font found; libass will substitute one.")
 
     return filter_expr, cleanup
+
+
+def link_or_copy(src, dst):
+    """Тот же файл под вторым именем: жёсткая ссылка, а где её нельзя — копия.
+
+    Главный файл клипа после нарезки — тот же чистый мастер (план 2026-10-07):
+    ссылка не тратит второе место на те же байты. Прожиг потом ставит под
+    главное имя новый файл через os.replace, и мастер остаётся нетронутым.
+    """
+    try:
+        if os.path.lexists(dst):
+            os.remove(dst)
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
 
 
 def _cleanup_burn_assets(paths):
@@ -1274,109 +1301,53 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                     base_name = f"{base_name}_{safe_title}"
                 output_file = os.path.join(output_dir, f"{base_name}.mp4")
 
-                # --- D1: subtitles for trimmed clip (title is shown via live preview overlay and burned on demand) ---
-                sub_path = os.path.join(output_dir, f"{base_name}.ass")
+                # --- Субтитры: слова клипа, а не вшитый текст (план 2026-10-07) ---
+                # Клип рендерится чистым. Субтитры — правка окна клипа, как
+                # заголовок и музыка: стиль и положение выбираются после
+                # нарезки, предпросмотр рисует их поверх чистого видео (libass
+                # в браузере), а вшиваются они прожигом вместе с остальным
+                # оформлением (jobs/rerender.burn). Для этого слова клипа
+                # сохраняются в words.json — ниже, когда известны геометрия
+                # обеих версий и якорь раскладки «вебка + экран».
+                #
+                # .ass при нарезке больше не пишется: он хранит то, что вшито в
+                # вертикаль (его же берёт перекадрирование), а у чистого клипа
+                # не вшито ничего.
+                speech_known = bool(subtitles) and (from_captions or asr_on)
+                clip_word_list = (subs.clip_words(segments, clip_start, clip_end)
+                                  if speech_known else [])
                 sub_count = 0
-                if subtitles and segments:
-                    sub_count = subs.write_ass(segments, clip_start, clip_end, sub_path,
-                                               style_id=subtitle_style, title_text=None)
-                    if sub_count:
-                        print(f"Subtitles: {sub_count} lines -> {os.path.basename(sub_path)}")
+                if clip_word_list:
+                    _ass_text, sub_count = subs.build_ass(segments, clip_start, clip_end,
+                                                          style_id=subtitle_style)
+                    print(f"Subtitles: {sub_count} lines ready for the clip window")
+                words_path = os.path.join(output_dir, f"{base_name}.words.json")
 
                 want_vertical = vertical_mode != "off"
-                # Burning needs a re-encode to begin with, so it only merges into
-                # the horizontal trim when one was happening anyway. In --copy
-                # mode the trim is a stream copy on purpose (that's the whole
-                # point of the flag); bolting a filter onto it would force the
-                # re-encode --copy exists to avoid, so burning is simply skipped
-                # there, same as before.
-                want_burn_h = bool(burn_subs and sub_count and re_encode)
-                # The vertical render always re-encodes (it has to, it's a filter
-                # graph), so its subtitle burn is independent of --copy.
-                want_burn_v = bool(burn_subs and sub_count and want_vertical)
 
-                if burn_subs and sub_count and not re_encode:
-                    print("  --copy mode: skipping subtitle burn-in (needs a re-encode).")
-
-                # Both passes read dimensions off the buffer rather than a
-                # trimmed clip: the trim never scales, so the buffer's geometry
-                # IS the output geometry, and probing it once up front covers
-                # both the horizontal caption canvas and the vertical crop.
+                # Геометрия буфера и есть геометрия кадрирования вертикали:
+                # обрезка не масштабирует.
                 buf_geom = None
-                if want_burn_h or want_vertical:
+                if want_vertical:
                     try:
                         buf_geom = vertical.probe_geometry(buffer_file)
                     except RuntimeError as e:
                         print(f"  Could not read buffer geometry ({e}).")
-
-                # The .ass on disk is authored for the 1080x1920 vertical canvas;
-                # libass would scale it down onto the clip's real (usually 16:9)
-                # frame and the caption would land at roughly half its intended
-                # size. Re-lay the same words out for the clip's real geometry,
-                # just for the horizontal burn.
-                wide_sub_path, wide_tmp = sub_path, None
-                if want_burn_h and buf_geom and (buf_geom.src_w, buf_geom.src_h) != (subs.CANVAS_W, subs.CANVAS_H):
-                    wide_tmp = os.path.join(output_dir, f"_wide_{base_name}.ass")
-                    try:
-                        if subs.write_ass(segments, clip_start, clip_end, wide_tmp,
-                                          style_id=subtitle_style,
-                                          canvas=(buf_geom.src_w, buf_geom.src_h),
-                                          title_text=None):
-                            wide_sub_path = wide_tmp
-                    except Exception as e:
-                        # Cosmetic step: falls back to the vertical-canvas .ass
-                        # instead of costing the whole run.
-                        print(f"  Could not size subtitles for this frame ({e}); "
-                              f"burning the vertical-canvas subtitles as-is.")
-                        wide_tmp = None
 
                 clean_output_file = os.path.splitext(output_file)[0] + ".clean.mp4"
                 vert_out = vertical.vertical_path(output_file)
                 clean_v_file = os.path.splitext(vert_out)[0] + ".clean.mp4"
                 meta_args = metadata_args(description)
 
-                # Все версии клипа — чистый мастер и копия с субтитрами у
-                # горизонтали и у вертикали — кодируются одним проходом ffmpeg
-                # (см. vertical.build_multi_output_cmd): горизонталь едет в
-                # первой попытке вертикали. Отдельно она рендерится, только
-                # если вертикаль её с собой не взяла.
-                #
-                # Обе версии по-прежнему берутся прямо из буфера, а не одна из
-                # другой: вывести вертикаль из горизонтали с субтитрами значило
-                # бы вшить подпись в кадр, который сейчас будут кадрировать.
-                wide_burn = None
-                if want_burn_h and wide_sub_path and os.path.exists(wide_sub_path):
-                    try:
-                        wide_burn, staged = prepare_subtitle_burn(
-                            wide_sub_path, output_dir, subtitle_style, "h")
-                        burn_assets.extend(staged)
-                    except OSError as e:
-                        print(f"  Subtitle burn-in failed: {e}")
-
-                vertical_anchor = [None]
-
-                def _vertical_burn(anchor_y):
-                    # Вызывается, когда ступень уже выбрана: подпись раскладки
-                    # «вебка + экран» ставится у стыка, и .ass надо пересобрать
-                    # под него — или обратно, если эта ступень не прошла.
-                    if anchor_y != vertical_anchor[0]:
-                        subs.write_ass(segments, clip_start, clip_end, sub_path,
-                                       style_id=subtitle_style, title_text=None,
-                                       position_y=anchor_y)
-                        vertical_anchor[0] = anchor_y
-                    try:
-                        expr, staged = prepare_subtitle_burn(
-                            sub_path, output_dir, subtitle_style, "v")
-                    except OSError as e:
-                        print(f"  Subtitle burn-in failed: {e}")
-                        return None
-                    burn_assets.extend(staged)
-                    return expr
-
+                # Чистые мастера горизонтали и вертикали кодируются одним
+                # проходом ffmpeg (vertical.build_multi_output_cmd): горизонталь
+                # едет в первой попытке вертикали. Копий с субтитрами больше
+                # нет — у NVENC вдвое меньше выходов, а он и был потолком
+                # (раздел 2 оптимизации, 2026-09-27).
                 vertical_file, vertical_used, vertical_conf = "", "", 0.0
                 vertical_template, vertical_reason = "", ""
                 report = None
-                wide_done = wide_burned = False
+                wide_done = False
                 try:
                     if want_vertical:
                         progress.set_cut_step("собираю клип и вертикаль" if re_encode
@@ -1411,17 +1382,14 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                             analysis_cache_key=(
                                 f"{m.get('candidate_id', '')}:"
                                 f"{clip_start:.3f}:{clip_end:.3f}"),
-                            burned_out_path=vert_out if want_burn_v else None,
-                            burn_filter=_vertical_burn if want_burn_v else None,
                             # --copy режет копированием потоков: ему нечего
                             # делить с проходом, который и так перекодирует.
                             companions=(wide_companions(clean_output_file, output_file,
-                                                        resolution, wide_burn)
+                                                        resolution)
                                         if re_encode else None),
                             output_args=meta_args,
                         )
                         wide_done = bool(report.get("companions_done"))
-                        wide_burned = wide_done and wide_burn is not None
                         for note in report["fallback_from"]:
                             print(f"  declined -> {note}")
                         vertical_used = report["mode_used"] or ""
@@ -1439,12 +1407,6 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                 except Exception as e:
                     print(f"  Vertical rendering failed: {e}")
                     report = None
-                if vertical_anchor[0] is not None and (
-                        report is None or report.get("subtitle_anchor_y") is None):
-                    # Раскладка с подписью у стыка не прошла, а .ass остаётся
-                    # субтитрами клипа: вернуть ему обычное положение.
-                    subs.write_ass(segments, clip_start, clip_end, sub_path,
-                                   style_id=subtitle_style, title_text=None)
 
                 if not wide_done:
                     progress.set_cut_step("режу и кодирую")
@@ -1452,18 +1414,17 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                           f"duration={clip_end - clip_start:.2f}s "
                           f"({'re-encode' if re_encode else 'copy'})")
                     if re_encode:
-                        wide_burned = _render_wide(buffer_file, clean_output_file, output_file,
-                                                   clip_start, clip_end, output_dir, resolution,
-                                                   burn_filter=wide_burn, output_args=meta_args)
+                        _render_wide(buffer_file, clean_output_file, output_file,
+                                     clip_start, clip_end, output_dir, resolution,
+                                     output_args=meta_args)
                     else:
                         with timings.track("encode"):
                             subprocess.run(_build_trim_cmd(buffer_file, clean_output_file,
                                                            clip_start, clip_end,
                                                            output_args=meta_args), check=True)
-                if wide_burned:
-                    print("  Subtitles burned in.")
-                elif os.path.exists(clean_output_file):
-                    shutil.copy2(clean_output_file, output_file)
+                # Главный файл — тот же чистый мастер под вторым именем.
+                if os.path.exists(clean_output_file):
+                    link_or_copy(clean_output_file, output_file)
                 elif not os.path.exists(output_file):
                     open(output_file, "a").close()
                 print(f"Clip successfully saved to {output_file}")
@@ -1472,21 +1433,38 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                     if report["out_path"] and os.path.isfile(clean_v_file):
                         vertical_file = os.path.basename(vert_out)
                         vertical_conf = report["confidence"]
-                        if report.get("subs_burned") and os.path.isfile(vert_out):
-                            print(f"  Vertical [{vertical_used}] + subtitles -> {vertical_file} ({report['analysis_seconds']}s)")
-                        else:
-                            shutil.copy2(clean_v_file, vert_out)
-                            print(f"  Vertical [{vertical_used}] -> {vertical_file} ({report['analysis_seconds']}s)")
+                        link_or_copy(clean_v_file, vert_out)
+                        print(f"  Vertical [{vertical_used}] -> {vertical_file} ({report['analysis_seconds']}s)")
                     elif vertical_used == vertical.NATIVE_MODE:
-                        shutil.copy2(clean_output_file, clean_v_file)
-                        shutil.copy2(output_file, vert_out)
+                        link_or_copy(clean_output_file, clean_v_file)
+                        link_or_copy(clean_output_file, vert_out)
                         vertical_file = os.path.basename(vert_out)
                         print("  Source is already vertical; the clip itself is the 9:16 version.")
                     else:
                         print("  No vertical version produced; horizontal clip is unaffected.")
 
-                if wide_tmp and os.path.exists(wide_tmp):
-                    os.remove(wide_tmp)
+                # Слова клипа — теперь, когда известны геометрия обеих версий
+                # (под неё собираются субтитры каждой) и якорь раскладки.
+                # Пустой список — тоже ответ: речь искали и не нашли. Без
+                # распознавания файла нет вовсе, и у клипа нет вкладки
+                # «Субтитры».
+                if speech_known:
+                    canvases = {}
+                    for target, path in (("horizontal", clean_output_file),
+                                         ("vertical", clean_v_file if vertical_file else None)):
+                        if path and os.path.isfile(path) and os.path.getsize(path) > 0:
+                            try:
+                                geom = vertical.probe_geometry(path)
+                                canvases[target] = [geom.src_w, geom.src_h]
+                            except Exception as e:  # noqa: BLE001 — холст подберётся по умолчанию
+                                print(f"  Could not read {target} geometry for subtitles ({e}).")
+                    try:
+                        subs.save_words(words_path, clip_word_list, clip_end - clip_start,
+                                        language=clip_language or effective_language or "",
+                                        anchor_y=(report or {}).get("subtitle_anchor_y"),
+                                        canvas=canvases)
+                    except OSError as e:
+                        print(f"  Could not save clip words ({e}).")
 
                 last_snapped_end_abs = buffer_start_sec + clip_end
 
@@ -1519,7 +1497,15 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                     'vertical_confidence': vertical_conf,
                     'vertical_template': vertical_template,
                     'vertical_reason': vertical_reason,
-                    'subtitle_style': (subtitle_style or subs.DEFAULT_STYLE_ID) if sub_count else "",
+                    # Профиль, под которым клип нарезан. Теперь это профиль
+                    # заголовка (он независим от субтитров, план 2026-10-07):
+                    # имя поля осталось ради уже открытых страниц.
+                    'subtitle_style': subtitle_style or subs.DEFAULT_STYLE_ID,
+                    'title_profile': subtitle_style or subs.DEFAULT_STYLE_ID,
+                    # Есть слова — у клипа есть вкладка «Субтитры»; вшиты
+                    # субтитры только после прожига (jobs/rerender.burn).
+                    'words': bool(speech_known and os.path.isfile(words_path)),
+                    'subtitles': {'burned': False},
                     'audio_filter': audio_filter if asr_on else "",
                     # Язык речи клипа (определён сам, см. _adopt_detected_language) —
                     # страница показывает его чипом в шапке результатов.

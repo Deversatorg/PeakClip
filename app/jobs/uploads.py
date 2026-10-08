@@ -27,6 +27,7 @@ CONTENT_TYPES = {
     ".jpg": "image/jpeg",
     ".png": "image/png",
     ".csv": "text/csv; charset=utf-8",
+    ".json": "application/json",
 }
 
 
@@ -108,6 +109,9 @@ def store_clip(job_id, record, output_dir, expires_at=None):
     base = os.path.splitext(clip_file or "")[0]
     subtitle = next((base + ext for ext in (".ass", ".srt")
                      if os.path.isfile(os.path.join(output_dir, base + ext))), None)
+    # Слова клипа — данные для вкладки «Субтитры» (план 2026-10-07): из них
+    # субтитры собираются любым стилем после нарезки.
+    words = base + ".words.json"
     thumb = thumbnail(output_dir, clip_file, record.get("duration_s"))
 
     common = {
@@ -127,6 +131,7 @@ def store_clip(job_id, record, output_dir, expires_at=None):
             "vertical": _store(db, job, output_dir, record.get("vertical_file"),
                                "vertical", **common),
             "subtitle": _store(db, job, output_dir, subtitle, "subtitle", **common),
+            "words": _store(db, job, output_dir, words, "words", **common),
             "thumb": _store(db, job, output_dir, thumb, "thumb", **common),
         }
         db.commit()

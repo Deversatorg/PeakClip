@@ -471,6 +471,77 @@
   color: var(--acid);
 }
 
+/* Выбор перед скачиванием клипа, в который ничего не вшито (план субтитров,
+   этап 6). Те же три пути, что в окне клипа, и та же иерархия: «Вшить и
+   скачать» залито, «Подредактировать» — контур, скачать как есть — тихая
+   ссылка. */
+.clipline__dlask {
+  display: grid;
+  gap: var(--s2);
+  margin-top: var(--s2);
+  padding: var(--s3);
+  border: 1px solid var(--border-strong);
+  background: var(--ink-850);
+  animation: clipline-dlask-in .18s var(--ease) both;
+}
+.clipline__dlask-head {
+  margin: 0;
+  font-size: .82rem;
+  line-height: 1.45;
+  color: var(--text);
+}
+.clipline__dlask-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+.clipline__dlask-burn,
+.clipline__dlask-edit {
+  min-height: 40px;
+  padding: 4px 12px;
+  font-family: var(--font-mono);
+  font-size: .75rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease),
+              background var(--dur) var(--ease), transform .12s var(--ease);
+}
+.clipline__dlask-burn {
+  background: var(--acid);
+  color: var(--on-accent);
+  border: 1px solid var(--acid);
+}
+.clipline__dlask-burn:hover { filter: brightness(1.08) }
+.clipline__dlask-edit {
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+.clipline__dlask-edit:hover { color: var(--acid); border-color: var(--acid) }
+.clipline__dlask-burn:active,
+.clipline__dlask-edit:active { transform: translateY(1px) scale(.98) }
+.clipline__dlask-raw {
+  padding: 2px 0;
+  background: none;
+  border: none;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: .72rem;
+  color: var(--text-muted);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.clipline__dlask-raw:hover { color: var(--text) }
+.clipline__dlask button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px }
+@keyframes clipline-dlask-in {
+  from { opacity: 0; transform: translateY(4px) }
+  to { opacity: 1; transform: none }
+}
+@media (prefers-reduced-motion: reduce) {
+  .clipline__dlask { animation: none }
+}
+
 /* --- пресеты --- */
 
 .presets {
@@ -1237,3 +1308,129 @@ span.clipline__thumb { display: block; width: 112px; height: 63px; background: v
   .hbtn[data-anim] .hicon, .hbtn[data-anim] .hbtn__burst { animation: none }
   .prof__fold[data-gone="true"] { transform: none }
 }
+
+/* === Идущий прогон: карточка «режется» (план 2026-10-07) ===================
+   Та же карточка, что у законченной нарезки, и на том же месте — первой в
+   своём дне. Отличия только там, где прогон ещё не закончился:
+   - кромка слева кислотная и «бежит» сверху вниз — работа идёт;
+   - на месте кольца итога — кольцо хода: дуга по проценту, в центре дышит
+     точка; закончится прогон — на этом месте дорисуется кольцо итога;
+   - под мета-строкой — этап теми же словами, что шаги на главной, «клип 3
+     из 5» и тонкая полоса;
+   - под готовыми клипами — заготовки ещё не нарезанных: первая с бликом
+     («режу сейчас»), остальные тише.
+   Всё движение — transform и opacity, без пересчёта раскладки. */
+.prof__run.is-live {
+  position: relative;
+  border-left-color: rgba(216, 255, 62, .55);
+  background: linear-gradient(90deg, rgba(216, 255, 62, .045), transparent 40%), var(--surface);
+}
+.prof__run.is-live::before {
+  content: '';
+  position: absolute;
+  left: -3px;
+  top: 0;
+  width: 3px;
+  height: 100%;
+  background: linear-gradient(to bottom, transparent, var(--acid), transparent);
+  opacity: .9;
+  transform-origin: top;
+  pointer-events: none;
+}
+.prof__run.is-stale { border-left-color: rgba(255, 77, 46, .6); background: var(--surface) }
+.prof__run.is-stale::before { display: none }
+
+.prof__status--live { color: var(--acid); cursor: default }
+.prof__ring--live.is-stale { color: var(--signal) }
+.prof__ring-arc { transition: stroke-dasharray .6s cubic-bezier(.2, .7, .3, 1) }
+.prof__ring-dot { transform-origin: 14px 14px; transform-box: view-box }
+.prof__run.is-stale .prof__status--live { color: var(--signal) }
+
+.prof__live { display: grid; gap: 7px; max-width: 560px }
+.prof__livehead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  font-family: var(--font-mono);
+  font-size: .76rem;
+  letter-spacing: .02em;
+}
+.prof__livestage { color: var(--text); font-weight: 700 }
+.prof__livecount { color: var(--text-muted) }
+.prof__livepct {
+  margin-left: auto;
+  color: var(--acid);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.prof__run.is-stale .prof__livestage { color: var(--signal) }
+.prof__livebar { position: relative; height: 4px; overflow: hidden; background: var(--ink-600) }
+.prof__livebar > span {
+  position: absolute;
+  inset: 0;
+  background: var(--acid);
+  transform-origin: left;
+  transition: transform .8s cubic-bezier(.2, .7, .3, 1);
+}
+.prof__run.is-stale .prof__livebar > span { background: var(--signal); opacity: .5 }
+.prof__liveclock { color: var(--text); font-variant-numeric: tabular-nums }
+
+/* Плёнка: заготовки под ещё не нарезанные кадры — пустые рамки с номером. */
+.prof__frame--wait {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px rgba(244, 241, 234, .16);
+  color: var(--text-dim);
+}
+
+/* Заготовка строки клипа. */
+.clipline--wait { background: transparent; box-shadow: inset 0 0 0 1px var(--border) }
+.clipline--wait:hover { transform: none }
+.clipline--wait .clipline__title { color: var(--text-dim); font-weight: 500 }
+.clipline--wait.is-current .clipline__title { color: var(--text-muted) }
+.clipline__thumb--wait { position: relative; overflow: hidden; background: var(--ink-700) }
+.clipline__span--wait { background: var(--ink-700) }
+.clipline--wait.is-current .clipline__thumb--wait::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 20%, rgba(216, 255, 62, .14) 50%, transparent 80%);
+  transform: translateX(-100%);
+}
+
+/* Панель действий идущего прогона: «Открыть прогон» и «Остановить» в два
+   нажатия — второй шаг краснеет и говорит «Точно остановить?». */
+.hbtn--open { color: var(--text); text-decoration: none }
+.hbtn--open:hover { color: var(--acid); background: rgba(216, 255, 62, .1) }
+.hbtn--open .hicon { transition: transform .25s var(--pop) }
+.hbtn--open:hover .hicon { transform: translate(1px, -1px) }
+.hbtn.hbtn--wide { width: auto; padding: 0 12px }
+.hbtn--danger.is-armed { color: var(--paper-100); background: var(--signal) }
+.hbtn--danger.is-armed:hover { color: var(--paper-100); background: var(--signal) }
+.hbtn:disabled { cursor: default; opacity: .6 }
+
+/* Новый клип въезжает в список, а не возникает: человек открыл вкладку как
+   раз ради этого момента. Только у идущего прогона — у законченного список
+   появляется раскрытием, и там своя анимация. */
+@media (prefers-reduced-motion: no-preference) {
+  .prof__run.is-live::before { animation: prof-live-edge 2.4s cubic-bezier(.45, 0, .55, 1) infinite }
+  .prof__ring--live:not(.is-stale) .prof__ring-dot { animation: prof-live-dot 1.6s ease-in-out infinite }
+  .clipline--wait.is-current .clipline__thumb--wait::after {
+    animation: prof-live-shimmer 1.8s cubic-bezier(.45, 0, .55, 1) infinite;
+  }
+  .prof__run.is-live .cliplist > li:not(.clipline--wait) {
+    animation: prof-live-clip-in .5s cubic-bezier(.2, .8, .2, 1) both;
+  }
+  .prof__run.is-live .prof__frame:not(.prof__frame--wait):not(.prof__frame--more) {
+    animation: prof-live-frame-in .45s var(--pop) both;
+  }
+}
+@keyframes prof-live-edge {
+  0% { transform: scaleY(0); opacity: 0 }
+  30% { opacity: .9 }
+  100% { transform: scaleY(1); opacity: 0 }
+}
+@keyframes prof-live-dot { 50% { transform: scale(.55); opacity: .55 } }
+@keyframes prof-live-shimmer { to { transform: translateX(100%) } }
+@keyframes prof-live-clip-in { from { opacity: 0; transform: translateY(-6px) } }
+@keyframes prof-live-frame-in { from { opacity: 0; transform: scale(.7) } }

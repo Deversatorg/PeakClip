@@ -112,7 +112,10 @@ export function verticalLabel(vertical) {
    полос подряд читаются как один список без ритма. */
 export function groupByDay(runs) {
   const days = new Map();
-  for (const run of [...runs].sort((a, b) => (a.startedAt < b.startedAt ? 1 : -1))) {
+  // Идущий прогон — первым в своём дне (решение 2026-10-07), даже если часы
+  // сервера и браузера разошлись и время старта соседа вышло позже.
+  const order = (a, b) => (!!b.live - !!a.live) || (a.startedAt < b.startedAt ? 1 : -1);
+  for (const run of [...runs].sort(order)) {
     const key = dayKey(run.startedAt);
     if (!days.has(key)) days.set(key, { key, iso: run.startedAt, runs: [] });
     days.get(key).runs.push(run);

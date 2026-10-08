@@ -86,7 +86,8 @@ test('чистый мастер вертикали — сосед файла к�
 });
 
 test('сводка на кнопке вкладки', () => {
-  assert.equal(sandbox.footageSummary(null, {}), 'без вставки');
+  // Без вставки кнопка вкладки чистая — ни «без вставки», ни других надписей.
+  assert.equal(sandbox.footageSummary(null, {}), '');
   assert.equal(sandbox.footageSummary(pick, {}), 'GTA 5 · снизу 45%');
   assert.equal(sandbox.footageSummary({ ...pick, position: 'top', share: 0.3 }, {}), 'GTA 5 · сверху 30%');
 });

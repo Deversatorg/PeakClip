@@ -410,10 +410,18 @@ def activate(folder, cb, vid):
     if entry is None:
         raise KeyError(vid)
     main = main_names(cb)
-    for role, name in (entry.get("files") or {}).items():
+    files = entry.get("files") or {}
+    for role, name in files.items():
         src = os.path.join(folder, name)
         if role in main and os.path.isfile(src):
             _place(src, os.path.join(folder, main[role]), copy=(role == "ass"))
+    # Версия снята без .ass — значит, тогда в вертикали ничего не было вшито
+    # (снимок берёт .ass всегда, когда он есть). Оставленный от другой версии
+    # .ass перекадрирование вожгло бы в вертикаль этой (план 2026-10-07:
+    # у чистого клипа после нарезки .ass нет вовсе).
+    main_ass = os.path.join(folder, main["ass"])
+    if "ass" not in files and os.path.isfile(main_ass):
+        os.remove(main_ass)
     write_row(folder, cb, entry.get("row") or {})
     data["active"] = vid
     _save(folder, cb, data)
@@ -473,8 +481,41 @@ def public(data):
             "music": bool(details.get("music")),
             "footage": bool(details.get("footage")),
             "title_off": bool(details.get("title_off")),
+            # Субтитры, вшитые в эту версию: {style, position}, "off" или None
+            # (клип нарезан до переноса субтитров или версия — исходник). По
+            # ним вкладка «Субтитры» решает, рисовать ли предпросмотр поверх.
+            "subtitles": details.get("subtitles"),
         })
     return items, active
+
+
+# Что из подробностей версии описывает вшитый .ass (субтитры и заголовок).
+# Перекадрирование накладывает тот же .ass на новую вертикаль, и его версия
+# наследует эти поля у прежней: иначе после смены кадра казалось бы, что в
+# файле ничего не вшито.
+DECOR_FIELDS = ("subtitles", "title_profile", "title_off")
+
+
+def active_details(folder, cb):
+    """Подробности активной версии клипа (пусто, если истории нет)."""
+    data = load(folder, cb)
+    entry = entry_of(data, data.get("active")) if data else None
+    return dict((entry or {}).get("details") or {})
+
+
+def burned_subtitles(clip, job_folder):
+    """Какие субтитры вшиты в активную версию: {style, position}, "off" или
+    None — ничего не вшито (исходник после нарезки) или клип старый.
+
+    По этому история решает, предлагать ли перед скачиванием вшить
+    оформление (план субтитров, этап 6).
+    """
+    from config import OUTPUT_DIR
+    name = clip.get("clip") or clip.get("vertical_file")
+    if not name or not job_folder:
+        return None
+    root = os.path.join(OUTPUT_DIR, os.path.basename(str(job_folder)))
+    return active_details(root, clean_base_of(name)).get("subtitles")
 
 
 def attach(clips, folder):

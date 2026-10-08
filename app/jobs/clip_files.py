@@ -4,7 +4,8 @@
 
     B.mp4, B.clean.mp4                  горизонталь с прожигом и без
     B_vertical.mp4, B_vertical.clean.mp4    вертикаль с прожигом и без
-    B.ass, B.srt                        субтитры
+    B.ass, B.srt                        субтитры (что вшито в вертикаль)
+    B.words.json                        слова клипа для вкладки «Субтитры»
     B.jpg                               превью для истории (jobs/uploads.thumbnail)
     B.versions.json                     история версий (jobs/clip_versions)
     B.vN.mp4, B_vertical.vN.mp4, …      файлы версий — имена в истории
@@ -26,7 +27,7 @@ from jobs import clip_versions
 # Хвосты к базе клипа: всё, что пишут нарезка, прожиг и старые точки возврата.
 SUFFIXES = (
     ".mp4", ".clean.mp4", "_vertical.mp4", "_vertical.clean.mp4",
-    ".ass", ".srt", ".jpg",
+    ".ass", ".srt", ".jpg", ".words.json",
     ".versions.json", ".framing_versions.json", ".restore.json", ".ass.restore",
     ".mp4.restore.mp4", "_vertical.mp4.restore.mp4",
     ".mp4.orig.mp4", "_vertical.mp4.orig.mp4",
@@ -35,7 +36,7 @@ SUFFIXES = (
 # Под какими именами файлы клипа лежат в хранилище. Версии там — под теми же
 # именами в подкаталоге `v<N>/` (jobs/uploads.store_version), поэтому строки
 # всех версий находятся по последней части ключа.
-STORED_SUFFIXES = (".mp4", "_vertical.mp4", ".ass", ".srt", ".jpg")
+STORED_SUFFIXES = (".mp4", "_vertical.mp4", ".ass", ".srt", ".jpg", ".words.json")
 
 
 def clip_key(record):

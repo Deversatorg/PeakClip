@@ -44,7 +44,13 @@ POSITIONS = {
     "lower":  (2, 620),    # lower part of a full-frame video
     "under":  (2, 340),    # below the video band  <- default
     "bottom": (2, 220),    # classic subtitle position, hard against the edge
+    "top":    (8, 300),    # upper part of the frame, clear of the platform's top bar
 }
+
+# Положение, которое человек выбирает во вкладке «Субтитры» (план
+# 2026-10-07), — зоной выше. «auto» — зона самого стиля, а у раскладки «вебка
+# + экран» — у стыка зон (position_y).
+PLACEMENTS = {"auto": None, "bottom": "under", "middle": "center", "top": "top"}
 
 # --- Fonts --------------------------------------------------------------------
 # libass resolves families through fontconfig, which is absent on Windows and
@@ -87,6 +93,30 @@ ACID = "&H003EFFD8"      # the project's own accent #d8ff3e, as ASS BGR
 YELLOW = "&H0000FFFF"
 WHITE = "&H00FFFFFF"
 BLACK = "&H00000000"
+
+# Шрифты трёх профилей второго набора (все под OFL, лицензии рядом с файлами в
+# assets/fonts). Запасной путь у каждого — те же тяжёлые гротески, что выше:
+# потерянный файл даст другой характер, но не сломанный прожиг.
+#
+# Unbounded в репозитории — статичный ExtraBold, вырезанный из вариативного
+# файла Google Fonts (fontTools instancer, wght=800). Вариативный libass
+# открыл бы в начертании по умолчанию, то есть Regular.
+UNBOUNDED_FONTS = (("Unbounded-ExtraBold.ttf", "Unbounded ExtraBold"),) + HEAVY_FONTS
+RUSSO_FONTS = (("RussoOne-Regular.ttf", "Russo One"),) + HEAVY_FONTS
+LORA_FONTS = (("Lora-Bold.ttf", "Lora"),) + HEAVY_FONTS
+# Курсив — отдельный файл того же семейства: \i1 в тексте libass разрешает в
+# него, если файл лежит рядом в fontsdir. Без файла курсив был бы наклонённым
+# прямым начертанием, у засечного шрифта это заметно сразу.
+LORA_ITALIC = (("Lora-BoldItalic.ttf", "Lora"),)
+
+INK = "&H00100B0B"           # #0B0B10 — чернила интерфейса, мягче чистого чёрного
+VIOLET = "&H00FF5C7B"        # #7B5CFF — плашка; белый на ней 4.4:1, для кегля 90+ с запасом
+VIOLET_DEEP = "&H004D0F1B"   # #1B0F4D — жёсткая тень под плашкой
+SUN = "&H000AD6FF"           # #FFD60A
+CORAL = "&H006D4DFF"         # #FF4D6D
+AQUA = "&H00D6E62E"          # #2EE6D6
+PAPER = "&H00E7F1F6"         # #F6F1E7 — тёплая бумага вместо чистого белого
+APRICOT = "&H005CB3FF"       # #FFB35C
 
 # The highlight must not be carried by colour alone — a viewer who cannot
 # separate yellow from white would see no emphasis at all. A small scale bump
@@ -169,6 +199,87 @@ STYLES = {
         Outline=0,
         Shadow=0,
     ),
+
+    # --- второй набор: многослойные профили (Layers, см. _layered_passes) ---
+    # У всех троих раскладка строки не меняется внутри экрана: ударное слово
+    # не растёт вширь (HighlightScale 100), а движение идёт по вертикали,
+    # цвету и прозрачности. Иначе каждое слово сдвигало бы соседей.
+
+    # Плашка: ударное слово стоит на фиолетовой плашке с жёсткой тенью, как
+    # наклейка. Два слова на экране — Unbounded широкий, и плашке нужен воздух.
+    "marker_box": dict(
+        _BASE_STYLE,
+        Name="MarkerBox",
+        Fonts=UNBOUNDED_FONTS,
+        Fontsize=92,                 # заглавные той же высоты, что у Montserrat 100
+        OutlineColour=INK,
+        Outline=4,                   # тонкая обводка у слов вне плашки
+        HighlightColour=WHITE,       # ударное слово остаётся белым: удар несёт плашка
+        HighlightScale=100,
+        MaxWords=2,
+        Uppercase=True,
+        Layers="marker",
+        PlateColour=VIOLET,
+        PlateShadowColour=VIOLET_DEEP,
+        PlatePad=18,                 # поля плашки по бокам слова
+        WordGap=22,                  # добавка к пробелу, чтобы плашка не касалась соседа
+        PlateShadow=(9, 9),          # сдвиг тени плашки вниз-вправо
+        PlateStamp=(122, 130),       # плашка «штампуется»: высота 122% → 100% за 130 мс
+        ShadeColour=BLACK,
+        ShadeBorder=6,
+        ShadeBlur=16,
+        ShadeAlpha="&H58&",
+    ),
+
+    # Хайп: слова влетают по одному и копятся на экране, у букв объёмная тень,
+    # экран слегка наклонён, наклон чередуется. Ударный цвет меняется по экранам.
+    "hype_bounce": dict(
+        _BASE_STYLE,
+        Name="HypeBounce",
+        Fonts=RUSSO_FONTS,
+        Fontsize=84,
+        OutlineColour=INK,
+        Outline=7,
+        HighlightColour=SUN,
+        HighlightCycle=(SUN, CORAL, AQUA),
+        HighlightScale=100,
+        Uppercase=True,
+        Layers="hype",
+        ExtrudeColour=INK,
+        ExtrudeSteps=3,
+        ExtrudeStep=(3, 4),          # шаг объёма вниз-вправо, единицы холста
+        Tilt=3,                      # градусы; чётный экран влево, нечётный вправо
+        # Пружина: высота 40% → 118% → 100%. Только по вертикали — ширина слова
+        # не меняется, и уже стоящие слова не съезжают.
+        Pop=(40, 118, 90, 170),
+        PopFadeMs=60,
+    ),
+
+    # Редакция: засечки, обычный регистр, тёплая палитра. Ещё не сказанные слова
+    # уже видны, но приглушены; ударное — курсивом, абрикосовая заливка затекает
+    # в него слева направо, пока слово звучит (\kf).
+    "editorial_serif": dict(
+        _BASE_STYLE,
+        Name="EditorialSerif",
+        Fonts=LORA_FONTS,
+        ExtraFonts=(LORA_ITALIC,),
+        Fontsize=108,                # строчные засечного мельче: x-высота 0.5 em
+        Bold=-1,                     # в папке только Bold, это его и просит
+        PrimaryColour=PAPER,
+        HighlightColour=APRICOT,
+        HighlightScale=100,
+        Outline=0,
+        Layers="editorial",
+        # Непрозрачность ~53%. На 45% несказанные слова тонули в светлом кадре:
+        # их надо успеть прочитать заранее, а не угадать.
+        AheadAlpha="&H78&",
+        # Обводки нет, поэтому тёмная подложка здесь плотнее, чем у неона: на
+        # светлом кадре бумажный текст без неё терял контраст.
+        ShadeColour=BLACK,
+        ShadeBorder=10,
+        ShadeBlur=24,
+        ShadeAlpha="&H38&",
+    ),
 }
 
 DEFAULT_STYLE_ID = "tiktok_classic"
@@ -216,6 +327,27 @@ TITLE_LOOKS = {
         "Outline": 4,
         "Shadow": 4,
         "ShadowColour": "&H403EFFD8",
+    },
+    # Белый с фиолетовой тенью — та же наклейка, что у плашки в субтитрах.
+    "marker_box": {
+        "Colour": WHITE,
+        "Outline": 5,
+        "Shadow": 7,
+        "ShadowColour": VIOLET,
+    },
+    # Жёлтый первого экрана, толстая обводка и плотная тень — как буквы хайпа.
+    "hype_bounce": {
+        "Colour": SUN,
+        "Outline": 8,
+        "Shadow": 6,
+        "ShadowColour": INK,
+    },
+    # Бумага с мягкой тенью: заголовок не должен кричать громче субтитров.
+    "editorial_serif": {
+        "Colour": PAPER,
+        "Outline": 3,
+        "Shadow": 4,
+        "ShadowColour": "&H80000000",
     },
 }
 
@@ -627,6 +759,21 @@ def resolve_font(style):
     return None, fallback
 
 
+def font_faces(style):
+    """Все файлы шрифта профиля: основное начертание и дополнительные (курсив).
+
+    Прожиг кладёт рядом с .ass каждый из них: libass выбирает начертание по
+    тегам текста только среди файлов из fontsdir.
+    """
+    path, _family = resolve_font(style)
+    faces = [path] if path else []
+    for options in style.get("ExtraFonts", ()):
+        extra, _family = resolve_font({"Fonts": options})
+        if extra:
+            faces.append(extra)
+    return faces
+
+
 def resolve_position(style):
     """(Alignment, MarginV) for the style's named zone."""
     return POSITIONS.get(style.get("Position", "lower"), POSITIONS["lower"])
@@ -671,6 +818,189 @@ def _override_colour(ass_colour):
     return f"&H{value.upper()}&"
 
 
+# --- Многослойные профили ------------------------------------------------------
+# Плашка, хайп и редакция собираются из нескольких событий на одном якоре, как
+# неон: каждый слой рисует свою часть (тень, плашку, объём, чистую букву). Чтобы
+# слои совпали, у всех одинаковы теги, влияющие на раскладку (\i, \fscx), а
+# каждое слово несёт полный набор тегов — от соседа ничего не протекает.
+
+def _anchor_point(alignment, margin_v, canvas_w, canvas_h):
+    """Точка \\pos для выравнивания: у низа кадра, у верха или в центре.
+
+    \\pos отсчитывается от угла кадра, а не от поля, поэтому верхний якорь
+    (раскладка «вебка + экран» ставит его через position_y) — это сам отступ,
+    а нижний — высота кадра минус отступ.
+    """
+    x = round(canvas_w / 2)
+    if alignment in (7, 8, 9):
+        return x, margin_v
+    if alignment in (4, 5, 6):
+        return x, round(canvas_h / 2)
+    return x, canvas_h - margin_v
+
+
+def _num(value):
+    """Число для тега: без хвоста «.0» у целых."""
+    value = round(float(value), 1)
+    return str(int(value)) if value == int(value) else str(value)
+
+
+def _compose(words, tags_for, target, head, seal=False, gap=""):
+    """Текст одного слоя: у каждого слова свой полный набор тегов.
+
+    `seal` закрывает ударное слово тегами следующего. Плашке это нужно, потому
+    что в BorderStyle=3 libass рисует фон под каждым символом отдельно, пробел
+    тоже символ — и без печати плашка вылезала бы за слово вправо.
+
+    `gap` расширяет только пробелы между словами (\\fsp на самом пробеле):
+    плашка выступает за слово на свои поля, и при обычном пробеле она
+    упиралась в соседа.
+    """
+    parts = []
+    for j, word in enumerate(words):
+        reset = "\\fsp0" if gap else ""
+        part = "{" + (head if not parts else "") + reset + tags_for(j) + "}" + word
+        if seal and j == target and j + 1 < len(words):
+            part += "{" + tags_for(j + 1) + "}"
+        if gap and j + 1 < len(words):
+            part += "{\\fsp" + gap + "}"
+        parts.append(part)
+    return _join_words(parts)
+
+
+def _layered_passes(style, chunk, target, chunk_no, anchor, k):
+    """Слои одного события: [(слой, имя стиля, текст)] снизу вверх."""
+    kind = style["Layers"]
+    upper = style.get("Uppercase")
+    words = [w["word"].upper() if upper else w["word"] for w in chunk]
+    alignment, x, y = anchor
+
+    def head(dx=0, dy=0, extra=""):
+        return (f"\\an{alignment}\\pos({_num(x + dx * k)},{_num(y + dy * k)})"
+                f"{extra}")
+
+    def shade(italic_on_target=False):
+        colour = _override_colour(style["ShadeColour"])
+        alpha = style["ShadeAlpha"]
+        common = (f"\\c{colour}\\3c{colour}\\1a{alpha}\\3a{alpha}\\4a&HFF&"
+                  f"\\bord{_num(style['ShadeBorder'] * k)}"
+                  f"\\blur{_num(style['ShadeBlur'] * k)}\\shad0")
+
+        def tags(j):
+            if italic_on_target:
+                return ("\\i1" if j == target else "\\i0") + common
+            return common
+        return tags
+
+    name = style["Name"]
+    primary = _override_colour(style["PrimaryColour"])
+    outline = _override_colour(style["OutlineColour"])
+    bord = _num(style["Outline"] * k)
+
+    if kind == "marker":
+        plate_name = name + "Plate"
+        pad = _num(style["PlatePad"] * k)
+        stamp_from, stamp_ms = style["PlateStamp"]
+        stamp = f"\\fscy{stamp_from}\\t(0,{stamp_ms},\\fscy100)"
+
+        def plate(colour):
+            colour = _override_colour(colour)
+
+            def tags(j):
+                if j == target:
+                    return (f"\\1a&HFF&\\3c{colour}\\3a&H00&\\4a&HFF&"
+                            f"\\bord{pad}\\shad0\\blur0{stamp}")
+                return f"\\1a&HFF&\\3a&HFF&\\4a&HFF&\\bord{pad}\\shad0\\blur0\\fscy100"
+            return tags
+
+        def text(j):
+            if j == target:
+                return f"\\c{primary}\\alpha&H00&\\bord0\\shad0\\blur0"
+            return f"\\c{primary}\\3c{outline}\\alpha&H00&\\bord{bord}\\shad0\\blur0"
+
+        dx, dy = style["PlateShadow"]
+        gap = _num(style["WordGap"] * k)
+        return [
+            (0, name, _compose(words, shade(), target, head(), gap=gap)),
+            (1, plate_name, _compose(words, plate(style["PlateShadowColour"]), target,
+                                     head(dx, dy), seal=True, gap=gap)),
+            (2, plate_name, _compose(words, plate(style["PlateColour"]), target,
+                                     head(), seal=True, gap=gap)),
+            (3, name, _compose(words, text, target, head(), gap=gap)),
+        ]
+
+    if kind == "hype":
+        cycle = style.get("HighlightCycle") or (style["HighlightColour"],)
+        accent = _override_colour(cycle[chunk_no % len(cycle)])
+        tilt = style["Tilt"] if chunk_no % 2 == 0 else -style["Tilt"]
+        lean = f"\\frz{_num(tilt)}"
+        start, over, mid_ms, end_ms = style["Pop"]
+        pop = (f"\\alpha&HFF&\\t(0,{style['PopFadeMs']},\\alpha&H00&)"
+               f"\\fscy{start}\\t(0,{mid_ms},\\fscy{over})\\t({mid_ms},{end_ms},\\fscy100)")
+
+        def letters(fill, edge, hot_fill=None):
+            def tags(j):
+                if j > target:
+                    # Слово ещё не прозвучало: место в строке держит, но не видно.
+                    return f"\\alpha&HFF&\\bord{bord}\\shad0\\blur0\\fscy100"
+                colour = hot_fill if (j == target and hot_fill) else fill
+                body = f"\\c{colour}\\3c{edge}\\bord{bord}\\shad0\\blur0"
+                return body + (pop if j == target else "\\alpha&H00&\\fscy100")
+            return tags
+
+        depth = _override_colour(style["ExtrudeColour"])
+        step_x, step_y = style["ExtrudeStep"]
+        steps = style["ExtrudeSteps"]
+        passes = []
+        for layer, n in enumerate(range(steps, 0, -1)):
+            passes.append((layer, name, _compose(words, letters(depth, depth), target,
+                                                  head(step_x * n, step_y * n, lean))))
+        passes.append((steps, name, _compose(words, letters(primary, outline, accent),
+                                             target, head(extra=lean))))
+        return passes
+
+    if kind == "editorial":
+        highlight = _override_colour(style["HighlightColour"])
+        dim = style["AheadAlpha"]
+        word = chunk[target]
+        sweep = max(1, round((word["end"] - word["start"]) * 100))
+        flat = "\\bord0\\shad0\\blur0"
+
+        def text(j):
+            if j < target:
+                return f"\\i0\\1c{primary}\\1a&H00&" + flat
+            if j == target:
+                # Непропетая часть — бумага, пропетая — абрикос: \kf ведёт
+                # границу между ними слева направо за время звучания слова.
+                return (f"\\i1\\1c{highlight}\\1a&H00&\\2c{primary}\\2a&H00&" + flat
+                        + f"\\kf{sweep}")
+            # Слог после ударного не начнётся раньше конца события: всё, что
+            # дальше, остаётся «непропетым», то есть приглушённым.
+            later = "\\k1000" if j == target + 1 else ""
+            return (f"\\i0\\1c{primary}\\1a{dim}\\2c{primary}\\2a{dim}" + flat + later)
+
+        return [
+            (0, name, _compose(words, shade(italic_on_target=True), target, head())),
+            (1, name, _compose(words, text, target, head())),
+        ]
+
+    raise ValueError(f"unknown layered style: {kind}")
+
+
+def _extra_style_lines(style, family, font_size, alignment, margin_h, margin_v):
+    """Дополнительные строки стилей многослойного профиля.
+
+    Плашке нужен свой стиль: фон под символами — это BorderStyle=3, режим всей
+    строки стиля, тегом его не включить.
+    """
+    if style.get("Layers") != "marker":
+        return []
+    bold = style.get("Bold", 0)
+    return [(f"Style: {style['Name']}Plate,{family},{font_size},"
+             f"{WHITE},&H000000FF,{style['PlateColour']},{BLACK},{bold},0,0,0,"
+             f"100,100,0,0,3,0,0,{alignment},{margin_h},{margin_h},{margin_v},1")]
+
+
 def format_title_for_overlay(title_text, max_line_len=22):
     """Format title for center overlay: UPPERCASE, split into balanced lines with \\N."""
     if not title_text:
@@ -699,10 +1029,115 @@ def format_title_for_overlay(title_text, max_line_len=22):
     return f"{line1}\\N{line2}"
 
 
+def clip_words(segments, clip_start, clip_end):
+    """Слова распознавания в шкале клипа: [{word, start, end}].
+
+    Слово, задевающее границу клипа, обрезается по ней; целиком снаружи —
+    отбрасывается. Тот же отбор, что всегда делал прожиг, — теперь его
+    результат можно сохранить (words.json) и собирать субтитры любого стиля
+    позже, без повторного распознавания (план 2026-10-07).
+    """
+    words = []
+    for seg in segments or []:
+        for w in seg.get("words", []):
+            start = max(w["start"], clip_start) - clip_start
+            end = min(w["end"], clip_end) - clip_start
+            if end > start:
+                words.append({"word": w["word"], "start": start, "end": end})
+    return words
+
+
+# Формат words.json. Номер растёт, когда меняется смысл полей: читатель
+# старого формата должен отказаться, а не прочитать чужое.
+WORDS_FORMAT = 1
+
+
+def save_words(path, words, duration, language="", anchor_y=None, canvas=None):
+    """Слова клипа рядом с ним — words.json (план 2026-10-07, этап 1.1).
+
+    `anchor_y` — верхний якорь подписи у раскладки «вебка + экран» (в единицах
+    холста 1080x1920), `canvas` — {"horizontal": [w, h], "vertical": [w, h]}:
+    под какую геометрию собирать субтитры каждой версии клипа. Пустой список
+    слов — тоже ответ: речь в клипе искали и не нашли.
+    """
+    import json
+    doc = {
+        "format": WORDS_FORMAT,
+        "duration": round(float(duration or 0), 3),
+        "language": language or "",
+        "anchor_y": anchor_y,
+        "canvas": canvas or {},
+        "words": [{"word": w["word"], "start": round(float(w["start"]), 3),
+                   "end": round(float(w["end"]), 3)} for w in words],
+    }
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(doc, f, ensure_ascii=False)
+    os.replace(tmp, path)
+    return doc
+
+
+def load_words(path):
+    """words.json клипа или None (нет файла, чужой формат, битый файл)."""
+    import json
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(doc, dict) or doc.get("format") != WORDS_FORMAT:
+        return None
+    if not isinstance(doc.get("words"), list):
+        return None
+    return doc
+
+
+def subtitles_ass(doc, style_id=None, target="vertical", placement="auto"):
+    """Субтитры клипа одним стилем — текст .ass без заголовка.
+
+    Предпросмотр в браузере (libass в WebAssembly) и прожиг собирают субтитры
+    одной и той же функцией из одних и тех же слов, поэтому то, что человек
+    видит, — ровно то, что ляжет в кадр. Холст — геометрия выбранной версии
+    клипа; якорь «вебка + экран» — только у вертикали, где он и считался.
+    Пусто (слов нет) — None.
+    """
+    canvas = (doc.get("canvas") or {}).get(target)
+    canvas = tuple(canvas) if canvas else (
+        (CANVAS_H, CANVAS_W) if target == "horizontal" else (CANVAS_W, CANVAS_H))
+    duration = float(doc.get("duration") or 0) or 10 * 60 * 60
+    anchor = doc.get("anchor_y") if target == "vertical" else None
+    text, _count = build_ass([{"words": doc.get("words") or []}], 0.0, duration,
+                             style_id=style_id, canvas=canvas, title_text=None,
+                             position_y=anchor, placement=placement)
+    return text
+
+
 def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=None,
               title_text=None, title_duration=TITLE_DURATION, title_style=None,
-              plate_box=None, position_y=None):
-    """Write clip-relative dynamic subtitles in ASS format.
+              plate_box=None, position_y=None, placement=None, title_profile=None):
+    """Собрать субтитры (и заголовок) и записать .ass. Возвращает число событий.
+
+    Нечего рисовать (ни слов, ни заголовка) — файл не пишется, ответ 0, как
+    и раньше. Сборка — build_ass.
+    """
+    text, count = build_ass(segments, clip_start, clip_end, style_id=style_id,
+                            canvas=canvas, title_text=title_text,
+                            title_duration=title_duration, title_style=title_style,
+                            plate_box=plate_box, position_y=position_y,
+                            placement=placement, title_profile=title_profile)
+    if text is None:
+        return 0
+    with open(ass_path, "w", encoding="utf-8") as f:
+        f.write(text)
+    return count
+
+
+def build_ass(segments, clip_start, clip_end, style_id=None, canvas=None,
+              title_text=None, title_duration=TITLE_DURATION, title_style=None,
+              plate_box=None, position_y=None, placement=None, title_profile=None):
+    """Clip-relative dynamic subtitles in ASS format: (text, events_count).
+
+    (None, 0) — when there is nothing to draw (no words and no title).
 
     `canvas` is the (width, height) the captions are laid out for; it defaults
     to the 1080x1920 phone frame the styles are authored against. libass scales
@@ -728,6 +1163,14 @@ def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=No
     `position_y`: необязательная координата верхнего якоря субтитров. У
     раскладки «вебка + экран» она ставит текст рядом со стыком зон, где он не
     закрывает ни лицо, ни центр происходящего на экране.
+
+    `placement`: положение, выбранное во вкладке «Субтитры» (PLACEMENTS).
+    Явное «низ / середина / верх» сильнее и зоны стиля, и якоря раскладки;
+    «auto» или None — как раньше.
+
+    `title_profile`: профиль оформления заголовка (шрифт и базовый вид).
+    Заголовок независим от субтитров (решение 2026-10-07): смена стиля
+    субтитров не меняет его вид. None — как раньше, профиль = стиль субтитров.
     """
     style_key = style_id or DEFAULT_STYLE_ID
     style = STYLES.get(style_key, STYLES[DEFAULT_STYLE_ID])
@@ -738,21 +1181,10 @@ def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=No
     ky = canvas_h / CANVAS_H
     
     # Extract all valid words in the clip window
-    all_words = []
-    if segments:
-        for seg in segments:
-            for w in seg.get("words", []):
-                start = max(w["start"], clip_start) - clip_start
-                end = min(w["end"], clip_end) - clip_start
-                if end > start:
-                    all_words.append({
-                        "word": w["word"],
-                        "start": start,
-                        "end": end
-                    })
-                
+    all_words = clip_words(segments, clip_start, clip_end)
+
     if not all_words and not title_text:
-        return 0
+        return None, 0
     # Заголовок убран из кадра: файл всё равно пишется (прожиг «только
     # заголовка» ждёт его), но без надписи и подложки.
     if title_hidden(title_style):
@@ -763,8 +1195,15 @@ def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=No
 
     _font_path, family = resolve_font(style)
     alignment, margin_v = resolve_position(style)
-    if position_y is not None:
+    zone = PLACEMENTS.get(placement or "auto")
+    if zone:
+        alignment, margin_v = POSITIONS[zone]
+    elif position_y is not None:
         alignment, margin_v = 8, max(0, int(position_y))
+    # Заголовок — своим профилем: его шрифт и базовый вид не следуют за
+    # стилем субтитров.
+    title_key = title_profile if title_profile in STYLES else style_key
+    title_family = family if title_key == style_key else resolve_font(STYLES[title_key])[1]
     # Everything below is authored against CANVAS_W and scaled to the target
     # frame, so the caption keeps its proportions on 9:16 and 16:9 alike.
     margin_v = round(margin_v * ky)
@@ -795,16 +1234,17 @@ def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=No
                   f"{outline},{shadow},{alignment},"
                   f"{margin_h},{margin_h},{margin_v},1")
     lines.append(style_line)
+    lines.extend(_extra_style_lines(style, family, font_size, alignment, margin_h, margin_v))
 
     # Стиль заголовка — из общего сборщика (см. TITLE_LOOKS выше). Он же
     # используется при перерисовке заголовка в уже готовом клипе, поэтому
     # разойтись эти два пути больше не могут.
-    plate_values = normalize_title_style(title_style, style_key)
+    plate_values = normalize_title_style(title_style, title_key)
     plate_drawn = bool(title_text and plate_values["plate"] and plate_box)
-    lines.append(title_style_line(style_key, family, k, margin_h,
+    lines.append(title_style_line(title_key, title_family, k, margin_h,
                                   override=title_style, plate_drawn=plate_drawn))
     if plate_drawn:
-        lines.append(plate_style_line(plate_values, family))
+        lines.append(plate_style_line(plate_values, title_family))
     lines.append("")
     
     # Events
@@ -816,7 +1256,7 @@ def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=No
     # Событие заголовка — из того же общего сборщика, что и стиль. Подложка идёт
     # первой и лежит слоем ниже, чтобы текст оказался поверх неё.
     if plate_drawn:
-        lines.append(plate_event_line(plate_box, title_style, k, title_duration, style_key,
+        lines.append(plate_event_line(plate_box, title_style, k, title_duration, title_key,
                                       clip_duration=clip_end - clip_start))
         events_count += 1
     if title_text:
@@ -862,8 +1302,11 @@ def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=No
     # Anchoring every pass with \pos settles it: the layers land on the same
     # point whatever each one measures. Every word additionally carries its
     # full tag set, so nothing a previous word set can leak into the next.
-    anchor = (f"\\an{alignment}\\pos({round(canvas_w / 2)},{canvas_h - margin_v})"
-              if stacked else "")
+    # Точка якоря считается от выравнивания: раньше здесь всегда стояло
+    # «высота минус отступ», и при верхнем якоре (position_y у раскладки
+    # «вебка + экран») неон зеркально уезжал от стыка зон.
+    anchor_x, anchor_y = _anchor_point(alignment, margin_v, canvas_w, canvas_h)
+    anchor = f"\\an{alignment}\\pos({anchor_x},{anchor_y})" if stacked else ""
     scale_reset = "\\fscx100\\fscy100"
     hidden = "\\alpha&HFF&"
 
@@ -879,9 +1322,21 @@ def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=No
     crisp_on = f"\\c{highlight}\\alpha&H00&\\bord0\\blur0\\shad0"
     crisp_off = f"\\c{primary}\\alpha&H00&\\bord0\\blur0\\shad0"
 
+    layered = bool(style.get("Layers"))
+    if layered:
+        layer_anchor = (alignment, *_anchor_point(alignment, margin_v, canvas_w, canvas_h))
+        chunk_numbers = {id(chunk): number for number, chunk in enumerate(chunks)}
+
     for start_time, end_time, chunk, target in chunk_events(chunks):
         ass_start = _ass_timestamp(start_time)
         ass_end = _ass_timestamp(end_time)
+
+        if layered:
+            for layer, layer_style, text in _layered_passes(
+                    style, chunk, target, chunk_numbers[id(chunk)], layer_anchor, k):
+                lines.append(f"Dialogue: {layer},{ass_start},{ass_end},{layer_style},,0,0,0,,{text}")
+            events_count += 1
+            continue
 
         if stacked:
             if shade_tags:
@@ -909,7 +1364,4 @@ def write_ass(segments, clip_start, clip_end, ass_path, style_id=None, canvas=No
         lines.append(f"Dialogue: {layer},{ass_start},{ass_end},{style['Name']},,0,0,0,,{text_str}")
         events_count += 1
 
-    with open(ass_path, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines))
-        
-    return events_count
+    return "\n".join(lines), events_count

@@ -13,12 +13,8 @@ import { duration, methodLabel, verticalLabel } from './format';
    — а про подстановку сказано прямым текстом сверху, а не обещано кнопкой
    «Применить», которая ничего не применяет. */
 
-const SUBTITLE_LABEL = {
-  tiktok_classic: 'крупные',
-  minimal_pop: 'сдержанные',
-  neon_drop: 'неон',
-};
-
+/* Субтитров в наборе нет: их стиль и положение выбирают у каждого клипа
+   после нарезки (план 2026-10-07, этап 6). */
 function rows(params, t) {
   return [
     [t('preset_top', 'клипов'), params.top],
@@ -26,7 +22,6 @@ function rows(params, t) {
     [t('preset_len', 'длина'), duration(params.max_duration)],
     [t('preset_method', 'метод'), methodLabel(params.reranker)],
     [t('preset_vertical', 'формат'), verticalLabel(params.vertical)],
-    [t('preset_subs', 'субтитры'), SUBTITLE_LABEL[params.subtitle_style] || params.subtitle_style],
     [t('preset_res', 'качество'), params.resolution],
     [t('preset_audio', 'звук'), params.audio_filter],
     [t('preset_skip', 'пропуск начала'), duration(params.ignore_start)],

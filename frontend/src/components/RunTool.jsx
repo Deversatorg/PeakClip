@@ -96,6 +96,20 @@ export default function RunTool() {
         <div>
           <h3 className="gcard__t" data-i18n="hdr_presets">С чего начать</h3>
           <div className="presets" id="presets">
+            {/* Пресеты стоят по числу клипов: 1 → 3 → 5 → 10. Первый — один
+                лучший момент записи: для того, кому нужен ровно один ролик. */}
+            <button type="button" className="preset sketchy" data-preset="best" aria-pressed="false">
+              <svg className="preset__ico" width="28" height="28" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+                <circle cx="14" cy="14" r="11" stroke="#5df2b3" strokeWidth="2"/>
+                <circle cx="14" cy="14" r="5" stroke="#5df2b3" strokeWidth="2"/>
+                <circle cx="14" cy="14" r="1.8" fill="#f4f1ea"/>
+                <path d="M14 0.5v4.5M14 23v4.5M0.5 14h4.5M23 14h4.5" stroke="#f4f1ea" strokeWidth="2"/>
+              </svg>
+              <span>
+                <span className="preset__name" data-i18n="preset_best_n">Лучший момент</span>
+                <span className="preset__meta" data-i18n="preset_best_m">1 шт · 45 с · 9:16</span>
+              </span>
+            </button>
             <button type="button" className="preset sketchy" data-preset="shorts" aria-pressed="false">
               <svg className="preset__ico" width="22" height="30" viewBox="0 0 22 30" fill="none" aria-hidden="true">
                 <rect x="1.5" y="1.5" width="19" height="27" stroke="#d8ff3e" strokeWidth="2"/>
@@ -636,50 +650,16 @@ export default function RunTool() {
           <p className="subs-warn hidden" id="facesWarn" role="status"></p>
           </div>
 
+          {/* Субтитры в форме больше не выбираются (план 2026-10-07, этап 6):
+               нарезка отдаёт чистые клипы, а включить субтитры, выбрать стиль
+               и положение можно у каждого клипа в окне — вкладка «Субтитры»,
+               с живым предпросмотром. Группа осталась шагом формы: под ней
+               же предупреждение, если в сборке нет распознавания речи. */}
           <div id="subsGroup" className="hidden">
-          {/* Сначала решение "нужны ли субтитры в кадре", и только потом выбор
-               их вида: обратный порядок заставлял выбирать оформление до того,
-               как выяснится, что оно ни на что не влияет. */}
-          <div className="subs-lead">
-            <label className="tgl">
-              <input type="checkbox" id="burnSubs" className="vh" />
-              <span className="tgl__sw" aria-hidden="true"></span>
-              <span className="tgl__txt"><span data-i18n="tgl_burn_n">Вшить субтитры в видео</span>
-                <small data-i18n="tgl_burn_h">Текст запекается в картинку — видно без звука</small></span>
-            </label>
+            <p className="subs-note" id="subsNote" data-i18n="note_subs_after">
+              Субтитры, их стиль и положение настраиваются у каждого клипа после нарезки.
+            </p>
             <p className="subs-warn hidden" id="subsWarn" role="status"></p>
-          </div>
-
-          <div className="substyles" id="substyles">
-            <p className="gcard__label" id="subLabel" data-i18n="lbl_sub_style">Стиль субтитров</p>
-            <div className="opts" id="subStyleOpts" role="radiogroup" aria-labelledby="subLabel">
-              <label className="opt">
-                <input type="radio" name="subtitleStyle" defaultValue="tiktok_classic" className="vh" />
-                <span className="opt__box sketchy">
-                  <span className="subprev subprev--classic" aria-hidden="true"><i></i><span className="subprev__line" data-prev="tiktok_classic"></span></span>
-                  <span className="opt__name" data-i18n="opt_sub1_n">Классический</span>
-                  <span className="opt__hint" data-i18n="opt_sub1_h">Белый текст, жёлтое ударное слово</span>
-                </span>
-              </label>
-              <label className="opt">
-                <input type="radio" name="subtitleStyle" defaultValue="minimal_pop" className="vh" />
-                <span className="opt__box sketchy">
-                  <span className="subprev subprev--pop" aria-hidden="true"><i></i><span className="subprev__line" data-prev="minimal_pop"></span></span>
-                  <span className="opt__name" data-i18n="opt_sub2_n">Крупный</span>
-                  <span className="opt__hint" data-i18n="opt_sub2_h">По одному слову, крупно по центру</span>
-                </span>
-              </label>
-              <label className="opt">
-                <input type="radio" name="subtitleStyle" defaultValue="neon_drop" className="vh" />
-                <span className="opt__box sketchy">
-                  <span className="subprev subprev--neon" aria-hidden="true"><i></i><span className="subprev__line" data-prev="neon_drop"></span></span>
-                  <span className="opt__name" data-i18n="opt_sub3_n">Неон</span>
-                  <span className="opt__hint" data-i18n="opt_sub3_h">Свечение, заметно в ленте</span>
-                </span>
-              </label>
-            </div>
-            <p className="metric" id="subNote" data-i18n="note_sub">Стиль применится, только если включить вшивание.</p>
-          </div>
           </div>
 
           {/* Выбора модели распознавания речи здесь больше нет: старая (small)
@@ -744,14 +724,21 @@ export default function RunTool() {
       </div>
       <div className="bar"><div id="barFill"></div></div>
       <p className="stage-detail hidden" id="stageDetail"></p>
+      {/* Прогон идёт на сервере, а не во вкладке: её можно закрыть, и об
+          этом стоит сказать прямо. После перезахода строка говорит ещё и
+          то, что это тот же прогон, а не новый (план 2026-10-07). */}
+      <p className="run-note hidden" id="runNote"></p>
 
+      {/* Подпись шага — во вложенном span: setLanguage меняет textContent
+           у элемента с data-i18n, а у <li> оба псевдоэлемента уже заняты
+           кружком и линией. Псевдоэлемент span рисует кольцо текущего шага. */}
       <ul className="steps" id="steps">
-        <li data-stage="resolving" data-i18n="step_info">Информация об источнике</li>
-        <li data-stage="scanning" id="stepScan" data-i18n="step_scan">Сканирование чата</li>
-        <li data-stage="scoring" data-i18n="step_score">Анализ активности</li>
-        <li data-stage="refining" data-i18n="step_refine">Уточнение</li>
-        <li data-stage="cutting" data-i18n="step_cut">Нарезка</li>
-        <li data-stage="done" data-i18n="step_done">Готово</li>
+        <li data-stage="resolving"><span data-i18n="step_info">Информация об источнике</span></li>
+        <li data-stage="scanning"><span id="stepScan" data-i18n="step_scan">Сканирование чата</span></li>
+        <li data-stage="scoring"><span data-i18n="step_score">Анализ активности</span></li>
+        <li data-stage="refining"><span data-i18n="step_refine">Уточнение</span></li>
+        <li data-stage="cutting"><span data-i18n="step_cut">Нарезка</span></li>
+        <li data-stage="done"><span data-i18n="step_done">Готово</span></li>
       </ul>
 
       <div className="stats" id="stats"></div>
@@ -766,48 +753,132 @@ export default function RunTool() {
           когда закрыты обе. */}
       <div className="reveal" id="statusReveal">
         <div className="reveal__tabs">
+          {/* Корешок — плитка-значок, название, справа шеврон в круге (тот
+              же, что у раскрытия нарезок в истории). Значок различает два
+              корешка с одного взгляда: кривая пиков и строки журнала. */}
           <button type="button" className="reveal__tab hidden" id="tabPeaks"
                   aria-expanded="false" aria-controls="panePeaks">
+            <span className="reveal__tab-ico" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                   strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M2 18h3l3-7 3 4 4-11 3 9 4 5" />
+              </svg>
+            </span>
             <span className="reveal__tab-name" data-i18n="summary_peaks">График вовлечённости</span>
             {/* Число пиков вместо словесной сводки: она не влезает в половину
                 ширины, а плюрализация («1 пик / 2 пика / 5 пиков») на семи
                 языках не стоит того, что сообщает. Подробности — в полке. */}
             <span className="reveal__tab-count" id="momentsCount" aria-hidden="true"></span>
+            <span className="reveal__tab-chev" aria-hidden="true">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                   strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M6 9l6 6 6-6" />
+              </svg>
+            </span>
           </button>
           <button type="button" className="reveal__tab" id="tabLog"
                   aria-expanded="false" aria-controls="paneLog">
+            <span className="reveal__tab-ico" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                   strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M4 7l4 3.5L4 14" />
+                <path d="M11 15h9M4 19h16" />
+              </svg>
+            </span>
             <span className="reveal__tab-name" data-i18n="summary_log">Журнал работы</span>
+            <span className="reveal__tab-chev" aria-hidden="true">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                   strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M6 9l6 6 6-6" />
+              </svg>
+            </span>
           </button>
         </div>
 
         <div className="reveal__pane hidden" id="panePeaks" role="region"
              aria-labelledby="tabPeaks">
-          {/* Строка подробностей: при наведении на кривую следует за
-              указателем, в покое показывает сильнейший пик. */}
-          <output className="peakchart__readout" id="momentsReadout" aria-live="polite"></output>
-
+        {/* График отвечает на три вопроса сверху вниз. Шапка: что за кривая
+            и как её читать (заголовок зависит от источника — чат Twitch или
+            повторы YouTube). Рамка: сама запись, номера моментов над ней и
+            яркие отрезки там, где вырезаны клипы. Строка под осью: подробности
+            выбранного момента и кнопка, которая открывает его клип, — то же,
+            что раньше было доступно только наведением. */}
         <div className="peakchart" id="momentsRail">
-          <svg className="peakchart__svg" viewBox="0 0 1000 100"
-               preserveAspectRatio="none" aria-hidden="true" focusable="false">
-            <defs>
-              <linearGradient id="peakFill" x1="0" y1="0" x2="0" y2="1">
-                <stop className="peakchart__stop-a" offset="0%" />
-                <stop className="peakchart__stop-b" offset="100%" />
-              </linearGradient>
-              {/* Столб подсветки пика: гаснет к краям, поэтому читается как
-                  свечение вокруг места, а не как отрезок с границами. Границ у
-                  него быть и не должно — см. momentBands в legacy.js. */}
-              <linearGradient id="peakBand" x1="0" y1="0" x2="1" y2="0">
-                <stop className="peakchart__band-edge" offset="0%" />
-                <stop className="peakchart__band-core" offset="50%" />
-                <stop className="peakchart__band-edge" offset="100%" />
-              </linearGradient>
-            </defs>
-            <g id="momentsPlot"></g>
-          </svg>
-          <div className="peakchart__marks" id="momentsTrack"></div>
-          <div className="peakchart__cursor" id="momentsCursor" hidden aria-hidden="true"></div>
+          <div className="peakchart__head">
+            <div className="peakchart__intro">
+              <p className="peakchart__title" id="momentsTitle">Активность по ходу записи</p>
+              <p className="peakchart__lede" id="momentsLede"></p>
+            </div>
+            <ul className="peakchart__legend">
+              <li>
+                <i className="peakchart__key peakchart__key--curve" aria-hidden="true"></i>
+                <span id="momentsKeyCurve">Активность</span>
+              </li>
+              <li>
+                <i className="peakchart__key peakchart__key--clip" aria-hidden="true"></i>
+                <span data-i18n="peaks_key_clip">Отрезок клипа</span>
+              </li>
+              <li>
+                <i className="peakchart__key peakchart__key--typical" aria-hidden="true"></i>
+                <span data-i18n="peaks_key_typical">Обычный уровень</span>
+              </li>
+            </ul>
+          </div>
+
+          <div className="peakchart__frame" id="momentsFrame">
+            <div className="peakchart__spot" id="momentsSpot" aria-hidden="true"></div>
+            <svg className="peakchart__svg" viewBox="0 0 1000 100"
+                 preserveAspectRatio="none" aria-hidden="true" focusable="false">
+              <defs>
+                <linearGradient id="peakFill" x1="0" y1="0" x2="0" y2="1">
+                  <stop className="peakchart__stop-a" offset="0%" />
+                  <stop className="peakchart__stop-b" offset="100%" />
+                </linearGradient>
+                {/* Заливка внутри окон клипов: та же кривая, но ярче — видно,
+                    какие куски записи стали клипами. */}
+                <linearGradient id="peakFillClip" x1="0" y1="0" x2="0" y2="1">
+                  <stop className="peakchart__stop-clip-a" offset="0%" />
+                  <stop className="peakchart__stop-clip-b" offset="100%" />
+                </linearGradient>
+              </defs>
+              <g id="momentsPlot"></g>
+            </svg>
+            <div className="peakchart__pins" id="momentsTrack"></div>
+            <div className="peakchart__cursor" id="momentsCursor" hidden aria-hidden="true">
+              <span className="peakchart__tag">
+                <span className="peakchart__tag-time" id="momentsCursorTime"></span>
+                <span className="peakchart__tag-level" id="momentsCursorLevel"></span>
+              </span>
+            </div>
+          </div>
           <div className="peakchart__axis" id="momentsAxis" aria-hidden="true"></div>
+
+          <div className="peakchart__detail">
+            <div className="peakchart__nav">
+              <button type="button" className="peakchart__step" id="momentsPrev" data-step="-1"
+                      aria-label="Предыдущий момент" data-i18n-aria="peaks_prev">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                     strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M15 6l-6 6 6 6" />
+                </svg>
+              </button>
+              <button type="button" className="peakchart__step" id="momentsNext" data-step="1"
+                      aria-label="Следующий момент" data-i18n-aria="peaks_next">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                     strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M9 6l6 6-6 6" />
+                </svg>
+              </button>
+            </div>
+            <output className="peakchart__readout" id="momentsReadout" aria-live="polite"></output>
+            <button type="button" className="peakchart__open" id="momentsOpen" hidden>
+              <span data-i18n="peaks_open">Открыть клип</span>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                   strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M7 17L17 7M9 7h8v8" />
+              </svg>
+            </button>
+          </div>
         </div>
         </div>
 
@@ -831,18 +902,29 @@ export default function RunTool() {
          прожиг, оценка, ручки оформления и связь карточек-близнецов остались
          нетронутыми: обработчики делегированы на document и ищут .clip. */}
     <div className="panel hidden" id="clips-section">
-      <div className="panel__head">
-        <div className="panel__title-group">
-          <span className="panel__title" data-i18n="panel_clips">Готовые клипы</span>
+      {/* Шапка результата — один акцент на весь блок: число готовых клипов
+           кислотным, с мазком маркера. Оно подпрыгивает, когда приходит
+           очередной клип, — нарезка видна живой, а не застывшим списком.
+           Под заголовком — итог прогона тихой моно-строкой (legacy.js:
+           renderVerdict), справа — единственное действие раздела. Линия снизу
+           с кислотным отрезком прорисовывается, когда раздел появляется. */}
+      <div className="panel__head clipshead">
+        <div className="clipshead__main">
+          <h2 className="clipshead__title">
+            <span data-i18n="panel_clips">Готовые клипы</span>
+            <span className="clipshead__count" id="clipsCount"></span>
+          </h2>
+          {/* Вердикт прогона: формат назван один раз и до карточек, чтобы не
+               приходилось выводить его из того, какой плеер шире. */}
+          <div className="verdict" id="clipsVerdict"></div>
+        </div>
+        <div className="panel__title-group clipshead__acts">
           <button type="button" className="btn btn--burn-all" id="burnAllTitlesBtn"
                   title="Вшить названия во все готовые клипы и заменить файлы"
                   data-i18n="js_burn_all_btn">
             Вшить все названия
           </button>
         </div>
-        {/* Вердикт прогона: формат назван один раз и до карточек, чтобы не
-             приходилось выводить его из того, какой плеер шире. */}
-        <div className="verdict" id="clipsVerdict"></div>
       </div>
       {/* Дорезка к готовому прогону: «ещё клипы» и выбор момента вручную.
            Скрыта, пока набор менять нельзя (legacy.js: syncManage). В режиме

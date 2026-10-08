@@ -110,6 +110,70 @@ export function arrangeHistory(runs, {
   };
 }
 
+/* Идущий прогон (план 2026-10-07).
+
+   Сервер отдаёт его отдельно от истории — полем `active`: в счётчики, очистку
+   и закрепление он не входит. На экране же он стоит среди нарезок, первым в
+   своём дне, и клипы появляются в нём по мере нарезки. Здесь — чистые
+   расчёты для его карточки. */
+
+/* Список для раскладки: идущий прогон поверх законченных. Дубль по runId
+   возможен на стыке «прогон закончился» — история уже знает его законченным,
+   а опрос ещё нет; законченный вариант правдивее. */
+export function withActive(runs, active) {
+  if (!active || runs.some((run) => run.runId === active.runId)) return runs;
+  return [active, ...runs];
+}
+
+// Этап прогона — теми же словами, что шаги на главной.
+const STAGE_KEYS = {
+  resolving: ['step_info', 'Информация об источнике'],
+  scanning: ['step_scan', 'Скан чата'],
+  scoring: ['step_score', 'Оценка'],
+  refining: ['step_refine', 'Уточнение'],
+  moments: ['step_refine', 'Уточнение'],
+  cutting: ['step_cut', 'Нарезка'],
+  done: ['step_done', 'Готово'],
+};
+
+/* Подпись хода прогона: [ключ словаря, запасной текст]. */
+export function liveStage(run) {
+  const live = run.live || {};
+  if (live.stale) return ['hist_live_stale', 'Похоже, нарезка прервалась'];
+  if (live.queued) return ['status_queued', 'В очереди…'];
+  if (live.stage === 'scanning' && run.platform === 'youtube') {
+    return ['step_scan_youtube', 'Анализ видео'];
+  }
+  return STAGE_KEYS[live.stage] || STAGE_KEYS.resolving;
+}
+
+/* Сколько клипов в этом прогоне будет. Пока нарезка не началась, известно
+   только, сколько заказали; на нарезке — сколько моментов реально режется
+   (их бывает меньше: запись короткая или моментов не нашлось). */
+export function liveTotal(run) {
+  const live = run.live || {};
+  const cutting = live.cutting && Number(live.cutting.total);
+  return cutting > 0 ? cutting : Math.max(0, Number(live.expected) || 0);
+}
+
+/* «Клип 3 из 5» — только на нарезке: до неё считать нечего. */
+export function liveCounter(run) {
+  const live = run.live || {};
+  if (live.stage !== 'cutting' || !live.cutting) return null;
+  const total = liveTotal(run);
+  if (!total) return null;
+  const done = (run.clips || []).length;
+  return { current: Math.min(total, Math.max(done + 1, Number(live.cutting.current) || 0)), total };
+}
+
+/* Заготовки «Режу клип N…» под готовыми клипами: видно, сколько ещё будет.
+   У прервавшегося прогона заготовок нет — их никто не дорежет. */
+export function livePlaceholders(run) {
+  const live = run.live;
+  if (!live || live.stale) return 0;
+  return Math.max(0, liveTotal(run) - (run.clips || []).length);
+}
+
 /* Что сказать на пустом месте. Пустота бывает трёх видов, и у каждого свой
    ответ: «ещё ничего нет» зовёт нарезать первую запись, «история пуста» —
    подтверждает, что удалённое удалено, «в избранном пусто» — объясняет звезду.

@@ -35,7 +35,12 @@ export function defaultsFor(meta, styleId) {
   return chosen ? { ...chosen } : null;
 }
 
-export function emScaleOf(meta) {
+/* Коэффициент свой у каждого шрифта: у профилей второго набора шрифты другие
+   (у Russo One 0.83 против 0.64 у Montserrat). Общий em_scale — запасной для
+   старого сервера, который ещё не отдаёт em_scales. */
+export function emScaleOf(meta, styleId) {
+  const own = Number(meta && meta.em_scales && meta.em_scales[styleId]);
+  if (own > 0) return own;
   const value = Number(meta && meta.em_scale);
   return value > 0 ? value : 0.64;
 }

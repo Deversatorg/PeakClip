@@ -266,11 +266,11 @@ def test_rerender_framing_api_and_versions():
         })
         assert res_fail.status_code == 500, f"Expected 500 on subtitle failure, got {res_fail.status_code}: {res_fail.text}"
 
-        # Проверяем, что манифест версий не был поврежден, и активной осталась версия v2
+        # Проверяем, что манифест версий не был поврежден, и активной осталась версия до сбоя (v5)
         manifest = rerender_framing.load_framing_versions(test_dir, "test_clip")
-        assert len(manifest) == 4, f"Expected 4 versions, got {len(manifest)}"
+        assert len(manifest) == 5, f"Expected 5 versions, got {len(manifest)}"
         active_ver = next((v for v in manifest if v["active"]), None)
-        assert active_ver is not None and active_ver["version_id"] == "v2", f"Expected v2 active, got {active_ver}"
+        assert active_ver is not None and active_ver["version_id"] == "v5", f"Expected v5 active, got {active_ver}"
 
         print("test_rerender_framing_api_and_versions PASSED")
     finally:
