@@ -59,7 +59,7 @@ def consume(db, token: str, kind: str) -> User | None:
         return None
     row = db.execute(
         select(EmailToken).where(EmailToken.token_hash == _hash(token),
-                                 EmailToken.kind == kind)
+                                 EmailToken.kind == kind).with_for_update()
     ).scalar_one_or_none()
     if row is None or row.used_at is not None or row.expires_at <= now():
         return None

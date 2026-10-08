@@ -15,7 +15,9 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from datetime import timedelta
+from threading import Event
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.dirname(HERE)
@@ -295,6 +297,37 @@ def run():
         check(old.status_code == 401, "старый пароль обязан перестать работать")
         fresh = client.post("/api/auth/login", json={"email": email, "password": new_password})
         check(fresh.status_code == 200, f"вход новым паролем: {fresh.status_code}")
+
+        # A reset link is single-use even if two requests arrive together. Hold
+        # the first transaction open while the second tries to consume it.
+        with session_factory()() as first_db:
+            user = first_db.execute(select(User).where(User.email == email)).scalar_one()
+            race_token = tokens.issue(first_db, user, tokens.RESET)
+            first_db.commit()
+            check(tokens.consume(first_db, race_token, tokens.RESET) is not None,
+                  "первый запрос должен принять новую ссылку сброса")
+
+            started = Event()
+
+            def consume_again():
+                with session_factory()() as second_db:
+                    started.set()
+                    claimed = tokens.consume(second_db, race_token, tokens.RESET)
+                    second_db.commit()
+                    return claimed is not None
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                second = pool.submit(consume_again)
+                check(started.wait(5), "второй запрос не начал чтение токена")
+                try:
+                    second.result(timeout=0.3)
+                    check(False, "второй запрос прошёл до фиксации первого")
+                except FutureTimeout:
+                    pass
+                finally:
+                    first_db.commit()
+                check(second.result(timeout=5) is False,
+                      "ссылка сброса сработала повторно после параллельного запроса")
 
         # --- лимит попыток ---------------------------------------------------
         codes = [client.post("/api/auth/login",
