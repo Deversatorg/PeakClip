@@ -851,12 +851,6 @@ def restore(item, user):
     исходник — первая версия истории (см. clip_versions), и возврат к нему —
     обычное переключение версии. Маршрут остался ради уже открытых вкладок.
     """
-    target = _find_clip(item.get("clip_url") or "", user)
-    folder = os.path.dirname(target)
-    cb = clip_versions.clean_base_of(target)
-    data = clip_versions.ensure(folder, cb)
-    if data.get("active") == "v1":
-        raise RerenderError(409, "Заголовок этого клипа не перерисовывали — возвращать нечего")
     res = clip_versions.switch({**item, "version_id": "v1"}, user)
     res["restorable"] = False
     return res

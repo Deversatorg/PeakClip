@@ -658,6 +658,12 @@ def active_job(request: Request):
     user = optional_user(request)
     if accounts_enabled() and user is None:
         return {"job": None}
+    # The account banner has a separate compact `/account/active-job` shape.
+    # Resume on the main page needs the full public job descriptor (params and
+    # server start time), so use that service lookup when persistence is on.
+    if store.service_mode():
+        from jobs.service import resume_active_for
+        return {"job": resume_active_for(user)}
     return {"job": store.active_for(user)}
 
 
