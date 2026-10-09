@@ -50,7 +50,7 @@ export function subtitleTrack(params) {
   return tracks.get(query);
 }
 
-let current = null;   // { video, jassub, fonts: Set }
+let current = null;   // { video, jassub, fonts: Set, customCanvas }
 let latest = 0;       // номер последнего вызова: ответ на старый отбрасывается
 
 async function repaint(entry) {
@@ -69,7 +69,7 @@ async function repaint(entry) {
    { clip, style, target, position }. Ответ: 'shown', 'empty' (у клипа нет
    слов, которые можно показать), 'failed' (не загрузилось) или 'stale'
    (пока ждали, попросили другое). */
-export async function showSubtitles(video, params) {
+export async function showSubtitles(video, params, createCanvas = null) {
   const call = ++latest;
   let lib;
   let track;
@@ -85,11 +85,18 @@ export async function showSubtitles(video, params) {
     return track ? 'empty' : 'failed';
   }
   const fonts = (track.fonts || []).map((url) => new URL(url, location.href).href);
-  if (current && current.video !== video) await dropCurrent();
+  if (current && (current.video !== video || current.customCanvas !== !!createCanvas)) {
+    await dropCurrent();
+  }
+  let canvas = null;
   try {
     if (!current) {
+      // В обычном режиме JASSUB вставляет свой холст рядом с video. Для
+      // составного кадра ему нужен отдельный слой поверх холста вставки.
+      canvas = createCanvas ? createCanvas() : null;
       const jassub = new lib.JASSUB({
         video,
+        ...(canvas ? { canvas } : {}),
         subContent: track.ass,
         workerUrl: lib.workerUrl,
         wasmUrl: lib.wasmUrl,
@@ -100,7 +107,7 @@ export async function showSubtitles(video, params) {
         // переданы — те же, что у прожига.
         queryFonts: false,
       });
-      current = { video, jassub, fonts: new Set(fonts) };
+      current = { video, jassub, fonts: new Set(fonts), customCanvas: !!createCanvas };
       await jassub.ready;
     } else {
       const missing = fonts.filter((url) => !current.fonts.has(url));
@@ -114,6 +121,7 @@ export async function showSubtitles(video, params) {
     await repaint(current);
     return 'shown';
   } catch {
+    if (canvas && canvas.isConnected) canvas.remove();
     await dropCurrent();
     return 'failed';
   }

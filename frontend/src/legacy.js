@@ -3866,25 +3866,20 @@ async function applySubtitlePreview(card) {
   const history = clipVersions.get(input.dataset.clipId);
   const burned = burnedSubtitles(history && history.versions);
   const burnedSubs = burned && typeof burned === 'object' ? burned : null;
+  const box = card.querySelector('.clip__preview-box');
+  const footagePreview = !!box && box.classList.contains('has-footage');
   const inFile = st.enabled
     ? !!burnedSubs && burnedSubs.style === st.style && burnedSubs.position === st.position
     : !burnedSubs;
-  if (inFile) {
+  // При вставке виден чистый мастер, а не файл с прожжёнными субтитрами:
+  // даже совпадающий стиль нужно нарисовать поверх составного кадра.
+  if (inFile && !footagePreview) {
     restoreSubtitleBase(card, player);
     hideSubtitles();
     setNote('');
     return;
   }
-  const box = card.querySelector('.clip__preview-box');
-  if (box && box.classList.contains('has-footage')) {
-    // Со вставкой субтитры ложатся на склеенный кадр; в превью вставки их
-    // пока нет — видно после прожига.
-    hideSubtitles();
-    setNote(st.enabled ? t(tr, 'js_subs_note_footage',
-      'Со вставкой субтитры видны после «Вшить в MP4».') : '');
-    return;
-  }
-  if (burnedSubs && !ensureSubtitleCleanBase(player)) {
+  if (burnedSubs && !footagePreview && !ensureSubtitleCleanBase(player)) {
     hideSubtitles();
     setNote(t(tr, 'js_subs_note_burned',
       'В этом файле уже вшиты другие субтитры. Новый вид появится после «Вшить в MP4».'));
@@ -3902,10 +3897,17 @@ async function applySubtitlePreview(card) {
   } catch {
     // ссылка уже в обычном виде
   }
+  const createCanvas = footagePreview ? () => {
+    const canvas = document.createElement('canvas');
+    canvas.className = 'clip__subtitle-composite';
+    canvas.setAttribute('aria-hidden', 'true');
+    box.insertBefore(canvas, box.querySelector('.clip__title-overlay'));
+    return canvas;
+  } : null;
   const result = await showSubtitles(player, {
     clip, style: st.style, position: st.position,
     target: card.classList.contains('clip--v') ? 'vertical' : 'horizontal',
-  });
+  }, createCanvas);
   if (result === 'failed') {
     setNote(t(tr, 'js_subs_note_failed',
       'Предпросмотр субтитров не загрузился. В файл они всё равно лягут по «Вшить в MP4».'));
