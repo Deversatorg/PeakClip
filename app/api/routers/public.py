@@ -37,6 +37,7 @@ from api.schemas import (
 )
 from api.state import store as store_db
 from api.source_preview import slot as source_preview_slot
+from api import subtitle_frame
 from config import OUTPUT_DIR, missing_tools
 from disk_capacity import DiskCapacityError, require_free_disk
 from ml_inference import LocalCandidateRanker
@@ -1188,6 +1189,39 @@ def clip_subtitles(clip: str, request: Request,
     if request.headers.get("if-none-match") == tag:
         return Response(status_code=304, headers={"ETag": tag})
     return JSONResponse(body, headers={"ETag": tag, "Cache-Control": "private, no-cache"})
+
+
+@router.get("/api/clips/subtitles/frame")
+def clip_subtitle_frame(clip: str, request: Request, t: float,
+                        style: str = subs.DEFAULT_STYLE_ID,
+                        target: Literal["horizontal", "vertical"] = "vertical",
+                        position: Literal["auto", "bottom", "middle", "top"] = "auto"):
+    """A single transparent subtitle frame for browsers without live libass."""
+    user = optional_user(request)
+    if accounts_enabled() and user is None:
+        raise HTTPException(401, "Нужно войти")
+    if style not in subs.STYLES:
+        raise HTTPException(422, "Неизвестный стиль субтитров")
+    try:
+        clip_file = rerender._find_clip(clip, user)
+    except rerender.RerenderError as exc:
+        raise HTTPException(exc.status, exc.message) from exc
+    base = os.path.splitext(os.path.basename(clip_file))[0]
+    for suffix in (".clean", "_vertical"):
+        if base.endswith(suffix):
+            base = base[:-len(suffix)]
+    doc = subs.load_words(os.path.join(os.path.dirname(clip_file), base + ".words.json"))
+    if doc is None:
+        raise HTTPException(404, {"code": "no_words",
+                                  "message": "У этого клипа нет слов для субтитров"})
+    seconds = subtitle_frame.preview_time(t, doc)
+    spend(request, user, "subtitle-frame:minute", 12, window_seconds=60)
+    spend(request, user, "subtitle-frame", 120)
+    with subtitle_frame.slot():
+        image = subtitle_frame.render(doc, style, target, position, seconds)
+    return Response(image, media_type="image/png",
+                    headers={"Cache-Control": "private, no-store",
+                             "X-Content-Type-Options": "nosniff"})
 
 
 def _render_in_queue(rate_token):

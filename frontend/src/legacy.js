@@ -1,5 +1,5 @@
 import { formatTitleForOverlay } from './titleOverlay.js';
-import { hideSubtitles, showSubtitles } from './subtitleOverlay.js';
+import { hideSubtitles, showSubtitles, showSubtitleFallback } from './subtitleOverlay.js';
 import {
   loadTitleStyleMeta, defaultsFor, baseSizeFor, emScaleOf, previewVars,
   rememberStyle, recallStyle, pickStyle, listPresets, savePreset, deletePreset,
@@ -3904,13 +3904,29 @@ async function applySubtitlePreview(card) {
     box.insertBefore(canvas, box.querySelector('.clip__title-overlay'));
     return canvas;
   } : null;
-  const result = await showSubtitles(player, {
+  const subtitleParams = {
     clip, style: st.style, position: st.position,
     target: card.classList.contains('clip--v') ? 'vertical' : 'horizontal',
-  }, createCanvas);
+  };
+  const result = await showSubtitles(player, subtitleParams, createCanvas);
   if (result === 'failed') {
-    setNote(t(tr, 'js_subs_note_failed',
-      'Предпросмотр субтитров не загрузился. В файл они всё равно лягут по «Вшить в MP4».'));
+    const active = subtitleStates.get(input.dataset.clipId) || normalizeSubState({});
+    if (card.dataset.clipKey !== STAGE_KEY || !active.enabled ||
+        active.style !== st.style || active.position !== st.position || !box.isConnected) return;
+    const fallbackResult = await showSubtitleFallback(
+      player, subtitleParams, box,
+      failed => setNote(failed ? t(tr, 'js_subs_note_failed',
+        'Предпросмотр субтитров не загрузился. В файл они всё равно лягут по «Вшить в MP4».')
+        : t(tr, 'js_subs_note_static',
+          'Статичный предпросмотр: остановите видео на нужном кадре, чтобы увидеть субтитры.')),
+    );
+    const stillActive = subtitleStates.get(input.dataset.clipId) || normalizeSubState({});
+    if (card.dataset.clipKey !== STAGE_KEY || !stillActive.enabled ||
+        stillActive.style !== st.style || stillActive.position !== st.position || !box.isConnected) return;
+    if (fallbackResult === 'failed') {
+      setNote(t(tr, 'js_subs_note_failed',
+        'Предпросмотр субтитров не загрузился. В файл они всё равно лягут по «Вшить в MP4».'));
+    }
   } else if (result === 'empty') {
     setNote(t(tr, 'js_subs_note_empty', 'В этом клипе не нашлось речи для субтитров.'));
   }

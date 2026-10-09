@@ -18,10 +18,11 @@ for (let index = src.indexOf('{', start); index < src.length; index++) {
 if (end < 0) throw new Error('applySubtitlePreview не разобрана');
 const functionSource = src.slice(start, end);
 
-function fixture({ footage = false, enabled = true, style = 'tiktok_classic', result = 'shown' } = {}) {
-  const calls = { shown: [], hidden: 0, restored: 0, inserted: [] };
+function fixture({ footage = false, enabled = true, style = 'tiktok_classic', result = 'shown', fallbackResult = 'shown' } = {}) {
+  const calls = { shown: [], fallback: [], hidden: 0, restored: 0, inserted: [] };
   const title = {};
   const box = {
+    isConnected: true,
     classList: { contains: name => name === 'has-footage' && footage },
     querySelector: name => name === '.clip__title-overlay' ? title : null,
     insertBefore: (canvas, anchor) => calls.inserted.push({ canvas, anchor }),
@@ -49,6 +50,11 @@ function fixture({ footage = false, enabled = true, style = 'tiktok_classic', re
       calls.shown.push({ video, params, createCanvas });
       if (createCanvas) createCanvas();
       return result;
+    },
+    showSubtitleFallback: async (video, params, container, onError) => {
+      calls.fallback.push({ video, params, container });
+      onError(fallbackResult === 'failed');
+      return fallbackResult;
     },
     document: {
       createElement: () => ({ className: '', setAttribute() {} }),
@@ -80,7 +86,7 @@ test('без вставки совпадающий прожжённый стил
   assert.equal(calls.restored, 1);
 });
 
-test('выключенные субтитры со вставкой не показываются, сбой даёт объяснение', async () => {
+test('выключенные субтитры со вставкой не показываются; сбой JASSUB даёт кадр', async () => {
   const off = fixture({ footage: true, enabled: false });
   await off.apply();
   assert.equal(off.calls.shown.length, 0);
@@ -89,6 +95,12 @@ test('выключенные субтитры со вставкой не пок�
   const failed = fixture({ footage: true, style: 'marker_box', result: 'failed' });
   await failed.apply();
   assert.equal(failed.calls.shown.length, 1);
-  assert.match(failed.note.textContent, /не загрузился/);
+  assert.equal(failed.calls.fallback.length, 1);
+  assert.equal(failed.calls.fallback[0].params.style, 'marker_box');
+  assert.match(failed.note.textContent, /Статичный предпросмотр/);
   assert.equal(failed.note.hidden, false);
+
+  const unavailable = fixture({ footage: true, style: 'marker_box', result: 'failed', fallbackResult: 'failed' });
+  await unavailable.apply();
+  assert.match(unavailable.note.textContent, /не загрузился/);
 });
