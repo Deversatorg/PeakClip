@@ -58,6 +58,9 @@ REJECTED = [
     ("gopher://twitch.tv/videos/1", "twitch"),
     # Нестандартный порт у площадки — признак, что адрес ведёт не туда.
     ("https://twitch.tv:8080/videos/1", "twitch"),
+    # urlparse откладывает проверку порта до обращения к parsed.port.
+    ("https://twitch.tv:invalid/videos/1", "twitch"),
+    ("https://twitch.tv:99999/videos/1", "twitch"),
     # Путь не той формы: это канал, а не запись.
     ("https://www.twitch.tv/somestreamer", "twitch"),
     ("https://www.youtube.com/watch?v=../../etc", "youtube"),
