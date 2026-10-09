@@ -88,6 +88,9 @@ x-app-env: &app-env
 services:
   caddy:
     image: caddy:2-alpine@sha256:d44355d3c2149dc580ce2cac735955d1c08d3d00882c30489c241aa51a5c10d9
+    networks:
+      default:
+        ipv4_address: 172.31.240.18
     restart: unless-stopped
     logging: *logging
     ports:
@@ -151,6 +154,9 @@ services:
 
   worker:
     <<: [*image, *app-env]
+    networks:
+      default:
+        ipv4_address: 172.31.240.19
     deploy: *gpu
     restart: unless-stopped
     # Пилот на одной карте: обе очереди выполняет один процесс. После
@@ -170,6 +176,9 @@ services:
 
   render-worker:
     <<: [*image, *app-env]
+    networks:
+      default:
+        ipv4_address: 172.31.240.20
     # Включать только после замера RAM/VRAM/NVENC при параллельном анализе.
     profiles: ["parallel-render"]
     deploy: *gpu
@@ -187,6 +196,9 @@ services:
 
   cleaner:
     <<: [*image, *app-env]
+    networks:
+      default:
+        ipv4_address: 172.31.240.21
     restart: unless-stopped
     logging: *logging
     # Heartbeat — каждую минуту; кэш кандидатов — каждые 10 минут;
@@ -229,6 +241,9 @@ services:
   # схему, а не каждый контейнер на старте (6.5 плана).
   migrate:
     <<: [*image, *app-env]
+    networks:
+      default:
+        ipv4_address: 172.31.240.22
     restart: "no"
     logging: *logging
     command: ["alembic", "upgrade", "head"]
@@ -261,6 +276,9 @@ services:
   # раз в месяц: exec backup sh /scripts/restore-check.sh
   backup:
     image: postgres:16-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea
+    networks:
+      default:
+        ipv4_address: 172.31.240.23
     restart: unless-stopped
     logging: *logging
     environment:

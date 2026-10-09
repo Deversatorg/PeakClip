@@ -132,21 +132,56 @@ for line in guard.splitlines():
 check(bool(subnet), "в правилах исходящего трафика не задана подсеть")
 check(subnet and subnet in compose,
       f"подсеть {subnet!r} из egress-guard.sh не совпадает с docker-compose.prod.yml")
-for blocked in ("10.0.0.0/8", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16"):
+for blocked in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+                "127.0.0.0/8", "169.254.0.0/16", "100.64.0.0/10"):
     check(blocked in guard, f"внутренняя сеть {blocked} не закрыта воркеру")
+check("bridge-nf-call-iptables" in guard and '!= "1"' in guard,
+      "фильтрация между контейнерами не проверяет br_netfilter на хосте")
+check('iptables -I "$HOST_CHAIN" 1 -s "$SUBNET" -m addrtype --dst-type LOCAL -j DROP' in guard,
+      "контейнер может обратиться к публичному IP самого хоста")
 check('iptables -I "$CHAIN" 1 -s "$SUBNET" -d "$SUBNET" -j RETURN' not in guard,
       "широкое разрешение всей сети обходит запрет приватных адресов")
 check(re.search(r"enable_ipv6:\s*false", compose) is not None,
       "IPv4-фильтр нельзя использовать при включённом IPv6 на сети стека")
 static_ips = set(re.findall(r"ipv4_address:\s*([0-9.]+)", compose))
-permits = next((line.split('=', 1)[1].strip().strip('"').split()
-                for line in guard.splitlines() if line.startswith("PERMITS=")), [])
+expected_ips = {
+    "api": "172.31.240.10", "postgres": "172.31.240.11",
+    "redis": "172.31.240.12", "grafana": "172.31.240.13",
+    "prometheus": "172.31.240.14", "node-exporter": "172.31.240.15",
+    "gpu-exporter": "172.31.240.16", "minio": "172.31.240.17",
+    "caddy": "172.31.240.18", "worker": "172.31.240.19",
+    "render-worker": "172.31.240.20", "cleaner": "172.31.240.21",
+    "migrate": "172.31.240.22", "backup": "172.31.240.23",
+}
+service_section = compose.split("\nservices:\n", 1)[1].split("\nnetworks:\n", 1)[0]
+service_blocks = re.split(r"(?m)^  ([a-z][a-z-]*):\s*$", service_section)
+service_ips = {}
+for index in range(1, len(service_blocks), 2):
+    address = re.search(r"ipv4_address:\s*([0-9.]+)", service_blocks[index + 1])
+    if address:
+        service_ips[service_blocks[index]] = address.group(1)
+check(service_ips == expected_ips,
+      f"статические адреса контейнеров разошлись с сетевой политикой: {service_ips!r}")
+permit_block = re.search(r'^PERMITS="(.*?)"', guard, re.MULTILINE | re.DOTALL)
+permits = permit_block.group(1).split() if permit_block else []
 check(bool(permits), "для служебных соединений нужны точные исключения")
 for entry in permits:
-    address, _, port = entry.partition(":")
-    check(address in static_ips and ipaddress.ip_address(address) in ipaddress.ip_network(subnet)
+    parts = entry.split(":")
+    check(len(parts) == 3, f"исключение {entry!r} должно задавать источник, цель и порт")
+    if len(parts) != 3:
+        continue
+    source, address, port = parts
+    check(source in static_ips and address in static_ips
+          and ipaddress.ip_address(source) in ipaddress.ip_network(subnet)
+          and ipaddress.ip_address(address) in ipaddress.ip_network(subnet)
           and port.isdigit(),
-          f"исключение {entry!r} не привязано к статическому IP стека")
+          f"исключение {entry!r} не привязано к двум статическим IP стека")
+    check(not (source in {"172.31.240.10", "172.31.240.19", "172.31.240.20"}
+               and address in {"172.31.240.10", "172.31.240.13", "172.31.240.14",
+                               "172.31.240.15", "172.31.240.16"}),
+          f"загрузчик из API/воркера может попасть на внутренний HTTP-порт: {entry!r}")
+check("remove_legacy_permits" in guard,
+      "старые широкие исключения не удаляются при обновлении правил")
 
 
 # --- браузерная часть (8.3, 8.5) ---------------------------------------------
