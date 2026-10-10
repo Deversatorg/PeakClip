@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from datetime import timedelta
 from threading import Event
 from types import SimpleNamespace
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.dirname(HERE)
@@ -100,9 +101,11 @@ def run():
     sent = []
     mail._send_log = lambda to, subject, text_body: sent.append((to, subject, text_body))
 
-    def token_from_last_letter(path):
-        _to, _subject, body = sent[-1]
-        return body.split(path, 1)[1].split()[0]
+    def token_from_last_letter(path, recipient=None):
+        for _to, _subject, body in reversed(sent):
+            if path in body and (recipient is None or _to == recipient):
+                return body.split(path, 1)[1].split()[0]
+        raise AssertionError(f"письмо с {path} для {recipient} не найдено")
 
     email = "tester@example.com"
     password = "correct horse battery"
@@ -254,6 +257,13 @@ def run():
         check(client.get("/api/auth/me").json()["emailVerified"] is True,
               "после подтверждения /me должен это показывать")
 
+        main_verify_token = token_from_last_letter(mail.VERIFY_PATH, email)
+        main_verified = client.post("/api/auth/email/verify",
+                                    json={"token": main_verify_token})
+        check(main_verified.status_code == 204,
+              f"основной аккаунт для теста загрузки должен быть подтверждён: "
+              f"{main_verified.status_code} {main_verified.text}")
+
         # --- выход и вход --------------------------------------------------
         check(client.post("/api/auth/logout").status_code == 204, "выход не сработал")
         check(client.get("/api/auth/me").status_code == 401,
@@ -278,7 +288,7 @@ def run():
             check(answer.status_code == 204,
                   f"forgot для {address} обязан отвечать 204, а ответил {answer.status_code}")
 
-        reset_token = token_from_last_letter(mail.RESET_PATH)
+        reset_token = token_from_last_letter(mail.RESET_PATH, email)
         reset_letters = len(sent)
         # A second request for the same address (including another case)
         # must neither send another message nor revoke the first link.
@@ -504,6 +514,37 @@ def run():
             raise RuntimeError("temporary storage outage")
         blobs.delete_prefix = unavailable_storage
         try:
+            entered_upload = Event()
+            finish_upload = Event()
+
+            def held_upload(_owner, source, _title):
+                entered_upload.set()
+                if not finish_upload.wait(10):
+                    raise AssertionError("footage upload was not released")
+                os.remove(source)
+                return {"id": "u_test", "kind": "own", "ready": True}
+
+            with patch.object(footage, "add_own", side_effect=held_upload):
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    uploading = pool.submit(client.post, "/api/footage/upload",
+                                            content=b"video-bytes")
+                    try:
+                        if not entered_upload.wait(10):
+                            refused_upload = uploading.result(timeout=20)
+                            raise AssertionError(
+                                "загрузка footage не дошла до обработчика: "
+                                f"{refused_upload.status_code} {refused_upload.text}"
+                            )
+                        during_upload = client.post("/api/auth/account/delete",
+                                                    json={"password": third_password})
+                        check(during_upload.status_code == 503
+                              and during_upload.json()["detail"] == "footage_busy",
+                              "удаление не должно завершаться во время HTTP-загрузки")
+                    finally:
+                        finish_upload.set()
+                    upload_result = uploading.result(timeout=20)
+                    check(upload_result.status_code == 200,
+                          "после освобождения owner lease загрузка должна завершиться")
             with footage_slots.owner_slot(str(deletion_id)):
                 busy_delete = client.post("/api/auth/account/delete",
                                           json={"password": third_password})
