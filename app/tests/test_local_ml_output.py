@@ -73,6 +73,25 @@ def _run_with_mocks(tmp, source, ranked, *, enriched=None, **run_kwargs):
 
 
 class LocalMlOutputTests(unittest.TestCase):
+    def test_cancelled_pipeline_run_is_not_recorded_as_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PeakclipStore(os.path.join(tmp, "test.sqlite3"))
+            output = os.path.join(tmp, "output")
+            os.makedirs(output)
+            with ExitStack() as stack:
+                stack.enter_context(mock.patch.object(pipeline, "missing_tools", return_value=[]))
+                stack.enter_context(mock.patch.object(pipeline, "PeakclipStore", return_value=store))
+                stack.enter_context(mock.patch.object(pipeline, "acquire_run_lock", return_value="lock"))
+                stack.enter_context(mock.patch.object(pipeline, "release_run_lock"))
+                stack.enter_context(mock.patch.object(
+                    pipeline, "analyze_twitch_vod", side_effect=InterruptedError("cancelled")))
+                started = stack.enter_context(mock.patch.object(
+                    store, "start_run", wraps=store.start_run))
+                with self.assertRaises(InterruptedError):
+                    pipeline.run_pipeline("https://twitch.tv/videos/123", output_dir=output)
+            run_id = started.call_args.args[0]
+            self.assertEqual(store.run(run_id)["status"], "cancelled")
+
     def test_ready_model_rejects_missing_model(self):
         fake = mock.Mock()
         fake.status.return_value = {"available": False, "reason": "missing"}

@@ -128,6 +128,12 @@ def signup(payload: SignupRequest, request: Request, response: Response,
         if invite.email and invite.email.strip().lower() != email:
             raise fail("invite_mismatch", 400)
 
+    # In the closed pilot, an unknown invite must not be able to throttle a
+    # legitimate recipient. Charge the address only after validating the code.
+    email_key = hashlib.sha256(email.encode("utf-8")).hexdigest()
+    if not ratelimit.hit(f"signup:email:{email_key}", 5, window_seconds=600):
+        raise fail("rate_limited", 429)
+
     user = User(
         email=email,
         password_hash=passwords.hash_password(payload.password),

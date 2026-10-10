@@ -375,6 +375,13 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
             "degradation_reason": provider.degradation_reason,
             "run_id": run_id,
         }
+    except InterruptedError:
+        try:
+            store.finish_run(run_id, "cancelled")
+        except Exception as exc:
+            # Accounting must not turn a user cancellation into a job error.
+            print(f"Cancellation status unavailable: {type(exc).__name__}")
+        raise
     except Exception:
         store.finish_run(run_id, "error")
         raise

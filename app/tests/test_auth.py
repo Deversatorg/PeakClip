@@ -237,6 +237,35 @@ def run():
                 "invite_token": raw_token})
             check(inv_used.status_code == 400 and inv_used.json()["detail"] == "invite_used",
                   f"использованный инвайт должен отбиваться: {inv_used.status_code} {inv_used.text}")
+
+            # A leaked invite for an existing address must not allow unlimited
+            # password hashing just by rotating the source IP.
+            import hashlib
+            from api.routers import auth as auth_routes
+            from auth import ratelimit
+            with redirect_stdout(output := StringIO()):
+                invite_create(email, hours=24)
+            duplicate_token = parse_qs(urlsplit(output.getvalue().split("Ссылка: ", 1)[1].strip()).fragment)["invite"][0]
+            email_limit_key = f"signup:email:{hashlib.sha256(email.encode()).hexdigest()}"
+            ratelimit.reset(email_limit_key)
+            duplicate_payload = {"name": "Повтор", "email": email.upper(),
+                                 "password": password, "terms": True,
+                                 "invite_token": duplicate_token}
+            with patch.object(auth_routes, "_client_ip",
+                              side_effect=[f"198.51.101.{i}" for i in range(1, 7)]):
+                invalid = [client.post("/api/auth/signup", json=dict(
+                    duplicate_payload, invite_token="wrong-code")) for _ in range(6)]
+            check(all(answer.status_code == 400 for answer in invalid),
+                  "неверные инвайты не должны исчерпывать лимит адресата")
+            with patch.object(auth_routes, "_client_ip",
+                              side_effect=[f"198.51.100.{i}" for i in range(1, 7)]), \
+                 patch.object(auth_routes.passwords, "hash_password", return_value="unused") as hashed:
+                repeated = [client.post("/api/auth/signup", json=duplicate_payload)
+                            for _ in range(6)]
+            check([answer.status_code for answer in repeated] == [409] * 5 + [429]
+                  and hashed.call_count == 5,
+                  "лимит регистрации по адресу должен действовать при смене IP до хеширования пароля")
+            ratelimit.reset(email_limit_key)
         finally:
             settings.invites_required = False
 

@@ -192,22 +192,25 @@ def prune_candidate_cache():
 
 
 def compact_redis_aof():
-    """Rewrite AOF so expired queue/progress keys leave the durable file."""
+    """Rewrite AOF; return whether the daily attempt can be considered done."""
     from jobs import bus
 
     connection = bus.raw_client()
     if connection is None:
-        print("Redis AOF: очередь недоступна, повторить при следующем проходе")
-        return
+        print("Redis AOF: очередь недоступна, повторить через 10 минут")
+        return False
     persistence = connection.info("persistence")
     if not persistence.get("aof_enabled"):
         print("Redis AOF: выключен, компактация не требуется")
-        return
+        return True
     if persistence.get("aof_rewrite_in_progress"):
         print("Redis AOF: компактация уже идёт")
-        return
-    connection.bgrewriteaof()
+        return True
+    if connection.bgrewriteaof() is False:
+        print("Redis AOF: компактация не запущена, повторить через 10 минут")
+        return False
     print("Redis AOF: запущена компактация")
+    return True
 
 
 # Где лежат дампы базы: в томе, куда их пишет служба backup (scripts/db), и
@@ -425,7 +428,9 @@ def main(argv):
     if len(args) != arity:
         print(f"Команде {argv[0]} нужно аргументов: {arity}")
         return 1
-    handler(*args)
+    result = handler(*args)
+    if argv[0] == "compact-redis-aof" and result is False:
+        return 1
     return 0
 
 

@@ -202,7 +202,8 @@ services:
     restart: unless-stopped
     logging: *logging
     # Heartbeat — каждую минуту; кэш кандидатов — каждые 10 минут;
-    # файлы и дампы — каждый шестидесятый проход, AOF Redis — раз в сутки.
+    # файлы и дампы — каждый шестидесятый проход, AOF Redis — раз в сутки
+    # с повтором каждые 10 минут при временном отказе Redis.
     # cleanup-expired тоже запускает sweep, поэтому в первый проход отдельно
     # вызывать его не нужно.
     command:
@@ -210,6 +211,7 @@ services:
       - -c
       - |
         n=0
+        aof_due=1
         while true; do
           if [ "$$((n % 60))" -eq 0 ]; then
             python cli.py cleanup-expired
@@ -221,7 +223,10 @@ services:
             python cli.py prune-candidate-cache
           fi
           if [ "$$n" -eq 0 ]; then
-            python cli.py compact-redis-aof
+            aof_due=1
+          fi
+          if [ "$$aof_due" -eq 1 ] && [ "$$((n % 10))" -eq 0 ]; then
+            if python cli.py compact-redis-aof; then aof_due=0; fi
           fi
           n=$$(( (n + 1) % 1440 ))
           sleep 60
