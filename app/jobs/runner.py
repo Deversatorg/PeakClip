@@ -248,6 +248,7 @@ def run_job(job_id: str):
     started = time.monotonic()
 
     beating = threading.Event()
+    bus.touch_worker(job_id)
     heartbeat = threading.Thread(target=_supervisor, args=(job_id, beating), daemon=True)
     heartbeat.start()
 
@@ -359,6 +360,9 @@ def _supervisor(job_id, stop):
     ticks = 0
     while not stop.wait(1):
         ticks += 1
+        # Keep a Redis witness even through a prolonged Postgres outage. A
+        # newly recovered cleaner must not close a still-running pipeline.
+        bus.touch_worker(job_id)
         try:
             if bus.is_cancelled(job_id):
                 progress.request_cancel()

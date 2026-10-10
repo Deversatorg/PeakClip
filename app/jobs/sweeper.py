@@ -13,6 +13,7 @@
 Уборка зовётся перед постановкой новой задачи и ежеминутным cleaner. Второй
 путь закрывает призраков, даже если человек больше не нажимает «Запустить».
 """
+import time
 from datetime import timedelta
 
 from sqlalchemy import select, update
@@ -81,20 +82,29 @@ def _lost_queued_ids(db, edge):
 def sweep_stale(db) -> int:
     """Закрыть брошенные задачи и восстановить учёт терминальных прогонов."""
     from auth.sessions import now
+    from jobs import bus
     from models import Job
 
     finished_at = now()
     edge = finished_at - STALE_AFTER
-    # The heartbeat can refresh while a SELECT result is being processed.
-    # Claim only rows still stale at the UPDATE itself; concurrent sweepers
-    # then cannot both release the same reservation.
+    candidates = list(db.scalars(select(Job.id).where(
+        Job.status == "running", Job.heartbeat_at < edge)))
+    missing = [job_id for job_id in candidates if bus.worker_alive(job_id) is False]
+    if missing:
+        # A Redis restart can erase leases while a worker keeps running. Give
+        # its one-second supervisor loop a chance to restore the lease, then
+        # recheck. Unavailable Redis is not evidence of a dead worker.
+        time.sleep(2)
+        missing = [job_id for job_id in missing if bus.worker_alive(job_id) is False]
+    # The DB heartbeat can refresh during the Redis checks. Claim only rows
+    # still stale at UPDATE; concurrent sweepers cannot release twice.
     stale_ids = list(db.scalars(
         update(Job)
-        .where(Job.status == "running", Job.heartbeat_at < edge)
+        .where(Job.id.in_(missing), Job.status == "running", Job.heartbeat_at < edge)
         .values(status="error", error=MESSAGE, error_kind="WorkerLost",
                 finished_at=finished_at)
         .returning(Job.id)
-    ))
+    )) if missing else []
     lost_queue_ids = _lost_queued_ids(db, edge)
     lost_ids = []
     if lost_queue_ids:

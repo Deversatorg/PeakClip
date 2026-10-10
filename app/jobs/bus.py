@@ -20,6 +20,10 @@ from settings import settings
 # хвост, а платить за бесконечную ленту в памяти незачем.
 LOG_LIMIT = 2000
 TTL_SECONDS = 24 * 3600
+# A separate witness for a running worker when Postgres cannot accept its
+# heartbeat. The supervisor refreshes this every second; a dead worker's key
+# expires well before the DB stale threshold.
+WORKER_LEASE_SECONDS = 120
 
 _client = None
 _raw_client = None
@@ -191,6 +195,29 @@ def clear(job_id):
                           _key(job_id, "log_total"), _key(job_id, "cancel"))
     except Exception:
         pass
+
+
+def touch_worker(job_id) -> bool:
+    """Refresh an ephemeral worker lease independently of Postgres."""
+    connection = client()
+    if connection is None:
+        return False
+    try:
+        return bool(connection.set(_key(job_id, "worker_alive"), "1",
+                                   ex=WORKER_LEASE_SECONDS))
+    except Exception:
+        return False
+
+
+def worker_alive(job_id) -> bool | None:
+    """True/False for a readable Redis; None when liveness is unknown."""
+    connection = client()
+    if connection is None:
+        return None
+    try:
+        return bool(connection.exists(_key(job_id, "worker_alive")))
+    except Exception:
+        return None
 
 
 # --- что умеет воркер -------------------------------------------------------

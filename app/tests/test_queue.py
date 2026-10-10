@@ -70,6 +70,8 @@ def check(condition, message):
 
 
 def run():
+    from unittest.mock import patch
+
     migrate = subprocess.run(
         [sys.executable, "-m", "alembic", "upgrade", "head"],
         cwd=APP, env=dict(os.environ, PYTHONIOENCODING="utf-8"),
@@ -222,6 +224,25 @@ def run():
             row.status = "running"
             row.heartbeat_at = now() - timedelta(hours=1)
             db.commit()
+        check(bus.worker_alive(other_id) is False,
+              "до запуска воркера Redis не должен показывать живую аренду")
+        check(bus.touch_worker(other_id) and bus.worker_alive(other_id) is True,
+              "воркер должен обновлять аренду в Redis")
+        with session_factory()() as db:
+            check(service.sweep_stale(db) == 0 and
+                  db.get(Job, uuid.UUID(other_id)).status == "running",
+                  "живой воркер при старом heartbeat БД не должен стать WorkerLost")
+        bus.client().delete(bus._key(other_id, "worker_alive"))
+        with patch.object(bus, "worker_alive", return_value=True):
+            with session_factory()() as db:
+                check(service.sweep_stale(db) == 0 and
+                      db.get(Job, uuid.UUID(other_id)).status == "running",
+                      "живой воркер при старом heartbeat БД не должен стать WorkerLost")
+        with patch.object(bus, "worker_alive", return_value=None):
+            with session_factory()() as db:
+                check(service.sweep_stale(db) == 0 and
+                      db.get(Job, uuid.UUID(other_id)).status == "running",
+                      "при недоступном Redis живого воркера нельзя объявлять потерянным")
         with session_factory()() as db:
             swept = service.sweep_stale(db)
             check(swept >= 1, "брошенный прогон обязан быть закрыт сборщиком")
