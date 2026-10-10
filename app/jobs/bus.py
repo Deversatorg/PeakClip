@@ -210,7 +210,11 @@ def touch_worker(job_id) -> bool:
 
 
 def worker_alive(job_id) -> bool | None:
-    """True/False for a readable Redis; None when liveness is unknown."""
+    """True/False for a readable Redis; None when configured Redis is down."""
+    if not settings.redis_url:
+        # Local mode has no worker lease by design. Keep DB-only stale-job
+        # recovery working there; an outage of configured Redis is different.
+        return False
     connection = client()
     if connection is None:
         return None
