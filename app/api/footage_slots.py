@@ -1,7 +1,7 @@
 """Bound simultaneous footage uploads and preparation across API processes."""
 from contextlib import contextmanager
 from secrets import token_hex
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
 
 from fastapi import Depends, HTTPException
 
@@ -15,7 +15,10 @@ SLOTS = 2
 # The API upload itself has a ten-minute deadline before the same preparation.
 LEASE_SECONDS = 30 * 60
 KEY_PREFIX = "footage:slot"
+OWNER_PREFIX = "footage:owner"
 _local_slots = BoundedSemaphore(SLOTS)
+_owner_guard = Lock()
+_local_owners = set()
 _RELEASE = """
 if redis.call('get', KEYS[1]) == ARGV[1] then
     return redis.call('del', KEYS[1])
@@ -26,6 +29,50 @@ return 0
 
 def _busy():
     return HTTPException(503, "footage_busy", headers={"Retry-After": "15"})
+
+
+@contextmanager
+def owner_slot(owner):
+    """Only one upload/preparation per account, including across API workers.
+
+    This keeps the filesystem count in footage.add_own from admitting two
+    simultaneous uploads when the owner is one item below OWN_LIMIT.
+    """
+    if not settings.redis_url:
+        with _owner_guard:
+            if owner in _local_owners:
+                raise _busy()
+            _local_owners.add(owner)
+        try:
+            yield
+        finally:
+            with _owner_guard:
+                _local_owners.discard(owner)
+        return
+
+    try:
+        connection = bus.raw_client()
+    except Exception as exc:
+        raise _busy() from exc
+    if connection is None:
+        raise _busy()
+    token = token_hex(16)
+    key = f"{OWNER_PREFIX}:{owner}"
+    try:
+        if not connection.set(key, token, nx=True, ex=LEASE_SECONDS):
+            raise _busy()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _busy() from exc
+    try:
+        yield
+    finally:
+        try:
+            connection.eval(_RELEASE, 1, key, token)
+        except Exception:
+            # The lease expires even if Redis drops during release.
+            pass
 
 
 @contextmanager
@@ -72,5 +119,6 @@ def capacity(_user=Depends(verified_user)):
     """FastAPI yield dependency: authenticate before reserving capacity."""
     if settings.pilot_paused:
         raise HTTPException(503, "pilot_paused")
-    with slot():
+    owner = str(getattr(_user, "id", "") or "local").lower()
+    with owner_slot(owner), slot():
         yield
