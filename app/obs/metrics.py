@@ -19,9 +19,11 @@ gauge, а не counter: counter обязан только расти, а окн�
 Наружу это не смотрит: порт API не опубликован, а Caddy на `/metrics`
 отвечает 404 (см. Caddyfile).
 """
+import re
 import time
 
 WINDOW_HOURS = 24
+_DB_DUMP_KEY = re.compile(r"backups/db/peakclip-\d{8}T\d{6}Z\.dump\Z")
 
 
 def render() -> str:
@@ -259,16 +261,23 @@ def _backups(out):
         return
     try:
         answer = blobs.client().list_objects_v2(
-            Bucket=settings.storage_bucket, Prefix="backups/", MaxKeys=1000)
+            Bucket=settings.storage_bucket, Prefix="backups/db/peakclip-", MaxKeys=1000)
     except Exception:  # noqa: BLE001
         # An unreadable bucket is not an empty metric: the backup alert uses
         # backup_present=0 to wake operators, while this gauge tells them why.
         out.gauge("peakclip_backup_readable", 0, "Удалось ли проверить бакет дампов")
         out.gauge("peakclip_backup_present", 0, "Есть ли хоть один дамп базы")
         return
+    if answer.get("IsTruncated"):
+        # We cannot identify the newest dump from an incomplete S3 listing.
+        out.gauge("peakclip_backup_readable", 0, "Удалось ли проверить бакет дампов")
+        out.gauge("peakclip_backup_present", 0, "Есть ли хоть один дамп базы")
+        return
     out.gauge("peakclip_backup_readable", 1, "Удалось ли проверить бакет дампов")
     newest = None
     for item in answer.get("Contents", []):
+        if not _DB_DUMP_KEY.fullmatch(item.get("Key", "")):
+            continue
         stamp = item.get("LastModified")
         if stamp and (newest is None or stamp > newest):
             newest = stamp

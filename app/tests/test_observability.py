@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import sys
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -169,6 +170,59 @@ with patch("blobs.enabled", return_value=True), \
           "доступный пустой бакет назван недоступным")
     check("peakclip_backup_present 0" in backup_text,
           "пустой бакет не включил правило отсутствия дампа")
+
+
+class OtherBackupObjects:
+    def __init__(self, include_dump):
+        self.include_dump = include_dump
+        self.prefix = None
+
+    def list_objects_v2(self, **kwargs):
+        self.prefix = kwargs.get("Prefix")
+        fresh = datetime.now(timezone.utc)
+        objects = [{"Key": "backups/db/notes.txt", "LastModified": fresh},
+                   {"Key": "backups/manual/snapshot.zip", "LastModified": fresh}]
+        if self.include_dump:
+            objects.append({"Key": "backups/db/peakclip-20261008T000000Z.dump",
+                            "LastModified": fresh - timedelta(days=2)})
+        return {"Contents": objects}
+
+
+for include_dump in (False, True):
+    bucket = OtherBackupObjects(include_dump)
+    with patch("blobs.enabled", return_value=True), \
+         patch("blobs.client", return_value=bucket):
+        writer = metrics._Writer()
+        metrics._backups(writer)
+        backup_text = writer.text()
+    check(bucket.prefix == "backups/db/peakclip-",
+          "метрика бэкапа должна читать префикс дампов БД")
+    if include_dump:
+        age = re.search(r"^peakclip_backup_age_seconds ([\d.]+)$", backup_text, re.M)
+        check("peakclip_backup_present 1" in backup_text and age
+              and float(age.group(1)) > 86400,
+              "свежий посторонний объект не должен скрывать старый дамп")
+    else:
+        check("peakclip_backup_present 0" in backup_text,
+              "посторонние файлы не должны считаться дампом БД")
+
+
+class TruncatedDumpListing:
+    def list_objects_v2(self, **_kwargs):
+        return {"IsTruncated": True, "Contents": [{
+            "Key": "backups/db/peakclip-20261008T000000Z.dump",
+            "LastModified": datetime.now(timezone.utc),
+        }]}
+
+
+with patch("blobs.enabled", return_value=True), \
+     patch("blobs.client", return_value=TruncatedDumpListing()):
+    writer = metrics._Writer()
+    metrics._backups(writer)
+    backup_text = writer.text()
+    check("peakclip_backup_readable 0" in backup_text
+          and "peakclip_backup_present 0" in backup_text,
+          "неполный список S3 не должен выдавать ложное подтверждение бэкапа")
 
 
 # --- метрики на настоящей базе ----------------------------------------------
