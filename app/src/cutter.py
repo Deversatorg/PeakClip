@@ -941,6 +941,8 @@ class _AsrAhead:
         pending_key, future = pending
         try:
             result = future.result()
+        except InterruptedError:
+            raise
         except Exception as e:
             print(f"  Background speech recognition failed ({e}); recognising again.")
             return None

@@ -13,6 +13,7 @@ import subprocess
 import textwrap
 import threading
 
+import progress
 from config import FFMPEG
 
 _model_cache = {}
@@ -261,7 +262,7 @@ def _extract_audio(video_path, wav_path, audio_filter=None, start=None, duration
     if audio_filter:
         cmd += ["-af", audio_filter]
     cmd.append(wav_path)
-    subprocess.run(cmd, capture_output=True, check=True)
+    progress.run_cancellable(cmd, capture_output=True, check=True)
     return wav_path
 
 
@@ -624,6 +625,7 @@ def speech_holes(speech_spans, segments, min_len=GAP_REPAIR_MIN):
 def _segment_dicts(raw_segments, offset=0.0):
     out = []
     for s in raw_segments:
+        progress.check_cancelled()
         out.append({
             "start": s.start + offset,
             "end": s.end + offset,
@@ -634,6 +636,7 @@ def _segment_dicts(raw_segments, offset=0.0):
             "no_speech_prob": getattr(s, "no_speech_prob", 0.0),
             "avg_logprob": getattr(s, "avg_logprob", 0.0),
         })
+    progress.check_cancelled()
     return out
 
 
@@ -645,6 +648,7 @@ def _repair_holes(model, audio, segments, language):
     duration = len(audio) / _SAMPLE_RATE
     added = []
     for h0, h1 in holes:
+        progress.check_cancelled()
         a, b = max(0.0, h0 - 0.5), min(duration, h1 + 0.5)
         raw, _info = model.transcribe(
             audio[int(a * _SAMPLE_RATE):int(b * _SAMPLE_RATE)],
@@ -694,6 +698,7 @@ def get_speech_segments(video_path, model_size="large-v3-turbo", language=None, 
     def result(segments, lang, confidence):
         return (segments, lang, confidence) if with_confidence else (segments, lang)
 
+    progress.check_cancelled()
     if not is_available():
         return result([], None, 0.0)
 
@@ -713,13 +718,18 @@ def get_speech_segments(video_path, model_size="large-v3-turbo", language=None, 
         _extract_audio(video_path, wav_path, audio_filter,
                        start=offset if duration is not None else None,
                        duration=duration)
+        progress.check_cancelled()
         model = _get_model(model_size)
+        progress.check_cancelled()
         audio = _load_audio(wav_path)
+        progress.check_cancelled()
 
         confidence = 1.0 if language else 0.0
         if language is None and audio is not None:
             try:
                 language, confidence = _vote_language(model, audio)
+            except InterruptedError:
+                raise
             except Exception as e:
                 # Не вышло — Whisper определит сам, как раньше.
                 print(f"  Language vote failed ({e}); letting Whisper detect it.")
@@ -753,6 +763,7 @@ def get_speech_segments(video_path, model_size="large-v3-turbo", language=None, 
                 condition_on_previous_text=False,
                 initial_prompt=initial_prompt,
                 **common)
+        progress.check_cancelled()
         segments = drop_hallucinations(_segment_dicts(raw))
         if language is None:
             language = info.language
@@ -761,6 +772,8 @@ def get_speech_segments(video_path, model_size="large-v3-turbo", language=None, 
         if audio is not None:
             try:
                 segments = _repair_holes(model, audio, segments, language)
+            except InterruptedError:
+                raise
             except Exception as e:
                 # Страховка, не основной путь: её сбой не стоит распознанного.
                 print(f"  ASR gap repair skipped ({e}).")
@@ -778,7 +791,10 @@ def get_speech_segments(video_path, model_size="large-v3-turbo", language=None, 
             "words": [{**w, "start": w["start"] + offset, "end": w["end"] + offset}
                       for w in s["words"]],
         } for s in segments]
+        progress.check_cancelled()
         return result(segments_with_words, language, confidence)
+    except InterruptedError:
+        raise
     except Exception as e:
         print(f"ASR unavailable for this clip ({e}); falling back to silence detection.")
         return result([], None, 0.0)
