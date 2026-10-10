@@ -29,15 +29,20 @@ def hash_token(token: str) -> str:
     return _hash(token)
 
 
-def issue(db, user: User, kind: str) -> str:
-    """Новый токен. Прежние того же вида гасятся: действителен последний."""
-    db.execute(
-        EmailToken.__table__.update()
-        .where(EmailToken.user_id == user.id,
-               EmailToken.kind == kind,
-               EmailToken.used_at.is_(None))
-        .values(used_at=now())
-    )
+def issue(db, user: User, kind: str, *, revoke_previous: bool = True) -> str:
+    """Новый токен. Для сброса пароля прежние ссылки гасятся сразу.
+
+    Повторное письмо подтверждения может не дойти; вызывающий маршрут вправе
+    сохранить уже доставленные ссылки до их истечения или использования.
+    """
+    if revoke_previous:
+        db.execute(
+            EmailToken.__table__.update()
+            .where(EmailToken.user_id == user.id,
+                   EmailToken.kind == kind,
+                   EmailToken.used_at.is_(None))
+            .values(used_at=now())
+        )
     token = secrets.token_urlsafe(32)
     db.add(EmailToken(
         user_id=user.id,

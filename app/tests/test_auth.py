@@ -247,8 +247,17 @@ def run():
               f"чужой токен должен отбиваться: {bad.status_code}")
 
         verify_token = token_from_last_letter(mail.VERIFY_PATH)
+        with patch.object(mail, "send_verification", return_value=False), \
+             patch.object(mail, "failure_kind", return_value="unreachable"):
+            failed_resend = client.post("/api/auth/email/resend")
+        check(failed_resend.status_code == 502 and
+              failed_resend.json()["detail"] == "mail_unreachable",
+              f"ошибка повторной отправки должна быть видна: {failed_resend.status_code} "
+              f"{failed_resend.text}")
         ok = client.post("/api/auth/email/verify", json={"token": verify_token})
-        check(ok.status_code == 204, f"подтверждение адреса: {ok.status_code} {ok.text}")
+        check(ok.status_code == 204,
+              f"уже доставленная ссылка должна работать после сбоя resend: "
+              f"{ok.status_code} {ok.text}")
 
         used_twice = client.post("/api/auth/email/verify", json={"token": verify_token})
         check(used_twice.status_code == 400,

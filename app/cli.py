@@ -12,6 +12,7 @@
     py cli.py prune-candidate-cache # ограничить кэш кандидатов без активных VOD
     py cli.py compact-redis-aof     # убрать истёкшие ключи из файла Redis AOF
     py cli.py sync-backups          # дампы базы — в хранилище, 14 последних
+    py cli.py verify-backup-copy    # последний удалённый дамп совпадает с локальным
     py cli.py init-storage          # бакет и правило жизненного цикла
     py cli.py storage-audit         # сверить объекты бакета с учётом в БД
     py cli.py invite-create alex@example.com   # создать инвайт в закрытую бету
@@ -22,6 +23,7 @@
 очевидной причине: галочку в форме регистрации поставит кто угодно.
 """
 import os
+import re
 import sys
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -215,6 +217,7 @@ def compact_redis_aof():
 BACKUP_DIR = os.environ.get("PEAKCLIP_BACKUP_DIR", "/backups")
 BACKUP_PREFIX = "backups/db/"
 BACKUP_KEEP = 14
+_DB_DUMP_NAME = re.compile(r"peakclip-\d{8}T\d{6}Z\.dump\Z")
 
 
 def sync_backups():
@@ -235,10 +238,13 @@ def sync_backups():
     bucket = settings.storage_bucket
     remote = []
     for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=BACKUP_PREFIX):
-        remote.extend(item["Key"] for item in page.get("Contents", []))
+        remote.extend(key for item in page.get("Contents", [])
+                      if (key := item.get("Key", "")).startswith(BACKUP_PREFIX)
+                      and _DB_DUMP_NAME.fullmatch(key[len(BACKUP_PREFIX):]))
 
     local = sorted(name for name in os.listdir(BACKUP_DIR)
-                   if name.startswith("peakclip-") and name.endswith(".dump"))
+                   if _DB_DUMP_NAME.fullmatch(name)
+                   and os.path.isfile(os.path.join(BACKUP_DIR, name)))
     uploaded = 0
     for name in local:
         key = BACKUP_PREFIX + name
@@ -253,6 +259,41 @@ def sync_backups():
         s3.delete_object(Bucket=bucket, Key=key)
     print(f"Дампы: увезено {uploaded}, в хранилище {len(remote) - len(stale)}, "
           f"удалено старых {len(stale)}")
+
+
+def verify_backup_copy(backup_dir=None, s3=None, bucket=None):
+    """Read the full off-host dump and compare it with the locally restored copy."""
+    import hashlib
+    import blobs
+
+    backup_dir = BACKUP_DIR if backup_dir is None else backup_dir
+    bucket = settings.storage_bucket if bucket is None else bucket
+    if not bucket:
+        raise RuntimeError("Бакет для проверки дампа не настроен")
+    local = sorted(name for name in os.listdir(backup_dir)
+                   if _DB_DUMP_NAME.fullmatch(name)
+                   and os.path.isfile(os.path.join(backup_dir, name)))
+    if not local:
+        raise RuntimeError("Нет локального дампа базы для сравнения")
+    name = local[-1]
+
+    local_hash = hashlib.sha256()
+    with open(os.path.join(backup_dir, name), "rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            local_hash.update(chunk)
+
+    s3 = blobs.client() if s3 is None else s3
+    body = s3.get_object(Bucket=bucket, Key=BACKUP_PREFIX + name)["Body"]
+    remote_hash = hashlib.sha256()
+    try:
+        for chunk in iter(lambda: body.read(1024 * 1024), b""):
+            remote_hash.update(chunk)
+    finally:
+        body.close()
+    if remote_hash.digest() != local_hash.digest():
+        raise RuntimeError(f"Удалённый дамп {name} не совпадает с локальным")
+    print(f"Копия в бакете совпадает с локальным дампом {name}")
+    return name
 
 
 def init_storage():
@@ -363,6 +404,7 @@ COMMANDS = {
     "prune-candidate-cache": (prune_candidate_cache, 0),
     "compact-redis-aof": (compact_redis_aof, 0),
     "sync-backups": (sync_backups, 0),
+    "verify-backup-copy": (verify_backup_copy, 0),
     "init-storage": (init_storage, 0),
     "storage-audit": (storage_audit, 0),
     "invite-create": (invite_create, 1),

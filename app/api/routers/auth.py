@@ -250,7 +250,9 @@ def resend_verification(user: User = Depends(current_user),
         return {"delivery": "none", "alreadyVerified": True}
     if not ratelimit.hit(f"resend:{user.id}", 3, window_seconds=600):
         raise fail("rate_limited", 429)
-    token = tokens.issue(db, user, tokens.VERIFY)
+    # A failed resend must not invalidate a link the user already received.
+    # Verification links remain individually one-use and expire after 24 h.
+    token = tokens.issue(db, user, tokens.VERIFY, revoke_previous=False)
     db.commit()
     if not mail.send_verification(user.email, token):
         # Два разных разговора с человеком. `mail_unreachable` — до почтового
