@@ -26,7 +26,7 @@ import speech
 import subtitles as subs
 from api.deps import (accounts_enabled, current_user, optional_user, spend,
                       verified_user)
-from api.footage_slots import capacity as footage_capacity
+from api.footage_slots import capacity as footage_capacity, live_owner_slot
 from jobs import clip_versions, output_budget, rerender, store
 import sources
 from api.helpers import _IMMUTABLE, _url_matches_platform  # noqa: F401 — имя зовут тесты
@@ -981,7 +981,8 @@ def footage_catalog(user=Depends(current_user)):
         raise _footage_refusal(exc) from exc
     # Отрывки для наведения на обложки готовятся в фоне, пока человек смотрит
     # на сетку: первое наведение тогда не ждёт ffmpeg.
-    footage.warm_teasers(owner, settings.footage_presets)
+    footage.warm_teasers(owner, settings.footage_presets,
+                        guard=lambda: live_owner_slot(owner))
     return {"items": footage.catalog(owner, settings.footage_presets),
             "presets": settings.footage_presets, "links": settings.footage_links,
             "upload_mb": settings.footage_upload_mb, "own_limit": footage.OWN_LIMIT,
@@ -1012,7 +1013,9 @@ def footage_preview(item_id: str, user=Depends(current_user)):
 def footage_teaser(item_id: str, user=Depends(current_user)):
     """Немой отрывок на шесть секунд — играет на обложке при наведении."""
     try:
-        path = footage.teaser_path(item_id, footage.owner_of(user), settings.footage_presets)
+        owner = footage.owner_of(user)
+        with live_owner_slot(owner):
+            path = footage.teaser_path(item_id, owner, settings.footage_presets)
     except footage.FootageError as exc:
         raise _footage_refusal(exc) from exc
     return FileResponse(path, media_type="video/mp4",

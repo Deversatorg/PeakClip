@@ -18,6 +18,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from datetime import timedelta
 from threading import Event
+from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.dirname(HERE)
@@ -79,9 +80,11 @@ def run():
                  f"схема не накатилась:\n{migrate.stdout}\n{migrate.stderr}"):
         return
 
+    from fastapi import HTTPException
     from fastapi.testclient import TestClient
 
     import app as webapp
+    from api import footage_slots
     from auth import mail, sessions, tokens
     import footage
     from config import OUTPUT_DIR
@@ -501,10 +504,26 @@ def run():
             raise RuntimeError("temporary storage outage")
         blobs.delete_prefix = unavailable_storage
         try:
+            with footage_slots.owner_slot(str(deletion_id)):
+                busy_delete = client.post("/api/auth/account/delete",
+                                          json={"password": third_password})
+                check(busy_delete.status_code == 503
+                      and busy_delete.json()["detail"] == "footage_busy",
+                      "удаление не должно обходить идущую загрузку footage")
+            with session_factory()() as db:
+                check(db.get(User, deletion_id).deleted_at is None,
+                      "отказ при занятом footage должен оставить аккаунт живым")
             removed = client.post("/api/auth/account/delete", json={"password": third_password})
             check(removed.status_code == 204, f"удаление аккаунта: {removed.status_code} {removed.text}")
             check(not os.path.exists(own_footage),
                   "удаление аккаунта обязано удалить и собственный footage")
+            stale_request = footage_slots.capacity(SimpleNamespace(id=deletion_id))
+            try:
+                next(stale_request)
+                check(False, "старый запрос не должен писать footage после удаления")
+            except HTTPException as exc:
+                check(exc.status_code == 401,
+                      "старый запрос должен увидеть удалённый аккаунт под owner lease")
             with session_factory()() as db:
                 surviving_job = db.get(Job, deletion_job_id)
                 check(surviving_job is not None and surviving_job.source_url == ""

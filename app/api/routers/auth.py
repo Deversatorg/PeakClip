@@ -458,6 +458,17 @@ def google_callback(request: Request, code: str | None = None,
 def delete_account(payload: DeleteAccountRequest, request: Request,
                    response: Response, user: User = Depends(current_user),
                    db=Depends(db_session)):
+    # Uploads, link downloads, preparation and teaser generation hold the
+    # same owner lease until their last filesystem write. If any is active,
+    # leave the account intact so deletion can be retried safely.
+    from api.footage_slots import owner_slot
+
+    with owner_slot(str(user.id)):
+        return _delete_account_locked(payload, request, response, user, db)
+
+
+def _delete_account_locked(payload: DeleteAccountRequest, request: Request,
+                           response: Response, user: User, db):
     """Удаление аккаунта: вход прекращается сразу, очистка повторяется при сбое.
 
     Строка помечается `deleted_at` как маркер для повторной уборки. Ни войти,

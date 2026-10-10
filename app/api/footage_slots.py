@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from secrets import token_hex
 from threading import BoundedSemaphore, Lock
+from uuid import UUID
 
 from fastapi import Depends, HTTPException
 
@@ -76,6 +77,25 @@ def owner_slot(owner):
 
 
 @contextmanager
+def live_owner_slot(owner):
+    """Hold the owner's filesystem-write lease and reject a deleted account.
+
+    Authentication ran before this lease. A request that resolved its session
+    just before account deletion must not recreate footage afterward.
+    """
+    with owner_slot(owner):
+        if settings.database_url:
+            from db import session_factory
+            from models import User
+
+            with session_factory()() as db:
+                user = db.get(User, UUID(owner))
+                if user is None or user.deleted_at is not None:
+                    raise HTTPException(401, "Нужно войти")
+        yield
+
+
+@contextmanager
 def slot():
     """Lease one slot; a crashed API process cannot hold it forever."""
     if not settings.redis_url:
@@ -120,5 +140,5 @@ def capacity(_user=Depends(verified_user)):
     if settings.pilot_paused:
         raise HTTPException(503, "pilot_paused")
     owner = str(getattr(_user, "id", "") or "local").lower()
-    with owner_slot(owner), slot():
+    with live_owner_slot(owner), slot():
         yield

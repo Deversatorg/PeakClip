@@ -24,7 +24,8 @@ def refused():
         assert exc.headers.get("Retry-After") == "15"
 
 
-with patch.object(footage_slots.settings, "redis_url", ""):
+with patch.object(footage_slots.settings, "redis_url", ""), patch.object(
+        footage_slots.settings, "database_url", ""):
     with patch.object(footage_slots, "_local_slots", BoundedSemaphore(2)):
         with footage_slots.slot(), footage_slots.slot():
             refused()

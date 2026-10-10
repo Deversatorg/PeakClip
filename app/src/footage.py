@@ -423,7 +423,7 @@ def teaser_path(item_id, owner, with_presets):
     return path
 
 
-def warm_teasers(owner, with_presets):
+def warm_teasers(owner, with_presets, guard=None):
     """Отрывки для всей библиотеки — в фоне, по одному. Первое наведение на
     обложку тогда не ждёт ffmpeg. Второй прогрев, пока идёт первый, не нужен."""
     if not _warming.acquire(blocking=False):
@@ -433,9 +433,18 @@ def warm_teasers(owner, with_presets):
         try:
             for item in catalog(owner, with_presets):
                 try:
-                    teaser_path(item["id"], owner, with_presets)
+                    if guard is None:
+                        teaser_path(item["id"], owner, with_presets)
+                    else:
+                        with guard():
+                            teaser_path(item["id"], owner, with_presets)
                 except FootageError:
                     pass
+                except Exception as exc:  # noqa: BLE001 — optional background warmup
+                    # A deleted account or a concurrent operation cancels
+                    # warmup. The next catalog visit can try again.
+                    print(f"Footage teaser warmup stopped ({type(exc).__name__})", flush=True)
+                    break
         finally:
             _warming.release()
 

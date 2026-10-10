@@ -49,6 +49,8 @@ const TEXT = {
   // Удаление аккаунта без пароля (вход через Google) подтверждается адресом.
   confirm_mismatch: ['auth_err_confirm_mismatch', 'Адрес почты не совпал'],
   active_job: ['auth_err_active_job', 'Дождитесь завершения текущей нарезки или перерисовки клипа, затем повторите удаление'],
+  footage_busy: ['auth_err_footage_busy',
+    'Аккаунт не удалён: дождитесь завершения работы с видео или попробуйте позже'],
   render_queue_unavailable: ['auth_err_render_queue_unavailable',
     'Очередь обработки временно недоступна. Аккаунт не удалён; попробуйте позже'],
 
