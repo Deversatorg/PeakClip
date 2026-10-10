@@ -257,7 +257,13 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
   useLayoutEffect(() => {
     latest.current = {
       onPin, onDeleteRun, onDeleteClip, onFavorite,
-      onStop: (run) => (onStopRun ? onStopRun(run) : null),
+      onStop: async (run) => {
+        if (!onStopRun) return;
+        if (!await onStopRun(run)) {
+          actions.toast(t('js_cancel_retry',
+            'Не удалось остановить. Проверьте статус и попробуйте ещё раз.'), { error: true });
+        }
+      },
       onEdit: (target, clip, intent) => openEditor(target.runId, clip.candidateId, intent),
     };
   });

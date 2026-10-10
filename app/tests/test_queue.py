@@ -196,6 +196,13 @@ def run():
             row.status = "running"
             row.heartbeat_at = now()
             db.commit()
+        with patch.object(bus, "request_cancel", return_value=False):
+            refused_cancel = one.post(f"/api/jobs/{third_id}/cancel")
+        check(refused_cancel.status_code == 503 and
+              refused_cancel.json().get("detail") == "cancel_unavailable" and
+              refused_cancel.headers.get("Retry-After") == "5" and
+              not bus.is_cancelled(third_id),
+              "при отказе Redis отмена идущего прогона должна быть повторяемой, не ложной")
         one.post(f"/api/jobs/{third_id}/cancel")
         check(bus.is_cancelled(third_id),
               "отмена идущего прогона обязана выставлять флаг для воркера")

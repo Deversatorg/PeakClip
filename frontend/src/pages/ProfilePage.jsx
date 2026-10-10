@@ -136,14 +136,20 @@ export default function ProfilePage() {
      Нарезанное до остановки остаётся в истории. */
   const stopRun = useCallback(async (run) => {
     try {
-      await fetch('/api/jobs/' + encodeURIComponent(run.runId) + '/cancel', { method: 'POST' });
+      const response = await fetch('/api/jobs/' + encodeURIComponent(run.runId) + '/cancel',
+        { method: 'POST' });
+      const answer = response.ok ? await response.json() : null;
+      if (!response.ok || !answer?.ok) {
+        loadRuns();
+        return false;
+      }
     } catch {
       return false;
     }
     setActiveRun((current) => (current && current.runId === run.runId
       ? { ...current, live: { ...current.live, stopping: true } } : current));
     return true;
-  }, []);
+  }, [loadRuns]);
 
   function select(id) {
     if (id === 'history') setParams({});

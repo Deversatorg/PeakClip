@@ -9892,9 +9892,18 @@ async function cancelCurrentJob() {
   try {
     // Отмена адресная: раньше запрос гасил единственную задачу сервера, и
     // любой вошедший человек мог оборвать чужой прогон.
-    await fetch('/api/jobs/' + encodeURIComponent(CURRENT_JOB) + '/cancel', { method: 'POST' });
+    const response = await fetch('/api/jobs/' + encodeURIComponent(CURRENT_JOB) + '/cancel',
+      { method: 'POST' });
+    const answer = response.ok ? await response.json() : null;
+    if (!response.ok || !answer?.ok) throw new Error('Cancellation not recorded');
   } catch (e) {
     console.error('Cancel request failed', e);
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = tk('btn_cancel', 'Остановить');
+    }
+    showClipToast(tk('js_cancel_retry', 'Не удалось остановить. Проверьте статус и попробуйте ещё раз.'),
+      { error: true });
   }
 }
 

@@ -286,7 +286,10 @@ def cancel(job_id, user):
             db.commit()
 
     # Мягкая отмена: флаг видит пайплайн и выходит сам, прибрав за собой.
-    bus.request_cancel(job_id)
+    recorded = bus.request_cancel(job_id)
+    if not was_queued and not recorded:
+        raise HTTPException(503, "cancel_unavailable",
+                            headers={"Retry-After": "5"})
     if was_queued:
         queue.stop(job_id)
         bus.clear(job_id)

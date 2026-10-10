@@ -165,8 +165,7 @@ def request_cancel(job_id):
     if connection is None:
         return False
     try:
-        connection.set(_key(job_id, "cancel"), "1", ex=TTL_SECONDS)
-        return True
+        return bool(connection.set(_key(job_id, "cancel"), "1", ex=TTL_SECONDS))
     except Exception as exc:
         print(f"Очередь: отмена не записана ({exc})", flush=True)
         return False
