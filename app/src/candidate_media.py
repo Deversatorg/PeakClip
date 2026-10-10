@@ -6,12 +6,12 @@ import json
 import math
 import os
 import re
-import subprocess
 import threading
 import wave
 from contextlib import contextmanager
 
 import numpy as np
+import progress
 import speech
 from config import CACHE_DIR, FFMPEG
 from candidate_cache_store import vod_lease
@@ -364,7 +364,8 @@ class CandidateMediaCache:
         )
 
     def _download_audio(self, start, end, wav_path):
-        return download_exact_media(self.url, start, end, wav_path, kind="audio")
+        return download_exact_media(self.url, start, end, wav_path, kind="audio",
+                                    runner=progress.run_cancellable)
 
     def _transcribe(self, wav_path):
         # Язык один на запись: первый уверенный ответ голосования (~1.6 с на
@@ -381,7 +382,7 @@ class CandidateMediaCache:
     @staticmethod
     def _audio_from_media(media_path, wav_path, duration=None):
         duration_args = ["-t", f"{duration:.6f}"] if duration is not None else []
-        subprocess.run(
+        progress.run_cancellable(
             [FFMPEG, "-y", "-i", media_path, *duration_args, "-vn", "-ac", "1", "-ar", "16000", wav_path],
             check=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
@@ -412,6 +413,8 @@ class CandidateMediaCache:
                 save_timing(wav_path, media_timing)
             enriched["audio_cache"] = wav_path
             enriched["media_timing"] = media_timing
+        except InterruptedError:
+            raise
         except Exception as exc:
             # Downloader exceptions may contain temporary signed media URLs.
             print(f"Audio unavailable for {cid}: {_safe_media_error(exc)}")
@@ -451,6 +454,8 @@ class CandidateMediaCache:
                             "audio_sha256": media_timing["sha256"],
                             "segments": transcript,
                         }, handle, ensure_ascii=False, indent=2)
+                except InterruptedError:
+                    raise
                 except Exception as exc:
                     print(f"Transcript unavailable for {cid}: {exc}")
                     transcript_error = type(exc).__name__
@@ -466,6 +471,8 @@ class CandidateMediaCache:
             enriched["acoustic"] = acoustic_features(
                 wav_path, transcript, float(candidate["event_seconds"]) - start
             )
+        except InterruptedError:
+            raise
         except Exception as exc:
             print(f"Acoustic analysis unavailable for {cid}: {exc}")
             enriched["acoustic"] = {}
@@ -523,12 +530,14 @@ class CandidateMediaCache:
     def enrich_all(self, candidates, media_paths=None, max_duration=DEFAULT_MAX_DURATION):
         media_paths = media_paths or {}
         with self.lease():
-            return [
-                self._enrich_locked(
+            enriched = []
+            for candidate in candidates:
+                progress.check_cancelled()
+                enriched.append(self._enrich_locked(
                     candidate,
                     media_path=media_paths.get(candidate["candidate_id"]),
                     bounds=None,
                     max_duration=max_duration,
-                )
-                for candidate in candidates
-            ]
+                ))
+                progress.check_cancelled()
+            return enriched

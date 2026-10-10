@@ -13,6 +13,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import media_timing as timing
+import progress
 from candidate_media import CandidateMediaCache, bounded_transcript, _safe_media_error
 from boundary_experiment import context_bounds, propose_bounds
 
@@ -113,6 +114,48 @@ class TimingTests(unittest.TestCase):
                 transcriber=mock.Mock(side_effect=RuntimeError("ASR failed")))
             result = cache.enrich({"candidate_id": "x", "event_seconds": 20}, bounds=(10, 50))
             self.assertEqual(result["media_status"], "asr_error")
+
+    def test_candidate_media_propagates_cancelled_download_and_transcription(self):
+        with tempfile.TemporaryDirectory() as folder:
+            candidate = {"candidate_id": "x", "event_seconds": 20}
+            cancelled_download = CandidateMediaCache(
+                "https://example.test", "123", cache_root=folder,
+                downloader=mock.Mock(side_effect=InterruptedError("cancelled")),
+                transcriber=mock.Mock(),
+            )
+            with self.assertRaises(InterruptedError):
+                cancelled_download.enrich(candidate, bounds=(10, 50))
+
+            cancelled_transcription = CandidateMediaCache(
+                "https://example.test", "123", cache_root=folder,
+                downloader=lambda start, end, path: wav(path, end-start),
+                transcriber=mock.Mock(side_effect=InterruptedError("cancelled")),
+            )
+            with self.assertRaises(InterruptedError):
+                cancelled_transcription.enrich(candidate, bounds=(10, 50))
+
+    def test_candidate_media_stops_batch_after_cancel(self):
+        calls = []
+
+        def downloader(start, end, path):
+            calls.append(path)
+            wav(path, end-start)
+            progress.request_cancel()
+
+        with tempfile.TemporaryDirectory() as folder:
+            cache = CandidateMediaCache(
+                "https://example.test", "123", cache_root=folder,
+                downloader=downloader, transcriber=lambda path: [],
+            )
+            try:
+                with self.assertRaises(InterruptedError):
+                    cache.enrich_all([
+                        {"candidate_id": "first", "event_seconds": 20},
+                        {"candidate_id": "second", "event_seconds": 40},
+                    ])
+                self.assertEqual(len(calls), 1)
+            finally:
+                progress.reset()
 
     def test_signed_url_is_not_exposed_on_extraction_failure(self):
         with tempfile.TemporaryDirectory() as folder:
