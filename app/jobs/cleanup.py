@@ -64,7 +64,8 @@ def cleanup_expired():
         expired_jobs = db.execute(
             select(Clip.job_id, Job.user_id)
             .join(Job, Job.id == Clip.job_id)
-            .where(Clip.expires_at < moment)
+            .where(Clip.expires_at < moment,
+                   Job.status.in_(("done", "error", "cancelled")))
             .group_by(Clip.job_id, Job.user_id)
         ).all()
         # Failed, cancelled and empty runs can leave output/<job_id> without

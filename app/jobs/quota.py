@@ -268,18 +268,36 @@ def record_unmetered(job_id, user_id, clips=0, seconds=0.0):
         db.commit()
 
 
-def reserve(job_id, user_id, duration_seconds, params):
+def reserve(job_id, user_id, duration_seconds, params, *, require_running=False):
     """Занять минуты под прогон. None — занято; иначе текст отказа.
 
     Зовётся воркером, когда длительность записи стала известна. Повторный
     вызов для того же прогона (воркер перезапустили посреди задачи) ничего не
     занимает второй раз: строка на прогон одна.
     """
-    from models import UsageEvent
+    from models import Job, UsageEvent, User
 
     needed = billable_minutes(duration_seconds, params)
     period = period_of()
     with _session() as db:
+        # Serialize the read/charge transaction for this account. The unique
+        # job index prevents double rows for one job, but cannot stop two
+        # different jobs from reading the same remaining balance.
+        user = db.execute(
+            select(User).where(User.id == _uuid(user_id)).with_for_update()
+        ).scalar_one_or_none()
+        if user is None or user.deleted_at is not None:
+            return "Аккаунт недоступен. Минуты не списаны."
+
+        if require_running:
+            # The sweeper changes the job to WorkerLost while holding this
+            # row. A resumed worker must not reserve again after that change.
+            job = db.execute(
+                select(Job).where(Job.id == _uuid(job_id)).with_for_update()
+            ).scalar_one_or_none()
+            if job is None or job.user_id != _uuid(user_id) or job.status != "running":
+                return "Прогон уже завершён. Минуты не списаны."
+
         existing = db.execute(
             select(UsageEvent).where(UsageEvent.job_id == _uuid(job_id))
         ).scalars().first()
@@ -295,8 +313,6 @@ def reserve(job_id, user_id, duration_seconds, params):
             db.commit()
             return None
 
-        from models import User
-        user = db.get(User, _uuid(user_id))
         plan = plan_of(db, user)
         spent, reserved = _spent(db, user_id, period)
         remaining = plan.monthly_minutes - spent - reserved

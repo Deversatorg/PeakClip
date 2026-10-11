@@ -12,8 +12,11 @@
 import os
 import subprocess
 import sys
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from threading import Barrier
 from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -122,6 +125,32 @@ def run():
     def row(job_id):
         with session_factory()() as db:
             return db.execute(select(UsageEvent).where(UsageEvent.job_id == job_id)).scalars().first()
+
+    # Reserve is also a database-level accounting boundary. A future caller
+    # must not be able to overbook an account by racing two distinct jobs.
+    concurrent_user_id = make_user("concurrent@example.com")
+    concurrent_jobs = [make_job(concurrent_user_id) for _ in range(2)]
+    real_spent = quota._spent
+
+    def slow_spent(db, user_id, period):
+        result = real_spent(db, user_id, period)
+        time.sleep(0.2)
+        return result
+
+    start_together = Barrier(2)
+
+    def reserve_together(job_id):
+        start_together.wait(timeout=5)
+        return quota.reserve(job_id, concurrent_user_id, 180 * 60, {})
+
+    from unittest.mock import patch
+    with patch.object(quota, "_spent", side_effect=slow_spent):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            reservations = list(pool.map(reserve_together, concurrent_jobs))
+    concurrent_summary = summary(concurrent_user_id)
+    check(sum(result is None for result in reservations) == 1
+          and concurrent_summary["reservedMinutes"] == 180,
+          f"concurrent reservations overbooked quota: {reservations}, {concurrent_summary}")
 
     free_id = make_user("free@example.com")
     pro_id = make_user("pro@example.com", plan="pro")
@@ -437,17 +466,21 @@ def run():
     # --- шлагбаум воркера останавливает прогон -----------------------------
     import progress
     from jobs.runner import _QuotaGate
-    refused_job = make_job(free_id)
+    refused_job = make_job(free_id, status="running")
     progress.reset()
     gate = _QuotaGate(str(refused_job), free_id, {})
     progress.bind(vod_gate=gate)
     try:
         progress.set_vod("Стрим", 2 * HOUR)
-        check(gate.refused and progress.is_cancelled(),
+        check(gate.failure_kind == "QuotaRefused" and "Нужно" in gate.refused
+              and progress.is_cancelled(),
               "отказ тарифа обязан останавливать прогон тем же путём, что и отмена")
     finally:
         progress.bind(None, None)
         progress.reset()
+    with session_factory()() as db:
+        db.get(Job, refused_job).status = "error"
+        db.commit()
 
     unknown_job = make_job(free_id)
     progress.reset()

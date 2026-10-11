@@ -45,6 +45,9 @@ CANCEL_CACHE = 0.5
 # Как часто воркер отмечается живым. По этой метке сборщик отличает идущий
 # прогон от брошенного (см. sweep_stale).
 HEARTBEAT_INTERVAL = 30
+# Check ownership of the run more often than the DB heartbeat is written.
+# A worker can resume after the cleaner has declared it lost.
+STATUS_POLL_INTERVAL = 5
 
 
 class IncompleteUpload(Exception):
@@ -129,7 +132,8 @@ class _QuotaGate:
             return
         from jobs import quota
         try:
-            refusal = quota.reserve(self.job_id, self.user_id, length, self.params)
+            refusal = quota.reserve(self.job_id, self.user_id, length, self.params,
+                                    require_running=True)
         except Exception as exc:  # noqa: BLE001 — при сбое учёта нарезку останавливаем
             self.failure_kind = "QuotaUnavailable"
             self.refused = ("Не удалось проверить остаток минут. Попробуйте позже; "
@@ -370,15 +374,17 @@ def _supervisor(job_id, stop):
         except Exception:
             pass
 
-        if ticks % HEARTBEAT_INTERVAL:
+        if ticks % STATUS_POLL_INTERVAL:
             continue
         try:
             with session_factory()() as db:
                 job = db.get(Job, job_id)
                 if job is None or job.status != "running":
+                    progress.request_cancel()
                     return
-                job.heartbeat_at = progress_now()
-                db.commit()
+                if ticks % HEARTBEAT_INTERVAL == 0:
+                    job.heartbeat_at = progress_now()
+                    db.commit()
         except Exception as exc:
             print(f"Стук воркера не записан ({exc})", flush=True)
 
@@ -537,8 +543,8 @@ def _save_partial(job_id, clips):
     from db import session_factory
     from models import Job
     with session_factory()() as db:
-        job = db.get(Job, job_id)
-        if job is None:
+        job = db.get(Job, job_id, with_for_update=True)
+        if job is None or job.status != "running":
             return
         payload = dict(job.result or {})
         payload["clips"] = clips

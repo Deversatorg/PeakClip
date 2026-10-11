@@ -92,6 +92,11 @@ try:
             db.add(Clip(job_id=jobs["has_clip"], user_id=owner_id,
                         kind="horizontal", storage_key="test/keep", bytes=1,
                         expires_at=now() + timedelta(days=1)))
+            # A clip published during a long run can reach its retention date
+            # before that run finishes. Cleanup must leave its working set.
+            db.add(Clip(job_id=jobs["active"], user_id=owner_id,
+                        kind="horizontal", storage_key="test/active", bytes=1,
+                        expires_at=now() - timedelta(days=1)))
             ghost = Job(user_id=ghost_owner.id, status="running", platform="twitch",
                         source_url="https://twitch.tv/videos/2", vod_id="2", params={},
                         started_at=now() - timedelta(hours=1),
@@ -120,6 +125,9 @@ try:
                 Clip.job_id == jobs["has_clip"])).scalar_one_or_none() is not None
             assert db.get(Job, jobs["has_clip"]) is not None
             assert db.get(Job, jobs["active"]).status == "running"
+            assert db.execute(select(Clip).where(
+                Clip.job_id == jobs["active"])).scalar_one_or_none() is not None
+            assert not (db.get(Job, jobs["active"]).result or {}).get("expired")
             assert db.get(Job, jobs["recent_error"]).idempotency_key_hash is None
             assert db.get(Job, jobs["active"]).idempotency_key_hash == "b" * 64
             assert db.get(Job, jobs["history_old"]) is None
@@ -132,6 +140,35 @@ try:
             assert ghost.status == "error" and ghost.error_kind == "WorkerLost"
             assert ghost.finished_at is not None and usage.kind == "released"
 
+        # A worker may resume after its lease and heartbeat expired. Its
+        # supervisor must stop the pipeline, and its quota gate must reject
+        # the run even if the old reservation has already been released.
+        import progress
+        from unittest.mock import patch
+
+        class OneTick:
+            def __init__(self):
+                self.calls = 0
+
+            def wait(self, _seconds):
+                self.calls += 1
+                return self.calls > 1
+
+        progress.reset()
+        with patch.object(runner, "STATUS_POLL_INTERVAL", 1):
+            runner._supervisor(ghost_id, OneTick())
+        assert progress.is_cancelled(), "resumed lost worker was not stopped"
+        progress.reset()
+        gate = runner._QuotaGate(str(ghost_id), ghost_owner_id, {})
+        progress.bind(vod_gate=gate)
+        try:
+            progress.set_vod("late worker", 3600)
+            assert gate.refused and progress.is_cancelled(), (
+                "resumed lost worker passed the quota gate")
+        finally:
+            progress.bind(None, None)
+            progress.reset()
+
         # A delayed worker can still return after the sweeper claimed its job.
         # Its late result must not turn the released run into a free success.
         runner._finish(ghost_id, "done", {"kind": "", "human": "", "detail": ""},
@@ -140,6 +177,23 @@ try:
             ghost = db.get(Job, ghost_id)
             assert ghost.status == "error" and ghost.error_kind == "WorkerLost"
             assert not (ghost.result or {}).get("clips")
+        runner._save_partial(ghost_id, [{"clip": "late-partial.mp4"}])
+        with session_factory()() as db:
+            assert not (db.get(Job, ghost_id).result or {}).get("clips"), (
+                "lost worker republished a partial clip")
+
+        late_unreserved = Job(user_id=ghost_owner_id, status="error",
+                              platform="twitch", source_url="https://twitch.tv/videos/4",
+                              vod_id="4", params={})
+        with session_factory()() as db:
+            db.add(late_unreserved)
+            db.commit()
+            late_id = late_unreserved.id
+        assert quota.reserve(late_id, ghost_owner_id, 3600, {},
+                             require_running=True)
+        with session_factory()() as db:
+            assert db.execute(select(UsageEvent).where(
+                UsageEvent.job_id == late_id)).scalar_one_or_none() is None
 
         again = cleanup_expired()
         assert again["jobs"] == 0 and again["stale_jobs"] == 0
