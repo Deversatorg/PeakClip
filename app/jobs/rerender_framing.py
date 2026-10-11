@@ -474,8 +474,16 @@ def load_framing_versions(folder, clean_base):
     return versions
 
 
-def run_framing(item, user_id):
+def run_framing(item, user_id, render_id=None):
     """Точка входа для RQ-воркера."""
+    from jobs import run_edit_claims
+
+    if render_id is None:
+        from rq import get_current_job
+        if get_current_job() is not None:
+            raise RuntimeError("render_admission_not_committed")
+    if render_id is not None:
+        run_edit_claims.await_claims(render_id, item, user_id)
     try:
         user = rerender.render_owner(user_id)
         return render_framing(item, user)
@@ -502,3 +510,6 @@ def run_framing(item, user_id):
                 "results": [res_entry],
             }
         raise
+    finally:
+        if render_id is not None:
+            run_edit_claims.release(render_id)

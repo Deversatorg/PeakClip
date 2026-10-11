@@ -28,6 +28,12 @@ class Job(Base):
         UUID_PK, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
 
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="queued")
+    # Expiry workers claim a run before deleting its files. The token and lease
+    # make that claim recoverable if the cleaner exits mid-operation.
+    retention_state: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="live", server_default=text("'live'"))
+    retention_claim_token: Mapped[uuid.UUID | None] = mapped_column(UUID_PK)
+    retention_claim_until: Mapped[datetime | None] = ts_column()
     # server_default — как у error_kind: колонка добавлена к таблице, где уже
     # лежат прогоны, и модель обязана говорить то же, что миграция.
     kind: Mapped[str] = mapped_column(String(16), nullable=False, default="run",

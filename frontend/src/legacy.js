@@ -7495,6 +7495,7 @@ function clipOpsRefusal(status, detail) {
     union: ['js_ops_err_union', 'В режиме двух топов клипы можно только удалять.'],
     sequential_replace: ['js_ops_err_sequential', 'В режиме «подряд» части не заменяются — дорежьте следующие.'],
     clip_not_found: ['js_ops_err_not_found', 'Клип не найден — возможно, он уже удалён.'],
+    run_expired: ['js_ops_err_expired', 'Срок хранения файлов прогона истёк.'],
     clip_busy: ['js_ops_err_clip_busy', 'Этот клип уже заменяется.'],
     moment_unavailable: ['js_ops_err_moment', 'Этот момент уже занят — выберите другой.'],
     queue: ['js_ops_err_queue', 'Очередь недоступна — попробуйте чуть позже.'],

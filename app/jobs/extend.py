@@ -73,6 +73,8 @@ def request_ops(job_id, user, specs, unlimited=False):
         parent = locked_job(db, job_id, user)
         if parent is None or parent.kind != "run":
             raise ClipManageError(404, "not_found", "Задача не найдена")
+        if parent.retention_state != "live":
+            raise ClipManageError(409, "run_expired", "Срок хранения файлов прогона истёк")
         if parent.status in ACTIVE:
             raise ClipManageError(409, "run_active",
                                   "Дождитесь конца нарезки: пока она идёт, набор клипов меняется")
@@ -271,6 +273,8 @@ def _choose(extension_id, parent_id, op):
         extension = _locked_extension(db, extension_id)
         if parent is None or extension is None:
             raise ClipManageError(404, "not_found", "Прогон удалён")
+        if parent.retention_state != "live":
+            raise ClipManageError(409, "run_expired", "Срок хранения файлов прогона истёк")
         result, params = dict(parent.result or {}), dict(parent.params or {})
         check_target(result)
         try:

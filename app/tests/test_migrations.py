@@ -40,7 +40,7 @@ except ImportError as exc:  # pragma: no cover — окружение без req
 
 failures = []
 # Таблиц после наката вместе с alembic_version.
-TABLES = 14
+TABLES = 15
 
 
 def check(condition, message):
@@ -88,7 +88,7 @@ try:
     check(up.returncode == 0, f"upgrade head упал:\n{up.stdout}\n{up.stderr}")
 
     after_upgrade = table_count(temp_url.render_as_string(hide_password=False))
-    # Тринадцать таблиц схемы (включая долговечную очистку) плюс alembic_version.
+    # Четырнадцать таблиц схемы плюс alembic_version.
     check(after_upgrade == TABLES,
           f"после наката таблиц {after_upgrade}, ожидалось {TABLES}")
     probe = create_engine(temp_url)
@@ -99,6 +99,25 @@ try:
     probe.dispose()
     check(user_columns.get("accepted_terms_version") == "YES",
           "legal acceptance migration must add a nullable users version column")
+
+    probe = create_engine(temp_url)
+    with probe.connect() as connection:
+        job_columns = {row[0]: (row[1], row[2]) for row in connection.execute(text(
+            "SELECT column_name, is_nullable, column_default FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = 'jobs'"))}
+        edit_claim_columns = {row[0]: row[1] for row in connection.execute(text(
+            "SELECT column_name, is_nullable FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = 'run_edit_claims'"))}
+    probe.dispose()
+    check(job_columns.get("retention_state", (None, None))[0] == "NO" and
+          "live" in str(job_columns.get("retention_state", (None, None))[1]),
+          "run retention state must be non-null and default to live")
+    check(job_columns.get("retention_claim_token", (None,))[0] == "YES" and
+          job_columns.get("retention_claim_until", (None,))[0] == "YES",
+          "run retention claim fields must be nullable")
+    check(edit_claim_columns == {"run_id": "NO", "render_id": "NO",
+                                 "kind": "NO", "created_at": "NO"},
+          f"run edit claim columns: {edit_claim_columns}")
 
     down = alembic(["downgrade", "base"], temp_url.render_as_string(hide_password=False))
     check(down.returncode == 0, f"downgrade base упал:\n{down.stdout}\n{down.stderr}")

@@ -161,6 +161,8 @@ def delete_clip(job_id, user, key):
         job = locked_job(db, job_id, user)
         if job is None or job.kind != "run":
             raise ClipManageError(404, "not_found", "Задача не найдена")
+        if job.retention_state != "live":
+            raise ClipManageError(404, "clip_not_found", "Файлы клипа уже удалены")
         if job.status in ACTIVE:
             # Итог прогона пишется целиком в конце (runner._finish): удалённый
             # сейчас клип вернулся бы в список вместе с ним.
@@ -183,6 +185,10 @@ def delete_clip(job_id, user, key):
                for op in open_ops(active_extension(db, job.id))):
             raise ClipManageError(409, "clip_busy",
                                   "Клип сейчас заменяется — дождитесь замены")
+        from jobs import run_edit_claims
+        if run_edit_claims.held(db, job.id):
+            raise ClipManageError(409, "render_pending",
+                                  "Клип сейчас перерисовывается. Дождитесь конца перерисовки")
         try:
             touches = queue.render_touches(job.id, clip_files.stored_names(record), job.user_id)
         except queue.RenderQueueUnavailable as exc:

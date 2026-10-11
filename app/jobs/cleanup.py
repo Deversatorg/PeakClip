@@ -45,6 +45,51 @@ def remove_run_folder(job_id):
     return True
 
 
+def _claim_expired_run(job_id, user_id, moment):
+    """Fence new edits/uploads before deleting a terminal run's files.
+
+    The lease coordinates concurrent sweepers. An expired lease permits an
+    idempotent retry after a crash; `deleting` remains the permanent write
+    fence throughout the retry interval.
+    """
+    from jobs import quota, run_edit_claims
+    from jobs.clip_manage import active_extension
+    from models import Clip, Job, User
+
+    with _session() as db:
+        owner = db.get(User, user_id, with_for_update=True)
+        if owner is None or owner.deleted_at is not None:
+            return None
+        job = db.get(Job, job_id, with_for_update=True)
+        if (job is None or job.kind != "run" or job.user_id != owner.id
+                or job.status not in ("done", "error", "cancelled")
+                or job.retention_state == "expired"):
+            return None
+        if job.retention_state == "deleting":
+            if job.retention_claim_until and job.retention_claim_until > moment:
+                return None
+        else:
+            if active_extension(db, job.id) is not None:
+                return None
+            if run_edit_claims.reconcile_for_run(db, job.id, moment):
+                return None
+            has_expired_clip = db.execute(select(Clip.id).where(
+                Clip.job_id == job.id, Clip.expires_at < moment).limit(1)).first()
+            if not has_expired_clip:
+                has_any_clip = db.execute(select(Clip.id).where(
+                    Clip.job_id == job.id).limit(1)).first()
+                retention_days = quota.plan_of(db, owner.plan).retention_days
+                if (has_any_clip or job.finished_at is None
+                        or job.finished_at >= moment - timedelta(days=retention_days)):
+                    return None
+        token = uuid.uuid4()
+        job.retention_state = "deleting"
+        job.retention_claim_token = token
+        job.retention_claim_until = moment + timedelta(hours=2)
+        db.commit()
+        return token
+
+
 def cleanup_expired():
     """Убрать прогоны, у которых истёк срок. Возвращает сводку."""
     from auth.sessions import now
@@ -61,20 +106,23 @@ def cleanup_expired():
         stale_jobs = sweep_stale(db)
     moment = now()
     with _session() as db:
-        expired_jobs = db.execute(
+        candidates = db.execute(
             select(Clip.job_id, Job.user_id)
             .join(Job, Job.id == Clip.job_id)
             .where(Clip.expires_at < moment,
-                   Job.status.in_(("done", "error", "cancelled")))
+                   Job.status.in_(("done", "error", "cancelled")),
+                   Job.retention_state == "live")
             .group_by(Clip.job_id, Job.user_id)
         ).all()
+        candidates.extend(db.execute(select(Job.id, Job.user_id).where(
+            Job.kind == "run", Job.retention_state == "deleting")).all())
         # Failed, cancelled and empty runs can leave output/<job_id> without
         # ever creating a Clip row. They need the same retention path.
         no_clip_jobs = db.execute(
             select(Job.id, Job.user_id, Job.finished_at, Job.result, User.plan)
             .join(User, User.id == Job.user_id)
             .where(Job.status.in_(("done", "error", "cancelled")),
-                   Job.finished_at.is_not(None),
+                   Job.finished_at.is_not(None), Job.retention_state == "live",
                    ~select(Clip.id).where(Clip.job_id == Job.id).exists())
         ).all()
         plan_days = {}
@@ -84,9 +132,16 @@ def cleanup_expired():
             if plan_id not in plan_days:
                 plan_days[plan_id] = quota.plan_of(db, plan_id).retention_days
             if finished_at < moment - timedelta(days=plan_days[plan_id]):
-                expired_jobs.append((job_id, user_id))
+                candidates.append((job_id, user_id))
 
-    for job_id, user_id in expired_jobs:
+    completed_jobs = 0
+    for job_id, user_id in dict.fromkeys(candidates):
+        # The candidate query is only a hint. Admission of an extension or a
+        # render, and every storage PUT, use this same owner -> parent row lock.
+        # Commit the write fence before touching S3 or the local folder.
+        token = _claim_expired_run(job_id, user_id, moment)
+        if token is None:
+            continue
         # Файлы прогона уходят целиком, одним префиксом: срок у всех файлов
         # прогона один, а удалять по одному — значит однажды забыть превью.
         if blobs.enabled():
@@ -103,9 +158,11 @@ def cleanup_expired():
             print(f"Уборка: папка прогона {job_id} не удалена ({exc})", flush=True)
             continue
         with _session() as db:
-            db.execute(delete(Clip).where(Clip.job_id == job_id))
-            job = db.get(Job, job_id)
-            if job is not None:
+            db.get(User, user_id, with_for_update=True)
+            job = db.get(Job, job_id, with_for_update=True)
+            if (job is not None and job.retention_state == "deleting"
+                    and job.retention_claim_token == token):
+                db.execute(delete(Clip).where(Clip.job_id == job_id))
                 # Прогон остаётся в истории — пропадают только файлы. Человек
                 # должен видеть, что прогон был и что его клипы отслужили срок,
                 # а не удивляться исчезнувшей строке.
@@ -114,7 +171,11 @@ def cleanup_expired():
                 payload["expired"] = True
                 payload.pop("plot_id", None)
                 job.result = payload
-            db.commit()
+                job.retention_state = "expired"
+                job.retention_claim_token = None
+                job.retention_claim_until = None
+                db.commit()
+                completed_jobs += 1
 
     if settings.history_retention_days:
         # A job ID must survive failed object/folder cleanup so the next pass
@@ -126,7 +187,7 @@ def cleanup_expired():
                 Job.finished_at < cutoff,
             )).all()
             for job in old_jobs:
-                if not (job.result or {}).get("expired"):
+                if job.retention_state != "expired":
                     continue
                 # A changed plan can make file retention longer than history.
                 # Keep the job until its clips have really been removed.
@@ -178,7 +239,7 @@ def cleanup_expired():
     deleted_accounts, tombstones_pruned = cleanup_deleted_accounts()
     import footage
     footage_files = footage.cleanup_expired()
-    return {"jobs": len(expired_jobs), "stale_jobs": stale_jobs,
+    return {"jobs": completed_jobs, "stale_jobs": stale_jobs,
             "history_pruned": history_pruned,
             "objects": removed_objects,
             "folders": removed_folders, "deleted_accounts": deleted_accounts,

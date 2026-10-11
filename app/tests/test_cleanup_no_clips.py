@@ -97,6 +97,25 @@ try:
             db.add(Clip(job_id=jobs["active"], user_id=owner_id,
                         kind="horizontal", storage_key="test/active", bytes=1,
                         expires_at=now() - timedelta(days=1)))
+            # An extension owns the parent's working folder while it waits in
+            # the GPU queue. Expiry must leave the parent and its clip intact.
+            editing_parent = Job(user_id=long_owner.id, status="done", kind="run",
+                                 platform="twitch", source_url="https://twitch.tv/videos/5",
+                                 vod_id="5", params={}, result={"clips": []},
+                                 finished_at=now() - timedelta(days=31))
+            db.add(editing_parent)
+            db.flush()
+            editing_id = editing_parent.id
+            db.add(Clip(job_id=editing_id, user_id=long_owner.id,
+                        kind="horizontal", storage_key="test/editing", bytes=1,
+                        expires_at=now() - timedelta(days=1)))
+            extension = Job(user_id=long_owner.id, status="queued", kind="extend",
+                            parent_id=editing_id, platform="twitch",
+                            source_url="https://twitch.tv/videos/5", vod_id="5", params={})
+            db.add(extension)
+            db.flush()
+            extension_id = extension.id
+            os.makedirs(os.path.join(output_dir, str(editing_id)))
             ghost = Job(user_id=ghost_owner.id, status="running", platform="twitch",
                         source_url="https://twitch.tv/videos/2", vod_id="2", params={},
                         started_at=now() - timedelta(hours=1),
@@ -115,6 +134,8 @@ try:
             assert not os.path.exists(os.path.join(output_dir, str(jobs[name])))
         for name in ("recent_error", "active", "has_clip", "pro_recent"):
             assert os.path.isdir(os.path.join(output_dir, str(jobs[name])))
+        assert os.path.isdir(os.path.join(output_dir, str(editing_id))), (
+            "expiry removed the working folder of a queued extension")
         assert not os.path.exists(os.path.join(output_dir, str(jobs["history_old"])))
         with session_factory()() as db:
             for name in ("expired_error", "expired_cancelled", "pro_expired"):
@@ -127,6 +148,8 @@ try:
             assert db.get(Job, jobs["active"]).status == "running"
             assert db.execute(select(Clip).where(
                 Clip.job_id == jobs["active"])).scalar_one_or_none() is not None
+            assert db.execute(select(Clip).where(
+                Clip.job_id == editing_id)).scalar_one_or_none() is not None
             assert not (db.get(Job, jobs["active"]).result or {}).get("expired")
             assert db.get(Job, jobs["recent_error"]).idempotency_key_hash is None
             assert db.get(Job, jobs["active"]).idempotency_key_hash == "b" * 64
@@ -194,6 +217,159 @@ try:
         with session_factory()() as db:
             assert db.execute(select(UsageEvent).where(
                 UsageEvent.job_id == late_id)).scalar_one_or_none() is None
+
+        # Once the extension has finished, the next sweep may claim the run.
+        with session_factory()() as db:
+            extension = db.get(Job, extension_id)
+            extension.status = "done"
+            extension.finished_at = now()
+            db.commit()
+        released_extension = cleanup_expired()
+        assert released_extension["jobs"] == 1, released_extension
+        assert not os.path.exists(os.path.join(output_dir, str(editing_id)))
+
+        # A queued render is a durable claim even if Redis restarts. Expiry
+        # must wait for its worker to release the claim.
+        from models import RunEditClaim
+        render_id = uuid.uuid4()
+        with session_factory()() as db:
+            render_parent = Job(user_id=owner_id, status="done", kind="run",
+                                platform="twitch", source_url="https://twitch.tv/videos/6",
+                                vod_id="6", params={}, result={"clips": []},
+                                finished_at=now() - timedelta(days=8))
+            db.add(render_parent)
+            db.flush()
+            render_parent_id = render_parent.id
+            db.add(Clip(job_id=render_parent_id, user_id=owner_id,
+                        kind="horizontal", storage_key="test/render", bytes=1,
+                        expires_at=now() - timedelta(days=1)))
+            db.add(RunEditClaim(run_id=render_parent_id, render_id=render_id))
+            db.commit()
+        os.makedirs(os.path.join(output_dir, str(render_parent_id)))
+        assert cleanup_expired()["jobs"] == 0
+        assert os.path.isdir(os.path.join(output_dir, str(render_parent_id)))
+        with session_factory()() as db:
+            claim = db.get(RunEditClaim, (render_parent_id, render_id))
+            claim.created_at = now() - timedelta(hours=3)
+            db.commit()
+        # RQ has no job with this ID. Past the bounded worker timeout, the
+        # cleaner can reconcile the orphan instead of retaining files forever.
+        assert cleanup_expired()["jobs"] == 1
+
+        # A remote delete failure leaves a permanent write fence and a lease
+        # that lets a later sweep retry after the cleaner crashes or recovers.
+        from unittest.mock import patch
+        from jobs import uploads
+        with session_factory()() as db:
+            retry_parent = Job(user_id=owner_id, status="done", kind="run",
+                               platform="twitch", source_url="https://twitch.tv/videos/7",
+                               vod_id="7", params={}, result={"clips": []},
+                               finished_at=now() - timedelta(days=8))
+            db.add(retry_parent)
+            db.flush()
+            retry_id = retry_parent.id
+            db.add(Clip(job_id=retry_id, user_id=owner_id,
+                        kind="horizontal", storage_key="test/retry", bytes=1,
+                        expires_at=now() - timedelta(days=1)))
+            db.commit()
+        retry_folder = os.path.join(output_dir, str(retry_id))
+        os.makedirs(retry_folder)
+        late_file = os.path.join(retry_folder, "late.mp4")
+        with open(late_file, "wb") as handle:
+            handle.write(b"late")
+        with patch("blobs.enabled", return_value=True), patch(
+                "blobs.delete_prefix", side_effect=OSError("storage outage")):
+            failed_cleanup = cleanup_expired()
+        assert failed_cleanup["jobs"] == 0
+        with session_factory()() as db:
+            row = db.get(Job, retry_id)
+            assert row.retention_state == "deleting" and row.retention_claim_until
+            assert db.scalar(select(Clip.id).where(Clip.job_id == retry_id))
+        from jobs import queue, run_edit_claims
+        edit_item = {"clip_url": f"/files/{retry_id}/late.mp4"}
+        with session_factory()() as db:
+            assert not queue._render_targets_available(db, (edit_item, str(owner_id)),
+                                                       owner_id)
+        try:
+            with run_edit_claims.direct_edit(edit_item, owner_id):
+                raise AssertionError("expired run allowed a direct edit")
+        except RuntimeError as exc:
+            assert str(exc) == "run_expired", exc
+        try:
+            uploads.store_version(retry_id, {"horizontal": late_file}, "late")
+        except RuntimeError as exc:
+            assert str(exc) == "run_expired", exc
+        else:
+            raise AssertionError("upload reopened a run claimed by retention")
+        with session_factory()() as db:
+            row = db.get(Job, retry_id)
+            row.retention_claim_until = now() - timedelta(seconds=1)
+            db.commit()
+        with patch("blobs.enabled", return_value=True), patch(
+                "blobs.delete_prefix", return_value=1):
+            retried = cleanup_expired()
+        assert retried["jobs"] == 1 and retried["objects"] == 1, retried
+        assert not os.path.exists(retry_folder)
+        with session_factory()() as db:
+            row = db.get(Job, retry_id)
+            assert row.retention_state == "expired" and row.result["expired"]
+            assert db.scalar(select(Clip.id).where(Clip.job_id == retry_id)) is None
+
+        # In-flight PUT wins its row lock first. The cleaner must wait for its
+        # Clip commit, then remove that new version with the whole prefix.
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from jobs import cleanup as cleanup_module
+        import time
+        with session_factory()() as db:
+            racing_parent = Job(user_id=owner_id, status="done", kind="run",
+                                platform="twitch", source_url="https://twitch.tv/videos/8",
+                                vod_id="8", params={}, result={"clips": []},
+                                finished_at=now() - timedelta(days=8))
+            db.add(racing_parent)
+            db.flush()
+            racing_id = racing_parent.id
+            db.add(Clip(job_id=racing_id, user_id=owner_id,
+                        kind="horizontal", storage_key="test/racing", bytes=1,
+                        expires_at=now() - timedelta(days=1)))
+            db.commit()
+        racing_folder = os.path.join(output_dir, str(racing_id))
+        os.makedirs(racing_folder)
+        racing_file = os.path.join(racing_folder, "racing.mp4")
+        with open(racing_file, "wb") as handle:
+            handle.write(b"video")
+        upload_entered, release_upload, cleanup_entered = Event(), Event(), Event()
+        original_claim = cleanup_module._claim_expired_run
+
+        def slow_put(*_args, **_kwargs):
+            upload_entered.set()
+            assert release_upload.wait(timeout=10), "upload was never released"
+
+        def observed_claim(*args):
+            if args[0] == racing_id:
+                cleanup_entered.set()
+            return original_claim(*args)
+
+        with patch("blobs.enabled", return_value=True), \
+             patch("blobs.put_file", side_effect=slow_put), \
+             patch("blobs.signed_url", return_value="https://example.test/clip"), \
+             patch("blobs.delete_prefix", return_value=2), \
+             patch.object(cleanup_module, "_claim_expired_run", side_effect=observed_claim), \
+             ThreadPoolExecutor(max_workers=2) as pool:
+            uploading = pool.submit(uploads.store_version, racing_id,
+                                    {"horizontal": racing_file}, "new title")
+            assert upload_entered.wait(timeout=10), "test upload did not reach PUT"
+            cleaning = pool.submit(cleanup_expired)
+            assert cleanup_entered.wait(timeout=10), "cleaner did not reach this run"
+            time.sleep(0.15)
+            assert not cleaning.done(), "cleaner passed an in-flight upload"
+            release_upload.set()
+            assert uploading.result(timeout=10)[0]["horizontal"]
+            assert cleaning.result(timeout=10)["jobs"] == 1
+        assert not os.path.exists(racing_folder)
+        with session_factory()() as db:
+            assert db.get(Job, racing_id).retention_state == "expired"
+            assert db.scalar(select(Clip.id).where(Clip.job_id == racing_id)) is None
 
         again = cleanup_expired()
         assert again["jobs"] == 0 and again["stale_jobs"] == 0

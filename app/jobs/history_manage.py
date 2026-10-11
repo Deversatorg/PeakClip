@@ -93,10 +93,16 @@ def _busy(db, job):
     перерисовка пишет новые версии клипов туда же. Удалённая под ними
     нарезка получила бы файлы, которые никто никогда не уберёт.
     """
-    from jobs import queue
+    from jobs import queue, run_edit_claims
+    if job.retention_state == "deleting":
+        return ClipManageError(409, "run_expired",
+                               "Файлы прогона удаляются — попробуйте позже")
     if active_extension(db, job.id) is not None:
         return ClipManageError(409, "extension_active",
                                "По нарезке ещё режутся клипы — дождитесь конца")
+    if run_edit_claims.held(db, job.id):
+        return ClipManageError(409, "render_pending",
+                               "Клип нарезки сейчас перерисовывается — дождитесь конца")
     try:
         touches = queue.render_touches(job.id, None, job.user_id)
     except queue.RenderQueueUnavailable:

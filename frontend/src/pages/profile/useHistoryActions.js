@@ -25,6 +25,7 @@ const CLEAR_SETTLE_MS = 360;
 const RUN_REFUSALS = {
   extension_active: ['prof_del_err_extension', 'Нарезка не удалена: по ней ещё режутся клипы. Удалите её, когда они будут готовы.'],
   render_pending: ['prof_del_err_render', 'Нарезка не удалена: её клип сейчас перерисовывается. Удалите её, когда перерисовка закончится.'],
+  run_expired: ['prof_del_err_expired', 'Файлы прогона удаляются. Попробуйте чуть позже.'],
 };
 const CLIP_REFUSALS = {
   run_active: ['js_del_err_run_active', 'Дождитесь конца нарезки: пока она идёт, клипы удалять нельзя'],

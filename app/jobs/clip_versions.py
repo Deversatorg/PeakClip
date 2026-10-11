@@ -582,7 +582,7 @@ def switch(item, user):
         # advisory lock through local file changes and any S3 upload, so
         # manual/account deletion cannot remove the run underneath it.
         from db import session_factory
-        from jobs import queue
+        from jobs import queue, run_edit_claims
         from jobs.edit_lock import try_user_edit_lock
         try:
             job_id = uuid.UUID(rerender.relative_clip_path(
@@ -592,13 +592,21 @@ def switch(item, user):
         with session_factory()() as db:
             if not try_user_edit_lock(db, user.id):
                 raise rerender.RerenderError(409, "Дождитесь другой операции с клипом")
+            if run_edit_claims.held(db, job_id):
+                raise rerender.RerenderError(409, "Клип сейчас перерисовывается")
             try:
                 if queue.render_touches(job_id, None, user.id):
                     raise rerender.RerenderError(409, "Клип сейчас перерисовывается")
             except queue.RenderQueueUnavailable as exc:
                 raise rerender.RerenderError(
                     503, "Не удалось проверить очередь перерисовок") from exc
-            return _switch_now(item, user, vid)
+            try:
+                with run_edit_claims.direct_edit(item, user.id):
+                    return _switch_now(item, user, vid)
+            except (RuntimeError, ValueError) as exc:
+                if str(exc) in ("run_expired", "account_deleted", "invalid_render_target"):
+                    raise rerender.RerenderError(404, "Файл клипа не найден") from exc
+                raise
     return _switch_now(item, user, vid)
 
 

@@ -390,6 +390,16 @@ def run():
         check(queue.render_queue().name == queue.RENDER_QUEUE
               and render_id in queue.render_queue().job_ids,
               "перерисовка встала не в свою очередь")
+        from models import RunEditClaim
+        with session_factory()() as db:
+            claims = db.scalars(select(RunEditClaim).where(
+                RunEditClaim.render_id == uuid.UUID(render_id))).all()
+            check(len(claims) == 1 and str(claims[0].run_id) == job_id,
+                  "принятая перерисовка должна удерживать прогон в PostgreSQL")
+        blocked_delete = one.delete(f"/api/runs/{job_id}")
+        check(blocked_delete.status_code == 409 and
+              (blocked_delete.json().get("detail") or {}).get("code") == "render_pending",
+              "ручное удаление должно учитывать долговечное удержание перерисовки")
 
         polled = one.get(f"/api/renders/{render_id}")
         check(polled.status_code == 200 and polled.json().get("status") == "queued",
@@ -453,6 +463,17 @@ def run():
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier
         queue.render_queue().empty()
+        from jobs import rerender
+        worker_render = queue.enqueue_render([item], first)
+        with patch.object(rerender, "render_owner", return_value=object()), \
+             patch.object(rerender, "attempt", return_value={"ok": True}):
+            check(rerender.run_batch([item], first, worker_render)["results"] == [{"ok": True}],
+                  "воркер должен выполнить принятую перерисовку")
+        with session_factory()() as db:
+            check(db.scalar(select(RunEditClaim.render_id).where(
+                RunEditClaim.render_id == uuid.UUID(worker_render))) is None,
+                "завершившийся воркер должен освободить удержание прогона")
+        queue.render_queue().remove(worker_render)
         settings.render_queue_max_waiting = 1
         barrier = Barrier(4)
         def submit_concurrently(index):
@@ -511,6 +532,13 @@ def run():
     entered_delete, release_delete, started_enqueue = Event(), Event(), Event()
     original_touches = queue.render_touches
     queue.render_queue().empty()
+    # The queue-capacity probes above deliberately remove RQ jobs without
+    # executing their workers. Simulate their claim release before the next
+    # test checks manual deletion of this run.
+    from sqlalchemy import delete
+    with session_factory()() as db:
+        db.execute(delete(RunEditClaim).where(RunEditClaim.run_id == uuid.UUID(job_id)))
+        db.commit()
     def pause_touches(*args):
         entered_delete.set()
         release_delete.wait(timeout=5)

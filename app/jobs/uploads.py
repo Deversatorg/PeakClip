@@ -139,13 +139,21 @@ def _compensate_failed_upload(user_id, job_id, uploaded):
 
 
 def _prepare_upload(db, job, paths):
-    """Lock owner and reserve room for every existing file before the first PUT."""
-    from models import User
+    """Fence expiry and reserve room before the first storage PUT."""
+    from sqlalchemy import select
+    from models import Job, User
     from jobs import output_budget
 
     owner = db.get(User, job.user_id, with_for_update=True)
     if owner is None or owner.deleted_at is not None:
         raise RuntimeError("account_deleted")
+    # Hold the parent row lock through PUT and Clip commit. Expiry takes the
+    # same lock before it marks the run deleting; no object can appear after
+    # its prefix deletion, even if this worker was already preparing a file.
+    parent = db.execute(select(Job).where(Job.id == job.id).with_for_update()
+                        .execution_options(populate_existing=True)).scalar_one_or_none()
+    if parent is None or parent.retention_state != "live":
+        raise RuntimeError("run_expired")
     sizes = {path: os.path.getsize(path) for path in paths if path and os.path.isfile(path)}
     output_budget.require_room(db, job.user_id, sum(sizes[path] for path in paths
                                                      if path in sizes))

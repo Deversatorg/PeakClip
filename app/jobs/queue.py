@@ -151,7 +151,8 @@ def _render_targets_available(db, args, user_id):
             except ValueError:
                 return False
             job = db.get(Job, job_id)
-            if job is None or str(job.user_id) != str(user_id):
+            if (job is None or str(job.user_id) != str(user_id)
+                    or job.retention_state != "live"):
                 return False
             if db.execute(select(DeletionTask.id).where(
                     DeletionTask.job_id == job_id).limit(1)).first():
@@ -223,12 +224,20 @@ def _enqueue_render(func, args, user_id):
             if own_waiting >= settings.render_queue_max_per_user:
                 raise RenderQueueUserBusy
             render_id = str(uuid.uuid4())
+            from jobs import run_edit_claims
+            try:
+                claimed = run_edit_claims.reserve(db, args[0], render_id, user_id)
+            except ValueError as exc:
+                raise RenderTargetDeleted from exc
+            if not claimed:
+                raise RenderTargetDeleted
             target.enqueue(
-                func, *args, job_id=render_id, job_timeout=RENDER_TIMEOUT,
+                func, *args, render_id, job_id=render_id, job_timeout=RENDER_TIMEOUT,
                 result_ttl=RENDER_RESULT_TTL, failure_ttl=RESULT_TTL,
                 # The status endpoint checks this owner before returning URLs.
                 meta={"user_id": str(user_id)},
             )
+            db.commit()
             return render_id
         finally:
             lock.release()
