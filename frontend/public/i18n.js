@@ -4964,6 +4964,61 @@ Object.assign(translations['ru'], { "prof_clips_show": "Показать кли�
 Object.assign(translations['en'], { "prof_clips_show": "Show clips", "prof_clips_hide": "Hide clips" });
 Object.assign(translations['pl'], { "prof_clips_show": "Pokaż klipy", "prof_clips_hide": "Ukryj klipy" });
 
+Object.assign(translations['ru'], {
+  "hist_error_generic": "Прогон завершился с ошибкой. Попробуйте ещё раз.",
+  "hist_retry_run": "Повторить с этими настройками",
+  "hist_retry_ready": "Настройки восстановлены. Проверьте их и нажмите «Запустить».",
+  "hist_retry_unavailable": "Не удалось восстановить настройки. Откройте историю и попробуйте ещё раз.",
+});
+Object.assign(translations['en'], {
+  "hist_error_generic": "The run failed. Please try again.",
+  "hist_failure_no_moments": "No suitable moments were found. Your minutes were not charged.",
+  "hist_failure_no_clips": "Moments were found, but no clips could be created. Your minutes were not charged.",
+  "hist_failure_upload": "Some clips could not be saved. Any available clips remain below.",
+  "hist_failure_quota": "The recording exceeds your available minutes. Check your quota before retrying.",
+  "hist_failure_duration": "Could not determine the recording length. Try another link.",
+  "hist_failure_service": "The service could not complete this run. Please try later.",
+  "hist_retry_run": "Retry with these settings",
+  "hist_retry_ready": "Settings restored. Check them and select Start.",
+  "hist_retry_unavailable": "Could not restore the settings. Return to History and try again.",
+});
+Object.assign(translations['pl'], {
+  "hist_error_generic": "Zadanie zakończyło się błędem. Spróbuj ponownie.",
+  "hist_failure_no_moments": "Nie znaleziono odpowiednich momentów. Minuty nie zostały naliczone.",
+  "hist_failure_no_clips": "Znaleziono momenty, ale nie udało się utworzyć klipów. Minuty nie zostały naliczone.",
+  "hist_failure_upload": "Nie udało się zapisać części klipów. Dostępne klipy pozostają poniżej.",
+  "hist_failure_quota": "Nagranie przekracza dostępny limit minut. Sprawdź limit przed ponowną próbą.",
+  "hist_failure_duration": "Nie udało się ustalić długości nagrania. Spróbuj użyć innego linku.",
+  "hist_failure_service": "Serwis nie mógł ukończyć zadania. Spróbuj później.",
+  "hist_retry_run": "Ponów z tymi ustawieniami",
+  "hist_retry_ready": "Ustawienia przywrócono. Sprawdź je i wybierz Uruchom.",
+  "hist_retry_unavailable": "Nie udało się przywrócić ustawień. Wróć do historii i spróbuj ponownie.",
+});
+Object.assign(translations['uk'], {
+  "hist_error_generic": "Завдання завершилося з помилкою. Спробуйте ще раз.",
+  "hist_retry_run": "Повторити з цими налаштуваннями",
+  "hist_retry_ready": "Налаштування відновлено. Перевірте їх і натисніть «Запустити».",
+  "hist_retry_unavailable": "Не вдалося відновити налаштування. Поверніться до історії та спробуйте ще раз.",
+});
+Object.assign(translations['de'], {
+  "hist_error_generic": "Der Vorgang ist fehlgeschlagen. Bitte versuche es erneut.",
+  "hist_retry_run": "Mit diesen Einstellungen wiederholen",
+  "hist_retry_ready": "Einstellungen wiederhergestellt. Prüfe sie und wähle Starten.",
+  "hist_retry_unavailable": "Einstellungen konnten nicht wiederhergestellt werden. Kehre zum Verlauf zurück und versuche es erneut.",
+});
+Object.assign(translations['es'], {
+  "hist_error_generic": "La tarea terminó con un error. Inténtalo de nuevo.",
+  "hist_retry_run": "Reintentar con estos ajustes",
+  "hist_retry_ready": "Ajustes restaurados. Revísalos y pulsa Iniciar.",
+  "hist_retry_unavailable": "No se pudieron restaurar los ajustes. Vuelve al historial e inténtalo de nuevo.",
+});
+Object.assign(translations['fr'], {
+  "hist_error_generic": "La tâche a échoué. Réessayez.",
+  "hist_retry_run": "Réessayer avec ces réglages",
+  "hist_retry_ready": "Réglages restaurés. Vérifiez-les, puis lancez la tâche.",
+  "hist_retry_unavailable": "Impossible de restaurer les réglages. Revenez à l’historique et réessayez.",
+});
+
 /* История: закрепление, избранное, удаление и очистка (план 2026-10-05).
    Формы чисел — ключами _one/_few/_many/_other (historyView.countText). */
 Object.assign(translations['ru'], {

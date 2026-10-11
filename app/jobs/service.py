@@ -187,6 +187,9 @@ def view(job_id, user, log_from=0):
         if job is None:
             return None
         meta = describe(job)
+        if job.kind == "run" and job.status in ("done", "error", "cancelled"):
+            from jobs.store import retry_params
+            meta["retry_params"] = retry_params(job.params)
         result = dict(job.result or {})
         clips = [dict(clip) for clip in result.pop("clips", [])]
         folder = str(job.id)

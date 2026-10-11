@@ -107,6 +107,7 @@ let disposed = false;
 let activeAccountEmail = null;
 let resumingJob = false;
 let resumeAgain = false;
+let retryRestorePending = false;
 
 /* Сцена — окно с одной карточкой. Порядок ключей повторяет порядок дека, и
    листание ‹ › работает по нему, а не по DOM: карточки лежат в #clipsList все
@@ -1459,6 +1460,7 @@ if (ON_FORM) window.addEventListener('focus', () => {
    ищутся по оригиналу. Оригинал уходит пустым значением — сервер тогда
    скачивает звук как раньше. */
 let dubTracks = [];
+let retryAudioLanguage = null;
 
 function dubLanguageName(code) {
   const ui = localStorage.getItem('ui_lang') || 'ru';
@@ -1473,7 +1475,7 @@ function renderDubOptions() {
   const box = $('dubBox');
   const select = $('audioLanguage');
   if (!box || !select) return;
-  const kept = select.value;
+  const kept = retryAudioLanguage || select.value;
   select.innerHTML = '';
   dubTracks.forEach(track => {
     const option = document.createElement('option');
@@ -1482,6 +1484,7 @@ function renderDubOptions() {
     select.appendChild(option);
   });
   if ([...select.options].some(option => option.value === kept)) select.value = kept;
+  if (dubTracks.length) retryAudioLanguage = null;
   box.hidden = !(radioValue('platform') === 'youtube' && dubTracks.length > 1);
 }
 
@@ -5193,6 +5196,91 @@ function footageCleanUrl(url) {
   const path = String(url || '').split('#')[0].split('?')[0];
   if (!path.startsWith('/files/') || !/\.mp4$/i.test(path) || /\.clean\.mp4$/i.test(path)) return '';
   return path.replace(/\.mp4$/i, '.clean.mp4');
+}
+
+/* A failed run in History links here with only its ID. The authenticated
+   job endpoint returns the owner's saved form choices; nothing is submitted
+   until the user checks them and presses Start again. */
+async function restoreRetryRun(jobId) {
+  try {
+    const response = await fetch('/api/jobs/' + encodeURIComponent(jobId));
+    if (response.status === 401) { askToSignIn(); return; }
+    if (!response.ok) throw new Error('Retry source unavailable');
+    const data = await response.json();
+    const params = data.job?.retry_params;
+    if (!['error', 'cancelled', 'done'].includes(data.status)
+        || !params?.url || !['twitch', 'youtube'].includes(params.platform)) {
+      throw new Error('Retry settings unavailable');
+    }
+    if (disposed) return;
+
+    $('url').value = params.url;
+    setRadio('platform', params.platform);
+    document.querySelector(`input[name="platform"][value="${params.platform}"]`)
+      ?.dispatchEvent(new Event('change', { bubbles: true }));
+    setRadio('mode', params.platform === 'youtube' && params.mode === 'sequential'
+      ? 'sequential' : 'highlights');
+    document.querySelector('input[name="mode"]:checked')
+      ?.dispatchEvent(new Event('change', { bubbles: true }));
+
+    for (const [key, field] of Object.entries({
+      top: 'top', candidate_count: 'candidateCount', max_duration: 'maxDuration',
+      ignore_start: 'ignoreStart', ignore_end: 'ignoreEnd',
+      delay_compensation: 'delay',
+    })) {
+      if (Number.isFinite(Number(params[key])) && params[key] !== null && params[key] !== undefined) {
+        $(field).value = String(params[key]);
+      }
+    }
+    const method = params.reranker === 'local_ml' ? 'local_ml_only' : params.reranker;
+    if (method) setRadio('method', method);
+    $('dualCut').checked = params.reranker === 'local_ml' && DEV_MODE;
+    if (params.resolution) setRadio('resolution', params.resolution);
+    if (typeof params.refine === 'boolean') setRadio('cutQuality', params.refine ? 'deep' : 'standard');
+    if (params.vertical) setRadio('vertical', params.vertical);
+    if (typeof params.dynamic_duration === 'boolean') {
+      $('dynamicDuration').checked = params.dynamic_duration;
+      $('dynamicDuration').dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    if (typeof params.source_credit === 'boolean') {
+      $('sourceCredit').checked = params.source_credit;
+      $('sourceCredit').dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    if (params.audio_language) retryAudioLanguage = params.audio_language;
+    setSeqStart(params.seq_start || 0);
+    ['qualityGroup', 'formatGroup', 'subsGroup'].forEach(id => $(id).classList.remove('hidden'));
+    syncMethod();
+    renderStudio();
+    const candidateCount = Number(params.candidate_count);
+    const [minPool, maxPool] = poolBounds(rerankerValue(), Number($('top').value));
+    if (Number.isInteger(candidateCount) && candidateCount >= minPool && candidateCount <= maxPool) {
+      $('candidateCount').value = String(candidateCount);
+    }
+    clearStartError();
+    forgetRun(jobId);
+    const address = new URL(window.location.href);
+    address.searchParams.delete('retryRun');
+    window.history.replaceState(window.history.state, '', address.pathname + address.search + address.hash);
+    showClipToast(tk('hist_retry_ready',
+      'Настройки восстановлены. Проверьте их и нажмите «Запустить».'));
+  } catch {
+    if (!disposed) showStartError(tk('hist_retry_unavailable',
+      'Не удалось восстановить настройки. Откройте историю и попробуйте ещё раз.'));
+  }
+}
+
+async function resumeWithRetry() {
+  const retryId = new URLSearchParams(window.location.search).get('retryRun');
+  if (!retryId) return resumeActiveJob();
+  if (retryRestorePending) return false;
+  retryRestorePending = true;
+  try {
+    const active = await resumeActiveJob();
+    if (!active && !disposed) await restoreRetryRun(retryId);
+    return active;
+  } finally {
+    retryRestorePending = false;
+  }
 }
 
 function cleanUrlFor(player) {
@@ -10229,7 +10317,11 @@ document.querySelectorAll('.lever__key').forEach(key => {
   // Перезашли посреди прогона — тот же экран прогона, а не чистая форма
   // (план 2026-10-07). После initQuotaForm: остаток тарифа под кнопкой
   // нужен и здесь.
-  if (ON_FORM) resumeRun();
+  if (ON_FORM) {
+    const retryId = new URLSearchParams(window.location.search).get('retryRun');
+    if (retryId) resumeWithRetry();
+    else resumeRun();
+  }
 
   /* Правка клипа из истории. Окно то же, что сразу после нарезки: вкладка
      истории ставит у себя ClipStage и зовёт initLegacy — без формы запуска
@@ -10319,14 +10411,14 @@ document.querySelectorAll('.lever__key').forEach(key => {
     stopJobClock();
     hide('status-section');
     $('startBtn').disabled = PILOT_PAUSED;
-    if (email) resumeActiveJob();
+    if (email) resumeWithRetry();
   }
   if (ON_FORM) {
     window.addEventListener('peakclip:account', onAccountChange);
     loadAccount().then(account => {
       if (disposed) return;
       activeAccountEmail = account?.email || null;
-      if (activeAccountEmail) resumeActiveJob();
+      if (activeAccountEmail) resumeWithRetry();
     });
   }
 

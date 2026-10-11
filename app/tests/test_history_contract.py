@@ -38,7 +38,7 @@ PLATFORM = {"twitch", "youtube"}
 # недостающее — пустое место на экране.
 RUN_FIELDS = {"runId", "vodId", "platform", "title", "startedAt", "vodDurationSec",
               "sourceCredit", "status", "reranker", "elapsedSec", "expiresAt",
-              "clips", "pinned", "pinnedAt"}
+              "clips", "pinned", "pinnedAt", "errorMessage", "errorKind"}
 CLIP_FIELDS = {"key", "favorite", "candidateId", "atSec", "durationSec", "title", "vertical",
                "subtitleStyle", "resolution", "burnSubs", "thumb", "url", "clipIds",
                # «Скачать» у клипа без вшитого оформления спрашивает (этап 6 субтитров).
@@ -53,13 +53,14 @@ def check(condition, message):
 
 
 def job(status="done", result=None, progress=None, params=None, finished=True, title="",
-        pinned_at=None, favorite_clips=None):
+        pinned_at=None, favorite_clips=None, error="", error_kind=""):
     started = datetime(2026, 9, 8, 19, 12, 4, tzinfo=timezone.utc)
     return SimpleNamespace(
         pinned_at=pinned_at, favorite_clips=favorite_clips or [],
         id="7d7c3f0e-0000-4000-8000-000000000001", vod_id="2859763958",
         platform="twitch", title=title, source_url="https://twitch.tv/videos/2859763958",
-        status=status, result=result or {}, progress=progress or {},
+        status=status, result=result or {}, progress=progress or {}, error=error,
+        error_kind=error_kind,
         params=params if params is not None else {"reranker": "local_ml", "vertical": "blur",
                                                   "subtitle_style": "neon_drop",
                                                   "resolution": "720p", "burn_subs": True},
@@ -116,6 +117,12 @@ early = history._run(job(status="cancelled", progress={}), [])
 check(early["status"] == "cancelled", f"отмена показана как {early['status']}")
 check(early["vodDurationSec"] > 0, "прогон без длительности дал бы NaN в отрезке")
 check(history._run(job(status="error"), [])["status"] == "error", "сбой не показан сбоем")
+check(history._run(job(status="error", error="Безопасная причина"), [])["errorMessage"]
+      == "Безопасная причина", "причина сбоя потеряна в истории")
+check(history._run(job(status="error", error_kind="NoMoments"), [])["errorKind"]
+      == "NoMoments", "код сбоя потерян в истории")
+check(history._run(job(status="done", error="внутренняя диагностика"), [])["errorMessage"] == "",
+      "успешный прогон не должен показывать старую ошибку")
 check(history._run(job(result={"status": "unknown_new"}), [])["status"] == "ok",
       "незнакомый статус пайплайна обязан сводиться к известному")
 check(history._run(job(params={}), clips)["reranker"] == "off",

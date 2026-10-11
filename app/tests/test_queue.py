@@ -183,6 +183,12 @@ def run():
             row = db.get(Job, uuid.UUID(job_id))
             check(row.status == "cancelled",
                   f"стоявшая в очереди задача обязана стать cancelled: {row.status}")
+            row.params = {**row.params, "unmetered": True}
+            db.commit()
+        retry = one.get(f"/api/jobs/{job_id}").json()["job"]["retry_params"]
+        check(retry.get("url") == payload["url"] and retry.get("resolution") == "720p"
+              and "unmetered" not in retry,
+              "повтору нужны настройки формы, но служебный unmetered не должен выходить в API")
 
         # После отмены место освободилось.
         third = one.post("/api/jobs", json=payload)

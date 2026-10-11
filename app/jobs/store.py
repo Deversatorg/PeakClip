@@ -68,7 +68,21 @@ def active_for(user):
 # (поле формы). Остальное — внутренняя кухня пайплайна и наружу не нужно.
 PUBLIC_PARAMS = ("url", "platform", "mode", "top", "burn_subs", "vertical")
 
+# Saved form choices for an explicit retry of a finished run. Keep server-only
+# flags such as `unmetered` and internal pipeline parameters out of the reply.
+RETRY_PARAMS = (
+    "url", "platform", "mode", "top", "candidate_count", "reranker",
+    "max_duration", "ignore_start", "ignore_end", "delay_compensation",
+    "refine", "vertical", "resolution", "seq_start", "dynamic_duration",
+    "source_credit", "audio_language",
+)
+
 
 def public_params(params):
     params = params or {}
     return {key: params.get(key) for key in PUBLIC_PARAMS if key in params}
+
+
+def retry_params(params):
+    params = params or {}
+    return {key: params[key] for key in RETRY_PARAMS if key in params}

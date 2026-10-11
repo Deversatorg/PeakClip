@@ -137,6 +137,10 @@ def _run(job, clips, progress=None):
         "startedAt": (job.started_at or job.queued_at).isoformat(),
         "vodDurationSec": duration,
         "status": _run_status(job),
+        # Worker stores only its short, sanitized human message here; the
+        # diagnostic traceback remains in error_detail and never enters history.
+        "errorMessage": (getattr(job, "error", None) or "") if job.status == "error" else "",
+        "errorKind": (getattr(job, "error_kind", None) or "") if job.status == "error" else "",
         "reranker": params.get("reranker", "off"),
         "elapsedSec": elapsed,
         "expiresAt": None,
