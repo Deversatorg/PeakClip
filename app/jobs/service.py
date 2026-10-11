@@ -8,6 +8,7 @@ Redis. Веб-процесс здесь только записывает и ч�
 Выбирает между ними store.py — по наличию адреса базы.
 """
 import uuid
+from datetime import timedelta
 
 from fastapi import HTTPException
 from sqlalchemy import func, select, text
@@ -19,6 +20,7 @@ from jobs.sweeper import sweep_stale
 from settings import settings
 
 ACTIVE = ("queued", "running")
+IDEMPOTENCY_WINDOW = timedelta(hours=24)
 
 
 def _session():
@@ -41,7 +43,31 @@ def _job_or_none(db, job_id, user):
     return job
 
 
-def create(req, user, unmetered=False):
+def _idempotency_row(db, user_id, key_hash):
+    from models import Job
+    return db.execute(select(Job).where(
+        Job.user_id == user_id, Job.idempotency_key_hash == key_hash
+    )).scalar_one_or_none()
+
+
+def _idempotency_result(job, request_hash, moment):
+    if (job is None or job.idempotency_expires_at is None
+            or job.idempotency_expires_at <= moment):
+        return None
+    if job.idempotency_request_hash != request_hash:
+        raise HTTPException(409, "idempotency_conflict")
+    return str(job.id)
+
+
+def idempotent_job(user, key_hash, request_hash):
+    """Return an already accepted launch before pause/rate/quota admission."""
+    from auth.sessions import now
+    with _session() as db:
+        return _idempotency_result(
+            _idempotency_row(db, user.id, key_hash), request_hash, now())
+
+
+def create(req, user, unmetered=False, *, idempotency=None, admit=None):
     """Строка в базе плюс задача в очереди. Возвращает идентификатор.
 
     `unmetered` — лимиты сняты режимом разработчика. Флаг едет к воркеру в
@@ -53,10 +79,6 @@ def create(req, user, unmetered=False):
     params = req.model_dump(mode="json")
     if unmetered:
         params["unmetered"] = True
-
-    if not queue.available():
-        raise HTTPException(503, "Очередь недоступна: не настроен PEAKCLIP_REDIS_URL "
-                                 "или Redis не отвечает")
 
     with _session() as db:
         # Перед постановкой — уборка призраков: прогон умершего воркера иначе
@@ -74,11 +96,35 @@ def create(req, user, unmetered=False):
         if owner is None or owner.deleted_at is not None:
             raise HTTPException(401, "Нужно войти")
 
+        moment = None
+        if idempotency is not None:
+            from auth.sessions import now
+            key_hash, request_hash = idempotency
+            moment = now()
+            prior = _idempotency_row(db, user.id, key_hash)
+            replay = _idempotency_result(prior, request_hash, moment)
+            if replay is not None:
+                return replay
+            if prior is not None:
+                # A key may be reused after 24 hours. Release its unique claim
+                # while retaining the original job in the 90-day history.
+                prior.idempotency_key_hash = None
+                prior.idempotency_request_hash = None
+                prior.idempotency_expires_at = None
+                db.flush()
+
+        if not queue.available():
+            raise HTTPException(503, "Очередь недоступна: не настроен PEAKCLIP_REDIS_URL "
+                                     "или Redis не отвечает")
+
         # Ограничение ёмкости очереди: не накапливаем хвост задач при загруженном воркере
         queued_count = db.scalar(select(func.count()).select_from(Job).where(Job.status == "queued")) or 0
         if queued_count >= settings.queue_max_waiting:
             raise HTTPException(503, "Очередь заполнена. Попробуйте позже.",
                                 headers={"Retry-After": "30"})
+
+        if admit is not None:
+            admit()
 
         from utils import get_cached_vod_title
         cached_title = get_cached_vod_title(req.url)
@@ -91,6 +137,9 @@ def create(req, user, unmetered=False):
             vod_id=_vod_id(req.url),
             title=cached_title or "",
             params=params,
+            idempotency_key_hash=idempotency[0] if idempotency else None,
+            idempotency_request_hash=idempotency[1] if idempotency else None,
+            idempotency_expires_at=moment + IDEMPOTENCY_WINDOW if idempotency else None,
         )
         db.add(job)
         try:

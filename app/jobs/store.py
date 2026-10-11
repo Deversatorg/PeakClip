@@ -25,8 +25,16 @@ def _backend():
     return local
 
 
-def create(req, user, unmetered=False):
-    return _backend().create(req, user, unmetered=unmetered)
+def create(req, user, unmetered=False, *, idempotency=None, admit=None):
+    return _backend().create(req, user, unmetered=unmetered,
+                             idempotency=idempotency, admit=admit)
+
+
+def idempotent_job(user, key_hash, request_hash):
+    if not service_mode():
+        return None
+    from jobs import service
+    return service.idempotent_job(user, key_hash, request_hash)
 
 
 def view(job_id, user, log_from=0):

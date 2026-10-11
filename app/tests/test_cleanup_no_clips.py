@@ -70,6 +70,10 @@ try:
                           heartbeat_at=now() if status == "running" else None,
                           finished_at=now() - timedelta(days=days_old)
                           if status != "running" else None)
+                if name in ("recent_error", "active"):
+                    job.idempotency_key_hash = ("a" if name == "recent_error" else "b") * 64
+                    job.idempotency_request_hash = "c" * 64
+                    job.idempotency_expires_at = now() + timedelta(hours=-1 if name == "recent_error" else 1)
                 db.add(job)
                 db.flush()
                 jobs[name] = job.id
@@ -101,6 +105,7 @@ try:
         summary = cleanup_expired()
         assert summary["jobs"] == 4 and summary["stale_jobs"] == 1, summary
         assert summary["history_pruned"] == 1, summary
+        assert summary["idempotency_keys"] == 1, summary
         for name in ("expired_error", "expired_cancelled", "pro_expired"):
             assert not os.path.exists(os.path.join(output_dir, str(jobs[name])))
         for name in ("recent_error", "active", "has_clip", "pro_recent"):
@@ -115,6 +120,8 @@ try:
                 Clip.job_id == jobs["has_clip"])).scalar_one_or_none() is not None
             assert db.get(Job, jobs["has_clip"]) is not None
             assert db.get(Job, jobs["active"]).status == "running"
+            assert db.get(Job, jobs["recent_error"]).idempotency_key_hash is None
+            assert db.get(Job, jobs["active"]).idempotency_key_hash == "b" * 64
             assert db.get(Job, jobs["history_old"]) is None
             assert db.execute(select(PilotFeedback).where(
                 PilotFeedback.job_id == jobs["history_old"])).scalar_one_or_none() is None

@@ -85,10 +85,10 @@ def run():
     import app as webapp
     from auth.sessions import now
     from db import session_factory
-    from jobs import bus, queue, service
+    from jobs import bus, queue, service, store
     from models import Job, User
     from settings import settings
-    from sqlalchemy import select
+    from sqlalchemy import func, select
 
     # Пайплайн не запускаем: очередь подменяется на «принял и молчу».
     enqueued = []
@@ -721,6 +721,95 @@ def run():
                     check(different.status_code == 409
                           and different.json().get("detail") == "idempotency_conflict",
                           "тот же ключ с другими параметрами должен отвечать 409")
+            finally:
+                settings.job_starts_per_minute = prior_limit
+
+        # The DB commit can survive a lost API reply even when its Redis
+        # idempotency write does not. A finished first job must still be the
+        # answer to the same key; otherwise the retry starts a second GPU run.
+        import hashlib
+        owner_id = make_user("idemp-lost-reply@example.com")
+        with TestClient(webapp.app) as invited:
+            login(invited, "idemp-lost-reply@example.com")
+            key = f"lost-reply-{uuid.uuid4().hex}"
+            first_try = invited.post("/api/jobs", json=payload,
+                                     headers={"Idempotency-Key": key})
+            check(first_try.status_code == 202, "первый запуск перед потерей Redis-ключа")
+            if first_try.status_code == 202:
+                job_id = first_try.json()["job_id"]
+                key_hash = hashlib.sha256(key.encode("utf-8")).hexdigest()
+                bus.raw_client().delete(f"idempotency:job:{owner_id}:{key_hash}")
+                with session_factory()() as db:
+                    row = db.get(Job, uuid.UUID(job_id))
+                    row.status = "done"
+                    row.finished_at = now()
+                    db.commit()
+                queued_before_retry = len(enqueued)
+                settings.pilot_paused = True
+                try:
+                    with patch.object(queue, "available", return_value=False):
+                        retry = invited.post("/api/jobs", json=payload,
+                                             headers={"Idempotency-Key": key})
+                finally:
+                    settings.pilot_paused = False
+                check(retry.status_code == 202 and retry.json().get("job_id") == job_id,
+                      "потерянный Redis-ключ и пауза не должны создавать второй прогон")
+                with session_factory()() as db:
+                    count = db.scalar(select(func.count()).select_from(Job).where(
+                        Job.user_id == uuid.UUID(owner_id)))
+                check(count == 1 and len(enqueued) == queued_before_retry,
+                      "повтор с тем же ключом не должен создавать или ставить вторую задачу")
+                different = invited.post("/api/jobs", json={**payload, "top": 2},
+                                         headers={"Idempotency-Key": key})
+                check(different.status_code == 409
+                      and different.json().get("detail") == "idempotency_conflict",
+                      "Postgres должен отвергать тот же ключ с другим запросом")
+                with session_factory()() as db:
+                    row = db.get(Job, uuid.UUID(job_id))
+                    row.idempotency_expires_at = now() - timedelta(seconds=1)
+                    db.commit()
+                new_launch = invited.post("/api/jobs", json=payload,
+                                          headers={"Idempotency-Key": key})
+                check(new_launch.status_code == 202
+                      and new_launch.json().get("job_id") != job_id,
+                      "через 24 часа ключ можно использовать для нового прогона")
+                with session_factory()() as db:
+                    old = db.get(Job, uuid.UUID(job_id))
+                    check(old.idempotency_key_hash is None,
+                          "истёкший hash ключа нужно убрать из старой истории")
+
+        # Both API processes can miss the early read. The owner lock and the
+        # unique DB key must then make the second request a replay, not a 429
+        # or another job, even with a one-start-per-minute pilot limit.
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        make_user("idemp-race@example.com")
+        with TestClient(webapp.app) as first_client, TestClient(webapp.app) as second_client:
+            login(first_client, "idemp-race@example.com")
+            login(second_client, "idemp-race@example.com")
+            race_key = f"race-{uuid.uuid4().hex}"
+            barrier = Barrier(2)
+            original_lookup = store.idempotent_job
+
+            def racing_lookup(user, key_hash, request_hash):
+                result = original_lookup(user, key_hash, request_hash)
+                barrier.wait(timeout=10)
+                return result
+
+            prior_limit = settings.job_starts_per_minute
+            settings.job_starts_per_minute = 1
+            try:
+                with patch.object(store, "idempotent_job", side_effect=racing_lookup):
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        left = pool.submit(first_client.post, "/api/jobs", json=payload,
+                                           headers={"Idempotency-Key": race_key})
+                        right = pool.submit(second_client.post, "/api/jobs", json=payload,
+                                            headers={"Idempotency-Key": race_key})
+                        results = [left.result(timeout=15), right.result(timeout=15)]
+                check(all(result.status_code == 202 for result in results)
+                      and results[0].json().get("job_id") == results[1].json().get("job_id"),
+                      f"одновременный повтор ключа должен вернуть одно задание: "
+                      f"{[result.status_code for result in results]}")
             finally:
                 settings.job_starts_per_minute = prior_limit
 

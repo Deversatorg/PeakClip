@@ -18,7 +18,7 @@ import shutil
 import uuid
 from datetime import timedelta
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, or_, select, update
 
 import blobs
 from config import OUTPUT_DIR
@@ -165,6 +165,11 @@ def cleanup_expired():
             Invitation.used_at < invite_cutoff,
             Invitation.revoked_at < invite_cutoff,
         ))).rowcount or 0
+        expired_idempotency = db.execute(update(Job).where(
+            Job.idempotency_expires_at < moment,
+            Job.idempotency_key_hash.is_not(None),
+        ).values(idempotency_key_hash=None, idempotency_request_hash=None,
+                 idempotency_expires_at=None)).rowcount or 0
         db.commit()
 
     from jobs.deletion_tasks import retry_pending
@@ -182,6 +187,7 @@ def cleanup_expired():
             "tombstones_pruned": tombstones_pruned,
             "sessions": removed_sessions, "email_tokens": removed_email_tokens,
             "invitations": removed_invitations,
+            "idempotency_keys": expired_idempotency,
             "footage": footage_files,
             "deletions_attempted": pending_deletions["attempted"],
             "deletions_completed": pending_deletions["completed"]}

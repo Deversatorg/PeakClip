@@ -47,6 +47,12 @@ class Job(Base):
     # писать миграцию на каждую новую ручку формы, а их всё ещё прибавляется;
     # проверяет содержимое всё равно pydantic.
     params: Mapped[dict] = mapped_column(JSON_COLUMN, nullable=False, default=dict)
+    # One accepted launch and its idempotency key commit together. Keeping the
+    # hashes on the Job makes a lost API reply recoverable even if Redis loses
+    # its state. Expired keys are cleared without deleting job history.
+    idempotency_key_hash: Mapped[str | None] = mapped_column(String(64))
+    idempotency_request_hash: Mapped[str | None] = mapped_column(String(64))
+    idempotency_expires_at: Mapped[datetime | None] = ts_column()
     progress: Mapped[dict | None] = mapped_column(JSON_COLUMN)
     # Что вернул пайплайн: список клипов со ссылками, найденные моменты,
     # слепое сравнение, причина деградации. Раньше всё это лежало в словаре в
@@ -116,6 +122,8 @@ class Job(Base):
         # уникальность — нет. Обработчик превращает нарушение в понятный 409.
         Index("uq_jobs_one_active_per_user", "user_id", unique=True,
               postgresql_where="status IN ('queued', 'running')"),
+        Index("uq_jobs_user_idempotency_key", "user_id", "idempotency_key_hash",
+              unique=True, postgresql_where="idempotency_key_hash IS NOT NULL"),
         # Очередь и сборщик зависших ходят по статусу.
         Index("ix_jobs_status", "status"),
         # Дорезки прогона: активная — чтобы дописывать в неё операции,

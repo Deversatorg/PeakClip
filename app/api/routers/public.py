@@ -527,57 +527,28 @@ def job_moments(job_id: str, user=Depends(current_user)):
 @router.post("/api/jobs", status_code=202)
 def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
     idempotency_key = request.headers.get("Idempotency-Key") or request.headers.get("X-Idempotency-Key")
-    redis_client = None
-    idempotency_cache_key = None
-    request_hash = None
-    if idempotency_key and len(idempotency_key) <= 128 and accounts_enabled():
-        from jobs import bus
-        redis_client = bus.raw_client()
-        if redis_client:
-            key_hash = hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()
-            request_bytes = json.dumps(req.model_dump(mode="json"), sort_keys=True,
-                                       separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-            request_hash = hashlib.sha256(request_bytes).hexdigest()
-            idempotency_cache_key = f"idempotency:job:{user.id}:{key_hash}"
-            try:
-                cached = redis_client.get(idempotency_cache_key)
-                if cached:
-                    record = json.loads(cached)
-                    if record["request_hash"] != request_hash:
-                        raise HTTPException(409, "idempotency_conflict")
-                    return {"job_id": record["job_id"]}
-            except HTTPException:
-                raise
-            except Exception:
-                # A failed lookup cannot admit work on its own; normal checks
-                # and the one-active-job DB constraint still apply below.
-                pass
+    idempotency = None
+    if idempotency_key and accounts_enabled():
+        if len(idempotency_key) > 128:
+            raise HTTPException(400, "invalid_idempotency_key")
+        key_hash = hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()
+        request_bytes = json.dumps(req.model_dump(mode="json"), sort_keys=True,
+                                   separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        request_hash = hashlib.sha256(request_bytes).hexdigest()
+        idempotency = (key_hash, request_hash)
+        existing = store.idempotent_job(user, key_hash, request_hash)
+        if existing is not None:
+            return {"job_id": existing}
 
-    _require_pilot_open()
     if req.reranker in ('local_ml', 'local_ml_only'):
         if req.platform != 'twitch' or req.mode != 'highlights' or req.comparison_mode:
             raise HTTPException(400, 'Локальная ML: только Twitch highlights, не слепое A/B')
-        from local_ml_output import ready_model
-        try:
-            ready_model()
-        except ValueError as exc:
-            raise HTTPException(503, str(exc)) from exc
         min_pool, max_pool = 2 * req.top, 10 * req.top
         if not (min_pool <= req.candidate_count <= max_pool):
             raise HTTPException(
                 400, f"Пул кандидатов для локальной ML должен быть от {min_pool} до "
                      f"{max_pool} (2–10× числа клипов)")
         req = req.model_copy(update={'signal_mode': 'early'})
-    missing = missing_tools()
-    if missing:
-        raise HTTPException(503, f"Не хватает инструментов: {', '.join(missing)}. "
-                                 f"Пересоберите образ: docker compose up --build")
-    _require_output_admission(user)
-
-    # Прогон занимает видеокарту, то есть стоит денег и места в очереди для
-    # остальных (8.5 плана). Часовой лимит защищает от перегрузки, минутный — от клик-спама.
-    spend(request, user, "jobs:minute", settings.job_starts_per_minute, window_seconds=60)
-    spend(request, user, "jobs", settings.job_starts_per_hour)
 
     # Разобранный и очищенный адрес заменяет присланный. Не «проверили и
     # пошли дальше со старой строкой»: именно расхождение между тем, что
@@ -601,22 +572,37 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
     if accounts_enabled():
         from jobs import quota
         unmetered = quota.unlimited(user, request)
-        try:
-            quota.check_start(user, req, unlimited=unmetered)
-        except quota.QuotaError as exc:
-            raise HTTPException(402, exc.payload()) from exc
 
-    job_id = store.create(req, user, unmetered=unmetered)
+    def admit():
+        # The service rechecks the key under the owner row lock before this
+        # callback. A concurrent replay bypasses admission, including a pilot
+        # pause or low disk reached after the first job was accepted.
+        _require_pilot_open()
+        if req.reranker in ('local_ml', 'local_ml_only'):
+            from local_ml_output import ready_model
+            try:
+                ready_model()
+            except ValueError as exc:
+                raise HTTPException(503, str(exc)) from exc
+        missing = missing_tools()
+        if missing:
+            raise HTTPException(503, f"Не хватает инструментов: {', '.join(missing)}. "
+                                     f"Пересоберите образ: docker compose up --build")
+        _require_output_admission(user)
+        spend(request, user, "jobs:minute", settings.job_starts_per_minute,
+              window_seconds=60)
+        spend(request, user, "jobs", settings.job_starts_per_hour)
+        if accounts_enabled():
+            try:
+                quota.check_start(user, req, unlimited=unmetered)
+            except quota.QuotaError as exc:
+                raise HTTPException(402, exc.payload()) from exc
+
+    job_id = store.create(req, user, unmetered=unmetered,
+                          idempotency=idempotency, admit=admit)
     if job_id is None:
         # Локальный режим: прогон на машине один, и второй запуск ждёт первый.
         raise HTTPException(409, "Уже выполняется другой запуск. Дождись его завершения.")
-
-    if idempotency_cache_key and redis_client:
-        try:
-            redis_client.setex(idempotency_cache_key, 24 * 3600,
-                               json.dumps({"job_id": job_id, "request_hash": request_hash}))
-        except Exception:
-            pass
 
     # 202, а не 200: задача принята, но ещё не сделана. Ответ приходит до того,
     # как воркер вообще её увидел.

@@ -51,7 +51,7 @@ class _LogCapture(io.TextIOBase):
         self.real_stdout.flush()
 
 
-def create(req, _user=None, unmetered=False):
+def create(req, _user=None, unmetered=False, *, idempotency=None, admit=None):
     """Запустить прогон в потоке. Второй запуск отбивается 409 — как раньше.
 
     Лимитов у локального инструмента нет вовсе, поэтому `unmetered` здесь
@@ -61,6 +61,8 @@ def create(req, _user=None, unmetered=False):
     from pipeline import run_pipeline
     from utils import get_output_dir
 
+    if admit is not None:
+        admit()
     if not _lock.acquire(blocking=False):
         return None
 
