@@ -879,6 +879,31 @@ def run():
                     check(row.status == "error" and row.error_kind == "DiskCapacityError",
                           "воркер должен отказать до скачивания при малом месте")
 
+        # An unavailable output mount can fail before the pipeline starts.
+        # The worker must still finish the job and release its quota hold.
+        with TestClient(webapp.app) as invited:
+            login(invited, "second@example.com")
+            created = invited.post("/api/jobs", json=payload)
+            check(created.status_code == 202,
+                  f"запуск для проверки папки результата: {created.status_code} {created.text}")
+            if created.status_code == 202:
+                missing_dir_id = created.json()["job_id"]
+                quota.reserve(missing_dir_id, second, 60, payload)
+                with patch.object(runner, "job_output_dir",
+                                  side_effect=OSError("output volume unavailable")), \
+                     patch.object(runner, "_run_pipeline") as pipeline:
+                    runner.run_job(missing_dir_id)
+                pipeline.assert_not_called()
+                with session_factory()() as db:
+                    row = db.get(Job, uuid.UUID(missing_dir_id))
+                    check(row.status == "error" and row.error_kind == "OSError",
+                          "сбой создания папки оставил прогон активным")
+                    from models import UsageEvent
+                    hold = db.execute(select(UsageEvent).where(
+                        UsageEvent.job_id == uuid.UUID(missing_dir_id))).scalars().first()
+                    check(hold is not None and hold.kind == "released",
+                          "сбой создания папки не снял резерв минут")
+
         # Redis can disappear between the availability check and RQ enqueue.
         # The failed attempt must not strand the user's only active job.
         with TestClient(webapp.app, raise_server_exceptions=False) as invited:

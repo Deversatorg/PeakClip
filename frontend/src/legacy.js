@@ -10010,6 +10010,7 @@ async function pollJob(jobId) {
                              body: response.ok ? await response.json() : null }));
     if (disposed || CURRENT_JOB !== jobId) return;
     if (status === 404) {
+      clearPollingOffline();
       // Сервер жив, но этой задачи не помнит: его перезапустили посреди работы.
       stopRunWatch();
       stopJobClock();
@@ -10024,19 +10025,41 @@ async function pollJob(jobId) {
     data = body;
     if (disposed || CURRENT_JOB !== jobId) return;
     pollFails = 0;
-  } catch (e) {
+    // A short polling outage does not mean the server-side run failed. Clear
+    // the stale connection notice on the first successful status read and
+    // let the ordinary response repaint progress below.
+    clearPollingOffline();
+  } catch {
     if (disposed || CURRENT_JOB !== jobId) return;
     // Одиночный сбой сети не повод пугать: ждём трёх подряд.
     pollFails++;
     if (pollFails >= 3) {
-      if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
-      failStatus(tk('err_title'), tk('err_offline'));
+      showPollingOffline();
     }
     return;
   } finally {
     pollRequestInFlight = false;
   }
   applyJobState(jobId, data);
+}
+
+/* Keep polling through a temporary status outage. The run itself lives on the
+   server, so stopping the interval here would strand a healthy job until the
+   person reloads the page. Keep the last confirmed progress visible and mark
+   it stale; the next successful read clears the notice. */
+function showPollingOffline() {
+  const section = $('status-section');
+  if (!section || section.classList.contains('is-offline')) return;
+  section.classList.add('is-offline');
+  $('stageDetail').textContent = tk('err_offline', 'Сервер недоступен. Проверьте соединение.');
+  $('stageDetail').classList.remove('hidden');
+}
+
+function clearPollingOffline() {
+  const section = $('status-section');
+  if (!section || !section.classList.contains('is-offline')) return;
+  section.classList.remove('is-offline');
+  $('stageDetail').classList.add('hidden');
 }
 
 /* Прогон закончился: опрос и часы встают, метка «следили» снимается — итог

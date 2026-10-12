@@ -256,7 +256,6 @@ def run_job(job_id: str):
     heartbeat = threading.Thread(target=_supervisor, args=(job_id, beating), daemon=True)
     heartbeat.start()
 
-    output_dir = job_output_dir(job_id)
     result, status = None, "done"
     # Ошибка живёт тремя частями: `human` уходит на страницу, `kind` и
     # `detail` остаются в базе для разбора (obs/failures.py).
@@ -266,6 +265,7 @@ def run_job(job_id: str):
         # A queued job may start long after API admission, when another job
         # has consumed the remaining disk. Fail before downloading media.
         require_free_disk()
+        output_dir = job_output_dir(job_id)
         result = _run_pipeline(url, params, job_id, output_dir)
         if not result.get("clips"):
             # Pipeline вправе вернуть пустой результат без исключения: нет

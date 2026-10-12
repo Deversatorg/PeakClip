@@ -171,6 +171,11 @@ test('invited pilot can verify, launch a source, see a result, and rerender it',
           return json({ status: 'running', progress: { stage: 'cutting', percent: 50 },
             log_lines: ['Mocked processing'], log_total: 1, clips: [], run_id: jobId });
         }
+        if (state.statusReads <= 4) return route.abort('failed');
+        if (state.statusReads === 5) {
+          return json({ status: 'running', progress: { stage: 'cutting', percent: 75 },
+            log_lines: [], log_total: 1, clips: [], run_id: jobId });
+        }
         return json({ status: 'done', progress: { stage: 'done', percent: 100 },
           log_lines: [], log_total: 1, clips: [clip], run_id: jobId,
           plot_url: null, error: null, error_code: null, result: { status: 'ok' } });
@@ -239,6 +244,17 @@ test('invited pilot can verify, launch a source, see a result, and rerender it',
     assert.equal(state.verificationBody?.token, 'mock-verification-token');
     assert.equal(state.launchBody?.url, 'https://www.twitch.tv/videos/12345');
     assert.equal(state.launchCount, 1);
+
+    await page.waitForFunction(() =>
+      document.querySelector('#status-section')?.classList.contains('is-offline'),
+    null, { timeout: 10_000 });
+    assert.match(await page.locator('#stageDetail').textContent(), /Сервер недоступен/,
+      'three lost status reads should show a truthful offline notice');
+    await page.waitForFunction(() => {
+      const section = document.querySelector('#status-section');
+      return !section?.classList.contains('is-offline')
+        && document.querySelector('#stagePct')?.textContent === '75%';
+    }, null, { timeout: 10_000 });
 
     const tile = page.locator('#clipDeck .cliptile').first();
     await tile.waitFor({ timeout: 10_000 });
