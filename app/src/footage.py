@@ -46,6 +46,9 @@ PREVIEW_SIDE = 360         # короткая сторона копии для �
 WORK_FPS = 30
 PREPARE_TIMEOUT = 600
 VIDEO_EXT = (".mp4", ".mov", ".webm", ".mkv", ".m4v")
+IMAGE_EXT = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
+MEDIA_EXT = VIDEO_EXT + IMAGE_EXT
+IMAGE_CODECS = ("mjpeg", "jpeg", "png", "webp", "bmp", "tiff")
 
 ID_RE = re.compile(r"^(p|u)_[a-z0-9_]{1,80}$")
 _OWNER_RE = re.compile(r"^(local|[a-f0-9-]{1,40})$")
@@ -197,6 +200,7 @@ def _public(item, owner):
         "duration": meta.get("duration") or item.get("duration"),
         # None — ещё не знаем: звук ролика выясняется при подготовке.
         "has_audio": meta.get("has_audio"),
+        "media_type": meta.get("media_type") or item.get("media_type") or "video",
         # Готов ли ролик к предпросмотру и прожигу: свой — сразу после загрузки,
         # пресет — после первого выбора.
         "ready": bool(meta),
@@ -230,16 +234,16 @@ def _probe(path):
     try:
         done = subprocess.run(
             [FFPROBE, "-v", "error", "-show_entries",
-             "stream=codec_type,width,height:stream_tags=rotate:stream_side_data=rotation:"
-             "format=duration", "-of", "json", path],
+             "stream=codec_type,codec_name,width,height:stream_tags=rotate:stream_side_data=rotation:"
+             "format=duration,format_name", "-of", "json", path],
             capture_output=True, text=True, timeout=30, check=True)
         data = json.loads(done.stdout or "{}")
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        raise FootageError(400, "Файл не читается как видео") from exc
+        raise FootageError(400, "Файл не читается как видео или изображение") from exc
     streams = data.get("streams") or []
     video = next((s for s in streams if s.get("codec_type") == "video"), None)
     if not video or not video.get("width") or not video.get("height"):
-        raise FootageError(400, "В файле нет видео")
+        raise FootageError(400, "В файле нет видео или изображения")
     width, height = int(video["width"]), int(video["height"])
     # Ролик с телефона часто лежит боком с пометкой поворота: ffmpeg при
     # обработке повернёт его сам, и считать размеры надо уже повёрнутыми.
@@ -255,10 +259,20 @@ def _probe(path):
         duration = float((data.get("format") or {}).get("duration") or 0)
     except (TypeError, ValueError):
         duration = 0.0
-    if duration < 1:
+
+    codec = (video.get("codec_name") or "").lower()
+    fmt = ((data.get("format") or {}).get("format_name") or "").lower()
+    is_image = (
+        duration < 0.1 and (
+            codec in IMAGE_CODECS or any(part in fmt for part in ("image", "jpeg", "png", "webp", "bmp"))
+        )
+    )
+    if not is_image and duration < 1:
         raise FootageError(400, "Видео короче секунды")
-    return {"width": width, "height": height, "duration": duration,
-            "has_audio": any(s.get("codec_type") == "audio" for s in streams)}
+    return {"width": width, "height": height,
+            "duration": 5.0 if is_image else duration,
+            "has_audio": False if is_image else any(s.get("codec_type") == "audio" for s in streams),
+            "media_type": "image" if is_image else "video"}
 
 
 def work_size(width, height):
@@ -275,6 +289,7 @@ def preview_size(width, height):
 def _prepare(source, folder, title, thumb=True):
     """Рабочая копия, копия для предпросмотра и описание — одним проходом ffmpeg."""
     info = _probe(source)
+    is_image = info.get("media_type") == "image"
     work_w, work_h = work_size(info["width"], info["height"])
     prev_w, prev_h = preview_size(info["width"], info["height"])
     stage = folder + f".tmp{uuid.uuid4().hex[:6]}"
@@ -283,27 +298,41 @@ def _prepare(source, folder, title, thumb=True):
     graph = (f"[0:v:0]fps={WORK_FPS},split=2[a][b];"
              f"[a]scale={work_w}:{work_h},setsar=1,format=yuv420p[work];"
              f"[b]scale={prev_w}:{prev_h},setsar=1,format=yuv420p[prev]")
+    loop_args = ["-loop", "1"] if is_image else []
+    duration_val = str(5) if is_image else str(MAX_SECONDS)
+    audio_out_args = (
+        ["-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2"]
+        if info["has_audio"] else []
+    )
+    audio_prev_args = (
+        ["-c:a", "aac", "-b:a", "64k", "-ar", "44100", "-ac", "1"]
+        if info["has_audio"] else []
+    )
     command = [
-        FFMPEG, "-y", "-v", "error", "-nostdin", "-t", str(MAX_SECONDS), "-i", source,
+        FFMPEG, "-y", "-v", "error", "-nostdin", *loop_args,
+        "-t", duration_val, "-i", source,
         "-filter_complex", graph,
         "-map", "[work]", *audio, *encoder.video_args(),
-        "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
+        *audio_out_args,
         "-movflags", "+faststart", os.path.join(stage, "work.mp4"),
         "-map", "[prev]", *audio, "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
-        "-c:a", "aac", "-b:a", "64k", "-ar", "44100", "-ac", "1",
+        *audio_prev_args,
         "-movflags", "+faststart", os.path.join(stage, "preview.mp4"),
     ]
     try:
         subprocess.run(command, capture_output=True, timeout=PREPARE_TIMEOUT, check=True)
         if thumb:
+            thumb_ss = "0" if is_image else "1"
             subprocess.run(
-                [FFMPEG, "-y", "-v", "error", "-nostdin", "-ss", "1", "-i",
+                [FFMPEG, "-y", "-v", "error", "-nostdin", "-ss", thumb_ss, "-i",
                  os.path.join(stage, "preview.mp4"), "-frames:v", "1", "-q:v", "4",
                  os.path.join(stage, "thumb.jpg")],
                 capture_output=True, timeout=60, check=False)
         meta = {"title": title, "width": work_w, "height": work_h,
                 "duration": round(min(info["duration"], MAX_SECONDS), 2),
-                "has_audio": info["has_audio"], "created": int(time.time())}
+                "has_audio": info["has_audio"],
+                "media_type": info.get("media_type", "video"),
+                "created": int(time.time())}
         with open(os.path.join(stage, "meta.json"), "w", encoding="utf-8") as handle:
             json.dump(meta, handle, ensure_ascii=False)
         # Папка встаёт на место целиком: наполовину готового ролика в каталоге
@@ -314,7 +343,7 @@ def _prepare(source, folder, title, thumb=True):
         os.replace(stage, folder)
         return meta
     except (OSError, subprocess.SubprocessError) as exc:
-        raise FootageError(502, "Не удалось подготовить видео") from exc
+        raise FootageError(502, "Не удалось подготовить файл") from exc
     finally:
         shutil.rmtree(stage, ignore_errors=True)
 
@@ -340,6 +369,7 @@ def ensure(item_id, owner, with_presets):
             meta = _prepare(item["source"], folder, item["title"], thumb=not item.get("thumb"))
     return {"id": item["id"], "title": meta.get("title") or item.get("title") or "",
             "duration": float(meta["duration"]), "has_audio": bool(meta.get("has_audio")),
+            "media_type": meta.get("media_type") or item.get("media_type") or "video",
             # Размер рабочей копии: по нему прожиг считает масштаб меньше 100%.
             "width": int(meta.get("width") or 0), "height": int(meta.get("height") or 0),
             "work": os.path.join(folder, "work.mp4"),
@@ -397,13 +427,15 @@ def teaser_path(item_id, owner, with_presets):
         info = _probe(source)
         width, height = info["width"], info["height"]
         factor = min(1.0, TEASER_SIDE / min(width, height))
+        is_image = info.get("media_type") == "image"
         # Отрывок не с первого кадра: у роликов бывает заставка, а суть — дальше.
-        start = min(5.0, max(0.0, info["duration"] * 0.15))
+        start = 0.0 if is_image else min(5.0, max(0.0, info["duration"] * 0.15))
         os.makedirs(folder, exist_ok=True)
         temporary = path + f".tmp{uuid.uuid4().hex[:6]}.mp4"
         try:
+            loop_args = ["-loop", "1"] if is_image and not source.endswith(".mp4") else []
             subprocess.run(
-                [FFMPEG, "-y", "-v", "error", "-nostdin", "-ss", f"{start:.2f}",
+                [FFMPEG, "-y", "-v", "error", "-nostdin", *loop_args, "-ss", f"{start:.2f}",
                  "-t", str(TEASER_SECONDS), "-i", source, "-an",
                  "-vf", f"fps=24,scale={_even(width * factor)}:{_even(height * factor)},"
                         "setsar=1,format=yuv420p",
@@ -458,7 +490,7 @@ def add_own(owner, source, title):
             raise FootageError(409, f"В библиотеке уже {OWN_LIMIT} своих роликов. "
                                     "Удалите ненужные и повторите.")
         item_id = "u_" + uuid.uuid4().hex[:12]
-        title = " ".join(str(title or "").split())[:80] or "Своё видео"
+        title = " ".join(str(title or "").split())[:80] or "Свой файл"
         _prepare(source, _prepared_dir(item_id, owner), title)
         return _public(_find(item_id, owner, False), owner)
     finally:

@@ -53,6 +53,11 @@ def make_video(path, size, seconds, audio=True, rate=30, tone=440):
     subprocess.run(command + [path], check=True)
 
 
+def make_image(path, size="640x360"):
+    subprocess.run([config.FFMPEG, "-y", "-v", "error", "-f", "lavfi",
+                    "-i", f"color=c=blue:s={size}:d=1", "-frames:v", "1", path], check=True)
+
+
 def probe(path):
     out = subprocess.run(
         [config.FFPROBE, "-v", "error", "-show_entries",
@@ -173,6 +178,19 @@ with mock.patch.object(footage, "OWN_LIMIT", 1):
         handle.write(b"x")
     refused("сверх лимита библиотеки — отказ", lambda: footage.add_own(alice, extra, "ещё"), 409)
 
+print("статичное фото во вставке")
+img_upload = footage.new_upload_path()
+make_image(img_upload[:-len(".upload")] + ".jpg", "1920x1080")
+os.replace(img_upload[:-len(".upload")] + ".jpg", img_upload)
+img_item = footage.add_own(alice, img_upload, "Красивый фон")
+check("фото принято как image", (img_item["kind"], img_item["ready"], img_item["media_type"], img_item["has_audio"]),
+      ("own", True, "image", False))
+check("обложка фото сделана", os.path.basename(footage.thumb_path(img_item["id"], alice, False)), "thumb.jpg")
+img_ready = footage.ensure(img_item["id"], alice, False)
+check("у фото есть рабочая копия mp4", os.path.isfile(img_ready["work"]), True)
+check("у фото есть превью mp4", os.path.isfile(img_ready["preview"]), True)
+check("отрывок фото отдаётся", os.path.isfile(footage.teaser_path(img_item["id"], alice, False)), True)
+
 print("отрывок для наведения")
 teaser = footage.teaser_path("p_soap_cubes", "local", True)
 info = probe(teaser)
@@ -192,8 +210,9 @@ refused("выключенный пресет — без отрывка", lambda:
 refused("пресет удалить нельзя", lambda: footage.remove_own(alice, "p_gta5_mega_ramp"), 404)
 refused("чужой ролик удалить нельзя", lambda: footage.remove_own(bob, mine["id"]), 404)
 footage.remove_own(alice, mine["id"])
-check("свой ролик удалён", footage.catalog(alice, False), [])
-check("и его отрывок тоже", os.path.exists(own_teaser), False)
+check("свой ролик удалён, фото осталось", [item["id"] for item in footage.catalog(alice, False)], [img_item["id"]])
+check("и отрывок ролика удалён", os.path.exists(own_teaser), False)
+
 
 print("раскладка кадра")
 check("45% кадра 1080x1920 — чётные высоты", rerender.split_heights(1920, 0.45), (1056, 864))
@@ -244,13 +263,14 @@ make_video(clip, "360x640", 3)
 make_video(loop, "640x360", 1, rate=60, tone=880)
 
 
-def run_burn(name, pick, extra_inputs=(), **kwargs):
+def run_burn(name, pick, extra_inputs=(), footage_file=None, **kwargs):
     index = 1 + len(extra_inputs) // 2
     graph, mixed = rerender.footage_graph((360, 640), pick, index, fps=30, **kwargs)
     out = os.path.join(work, name)
+    input_foot = footage_file or loop
     done = subprocess.run(
         [config.FFMPEG, "-y", "-v", "error", "-i", clip, *extra_inputs,
-         "-stream_loop", "-1", "-i", loop, "-filter_complex", graph, "-map", "[v]",
+         "-stream_loop", "-1", "-i", input_foot, "-filter_complex", graph, "-map", "[v]",
          *(["-map", "[a]", "-c:a", "aac"] if mixed else ["-map", "0:a?", "-c:a", "copy"]),
          "-c:v", "libx264", "-preset", "ultrafast", out],
         capture_output=True, text=True, timeout=120)
@@ -278,6 +298,15 @@ done, info = run_burn("with_music.mp4", {**pick, "volume": 0.2}, extra_inputs=("
                       music_chain=rerender._music_chain(1, 1.0, 0.6, 1.5, 0.5), clip_volume=0.9)
 check("клип, музыка и звук вставки вместе: граф принят", (done.returncode, done.stderr.strip()), (0, ""))
 check("длина — по-прежнему по клипу", (info["audio"], abs(info["duration"] - 3.0) < 0.25), (True, True))
+done_img, info_img = run_burn("with_photo.mp4",
+                              {"id": img_ready["id"], "position": "bottom", "share": 0.45, "focus": 0.5,
+                               "start": 0.0, "volume": 0.0, "scale": 1.0, "has_audio": False},
+                              footage_file=img_ready["work"])
+check("клип с фото-вставкой: граф принят, кадр 360x640, длина по клипу",
+      (done_img.returncode, info_img and info_img["size"], info_img and abs(info_img["duration"] - 3.0) < 0.25),
+      (0, (360, 640), True))
+footage.remove_own(alice, img_item["id"])
+check("фото тоже удалено, каталог пуст", footage.catalog(alice, False), [])
 
 print("вставка в запросе прожига")
 check("без вставки — кадр как есть", rerender._fetch_footage({}, None), None)
