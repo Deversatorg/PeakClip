@@ -805,11 +805,15 @@ def _burn(item, user):
         job_id = os.path.basename(folder)
         try:
             files, urls = clip_versions.upload_with_rollback(
-                lambda: uploads.store_version(job_id, paths, new_title),
+                lambda: uploads.store_version(
+                    job_id, paths, new_title,
+                    publish_filename=os.path.basename(target_file),
+                    publish_user_id=user.id,
+                    before_commit=lambda ids: clip_versions.set_blob(
+                        folder, clean_base, entry["id"], ids)),
                 folder, clean_base, entry["id"], was_active)
         except OutputBudgetExceeded as exc:
             raise RerenderError(402, str(exc), error_type="storage") from exc
-        clip_versions.set_blob(folder, clean_base, entry["id"], files)
         result.update({"url": urls.get("horizontal"), "vertical_url": urls.get("vertical"),
                        "subtitle_url": urls.get("subtitle"), "files": files})
     else:
@@ -822,8 +826,9 @@ def _burn(item, user):
     # или в памяти процесса (локальный инструмент). Имя папки результата — это
     # идентификатор задачи, поэтому искать прогон не нужно.
     from jobs import store
-    published = store.rename_clip(os.path.basename(folder), os.path.basename(target_file),
-                                  new_title, user, files=files)
+    published = (True if files is not None else
+                 store.rename_clip(os.path.basename(folder), os.path.basename(target_file),
+                                   new_title, user, files=files))
     if _service() and user is not None and not published:
         raise RuntimeError("Clip result disappeared before render publication")
     clip_versions.finish_add(folder, clean_base)

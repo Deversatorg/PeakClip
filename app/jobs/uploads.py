@@ -272,7 +272,8 @@ def store_plot(job_id, output_dir):
     return plot_id
 
 
-def store_version(job_id, paths, title):
+def store_version(job_id, paths, title, *, publish_filename=None,
+                  publish_user_id=None, before_commit=None):
     """Новая версия файлов клипа после перерисовки заголовка.
 
     `paths` — {вид: путь к файлу}. Возвращает ({вид: id строки}, {вид: ссылка}).
@@ -281,11 +282,23 @@ def store_version(job_id, paths, title):
     имя при скачивании прежнее, а прошлая версия остаётся по своему ключу. Срок
     хранения версия берёт у своего прогона: перерисовка не должна продлевать
     жизнь файлам, иначе ею можно было бы держать клипы вечно.
+
+    A renderer supplies all three publication arguments. Its local manifest
+    records the new Clip IDs before the same database commit publishes those
+    rows and Job.result. A worker death can then be resolved by the manifest
+    journal without leaving committed rows invisible to the user.
     """
     from sqlalchemy import select
 
     from db import session_factory
     from models import Clip, Job
+
+    publishing = any(value is not None for value in
+                     (publish_filename, publish_user_id, before_commit))
+    if publishing and (not publish_filename or publish_user_id is None
+                       or before_commit is None
+                       or os.path.basename(publish_filename) != publish_filename):
+        raise ValueError("version_publication_incomplete")
 
     ids, urls = {}, {}
     uploaded = []
@@ -294,9 +307,13 @@ def store_version(job_id, paths, title):
         with session_factory()() as db:
             job = db.get(Job, job_id)
             if job is None:
+                if publishing:
+                    raise RuntimeError("run_expired")
                 return ids, urls
             owner_id = job.user_id
             sizes = _prepare_upload(db, job, list(paths.values()))
+            if publishing and str(owner_id) != str(publish_user_id):
+                raise RuntimeError("account_deleted")
             for kind, path in paths.items():
                 if not path or not os.path.isfile(path):
                     continue
@@ -316,6 +333,13 @@ def store_version(job_id, paths, title):
                             expected_bytes=sizes[path], uploaded=uploaded, **fields)
                 ids[kind] = str(clip.id)
                 urls[kind] = blobs.signed_url(clip.storage_key, download_name=name)
+            if publishing:
+                if not ids:
+                    raise RuntimeError("render_version_empty")
+                before_commit(ids)
+                from jobs.service import _apply_clip_update
+                if not _apply_clip_update(job, publish_filename, title or None, ids):
+                    raise RuntimeError("Clip result disappeared before version publication")
             db.commit()
     except Exception:
         _compensate_failed_upload(owner_id, job_id, uploaded)

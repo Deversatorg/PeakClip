@@ -181,8 +181,8 @@ def _load_manifest(folder, cb):
 def _published_in_run(folder, cb, entry):
     """Whether the run's durable result points to this uploaded version.
 
-    Clip rows may commit before the run result does. The latter is what the
-    profile and download API expose, so it is the publication boundary.
+    The run result is what the profile and download API expose, so it is the
+    publication boundary. New render uploads commit it with their Clip rows.
     """
     blob = entry.get("blob") or {}
     if not blob:
@@ -685,14 +685,24 @@ def rollback_add(folder, cb, vid, previous):
 
 
 def upload_with_rollback(upload, folder, cb, vid, previous):
-    """Restore the prior local version if storage rejects or loses an upload."""
+    """Reconcile the local version against durable publication on upload errors.
+
+    A lost commit reply is an ordinary Exception even when Clip rows and
+    Job.result committed. The held journal, not the exception type, decides
+    whether the new version must be retained or rolled back.
+    """
     try:
         return upload()
     except Exception:
         try:
-            rollback_add(folder, cb, vid, previous)
+            key = os.path.abspath(_render_update_lock_path(folder, cb))
+            if (key in getattr(_render_update_owned, "keys", set())
+                    and os.path.isfile(_render_update_path(folder, cb))):
+                _recover_render_update_locked(folder, cb)
+            else:
+                rollback_add(folder, cb, vid, previous)
         except Exception as rollback_error:  # preserve the upload failure
-            print(f"Could not roll back {cb}/{vid} after upload failure: "
+            print(f"Could not reconcile {cb}/{vid} after upload failure: "
                   f"{rollback_error}", flush=True)
         raise
 
@@ -729,7 +739,7 @@ def set_blob(folder, cb, vid, ids):
     data = load(folder, cb)
     entry = data and entry_of(data, vid)
     if not entry:
-        return
+        raise RuntimeError(f"Clip version disappeared before publication: {cb}/{vid}")
     entry["blob"] = dict(ids)
     _save(folder, cb, data)
 
@@ -920,6 +930,7 @@ def response(folder, cb, entry, data, user, item=None):
     paths = {kind: path for kind, path in paths.items() if os.path.isfile(path)}
 
     files = None
+    uploaded = False
     import blobs
     from jobs import rerender
     if rerender._service() and blobs.enabled() and user is not None:
@@ -927,8 +938,12 @@ def response(folder, cb, entry, data, user, item=None):
         files = dict(entry.get("blob") or {})
         urls = {kind: links.clip_url(files[kind], user.id) for kind in files}
         if not files or any(not urls.get(kind) for kind in paths):
-            files, urls = uploads.store_version(os.path.basename(folder), paths, title)
-            set_blob(folder, cb, entry["id"], files)
+            filename = main["horizontal"] if "horizontal" in paths else main["vertical"]
+            files, urls = uploads.store_version(
+                os.path.basename(folder), paths, title,
+                publish_filename=filename, publish_user_id=user.id,
+                before_commit=lambda ids: set_blob(folder, cb, entry["id"], ids))
+            uploaded = True
         result.update({"url": urls.get("horizontal"), "vertical_url": urls.get("vertical"),
                        "subtitle_url": urls.get("subtitle"), "files": files})
     else:
@@ -938,7 +953,7 @@ def response(folder, cb, entry, data, user, item=None):
         result["vertical_url"] = f"{base}/{main['vertical']}?t={ts}" if "vertical" in paths else None
         result["subtitle_url"] = f"{base}/{main['ass']}?t={ts}" if "subtitle" in paths else None
 
-    if title or files:
+    if (title or files) and not uploaded:
         from jobs import store
         name = main["horizontal"] if "horizontal" in paths else main["vertical"]
         published = store.rename_clip(os.path.basename(folder), name,

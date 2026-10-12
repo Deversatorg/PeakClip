@@ -436,17 +436,17 @@ def _render_framing(item, user):
         title = (entry.get("row") or {}).get("title") or item.get("title") or clean_base
         try:
             files, urls = clip_versions.upload_with_rollback(
-                lambda: uploads.store_version(folder_name, paths, title),
+                lambda: uploads.store_version(
+                    folder_name, paths, title,
+                    publish_filename=os.path.basename(orig_vertical),
+                    publish_user_id=user.id,
+                    before_commit=lambda ids: clip_versions.set_blob(
+                        folder, clean_base, version_id, ids)),
                 folder, clean_base, version_id, was_active)
         except OutputBudgetExceeded as exc:
             raise RerenderError(402, str(exc), error_type="storage") from exc
-        clip_versions.set_blob(folder, clean_base, version_id, files)
         if urls.get("vertical"):
             active_vurl = urls["vertical"]
-        from jobs import store
-        if not store.rename_clip(folder_name, os.path.basename(orig_vertical),
-                                 title, user, files=files):
-            raise RuntimeError("Clip result disappeared before framing publication")
 
     clip_versions.finish_add(folder, clean_base)
     clip_versions.finish_render_update(folder, clean_base)

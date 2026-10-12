@@ -65,6 +65,10 @@ os.environ.update({
 failures = []
 
 
+class WorkerKilled(BaseException):
+    """Model a process exit after PostgreSQL committed but before returning."""
+
+
 def check(condition, message):
     if not condition:
         failures.append(message)
@@ -452,6 +456,126 @@ def run():
                       "поздний отказ создал частичный объект")
             finally:
                 settings.output_max_gib = prior_limit
+
+        # Clip rows and Job.result must commit together. Kill the worker just
+        # after that commit, before store_version can return to the renderer.
+        # Recovery must retain the published local version and its S3 objects.
+        from sqlalchemy.orm import Session
+
+        base = clip_versions.clean_base_of(clip_name)
+        clip_versions.begin_render_update(folder, base)
+        crash_entry, _ = clip_versions.add(
+            folder, base, "burn", ("horizontal",), prune=False)
+        original_commit = Session.commit
+
+        def commit_then_die(db):
+            original_commit(db)
+            raise WorkerKilled()
+
+        try:
+            with patch.object(Session, "commit", commit_then_die):
+                uploads.store_version(
+                    str(job_id), {"horizontal": os.path.join(folder, clip_name)},
+                    "After commit", publish_filename=clip_name,
+                    publish_user_id=owner_id,
+                    before_commit=lambda new_ids: clip_versions.set_blob(
+                        folder, base, crash_entry["id"], new_ids))
+        except WorkerKilled:
+            pass
+        else:
+            check(False, "не удалось смоделировать смерть после фиксации версии")
+        finally:
+            clip_versions.release_render_update(folder, base)
+
+        check(clip_versions.recover_render_update(folder, base),
+              "журнал не восстановлен после смерти worker")
+        recovered = clip_versions.load(folder, base)
+        committed_ids = clip_versions.entry_of(recovered, crash_entry["id"])["blob"]
+        with session_factory()() as db:
+            committed_job = db.get(Job, job_id)
+            published = committed_job.result["clips"][0]
+            check(published["files"]["horizontal"] == committed_ids["horizontal"]
+                  and published["title"] == "After commit",
+                  "новая версия не опубликована вместе со строками clips")
+            check(db.get(Clip, uuid.UUID(committed_ids["horizontal"])) is not None,
+                  "опубликованная версия потеряла строку clips")
+        check(recovered["active"] == crash_entry["id"],
+              "восстановление откатило уже опубликованную версию")
+        check(storage_audit.snapshot()["untrackedUserObjects"] == 0,
+              "авария после commit оставила объект без строки БД")
+
+        # PostgreSQL can commit successfully and lose the response. The
+        # ordinary Exception path must inspect the durable result before it
+        # removes the local version.
+        clip_versions.begin_render_update(folder, base)
+        ambiguous_entry, _ = clip_versions.add(
+            folder, base, "burn", ("horizontal",), prune=False)
+
+        def commit_then_lose_reply(db):
+            original_commit(db)
+            raise ConnectionError("commit reply lost")
+
+        try:
+            with patch.object(Session, "commit", commit_then_lose_reply):
+                clip_versions.upload_with_rollback(
+                    lambda: uploads.store_version(
+                        str(job_id), {"horizontal": os.path.join(folder, clip_name)},
+                        "Committed without reply", publish_filename=clip_name,
+                        publish_user_id=owner_id,
+                        before_commit=lambda new_ids: clip_versions.set_blob(
+                            folder, base, ambiguous_entry["id"], new_ids)),
+                    folder, base, ambiguous_entry["id"], crash_entry["id"])
+        except ConnectionError as exc:
+            check(str(exc) == "commit reply lost",
+                  f"потеря ответа commit была скрыта: {exc}")
+        else:
+            check(False, "не удалось смоделировать потерянный ответ commit")
+        finally:
+            clip_versions.release_render_update(folder, base)
+        check(clip_versions.recover_render_update(folder, base),
+              "журнал не завершён после неоднозначного commit")
+        ambiguous_history = clip_versions.load(folder, base)
+        check(ambiguous_history["active"] == ambiguous_entry["id"]
+              and clip_versions.entry_of(ambiguous_history, ambiguous_entry["id"]) is not None,
+              "потерянный ответ commit удалил опубликованную локальную версию")
+        with session_factory()() as db:
+            latest_files = db.get(Job, job_id).result["clips"][0]["files"]
+            check(latest_files["horizontal"] ==
+                  clip_versions.entry_of(ambiguous_history, ambiguous_entry["id"])["blob"]["horizontal"],
+                  "БД и локальная история разошлись после потерянного ответа")
+
+        # A failure after the manifest has the proposed IDs but before the DB
+        # commit must restore the previous aliases and remove the rolled-back
+        # PUT. No new Clip row or hidden quota charge may survive.
+        before_failure = storage_audit.snapshot()
+        clip_versions.begin_render_update(folder, base)
+        failed_entry, _ = clip_versions.add(
+            folder, base, "burn", ("horizontal",), prune=False)
+
+        def stage_then_fail(new_ids):
+            clip_versions.set_blob(folder, base, failed_entry["id"], new_ids)
+            raise RuntimeError("publication interrupted before commit")
+
+        try:
+            uploads.store_version(
+                str(job_id), {"horizontal": os.path.join(folder, clip_name)},
+                "Never published", publish_filename=clip_name,
+                publish_user_id=owner_id, before_commit=stage_then_fail)
+        except RuntimeError as exc:
+            check(str(exc) == "publication interrupted before commit",
+                  f"неожиданный отказ публикации: {exc}")
+        else:
+            check(False, "сбой до фиксации версии не остановил публикацию")
+        finally:
+            clip_versions.abort_current_render_update()
+        after_failure = storage_audit.snapshot()
+        check(after_failure["dbObjects"] == before_failure["dbObjects"]
+              and after_failure["untrackedUserObjects"] == 0,
+              "сбой до commit оставил строку или объект в бакете")
+        rolled_back = clip_versions.load(folder, base)
+        check(rolled_back["active"] == ambiguous_entry["id"] and
+              clip_versions.entry_of(rolled_back, failed_entry["id"]) is None,
+              "сбой до commit оставил неопубликованную локальную версию")
 
         stranger = rerender.run_batch([item], str(other_id))["results"][0]
         check(stranger.get("ok") is False and stranger.get("status") == 404,

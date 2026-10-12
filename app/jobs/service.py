@@ -362,6 +362,24 @@ def force_stop(job_id, user):
     return {"ok": queue.stop(job_id)}
 
 
+def _apply_clip_update(job, filename, new_title, files=None):
+    """Update one clip in the locked Job row without committing the session."""
+    payload = dict(job.result or {})
+    clips = [dict(clip) for clip in payload.get("clips", [])]
+    touched = False
+    for clip in clips:
+        if clip.get("clip") == filename or clip.get("vertical_file") == filename:
+            if new_title is not None:
+                clip["title"] = new_title
+            if files:
+                clip["files"] = {**(clip.get("files") or {}), **files}
+            touched = True
+    if touched:
+        payload["clips"] = clips
+        job.result = payload
+    return touched
+
+
 def rename_clip(folder, filename, new_title, user, files=None):
     """Новое название клипа после перерисовки заголовка.
 
@@ -381,19 +399,8 @@ def rename_clip(folder, filename, new_title, user, files=None):
         job = locked_job(db, folder, user)
         if job is None or job.retention_state != "live":
             return False
-        payload = dict(job.result or {})
-        clips = [dict(clip) for clip in payload.get("clips", [])]
-        touched = False
-        for clip in clips:
-            if clip.get("clip") == filename or clip.get("vertical_file") == filename:
-                if new_title is not None:
-                    clip["title"] = new_title
-                if files:
-                    clip["files"] = {**(clip.get("files") or {}), **files}
-                touched = True
+        touched = _apply_clip_update(job, filename, new_title, files)
         if touched:
-            payload["clips"] = clips
-            job.result = payload
             db.commit()
         return touched
 
