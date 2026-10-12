@@ -29,7 +29,7 @@ function matchFn(name) {
 const stored = new Map();
 const sandbox = {
   footageStates: new Map(),
-  FOOTAGE_DEFAULTS: { position: 'bottom', share: 0.45, focus: 0.5, start: 0, volume: 0 },
+  FOOTAGE_DEFAULTS: { position: 'bottom', share: 0.45, focus: 0.5, start: 0, volume: 0, scale: 1, media_type: 'video' },
   t: (tr, key, fallback) => (tr && tr[key]) || fallback,
   localStorage: { getItem: key => (stored.has(key) ? stored.get(key) : null) },
 };
@@ -174,3 +174,22 @@ test('мусор в памяти браузера не ломает вкладк
   sandbox.restoreFootageState('k3', 'run1', 'odd');
   assert.deepEqual({ ...sandbox.footageState('k3') }, { pick: null, burned: null });
 });
+
+test('статичное фото во вставке сохраняет media_type в состоянии и уходит в прожиг', () => {
+  sandbox.footageState('photo_clip').pick = {
+    ...pick,
+    media_type: 'image',
+    has_audio: false,
+    duration: 5,
+  };
+  const forBurn = sandbox.footageForBurn(card('photo_clip'));
+  assert.equal(forBurn.id, pick.id);
+  assert.equal(forBurn.position, 'bottom');
+  assert.equal(forBurn.share, 0.45);
+  // Восстановление из памяти сохраняет media_type
+  stored.set('peakclip:footage:run1:photo',
+             JSON.stringify({ pick: { id: 'u_photo', title: 'Фото', share: 0.5, media_type: 'image' } }));
+  sandbox.restoreFootageState('k_photo', 'run1', 'photo');
+  assert.equal(sandbox.footageState('k_photo').pick.media_type, 'image');
+});
+
