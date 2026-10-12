@@ -241,11 +241,18 @@ def locate_and_validate(item, user):
     return clean_master, folder, clean_base, mode
 
 
-def render_framing(item, user):
+def _render_framing(item, user):
     """Выполнить перекадрирование клипа и сохранить новую версию."""
     rerender.require_render_disk()
     clean_master, folder, clean_base, mode = locate_and_validate(item, user)
-    was_active = clip_versions.ensure(folder, clean_base).get("active")
+    # Hold the clip lock while reading the source, preparing subtitles and
+    # publishing the new version. The rollback target must come from this
+    # locked snapshot, not a prior manifest read.
+    history_before_render = clip_versions.begin_render_update(folder, clean_base)
+    was_active = history_before_render.get("active")
+    previous_details = dict(clip_versions.entry_of(
+        history_before_render, was_active
+    ).get("details") or {})
 
     geom = vertical.probe_geometry(clean_master)
     crop = vertical.crop_geometry(geom)
@@ -304,9 +311,6 @@ def render_framing(item, user):
     color_filter = encoder.color_grade_filter(color_values)
     sub_filter = ",".join(p for p in (color_filter, sub_expr) if p) or None
 
-    # История заводится до того, как тронута вертикаль: при первом обращении
-    # она снимает текущие файлы исходником (см. clip_versions).
-    clip_versions.ensure(folder, clean_base)
     orig_vertical = os.path.join(folder, f"{clean_base}_vertical.mp4")
     orig_clean_v = os.path.join(folder, f"{clean_base}_vertical.clean.mp4")
 
@@ -396,9 +400,8 @@ def render_framing(item, user):
     # Тот же .ass лёг и на новую вертикаль — значит, вшито то же, что было.
     inherited = {}
     if report.get("subs_burned"):
-        prev = clip_versions.active_details(folder, clean_base)
-        inherited = {key: prev[key] for key in clip_versions.DECOR_FIELDS
-                     if prev.get(key) is not None}
+        inherited = {key: previous_details[key] for key in clip_versions.DECOR_FIELDS
+                     if previous_details.get(key) is not None}
     entry, history = clip_versions.add(folder, clean_base, "framing",
                                        changed=("vertical", "vertical_clean"), details={
         **inherited,
@@ -432,17 +435,21 @@ def render_framing(item, user):
         }
         title = (entry.get("row") or {}).get("title") or item.get("title") or clean_base
         try:
-            files, urls = uploads.store_version(folder_name, paths, title)
+            files, urls = clip_versions.upload_with_rollback(
+                lambda: uploads.store_version(folder_name, paths, title),
+                folder, clean_base, version_id, was_active)
         except OutputBudgetExceeded as exc:
-            clip_versions.rollback_add(folder, clean_base, version_id, was_active)
             raise RerenderError(402, str(exc), error_type="storage") from exc
         clip_versions.set_blob(folder, clean_base, version_id, files)
         if urls.get("vertical"):
             active_vurl = urls["vertical"]
         from jobs import store
-        store.rename_clip(folder_name, os.path.basename(orig_vertical), title, user, files=files)
+        if not store.rename_clip(folder_name, os.path.basename(orig_vertical),
+                                 title, user, files=files):
+            raise RuntimeError("Clip result disappeared before framing publication")
 
     clip_versions.finish_add(folder, clean_base)
+    clip_versions.finish_render_update(folder, clean_base)
     versions, active = clip_versions.public(clip_versions.load(folder, clean_base))
     result = {
         "ok": True,
@@ -460,6 +467,17 @@ def render_framing(item, user):
     # Для совместимости со схемой waitForRender (которая ожидает results[0])
     result["results"] = [dict(result)]
     return result
+
+
+def render_framing(item, user):
+    """Render and always release the clip recovery lock on return or error."""
+    try:
+        return _render_framing(item, user)
+    except Exception:
+        clip_versions.abort_current_render_update()
+        raise
+    finally:
+        clip_versions.release_current_render_update()
 
 
 def switch_version(item, user):

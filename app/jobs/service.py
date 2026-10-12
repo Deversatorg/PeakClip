@@ -379,14 +379,15 @@ def rename_clip(folder, filename, new_title, user, files=None):
     from jobs.clip_manage import locked_job
     with _session() as db:
         job = locked_job(db, folder, user)
-        if job is None:
-            return
+        if job is None or job.retention_state != "live":
+            return False
         payload = dict(job.result or {})
         clips = [dict(clip) for clip in payload.get("clips", [])]
         touched = False
         for clip in clips:
             if clip.get("clip") == filename or clip.get("vertical_file") == filename:
-                clip["title"] = new_title
+                if new_title is not None:
+                    clip["title"] = new_title
                 if files:
                     clip["files"] = {**(clip.get("files") or {}), **files}
                 touched = True
@@ -394,6 +395,7 @@ def rename_clip(folder, filename, new_title, user, files=None):
             payload["clips"] = clips
             job.result = payload
             db.commit()
+        return touched
 
 
 def mark_feedback(job_id, user):

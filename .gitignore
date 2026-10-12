@@ -87,6 +87,7 @@ Thumbs.db
 # Frontend
 frontend/node_modules/
 frontend/dist/
+.vite/
 app/dist/
 
 # Local context export

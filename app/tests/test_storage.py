@@ -413,10 +413,19 @@ def run():
             check(theirs.get(f"/api/jobs/{job_id}").status_code == 404,
                   "чужому пользователю доступна точка возврата")
 
+            # A migrated version may have no historical title. Switching to it
+            # must still publish its file IDs without blanking the current name.
+            manifest = clip_versions.load(folder, clip_versions.clean_base_of(clip_name))
+            clip_versions.entry_of(manifest, "v1")["row"]["title"] = ""
+            clip_versions._save(folder, clip_versions.clean_base_of(clip_name), manifest)
             restored = rerender.restore({"clip_url": burned["url"],
-                                         "vertical_url": burned.get("vertical_url")}, owner)
+                                          "vertical_url": burned.get("vertical_url")}, owner)
             check(restored.get("ok") is True and restored.get("restorable") is False,
                   f"возврат исходного клипа не удался: {restored}")
+            current = mine.get("/api/runs").json()["runs"][0]["clips"][0]
+            check(current["title"] == "Через очередь" and
+                  current["clipIds"].get("horizontal") == (restored.get("files") or {}).get("horizontal"),
+                  "версия без заголовка не обновила файлы или стёрла имя клипа")
             reopened = mine.get(f"/api/jobs/{job_id}")
             check(reopened.status_code == 200 and not reopened.json()["clips"][0]["restorable"],
                   "после возврата задача всё ещё предлагает возврат")
@@ -469,14 +478,31 @@ def run():
               "прогон обязан остаться в истории с пометкой об истёкшем сроке")
 
     # --- удаление аккаунта уносит файлы ---------------------------------------
-    os.makedirs(folder, exist_ok=True)
+    # Expiry is permanent for this run, so exercise account cleanup with a
+    # separate live run instead of uploading into the run cleaned above.
+    with session_factory()() as db:
+        account_job = Job(user_id=owner_id, status="done", platform="twitch",
+                          source_url="https://twitch.tv/videos/2", vod_id="2",
+                          title="Проверка удаления аккаунта", params={"reranker": "off"},
+                          started_at=now(), finished_at=now())
+        db.add(account_job)
+        db.commit()
+        account_job_id = account_job.id
+    account_folder = os.path.join(OUTPUT_DIR, str(account_job_id))
+    os.makedirs(account_folder, exist_ok=True)
     subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi",
                     "-i", "color=c=red:s=320x180:d=1", "-pix_fmt", "yuv420p",
-                    os.path.join(folder, clip_name)], check=True)
-    uploads.store_clip(job_id, {"clip": clip_name, "duration_s": 1.0}, folder)
+                    os.path.join(account_folder, clip_name)], check=True)
+    try:
+        uploads.store_clip(job_id, {"clip": clip_name, "duration_s": 1.0}, account_folder)
+    except RuntimeError as exc:
+        check(str(exc) == "run_expired", f"истёкший прогон отклонил загрузку: {exc}")
+    else:
+        check(False, "истёкший прогон принял загрузку")
+    uploads.store_clip(account_job_id, {"clip": clip_name, "duration_s": 1.0}, account_folder)
     removed = cleanup.remove_user_files(owner_id)
     check(removed >= 1, f"удаление аккаунта не убрало объекты: {removed}")
-    check(not os.path.isdir(folder), "удаление аккаунта не убрало локальную папку")
+    check(not os.path.isdir(account_folder), "удаление аккаунта не убрало локальную папку")
 
 
 try:

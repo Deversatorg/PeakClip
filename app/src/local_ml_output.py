@@ -51,9 +51,11 @@ def rank_pool(url, vod_id, candidates, model, status, output_count=1):
                 progress.check_cancelled()
                 print(f'ML features {index}/{len(pool)}: {candidate["time"]}')
                 item = media.enrich(candidate, max_duration=40)
-                if item.get('media_status') == 'audio_error':
-                    # Retry transient source/FFmpeg failures once while the batch lease is held.
-                    print(f'ML audio retry for {candidate["candidate_id"]}')
+                if item.get('media_status') in {'audio_error', 'asr_error'}:
+                    # Retry transient source/FFmpeg/ASR runtime failures once
+                    # while the batch lease is held. Persistent errors are
+                    # skipped below rather than presented as genuine silence.
+                    print(f'ML media retry for {candidate["candidate_id"]}')
                     progress.check_cancelled()
                     item = media.enrich(candidate, max_duration=40)
                 if item.get('media_status') not in {'ok', 'no_speech'}:

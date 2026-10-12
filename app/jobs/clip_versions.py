@@ -26,11 +26,11 @@ import csv
 import json
 import os
 import shutil
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
 
-from jobs.output_budget import OutputBudgetExceeded
 
 KEEP = 10
 ROLES = ("horizontal", "vertical", "vertical_clean", "ass")
@@ -63,7 +63,111 @@ def _manifest(folder, cb):
     return os.path.join(folder, f"{cb}.versions.json")
 
 
-def load(folder, cb):
+def _render_update_path(folder, cb):
+    return os.path.join(folder, f"{cb}.render-update.json")
+
+
+def _render_update_lock_path(folder, cb):
+    return os.path.join(folder, f"{cb}.render-update.lock")
+
+
+_render_update_locks = {}
+_render_update_owned = threading.local()
+_render_update_map_lock = threading.Lock()
+
+
+def _acquire_render_update_lock(folder, cb, *, blocking=False):
+    key = os.path.abspath(_render_update_lock_path(folder, cb))
+    with _render_update_map_lock:
+        if key in _render_update_locks:
+            return None
+        handle = open(key, "a+b")
+        try:
+            if os.name == "nt":
+                import msvcrt
+                handle.seek(0)
+                if not os.path.getsize(key):
+                    handle.write(b"\0")
+                    handle.flush()
+                handle.seek(0)
+                mode = msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK
+                msvcrt.locking(handle.fileno(), mode, 1)
+            else:
+                import fcntl
+                mode = fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB)
+                fcntl.flock(handle.fileno(), mode)
+        except (OSError, BlockingIOError):
+            handle.close()
+            return None
+        _render_update_locks[key] = handle
+    owned = getattr(_render_update_owned, "keys", None)
+    if owned is None:
+        owned = _render_update_owned.keys = set()
+    owned.add(key)
+    return key
+
+
+def release_render_update(folder, cb):
+    """Release the per-clip lock while leaving an uncommitted journal recoverable."""
+    key = os.path.abspath(_render_update_lock_path(folder, cb))
+    _release_render_update_key(key)
+
+
+def _release_render_update_key(key):
+    owned = getattr(_render_update_owned, "keys", set())
+    if key not in owned:
+        return
+    owned.remove(key)
+    with _render_update_map_lock:
+        handle = _render_update_locks.pop(key, None)
+    if handle is None:
+        return
+    try:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    finally:
+        handle.close()
+
+
+def release_current_render_update():
+    """Release locks acquired by this thread without doing another lookup."""
+    owned = getattr(_render_update_owned, "keys", set())
+    for key in list(owned):
+        _release_render_update_key(key)
+
+
+def abort_current_render_update():
+    """Restore unpublished aliases after an ordinary render exception."""
+    suffix = ".render-update.lock"
+    owned = getattr(_render_update_owned, "keys", set())
+    for key in list(owned):
+        folder, name = os.path.split(key)
+        if not name.endswith(suffix):
+            continue
+        cb = name[:-len(suffix)]
+        try:
+            _recover_render_update_locked(folder, cb)
+        except Exception as exc:  # preserve the original renderer failure
+            print(f"Could not recover clip render {cb}: {exc}", flush=True)
+        finally:
+            _release_render_update_key(key)
+
+
+def finish_render_update(folder, cb):
+    """Retire the journal after the published result and manifest agree."""
+    try:
+        os.remove(_render_update_path(folder, cb))
+    except FileNotFoundError:
+        pass
+    release_render_update(folder, cb)
+
+
+def _load_manifest(folder, cb):
     try:
         with open(_manifest(folder, cb), encoding="utf-8") as f:
             data = json.load(f)
@@ -71,6 +175,135 @@ def load(folder, cb):
         return None
     if not isinstance(data, dict) or not data.get("versions"):
         return None
+    return data
+
+
+def _published_in_run(folder, cb, entry):
+    """Whether the run's durable result points to this uploaded version.
+
+    Clip rows may commit before the run result does. The latter is what the
+    profile and download API expose, so it is the publication boundary.
+    """
+    blob = entry.get("blob") or {}
+    if not blob:
+        return False
+    from db import session_factory
+    from models import Job
+
+    with session_factory()() as db:
+        job = db.get(Job, uuid.UUID(os.path.basename(folder)))
+        if job is None:
+            return False
+        names = set(main_names(cb).values())
+        for clip in (job.result or {}).get("clips") or []:
+            if clip.get("clip") not in names and clip.get("vertical_file") not in names:
+                continue
+            files = clip.get("files") or {}
+            return all(str(files.get(role)) == str(clip_id)
+                       for role, clip_id in blob.items())
+    return False
+
+
+def _recover_render_update_locked(folder, cb):
+    """Reconcile an interrupted render with the published run result.
+
+    The journal precedes alias changes and remains until the new version is
+    uploaded and the run result is updated. If that result points to the new
+    clip IDs, retain the new local version. Otherwise restore the old version.
+    A database outage leaves the journal in place for the next sweep.
+    """
+    journal = _render_update_path(folder, cb)
+    try:
+        with open(journal, encoding="utf-8") as f:
+            record = json.load(f)
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"Invalid clip render recovery journal: {journal}") from exc
+
+    data = _load_manifest(folder, cb)
+    previous = record.get("previous_active")
+    if data is None:
+        raise RuntimeError(f"Clip manifest missing during render recovery: {cb}")
+    active = data.get("active")
+    if active != previous:
+        current = entry_of(data, active)
+        if current is None:
+            raise RuntimeError(f"Active clip version missing during recovery: {cb}/{active}")
+        if _published_in_run(folder, cb, current):
+            os.remove(journal)
+            return
+        # A switch activates a version that existed before this edit. Removing
+        # it as though it were a failed render would destroy valid history.
+        if active in set(record.get("existing_versions") or []):
+            activate(folder, cb, previous)
+        elif "existing_versions" in record:
+            rollback_add(folder, cb, active, previous)
+        else:
+            # Old journals lack the version snapshot. Preserve data when the
+            # operation kind cannot be proven; an orphan is safer than loss.
+            activate(folder, cb, previous)
+    else:
+        entry = entry_of(data, previous)
+        if entry is None:
+            raise RuntimeError(f"Previous clip version missing during recovery: {cb}/{previous}")
+        main = main_names(cb)
+        files = entry.get("files") or {}
+        for role, name in files.items():
+            src = os.path.join(folder, name)
+            if role in main and os.path.isfile(src):
+                _place(src, os.path.join(folder, main[role]), copy=(role == "ass"))
+        main_ass = os.path.join(folder, main["ass"])
+        if "ass" not in files and os.path.isfile(main_ass):
+            os.remove(main_ass)
+        write_row(folder, cb, entry.get("row") or {})
+    os.remove(journal)
+
+
+def load(folder, cb):
+    return _load_manifest(folder, cb)
+
+
+def recover_render_update(folder, cb):
+    """Recover an interrupted render only when no worker still owns its lock.
+
+    Normal manifest reads intentionally do not recover: profile requests may
+    race an active render. Call from a cleanup sweep or before starting a new
+    edit; the operating-system lock proves the prior worker exited.
+    """
+    lock_key = _acquire_render_update_lock(folder, cb, blocking=False)
+    if lock_key is None:
+        return False
+    try:
+        _recover_render_update_locked(folder, cb)
+        return True
+    finally:
+        release_render_update(folder, cb)
+
+
+def begin_render_update(folder, cb):
+    """Persist the rollback point before a title/framing render mutates aliases."""
+    lock_key = _acquire_render_update_lock(folder, cb, blocking=False)
+    if lock_key is None:
+        raise RuntimeError(f"Clip render is already active: {cb}")
+    try:
+        _recover_render_update_locked(folder, cb)
+        data = ensure(folder, cb)
+    except Exception:
+        release_render_update(folder, cb)
+        raise
+    path = _render_update_path(folder, cb)
+    tmp = os.path.join(folder, f"{TMP_PREFIX}{uuid.uuid4().hex[:8]}.json")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"previous_active": data["active"],
+                       "existing_versions": [entry["id"] for entry in data["versions"]]}, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        release_render_update(folder, cb)
+        raise
     return data
 
 
@@ -142,6 +375,23 @@ def read_row(folder, cb):
     return {}
 
 
+def write_csv_rows(csv_path, fields, rows):
+    """Replace the entire clip index atomically after writing its new bytes."""
+    folder = os.path.dirname(csv_path)
+    tmp = os.path.join(folder, f"{TMP_PREFIX}{uuid.uuid4().hex[:8]}.csv")
+    try:
+        with open(tmp, "w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(rows)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, csv_path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
 def write_row(folder, cb, values):
     csv_path = os.path.join(folder, "clips.csv")
     if not values or not os.path.isfile(csv_path):
@@ -156,10 +406,7 @@ def write_row(folder, cb, values):
                 for key, value in values.items():
                     if key in fields:
                         row[key] = value if value is not None else ""
-        with open(csv_path, "w", encoding="utf-8-sig", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=fields)
-            writer.writeheader()
-            writer.writerows(rows)
+        write_csv_rows(csv_path, fields, rows)
     except Exception as e:  # noqa: BLE001
         print(f"Warning: could not write clips.csv: {e}")
 
@@ -394,7 +641,10 @@ def add(folder, cb, kind, changed, details=None, *, prune=True):
     `changed` — какие роли правка действительно переписала; остальные версия
     берёт у прежней активной, а не снимает заново.
     """
-    data = ensure(folder, cb)
+    # Render workers hold a recovery journal while aliases are being changed.
+    # Do not trigger rollback here: this add's atomic manifest replace is the
+    # commit point for that journal.
+    data = _load_manifest(folder, cb) or ensure(folder, cb)
     current = entry_of(data, data.get("active")) or data["versions"][-1]
     n = max(e["n"] for e in data["versions"]) + 1
     vid = f"v{n}"
@@ -416,7 +666,7 @@ def finish_add(folder, cb):
 
 
 def rollback_add(folder, cb, vid, previous):
-    """Undo a version whose storage upload was refused before any PUT."""
+    """Undo a version whose storage upload did not complete."""
     activate(folder, cb, previous)
     data = ensure(folder, cb)
     failed = entry_of(data, vid)
@@ -432,6 +682,19 @@ def rollback_add(folder, cb, vid, previous):
                 os.remove(os.path.join(folder, name))
             except OSError:
                 pass
+
+
+def upload_with_rollback(upload, folder, cb, vid, previous):
+    """Restore the prior local version if storage rejects or loses an upload."""
+    try:
+        return upload()
+    except Exception:
+        try:
+            rollback_add(folder, cb, vid, previous)
+        except Exception as rollback_error:  # preserve the upload failure
+            print(f"Could not roll back {cb}/{vid} after upload failure: "
+                  f"{rollback_error}", flush=True)
+        raise
 
 
 def activate(folder, cb, vid):
@@ -615,16 +878,19 @@ def _switch_now(item, user, vid):
     target = rerender._find_clip(item.get("clip_url") or "", user)
     folder = os.path.dirname(target)
     cb = clean_base_of(target)
-    data = ensure(folder, cb)
-    if entry_of(data, vid) is None:
-        raise rerender.RerenderError(404, f"Версии {vid} у этого клипа нет")
-    previous = data.get("active")
-    entry, data = activate(folder, cb, vid)
+    data = begin_render_update(folder, cb)
     try:
-        return response(folder, cb, entry, data, user, item)
-    except OutputBudgetExceeded:
-        activate(folder, cb, previous)
+        if entry_of(data, vid) is None:
+            raise rerender.RerenderError(404, f"Версии {vid} у этого клипа нет")
+        entry, data = activate(folder, cb, vid)
+        result = response(folder, cb, entry, data, user, item)
+        finish_render_update(folder, cb)
+        return result
+    except Exception:
+        abort_current_render_update()
         raise
+    finally:
+        release_current_render_update()
 
 
 def response(folder, cb, entry, data, user, item=None):
@@ -672,8 +938,11 @@ def response(folder, cb, entry, data, user, item=None):
         result["vertical_url"] = f"{base}/{main['vertical']}?t={ts}" if "vertical" in paths else None
         result["subtitle_url"] = f"{base}/{main['ass']}?t={ts}" if "subtitle" in paths else None
 
-    if title:
+    if title or files:
         from jobs import store
         name = main["horizontal"] if "horizontal" in paths else main["vertical"]
-        store.rename_clip(os.path.basename(folder), name, title, user, files=files)
+        published = store.rename_clip(os.path.basename(folder), name,
+                                      title or None, user, files=files)
+        if rerender._service() and user is not None and not published:
+            raise RuntimeError("Clip result disappeared before version publication")
     return result

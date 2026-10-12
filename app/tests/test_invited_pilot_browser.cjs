@@ -1,0 +1,289 @@
+// Browser smoke for the first invited-user journey.
+//
+// Run with Playwright installed and its browser available:
+//   node --test app/tests/test_invited_pilot_browser.cjs
+//
+// This test serves the real Vite/React frontend and drives a real Chromium
+// page. It stubs the API, email delivery, source media, queue/GPU processing,
+// and rerender output so no external host or GPU is contacted.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const { createServer } = require('node:net');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const ROOT = path.resolve(__dirname, '../..');
+const FRONTEND = path.join(ROOT, 'frontend');
+const VITE = path.join(FRONTEND, 'node_modules/vite/bin/vite.js');
+
+function playwrightModule() {
+  const candidates = [process.env.PEAKCLIP_PLAYWRIGHT_PATH, 'playwright']
+    .filter(Boolean);
+  for (const candidate of candidates) {
+    try { return require(candidate); } catch { /* try next */ }
+  }
+  return null;
+}
+
+async function freePort() {
+  const server = createServer();
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const { port } = server.address();
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+async function waitForServer(url, child) {
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) throw new Error(`Vite exited early (${child.exitCode})`);
+    try {
+      const response = await fetch(url);
+      if (response.ok) return;
+    } catch { /* Vite is still starting */ }
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  throw new Error('Vite did not become ready within 20 seconds');
+}
+
+test('invited pilot can verify, launch a source, see a result, and rerender it', async (t) => {
+  const playwright = playwrightModule();
+  if (!playwright) {
+    if (process.env.PEAKCLIP_BROWSER_SMOKE_REQUIRED === '1') {
+      throw new Error('Playwright is required for the CI browser smoke test');
+    }
+    t.skip('Install Playwright and set PEAKCLIP_PLAYWRIGHT_PATH if it is not on Node module paths');
+    return;
+  }
+  assert.ok(fs.existsSync(VITE), `Vite entrypoint missing: ${VITE}`);
+
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const vite = spawn(process.execPath, [VITE, '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+    cwd: FRONTEND,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  let browser;
+  try {
+    await waitForServer(`${base}/signup`, vite);
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage();
+
+    const account = {
+      name: 'Pilot User', email: 'pilot@example.com', createdAt: '2026-10-12T10:00:00Z',
+      fresh: true, role: 'user', plan: 'free', emailVerified: false,
+      hasPassword: true, providers: [],
+    };
+    const state = {
+      account,
+      verified: false,
+      signupBody: null,
+      verificationBody: null,
+      launchBody: null,
+      launchCount: 0,
+      rerenderBody: null,
+      statusReads: 0,
+      deleteBody: null,
+      deleteCount: 0,
+    };
+    const jobId = 'pilot-smoke-run-1';
+
+    await page.route('**/api/**', async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const pathname = url.pathname;
+      const method = request.method();
+      const json = (body, status = 200) => route.fulfill({
+        status,
+        contentType: 'application/json',
+        body: JSON.stringify(body),
+      });
+
+      if (pathname === '/api/health' && method === 'GET') {
+        return json({ ok: true, auth: true, lab: false, google: false, pilotPaused: false,
+          asr: true, model: { available: true }, cv: true });
+      }
+      if (pathname === '/api/auth/legal' && method === 'GET') {
+        return json({ published: true, termsVersion: 'pilot-terms-v1',
+          termsUrl: 'https://pilot.example/terms', privacyUrl: 'https://pilot.example/privacy' });
+      }
+      if (pathname === '/api/auth/me' && method === 'GET') {
+        if (!state.account) return json({ detail: 'Нужно войти' }, 401);
+        return json({ ...state.account, emailVerified: state.verified });
+      }
+      if (pathname === '/api/auth/account/delete' && method === 'POST') {
+        state.deleteBody = request.postDataJSON();
+        state.deleteCount += 1;
+        state.account = null;
+        return route.fulfill({ status: 204, body: '' });
+      }
+      if (pathname === '/api/auth/signup' && method === 'POST') {
+        state.signupBody = request.postDataJSON();
+        state.account = { ...account, name: state.signupBody.name,
+          email: state.signupBody.email, fresh: true };
+        state.verified = false;
+        return json(state.account, 201);
+      }
+      if (pathname === '/api/auth/email/verify' && method === 'POST') {
+        state.verificationBody = request.postDataJSON();
+        state.verified = true;
+        state.account = { ...state.account, fresh: false };
+        return route.fulfill({ status: 204, body: '' });
+      }
+      if (pathname === '/api/account/quota' && method === 'GET') {
+        return json({ unlimited: false, plan: { id: 'free', title: 'Free',
+          monthlyMinutes: 120, maxVodMinutes: 60, maxClips: 3, maxHeight: 720,
+          retentionDays: 7 }, remainingMinutes: 120, usedMinutes: 0,
+          reservedMinutes: 0, resetsAt: '2026-11-01T00:00:00Z' });
+      }
+      if (pathname === '/api/account/active-job' && method === 'GET') {
+        return json({ job: null });
+      }
+      if (pathname === '/api/jobs/active' && method === 'GET') return json({ job: null });
+      if (pathname === '/api/model/status' && method === 'GET') {
+        return json({ available: true, reason: '' });
+      }
+      if (pathname === '/api/title-style' && method === 'GET') {
+        return json({ profiles: {}, bounds: {}, positions: ['top', 'middle', 'bottom'], base_size: {} });
+      }
+      if (pathname === '/api/twitch/info' && method === 'GET') {
+        return json({ title: 'Mocked pilot VOD', duration: 600 });
+      }
+      if (pathname === '/api/jobs' && method === 'POST') {
+        state.launchBody = request.postDataJSON();
+        state.launchCount += 1;
+        return json({ job_id: jobId }, 202);
+      }
+      if (pathname === `/api/jobs/${jobId}` && method === 'GET') {
+        state.statusReads += 1;
+        const clip = {
+          uid: 'pilot-clip.mp4', clip: 'pilot-clip.mp4', candidate_id: 'pilot-candidate',
+          event_time: '0:10', duration_s: 15, title: 'Pilot clip',
+          url: `/files/${jobId}/pilot-clip.mp4`, vertical_mode: 'off', files: {},
+          run_id: jobId, restorable: false,
+        };
+        if (state.statusReads === 1) {
+          return json({ status: 'running', progress: { stage: 'cutting', percent: 50 },
+            log_lines: ['Mocked processing'], log_total: 1, clips: [], run_id: jobId });
+        }
+        return json({ status: 'done', progress: { stage: 'done', percent: 100 },
+          log_lines: [], log_total: 1, clips: [clip], run_id: jobId,
+          plot_url: null, error: null, error_code: null, result: { status: 'ok' } });
+      }
+      if (pathname === `/api/runs/${jobId}` && method === 'GET') {
+        if (!state.account) return json({ detail: 'Нужно войти' }, 401);
+        return json({ runId: jobId, status: 'done' });
+      }
+      if (pathname === '/api/clips/rerender-title' && method === 'POST') {
+        state.rerenderBody = request.postDataJSON();
+        return json({ ok: true, title: state.rerenderBody.new_title,
+          url: `/files/${jobId}/pilot-clip-v2.mp4`, version_id: 'v2',
+          active_version: 'v2', restorable: true, versions: [], files: {} });
+      }
+      if (pathname.startsWith('/api/') && method === 'GET') return json({});
+      return json({ detail: `Unhandled mock: ${method} ${pathname}` }, 501);
+    });
+    // Source video and GPU-created files are intentionally synthetic. The
+    // smoke covers their UI wiring, not codec playback or server processing.
+    await page.route('**/files/**', (route) => route.fulfill({
+      status: 200, contentType: 'video/mp4', body: Buffer.alloc(0),
+    }));
+
+    const pageErrors = [];
+    page.on('pageerror', (error) => pageErrors.push(error.message));
+
+    await page.goto(`${base}/signup#invite=smoke-invite&email=pilot%40example.com`);
+    const dialog = page.getByRole('dialog');
+    const signup = dialog.locator('.auth__track > div:not([inert])');
+    await dialog.getByRole('heading', { name: 'Свой аккаунт' }).waitFor();
+    assert.equal(await signup.getByLabel('Почта').inputValue(), 'pilot@example.com');
+    assert.equal(await signup.getByLabel('Код приглашения').inputValue(), 'smoke-invite');
+    assert.equal(new URL(page.url()).hash, '', 'invite secret should be scrubbed from the address');
+    await signup.getByLabel('Как к вам обращаться').fill('Pilot User');
+    await signup.getByLabel('Пароль').fill('pilot smoke password');
+    await signup.locator('input[type="checkbox"]').check();
+    await signup.getByRole('button', { name: 'Создать аккаунт' }).click();
+    await page.getByText('Подтвердите почту, чтобы нарезать клипы.').waitFor();
+    assert.equal(state.signupBody?.invite_token, 'smoke-invite');
+    assert.equal(state.signupBody?.terms, true);
+    assert.equal(state.signupBody?.terms_version, 'pilot-terms-v1');
+
+    // This URL represents the verification link delivered to the mock inbox.
+    await page.goto(`${base}/verify-email?token=mock-verification-token`);
+    const toClipper = page.getByRole('link', { name: 'Нарезать клип' });
+    await toClipper.waitFor();
+    await toClipper.click();
+    await page.locator('#studio label.opt').filter({
+      has: page.locator('input[name="platform"][value="twitch"]'),
+    }).click();
+    await page.locator('#url').fill('https://www.twitch.tv/videos/12345');
+    await page.locator('#presets [data-preset="best"]').click();
+    await page.locator('label').filter({
+      has: page.locator('input[name="resolution"][value="720p"]'),
+    }).click();
+    const launch = page.waitForResponse((response) => response.url().endsWith('/api/jobs')
+      && response.request().method() === 'POST', { timeout: 5_000 });
+    await page.locator('#startBtn').click();
+    try {
+      await launch;
+    } catch (error) {
+      const startError = await page.locator('#startError').textContent();
+      const banner = await page.locator('#banner').textContent();
+      throw new Error(`Source launch not sent: ${error.message}; startError=${startError}; banner=${banner}; pageErrors=${pageErrors.join('; ')}`);
+    }
+    assert.equal(state.verificationBody?.token, 'mock-verification-token');
+    assert.equal(state.launchBody?.url, 'https://www.twitch.tv/videos/12345');
+    assert.equal(state.launchCount, 1);
+
+    const tile = page.locator('#clipDeck .cliptile').first();
+    await tile.waitFor({ timeout: 10_000 });
+    await tile.click();
+    const clipCard = page.locator('#clipsList .clip').filter({ has: page.locator('.clip__title-input') }).first();
+    await clipCard.waitFor({ timeout: 10_000 });
+    assert.equal(await clipCard.locator('.clip__title-input').inputValue(), 'Pilot clip');
+    const rerender = clipCard.locator('.btn--rerender');
+    await rerender.waitFor();
+    await clipCard.locator('.clip__title-input').fill('Pilot smoke rerender');
+    await rerender.click(); // confirmation arm
+    await rerender.click(); // submit title rerender
+    await page.waitForFunction(() => {
+      const status = document.querySelector('.clip__title-status');
+      return status?.classList.contains('is-success');
+    }, null, { timeout: 10_000 });
+    assert.equal(state.rerenderBody?.new_title, 'Pilot smoke rerender');
+    assert.equal(state.rerenderBody?.clip_url, `/files/${jobId}/pilot-clip.mp4`);
+
+    // Account deletion follows a terminal run so the server's active-job
+    // guard does not block the confirmation path.
+    await page.goto(`${base}/profile?tab=settings`);
+    await page.getByRole('tab', { name: 'Настройки' }).click();
+    await page.getByRole('button', { name: 'Удалить аккаунт' }).click();
+    const deletePrompt = page.locator('form.secretprompt');
+    await deletePrompt.getByLabel('Пароль').fill('pilot smoke password');
+    const deletion = page.waitForResponse((response) =>
+      response.url().endsWith('/api/auth/account/delete')
+      && response.request().method() === 'POST', { timeout: 5_000 });
+    await deletePrompt.getByRole('button', { name: 'Удалить навсегда' }).click();
+    assert.equal((await deletion).status(), 204);
+    assert.equal(state.deleteCount, 1);
+    assert.equal(state.deleteBody?.password, 'pilot smoke password');
+    await page.getByRole('heading', { name: 'Профиль открывается после входа' }).waitFor();
+    const postDelete = await page.evaluate(async (runId) => {
+      const [account, run] = await Promise.all([
+        fetch('/api/auth/me'),
+        fetch(`/api/runs/${encodeURIComponent(runId)}`),
+      ]);
+      return { account: account.status, run: run.status };
+    }, jobId);
+    assert.deepEqual(postDelete, { account: 401, run: 401 });
+    assert.deepEqual(pageErrors, [], `uncaught browser errors: ${pageErrors.join('; ')}`);
+  } finally {
+    if (browser) await browser.close();
+    vite.kill();
+  }
+});

@@ -45,6 +45,41 @@ def remove_run_folder(job_id):
     return True
 
 
+def recover_interrupted_render_updates():
+    """Repair clip aliases left by a dead renderer without touching live edits."""
+    from jobs import clip_versions
+
+    counts = {"recovered": 0, "active": 0, "errors": 0}
+    if not os.path.isdir(OUTPUT_DIR):
+        return counts
+    suffix = ".render-update.json"
+    with os.scandir(OUTPUT_DIR) as runs:
+        for run in runs:
+            if not run.is_dir(follow_symlinks=False):
+                continue
+            try:
+                with os.scandir(run.path) as files:
+                    for file in files:
+                        if not file.is_file(follow_symlinks=False) or not file.name.endswith(suffix):
+                            continue
+                        base = file.name[:-len(suffix)]
+                        if not base:
+                            continue
+                        try:
+                            if clip_versions.recover_render_update(run.path, base):
+                                counts["recovered"] += 1
+                            else:
+                                counts["active"] += 1
+                        except Exception as exc:  # noqa: BLE001 — continue with other clips
+                            counts["errors"] += 1
+                            print(f"Уборка: версия клипа {run.name}/{base} не восстановлена "
+                                  f"({type(exc).__name__}: {exc})", flush=True)
+            except FileNotFoundError:
+                # Account/run deletion may remove a folder during this sweep.
+                continue
+    return counts
+
+
 def _claim_expired_run(job_id, user_id, moment):
     """Fence new edits/uploads before deleting a terminal run's files.
 
@@ -113,6 +148,7 @@ def cleanup_expired():
         print(f"Уборка: состояния перерисовок не проверены ({type(exc).__name__}: {exc})",
               flush=True)
         render_cleanup = {"failed": 0, "recovered": 0, "pruned": 0, "keys": 0}
+    render_updates = recover_interrupted_render_updates()
     with _session() as db:
         candidates = db.execute(
             select(Clip.job_id, Job.user_id)
@@ -259,6 +295,7 @@ def cleanup_expired():
             "invitations": removed_invitations,
             "idempotency_keys": expired_idempotency,
             "render_requests": render_cleanup,
+            "render_updates": render_updates,
             "footage": footage_files,
             "deletions_attempted": pending_deletions["attempted"],
             "deletions_completed": pending_deletions["completed"]}

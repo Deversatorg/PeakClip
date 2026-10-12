@@ -18,6 +18,9 @@ from candidate_cache_store import vod_lease
 from media_timing import download_exact_media, timing_record, save_timing, verified_timing
 
 MEDIA_CACHE_VERSION = "candidate-media-v3-exact"
+# Old transcript files could contain false silence after an ASR runtime error.
+# Invalidate only transcripts so verified audio stays reusable.
+TRANSCRIPT_CACHE_SCHEMA = 3
 DEFAULT_MAX_DURATION = 40
 BOUNDARY_VERSION = "context-boundaries-v1"
 
@@ -374,7 +377,8 @@ class CandidateMediaCache:
         # пользователя), иначе кэш промахивался бы до и после закрепления.
         language = self.language or getattr(self, "_pinned_language", None)
         segments, detected, confidence = speech.get_speech_segments(
-            wav_path, self.model_size, language, with_confidence=True)
+            wav_path, self.model_size, language, with_confidence=True,
+            raise_on_error=True)
         if language is None and detected and confidence >= speech.LANGUAGE_PIN_MIN:
             self._pinned_language = detected
         return segments
@@ -429,6 +433,7 @@ class CandidateMediaCache:
                 with open(transcript_path, encoding="utf-8") as handle:
                     payload = json.load(handle)
                     if (isinstance(payload, dict)
+                            and payload.get("schema_version") == TRANSCRIPT_CACHE_SCHEMA
                             and payload.get("media_cache_version") == MEDIA_CACHE_VERSION
                             and payload.get("audio_sha256") == media_timing["sha256"]
                             and payload.get("analysis_window") == {"start": start, "end": end}
@@ -446,7 +451,7 @@ class CandidateMediaCache:
                     transcript = bounded_transcript(transcript, media_timing["duration"])
                     with open(transcript_path, "w", encoding="utf-8") as handle:
                         json.dump({
-                            "schema_version": 2,
+                            "schema_version": TRANSCRIPT_CACHE_SCHEMA,
                             "media_cache_version": MEDIA_CACHE_VERSION,
                             "model_size": self.model_size,
                             "language": self.language,
@@ -458,7 +463,8 @@ class CandidateMediaCache:
                     raise
                 except Exception as exc:
                     print(f"Transcript unavailable for {cid}: {exc}")
-                    transcript_error = type(exc).__name__
+                    transcript_error = getattr(
+                        exc, "original_error_type", type(exc).__name__)
                     transcript = []
 
         transcript = bounded_transcript(transcript or [], media_timing["duration"])

@@ -417,6 +417,8 @@ def run_service():
                     release_edit.set()
                     check("переключение завершилось", version.result(timeout=10), {"ok": True})
                 edit_account_id = make_user("edit-account@example.com")
+                edit_account_run = make_run(edit_account_id, "Версия другого аккаунта",
+                                            clips=("version",))
                 entered_edit.clear()
                 release_edit.clear()
                 with TestClient(webapp.app) as edit_account:
@@ -424,7 +426,7 @@ def run_service():
                         "email": "edit-account@example.com", "password": "dlinnyiparol"})
                     with ThreadPoolExecutor(max_workers=1) as pool:
                         version = pool.submit(clip_versions.switch,
-                                              {"clip_url": f"/files/{uuid.uuid4()}/clip_1.mp4",
+                                              {"clip_url": f"/files/{edit_account_run}/clip_1.mp4",
                                                "version_id": "v1"},
                                               SimpleNamespace(id=edit_account_id))
                         check("переключение другого аккаунта началось",

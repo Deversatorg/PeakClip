@@ -29,6 +29,7 @@ SUFFIXES = (
     ".mp4", ".clean.mp4", "_vertical.mp4", "_vertical.clean.mp4",
     ".ass", ".srt", ".jpg", ".words.json",
     ".versions.json", ".framing_versions.json", ".restore.json", ".ass.restore",
+    ".render-update.lock", ".render-update.json",
     ".mp4.restore.mp4", "_vertical.mp4.restore.mp4",
     ".mp4.orig.mp4", "_vertical.mp4.orig.mp4",
 )

@@ -383,7 +383,7 @@ def subtitle_choice(raw):
     return {"style": style, "position": position}
 
 
-def burn(item, user):
+def _burn(item, user):
     """Перерисовать заголовок одного клипа. Возвращает итог для интерфейса."""
     require_render_disk()
     target_file = locate(item, user)
@@ -421,10 +421,10 @@ def burn(item, user):
                                  "а у этого клипа её нет")
     music = _fetch_music(item, folder)
 
-    # История заводится ДО того, как тронут .ass и видео: при первом прожиге
-    # она снимает исходник, и после этого прежнее состояние уже не потерять.
+    # Capture the original version under the per-clip lock before touching
+    # ASS, CSV or video aliases. A second edit cannot migrate history at once.
     try:
-        history = clip_versions.ensure(folder, clean_base)
+        history = clip_versions.begin_render_update(folder, clean_base)
     except Exception:
         _drop_music(music)
         raise
@@ -804,9 +804,10 @@ def burn(item, user):
                  "subtitle": ass_path if os.path.isfile(ass_path) else None}
         job_id = os.path.basename(folder)
         try:
-            files, urls = uploads.store_version(job_id, paths, new_title)
+            files, urls = clip_versions.upload_with_rollback(
+                lambda: uploads.store_version(job_id, paths, new_title),
+                folder, clean_base, entry["id"], was_active)
         except OutputBudgetExceeded as exc:
-            clip_versions.rollback_add(folder, clean_base, entry["id"], was_active)
             raise RerenderError(402, str(exc), error_type="storage") from exc
         clip_versions.set_blob(folder, clean_base, entry["id"], files)
         result.update({"url": urls.get("horizontal"), "vertical_url": urls.get("vertical"),
@@ -821,12 +822,26 @@ def burn(item, user):
     # или в памяти процесса (локальный инструмент). Имя папки результата — это
     # идентификатор задачи, поэтому искать прогон не нужно.
     from jobs import store
-    store.rename_clip(os.path.basename(folder), os.path.basename(target_file),
-                      new_title, user, files=files)
+    published = store.rename_clip(os.path.basename(folder), os.path.basename(target_file),
+                                  new_title, user, files=files)
+    if _service() and user is not None and not published:
+        raise RuntimeError("Clip result disappeared before render publication")
     clip_versions.finish_add(folder, clean_base)
+    clip_versions.finish_render_update(folder, clean_base)
     result["versions"], result["active_version"] = clip_versions.public(
         clip_versions.load(folder, clean_base))
     return result
+
+
+def burn(item, user):
+    """Burn one clip and release its crash-recovery lock on every exit."""
+    try:
+        return _burn(item, user)
+    except Exception:
+        clip_versions.abort_current_render_update()
+        raise
+    finally:
+        clip_versions.release_current_render_update()
 
 
 def restore_available(job_id, clip):
@@ -877,10 +892,7 @@ def _update_csv(folder, target_base, new_title, title_style=None, color_values=N
                         r["title_style"] = json.dumps(title_style, ensure_ascii=False)
                     if color_values is not None:
                         r["color_grade"] = json.dumps(color_values, ensure_ascii=False)
-            with open(csv_path, "w", encoding="utf-8-sig", newline="") as f:
-                writer = csv.DictWriter(f, fieldnames=fields)
-                writer.writeheader()
-                writer.writerows(rows)
+            clip_versions.write_csv_rows(csv_path, fields, rows)
     except Exception as e:
         print(f"Warning: could not update clips.csv: {e}")
 

@@ -16,6 +16,14 @@ import threading
 import progress
 from config import FFMPEG
 
+
+class ASRInferenceError(RuntimeError):
+    """The ASR runtime failed; callers that require media features can reject it."""
+
+    def __init__(self, error):
+        self.original_error_type = type(error).__name__
+        super().__init__(f"ASR inference failed ({self.original_error_type})")
+
 _model_cache = {}
 _model_lock = threading.Lock()
 
@@ -670,7 +678,7 @@ def _repair_holes(model, audio, segments, language):
 
 
 def get_speech_segments(video_path, model_size="large-v3-turbo", language=None, audio_filter=None,
-                        window=None, with_confidence=False):
+                        window=None, with_confidence=False, raise_on_error=False):
     """Transcribe a buffer. Returns (segments, detected_language), or
     (segments, detected_language, confidence) with `with_confidence=True`.
 
@@ -693,7 +701,9 @@ def get_speech_segments(video_path, model_size="large-v3-turbo", language=None, 
     back buffer-relative either way, so a caller cannot tell the difference
     except in how long it took.
 
-    Returns ([], None) on any failure so the caller can fall back.
+    By default, returns ([], None) on failure so cutting can fall back. Set
+    `raise_on_error` when an empty transcript must mean actual silence, not a
+    failed model invocation.
     """
     def result(segments, lang, confidence):
         return (segments, lang, confidence) if with_confidence else (segments, lang)
@@ -797,6 +807,8 @@ def get_speech_segments(video_path, model_size="large-v3-turbo", language=None, 
         raise
     except Exception as e:
         print(f"ASR unavailable for this clip ({e}); falling back to silence detection.")
+        if raise_on_error:
+            raise ASRInferenceError(e) from e
         return result([], None, 0.0)
     finally:
         if os.path.exists(wav_path):

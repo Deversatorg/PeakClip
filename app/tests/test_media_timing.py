@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 import wave
 
@@ -14,6 +15,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import media_timing as timing
 import progress
+import speech
 from candidate_media import CandidateMediaCache, bounded_transcript, _safe_media_error
 from boundary_experiment import context_bounds, propose_bounds
 
@@ -114,6 +116,63 @@ class TimingTests(unittest.TestCase):
                 transcriber=mock.Mock(side_effect=RuntimeError("ASR failed")))
             result = cache.enrich({"candidate_id": "x", "event_seconds": 20}, bounds=(10, 50))
             self.assertEqual(result["media_status"], "asr_error")
+
+    def test_old_false_silence_cache_retries_asr_without_redownloading_audio(self):
+        with tempfile.TemporaryDirectory() as folder:
+            downloader = mock.Mock(side_effect=lambda start, end, path: wav(path, end-start))
+            transcriber = mock.Mock(return_value=[
+                {"start": 0.0, "end": 1.0, "text": "speech", "words": []}])
+            cache = CandidateMediaCache("https://example.test", "123", cache_root=folder,
+                                        downloader=downloader, transcriber=transcriber)
+            candidate = {"candidate_id": "x", "event_seconds": 20}
+            first = cache.enrich(candidate, bounds=(10, 50))
+            self.assertEqual(first["media_status"], "ok")
+            _, _, transcript_path = cache._paths("x", 10, 50)
+            with open(transcript_path, encoding="utf-8") as handle:
+                stale = json.load(handle)
+            stale.update(schema_version=2, segments=[])
+            with open(transcript_path, "w", encoding="utf-8") as handle:
+                json.dump(stale, handle)
+
+            second = cache.enrich(candidate, bounds=(10, 50))
+            self.assertEqual(second["media_status"], "ok")
+            self.assertEqual(downloader.call_count, 1)
+            self.assertEqual(transcriber.call_count, 2)
+
+    def test_default_asr_runtime_failure_is_not_no_speech(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cache = CandidateMediaCache(
+                "https://example.test", "123", cache_root=folder,
+                downloader=lambda start, end, path: wav(path, end-start),
+            )
+            with mock.patch.object(speech, "is_available", return_value=True), \
+                 mock.patch.object(speech, "_extract_audio", side_effect=lambda _src, dst, *a, **kw: dst), \
+                 mock.patch.object(speech, "_get_model", side_effect=RuntimeError("ASR inference failed")):
+                result = cache.enrich(
+                    {"candidate_id": "x", "event_seconds": 20}, bounds=(10, 50))
+            self.assertEqual(result["media_status"], "asr_error")
+
+    def test_default_asr_empty_result_remains_no_speech(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cache = CandidateMediaCache(
+                "https://example.test", "123", cache_root=folder,
+                downloader=lambda start, end, path: wav(path, end-start),
+            )
+            model = mock.Mock()
+            model.transcribe.return_value = (iter(()), SimpleNamespace(language="en"))
+
+            def extract(_source, path, *_args, **_kwargs):
+                wav(path, 40)
+                return path
+
+            with mock.patch.object(speech, "is_available", return_value=True), \
+                 mock.patch.object(speech, "_extract_audio", side_effect=extract), \
+                 mock.patch.object(speech, "_get_model", return_value=model), \
+                 mock.patch.object(speech, "_get_batched", return_value=None), \
+                 mock.patch.object(speech, "_load_audio", return_value=None):
+                result = cache.enrich(
+                    {"candidate_id": "x", "event_seconds": 20}, bounds=(10, 50))
+            self.assertEqual(result["media_status"], "no_speech")
 
     def test_candidate_media_propagates_cancelled_download_and_transcription(self):
         with tempfile.TemporaryDirectory() as folder:

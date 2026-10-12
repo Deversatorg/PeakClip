@@ -249,6 +249,12 @@ def run_service():
                 {"id": "v2", "n": 2, "files": {"horizontal": f"{one}.v2.mp4",
                                                "vertical": f"{one}_vertical.v2.mp4"},
                  "blob": version_ids}]}, fh)
+        # The per-clip advisory lock is intentionally persistent so other
+        # processes never lock a different inode; deletion must include it.
+        with open(os.path.join(folder, f"{one}.render-update.lock"), "wb"):
+            pass
+        with open(os.path.join(folder, f"{one}.render-update.json"), "w", encoding="utf-8") as fh:
+            json.dump({"previous_active": "v1"}, fh)
         records["one"]["files"] = {**records["one"]["files"], **version_ids}
         with open(os.path.join(folder, "clips.csv"), "w", encoding="utf-8-sig", newline="") as fh:
             writer = csv.DictWriter(fh, fieldnames=["clip", "vertical_file", "title"])

@@ -133,6 +133,52 @@ class LocalMlOutputTests(unittest.TestCase):
         self.assertEqual(len(pool), 3)
         self.assertEqual(len(ranked), 3)
 
+    def test_transient_asr_failure_is_retried_and_real_silence_is_kept(self):
+        source = candidates(3)
+        model = mock.Mock()
+        model.rerank.side_effect = lambda rows: list(rows)
+        calls = {}
+
+        def enrich(candidate, **_kwargs):
+            cid = candidate["candidate_id"]
+            calls[cid] = calls.get(cid, 0) + 1
+            if cid == "candidate-02" and calls[cid] == 1:
+                return dict(candidate, media_status="asr_error", media_error_type="RuntimeError")
+            status = "no_speech" if cid == "candidate-03" else "ok"
+            return dict(candidate, media_status=status, acoustic={"speech_ratio": 0.0})
+
+        with mock.patch.object(local_ml_output, "CandidateMediaCache") as media:
+            media.return_value.enrich.side_effect = enrich
+            pool, ranked = local_ml_output.rank_pool(
+                "url", "123", source, model,
+                {"feature_set": "media"}, output_count=2)
+
+        self.assertEqual(calls, {"candidate-01": 1, "candidate-02": 2, "candidate-03": 1})
+        self.assertEqual([row["media_status"] for row in pool], ["ok", "ok", "no_speech"])
+        self.assertEqual(len(ranked), 3)
+
+    def test_persistent_asr_failure_is_skipped(self):
+        source = candidates(3)
+        model = mock.Mock()
+        model.rerank.side_effect = lambda rows: list(rows)
+
+        def enrich(candidate, **_kwargs):
+            if candidate["candidate_id"] == "candidate-02":
+                return dict(candidate, media_status="asr_error", media_error_type="RuntimeError")
+            return dict(candidate, media_status="ok", acoustic={"speech_ratio": 0.5})
+
+        with mock.patch.object(local_ml_output, "CandidateMediaCache") as media:
+            media.return_value.enrich.side_effect = enrich
+            pool, ranked = local_ml_output.rank_pool(
+                "url", "123", source, model,
+                {"feature_set": "media"}, output_count=2)
+
+        self.assertEqual(media.return_value.enrich.call_count, 4)
+        self.assertEqual([row["candidate_id"] for row in pool],
+                         ["candidate-01", "candidate-03"])
+        self.assertEqual([row["candidate_id"] for row in ranked],
+                         ["candidate-01", "candidate-03"])
+
     def test_persistent_audio_failure_skips_only_bad_candidate(self):
         source = candidates(3)
         model = mock.Mock()
