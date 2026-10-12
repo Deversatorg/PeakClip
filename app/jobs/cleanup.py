@@ -105,6 +105,14 @@ def cleanup_expired():
     with _session() as db:
         stale_jobs = sweep_stale(db)
     moment = now()
+    from jobs import render_requests
+    try:
+        render_cleanup = render_requests.cleanup(
+            moment, settings.history_retention_days or 90)
+    except Exception as exc:  # noqa: BLE001 — Redis outage is not proof of worker death
+        print(f"Уборка: состояния перерисовок не проверены ({type(exc).__name__}: {exc})",
+              flush=True)
+        render_cleanup = {"failed": 0, "recovered": 0, "pruned": 0, "keys": 0}
     with _session() as db:
         candidates = db.execute(
             select(Clip.job_id, Job.user_id)
@@ -250,6 +258,7 @@ def cleanup_expired():
             "sessions": removed_sessions, "email_tokens": removed_email_tokens,
             "invitations": removed_invitations,
             "idempotency_keys": expired_idempotency,
+            "render_requests": render_cleanup,
             "footage": footage_files,
             "deletions_attempted": pending_deletions["attempted"],
             "deletions_completed": pending_deletions["completed"]}

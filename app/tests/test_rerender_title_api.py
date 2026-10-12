@@ -5,6 +5,7 @@ import os
 import shutil
 import sys
 import tempfile
+import uuid
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -14,33 +15,39 @@ import local_mode; local_mode.enable()
 import app
 from config import OUTPUT_DIR, FFMPEG
 
+
+def post_render(client, path, **kwargs):
+    headers = dict(kwargs.pop("headers", {}))
+    headers.setdefault("Idempotency-Key", f"test-render-{uuid.uuid4().hex}")
+    return client.post(path, headers=headers, **kwargs)
+
 def test_rerender_clip_title_api():
     client = TestClient(app.app)
 
     # 1. Validation test: empty title
-    res_empty = client.post("/api/clips/rerender-title", json={
+    res_empty = post_render(client, "/api/clips/rerender-title", json={
         "clip_url": "/files/non_existent.mp4",
         "new_title": "   "
     })
     assert res_empty.status_code == 400, f"Expected 400 for empty title, got {res_empty.status_code}"
 
     # A very long title should fail validation before libass/FFmpeg receives it.
-    res_long = client.post("/api/clips/rerender-title", json={
+    res_long = post_render(client, "/api/clips/rerender-title", json={
         "clip_url": "/files/non_existent.mp4", "new_title": "X" * 201})
     assert res_long.status_code == 422, res_long.text
-    res_at_limit = client.post("/api/clips/rerender-title", json={
+    res_at_limit = post_render(client, "/api/clips/rerender-title", json={
         "clip_url": "/files/non_existent.mp4", "new_title": "X" * 200})
     assert res_at_limit.status_code == 404, res_at_limit.text
 
     # 2. Validation test: non-existent file
-    res_missing = client.post("/api/clips/rerender-title", json={
+    res_missing = post_render(client, "/api/clips/rerender-title", json={
         "clip_url": "/files/definitely_missing_12345.mp4",
         "new_title": "Какой-то заголовок"
     })
     assert res_missing.status_code == 404, f"Expected 404 for missing file, got {res_missing.status_code}"
 
     # 3. Validation test: path traversal attempt outside OUTPUT_DIR
-    res_traversal = client.post("/api/clips/rerender-title", json={
+    res_traversal = post_render(client, "/api/clips/rerender-title", json={
         "clip_url": "/files/../../app.py",
         "new_title": "Хакерское название"
     })
@@ -81,7 +88,7 @@ def test_rerender_clip_title_api():
             writer.writerow({"clip": clip_name, "title": "Старое название", "duration_s": "1.0"})
 
         new_title = "Новое супер название клипа"
-        res = client.post("/api/clips/rerender-title", json={
+        res = post_render(client, "/api/clips/rerender-title", json={
             "clip_url": f"/files/{test_folder_name}/{clip_name}",
             "subtitle_url": f"/files/{test_folder_name}/clip_1.ass",
             "new_title": new_title,
@@ -132,7 +139,7 @@ def test_rerender_clip_title_api():
         shutil.copy2(clip_path, clean_clip_path)
         shutil.copy2(clip_path, clean_master_path)
 
-        res_clean = client.post("/api/clips/rerender-title", json={
+        res_clean = post_render(client, "/api/clips/rerender-title", json={
             "clip_url": f"/files/{test_folder_name}/{clean_clip_name}",
             "new_title": "Чистый рендер без дублей",
             "subtitle_style": "tiktok_classic"
@@ -145,7 +152,7 @@ def test_rerender_clip_title_api():
         v_clip_path = os.path.join(test_dir, v_clip_name)
         shutil.copy2(clip_path, v_clip_path)
 
-        res_dual = client.post("/api/clips/rerender-title", json={
+        res_dual = post_render(client, "/api/clips/rerender-title", json={
             "clip_url": f"/files/{test_folder_name}/{clip_name}",
             "vertical_url": f"/files/{test_folder_name}/{v_clip_name}",
             "subtitle_url": f"/files/{test_folder_name}/clip_1.ass",
@@ -169,7 +176,7 @@ def test_rerender_title_batch_api():
     client = TestClient(app.app)
 
     # 1. Empty batch
-    res_empty = client.post("/api/clips/rerender-title-batch", json={"items": []})
+    res_empty = post_render(client, "/api/clips/rerender-title-batch", json={"items": []})
     assert res_empty.status_code == 200
     assert res_empty.json() == {"ok": True, "results": []}
 
@@ -214,7 +221,7 @@ def test_rerender_title_batch_api():
             ]
         }
 
-        res = client.post("/api/clips/rerender-title-batch", json=batch_payload)
+        res = post_render(client, "/api/clips/rerender-title-batch", json=batch_payload)
         assert res.status_code == 200
         data = res.json()
         assert data["ok"] is True
@@ -288,7 +295,7 @@ def test_restore_title_api():
         assert original.json()["active_version"] == "v1"
 
         for title in ("Первая правка", "Вторая правка"):
-            res = client.post("/api/clips/rerender-title", json={
+            res = post_render(client, "/api/clips/rerender-title", json={
                 "clip_url": url, "subtitle_url": f"/files/{folder}/clip_r.ass",
                 "new_title": title})
             assert res.status_code == 200, res.text

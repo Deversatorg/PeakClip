@@ -1,5 +1,8 @@
 /* Сохранение попытки отправки в sessionStorage и защита от дублирования */
+import { waitForRender } from './renderPolling.js';
+
 const PREFIX = 'peakclip:job-attempt:';
+const RENDER_PREFIX = 'peakclip:render-attempt:';
 const LAUNCH_TIMEOUT_MS = 30_000;
 
 export async function fetchWithTimeout(url, options = {}, timeoutMs = 8_000,
@@ -133,6 +136,110 @@ export async function submitJob(url, payload, options = {}) {
     }
   }
   return response;
+}
+
+// A render action has its own retry namespace so a pending title edit cannot
+// replace a launch request or a framing edit. Keep multiple bodies per
+// operation because separate clip cards can be edited while another request
+// is still waiting for its response.
+export async function submitRender(operation, url, payload, options = {}) {
+  const actor = await identity() || options.actor;
+  const storageKey = `${RENDER_PREFIX}${encodeURIComponent(operation)}:${actor || 'anon'}`;
+  const anonymousStorageKey = `${RENDER_PREFIX}${encodeURIComponent(operation)}:anon`;
+  const body = JSON.stringify(payload);
+  const readAttempts = (key) => {
+    try {
+      const stored = JSON.parse(sessionStorage.getItem(key) || '[]');
+      return Array.isArray(stored) ? stored : [];
+    } catch {
+      return [];
+    }
+  };
+  let attempts = readAttempts(storageKey);
+  let attempt = attempts.find((candidate) => candidate.url === url && candidate.body === body);
+  // If the identity lookup failed on the previous attempt, adopt its anonymous
+  // record when a later retry can identify the same signed-in account.
+  if (!attempt && actor && storageKey !== anonymousStorageKey) {
+    const anonymousAttempts = readAttempts(anonymousStorageKey);
+    attempt = anonymousAttempts.find((candidate) => candidate.url === url && candidate.body === body);
+    if (attempt) {
+      attempts.push(attempt);
+      try {
+        sessionStorage.setItem(storageKey, JSON.stringify(attempts));
+        const remainingAnonymous = anonymousAttempts.filter((candidate) => candidate !== attempt);
+        if (remainingAnonymous.length) {
+          sessionStorage.setItem(anonymousStorageKey, JSON.stringify(remainingAnonymous));
+        } else {
+          sessionStorage.removeItem(anonymousStorageKey);
+        }
+      } catch {
+        // Ignore sessionStorage exceptions.
+      }
+    }
+  }
+  if (!attempt) {
+    attempt = {
+      url,
+      body,
+      key: (typeof crypto !== 'undefined' && crypto.randomUUID)
+        ? crypto.randomUUID()
+        : (Math.random().toString(36).substring(2) + Date.now().toString(36)),
+    };
+    attempts.push(attempt);
+    try {
+      sessionStorage.setItem(storageKey, JSON.stringify(attempts));
+    } catch {
+      // Ignore sessionStorage exceptions.
+    }
+  }
+
+  const response = await fetchWithTimeout(url, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      'Idempotency-Key': attempt.key,
+      ...(options.headers || {}),
+    },
+    body: attempt.body,
+  }, options.timeoutMs ?? LAUNCH_TIMEOUT_MS, cacheJson);
+
+  const renderAttempt = { storageKey, key: attempt.key };
+  response.renderAttempt = renderAttempt;
+  if ((response.ok && response.status !== 202) ||
+      (response.status >= 400 && response.status < 500 && response.status !== 429)) {
+    clearRenderAttempt(renderAttempt);
+  }
+  return response;
+}
+
+export function clearRenderAttempt(renderAttempt) {
+  if (!renderAttempt?.storageKey || !renderAttempt?.key) return;
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(renderAttempt.storageKey) || '[]');
+    if (!Array.isArray(stored)) return;
+    const remaining = stored.filter((candidate) => candidate.key !== renderAttempt.key);
+    if (remaining.length) sessionStorage.setItem(renderAttempt.storageKey, JSON.stringify(remaining));
+    else sessionStorage.removeItem(renderAttempt.storageKey);
+  } catch {
+    // Ignore sessionStorage exceptions.
+  }
+}
+
+export async function waitForRenderAttempt(response, renderId, onStatus = () => {},
+  fetcher = fetch, delay) {
+  try {
+    const result = await waitForRender(renderId, onStatus, fetcher, delay);
+    clearRenderAttempt(response?.renderAttempt);
+    return result;
+  } catch (error) {
+    // A worker refusal or terminal failure needs a fresh key for a deliberate
+    // new render. Network errors and unavailable status reads keep the key.
+    if (error?.renderTerminal === true) {
+      clearRenderAttempt(response?.renderAttempt);
+    }
+    throw error;
+  }
 }
 
 export async function recoverJobRequest() {

@@ -237,7 +237,7 @@ def export_account(user=Depends(current_user)):
 
     from db import session_factory
     from models import (AuditLog, Clip, Invitation, Job, PilotFeedback, Preset,
-                        Session, UsageEvent)
+                        RenderRequest, Session, UsageEvent)
 
     with session_factory()() as db:
         jobs = db.execute(
@@ -259,6 +259,9 @@ def export_account(user=Depends(current_user)):
                            .order_by(AuditLog.created_at.desc())).scalars().all()
         invitations = db.execute(select(Invitation).where(Invitation.email == user.email)
                                  .order_by(Invitation.created_at.desc())).scalars().all()
+        renders = db.execute(select(RenderRequest).where(
+            RenderRequest.user_id == user.id).order_by(RenderRequest.created_at.desc())
+        ).scalars().all()
 
         by_job = {}
         for clip in clips:
@@ -300,6 +303,15 @@ def export_account(user=Depends(current_user)):
                 "feedback": _export_feedback(feedback_by_job.get(job.id)),
                 "clips": by_job.get(str(job.id), []),
             } for job in jobs],
+            "renders": [{
+                "id": str(render.id),
+                "kind": render.kind,
+                "status": render.status,
+                "params": render.args.get("payload"),
+                "result": render.result,
+                "created_at": _stamp(render.created_at),
+                "finished_at": _stamp(render.finished_at),
+            } for render in renders],
             "usage": [{
                 "period": event.period,
                 "kind": event.kind,

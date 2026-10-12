@@ -40,7 +40,7 @@ except ImportError as exc:  # pragma: no cover — окружение без req
 
 failures = []
 # Таблиц после наката вместе с alembic_version.
-TABLES = 15
+TABLES = 16
 
 
 def check(condition, message):
@@ -88,7 +88,7 @@ try:
     check(up.returncode == 0, f"upgrade head упал:\n{up.stdout}\n{up.stderr}")
 
     after_upgrade = table_count(temp_url.render_as_string(hide_password=False))
-    # Четырнадцать таблиц схемы плюс alembic_version.
+    # Fifteen application tables plus alembic_version.
     check(after_upgrade == TABLES,
           f"после наката таблиц {after_upgrade}, ожидалось {TABLES}")
     probe = create_engine(temp_url)
@@ -108,6 +108,9 @@ try:
         edit_claim_columns = {row[0]: row[1] for row in connection.execute(text(
             "SELECT column_name, is_nullable FROM information_schema.columns "
             "WHERE table_schema = 'public' AND table_name = 'run_edit_claims'"))}
+        render_columns = {row[0]: row[1] for row in connection.execute(text(
+            "SELECT column_name, is_nullable FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = 'render_requests'"))}
     probe.dispose()
     check(job_columns.get("retention_state", (None, None))[0] == "NO" and
           "live" in str(job_columns.get("retention_state", (None, None))[1]),
@@ -118,6 +121,11 @@ try:
     check(edit_claim_columns == {"run_id": "NO", "render_id": "NO",
                                  "kind": "NO", "created_at": "NO"},
           f"run edit claim columns: {edit_claim_columns}")
+    check(render_columns.get("id") == "NO" and
+          render_columns.get("user_id") == "NO" and
+          render_columns.get("status") == "NO" and
+          render_columns.get("result") == "YES",
+          f"render request columns: {render_columns}")
 
     down = alembic(["downgrade", "base"], temp_url.render_as_string(hide_password=False))
     check(down.returncode == 0, f"downgrade base упал:\n{down.stdout}\n{down.stderr}")

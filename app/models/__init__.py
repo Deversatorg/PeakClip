@@ -15,11 +15,12 @@ from models.plan import Plan
 from models.pilot_feedback import PilotFeedback
 from models.preset import Preset
 from models.run_edit_claim import RunEditClaim
+from models.render_request import RenderRequest
 from models.session import EmailToken, Session
 from models.usage import UsageEvent
 from models.user import OAuthAccount, User
 
 __all__ = [
     "AuditLog", "Clip", "DeletionTask", "EmailToken", "Invitation", "Job", "OAuthAccount", "Plan", "Preset",
-    "PilotFeedback", "RunEditClaim", "Session", "UsageEvent", "User",
+    "PilotFeedback", "RenderRequest", "RunEditClaim", "Session", "UsageEvent", "User",
 ]

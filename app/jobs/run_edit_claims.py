@@ -124,7 +124,7 @@ def reconcile_for_run(db, run_id, moment):
     record is safe only after two hours: four times the render worker timeout.
     The caller holds the owner and parent rows, so no new claim can enter.
     """
-    from models import RunEditClaim
+    from models import RenderRequest, RunEditClaim
 
     claims = db.scalars(select(RunEditClaim).where(
         RunEditClaim.run_id == run_id)).all()
@@ -152,7 +152,11 @@ def reconcile_for_run(db, run_id, moment):
             try:
                 job = RQJob.fetch(str(claim.render_id), connection=target.connection)
             except NoSuchJobError:
-                if claim.created_at < moment - timedelta(hours=2):
+                request = db.get(RenderRequest, claim.render_id)
+                last_activity = (request.started_at if request is not None and
+                                 request.status == "running" and request.started_at
+                                 else claim.created_at)
+                if last_activity < moment - timedelta(hours=2):
                     db.delete(claim)
                 continue
             if job.get_status() in terminal:

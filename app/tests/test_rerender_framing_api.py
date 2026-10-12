@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import uuid
 import numpy as np
 from fastapi.testclient import TestClient
 
@@ -15,6 +16,12 @@ import app
 from config import FFMPEG, OUTPUT_DIR
 import vertical as v
 from jobs import clip_versions, rerender_framing, rerender
+
+
+def post_render(client, path, **kwargs):
+    headers = dict(kwargs.pop("headers", {}))
+    headers.setdefault("Idempotency-Key", f"test-render-{uuid.uuid4().hex}")
+    return client.post(path, headers=headers, **kwargs)
 
 
 def test_outside_motion_alignment_and_veto_removal():
@@ -125,14 +132,14 @@ def test_rerender_framing_api_and_versions():
     client = TestClient(app.app)
 
     # 1. Валидация: пустой clip_url
-    res_empty = client.post("/api/clips/rerender-framing", json={
+    res_empty = post_render(client, "/api/clips/rerender-framing", json={
         "clip_url": "",
         "mode": "auto"
     })
     assert res_empty.status_code == 400
 
     # 2. Валидация: несуществующий файл
-    res_missing = client.post("/api/clips/rerender-framing", json={
+    res_missing = post_render(client, "/api/clips/rerender-framing", json={
         "clip_url": "/files/definitely_missing_12345.mp4",
         "mode": "auto"
     })
@@ -173,21 +180,21 @@ def test_rerender_framing_api_and_versions():
 
         # Валидация недопустимых ссылок ('undefined', 'null', '')
         for bad_url in ["undefined", "null", "", "   "]:
-            res_bad_framing = client.post("/api/clips/rerender-framing", json={"clip_url": bad_url, "mode": "crop"})
+            res_bad_framing = post_render(client, "/api/clips/rerender-framing", json={"clip_url": bad_url, "mode": "crop"})
             assert res_bad_framing.status_code == 400, f"Expected 400 for clip_url={bad_url}"
             res_bad_switch = client.post("/api/clips/switch-version", json={"clip_url": bad_url, "version_id": "v1"})
             assert res_bad_switch.status_code == 400, f"Expected 400 for switch version with clip_url={bad_url}"
-            res_bad_title = client.post("/api/clips/rerender-title", json={"clip_url": bad_url, "new_title": "Test"})
+            res_bad_title = post_render(client, "/api/clips/rerender-title", json={"clip_url": bad_url, "new_title": "Test"})
             assert res_bad_title.status_code == 400, f"Expected 400 for title rerender with clip_url={bad_url}"
 
         # Валидация ручного режима
-        res_no_crop = client.post("/api/clips/rerender-framing", json={
+        res_no_crop = post_render(client, "/api/clips/rerender-framing", json={
             "clip_url": f"/files/{test_folder}/{vert_name}",
             "mode": "manual"
         })
         assert res_no_crop.status_code == 400
 
-        res_bad_crop = client.post("/api/clips/rerender-framing", json={
+        res_bad_crop = post_render(client, "/api/clips/rerender-framing", json={
             "clip_url": f"/files/{test_folder}/{vert_name}",
             "mode": "manual",
             "manual_crop": {"x": 0.8, "y": 0.0, "width": 0.5, "height": 1.0}
@@ -195,7 +202,7 @@ def test_rerender_framing_api_and_versions():
         assert res_bad_crop.status_code == 400
 
         # Успешный manual перерендер (v2)
-        res_manual = client.post("/api/clips/rerender-framing", json={
+        res_manual = post_render(client, "/api/clips/rerender-framing", json={
             "clip_url": f"/files/{test_folder}/{vert_name}",
             "mode": "manual",
             "manual_crop": {"x": 0.25, "y": 0.0, "width": 0.5, "height": 1.0}
@@ -211,7 +218,7 @@ def test_rerender_framing_api_and_versions():
         assert os.path.isfile(os.path.join(test_dir, "test_clip_vertical.clean.v2.mp4"))
 
         # Успешный blur перерендер (v3)
-        res_blur = client.post("/api/clips/rerender-framing", json={
+        res_blur = post_render(client, "/api/clips/rerender-framing", json={
             "clip_url": f"/files/{test_folder}/{vert_name}",
             "mode": "blur"
         })
@@ -223,7 +230,7 @@ def test_rerender_framing_api_and_versions():
         assert os.path.isfile(os.path.join(test_dir, "test_clip_vertical.clean.v3.mp4"))
 
         # Успешный smart перерендер (v4)
-        res_smart = client.post("/api/clips/rerender-framing", json={
+        res_smart = post_render(client, "/api/clips/rerender-framing", json={
             "clip_url": f"/files/{test_folder}/{vert_name}",
             "mode": "smart"
         })
@@ -248,7 +255,7 @@ def test_rerender_framing_api_and_versions():
         ratelimit.reset("render:127.0.0.1")
         ratelimit.reset("render:local")
 
-        res_title = client.post("/api/clips/rerender-title", json={
+        res_title = post_render(client, "/api/clips/rerender-title", json={
             "clip_url": f"/files/{test_folder}/{vert_name}",
             "subtitle_url": f"/files/{test_folder}/test_clip.ass",
             "new_title": "Обновленный заголовок v2",
@@ -262,7 +269,7 @@ def test_rerender_framing_api_and_versions():
         with open(ass_path, "w", encoding="utf-8") as f:
             f.write("INVALID ASS CONTENT WITHOUT HEADER\nDialogue: bad\n")
 
-        res_fail = client.post("/api/clips/rerender-framing", json={
+        res_fail = post_render(client, "/api/clips/rerender-framing", json={
             "clip_url": f"/files/{test_folder}/{vert_name}",
             "mode": "smart"
         })

@@ -177,22 +177,87 @@ def render_queue():
     return _render_queue
 
 
-def enqueue_render(items, user_id):
+def enqueue_render(items, user_id, *, idempotency=None):
     """Поставить перерисовку пакета клипов. Возвращает идентификатор или None."""
-    return _enqueue_render(RENDER_FUNC, (items, str(user_id)), user_id)
+    return _enqueue_render(RENDER_FUNC, (items, str(user_id)), user_id,
+                           idempotency=idempotency)
 
 
-def enqueue_framing_render(item, user_id):
+def enqueue_framing_render(item, user_id, *, idempotency=None):
     """Поставить перекадрирование клипа. Возвращает идентификатор или None."""
-    return _enqueue_render(RENDER_FRAMING_FUNC, (item, str(user_id)), user_id)
+    return _enqueue_render(RENDER_FRAMING_FUNC, (item, str(user_id)), user_id,
+                           idempotency=idempotency)
 
 
-def _enqueue_render(func, args, user_id):
+def _render_capacity(target, user_id, *, replay_id=None):
+    """Count committed admissions even during the DB-to-Redis gap."""
+    from sqlalchemy import select
+    from db import session_factory
+    from models import RenderRequest
+    from rq.job import Job as RQJob
+    queued_ids = target.job_ids
+    with session_factory()() as db:
+        persisted = {str(row.id): str(row.user_id) for row in db.scalars(
+            select(RenderRequest).where(RenderRequest.status.in_(("pending", "queued"))))}
+    waiting = set(queued_ids) | set(persisted)
+    if replay_id is not None:
+        waiting.discard(str(replay_id))
+    if len(waiting) >= settings.render_queue_max_waiting:
+        raise RenderQueueFull
+    legacy_ids = [job_id for job_id in queued_ids if job_id not in persisted
+                  and job_id != str(replay_id)]
+    queued = RQJob.fetch_many(legacy_ids, connection=target.connection)
+    own_waiting = sum(owner == str(user_id) for job_id, owner in persisted.items()
+                      if job_id != str(replay_id))
+    own_waiting += sum(job is not None and job.meta.get("user_id") == str(user_id)
+                       for job in queued)
+    if own_waiting >= settings.render_queue_max_per_user:
+        raise RenderQueueUserBusy
+
+
+def _dispatch_render_locked(target, render_id):
+    """Redis admission lock is held; replays keep exactly the same RQ ID."""
+    import uuid
+    from sqlalchemy import select
+    from db import session_factory
+    from models import RenderRequest
+    from rq.exceptions import NoSuchJobError
+    from rq.job import Job as RQJob
+
+    with session_factory()() as db:
+        row = db.execute(select(RenderRequest).where(
+            RenderRequest.id == uuid.UUID(str(render_id))).with_for_update()).scalar_one_or_none()
+        if row is None:
+            raise RenderOwnerDeleted
+        if row.status in ("running", "done", "error"):
+            return
+        func = RENDER_FUNC if row.kind == "title" else RENDER_FRAMING_FUNC
+        try:
+            rq_job = RQJob.fetch(str(row.id), connection=target.connection)
+        except NoSuchJobError:
+            rq_job = None
+        if rq_job is not None:
+            if rq_job.func_name != func or rq_job.meta.get("user_id") != str(row.user_id):
+                raise RenderQueueUnavailable
+        else:
+            _render_capacity(target, row.user_id, replay_id=row.id)
+            target.enqueue(
+                func, row.args["payload"], str(row.user_id), str(row.id),
+                job_id=str(row.id), job_timeout=RENDER_TIMEOUT,
+                result_ttl=RENDER_RESULT_TTL, failure_ttl=RESULT_TTL,
+                meta={"user_id": str(row.user_id)},
+            )
+        if row.status == "pending":
+            row.status = "queued"
+            db.commit()
+
+
+def _enqueue_render(func, args, user_id, *, idempotency=None):
     """Bound waiting GPU edits across API processes before RQ accepts them."""
     import uuid
     from sqlalchemy import select
     from db import session_factory
-    from models import User
+    from models import RenderRequest, User
 
     # Account deletion takes the same row lock. Either the render is admitted
     # before deletion checks RQ, or this request sees the tombstone and stops.
@@ -201,11 +266,6 @@ def _enqueue_render(func, args, user_id):
             User.id == uuid.UUID(str(user_id))).with_for_update()).scalar_one_or_none()
         if owner is None or owner.deleted_at is not None:
             raise RenderOwnerDeleted
-        from jobs.edit_lock import try_user_edit_lock
-        if not try_user_edit_lock(db, user_id):
-            raise RenderQueueUserBusy
-        if not _render_targets_available(db, args, user_id):
-            raise RenderTargetDeleted
         target = render_queue()
         if target is None:
             return None
@@ -215,14 +275,21 @@ def _enqueue_render(func, args, user_id):
         if not lock.acquire(blocking=True, blocking_timeout=3):
             raise RenderQueueFull
         try:
-            if target.count >= settings.render_queue_max_waiting:
-                raise RenderQueueFull
-            from rq.job import Job as RQJob
-            queued = RQJob.fetch_many(target.job_ids, connection=target.connection)
-            own_waiting = sum(job is not None and job.meta.get("user_id") == str(user_id)
-                              for job in queued)
-            if own_waiting >= settings.render_queue_max_per_user:
+            from auth.sessions import now
+            from jobs import render_requests
+            if idempotency is not None:
+                prior = render_requests.existing(db, user_id, *idempotency, now())
+                if prior is not None:
+                    render_id = str(prior.id)
+                    db.commit()
+                    _dispatch_render_locked(target, render_id)
+                    return render_id
+            from jobs.edit_lock import try_user_edit_lock
+            if not try_user_edit_lock(db, user_id):
                 raise RenderQueueUserBusy
+            if not _render_targets_available(db, args, user_id):
+                raise RenderTargetDeleted
+            _render_capacity(target, user_id)
             render_id = str(uuid.uuid4())
             from jobs import run_edit_claims
             try:
@@ -231,16 +298,44 @@ def _enqueue_render(func, args, user_id):
                 raise RenderTargetDeleted from exc
             if not claimed:
                 raise RenderTargetDeleted
-            target.enqueue(
-                func, *args, render_id, job_id=render_id, job_timeout=RENDER_TIMEOUT,
-                result_ttl=RENDER_RESULT_TTL, failure_ttl=RESULT_TTL,
-                # The status endpoint checks this owner before returning URLs.
-                meta={"user_id": str(user_id)},
-            )
+            db.add(RenderRequest(
+                id=uuid.UUID(render_id), user_id=uuid.UUID(str(user_id)),
+                kind="title" if func == RENDER_FUNC else "framing",
+                args={"payload": args[0]}, status="pending",
+                key_hash=idempotency[0] if idempotency else None,
+                request_hash=idempotency[1] if idempotency else None,
+                key_expires_at=now() + render_requests.KEY_WINDOW if idempotency else None,
+            ))
             db.commit()
+            _dispatch_render_locked(target, render_id)
             return render_id
         finally:
             lock.release()
+
+
+def retry_render(render_id, user_id):
+    """Recover a committed admission whose HTTP or Redis reply was lost."""
+    import uuid
+    from db import session_factory
+    from models import RenderRequest
+
+    with session_factory()() as db:
+        row = db.get(RenderRequest, uuid.UUID(str(render_id)))
+        if row is None or str(row.user_id) != str(user_id):
+            raise RenderOwnerDeleted
+        if row.status in ("running", "done", "error"):
+            return str(row.id)
+    target = render_queue()
+    if target is None:
+        return None
+    lock = target.connection.lock("peakclip:render:admit", timeout=60)
+    if not lock.acquire(blocking=True, blocking_timeout=3):
+        raise RenderQueueFull
+    try:
+        _dispatch_render_locked(target, render_id)
+        return str(render_id)
+    finally:
+        lock.release()
 
 
 def has_active_render(user_id):
@@ -250,6 +345,18 @@ def has_active_render(user_id):
     former to the latter while we inspect them. A lost Redis connection must
     raise, so deletion never confirms safety from an incomplete snapshot.
     """
+    import uuid
+    from sqlalchemy import select
+    from db import session_factory
+    from models import RenderRequest
+
+    # A request can commit before its RQ enqueue. Deletion must see it.
+    with session_factory()() as db:
+        if db.execute(select(RenderRequest.id).where(
+                RenderRequest.user_id == uuid.UUID(str(user_id)),
+                RenderRequest.status.in_(("pending", "queued", "running")))
+                .limit(1)).first():
+            return True
     target = render_queue()
     if target is None:
         raise RenderQueueUnavailable
@@ -272,6 +379,10 @@ def render_status(render_id, user_id):
         uuid.UUID(str(render_id))
     except ValueError:
         return None
+    from jobs import render_requests
+    persisted = render_requests.status(render_id, user_id)
+    if persisted is not None and persisted["status"] in ("done", "error"):
+        return persisted
     from jobs import bus
     connection = bus.raw_client()
     if connection is None:
@@ -281,7 +392,7 @@ def render_status(render_id, user_id):
     try:
         rq_job = RQJob.fetch(str(render_id), connection=connection)
     except NoSuchJobError:
-        return None
+        return persisted
     # Чужая перерисовка и прогон под тем же видом идентификатора отвечают так
     # же, как несуществующая.
     if rq_job.func_name not in (RENDER_FUNC, RENDER_FRAMING_FUNC) or rq_job.meta.get("user_id") != str(user_id):

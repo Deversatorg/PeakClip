@@ -16,9 +16,10 @@ import { errorText } from './components/auth/messages.js';
 import {
   RESEND_COOLDOWN, requestResend, resendButtonLabel, resendResultText,
 } from './resendMail.js';
-import { clearJobAttempt, fetchWithTimeout, submitJob } from './jobRequests.js';
+import {
+  clearJobAttempt, fetchWithTimeout, submitJob, submitRender, waitForRenderAttempt,
+} from './jobRequests.js';
 import { forceDownload } from './download.js';
-import { waitForRender } from './renderPolling.js';
 
 /* Оформление заголовка: умолчания приходят с сервера один раз за страницу,
    а состояние ручек живёт по карточке — клипы одного прогона можно оформить
@@ -8518,11 +8519,7 @@ async function rerenderSingleFraming(card, tr) {
   }
 
   try {
-    const res = await fetch('/api/clips/rerender-framing', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
+    const res = await submitRender('framing', '/api/clips/rerender-framing', payload);
     let data = await res.json();
     if (!res.ok) {
       const err = new Error(workErrorMessage(data.detail, `HTTP ${res.status}`));
@@ -8533,7 +8530,7 @@ async function rerenderSingleFraming(card, tr) {
     }
     if (res.status === 202 && data.render_id) {
       if (statusEl) statusEl.textContent = t(tr, 'js_render_queued', 'Ожидает свободного GPU…');
-      data = await waitForRender(data.render_id, (state) => {
+      data = await waitForRenderAttempt(res, data.render_id, (state) => {
         if (state === 'running' && statusEl) {
           statusEl.textContent = t(tr, 'js_framing_processing', 'Рендер кадрирования в ffmpeg…');
         } else if (state === 'unavailable' && statusEl) {
@@ -9612,11 +9609,7 @@ async function burnSingleCard(card, tr) {
   if (statusEl) statusEl.className = 'clip__title-status';
 
   try {
-    const res = await fetch('/api/clips/rerender-title', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
+    const res = await submitRender('title', '/api/clips/rerender-title', payload);
     let data = await res.json();
     if (!res.ok) {
       const failure = new Error(workErrorMessage(data.detail, `HTTP ${res.status}`));
@@ -9630,7 +9623,7 @@ async function burnSingleCard(card, tr) {
     if (res.status === 202 && data.render_id) {
       stopTicker();
       if (statusEl) statusEl.textContent = t(tr, 'js_render_queued', 'Ожидает свободного GPU…');
-      data = await waitForRender(data.render_id, (state) => {
+      data = await waitForRenderAttempt(res, data.render_id, (state) => {
         if (state === 'running' && statusEl) {
           statusEl.textContent = t(tr, 'js_burning', 'Вшиваю…');
         } else if (state === 'unavailable' && statusEl) {

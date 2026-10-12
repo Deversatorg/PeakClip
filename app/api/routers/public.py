@@ -9,6 +9,7 @@ import os
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from typing import Literal
 from urllib.parse import unquote
 
@@ -1230,40 +1231,101 @@ def _render_in_queue(rate_token):
     return True
 
 
-def _submit_render(enqueue, rate_token, *args):
+def _render_idempotency(request, kind, payload):
+    if not accounts_enabled():
+        return None
+    key = request.headers.get("Idempotency-Key") or request.headers.get("X-Idempotency-Key")
+    if not key:
+        raise HTTPException(400, "idempotency_key_required")
+    if len(key) > 128:
+        raise HTTPException(400, "invalid_idempotency_key")
+    request_bytes = json.dumps({"kind": kind, "payload": payload}, sort_keys=True,
+                               separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return (hashlib.sha256(key.encode("utf-8")).hexdigest(),
+            hashlib.sha256(request_bytes).hexdigest())
+
+
+@contextmanager
+def _render_key_slot(user, idempotency):
+    """Serialize same-key requests through replay lookup and rate charging."""
+    if idempotency is None:
+        yield
+        return
+    from sqlalchemy import text
+    from sqlalchemy.exc import OperationalError
+    from db import session_factory
+
+    digest = hashlib.sha256(f"{user.id}:{idempotency[0]}".encode("ascii")).digest()
+    key = int.from_bytes(digest[:8], "big", signed=True)
+    with session_factory()() as db:
+        try:
+            db.execute(text("SET LOCAL lock_timeout = '10s'"))
+            db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
+        except OperationalError as exc:
+            raise HTTPException(503, "render_queue_unavailable",
+                                headers={"Retry-After": "10"}) from exc
+        yield
+
+
+def _render_replay(user, idempotency, response):
+    if idempotency is None:
+        return None
+    from jobs import queue, render_requests
+    prior = render_requests.lookup(user.id, *idempotency)
+    if prior is None:
+        return None
+    render_id, _status = prior
+    response.status_code = 202
+    return _submit_render(queue.retry_render, None, render_id, user.id)
+
+
+def _submit_render(enqueue, rate_token, *args, idempotency=None):
     """Give a retryable refusal when the shared render queue is saturated."""
     from redis.exceptions import RedisError
-    from jobs.queue import (RenderOwnerDeleted, RenderQueueFull, RenderQueueUserBusy,
-                            RenderTargetDeleted)
+    from jobs.queue import (RenderOwnerDeleted, RenderQueueFull, RenderQueueUnavailable,
+                            RenderQueueUserBusy, RenderTargetDeleted)
 
     try:
-        render_id = enqueue(*args)
+        render_id = (enqueue(*args, idempotency=idempotency)
+                     if idempotency is not None else enqueue(*args))
     except RenderOwnerDeleted as exc:
         from auth import ratelimit
-        ratelimit.refund(*rate_token)
+        if rate_token is not None:
+            ratelimit.refund(*rate_token)
         raise HTTPException(401, "Нужно войти") from exc
     except RenderTargetDeleted as exc:
         from auth import ratelimit
-        ratelimit.refund(*rate_token)
+        if rate_token is not None:
+            ratelimit.refund(*rate_token)
         raise HTTPException(404, "Файл клипа не найден") from exc
     except RenderQueueUserBusy as exc:
         from auth import ratelimit
-        ratelimit.refund(*rate_token)
+        if rate_token is not None:
+            ratelimit.refund(*rate_token)
         raise HTTPException(503, "render_already_queued",
                             headers={"Retry-After": "120"}) from exc
     except RenderQueueFull as exc:
         from auth import ratelimit
-        ratelimit.refund(*rate_token)
+        if rate_token is not None:
+            ratelimit.refund(*rate_token)
         raise HTTPException(503, "render_queue_full",
                             headers={"Retry-After": "120"}) from exc
-    except RedisError as exc:
+    except (RedisError, RenderQueueUnavailable) as exc:
         from auth import ratelimit
-        ratelimit.refund(*rate_token)
+        if rate_token is not None:
+            ratelimit.refund(*rate_token)
         raise HTTPException(503, "render_queue_unavailable",
                             headers={"Retry-After": "30"}) from exc
+    except HTTPException as exc:
+        if (rate_token is not None and exc.status_code == 409
+                and exc.detail == "idempotency_conflict"):
+            from auth import ratelimit
+            ratelimit.refund(*rate_token)
+        raise
     if render_id is None:
         from auth import ratelimit
-        ratelimit.refund(*rate_token)
+        if rate_token is not None:
+            ratelimit.refund(*rate_token)
         raise HTTPException(503, "render_queue_unavailable",
                             headers={"Retry-After": "30"})
     return {"render_id": render_id}
@@ -1277,20 +1339,26 @@ def rerender_clip_title(payload: RerenderTitleRequest, request: Request, respons
     `GET /api/renders/{id}`. Пустое название и чужой клип отклоняются сразу,
     до очереди: ждать отказа через опрос незачем.
     """
-    _require_pilot_open()
     user = optional_user(request)
-    _require_output_admission(user)
-    rate_token = spend(request, user, "render", settings.renders_per_hour)
-    item = payload.model_dump()
-    try:
-        rerender.locate(item, user)
-        if _render_in_queue(rate_token):
-            from jobs import queue
-            response.status_code = 202
-            return _submit_render(queue.enqueue_render, rate_token, [item], user.id)
-        return rerender.burn(item, user)
-    except rerender.RerenderError as exc:
-        raise HTTPException(exc.status, exc.message) from exc
+    item = payload.model_dump(mode="json")
+    idempotency = _render_idempotency(request, "title", item)
+    with _render_key_slot(user, idempotency):
+        replay = _render_replay(user, idempotency, response)
+        if replay is not None:
+            return replay
+        _require_pilot_open()
+        _require_output_admission(user)
+        rate_token = spend(request, user, "render", settings.renders_per_hour)
+        try:
+            rerender.locate(item, user)
+            if _render_in_queue(rate_token):
+                from jobs import queue
+                response.status_code = 202
+                return _submit_render(queue.enqueue_render, rate_token, [item], user.id,
+                                      idempotency=idempotency)
+            return rerender.burn(item, user)
+        except rerender.RerenderError as exc:
+            raise HTTPException(exc.status, exc.message) from exc
 
 
 @router.post("/api/clips/restore-title", dependencies=[Depends(verified_user)])
@@ -1315,44 +1383,55 @@ def restore_clip_title(payload: RestoreTitleRequest, request: Request):
 def rerender_clip_title_batch(payload: RerenderTitleBatchRequest, request: Request,
                               response: Response):
     """Пакетное вшивание заголовков: одна задача очереди на всю пачку."""
-    _require_pilot_open()
     user = optional_user(request)
-    items = [item.model_dump() for item in payload.items]
-    _require_output_admission(user)
-    if accounts_enabled() and items:
-        from jobs import quota
-        try:
-            quota.check_clip_count(user, len(items))
-        except quota.QuotaError as exc:
-            raise HTTPException(402, exc.payload()) from exc
-    # У пачки свой счётчик и он строже: одна такая кнопка прожигает все клипы
-    # прогона разом, то есть стоит как десяток одиночных.
-    rate_token = spend(request, user, "render-batch", max(1, settings.renders_per_hour // 10))
-    if items and _render_in_queue(rate_token):
-        from jobs import queue
-        response.status_code = 202
-        return _submit_render(queue.enqueue_render, rate_token, items, user.id)
-    return {"ok": True, "results": [rerender.attempt(item, user) for item in items]}
+    items = [item.model_dump(mode="json") for item in payload.items]
+    idempotency = _render_idempotency(request, "title-batch", items)
+    with _render_key_slot(user, idempotency):
+        replay = _render_replay(user, idempotency, response)
+        if replay is not None:
+            return replay
+        _require_pilot_open()
+        _require_output_admission(user)
+        if accounts_enabled() and items:
+            from jobs import quota
+            try:
+                quota.check_clip_count(user, len(items))
+            except quota.QuotaError as exc:
+                raise HTTPException(402, exc.payload()) from exc
+        # A batch is one RQ task, but can consume many clips.
+        rate_token = spend(request, user, "render-batch", max(1, settings.renders_per_hour // 10))
+        if items and _render_in_queue(rate_token):
+            from jobs import queue
+            response.status_code = 202
+            return _submit_render(queue.enqueue_render, rate_token, items, user.id,
+                                  idempotency=idempotency)
+        return {"ok": True, "results": [rerender.attempt(item, user) for item in items]}
 
 
 @router.post("/api/clips/rerender-framing", dependencies=[Depends(verified_user)])
 def rerender_clip_framing(payload: RerenderFramingRequest, request: Request, response: Response):
     """Перекадрировать клип: ручная рамка, ASD, smart, blur, layout и сохранение новой версии."""
-    _require_pilot_open()
     user = optional_user(request)
-    _require_output_admission(user)
-    rate_token = spend(request, user, "render", settings.renders_per_hour)
-    item = payload.model_dump()
-    try:
-        from jobs import rerender_framing
-        rerender_framing.locate_and_validate(item, user)
-        if _render_in_queue(rate_token):
-            from jobs import queue
-            response.status_code = 202
-            return _submit_render(queue.enqueue_framing_render, rate_token, item, user.id)
-        return rerender_framing.render_framing(item, user)
-    except rerender_framing.RerenderError as exc:
-        raise HTTPException(exc.status, exc.message) from exc
+    item = payload.model_dump(mode="json")
+    idempotency = _render_idempotency(request, "framing", item)
+    with _render_key_slot(user, idempotency):
+        replay = _render_replay(user, idempotency, response)
+        if replay is not None:
+            return replay
+        _require_pilot_open()
+        _require_output_admission(user)
+        rate_token = spend(request, user, "render", settings.renders_per_hour)
+        try:
+            from jobs import rerender_framing
+            rerender_framing.locate_and_validate(item, user)
+            if _render_in_queue(rate_token):
+                from jobs import queue
+                response.status_code = 202
+                return _submit_render(queue.enqueue_framing_render, rate_token, item, user.id,
+                                      idempotency=idempotency)
+            return rerender_framing.render_framing(item, user)
+        except rerender_framing.RerenderError as exc:
+            raise HTTPException(exc.status, exc.message) from exc
 
 
 @router.post("/api/clips/switch-version", dependencies=[Depends(verified_user)])

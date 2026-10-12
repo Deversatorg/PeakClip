@@ -2,7 +2,8 @@
 // job. Report the transition so the UI does not claim encoding has started.
 export async function waitForRender(renderId, onStatus = () => {},
   fetcher = fetch, delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))) {
-  const failure = (message, status, errorType) => Object.assign(new Error(message), { status, errorType });
+  const failure = (message, status, errorType, renderTerminal = false) =>
+    Object.assign(new Error(message), { status, errorType, renderTerminal });
   let misses = 0;
   let lastStatus = '';
   for (;;) {
@@ -36,10 +37,11 @@ export async function waitForRender(renderId, onStatus = () => {},
       if (!item) throw failure('render_empty', 500);
       if (!item.ok) {
         const errType = item.error_type || state.error_type || (item.status === 400 ? 'refusal' : 'error');
-        throw failure(item.refusal || item.error || 'render_failed', item.status || state.http_status || 500, errType);
+        throw failure(item.refusal || item.error || 'render_failed',
+          item.status || state.http_status || 500, errType, true);
       }
       return item;
     }
-    if (state.status === 'error') throw failure(state.error || 'render_failed', 500, 'error');
+    if (state.status === 'error') throw failure(state.error || 'render_failed', 500, 'error', true);
   }
 }

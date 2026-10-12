@@ -46,6 +46,10 @@ os.environ.update({
 })
 
 
+def render_headers():
+    return {"Idempotency-Key": f"test-render-{uuid.uuid4().hex}"}
+
+
 def run():
     migrated = subprocess.run(
         [sys.executable, "-m", "alembic", "upgrade", "head"], cwd=APP,
@@ -154,7 +158,8 @@ def run():
                     ("/api/footage/p_sample/prepare", None),
                     ("/api/footage/upload", b"test"),
                 ):
-                    refusal = (first.post(path, json=body) if isinstance(body, dict)
+                    headers = render_headers() if path.startswith("/api/clips/rerender-") else None
+                    refusal = (first.post(path, json=body, headers=headers) if isinstance(body, dict)
                                else first.post(path, content=body or b""))
                     assert refusal.status_code == 503, (path, refusal.text)
                     assert refusal.json()["detail"] == "disk_space_low"
@@ -189,7 +194,8 @@ def run():
                 ("/api/footage/link", {"url": "https://youtube.com/watch?v=123"}),
             )
             for path, body in paused_posts:
-                refusal = first.post(path, json=body)
+                headers = render_headers() if path.startswith("/api/clips/rerender-") else None
+                refusal = first.post(path, json=body, headers=headers)
                 assert refusal.status_code == 503, (path, refusal.text)
                 assert refusal.json()["detail"] == "pilot_paused"
             prepare = first.post("/api/footage/p_sample/prepare")

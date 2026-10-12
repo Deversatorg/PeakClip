@@ -114,6 +114,11 @@ def run():
                              json={"email": email, "password": "dlinnyiparol"})
         check(answer.status_code == 200, f"вход {email}: {answer.status_code}")
 
+    def post_render(client, path, *, json, headers=None):
+        request_headers = dict(headers or {})
+        request_headers.setdefault("Idempotency-Key", f"test-render-{uuid.uuid4().hex}")
+        return client.post(path, json=json, headers=request_headers)
+
     # 720p: аккаунты теста на бесплатном тарифе, а 1080p в нём — отказ 402
     # (этап 5). Здесь проверяется очередь, а не тариф — тариф в test_quota.py.
     payload = {"url": "https://twitch.tv/videos/123", "top": 1, "candidate_count": 5,
@@ -296,7 +301,7 @@ def run():
         traversal = f"{job_id}/../{other_id}/private.mp4"
         check(output_file(traversal, expected_folder=job_id) is None,
               "путь собственного прогона не должен выходить в чужую папку")
-        check(one.post("/api/clips/rerender-title", json={
+        check(post_render(one, "/api/clips/rerender-title", json={
             **item, "clip_url": f"/files/{traversal}"}).status_code == 404,
             "перерисовка не должна читать чужой файл через ../")
         from api.routers.public import clip_file
@@ -321,18 +326,18 @@ def run():
               == os.path.realpath(os.path.join(folder, "clip_1.mp4")),
               "обычный файл своего прогона остаётся доступен")
 
-        check(two.post("/api/clips/rerender-title", json=item).status_code == 404,
+        check(post_render(two, "/api/clips/rerender-title", json=item).status_code == 404,
               "чужой клип обязан отбиваться до очереди")
-        check(one.post("/api/clips/rerender-title",
+        check(post_render(one, "/api/clips/rerender-title",
                        json={**item, "new_title": "  "}).status_code == 400,
               "пустое название обязано отбиваться до очереди")
-        enormous_batch = one.post("/api/clips/rerender-title-batch",
+        enormous_batch = post_render(one, "/api/clips/rerender-title-batch",
                                   json={"items": [item] * 21})
         check(enormous_batch.status_code == 422,
               "абсолютный предел пакета должен сработать ещё в схеме запроса")
         # One batch is one RQ job, so an unbounded list would monopolize the
         # GPU despite the per-hour request limit. Pilot free permits 3 clips.
-        oversized_batch = one.post("/api/clips/rerender-title-batch",
+        oversized_batch = post_render(one, "/api/clips/rerender-title-batch",
                                    json={"items": [item] * 4})
         detail = oversized_batch.json().get("detail")
         check(oversized_batch.status_code == 402 and isinstance(detail, dict)
@@ -353,10 +358,10 @@ def run():
              patch.object(rerender_framing, "locate_and_validate"), \
              patch.object(rerender_framing, "render_framing", return_value={"ok": True}) as direct_framing:
             unavailable = [
-                one.post("/api/clips/rerender-title", json=item),
-                one.post("/api/clips/rerender-title-batch", json={"items": [item]}),
-                one.post("/api/clips/rerender-framing",
-                         json={"clip_url": item["clip_url"], "mode": "blur"}),
+                post_render(one, "/api/clips/rerender-title", json=item),
+                post_render(one, "/api/clips/rerender-title-batch", json={"items": [item]}),
+                post_render(one, "/api/clips/rerender-framing",
+                            json={"clip_url": item["clip_url"], "mode": "blur"}),
             ]
             check(all(res.status_code == 503 and
                       res.json().get("detail") == "render_queue_unavailable" and
@@ -368,7 +373,7 @@ def run():
         with patch.object(queue, "enqueue_render",
                           side_effect=redis_lib.exceptions.ConnectionError("test outage")), \
              patch.object(rerender, "burn", return_value={"ok": True}) as direct_title:
-            enqueue_failed = one.post("/api/clips/rerender-title", json=item)
+            enqueue_failed = post_render(one, "/api/clips/rerender-title", json=item)
             check(enqueue_failed.status_code == 503 and
                   enqueue_failed.json().get("detail") == "render_queue_unavailable" and
                   not direct_title.called,
@@ -382,7 +387,199 @@ def run():
         previous_per_user = settings.render_queue_max_per_user
         settings.render_queue_max_waiting = 2
         settings.render_queue_max_per_user = 2
-        accepted = one.post("/api/clips/rerender-title", json=item)
+
+        # An Idempotency-Key replay must return the durable request before it
+        # reaches quota, rate limiting, target validation, or a second RQ job.
+        from auth import ratelimit
+        from models import RenderRequest
+        import hashlib
+        from sqlalchemy import delete
+        ratelimit.reset(f"render:{first}")
+        def finish_synthetic_render(render_ids=None):
+            """RQ-only capacity probes never execute a worker; finish their DB rows."""
+            from sqlalchemy import update
+            from jobs import run_edit_claims
+            with session_factory()() as db:
+                query = select(RenderRequest.id).where(
+                    RenderRequest.status.in_(("pending", "queued", "running")))
+                if render_ids is not None:
+                    query = query.where(RenderRequest.id.in_(
+                        [uuid.UUID(str(render_id)) for render_id in render_ids]))
+                ids = list(db.scalars(query))
+                if ids:
+                    db.execute(update(RenderRequest).where(
+                        RenderRequest.id.in_(ids)).values(
+                            status="done", result={"results": []}))
+                    db.commit()
+            for render_id in ids:
+                run_edit_claims.release(render_id)
+
+        same_key = f"render-same-{uuid.uuid4()}"
+        same_headers = {"Idempotency-Key": same_key}
+        same_payload = {**item, "new_title": "Idempotent title"}
+        queued_before = len(queue.render_queue().job_ids)
+        first_render = one.post("/api/clips/rerender-title", json=same_payload,
+                                headers=same_headers)
+        first_render_id = first_render.json().get("render_id") if first_render.status_code == 202 else None
+        same_render = one.post("/api/clips/rerender-title", json=same_payload,
+                               headers=same_headers)
+        check(first_render.status_code == 202 and same_render.status_code == 202
+              and same_render.json().get("render_id") == first_render_id,
+              "одинаковый ключ и тело должны вернуть тот же render_id")
+        check(first_render_id is not None
+              and len(queue.render_queue().job_ids) == queued_before + 1,
+              "повтор render не должен создавать вторую задачу RQ")
+        changed_body = one.post("/api/clips/rerender-title",
+                                json={**same_payload, "new_title": "Different title"},
+                                headers=same_headers)
+        changed_route = one.post("/api/clips/rerender-framing",
+                                 json={"clip_url": item["clip_url"], "mode": "blur"},
+                                 headers=same_headers)
+        check(changed_body.status_code == 409 and changed_route.status_code == 409,
+              "ключ нельзя повторно использовать с другим телом или маршрутом")
+        check(len(queue.render_queue().job_ids) == queued_before + 1,
+              "конфликт ключа не должен создавать задачи RQ")
+        rate_uses = redis_lib.Redis.from_url(REDIS_URL).get(f"render:{first}")
+        check(int(rate_uses or 0) == 1,
+              "повтор idempotency key не должен расходовать ещё один лимит рендера")
+        if first_render_id:
+            queue.render_queue().remove(first_render_id)
+            from jobs import run_edit_claims
+            run_edit_claims.release(first_render_id)
+            with session_factory()() as db:
+                db.execute(delete(RenderRequest).where(
+                    RenderRequest.id == uuid.UUID(first_render_id)))
+                db.commit()
+
+        # Redis can accept the admission record in PostgreSQL and then lose
+        # the enqueue reply. A retry must dispatch that same row and ID.
+        recovery_key = f"render-recover-{uuid.uuid4()}"
+        recovery_headers = {"Idempotency-Key": recovery_key}
+        original_dispatch = queue._dispatch_render_locked
+        dispatch_calls = []
+
+        def lose_first_enqueue_reply(target, render_id):
+            dispatch_calls.append(str(render_id))
+            if len(dispatch_calls) == 1:
+                raise redis_lib.exceptions.ConnectionError("enqueue reply lost")
+            return original_dispatch(target, render_id)
+
+        with patch.object(queue, "_dispatch_render_locked",
+                          side_effect=lose_first_enqueue_reply):
+            uncertain_render = one.post("/api/clips/rerender-title", json=same_payload,
+                                        headers=recovery_headers)
+            with session_factory()() as db:
+                recovery_row = db.execute(select(RenderRequest).where(
+                    RenderRequest.user_id == uuid.UUID(first),
+                    RenderRequest.key_hash == hashlib.sha256(
+                        recovery_key.encode("utf-8")).hexdigest())).scalar_one_or_none()
+                recovery_id = str(recovery_row.id) if recovery_row is not None else None
+                check(recovery_row is not None and recovery_row.status == "pending",
+                      "перед разрывом ответа запрос должен быть сохранён в PostgreSQL")
+            recovered_render = one.post("/api/clips/rerender-title", json=same_payload,
+                                        headers=recovery_headers)
+        check(uncertain_render.status_code == 503 and recovered_render.status_code == 202
+              and recovered_render.json().get("render_id") == recovery_id
+              and dispatch_calls == [recovery_id, recovery_id],
+              "повтор после сбоя enqueue должен поставить в RQ ту же строку PostgreSQL")
+
+        # The durable worker state owns the result. A duplicate RQ delivery
+        # sees `done`, skips FFmpeg, and remains pollable after Redis expires
+        # or removes its job record.
+        from jobs import rerender
+        worker_calls = []
+        worker_result = {"ok": True, "clip_url": same_payload["clip_url"], "files": {}}
+        with patch.object(rerender, "render_owner", return_value=object()), \
+             patch.object(rerender, "attempt", side_effect=lambda *_args: (
+                 worker_calls.append("rendered"), worker_result)[1]):
+            worker_first = rerender.run_batch([same_payload], first, recovery_id)
+            worker_duplicate = rerender.run_batch([same_payload], first, recovery_id)
+        check(worker_first == {"results": [worker_result]} and worker_duplicate == {}
+              and worker_calls == ["rendered"],
+              "повторная доставка завершённого render не должна повторять прожиг")
+        queue.render_queue().remove(recovery_id)
+        from rq.exceptions import NoSuchJobError
+        from rq.job import Job as RQJob
+        RQJob.fetch(recovery_id, connection=queue.render_queue().connection).delete()
+        try:
+            RQJob.fetch(recovery_id, connection=queue.render_queue().connection)
+            rq_record_absent = False
+        except NoSuchJobError:
+            rq_record_absent = True
+        finished_without_redis_job = one.get(f"/api/renders/{recovery_id}")
+        check(rq_record_absent and finished_without_redis_job.status_code == 200
+              and finished_without_redis_job.json().get("status") == "done"
+              and finished_without_redis_job.json().get("results") == [worker_result],
+              "завершённый render должен читаться из PostgreSQL без RQ записи")
+        exported_renders = one.get("/api/account/export").json().get("renders", [])
+        check(any(row.get("id") == recovery_id and row.get("status") == "done"
+                  for row in exported_renders),
+              "выгрузка аккаунта должна включать сохранённые перерисовки")
+
+        # Redis may accept the job but lose its acknowledgement. A second POST
+        # must discover that exact RQ ID and never append another queue entry.
+        ratelimit.reset(f"render:{first}")
+        accepted_key = f"render-ack-lost-{uuid.uuid4()}"
+        accepted_headers = {"Idempotency-Key": accepted_key}
+        target = queue.render_queue()
+        real_enqueue = target.enqueue
+        before_ack_loss = len(target.job_ids)
+        def accepted_without_reply(*args, **kwargs):
+            real_enqueue(*args, **kwargs)
+            raise redis_lib.exceptions.ConnectionError("enqueue acknowledgement lost")
+        with patch.object(target, "enqueue", side_effect=accepted_without_reply):
+            ack_lost = one.post("/api/clips/rerender-title", json=same_payload,
+                                headers=accepted_headers)
+        with session_factory()() as db:
+            accepted_row = db.execute(select(RenderRequest).where(
+                RenderRequest.user_id == uuid.UUID(first),
+                RenderRequest.key_hash == hashlib.sha256(
+                    accepted_key.encode("utf-8")).hexdigest())).scalar_one_or_none()
+            accepted_id = str(accepted_row.id) if accepted_row else None
+            check(accepted_row is not None and accepted_row.status == "pending",
+                  "lost Redis acknowledgement leaves a committed pending row")
+        if accepted_id:
+            pending_poll = one.get(f"/api/renders/{accepted_id}")
+            check(pending_poll.status_code == 200 and
+                  pending_poll.json().get("status") == "queued",
+                  "pending DB admission should reflect its accepted RQ job")
+        ack_replay = one.post("/api/clips/rerender-title", json=same_payload,
+                              headers=accepted_headers)
+        check(ack_lost.status_code == 503 and ack_replay.status_code == 202
+              and ack_replay.json().get("render_id") == accepted_id
+              and len(target.job_ids) == before_ack_loss + 1,
+              "потерянный ответ Redis после принятия не должен дублировать RQ задачу")
+        if accepted_id:
+            target.remove(accepted_id)
+            finish_synthetic_render([accepted_id])
+
+        # An abandoned admission cannot hold the run forever; terminal
+        # metadata follows the pilot's 90-day history period.
+        from jobs import render_requests
+        from models import RunEditClaim
+        orphan_id, old_result_id = uuid.uuid4(), uuid.uuid4()
+        with session_factory()() as db:
+            db.add(RenderRequest(id=orphan_id, user_id=uuid.UUID(first),
+                                 kind="title", args={"payload": same_payload},
+                                 status="pending", created_at=now() - timedelta(hours=3)))
+            db.add(RunEditClaim(run_id=uuid.UUID(job_id), render_id=orphan_id))
+            db.add(RenderRequest(id=old_result_id, user_id=uuid.UUID(first),
+                                 kind="title", args={"payload": same_payload},
+                                 status="done", result={"results": []},
+                                 created_at=now() - timedelta(days=91),
+                                 finished_at=now() - timedelta(days=91)))
+            db.commit()
+        render_cleanup = render_requests.cleanup(now(), 90)
+        with session_factory()() as db:
+            orphan = db.get(RenderRequest, orphan_id)
+            check(orphan is not None and orphan.status == "error" and
+                  db.get(RunEditClaim, (uuid.UUID(job_id), orphan_id)) is None and
+                  db.get(RenderRequest, old_result_id) is None and
+                  render_cleanup["failed"] >= 1 and render_cleanup["pruned"] >= 1,
+                  "orphan render claims and expired result metadata must be cleaned")
+
+        ratelimit.reset(f"render:{first}")
+        accepted = post_render(one, "/api/clips/rerender-title", json=item)
         check(accepted.status_code == 202 and accepted.json().get("render_id"),
               f"перерисовка в сервисе обязана уходить в очередь: "
               f"{accepted.status_code} {accepted.text}")
@@ -428,12 +625,12 @@ def run():
         check(recovered.status_code == 200 and recovered.json().get("status") == "queued",
               "после восстановления опрос должен снова найти принятую задачу")
 
-        batch = one.post("/api/clips/rerender-title-batch", json={"items": [item, item]})
+        batch = post_render(one, "/api/clips/rerender-title-batch", json={"items": [item, item]})
         check(batch.status_code == 202 and batch.json().get("render_id"),
               f"пакет — одна задача очереди: {batch.status_code} {batch.text}")
         check(len(queue.render_queue().job_ids) == 2,
               "пакет обязан ставиться одной задачей, а не задачей на клип")
-        saturated = one.post("/api/clips/rerender-title", json=item)
+        saturated = post_render(one, "/api/clips/rerender-title", json=item)
         check(saturated.status_code == 503 and
               saturated.json().get("detail") == "render_queue_full" and
               saturated.headers.get("Retry-After") == "120" and
@@ -446,7 +643,8 @@ def run():
             framing_full = True
         check(framing_full, "кадрирование должно делить тот же предел очереди")
         queue.render_queue().remove(render_id)
-        available_again = one.post("/api/clips/rerender-title", json=item)
+        finish_synthetic_render([render_id])
+        available_again = post_render(one, "/api/clips/rerender-title", json=item)
         check(available_again.status_code == 202 and
               len(queue.render_queue().job_ids) == 2,
               "после взятия задачи место освобождается, а отказ 503 не расходует часовой лимит")
@@ -463,6 +661,7 @@ def run():
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier
         queue.render_queue().empty()
+        finish_synthetic_render()
         from jobs import rerender
         worker_render = queue.enqueue_render([item], first)
         with patch.object(rerender, "render_owner", return_value=object()), \
@@ -495,13 +694,14 @@ def run():
             settings.render_queue_max_waiting = previous_render_limit
 
         queue.render_queue().empty()
+        finish_synthetic_render()
         ratelimit.reset(f"render:{first}")
         settings.render_queue_max_waiting = 3
         settings.render_queue_max_per_user = 1
         settings.renders_per_hour = 2
         try:
-            own_first = one.post("/api/clips/rerender-title", json=item)
-            own_again = one.post("/api/clips/rerender-title", json=item)
+            own_first = post_render(one, "/api/clips/rerender-title", json=item)
+            own_again = post_render(one, "/api/clips/rerender-title", json=item)
             check(own_first.status_code == 202 and own_again.status_code == 503 and
                   own_again.json().get("detail") == "render_already_queued" and
                   own_again.headers.get("Retry-After") == "120",
@@ -511,7 +711,8 @@ def run():
                   "второй приглашённый сохраняет свободное место в очереди")
             if own_first.status_code == 202:
                 queue.render_queue().remove(own_first.json()["render_id"])
-            own_retry = one.post("/api/clips/rerender-title", json=item)
+                finish_synthetic_render([own_first.json()["render_id"]])
+            own_retry = post_render(one, "/api/clips/rerender-title", json=item)
             check(own_retry.status_code == 202,
                   "после освобождения своего места повторная попытка проходит")
         finally:
@@ -535,9 +736,14 @@ def run():
     # The queue-capacity probes above deliberately remove RQ jobs without
     # executing their workers. Simulate their claim release before the next
     # test checks manual deletion of this run.
-    from sqlalchemy import delete
+    from sqlalchemy import delete, update
+    from models import RenderRequest
     with session_factory()() as db:
         db.execute(delete(RunEditClaim).where(RunEditClaim.run_id == uuid.UUID(job_id)))
+        db.execute(update(RenderRequest).where(
+            RenderRequest.user_id == uuid.UUID(first),
+            RenderRequest.status.in_(("pending", "queued", "running"))
+        ).values(status="done", result={"results": []}))
         db.commit()
     def pause_touches(*args):
         entered_delete.set()
@@ -904,6 +1110,12 @@ def run():
                   refused.json().get("detail") == "active_job",
                   "удаление аккаунта обязано ждать своей перерисовки в RQ")
             queue.render_queue().remove(pending_render)
+            refused_pending = deleting.post("/api/auth/account/delete",
+                                           json={"password": "dlinnyiparol"})
+            check(refused_pending.status_code == 409 and
+                  refused_pending.json().get("detail") == "active_job",
+                  "PostgreSQL admission must block deletion after a lost RQ entry")
+            finish_synthetic_render([pending_render])
             from rq.job import JobStatus
             from rq.registry import StartedJobRegistry
             running_id = queue.enqueue_render([{"new_title": "test"}], deleting_id)
@@ -921,6 +1133,16 @@ def run():
                   "удаление аккаунта обязано ждать уже выполняемую перерисовку")
             registry.connection.zrem(registry.key, execution_key)
             running_job.set_status(JobStatus.FINISHED)
+            # These RQ jobs are synthetic: their worker did not run to mark
+            # the durable admission terminal. Simulate that completion too.
+            from models import RenderRequest
+            from sqlalchemy import update
+            with session_factory()() as db:
+                db.execute(update(RenderRequest).where(
+                    RenderRequest.user_id == uuid.UUID(deleting_id),
+                    RenderRequest.status.in_(("pending", "queued", "running"))
+                ).values(status="done", result={"results": []}))
+                db.commit()
             with patch.object(queue, "render_queue", return_value=None):
                 outage = deleting.post("/api/auth/account/delete",
                                        json={"password": "dlinnyiparol"})
@@ -930,6 +1152,10 @@ def run():
                                     json={"password": "dlinnyiparol"})
             check(removed.status_code == 204,
                   "после завершения перерисовки аккаунт должен удаляться")
+            with session_factory()() as db:
+                check(db.execute(select(RenderRequest.id).where(
+                    RenderRequest.user_id == uuid.UUID(deleting_id))).first() is None,
+                    "удаление аккаунта должно убрать сохранённые параметры и результаты render")
             from jobs import rerender, rerender_framing
             with patch.object(rerender, "attempt") as late_title, \
                  patch.object(rerender_framing, "render_framing") as late_framing:

@@ -31,7 +31,7 @@ from api.schemas_auth import (
     ResetRequest, SignupRequest, TokenRequest,
 )
 from auth import google, mail, passwords, ratelimit, sessions, tokens
-from models import AuditLog, Invitation, Job, OAuthAccount, PilotFeedback, User
+from models import AuditLog, Invitation, Job, OAuthAccount, PilotFeedback, RenderRequest, User
 from settings import settings
 
 router = APIRouter(prefix="/api/auth")
@@ -541,6 +541,7 @@ def _delete_account_locked(payload: DeleteAccountRequest, request: Request,
     # нашёл бы удалённый профиль вместо того, чтобы завести новый.
     db.execute(delete(OAuthAccount).where(OAuthAccount.user_id == user.id))
     db.execute(delete(PilotFeedback).where(PilotFeedback.user_id == user.id))
+    db.execute(delete(RenderRequest).where(RenderRequest.user_id == user.id))
     user.deleted_at = sessions.now()
     user.email = f"deleted-{user.id}@deleted.invalid"
     user.password_hash = None

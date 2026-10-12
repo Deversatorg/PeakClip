@@ -59,6 +59,10 @@ def create_or_get_test_user():
         return user, token
 
 
+def render_headers():
+    return {"Idempotency-Key": f"test-render-{uuid.uuid4().hex}"}
+
+
 def simulate_apply_framing_result(card, result):
     """Accurately mirrors frontend applyFramingResult and applyBurnResult logic from legacy.js."""
     field = card["field"]
@@ -204,7 +208,7 @@ def test_sequential_queue_flow():
                 "subtitle_url": card["field"]["dataset"]["sub"],
                 "mode": "manual",
                 "manual_crop": {"x": 0.2, "y": 0.0, "width": 0.5, "height": 1.0}
-            })
+            }, headers=render_headers())
             assert res1.status_code == 202, f"Expected 202 from queue, got {res1.status_code}: {res1.text}"
             render_id_1 = res1.json()["render_id"]
             print(f"Render 1 enqueued: render_id={render_id_1}, waiting for worker...")
@@ -238,7 +242,7 @@ def test_sequential_queue_flow():
                 "vertical_url": card["field"]["dataset"]["vurl"],
                 "subtitle_url": card["field"]["dataset"]["sub"],
                 "mode": "blur"
-            })
+            }, headers=render_headers())
             assert res2.status_code == 202, f"Expected 202 from queue, got {res2.status_code}: {res2.text}"
             render_id_2 = res2.json()["render_id"]
             print(f"Render 2 enqueued: render_id={render_id_2}, waiting for worker...")
@@ -301,7 +305,7 @@ def test_sequential_queue_flow():
                 "subtitle_url": card["field"]["dataset"]["sub"],
                 "mode": "manual",
                 "manual_crop": {"x": 0.4, "y": 0.0, "width": 0.5, "height": 1.0}
-            })
+            }, headers=render_headers())
             assert res3.status_code == 202, f"Expected 202 from queue, got {res3.status_code}: {res3.text}"
             render_id_3 = res3.json()["render_id"]
             print(f"Render 3 enqueued: render_id={render_id_3}, waiting for worker...")

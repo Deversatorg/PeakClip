@@ -476,17 +476,22 @@ def load_framing_versions(folder, clean_base):
 
 def run_framing(item, user_id, render_id=None):
     """Точка входа для RQ-воркера."""
-    from jobs import run_edit_claims
+    from jobs import render_requests, run_edit_claims
 
     if render_id is None:
         from rq import get_current_job
         if get_current_job() is not None:
             raise RuntimeError("render_admission_not_committed")
-    if render_id is not None:
-        run_edit_claims.await_claims(render_id, item, user_id)
+    if render_id is not None and not render_requests.begin(render_id):
+        return {}
     try:
+        if render_id is not None:
+            run_edit_claims.await_claims(render_id, item, user_id)
         user = rerender.render_owner(user_id)
-        return render_framing(item, user)
+        result = render_framing(item, user)
+        if render_id is not None:
+            render_requests.finish(render_id, result)
+        return result
     except RerenderError as exc:
         if exc.status < 500 or exc.error_type == "capacity":
             error_msg = exc.message
@@ -500,7 +505,7 @@ def run_framing(item, user_id, render_id=None):
                 "mode": item.get("mode") or item.get("framing_mode") or "auto",
                 "clip_url": item.get("clip_url"),
             }
-            return {
+            result = {
                 "ok": False,
                 "status": "done",
                 "http_status": exc.status,
@@ -509,6 +514,15 @@ def run_framing(item, user_id, render_id=None):
                 "refusal": error_msg,
                 "results": [res_entry],
             }
+            if render_id is not None:
+                render_requests.finish(render_id, result)
+            return result
+        if render_id is not None:
+            render_requests.fail(render_id)
+        raise
+    except Exception:
+        if render_id is not None:
+            render_requests.fail(render_id)
         raise
     finally:
         if render_id is not None:

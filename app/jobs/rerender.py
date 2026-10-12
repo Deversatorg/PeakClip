@@ -904,7 +904,7 @@ def run_batch(items, user_id, render_id=None):
     Одна задача на пакет, а не по задаче на клип: кнопка «вшить все» иначе
     ставила бы в очередь двадцать задач разом и отодвигала всех остальных.
     """
-    from jobs import run_edit_claims
+    from jobs import render_requests, run_edit_claims
 
     # Redis AOF may still contain two-argument jobs from the previous release.
     # They have no durable claim and must not write after this migration.
@@ -912,11 +912,21 @@ def run_batch(items, user_id, render_id=None):
         from rq import get_current_job
         if get_current_job() is not None:
             raise RuntimeError("render_admission_not_committed")
-    if render_id is not None:
-        run_edit_claims.await_claims(render_id, items, user_id)
+    if render_id is not None and not render_requests.begin(render_id):
+        # A duplicate RQ delivery must never encode over the first worker.
+        return {}
     try:
+        if render_id is not None:
+            run_edit_claims.await_claims(render_id, items, user_id)
         user = render_owner(user_id)
-        return {"results": [attempt(item, user) for item in items]}
+        result = {"results": [attempt(item, user) for item in items]}
+        if render_id is not None:
+            render_requests.finish(render_id, result)
+        return result
+    except Exception:
+        if render_id is not None:
+            render_requests.fail(render_id)
+        raise
     finally:
         if render_id is not None:
             run_edit_claims.release(render_id)
