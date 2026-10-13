@@ -505,3 +505,125 @@ test('profile history shows retry on load failure and signs out after a 401', as
     vite.kill();
   }
 });
+
+test('profile does not show a previous account history response after account switch', async (t) => {
+  const playwright = playwrightModule();
+  if (!playwright) {
+    if (process.env.PEAKCLIP_BROWSER_SMOKE_REQUIRED === '1') {
+      throw new Error('Playwright is required for the CI browser smoke test');
+    }
+    t.skip('Install Playwright and set PEAKCLIP_PLAYWRIGHT_PATH if it is not on Node module paths');
+    return;
+  }
+  assert.ok(fs.existsSync(VITE), `Vite entrypoint missing: ${VITE}`);
+
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const vite = spawn(process.execPath, [VITE, '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+    cwd: FRONTEND,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  let browser;
+  try {
+    await waitForServer(`${base}/`, vite);
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage();
+    const accountA = {
+      id: 'pilot-account-a', name: 'Account A', email: 'a@example.com',
+      emailVerified: true, fresh: false, role: 'user', plan: 'free',
+      hasPassword: true, providers: [],
+    };
+    const accountB = { ...accountA, id: 'pilot-account-b', name: 'Account B', email: 'b@example.com' };
+    const state = { account: accountA, runReads: 0, aRunsStarted: null };
+    let releaseAResponse;
+    let signalARunsStarted;
+    state.aRunsStarted = new Promise((resolve) => { signalARunsStarted = resolve; });
+    const aResponseReleased = new Promise((resolve) => { releaseAResponse = resolve; });
+    const json = (route, body, status = 200) => route.fulfill({
+      status, contentType: 'application/json', body: JSON.stringify(body),
+    });
+    const historyFor = (owner, title) => ({
+      runs: [{ runId: `run-${owner}`, title, sourceUrl: '', platform: 'twitch',
+        status: 'done', startedAt: '2026-10-12T10:00:00Z', vodDurationSec: 600,
+        elapsedSec: 20, reranker: 'off', expiresAt: null, pinned: false,
+        pinnedAt: null, clips: [], feedback: null }],
+      total: 1,
+      active: null,
+    });
+
+    await page.route('**/api/**', async (route) => {
+      const request = route.request();
+      const pathname = new URL(request.url()).pathname;
+      const method = request.method();
+      if (pathname === '/api/health') return json(route, { ok: true, auth: true, lab: false,
+        google: false, pilotPaused: false, asr: true, model: { available: true }, cv: true });
+      if (pathname === '/api/auth/legal') return json(route, { published: true,
+        termsVersion: 'pilot-terms-v1', termsUrl: 'https://pilot.example/terms',
+        privacyUrl: 'https://pilot.example/privacy' });
+      if (pathname === '/api/auth/me' && method === 'GET') {
+        return state.account ? json(route, state.account) : json(route, { detail: 'Нужно войти' }, 401);
+      }
+      if (pathname === '/api/auth/logout' && method === 'POST') {
+        state.account = null;
+        return route.fulfill({ status: 204, body: '' });
+      }
+      if (pathname === '/api/auth/login' && method === 'POST') {
+        const credentials = request.postDataJSON();
+        assert.equal(credentials.email, accountB.email);
+        state.account = accountB;
+        return json(route, accountB);
+      }
+      if (pathname === '/api/runs' && method === 'GET') {
+        state.runReads += 1;
+        const owner = state.account?.id;
+        if (owner === accountA.id) {
+          signalARunsStarted();
+          await aResponseReleased;
+          return json(route, historyFor('a', 'Account A private history marker'));
+        }
+        return json(route, historyFor('b', 'Account B history marker'));
+      }
+      if (pathname === '/api/account/storage') return json(route, { outputBytes: 0, cacheBytes: 0, freeBytes: 0 });
+      if (pathname === '/api/account/quota') return json(route, { unlimited: false,
+        remainingMinutes: 120, plan: { id: 'free', monthlyMinutes: 120 }, usedMinutes: 0,
+        reservedMinutes: 0, resetsAt: '2026-11-01T00:00:00Z' });
+      if (pathname === '/api/account/active-job') return json(route, { job: null });
+      if (pathname === '/api/jobs/active') return json(route, { job: null });
+      return json(route, {});
+    });
+
+    await page.goto(`${base}/profile?tab=settings`);
+    await page.getByRole('button', { name: 'Выйти' }).waitFor({ timeout: 10_000 });
+    await state.aRunsStarted;
+
+    await page.getByRole('button', { name: 'Выйти' }).click();
+    await page.getByRole('heading', { name: 'Профиль открывается после входа' }).waitFor({ timeout: 10_000 });
+    // Publish the same account event as successful login while keeping the
+    // profile route mounted, so the old request can still finish on this page.
+    state.account = accountB;
+    await page.evaluate((nextAccount) => {
+      window.dispatchEvent(new CustomEvent('peakclip:account',
+        { detail: { account: nextAccount } }));
+    }, accountB);
+    await page.getByRole('tab', { name: 'История клипов' }).click();
+    try {
+      await page.getByText('Account B history marker').waitFor({ timeout: 10_000 });
+    } catch (error) {
+      throw new Error(`B history not visible: ${error.message}; reads=${state.runReads}; page=${(await page.locator('body').innerText()).slice(0, 1200)}`);
+    }
+
+    // Resolve account A's earlier response only after account B's history has
+    // reached the page. The stale response must not replace B's visible data.
+    releaseAResponse();
+    await page.waitForTimeout(150);
+    assert.equal(await page.getByText('Account A private history marker').count(), 0,
+      'a late response from the signed-out account must not appear in the new account history');
+    assert.equal(await page.getByText('Account B history marker').count(), 1,
+      'the signed-in account history should remain visible');
+    assert.ok(state.runReads >= 2, 'both account history requests should have been exercised');
+  } finally {
+    if (browser) await browser.close();
+    vite.kill();
+  }
+});

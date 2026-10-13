@@ -27,9 +27,17 @@ const TABS = [
 ];
 
 export default function ProfilePage() {
+  const accountState = useAccount();
+  // A late response for the previous session must never populate the next
+  // account's history, quota, or storage in this long-lived route.
+  const accountKey = accountState.account?.email ?? 'guest';
+  return <ProfilePageContent key={accountKey} accountState={accountState} />;
+}
+
+function ProfilePageContent({ accountState }) {
   const { t, lang } = useI18n();
   const { account, ready, pending, error, signOut, changePassword, deleteAccount,
-          clearError } = useAccount();
+          clearError } = accountState;
   const [params, setParams] = useSearchParams();
   /* История прогонов и занятое место — с сервера (этап 4). Форму ответа
      задал бывший мок профиля, поэтому вкладки при подключении не менялись. */

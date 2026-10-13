@@ -248,8 +248,7 @@ def ready(response: Response):
     import blobs
     if blobs.enabled():
         try:
-            blobs.client().head_bucket(Bucket=settings.storage_bucket)
-            checks["storage"] = True
+            checks["storage"] = blobs.probe_write_delete()
         except Exception:  # noqa: BLE001
             checks["storage"] = False
 

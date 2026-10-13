@@ -14,12 +14,24 @@
 начале ключа намеренно: удаление аккаунта — это удаление одного префикса, а не
 обход таблицы с надеждой ничего не забыть.
 """
+import threading
+import time
 from urllib.parse import quote
 
 from settings import settings
 
 _client = None
 _signer = None
+
+# A stable, reserved key keeps a failed delete from creating a new orphan on
+# every readiness request. The users/ lifecycle covers the current object;
+# versioned buckets still require the separate deployment gate.
+_READINESS_PROBE_KEY = "users/__peakclip_readiness__/probe"
+_READINESS_PROBE_TTL_SECONDS = 300
+_READINESS_PROBE_FAILURE_TTL_SECONDS = 30
+_readiness_probe_lock = threading.Lock()
+_readiness_probe_checked_at = None
+_readiness_probe_result = False
 
 
 def enabled() -> bool:
@@ -73,8 +85,46 @@ def signer():
 
 def reset():
     """Забыть клиентов — для тестов, меняющих настройки на ходу."""
-    global _client, _signer
+    global _client, _signer, _readiness_probe_checked_at, _readiness_probe_result
     _client, _signer = None, None
+    _readiness_probe_checked_at, _readiness_probe_result = None, False
+
+
+def probe_write_delete() -> bool:
+    """Check the bucket operations required for uploading and deleting files.
+
+    The probe overwrites and removes one reserved key. Results are cached per
+    process briefly so frequent readiness polls do not create storage traffic
+    or object versions on every request. A failed delete leaves at most that
+    single current key. Bucket versioning is checked separately at deployment.
+    """
+    global _readiness_probe_checked_at, _readiness_probe_result
+    with _readiness_probe_lock:
+        now = time.monotonic()
+        ttl = (_READINESS_PROBE_TTL_SECONDS if _readiness_probe_result
+               else _READINESS_PROBE_FAILURE_TTL_SECONDS)
+        if (_readiness_probe_checked_at is not None
+                and now - _readiness_probe_checked_at < ttl):
+            return _readiness_probe_result
+
+        try:
+            s3 = client()
+            s3.head_bucket(Bucket=settings.storage_bucket)
+            s3.put_object(
+                Bucket=settings.storage_bucket,
+                Key=_READINESS_PROBE_KEY,
+                Body=b"peakclip storage readiness probe",
+                ContentType="text/plain",
+            )
+            s3.delete_object(Bucket=settings.storage_bucket, Key=_READINESS_PROBE_KEY)
+        except Exception:
+            _readiness_probe_checked_at = now
+            _readiness_probe_result = False
+            raise
+
+        _readiness_probe_checked_at = now
+        _readiness_probe_result = True
+        return True
 
 
 def put_file(key, path, content_type=None):
