@@ -5120,7 +5120,7 @@ function handleMusicInput(e) {
    мастер вертикали, иначе готовый сплит делился бы надвое ещё раз. */
 const footageStates = new Map();       // domKey -> {pick: {...}|null, burned: раскладка в файле|null}
 let footageCatalog = null;             // Promise ответа /api/footage
-const FOOTAGE_DEFAULTS = { position: 'bottom', share: 0.45, focus: 0.5, start: 0, volume: 0, scale: 1 };
+const FOOTAGE_DEFAULTS = { position: 'bottom', share: 0.45, focus: 0.5, start: 0, volume: 0, scale: 1, media_type: 'video' };
 const FOOTAGE_CATS = [
   ['all', 'js_foot_cat_all', 'Все'],
   ['games', 'js_foot_cat_games', 'Игры'],
@@ -5324,7 +5324,7 @@ function footageControls(domKey, c, tr, isVertical) {
   return `<div class="clip__style clip__footpanel" data-clip-id="${key}" data-vertical="1" data-cat="all">
       <div class="clip__panel-head">
         <p class="clip__panel-hint">${t(tr, 'js_foot_hint',
-          'Второе видео под клипом или над ним: держит взгляд, пока идёт речь. Попадёт в вертикальную версию после «Вшить в MP4».')}</p>
+          'Второе видео или фото под клипом или над ним: держит взгляд, пока идёт речь. Попадёт в вертикальную версию после «Вшить в MP4».')}</p>
       </div>
 
       <div class="clip__foot-pick" hidden>
@@ -5360,11 +5360,11 @@ function footageControls(domKey, c, tr, isVertical) {
 
       <div class="clip__foot-chips" role="group" aria-label="${esc(t(tr, 'js_foot_cats', 'Раздел библиотеки'))}"></div>
       <details class="disclosure clip__foot-add" hidden>
-        <summary>${t(tr, 'js_foot_add', 'Добавить своё видео')}</summary>
+        <summary>${t(tr, 'js_foot_add', 'Добавить своё видео или фото')}</summary>
         <div class="clip__foot-addbody">
           <div class="clip__foot-addrow">
             <input type="file" class="vh clip__foot-file" id="footfile-${key}"
-                   accept="video/mp4,video/quicktime,video/webm,video/x-matroska,.mp4,.mov,.webm,.mkv,.m4v">
+                   accept="video/mp4,video/quicktime,video/webm,video/x-matroska,image/jpeg,image/png,image/webp,.mp4,.mov,.webm,.mkv,.m4v,.jpg,.jpeg,.png,.webp">
             <label class="clip__ghost clip__foot-filebtn" for="footfile-${key}">
               ${t(tr, 'js_foot_file', 'Выбрать файл')}</label>
             <span class="clip__foot-filehint"></span>
@@ -5436,7 +5436,7 @@ async function fillFootageGrid(card) {
   panel.querySelector('.clip__foot-add').hidden = cat !== 'own';
   panel.querySelector('.clip__foot-linkrow').hidden = !data.links;
   panel.querySelector('.clip__foot-filehint').textContent = t(tr, 'js_foot_file_hint',
-    'mp4, mov или webm до {n} МБ; до {m} своих роликов. Из длинного ролика берутся первые три минуты. Свои ролики удаляются через {d} суток.')
+    'Видео или фото (mp4, mov, webm, jpg, png, webp) до {n} МБ; до {m} своих файлов. Из длинного видео берутся первые три минуты. Свои файлы удаляются через {d} суток.')
     .replace('{n}', panel.dataset.uploadMb)
     .replace('{m}', String(data.own_limit || 30))
     .replace('{d}', String(data.own_retention_days || 10));
@@ -5444,7 +5444,7 @@ async function fillFootageGrid(card) {
   const shown = items.filter(item => cat === 'all' || item.category === cat);
   const plus = cat === 'all' ? `<li class="clip__foot-tile"><button type="button"
       class="clip__foot-tilebtn clip__foot-plus"><span class="clip__foot-plusmark" aria-hidden="true">+</span>
-      <span class="clip__foot-tilename">${t(tr, 'js_foot_plus', 'Своё видео')}</span></button></li>` : '';
+      <span class="clip__foot-tilename">${t(tr, 'js_foot_plus', 'Своё видео или фото')}</span></button></li>` : '';
   grid.innerHTML = shown.length || plus
     ? shown.map(item => footageTile(item, tr)).join('') + plus
     : `<li class="clip__foot-note">${t(tr, 'js_foot_empty', 'Здесь пока пусто. Добавьте своё видео.')}</li>`;
@@ -5472,10 +5472,12 @@ function syncFootagePick(card) {
         btn.classList.toggle('is-active', on);
         btn.setAttribute('aria-pressed', String(on));
       });
+      const isImage = pick.media_type === 'image';
       const start = box.querySelector('[data-foot="start"]');
+      start.disabled = isImage;
       start.max = String(Math.max(0, Math.floor((Number(pick.duration) || 60) - 1)));
       const volume = box.querySelector('[data-foot="volume"]');
-      volume.disabled = pick.hasAudio === false;
+      volume.disabled = pick.hasAudio === false || isImage;
       box.querySelectorAll('[data-foot]').forEach(input => { input.value = String(pick[input.dataset.foot]); });
       const out = name => box.querySelector(`[data-foot-out="${name}"]`);
       out('share').textContent = percent(pick.share);
@@ -5483,8 +5485,8 @@ function syncFootagePick(card) {
       out('focus').textContent = pick.focus <= 0.02 ? t(tr, 'js_foot_focus_top', 'верх')
         : pick.focus >= 0.98 ? t(tr, 'js_foot_focus_low', 'низ')
         : Math.abs(pick.focus - 0.5) <= 0.02 ? t(tr, 'js_foot_focus_mid', 'центр') : percent(pick.focus);
-      out('start').textContent = clock(pick.start);
-      out('volume').textContent = pick.hasAudio === false ? t(tr, 'js_foot_noaudio', 'нет звука')
+      out('start').textContent = isImage ? '—' : clock(pick.start);
+      out('volume').textContent = (pick.hasAudio === false || isImage) ? t(tr, 'js_foot_noaudio', 'нет звука')
         : pick.volume > 0 ? percent(pick.volume) : t(tr, 'js_foot_muted', 'выкл');
     }
   }
@@ -6016,8 +6018,9 @@ async function pickFootage(card, id) {
     ? { position: state.pick.position, share: state.pick.share, focus: state.pick.focus,
         volume: state.pick.volume, scale: state.pick.scale } : {};
   state.pick = { ...FOOTAGE_DEFAULTS, ...keep, id: item.id, title: item.title, kind: item.kind,
+                 media_type: item.media_type || 'video',
                  duration: Number(item.duration) || 60, ready: !!item.ready, start: 0,
-                 hasAudio: item.has_audio === false ? false : undefined };
+                 hasAudio: item.has_audio === false || item.media_type === 'image' ? false : undefined };
   commitFootage(card);
   setFootageStatus(card, '');
   syncFootagePick(card);
@@ -6054,7 +6057,7 @@ function uploadFootage(card, file) {
     return;
   }
   const fail = detail => setFootageAddStatus(card, detail ||
-    t(tr, 'js_foot_add_err', 'Не удалось добавить видео.'), 'error');
+    t(tr, 'js_foot_add_err', 'Не удалось добавить файл.'), 'error');
   const xhr = new XMLHttpRequest();
   xhr.open('POST', '/api/footage/upload');
   xhr.setRequestHeader('Content-Type', 'application/octet-stream');

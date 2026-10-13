@@ -148,7 +148,7 @@ class MusicPick(BaseModel):
 
 
 class FootagePick(BaseModel):
-    """Ролик из вкладки «Вставка» и раскладка кадра (src/footage.py, jobs/rerender.py)."""
+    """Ролик или фото из вкладки «Вставка» и раскладка кадра (src/footage.py, jobs/rerender.py)."""
     model_config = {"extra": "forbid"}
     # p_<имя файла> — пресет, u_<…> — свой ролик. Путь сервер находит по каталогу сам.
     id: str = Field(pattern=r"^(p|u)_[a-z0-9_]{1,80}$")

@@ -356,7 +356,8 @@ def _fetch_footage(item, user):
             "start": float(pick.get("start") or 0) % duration,
             "volume": min(1.0, max(0.0, float(pick.get("volume") or 0))),
             "scale": min(2.0, max(0.5, float(pick.get("scale") or 1))),
-            "size": (ready.get("width") or 0, ready.get("height") or 0)}
+            "size": (ready.get("width") or 0, ready.get("height") or 0),
+            "media_type": ready.get("media_type", "video")}
 
 
 def _is_vertical(path):
