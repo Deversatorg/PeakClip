@@ -32,6 +32,21 @@ test('пилот: итоговые переводы входа и хранени
   assert.match(en.auth_invite_ph, /required/i);
 });
 
+test('вход передаёт remember, а неуспешный выход сохраняет аккаунт и предлагает повтор', () => {
+  const fs = require('node:fs');
+  const account = fs.readFileSync(path.join(SRC, 'useAccount.js'), 'utf8');
+  const chip = fs.readFileSync(path.join(SRC, 'components/auth/AccountChip.jsx'), 'utf8');
+  const login = fs.readFileSync(path.join(SRC, 'components/auth/LoginPane.jsx'), 'utf8');
+  assert.match(login, /checked=\{values\.remember\}/);
+  assert.match(account, /remember:\s*values\.remember !== false/);
+  assert.match(account, /post\('\/api\/auth\/logout', undefined, \{ timeoutMs: 8000 \}\)/);
+  assert.match(account, /controller\.abort\(\)/);
+  assert.match(account, /if \(!outcome\.ok\) \{\s*setError\(outcome\.error\);\s*return outcome;\s*\}/);
+  assert.match(chip, /const outcome = await signOut\(\);\s*if \(outcome\.ok\) close\(\);/);
+  assert.match(chip, /role="alert"/);
+  assert.match(chip, /acct_signout_retry/);
+});
+
 // Все значения, которые сервер может прислать в истории. Подпись для каждого
 // обязана быть словом, а не кодом. cancelled — задача, отменённая человеком
 // (этап 3): история показывает её честно, а не сбоем.

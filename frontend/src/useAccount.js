@@ -44,17 +44,24 @@ async function readError(response) {
   return 'server_unreachable';
 }
 
-async function post(path, body) {
+async function post(path, body, { timeoutMs } = {}) {
   let response;
+  const controller = timeoutMs ? new AbortController() : null;
+  const timeout = timeoutMs
+    ? window.setTimeout(() => controller.abort(), timeoutMs)
+    : null;
   try {
     response = await fetch(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body ?? {}),
+      ...(controller ? { signal: controller.signal } : {}),
     });
   } catch {
     // Сети нет вовсе — это не ошибка ввода, и текст у неё свой.
     return { ok: false, error: 'server_unreachable' };
+  } finally {
+    if (timeout !== null) window.clearTimeout(timeout);
   }
   if (!response.ok) return { ok: false, error: await readError(response) };
   if (response.status === 204) return { ok: true, account: null };
@@ -137,6 +144,7 @@ export function useAccount() {
   const signIn = useCallback((values) => submit('/api/auth/login', {
     email: String(values.email ?? '').trim(),
     password: String(values.password ?? ''),
+    remember: values.remember !== false,
   }), [submit]);
 
   const signUp = useCallback((values) => submit('/api/auth/signup', {
@@ -149,12 +157,17 @@ export function useAccount() {
   }), [submit]);
 
   const signOut = useCallback(async () => {
-    await post('/api/auth/logout');
-    // Даже если запрос не дошёл, в браузере человек вышел: куки гасит сервер,
-    // а состояние здесь обязано перестать показывать чужой профиль.
-    setAccount(null);
     setError(null);
+    setPending(true);
+    const outcome = await post('/api/auth/logout', undefined, { timeoutMs: 8000 });
+    setPending(false);
+    if (!outcome.ok) {
+      setError(outcome.error);
+      return outcome;
+    }
+    setAccount(null);
     publish(null);
+    return outcome;
   }, []);
 
   // Сам запрос и толкование ответа — в resendMail.js: ими пользуется и форма

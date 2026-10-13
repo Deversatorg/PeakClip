@@ -146,7 +146,11 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
     const stage = document.getElementById('clipStage');
     const onClose = () => { if (editedRef.current) editedRef.current(); };
     if (stage) stage.addEventListener('close', onClose);
-    return () => { if (stage) stage.removeEventListener('close', onClose); };
+    return () => {
+      if (stage) stage.removeEventListener('close', onClose);
+      editor.current?.dispose();
+      editor.current = null;
+    };
   }, []);
 
   // intent: 'edit' — открыть на вкладке правки, 'burn' — вшить и скачать

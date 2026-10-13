@@ -191,14 +191,14 @@ def login(payload: LoginRequest, request: Request, response: Response,
         user.password_hash = passwords.hash_password(payload.password)
 
     token = sessions.create(db, user, request.headers.get("user-agent", ""),
-                            _client_ip(request))
+                            _client_ip(request), remember_me=payload.remember)
     db.commit()
 
     # Удачный вход обнуляет счётчики: перебирать уже нечего.
     ratelimit.reset(ip_key)
     ratelimit.reset(email_key)
 
-    sessions.set_cookie(response, token)
+    sessions.set_cookie(response, token, remember_me=payload.remember)
     return _account(user, db)
 
 

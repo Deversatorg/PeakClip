@@ -10389,17 +10389,34 @@ document.querySelectorAll('.lever__key').forEach(key => {
      версии кадра. Прогон ложится в стопку окна, и нужный клип открывается —
      человек остаётся на странице истории. */
   async function openRunForEditing(jobId, candidateId, intent = null) {
+    const requestEpoch = accountEpoch;
+    let accountAtStart;
+    try {
+      accountAtStart = await loadAccount();
+    } catch {
+      return;
+    }
+    if (disposed || requestEpoch !== accountEpoch) return;
+    const ownerAtStart = accountAtStart?.email || null;
+    // `initLegacy` can mount before useAccount's first /me request settles.
+    // Pin the owner once that shared request resolves; subsequent account
+    // events increment the epoch and invalidate this editor request.
+    activeAccountEmail = ownerAtStart;
+    const stillCurrent = () => !disposed && requestEpoch === accountEpoch
+      && ownerAtStart === activeAccountEmail;
     let data;
     try {
       const res = await fetch('/api/jobs/' + encodeURIComponent(jobId));
+      if (!stillCurrent()) return;
       if (res.status === 401) { askToSignIn(); return; }
       if (!res.ok) throw new Error('HTTP ' + res.status);
       data = await res.json();
     } catch {
-      showBanner(tk('err_edit_open',
+      if (stillCurrent()) showBanner(tk('err_edit_open',
         'Не удалось открыть клип для правки. Вернитесь в историю и попробуйте ещё раз.'));
       return;
     }
+    if (!stillCurrent()) return;
     const clips = data.clips || [];
     if (!clips.length) {
       showBanner(tk('err_edit_empty',
@@ -10410,6 +10427,7 @@ document.querySelectorAll('.lever__key').forEach(key => {
     // панель «Заголовок» вышла бы пустой. Сразу после нарезки они давно
     // пришли, а здесь страница только что открылась.
     await titleMetaReady;
+    if (!stillCurrent()) return;
     // Другой прогон — другие карточки: состояние ручек прошлого открытого
     // прогона держалось бы за его ключи и копилось бы от раза к разу.
     if (CURRENT_JOB !== jobId) {
@@ -10459,11 +10477,12 @@ document.querySelectorAll('.lever__key').forEach(key => {
   }
 
   function onAccountChange(event) {
-    if (!ON_FORM || disposed) return;
+    if (disposed) return;
     const email = event?.detail?.account?.email || null;
     if (email === activeAccountEmail) return;
     activeAccountEmail = email;
     accountEpoch += 1;
+    if (!ON_FORM) return;
     if (poller) clearInterval(poller);
     poller = null;
     CURRENT_JOB = null;
@@ -10475,14 +10494,13 @@ document.querySelectorAll('.lever__key').forEach(key => {
     $('startBtn').disabled = PILOT_PAUSED;
     if (email) resumeWithRetry();
   }
-  if (ON_FORM) {
-    window.addEventListener('peakclip:account', onAccountChange);
-    loadAccount().then(account => {
-      if (disposed) return;
-      activeAccountEmail = account?.email || null;
-      if (activeAccountEmail) resumeWithRetry();
-    });
-  }
+  const accountEpochAtLoad = accountEpoch;
+  window.addEventListener('peakclip:account', onAccountChange);
+  loadAccount().then(account => {
+    if (disposed || accountEpochAtLoad !== accountEpoch) return;
+    activeAccountEmail = account?.email || null;
+    if (ON_FORM && activeAccountEmail) resumeWithRetry();
+  });
 
   // Вкладка истории открывает окно правки этим вызовом (ClipHistoryTab).
   return {
@@ -10493,7 +10511,7 @@ document.querySelectorAll('.lever__key').forEach(key => {
       poller = null;
       clearInterval(jobClock);
       jobClock = null;
-      if (ON_FORM) window.removeEventListener('peakclip:account', onAccountChange);
+      window.removeEventListener('peakclip:account', onAccountChange);
     },
   };
 }

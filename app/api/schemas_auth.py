@@ -33,6 +33,8 @@ class SignupRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=MAX_LENGTH)
+    # Old clients omit this field and retain the established persistent login.
+    remember: bool = True
 
 
 class TokenRequest(BaseModel):

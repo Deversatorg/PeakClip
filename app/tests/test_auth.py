@@ -336,6 +336,38 @@ def run():
         check(unknown.status_code == 401 and unknown.json()["detail"] == "credentials_invalid",
               "неизвестный адрес обязан отвечать тем же кодом, что и неверный пароль")
 
+        marker = uuid.uuid4().hex
+        test_ip = "2001:db8:" + ":".join(marker[i:i + 4] for i in range(0, 24, 4))
+        with TestClient(webapp.app, client=(test_ip, 50000)) as session_only:
+            entered_without_remember = session_only.post("/api/auth/login", json={
+                "email": email, "password": password, "remember": False,
+            })
+            session_cookie = entered_without_remember.headers.get("set-cookie", "")
+            session_token = session_only.cookies.get(sessions.COOKIE_NAME)
+            check(entered_without_remember.status_code == 200
+                  and sessions.COOKIE_NAME in session_cookie
+                  and "Max-Age=" not in session_cookie
+                  and "Expires=" not in session_cookie,
+                  f"unchecked remember must issue a browser-session cookie: {session_cookie}")
+            with session_factory()() as db:
+                session_row = db.execute(select(SessionRow).where(
+                    SessionRow.token_hash == sessions._hash(session_token)
+                )).scalar_one()
+                check(session_row.remember_me is False,
+                      "nonpersistent preference must be stored for future renewals")
+                expected_expiry = sessions.now() + timedelta(days=settings.session_days)
+                check(abs((session_row.expires_at - expected_expiry).total_seconds()) < 5,
+                      "session cookie must keep the configured server-side idle expiry")
+                session_row.last_seen_at = sessions.now() - sessions.RENEW_AFTER - timedelta(seconds=1)
+                db.commit()
+            renewed_session = session_only.get("/api/auth/me")
+            renewed_session_cookie = renewed_session.headers.get("set-cookie", "")
+            check(renewed_session.status_code == 200
+                  and sessions.COOKIE_NAME in renewed_session_cookie
+                  and "Max-Age=" not in renewed_session_cookie
+                  and "Expires=" not in renewed_session_cookie,
+                  f"session-cookie renewal must remain nonpersistent: {renewed_session_cookie}")
+
         logged = client.post("/api/auth/login", json={"email": email, "password": password})
         check(logged.status_code == 200, f"вход: {logged.status_code} {logged.text}")
         active_token = client.cookies.get(sessions.COOKIE_NAME)

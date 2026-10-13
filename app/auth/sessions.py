@@ -31,7 +31,8 @@ def now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def create(db, user: User, user_agent: str = "", ip: str | None = None) -> str:
+def create(db, user: User, user_agent: str = "", ip: str | None = None,
+           remember_me: bool = True) -> str:
     """Новая сессия. Возвращает токен — единственный раз, когда он существует."""
     token = secrets.token_urlsafe(32)
     db.add(Session(
@@ -40,6 +41,7 @@ def create(db, user: User, user_agent: str = "", ip: str | None = None) -> str:
         user_agent=(user_agent or "")[:400],
         ip=ip,
         expires_at=now() + timedelta(days=settings.session_days),
+        remember_me=remember_me,
     ))
     db.flush()
     return token
@@ -71,7 +73,7 @@ def resolve(db, token: str | None, on_renew=None) -> User | None:
         session.last_seen_at = renewed_at
         session.expires_at = renewed_at + timedelta(days=settings.session_days)
     if renewed and on_renew is not None:
-        on_renew()
+        on_renew(session.remember_me)
     return user
 
 
@@ -98,11 +100,13 @@ def revoke_all(db, user: User, keep_token: str | None = None) -> int:
     return result.rowcount or 0
 
 
-def set_cookie(response, token: str) -> None:
+def set_cookie(response, token: str, remember_me: bool = True) -> None:
+    options = {}
+    if remember_me:
+        options["max_age"] = settings.session_days * 24 * 3600
     response.set_cookie(
         COOKIE_NAME,
         token,
-        max_age=settings.session_days * 24 * 3600,
         httponly=True,
         # Решение про Secure принимает settings: явная настройка, а если её
         # нет — адрес сервиса. Умолчания «выключено» здесь больше нет.
@@ -112,6 +116,7 @@ def set_cookie(response, token: str) -> None:
         # это и есть защита от подделки запросов, вместе с проверкой Origin.
         samesite="lax",
         path="/",
+        **options,
     )
 
 

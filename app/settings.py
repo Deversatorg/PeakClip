@@ -369,12 +369,32 @@ class Settings(BaseSettings):
                 parsed = urlsplit(value.strip())
                 if parsed.scheme != "https" or not parsed.hostname:
                     problems.append(f"{option} должен быть полным HTTPS-адресом на публичном сервисе.")
-        if site_host and site_host != hostname:
+        if public_address and (base.path not in {"", "/"} or base.query or base.fragment
+                               or base.username or base.password):
             problems.append(
-                "PEAKCLIP_SITE_ADDRESS и PEAKCLIP_BASE_URL должны указывать "
-                "на один и тот же домен.")
+                "PEAKCLIP_BASE_URL должен быть адресом сайта без пути, параметров "
+                "или учётных данных: из него строятся ссылки в письмах.")
+        site_matches_base = not site_host
+        if site_host:
+            try:
+                base_port = base.port or (443 if base.scheme == "https" else 80)
+                site_port = site.port or 443
+            except ValueError:
+                base_port, site_port = None, None
+            site_matches_base = (
+                site_host.lower().rstrip(".") == (hostname or "").lower().rstrip(".")
+                and base_port is not None and base_port == site_port)
+            if not site_matches_base:
+                problems.append(
+                    "PEAKCLIP_BASE_URL и PEAKCLIP_SITE_ADDRESS должны указывать "
+                    "на один и тот же домен и порт.")
         if public_address:
-            origin = f"{base.scheme}://{site.netloc if site_host else base.netloc}"
+            # A default port may be explicit in Caddy but omitted by the
+            # browser. When both addresses agree, CORS must match the actual
+            # BASE_URL origin; when they disagree, report the missing Caddy
+            # origin as well as the address mismatch.
+            origin_host = base.netloc if site_matches_base else site.netloc
+            origin = f"{base.scheme}://{origin_host}"
             if origin not in self.cors_origins:
                 problems.append(
                     "PEAKCLIP_CORS_ORIGINS должен включать публичный адрес "

@@ -135,7 +135,10 @@ async def tag_request(request: Request, call_next):
         replaced = any(name.lower() == b"set-cookie" and value.lstrip().startswith(cookie_prefix)
                        for name, value in response.raw_headers)
         if not replaced:
-            sessions.set_cookie(response, refreshed_token)
+            sessions.set_cookie(
+                response, refreshed_token,
+                remember_me=getattr(request.state, "session_cookie_remember_me", True),
+            )
     response.headers["X-Request-Id"] = request_id
     return response
 

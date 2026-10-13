@@ -628,6 +628,119 @@ test('profile does not show a previous account history response after account sw
   }
 });
 
+test('history editor ignores a delayed previous-account run response after account switch', async (t) => {
+  const playwright = playwrightModule();
+  if (!playwright) {
+    if (process.env.PEAKCLIP_BROWSER_SMOKE_REQUIRED === '1') {
+      throw new Error('Playwright is required for the CI browser smoke test');
+    }
+    t.skip('Install Playwright and set PEAKCLIP_PLAYWRIGHT_PATH if it is not on Node module paths');
+    return;
+  }
+  assert.ok(fs.existsSync(VITE), `Vite entrypoint missing: ${VITE}`);
+
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const vite = spawn(process.execPath, [VITE, '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+    cwd: FRONTEND,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  let browser;
+  let releaseAResponse;
+  try {
+    await waitForServer(`${base}/`, vite);
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage();
+    const accountA = { id: 'editor-account-a', name: 'Editor Account A', email: 'editor-a@example.com',
+      emailVerified: true, fresh: false, role: 'user', plan: 'free', hasPassword: true, providers: [] };
+    const accountB = { ...accountA, id: 'editor-account-b', name: 'Editor Account B', email: 'editor-b@example.com' };
+    const state = { account: accountA };
+    let signalARequest;
+    const aRequestStarted = new Promise((resolve) => { signalARequest = resolve; });
+    const aResponseReleased = new Promise((resolve) => { releaseAResponse = resolve; });
+    const json = (route, body, status = 200) => route.fulfill({ status,
+      contentType: 'application/json', body: JSON.stringify(body) });
+    const historyFor = (owner, title) => ({
+      runs: [{ runId: `editor-run-${owner}`, title: `Run ${owner}`, sourceUrl: 'https://twitch.tv/videos/1',
+        platform: 'twitch', status: 'done', startedAt: '2026-10-12T10:00:00Z', vodDurationSec: 600,
+        elapsedSec: 20, reranker: 'off', expiresAt: null, pinned: false, pinnedAt: null,
+        clips: [{ key: `clip-${owner}`, favorite: false, candidateId: `candidate-${owner}`,
+          atSec: 10, durationSec: 15, title, vertical: 'off', subtitleStyle: '', resolution: '720p',
+          burnSubs: false, thumb: null, url: `/files/editor-run-${owner}/${owner}.mp4`,
+          mainUrl: `/files/editor-run-${owner}/${owner}.mp4`, downloadUrl: `/files/editor-run-${owner}/${owner}.mp4`,
+          clipIds: {} }]}],
+      total: 1,
+      active: null,
+    });
+
+    await page.route('**/api/**', async (route) => {
+      const request = route.request();
+      const pathname = new URL(request.url()).pathname;
+      if (pathname === '/api/health') return json(route, { ok: true, auth: true, lab: false,
+        google: false, pilotPaused: false, asr: true, model: { available: true }, cv: true });
+      if (pathname === '/api/auth/legal') return json(route, { published: true,
+        termsVersion: 'pilot-terms-v1', termsUrl: 'https://pilot.example/terms',
+        privacyUrl: 'https://pilot.example/privacy' });
+      if (pathname === '/api/auth/me') return state.account
+        ? json(route, state.account) : json(route, { detail: 'Нужно войти' }, 401);
+      if (pathname === '/api/runs') return json(route, state.account?.id === accountA.id
+        ? historyFor('a', 'Account A history clip') : historyFor('b', 'Account B history clip'));
+      if (pathname === '/api/account/storage') return json(route, { outputBytes: 0, cacheBytes: 0, freeBytes: 0 });
+      if (pathname === '/api/account/quota') return json(route, { unlimited: false, remainingMinutes: 120,
+        plan: { id: 'free', monthlyMinutes: 120 }, usedMinutes: 0, reservedMinutes: 0,
+        resetsAt: '2026-11-01T00:00:00Z' });
+      if (pathname === '/api/account/active-job' || pathname === '/api/jobs/active') return json(route, { job: null });
+      if (pathname === '/api/title-style') return json(route, { profiles: {}, bounds: {},
+        positions: ['top', 'middle', 'bottom'], base_size: {} });
+      if (pathname === '/api/jobs/editor-run-a') {
+        signalARequest();
+        await aResponseReleased;
+        return json(route, { status: 'done', progress: { stage: 'done', percent: 100 },
+          log_lines: [], log_total: 0, run_id: 'editor-run-a', plot_url: null,
+          clips: [{ uid: 'private-a.mp4', clip: 'private-a.mp4', candidate_id: 'candidate-a',
+            event_time: '0:10', duration_s: 15, title: 'PRIVATE Account A editor response',
+            url: '/files/editor-run-a/private-a.mp4', vertical_mode: 'off', files: {},
+            run_id: 'editor-run-a', restorable: false }], result: { status: 'ok' } });
+      }
+      return json(route, {});
+    });
+
+    await page.goto(`${base}/profile`);
+    await page.locator('.prof__cliptoggle').waitFor({ timeout: 10_000 });
+    await page.locator('.prof__cliptoggle').click();
+    await page.getByText('Account A history clip').waitFor({ timeout: 10_000 });
+    await page.getByRole('button', { name: 'Редактировать' }).click();
+    let requestTimeout;
+    try {
+      await Promise.race([aRequestStarted, new Promise((_, reject) => {
+        requestTimeout = setTimeout(() => reject(new Error('history editor run request did not start')), 10_000);
+      })]);
+    } finally { clearTimeout(requestTimeout); }
+
+    // Exercise the same account-change event published by useAccount, keeping
+    // the browser document alive while the previous run request is pending.
+    state.account = accountB;
+    await page.evaluate((nextAccount) => {
+      window.dispatchEvent(new CustomEvent('peakclip:account', { detail: { account: null } }));
+      window.dispatchEvent(new CustomEvent('peakclip:account', { detail: { account: nextAccount } }));
+    }, accountB);
+    await page.locator('.prof__cliptoggle').waitFor({ timeout: 10_000 });
+    await page.locator('.prof__cliptoggle').click();
+    await page.getByText('Account B history clip').waitFor({ timeout: 10_000 });
+    releaseAResponse();
+    await page.waitForTimeout(150);
+    assert.equal(await page.getByText('PRIVATE Account A editor response').count(), 0,
+      'a delayed run from the signed-out account must not enter the new account editor');
+    assert.equal(await page.locator('#clipStage').evaluate((dialog) => dialog.open), false,
+      'the new account must not retain or open the previous account editor');
+  } finally {
+    if (releaseAResponse) releaseAResponse();
+    if (browser) await browser.close();
+    vite.kill();
+  }
+});
+
 test('landing page clears completed clips when the account changes', async (t) => {
   const playwright = playwrightModule();
   if (!playwright) {
@@ -694,7 +807,11 @@ test('landing page clears completed clips when the account changes', async (t) =
     });
 
     await page.goto(`${base}/#run`);
-    await page.locator('#studio input[name="platform"][value="twitch"]').check({ force: true });
+    await page.waitForFunction(() => typeof window.startJob === 'function');
+    await page.locator('#studio label.opt').filter({
+      has: page.locator('input[name="platform"][value="twitch"]'),
+    }).click();
+    assert.equal(await page.locator('#studio input[name="platform"][value="twitch"]').isChecked(), true);
     await page.locator('#url').fill('https://www.twitch.tv/videos/12345');
     await page.locator('#presets [data-preset="best"]').click();
     await page.locator('label').filter({

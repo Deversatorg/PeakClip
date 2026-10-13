@@ -138,5 +138,24 @@ with patch.dict(os.environ, {}, clear=True):
     assert service(site_address="clips.example.com",
                    base_url="https://clips.example.com",
                    cors_origins=["https://clips.example.com"]).service_problems() == []
+    # Mail verification/reset and OAuth callbacks must use the exact public
+    # origin served by Caddy. Matching only the hostname accepts a dead port
+    # or a path prefix and silently sends unusable links to invitees.
+    for bad_base in ("https://clips.example.com:8443",
+                     "https://clips.example.com/subpath",
+                     "https://clips.example.com?campaign=pilot"):
+        assert any("PEAKCLIP_BASE_URL" in issue for issue in
+                   service(site_address="clips.example.com",
+                           base_url=bad_base,
+                           cors_origins=["https://clips.example.com"])
+                   .service_problems())
+    assert (service(site_address="clips.example.com:8443",
+                    base_url="https://clips.example.com:8443",
+                    cors_origins=["https://clips.example.com:8443"])
+            .service_problems() == [])
+    assert (service(site_address="clips.example.com:443",
+                    base_url="https://clips.example.com",
+                    cors_origins=["https://clips.example.com"])
+            .service_problems() == [])
 
 print("pilot settings ok")
