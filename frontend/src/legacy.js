@@ -106,6 +106,7 @@ let jobClock = null;      // интервал часов прогона
 let jobStartedAt = 0;
 let disposed = false;
 let activeAccountEmail = null;
+let accountEpoch = 0;
 let resumingJob = false;
 let resumeAgain = false;
 let retryRestorePending = false;
@@ -1659,6 +1660,7 @@ async function startJob() {
   }
   const accountAtStart = await loadAccount();
   const accountEmailAtStart = accountAtStart?.email || null;
+  const accountEpochAtStart = accountEpoch;
 
   const url = $('url').value.trim();
   if (!url) {
@@ -1753,18 +1755,21 @@ async function startJob() {
     });
     data = await res.json();
   } catch {
-    if (disposed || accountEmailAtStart !== activeAccountEmail) return;
+    if (disposed || accountEmailAtStart !== activeAccountEmail
+        || accountEpochAtStart !== accountEpoch) return;
     // The HTTP reply can be lost after the server accepted the job. Check the
     // owner's active job before turning the form back on; the stored attempt
     // keeps its Idempotency-Key for a deliberate retry with the same settings.
     if (await resumeActiveJob()) return;
+    if (disposed || accountEpochAtStart !== accountEpoch) return;
     hide('status-section');
     $('startBtn').disabled = PILOT_PAUSED;
     showStartError(tk('js_start_connection_lost',
       'Связь прервалась. Задача могла быть принята. Проверьте историю перед повторным запуском.'));
     return;
   }
-  if (disposed || accountEmailAtStart !== activeAccountEmail) return;
+  if (disposed || accountEmailAtStart !== activeAccountEmail
+      || accountEpochAtStart !== accountEpoch) return;
 
   if (!res.ok) {
     if (data.detail === 'pilot_paused') PILOT_PAUSED = true;
@@ -1772,6 +1777,7 @@ async function startJob() {
     // Прогон у человека уже идёт (один активный на аккаунт) — показываем его,
     // а не отказ: раньше это был тупик, прогон шёл, а увидеть его было негде.
     if (res.status === 409 && await resumeRun({ conflict: true })) return;
+    if (disposed || accountEpochAtStart !== accountEpoch) return;
     hide('status-section');
     // 401 — сессия кончилась, пока страница была открыта: разговор тот же,
     // что с гостем.
@@ -1809,6 +1815,7 @@ function resetRunView({ platform, burnSubs, vertical }) {
   resetReveal();
   hide('clips-section');
   hide('plot-section');
+  $('plotImg').removeAttribute('src');
   $('momentsTrack').innerHTML = '';
   $('momentsAxis').innerHTML = '';
   $('momentsReadout').textContent = '';
@@ -1911,7 +1918,9 @@ function ownerTag(account) {
 }
 
 function rememberRun(jobId) {
+  const epoch = accountEpoch;
   loadAccount().then((account) => {
+    if (disposed || epoch !== accountEpoch) return;
     watchOwner = ownerTag(account);
     try {
       localStorage.setItem(WATCH_KEY, JSON.stringify({ job: jobId, owner: watchOwner }));
@@ -2001,13 +2010,17 @@ function setRunNote(kind, startedAt) {
 async function resumeRun({ conflict = false } = {}) {
   if (!ON_FORM || !$('status-section')) return false;
   if (poller && CURRENT_JOB && !conflict) return true;
+  const epoch = accountEpoch;
   watchOwner = ownerTag(await loadAccount());
+  if (disposed || epoch !== accountEpoch) return false;
 
   let active = null;
   try {
     const res = await fetch('/api/jobs/active');
     if (res.ok) active = (await res.json()).job || null;
   } catch { /* сервер не ответил — возвращаться не к чему */ }
+
+  if (disposed || epoch !== accountEpoch) return false;
 
   if (active && active.kind === 'extend') {
     // Идёт дорезка готового прогона: он законченный, а ход дорезки покажет
@@ -2040,9 +2053,11 @@ function restoreRunView(job, note) {
    показал бы последний опрос, — шаги, график, клипы или причина сбоя. */
 async function showFinishedRun(jobId, { quiet = false } = {}) {
   if (!jobId) return false;
+  const epoch = accountEpoch;
   let data;
   try {
     const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
+    if (disposed || epoch !== accountEpoch) return false;
     if (!res.ok) {
       if (res.status === 404 || res.status === 401) forgetRun(jobId);
       return false;
@@ -2051,6 +2066,7 @@ async function showFinishedRun(jobId, { quiet = false } = {}) {
   } catch {
     return false;
   }
+  if (disposed || epoch !== accountEpoch) return false;
   const job = data.job || {};
   if (data.status === 'queued' || data.status === 'running') {
     restoreRunView({ ...job, job_id: jobId }, 'resumed');
@@ -2078,13 +2094,16 @@ async function resumeActiveJob() {
   if (resumingJob) { resumeAgain = true; return false; }
   resumingJob = true;
   const email = activeAccountEmail;
+  const epoch = accountEpoch;
   try {
     const active = await fetchWithTimeout('/api/account/active-job', {}, 8_000,
       async (response) => response.ok ? response.json() : null);
     if (!active) return false;
     const { job } = active;
-    if (!job || disposed || poller || email !== activeAccountEmail) return false;
+    if (!job || disposed || poller || email !== activeAccountEmail
+        || epoch !== accountEpoch) return false;
     const account = await loadAccount();
+    if (disposed || epoch !== accountEpoch) return false;
     clearJobAttempt(account?.id || email);
     clearStartError();
     CURRENT_JOB = job.jobId;
@@ -2110,7 +2129,7 @@ async function resumeActiveJob() {
     }
     startJobClock(job.queuedAt);
     await pollJob(job.jobId);
-    if (!disposed && $('startBtn').disabled) {
+    if (!disposed && epoch === accountEpoch && $('startBtn').disabled) {
       poller = setInterval(() => pollJob(job.jobId), 1200);
     }
     return true;
@@ -5203,11 +5222,14 @@ function footageCleanUrl(url) {
    job endpoint returns the owner's saved form choices; nothing is submitted
    until the user checks them and presses Start again. */
 async function restoreRetryRun(jobId) {
+  const epoch = accountEpoch;
   try {
     const response = await fetch('/api/jobs/' + encodeURIComponent(jobId));
+    if (disposed || epoch !== accountEpoch) return;
     if (response.status === 401) { askToSignIn(); return; }
     if (!response.ok) throw new Error('Retry source unavailable');
     const data = await response.json();
+    if (disposed || epoch !== accountEpoch) return;
     const params = data.job?.retry_params;
     if (!['error', 'cancelled', 'done'].includes(data.status)
         || !params?.url || !['twitch', 'youtube'].includes(params.platform)) {
@@ -5265,7 +5287,7 @@ async function restoreRetryRun(jobId) {
     showClipToast(tk('hist_retry_ready',
       'Настройки восстановлены. Проверьте их и нажмите «Запустить».'));
   } catch {
-    if (!disposed) showStartError(tk('hist_retry_unavailable',
+    if (!disposed && epoch === accountEpoch) showStartError(tk('hist_retry_unavailable',
       'Не удалось восстановить настройки. Откройте историю и попробуйте ещё раз.'));
   }
 }
@@ -5275,9 +5297,10 @@ async function resumeWithRetry() {
   if (!retryId) return resumeActiveJob();
   if (retryRestorePending) return false;
   retryRestorePending = true;
+  const epoch = accountEpoch;
   try {
     const active = await resumeActiveJob();
-    if (!active && !disposed) await restoreRetryRun(retryId);
+    if (!active && !disposed && epoch === accountEpoch) await restoreRetryRun(retryId);
     return active;
   } finally {
     retryRestorePending = false;
@@ -10440,11 +10463,15 @@ document.querySelectorAll('.lever__key').forEach(key => {
     const email = event?.detail?.account?.email || null;
     if (email === activeAccountEmail) return;
     activeAccountEmail = email;
+    accountEpoch += 1;
     if (poller) clearInterval(poller);
     poller = null;
     CURRENT_JOB = null;
+    CURRENT_RUN_ID = null;
     stopJobClock();
+    resetRunView({});
     hide('status-section');
+    if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
     $('startBtn').disabled = PILOT_PAUSED;
     if (email) resumeWithRetry();
   }

@@ -627,3 +627,279 @@ test('profile does not show a previous account history response after account sw
     vite.kill();
   }
 });
+
+test('landing page clears completed clips when the account changes', async (t) => {
+  const playwright = playwrightModule();
+  if (!playwright) {
+    if (process.env.PEAKCLIP_BROWSER_SMOKE_REQUIRED === '1') {
+      throw new Error('Playwright is required for the CI browser smoke test');
+    }
+    t.skip('Install Playwright and set PEAKCLIP_PLAYWRIGHT_PATH if it is not on Node module paths');
+    return;
+  }
+  assert.ok(fs.existsSync(VITE), `Vite entrypoint missing: ${VITE}`);
+
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const vite = spawn(process.execPath, [VITE, '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+    cwd: FRONTEND,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  let browser;
+  try {
+    await waitForServer(`${base}/`, vite);
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage();
+    const accountA = { id: 'account-a', name: 'Account A', email: 'a@example.com',
+      emailVerified: true, fresh: false, role: 'user', plan: 'free', hasPassword: true, providers: [] };
+    const accountB = { ...accountA, id: 'account-b', name: 'Account B', email: 'b@example.com' };
+    const state = { account: accountA };
+    const json = (route, body, status = 200) => route.fulfill({ status,
+      contentType: 'application/json', body: JSON.stringify(body) });
+    await page.route('**/api/**', async (route) => {
+      const request = route.request();
+      const pathname = new URL(request.url()).pathname;
+      if (pathname === '/api/health') return json(route, { ok: true, auth: true,
+        lab: false, google: false, pilotPaused: false, asr: true,
+        model: { available: true }, cv: true });
+      if (pathname === '/api/auth/legal') return json(route, { published: true,
+        termsVersion: 'pilot-terms-v1', termsUrl: 'https://pilot.example/terms',
+        privacyUrl: 'https://pilot.example/privacy' });
+      if (pathname === '/api/auth/me') return state.account
+        ? json(route, state.account) : json(route, { detail: 'Нужно войти' }, 401);
+      if (pathname === '/api/account/quota') return json(route, { unlimited: false,
+        plan: { id: 'free', monthlyMinutes: 120 }, remainingMinutes: 120,
+        usedMinutes: 0, reservedMinutes: 0, resetsAt: '2026-11-01T00:00:00Z' });
+      if (pathname === '/api/account/active-job' || pathname === '/api/jobs/active') {
+        return json(route, { job: null });
+      }
+      if (pathname === '/api/model/status') return json(route, { available: true, reason: '' });
+      if (pathname === '/api/title-style') return json(route, { profiles: {}, bounds: {},
+        positions: ['top', 'middle', 'bottom'], base_size: {} });
+      if (pathname === '/api/twitch/info') return json(route, { title: 'Mock VOD', duration: 600 });
+      if (pathname === '/api/jobs' && request.method() === 'POST') {
+        return json(route, { job_id: 'account-a-run' }, 202);
+      }
+      if (pathname === '/api/jobs/account-a-run') return json(route, {
+        status: 'done', progress: { stage: 'done', percent: 100 }, log_lines: [],
+        log_total: 0, clips: [{ uid: 'account-a-clip.mp4', clip: 'account-a-clip.mp4',
+          candidate_id: 'account-a-candidate', event_time: '0:10', duration_s: 15,
+          title: 'Account A private clip', url: '/files/account-a-run/account-a-clip.mp4',
+          vertical_mode: 'off', files: {}, run_id: 'account-a-run', restorable: false }],
+        run_id: 'account-a-run', plot_url: '/files/account-a-run/account-a-plot.png', error: null, error_code: null,
+        result: { status: 'ok' },
+      });
+      return json(route, {});
+    });
+
+    await page.goto(`${base}/#run`);
+    await page.locator('#studio input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/videos/12345');
+    await page.locator('#presets [data-preset="best"]').click();
+    await page.locator('label').filter({
+      has: page.locator('input[name="resolution"][value="720p"]'),
+    }).click();
+    await page.locator('#startBtn').click();
+    await page.locator('#clipDeck .cliptile').waitFor({ timeout: 10_000 });
+    assert.equal(await page.locator('#plotImg').getAttribute('src'), '/files/account-a-run/account-a-plot.png');
+    await page.locator('#clipDeck .cliptile').first().click();
+    await page.locator('#clipStage').waitFor({ state: 'visible' });
+
+    // These are the account events published by useAccount after sign-out and sign-in.
+    await page.evaluate((nextAccount) => {
+      window.dispatchEvent(new CustomEvent('peakclip:account', { detail: { account: null } }));
+      window.dispatchEvent(new CustomEvent('peakclip:account', { detail: { account: nextAccount } }));
+    }, accountB);
+    await page.waitForTimeout(100);
+    assert.equal(await page.locator('#clipDeck .cliptile').count(), 0,
+      'the new account must not see clips from the account that signed out');
+    assert.equal(await page.locator('#plotImg').getAttribute('src'), null,
+      'the new account must not retain the previous account plot');
+    assert.equal(await page.locator('#clipStage').evaluate((dialog) => dialog.open), false,
+      'the new account must not retain the previous account clip editor');
+  } finally {
+    if (browser) await browser.close();
+    vite.kill();
+  }
+});
+
+test('landing ignores a completed run response from a previous account', async (t) => {
+  const playwright = playwrightModule();
+  if (!playwright) {
+    if (process.env.PEAKCLIP_BROWSER_SMOKE_REQUIRED === '1') {
+      throw new Error('Playwright is required for the CI browser smoke test');
+    }
+    t.skip('Install Playwright and set PEAKCLIP_PLAYWRIGHT_PATH if it is not on Node module paths');
+    return;
+  }
+  assert.ok(fs.existsSync(VITE), `Vite entrypoint missing: ${VITE}`);
+
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const vite = spawn(process.execPath, [VITE, '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+    cwd: FRONTEND, stdio: 'ignore', windowsHide: true,
+  });
+  let browser;
+  let releaseOldResponse = () => {};
+  try {
+    await waitForServer(`${base}/`, vite);
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage();
+    const accountA = { id: 'resume-account-a', name: 'Account A', email: 'resume-a@example.com',
+      emailVerified: true, fresh: false, role: 'user', plan: 'free', hasPassword: true, providers: [] };
+    const accountB = { ...accountA, id: 'resume-account-b', name: 'Account B', email: 'resume-b@example.com' };
+    const oldJobId = 'resume-account-a-run';
+    const state = { account: accountA };
+    let signalOldRequest;
+    const oldRequestStarted = new Promise((resolve) => { signalOldRequest = resolve; });
+    const oldResponseReleased = new Promise((resolve) => { releaseOldResponse = resolve; });
+    const json = (route, body, status = 200) => route.fulfill({
+      status, contentType: 'application/json', body: JSON.stringify(body),
+    });
+    await page.addInitScript(({ email, jobId }) => {
+      let hash = 5381;
+      for (const ch of email) hash = ((hash * 33) ^ ch.codePointAt(0)) >>> 0;
+      localStorage.setItem('peakclip:watchRun', JSON.stringify({ job: jobId, owner: hash.toString(36) }));
+    }, { email: accountA.email, jobId: oldJobId });
+    await page.route('**/api/**', async (route) => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === '/api/health') return json(route, { ok: true, auth: true,
+        lab: false, google: false, pilotPaused: false, asr: true,
+        model: { available: true }, cv: true });
+      if (pathname === '/api/auth/legal') return json(route, { published: true,
+        termsVersion: 'pilot-terms-v1', termsUrl: 'https://pilot.example/terms',
+        privacyUrl: 'https://pilot.example/privacy' });
+      if (pathname === '/api/auth/me') return state.account
+        ? json(route, state.account) : json(route, { detail: 'Нужно войти' }, 401);
+      if (pathname === '/api/account/quota') return json(route, { unlimited: false,
+        plan: { id: 'free', monthlyMinutes: 120 }, remainingMinutes: 120,
+        usedMinutes: 0, reservedMinutes: 0, resetsAt: '2026-11-01T00:00:00Z' });
+      if (pathname === '/api/jobs/active' || pathname === '/api/account/active-job') {
+        return json(route, { job: null });
+      }
+      if (pathname === '/api/model/status') return json(route, { available: true, reason: '' });
+      if (pathname === `/api/jobs/${oldJobId}`) {
+        signalOldRequest();
+        await oldResponseReleased;
+        return json(route, { status: 'done', progress: { stage: 'done', percent: 100 },
+          log_lines: [], log_total: 0, run_id: oldJobId, plot_url: null,
+          clips: [{ uid: 'private-a.mp4', clip: 'private-a.mp4',
+            candidate_id: 'private-a', event_time: '0:10', duration_s: 15,
+            title: 'Private Account A result', url: `/files/${oldJobId}/private-a.mp4`,
+            vertical_mode: 'off', files: {}, run_id: oldJobId, restorable: false }],
+          result: { status: 'ok' }, error: null });
+      }
+      return json(route, {});
+    });
+
+    await page.goto(`${base}/#run`);
+    let requestTimeout;
+    try {
+      await Promise.race([oldRequestStarted, new Promise((_, reject) => {
+        requestTimeout = setTimeout(() => reject(new Error('old run request did not start')), 10_000);
+      })]);
+    } finally { clearTimeout(requestTimeout); }
+    state.account = accountB;
+    await page.evaluate((nextAccount) => {
+      window.dispatchEvent(new CustomEvent('peakclip:account', { detail: { account: null } }));
+      window.dispatchEvent(new CustomEvent('peakclip:account', { detail: { account: nextAccount } }));
+    }, accountB);
+    releaseOldResponse();
+    await page.waitForTimeout(200);
+    assert.equal(await page.locator('#clipDeck .cliptile').count(), 0,
+      'a late result from the signed-out account must not render under the new account');
+    assert.equal(await page.getByText('Private Account A result').count(), 0);
+  } finally {
+    releaseOldResponse();
+    if (browser) await browser.close();
+    vite.kill();
+  }
+});
+
+test('header does not show another account active run after a delayed response', async (t) => {
+  const playwright = playwrightModule();
+  if (!playwright) {
+    if (process.env.PEAKCLIP_BROWSER_SMOKE_REQUIRED === '1') {
+      throw new Error('Playwright is required for the CI browser smoke test');
+    }
+    t.skip('Install Playwright and set PEAKCLIP_PLAYWRIGHT_PATH if it is not on Node module paths');
+    return;
+  }
+  assert.ok(fs.existsSync(VITE), `Vite entrypoint missing: ${VITE}`);
+
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const vite = spawn(process.execPath, [VITE, '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+    cwd: FRONTEND,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  let browser;
+  let releaseAResponse;
+  try {
+    await waitForServer(`${base}/`, vite);
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage();
+    const accountA = { id: 'run-account-a', name: 'Run Account A', email: 'run-a@example.com',
+      emailVerified: true, fresh: false, role: 'user', plan: 'free', hasPassword: true, providers: [] };
+    const accountB = { ...accountA, id: 'run-account-b', name: 'Run Account B', email: 'run-b@example.com' };
+    const state = { account: accountA, activeReads: 0 };
+    let signalARead;
+    const aResponseReleased = new Promise((resolve) => { releaseAResponse = resolve; });
+    const aReadStarted = new Promise((resolve) => { signalARead = resolve; });
+    const json = (route, body, status = 200) => route.fulfill({ status,
+      contentType: 'application/json', body: JSON.stringify(body) });
+    await page.route('**/api/**', async (route) => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === '/api/health') return json(route, { ok: true, auth: true,
+        lab: false, google: false, pilotPaused: false, asr: true,
+        model: { available: true }, cv: true });
+      if (pathname === '/api/auth/legal') return json(route, { published: true,
+        termsVersion: 'pilot-terms-v1', termsUrl: 'https://pilot.example/terms',
+        privacyUrl: 'https://pilot.example/privacy' });
+      if (pathname === '/api/auth/me') return state.account
+        ? json(route, state.account) : json(route, { detail: 'Нужно войти' }, 401);
+      if (pathname === '/api/account/quota') return json(route, { unlimited: false,
+        plan: { id: 'free', monthlyMinutes: 120 }, remainingMinutes: 120,
+        usedMinutes: 0, reservedMinutes: 0, resetsAt: '2026-11-01T00:00:00Z' });
+      if (pathname === '/api/jobs/active') {
+        state.activeReads += 1;
+        const owner = state.account?.id;
+        if (owner === accountA.id) {
+          signalARead();
+          await aResponseReleased;
+          return json(route, { job: { job_id: 'account-a-private-run', status: 'running' } });
+        }
+        return json(route, { job: null });
+      }
+      return json(route, {});
+    });
+
+    await page.goto(`${base}/profile`);
+    await page.getByRole('button', { name: /Run Account A/ }).waitFor({ timeout: 10_000 });
+    assert.notEqual(await Promise.race([aReadStarted.then(() => 'started'),
+      new Promise((resolve) => setTimeout(() => resolve('timeout'), 2_000))]), 'timeout',
+    `account A active-run request never started (reads: ${state.activeReads})`);
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('peakclip:account',
+      { detail: { account: null } })));
+    await page.getByRole('button', { name: 'Войти' }).waitFor({ timeout: 10_000 });
+    state.account = accountB;
+    await page.evaluate((account) => window.dispatchEvent(new CustomEvent('peakclip:account',
+      { detail: { account } })), accountB);
+    await page.getByRole('button', { name: /Run Account B/ }).waitFor({ timeout: 10_000 });
+
+    // Let B's fresh check complete, then deliver A's old response.
+    await page.waitForTimeout(100);
+    releaseAResponse();
+    await page.waitForTimeout(100);
+    assert.equal(await page.getByRole('button', { name: /Run Account B.*Идёт нарезка/ }).count(), 0,
+      'the header must not show A\'s active-run state for B');
+    assert.ok(state.activeReads >= 2,
+      'B should make a fresh active-run check instead of reusing A\'s request');
+  } finally {
+    releaseAResponse?.();
+    if (browser) await browser.close();
+    vite.kill();
+  }
+});

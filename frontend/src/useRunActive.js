@@ -19,6 +19,7 @@ let state = { active: false, jobId: null };
 const listeners = new Set();
 let timer = null;
 let inFlight = null;
+let requestVersion = 0;
 
 function publish(next) {
   if (next.active === state.active && next.jobId === state.jobId) return;
@@ -35,15 +36,33 @@ function schedule() {
 
 function check() {
   if (inFlight) return inFlight;
-  inFlight = fetch('/api/jobs/active')
+  const version = ++requestVersion;
+  const request = fetch('/api/jobs/active')
     .then((response) => (response.ok ? response.json() : null))
     .then((data) => {
+      if (version !== requestVersion) return;
       const job = data && data.job;
       publish({ active: !!job, jobId: job ? job.job_id : null });
     })
     .catch(() => { /* сеть моргнула — оставляем, что было */ })
-    .finally(() => { inFlight = null; schedule(); });
-  return inFlight;
+    .finally(() => {
+      if (version !== requestVersion) return;
+      inFlight = null;
+      schedule();
+    });
+  inFlight = request;
+  return request;
+}
+
+function onAccountChange(event) {
+  // Account identity is part of the active-run response, even though both
+  // header consumers stay enabled across a sign-out/sign-in transition.
+  requestVersion += 1;
+  inFlight = null;
+  clearTimeout(timer);
+  timer = null;
+  publish({ active: false, jobId: null });
+  if (event?.detail?.account) check();
 }
 
 function onRunEvent(event) {
@@ -60,6 +79,7 @@ function subscribe(listener) {
   listeners.add(listener);
   if (listeners.size === 1) {
     window.addEventListener('peakclip:run', onRunEvent);
+    window.addEventListener('peakclip:account', onAccountChange);
     document.addEventListener('visibilitychange', onVisible);
     check();
   }
@@ -67,6 +87,7 @@ function subscribe(listener) {
     listeners.delete(listener);
     if (!listeners.size) {
       window.removeEventListener('peakclip:run', onRunEvent);
+      window.removeEventListener('peakclip:account', onAccountChange);
       document.removeEventListener('visibilitychange', onVisible);
       clearTimeout(timer);
       timer = null;
