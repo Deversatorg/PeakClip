@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { requestResend } from './resendMail';
+import { createAccountLoader, retryAccountUntilResolved } from './accountLoader';
 
 /* Состояние «вошёл / гость» — теперь с сервером.
 
@@ -24,9 +25,9 @@ const ACCOUNT_EVENT = 'peakclip:account';
    запомненный промис возвращал бы свой давний ответ каждому новому
    компоненту: человек входил в модалке, шёл в профиль, тот монтировался,
    получал прежний null и показывал вошедшему экран гостя. */
-let firstLoad = null;
-let loaded = false;
-let cached = null;
+const accountLoader = createAccountLoader((...args) => fetch(...args), (account) => {
+  window.dispatchEvent(new CustomEvent(ACCOUNT_EVENT, { detail: { account } }));
+});
 
 async function readError(response) {
   try {
@@ -68,59 +69,65 @@ async function post(path, body, { timeoutMs } = {}) {
   return { ok: true, account: await response.json() };
 }
 
-function publish(account) {
-  cached = account;
-  loaded = true;
-  window.dispatchEvent(new CustomEvent(ACCOUNT_EVENT, { detail: { account } }));
-}
-
-export function loadAccount() {
-  // Уже знаем — отвечаем тем, что есть сейчас, а не тем, что было при первом
-  // запросе: между ними человек мог войти или выйти.
-  if (loaded) return Promise.resolve(cached);
-  if (!firstLoad) {
-    firstLoad = fetch('/api/auth/me')
-      .then((response) => (response.ok ? response.json() : null))
-      .catch(() => null)
-      .then((account) => { cached = account; loaded = true; return cached; });
-  }
-  // Даже пока первый запрос в пути, отвечаем актуальным значением: вход мог
-  // случиться раньше, чем он вернётся.
-  return firstLoad.then(() => cached);
-}
+export const loadAccount = accountLoader.loadAccount;
 
 /* Перечитать аккаунт с сервера. Нужно там, где состояние меняет не эта
    вкладка: подтверждение адреса по ссылке из письма, например. */
-export async function refreshAccount() {
-  try {
-    const response = await fetch('/api/auth/me');
-    publish(response.ok ? await response.json() : null);
-  } catch {
-    // Сети нет — оставляем то, что было: гасить профиль из-за обрыва связи
-    // хуже, чем показать чуть устаревшие данные.
-  }
-  return cached;
-}
+export const refreshAccount = accountLoader.refreshAccount;
 
 export function useAccount() {
-  const [account, setAccount] = useState(cached);
+  const [account, setAccount] = useState(accountLoader.getAccount());
   // false — «сервер ещё не ответил». Пока так, интерфейс не показывает ни
   // кнопку «Войти», ни экран гостя: иначе у вошедшего человека они мигают на
   // каждой загрузке страницы.
-  const [ready, setReady] = useState(loaded);
+  const [ready, setReady] = useState(accountLoader.isLoaded());
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(null);
 
   useEffect(() => {
     let alive = true;
+    let retry = null;
+    const cancelRetry = () => {
+      retry?.cancel();
+      retry = null;
+    };
+    const ensureRetry = () => {
+      if (!retry && !accountLoader.isLoaded()) {
+        retry = retryAccountUntilResolved(accountLoader);
+      }
+    };
     loadAccount().then((value) => {
       if (!alive) return;
       setAccount(value);
-      setReady(true);
+      const resolved = accountLoader.isLoaded();
+      setReady(resolved);
+      if (resolved) cancelRetry();
+      else ensureRetry();
     });
-    const onAccount = (event) => setAccount(event?.detail?.account ?? null);
+    const onAccount = (event) => {
+      setAccount(event?.detail?.account ?? null);
+      setReady(true);
+      cancelRetry();
+    };
+    const retryUnresolved = () => {
+      if (!accountLoader.isLoaded()) {
+        ensureRetry();
+        void retry?.retryNow();
+      }
+    };
+    // Start recovery immediately: the first /me request may have failed while
+    // the browser stays focused, so no focus/online event is guaranteed.
+    ensureRetry();
     window.addEventListener(ACCOUNT_EVENT, onAccount);
-    return () => { alive = false; window.removeEventListener(ACCOUNT_EVENT, onAccount); };
+    window.addEventListener('online', retryUnresolved);
+    window.addEventListener('focus', retryUnresolved);
+    return () => {
+      alive = false;
+      window.removeEventListener(ACCOUNT_EVENT, onAccount);
+      window.removeEventListener('online', retryUnresolved);
+      window.removeEventListener('focus', retryUnresolved);
+      cancelRetry();
+    };
   }, []);
 
   /* `adopt` — «ответ содержит аккаунт, примени его как новое состояние».
@@ -136,7 +143,7 @@ export function useAccount() {
       setError(outcome.error);
     } else if (adopt) {
       setAccount(outcome.account);
-      publish(outcome.account);
+      accountLoader.publish(outcome.account);
     }
     return outcome;
   }, []);
@@ -166,7 +173,7 @@ export function useAccount() {
       return outcome;
     }
     setAccount(null);
-    publish(null);
+    accountLoader.publish(null);
     return outcome;
   }, []);
 
@@ -186,7 +193,7 @@ export function useAccount() {
                                  { adopt: false });
     if (outcome.ok) {
       setAccount(null);
-      publish(null);
+      accountLoader.publish(null);
     }
     return outcome;
   }, [submit]);

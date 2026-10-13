@@ -166,6 +166,7 @@ function ProfilePageContent({ accountState }) {
         return false;
       }
     } catch {
+      loadRuns();
       return false;
     }
     setActiveRun((current) => (current && current.runId === run.runId

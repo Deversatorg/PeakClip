@@ -137,41 +137,60 @@ function LiveClock({ since }) {
    сам. */
 function StopButton({ run, stopping, t, onStop }) {
   const [armed, setArmed] = useState(false);
+  const [requesting, setRequesting] = useState(false);
+  const [failed, setFailed] = useState(false);
   const timer = useRef(null);
   useEffect(() => () => clearTimeout(timer.current), []);
   const title = run.title || '';
-  if (stopping) {
+  if (stopping || requesting) {
     return (
-      <button type="button" className="hbtn hbtn--danger hbtn--wide" disabled>
+      <button type="button" className="hbtn hbtn--danger hbtn--wide" disabled aria-busy={requesting}>
         <span className="hbtn__label">{t('status_cancelling', 'Останавливаю...')}</span>
       </button>
     );
   }
   return (
-    <button
-      type="button"
-      className={'hbtn hbtn--danger hbtn--wide' + (armed ? ' is-armed' : '')}
-      aria-label={(armed ? t('hist_live_stop_sure', 'Точно остановить?')
-        : t('btn_cancel', 'Остановить')) + (title ? ': ' + title : '')}
-      title={t('hist_live_stop_hint', 'Остановить нарезку. Уже готовые клипы останутся')}
-      onClick={() => {
-        clearTimeout(timer.current);
-        if (!armed) {
-          setArmed(true);
-          timer.current = setTimeout(() => setArmed(false), 4000);
-          return;
-        }
-        setArmed(false);
-        onStop(run);
-      }}
-    >
-      <svg className="hicon" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
-        <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
-      </svg>
-      <span className="hbtn__label">
-        {armed ? t('hist_live_stop_sure', 'Точно остановить?') : t('btn_cancel', 'Остановить')}
-      </span>
-    </button>
+    <>
+      <button
+        type="button"
+        className={'hbtn hbtn--danger hbtn--wide' + (armed ? ' is-armed' : '')}
+        aria-label={(armed ? t('hist_live_stop_sure', 'Точно остановить?')
+          : t('btn_cancel', 'Остановить')) + (title ? ': ' + title : '')}
+        title={t('hist_live_stop_hint', 'Остановить нарезку. Уже готовые клипы останутся')}
+        onClick={async () => {
+          clearTimeout(timer.current);
+          if (!armed) {
+            setArmed(true);
+            timer.current = setTimeout(() => setArmed(false), 4000);
+            return;
+          }
+          setArmed(false);
+          setFailed(false);
+          setRequesting(true);
+          let accepted = false;
+          try {
+            accepted = await onStop(run);
+          } catch {
+            accepted = false;
+          } finally {
+            setRequesting(false);
+          }
+          if (!accepted) setFailed(true);
+        }}
+      >
+        <svg className="hicon" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
+        </svg>
+        <span className="hbtn__label">
+          {armed ? t('hist_live_stop_sure', 'Точно остановить?') : t('btn_cancel', 'Остановить')}
+        </span>
+      </button>
+      {failed ? (
+        <p className="prof__runerror" role="alert">
+          {t('err_offline', 'Сервер недоступен. Проверьте соединение.')}
+        </p>
+      ) : null}
+    </>
   );
 }
 

@@ -27,6 +27,27 @@ class FakeS3:
 
 
 class BackupCopyTests(unittest.TestCase):
+    def test_sync_deletes_old_dumps_through_checked_storage_helper(self):
+        keys = [f"backups/db/peakclip-202610{day:02d}T000000Z.dump"
+                for day in range(1, 16)]
+
+        class Remote:
+            def get_paginator(self, _name):
+                return self
+
+            def paginate(self, **_kwargs):
+                yield {"Contents": [{"Key": key} for key in keys]}
+
+        with tempfile.TemporaryDirectory() as folder, \
+             patch.object(cli, "BACKUP_DIR", folder), \
+             patch.object(cli.settings, "storage_bucket", "pilot"), \
+             patch("blobs.enabled", return_value=True), \
+             patch("blobs.client", return_value=Remote()), \
+             patch("blobs.delete_keys", return_value=1) as checked_delete:
+            cli.sync_backups()
+
+        checked_delete.assert_called_once_with([keys[0]])
+
     def test_sync_does_not_delete_unrelated_bucket_objects(self):
         keys = [f"backups/db/peakclip-202610{day:02d}T000000Z.dump"
                 for day in range(1, 15)]

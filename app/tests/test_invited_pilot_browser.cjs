@@ -443,7 +443,12 @@ test('profile history shows retry on load failure and signs out after a 401', as
     await waitForServer(`${base}/`, vite);
     browser = await playwright.chromium.launch({ headless: true });
     const page = await browser.newPage();
-    const state = { authenticated: true, runsMode: 'unavailable', authReads: 0, runReads: 0 };
+    const state = { authenticated: true, runsMode: 'unavailable', authReads: 0, runReads: 0,
+      cancelMode: 'failed', cancelReads: 0 };
+    const activeRun = { runId: 'stop-retry-run', platform: 'youtube', title: 'Stop retry stream',
+      startedAt: '2026-10-12T10:00:00Z', vodDurationSec: 3600, status: 'running',
+      reranker: 'off', clips: [], live: { stage: 'scanning', percent: 10,
+        queued: false, stale: false, expected: 3, moments: 0 } };
     const account = {
       id: 'pilot-user-profile', name: 'Pilot User', email: 'pilot@example.com',
       emailVerified: true, fresh: false, role: 'user', plan: 'free',
@@ -453,6 +458,7 @@ test('profile history shows retry on load failure and signs out after a 401', as
       const request = route.request();
       const url = new URL(request.url());
       const pathname = url.pathname;
+      const method = request.method();
       const json = (body, status = 200) => route.fulfill({
         status, contentType: 'application/json', body: JSON.stringify(body),
       });
@@ -469,7 +475,14 @@ test('profile history shows retry on load failure and signs out after a 401', as
         state.runReads += 1;
         if (state.runsMode === 'expired') return json({ detail: 'Нужно войти' }, 401);
         if (state.runsMode === 'unavailable') return route.abort('failed');
+        if (state.runsMode === 'live') return json({ runs: [], total: 0, active: activeRun });
         return json({ runs: [], total: 0, active: null });
+      }
+      if (pathname === '/api/runs/active') return json({ run: activeRun });
+      if (pathname === '/api/jobs/stop-retry-run/cancel' && method === 'POST') {
+        state.cancelReads += 1;
+        return state.cancelMode === 'failed' ? json({ detail: 'unavailable' }, 503)
+          : json({ ok: true });
       }
       if (pathname === '/api/account/storage') return json({ outputBytes: 0, cacheBytes: 0, freeBytes: 0 });
       if (pathname === '/api/account/quota') return json({ unlimited: false, remainingMinutes: 120,
@@ -490,6 +503,28 @@ test('profile history shows retry on load failure and signs out after a 401', as
     await page.getByRole('button', { name: 'Попробовать снова' }).click();
     await page.getByText('Здесь появятся ваши клипы').waitFor({ timeout: 10_000 });
     assert.ok(state.runReads >= 2, 'retry must issue a fresh history request');
+
+    state.runsMode = 'live';
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('peakclip:job-finished')));
+    const stop = page.getByRole('button', { name: 'Остановить: Stop retry stream' });
+    await stop.waitFor({ timeout: 10_000 });
+    await stop.click();
+    await page.getByRole('button', { name: /Точно остановить\?: Stop retry stream/ }).click();
+    const stopError = page.getByRole('alert');
+    await stopError.waitFor({ timeout: 10_000 });
+    assert.match(await stopError.innerText(), /сервер недоступен/i,
+      'a rejected cancel must be announced to assistive technology');
+    assert.equal(await page.getByRole('button', { name: 'Остановить: Stop retry stream' }).count(), 1,
+      'the active run remains stoppable after failure');
+    assert.equal(state.cancelReads, 1);
+
+    state.cancelMode = 'accepted';
+    await page.getByRole('button', { name: 'Остановить: Stop retry stream' }).click();
+    await page.getByRole('button', { name: /Точно остановить\?: Stop retry stream/ }).click();
+    await page.getByRole('button', { name: 'Останавливаю...' }).waitFor({ timeout: 10_000 });
+    assert.equal(await page.getByRole('alert').count(), 0,
+      'a successful retry clears the prior error and only then shows stopping');
+    assert.equal(state.cancelReads, 2);
 
     const readsBeforeExpiry = state.authReads;
     state.authenticated = false;

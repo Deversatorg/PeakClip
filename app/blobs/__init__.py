@@ -16,7 +16,7 @@
 """
 import threading
 import time
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from settings import settings
 
@@ -32,6 +32,15 @@ _READINESS_PROBE_FAILURE_TTL_SECONDS = 30
 _readiness_probe_lock = threading.Lock()
 _readiness_probe_checked_at = None
 _readiness_probe_result = False
+_readiness_probe_diagnostic = None
+
+
+class StorageReadinessError(RuntimeError):
+    """A safe, stable reason why public storage cannot serve the pilot."""
+
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
 
 
 def enabled() -> bool:
@@ -44,6 +53,34 @@ def key_for(user_id, job_id, filename) -> str:
 
 def user_prefix(user_id) -> str:
     return f"users/{user_id}/"
+
+
+def _public_service() -> bool:
+    """Match the public-address boundary used by Settings.service_problems."""
+    local_hosts = {"localhost", "127.0.0.1", "::1"}
+    base_host = urlsplit(settings.base_url).hostname
+    site_host = (urlsplit("//" + settings.site_address).hostname
+                 if settings.site_address else None)
+    return base_host not in local_hosts or bool(
+        settings.site_address and site_host not in local_hosts)
+
+
+def _require_unversioned_public_bucket(s3):
+    """Reject bucket versioning where application deletes must erase bytes.
+
+    Local development can use S3-compatible emulators that omit this API, so
+    the deployment gate applies only when the service itself has a public URL.
+    """
+    if not _public_service():
+        return
+    try:
+        status = s3.get_bucket_versioning(Bucket=settings.storage_bucket).get("Status")
+    except Exception as exc:  # noqa: BLE001 — fail closed without exposing provider details
+        raise StorageReadinessError("versioning_check_unavailable") from exc
+    if status in {"Enabled", "Suspended"}:
+        raise StorageReadinessError("bucket_versioning_" + status.lower())
+    if status not in {None, ""}:
+        raise StorageReadinessError("bucket_versioning_unknown")
 
 
 def _make_client(endpoint):
@@ -85,9 +122,16 @@ def signer():
 
 def reset():
     """Забыть клиентов — для тестов, меняющих настройки на ходу."""
-    global _client, _signer, _readiness_probe_checked_at, _readiness_probe_result
+    global _client, _signer, _readiness_probe_checked_at
+    global _readiness_probe_result, _readiness_probe_diagnostic
     _client, _signer = None, None
     _readiness_probe_checked_at, _readiness_probe_result = None, False
+    _readiness_probe_diagnostic = None
+
+
+def readiness_diagnostic():
+    """Return a fixed, non-sensitive reason for the cached failed probe."""
+    return _readiness_probe_diagnostic
 
 
 def probe_write_delete() -> bool:
@@ -95,10 +139,11 @@ def probe_write_delete() -> bool:
 
     The probe overwrites and removes one reserved key. Results are cached per
     process briefly so frequent readiness polls do not create storage traffic
-    or object versions on every request. A failed delete leaves at most that
-    single current key. Bucket versioning is checked separately at deployment.
+    or object versions on every request. Public deployments also require
+    bucket versioning to be off, because deletes must remove user bytes.
     """
     global _readiness_probe_checked_at, _readiness_probe_result
+    global _readiness_probe_diagnostic
     with _readiness_probe_lock:
         now = time.monotonic()
         ttl = (_READINESS_PROBE_TTL_SECONDS if _readiness_probe_result
@@ -109,6 +154,7 @@ def probe_write_delete() -> bool:
 
         try:
             s3 = client()
+            _require_unversioned_public_bucket(s3)
             s3.head_bucket(Bucket=settings.storage_bucket)
             s3.put_object(
                 Bucket=settings.storage_bucket,
@@ -117,17 +163,25 @@ def probe_write_delete() -> bool:
                 ContentType="text/plain",
             )
             s3.delete_object(Bucket=settings.storage_bucket, Key=_READINESS_PROBE_KEY)
+        except StorageReadinessError as exc:
+            _readiness_probe_checked_at = now
+            _readiness_probe_result = False
+            _readiness_probe_diagnostic = exc.code
+            raise
         except Exception:
             _readiness_probe_checked_at = now
             _readiness_probe_result = False
+            _readiness_probe_diagnostic = "storage_probe_failed"
             raise
 
         _readiness_probe_checked_at = now
         _readiness_probe_result = True
+        _readiness_probe_diagnostic = None
         return True
 
 
 def put_file(key, path, content_type=None):
+    _require_unversioned_public_bucket(client())
     extra = {}
     if content_type:
         extra["ContentType"] = content_type
@@ -153,6 +207,7 @@ def signed_url(key, download_name=None, seconds=None, disposition="inline") -> s
 def delete_prefix(prefix) -> int:
     """Удалить всё под префиксом. Возвращает число удалённых объектов."""
     bucket = settings.storage_bucket
+    _require_unversioned_public_bucket(client())
     removed = 0
     paginator = client().get_paginator("list_objects_v2")
     for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
@@ -175,7 +230,10 @@ def delete_keys(keys) -> int:
     Отсутствующий ключ ошибкой не считается — так ведёт себя и само S3.
     """
     keys = [key for key in dict.fromkeys(keys or []) if key]
+    if not keys:
+        return 0
     bucket = settings.storage_bucket
+    _require_unversioned_public_bucket(client())
     for start in range(0, len(keys), 1000):
         batch = [{"Key": key} for key in keys[start:start + 1000]]
         response = client().delete_objects(

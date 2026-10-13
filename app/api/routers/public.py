@@ -224,6 +224,7 @@ def ready(response: Response):
     нет — только да/нет и числа.
     """
     checks = {}
+    diagnostics = {}
 
     if settings.database_url:
         try:
@@ -249,8 +250,15 @@ def ready(response: Response):
     if blobs.enabled():
         try:
             checks["storage"] = blobs.probe_write_delete()
-        except Exception:  # noqa: BLE001
+            if not checks["storage"]:
+                diagnostics["storage"] = (
+                    blobs.readiness_diagnostic() or "storage_probe_failed")
+        except blobs.StorageReadinessError as exc:
             checks["storage"] = False
+            diagnostics["storage"] = exc.code
+        except Exception:  # noqa: BLE001 — keep provider details out of public readiness
+            checks["storage"] = False
+            diagnostics["storage"] = "storage_probe_failed"
 
     try:
         require_free_disk()
@@ -267,7 +275,7 @@ def ready(response: Response):
     ok = all(required)
     if not ok:
         response.status_code = 503
-    return {"ok": ok, "checks": checks}
+    return {"ok": ok, "checks": checks, "diagnostics": diagnostics}
 
 
 def _live_workers():

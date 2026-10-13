@@ -258,8 +258,8 @@ def sync_backups():
 
     # Имена сортируются по времени сами: в них дата.
     stale = sorted(remote, reverse=True)[BACKUP_KEEP:]
-    for key in stale:
-        s3.delete_object(Bucket=bucket, Key=key)
+    if stale:
+        blobs.delete_keys(stale)
     print(f"Дампы: увезено {uploaded}, в хранилище {len(remote) - len(stale)}, "
           f"удалено старых {len(stale)}")
 
