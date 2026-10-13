@@ -45,7 +45,7 @@ def create(db, user: User, user_agent: str = "", ip: str | None = None) -> str:
     return token
 
 
-def resolve(db, token: str | None) -> User | None:
+def resolve(db, token: str | None, on_renew=None) -> User | None:
     """Пользователь по токену куки, либо None.
 
     Просроченная и отозванная сессии неотличимы от несуществующей: наружу это
@@ -65,9 +65,13 @@ def resolve(db, token: str | None) -> User | None:
     if user is None or user.deleted_at is not None:
         return None
 
-    if now() - session.last_seen_at >= RENEW_AFTER:
-        session.last_seen_at = now()
-        session.expires_at = now() + timedelta(days=settings.session_days)
+    renewed = now() - session.last_seen_at >= RENEW_AFTER
+    if renewed:
+        renewed_at = now()
+        session.last_seen_at = renewed_at
+        session.expires_at = renewed_at + timedelta(days=settings.session_days)
+    if renewed and on_renew is not None:
+        on_renew()
     return user
 
 

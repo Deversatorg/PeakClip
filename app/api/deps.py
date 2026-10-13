@@ -43,7 +43,12 @@ def optional_user(request: Request) -> User | None:
     if not token:
         return None
     with session_factory()() as db:
-        user = sessions.resolve(db, token)
+        user = sessions.resolve(
+            db, token,
+            # The browser's cookie must live as long as the sliding database
+            # session. A middleware applies it after the response is built.
+            on_renew=lambda: setattr(request.state, "session_cookie_refresh", token),
+        )
         if user is not None:
             # Сессия могла продлиться при проверке — это надо сохранить.
             db.commit()

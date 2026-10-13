@@ -307,6 +307,26 @@ def run():
         check(client.get("/api/auth/me").status_code == 401,
               "после выхода /me обязан отвечать 401")
 
+        with TestClient(webapp.app) as signed_out:
+            entered = signed_out.post("/api/auth/login",
+                                      json={"email": email, "password": password})
+            check(entered.status_code == 200, "вход перед общим выходом")
+            logout_token = signed_out.cookies.get(sessions.COOKIE_NAME)
+            with session_factory()() as db:
+                row = db.execute(select(SessionRow).where(
+                    SessionRow.token_hash == sessions._hash(logout_token)
+                )).scalar_one()
+                row.last_seen_at = sessions.now() - sessions.RENEW_AFTER - timedelta(seconds=1)
+                db.commit()
+            closed = signed_out.post("/api/auth/logout-all")
+            session_cookies = [header for header in closed.headers.get_list("set-cookie")
+                               if header.startswith(sessions.COOKIE_NAME + "=")]
+            check(closed.status_code == 204 and len(session_cookies) == 1
+                  and "Max-Age=0" in session_cookies[0],
+                  f"общий выход после продления должен удалить куку: {session_cookies}")
+            check(signed_out.get("/api/auth/me").status_code == 401,
+                  "общий выход должен отозвать сессию")
+
         wrong = client.post("/api/auth/login", json={"email": email, "password": "не тот"})
         check(wrong.status_code == 401 and wrong.json()["detail"] == "credentials_invalid",
               f"неверный пароль: {wrong.status_code} {wrong.text}")
@@ -318,7 +338,32 @@ def run():
 
         logged = client.post("/api/auth/login", json={"email": email, "password": password})
         check(logged.status_code == 200, f"вход: {logged.status_code} {logged.text}")
-        check(client.get("/api/auth/me").status_code == 200, "после входа /me молчит")
+        active_token = client.cookies.get(sessions.COOKIE_NAME)
+        ordinary_me = client.get("/api/auth/me")
+        check(ordinary_me.status_code == 200, "после входа /me молчит")
+        check(sessions.COOKIE_NAME not in ordinary_me.headers.get("set-cookie", ""),
+              "обычный запрос не должен перевыдавать куку сессии")
+
+        # Скользящее серверное продление раз в сутки должно обновлять и срок
+        # браузерной куки, иначе браузер выйдет раньше срока записи в базе.
+        with session_factory()() as db:
+            session_row = db.execute(select(SessionRow).where(
+                SessionRow.token_hash == sessions._hash(active_token)
+            )).scalar_one()
+            session_row.last_seen_at = sessions.now() - sessions.RENEW_AFTER - timedelta(seconds=1)
+            db.commit()
+
+        renewed = client.get("/api/auth/me")
+        renewed_cookie = renewed.headers.get("set-cookie", "")
+        check(renewed.status_code == 200, "сессия должна остаться действительной при продлении")
+        check(sessions.COOKIE_NAME in renewed_cookie and "HttpOnly" in renewed_cookie
+              and "SameSite=lax" in renewed_cookie,
+              f"при продлении должна перевыдаваться защищённая кука: {renewed_cookie}")
+        check(f"Max-Age={settings.session_days * 24 * 3600}" in renewed_cookie,
+              f"срок куки должен соответствовать сроку сессии: {renewed_cookie}")
+        not_due = client.get("/api/auth/me")
+        check(not_due.status_code == 200 and "set-cookie" not in not_due.headers,
+              "после продления кука не должна обновляться на каждом запросе")
 
         # --- восстановление пароля -----------------------------------------
         for address in (email, "никого@example.com"):
