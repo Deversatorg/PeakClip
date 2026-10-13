@@ -16,6 +16,11 @@ from config import CACHE_DIR
 if os.name == "posix":
     import fcntl
 
+# Keep the lease namespace bounded. A VOD maps to one stable shard, so workers
+# and the pruner still lock the same inode without leaving a permanent file per
+# VOD. Collisions only serialize unrelated cache operations.
+LEASE_SHARDS = 256
+
 
 def candidates_root():
     return os.path.join(CACHE_DIR, "candidates")
@@ -32,7 +37,8 @@ def vod_lease(root, vod_id, *, blocking=True):
     locks = os.path.join(root, ".leases")
     os.makedirs(locks, exist_ok=True)
     digest = hashlib.sha256(str(vod_id).encode("utf-8")).hexdigest()
-    with open(os.path.join(locks, digest + ".lock"), "a+b") as handle:
+    shard = f"{int(digest, 16) % LEASE_SHARDS:02x}"
+    with open(os.path.join(locks, shard + ".lock"), "a+b") as handle:
         flags = fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB)
         try:
             fcntl.flock(handle.fileno(), flags)

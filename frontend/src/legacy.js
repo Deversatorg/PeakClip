@@ -11,7 +11,7 @@ import { GRADES, GRADE_HINT, gradeLabel } from './clipGrades.js';
 import {
   devHeaders, initQuotaForm, quotaBlock, quotaRefusal, refreshQuota,
 } from './quotaForm.js';
-import { loadAccount } from './useAccount.js';
+import { loadAccount, refreshAccount } from './useAccount.js';
 import { errorText } from './components/auth/messages.js';
 import {
   RESEND_COOLDOWN, requestResend, resendButtonLabel, resendResultText,
@@ -10019,6 +10019,21 @@ async function pollJob(jobId) {
       setRunNote(null);
       if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
       failStatus(tk('err_title'), tk('err_restarted'));
+      return;
+    }
+    if (status === 401) {
+      // Session expiry is not a server restart or a network outage. Stop
+      // showing controls for this account, then let React adopt /auth/me.
+      stopRunWatch();
+      stopJobClock();
+      announceRun(jobId, false);
+      clearPollingOffline();
+      CURRENT_JOB = null;
+      CURRENT_RUN_ID = null;
+      if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
+      hide('status-section');
+      $('startBtn').disabled = PILOT_PAUSED;
+      void refreshAccount();
       return;
     }
     if (!ok) throw new Error('HTTP ' + status);

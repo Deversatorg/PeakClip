@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useAccount } from '../useAccount';
+import { refreshAccount, useAccount } from '../useAccount';
 import { useI18n } from '../useI18n';
 import './active-job-notice.css';
 
@@ -22,6 +22,11 @@ export default function ActiveJobNotice() {
       inFlight = true;
       try {
         const response = await fetch('/api/account/active-job');
+        if (response.status === 401) {
+          setState({ email: null, job: null, finished: false });
+          void refreshAccount();
+          return;
+        }
         if (!response.ok) return;
         const data = await response.json();
         if (!alive) return;

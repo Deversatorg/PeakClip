@@ -303,3 +303,119 @@ test('invited pilot can verify, launch a source, see a result, and rerender it',
     vite.kill();
   }
 });
+
+test('expired session stops active-run polling and clears the signed-in UI', async (t) => {
+  const playwright = playwrightModule();
+  if (!playwright) {
+    if (process.env.PEAKCLIP_BROWSER_SMOKE_REQUIRED === '1') {
+      throw new Error('Playwright is required for the CI browser smoke test');
+    }
+    t.skip('Install Playwright and set PEAKCLIP_PLAYWRIGHT_PATH if it is not on Node module paths');
+    return;
+  }
+  assert.ok(fs.existsSync(VITE), `Vite entrypoint missing: ${VITE}`);
+
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const vite = spawn(process.execPath, [VITE, '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+    cwd: FRONTEND,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  let browser;
+  try {
+    await waitForServer(`${base}/`, vite);
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage();
+    const state = { authenticated: true, expireSession: false,
+      statusReads: 0, status401Reads: 0, authReads: 0 };
+    const account = {
+      id: 'pilot-user-1', name: 'Pilot User', email: 'pilot@example.com',
+      emailVerified: true, fresh: false, role: 'user', plan: 'free',
+      hasPassword: true, providers: [],
+    };
+    const jobId = 'pilot-expiring-run';
+    await page.route('**/api/**', async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const pathname = url.pathname;
+      const method = request.method();
+      const json = (body, status = 200) => route.fulfill({
+        status, contentType: 'application/json', body: JSON.stringify(body),
+      });
+      if (pathname === '/api/health') return json({ ok: true, auth: true, lab: false,
+        google: false, pilotPaused: false, asr: true, model: { available: true }, cv: true });
+      if (pathname === '/api/auth/me') {
+        state.authReads += 1;
+        return state.authenticated ? json(account) : json({ detail: 'Нужно войти' }, 401);
+      }
+      if (pathname === '/api/auth/legal') return json({ published: true,
+        termsVersion: 'pilot-terms-v1', termsUrl: 'https://pilot.example/terms',
+        privacyUrl: 'https://pilot.example/privacy' });
+      if (pathname === '/api/account/quota') return json({ unlimited: false,
+        plan: { id: 'free', monthlyMinutes: 120 }, remainingMinutes: 120,
+        usedMinutes: 0, reservedMinutes: 0, resetsAt: '2026-11-01T00:00:00Z' });
+      if (pathname === '/api/account/active-job') {
+        if (state.expireSession) return json({ detail: 'Нужно войти' }, 401);
+        return json({ job: { jobId, status: 'running', percent: 25,
+          title: 'Expiring session run', queuedAt: '2026-10-13T08:00:00Z' } });
+      }
+      if (pathname === '/api/jobs/active') return json({ job: null });
+      if (pathname === '/api/model/status') return json({ available: true, reason: '' });
+      if (pathname === '/api/title-style') return json({ profiles: {}, bounds: {},
+        positions: ['top', 'middle', 'bottom'], base_size: {} });
+      if (pathname === `/api/jobs/${jobId}`) {
+        state.statusReads += 1;
+        if (state.expireSession) {
+          state.status401Reads += 1;
+          return json({ detail: 'Нужно войти' }, 401);
+        }
+        return json({ status: 'running', progress: { stage: 'cutting', percent: 25 },
+          log_lines: [], log_total: 0, clips: [], run_id: jobId });
+      }
+      if (pathname.startsWith('/api/')) return json({});
+      return json({ detail: `Unhandled mock: ${method} ${pathname}` }, 501);
+    });
+
+    await page.goto(base);
+    await page.waitForFunction(() =>
+      !document.querySelector('#status-section')?.classList.contains('hidden'),
+    null, { timeout: 10_000 });
+    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '25%',
+      null, { timeout: 10_000 });
+    assert.ok(state.statusReads >= 1, 'the active run should be polled before expiry');
+    await page.locator('.active-job-note').waitFor({ timeout: 5_000 });
+
+    const readsBeforeExpiry = state.authReads;
+    state.expireSession = true;
+    state.authenticated = false;
+    const statusExpiryDeadline = Date.now() + 5_000;
+    while (state.status401Reads === 0 && Date.now() < statusExpiryDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.ok(state.status401Reads > 0, 'the active run status endpoint should return 401');
+    const authRefreshDeadline = Date.now() + 10_000;
+    while (state.authReads <= readsBeforeExpiry && Date.now() < authRefreshDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.ok(state.authReads > readsBeforeExpiry, 'the expired session should trigger an /auth/me refresh');
+    const signedOut = await page.waitForFunction(() => document.querySelector('.acct__enter') !== null,
+      null, { timeout: 10_000 }).then(() => true).catch(() => false);
+    assert.ok(signedOut, `signed-out account control missing; account UI=${await page.locator('.acct').textContent().catch(() => '')}; header=${await page.locator('header').innerText().catch(() => '')}`);
+    await page.waitForFunction(() => {
+      const section = document.querySelector('#status-section');
+      const cancel = document.querySelector('#cancelBtn');
+      return section?.classList.contains('hidden') && cancel?.style.display === 'none';
+    }, null, { timeout: 10_000 });
+    await page.locator('.active-job-note').waitFor({ state: 'detached', timeout: 5_000 });
+    assert.equal(await page.locator('#status-section').evaluate((el) => el.classList.contains('is-offline')),
+      false, 'session expiry must not be presented as a network outage');
+
+    const readsAfterExpiry = state.statusReads;
+    await page.waitForTimeout(2_600);
+    assert.equal(state.statusReads, readsAfterExpiry, 'polling must stop after the session expires');
+  } finally {
+    if (browser) await browser.close();
+    vite.kill();
+  }
+});

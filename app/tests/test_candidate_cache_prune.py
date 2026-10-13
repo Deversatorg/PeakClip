@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from candidate_cache_store import prune_candidate_cache
+from candidate_cache_store import LEASE_SHARDS, prune_candidate_cache, vod_lease
 from candidate_media import CandidateMediaCache
 
 
@@ -25,6 +25,17 @@ def vod(root, name, size, age):
 
 @unittest.skipUnless(os.name == "posix", "production pruner uses Linux flock")
 class PruneTests(unittest.TestCase):
+    def test_lease_namespace_is_bounded_for_distinct_vods(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "candidates"
+            for index in range(LEASE_SHARDS + 44):
+                with vod_lease(str(root), f"vod-{index}"):
+                    pass
+
+            lock_files = list((root / ".leases").glob("*.lock"))
+            self.assertLessEqual(len(lock_files), LEASE_SHARDS)
+            self.assertGreater(LEASE_SHARDS + 44, len(lock_files))
+
     def test_lru_budget_and_active_vod(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "candidates"

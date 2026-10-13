@@ -904,6 +904,54 @@ def run():
                     check(hold is not None and hold.kind == "released",
                           "сбой создания папки не снял резерв минут")
 
+        # A completed render must survive a brief Postgres outage precisely
+        # when its terminal result is written. Keep the worker witness live
+        # until the retry commits, then settle the reserved minutes.
+        for committed_before_reply_loss in (False, True):
+            with TestClient(webapp.app) as invited:
+                login(invited, "second@example.com")
+                created = invited.post("/api/jobs", json=payload)
+                check(created.status_code == 202,
+                      f"запуск для проверки финальной записи: {created.status_code} {created.text}")
+                if created.status_code != 202:
+                    continue
+                finish_id = created.json()["job_id"]
+                quota.reserve(finish_id, second, 60, payload)
+                from sqlalchemy.exc import OperationalError
+                real_finish = runner._finish
+                stop_events, attempts = [], []
+
+                def observe_supervisor(_job_id, stop):
+                    stop_events.append(stop)
+                    stop.wait(timeout=10)
+
+                def transient_finish(*args, **kwargs):
+                    attempts.append(stop_events[0].is_set() if stop_events else None)
+                    if len(attempts) == 1:
+                        if committed_before_reply_loss:
+                            real_finish(*args, **kwargs)
+                        raise OperationalError("UPDATE jobs", {}, OSError("db unavailable"))
+                    return real_finish(*args, **kwargs)
+
+                completed = {"clips": [{"clip": "ready.mp4", "title": "Ready"}],
+                             "status": "ok"}
+                with patch.object(runner, "_supervisor", side_effect=observe_supervisor), \
+                     patch.object(runner, "_run_pipeline", return_value=completed), \
+                     patch.object(runner, "_finish", side_effect=transient_finish), \
+                     patch.object(runner, "_facts", return_value={}):
+                    runner.run_job(finish_id)
+                with session_factory()() as db:
+                    row = db.get(Job, uuid.UUID(finish_id))
+                    usage = db.execute(select(UsageEvent).where(
+                        UsageEvent.job_id == uuid.UUID(finish_id))).scalars().first()
+                    check(row.status == "done" and
+                          (row.result or {}).get("clips") == completed["clips"],
+                          "краткий отказ БД потерял готовый результат")
+                    check(usage is not None and usage.kind == "final",
+                          "после восстановления БД не учтены минуты")
+                check(attempts == [False, False],
+                      f"воркер прекратил отмечаться живым до финальной записи: {attempts}")
+
         # Redis can disappear between the availability check and RQ enqueue.
         # The failed attempt must not strand the user's only active job.
         with TestClient(webapp.app, raise_server_exceptions=False) as invited:

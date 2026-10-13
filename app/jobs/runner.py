@@ -48,6 +48,9 @@ HEARTBEAT_INTERVAL = 30
 # Check ownership of the run more often than the DB heartbeat is written.
 # A worker can resume after the cleaner has declared it lost.
 STATUS_POLL_INTERVAL = 5
+# A completed pipeline must have time to persist its result after a brief DB
+# outage. RQ's one-hour job timeout remains the outer limit.
+FINISH_RETRY_SECONDS = 600
 
 
 class IncompleteUpload(Exception):
@@ -318,20 +321,43 @@ def run_job(job_id: str):
         sys.stdout = real_stdout
         journal.exception("job_failed", exc, error_kind=failure["kind"])
     finally:
-        beating.set()
         sys.stdout = real_stdout
         stream.close()
         progress.bind(None, None)
 
-    if not _finish(job_id, status, failure, result, params):
-        journal.event("job_late_finish_ignored", requested_status=status)
+    try:
+        if not _finish_with_retry(job_id, status, failure, result, params):
+            journal.event("job_late_finish_ignored", requested_status=status)
+            return
+        _settle(job_id, status, result, time.monotonic() - started)
+        journal.event("job_finished", status=status, error_kind=failure["kind"],
+                      clips=len((result or {}).get("clips") or []),
+                      seconds=round(time.monotonic() - started, 1))
+    except Exception as exc:
+        journal.exception("job_result_persist_failed", exc)
+        raise
+    finally:
+        beating.set()
         journal.clear()
-        return
-    _settle(job_id, status, result, time.monotonic() - started)
-    journal.event("job_finished", status=status, error_kind=failure["kind"],
-                  clips=len((result or {}).get("clips") or []),
-                  seconds=round(time.monotonic() - started, 1))
-    journal.clear()
+
+
+def _finish_with_retry(job_id, status, failure, result, params):
+    """Keep the worker lease alive while a transient DB outage blocks finish."""
+    from sqlalchemy.exc import OperationalError, TimeoutError as SQLTimeoutError
+
+    deadline = time.monotonic() + FINISH_RETRY_SECONDS
+    delay = 1.0
+    while True:
+        try:
+            return _finish(job_id, status, failure, result, params)
+        except (OperationalError, SQLTimeoutError) as exc:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            bus.touch_worker(job_id)
+            journal.event("job_result_persist_retry", error_kind=type(exc).__name__)
+            time.sleep(min(delay, remaining))
+            delay = min(delay * 2, 10.0)
 
 
 def _settle(job_id, status, result, seconds):
@@ -563,8 +589,13 @@ def _finish(job_id, status, failure, result, params=None):
         # Serialize with the sweeper's conditional UPDATE. A worker that
         # resumes after WorkerLost must not replace the error with free success.
         job = db.get(Job, job_id, with_for_update=True)
-        if job is None or job.status != "running":
+        if job is None:
             return False
+        if job.status != "running":
+            # A lost commit reply can make a retry observe our own durable
+            # result. The single pickup fence rules out a second worker.
+            return (job.finished_at is not None and job.status == status
+                    and (job.error_kind or "") == (failure.get("kind") or "")[:64])
         job.status = status
         job.error = failure.get("human", "")
         job.error_kind = (failure.get("kind") or "")[:64]
