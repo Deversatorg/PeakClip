@@ -920,10 +920,10 @@ export default function RunTool() {
         </div>
         <div className="panel__title-group clipshead__acts">
           <button type="button" className="btn btn--burn-all" id="burnAllTitlesBtn"
-                  title="Вшить названия во все готовые клипы и заменить файлы"
+                  title="Вшить оформление во все клипы, где оно ещё не вшито. Прежние версии сохранятся"
                   data-i18n-title="js_burn_all_title"
                   data-i18n="js_burn_all_btn">
-            Вшить все названия
+            Вшить во все клипы
           </button>
         </div>
       </div>

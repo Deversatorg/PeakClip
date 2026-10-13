@@ -265,7 +265,8 @@ with tempfile.TemporaryDirectory() as tmp:
                f"(got {set(re.findall(r'an[0-9]+.pos[(][^)]*[)]', body))})")
 
 print("second set: every profile ships its own font files")
-for sid in ("marker_box", "hype_bounce", "editorial_serif"):
+for sid in ("marker_box", "editorial_serif",
+            "podcast_clean", "beast_mode", "impact_caps", "tiktok_box"):
     faces = s.font_faces(s.STYLES[sid])
     check_true(f"{sid}: font found in the project folder",
                faces and all(os.path.normcase(os.path.dirname(f)) == os.path.normcase(s.PROJECT_FONT_DIR)
@@ -318,19 +319,6 @@ check_true("spaces are widened, words are not",
 anchors = {re.search(r"\\pos\([^)]*\)", l).group(0) for l in rows if not l.startswith("Dialogue: 1,")}
 check("text, backing and plate share one anchor", len(anchors), 1)
 
-print("hype: words arrive one by one and keep their place")
-n, body, rows = layered("hype_bounce")
-check("three depth passes plus the face", len(rows), n * 4)
-faces_ = [text_of(l) for l in rows if l.startswith("Dialogue: 3,")]
-first_screen = [t for t in faces_ if "РАЗ" in t][0]
-check_true("words not yet said are hidden but laid out",
-           "\\alpha&HFF&" in first_screen.split("ДВА")[0].rsplit("{", 1)[-1])
-check_true("the beat word pops vertically only",
-           all("\\fscx" not in t for t in faces_) and all("\\fscy40" in t for t in faces_))
-tilts = [re.search(r"\\frz(-?[\d.]+)", t).group(1) for t in faces_]
-check_true("the screens lean in alternating directions",
-           len(set(tilts)) == 2, f"(got {sorted(set(tilts))})")
-
 print("editorial: the beat word fills while it is spoken")
 n, body, rows = layered("editorial_serif")
 check("backing plus text per event", len(rows), n * 2)
@@ -345,6 +333,43 @@ check_true("normal case is kept", "раз" in body)
 check_true("the style asks for the bold face it ships",
            any(l.startswith("Style: EditorialSerif,Lora,108,") and ",-1,0,0,0," in l
                for l in body.splitlines()))
+
+print("podcast: lowercase, words light up as they are spoken")
+n, body, rows = layered("podcast_clean")
+check("backing plus text per event", len(rows), n * 2)
+check_true("words are lowercased", "раз" in body and "РАЗ" not in body)
+texts = [text_of(l) for l in rows if l.startswith("Dialogue: 1,")]
+said, ahead = s.STYLES["podcast_clean"]["SaidAlpha"], s.STYLES["podcast_clean"]["AheadAlpha"]
+check_true("the spoken word fades up from the dim of words ahead",
+           all(f"\\1a{ahead}\\t(0," in t for t in texts))
+check_true("words already said stay lit, but below the spoken one",
+           any(f"\\1a{said}" in t for t in texts))
+check_true("no outline in this profile", all("\\bord0" in t for t in texts))
+
+print("beast: uppercase, bounce pop on spoken word and drop shadow")
+n, body, rows = layered("beast_mode")
+check("one pass per event", len(rows), n)
+check_true("words are uppercased for this profile", "РАЗ" in body and "раз" not in body)
+texts = [text_of(l) for l in rows]
+check_true("pop animation on the spoken word", any("\\fscy55" in t for t in texts))
+check_true("hard drop shadow straight down", any("\\yshad8" in t for t in texts))
+
+print("impact: tall uppercase with rise animation")
+n, body, rows = layered("impact_caps")
+check("one pass per event", len(rows), n)
+check_true("words are uppercased", "РАЗ" in body and "раз" not in body)
+texts = [text_of(l) for l in rows]
+check_true("rise animation on the spoken word", any("\\fscy78" in t for t in texts))
+check_true("drop shadow with alpha", any("\\4a&H60&" in t for t in texts))
+
+print("tiktok: dark letters on a white plate")
+n, body, rows = layered("tiktok_box")
+check("plate plus text per event", len(rows), n * 2)
+plates = [text_of(l) for l in rows if l.startswith("Dialogue: 0,")]
+texts = [text_of(l) for l in rows if l.startswith("Dialogue: 1,")]
+check_true("drawn plate with vector path", all("\\p1" in t for t in plates))
+ahead_alpha = s.STYLES["tiktok_box"]["AheadAlpha"]
+check_true("words ahead are semi-transparent", any(f"\\alpha{ahead_alpha}" in t for t in texts))
 
 print()
 if failures:

@@ -146,6 +146,8 @@ def _run(job, clips, progress=None):
             "subtitleStyle": clip.get("subtitle_style") or params.get("subtitle_style", ""),
             "resolution": params.get("resolution", "1080p"),
             "burnSubs": bool(params.get("burn_subs")),
+            "subtitleWarning": clip.get("subtitle_warning") or (clip.get("subtitles") or {}).get("warning") or None,
+            "subtitleError": clip.get("subtitle_error") or (clip.get("subtitles") or {}).get("error") or None,
             **_decor(clip, job.id),
             "thumb": clip.get("thumb_url"),
             "url": clip.get("url"),

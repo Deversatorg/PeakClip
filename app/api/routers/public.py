@@ -989,6 +989,41 @@ def subtitle_style_font(face: str):
     return FileResponse(faces[index], media_type="font/ttf", headers=_IMMUTABLE)
 
 
+@router.get("/api/clips/source")
+def clip_source(clip: str, request: Request,
+                target: Literal["horizontal", "vertical"] = "vertical"):
+    """Исходник клипа — файл без оформления, на крайний случай.
+
+    «Скачать» в окне клипа отдаёт то, что вшито, а иногда нужен сам момент:
+    без субтитров, заголовка, музыки, вставки и цветокора (меню у «Скачать»).
+    Это чистый мастер, из которого прожиг и собирает оформление (*.clean.mp4,
+    кадр 9:16 — тот, что выбран сейчас). У клипов, нарезанных до чистых
+    мастеров, его нет — тогда отдаётся файл сразу после нарезки (версия v1).
+
+    Хранилище в сервисе держит только главные файлы версий, а мастер лежит на
+    диске рядом с клипом: поэтому файл отдаётся отсюда, после той же проверки
+    владельца, что у прожига.
+    """
+    user = optional_user(request)
+    if accounts_enabled() and user is None:
+        raise HTTPException(401, "Нужно войти")
+    try:
+        clip_file = rerender._find_clip(clip, user)
+    except rerender.RerenderError as exc:
+        raise HTTPException(exc.status, exc.message) from exc
+
+    folder = os.path.dirname(clip_file)
+    cb = clip_versions.clean_base_of(clip_file)
+    clean = f"{cb}_vertical.clean.mp4" if target == "vertical" else f"{cb}.clean.mp4"
+    first = clip_versions.version_names(cb, "v1")[target]
+    for name in (clean, first):
+        path = os.path.join(folder, name)
+        if os.path.isfile(path):
+            return FileResponse(path, media_type="video/mp4",
+                                filename=f"{cb}{'_vertical' if target == 'vertical' else ''}.source.mp4")
+    raise HTTPException(404, {"code": "no_source", "message": "Исходника у этого клипа нет"})
+
+
 @router.get("/api/clips/subtitles")
 def clip_subtitles(clip: str, request: Request,
                    style: str = subs.DEFAULT_STYLE_ID,
