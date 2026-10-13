@@ -38,13 +38,18 @@ PRESETS_DIR = os.path.abspath(os.environ.get(
 STORE_DIR = os.path.join(CACHE_DIR, "footage")
 
 MAX_SECONDS = 180          # длиннее трёх минут вставка не нужна: дальше она идёт по кругу
-OWN_LIMIT = 30             # своих роликов у одного владельца
+OWN_LIMIT = 30             # своих видео или фото у одного владельца
 OWN_RETENTION_DAYS = 10    # после 7 суток клипов ещё запас для позднего render
 INCOMING_RETENTION_HOURS = 24
 # Полоса вставки при наибольшей доле: 60% кадра 1080x1920. Рабочая копия
 # уменьшается так, чтобы покрывать её, — и никогда не увеличивается.
 WORK_W, WORK_H = 1080, 1152
 PREVIEW_SIDE = 360         # короткая сторона копии для предпросмотра
+MAX_SOURCE_SIDE = 8192     # сжатое фото может декодироваться в сотни МБ
+MAX_SOURCE_PIXELS = 36_000_000
+MAX_ASPECT_RATIO = 16
+MAX_WORK_SIDE = 4096
+MAX_PREVIEW_SIDE = 1280
 WORK_FPS = 30
 PREPARE_TIMEOUT = 600
 VIDEO_EXT = (".mp4", ".mov", ".webm", ".mkv", ".m4v")
@@ -249,7 +254,15 @@ def _probe(path):
     video = next((s for s in streams if s.get("codec_type") == "video"), None)
     if not video or not video.get("width") or not video.get("height"):
         raise FootageError(400, "В файле нет видео или изображения")
-    width, height = int(video["width"]), int(video["height"])
+    try:
+        width, height = int(video["width"]), int(video["height"])
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise FootageError(400, "Некорректное разрешение файла") from exc
+    if (min(width, height) < 1 or max(width, height) > MAX_SOURCE_SIDE
+            or width * height > MAX_SOURCE_PIXELS
+            or max(width, height) > min(width, height) * MAX_ASPECT_RATIO):
+        raise FootageError(400, "Разрешение файла слишком велико: до 8192 пикселей по стороне, "
+                                "36 Мп и пропорций 16:1")
     # Ролик с телефона часто лежит боком с пометкой поворота: ffmpeg при
     # обработке повернёт его сам, и считать размеры надо уже повёрнутыми.
     turn = (video.get("tags") or {}).get("rotate")
@@ -282,12 +295,14 @@ def _probe(path):
 
 def work_size(width, height):
     """Размер рабочей копии: покрывает полосу WORK_W x WORK_H, без увеличения."""
-    factor = min(1.0, max(WORK_W / width, WORK_H / height))
+    factor = min(1.0, max(WORK_W / width, WORK_H / height),
+                 MAX_WORK_SIDE / max(width, height))
     return _even(width * factor), _even(height * factor)
 
 
 def preview_size(width, height):
-    factor = min(1.0, PREVIEW_SIDE / min(width, height))
+    factor = min(1.0, PREVIEW_SIDE / min(width, height),
+                 MAX_PREVIEW_SIDE / max(width, height))
     return _even(width * factor), _even(height * factor)
 
 
@@ -432,13 +447,14 @@ def teaser_path(item_id, owner, with_presets):
         info = _probe(source)
         width, height = info["width"], info["height"]
         factor = min(1.0, TEASER_SIDE / min(width, height))
-        is_image = info.get("media_type") == "image"
+        is_image = item.get("media_type") == "image" or info.get("media_type") == "image"
         # Отрывок не с первого кадра: у роликов бывает заставка, а суть — дальше.
         start = 0.0 if is_image else min(5.0, max(0.0, info["duration"] * 0.15))
         os.makedirs(folder, exist_ok=True)
         temporary = path + f".tmp{uuid.uuid4().hex[:6]}.mp4"
         try:
-            loop_args = ["-loop", "1"] if is_image and not source.endswith(".mp4") else []
+            loop_args = (["-stream_loop", "-1"] if is_image and source.endswith(".mp4")
+                         else ["-loop", "1"] if is_image else [])
             subprocess.run(
                 [FFMPEG, "-y", "-v", "error", "-nostdin", *loop_args, "-ss", f"{start:.2f}",
                  "-t", str(TEASER_SECONDS), "-i", source, "-an",
@@ -501,7 +517,7 @@ def add_own(owner, source, title):
     """
     try:
         if len(_own_items(owner)) >= OWN_LIMIT:
-            raise FootageError(409, f"В библиотеке уже {OWN_LIMIT} своих роликов. "
+            raise FootageError(409, f"В библиотеке уже {OWN_LIMIT} своих файлов. "
                                     "Удалите ненужные и повторите.")
         item_id = "u_" + uuid.uuid4().hex[:12]
         title = " ".join(str(title or "").split())[:80] or "Свой файл"

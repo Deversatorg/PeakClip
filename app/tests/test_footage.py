@@ -121,12 +121,28 @@ for bad in ("../x", "p_", "u_../../etc", "x_name", ""):
     refused(f"идентификатор {bad!r} отклонён", lambda bad=bad: footage.ensure(bad, "local", True), 404)
 
 print("размеры копий")
+def fake_image_probe(width, height):
+    payload = {"streams": [{"codec_type": "video", "codec_name": "png",
+                            "width": width, "height": height}],
+               "format": {"format_name": "image2", "duration": "0"}}
+    with mock.patch.object(footage.subprocess, "run", return_value=SimpleNamespace(
+            stdout=json.dumps(payload))):
+        return footage._probe("image.png")
+
+
+for image_size in ((16384, 1), (8192, 1), (8192, 8192), ("broken", 100)):
+    refused(f"небезопасный размер изображения {image_size} отклонён",
+            lambda size=image_size: fake_image_probe(*size), 400)
+check("8K 16:9 остаётся допустимым", fake_image_probe(7680, 4320)["media_type"], "image")
 check("4K 16:9 уменьшается до полосы 1152 по высоте", footage.work_size(3840, 2160), (2048, 1152))
 check("вертикаль 4K уменьшается до ширины 1080", footage.work_size(1216, 2160), (1080, 1918))
 check("маленький ролик не увеличивается", footage.work_size(480, 854), (480, 854))
 check("1080p 16:9 не увеличивается до полосы", footage.work_size(1920, 1080), (1920, 1080))
 check("копия для предпросмотра — короткая сторона 360",
       (footage.preview_size(3840, 2160), footage.preview_size(1080, 1920)), ((640, 360), (360, 640)))
+check("очень широкую вставку ограничиваем и в рабочей копии, и в превью",
+      (footage.work_size(8192, 1024), footage.preview_size(8192, 1024)),
+      ((4096, 512), (1280, 160)))
 
 print("подготовка пресета")
 ready = footage.ensure("p_gta5_mega_ramp", "local", True)
@@ -194,7 +210,10 @@ check("обложка фото сделана", os.path.basename(footage.thumb_p
 img_ready = footage.ensure(img_item["id"], alice, False)
 check("у фото есть рабочая копия mp4", os.path.isfile(img_ready["work"]), True)
 check("у фото есть превью mp4", os.path.isfile(img_ready["preview"]), True)
-check("отрывок фото отдаётся", os.path.isfile(footage.teaser_path(img_item["id"], alice, False)), True)
+photo_teaser = footage.teaser_path(img_item["id"], alice, False)
+check("отрывок фото отдаётся", os.path.isfile(photo_teaser), True)
+check("отрывок фото не обрывается раньше шести секунд",
+      abs(probe(photo_teaser)["duration"] - footage.TEASER_SECONDS) < 0.25, True)
 
 print("отрывок для наведения")
 teaser = footage.teaser_path("p_soap_cubes", "local", True)
