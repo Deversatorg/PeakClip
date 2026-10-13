@@ -419,3 +419,89 @@ test('expired session stops active-run polling and clears the signed-in UI', asy
     vite.kill();
   }
 });
+
+test('profile history shows retry on load failure and signs out after a 401', async (t) => {
+  const playwright = playwrightModule();
+  if (!playwright) {
+    if (process.env.PEAKCLIP_BROWSER_SMOKE_REQUIRED === '1') {
+      throw new Error('Playwright is required for the CI browser smoke test');
+    }
+    t.skip('Install Playwright and set PEAKCLIP_PLAYWRIGHT_PATH if it is not on Node module paths');
+    return;
+  }
+  assert.ok(fs.existsSync(VITE), `Vite entrypoint missing: ${VITE}`);
+
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const vite = spawn(process.execPath, [VITE, '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+    cwd: FRONTEND,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  let browser;
+  try {
+    await waitForServer(`${base}/`, vite);
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage();
+    const state = { authenticated: true, runsMode: 'unavailable', authReads: 0, runReads: 0 };
+    const account = {
+      id: 'pilot-user-profile', name: 'Pilot User', email: 'pilot@example.com',
+      emailVerified: true, fresh: false, role: 'user', plan: 'free',
+      hasPassword: true, providers: [],
+    };
+    await page.route('**/api/**', async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const pathname = url.pathname;
+      const json = (body, status = 200) => route.fulfill({
+        status, contentType: 'application/json', body: JSON.stringify(body),
+      });
+      if (pathname === '/api/health') return json({ ok: true, auth: true, lab: false,
+        google: false, pilotPaused: false, asr: true, model: { available: true }, cv: true });
+      if (pathname === '/api/auth/me') {
+        state.authReads += 1;
+        return state.authenticated ? json(account) : json({ detail: 'Нужно войти' }, 401);
+      }
+      if (pathname === '/api/auth/legal') return json({ published: true,
+        termsVersion: 'pilot-terms-v1', termsUrl: 'https://pilot.example/terms',
+        privacyUrl: 'https://pilot.example/privacy' });
+      if (pathname === '/api/runs') {
+        state.runReads += 1;
+        if (state.runsMode === 'expired') return json({ detail: 'Нужно войти' }, 401);
+        if (state.runsMode === 'unavailable') return route.abort('failed');
+        return json({ runs: [], total: 0, active: null });
+      }
+      if (pathname === '/api/account/storage') return json({ outputBytes: 0, cacheBytes: 0, freeBytes: 0 });
+      if (pathname === '/api/account/quota') return json({ unlimited: false, remainingMinutes: 120,
+        plan: { id: 'free', monthlyMinutes: 120 }, usedMinutes: 0, reservedMinutes: 0,
+        resetsAt: '2026-11-01T00:00:00Z' });
+      if (pathname === '/api/account/active-job') return json({ job: null });
+      if (pathname === '/api/jobs/active') return json({ job: null });
+      return json({});
+    });
+
+    await page.goto(`${base}/profile`);
+    await page.getByRole('alert').waitFor({ timeout: 10_000 });
+    assert.match(await page.getByRole('alert').innerText(), /не удалось загрузить историю/i);
+    assert.equal(await page.locator('.prof__empty').count(), 0,
+      'an API error must not look like a genuinely empty history');
+
+    state.runsMode = 'ok';
+    await page.getByRole('button', { name: 'Попробовать снова' }).click();
+    await page.getByText('Здесь появятся ваши клипы').waitFor({ timeout: 10_000 });
+    assert.ok(state.runReads >= 2, 'retry must issue a fresh history request');
+
+    const readsBeforeExpiry = state.authReads;
+    state.authenticated = false;
+    state.runsMode = 'expired';
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('peakclip:job-finished')));
+    await page.getByRole('heading', { name: 'Ваши клипы будут ждать вас здесь' }).waitFor({ timeout: 10_000 });
+    await page.getByRole('link', { name: 'Войти' }).waitFor({ timeout: 10_000 });
+    assert.ok(state.authReads > readsBeforeExpiry, 'a history 401 must refresh /auth/me');
+    assert.equal(await page.getByRole('alert').count(), 0,
+      'session expiry should switch to the guest view, not show a network error');
+  } finally {
+    if (browser) await browser.close();
+    vite.kill();
+  }
+});

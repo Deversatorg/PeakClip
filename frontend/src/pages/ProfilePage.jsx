@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useI18n } from '../useI18n';
-import { useAccount } from '../useAccount';
+import { refreshAccount, useAccount } from '../useAccount';
 import ClipHistoryTab from './profile/ClipHistoryTab';
 import HistoryGuest from './profile/HistoryGuest';
 import PresetsTab from './profile/PresetsTab';
@@ -34,6 +34,8 @@ export default function ProfilePage() {
   /* История прогонов и занятое место — с сервера (этап 4). Форму ответа
      задал бывший мок профиля, поэтому вкладки при подключении не менялись. */
   const [runs, setRuns] = useState([]);
+  const [runsLoaded, setRunsLoaded] = useState(false);
+  const [runsError, setRunsError] = useState(false);
   const [runsTotal, setRunsTotal] = useState(null);
   // Идущий прогон (план 2026-10-07): сервер отдаёт его рядом с историей, а
   // не в ней. Карточка «режется» стоит первой в своём дне.
@@ -43,16 +45,24 @@ export default function ProfilePage() {
   // История перечитывается и после окна правки (ClipHistoryTab): новое
   // название и вшитый файл должны появиться в списке без перезагрузки.
   const aliveRef = useRef(true);
-  const loadRuns = useCallback(() => {
-    fetch('/api/runs')
-      .then((response) => (response.ok ? response.json() : { runs: [] }))
-      .then((data) => {
-        if (!aliveRef.current) return;
-        setRuns(Array.isArray(data.runs) ? data.runs : []);
-        setRunsTotal(Number.isFinite(data.total) ? data.total : null);
-        setActiveRun(data.active || null);
-      })
-      .catch(() => {});
+  const loadRuns = useCallback(async () => {
+    try {
+      const response = await fetch('/api/runs');
+      if (response.status === 401) {
+        await refreshAccount();
+        return;
+      }
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      if (!aliveRef.current) return;
+      setRuns(Array.isArray(data.runs) ? data.runs : []);
+      setRunsTotal(Number.isFinite(data.total) ? data.total : null);
+      setActiveRun(data.active || null);
+      setRunsLoaded(true);
+      setRunsError(false);
+    } catch {
+      if (aliveRef.current) setRunsError(true);
+    }
   }, []);
   const loadStorage = useCallback(() => {
     fetch('/api/account/storage')
@@ -110,6 +120,10 @@ export default function ProfilePage() {
       if (!document.hidden) {
         try {
           const response = await fetch('/api/runs/active');
+          if (response.status === 401) {
+            await refreshAccount();
+            return;
+          }
           const data = response.ok ? await response.json() : null;
           if (!alive) return;
           if (data) {
@@ -276,9 +290,24 @@ export default function ProfilePage() {
         tabIndex={-1}
       >
         {active === 'history' ? (
-          <ClipHistoryTab runs={runs} total={runsTotal} storage={storage} t={t} lang={lang}
-                          active={activeRun} onStopRun={stopRun}
-                          onEdited={loadRuns} onChanged={reloadAfterChange} />
+          <>
+            {runsError ? (
+              <div role="alert" className="prof__load-error">
+                <p>{t('prof_history_load_error', 'Не удалось загрузить историю. Проверьте подключение и попробуйте ещё раз.')}</p>
+                <button type="button" className="btn" onClick={loadRuns}>
+                  {t('prof_history_retry', 'Попробовать снова')}
+                </button>
+              </div>
+            ) : null}
+            {!runsLoaded && !runsError ? (
+              <p role="status" className="lede">{t('prof_loading', 'Загружаю профиль…')}</p>
+            ) : null}
+            {runsLoaded ? (
+              <ClipHistoryTab runs={runs} total={runsTotal} storage={storage} t={t} lang={lang}
+                              active={activeRun} onStopRun={stopRun}
+                              onEdited={loadRuns} onChanged={reloadAfterChange} />
+            ) : null}
+          </>
         ) : null}
         {active === 'presets' ? <PresetsTab presets={presets} t={t} lang={lang} /> : null}
         {active === 'settings' ? (
