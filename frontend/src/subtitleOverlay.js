@@ -37,6 +37,17 @@ function loadJassub() {
    из памяти страницы, а не из сети. */
 const tracks = new Map();
 
+function clearSubtitleTracks() {
+  tracks.clear();
+  // An account transition also invalidates a subtitle request already in
+  // flight and removes any captions rendered for the previous session.
+  hideSubtitles();
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('peakclip:account', clearSubtitleTracks);
+}
+
 export function subtitleTrack(params) {
   const query = new URLSearchParams(params).toString();
   if (!tracks.has(query)) {
@@ -45,7 +56,9 @@ export function subtitleTrack(params) {
       .catch(() => null);
     tracks.set(query, request);
     // Сбой сети не должен застрять в кэше навсегда.
-    request.then((body) => { if (!body) tracks.delete(query); });
+    request.then((body) => {
+      if (!body && tracks.get(query) === request) tracks.delete(query);
+    });
   }
   return tracks.get(query);
 }
