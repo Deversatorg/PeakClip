@@ -261,9 +261,11 @@ def request_ops(job_id, user, specs, unlimited=False, idempotency=None):
         with _session() as db:
             row = _locked_extension(db, extension_id)
             if row is not None and row.status == "queued":
+                from auth.sessions import now
                 row.status = "error"
                 row.error = "Очередь недоступна: дорезка не поставлена"
                 row.error_kind = "QueueUnavailable"
+                row.finished_at = now()
                 ops = [dict(op, state="failed", error=row.error)
                        for op in (row.params or {}).get("ops") or []]
                 row.params = {**(row.params or {}), "ops": ops}

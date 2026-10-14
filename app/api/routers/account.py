@@ -308,8 +308,8 @@ def export_account(user=Depends(current_user)):
                 "id": str(render.id),
                 "kind": render.kind,
                 "status": render.status,
-                "params": render.args.get("payload"),
-                "result": render.result,
+                "params": _export_render_data(render.args.get("payload")),
+                "result": _export_render_data(render.result),
                 "created_at": _stamp(render.created_at),
                 "finished_at": _stamp(render.finished_at),
             } for render in renders],
@@ -350,6 +350,26 @@ def export_account(user=Depends(current_user)):
                 "revoked_at": _stamp(invite.revoked_at),
             } for invite in invitations],
         }
+
+
+_RENDER_MEDIA_FIELDS = frozenset({
+    "url", "clip_url", "vertical_url", "subtitle_url", "version_url",
+    "files", "storage_key", "path",
+})
+
+
+def _export_render_data(value):
+    """Export edit decisions without expiring media links or internal paths."""
+    if isinstance(value, list):
+        return [_export_render_data(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            key: (failures.describe(RuntimeError(item))["human"]
+                  if key in ("error", "refusal") and isinstance(item, str)
+                  else _export_render_data(item))
+            for key, item in value.items() if key not in _RENDER_MEDIA_FIELDS
+        }
+    return value
 
 
 def _export_feedback(row):

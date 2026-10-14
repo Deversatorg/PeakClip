@@ -90,7 +90,7 @@ def run():
     import footage
     from config import OUTPUT_DIR
     from db import session_factory
-    from models import (AuditLog, Clip, Invitation, Job, Preset,
+    from models import (AuditLog, Clip, Invitation, Job, Preset, RenderRequest,
                         Session as SessionRow, UsageEvent, User)
     from jobs import cleanup, uploads
     import blobs
@@ -586,6 +586,15 @@ def run():
                           params={"url": "private-source"}))
             db.add(Invitation(email=email, token_hash=uuid.uuid4().hex * 2,
                               expires_at=sessions.now()))
+            old_render_error = ("Не удалось обработать /app/output/private/clip.mp4; "
+                                "источник https://media.example/clip?token=SECRET-TOKEN")
+            signed_clip = "https://media.example/clip?token=SECRET-TOKEN"
+            db.add(RenderRequest(user_id=deletion_id, kind="title",
+                                 args={"payload": {"clip_url": signed_clip,
+                                                   "new_title": "Private edit"}},
+                                 status="done", result={"results": [{"ok": False,
+                                     "error": old_render_error, "refusal": old_render_error,
+                                     "clip_url": signed_clip, "url": signed_clip}]}))
             db.add(AuditLog(user_id=deletion_id, action="account.link.google",
                             meta={"email": email, "provider": "google"},
                             ip="203.0.113.10"))
@@ -609,6 +618,12 @@ def run():
                   "выгрузка должна включать устройства без секретов сессии")
             check("audit" in data and data["invitations"],
                   "выгрузка должна раскрывать журнал действий и сведения об инвайтах")
+            render_text = str(data["renders"])
+            check(data["renders"] and "Не удалось обработать" in render_text and
+                  "Private edit" in render_text and
+                  "/app/output/private/clip.mp4" not in render_text and
+                  "SECRET-TOKEN" not in render_text,
+                  "выгрузка не должна раскрывать старые пути и подписанные URL рендера")
         active_refused = client.post("/api/auth/account/delete", json={"password": third_password})
         check(active_refused.status_code == 409 and active_refused.json()["detail"] == "active_job",
               "активный прогон нужно завершить до удаления аккаунта")

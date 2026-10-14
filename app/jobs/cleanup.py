@@ -140,6 +140,15 @@ def cleanup_expired():
     with _session() as db:
         stale_jobs = sweep_stale(db)
     moment = now()
+    # Older enqueue failures were marked terminal without finished_at. The
+    # refusal happens immediately after admission, so queued_at is the safe
+    # retention clock for those rows; otherwise they survive every sweep.
+    with _session() as db:
+        db.execute(update(Job).where(
+            Job.status == "error", Job.error_kind == "QueueUnavailable",
+            Job.finished_at.is_(None),
+        ).values(finished_at=Job.queued_at))
+        db.commit()
     from jobs import render_requests
     try:
         render_cleanup = render_requests.cleanup(

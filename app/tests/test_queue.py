@@ -984,6 +984,8 @@ def run():
                 check(latest is not None and latest.status == "error"
                       and latest.error_kind == "QueueUnavailable",
                       "сбой Redis оставил задание активным в базе")
+                check(latest is not None and latest.finished_at is not None,
+                      "отказ постановки должен иметь время завершения для очистки истории")
                 failed_id = str(latest.id) if latest is not None else None
             if failed_id:
                 with patch.object(runner, "_run_pipeline") as pipeline:
@@ -1031,6 +1033,8 @@ def run():
                     failed_id = str(old.id)
                     check(old.status == "error" and old.error_kind == "QueueUnavailable",
                           "непоставленное задание должно завершиться с QueueUnavailable")
+                    check(old.finished_at is not None,
+                          "непоставленное задание должно истекать по сроку истории")
                 retried = invited.post("/api/jobs", json=payload,
                                        headers={"Idempotency-Key": key})
                 check(retried.status_code == 202

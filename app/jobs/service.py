@@ -169,11 +169,13 @@ def create(req, user, unmetered=False, *, idempotency=None, admit=None):
             job = db.execute(select(Job).where(Job.id == uuid.UUID(job_id))
                              .with_for_update()).scalar_one_or_none()
             if job is not None and job.status == "queued":
+                from auth.sessions import now
                 job.status = "error"
                 job.error = "Очередь недоступна: задача не поставлена"
                 # Причиной в метриках: это поломка самого сервиса, а не
                 # прогона, и разбирается она отдельно от падений пайплайна.
                 job.error_kind = "QueueUnavailable"
+                job.finished_at = now()
                 db.commit()
             elif job is not None:
                 # A worker already picked it up before the Redis reply failed.

@@ -399,6 +399,10 @@ def run():
         failed = extension_of(fifth)
         check("запись и операция закрыты после неясного ответа",
               (failed[1], failed[2][0]["state"]), ("error", "failed"))
+        with session_factory()() as db:
+            failed_row = db.get(Job, uuid.UUID(failed[0]))
+            check("отклонённая дорезка имеет срок завершения для очистки",
+                  failed_row.finished_at is not None, True)
         extend.run_extend(failed[0])
         check("поздняя копия в RQ не запускает отклонённую дорезку",
               extension_of(fifth)[1], "error")

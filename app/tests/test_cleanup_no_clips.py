@@ -63,6 +63,7 @@ try:
                 ("pro_recent", long_owner.id, "error", 8),
                 ("pro_expired", long_owner.id, "error", 31),
                 ("history_old", owner_id, "done", 91),
+                ("queue_refused_old", owner_id, "error", 91),
             ):
                 job = Job(user_id=user_id, status=status, platform="twitch",
                           source_url="https://twitch.tv/videos/1", vod_id="1",
@@ -74,6 +75,12 @@ try:
                     job.idempotency_key_hash = ("a" if name == "recent_error" else "b") * 64
                     job.idempotency_request_hash = "c" * 64
                     job.idempotency_expires_at = now() + timedelta(hours=-1 if name == "recent_error" else 1)
+                if name == "queue_refused_old":
+                    # Rows written before the enqueue timestamp fix had no
+                    # finished_at, so neither file nor history cleanup saw them.
+                    job.error_kind = "QueueUnavailable"
+                    job.finished_at = None
+                    job.queued_at = now() - timedelta(days=days_old)
                 db.add(job)
                 db.flush()
                 jobs[name] = job.id
@@ -127,10 +134,10 @@ try:
         assert quota.reserve(ghost_id, ghost_owner_id, 3600, {}) is None
 
         summary = cleanup_expired()
-        assert summary["jobs"] == 4 and summary["stale_jobs"] == 1, summary
-        assert summary["history_pruned"] == 1, summary
+        assert summary["jobs"] == 5 and summary["stale_jobs"] == 1, summary
+        assert summary["history_pruned"] == 2, summary
         assert summary["idempotency_keys"] == 1, summary
-        for name in ("expired_error", "expired_cancelled", "pro_expired"):
+        for name in ("expired_error", "expired_cancelled", "pro_expired", "queue_refused_old"):
             assert not os.path.exists(os.path.join(output_dir, str(jobs[name])))
         for name in ("recent_error", "active", "has_clip", "pro_recent"):
             assert os.path.isdir(os.path.join(output_dir, str(jobs[name])))
@@ -142,6 +149,7 @@ try:
                 job = db.get(Job, jobs[name])
                 assert job is not None and job.result["expired"] is True
                 assert job.result["clips"] == [] and "plot_id" not in job.result
+            assert db.get(Job, jobs["queue_refused_old"]) is None
             assert db.execute(select(Clip).where(
                 Clip.job_id == jobs["has_clip"])).scalar_one_or_none() is not None
             assert db.get(Job, jobs["has_clip"]) is not None
