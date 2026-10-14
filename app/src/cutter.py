@@ -218,7 +218,8 @@ def prepare_subtitle_burn(sub_path, output_dir, style_id, tag="", extra_styles=(
     """
     safe_sub = _safe_sub_name(sub_path, tag)
     safe_sub_path = os.path.join(output_dir, safe_sub)
-    shutil.copyfile(sub_path, safe_sub_path)
+    if os.path.abspath(sub_path) != os.path.abspath(safe_sub_path):
+        shutil.copyfile(sub_path, safe_sub_path)
     cleanup = [safe_sub_path]
 
     style = subs.STYLES.get(style_id or subs.DEFAULT_STYLE_ID,
@@ -243,6 +244,67 @@ def prepare_subtitle_burn(sub_path, output_dir, style_id, tag="", extra_styles=(
         print("  No suitable font found; libass will substitute one.")
 
     return filter_expr, cleanup
+
+
+def _burn_clip_subtitles(clean_path, target_path, words, style_id, duration,
+                         output_dir, tag, canvas=None, position_y=None, meta_args=None):
+    """Вшить субтитры из слов клипа в видеофайл поверх чистого мастера.
+
+    Возвращает (success: bool, error_message: str | None).
+    """
+    if not os.path.isfile(clean_path) or not words:
+        return False, "нет исходного файла или слов"
+    if canvas is None:
+        try:
+            geom = vertical.probe_geometry(clean_path)
+            canvas = (geom.src_w, geom.src_h)
+        except Exception:
+            canvas = (1920, 1080) if tag.startswith("h") else (1080, 1920)
+    try:
+        ass_text, count = subs.build_ass(
+            [{"words": words}], 0.0, duration,
+            style_id=style_id, canvas=canvas, position_y=position_y
+        )
+    except Exception as e:
+        return False, f"build_ass failed: {e}"
+    if not ass_text or not count:
+        return False, "нет линий субтитров для прожига"
+
+    ass_path = os.path.join(output_dir, f"_burn_subs_{tag}.ass")
+    try:
+        with open(ass_path, "w", encoding="utf-8") as f:
+            f.write(ass_text)
+    except OSError as e:
+        return False, f"failed to write temp ass: {e}"
+
+    cleanup = [ass_path]
+    try:
+        filter_expr, font_cleanup = prepare_subtitle_burn(ass_path, output_dir, style_id, tag)
+        cleanup.extend(font_cleanup)
+        tmp_target = os.path.join(output_dir, f"_tmp_burn_{tag}.mp4")
+        cleanup.append(tmp_target)
+        cmd = [
+            FFMPEG, "-y",
+            "-i", clean_path,
+            "-vf", filter_expr,
+            *encoder.video_args(),
+            "-c:a", "copy",
+            "-movflags", "+faststart",
+            *(meta_args or []),
+            tmp_target
+        ]
+        res = _run_quiet(cmd, cwd=output_dir)
+        if res.returncode == 0 and os.path.isfile(tmp_target) and os.path.getsize(tmp_target) > 0:
+            os.replace(tmp_target, target_path)
+            return True, None
+        err = (res.stderr or "").strip().splitlines()[-1:] if res.stderr else ["ffmpeg error"]
+        return False, f"ffmpeg error: {' '.join(err)}"
+    except InterruptedError:
+        raise
+    except Exception as e:
+        return False, str(e)
+    finally:
+        _cleanup_burn_assets(cleanup)
 
 
 def link_or_copy(src, dst):
@@ -446,7 +508,7 @@ def remove_buffer_leftovers(buffer_file):
 #
 # Ни одно из имён не может принадлежать клипу: клипы называются clip_N_...
 _WORK_PREFIXES = ("buffer_", "_wide_", "_burn_subs", "_sendcmd_", "_burn_font", "_fonts",
-                  "_meta_", "_ytinfo")
+                  "_meta_", "_ytinfo", "_tmp_burn_")
 _WORK_SUFFIXES = ("_asr.wav",)
 
 
@@ -1312,9 +1374,8 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                 # сохраняются в words.json — ниже, когда известны геометрия
                 # обеих версий и якорь раскладки «вебка + экран».
                 #
-                # .ass при нарезке больше не пишется: он хранит то, что вшито в
-                # вертикаль (его же берёт перекадрирование), а у чистого клипа
-                # не вшито ничего.
+                # Слова и .ass сохраняются для последующего редактирования;
+                # burn_subs отдельно оформляет копии чистых мастеров.
                 speech_known = bool(subtitles) and (from_captions or asr_on)
                 clip_word_list = (subs.clip_words(segments, clip_start, clip_end)
                                   if speech_known else [])
@@ -1427,36 +1488,14 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                                 _build_trim_cmd(buffer_file, clean_output_file,
                                                 clip_start, clip_end,
                                                 output_args=meta_args), check=True)
-                # The primary file aliases the clean master for post-render subtitle editing.
-                if os.path.exists(clean_output_file):
-                    link_or_copy(clean_output_file, output_file)
-                elif not os.path.exists(output_file):
-                    open(output_file, "a").close()
-                print(f"Clip successfully saved to {output_file}")
-
-                if report is not None:
-                    if report["out_path"] and os.path.isfile(clean_v_file):
-                        vertical_file = os.path.basename(vert_out)
-                        vertical_conf = report["confidence"]
-                        link_or_copy(clean_v_file, vert_out)
-                        print(f"  Vertical [{vertical_used}] -> {vertical_file} ({report['analysis_seconds']}s)")
-                    elif vertical_used == vertical.NATIVE_MODE:
-                        link_or_copy(clean_output_file, clean_v_file)
-                        link_or_copy(clean_output_file, vert_out)
-                        vertical_file = os.path.basename(vert_out)
-                        print("  Source is already vertical; the clip itself is the 9:16 version.")
-                    else:
-                        print("  No vertical version produced; horizontal clip is unaffected.")
-
-                # Слова клипа — теперь, когда известны геометрия обеих версий
-                # (под неё собираются субтитры каждой) и якорь раскладки.
-                # Пустой список — тоже ответ: речь искали и не нашли. Без
-                # распознавания файла нет вовсе, и у клипа нет вкладки
-                # «Субтитры».
+                # A native vertical source uses the wide clean master. Establish
+                # this before recording geometry for subtitle layout.
+                if report is not None and vertical_used == vertical.NATIVE_MODE:
+                    link_or_copy(clean_output_file, clean_v_file)
+                canvases = {}
                 if speech_known:
-                    canvases = {}
                     for target, path in (("horizontal", clean_output_file),
-                                         ("vertical", clean_v_file if vertical_file else None)):
+                                         ("vertical", clean_v_file if want_vertical else None)):
                         if path and os.path.isfile(path) and os.path.getsize(path) > 0:
                             try:
                                 geom = vertical.probe_geometry(path)
@@ -1470,6 +1509,89 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                                         canvas=canvases)
                     except OSError as e:
                         print(f"  Could not save clip words ({e}).")
+
+                    if clip_word_list:
+                        ass_path = os.path.join(output_dir, f"{base_name}.ass")
+                        try:
+                            subs.write_ass([{"words": clip_word_list}], 0.0, clip_end - clip_start,
+                                           ass_path=ass_path, style_id=subtitle_style,
+                                           canvas=canvases.get("horizontal") or (1920, 1080))
+                        except Exception as e:
+                            print(f"  Could not save .ass subtitle file ({e}).")
+
+                # Определяем вертикальную версию
+                if report is not None:
+                    if report["out_path"] and os.path.isfile(clean_v_file):
+                        vertical_file = os.path.basename(vert_out)
+                        vertical_conf = report["confidence"]
+                    elif vertical_used == vertical.NATIVE_MODE:
+                        vertical_file = os.path.basename(vert_out)
+                        print("  Source is already vertical; the clip itself is the 9:16 version.")
+                    else:
+                        print("  No vertical version produced; horizontal clip is unaffected.")
+
+                subtitle_warning = None
+                subtitle_error = None
+                wide_burned = False
+                vert_burned = False
+
+                if burn_subs:
+                    if not speech_known or not clip_word_list:
+                        subtitle_warning = "Субтитры не вшиты: речь в клипе не обнаружена"
+                        print(f"  [Внимание] {subtitle_warning}.")
+                        if os.path.exists(clean_output_file):
+                            link_or_copy(clean_output_file, output_file)
+                        if vertical_file and os.path.isfile(clean_v_file):
+                            link_or_copy(clean_v_file, vert_out)
+                    else:
+                        progress.set_cut_step("вшиваю субтитры")
+                        print(f"Burning subtitles into clip ({subtitle_style or subs.DEFAULT_STYLE_ID})...")
+                        ok_h, err_h = _burn_clip_subtitles(
+                            clean_output_file, output_file, clip_word_list, subtitle_style,
+                            clip_end - clip_start, output_dir, tag=f"h_{file_token}",
+                            canvas=canvases.get("horizontal"), meta_args=meta_args
+                        )
+                        if ok_h:
+                            wide_burned = True
+                            print(f"  Subtitles burned into horizontal clip: {os.path.basename(output_file)}")
+                        else:
+                            subtitle_error = err_h or "Ошибка прожига горизонтали"
+                            print(f"  [Ошибка] Не удалось вшить субтитры в горизонталь: {subtitle_error}")
+                            if os.path.exists(clean_output_file):
+                                link_or_copy(clean_output_file, output_file)
+
+                        if vertical_file and os.path.isfile(clean_v_file):
+                            ok_v, err_v = _burn_clip_subtitles(
+                                clean_v_file, vert_out, clip_word_list, subtitle_style,
+                                clip_end - clip_start, output_dir, tag=f"v_{file_token}",
+                                canvas=canvases.get("vertical"),
+                                position_y=(report or {}).get("subtitle_anchor_y"),
+                                meta_args=meta_args
+                            )
+                            if ok_v:
+                                vert_burned = True
+                                print(f"  Subtitles burned into vertical clip: {os.path.basename(vert_out)}")
+                            else:
+                                if not subtitle_error:
+                                    subtitle_error = err_v or "Ошибка прожига вертикали"
+                                print(f"  [Ошибка] Не удалось вшить субтитры в вертикаль: {err_v}")
+                                link_or_copy(clean_v_file, vert_out)
+                else:
+                    if speech_known and not clip_word_list:
+                        subtitle_warning = "Речь в клипе не обнаружена"
+                    if os.path.exists(clean_output_file):
+                        link_or_copy(clean_output_file, output_file)
+                    if vertical_file and os.path.isfile(clean_v_file):
+                        link_or_copy(clean_v_file, vert_out)
+
+                if not os.path.exists(output_file):
+                    if os.path.exists(clean_output_file):
+                        link_or_copy(clean_output_file, output_file)
+                    else:
+                        open(output_file, "a").close()
+                print(f"Clip successfully saved to {output_file}")
+                if vertical_file and os.path.isfile(vert_out):
+                    print(f"  Vertical [{vertical_used}] -> {vertical_file} ({report.get('analysis_seconds', 0) if report else 0}s)")
 
                 last_snapped_end_abs = buffer_start_sec + clip_end
 
@@ -1508,9 +1630,17 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                     'subtitle_style': subtitle_style or subs.DEFAULT_STYLE_ID,
                     'title_profile': subtitle_style or subs.DEFAULT_STYLE_ID,
                     # Есть слова — у клипа есть вкладка «Субтитры»; вшиты
-                    # субтитры только после прожига (jobs/rerender.burn).
+                    # субтитры только после прожига (jobs/rerender.burn) или при burn_subs.
                     'words': bool(speech_known and os.path.isfile(words_path)),
-                    'subtitles': {'burned': False},
+                    'subtitles': {
+                        'burned': bool(wide_burned or vert_burned),
+                        'style': subtitle_style or subs.DEFAULT_STYLE_ID,
+                        'position': 'auto',
+                        **({'error': subtitle_error} if subtitle_error else {}),
+                        **({'warning': subtitle_warning} if subtitle_warning else {}),
+                    },
+                    'subtitle_warning': subtitle_warning or "",
+                    'subtitle_error': subtitle_error or "",
                     'audio_filter': audio_filter if asr_on else "",
                     # Язык речи клипа (определён сам, см. _adopt_detected_language) —
                     # страница показывает его чипом в шапке результатов.
@@ -1545,8 +1675,13 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
         with open(index_path, "w", encoding="utf-8-sig", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=list(clip_records[0].keys()))
             writer.writeheader()
-            writer.writerows({**record, 'clip_version': json.dumps(
-                record['clip_version'], ensure_ascii=False, allow_nan=False)} for record in clip_records)
+            writer.writerows({
+                **record,
+                'clip_version': json.dumps(record['clip_version'], ensure_ascii=False,
+                                           allow_nan=False),
+                'subtitles': json.dumps(record['subtitles'], ensure_ascii=False,
+                                        allow_nan=False),
+            } for record in clip_records)
         print(f"\nClip index saved to {index_path}")
 
     return clip_records

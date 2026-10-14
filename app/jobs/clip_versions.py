@@ -22,6 +22,7 @@
 v1 — исходник, каким клип вышел из нарезки: он не удаляется. Из остальных
 хранятся последние KEEP, активная — всегда.
 """
+import ast
 import csv
 import json
 import os
@@ -352,7 +353,7 @@ def _now():
 # Название, оформление и коррекция клипа живут в строке clips.csv. Версия
 # помнит их, какими они были, и при переключении возвращает: следующий прожиг
 # должен стартовать от той версии, на которую переключились.
-_ROW_FIELDS = ("title", "title_style", "color_grade")
+_ROW_FIELDS = ("title", "title_style", "color_grade", "subtitles", "subtitle_warning", "subtitle_error")
 
 
 def _matches(row, cb):
@@ -421,6 +422,8 @@ def append_row(folder, record):
     row = dict(record)
     if isinstance(row.get("clip_version"), (dict, list)):
         row["clip_version"] = json.dumps(row["clip_version"], ensure_ascii=False)
+    if isinstance(row.get("subtitles"), dict):
+        row["subtitles"] = json.dumps(row["subtitles"], ensure_ascii=False)
     try:
         fields = None
         if os.path.isfile(csv_path):
@@ -587,9 +590,31 @@ def _migrate(folder, cb):
         if files:
             entries.append(_entry(1, "original", files, restore.get("row") or {}))
 
+    details = {}
+    sub_raw = current_row.get("subtitles")
+    if sub_raw:
+        if isinstance(sub_raw, dict):
+            details["subtitles"] = sub_raw
+        elif isinstance(sub_raw, str):
+            try:
+                parsed = json.loads(sub_raw)
+            except (TypeError, ValueError):
+                # Старые строки clips.csv были записаны csv.DictWriter прямо
+                # из dict, то есть с Python repr, а не с JSON.
+                try:
+                    parsed = ast.literal_eval(sub_raw)
+                except (SyntaxError, ValueError):
+                    parsed = None
+            if isinstance(parsed, dict):
+                details["subtitles"] = parsed
+    if current_row.get("subtitle_warning"):
+        details["subtitle_warning"] = current_row.get("subtitle_warning")
+    if current_row.get("subtitle_error"):
+        details["subtitle_error"] = current_row.get("subtitle_error")
+
     if not entries:
         files = _capture(folder, cb, "v1", roles=ROLES)
-        return {"active": "v1", "versions": [_entry(1, "original", files, current_row)]}
+        return {"active": "v1", "versions": [_entry(1, "original", files, current_row, details=details)]}
 
     # Совпадает ли то, что сейчас под главными именами, с какой-то версией.
     if not restore and active:
@@ -819,7 +844,13 @@ def burned_subtitles(clip, job_folder):
     if not name or not job_folder:
         return None
     root = os.path.join(OUTPUT_DIR, os.path.basename(str(job_folder)))
-    return active_details(root, clean_base_of(name)).get("subtitles")
+    subs = active_details(root, clean_base_of(name)).get("subtitles")
+    if isinstance(subs, dict):
+        if not subs.get("burned", True):
+            return None
+        res = {k: v for k, v in subs.items() if k in ("style", "position")}
+        return res or subs
+    return subs
 
 
 def attach(clips, folder):

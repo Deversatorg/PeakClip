@@ -229,6 +229,8 @@ function replay(node, name) {
 /* Строка про субтитры в мете клипа. Старые клипы: что заказали в форме.
    Нарезанные после переноса субтитров: что вшито в файл сейчас. */
 function subsLabel(clip, t) {
+  if (clip.subtitleWarning) return clip.subtitleWarning;
+  if (clip.subtitleError) return t('prof_clip_subs_error', 'ошибка субтитров');
   if (!clip.words) {
     return clip.burnSubs
       ? t('prof_clip_subs_on', 'субтитры в кадре')

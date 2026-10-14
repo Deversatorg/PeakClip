@@ -7,16 +7,18 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const src = fs.readFileSync(path.join(__dirname, '../../frontend/src/legacy.js'), 'utf8');
-const start = src.indexOf('async function applySubtitlePreview(');
-if (start < 0) throw new Error('applySubtitlePreview не найдена');
-let depth = 0;
-let end = -1;
-for (let index = src.indexOf('{', start); index < src.length; index++) {
-  if (src[index] === '{') depth++;
-  else if (src[index] === '}' && --depth === 0) { end = index + 1; break; }
+function extractFunction(name) {
+  const declaration = src.indexOf('function ' + name + '(');
+  const start = src.slice(declaration - 6, declaration) === 'async ' ? declaration - 6 : declaration;
+  if (start < 0) throw new Error(name + ' не найдена');
+  let depth = 0;
+  for (let index = src.indexOf('{', start); index < src.length; index++) {
+    if (src[index] === '{') depth++;
+    else if (src[index] === '}' && --depth === 0) return src.slice(start, index + 1);
+  }
+  throw new Error(name + ' не разобрана');
 }
-if (end < 0) throw new Error('applySubtitlePreview не разобрана');
-const functionSource = src.slice(start, end);
+const functionSource = ['syncLiveBase', 'applySubtitlePreview'].map(extractFunction).join('\n');
 
 function fixture({ footage = false, enabled = true, style = 'tiktok_classic', result = 'shown', fallbackResult = 'shown' } = {}) {
   const calls = { shown: [], fallback: [], hidden: 0, restored: 0, inserted: [] };
@@ -27,12 +29,16 @@ function fixture({ footage = false, enabled = true, style = 'tiktok_classic', re
     querySelector: name => name === '.clip__title-overlay' ? title : null,
     insertBefore: (canvas, anchor) => calls.inserted.push({ canvas, anchor }),
   };
-  const player = {};
+  const player = { dataset: {} };
   const input = { dataset: { clipId: 'clip-1', url: '/api/jobs/run/clips/clip.mp4' } };
   const note = { textContent: '', hidden: true };
+  const classes = new Set(['clip--v']);
   const card = {
     dataset: { clipKey: 'stage', words: '1' },
-    classList: { contains: name => name === 'clip--v' },
+    classList: {
+      contains: name => classes.has(name),
+      toggle: (name, on) => on ? classes.add(name) : classes.delete(name),
+    },
     querySelector: name => ({
       '.clip__player': player, '.clip__title-input': input,
       '.clip__subs-note': note, '.clip__preview-box': box,
@@ -44,8 +50,14 @@ function fixture({ footage = false, enabled = true, style = 'tiktok_classic', re
     burnedSubtitles: () => ({ style: 'tiktok_classic', position: 'bottom' }),
     normalizeSubState: () => ({}), currentTr: () => ({}), t: (_tr, _key, fallback) => fallback,
     hideSubtitles: () => { calls.hidden++; },
-    restoreSubtitleBase: () => { calls.restored++; },
-    ensureSubtitleCleanBase: () => true,
+    NO_DECOR: {}, bakedDecor: new Map([['clip-1', 'baked']]),
+    unbakedDecor: () => footage || !enabled || style !== 'tiktok_classic' ? { changed: true } : null,
+    applyColorPreview: () => {},
+    swapFootageBase: (video, clean) => {
+      if (clean) video.dataset.footBase = 'baked.mp4';
+      else { delete video.dataset.footBase; calls.restored++; }
+    },
+    subtitlesOn: () => false,
     showSubtitles: async (video, params, createCanvas) => {
       calls.shown.push({ video, params, createCanvas });
       if (createCanvas) createCanvas();
@@ -83,7 +95,7 @@ test('без вставки совпадающий прожжённый стил
   await apply();
   assert.equal(calls.shown.length, 0);
   assert.equal(calls.hidden, 1);
-  assert.equal(calls.restored, 1);
+  assert.equal(calls.restored, 0);
 });
 
 test('выключенные субтитры со вставкой не показываются; сбой JASSUB даёт кадр', async () => {

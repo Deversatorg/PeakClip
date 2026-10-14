@@ -30,7 +30,8 @@ RUN_STATUS = {"ok", "degraded", "partial", "empty", "error", "cancelled"}
 RERANKER = {"off", "heuristic", "ollama", "local_ml", "local_ml_only"}
 VERTICAL = {"off", "blur", "crop", "static", "smart", "speakers", "asd", "auto"}
 SUBTITLE_STYLE = {"tiktok_classic", "minimal_pop", "neon_drop",
-                  "marker_box", "hype_bounce", "editorial_serif", ""}
+                  "marker_box", "editorial_serif",
+                  "podcast_clean", "beast_mode", "impact_caps", "tiktok_box", ""}
 RESOLUTION = {"1080p", "720p", "480p"}
 PLATFORM = {"twitch", "youtube"}
 

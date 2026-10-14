@@ -12,7 +12,8 @@ from pydantic import BaseModel, Field
 # стоял копией в двух формах, и новый профиль легко было добавить в одну.
 # Совпадение со STYLES проверяет tests/test_subtitles.py.
 SubtitleStyleId = Literal["tiktok_classic", "minimal_pop", "neon_drop",
-                          "marker_box", "hype_bounce", "editorial_serif"]
+                          "marker_box", "hype_bounce", "editorial_serif",
+                          "podcast_clean", "beast_mode", "impact_caps", "tiktok_box"]
 
 
 class JobRequest(BaseModel):

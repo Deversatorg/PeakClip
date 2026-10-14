@@ -32,9 +32,12 @@ const sandbox = {
   FOOTAGE_DEFAULTS: { position: 'bottom', share: 0.45, focus: 0.5, start: 0, volume: 0, scale: 1, media_type: 'video' },
   t: (tr, key, fallback) => (tr && tr[key]) || fallback,
   localStorage: { getItem: key => (stored.has(key) ? stored.get(key) : null) },
+  isValidClipUrl: value => typeof value === 'string' && value.startsWith('https://'),
+  clipVersions: new Map(),
+  URLSearchParams,
 };
 ['footageStoreKey', 'footageState', 'restoreFootageState', 'footageLayoutKey', 'footageClock',
- 'footageCleanUrl', 'cleanUrlFor', 'footagePositionLabel', 'footageSummary', 'footageForBurn',
+ 'footageCleanUrl', 'cleanSourceUrl', 'cleanUrlFor', 'footagePositionLabel', 'footageSummary', 'footageForBurn',
  'footageGeometry', 'footageBand', 'footageCover', 'footagePlacement', 'footageDrift', 'footageCatchUp']
   .forEach(name => vm.runInNewContext(matchFn(name), sandbox));
 
@@ -89,11 +92,31 @@ test('сервисный плеер берёт явную ссылку на чи
   const player = {
     dataset: { cleanUrl: '/api/jobs/run/clean/clip_vertical.mp4' },
     getAttribute: () => 'https://storage.example/clip.mp4?X-Amz-Signature=1',
+    closest: () => null,
   };
   assert.equal(sandbox.cleanUrlFor(player), player.dataset.cleanUrl);
   delete player.dataset.cleanUrl;
   player.getAttribute = () => '/files/run/clip_vertical.mp4';
   assert.equal(sandbox.cleanUrlFor(player), '/files/run/clip_vertical.clean.mp4');
+
+  const input = { dataset: {
+    url: 'https://storage.example/clip.mp4?X-Amz-Signature=1',
+    vurl: 'https://storage.example/clip_vertical.mp4?X-Amz-Signature=2',
+    clipId: 'clip-1',
+  } };
+  const serviceCard = {
+    querySelector: () => input,
+    classList: { contains: name => name === 'clip--v' },
+  };
+  sandbox.clipVersions.set('clip-1', { active: 'v2' });
+  player.closest = () => serviceCard;
+  player.getAttribute = () => 'https://storage.example/clip_vertical.mp4?X-Amz-Signature=2';
+  const source = sandbox.cleanUrlFor(player);
+  assert.ok(source.startsWith('/api/clips/source?'));
+  const query = new URL(source, 'https://peakclip.test').searchParams;
+  assert.equal(query.get('clip'), input.dataset.vurl);
+  assert.equal(query.get('target'), 'vertical');
+  assert.equal(query.get('v'), 'v2');
 });
 
 test('сводка на кнопке вкладки', () => {

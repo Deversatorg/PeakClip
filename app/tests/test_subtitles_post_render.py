@@ -334,6 +334,31 @@ try:
         check("неизвестный стиль — 422", client.get(url + "&style=nope").status_code, 422)
         check("нет клипа — 404",
               client.get(f"/api/clips/subtitles?clip=/files/{job}/missing.mp4").status_code, 404)
+
+        # Исходник из меню «Скачать»: чистый мастер нужной формы, не главный файл.
+        for name, data in ((f"{base}_vertical.clean.mp4", b"clean-v"), (f"{base}.clean.mp4", b"clean-h")):
+            with open(os.path.join(folder, name), "wb") as fh:
+                fh.write(data)
+        src = client.get(f"/api/clips/source?clip=/files/{job}/{base}_vertical.mp4&target=vertical")
+        check("исходник 9:16 — чистый мастер вертикали", (src.status_code, src.content), (200, b"clean-v"))
+        check("исходник для плеера открывается inline",
+              src.headers.get("content-disposition", "").startswith("inline;"), True)
+        check("исходник владельца не кэшируется общим прокси",
+              src.headers.get("cache-control"), "private, no-store")
+        src = client.get(f"/api/clips/source?clip=/files/{job}/{base}.mp4&target=horizontal")
+        check("исходник 16:9 — чистый мастер горизонтали", (src.status_code, src.content), (200, b"clean-h"))
+        os.remove(os.path.join(folder, f"{base}.clean.mp4"))
+        with open(os.path.join(folder, f"{base}.v1.mp4"), "wb") as fh:
+            fh.write(b"first")
+        src = client.get(f"/api/clips/source?clip=/files/{job}/{base}.mp4&target=horizontal")
+        check("нет мастера — файл сразу после нарезки (v1)", (src.status_code, src.content), (200, b"first"))
+        os.remove(os.path.join(folder, f"{base}.v1.mp4"))
+        src = client.get(f"/api/clips/source?clip=/files/{job}/{base}.mp4&target=horizontal")
+        check("нет ни мастера, ни v1 — 404 no_source",
+              (src.status_code, src.json()["detail"]["code"]), (404, "no_source"))
+        check("чужой или несуществующий клип — 404",
+              client.get(f"/api/clips/source?clip=/files/{job}/missing.mp4").status_code, 404)
+
         os.remove(os.path.join(folder, base + ".words.json"))
         gone = client.get(url)
         check("нет слов (старый клип) — 404 no_words",

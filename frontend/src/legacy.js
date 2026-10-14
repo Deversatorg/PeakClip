@@ -1,5 +1,5 @@
 import { formatTitleForOverlay } from './titleOverlay.js';
-import { hideSubtitles, showSubtitles, showSubtitleFallback } from './subtitleOverlay.js';
+import { hideSubtitles, showSubtitles, showSubtitleFallback, subtitlesOn } from './subtitleOverlay.js';
 import {
   loadTitleStyleMeta, defaultsFor, baseSizeFor, emScaleOf, previewVars,
   rememberStyle, recallStyle, pickStyle, listPresets, savePreset, deletePreset,
@@ -1567,7 +1567,6 @@ if (ON_FORM) (async function checkHealth() {
     // Без faster-whisper пайплайн доходит до конца, но молча отдаёт клипы без
     // текста: раньше об этом знал только журнал, теперь — сама форма.
     if (data.asr === false) {
-      ASR_OK = false;
       lockSubtitles();
     }
     const ollama = data.reranker || {};
@@ -2885,7 +2884,8 @@ const TEMPLATE_KEY = {
    как «9:16 не вышло». */
 function isNativeVertical(c) { return c.vertical_mode === 'native'; }
 const SUB_KEY = { tiktok_classic:'opt_sub1_n', minimal_pop:'opt_sub2_n', neon_drop:'opt_sub3_n',
-                  marker_box:'opt_sub4_n', hype_bounce:'opt_sub5_n', editorial_serif:'opt_sub6_n' };
+                  marker_box:'opt_sub4_n', editorial_serif:'opt_sub5_n', podcast_clean:'opt_sub6_n',
+                  beast_mode:'opt_sub7_n', impact_caps:'opt_sub8_n', tiktok_box:'opt_sub9_n' };
 
 function t(tr, key, fallback) { return tr[key] !== undefined ? tr[key] : fallback; }
 
@@ -3272,6 +3272,9 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
     ? `<span class="clip__tag clip__crown">${t(tr, 'js_top_moment', 'Сильнейший сигнал зрителей')}</span>` : '';
   const warn = missed
     ? `<span class="clip__tag clip__warn">${t(tr, 'js_vert_failed', '9:16 не вышло')}</span>` : '';
+  const subWarn = c.subtitle_warning
+    ? `<span class="clip__tag clip__warn" title="${esc(c.subtitle_warning)}">${esc(c.subtitle_warning)}</span>`
+    : (c.subtitle_error ? `<span class="clip__tag clip__warn" title="${esc(c.subtitle_error)}">${t(tr, 'js_subs_error', 'Ошибка субтитров')}</span>` : '');
   const versionId = c.clip_version && c.clip_version.version_id;
   // Оценка спрашивает ровно то же, что экран обучения, и теми же словами —
   // список ступеней у них общий (clipGrades.js). Раньше здесь стояли голые
@@ -3359,7 +3362,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
                 srcName ? `<span class="clip__rank-src" aria-hidden="true">${esc(srcName)}</span>` : ''}
               <span class="clip__facts">${facts.join('')}</span>
             </div>
-            ${crown || twin || warn ? `<div class="clip__tags">${crown}${twin}${warn}</div>` : ''}
+            ${crown || twin || warn || subWarn ? `<div class="clip__tags">${crown}${twin}${warn}${subWarn}</div>` : ''}
             <label class="clip__title-label" for="cliptitle-${domKey}">
               ${t(tr, 'js_title_label', 'Название')}
             </label>
@@ -3377,7 +3380,12 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
           </header>
           ${clipTabs(domKey, tr, {
             title: titleStyleControls(domKey, styleId, tr, c.title_style, c.duration_s),
-            subs: c.words ? subtitleControls(domKey, tr) : null,
+            subs: c.words ? subtitleControls(domKey, tr) : (c.subtitle_warning || c.subtitle_error ? `
+              <div class="clip__style is-off">
+                <p class="clip__panel-hint is-warn" style="color: #ffaa40; padding: 12px 16px;">
+                  ⚠ ${esc(c.subtitle_warning || c.subtitle_error)}
+                </p>
+              </div>` : null),
             color: colorGradeControls(domKey, tr, initialGrade),
             frame: framingControls(domKey, c, tr),
             music: MUSIC_TRENDS_ENABLED ? musicControls(domKey, c, tr) : '',
@@ -3399,18 +3407,17 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
           <footer class="clip__foot">
             <div class="clip__title-status" aria-live="polite"></div>
             <div class="clip__cta">
-              <a class="btn btn--sm clip__download" href="${esc(mainDownloadUrl)}"
-                 download="${esc(downloadName(titleVal, mainUrl))}">
-                ${t(tr, 'js_dl_169', 'Скачать')} ${mainFmt}</a>
-              <button type="button" class="btn--rerender"
-                      data-clip-id="${esc(domKey)}"
-                      title="${t(tr, 'js_burn_hint', 'Впечатает заголовок в видео и заменит текущий файл')}">
-                ${t(tr, 'js_burn_btn', 'Вшить в MP4')}
-              </button>
-              <button type="button" class="btn--burn-all btn--burn-all-card"
-                      title="${t(tr, 'js_burn_all_hint', 'Вшить названия во все готовые клипы и заменить файлы')}">
-                ${t(tr, 'js_burn_all_short', 'Вшить во все')}
-              </button>
+              <div class="clip__dl">
+                <a class="btn btn--sm clip__download" href="${esc(mainDownloadUrl)}" data-fmt="${mainFmt}"
+                   download="${esc(downloadName(titleVal, mainUrl))}">
+                  <span class="clip__dl-label">${t(tr, 'js_dl_169', 'Скачать')} ${mainFmt}</span></a>
+                <button type="button" class="clip__dl-more" aria-haspopup="menu" aria-expanded="false"
+                        aria-label="${esc(t(tr, 'js_dl_more', 'Ещё: вшить без скачивания, исходник'))}"
+                        title="${esc(t(tr, 'js_dl_more', 'Ещё: вшить без скачивания, исходник'))}">
+                  <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5L6 8l3.5-3.5"/></svg>
+                </button>
+              </div>
+              <p class="clip__dl-note" hidden></p>
             </div>
             <button type="button" class="clip__restore${c.restorable ? '' : ' hidden'}" data-clip-id="${esc(domKey)}">
               ${t(tr, 'js_restore_btn', 'Вернуть исходное видео')}
@@ -3600,7 +3607,7 @@ function handleTabClearClick(e) {
       if (!field) return;
       titleOff.add(field.dataset.clipId);
       one.dataset.touched = '1';
-      disarmRerender(one);
+      syncDownloadCta(one);
       syncTitleOff(one, tr);
     });
   } else if (id === 'subs') {
@@ -3609,7 +3616,7 @@ function handleTabClearClick(e) {
     pair.forEach(one => {
       storeSubtitleState(one, next);
       one.dataset.touched = '1';
-      disarmRerender(one);
+      syncDownloadCta(one);
     });
     applySubtitlePreview(card);
   } else if (id === 'color') {
@@ -3618,7 +3625,7 @@ function handleTabClearClick(e) {
     if (!values || !fresh) return;
     Object.assign(values, fresh);
     card.dataset.touched = '1';
-    disarmRerender(card);
+    syncDownloadCta(card);
     syncColorControls(card, values);
     applyColorPreview(card);
     syncTwinColor(card, values);
@@ -3649,7 +3656,7 @@ function handleTitleReturnClick(e) {
     if (!field) return;
     titleOff.delete(field.dataset.clipId);
     one.dataset.touched = '1';
-    disarmRerender(one);
+    syncDownloadCta(one);
     syncTitleOff(one, tr);
   });
   // Вернули заголовок — показываем его сразу, а не только до конца интро.
@@ -3668,7 +3675,7 @@ function titleStyleForBurn(domKey) {
    (applySubtitlePreview), в файл ложится по «Вшить в MP4» вместе с
    заголовком, цветом, музыкой и вставкой. */
 const SUB_STYLE_IDS = ['tiktok_classic', 'minimal_pop', 'neon_drop', 'marker_box',
-  'hype_bounce', 'editorial_serif'];
+  'hype_bounce', 'editorial_serif', 'podcast_clean', 'beast_mode', 'impact_caps', 'tiktok_box'];
 const SUB_POSITIONS = [
   ['auto', 'js_subs_pos_auto', 'Авто'],
   ['bottom', 'js_subs_pos_bottom', 'Внизу'],
@@ -3677,13 +3684,17 @@ const SUB_POSITIONS = [
 ];
 // Тем же файлом шрифта, что уходит в прожиг (@font-face в index.css).
 const SUB_FONT = {
+  hype_bounce: '"Peakclip Sub Hype"',
   tiktok_classic: '"Peakclip Title"', minimal_pop: '"Peakclip Title"',
   neon_drop: '"Peakclip Title"', marker_box: '"Peakclip Sub Marker"',
-  hype_bounce: '"Peakclip Sub Hype"', editorial_serif: '"Peakclip Sub Editorial"',
+  editorial_serif: '"Peakclip Sub Editorial"',
+  podcast_clean: '"Peakclip Sub Podcast"', beast_mode: '"Peakclip Sub Beast"',
+  impact_caps: '"Peakclip Sub Impact"', tiktok_box: '"Peakclip Sub TikTok"',
 };
 const SUB_LAST_KEY = 'peakclip:subs:last';
 
 function subStyleName(tr, style) {
+  if (style === 'hype_bounce') return t(tr, 'opt_sub_legacy_hype', 'Hype Bounce');
   return t(tr, SUB_KEY[style] || '', style);
 }
 
@@ -3830,7 +3841,7 @@ function handleSubtitleClick(e) {
   [card, ...twinCards(card)].forEach(one => {
     storeSubtitleState(one, next);
     one.dataset.touched = '1';
-    disarmRerender(one);
+    syncDownloadCta(one);
   });
   try {
     localStorage.setItem(SUB_LAST_KEY, next.style);
@@ -3849,27 +3860,38 @@ function subtitlesForBurn(card) {
   return { enabled: st.enabled, style: st.style, position: st.position };
 }
 
-/* После прожига показываем новые субтитры поверх чистого мастера. В сервисе
-   его URL отдаёт API, в локальном режиме это соседний *.clean.mp4. */
-function ensureSubtitleCleanBase(player) {
-  if (player.dataset.footBase) return true;
-  if (!cleanUrlFor(player)) return false;
-  swapFootageBase(player, true);
-  player.dataset.subsClean = '1';
-  return true;
-}
+/* Одно правило для окна клипа со словами (2026-10-12).
 
-function restoreSubtitleBase(card, player) {
-  if (!player.dataset.subsClean) return;
-  delete player.dataset.subsClean;
+   Окно совпадает с файлом — играет сам файл, и поверх него ничего не
+   рисуется: это ровно то, что скачается. Есть невшитые правки — плеер
+   переходит на чистый мастер, а заголовок, субтитры и цвет рисуются поверх
+   вживую. Раньше наложения ложились на файл с уже вшитым оформлением:
+   заголовок двоился, а субтитры другого стиля в сервисе не показывались
+   вовсе («появится после прожига») — выбор стиля выглядел поломкой.
+
+   Если в файл ничего не вшито (исходник после нарезки), он сам и есть
+   чистая основа — плеер не перезагружается. */
+function syncLiveBase(card) {
+  const player = card.querySelector('.clip__player');
+  const input = card.querySelector('.clip__title-input');
+  if (!player || !input || !card.dataset.words || !bakedDecor.has(input.dataset.clipId)) return;
+  const live = !!unbakedDecor(card);
+  card.classList.toggle('is-live', live);
+  card.classList.toggle('is-baked', !live);
+  const fileClean = bakedDecor.get(input.dataset.clipId) === JSON.stringify(NO_DECOR);
   const box = card.querySelector('.clip__preview-box');
-  // Превью вставки держит чистый мастер само — не отнимаем.
-  if (box && box.classList.contains('has-footage')) return;
-  swapFootageBase(player, false);
+  const footage = !!(box && box.classList.contains('has-footage'));
+  if (live && !fileClean) {
+    swapFootageBase(player, true);
+    if (player.dataset.footBase) player.dataset.liveBase = '1';
+  } else if (player.dataset.liveBase) {
+    delete player.dataset.liveBase;
+    // Превью вставки держит чистый мастер само — не отнимаем.
+    if (!footage) swapFootageBase(player, false);
+  }
+  applyColorPreview(card);
 }
 
-/* Предпросмотр субтитров у клипа на сцене. Рисует только то, чего нет в
-   самом файле: вшиты ровно такие же субтитры — наложение не нужно. */
 async function applySubtitlePreview(card) {
   if (!card || card.dataset.clipKey !== STAGE_KEY) return;
   const player = card.querySelector('.clip__player');
@@ -3886,26 +3908,20 @@ async function applySubtitlePreview(card) {
     return;
   }
   const st = subtitleStates.get(input.dataset.clipId) || normalizeSubState({});
-  const history = clipVersions.get(input.dataset.clipId);
-  const burned = burnedSubtitles(history && history.versions);
-  const burnedSubs = burned && typeof burned === 'object' ? burned : null;
-  const box = card.querySelector('.clip__preview-box');
-  const footagePreview = !!box && box.classList.contains('has-footage');
-  const inFile = st.enabled
-    ? !!burnedSubs && burnedSubs.style === st.style && burnedSubs.position === st.position
-    : !burnedSubs;
-  // При вставке виден чистый мастер, а не файл с прожжёнными субтитрами:
-  // даже совпадающий стиль нужно нарисовать поверх составного кадра.
-  if (inFile && !footagePreview) {
-    restoreSubtitleBase(card, player);
+  syncLiveBase(card);
+  // Окно совпадает с файлом: субтитры (если они есть) видны в самом файле.
+  if (!card.classList.contains('is-live')) {
     hideSubtitles();
     setNote('');
     return;
   }
-  if (burnedSubs && !footagePreview && !ensureSubtitleCleanBase(player)) {
+  const box = card.querySelector('.clip__preview-box');
+  const footagePreview = !!box && box.classList.contains('has-footage');
+  const fileClean = bakedDecor.get(input.dataset.clipId) === JSON.stringify(NO_DECOR);
+  if (!fileClean && !player.dataset.footBase) {
     hideSubtitles();
     setNote(t(tr, 'js_subs_note_burned',
-      'В этом файле уже вшиты другие субтитры. Новый вид появится после «Вшить в MP4».'));
+      'Не открылся исходник клипа, поэтому новый вид субтитров виден только после «Вшить и скачать».'));
     return;
   }
   if (!st.enabled) {
@@ -3931,7 +3947,11 @@ async function applySubtitlePreview(card) {
     clip, style: st.style, position: st.position,
     target: card.classList.contains('clip--v') ? 'vertical' : 'horizontal',
   };
+  const sig = JSON.stringify({ ...subtitleParams, footagePreview });
+  if (player.dataset.subsSig === sig && subtitlesOn(player)) return;
   const result = await showSubtitles(player, subtitleParams, createCanvas);
+  if (result === 'shown') player.dataset.subsSig = sig;
+  else delete player.dataset.subsSig;
   if (result === 'failed') {
     const active = subtitleStates.get(input.dataset.clipId) || normalizeSubState({});
     if (card.dataset.clipKey !== STAGE_KEY || !active.enabled ||
@@ -4088,8 +4108,8 @@ function saveMusicPick(card, pick) {
   const key = card.dataset.clipKey;
   const store = musicStoreKey(card.dataset.runId, card.dataset.candidate, key);
   if (pick) musicPicks.set(key, pick); else musicPicks.delete(key);
-  // Звук, который уйдёт в прожиг, изменился — подтверждение давалось под другой.
-  disarmRerender(card);
+  // Звук, который уйдёт в прожиг, изменился — кнопка «Вшить и скачать» скажет об этом.
+  syncDownloadCta(card);
   try {
     if (pick) localStorage.setItem(store, JSON.stringify(pick));
     else localStorage.removeItem(store);
@@ -5092,7 +5112,7 @@ function handleMusicInput(e) {
     if (!pick) return;
     pick.burn = target.checked;
     saveMusicPick(card, pick);
-    disarmRerender(card);   // подтверждение прожига давалось под другой звук
+    syncDownloadCta(card);   // в файл теперь ляжет другой звук
     return;
   }
   if (target.matches('.clip__music-q')) {
@@ -5185,11 +5205,11 @@ function storeFootage(card) {
   } catch { /* приватный режим */ }
 }
 
-/* Выбор или раскладка изменились: сохранить и снять взведённый прожиг —
-   подтверждение давалось под другой кадр. */
+/* Выбор или раскладка изменились: сохранить и обновить главную кнопку —
+   в файл теперь ляжет другой кадр. */
 function commitFootage(card) {
   storeFootage(card);
-  disarmRerender(card);
+  syncDownloadCta(card);
 }
 
 /* Раскладка одной строкой: по ней видно, совпадает ли выбор с тем, что уже
@@ -5307,8 +5327,32 @@ async function resumeWithRetry() {
   }
 }
 
+/* Чистый мастер того, что играет плеер карточки. Локально — сосед файла;
+   в сервисе мастер лежит на диске сервера, а не в хранилище, и его отдаёт
+   GET /api/clips/source (тот же, что «Скачать исходник»; отвечает и на
+   Range, так что плеер перематывает). Версия в адресе — чтобы после смены
+   кадра браузер не показал мастер прежней версии из кэша. */
+function cleanSourceUrl(card, player) {
+  const local = footageCleanUrl(player.getAttribute('src') || '');
+  if (local) return local;
+  const input = card && card.querySelector('.clip__title-input');
+  if (!input) return '';
+  const vertical = card.classList.contains('clip--v') && isValidClipUrl(input.dataset.vurl);
+  let clip = vertical ? input.dataset.vurl : input.dataset.url;
+  if (!isValidClipUrl(clip)) return '';
+  try {
+    clip = decodeURI(clip);
+  } catch {
+    // ссылка уже в обычном виде
+  }
+  const history = clipVersions.get(input.dataset.clipId);
+  return '/api/clips/source?' + new URLSearchParams({
+    clip, target: vertical ? 'vertical' : 'horizontal', v: (history && history.active) || '',
+  }).toString();
+}
+
 function cleanUrlFor(player) {
-  return player.dataset.cleanUrl || footageCleanUrl(player.getAttribute('src') || '');
+  return player.dataset.cleanUrl || cleanSourceUrl(player.closest('.clip'), player);
 }
 
 function footagePositionLabel(tr, position) {
@@ -5694,7 +5738,7 @@ function applyFootagePreview(card) {
     if (video) video.pause();
     player.controls = true;
     player.removeAttribute('tabindex');
-    swapFootageBase(player, false);
+    if (!player.dataset.liveBase) swapFootageBase(player, false);
     applySubtitlePreview(card);
     return;
   }
@@ -6320,7 +6364,9 @@ function bakedParts(card) {
 
 function markBaked(card) {
   const input = card && card.querySelector('.clip__title-input');
-  if (input) bakedDecor.set(input.dataset.clipId, JSON.stringify(bakedParts(card)));
+  if (!input) return;
+  bakedDecor.set(input.dataset.clipId, JSON.stringify(bakedParts(card)));
+  syncDownloadCta(card);
 }
 
 /* Оформление карточки, если оно расходится с файлом, иначе null. */
@@ -6371,52 +6417,197 @@ function decorSummary(now, tr) {
   return items.length ? items.join(' · ') : t(tr, 'js_dl_sum_none', 'чистый клип, без оформления');
 }
 
-function closeDownloadAsk(card) {
-  if (!card) return;
-  const ask = card.querySelector('.clip__dlask');
-  if (ask) ask.remove();
-  const btn = card.querySelector('.clip__download');
-  if (btn) btn.removeAttribute('aria-expanded');
+/* Главная кнопка подвала одна (2026-10-12): «Скачать», «Вшить в MP4» и
+   «Вшить во все» были тремя кнопками, и человек сам должен был понять, что
+   сначала вшить, а потом скачать. Теперь кнопка знает это сама: в файле не
+   то, что видно в окне, — «Вшить и скачать», и одним нажатием; всё вшито —
+   просто «Скачать». Под ней мелко — что именно ляжет в файл. Остальное
+   (вшить без скачивания, вшить во все клипы, исходник без оформления) — в
+   меню у стрелки: нужно редко, но должно быть под рукой. */
+function syncDownloadCta(card) {
+  const btn = card && card.querySelector('.clip__download');
+  if (!btn || card.dataset.burning) return;
+  const tr = currentTr();
+  const now = unbakedDecor(card);
+  const fmt = btn.dataset.fmt || '';
+  const label = btn.querySelector('.clip__dl-label');
+  const text = now ? `${t(tr, 'js_dl_burn', 'Вшить и скачать')} ${fmt}`
+                   : `${t(tr, 'js_dl_169', 'Скачать')} ${fmt}`;
+  if (label && label.textContent !== text) label.textContent = text;
+  btn.classList.toggle('is-burn', !!now);
+  // Плеер и наложения — по тому же сравнению (syncLiveBase). Пока карточка
+  // принимает ответ прожига, файл и отметка «вшито» ещё не сошлись.
+  if (card.dataset.clipKey === STAGE_KEY && !card.dataset.settling) applySubtitlePreview(card);
+  const note = card.querySelector('.clip__dl-note');
+  if (note) {
+    note.hidden = !now;
+    note.textContent = now
+      ? t(tr, 'js_dl_into_file', 'В файл ляжет: {list}').replace('{list}', decorSummary(now, tr)) : '';
+  }
 }
 
-function openDownloadAsk(card, now, tr) {
-  closeDownloadAsk(card);
-  const input = card.querySelector('.clip__title-input');
-  const cta = card.querySelector('.clip__cta');
+/* Кнопка на время прожига: занята и говорит об этом. */
+function setDownloadBusy(card, busy, tr) {
   const btn = card.querySelector('.clip__download');
-  if (!input || !cta || !btn) return;
-  const fresh = bakedDecor.get(input.dataset.clipId) === JSON.stringify(NO_DECOR);
-  const ask = document.createElement('div');
-  ask.className = 'clip__dlask';
-  ask.setAttribute('role', 'group');
-  ask.setAttribute('aria-label', t(tr, 'js_dl_ask_label', 'Что скачать'));
-  ask.innerHTML = `
-    <p class="clip__dlask-head">${esc(fresh
-      ? t(tr, 'js_dl_ask_fresh', 'Оформление ещё не вшито в файл')
-      : t(tr, 'js_dl_ask_changed', 'Последние правки ещё не вшиты в файл'))}</p>
-    <div class="clip__dlask-acts">
-      <button type="button" class="clip__dlask-burn">
-        <span class="clip__dlask-burn-name">${esc(t(tr, 'js_dl_burn', 'Вшить и скачать'))}</span>
-        <span class="clip__dlask-sum">${esc(decorSummary(now, tr))}</span>
-      </button>
-      <button type="button" class="clip__dlask-edit">${esc(t(tr, 'js_dl_edit', 'Сначала подредактировать'))}</button>
-    </div>
-    <button type="button" class="clip__dlask-raw">${esc(fresh
-      ? t(tr, 'js_dl_raw_fresh', 'Скачать без оформления')
-      : t(tr, 'js_dl_raw', 'Скачать без этих правок'))}</button>`;
-  cta.before(ask);
-  btn.setAttribute('aria-expanded', 'true');
-  ask.querySelector('.clip__dlask-burn').focus();
+  const more = card.querySelector('.clip__dl-more');
+  if (busy) {
+    card.dataset.burning = '1';
+    closeDownloadMenu(card);
+    if (btn) {
+      btn.classList.add('is-busy');
+      btn.setAttribute('aria-disabled', 'true');
+      const label = btn.querySelector('.clip__dl-label');
+      if (label) label.textContent = t(tr, 'js_burning', 'Вшиваю…');
+    }
+    if (more) more.disabled = true;
+    return;
+  }
+  delete card.dataset.burning;
+  if (btn) {
+    btn.classList.remove('is-busy');
+    btn.removeAttribute('aria-disabled');
+  }
+  if (more) more.disabled = false;
+  syncDownloadCta(card);
+}
+
+/* Клипы прогона, в файлах которых не то, что видно в окне. Пара карточек
+   одного момента (чат и модель) — один файл, поэтому по одной на ссылку. */
+function unbakedCards() {
+  const seen = new Set();
+  return Array.from(document.querySelectorAll('#clipsList .clip')).filter(card => {
+    const input = card.querySelector('.clip__title-input');
+    const url = input && input.dataset.url;
+    if (!url || seen.has(url)) return false;
+    seen.add(url);
+    return !!unbakedDecor(card);
+  });
+}
+
+function closeDownloadMenu(card) {
+  const menu = card && card.querySelector('.clip__dl-menu');
+  if (menu) menu.remove();
+  const more = card && card.querySelector('.clip__dl-more');
+  if (more) more.setAttribute('aria-expanded', 'false');
+}
+
+function openDownloadMenu(card, tr) {
+  const group = card.querySelector('.clip__dl');
+  const more = card.querySelector('.clip__dl-more');
+  if (!group || !more) return;
+  const own = !!unbakedDecor(card);
+  const others = unbakedCards().length;
+  const item = (act, name, hint, disabled) => `<button type="button" role="menuitem"
+      class="clip__dl-item" data-dl-act="${act}"${disabled ? ' disabled' : ''}>
+      <span class="clip__dl-item-name">${esc(name)}</span>
+      ${hint ? `<span class="clip__dl-item-hint">${esc(hint)}</span>` : ''}</button>`;
+  const menu = document.createElement('div');
+  menu.className = 'clip__dl-menu';
+  menu.setAttribute('role', 'menu');
+  menu.setAttribute('aria-label', t(tr, 'js_dl_more', 'Ещё: вшить без скачивания, исходник'));
+  menu.innerHTML = [
+    own ? item('burn', t(tr, 'js_dl_only_burn', 'Только вшить'),
+               t(tr, 'js_dl_only_burn_hint', 'Записать в файл, не скачивая')) : '',
+    others
+      ? item('burn-all', t(tr, 'js_dl_burn_all', 'Вшить во все клипы'),
+             t(tr, 'js_dl_burn_all_hint', 'Не вшито в {n} — у каждого своё оформление')
+               .replace('{n}', String(others)))
+      : item('burn-all', t(tr, 'js_dl_burn_all', 'Вшить во все клипы'),
+             t(tr, 'js_dl_burn_all_none', 'Во всех клипах всё вшито'), true),
+    '<i class="clip__dl-sep" role="separator"></i>',
+    item('source', t(tr, 'js_dl_source', 'Скачать исходник'),
+         t(tr, 'js_dl_source_hint', 'Без субтитров, заголовка, музыки и вставки')),
+  ].join('');
+  group.append(menu);
+  more.setAttribute('aria-expanded', 'true');
+  const first = menu.querySelector('.clip__dl-item:not([disabled])');
+  if (first) first.focus();
+}
+
+/* Исходник: чистый мастер с сервера (GET /api/clips/source), той же формы,
+   что главная кнопка, — 9:16 или 16:9. */
+function downloadSource(card, tr) {
+  const input = card.querySelector('.clip__title-input');
+  const btn = card.querySelector('.clip__download');
+  if (!input || !btn) return;
+  const vertical = btn.dataset.fmt === '9:16' && isValidClipUrl(input.dataset.vurl);
+  const clip = vertical ? input.dataset.vurl : input.dataset.url;
+  const url = '/api/clips/source?' + new URLSearchParams({
+    clip: decodeURI(clip), target: vertical ? 'vertical' : 'horizontal' }).toString();
+  const title = input.value.trim() || 'clip';
+  const status = card.querySelector('.clip__title-status');
+  // Расширение — по адресу самого клипа: у маршрута исходника его нет.
+  forceDownload(url, downloadName(`${title} — ${t(tr, 'js_dl_source_name', 'исходник')}`, clip))
+    .then(ok => {
+      if (ok || !status) return;
+      status.textContent = t(tr, 'js_dl_source_err', 'Исходник не скачался. Обновите страницу и попробуйте ещё раз.');
+      status.className = 'clip__title-status is-error';
+    });
+}
+
+function handleDownloadMenuClick(e) {
+  const target = e.target;
+  if (!target || !target.closest) return;
+  const card = target.closest('.clip');
+  // Клик мимо меню его закрывает — как у любого всплывающего меню.
+  document.querySelectorAll('.clip__dl-menu').forEach(menu => {
+    const owner = menu.closest('.clip');
+    if (menu.contains(target) || (owner === card && target.closest('.clip__dl-more'))) return;
+    closeDownloadMenu(owner);
+  });
+  if (!card) return;
+  const more = target.closest('.clip__dl-more');
+  if (more) {
+    e.preventDefault();
+    if (card.querySelector('.clip__dl-menu')) closeDownloadMenu(card);
+    else openDownloadMenu(card, currentTr());
+    return;
+  }
+  const act = target.closest('[data-dl-act]');
+  if (!act || act.disabled) return;
+  e.preventDefault();
+  closeDownloadMenu(card);
+  const tr = currentTr();
+  if (act.dataset.dlAct === 'burn') burnSingleCard(card, tr);
+  else if (act.dataset.dlAct === 'burn-all') burnAllCards(tr, card);
+  else if (act.dataset.dlAct === 'source') downloadSource(card, tr);
+}
+
+/* Клавиши в меню: стрелки ходят по пунктам, Esc закрывает и возвращает фокус
+   на стрелку. Esc не должен закрыть всё окно клипа — дальше он не идёт. */
+function handleDownloadMenuKey(e) {
+  const menu = e.target && e.target.closest && e.target.closest('.clip__dl-menu');
+  if (!menu) return;
+  const items = Array.from(menu.querySelectorAll('.clip__dl-item:not([disabled])'));
+  const at = items.indexOf(document.activeElement);
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const card = menu.closest('.clip');
+    closeDownloadMenu(card);
+    const more = card && card.querySelector('.clip__dl-more');
+    if (more) more.focus();
+  } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (!items.length) return;
+    const step = e.key === 'ArrowDown' ? 1 : -1;
+    items[(at + step + items.length) % items.length].focus();
+  } else if (e.key === 'Home' || e.key === 'End') {
+    e.preventDefault();
+    if (items.length) items[e.key === 'Home' ? 0 : items.length - 1].focus();
+  }
 }
 
 /* Вшить всё, что видно в окне, и отдать получившийся файл. */
 async function burnAndDownload(card, tr) {
+  const epoch = accountEpoch;
+  if (card.dataset.burning) return;
   if (!unbakedDecor(card)) {
     downloadCard(card);
     return;
   }
   const res = await burnSingleCard(card, tr);
-  if (res.ok) downloadCard(card);
+  if (res.ok && !disposed && epoch === accountEpoch && card.isConnected) downloadCard(card);
 }
 
 function downloadCard(card) {
@@ -6424,38 +6615,21 @@ function downloadCard(card) {
   if (btn && btn.href) startDownload(btn);
 }
 
-function handleDownloadAskClick(e) {
-  const target = e.target;
-  if (!target || !target.closest) return;
-  const card = target.closest('.clip');
-  // Клик мимо панели её закрывает: выбор предлагался под прежнее оформление.
-  // «Скачать» той же карточки закрывает её само (downloadClickHandler).
-  document.querySelectorAll('.clip__dlask').forEach(ask => {
-    const owner = ask.closest('.clip');
-    if (ask.contains(target) || (owner === card && target.closest('.clip__download'))) return;
-    closeDownloadAsk(owner);
+/* Подпись кнопки следует за правками: любой клик или ввод в карточке может
+   изменить оформление. Пересчёт — раз за кадр, после обработчиков правки. */
+let ctaSyncFrame = 0;
+const ctaSyncCards = new Set();
+function handleCtaSync(e) {
+  const card = e.target && e.target.closest && e.target.closest('.clip');
+  if (!card) return;
+  ctaSyncCards.add(card);
+  twinCards(card).forEach(twin => ctaSyncCards.add(twin));
+  if (ctaSyncFrame) return;
+  ctaSyncFrame = requestAnimationFrame(() => {
+    ctaSyncFrame = 0;
+    ctaSyncCards.forEach(one => syncDownloadCta(one));
+    ctaSyncCards.clear();
   });
-  const btn = target.closest('.clip__dlask-burn, .clip__dlask-edit, .clip__dlask-raw');
-  if (!btn || !card) return;
-  e.preventDefault();
-  closeDownloadAsk(card);
-  if (btn.classList.contains('clip__dlask-raw')) downloadCard(card);
-  else if (btn.classList.contains('clip__dlask-edit')) openDecorTab(card, firstUnbakedTab(card));
-  else burnAndDownload(card, currentTr());
-}
-
-function handleDownloadAskKey(e) {
-  if (e.key !== 'Escape') return;
-  const ask = e.target && e.target.closest && e.target.closest('.clip__dlask');
-  if (!ask) return;
-  // Esc закрывает только панель, а не всё окно клипа: остальные обработчики
-  // клавиш (handleStageKeydown) и закрытие диалога его не получают.
-  e.preventDefault();
-  e.stopImmediatePropagation();
-  const card = ask.closest('.clip');
-  closeDownloadAsk(card);
-  const btn = card && card.querySelector('.clip__download');
-  if (btn) btn.focus();
 }
 
 function handleClipTabClick(e) {
@@ -6961,8 +7135,8 @@ function closeStage() {
 function releaseStage() {
   stopStagePlayer();
   hideSubtitles();
-  // Выбор перед скачиванием живёт, пока окно открыто.
-  document.querySelectorAll('#clipsList .clip__dlask').forEach(ask => closeDownloadAsk(ask.closest('.clip')));
+  // Меню «Скачать» живёт, пока окно открыто.
+  document.querySelectorAll('#clipsList .clip__dl-menu').forEach(menu => closeDownloadMenu(menu.closest('.clip')));
   placeClipToasts();
   // В деке на двадцать плиток вернувшийся взгляд теряет место, откуда ушёл.
   // Подсветка держится ровно столько, сколько нужно, чтобы его найти.
@@ -8949,7 +9123,7 @@ function handleTitleStyleInput(e) {
   // Ручки крутят — значит карточку открыли и настроили. Пересобирать её на
   // очередном пополнении списка нельзя: закроется раскрытый блок настроек.
   card.dataset.touched = '1';
-  disarmRerender(card);
+  syncDownloadCta(card);
 
   const name = control.dataset.knob;
   if (control.type === 'checkbox') values[name] = control.checked;
@@ -9013,7 +9187,7 @@ function syncAllStyles(card, values, tr) {
     syncKnobControls(other, current);
     syncKnobLabels(other, current, tr);
     applyTitlePreview(other, twins.has(other));
-    disarmRerender(other);
+    syncDownloadCta(other);
   });
 }
 
@@ -9026,7 +9200,7 @@ function applyPresetValues(card, values) {
   Object.assign(own, values);
   const tr = currentTr();
   card.dataset.touched = '1';
-  disarmRerender(card);
+  syncDownloadCta(card);
   syncKnobControls(card, own);
   syncKnobLabels(card, own, tr);
   applyTitlePreview(card, true);
@@ -9084,7 +9258,7 @@ function applyColorPreview(card) {
   const player = card.querySelector('.clip__player');
   const values = input && colorGrades.get(input.dataset.clipId);
   if (!player || !values) return;
-  player.style.filter = previewFilter(values, bakedGradeOf(player));
+  player.style.filter = previewFilter(values, player.dataset.footBase ? null : bakedGradeOf(player));
 }
 
 function syncColorLabels(card, values) {
@@ -9116,7 +9290,7 @@ function syncTwinColor(card, values) {
     if (field && field.dataset.clipId) colorGrades.set(field.dataset.clipId, values);
     syncColorControls(twin, values);
     applyColorPreview(twin);
-    disarmRerender(twin);
+    syncDownloadCta(twin);
   });
 }
 
@@ -9129,7 +9303,7 @@ function handleColorGradeInput(e) {
   if (!card || !values) return;
   values[control.dataset.grade] = Number(control.value);
   card.dataset.touched = '1';
-  disarmRerender(card);
+  syncDownloadCta(card);
   syncColorLabels(card, values);
   applyColorPreview(card);
   syncTwinColor(card, values);
@@ -9145,7 +9319,7 @@ function handleColorGradeClick(e) {
   if (!card || !values || !fresh) return;
   Object.assign(values, fresh);
   card.dataset.touched = '1';
-  disarmRerender(card);
+  syncDownloadCta(card);
   syncColorControls(card, values);
   applyColorPreview(card);
   syncTwinColor(card, values);
@@ -9165,7 +9339,7 @@ function handleTitleStyleClick(e) {
 
   const tr = currentTr();
   card.dataset.touched = '1';
-  disarmRerender(card);
+  syncDownloadCta(card);
 
   if (posBtn) {
     values.position = posBtn.dataset.pos;
@@ -9204,7 +9378,7 @@ function handleTitleInput(e) {
   card.dataset.touched = '1';
   // Подтверждение выдавалось под конкретный текст. Текст изменился — значит
   // подтверждать нужно заново.
-  disarmRerender(card);
+  syncDownloadCta(card);
   const overlayText = card.querySelector('.clip__title-overlay-text');
   const overlay = card.querySelector('.clip__title-overlay');
   const val = input.value.trim();
@@ -9224,7 +9398,7 @@ function handleTitleInput(e) {
   // прежний текст значит показать неправду и дать вшить не то.
   twinCards(card).forEach(twin => {
     twin.dataset.touched = '1';
-    disarmRerender(twin);
+    syncDownloadCta(twin);
     const field = twin.querySelector('.clip__title-input');
     if (field && field.value !== input.value) field.value = input.value;
     const text = twin.querySelector('.clip__title-overlay-text');
@@ -9248,8 +9422,7 @@ function handleTitleKeydown(e) {
   if (!card) return;
 
   if (e.ctrlKey || e.metaKey) {
-    const btn = card.querySelector('.btn--rerender');
-    if (btn && !btn.disabled) btn.click();
+    burnSingleCard(card, currentTr());
     return;
   }
 
@@ -9257,7 +9430,7 @@ function handleTitleKeydown(e) {
   const status = card.querySelector('.clip__title-status');
   if (status && !status.classList.contains('is-warn')) {
     status.textContent = t(currentTr(), 'js_title_applied',
-                           'Название обновлено в превью. «Вшить в MP4» — записать его в файл.');
+                           'Название обновлено в превью. «Вшить и скачать» запишет его в файл, Ctrl+Enter — только вшить.');
     status.className = 'clip__title-status';
   }
 }
@@ -9295,51 +9468,6 @@ function handlePlayerPause(e) {
    записью стоит явный шаг: один клик подтверждает, соседняя кнопка отменяет.
    Это единственная точка, где отказ ещё что-то меняет — после старта ffmpeg
    на сервере остановить его нечем. */
-function armRerender(btn, card, tr) {
-  btn.dataset.armed = '1';
-  if (!btn.dataset.idleText) btn.dataset.idleText = btn.textContent.trim();
-  btn.textContent = t(tr, 'js_burn_confirm', 'Перезаписать файл');
-  btn.classList.add('is-armed');
-
-  if (!card.querySelector('.btn--rerender-cancel')) {
-    const cancel = document.createElement('button');
-    cancel.type = 'button';
-    cancel.className = 'btn--rerender-cancel';
-    cancel.textContent = t(tr, 'js_burn_cancel', 'Отмена');
-    btn.after(cancel);
-  }
-
-  const status = card.querySelector('.clip__title-status');
-  if (status) {
-    // Трек вшивается вместе с заголовком — об этом надо сказать до записи,
-    // а не узнать по готовому файлу.
-    const pick = musicPicks.get(card.dataset.clipKey);
-    const withMusic = musicBurnFlag === true && pick && pick.burn !== false;
-    status.textContent = t(tr, 'js_burn_warn',
-      'Заголовок и цветокор применятся к видео, файл будет заменён. Исходное видео сохранится — его можно вернуть.') +
-      (withMusic ? ' ' + t(tr, 'js_music_burn_warn', 'Вместе с ними вшивается трек «{name}».')
-        .replace('{name}', `${pick.artist} — ${pick.title}`) : '') +
-      (footageForBurn(card) ? ' ' + t(tr, 'js_foot_burn_warn', 'Вместе с ними вшивается вставка «{name}».')
-        .replace('{name}', footageState(card.dataset.clipKey).pick.title) : '');
-    status.className = 'clip__title-status is-warn';
-  }
-}
-
-function disarmRerender(card) {
-  const btn = card.querySelector('.btn--rerender');
-  if (!btn || btn.dataset.armed !== '1') return;
-  btn.dataset.armed = '';
-  btn.textContent = btn.dataset.idleText || btn.textContent;
-  btn.classList.remove('is-armed');
-  const cancel = card.querySelector('.btn--rerender-cancel');
-  if (cancel) cancel.remove();
-  const status = card.querySelector('.clip__title-status');
-  if (status && status.classList.contains('is-warn')) {
-    status.textContent = '';
-    status.className = 'clip__title-status';
-  }
-}
-
 /* Прожиг длинного клипа идёт десятками секунд. Неподвижное «Вшиваю…» за это
    время читается как зависшая страница, поэтому рядом идут часы.
 
@@ -9402,6 +9530,7 @@ function burnErrorText(err, tr) {
    того же момента — файл-то один. */
 function applyBurnResult(card, data, newTitle, tr) {
   const field = card.querySelector('.clip__title-input');
+  if (card.dataset) card.dataset.settling = '1';
   if (field) {
     if (isNonEmptyString(data.url)) field.dataset.url = data.url;
     if (isNonEmptyString(data.vertical_url)) field.dataset.vurl = data.vertical_url;
@@ -9444,6 +9573,8 @@ function applyBurnResult(card, data, newTitle, tr) {
                         (isNonEmptyString(data.url) && data.url) ||
                         (field && (field.dataset.vurl || field.dataset.url));
     if (activeVideo) {
+      // Новый файл — плеер на нём, а не на чистом мастере прежней версии.
+      delete player.dataset.liveBase;
       player.src = activeVideo + '#t=' + Math.max(0.1, curTime);
       // Какая коррекция уже впечена в файл: превью показывает только разницу.
       // После возврата исходник мог быть без коррекции вовсе.
@@ -9464,8 +9595,9 @@ function applyBurnResult(card, data, newTitle, tr) {
     if (burned === 'off') storeSubtitleState(card, { ...prev, enabled: false });
     else if (burned) storeSubtitleState(card, normalizeSubState({ enabled: true, ...burned }));
   }
-  applySubtitlePreview(card);
-  // Файл сменился — теперь в нём то, что сказала версия.
+  // Файл сменился — теперь в нём то, что сказала версия. Отметка снимает
+  // и пересчитывает плеер с наложениями (syncDownloadCta).
+  if (card.dataset) delete card.dataset.settling;
   markBaked(card);
 
   const ctaBtn = card.querySelector('.clip__cta a');
@@ -9489,7 +9621,7 @@ function applyBurnResult(card, data, newTitle, tr) {
   // Во второй карточке прожиг никто не запускал, и её статус обязан сказать,
   // почему её файл вдруг изменился.
   const status = card.querySelector('.clip__title-status');
-  if (status && !card.querySelector('.btn--rerender:disabled')
+  if (status && !(card.dataset && card.dataset.burning)
       && !card.querySelector('.clip__ver:disabled')) {
     status.textContent = data.restored
       ? t(tr, 'js_restored_twin', '✓ Обновлено: во второй карточке вернули исходное видео')
@@ -9617,9 +9749,9 @@ async function handleRestoreTitle(e) {
 async function burnSingleCard(card, tr) {
   const input = card.querySelector('.clip__title-input');
   if (!input) return { ok: false, error: new Error('no_input') };
-  const btn = card.querySelector('.btn--rerender');
   const statusEl = card.querySelector('.clip__title-status');
   const newTitle = input.value.trim();
+  if (card.dataset.burning) return { ok: false, error: new Error('busy') };
 
   if (!newTitle) {
     if (statusEl) {
@@ -9660,14 +9792,7 @@ async function burnSingleCard(card, tr) {
   };
 
   card.dataset.touched = '1';
-  const idleText = btn ? (btn.dataset.idleText || btn.textContent) : 'Вшить в MP4';
-  if (btn) {
-    const cancel = card.querySelector('.btn--rerender-cancel');
-    if (cancel) cancel.remove();
-    btn.disabled = true;
-    btn.classList.remove('is-armed');
-    btn.textContent = t(tr, 'js_burning', 'Вшиваю…');
-  }
+  setDownloadBusy(card, true, tr);
   input.disabled = true;
   const stopTicker = burnTicker(statusEl, t(tr, 'js_burning', 'Вшиваю…'));
   if (statusEl) statusEl.className = 'clip__title-status';
@@ -9717,49 +9842,9 @@ async function burnSingleCard(card, tr) {
     return { ok: false, error: err };
   } finally {
     stopTicker();
-    if (btn) {
-      btn.disabled = false;
-      btn.dataset.armed = '';
-      btn.textContent = idleText;
-    }
     input.disabled = false;
+    setDownloadBusy(card, false, tr);
   }
-}
-
-async function handleRerenderTitle(e) {
-  const cancelBtn = e.target.closest('.btn--rerender-cancel');
-  if (cancelBtn) {
-    const card = cancelBtn.closest('.clip');
-    if (card) disarmRerender(card);
-    return;
-  }
-
-  const btn = e.target.closest('.btn--rerender');
-  if (!btn) return;
-  const card = btn.closest('.clip');
-  if (!card) return;
-  const input = card.querySelector('.clip__title-input');
-  if (!input) return;
-  const statusEl = card.querySelector('.clip__title-status');
-  const newTitle = input.value.trim();
-
-  const tr = currentTr();
-
-  if (!newTitle) {
-    if (statusEl) {
-      statusEl.textContent = t(tr, 'js_burn_err_empty', 'Название не может быть пустым');
-      statusEl.className = 'clip__title-status is-error';
-    }
-    return;
-  }
-
-  // Первый клик только объявляет, что произойдёт. Записывает второй.
-  if (btn.dataset.armed !== '1') {
-    armRerender(btn, card, tr);
-    return;
-  }
-
-  await burnSingleCard(card, tr);
 }
 
 let isBatchBurning = false;
@@ -9812,70 +9897,72 @@ async function handleBurnAllTitles(e) {
 
   // Второй клик запускает пакетный прожиг
   disarmBurnAll(allBtns, false);
+  await burnAllCards(tr, null);
+}
 
-  const allCards = Array.from(document.querySelectorAll('#clipsList .clip'));
-  const uniqueCards = [];
-  const seenUrls = new Set();
-  for (const card of allCards) {
-    const input = card.querySelector('.clip__title-input');
-    if (!input) continue;
-    const url = input.dataset.url || '';
-    if (!url || seenUrls.has(url)) continue;
-    seenUrls.add(url);
-    uniqueCards.push(card);
-  }
+/* Вшить оформление во все клипы прогона, где в файле не то, что в окне.
+   Уже вшитые не трогаются: прожиг стоит минут, а новая версия с тем же
+   содержимым никому не нужна. Ход виден на кнопке над колодой и, если
+   запуск из меню клипа, — в строке статуса этого клипа. */
+async function burnAllCards(tr, fromCard) {
+  if (isBatchBurning) return;
+  const allBtns = Array.from(document.querySelectorAll('.btn--burn-all'));
+  const cards = unbakedCards();
+  const note = fromCard && fromCard.querySelector('.clip__title-status');
+  const say = (text, cls = '') => {
+    if (!note) return;
+    note.textContent = text;
+    note.className = 'clip__title-status' + (cls ? ' ' + cls : '');
+  };
+  const progress = (done) => t(tr, 'js_burn_all_progress', 'Вшиваю ({done}/{total})…')
+    .replace('{done}', String(done)).replace('{total}', String(cards.length));
 
-  if (!uniqueCards.length) {
+  if (!cards.length) {
     allBtns.forEach(b => {
-      b.textContent = t(tr, 'js_burn_all_none', 'Нет клипов для вшивания');
+      b.textContent = t(tr, 'js_burn_all_none', 'Во всех клипах всё вшито');
       setTimeout(() => {
-        b.textContent = b.dataset.idleText || t(tr, 'js_burn_all_btn', 'Вшить все названия');
+        b.textContent = b.dataset.idleText || t(tr, 'js_burn_all_btn', 'Вшить во все клипы');
       }, 3000);
     });
+    say(t(tr, 'js_burn_all_none', 'Во всех клипах всё вшито'));
     return;
   }
 
   isBatchBurning = true;
   allBtns.forEach(b => {
+    if (!b.dataset.idleText) b.dataset.idleText = b.textContent.trim();
     b.disabled = true;
     b.classList.add('is-burning');
-    b.textContent = t(tr, 'js_burn_all_progress', 'Вшиваю ({done}/{total})…')
-      .replace('{done}', '0').replace('{total}', String(uniqueCards.length));
+    b.textContent = progress(0);
   });
+  document.querySelectorAll('#clipsList .clip__dl-more').forEach(m => { m.disabled = true; });
 
   let doneCount = 0;
   let failedCount = 0;
-
-  for (let i = 0; i < uniqueCards.length; i++) {
-    const card = uniqueCards[i];
-    allBtns.forEach(b => {
-      b.textContent = t(tr, 'js_burn_all_progress', 'Вшиваю ({done}/{total})…')
-        .replace('{done}', String(i + 1)).replace('{total}', String(uniqueCards.length));
-    });
-
-    const res = await burnSingleCard(card, tr);
-    if (res.ok) {
-      doneCount++;
-    } else {
-      failedCount++;
-    }
+  for (let i = 0; i < cards.length; i++) {
+    allBtns.forEach(b => { b.textContent = progress(i + 1); });
+    if (cards[i] !== fromCard) say(progress(i + 1));
+    const res = await burnSingleCard(cards[i], tr);
+    if (res.ok) doneCount++;
+    else failedCount++;
   }
 
   isBatchBurning = false;
+  document.querySelectorAll('#clipsList .clip__dl-more').forEach(m => { m.disabled = false; });
+  const summary = failedCount === 0
+    ? t(tr, 'js_burn_all_done', '✓ Вшито во все клипы') + ` (${doneCount})`
+    : t(tr, 'js_burn_all_partial', 'Вшито {done} из {total}')
+        .replace('{done}', String(doneCount)).replace('{total}', String(cards.length)) +
+      ` (${failedCount} ${t(tr, 'js_burn_all_failed', 'с ошибкой')})`;
+  say(summary, failedCount === 0 ? 'is-success' : 'is-error');
   allBtns.forEach(b => {
     b.disabled = false;
     b.classList.remove('is-burning');
-    if (failedCount === 0) {
-      b.classList.add('is-success');
-      b.textContent = t(tr, 'js_burn_all_done', '✓ Все названия вшиты') + ` (${doneCount})`;
-    } else {
-      b.textContent = t(tr, 'js_burn_all_partial', 'Вшито {done} из {total}')
-        .replace('{done}', String(doneCount)).replace('{total}', String(uniqueCards.length)) +
-        ` (${failedCount} с ошибкой)`;
-    }
+    if (failedCount === 0) b.classList.add('is-success');
+    b.textContent = summary;
     setTimeout(() => {
       b.classList.remove('is-success');
-      b.textContent = b.dataset.idleText || t(tr, 'js_burn_all_btn', 'Вшить все названия');
+      b.textContent = b.dataset.idleText || t(tr, 'js_burn_all_btn', 'Вшить во все клипы');
     }, 4500);
   });
 }
@@ -9884,28 +9971,24 @@ async function handleBurnAllTitles(e) {
 // дольше: без снятия старых обработчиков «детали» переключались бы дважды
 // (то есть не открывались), а оценка уходила бы на сервер повторно.
 if (clipClickHandlers) clipClickHandlers.forEach(h => document.removeEventListener('click', h));
-clipClickHandlers = [handleRerenderTitle, handleRestoreTitle, handleCopyDescription,
+clipClickHandlers = [handleRestoreTitle, handleCopyDescription,
                      handleBurnAllTitles, handleTitleStyleClick, handleTitlePresetClick,
                      handleColorGradeClick, handleMomentClick,
                      handleRevealTab, handleTileClick, handleStageClick,
                      handleFramingClick, handleClipTabClick, handleMusicClick,
                      handleFootageClick, handleCompositeClick, handleClipManageClick,
                      handleTabClearClick, handleTitleReturnClick, handleVersionClick, handleSubtitleClick,
-                     handleDownloadAskClick];
+                     handleDownloadMenuClick, handleCtaSync];
 clipClickHandlers.forEach(h => document.addEventListener('click', h));
 
-// Главная «Скачать» окна клипа: если в файле не то, что видно в окне, —
-// сначала выбор. Повторный клик выбор закрывает.
+// Главная кнопка окна клипа: если в файле не то, что видно в окне, — сначала
+// вшить, потом отдать файл. Пока идёт прожиг, нажатие ничего не делает.
 downloadGate = (btn) => {
-  const card = btn.classList.contains('clip__download') ? btn.closest('.clip') : null;
+  const card = btn.closest('.clip');
   if (!card) return false;
-  if (card.querySelector('.clip__dlask')) {
-    closeDownloadAsk(card);
-    return true;
-  }
-  const now = unbakedDecor(card);
-  if (!now) return false;
-  openDownloadAsk(card, now, currentTr());
+  if (card.dataset.burning) return true;
+  if (!unbakedDecor(card)) return false;
+  burnAndDownload(card, currentTr());
   return true;
 };
 
@@ -9964,7 +10047,7 @@ window.addEventListener('resize', laneResizeHandler);
 
 if (clipInputHandlers) clipInputHandlers.forEach(h => document.removeEventListener('input', h));
 clipInputHandlers = [handleTitleInput, handleTitleStyleInput, handleColorGradeInput, handleFramingInput,
-                     handleMusicInput, handleFootageInput, handleCompositeInput];
+                     handleMusicInput, handleFootageInput, handleCompositeInput, handleCtaSync];
 clipInputHandlers.forEach(h => document.addEventListener('input', h));
 
 if (clipChangeHandlers) clipChangeHandlers.forEach(h => document.removeEventListener('change', h));
@@ -9972,7 +10055,7 @@ clipChangeHandlers = [saveClipRating, handleFootageChange];
 clipChangeHandlers.forEach(h => document.addEventListener('change', h));
 
 if (clipKeydownHandlers) clipKeydownHandlers.forEach(h => document.removeEventListener('keydown', h));
-clipKeydownHandlers = [handleDownloadAskKey, handleTitleKeydown, handleStageKeydown, handleTitlePresetKey,
+clipKeydownHandlers = [handleDownloadMenuKey, handleTitleKeydown, handleStageKeydown, handleTitlePresetKey,
                        handleClipTabKey, handleLaneKey];
 clipKeydownHandlers.forEach(h => document.addEventListener('keydown', h));
 
@@ -10627,7 +10710,10 @@ downloadClickHandler = (event) => {
 document.addEventListener('click', downloadClickHandler);
 
 function startDownload(btn) {
-  const filename = btn.getAttribute('download') || downloadName(btn.textContent, btn.href);
+  // downloadName живёт внутри initLegacy, а этот код — снаружи: имя без
+  // атрибута download берём из адреса.
+  const filename = btn.getAttribute('download')
+    || decodeURIComponent(String(btn.href).split('?')[0].split('/').pop() || 'clip.mp4');
   const prevText = btn.innerHTML;
   btn.style.pointerEvents = 'none';
   btn.style.opacity = '0.7';

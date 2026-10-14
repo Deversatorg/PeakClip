@@ -5,6 +5,8 @@
 Имена в camelCase — по той же причине. Мок удалён; за совпадением формы с тем,
 что показывает профиль, следит tests/test_history_contract.py.
 """
+import os
+
 from sqlalchemy import func, select
 
 from jobs import clip_files, clip_versions, links
@@ -99,6 +101,27 @@ def _decor(clip, job_id):
     return {"words": True, "bare": burned is None, "subtitlesBurned": burned}
 
 
+def _subtitle_status(clip, job_id):
+    """Show notices for the active clip version, not an older failed burn."""
+    source = clip.get("subtitles")
+    source = source if isinstance(source, dict) else {}
+    warning = clip.get("subtitle_warning") or source.get("warning") or None
+    error = clip.get("subtitle_error") or source.get("error") or None
+    name = clip.get("clip") or clip.get("vertical_file")
+    if name:
+        from config import OUTPUT_DIR
+        details = clip_versions.active_details(
+            os.path.join(OUTPUT_DIR, os.path.basename(str(job_id))),
+            clip_versions.clean_base_of(name),
+        )
+        if any(key in details for key in ("subtitles", "subtitle_warning", "subtitle_error")):
+            active = details.get("subtitles")
+            active = active if isinstance(active, dict) else {}
+            warning = details.get("subtitle_warning") or active.get("warning") or None
+            error = details.get("subtitle_error") or active.get("error") or None
+    return {"subtitleWarning": warning, "subtitleError": error}
+
+
 def _run(job, clips, progress=None):
     params = job.params or {}
     # У идущего прогона снимок в базе пишется только в конце (runner._finish),
@@ -159,6 +182,7 @@ def _run(job, clips, progress=None):
             "subtitleStyle": clip.get("subtitle_style") or params.get("subtitle_style", ""),
             "resolution": params.get("resolution", "1080p"),
             "burnSubs": bool(params.get("burn_subs")),
+            **_subtitle_status(clip, job.id),
             **_decor(clip, job.id),
             "thumb": clip.get("thumb_url"),
             "url": clip.get("url"),

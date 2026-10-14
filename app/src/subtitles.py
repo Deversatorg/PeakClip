@@ -109,6 +109,20 @@ LORA_FONTS = (("Lora-Bold.ttf", "Lora"),) + HEAVY_FONTS
 # прямым начертанием, у засечного шрифта это заметно сразу.
 LORA_ITALIC = (("Lora-BoldItalic.ttf", "Lora"),)
 
+# Шрифт «Подкаста» (OFL, лицензия рядом) — статичное начертание, вырезанное из
+# вариативного файла Google Fonts (fontTools instancer), как Unbounded.
+MANROPE_FONTS = (("Manrope-ExtraBold.ttf", "Manrope ExtraBold"),) + HEAVY_FONTS
+# Трендовые (2026-10-12, по пресетам Opus Clip, Submagic, CapCut): все три —
+# статичные начертания из вариативных файлов Google Fonts, записанные обычным
+# начертанием своего семейства, как и остальные.
+#  - Rubik Black Italic — кириллическая замена Komika Axis из субтитров MrBeast;
+#  - Oswald Bold — высокий узкий капс, как Anton/Bebas у Hormozi 2.0
+#    (у Anton нет кириллицы);
+#  - TikTok Sans Bold — шрифт самого TikTok (OFL, выложен TikTok в 2024).
+RUBIK_FONTS = (("Rubik-BlackItalic.ttf", "Rubik Black Italic"),) + HEAVY_FONTS
+OSWALD_FONTS = (("Oswald-Bold.ttf", "Oswald Bold"),) + HEAVY_FONTS
+TIKTOK_FONTS = (("TikTokSans-Bold.ttf", "TikTok Sans Bold"),) + HEAVY_FONTS
+
 INK = "&H00100B0B"           # #0B0B10 — чернила интерфейса, мягче чистого чёрного
 VIOLET = "&H00FF5C7B"        # #7B5CFF — плашка; белый на ней 4.4:1, для кегля 90+ с запасом
 VIOLET_DEEP = "&H004D0F1B"   # #1B0F4D — жёсткая тень под плашкой
@@ -117,6 +131,11 @@ CORAL = "&H006D4DFF"         # #FF4D6D
 AQUA = "&H00D6E62E"          # #2EE6D6
 PAPER = "&H00E7F1F6"         # #F6F1E7 — тёплая бумага вместо чистого белого
 APRICOT = "&H005CB3FF"       # #FFB35C
+BEAST_GREEN = "&H005AFF39"   # #39FF5A — ключевое слово MrBeast
+BEAST_YELLOW = "&H0000E6FF"  # #FFE600
+IMPACT_YELLOW = "&H0000E1FF" # #FFE100
+TIKTOK_INK = "&H00231816"    # #161823 — «чёрный» TikTok
+TIKTOK_RED = "&H00552CFE"    # #FE2C55 — фирменный розово-красный TikTok
 
 # The highlight must not be carried by colour alone — a viewer who cannot
 # separate yellow from white would see no emphasis at all. A small scale bump
@@ -231,8 +250,7 @@ STYLES = {
         ShadeAlpha="&H58&",
     ),
 
-    # Хайп: слова влетают по одному и копятся на экране, у букв объёмная тень,
-    # экран слегка наклонён, наклон чередуется. Ударный цвет меняется по экранам.
+    # Сохраняем прежний стиль для уже созданных клипов и сохранённых настроек.
     "hype_bounce": dict(
         _BASE_STYLE,
         Name="HypeBounce",
@@ -247,10 +265,8 @@ STYLES = {
         Layers="hype",
         ExtrudeColour=INK,
         ExtrudeSteps=3,
-        ExtrudeStep=(3, 4),          # шаг объёма вниз-вправо, единицы холста
-        Tilt=3,                      # градусы; чётный экран влево, нечётный вправо
-        # Пружина: высота 40% → 118% → 100%. Только по вертикали — ширина слова
-        # не меняется, и уже стоящие слова не съезжают.
+        ExtrudeStep=(3, 4),
+        Tilt=3,
         Pop=(40, 118, 90, 170),
         PopFadeMs=60,
     ),
@@ -279,6 +295,95 @@ STYLES = {
         ShadeBorder=10,
         ShadeBlur=24,
         ShadeAlpha="&H38&",
+    ),
+
+    # --- третий набор (2026-10-12): что сейчас ставят в вирусные ролики ---
+    # Подкаст: чистые строчные без обводки, как у подкастов и разговорных
+    # клипов. Слова загораются по мере речи: сказанные чуть приглушены,
+    # звучащее — в полную силу, ещё не сказанные — едва видны. Удар несёт
+    # яркость, а не цвет: стиль спокойный, и цветное слово его бы ломало.
+    "podcast_clean": dict(
+        _BASE_STYLE,
+        Name="PodcastClean",
+        Fonts=MANROPE_FONTS,
+        Fontsize=82,                 # строчные: x-высота Manrope ~0.54 em
+        HighlightColour=WHITE,
+        HighlightScale=100,
+        Outline=0,
+        MaxWords=4,                  # фразой, а не словом: так читают подкасты
+        Lowercase=True,
+        Layers="podcast",
+        SaidAlpha="&H50&",           # ~69%: уже прочитано, но звучащее ярче заметно
+        AheadAlpha="&H9C&",          # ~39%: видно, что дальше, и не мешает
+        LightMs=90,                  # слово загорается, а не вспыхивает
+        ShadeColour=BLACK,
+        ShadeBorder=9,
+        ShadeBlur=24,
+        ShadeAlpha="&H48&",
+    ),
+
+    # --- трендовые (2026-10-12): то, что реально стоит в топовых клипах ---
+    # Бист: подача MrBeast (пресеты Beast/Beasty у Submagic и Opus Clip).
+    # Жирные наклонные капсы, толстая чёрная обводка и жёсткая тень вниз,
+    # по два слова; слово выпрыгивает, когда звучит, и горит зелёным
+    # (через экран — жёлтым). Ещё не сказанное место держит, но не видно.
+    "beast_mode": dict(
+        _BASE_STYLE,
+        Name="BeastMode",
+        Fonts=RUBIK_FONTS,
+        Fontsize=100,
+        OutlineColour=BLACK,
+        Outline=9,
+        HighlightColour=BEAST_GREEN,
+        HighlightCycle=(BEAST_GREEN, BEAST_YELLOW),
+        HighlightScale=100,
+        MaxWords=2,
+        Uppercase=True,
+        Layers="beast",
+        DropShadow=(0, 8),           # жёсткая тень прямо вниз, единицы холста
+        Pop=(55, 116, 90, 160),      # высота 55% → 116% → 100%: прыжок без смены ширины
+        PopFadeMs=50,
+    ),
+
+    # Импакт: высокий узкий капс (Hormozi 2.0, хайп-нарезки, спорт). Фраза
+    # видна целиком, звучащее слово жёлтое и «встаёт» из строки.
+    "impact_caps": dict(
+        _BASE_STYLE,
+        Name="ImpactCaps",
+        Fonts=OSWALD_FONTS,
+        Fontsize=124,                # узкий шрифт: крупнее при той же ширине строки
+        OutlineColour=BLACK,
+        Outline=7,
+        HighlightColour=IMPACT_YELLOW,
+        HighlightScale=100,
+        MaxWords=3,
+        Uppercase=True,
+        Layers="impact",
+        DropShadow=(3, 7),
+        DropShadowAlpha="&H60&",
+        Rise=(78, 106, 70, 140),     # высота звучащего слова: 78% → 106% → 100%
+    ),
+
+    # ТикТок: родная подача приложения — тёмный текст на белой скруглённой
+    # плашке, шрифт самого TikTok. Плашка одна на фразу и считается по
+    # метрикам шрифта (_text_width); звучащее слово — фирменным красным,
+    # ещё не сказанные чуть светлее.
+    "tiktok_box": dict(
+        _BASE_STYLE,
+        Name="TikTokBox",
+        Fonts=TIKTOK_FONTS,
+        Fontsize=84,
+        PrimaryColour=TIKTOK_INK,
+        HighlightColour=TIKTOK_RED,
+        HighlightScale=100,
+        Outline=0,
+        MaxWords=4,
+        Layers="tiktok",
+        BoxColour=WHITE,
+        BoxPad=(0.42, 0.22, 0.30),   # поля плашки: бока, верх, низ — доли кегля
+        BoxRadius=0.30,              # скругление — доля высоты плашки
+        AheadAlpha="&H50&",          # ещё не сказанные — ~69%
+        FadeMs=90,                   # экран появляется, а не вспыхивает
     ),
 }
 
@@ -335,7 +440,6 @@ TITLE_LOOKS = {
         "Shadow": 7,
         "ShadowColour": VIOLET,
     },
-    # Жёлтый первого экрана, толстая обводка и плотная тень — как буквы хайпа.
     "hype_bounce": {
         "Colour": SUN,
         "Outline": 8,
@@ -346,6 +450,34 @@ TITLE_LOOKS = {
     "editorial_serif": {
         "Colour": PAPER,
         "Outline": 3,
+        "Shadow": 4,
+        "ShadowColour": "&H80000000",
+    },
+    # Белый, тонкая обводка, мягкая тень — так же тихо, как сами субтитры.
+    "podcast_clean": {
+        "Colour": WHITE,
+        "Outline": 3,
+        "Shadow": 4,
+        "ShadowColour": "&H80000000",
+    },
+    # Жёлтый с толстой обводкой и тенью — заголовок в духе MrBeast.
+    "beast_mode": {
+        "Colour": BEAST_YELLOW,
+        "Outline": 9,
+        "Shadow": 7,
+        "ShadowColour": BLACK,
+    },
+    # Белый узкий капс с мягкой тенью — как сами субтитры «Импакта».
+    "impact_caps": {
+        "Colour": WHITE,
+        "Outline": 6,
+        "Shadow": 5,
+        "ShadowColour": "&H80000000",
+    },
+    # Белый с тонкой обводкой: заголовок над белой плашкой субтитров.
+    "tiktok_box": {
+        "Colour": WHITE,
+        "Outline": 5,
         "Shadow": 4,
         "ShadowColour": "&H80000000",
     },
@@ -387,6 +519,40 @@ def font_em_scale(font_path):
         pass
     _em_scale_cache[font_path] = scale
     return scale
+
+
+_advance_cache = {}
+
+
+def _text_width(font_path, text):
+    """Ширина строки в кеглях ASS: сумма продвижений глифов на win-бокс шрифта.
+
+    Кегль в ASS — высота win-бокса (см. font_em_scale), поэтому ширина в
+    единицах холста — это результат, умноженный на кегль. Кернинг не
+    учитывается: на подписи из нескольких слов это проценты, и их забирают
+    поля плашки. Нужна «ТикТоку»: его плашка рисуется по ширине фразы, а
+    пробный кадр, как у плашки заголовка, для живого предпросмотра слишком
+    долог.
+    """
+    data = _advance_cache.get(font_path)
+    if data is None:
+        data = ({}, {}, 1.0)
+        if font_path:
+            try:
+                from fontTools.ttLib import TTFont
+
+                font = TTFont(font_path)
+                box = font["OS/2"].usWinAscent + font["OS/2"].usWinDescent
+                widths = {name: adv for name, (adv, _lsb) in font["hmtx"].metrics.items()}
+                data = (font.getBestCmap(), widths, float(box or 1))
+                font.close()
+            except Exception:
+                pass
+        _advance_cache[font_path] = data
+    cmap, widths, box = data
+    if not cmap:
+        return len(text) * 0.55     # шрифта нет: средняя ширина знака гротеска
+    return sum(widths.get(cmap.get(ord(ch), ".notdef"), box * 0.55) for ch in text) / box
 
 
 def title_look(style_key):
@@ -872,7 +1038,9 @@ def _layered_passes(style, chunk, target, chunk_no, anchor, k):
     """Слои одного события: [(слой, имя стиля, текст)] снизу вверх."""
     kind = style["Layers"]
     upper = style.get("Uppercase")
-    words = [w["word"].upper() if upper else w["word"] for w in chunk]
+    lower = style.get("Lowercase")
+    words = [w["word"].upper() if upper else w["word"].lower() if lower else w["word"]
+             for w in chunk]
     alignment, x, y = anchor
 
     def head(dx=0, dy=0, extra=""):
@@ -941,7 +1109,6 @@ def _layered_passes(style, chunk, target, chunk_no, anchor, k):
         def letters(fill, edge, hot_fill=None):
             def tags(j):
                 if j > target:
-                    # Слово ещё не прозвучало: место в строке держит, но не видно.
                     return f"\\alpha&HFF&\\bord{bord}\\shad0\\blur0\\fscy100"
                 colour = hot_fill if (j == target and hot_fill) else fill
                 body = f"\\c{colour}\\3c{edge}\\bord{bord}\\shad0\\blur0"
@@ -958,6 +1125,86 @@ def _layered_passes(style, chunk, target, chunk_no, anchor, k):
         passes.append((steps, name, _compose(words, letters(primary, outline, accent),
                                              target, head(extra=lean))))
         return passes
+
+    if kind == "beast":
+        cycle = style.get("HighlightCycle") or (style["HighlightColour"],)
+        accent = _override_colour(cycle[chunk_no % len(cycle)])
+        start, over, mid_ms, end_ms = style["Pop"]
+        shad_x, shad_y = style["DropShadow"]
+        shadow = (f"\\4c{outline}\\4a&H00&\\xshad{_num(shad_x * k)}"
+                  f"\\yshad{_num(shad_y * k)}")
+        pop = (f"\\alpha&HFF&\\t(0,{style['PopFadeMs']},\\alpha&H00&)"
+               f"\\fscy{start}\\t(0,{mid_ms},\\fscy{over})\\t({mid_ms},{end_ms},\\fscy100)")
+
+        def text(j):
+            if j > target:
+                # Ещё не прозвучало: место в строке держит, но не видно.
+                return f"\\alpha&HFF&\\bord{bord}\\blur0\\fscy100"
+            colour = accent if j == target else primary
+            body = f"\\c{colour}\\3c{outline}\\bord{bord}\\blur0" + shadow
+            return body + (pop if j == target else "\\alpha&H00&\\fscy100")
+
+        return [(0, name, _compose(words, text, target, head()))]
+
+    if kind == "impact":
+        highlight = _override_colour(style["HighlightColour"])
+        start, over, mid_ms, end_ms = style["Rise"]
+        shad_x, shad_y = style["DropShadow"]
+        shadow = (f"\\4c{outline}\\4a{style['DropShadowAlpha']}"
+                  f"\\xshad{_num(shad_x * k)}\\yshad{_num(shad_y * k)}")
+        rise = (f"\\fscy{start}\\t(0,{mid_ms},\\fscy{over})"
+                f"\\t({mid_ms},{end_ms},\\fscy100)")
+
+        def text(j):
+            colour = highlight if j == target else primary
+            body = f"\\c{colour}\\3c{outline}\\alpha&H00&\\bord{bord}\\blur0" + shadow
+            return body + (rise if j == target else "\\fscy100")
+
+        return [(0, name, _compose(words, text, target, head()))]
+
+    if kind == "tiktok":
+        highlight = _override_colour(style["HighlightColour"])
+        ahead = style["AheadAlpha"]
+        size = style["Fontsize"] * k
+        font_path = resolve_font(style)[0]
+        width = _text_width(font_path, _TAG_RE.sub("", _join_words(words))) * size
+        pad_x, pad_top, pad_bottom = (v * size for v in style["BoxPad"])
+        # Фраза шире колонки — экран целиком чуть мельче: libass иначе перенёс
+        # бы её на вторую строку, а плашка осталась бы однострочной.
+        column = (CANVAS_W - 2 * 60) * k
+        fit = min(1.0, column / (width + 2 * pad_x)) if width else 1.0
+        scale = f"\\fscx{_num(fit * 100)}\\fscy{_num(fit * 100)}" if fit < 1 else ""
+        box_w = (width + 2 * pad_x) * fit
+        box_h = (size + pad_top + pad_bottom) * fit
+        # Где строка по вертикали: \an2 — низ строки на якоре, \an8 — верх,
+        # \an5 — середина. Строка ASS высотой в кегль.
+        line_h = size * fit
+        if alignment in (1, 2, 3):
+            line_top = y - line_h
+        elif alignment in (4, 5, 6):
+            line_top = y - line_h / 2
+        else:
+            line_top = y
+        top = line_top - pad_top * fit
+        radius = style["BoxRadius"] * box_h
+        path = _rounded_rect_path(0, 0, round(box_w), round(box_h), round(radius))
+        fade = (f"\\alpha&HFF&\\t(0,{style['FadeMs']},\\alpha&H00&)"
+                if target == 0 else "\\alpha&H00&")
+        box_colour = _override_colour(style["BoxColour"])
+        plate = (f"{{\\an7\\pos({_num(x - box_w / 2)},{_num(top)})\\c{box_colour}"
+                 f"\\bord0\\shad0\\blur0{fade}\\p1}}{path}{{\\p0}}")
+
+        def text(j):
+            colour = highlight if j == target else primary
+            if j > target:
+                alpha = (f"\\alpha&HFF&\\t(0,{style['FadeMs']},\\alpha{ahead})"
+                         if target == 0 else f"\\alpha{ahead}")
+            else:
+                alpha = (f"\\alpha&HFF&\\t(0,{style['FadeMs']},\\alpha&H00&)"
+                         if target == 0 else "\\alpha&H00&")
+            return f"\\c{colour}{alpha}\\bord0\\shad0\\blur0" + scale
+
+        return [(0, name, plate), (1, name, _compose(words, text, target, head()))]
 
     if kind == "editorial":
         highlight = _override_colour(style["HighlightColour"])
@@ -981,6 +1228,25 @@ def _layered_passes(style, chunk, target, chunk_no, anchor, k):
 
         return [
             (0, name, _compose(words, shade(italic_on_target=True), target, head())),
+            (1, name, _compose(words, text, target, head())),
+        ]
+
+    if kind == "podcast":
+        highlight = _override_colour(style["HighlightColour"])
+        said, ahead = style["SaidAlpha"], style["AheadAlpha"]
+        flat = "\\bord0\\shad0\\blur0"
+
+        def text(j):
+            if j < target:
+                return f"\\1c{primary}\\1a{said}" + flat
+            if j == target:
+                # Загорается из приглушённого: то же слово, только ярче.
+                return (f"\\1c{highlight}\\1a{ahead}"
+                        f"\\t(0,{style['LightMs']},\\1a&H00&)" + flat)
+            return f"\\1c{primary}\\1a{ahead}" + flat
+
+        return [
+            (0, name, _compose(words, shade(), target, head())),
             (1, name, _compose(words, text, target, head())),
         ]
 
