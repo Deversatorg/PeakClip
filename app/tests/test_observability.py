@@ -52,6 +52,14 @@ check("Traceback" in case["detail"] or "RuntimeError" in case["detail"],
 windows = fail_mod.describe(OSError(r"cannot open D:\vibe-programming\Peakclip\app\cache\x.wav"))
 check("D:\\vibe" not in windows["human"], f"путь Windows дошёл до человека: {windows['human']}")
 
+signed = fail_mod.describe(RuntimeError(
+    "Media request https://usher.ttvnw.net/hls/demo.m3u8?sig=SECRET-SIGNATURE failed: HTTP 403"))
+check("SECRET-SIGNATURE" not in signed["human"],
+      f"подписанная ссылка дошла до человека: {signed['human']}")
+check("HTTP 403" in signed["human"], "причина отказа потерялась целиком")
+check("SECRET-SIGNATURE" in signed["detail"],
+      "операторский стек должен сохранять детали для расследования")
+
 # Известные исключения объясняются словами: «CalledProcessError» человеку не
 # говорит ничего, а сама команда с путями ему тем более не нужна.
 import subprocess  # noqa: E402
