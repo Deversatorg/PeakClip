@@ -74,6 +74,8 @@
       завершился успешно во всех трёх заданиях: backend, frontend и audit.
       Перенос последних изменений `main` также прошёл все три задания в
       [запуске 38519342496](https://github.com/AlexandrGarkaviy/Peakclip/actions/runs/38519342496).
+      Исправления срока хранения, кэша субтитров и обработки ошибок прошли
+      backend, frontend и audit в [запуске 38569466861](https://github.com/AlexandrGarkaviy/Peakclip/actions/runs/38569466861).
 
 ## 1. Внешние сервисы, которые нужно завести
 
