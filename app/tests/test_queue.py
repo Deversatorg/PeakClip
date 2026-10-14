@@ -86,7 +86,7 @@ def run():
     from auth.sessions import now
     from db import session_factory
     from jobs import bus, queue, service, store
-    from models import Job, User
+    from models import Clip, Job, User
     from settings import settings
     from sqlalchemy import func, select
 
@@ -285,7 +285,15 @@ def run():
             fh.write(b"\0")
         with session_factory()() as db:
             row = db.get(Job, uuid.UUID(job_id))
-            row.result = {"clips": [{"clip": "clip_1.mp4"}]}
+            # A service clip is published with its retained media row. Without
+            # it, the API must reject the file left on disk before cleanup.
+            clip = Clip(job_id=row.id, user_id=row.user_id, kind="horizontal",
+                        storage_key=f"users/{first}/runs/{job_id}/clip_1.mp4",
+                        bytes=1, expires_at=now() + timedelta(days=1))
+            db.add(clip)
+            db.flush()
+            row.result = {"clips": [{"clip": "clip_1.mp4",
+                                     "files": {"horizontal": str(clip.id)}}]}
             db.commit()
         item = {"clip_url": f"/files/{job_id}/clip_1.mp4", "new_title": "Новое название"}
 
