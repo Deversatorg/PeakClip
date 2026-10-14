@@ -262,11 +262,16 @@ test('invited pilot can verify, launch a source, see a result, and rerender it',
     const clipCard = page.locator('#clipsList .clip').filter({ has: page.locator('.clip__title-input') }).first();
     await clipCard.waitFor({ timeout: 10_000 });
     assert.equal(await clipCard.locator('.clip__title-input').inputValue(), 'Pilot clip');
-    const rerender = clipCard.locator('.btn--rerender');
-    await rerender.waitFor();
     await clipCard.locator('.clip__title-input').fill('Pilot smoke rerender');
-    await rerender.click(); // confirmation arm
-    await rerender.click(); // submit title rerender
+    // The split download menu exposes rendering without downloading.
+    await clipCard.locator('.clip__dl-more').click();
+    const rerender = clipCard.locator('[data-dl-act="burn"]');
+    await rerender.waitFor();
+    const rendered = page.waitForResponse((response) =>
+      response.url().endsWith('/api/clips/rerender-title')
+      && response.request().method() === 'POST', { timeout: 5_000 });
+    await rerender.click();
+    assert.equal((await rendered).status(), 200);
     await page.waitForFunction(() => {
       const status = document.querySelector('.clip__title-status');
       return status?.classList.contains('is-success');
