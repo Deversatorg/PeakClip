@@ -75,6 +75,41 @@ Caddy, Postgres и Redis закреплены digest в Compose и CI. При п
 - Диск: образ с библиотеками CUDA — около 6 ГБ, модели распознавания речи —
   ещё 2–3 ГБ, плюс рабочие копии прогонов (удаляются по сроку хранения).
 
+## Доставка образа приложения
+
+Обычный CI собирает образ **без CUDA** только для тестов. Его не выкладывать.
+`publish-production-image.yml` собирает отдельный образ с продовыми параметрами
+`WITH_ASR/CV/GPU/ML=true` и выключенными музыкальными трендами. Обычный push
+ветки пакет не публикует. Чтобы выпустить образ, дождаться зелёного CI для
+текущего `production-v1.0`, затем создать и отправить тег
+`pilot-image-vX.Y.Z` на этот же commit. Workflow откажет, если тег указывает
+не на текущую вершину ветки или CI для неё не прошёл. Например:
+
+```bash
+git switch production-v1.0
+git pull --ff-only
+git tag -a pilot-image-v0.1.0 HEAD -m 'Pilot image 0.1.0'
+git push origin pilot-image-v0.1.0
+```
+
+После успешного workflow взять `ghcr.io/...@sha256:...` из его summary.
+**Для выката использовать digest, не изменяемый тег.** Первый пакет GHCR
+обычно закрытый: проверить его видимость и выдать серверу только право чтения
+через отдельный PAT classic с `read:packages` и защищённый Docker credential
+store. На сервере проверить вход в GHCR и `docker pull` этого digest до
+выпуска приглашений. GitHub описывает
+[публикацию через Actions](https://docs.github.com/en/packages/managing-github-packages-using-github-actions-workflows/publishing-and-installing-a-package-with-github-actions)
+и [загрузку закрытого образа](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
+
+В `.env.prod` задать `PEAKCLIP_IMAGE=ghcr.io/...@sha256:...` и
+`PEAKCLIP_PULL_POLICY=always`; тогда запускать `pc up -d --no-build`.
+Пока университетский сервер и его доступ к GHCR не подтверждены, остаётся
+старый вариант сборки из исходников через `pc up -d --build` с
+`PEAKCLIP_PULL_POLICY=never`. После такой сборки записать ID образа командой
+`docker image inspect peakclip-app:prod --format '{{.Id}}'` (или подставить
+выбранный локальный тег). В обоих случаях проверка NVIDIA, NVENC и
+полного прогона на сервере обязательна.
+
 ## Первый запуск
 
 ```bash
@@ -83,9 +118,11 @@ git switch production-v1.0 && cd app
 cp .env.prod.example .env.prod && chmod 600 .env.prod
 # заполнить .env.prod: домен, пароль базы, R2, почта, ключ метрик и пароль
 # Grafana (подсказки в самом файле; без двух последних стек не поднимется)
-pc up -d --build
-pc exec api python cli.py grant-admin ваш@адрес   # после регистрации на сайте
 ```
+
+Для локальной сборки: `pc up -d --build`. Для digest из GHCR после настройки
+`PEAKCLIP_IMAGE` и входа в registry: `pc up -d --no-build`. После регистрации
+на сайте: `pc exec api python cli.py grant-admin ваш@адрес`.
 
 Проверить:
 
@@ -293,6 +330,11 @@ pc logs cleaner --since 2h
 
 ## Выкат новой версии
 
+Если используется GHCR, выполнить `git pull --ff-only` в ветке
+`production-v1.0`, взять digest прошедшего release workflow, обновить
+`PEAKCLIP_IMAGE` в `.env.prod` и выполнить `pc up -d --no-build`. Предыдущий
+digest сохранить для отката. При локальной сборке порядок прежний:
+
 ```bash
 git pull
 PEAKCLIP_TAG=2026-09-20 pc build api      # новый тег — прежний остаётся для отката
@@ -307,7 +349,8 @@ PEAKCLIP_TAG=2026-09-20 pc up -d
 - Миграции пишутся совместимыми со старым кодом: сначала добавить, выкатить,
   следующим выкатом убрать старое.
 
-Откат — запуск с прежним тегом: `PEAKCLIP_TAG=<прежний> pc up -d`. Откат
+Откат — запуск с прежним digest (`PEAKCLIP_IMAGE=<прежний> pc up -d --no-build`)
+или локальным тегом (`PEAKCLIP_TAG=<прежний> pc up -d`). Откат
 миграции — только если она обратима без потери данных; иначе чинить вперёд.
 
 ## Бэкапы

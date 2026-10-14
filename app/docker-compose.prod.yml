@@ -53,12 +53,12 @@ x-gpu: &gpu
 x-logging: &logging
   driver: ${PEAKCLIP_LOG_DRIVER:-journald}
 
-# Один образ на всё: API, воркеры, уборщик и накат схемы. Собирает его служба
-# api, остальные берут готовый по имени — так в стеке не бывает двух разных
-# сборок одного кода.
+# Один образ на всё: API, воркеры, уборщик и накат схемы. Для репетиции его
+# собирает api; на сервере можно выбрать опубликованный образ по digest через
+# PEAKCLIP_IMAGE и включить PEAKCLIP_PULL_POLICY=always.
 x-image: &image
-  image: peakclip-app:${PEAKCLIP_TAG:-prod}
-  pull_policy: never
+  image: ${PEAKCLIP_IMAGE:-peakclip-app:${PEAKCLIP_TAG:-prod}}
+  pull_policy: ${PEAKCLIP_PULL_POLICY:-never}
 
 # Тома данных, общие для процессов, которые работают с одними файлами:
 #   output — рабочие копии прогонов (воркер режет, перерисовка прожигает,
