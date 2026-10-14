@@ -265,8 +265,9 @@ def _burn_clip_subtitles(clean_path, target_path, words, style_id, duration,
             [{"words": words}], 0.0, duration,
             style_id=style_id, canvas=canvas, position_y=position_y
         )
-    except Exception as e:
-        return False, f"build_ass failed: {e}"
+    except Exception:
+        # The error is copied into job history and the user-visible run log.
+        return False, "Не удалось подготовить субтитры"
     if not ass_text or not count:
         return False, "нет линий субтитров для прожига"
 
@@ -274,8 +275,8 @@ def _burn_clip_subtitles(clean_path, target_path, words, style_id, duration,
     try:
         with open(ass_path, "w", encoding="utf-8") as f:
             f.write(ass_text)
-    except OSError as e:
-        return False, f"failed to write temp ass: {e}"
+    except OSError:
+        return False, "Не удалось создать временный файл субтитров"
 
     cleanup = [ass_path]
     try:
@@ -297,12 +298,11 @@ def _burn_clip_subtitles(clean_path, target_path, words, style_id, duration,
         if res.returncode == 0 and os.path.isfile(tmp_target) and os.path.getsize(tmp_target) > 0:
             os.replace(tmp_target, target_path)
             return True, None
-        err = (res.stderr or "").strip().splitlines()[-1:] if res.stderr else ["ffmpeg error"]
-        return False, f"ffmpeg error: {' '.join(err)}"
+        return False, "Не удалось вшить субтитры (FFmpeg)"
     except InterruptedError:
         raise
-    except Exception as e:
-        return False, str(e)
+    except Exception:
+        return False, "Не удалось вшить субтитры"
     finally:
         _cleanup_burn_assets(cleanup)
 

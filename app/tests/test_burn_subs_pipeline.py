@@ -125,6 +125,37 @@ class TestBurnSubsPipeline(unittest.TestCase):
         with open(target_mp4, "rb") as stream:
             self.assertEqual(stream.read(), b"burned output")
 
+    def test_burn_failure_does_not_expose_ffmpeg_stderr(self):
+        clean_mp4 = os.path.join(self.tmp_dir, "clean.mp4")
+        target_mp4 = os.path.join(self.tmp_dir, "output.mp4")
+        with open(clean_mp4, "wb") as stream:
+            stream.write(b"clean master")
+        private_detail = "https://media.example/private?token=signed-secret"
+        failed = subprocess.CompletedProcess([], 1, "", private_detail)
+        with patch.object(cutter, "_run_quiet", return_value=failed):
+            ok, error = cutter._burn_clip_subtitles(
+                clean_mp4, target_mp4,
+                [{"word": "Hello", "start": 0.1, "end": 0.8}],
+                "tiktok_classic", 1.0, self.tmp_dir, "h_failed", canvas=(320, 240))
+        self.assertFalse(ok)
+        self.assertTrue(error)
+        self.assertNotIn(private_detail, error)
+
+    def test_burn_exception_does_not_expose_server_path(self):
+        clean_mp4 = os.path.join(self.tmp_dir, "clean.mp4")
+        target_mp4 = os.path.join(self.tmp_dir, "output.mp4")
+        with open(clean_mp4, "wb") as stream:
+            stream.write(b"clean master")
+        private_detail = "/srv/peakclip/private/user-file.mp4"
+        with patch.object(cutter, "prepare_subtitle_burn", side_effect=OSError(private_detail)):
+            ok, error = cutter._burn_clip_subtitles(
+                clean_mp4, target_mp4,
+                [{"word": "Hello", "start": 0.1, "end": 0.8}],
+                "tiktok_classic", 1.0, self.tmp_dir, "h_exception", canvas=(320, 240))
+        self.assertFalse(ok)
+        self.assertTrue(error)
+        self.assertNotIn(private_detail, error)
+
     def test_clip_versions_burned_subtitles_detection(self):
         # Clip without burned subtitles
         clip_data = {"clip": "clip_1.mp4"}
