@@ -29,6 +29,7 @@ from api.deps import (accounts_enabled, current_user, optional_user, spend,
                       verified_user)
 from api.footage_slots import capacity as footage_capacity, live_owner_slot
 from jobs import clip_versions, output_budget, rerender, store
+from obs import failures
 import sources
 from api.helpers import _IMMUTABLE, _url_matches_platform  # noqa: F401 — имя зовут тесты
 from api.schemas import (
@@ -47,6 +48,11 @@ from settings import settings
 from youtube_analyzer import fetch_youtube_metadata
 
 router = APIRouter()
+
+
+def _render_http_error(exc):
+    """Preserve the refusal code without exposing an encoder or storage path."""
+    return HTTPException(exc.status, failures.describe(exc)["human"])
 
 
 def _require_pilot_open():
@@ -1193,7 +1199,7 @@ def clip_source(clip: str, request: Request,
     try:
         clip_file = rerender._find_clip(clip, user)
     except rerender.RerenderError as exc:
-        raise HTTPException(exc.status, exc.message) from exc
+        raise _render_http_error(exc) from exc
 
     folder = os.path.dirname(clip_file)
     cb = clip_versions.clean_base_of(clip_file)
@@ -1236,7 +1242,7 @@ def clip_subtitles(clip: str, request: Request,
     try:
         clip_file = rerender._find_clip(clip, user)
     except rerender.RerenderError as exc:
-        raise HTTPException(exc.status, exc.message) from exc
+        raise _render_http_error(exc) from exc
 
     base = os.path.splitext(os.path.basename(clip_file))[0]
     for suffix in (".clean", "_vertical"):
@@ -1273,7 +1279,7 @@ def clip_subtitle_frame(clip: str, request: Request, t: float,
     try:
         clip_file = rerender._find_clip(clip, user)
     except rerender.RerenderError as exc:
-        raise HTTPException(exc.status, exc.message) from exc
+        raise _render_http_error(exc) from exc
     base = os.path.splitext(os.path.basename(clip_file))[0]
     for suffix in (".clean", "_vertical"):
         if base.endswith(suffix):
@@ -1436,7 +1442,7 @@ def rerender_clip_title(payload: RerenderTitleRequest, request: Request, respons
                                       idempotency=idempotency)
             return rerender.burn(item, user)
         except rerender.RerenderError as exc:
-            raise HTTPException(exc.status, exc.message) from exc
+            raise _render_http_error(exc) from exc
 
 
 @router.post("/api/clips/restore-title", dependencies=[Depends(verified_user)])
@@ -1451,7 +1457,7 @@ def restore_clip_title(payload: RestoreTitleRequest, request: Request):
     try:
         return rerender.restore(payload.model_dump(), user)
     except rerender.RerenderError as exc:
-        raise HTTPException(exc.status, exc.message) from exc
+        raise _render_http_error(exc) from exc
     except output_budget.OutputBudgetExceeded as exc:
         raise HTTPException(402, {"code": "storage_exhausted",
                                   "usedBytes": exc.used, "limitBytes": exc.limit}) from exc
@@ -1509,7 +1515,7 @@ def rerender_clip_framing(payload: RerenderFramingRequest, request: Request, res
                                       idempotency=idempotency)
             return rerender_framing.render_framing(item, user)
         except rerender_framing.RerenderError as exc:
-            raise HTTPException(exc.status, exc.message) from exc
+            raise _render_http_error(exc) from exc
 
 
 @router.post("/api/clips/switch-version", dependencies=[Depends(verified_user)])
@@ -1520,7 +1526,7 @@ def switch_clip_version(payload: dict, request: Request):
         from jobs import rerender_framing
         return rerender_framing.switch_version(payload, user)
     except rerender_framing.RerenderError as exc:
-        raise HTTPException(exc.status, exc.message) from exc
+        raise _render_http_error(exc) from exc
     except output_budget.OutputBudgetExceeded as exc:
         raise HTTPException(402, {"code": "storage_exhausted",
                                   "usedBytes": exc.used, "limitBytes": exc.limit}) from exc

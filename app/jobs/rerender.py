@@ -33,6 +33,7 @@ from config import FFMPEG, FFPROBE, OUTPUT_DIR
 from disk_capacity import DiskCapacityError, require_free_disk
 from jobs import clip_versions
 from jobs.output_budget import OutputBudgetExceeded
+from obs import failures
 from settings import settings
 
 
@@ -929,9 +930,9 @@ def attempt(item, user):
     try:
         return burn(item, user)
     except RerenderError as exc:
-        error, status, error_type = exc.message, exc.status, exc.error_type
+        error, status, error_type = failures.describe(exc)["human"], exc.status, exc.error_type
     except Exception as exc:  # noqa: BLE001 — один клип не должен ронять остальные
-        error, status, error_type = str(exc), 500, "error"
+        error, status, error_type = failures.describe(exc)["human"], 500, "error"
     return {"ok": False, "status": status, "error": error,
             "error_type": error_type,
             "clip_url": item.get("clip_url"), "title": item.get("new_title")}

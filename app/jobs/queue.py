@@ -400,7 +400,8 @@ def render_status(render_id, user_id):
 
     status = rq_job.get_status()
     if status == JobStatus.FINISHED:
-        val = dict(rq_job.return_value() or {})
+        # An older RQ result can outlive (or race) its durable DB result.
+        val = render_requests._fresh_urls(dict(rq_job.return_value() or {}), user_id)
         inner_code = val.pop("status", None)
         res = {"status": "done", **val}
         if inner_code is not None and inner_code != "done":

@@ -107,14 +107,20 @@ def fail(render_id):
 
 
 def _fresh_urls(result, user_id):
-    """Renew 15-minute object links in a persisted render result."""
+    """Renew object links and redact older persisted failure messages."""
     import copy
     from jobs import links
+    from obs import failures
 
     result = copy.deepcopy(result)
     entries = result.get("results") if isinstance(result, dict) else None
     for entry in [result, *(entries if isinstance(entries, list) else [])]:
-        if not isinstance(entry, dict) or not entry.get("ok"):
+        if not isinstance(entry, dict):
+            continue
+        for field in ("error", "refusal"):
+            if isinstance(entry.get(field), str):
+                entry[field] = failures.describe(RuntimeError(entry[field]))["human"]
+        if not entry.get("ok"):
             continue
         files = entry.get("files") or {}
         for field, kind in (("url", "horizontal"), ("vertical_url", "vertical"),

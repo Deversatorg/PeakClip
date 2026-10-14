@@ -36,6 +36,7 @@ from config import OUTPUT_DIR
 from jobs import clip_versions, rerender
 from jobs.output_budget import OutputBudgetExceeded
 from jobs.rerender import RerenderError, _service
+from obs import failures
 from settings import settings
 
 
@@ -512,7 +513,7 @@ def run_framing(item, user_id, render_id=None):
         return result
     except RerenderError as exc:
         if exc.status < 500 or exc.error_type == "capacity":
-            error_msg = exc.message
+            error_msg = failures.describe(exc)["human"]
             err_type = getattr(exc, "error_type", None) or "refusal"
             res_entry = {
                 "ok": False,
