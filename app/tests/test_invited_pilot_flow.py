@@ -143,6 +143,12 @@ def run():
             assert teaser_before.status_code == 403, teaser_before.text
             assert teaser_before.json()["detail"] == "email_not_verified"
             teaser.assert_not_called()
+        # This GET runs FFmpeg when a clip exists, so verification must be
+        # checked before even looking up the requested clip.
+        frame_before = first.get("/api/clips/subtitles/frame",
+                                 params={"clip": "missing", "t": 0})
+        assert frame_before.status_code == 403, frame_before.text
+        assert frame_before.json()["detail"] == "email_not_verified"
         assert first.post("/api/auth/email/verify", json={"token": verify}).status_code == 204
 
         with patch.object(public.footage, "warm_teasers") as warm:

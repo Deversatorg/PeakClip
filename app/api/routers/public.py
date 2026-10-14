@@ -1265,11 +1265,9 @@ def clip_subtitles(clip: str, request: Request,
 def clip_subtitle_frame(clip: str, request: Request, t: float,
                         style: str = subs.DEFAULT_STYLE_ID,
                         target: Literal["horizontal", "vertical"] = "vertical",
-                        position: Literal["auto", "bottom", "middle", "top"] = "auto"):
+                        position: Literal["auto", "bottom", "middle", "top"] = "auto",
+                        user=Depends(verified_user)):
     """A single transparent subtitle frame for browsers without live libass."""
-    user = optional_user(request)
-    if accounts_enabled() and user is None:
-        raise HTTPException(401, "Нужно войти")
     if style not in subs.STYLES:
         raise HTTPException(422, "Неизвестный стиль субтитров")
     try:
