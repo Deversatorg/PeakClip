@@ -744,89 +744,10 @@ def rebuild_timing_trace(candidate, raw, intervals, duration, ignore_start=300,
     return _timing_trace(scores, start_chat, end_chat, source_delay)
 
 
-def analyze_twitch_vod(url, window_seconds=15, top_k=5, ignore_start=300, reaction_weight=4,
-                       delay_compensation=15, output_dir=None, baseline_seconds=180, method="spike",
-                       stride=None, use_cache=True, workers=5, ignore_end=0,
-                       refine=True, fine_stride=5, clip_gap_seconds=30,
-                       refinement_count=15, preview_count=None):
-    """preview_count — сколько моментов показать в интерфейсе.
-
-    top_k задаёт ПУЛ кандидатов, и при переранжировании он в разы больше числа
-    заказанных клипов (candidate_count до 10x от output_count). Возвращаем пул
-    целиком, но публикуем в прогресс только preview_count: остальное — рабочий
-    материал отбора, которого пользователь не заказывал. None — публиковать всё
-    (так работает CLI, где пул и есть результат). 0 — не публиковать вовсе:
-    так делает конвейер, когда пул потом переранжирует модель, — показанный
-    сейчас топ по чату всё равно сменился бы другим набором.
-    """
-    match = re.search(r'videos/(\d+)', url)
-    if not match:
-        print("Invalid Twitch VOD URL. It should contain /videos/ID")
-        return
-    video_id = match.group(1)
-
-    if output_dir is None:
-        output_dir = get_output_dir(url)
-
-    progress.set_stage("resolving")
-    title, duration = get_vod_info(url)
-    if not duration:
-        print("Could not read the VOD duration; cannot scan the full stream.")
-        return
-    progress.set_vod(title, duration)
-
-    if stride is None:
-        stride = window_seconds
-
-    cache = load_or_fetch_chat(video_id, duration, stride, ignore_start,
-                               use_cache=use_cache, workers=workers)
-
-    if not cache.messages:
-        print("No chat messages found or error occurred.")
-        return
-
-    def rescore():
-        return score_windows(list(cache.messages.values()), cache.intervals, duration,
-                             ignore_start, ignore_end, window_seconds, reaction_weight,
-                             baseline_seconds, method)
-
-    progress.set_stage("scoring")
-    print(f"Scoring {len(cache.messages)} messages across {duration/60:.0f} min of stream...")
-    s = rescore()
-    if s is None:
-        print("No chat messages found after filtering.")
-        return
-
-    def report_coverage(s):
-        cov = s['coverage']
-        covered = float(s['known'].mean()) * 100
-        progress.set_coverage(covered)
-        print(f"Coverage: {covered:.1f}% of windows sampled "
-              f"(median {cov[cov > 0].median()*100:.0f}% within a window).")
-
-    report_coverage(s)
-
-    # --- Step 3: sharpen the candidates ---
-    # A request returns at most ~59 messages, so the busiest windows — the ones
-    # that become clips — are the least completely observed. Re-sample just
-    # those regions at fine resolution, then score again on the real data.
-    if refine and refine_candidates(video_id, cache, s['ranking'], s['coverage'],
-                                    window_seconds, top_k, fine_stride=fine_stride,
-                                    workers=workers, max_regions=refinement_count):
-        s = rescore()
-        if s is None:
-            print("No chat messages found after filtering.")
-            return
-        report_coverage(s)
-
-    # Build one global 5-second view from the same frozen chat snapshot. This
-    # adds only local computation; it does not fetch or inspect more VOD media.
-    timing_scores = score_windows(
-        list(cache.messages.values()), cache.intervals, duration,
-        ignore_start, ignore_end, TIMING_TRACE_STRIDE, reaction_weight,
-        baseline_seconds, method,
-    )
-
+def finish_chat_analysis(video_id, duration, cache, s, timing_scores, top_k,
+                         window_seconds, delay_compensation, baseline_seconds,
+                         method, output_dir, preview_count, clip_gap_seconds=30):
+    """Build shared chat peaks and candidate records from a source snapshot."""
     scored = s['scored']
     z_scores = s['z_scores']
     ranking = s['ranking']
@@ -1028,6 +949,94 @@ def analyze_twitch_vod(url, window_seconds=15, top_k=5, ignore_start=300, reacti
     elif preview_count > 0:
         progress.set_moments(moments[:preview_count])
     return moments
+
+
+def analyze_twitch_vod(url, window_seconds=15, top_k=5, ignore_start=300, reaction_weight=4,
+                       delay_compensation=15, output_dir=None, baseline_seconds=180, method="spike",
+                       stride=None, use_cache=True, workers=5, ignore_end=0,
+                       refine=True, fine_stride=5, clip_gap_seconds=30,
+                       refinement_count=15, preview_count=None):
+    """preview_count — сколько моментов показать в интерфейсе.
+
+    top_k задаёт ПУЛ кандидатов, и при переранжировании он в разы больше числа
+    заказанных клипов (candidate_count до 10x от output_count). Возвращаем пул
+    целиком, но публикуем в прогресс только preview_count: остальное — рабочий
+    материал отбора, которого пользователь не заказывал. None — публиковать всё
+    (так работает CLI, где пул и есть результат). 0 — не публиковать вовсе:
+    так делает конвейер, когда пул потом переранжирует модель, — показанный
+    сейчас топ по чату всё равно сменился бы другим набором.
+    """
+    match = re.search(r'videos/(\d+)', url)
+    if not match:
+        print("Invalid Twitch VOD URL. It should contain /videos/ID")
+        return
+    video_id = match.group(1)
+
+    if output_dir is None:
+        output_dir = get_output_dir(url)
+
+    progress.set_stage("resolving")
+    title, duration = get_vod_info(url)
+    if not duration:
+        print("Could not read the VOD duration; cannot scan the full stream.")
+        return
+    progress.set_vod(title, duration)
+
+    if stride is None:
+        stride = window_seconds
+
+    cache = load_or_fetch_chat(video_id, duration, stride, ignore_start,
+                               use_cache=use_cache, workers=workers)
+
+    if not cache.messages:
+        print("No chat messages found or error occurred.")
+        return
+
+    def rescore():
+        return score_windows(list(cache.messages.values()), cache.intervals, duration,
+                             ignore_start, ignore_end, window_seconds, reaction_weight,
+                             baseline_seconds, method)
+
+    progress.set_stage("scoring")
+    print(f"Scoring {len(cache.messages)} messages across {duration/60:.0f} min of stream...")
+    s = rescore()
+    if s is None:
+        print("No chat messages found after filtering.")
+        return
+
+    def report_coverage(s):
+        cov = s['coverage']
+        covered = float(s['known'].mean()) * 100
+        progress.set_coverage(covered)
+        print(f"Coverage: {covered:.1f}% of windows sampled "
+              f"(median {cov[cov > 0].median()*100:.0f}% within a window).")
+
+    report_coverage(s)
+
+    # --- Step 3: sharpen the candidates ---
+    # A request returns at most ~59 messages, so the busiest windows — the ones
+    # that become clips — are the least completely observed. Re-sample just
+    # those regions at fine resolution, then score again on the real data.
+    if refine and refine_candidates(video_id, cache, s['ranking'], s['coverage'],
+                                    window_seconds, top_k, fine_stride=fine_stride,
+                                    workers=workers, max_regions=refinement_count):
+        s = rescore()
+        if s is None:
+            print("No chat messages found after filtering.")
+            return
+        report_coverage(s)
+
+    # Build one global 5-second view from the same frozen chat snapshot. This
+    # adds only local computation; it does not fetch or inspect more VOD media.
+    timing_scores = score_windows(
+        list(cache.messages.values()), cache.intervals, duration,
+        ignore_start, ignore_end, TIMING_TRACE_STRIDE, reaction_weight,
+        baseline_seconds, method,
+    )
+
+    return finish_chat_analysis(video_id, duration, cache, s, timing_scores, top_k,
+                                window_seconds, delay_compensation, baseline_seconds,
+                                method, output_dir, preview_count, clip_gap_seconds)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Peakclip MVP 3.0: Twitch Chat Analyzer")

@@ -1595,7 +1595,7 @@ async function startJob() {
   // сам и всегда в границах. Выйти за них можно только ручным вводом в режиме
   // разработчика — туда и возвращаем фокус.
   const reranker = rerankerValue();
-  if (radioValue('platform') === 'twitch') {
+  if (['twitch', 'kick'].includes(radioValue('platform'))) {
     const [min, max] = poolBounds(reranker, +$('top').value || 1);
     const count = +$('candidateCount').value;
     if (count < min || count > max) {
@@ -1643,7 +1643,7 @@ async function startJob() {
     // Модель распознавания одна — large-v3-turbo; старую (small) сняли из формы.
     asr_model: 'large-v3-turbo',
     platform: radioValue('platform'),
-    mode: radioValue('mode'),
+    mode: radioValue('platform') === 'youtube' ? radioValue('mode') : 'highlights',
     seq_start: +$('seqStart').value,
     dynamic_duration: $('dynamicDuration').checked,
     source_credit: $('sourceCredit').checked,
@@ -9898,12 +9898,13 @@ document.querySelectorAll('input[name="platform"]').forEach(radio => {
       // возвращаем группу, а не заставляем нажимать по новой.
       $('qualityGroup').classList.remove('hidden');
     }
-    $('startBtn').setAttribute('data-i18n', isYoutube ? 'btn_start_youtube' : 'btn_start');
+    $('startBtn').setAttribute('data-i18n', isYoutube ? 'btn_start_youtube' :
+      this.value === 'kick' ? 'hero_btn_run_kick' : 'btn_start');
     $('optRawHint').setAttribute('data-i18n', isYoutube ? 'opt_raw_h_youtube' : 'opt_raw_h');
     $('stepScan').setAttribute('data-i18n', isYoutube ? 'step_scan_youtube' : 'step_scan');
     const creditHint = $('sourceCreditHint');
     if (creditHint) {
-      creditHint.setAttribute('data-i18n', isYoutube ? 'tgl_credit_h_youtube' : 'tgl_credit_h');
+      creditHint.setAttribute('data-i18n', isYoutube ? 'tgl_credit_h_youtube' : this.value === 'kick' ? 'tgl_credit_h_kick' : 'tgl_credit_h');
     }
     updateResHint();
     syncMethod();   // на YouTube реранкер всегда off — пул и лор считаем заново
@@ -9918,6 +9919,16 @@ document.querySelectorAll('input[name="platform"]').forEach(radio => {
         urlCue.textContent = "https://www.youtube.com/watch?v=...";
       }
       maybeFetchYoutubeInfo();
+    } else if (this.value === 'kick') {
+      modeContainer.style.display = 'none';
+      lblUrl.setAttribute('data-i18n', 'lbl_url');
+      inputUrl.placeholder = 'https://kick.com/channel/videos/00000000-0000-0000-0000-000000000000';
+      hintUrl.setAttribute('data-i18n', 'hint_url_kick');
+      if (urlCue) {
+        urlCue.setAttribute('data-i18n', 'plc_url_kick');
+        urlCue.textContent = 'https://kick.com/channel/videos/…';
+      }
+      seqPausePlayer();
     } else {
       modeContainer.style.display = 'none';
       lblUrl.setAttribute('data-i18n', 'lbl_url');
@@ -9932,7 +9943,7 @@ document.querySelectorAll('input[name="platform"]').forEach(radio => {
 
     // Первый экран рассказывает про тот же источник, что выбран в форме:
     // рубильник, hero-график и демо нарезки читают body[data-src].
-    setPageSource(isYoutube ? 'youtube' : 'twitch', false);
+    setPageSource(this.value, false);
 
     const curLang = localStorage.getItem('ui_lang') || 'ru';
     if (typeof setLanguage === 'function') {
@@ -9958,7 +9969,7 @@ function setPageSource(src, syncForm) {
 
   const creditHint = document.getElementById('sourceCreditHint');
   if (creditHint) {
-    creditHint.setAttribute('data-i18n', src === 'youtube' ? 'tgl_credit_h_youtube' : 'tgl_credit_h');
+    creditHint.setAttribute('data-i18n', src === 'youtube' ? 'tgl_credit_h_youtube' : src === 'kick' ? 'tgl_credit_h_kick' : 'tgl_credit_h');
   }
 
   document.querySelectorAll('.lever__key').forEach(k => {

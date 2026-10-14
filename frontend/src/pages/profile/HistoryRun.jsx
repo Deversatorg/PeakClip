@@ -30,6 +30,13 @@ import { PinIcon, StarIcon, TrashIcon } from './HistoryIcons';
    чтобы запись узнавалась с одного взгляда. Подпись рядом остаётся: значок
    для узнавания, слово — для того, кто значка не знает. */
 function SourceMark({ platform }) {
+  if (platform === 'kick') {
+    return (
+      <svg className="prof__srcmark" width="14" height="14" viewBox="0 0 20 20" aria-hidden="true">
+        <path d="M2 2h5v6l5-6h6l-7 8 7 8h-6l-5-6v6H2z" fill="#53fc18" />
+      </svg>
+    );
+  }
   if (platform === 'twitch') {
     return (
       <svg className="prof__srcmark" width="13" height="14" viewBox="0 0 20 22" aria-hidden="true">
@@ -190,7 +197,7 @@ function getRunDisplayTitle(run) {
       }
     }
   }
-  return run.title || (run.platform === 'twitch' ? 'Twitch' : 'YouTube');
+  return run.title || ({ twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube' }[run.platform] || 'Видео');
 }
 
 /* Микроанимация нажатия — только от нажатия. Повесь её на состояние
@@ -493,7 +500,7 @@ function HistoryRun({
         <header className="prof__runhead">
           <span className={'prof__src prof__src--' + run.platform}>
             <SourceMark platform={run.platform} />
-            {run.platform === 'twitch' ? 'Twitch' : 'YouTube'}
+            {{ twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube' }[run.platform] || 'Видео'}
           </span>
           <h4 className="prof__runtitle">
             {sourceUrl ? (

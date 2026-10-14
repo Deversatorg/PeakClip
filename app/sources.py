@@ -34,6 +34,7 @@
 первый адрес, а `yt-dlp` пойдёт туда, куда его перенаправят. Это лечится не
 здесь, а правилами исходящего трафика воркера (см. docs/DEPLOY.md и 8.1).
 """
+import re
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 # Точный список. Не «домен и все поддомены»: у Twitch и YouTube поддоменов
@@ -47,6 +48,7 @@ ALLOWED_HOSTS = {
         "youtube.com", "www.youtube.com", "m.youtube.com",
         "music.youtube.com", "youtu.be", "www.youtu.be",
     ),
+    "kick": ("kick.com", "www.kick.com"),
 }
 
 # Параметры, которые имеют смысл для нас. Всё остальное отбрасывается: метки
@@ -58,6 +60,9 @@ TWITCH_HINT = ("Ссылка не похожа на Twitch VOD (нужен ад�
                "twitch.tv/videos/12345)")
 YOUTUBE_HINT = ("Ссылка не похожа на YouTube (нужен адрес вида "
                 "youtube.com/watch?v=... или youtu.be/...)")
+KICK_HINT = ("Нужна ссылка на завершённую запись Kick вида "
+             "kick.com/канал/videos/xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx. "
+             "Канал, текущий эфир и готовый Kick Clip не подходят")
 
 
 class SourceError(ValueError):
@@ -65,7 +70,7 @@ class SourceError(ValueError):
 
 
 def hint(platform: str) -> str:
-    return YOUTUBE_HINT if platform == "youtube" else TWITCH_HINT
+    return {"youtube": YOUTUBE_HINT, "kick": KICK_HINT}.get(platform, TWITCH_HINT)
 
 
 def normalize(url: str, platform: str) -> str:
@@ -95,12 +100,16 @@ def normalize(url: str, platform: str) -> str:
         raise SourceError(hint(platform))
     # Нестандартный порт у площадки — признак того, что адрес ведёт не туда,
     # куда написано.
-    if parsed.port not in (None, 80, 443):
+    try:
+        port = parsed.port
+    except ValueError:
+        raise SourceError(hint(platform)) from None
+    if port not in (None, 80, 443):
         raise SourceError(hint(platform))
 
     path = parsed.path
     query = [(key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=False)
-             if key in KEEP_QUERY]
+             if platform != "kick" and key in KEEP_QUERY]
     if not _path_fits(host, path, dict(query), platform):
         raise SourceError(hint(platform))
 
@@ -114,6 +123,14 @@ def _path_fits(host, path, query, platform):
     if platform == "twitch":
         # Единственная форма, которую умеет пайплайн: запись по номеру.
         return len(parts) == 2 and parts[0] == "videos" and parts[1].isdigit()
+    if platform == "kick":
+        return re.fullmatch(
+            r"/[A-Za-z0-9_-]{1,80}/videos/"
+            r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/?",
+            path,
+        ) is not None
+    if platform != "youtube":
+        return False
     if host in ("youtu.be", "www.youtu.be"):
         return len(parts) == 1 and _looks_like_video_id(parts[0])
     if not parts:

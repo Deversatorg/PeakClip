@@ -279,7 +279,7 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
           <Fold gone={!liveRuns.length}>
             <div className="prof__filters">
               <div className="prof__filter" role="group" aria-label={t('prof_filter_platform', 'Платформа')}>
-                {[ALL, 'twitch', 'youtube'].map((value) => (
+                {[ALL, 'twitch', 'kick', 'youtube'].map((value) => (
                   <button
                     key={value}
                     type="button"
@@ -287,7 +287,8 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
                     aria-pressed={platform === value}
                     onClick={() => setPlatform(value)}
                   >
-                    {value === ALL ? t('prof_filter_any', 'Все') : value === 'twitch' ? 'Twitch' : 'YouTube'}
+                    {value === ALL ? t('prof_filter_any', 'Все') :
+                      ({ twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube' }[value])}
                   </button>
                 ))}
               </div>

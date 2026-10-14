@@ -766,7 +766,7 @@ def _stderr_tail(err, limit=15):
     lines = [line for line in (err or "").replace("\r", "\n").splitlines()
              if line.strip() and not line.lstrip().startswith(("frame=", "size=", "Input #"))
              and "googlevideo.com" not in line]
-    return "\n".join(lines[-limit:])
+    return re.sub(r"https?://\S+", "[media URL]", "\n".join(lines[-limit:]))
 
 
 def _run_download(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution="1080p",
@@ -789,8 +789,26 @@ def _run_download(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution
         except subprocess.CalledProcessError:
             progress.check_cancelled()
             print("  Загрузка по сохранённому JSON видео не удалась — пробую по ссылке.")
-    _download_once(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution, None,
-                   audio_language)
+    try:
+        _download_once(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution, None,
+                       audio_language)
+    except subprocess.CalledProcessError as exc:
+        # Kick's website VOD endpoint can outlive a broken yt-dlp page extractor.
+        # Its validated metadata includes the HLS master; only Kick takes this
+        # path, leaving Twitch and YouTube download semantics untouched.
+        from utils import source_platform
+        if source_platform(url) != "kick":
+            raise
+        from kick_vod import KickSourceError, metadata
+        media = metadata(url, use_cache=False).get("source")
+        if not media:
+            raise KickSourceError("Kick не отдал видеопоток этой записи") from exc
+        print("  Kick VOD extractor failed; retrying its HLS stream.")
+        try:
+            _download_once(media, buffer_file, buffer_start_sec, buffer_end_sec,
+                           resolution, None, audio_language)
+        except subprocess.CalledProcessError as fallback_exc:
+            raise KickSourceError("Не удалось скачать фрагмент записи Kick") from fallback_exc
 
 
 def _download_once(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution, info_json,

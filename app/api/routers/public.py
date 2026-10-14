@@ -383,6 +383,21 @@ def twitch_info(url: str):
     return {"title": title, "duration": duration}
 
 
+@router.get("/api/kick/info", dependencies=[Depends(current_user)])
+def kick_info(url: str):
+    """Validate a completed Kick VOD and return data for the quota preview."""
+    try:
+        url = sources.normalize(url, "kick")
+    except sources.SourceError as exc:
+        raise HTTPException(400, str(exc)) from None
+    from kick_vod import KickSourceError, metadata
+    try:
+        info = metadata(url)
+    except KickSourceError as exc:
+        raise HTTPException(502, str(exc)) from None
+    return {"title": info["title"], "duration": info["duration"]}
+
+
 @router.post("/api/jobs/{job_id}/cancel")
 def cancel_job(job_id: str, user=Depends(current_user)):
     """Отменить свой прогон.
@@ -465,12 +480,14 @@ def job_moments(job_id: str, user=Depends(current_user)):
 
 @router.post("/api/jobs", status_code=202)
 def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
+    if req.platform == "kick" and req.mode != "highlights":
+        raise HTTPException(400, "Kick поддерживает только завершённые записи с поиском моментов по чату")
     if req.reranker in ('local_ml', 'local_ml_only'):
-        if req.platform != 'twitch' or req.mode != 'highlights' or req.comparison_mode:
-            raise HTTPException(400, 'Локальная ML: только Twitch highlights, не слепое A/B')
+        if req.platform not in {'twitch', 'kick'} or req.mode != 'highlights' or req.comparison_mode:
+            raise HTTPException(400, 'Локальная ML: только Twitch/Kick highlights, не слепое A/B')
         from local_ml_output import ready_model
         try:
-            ready_model()
+            ready_model(req.platform)
         except ValueError as exc:
             raise HTTPException(503, str(exc)) from exc
         min_pool, max_pool = 2 * req.top, 10 * req.top
@@ -512,7 +529,7 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
         req = req.model_copy(update={"url": sources.normalize(req.url, req.platform)})
     except sources.SourceError as exc:
         raise HTTPException(400, str(exc)) from None
-    if req.platform == "twitch" and req.candidate_count < req.top:
+    if req.platform in {"twitch", "kick"} and req.candidate_count < req.top:
         raise HTTPException(400, "candidate_count must be at least top")
 
     # Тариф — отдельно от проверки формы и другим кодом: 422 значит «запрос

@@ -169,9 +169,12 @@ def widen(result, params, url, platform, vod_id, *, duration=None,
     if is_sequential(result, params):
         found = _next_parts(result, params, duration)
         prefix = f"{vod_id}-yt-s"
-    elif platform == "twitch":
+    elif platform in {"twitch", "kick"}:
         if twitch_scan is None:
-            from analyzer import analyze_twitch_vod as twitch_scan
+            if platform == "kick":
+                from kick_analyzer import analyze_kick_vod as twitch_scan
+            else:
+                from analyzer import analyze_twitch_vod as twitch_scan
         # Анализатор пишет график и списки в папку: это рабочая папка, а не
         # папка прогона — иначе он перезаписал бы график, который видит человек.
         scratch = tempfile.mkdtemp(prefix="peakclip_widen_")

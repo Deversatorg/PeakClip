@@ -73,6 +73,20 @@ def _run_with_mocks(tmp, source, ranked, *, enriched=None, **run_kwargs):
 
 
 class LocalMlOutputTests(unittest.TestCase):
+    def test_kick_uses_only_chat_compatible_twitch_model(self):
+        model = mock.Mock()
+        with mock.patch.object(local_ml_output, "LocalCandidateRanker", return_value=model):
+            for feature_set in ("chat", "media"):
+                model.status.return_value = {"available": True, "feature_set": feature_set}
+                with mock.patch.object(local_ml_output.speech, "is_available", return_value=True):
+                    selected, status = local_ml_output.ready_model("kick")
+                self.assertIs(selected, model)
+                self.assertEqual((status["trained_for"], status["applied_to"]),
+                                 ("twitch", "kick"))
+            model.status.return_value = {"available": True, "feature_set": "replay"}
+            with self.assertRaisesRegex(ValueError, "не подходит"):
+                local_ml_output.ready_model("kick")
+
     def test_ready_model_rejects_missing_model(self):
         fake = mock.Mock()
         fake.status.return_value = {"available": False, "reason": "missing"}

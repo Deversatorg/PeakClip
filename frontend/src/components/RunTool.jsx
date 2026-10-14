@@ -47,6 +47,19 @@ export default function RunTool() {
               </span>
             </label>
             <label className="opt">
+              <input type="radio" name="platform" defaultValue="kick" className="vh" />
+              <span className="opt__box sketchy">
+                <span className="opt__name">
+                  <svg width="22" height="22" viewBox="0 0 20 20" aria-hidden="true"
+                       style={{ marginRight: '8px', verticalAlign: 'middle' }}>
+                    <path d="M2 2h5v6l5-6h6l-7 8 7 8h-6l-5-6v6H2z" fill="#53fc18" />
+                  </svg>
+                  <span data-i18n="opt_kick">Kick</span>
+                </span>
+                <span className="opt__hint" data-i18n="opt_kick_desc">Завершённая запись · момент по всплеску чата</span>
+              </span>
+            </label>
+            <label className="opt">
               <input type="radio" name="platform" defaultValue="youtube" className="vh" />
               <span className="opt__box sketchy">
                 <span className="opt__name">

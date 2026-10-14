@@ -375,15 +375,14 @@ html.marks-armed .eyebrow[data-seen]::before{clip-path:inset(0)}
    него зависят hero, демо нарезки и форма запуска сразу.
    ============================================================ */
 .lever{
-  display:grid; grid-template-columns:1fr 1fr;
-  max-width:560px; margin:var(--s5) 0;
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr));
+  max-width:720px; margin:var(--s5) 0;
   background:var(--ink-850); border:1px solid var(--border);
   position:relative;
 }
 /* штанга между клавишами — торчит за края панели, как ось тумблера */
 .lever::before{
-  content:''; position:absolute; left:50%; top:-10px; bottom:-10px; width:2px;
-  background:var(--border-strong); transform:translateX(-1px);
+  display:none;
 }
 .lever__key{
   appearance:none; border:0; cursor:pointer; position:relative;
@@ -420,6 +419,7 @@ html.marks-armed .eyebrow[data-seen]::before{clip-path:inset(0)}
   background:var(--lever-c);
 }
 .lever__key[data-src="twitch"]{--lever-c:var(--sig-chat)}
+.lever__key[data-src="kick"]{--lever-c:#53fc18}
 .lever__key[data-src="youtube"]{--lever-c:var(--sig-replay)}
 .lever__key[aria-pressed="true"] .lever__led{background:var(--lever-c)}
 .lever__key[aria-pressed="true"] .lever__name{color:var(--lever-c)}
@@ -437,8 +437,9 @@ html.marks-armed .eyebrow[data-seen]::before{clip-path:inset(0)}
 /* Парные варианты текста «под источник». Прячем только неподходящий,
    а не оба сразу: элемент сохраняет своё display (svg остаётся блоком,
    span — строчным) и его не нужно восстанавливать. */
-body[data-src="twitch"] .src--yt,
-body[data-src="youtube"] .src--tw{display:none}
+body:not([data-src="twitch"]) .src--tw,
+body:not([data-src="kick"]) .src--kick,
+body:not([data-src="youtube"]) .src--yt{display:none}
 
 .hero__top{max-width:72ch}
 .hero__intro{
@@ -568,6 +569,8 @@ body[data-src="youtube"] .src--tw{display:none}
 }
 .stage.no-video .frame__vid{display:none}
 .stage:not(.no-video) .frame__fb{display:none}
+body[data-src="kick"] .stage .frame__vid{display:none}
+body[data-src="kick"] .stage .frame__fb{display:block}
 
 /* Клип не «появляется картинкой», а проявляется сверху вниз —
    это тот же жест, что делает рендер: кадр за кадром. */
@@ -685,6 +688,7 @@ body[data-src="youtube"] .frame--vert .frame__vid{object-position:38% center}
 /* Цвет сигнала = выбранный источник. Одна переменная красит дорожку,
    шаги, чип-доказательство и стрелку — переключение читается целиком. */
 body[data-src="twitch"]{--lede-c:var(--sig-chat)}
+body[data-src="kick"]{--lede-c:#53fc18}
 body[data-src="youtube"]{--lede-c:var(--sig-replay)}
 
 @media (max-width:900px){
@@ -4564,7 +4568,7 @@ body:not(.is-dev) .dev-only{display:none !important}
 @media (max-width:420px){
   .lever__key{padding:11px 10px 12px; gap:3px}
   .lever__name{font-size:.92rem; gap:6px}
-  .lever__what{font-size:.63rem; letter-spacing:.08em; line-height:1.25}
+  .lever__what{display:none}
   .lever__led{right:8px; top:8px}
   .brand__name{font-size:.95rem}
 }

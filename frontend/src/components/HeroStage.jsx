@@ -208,6 +208,7 @@ export default function HeroStage({ platform = 'twitch' }) {
             <span className="tag tag--in" data-i18n="tag_source">Исходник</span>
             <span className="pane__meta">
               <span className="src--tw">Twitch VOD · 3:41:20</span>
+              <span className="src--kick">Kick VOD · 3:41:20</span>
               <span className="src--yt">YouTube · 3:41:20</span>
             </span>
           </div>
@@ -300,6 +301,9 @@ export default function HeroStage({ platform = 'twitch' }) {
             <span className="src--tw" data-i18n="proof_tw">
               Всплеск чата ×4.8 к фону · 213 уникальных зрителей за 10 секунд
             </span>
+            <span className="src--kick" data-i18n="proof_kick">
+              Всплеск чата Kick ×4.8 к фону · 213 зрителей за 10 секунд
+            </span>
             <span className="src--yt" data-i18n="proof_yt">
               Пик перемоток ×2.9 к фону · этот кусок пересматривали чаще всего
             </span>
@@ -375,6 +379,7 @@ export default function HeroStage({ platform = 'twitch' }) {
                 <span className="src--tw" data-i18n="cap_tw">
                   I cannot believe that actually worked
                 </span>
+                <span className="src--kick" data-i18n="cap_kick">Момент отмечен чатом</span>
                 <span className="src--yt" data-i18n="cap_yt">
                   this is the part everyone rewinds
                 </span>
@@ -385,6 +390,7 @@ export default function HeroStage({ platform = 'twitch' }) {
           <div className="filecard">
             <div className="filecard__n">
               <span className="src--tw" data-i18n="file_tw">cant-believe-that-worked.mp4</span>
+              <span className="src--kick" data-i18n="file_kick">kick-highlight.mp4</span>
               <span className="src--yt" data-i18n="file_yt">the-part-everyone-rewinds.mp4</span>
             </div>
             <div className="filecard__m" data-i18n="file_meta">+ .srt · 1080×1920 · субтитры вшиты</div>
