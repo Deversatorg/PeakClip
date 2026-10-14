@@ -1008,10 +1008,11 @@ def footage_catalog(user=Depends(current_user)):
         owner = footage.owner_of(user)
     except footage.FootageError as exc:
         raise _footage_refusal(exc) from exc
-    # Отрывки для наведения на обложки готовятся в фоне, пока человек смотрит
-    # на сетку: первое наведение тогда не ждёт ffmpeg.
-    footage.warm_teasers(owner, settings.footage_presets,
-                        guard=lambda: live_owner_slot(owner))
+    # Browsing is allowed before email verification, but background FFmpeg
+    # work must wait until the account is verified.
+    if user is None or user.email_verified_at is not None:
+        footage.warm_teasers(owner, settings.footage_presets,
+                            guard=lambda: live_owner_slot(owner))
     return {"items": footage.catalog(owner, settings.footage_presets),
             "presets": settings.footage_presets, "links": settings.footage_links,
             "upload_mb": settings.footage_upload_mb, "own_limit": footage.OWN_LIMIT,
@@ -1039,7 +1040,7 @@ def footage_preview(item_id: str, user=Depends(current_user)):
 
 
 @router.get("/api/footage/{item_id}/teaser")
-def footage_teaser(item_id: str, user=Depends(current_user)):
+def footage_teaser(item_id: str, user=Depends(verified_user)):
     """Немой отрывок на шесть секунд — играет на обложке при наведении."""
     try:
         owner = footage.owner_of(user)

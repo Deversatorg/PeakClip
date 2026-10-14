@@ -132,7 +132,23 @@ def run():
                    "resolution": "720p", "candidate_count": 15, "top": 3}
         before = first.post("/api/jobs", json=payload)
         assert before.status_code == 403 and before.json()["detail"] == "email_not_verified"
+        # Catalog browsing is allowed before verification, but neither its
+        # background warmup nor a direct teaser GET may start FFmpeg work.
+        with patch.object(public.footage, "warm_teasers") as warm, \
+                patch.object(public.footage, "teaser_path") as teaser:
+            catalog_before = first.get("/api/footage")
+            assert catalog_before.status_code == 200, catalog_before.text
+            warm.assert_not_called()
+            teaser_before = first.get("/api/footage/p_sample/teaser")
+            assert teaser_before.status_code == 403, teaser_before.text
+            assert teaser_before.json()["detail"] == "email_not_verified"
+            teaser.assert_not_called()
         assert first.post("/api/auth/email/verify", json={"token": verify}).status_code == 204
+
+        with patch.object(public.footage, "warm_teasers") as warm:
+            catalog_after = first.get("/api/footage")
+            assert catalog_after.status_code == 200, catalog_after.text
+            warm.assert_called_once()
 
         quota = first.get("/api/account/quota")
         assert quota.status_code == 200

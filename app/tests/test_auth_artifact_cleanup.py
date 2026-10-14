@@ -49,10 +49,11 @@ with tempfile.TemporaryDirectory(prefix="peakclip-authprune-") as temp:
         from auth.sessions import now
         from db import session_factory
         from jobs.cleanup import cleanup_expired
-        from models import (AuditLog, EmailToken, Invitation, Session,
-                            UsageEvent, User)
+        from models import (AuditLog, DeletionTask, EmailToken, Invitation,
+                            Session, UsageEvent, User)
         from settings import settings
         import footage
+        from jobs import deletion_tasks
 
         assert settings.invite_record_grace_days == 30
         moment = now()
@@ -154,6 +155,38 @@ with tempfile.TemporaryDirectory(prefix="peakclip-authprune-") as temp:
         assert repeat["tombstones_pruned"] == 1
         with session_factory()() as db:
             assert db.get(User, failed_deleted_id) is None
+        # A failed durable deletion can outlive its run. The account marker
+        # must remain until the cleanup task succeeds, even after 90 days.
+        with session_factory()() as db:
+            pending_deleted = User(
+                email="pending-deleted@example.invalid", display_name="",
+                deleted_at=moment - timedelta(days=91))
+            db.add(pending_deleted)
+            db.flush()
+            pending_deleted_id = pending_deleted.id
+            task = DeletionTask(kind="objects", user_id=pending_deleted_id,
+                                job_id=uuid.uuid4(),
+                                payload={"bucket": "", "keys": []})
+            db.add(task)
+            db.commit()
+            task_id = task.id
+
+        with patch.object(deletion_tasks, "_remove",
+                          side_effect=OSError("temporary object deletion failure")):
+            pending = cleanup_expired()
+        assert pending["deletions_attempted"] >= 1, pending
+        assert pending["deletions_completed"] == 0, pending
+        assert pending["tombstones_pruned"] == 0, pending
+        with session_factory()() as db:
+            assert db.get(User, pending_deleted_id) is not None
+            assert db.get(DeletionTask, task_id) is not None
+
+        recovered = cleanup_expired()
+        assert recovered["deletions_completed"] >= 1, recovered
+        assert recovered["tombstones_pruned"] == 1, recovered
+        with session_factory()() as db:
+            assert db.get(User, pending_deleted_id) is None
+            assert db.get(DeletionTask, task_id) is None
         print("auth artifacts: expired credentials, invitation grace and idempotence OK")
     finally:
         admin.dispose()

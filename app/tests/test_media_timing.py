@@ -6,6 +6,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from types import SimpleNamespace
 from unittest import mock
 import wave
@@ -107,7 +109,38 @@ class TimingTests(unittest.TestCase):
                 downloader=lambda start, end, path: wav(path, end-start+10), transcriber=transcriber)
             result = cache.enrich({"candidate_id": "x", "event_seconds": 20}, bounds=(10, 50))
             self.assertEqual(result["media_status"], "audio_error")
+            self.assertEqual(result["media_error_stage"], "output_verify")
             transcriber.assert_not_called()
+
+    def test_audio_failure_reports_stage_without_private_error_text(self):
+        with tempfile.TemporaryDirectory() as folder:
+            secret = "https://media.test/video?token=secret"
+            downloader = mock.Mock(side_effect=ValueError(
+                f"stream error at {secret} in /private/media.wav"))
+            cache = CandidateMediaCache("https://example.test", "123", cache_root=folder,
+                                        downloader=downloader, transcriber=mock.Mock())
+            output = StringIO()
+            with redirect_stdout(output):
+                result = cache.enrich({"candidate_id": "x", "event_seconds": 20},
+                                      bounds=(10, 50))
+            self.assertEqual(result["media_error_stage"], "download")
+            self.assertIn("download", output.getvalue())
+            self.assertIn("10.000-50.000", output.getvalue())
+            self.assertNotIn("secret", output.getvalue() + repr(result))
+            self.assertNotIn("/private/media.wav", output.getvalue() + repr(result))
+
+            preview = Path(folder) / "preview.wav"
+            wav(preview, 40)
+            timing.save_timing(preview, timing.timing_record(preview, 10, 50, "audio"))
+            output = StringIO()
+            with mock.patch.object(CandidateMediaCache, "_audio_from_media",
+                                   side_effect=OSError("/private/preview.wav")), \
+                    redirect_stdout(output):
+                result = cache.enrich({"candidate_id": "y", "event_seconds": 20},
+                                      media_path=str(preview), bounds=(10, 50))
+            self.assertEqual(result["media_error_stage"], "preview_extract")
+            self.assertIn("preview_extract", output.getvalue())
+            self.assertNotIn("/private/preview.wav", output.getvalue() + repr(result))
 
     def test_transcription_failure_is_not_no_speech(self):
         with tempfile.TemporaryDirectory() as folder:

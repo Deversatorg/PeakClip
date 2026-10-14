@@ -307,7 +307,7 @@ def cleanup_expired():
 def cleanup_deleted_accounts():
     """Повторять уборку удалённых аккаунтов после сбоя бакета или диска."""
     from auth.sessions import now
-    from models import Job, User
+    from models import DeletionTask, Job, User
 
     with _session() as db:
         user_ids = list(db.scalars(select(User.id).where(User.deleted_at.is_not(None))))
@@ -331,8 +331,12 @@ def cleanup_deleted_accounts():
             if user is None:
                 continue
             # The scrubbed job IDs are retained for eight days to catch a
-            # late re-render. All jobs must be gone before the retry marker.
+            # late re-render. Durable file deletion tasks may outlive those
+            # jobs, so keep the retry marker until both are gone.
             if db.execute(select(Job.id).where(Job.user_id == user_id).limit(1)).first():
+                continue
+            if db.execute(select(DeletionTask.id).where(
+                    DeletionTask.user_id == user_id).limit(1)).first():
                 continue
             db.delete(user)
             db.commit()

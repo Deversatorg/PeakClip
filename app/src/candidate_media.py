@@ -405,15 +405,21 @@ class CandidateMediaCache:
             "start": start, "end": end, "version": MEDIA_CACHE_VERSION,
         }
 
+        audio_stage = "cache_verify"
         try:
             media_timing = verified_timing(wav_path, start, end, "audio")
             if media_timing is None:
+                audio_stage = "preview_verify" if media_path else "download"
                 if media_path and verified_timing(media_path, start, end):
+                    audio_stage = "preview_extract"
                     self._audio_from_media(media_path, wav_path, end-start)
                 else:
+                    audio_stage = "download"
                     self.downloader(start, end, wav_path)
                 # Also verify injected downloaders and decoded preview audio.
+                audio_stage = "output_verify"
                 media_timing = timing_record(wav_path, start, end, "audio")
+                audio_stage = "receipt_save"
                 save_timing(wav_path, media_timing)
             enriched["audio_cache"] = wav_path
             enriched["media_timing"] = media_timing
@@ -421,9 +427,11 @@ class CandidateMediaCache:
             raise
         except Exception as exc:
             # Downloader exceptions may contain temporary signed media URLs.
-            print(f"Audio unavailable for {cid}: {_safe_media_error(exc)}")
+            print(f"Audio unavailable for {cid} at {start:.3f}-{end:.3f} "
+                  f"({audio_stage}): {_safe_media_error(exc)}")
             enriched.update(transcript=[], transcript_text="", acoustic={}, media_status="audio_error",
-                            media_error_type=type(exc).__name__)
+                            media_error_type=type(exc).__name__,
+                            media_error_stage=audio_stage)
             return attach_timing_diagnostic(enriched, max_duration=max_duration)
 
         transcript = None
