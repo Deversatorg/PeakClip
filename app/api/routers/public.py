@@ -577,6 +577,12 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
         if existing is not None:
             return {"job_id": existing}
 
+    # The invite-pilot UI hides this expensive development method, but clients
+    # can still post it directly. A full candidate pool triggers serial media
+    # enrichment and model calls, so enforce the same boundary at the API.
+    if req.reranker == "ollama" and not settings.lab:
+        raise HTTPException(400, "ollama_requires_lab")
+
     if req.reranker in ('local_ml', 'local_ml_only'):
         if req.platform != 'twitch' or req.mode != 'highlights' or req.comparison_mode:
             raise HTTPException(400, 'Локальная ML: только Twitch highlights, не слепое A/B')
@@ -722,7 +728,8 @@ def clean_clip_master(job_id: str, filename: str, user=Depends(current_user)):
 
     with session_factory()() as db:
         job = db.get(Job, key)
-        if job is None or job.user_id != user.id or job.kind != "run":
+        if (job is None or job.user_id != user.id or job.kind != "run"
+                or job.retention_state != "live"):
             raise HTTPException(404, "Файл не найден")
         allowed = False
         for record in (job.result or {}).get("clips", []):

@@ -191,6 +191,14 @@ def run():
 
         assert first.get("/api/ready").json()["checks"]["disk"] is True
 
+        # Dev-only media enrichment must not be reachable through the API on
+        # the invite pilot, where Ollama is not deployed.
+        ollama = first.post("/api/jobs", json={
+            **payload, "reranker": "ollama", "candidate_count": 200})
+        assert ollama.status_code == 400, ollama.text
+        assert ollama.json()["detail"] == "ollama_requires_lab"
+        assert enqueued == []
+
         over = first.post("/api/jobs", json={**payload, "top": 4})
         assert over.status_code == 402 and over.json()["detail"]["code"] == "plan_clips"
         doubled = first.post("/api/jobs", json={

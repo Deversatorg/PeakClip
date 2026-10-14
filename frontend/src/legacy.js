@@ -5324,6 +5324,11 @@ async function resumeWithRetry() {
     return active;
   } finally {
     retryRestorePending = false;
+    // An account change can call resumeWithRetry while this account's restore
+    // is still pending. That call is intentionally coalesced above, so replay
+    // it for the now-current account once the old request has released the
+    // guard.
+    if (!disposed && epoch !== accountEpoch && activeAccountEmail) resumeWithRetry();
   }
 }
 

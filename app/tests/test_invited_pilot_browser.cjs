@@ -1060,3 +1060,81 @@ test('header does not show another account active run after a delayed response',
     vite.kill();
   }
 });
+
+test('retry restore resumes for the new account after a delayed previous-account check', async (t) => {
+  const playwright = playwrightModule();
+  if (!playwright) {
+    if (process.env.PEAKCLIP_BROWSER_SMOKE_REQUIRED === '1') {
+      throw new Error('Playwright is required for the CI browser smoke test');
+    }
+    t.skip('Install Playwright and set PEAKCLIP_PLAYWRIGHT_PATH if it is not on Node module paths');
+    return;
+  }
+  assert.ok(fs.existsSync(VITE), `Vite entrypoint missing: ${VITE}`);
+
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const vite = spawn(process.execPath, [VITE, '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+    cwd: FRONTEND, stdio: 'ignore', windowsHide: true,
+  });
+  let browser;
+  let releaseAResponse;
+  try {
+    await waitForServer(`${base}/`, vite);
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage();
+    const accountA = { id: 'retry-account-a', name: 'Retry A', email: 'retry-a@example.com',
+      emailVerified: true, fresh: false, role: 'user', plan: 'free', hasPassword: true, providers: [] };
+    const accountB = { ...accountA, id: 'retry-account-b', name: 'Retry B', email: 'retry-b@example.com' };
+    const state = { account: accountA, activeReadsA: 0, activeReadsB: 0, retryReads: 0 };
+    let signalARead;
+    const aReadStarted = new Promise((resolve) => { signalARead = resolve; });
+    const aResponseReleased = new Promise((resolve) => { releaseAResponse = resolve; });
+    const json = (route, body, status = 200) => route.fulfill({ status,
+      contentType: 'application/json', body: JSON.stringify(body) });
+    await page.route('**/api/**', async (route) => {
+      const request = route.request();
+      const pathname = new URL(request.url()).pathname;
+      if (pathname === '/api/health') return json(route, { ok: true, auth: true,
+        lab: false, google: false, pilotPaused: false, asr: true, model: { available: true }, cv: true });
+      if (pathname === '/api/auth/legal') return json(route, { published: true,
+        termsVersion: 'pilot-terms-v1', termsUrl: 'https://pilot.example/terms',
+        privacyUrl: 'https://pilot.example/privacy' });
+      if (pathname === '/api/auth/me') return json(route, state.account);
+      if (pathname === '/api/account/quota') return json(route, { unlimited: false, remainingMinutes: 120,
+        plan: { id: 'free', monthlyMinutes: 120 }, usedMinutes: 0, reservedMinutes: 0,
+        resetsAt: '2026-11-01T00:00:00Z' });
+      if (pathname === '/api/account/active-job') {
+        if (state.account.id === accountA.id) {
+          state.activeReadsA += 1;
+          signalARead();
+          await aResponseReleased;
+        } else state.activeReadsB += 1;
+        return json(route, { job: null });
+      }
+      if (pathname === '/api/jobs/retry-account-run') {
+        state.retryReads += 1;
+        return json(route, { status: 'error', job: { retry_params: {
+          url: 'https://www.twitch.tv/videos/123', platform: 'twitch',
+        } } });
+      }
+      return json(route, {});
+    });
+
+    await page.goto(`${base}/?retryRun=retry-account-run`);
+    await aReadStarted;
+    state.account = accountB;
+    await page.evaluate((account) => window.dispatchEvent(new CustomEvent('peakclip:account',
+      { detail: { account: null } })), accountB);
+    await page.evaluate((account) => window.dispatchEvent(new CustomEvent('peakclip:account',
+      { detail: { account } })), accountB);
+    releaseAResponse();
+    await page.getByText('Настройки восстановлены. Проверьте их и нажмите «Запустить».').waitFor({ timeout: 10_000 });
+    assert.ok(state.activeReadsB >= 1, 'account B should make its own active-job check');
+    assert.equal(state.retryReads, 1, 'account B should resume the retry restore that was coalesced while A was pending');
+  } finally {
+    releaseAResponse?.();
+    if (browser) await browser.close();
+    vite.kill();
+  }
+});

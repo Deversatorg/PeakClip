@@ -384,6 +384,10 @@ def run():
             db.commit()
         check(mine.get(source_url).status_code == 404,
               "исходник доступен после начала очистки прогона")
+        check(mine.get(clean_url).status_code == 404,
+              "чистый мастер доступен после начала очистки прогона")
+        check(mine.head(clean_url).status_code == 404,
+              "HEAD чистого мастера доступен после начала очистки прогона")
         check(mine.get(f"/api/clips/{files['horizontal']}/open").status_code == 404,
               "прогону в очистке выписана новая подписанная ссылка")
         with session_factory()() as db:
