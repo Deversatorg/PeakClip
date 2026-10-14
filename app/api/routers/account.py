@@ -295,7 +295,7 @@ def export_account(user=Depends(current_user)):
                 "platform": job.platform,
                 "title": job.title,
                 "source_url": job.source_url,
-                "params": job.params,
+                "params": _export_job_params(job.params),
                 "queued_at": _stamp(job.queued_at),
                 "finished_at": _stamp(job.finished_at),
                 # Ни стека падения, ни внутренних сведений о прогоне: это наша
@@ -356,6 +356,20 @@ _RENDER_MEDIA_FIELDS = frozenset({
     "url", "clip_url", "vertical_url", "subtitle_url", "version_url",
     "files", "storage_key", "path",
 })
+
+
+def _export_job_params(value):
+    """Keep launch choices while cleaning historical extension diagnostics."""
+    if isinstance(value, list):
+        return [_export_job_params(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            key: (failures.strip_paths(item)
+                  if key in ("error", "refusal") and isinstance(item, str)
+                  else _export_job_params(item))
+            for key, item in value.items()
+        }
+    return value
 
 
 def _export_render_data(value):

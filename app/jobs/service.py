@@ -310,8 +310,14 @@ def latest_extension(db, job_id):
     ).scalar_one_or_none()
     if row is None:
         return None
-    return {"id": str(row.id), "status": row.status, "error": row.error,
-            "ops": list((row.params or {}).get("ops") or [])}
+    # Old rows may predate write-side sanitization. The parent job endpoint
+    # returns this payload directly, so clean both levels at the read boundary.
+    ops = [dict(op, error=failures.strip_paths(op["error"]))
+           if isinstance(op, dict) and op.get("error") else op
+           for op in (row.params or {}).get("ops") or []]
+    return {"id": str(row.id), "status": row.status,
+            "error": failures.strip_paths(row.error) if row.error else row.error,
+            "ops": ops}
 
 
 def owns_folder(folder, user):

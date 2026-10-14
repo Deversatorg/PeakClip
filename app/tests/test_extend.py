@@ -403,6 +403,24 @@ def run():
             failed_row = db.get(Job, uuid.UUID(failed[0]))
             check("отклонённая дорезка имеет срок завершения для очистки",
                   failed_row.finished_at is not None, True)
+            # Older extension rows may contain diagnostic text written before
+            # public error redaction. The parent job view must sanitize both
+            # the summary and each operation when reading them back.
+            failed_row.error = "Ошибка /app/output/private/clip.mp4"
+            failed_row.params = {**failed_row.params, "ops": [
+                {**op, "error": "media https://cdn.example/clip.mp4?token=secret"}
+                for op in failed_row.params["ops"]]}
+            db.commit()
+        legacy_view = client.get(f"/api/jobs/{fifth}").json()["extension"]
+        check("старый путь дорезки скрыт в ответе",
+              "/app/output/private/clip.mp4" in legacy_view["error"], False)
+        check("старая подписанная ссылка операции скрыта в ответе",
+              "https://cdn.example/clip.mp4?token=secret" in legacy_view["ops"][0]["error"], False)
+        exported_runs = client.get("/api/account/export").json()["runs"]
+        exported_extension = next(row for row in exported_runs if row["id"] == failed[0])
+        check("выгрузка аккаунта очищает ошибку операции дорезки",
+              "https://cdn.example/clip.mp4?token=secret" in
+              exported_extension["params"]["ops"][0]["error"], False)
         extend.run_extend(failed[0])
         check("поздняя копия в RQ не запускает отклонённую дорезку",
               extension_of(fifth)[1], "error")
