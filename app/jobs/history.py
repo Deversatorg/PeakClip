@@ -120,7 +120,10 @@ def _subtitle_status(clip, job_id):
             active = active if isinstance(active, dict) else {}
             warning = details.get("subtitle_warning") or active.get("warning") or None
             error = details.get("subtitle_error") or active.get("error") or None
-    return {"subtitleWarning": warning, "subtitleError": error}
+    # Active version details may come from an older clip index, independently
+    # of the sanitized clip record returned by links.sign().
+    return {"subtitleWarning": failures.strip_paths(warning) if warning else warning,
+            "subtitleError": failures.strip_paths(error) if error else error}
 
 
 def _run(job, clips, progress=None):

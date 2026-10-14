@@ -13,6 +13,23 @@ import uuid
 from urllib.parse import quote
 
 import blobs
+from obs import failures
+
+
+def _public_clip(record):
+    """Keep historical subtitle diagnostics safe on every clip read path."""
+    entry = dict(record)
+    for key in ("subtitle_warning", "subtitle_error"):
+        if isinstance(entry.get(key), str):
+            entry[key] = failures.strip_paths(entry[key])
+    subtitles = entry.get("subtitles")
+    if isinstance(subtitles, dict):
+        subtitles = dict(subtitles)
+        for key in ("warning", "error"):
+            if isinstance(subtitles.get(key), str):
+                subtitles[key] = failures.strip_paths(subtitles[key])
+        entry["subtitles"] = subtitles
+    return entry
 
 
 def _clip_rows(db, ids, user_id):
@@ -59,7 +76,7 @@ def sign(records, plot_id=None, user_id=None, job_id=None):
     ровно поведение локального инструмента.
     """
     if not blobs.enabled():
-        return records, None
+        return [_public_clip(record) for record in records], None
 
     from db import session_factory
 
@@ -74,7 +91,7 @@ def sign(records, plot_id=None, user_id=None, job_id=None):
 
     signed = []
     for record in records:
-        entry = dict(record)
+        entry = _public_clip(record)
         files = entry.get("files") or {}
         # Поля — ровно те, что интерфейс уже читает (legacy.js): переписывать
         # страницу ради смены источника файлов незачем.

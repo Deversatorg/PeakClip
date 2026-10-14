@@ -421,6 +421,20 @@ def run():
         check("выгрузка аккаунта очищает ошибку операции дорезки",
               "https://cdn.example/clip.mp4?token=secret" in
               exported_extension["params"]["ops"][0]["error"], False)
+        with session_factory()() as db:
+            parent_row = db.get(Job, fifth)
+            clips = [dict(clip) for clip in parent_row.result["clips"]]
+            clips[0]["subtitle_error"] = "ffmpeg /app/output/private/burn.ass failed"
+            clips[0]["subtitles"] = {
+                "error": "media https://cdn.example/burn.ass?token=secret"}
+            parent_row.result = {**parent_row.result, "clips": clips}
+            db.commit()
+        legacy_clip = client.get(f"/api/jobs/{fifth}").json()["clips"][0]
+        check("старый путь ошибки субтитров скрыт в ответе задания",
+              "/app/output/private/burn.ass" in legacy_clip["subtitle_error"], False)
+        check("старая ссылка ошибки субтитров скрыта в ответе задания",
+              "https://cdn.example/burn.ass?token=secret" in
+              legacy_clip["subtitles"]["error"], False)
         extend.run_extend(failed[0])
         check("поздняя копия в RQ не запускает отклонённую дорезку",
               extension_of(fifth)[1], "error")

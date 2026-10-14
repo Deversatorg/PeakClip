@@ -239,6 +239,23 @@ class TestBurnSubsPipeline(unittest.TestCase):
         self.assertEqual(run_data["clips"][1]["subtitleError"],
                          "ffmpeg error: invalid font")
 
+        test_clips[1]["subtitle_error"] = "ffmpeg /app/output/private/burn.ass failed"
+        legacy = history._run(dummy_job, test_clips)
+        self.assertNotIn("/app/output/private/burn.ass",
+                         legacy["clips"][1]["subtitleError"])
+
+        clip_versions._save(self.tmp_dir, "clip_2", {
+            "active": "v2", "versions": [{
+                "id": "v2", "n": 2, "files": {},
+                "details": {"subtitle_error": "ffmpeg /app/output/private/v2.ass failed"},
+            }],
+        })
+        with patch("config.OUTPUT_DIR", os.path.dirname(self.tmp_dir)):
+            dummy_job.id = os.path.basename(self.tmp_dir)
+            active_failure = history._run(dummy_job, test_clips)
+        self.assertNotIn("/app/output/private/v2.ass",
+                         active_failure["clips"][1]["subtitleError"])
+
         # После повторного прожига активная версия уже успешна: старая ошибка
         # исходного прогона не должна оставаться на карточке истории.
         clip_versions._save(self.tmp_dir, "clip_2", {
