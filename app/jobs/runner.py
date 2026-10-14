@@ -182,7 +182,10 @@ class _LogStream:
         while "\n" in self.buffer:
             line, self.buffer = self.buffer.split("\n", 1)
             if line.strip():
-                bus.append_log(self.job_id, line)
+                # Pipeline prints may include raw ffprobe/ffmpeg exceptions.
+                # Keep full diagnostics on the worker, but redact the copy
+                # returned to the job owner by /api/jobs/{job_id}.
+                bus.append_log(self.job_id, failures.strip_paths(line))
                 if self.structured:
                     journal.line(line)
         return len(chunk)
@@ -192,7 +195,7 @@ class _LogStream:
 
     def close(self):
         if self.buffer.strip():
-            bus.append_log(self.job_id, self.buffer)
+            bus.append_log(self.job_id, failures.strip_paths(self.buffer))
             if self.structured:
                 journal.line(self.buffer)
         self.buffer = ""
