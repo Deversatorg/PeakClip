@@ -40,7 +40,7 @@ except ImportError as exc:  # pragma: no cover — окружение без req
 
 failures = []
 # Таблиц после наката вместе с alembic_version.
-TABLES = 16
+TABLES = 17
 
 
 def check(condition, message):
@@ -88,7 +88,7 @@ try:
     check(up.returncode == 0, f"upgrade head упал:\n{up.stdout}\n{up.stderr}")
 
     after_upgrade = table_count(temp_url.render_as_string(hide_password=False))
-    # Fifteen application tables plus alembic_version.
+    # Sixteen application tables plus alembic_version.
     check(after_upgrade == TABLES,
           f"после наката таблиц {after_upgrade}, ожидалось {TABLES}")
     probe = create_engine(temp_url)

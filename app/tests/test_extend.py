@@ -391,7 +391,8 @@ def run():
             queue.enqueue = lambda *_args, **_kwargs: (_ for _ in ()).throw(
                 ConnectionError("Redis reply lost"))
             check("API возвращает временный отказ",
-                  code(client.post(f"/api/jobs/{fifth}/clips", json={"count": 1})),
+                  code(client.post(f"/api/jobs/{fifth}/clips", json={"count": 1},
+                                   headers={"Idempotency-Key": "queue-refusal-retry"})),
                   (503, "queue"))
         finally:
             queue.enqueue = original_enqueue
@@ -401,6 +402,73 @@ def run():
         extend.run_extend(failed[0])
         check("поздняя копия в RQ не запускает отклонённую дорезку",
               extension_of(fifth)[1], "error")
+        retried = client.post(f"/api/jobs/{fifth}/clips", json={"count": 1},
+                              headers={"Idempotency-Key": "queue-refusal-retry"})
+        check("ошибка очереди допускает retry с тем же ключом",
+              retried.status_code, 202)
+        if retried.status_code == 202:
+            extend.run_extend(retried.json()["extension_id"])
+
+        print()
+        print("потерянный ответ API: durable replay и конфликт ключа")
+        sixth, _ = make_run(["c1"], pool)
+        replay_url = f"/api/jobs/{sixth}/clips"
+        replay_key = "clip-add-replay-test"
+        ratelimit.reset(rate_key)
+        with patch.object(ratelimit, "_client", return_value=None):
+            first = client.post(replay_url, json={"count": 1},
+                                headers={"Idempotency-Key": replay_key})
+            repeated = client.post(replay_url, json={"count": 1},
+                                   headers={"Idempotency-Key": replay_key})
+            conflict = client.post(replay_url, json={"count": 2},
+                                   headers={"Idempotency-Key": replay_key})
+        check("повтор возвращает исходный 202 и те же ops",
+              (repeated.status_code, repeated.json()), (first.status_code, first.json()))
+        check("потерянный ответ не добавил вторую op",
+              len(extension_of(sixth)[2]), 1)
+        check("replay возвращает затраченный лимит частоты",
+              len(ratelimit._local_hits.get(rate_key, [])), 1)
+        check("тот же ключ с другим телом безопасно конфликтует",
+              code(conflict), (409, "idempotency_conflict"))
+        with session_factory()() as db:
+            from models import ExtensionRequest
+            key_hash = extend.idempotency_for(sixth, [{"op": "add"}], replay_key)[0]
+            request_row = db.query(ExtensionRequest).filter_by(key_hash=key_hash).one()
+            request_row.created_at = now() - timedelta(hours=25)
+            request_row.key_expires_at = now() - timedelta(seconds=1)
+            db.commit()
+        with patch.object(ratelimit, "_client", return_value=None):
+            expired_key_retry = client.post(replay_url, json={"count": 1},
+                                            headers={"Idempotency-Key": replay_key})
+        check("после окна 24ч тот же ключ допускает новую операцию",
+              (expired_key_retry.status_code, len(extension_of(sixth)[2])), (202, 2))
+        if expired_key_retry.status_code == 202:
+            extend.run_extend(expired_key_retry.json()["extension_id"])
+
+        seventh, _ = make_run(["c1"], pool)
+        durable_url = f"/api/jobs/{seventh}/clips"
+        durable_headers = {"Idempotency-Key": "replay-after-extension-finished"}
+        queued_before_durable = len(enqueued)
+        accepted_after_finish = client.post(durable_url, json={"count": 1},
+                                            headers=durable_headers)
+        extend.run_extend(accepted_after_finish.json()["extension_id"])
+        replay_after_finish = client.post(durable_url, json={"count": 1},
+                                          headers=durable_headers)
+        check("receipt переживает завершение extension",
+              (replay_after_finish.status_code, replay_after_finish.json()),
+              (accepted_after_finish.status_code, accepted_after_finish.json()))
+        check("после завершения replay не создаёт новый extension",
+              len(enqueued), queued_before_durable + 1)
+        with session_factory()() as db:
+            key_hash = extend.idempotency_for(sixth, [{"op": "add"}], replay_key)[0]
+            receipt = db.query(ExtensionRequest).filter_by(key_hash=key_hash).one()
+            receipt.key_expires_at = now() - timedelta(seconds=1)
+            db.commit()
+        removed = extend.cleanup_requests(now())
+        with session_factory()() as db:
+            check("scheduled cleaner удаляет истёкший receipt",
+                  db.query(ExtensionRequest).filter_by(key_hash=key_hash).count(), 0)
+        check("cleanup возвращает число удалённых ключей", removed, 1)
 
     for path in folders:
         shutil.rmtree(path, ignore_errors=True)

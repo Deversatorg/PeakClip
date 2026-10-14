@@ -148,6 +148,8 @@ def cleanup_expired():
         print(f"Уборка: состояния перерисовок не проверены ({type(exc).__name__}: {exc})",
               flush=True)
         render_cleanup = {"failed": 0, "recovered": 0, "pruned": 0, "keys": 0}
+    from jobs import extend
+    extension_idempotency_keys = extend.cleanup_requests(moment)
     render_updates = recover_interrupted_render_updates()
     with _session() as db:
         candidates = db.execute(
@@ -294,6 +296,7 @@ def cleanup_expired():
             "sessions": removed_sessions, "email_tokens": removed_email_tokens,
             "invitations": removed_invitations,
             "idempotency_keys": expired_idempotency,
+            "extension_idempotency_keys": extension_idempotency_keys,
             "render_requests": render_cleanup,
             "render_updates": render_updates,
             "footage": footage_files,

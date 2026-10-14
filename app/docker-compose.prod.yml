@@ -130,10 +130,10 @@ services:
     # Три процесса: API больше не считает, а только ходит в базу и Redis.
     # Заголовки прокси — от Caddy: без них в журналах и в счётчике попыток
     # входа был бы адрес Caddy, и ограничение частоты стало бы общим на всех.
-    # Звёздочка в forwarded-allow-ips безопасна ровно потому, что порт API
-    # наружу не опубликован: достучаться до него может только Caddy.
+    # Доверять X-Forwarded-* только Caddy. Порт API не опубликован наружу,
+    # но другие контейнеры в сети стека тоже могут послать запрос напрямую.
     command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8420",
-              "--workers", "3", "--proxy-headers", "--forwarded-allow-ips", "*",
+              "--workers", "3", "--proxy-headers", "--forwarded-allow-ips", "172.31.240.18",
               "--timeout-graceful-shutdown", "30"]
     logging: *logging
     volumes: *data

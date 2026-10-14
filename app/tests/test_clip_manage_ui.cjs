@@ -36,8 +36,12 @@ let renders;
 let toasts;
 let fetchAnswer;
 let intervals;
+let sessionValues;
+let generatedKeys;
 
-function freshSandbox() {
+function freshSandbox({ preserveSession = false } = {}) {
+  if (!preserveSession) sessionValues = new Map();
+  if (!preserveSession) generatedKeys = 0;
   timers = [];
   intervals = [];
   fetches = [];
@@ -103,6 +107,13 @@ function freshSandbox() {
     MOMENTS_LIST: null,
     LOG_AT: 0,
     localStorage: { getItem: () => null },
+    sessionStorage: {
+      getItem: key => sessionValues.get(key) ?? null,
+      setItem: (key, value) => sessionValues.set(key, String(value)),
+      removeItem: key => sessionValues.delete(key),
+    },
+    crypto: { randomUUID: () => `clip-op-key-${++generatedKeys}` },
+    window: { crypto: { randomUUID: () => `clip-op-key-${++generatedKeys}` } },
     tk: (key, fallback) => fallback,
     devHeaders: () => ({}),
     errorText: () => '',
@@ -118,7 +129,7 @@ function freshSandbox() {
                       'esc', 'clipDomKey', 'extendAllowed', 'replaceAllowed', 'extensionActive',
                       'openOps', 'extensionBusy', 'replacingTargets', 'adoptExtension',
                       'announceOps', 'pendingTiles', 'clipOpsRefusal', 'requestClipOps',
-                      'requestClipReplace', 'watchExtension', 'stopExtensionWatch',
+                      'clipOpsAttemptKey', 'requestClipReplace', 'watchExtension', 'stopExtensionWatch',
                       'pollExtension', 'applyRunUpdate']) {
     vm.runInNewContext(matchFn(name), sandbox);
   }
@@ -278,11 +289,50 @@ test('«+ Ещё клип»: запрос, заготовки в конце и �
   assert.ok(data);
   assert.equal(fetches[0].url, '/api/jobs/job-1/clips');
   assert.equal(fetches[0].init.method, 'POST');
+  assert.match(fetches[0].init.headers['Idempotency-Key'], /^clip-op-key-/);
   assert.deepEqual(JSON.parse(fetches[0].init.body), { count: 2 });
   assert.deepEqual(tileKeys(), ['op-a', 'op-b'], 'две заготовки');
   assert.equal(renders.length, 1, 'колода перерисована сразу, не дожидаясь опроса');
   assert.equal(activePollers(), 1, 'опрос дорезки запущен');
   assert.equal(intervals[0].ms, 2000);
+});
+
+test('неопределённый ответ: ключ и тело переживают перезагрузку для повтора', async () => {
+  sandbox.fetch = async (url, init) => {
+    fetches.push({ url, init });
+    throw new Error('reply lost after server commit');
+  };
+  await sandbox.requestClipOps('/clips', { count: 2 });
+  const first = fetches[0];
+  assert.ok(sessionValues.size > 0, 'неподтверждённый запрос сохранён в sessionStorage');
+
+  freshSandbox({ preserveSession: true });
+  fetchAnswer = accepted([op('a', 'add', 'pending'), op('b', 'add', 'pending')]);
+  await sandbox.requestClipOps('/clips', { count: 2 });
+  const replay = fetches[0];
+  assert.equal(replay.init.headers['Idempotency-Key'], first.init.headers['Idempotency-Key']);
+  assert.equal(replay.init.body, first.init.body);
+  assert.equal(sessionValues.size, 0, 'принятый запрос удалён из sessionStorage');
+
+  await sandbox.requestClipOps('/clips', { count: 2 });
+  assert.notEqual(fetches[1].init.headers['Idempotency-Key'], first.init.headers['Idempotency-Key'],
+    'новое нажатие после подтверждения получает новый ключ');
+});
+
+test('повтор уже увиденных ops не дублирует заготовки', async () => {
+  sandbox.fetch = async (url, init) => {
+    fetches.push({ url, init });
+    throw new Error('reply lost after server commit');
+  };
+  await sandbox.requestClipOps('/clips', { count: 2 });
+  const ops = [op('a', 'add', 'done'), op('b', 'add', 'working')];
+  sandbox.EXTENSION = { id: 'e1', status: 'running', ops };
+  sandbox.OP_STATES.set('a', 'done');
+  fetchAnswer = accepted(ops, 'e1');
+  await sandbox.requestClipOps('/clips', { count: 2 });
+  assert.equal(sandbox.EXTENSION.ops.length, 2);
+  assert.deepEqual(sandbox.EXTENSION.ops.map(item => item.id), ['a', 'b']);
+  assert.equal(sandbox.OP_STATES.get('a'), 'done', 'replay не откатывает известное состояние');
 });
 
 test('«Заменить»: пометка на клипе, повторное нажатие не шлёт второй запрос', async () => {
@@ -412,6 +462,7 @@ test('сессия кончилась — предложение войти, б�
   assert.equal(await sandbox.requestClipOps('/clips', { count: 1 }), null);
   assert.equal(sandbox.askedToSignIn, true);
   assert.equal(toasts.length, 0);
+  assert.equal(sessionValues.size, 0, 'неподтверждённый ключ очищен после 401');
 });
 
 test('новый прогон — опрос старой дорезки останавливается сам', async () => {

@@ -482,14 +482,33 @@ def _clip_ops(job_id, user, request, specs):
     if not store.service_mode():
         raise HTTPException(501, {"code": "local_mode",
                                   "message": "Дорезка клипов есть только в режиме сервиса"})
+    from jobs import extend, quota
+    from jobs.clip_manage import ClipManageError
+    raw_key = (request.headers.get("Idempotency-Key")
+               or request.headers.get("X-Idempotency-Key"))
+    try:
+        idempotency = extend.idempotency_for(job_id, specs, raw_key) if raw_key is not None else None
+    except ClipManageError as exc:
+        raise HTTPException(exc.status, exc.payload()) from exc
+    try:
+        replay = extend.lookup_request(user.id, idempotency)
+    except ClipManageError as exc:
+        raise HTTPException(exc.status, exc.payload()) from exc
+    if replay is not None:
+        replay.pop("_idempotent_replay", None)
+        return replay
     _require_output_admission(user)
     # Дорезка занимает видеокарту, как перерисовка: тот же часовой счётчик.
     rate_token = spend(request, user, "clip-ops", settings.renders_per_hour)
-    from jobs import extend, quota
-    from jobs.clip_manage import ClipManageError
     try:
-        return extend.request_ops(job_id, user, specs,
-                                  unlimited=quota.unlimited(user, request))
+        outcome = extend.request_ops(job_id, user, specs,
+                                     unlimited=quota.unlimited(user, request),
+                                     idempotency=idempotency)
+        replayed = bool(outcome.pop("_idempotent_replay", False))
+        if replayed:
+            from auth import ratelimit
+            ratelimit.refund(*rate_token)
+        return outcome
     except ClipManageError as exc:
         from auth import ratelimit
         ratelimit.refund(*rate_token)
@@ -498,6 +517,10 @@ def _clip_ops(job_id, user, request, specs):
         from auth import ratelimit
         ratelimit.refund(*rate_token)
         raise HTTPException(402, exc.payload()) from exc
+    except Exception:
+        from auth import ratelimit
+        ratelimit.refund(*rate_token)
+        raise
 
 
 @router.post("/api/jobs/{job_id}/clips", status_code=202)
@@ -581,6 +604,8 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
         from jobs import quota
         unmetered = quota.unlimited(user, request)
 
+    admission_tokens = []
+
     def admit():
         # The service rechecks the key under the owner row lock before this
         # callback. A concurrent replay bypasses admission, including a pilot
@@ -597,17 +622,27 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
             raise HTTPException(503, f"Не хватает инструментов: {', '.join(missing)}. "
                                      f"Пересоберите образ: docker compose up --build")
         _require_output_admission(user)
-        spend(request, user, "jobs:minute", settings.job_starts_per_minute,
-              window_seconds=60)
-        spend(request, user, "jobs", settings.job_starts_per_hour)
+        admission_tokens.append(spend(request, user, "jobs:minute",
+                                      settings.job_starts_per_minute,
+                                      window_seconds=60))
+        admission_tokens.append(spend(request, user, "jobs",
+                                      settings.job_starts_per_hour))
         if accounts_enabled():
             try:
                 quota.check_start(user, req, unlimited=unmetered)
             except quota.QuotaError as exc:
                 raise HTTPException(402, exc.payload()) from exc
 
-    job_id = store.create(req, user, unmetered=unmetered,
-                          idempotency=idempotency, admit=admit)
+    try:
+        job_id = store.create(req, user, unmetered=unmetered,
+                              idempotency=idempotency, admit=admit)
+    except Exception:
+        # Admission is charged before the DB write and Redis enqueue. A
+        # rejected launch must leave the user able to retry with the same key.
+        from auth import ratelimit
+        for token in admission_tokens:
+            ratelimit.refund(*token)
+        raise
     if job_id is None:
         # Локальный режим: прогон на машине один, и второй запуск ждёт первый.
         raise HTTPException(409, "Уже выполняется другой запуск. Дождись его завершения.")

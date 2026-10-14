@@ -995,6 +995,46 @@ def run():
                     row = db.get(Job, uuid.UUID(uncertain.json()["job_id"]))
                     check(row.status == "running", "принятый воркером прогон должен остаться активным")
 
+        # A 503 after the DB commit is not an accepted launch. Retrying the
+        # same key must enqueue a fresh job and refund the failed admission.
+        failed_owner = make_user("idemp-enqueue-failed@example.com")
+        with TestClient(webapp.app) as invited:
+            login(invited, "idemp-enqueue-failed@example.com")
+            key = f"failed-enqueue-{uuid.uuid4().hex}"
+            prior_limit = settings.job_starts_per_minute
+            settings.job_starts_per_minute = 1
+            try:
+                with patch.object(queue, "enqueue", side_effect=ConnectionError("redis down")):
+                    failed = invited.post("/api/jobs", json=payload,
+                                          headers={"Idempotency-Key": key})
+                check(failed.status_code == 503,
+                      f"сбой постановки с ключом должен дать 503: {failed.status_code}")
+                with session_factory()() as db:
+                    old = db.execute(select(Job).where(
+                        Job.user_id == uuid.UUID(failed_owner))).scalar_one()
+                    failed_id = str(old.id)
+                    check(old.status == "error" and old.error_kind == "QueueUnavailable",
+                          "непоставленное задание должно завершиться с QueueUnavailable")
+                retried = invited.post("/api/jobs", json=payload,
+                                       headers={"Idempotency-Key": key})
+                check(retried.status_code == 202
+                      and retried.json().get("job_id") != failed_id,
+                      "тот же ключ после 503 должен создать новый прогон даже при лимите 1/мин")
+                if retried.status_code == 202:
+                    fresh_id = retried.json()["job_id"]
+                    replay = invited.post("/api/jobs", json=payload,
+                                          headers={"Idempotency-Key": key})
+                    check(replay.status_code == 202
+                          and replay.json().get("job_id") == fresh_id,
+                          "повтор успешного запуска должен вернуть новый принятый прогон")
+                    with session_factory()() as db:
+                        old = db.get(Job, uuid.UUID(failed_id))
+                        check(old.idempotency_key_hash is None,
+                              "ключ ошибочного прогона должен освободиться для повтора")
+                    invited.post(f"/api/jobs/{fresh_id}/cancel")
+            finally:
+                settings.job_starts_per_minute = prior_limit
+
         # Pilot allows only one start per minute. Retrying a lost HTTP reply
         # with the same key is a lookup, not another GPU start or rate-limit hit.
         make_user("idemp@example.com")

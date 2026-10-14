@@ -7531,38 +7531,76 @@ function clipOpsRefusal(status, detail) {
   return t(tr, key, text);
 }
 
+/* Один ключ на один точный запрос. Если ответ потерялся, запись остаётся в
+   sessionStorage и после перезагрузки тот же путь с тем же телом повторяется
+   с тем же ключом; сервер вернёт уже принятые операции. */
+function clipOpsAttemptKey(jobId, path, body) {
+  const bodyText = JSON.stringify(body);
+  const slot = 'peakclip:clip-op:' + encodeURIComponent(
+    JSON.stringify([jobId, path, bodyText]));
+  const now = Date.now();
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(slot) || 'null');
+    if (stored && stored.key && now - stored.createdAt < 24 * 60 * 60 * 1000) {
+      return { key: stored.key, slot, bodyText };
+    }
+    sessionStorage.removeItem(slot);
+  } catch { /* хранилище браузера недоступно — ключ живёт на время вызова */ }
+  const key = window.crypto && window.crypto.randomUUID
+    ? window.crypto.randomUUID()
+    : `${now}-${Math.random().toString(16).slice(2)}`;
+  try { sessionStorage.setItem(slot, JSON.stringify({ key, createdAt: now })); }
+  catch { /* запрос всё равно можно отправить; повтор в этой вкладке создаст ключ заново */ }
+  return { key, slot, bodyText };
+}
+
 /* Отправить операцию. Возвращает ответ 202 или null — отказ уже объяснён
    сообщением. */
 async function requestClipOps(path, body) {
   if (!extendAllowed()) return null;
   const jobId = CURRENT_JOB;
+  const attempt = clipOpsAttemptKey(jobId, path, body);
   let res = null;
   try {
     res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}${path}`, {
       method: 'POST',
       // devHeaders — режим разработчика: сервер снимет лимиты, если разрешено.
-      headers: Object.assign({ 'Content-Type': 'application/json' }, devHeaders()),
-      body: JSON.stringify(body),
+      headers: Object.assign({ 'Content-Type': 'application/json',
+                               'Idempotency-Key': attempt.key }, devHeaders()),
+      body: attempt.bodyText,
     });
   } catch (e) {
     console.error('Clip operation request failed', e);
   }
-  if (res && res.status === 401) { askToSignIn(); return null; }
+  if (res && res.status === 401) {
+    try { sessionStorage.removeItem(attempt.slot); } catch { /* ignored */ }
+    askToSignIn();
+    return null;
+  }
   let data = null;
   try { data = res ? await res.json() : null; } catch { data = null; }
   if (!res || res.status !== 202 || !data) {
+    // Transport errors and 5xx can hide a committed request. Keep the same key
+    // so an explicit retry is a replay; ordinary 4xx responses did not commit.
+    if (res && res.status < 500 && data) {
+      try { sessionStorage.removeItem(attempt.slot); } catch { /* ignored */ }
+    }
     showClipToast(clipOpsRefusal(res ? res.status : 0, data && data.detail), { error: true });
     return null;
   }
+  try { sessionStorage.removeItem(attempt.slot); } catch { /* ignored */ }
   if (jobId !== CURRENT_JOB) return data;
 
   const now = Date.now();
-  const fresh = (data.ops || []).map(op => Object.assign({}, op, { local: now }));
+  const currentOps = (EXTENSION && EXTENSION.ops) || [];
+  const seen = new Set(currentOps.map(op => op.id));
+  const fresh = (data.ops || []).filter(op => !seen.has(op.id))
+    .map(op => Object.assign({}, op, { local: now }));
   fresh.forEach(op => OP_STATES.set(op.id, op.state));
   EXTENSION = {
     id: data.extension_id,
     status: extensionActive(EXTENSION) ? EXTENSION.status : 'queued',
-    ops: ((EXTENSION && EXTENSION.ops) || []).concat(fresh),
+    ops: currentOps.concat(fresh),
   };
   EXT_SEEN = '';
   renderClips(LAST_CLIPS, LAST_PARTIAL);

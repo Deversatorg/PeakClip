@@ -56,6 +56,10 @@ def _idempotency_result(job, request_hash, moment):
         return None
     if job.idempotency_request_hash != request_hash:
         raise HTTPException(409, "idempotency_conflict")
+    # Enqueue failed before the worker accepted the job. The browser retains
+    # the key on 503, so replay must try a new launch after Redis recovers.
+    if job.status == "error" and job.error_kind == "QueueUnavailable":
+        return None
     return str(job.id)
 
 

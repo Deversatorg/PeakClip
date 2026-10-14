@@ -41,6 +41,7 @@ function App() {
           {/* Куда ведут ссылки из писем: подтверждение адреса и сброс пароля. */}
           <Route path="verify-email" element={<VerifyEmailPage />} />
           <Route path="reset-password" element={<ResetPasswordPage />} />
+          <Route path="reset-password/complete" element={<ResetPasswordPage complete />} />
         </Route>
         <Route path="/training" element={labPage(<TrainingPage />)} />
         <Route path="/training.html" element={labPage(<TrainingPage />)} />

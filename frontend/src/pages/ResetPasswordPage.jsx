@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useI18n } from '../useI18n';
 import { errorText } from '../components/auth/messages';
 import { PASSWORD_MIN } from '../components/auth/validation';
@@ -10,9 +10,10 @@ import '../components/auth/auth.css';
    Сброс выбивает все сессии, включая ту, из которой его делают: если пароль
    уводили, у того, кто увёл, доступ обязан кончиться сейчас. Поэтому после
    успеха здесь не «вы вошли», а «войдите с новым паролем». */
-export default function ResetPasswordPage() {
+export default function ResetPasswordPage({ complete = false }) {
   const { t } = useI18n();
   const [params] = useSearchParams();
+  const navigate = useNavigate();
   const [password, setPassword] = useState('');
   const [state, setState] = useState('form');
   const [error, setError] = useState(null);
@@ -32,7 +33,12 @@ export default function ResetPasswordPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token, password }),
       });
-      if (response.ok) { setState('done'); return; }
+      if (response.ok) {
+        // Replace the one-time secret in the address bar and browser history.
+        // The completion URL also survives a page reload.
+        navigate('/reset-password/complete', { replace: true });
+        return;
+      }
       const body = await response.json().catch(() => null);
       setError((body && body.detail) || 'server_unreachable');
     } catch {
@@ -41,7 +47,7 @@ export default function ResetPasswordPage() {
     setState('form');
   }
 
-  if (state === 'done') {
+  if (complete) {
     return (
       <main className="shell auth-page">
         <section className="auth-page__card">

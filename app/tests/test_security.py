@@ -165,6 +165,10 @@ for index in range(1, len(service_blocks), 2):
         service_ips[service_blocks[index]] = address.group(1)
 check(service_ips == expected_ips,
       f"статические адреса контейнеров разошлись с сетевой политикой: {service_ips!r}")
+api_block = service_blocks[service_blocks.index("api") + 1]
+proxy_allow = re.search(r'"--forwarded-allow-ips",\s*"([^"]+)"', api_block)
+check(proxy_allow is not None and proxy_allow.group(1) == service_ips.get("caddy"),
+      "API должен доверять proxy-заголовкам только от фиксированного IP Caddy")
 permit_block = re.search(r'^PERMITS="(.*?)"', guard, re.MULTILINE | re.DOTALL)
 permits = permit_block.group(1).split() if permit_block else []
 check(bool(permits), "для служебных соединений нужны точные исключения")

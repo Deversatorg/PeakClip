@@ -274,7 +274,7 @@ def _longest_retention():
 
 
 def ensure_bucket():
-    """Создать бакет, если его нет, и поставить правило жизненного цикла.
+    """Создать бакет при необходимости и добавить наше правило lifecycle.
 
     Правило — страховка, а не основной механизм уборки. Основной — задача
     cleanup-expired, которая знает про базу: удаляет и файлы, и строки, и
@@ -303,16 +303,48 @@ def ensure_bucket():
                 raise
 
     try:
-        s3.put_bucket_lifecycle_configuration(
-            Bucket=bucket,
-            LifecycleConfiguration={"Rules": [{
-                "ID": "peakclip-retention-safety-net",
-                "Status": "Enabled",
-                "Filter": {"Prefix": "users/"},
-                "Expiration": {"Days": _longest_retention() + 1},
-            }]},
-        )
+        response = s3.get_bucket_lifecycle_configuration(Bucket=bucket)
     except ClientError as exc:
-        # Не все совместимые хранилища понимают это правило. Без него сервис
-        # работает — просто без страховки, и об этом надо сказать.
-        print(f"Хранилище: правило жизненного цикла не поставлено ({exc})", flush=True)
+        code = exc.response.get("Error", {}).get("Code")
+        if code == "NoSuchLifecycleConfiguration":
+            rules = []
+        else:
+            # Lifecycle PUT replaces the whole policy. If we cannot read the
+            # current policy, do not risk erasing provider-owned rules.
+            raise RuntimeError(
+                "Не удалось прочитать lifecycle бакета; правило не обновлено"
+            ) from exc
+    else:
+        rules = response.get("Rules") if isinstance(response, dict) else None
+        if not isinstance(rules, list) or any(not isinstance(rule, dict) for rule in rules):
+            raise RuntimeError(
+                "Ответ lifecycle бакета не распознан; правило не обновлено"
+            )
+
+    managed_rule = {
+        "ID": "peakclip-retention-safety-net",
+        "Status": "Enabled",
+        "Filter": {"Prefix": "users/"},
+        "Expiration": {"Days": _longest_retention() + 1},
+    }
+    merged = []
+    inserted_managed = False
+    for rule in rules:
+        if rule.get("ID") == managed_rule["ID"]:
+            if not inserted_managed:
+                merged.append(managed_rule)
+                inserted_managed = True
+            continue
+        merged.append(rule)
+    if not inserted_managed:
+        merged.append(managed_rule)
+
+    if merged == rules:
+        return
+
+    # Propagate failures: an ambiguous lifecycle write must not be treated as
+    # successful startup. The caller can then keep this worker out of service.
+    s3.put_bucket_lifecycle_configuration(
+        Bucket=bucket,
+        LifecycleConfiguration={"Rules": merged},
+    )
