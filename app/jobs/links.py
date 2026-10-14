@@ -16,7 +16,8 @@ import blobs
 
 
 def _clip_rows(db, ids, user_id):
-    from models import Clip
+    from auth.sessions import now
+    from models import Clip, Job
     from sqlalchemy import select
 
     keys = []
@@ -27,7 +28,11 @@ def _clip_rows(db, ids, user_id):
             continue
     if not keys:
         return {}
-    query = select(Clip).where(Clip.id.in_(keys))
+    # Signing a fresh URL after expiry would bypass the clean-master gate
+    # until the hourly cleaner removes the S3 object and its database row.
+    query = (select(Clip).join(Job, Job.id == Clip.job_id)
+             .where(Clip.id.in_(keys), Clip.expires_at > now(),
+                    Job.retention_state == "live"))
     if user_id is not None:
         query = query.where(Clip.user_id == uuid.UUID(str(user_id)))
     return {str(row.id): row for row in db.execute(query).scalars()}

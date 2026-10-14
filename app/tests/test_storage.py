@@ -340,6 +340,9 @@ def run():
                   f"чистый мастер владельцу не отдан: {url} ({response.status_code})")
             check(mine.head(url).status_code == 200, "HEAD чистого мастера не работает")
             check(theirs.get(url).status_code == 404, "чужому отдан чистый мастер")
+        source_url = f"/api/clips/source?clip=/files/{job_id}/{clip_name}&target=horizontal"
+        check(mine.get(source_url).status_code == 200,
+              "владелец не может получить живой чистый исходник")
         with TestClient(webapp.app) as guest:
             check(guest.get(clean_url).status_code == 401,
                   "чистый мастер доступен без входа")
@@ -355,9 +358,28 @@ def run():
             db.commit()
         check(mine.get(clean_url).status_code == 404,
               "истёкший клип всё ещё отдаёт чистый мастер")
+        check(mine.get(source_url).status_code == 404,
+              "истёкший клип всё ещё отдаёт исходник через меню скачивания")
+        check(mine.get(f"/api/clips/{files['horizontal']}/url").status_code == 404,
+              "истёкшему клипу выписана новая подписанная ссылка")
+        expired_signed, _ = links.sign([clean_record], None, owner_id, job_id)
+        check(not expired_signed[0].get("url"),
+              "истёкший клип остаётся доступен через ответ задачи")
         with session_factory()() as db:
             row = db.get(Clip, uuid.UUID(files["horizontal"]))
             row.expires_at = valid_until
+            db.commit()
+        with session_factory()() as db:
+            job = db.get(Job, job_id)
+            job.retention_state = "deleting"
+            db.commit()
+        check(mine.get(source_url).status_code == 404,
+              "исходник доступен после начала очистки прогона")
+        check(mine.get(f"/api/clips/{files['horizontal']}/open").status_code == 404,
+              "прогону в очистке выписана новая подписанная ссылка")
+        with session_factory()() as db:
+            job = db.get(Job, job_id)
+            job.retention_state = "live"
             db.commit()
         with session_factory()() as db:
             job = db.get(Job, job_id)

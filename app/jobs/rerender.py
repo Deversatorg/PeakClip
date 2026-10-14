@@ -125,7 +125,8 @@ def _find_clip(clip_url, user):
         # waits for S3. Ownership of the run alone is insufficient here.
         from db import session_factory
         from jobs import clip_files
-        from models import DeletionTask, Job, User
+        from auth.sessions import now
+        from models import Clip, DeletionTask, Job, User
         from sqlalchemy import select
         try:
             job_id = uuid.UUID(expected)
@@ -135,16 +136,36 @@ def _find_clip(clip_url, user):
             owner = db.get(User, user.id) if user is not None else None
             job = db.get(Job, job_id)
             if (owner is None or owner.deleted_at is not None or job is None
-                    or job.user_id != user.id or job.kind != "run"):
+                    or job.user_id != user.id or job.kind != "run"
+                    or job.retention_state != "live"):
                 raise RerenderError(404, "Файл клипа не найден")
             if db.execute(select(DeletionTask.id).where(
                     DeletionTask.job_id == job_id).limit(1)).first():
                 raise RerenderError(404, "Файл клипа не найден")
             folder = os.path.dirname(target_file)
-            if not target_file.lower().endswith(".mp4") or not any(
-                    target_file in clip_files.clip_files(folder, record)
-                    for record in (job.result or {}).get("clips") or []):
+            if not target_file.lower().endswith(".mp4"):
                 raise RerenderError(404, "Файл клипа не найден")
+            # A file may still be on disk between expiry and the hourly cleanup.
+            # Require the active media row to be live before serving its clean
+            # master, captions, or a new render from this clip family.
+            for record in (job.result or {}).get("clips") or []:
+                if not isinstance(record, dict) or target_file not in clip_files.clip_files(folder, record):
+                    continue
+                base = clip_files.base_of(record)
+                kind = ("vertical" if os.path.basename(target_file).startswith(base + "_vertical")
+                        else "horizontal")
+                filename = record.get("vertical_file" if kind == "vertical" else "clip")
+                try:
+                    file_id = uuid.UUID(str((record.get("files") or {}).get(kind)))
+                except (ValueError, TypeError, AttributeError):
+                    continue
+                row = db.get(Clip, file_id)
+                if (row is not None and row.user_id == user.id and row.job_id == job_id
+                        and row.kind == kind and row.expires_at is not None
+                        and row.expires_at > now() and filename
+                        and os.path.basename(row.storage_key) == filename):
+                    return target_file
+            raise RerenderError(404, "Файл клипа не найден")
     return target_file
 
 
