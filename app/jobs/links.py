@@ -41,7 +41,14 @@ def _clip_rows(db, ids, user_id):
 def _url(row, disposition="inline"):
     if row is None:
         return None
+    from auth.sessions import now
+    from settings import settings
+
+    remaining = int((row.expires_at - now()).total_seconds()) if row.expires_at else 0
+    if remaining <= 0:
+        return None
     return blobs.signed_url(row.storage_key, download_name=os.path.basename(row.storage_key),
+                            seconds=min(settings.storage_url_seconds, remaining),
                             disposition=disposition)
 
 

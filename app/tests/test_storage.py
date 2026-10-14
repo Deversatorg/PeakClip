@@ -16,6 +16,7 @@ import sys
 import urllib.error
 import urllib.request
 import uuid
+from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -354,6 +355,14 @@ def run():
         with session_factory()() as db:
             row = db.get(Clip, uuid.UUID(files["horizontal"]))
             valid_until = row.expires_at
+            row.expires_at = now() + timedelta(seconds=60)
+            db.commit()
+        expiring_url = links.clip_url(files["horizontal"], owner_id)
+        ttl = parse_qs(urlsplit(expiring_url or "").query).get("X-Amz-Expires", [None])[0]
+        check(ttl is not None and 0 < int(ttl) <= 60,
+              "подписанная ссылка переживает срок хранения клипа")
+        with session_factory()() as db:
+            row = db.get(Clip, uuid.UUID(files["horizontal"]))
             row.expires_at = now() - timedelta(seconds=1)
             db.commit()
         check(mine.get(clean_url).status_code == 404,
