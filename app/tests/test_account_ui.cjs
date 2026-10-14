@@ -522,11 +522,7 @@ test('история: у каждого текста действий есть r
   const dict = fs.readFileSync(path.join(SRC, '../public/i18n.js'), 'utf8');
   const keys = new Set([...code.matchAll(/(?:t\(|\[)'((?:prof|js)_[a-z_]+)'/g)].map((m) => m[1]));
   assert.ok(keys.size >= 40, `ключей нашлось ${keys.size}`);
-  // Подписи строки клипа, у которых перевода не было и до плана 2026-10-05:
-  // экран показывает их русский запасной текст. Не часть этой работы.
-  const older = new Set(['prof_clip_download', 'prof_clip_open_vert', 'prof_clip_open_wide']);
   for (const key of keys) {
-    if (older.has(key)) continue;
     const count = dict.split(`"${key}":`).length - 1;
     assert.ok(count >= 2, `ключа ${key} нет в словаре (ru и en): найдено ${count}`);
   }
