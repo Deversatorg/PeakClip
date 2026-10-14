@@ -17,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 import blobs
 from jobs import bus, links, queue
 from jobs.sweeper import sweep_stale
+from obs import failures
 from settings import settings
 
 ACTIVE = ("queued", "running")
@@ -255,6 +256,9 @@ def view(job_id, user, log_from=0):
         params = dict(job.params or {})
 
     lines, total = bus.read_log(job_id, log_from)
+    # Redis may still contain lines written before worker-side redaction (or
+    # by another producer). Enforce the public boundary when reading too.
+    lines = [failures.strip_paths(line) for line in lines]
     # Снимок из Redis — пока прогон идёт; после завершения он там ещё сутки, но
     # итоговый снимок лежит в базе и переживает их.
     live = bus.read_progress(job_id)
@@ -267,7 +271,7 @@ def view(job_id, user, log_from=0):
                                     user.id if user is not None else None, job.id)
     return {
         "status": status,
-        "error": error,
+        "error": failures.strip_paths(error) if error else error,
         "error_kind": error_kind,
         "clips": clips,
         "result": result,

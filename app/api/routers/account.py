@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from api.deps import current_user, db_session, spend, verified_user
 from api.schemas import ClipFavoriteRequest, RunPinRequest
 from jobs import history, links, service
+from obs import failures
 
 router = APIRouter(prefix="/api", dependencies=[Depends(current_user)])
 
@@ -299,7 +300,7 @@ def export_account(user=Depends(current_user)):
                 "finished_at": _stamp(job.finished_at),
                 # Ни стека падения, ни внутренних сведений о прогоне: это наша
                 # кухня, а не данные человека (8.4).
-                "error": job.error,
+                "error": failures.strip_paths(job.error) if job.error else job.error,
                 "feedback": _export_feedback(feedback_by_job.get(job.id)),
                 "clips": by_job.get(str(job.id), []),
             } for job in jobs],

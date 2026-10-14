@@ -180,6 +180,14 @@ def run():
         check(tail["log_lines"] == ["третья строка"],
               f"журнал кусками не работает: {tail['log_lines']}")
 
+        # Старые записи могли попасть в Redis до фильтрации worker stdout.
+        # Публичный ответ обязан очищать их и при чтении.
+        bus.append_log(job_id, "media https://usher.ttvnw.net/hls/demo.m3u8?sig=OLD-SECRET: HTTP 403")
+        old_line = one.get(f"/api/jobs/{job_id}?log_from=3").json()["log_lines"]
+        check(len(old_line) == 1 and "OLD-SECRET" not in old_line[0]
+              and "HTTP 403" in old_line[0],
+              f"старая запись раскрыла подписанную ссылку: {old_line}")
+
         # --- отмена ----------------------------------------------------------
         cancelled = one.post(f"/api/jobs/{job_id}/cancel")
         check(cancelled.status_code == 200 and cancelled.json()["ok"] is True,

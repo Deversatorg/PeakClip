@@ -120,6 +120,11 @@ check(early["vodDurationSec"] > 0, "прогон без длительности
 check(history._run(job(status="error"), [])["status"] == "error", "сбой не показан сбоем")
 check(history._run(job(status="error", error="Безопасная причина"), [])["errorMessage"]
       == "Безопасная причина", "причина сбоя потеряна в истории")
+old_error = history._run(job(status="error", error=(
+    "Media https://usher.ttvnw.net/hls/demo.m3u8?sig=OLD-SECRET failed: HTTP 403")), [])
+check("OLD-SECRET" not in old_error["errorMessage"]
+      and "HTTP 403" in old_error["errorMessage"],
+      "старая ошибка раскрыла подписанную ссылку в истории")
 check(history._run(job(status="error", error_kind="NoMoments"), [])["errorKind"]
       == "NoMoments", "код сбоя потерян в истории")
 check(history._run(job(status="done", error="внутренняя диагностика"), [])["errorMessage"] == "",

@@ -10,6 +10,7 @@ import os
 from sqlalchemy import func, select
 
 from jobs import clip_files, clip_versions, links
+from obs import failures
 
 # Прогон в истории — только законченный. Идущий или стоящий в очереди ещё не
 # дал ни клипов, ни длительности, а место для него — на главной, где виден
@@ -162,7 +163,7 @@ def _run(job, clips, progress=None):
         "status": _run_status(job),
         # Worker stores only its short, sanitized human message here; the
         # diagnostic traceback remains in error_detail and never enters history.
-        "errorMessage": (getattr(job, "error", None) or "") if job.status == "error" else "",
+        "errorMessage": failures.strip_paths(getattr(job, "error", None) or "") if job.status == "error" else "",
         "errorKind": (getattr(job, "error_kind", None) or "") if job.status == "error" else "",
         "reranker": params.get("reranker", "off"),
         "elapsedSec": elapsed,
