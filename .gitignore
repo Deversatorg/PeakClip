@@ -79,6 +79,7 @@ app/_sendcmd_*.txt
 .DS_Store
 Thumbs.db
 .playwright-mcp/
+.playwright-cli/
 
 # Isolated integration test data
 .test-cache/
