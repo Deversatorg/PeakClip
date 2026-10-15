@@ -75,7 +75,7 @@ class KickLimitsTests(unittest.TestCase):
         self.assertTrue(response.closed)
 
     def test_total_byte_limit_rejects_page_and_does_not_cache_partial_chat(self):
-        with tempfile.TemporaryDirectory(dir=os.path.dirname(__file__)) as folder, \
+        with tempfile.TemporaryDirectory() as folder, \
              patch.object(kick_vod, "CACHE_DIR", folder), \
              patch.object(kick_vod, "MAX_RESPONSE_BYTES", 20), \
              patch.object(kick_vod, "MAX_REPLAY_BYTES", 3), \
@@ -90,7 +90,7 @@ class KickLimitsTests(unittest.TestCase):
             ({"MAX_REPLAY_MESSAGES": 1}, [([message(1), message(2)], None)]),
         )
         for limits, pages in cases:
-            with self.subTest(limits=limits), tempfile.TemporaryDirectory(dir=os.path.dirname(__file__)) as folder, \
+            with self.subTest(limits=limits), tempfile.TemporaryDirectory() as folder, \
                  patch.object(kick_vod, "CACHE_DIR", folder), \
                  patch.multiple(kick_vod, **limits), \
                  patch.object(kick_vod, "_page", side_effect=pages):
@@ -100,7 +100,7 @@ class KickLimitsTests(unittest.TestCase):
                 self.assertFalse(any(name.startswith(".kick-") for name in os.listdir(folder)))
 
     def test_elapsed_limit_and_cancellation_are_prompt_and_leave_no_cache(self):
-        with tempfile.TemporaryDirectory(dir=os.path.dirname(__file__)) as folder, \
+        with tempfile.TemporaryDirectory() as folder, \
              patch.object(kick_vod, "CACHE_DIR", folder), \
              patch.object(kick_vod, "MAX_REPLAY_SECONDS", -1), \
              patch.object(kick_vod, "_page") as fetch:
@@ -109,7 +109,7 @@ class KickLimitsTests(unittest.TestCase):
             fetch.assert_not_called()
             self.assertFalse(os.path.exists(kick_vod._chat_cache_path(VIDEO_ID)))
 
-        with tempfile.TemporaryDirectory(dir=os.path.dirname(__file__)) as folder, \
+        with tempfile.TemporaryDirectory() as folder, \
              patch.object(kick_vod, "CACHE_DIR", folder), \
              patch.object(kick_vod.progress, "check_cancelled", side_effect=InterruptedError):
             with self.assertRaises(InterruptedError):
@@ -117,7 +117,7 @@ class KickLimitsTests(unittest.TestCase):
             self.assertFalse(any(name.startswith(".kick-") for name in os.listdir(folder)))
 
     def test_cache_write_cap_has_no_partial_file_and_read_checks_size(self):
-        with tempfile.TemporaryDirectory(dir=os.path.dirname(__file__)) as folder, \
+        with tempfile.TemporaryDirectory() as folder, \
              patch.object(kick_vod, "CACHE_DIR", folder), \
              patch.object(kick_vod, "MAX_CACHE_FILE_BYTES", 8), \
              patch.object(kick_vod, "_active_vod_ids", return_value=set()):
@@ -133,7 +133,7 @@ class KickLimitsTests(unittest.TestCase):
             self.assertFalse(os.path.exists(path))
 
     def test_cache_prune_expiry_total_limit_and_active_run_safety(self):
-        with tempfile.TemporaryDirectory(dir=os.path.dirname(__file__)) as folder, \
+        with tempfile.TemporaryDirectory() as folder, \
              patch.object(kick_vod, "CACHE_DIR", folder), \
              patch.object(kick_vod, "KICK_CACHE_TTL_SECONDS", 1000), \
              patch.object(kick_vod, "MAX_KICK_CACHE_BYTES", 6):
@@ -166,7 +166,7 @@ class KickLimitsTests(unittest.TestCase):
             self.assertFalse(os.path.exists(blocked))
 
     def test_db_failure_skips_cache_deletion(self):
-        with tempfile.TemporaryDirectory(dir=os.path.dirname(__file__)) as folder, \
+        with tempfile.TemporaryDirectory() as folder, \
              patch.object(kick_vod, "CACHE_DIR", folder), \
              patch.object(kick_vod, "MAX_CACHE_FILE_BYTES", 1), \
              patch.object(kick_vod, "_active_vod_ids", return_value=None):

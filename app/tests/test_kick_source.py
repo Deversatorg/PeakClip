@@ -260,7 +260,7 @@ def check_peaks_and_widen(tmp):
 
 if __name__ == "__main__":
     check_urls()
-    with tempfile.TemporaryDirectory(dir=os.path.dirname(__file__)) as directory:
+    with tempfile.TemporaryDirectory() as directory:
         check_metadata(directory)
         check_chat(directory)
         check_concurrent_cache_writes(directory)
