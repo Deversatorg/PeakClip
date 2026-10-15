@@ -317,6 +317,8 @@ if os.environ.get("PEAKCLIP_DATABASE_URL"):
     marker = "secret-cookie-path"
     youtube = "/api/youtube/info?url=https://youtu.be/dQw4w9WgXcQ"
     twitch = "/api/twitch/info?url=https://www.twitch.tv/videos/123"
+    kick = ("/api/kick/info?url=https://kick.com/test_channel/videos/"
+            "a15a5db2-1319-4c7a-a185-6b1a3968ef9a")
     with patch("api.routers.public.fetch_youtube_metadata", side_effect=RuntimeError(marker)):
         response = client.get(youtube)
         check(response.status_code == 502 and marker not in response.text,
@@ -325,16 +327,22 @@ if os.environ.get("PEAKCLIP_DATABASE_URL"):
         response = client.get(twitch)
         check(response.status_code == 502 and marker not in response.text,
               f"ошибка Twitch раскрыла детали команды: {response.status_code} {response.text}")
+    with patch("kick_vod.metadata", side_effect=RuntimeError(marker)):
+        response = client.get(kick)
+        check(response.status_code == 502 and marker not in response.text,
+              f"ошибка Kick раскрыла детали команды: {response.status_code} {response.text}")
     with patch("api.routers.public.fetch_youtube_metadata",
                return_value={"id": "x", "duration": 100, "title": "test"}) as yt_fetch, \
          patch("utils.get_vod_info", return_value=("test", 100)) as tw_fetch, \
+         patch("kick_vod.metadata", return_value={"title": "test", "duration": 100}) as kick_fetch, \
          TestClient(webapp.app) as peer:
         peer.cookies.set(sessions.COOKIE_NAME, invited_token)
-        statuses = [peer.get(youtube).status_code for _ in range(3)]
-        statuses += [peer.get(twitch).status_code for _ in range(3)]
+        statuses = [peer.get(youtube).status_code for _ in range(2)]
+        statuses += [peer.get(twitch).status_code for _ in range(2)]
+        statuses += [peer.get(kick).status_code for _ in range(2)]
         check(statuses == [200, 200, 200, 200, 200, 429],
               f"предварительные проверки VOD не ограничены общим счётчиком: {statuses}")
-        check(yt_fetch.call_count + tw_fetch.call_count == 5,
+        check(yt_fetch.call_count + tw_fetch.call_count + kick_fetch.call_count == 5,
               "после исчерпания лимита вызван внешний источник")
 
     # Лимит частоты не ограничивает число одновременных yt-dlp. Две проверки

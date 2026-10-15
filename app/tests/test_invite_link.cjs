@@ -14,11 +14,11 @@ test('new invitation link opens signup without sending token in the request path
   });
 });
 
-test('old query invitation is accepted and removed while unrelated URL parts stay', async () => {
+test('old query invitation is discarded and removed while unrelated URL parts stay', async () => {
   const { readInviteLink } = await load();
   const result = readInviteLink('https://peakclip.example/signup?invite=secret&email=a%40example.com&lang=ru#section=x');
   assert.deepEqual(result, {
-    invite: 'secret', email: 'a@example.com', cleanUrl: '/signup?lang=ru#section=x',
+    invite: null, email: null, cleanUrl: '/signup?lang=ru#section=x',
   });
   assert.equal(readInviteLink('https://peakclip.example/signup?lang=ru'), null);
 });

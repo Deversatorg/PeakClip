@@ -136,6 +136,7 @@ export async function refreshQuota() {
    ответ устаревшей ссылки не затирает свежий. */
 function lookupDuration() {
   clearTimeout(durationTimer);
+  const token = ++durationToken;
   const url = ($('url') && $('url').value.trim()) || '';
   if (!QUOTA || !url) {
     DURATION = null;
@@ -146,15 +147,17 @@ function lookupDuration() {
   const kind = platform();
   const looksRight = kind === 'youtube'
     ? /(youtube\.com|youtu\.be)/i.test(url)
-    : /twitch\.tv\/videos\/\d+/i.test(url);
+    : kind === 'kick'
+      ? /^https?:\/\/(?:www\.)?kick\.com\/[^/]+\/videos\/[0-9a-f-]{36}(?:[/?#]|$)/i.test(url)
+      : /twitch\.tv\/videos\/\d+/i.test(url);
   if (!looksRight) {
     DURATION = null;
+    durationUrl = '';
     renderLine();
     return;
   }
   if (url === durationUrl) return;
   durationTimer = setTimeout(async () => {
-    const token = ++durationToken;
     try {
       const response = await fetch(`/api/${kind}/info?url=${encodeURIComponent(url)}`);
       const data = response.ok ? await response.json() : null;

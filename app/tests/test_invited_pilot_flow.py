@@ -135,16 +135,19 @@ def run():
         # Source previews can run yt-dlp inside an API worker. An invited but
         # unverified account must not occupy those shared slots either.
         with patch.object(public, "fetch_youtube_metadata") as youtube_probe, \
-                patch("utils.get_vod_info") as twitch_probe:
+                patch("utils.get_vod_info") as twitch_probe, \
+                patch("kick_vod.metadata") as kick_probe:
             for path, url in (
                 ("/api/youtube/info", "https://youtu.be/dQw4w9WgXcQ"),
                 ("/api/twitch/info", "https://twitch.tv/videos/123"),
+                ("/api/kick/info", "https://kick.com/test_channel/videos/a15a5db2-1319-4c7a-a185-6b1a3968ef9a"),
             ):
                 preview_before = first.get(path, params={"url": url})
                 assert preview_before.status_code == 403, preview_before.text
                 assert preview_before.json()["detail"] == "email_not_verified"
             youtube_probe.assert_not_called()
             twitch_probe.assert_not_called()
+            kick_probe.assert_not_called()
         # Catalog browsing is allowed before verification, but neither its
         # background warmup nor a direct teaser GET may start FFmpeg work.
         with patch.object(public.footage, "warm_teasers") as warm, \

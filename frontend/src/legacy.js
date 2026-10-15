@@ -1689,7 +1689,7 @@ async function startJob() {
   // сам и всегда в границах. Выйти за них можно только ручным вводом в режиме
   // разработчика — туда и возвращаем фокус.
   const reranker = rerankerValue();
-  if (radioValue('platform') === 'twitch') {
+  if (['twitch', 'kick'].includes(radioValue('platform'))) {
     const [min, max] = poolBounds(reranker, +$('top').value || 1);
     const count = +$('candidateCount').value;
     if (count < min || count > max) {
@@ -1737,7 +1737,7 @@ async function startJob() {
     // Модель распознавания одна — large-v3-turbo; старую (small) сняли из формы.
     asr_model: 'large-v3-turbo',
     platform: radioValue('platform'),
-    mode: radioValue('mode'),
+    mode: radioValue('platform') === 'youtube' ? radioValue('mode') : 'highlights',
     seq_start: +$('seqStart').value,
     dynamic_duration: $('dynamicDuration').checked,
     source_credit: $('sourceCredit').checked,
@@ -6111,12 +6111,29 @@ function setFootageAddStatus(card, text, kind) {
 /* Новый свой ролик в библиотеке: показать раздел «Своё» и сразу поставить
    ролик во вставку — за этим его и добавляли. */
 async function footageAdded(card, item) {
-  const panel = card.querySelector('.clip__footpanel');
+  const key = typeof card === 'string' ? card : card && card.dataset.clipKey;
+  const fallback = typeof card === 'string' ? null : card;
+  const currentCard = () => key ? stageCard(key)
+    : (fallback && fallback.isConnected ? fallback : null);
   loadFootageCatalog(true);
-  panel.dataset.cat = 'own';
-  await fillFootageGrid(card);
-  setFootageAddStatus(card, t(currentTr(), 'js_foot_added', 'Добавлено в библиотеку.'), 'success');
-  if (item && item.id) pickFootage(card, item.id);
+  let target = currentCard();
+  // A running result can replace an untouched card while the catalog request
+  // is in flight. Apply the refreshed grid to whichever node currently owns
+  // this stable clip key, repeating if another replacement lands mid-refresh.
+  while (target) {
+    const panel = target.querySelector('.clip__footpanel');
+    if (!panel) return;
+    panel.dataset.cat = 'own';
+    await fillFootageGrid(target);
+    const latest = currentCard();
+    if (latest === target) break;
+    target = latest;
+  }
+  if (!target) return;
+  target = currentCard();
+  if (!target) return;
+  setFootageAddStatus(target, t(currentTr(), 'js_foot_added', 'Добавлено в библиотеку.'), 'success');
+  if (item && item.id) pickFootage(target, item.id);
 }
 
 /* Загрузка файла. XMLHttpRequest, а не fetch: у fetch нет хода отправки, а
@@ -6124,13 +6141,18 @@ async function footageAdded(card, item) {
    есть файл, название едет заголовком (маршрут /api/footage/upload). */
 function uploadFootage(card, file) {
   const panel = card.querySelector('.clip__footpanel');
+  const clipKey = card.dataset.clipKey;
+  const updateStatus = (text, kind) => {
+    const current = clipKey ? stageCard(clipKey) : null;
+    if (current) setFootageAddStatus(current, text, kind);
+  };
   const tr = currentTr();
   const limit = Number(panel.dataset.uploadMb) || 500;
   if (file.size > limit * 1024 * 1024) {
-    setFootageAddStatus(card, t(tr, 'js_foot_too_big', 'Файл больше {n} МБ.').replace('{n}', limit), 'error');
+    updateStatus(t(tr, 'js_foot_too_big', 'Файл больше {n} МБ.').replace('{n}', limit), 'error');
     return;
   }
-  const fail = detail => setFootageAddStatus(card, detail ||
+  const fail = detail => updateStatus(detail ||
     t(tr, 'js_foot_add_err', 'Не удалось добавить файл.'), 'error');
   const xhr = new XMLHttpRequest();
   xhr.open('POST', '/api/footage/upload');
@@ -6138,19 +6160,19 @@ function uploadFootage(card, file) {
   xhr.setRequestHeader('X-Footage-Name', encodeURIComponent(file.name));
   xhr.upload.onprogress = ev => {
     if (!ev.lengthComputable) return;
-    setFootageAddStatus(card, t(tr, 'js_foot_uploading', 'Загружаю: {n}%')
+    updateStatus(t(tr, 'js_foot_uploading', 'Загружаю: {n}%')
       .replace('{n}', Math.round((ev.loaded / ev.total) * 100)), 'busy');
   };
-  xhr.upload.onload = () => setFootageAddStatus(card,
+  xhr.upload.onload = () => updateStatus(
     t(tr, 'js_foot_processing', 'Готовлю рабочую копию…'), 'busy');
   xhr.onload = () => {
     let data = {};
     try { data = JSON.parse(xhr.responseText); } catch { /* не JSON — общий текст ошибки */ }
-    if (xhr.status >= 200 && xhr.status < 300) footageAdded(card, data);
+    if (xhr.status >= 200 && xhr.status < 300) footageAdded(clipKey, data);
     else fail(workErrorMessage(data.detail));
   };
   xhr.onerror = () => fail('');
-  setFootageAddStatus(card, t(tr, 'js_foot_uploading', 'Загружаю: {n}%').replace('{n}', 0), 'busy');
+  updateStatus(t(tr, 'js_foot_uploading', 'Загружаю: {n}%').replace('{n}', 0), 'busy');
   xhr.send(file);
 }
 
@@ -10396,12 +10418,13 @@ document.querySelectorAll('input[name="platform"]').forEach(radio => {
       // возвращаем группу, а не заставляем нажимать по новой.
       $('qualityGroup').classList.remove('hidden');
     }
-    $('startBtn').setAttribute('data-i18n', isYoutube ? 'btn_start_youtube' : 'btn_start');
+    $('startBtn').setAttribute('data-i18n', isYoutube ? 'btn_start_youtube' :
+      this.value === 'kick' ? 'hero_btn_run_kick' : 'btn_start');
     $('optRawHint').setAttribute('data-i18n', isYoutube ? 'opt_raw_h_youtube' : 'opt_raw_h');
     $('stepScan').setAttribute('data-i18n', isYoutube ? 'step_scan_youtube' : 'step_scan');
     const creditHint = $('sourceCreditHint');
     if (creditHint) {
-      creditHint.setAttribute('data-i18n', isYoutube ? 'tgl_credit_h_youtube' : 'tgl_credit_h');
+      creditHint.setAttribute('data-i18n', isYoutube ? 'tgl_credit_h_youtube' : this.value === 'kick' ? 'tgl_credit_h_kick' : 'tgl_credit_h');
     }
     updateResHint();
     syncMethod();   // на YouTube реранкер всегда off — пул и лор считаем заново
@@ -10416,6 +10439,16 @@ document.querySelectorAll('input[name="platform"]').forEach(radio => {
         urlCue.textContent = "https://www.youtube.com/watch?v=...";
       }
       maybeFetchYoutubeInfo();
+    } else if (this.value === 'kick') {
+      modeContainer.style.display = 'none';
+      lblUrl.setAttribute('data-i18n', 'lbl_url');
+      inputUrl.placeholder = 'https://kick.com/channel/videos/00000000-0000-0000-0000-000000000000';
+      hintUrl.setAttribute('data-i18n', 'hint_url_kick');
+      if (urlCue) {
+        urlCue.setAttribute('data-i18n', 'plc_url_kick');
+        urlCue.textContent = 'https://kick.com/channel/videos/…';
+      }
+      seqPausePlayer();
     } else {
       modeContainer.style.display = 'none';
       lblUrl.setAttribute('data-i18n', 'lbl_url');
@@ -10430,7 +10463,7 @@ document.querySelectorAll('input[name="platform"]').forEach(radio => {
 
     // Первый экран рассказывает про тот же источник, что выбран в форме:
     // рубильник, hero-график и демо нарезки читают body[data-src].
-    setPageSource(isYoutube ? 'youtube' : 'twitch', false);
+    setPageSource(this.value, false);
 
     const curLang = localStorage.getItem('ui_lang') || 'ru';
     if (typeof setLanguage === 'function') {
@@ -10456,7 +10489,7 @@ function setPageSource(src, syncForm) {
 
   const creditHint = document.getElementById('sourceCreditHint');
   if (creditHint) {
-    creditHint.setAttribute('data-i18n', src === 'youtube' ? 'tgl_credit_h_youtube' : 'tgl_credit_h');
+    creditHint.setAttribute('data-i18n', src === 'youtube' ? 'tgl_credit_h_youtube' : src === 'kick' ? 'tgl_credit_h_kick' : 'tgl_credit_h');
   }
 
   document.querySelectorAll('.lever__key').forEach(k => {

@@ -153,7 +153,15 @@ def download_exact_media(url, start, end, destination, *, kind="audio", height=7
         resolved = runner(yt_dlp_cmd("--no-playlist", "--get-url", "-f", selection, "--", url),
                           check=True, capture_output=True, text=True, encoding="utf-8", errors="replace")
     except subprocess.CalledProcessError as exc:
-        raise ValueError(f"Media URL resolution failed (exit {exc.returncode})") from None
+        from utils import source_platform
+        if source_platform(url) != "kick":
+            raise ValueError(f"Media URL resolution failed (exit {exc.returncode})") from None
+        from kick_vod import KickSourceError, metadata
+        source = metadata(url, use_cache=False).get("source")
+        if not source:
+            raise KickSourceError("Kick не отдал видеопоток для анализа моментов") from None
+        return cut_exact_media(source, start, end, destination,
+                               kind=kind, height=height, runner=runner)
     streams = [line.strip() for line in resolved.stdout.splitlines() if line.strip()]
     if len(streams) != 1 or not streams[0].startswith(("https://", "http://")):
         raise ValueError("Expected one HTTP media stream; refusing ambiguous extraction")

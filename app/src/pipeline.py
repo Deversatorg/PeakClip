@@ -11,6 +11,7 @@ from local_ml_output import ready_model, rank_pool
 import progress
 import timings
 from analyzer import analyze_twitch_vod
+from kick_analyzer import analyze_kick_vod
 from candidate_media import CandidateMediaCache
 from config import missing_tools
 from cutter import create_clips, sweep_work_files
@@ -65,6 +66,13 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                  dynamic_duration=False, on_clip=None, output_dir=None,
                  source_credit=False, audio_language=None):
     """Run one local VOD job with optional heuristic/Ollama reranking."""
+    if platform == "kick":
+        # CLI and local workers share this entry point. Recheck the source at
+        # execution time, even if the API already normalized it at enqueue.
+        import sources
+        url = sources.normalize(url, "kick")
+        if mode != "highlights":
+            raise ValueError("Kick поддерживает только поиск моментов по чату")
     # 'local_ml' unions the chat baseline with the model's own order (up to
     # 2*top unique clips); 'local_ml_only' takes the model's order straight,
     # same shape as ollama/heuristic. Both need the trained candidate ranker.
@@ -93,7 +101,7 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
             f"In Docker they come from the image — rebuild with "
             f"'docker compose up --build'."
         )
-    if top < 1 or ((platform == "twitch" or use_local_model) and candidate_count < top):
+    if top < 1 or ((platform in {"twitch", "kick"} or use_local_model) and candidate_count < top):
         raise ValueError("candidate_count must be greater than or equal to output_count")
     if signal_mode not in {"auto", "early", "mature"}:
         raise ValueError("signal_mode must be auto, early, or mature")
@@ -160,6 +168,15 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                     # прогона. Итоговый список публикуется ниже, перед нарезкой.
                     preview_count=top if reranker == "off" else 0,
                 ) or []
+            elif platform == "kick":
+                if mode != "highlights":
+                    raise ValueError("Kick поддерживает только поиск моментов по чату")
+                candidates = analyze_kick_vod(
+                    url, top_k=candidate_count, ignore_start=ignore_start,
+                    ignore_end=ignore_end, reaction_weight=reaction_weight,
+                    delay_compensation=delay_compensation, output_dir=output_dir,
+                    use_cache=use_cache, refine=refine,
+                    preview_count=top if reranker == "off" else 0) or []
             elif platform == "youtube":
                 if mode == "sequential":
                     from utils import get_vod_info
@@ -185,7 +202,7 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                 candidates = [dict(item, candidate_id=f"{vod_id}-youtube-{index}",
                                    vod_id=vod_id) for index, item in enumerate(candidates or [])]
             else:
-                raise ValueError("platform must be twitch or youtube")
+                raise ValueError("platform must be twitch, kick or youtube")
 
 
         if not candidates:
@@ -324,6 +341,9 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
             on_clip=persist_clip, description=description,
             audio_language=audio_language,
         ) or []
+        if platform == "kick" and not clips:
+            from kick_vod import KickSourceError
+            raise KickSourceError("Не удалось нарезать запись Kick: видео недоступно")
         # A callback failure must not silently leave successful output unrecorded.
         for clip in clips:
             if use_local_model:

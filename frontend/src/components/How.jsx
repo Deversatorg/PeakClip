@@ -21,7 +21,7 @@ export default function How() {
           <line x1="15" y1="22" x2="29" y2="22" stroke="#ff4d2e" strokeWidth="2.5"/>
         </svg>
         <h3 data-i18n="how_step1_h">Вставляете ссылку</h3>
-        <p data-i18n="how_step1_p">twitch.tv/videos/… или youtube.com/watch?v=… — источник определяется по адресу. Дальше пара параметров: сколько клипов и какой максимум длины.</p>
+        <p data-i18n="how_step1_p">twitch.tv/videos/…, kick.com/канал/videos/… или youtube.com/watch?v=… — источник выбирается в форме. Дальше пара параметров: сколько клипов и какой максимум длины.</p>
       </article>
 
       <article className="step">
@@ -80,7 +80,7 @@ export default function How() {
       <article className="factcard reveal">
         <div className="factcard__bar"></div>
         <h3 data-i18n="how_fact1_h">Не пересказ, а реакция</h3>
-        <p data-i18n="how_fact1_p">Момент выбирает не языковая модель по транскрипту, а измеримый след зрителей: всплеск в чате на Twitch, пик перемоток на YouTube. К каждому клипу прилагается график — видно, на чём он взлетел.</p>
+        <p data-i18n="how_fact1_p">Момент выбирает измеримый след зрителей: всплеск чата Twitch или Kick, пик перемоток YouTube. К каждому клипу прилагается график — видно, на чём он взлетел.</p>
       </article>
       <article className="factcard reveal">
         <div className="factcard__bar"></div>

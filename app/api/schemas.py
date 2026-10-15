@@ -51,7 +51,7 @@ class JobRequest(BaseModel):
     audio_language: str | None = Field(
         None, max_length=20, pattern=r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$",
         description="YouTube audio track language for clips (default: original)")
-    platform: Literal["twitch", "youtube"] = Field("twitch", description="Source platform")
+    platform: Literal["twitch", "youtube", "kick"] = Field("twitch", description="Source platform")
     mode: Literal["highlights", "sequential"] = Field("highlights", description="Slicing mode")
     seq_start: int = Field(0, ge=0, description="Start time in seconds for sequential mode")
     dynamic_duration: bool = Field(

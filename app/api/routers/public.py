@@ -453,6 +453,26 @@ def twitch_info(url: str, request: Request, user=Depends(verified_user)):
     return {"title": title, "duration": duration}
 
 
+@router.get("/api/kick/info")
+def kick_info(url: str, request: Request, user=Depends(verified_user)):
+    """Validate a completed Kick VOD and return data for the quota preview."""
+    spend(request, user, "source-info:minute", 5, window_seconds=60)
+    spend(request, user, "source-info", 30)
+    try:
+        url = sources.normalize(url, "kick")
+    except sources.SourceError as exc:
+        raise HTTPException(400, str(exc)) from None
+    from kick_vod import KickSourceError, metadata
+    with source_preview_slot():
+        try:
+            info = metadata(url)
+        except KickSourceError as exc:
+            raise HTTPException(502, str(exc)) from None
+        except Exception as exc:
+            raise HTTPException(502, "Не удалось получить данные записи Kick. Повторите позже") from exc
+    return {"title": info["title"], "duration": info["duration"]}
+
+
 @router.post("/api/jobs/{job_id}/cancel")
 def cancel_job(job_id: str, user=Depends(current_user)):
     """Отменить свой прогон.
@@ -577,6 +597,9 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
         if existing is not None:
             return {"job_id": existing}
 
+    if req.platform == "kick" and req.mode != "highlights":
+        raise HTTPException(400, "Kick поддерживает только завершённые записи с поиском моментов по чату")
+
     # The invite-pilot UI hides this expensive development method, but clients
     # can still post it directly. A full candidate pool triggers serial media
     # enrichment and model calls, so enforce the same boundary at the API.
@@ -584,8 +607,8 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
         raise HTTPException(400, "ollama_requires_lab")
 
     if req.reranker in ('local_ml', 'local_ml_only'):
-        if req.platform != 'twitch' or req.mode != 'highlights' or req.comparison_mode:
-            raise HTTPException(400, 'Локальная ML: только Twitch highlights, не слепое A/B')
+        if req.platform not in {'twitch', 'kick'} or req.mode != 'highlights' or req.comparison_mode:
+            raise HTTPException(400, 'Локальная ML: только Twitch/Kick highlights, не слепое A/B')
         min_pool, max_pool = 2 * req.top, 10 * req.top
         if not (min_pool <= req.candidate_count <= max_pool):
             raise HTTPException(
@@ -600,7 +623,7 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
         req = req.model_copy(update={"url": sources.normalize(req.url, req.platform)})
     except sources.SourceError as exc:
         raise HTTPException(400, str(exc)) from None
-    if req.platform == "twitch" and req.candidate_count < req.top:
+    if req.platform in {"twitch", "kick"} and req.candidate_count < req.top:
         raise HTTPException(400, "candidate_count must be at least top")
 
     # Тариф — отдельно от проверки формы и другим кодом: 422 значит «запрос
@@ -626,7 +649,7 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
         if req.reranker in ('local_ml', 'local_ml_only'):
             from local_ml_output import ready_model
             try:
-                ready_model()
+                ready_model(req.platform)
             except ValueError as exc:
                 raise HTTPException(503, str(exc)) from exc
         missing = missing_tools()

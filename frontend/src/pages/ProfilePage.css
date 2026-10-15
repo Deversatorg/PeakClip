@@ -259,6 +259,11 @@
   color: #e6dcff;
   background: #16101f;
 }
+.prof__src--kick {
+  --src-rgb: 83, 252, 24;
+  color: #53fc18;
+  background: #10200d;
+}
 .prof__src--youtube {
   --src-rgb: 255, 0, 0;
   color: #ffe1e1;

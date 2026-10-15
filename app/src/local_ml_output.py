@@ -8,7 +8,7 @@ from ml_inference import LocalCandidateRanker
 
 SUPPORTED_FEATURE_SETS = {'chat', 'media', 'replay', 'replay_text'}
 NEEDS_MEDIA = {'media', 'replay', 'replay_text'}
-PLATFORM_NAMES = {'twitch': 'Twitch', 'youtube': 'YouTube'}
+PLATFORM_NAMES = {'twitch': 'Twitch', 'youtube': 'YouTube', 'kick': 'Kick'}
 
 
 def ready_model(platform='twitch'):
@@ -29,13 +29,16 @@ def ready_model(platform='twitch'):
         raise ValueError('Этот режим поддерживает активную chat/media/replay-модель '
                          'без Twitch Clips')
     trained_for = platform_of(feature_set)
-    if trained_for != platform:
+    if trained_for != platform and not (platform == 'kick' and trained_for == 'twitch'
+                                         and feature_set in {'chat', 'media'}):
         raise ValueError(
             f'Активная модель обучена на признаках {PLATFORM_NAMES.get(trained_for, trained_for)} '
             f'({feature_set}) и для {PLATFORM_NAMES.get(platform, platform)} не подходит'
         )
     if feature_set in NEEDS_MEDIA and not speech.is_available():
         raise ValueError('Для признаков МЛ нужен faster-whisper; включите WITH_ASR')
+    if platform == 'kick':
+        status = {**status, 'trained_for': 'twitch', 'applied_to': 'kick'}
     return model, status
 
 

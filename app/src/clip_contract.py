@@ -39,7 +39,8 @@ def moment(candidate, source_url):
         raise ValueError("Invalid event_seconds")
     from urllib.parse import urlsplit
     host = (urlsplit(source_url).hostname or "").lower()
-    platform = ("twitch" if host == "twitch.tv" or host.endswith(".twitch.tv")
+    platform = ("kick" if host in {"kick.com", "www.kick.com"} else
+                "twitch" if host == "twitch.tv" or host.endswith(".twitch.tv")
                 else "youtube" if host in {"youtu.be", "youtube.com"}
                 or host.endswith(".youtube.com") else "unknown")
     return {"schema_version": SCHEMA_VERSION, "platform": platform,

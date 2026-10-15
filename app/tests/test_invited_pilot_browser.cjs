@@ -309,6 +309,126 @@ test('invited pilot can verify, launch a source, see a result, and rerender it',
   }
 });
 
+test('footage upload completion follows the current card after clip reconciliation', async (t) => {
+  const playwright = playwrightModule();
+  if (!playwright) {
+    if (process.env.PEAKCLIP_BROWSER_SMOKE_REQUIRED === '1') {
+      throw new Error('Playwright is required for the CI browser smoke test');
+    }
+    t.skip('Install Playwright and set PEAKCLIP_PLAYWRIGHT_PATH if it is not on Node module paths');
+    return;
+  }
+  assert.ok(fs.existsSync(VITE), `Vite entrypoint missing: ${VITE}`);
+
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const vite = spawn(process.execPath, [VITE, '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+    cwd: FRONTEND,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  let browser;
+  let releaseUpload;
+  try {
+    await waitForServer(`${base}/`, vite);
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage();
+    const account = { id: 'upload-race-account', name: 'Upload Race', email: 'upload-race@example.com',
+      emailVerified: true, fresh: false, role: 'user', plan: 'free', hasPassword: true, providers: [] };
+    const jobId = 'upload-race-run';
+    const uploadedItem = { id: 'own-upload', title: 'My uploaded footage', kind: 'own',
+      category: 'own', media_type: 'video', duration: 60, ready: true, has_audio: true };
+    let uploadStarted;
+    const uploadRequestStarted = new Promise((resolve) => { uploadStarted = resolve; });
+    const uploadResponseReleased = new Promise((resolve) => { releaseUpload = resolve; });
+    let polls = 0;
+    let uploaded = false;
+    const clip = (title, uid = 'upload-race-clip.mp4', candidateId = 'upload-race-candidate') => ({
+      uid, clip: uid, candidate_id: candidateId, event_time: '0:10', duration_s: 15, title,
+      url: `/files/${jobId}/wide.mp4`, vertical_url: `/files/${jobId}/vertical.mp4`,
+      clean_vertical_url: `/files/${jobId}/clean-vertical.mp4`, vertical_mode: 'blur',
+      files: {}, run_id: jobId, restorable: false });
+    const json = (route, body, status = 200) => route.fulfill({ status,
+      contentType: 'application/json', body: JSON.stringify(body) });
+
+    await page.route('**/api/**', async (route) => {
+      const request = route.request();
+      const pathname = new URL(request.url()).pathname;
+      const method = request.method();
+      if (pathname === '/api/health') return json(route, { ok: true, auth: true, lab: false,
+        google: false, pilotPaused: false, asr: true, model: { available: true }, cv: true });
+      if (pathname === '/api/auth/me') return json(route, account);
+      if (pathname === '/api/account/quota') return json(route, { unlimited: false, remainingMinutes: 120,
+        plan: { id: 'free', monthlyMinutes: 120 }, usedMinutes: 0, reservedMinutes: 0,
+        resetsAt: '2026-11-01T00:00:00Z' });
+      if (pathname === '/api/account/active-job' || pathname === '/api/jobs/active') return json(route, { job: null });
+      if (pathname === '/api/model/status') return json(route, { available: true, reason: '' });
+      if (pathname === '/api/title-style') return json(route, { profiles: {}, bounds: {},
+        positions: ['top', 'middle', 'bottom'], base_size: {} });
+      if (pathname === '/api/twitch/info') return json(route, { title: 'Upload race VOD', duration: 600 });
+      if (pathname === '/api/jobs' && method === 'POST') return json(route, { job_id: jobId }, 202);
+      if (pathname === `/api/jobs/${jobId}` && method === 'GET') {
+        polls += 1;
+        return json(route, { status: 'running', progress: { stage: 'cutting', percent: 65 + polls },
+          log_lines: [], log_total: 0, clips: polls === 1
+            ? [clip('Clip version one')]
+            : [clip('Clip version two'), clip('Another clip', 'another-clip.mp4', 'another-candidate')],
+          run_id: jobId });
+      }
+      if (pathname === '/api/footage' && method === 'GET') {
+        return json(route, { items: uploaded ? [uploadedItem] : [], links: false,
+          upload_mb: 500, own_limit: 30, own_retention_days: 10 });
+      }
+      if (pathname === '/api/footage/upload' && method === 'POST') {
+        uploadStarted();
+        await uploadResponseReleased;
+        uploaded = true;
+        return json(route, uploadedItem, 201);
+      }
+      return json(route, {});
+    });
+    await page.route('**/files/**', (route) => route.fulfill({
+      status: 200, contentType: 'video/mp4', body: Buffer.alloc(0),
+    }));
+
+    await page.goto(`${base}/`);
+    await page.locator('#studio label.opt').filter({
+      has: page.locator('input[name="platform"][value="twitch"]'),
+    }).click();
+    await page.locator('#url').fill('https://www.twitch.tv/videos/12345');
+    await page.locator('#presets [data-preset="best"]').click();
+    await page.locator('label').filter({
+      has: page.locator('input[name="resolution"][value="720p"]'),
+    }).click();
+    await page.locator('#startBtn').click();
+
+    await page.locator('#clipDeck .cliptile').first().waitFor({ timeout: 10_000 });
+    await page.locator('#clipDeck .cliptile').first().click();
+    const clipCard = page.locator('#clipsList .clip').filter({ has: page.locator('.clip__title-input') }).first();
+    await clipCard.waitFor({ timeout: 10_000 });
+    await page.evaluate(() => { window.__uploadRaceOldCard = document.querySelector('#clipsList .clip'); });
+    await clipCard.locator('.clip__tab[data-tab="footage"]').click();
+    await clipCard.locator('.clip__foot-plus').click();
+    await clipCard.locator('.clip__foot-file').setInputFiles({ name: 'my-footage.mp4',
+      mimeType: 'video/mp4', buffer: Buffer.from('fake-video') });
+    await uploadRequestStarted;
+
+    await page.waitForFunction(() => window.__uploadRaceOldCard
+      && !window.__uploadRaceOldCard.isConnected, null, { timeout: 10_000 });
+    releaseUpload();
+    const currentCard = page.locator('#clipsList .clip').filter({ has: page.locator('.clip__title-input') }).first();
+    await page.waitForFunction(() => [...document.querySelectorAll('#clipsList .clip__foot-addstatus')]
+      .some((status) => status.textContent.includes('Добавлено в библиотеку.')), null, { timeout: 10_000 });
+    assert.match(await currentCard.locator('.clip__foot-addstatus').textContent(), /Добавлено в библиотеку\./);
+    assert.equal(await currentCard.locator('.clip__foot-pick-name').textContent(), 'My uploaded footage',
+      'upload should auto-select its item on the reconciled current card');
+  } finally {
+    if (releaseUpload) releaseUpload();
+    if (browser) await browser.close();
+    vite.kill();
+  }
+});
+
 test('expired session stops active-run polling and clears the signed-in UI', async (t) => {
   const playwright = playwrightModule();
   if (!playwright) {

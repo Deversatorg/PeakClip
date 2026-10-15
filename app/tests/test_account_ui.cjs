@@ -23,13 +23,15 @@ test('пилот: итоговые переводы входа и хранени
     window,
     document: { addEventListener() {} },
   });
-  const { pl, en } = window.translations;
+  const { ru, pl, en } = window.translations;
   assert.match(pl.gate_note, /zaproszenie/i);
   assert.match(pl.auth_login_lede, /konta Peakclip/i);
   assert.match(pl.auth_terms, /serwerze Peakclip/i);
   assert.match(pl.set_storage_lede, /Peakclip przechowuje klipy/i);
   assert.match(pl.auth_invite_ph, /wymagany/i);
   assert.match(en.auth_invite_ph, /required/i);
+  assert.match(ru.auth_err_invite_invalid, /код приглашения/i);
+  assert.match(ru.auth_err_invite_expired, /приглашени/i);
 });
 
 test('вход передаёт remember, а неуспешный выход сохраняет аккаунт и предлагает повтор', () => {
