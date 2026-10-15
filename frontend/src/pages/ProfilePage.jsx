@@ -45,9 +45,12 @@ export default function ProfilePage() {
   const aliveRef = useRef(true);
   const loadRuns = useCallback(() => {
     fetch('/api/runs')
-      .then((response) => (response.ok ? response.json() : { runs: [] }))
+      // Отказ (500, истёкшая сессия) — не «нарезок нет»: раньше он затирал
+      // список пустым, и человек видел пустую историю и нули в сводке, как
+      // будто всё пропало. Показанное остаётся до удачного ответа.
+      .then((response) => (response.ok ? response.json() : null))
       .then((data) => {
-        if (!aliveRef.current) return;
+        if (!aliveRef.current || !data) return;
         setRuns(Array.isArray(data.runs) ? data.runs : []);
         setRunsTotal(Number.isFinite(data.total) ? data.total : null);
         setActiveRun(data.active || null);
@@ -133,8 +136,12 @@ export default function ProfilePage() {
   /* «Остановить» на карточке: та же мягкая отмена, что и кнопкой на главной.
      Нарезанное до остановки остаётся в истории. */
   const stopRun = useCallback(async (run) => {
+    // Отказ сервера — не остановка: карточка не должна навсегда застыть на
+    // «Останавливаю», пока прогон идёт дальше. Кнопка остаётся под рукой.
     try {
-      await fetch('/api/jobs/' + encodeURIComponent(run.runId) + '/cancel', { method: 'POST' });
+      const response = await fetch('/api/jobs/' + encodeURIComponent(run.runId) + '/cancel',
+                                   { method: 'POST' });
+      if (!response.ok) return false;
     } catch {
       return false;
     }
