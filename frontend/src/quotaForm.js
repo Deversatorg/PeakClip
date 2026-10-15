@@ -163,7 +163,9 @@ function lookupDuration() {
       const data = response.ok ? await response.json() : null;
       if (token !== durationToken) return;
       DURATION = data && data.duration ? Number(data.duration) : null;
-      durationUrl = url;
+      // Запоминаем ссылку только с ответом: после отказа площадки (502) та
+      // же ссылка спрашивается снова, а не остаётся без цены навсегда.
+      durationUrl = DURATION ? url : '';
     } catch {
       if (token !== durationToken) return;
       DURATION = null;
