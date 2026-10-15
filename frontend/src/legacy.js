@@ -87,6 +87,7 @@ export function initLegacy() {
   const STAGE_ORDER = ['resolving','scanning','scoring','refining','moments','cutting','done'];
 let poller = null;
 let pollFails = 0;       // подряд идущие неудачные опросы, см. pollJob
+let POLL_LOST = false;   // связь с прогоном пропала, см. showPollLost
 let lastLiveStage = null; // последний непровальный этап, для подсветки места сбоя
 let LAST_BURN = false;   // что просили в последнем запуске, для проверки результата
 let CURRENT_JOB = null;
@@ -9687,6 +9688,24 @@ function clearStatusFailure() {
   $('status-section').classList.remove('is-failed');
   $('stageDetail').classList.add('hidden');
   pollFails = 0;
+  POLL_LOST = false;
+}
+
+/* Связь с прогоном пропала, а сам прогон — нет: он идёт на сервере.
+
+   Раньше три неудачных опроса подряд (3,6 с — меньше, чем перезапуск API при
+   выкатке) останавливали опрос навсегда: на экране «Сервер недоступен», а
+   нарезка тем временем шла и заканчивалась без человека. Истёкшая сессия
+   выглядела так же — «проверьте соединение». Теперь опрос продолжается, и
+   первый удачный ответ возвращает экран к жизни (clearStatusFailure в
+   pollJobOnce). Кнопка «Нарезать» остаётся выключенной: прогон-то идёт. */
+function showPollLost(detail) {
+  POLL_LOST = true;
+  $('status-section').classList.add('is-failed');
+  $('stageText').textContent = tk('err_title');
+  $('stagePct').textContent = '—';
+  $('stageDetail').textContent = detail;
+  $('stageDetail').classList.remove('hidden');
 }
 
 async function cancelCurrentJob() {
@@ -9695,12 +9714,24 @@ async function cancelCurrentJob() {
     btn.disabled = true;
     btn.textContent = tk('status_cancelling', 'Останавливаю...');
   }
+  // Ответ «ok» — отмена принята; исход прогона покажет опрос. 404 — прогона
+  // уже нет, об этом тоже скажет опрос. Остальное — отмена не дошла, и
+  // кнопка возвращается: раньше она оставалась навсегда выключенной на
+  // «Останавливаю…», и остановить прогон было больше нечем.
+  let accepted = false;
   try {
     // Отмена адресная: раньше запрос гасил единственную задачу сервера, и
     // любой вошедший человек мог оборвать чужой прогон.
-    await fetch('/api/jobs/' + encodeURIComponent(CURRENT_JOB) + '/cancel', { method: 'POST' });
+    const res = await fetch('/api/jobs/' + encodeURIComponent(CURRENT_JOB) + '/cancel',
+                            { method: 'POST' });
+    accepted = res.ok || res.status === 404;
   } catch (e) {
     console.error('Cancel request failed', e);
+  }
+  if (!accepted && btn) {
+    btn.disabled = false;
+    btn.textContent = tk('btn_cancel', 'Остановить');
+    showBanner(tk('err_cancel_failed', 'Остановить не получилось: сервер не ответил. Попробуйте ещё раз.'));
   }
 }
 
@@ -9740,18 +9771,29 @@ async function pollJobOnce(jobId) {
       failStatus(tk('err_title'), tk('err_restarted'));
       return;
     }
+    if (res.status === 401) {
+      // Сессия закончилась посреди прогона. Окно входа — один раз; после
+      // входа следующий же опрос пройдёт, и экран оживёт сам.
+      if (!POLL_LOST) askToSignIn();
+      showPollLost(tk('err_poll_signin',
+        'Сессия закончилась. Войдите снова — нарезка продолжается на сервере, и экран оживёт сам.'));
+      return;
+    }
     if (!res.ok) throw new Error('HTTP ' + res.status);
     data = await res.json();
-    pollFails = 0;
-  } catch (e) {
+  } catch {
     // Одиночный сбой сети не повод пугать: ждём трёх подряд.
     pollFails++;
     if (pollFails >= 3) {
-      if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
-      failStatus(tk('err_title'), tk('err_offline'));
+      showPollLost(tk('err_poll_offline',
+        'Нет связи с сервером. Нарезка продолжается там — переподключаюсь…'));
     }
     return;
   }
+  // Пока ответ шёл, страница могла переключиться на другой прогон.
+  if (CURRENT_JOB !== jobId) return;
+  if (POLL_LOST) clearStatusFailure();
+  pollFails = 0;
   applyJobState(jobId, data);
 }
 
