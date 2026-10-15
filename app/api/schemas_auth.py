@@ -32,6 +32,9 @@ class SignupRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=MAX_LENGTH)
+    # «Запомнить меня на этой машине». Снятая галочка — кука до закрытия
+    # браузера (sessions.set_cookie). По умолчанию — как было: запомнить.
+    remember: bool = True
 
 
 class TokenRequest(BaseModel):

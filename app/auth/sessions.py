@@ -94,11 +94,14 @@ def revoke_all(db, user: User, keep_token: str | None = None) -> int:
     return result.rowcount or 0
 
 
-def set_cookie(response, token: str) -> None:
+def set_cookie(response, token: str, remember: bool = True) -> None:
+    """`remember=False` — галочка «Запомнить меня» снята: кука без срока,
+    браузер забывает её при закрытии. Раньше галочка ни на что не влияла, и
+    человек, снявший её на чужом компьютере, оставался вошедшим на месяц."""
     response.set_cookie(
         COOKIE_NAME,
         token,
-        max_age=settings.session_days * 24 * 3600,
+        max_age=settings.session_days * 24 * 3600 if remember else None,
         httponly=True,
         # Решение про Secure принимает settings: явная настройка, а если её
         # нет — адрес сервиса. Умолчания «выключено» здесь больше нет.

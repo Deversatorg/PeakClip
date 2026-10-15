@@ -201,8 +201,19 @@ def run():
         check(unknown.status_code == 401 and unknown.json()["detail"] == "credentials_invalid",
               "неизвестный адрес обязан отвечать тем же кодом, что и неверный пароль")
 
+        # «Запомнить меня» снята — кука до закрытия браузера, без срока.
+        # Раньше галочка ни на что не влияла: вход на чужом компьютере жил месяц.
+        brief = client.post("/api/auth/login",
+                            json={"email": email, "password": password, "remember": False})
+        check(brief.status_code == 200, f"вход без «запомнить»: {brief.status_code}")
+        cookie = brief.headers.get("set-cookie", "").lower()
+        check("max-age" not in cookie and "expires" not in cookie,
+              f"без «запомнить меня» кука обязана жить до закрытия браузера: {cookie}")
+
         logged = client.post("/api/auth/login", json={"email": email, "password": password})
         check(logged.status_code == 200, f"вход: {logged.status_code} {logged.text}")
+        check("max-age" in logged.headers.get("set-cookie", "").lower(),
+              "обычный вход обязан запоминать сессию на срок")
         check(client.get("/api/auth/me").status_code == 200, "после входа /me молчит")
 
         # --- восстановление пароля -----------------------------------------

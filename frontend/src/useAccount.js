@@ -135,6 +135,8 @@ export function useAccount() {
   const signIn = useCallback((values) => submit('/api/auth/login', {
     email: String(values.email ?? '').trim(),
     password: String(values.password ?? ''),
+    // Галочка «Запомнить меня»: без неё сервер ставит куку до закрытия браузера.
+    remember: values.remember !== false,
   }), [submit]);
 
   const signUp = useCallback((values) => submit('/api/auth/signup', {

@@ -186,7 +186,7 @@ def login(payload: LoginRequest, request: Request, response: Response,
     ratelimit.reset(ip_key)
     ratelimit.reset(email_key)
 
-    sessions.set_cookie(response, token)
+    sessions.set_cookie(response, token, remember=payload.remember)
     return _account(user, db)
 
 
