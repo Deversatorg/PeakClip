@@ -84,6 +84,7 @@ def run():
     from db import session_factory
     from jobs import bus, queue, service
     from models import Job, User
+    from settings import settings
     from sqlalchemy import select
 
     # Пайплайн не запускаем: очередь подменяется на «принял и молчу».
@@ -271,9 +272,42 @@ def run():
         check(len(queue.render_queue().job_ids) == 2,
               "пакет обязан ставиться одной задачей, а не задачей на клип")
 
+    # --- отмена в ту же секунду, когда воркер берёт задачу ------------------
+    # Раньше обе стороны читали «queued» без блокировки: отмена писала
+    # cancelled и стирала флаг, воркер поверх писал running — отменённый
+    # прогон шёл дальше. Воркер держит строку (как runner.run_job), отмена
+    # обязана его дождаться и пойти мягким путём.
+    import threading
+    racer = make_user("racer@example.com")
+    with session_factory()() as db:
+        race = Job(user_id=uuid.UUID(racer), status="queued", platform="twitch",
+                   source_url="https://twitch.tv/videos/7", params={})
+        db.add(race)
+        db.commit()
+        race_id = str(race.id)
+    racer_user = type("Racer", (), {"id": uuid.UUID(racer)})()
+    answer = {}
+    with session_factory()() as worker_db:
+        row = worker_db.get(Job, uuid.UUID(race_id), with_for_update=True)
+        pressed = threading.Thread(
+            target=lambda: answer.update(service.cancel(race_id, racer_user) or {}))
+        pressed.start()
+        pressed.join(1.0)
+        check(pressed.is_alive(), "отмена обязана ждать воркера, взявшего задачу")
+        row.status = "running"
+        row.started_at = row.heartbeat_at = now()
+        worker_db.commit()
+    pressed.join(10)
+    with session_factory()() as db:
+        row = db.get(Job, uuid.UUID(race_id))
+        check(row.status == "running",
+              f"взятая воркером задача не должна перетираться отменой: {row.status}")
+    check(answer.get("ok") is True, f"отмена обязана быть принята: {answer}")
+    check(bus.is_cancelled(race_id), "флаг отмены обязан остаться для воркера")
+
     with session_factory()() as db:
         total = len(db.execute(select(Job)).scalars().all())
-        check(total == 4, f"задач в базе: {total}, ожидалось 4")
+        check(total == 5, f"задач в базе: {total}, ожидалось 5")
 
 
 rendered = []

@@ -179,7 +179,9 @@ def run_job(job_id: str):
     stream = _LogStream(job_id, real_stdout)
 
     with session_factory()() as db:
-        job = db.get(Job, job_id)
+        # Под блокировкой строки: отмена из очереди (service.cancel) берёт её
+        # так же, иначе обе стороны видели бы «queued» и перетирали друг друга.
+        job = db.get(Job, job_id, with_for_update=True)
         if job is None:
             print(f"Задача {job_id} не найдена в базе — пропускаю", flush=True)
             return

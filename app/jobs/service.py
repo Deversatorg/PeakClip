@@ -25,14 +25,16 @@ def _session():
     return session_factory()()
 
 
-def _job_or_none(db, job_id, user):
-    """Задача этого человека. Чужая и несуществующая неразличимы намеренно."""
+def _job_or_none(db, job_id, user, lock=False):
+    """Задача этого человека. Чужая и несуществующая неразличимы намеренно.
+
+    `lock` — взять строку под блокировку до конца транзакции: см. cancel."""
     from models import Job
     try:
         key = uuid.UUID(str(job_id))
     except (ValueError, AttributeError, TypeError):
         return None
-    job = db.get(Job, key)
+    job = db.get(Job, key, with_for_update=lock)
     if job is None:
         return None
     if user is not None and str(job.user_id) != str(user.id):
@@ -239,7 +241,12 @@ def owns_folder(folder, user):
 
 def cancel(job_id, user):
     with _session() as db:
-        job = _job_or_none(db, job_id, user)
+        # Под блокировкой, как и взятие задачи воркером (runner.run_job): без
+        # неё отмена и воркер в одну секунду оба читали «queued». Отмена
+        # писала cancelled и стирала флаг отмены, воркер поверх писал running —
+        # и отменённый прогон шёл дальше. Теперь кто-то из двоих ждёт другого:
+        # либо воркер увидит cancelled, либо отмена — running и мягкий путь.
+        job = _job_or_none(db, job_id, user, lock=True)
         if job is None:
             return None
         if job.status not in ACTIVE:

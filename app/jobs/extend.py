@@ -417,7 +417,8 @@ def run_extend(extension_id: str):
 
     extension_id = str(extension_id)
     with _session() as db:
-        extension = db.get(Job, uuid.UUID(extension_id))
+        # Под блокировкой — та же гонка с отменой, что у прогона (runner.run_job).
+        extension = db.get(Job, uuid.UUID(extension_id), with_for_update=True)
         if extension is None or extension.status == "cancelled":
             return
         parent_id, user_id = extension.parent_id, extension.user_id
