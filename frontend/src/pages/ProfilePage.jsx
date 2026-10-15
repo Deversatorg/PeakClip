@@ -41,6 +41,14 @@ export default function ProfilePage() {
   const [activeRun, setActiveRun] = useState(null);
   const [storage, setStorage] = useState({ outputBytes: 0, cacheBytes: 0, freeBytes: 0 });
   const [quota, setQuota] = useState(null);
+  // Аккаунт только что удалён: экран говорит об этом прямо. Раньше после
+  // удаления оставалась заглушка «профиль открывается после входа» — и
+  // человек не знал, удалилось ли что-нибудь.
+  const [deleted, setDeleted] = useState(false);
+  const removeAccount = useCallback((password) => deleteAccount(password).then((outcome) => {
+    if (outcome.ok) setDeleted(true);
+    return outcome;
+  }), [deleteAccount]);
   // История перечитывается и после окна правки (ClipHistoryTab): новое
   // название и вшитый файл должны появиться в списке без перезагрузки.
   const aliveRef = useRef(true);
@@ -184,6 +192,21 @@ export default function ProfilePage() {
     );
   }
 
+  if (!account && deleted) {
+    return (
+      <div className="shell prof prof--guest">
+        <div className="prof__empty gcard sketchy" role="status">
+          <h1>{t('prof_deleted_title', 'Аккаунт удалён')}</h1>
+          <p>
+            {t('prof_deleted_text',
+              'Вход закрыт, адрес почты освобождён, история и готовые клипы стёрты.')}
+          </p>
+          <Link className="btn" to="/">{t('prof_deleted_home', 'На главную')}</Link>
+        </div>
+      </div>
+    );
+  }
+
   if (!account) {
     // На вкладку истории гость приходит по кнопке в шапке, и разговор у него
     // ровно про историю: что она хранит и почему для этого нужен вход. Общая
@@ -288,7 +311,7 @@ export default function ProfilePage() {
           <SettingsTab account={account} storage={storage} onSignOut={signOut} t={t} lang={lang}
                        pending={pending} error={error}
                        onChangePassword={changePassword}
-                       onDeleteAccount={deleteAccount}
+                       onDeleteAccount={removeAccount}
                        onClearError={clearError} />
         ) : null}
       </div>
