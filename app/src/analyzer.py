@@ -6,6 +6,7 @@ import math
 import os
 import random
 import re
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -15,6 +16,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import progress
 import requests
+from candidate_cache_store import vod_lease
 from config import CACHE_DIR
 from utils import get_output_dir, get_vod_info
 
@@ -393,9 +395,10 @@ class ChatCache:
     were already tried so an interrupted scan resumes.
     """
 
-    def __init__(self, video_id):
+    def __init__(self, video_id, *, merge_existing=True):
         self.video_id = video_id
         self.path = os.path.join(CACHE_DIR, f"chat_{video_id}.json")
+        self.merge_existing = merge_existing
         self.messages = {}
         self.intervals = []
         self.attempted = set()
@@ -437,21 +440,39 @@ class ChatCache:
             print(f"Ignoring unreadable cache file {os.path.basename(path)}")
 
     def save(self):
+        tmp = None
         try:
-            tmp = self.path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"cache_version": 2,
-                           "messages": list(self.messages.values()),
-                           "intervals": self.intervals,
-                           "attempted": sorted(self.attempted)}, f)
-            os.replace(tmp, self.path)   # atomic: never leave a half-written cache
+            # Two workers may scan the same VOD from stale snapshots. Lock the
+            # read/merge/write transaction, not the network scan, so neither
+            # checkpoint replaces the other's successful samples.
+            with vod_lease(CACHE_DIR, f"chat:{self.video_id}"):
+                if self.merge_existing and os.path.isfile(self.path):
+                    self._read(self.path)
+                self.intervals = list(dict.fromkeys(map(tuple, self.intervals)))
+                with tempfile.NamedTemporaryFile(
+                        "w", encoding="utf-8", dir=CACHE_DIR,
+                        prefix=f"chat_{self.video_id}.", suffix=".tmp",
+                        delete=False) as f:
+                    tmp = f.name
+                    json.dump({"cache_version": 2,
+                               "messages": list(self.messages.values()),
+                               "intervals": self.intervals,
+                               "attempted": sorted(self.attempted)}, f)
+                os.replace(tmp, self.path)   # same-filesystem atomic replace
+                tmp = None
         except OSError:
             pass
+        finally:
+            if tmp is not None:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
 
 
 def load_or_fetch_chat(video_id, duration, stride, ignore_start, use_cache=True, workers=5):
     """Scan a VOD's chat, reusing and extending the on-disk cache."""
-    cache = ChatCache(video_id)
+    cache = ChatCache(video_id, merge_existing=use_cache)
     if use_cache:
         cache.load()
 
