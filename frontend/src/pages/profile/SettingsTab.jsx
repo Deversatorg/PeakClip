@@ -1,17 +1,13 @@
 import { useState } from 'react';
 import SecretPrompt from '../../components/auth/SecretPrompt';
 import DevModeToggle from '../../components/DevModeToggle';
-import { gigabytes } from './format';
+import { Link } from 'react-router-dom';
+import { humanBytes } from './format';
 
 /* Настройки: аккаунт, интерфейс, хранилище.
 
-   Хранилище здесь не для полноты раздела. На машине разработки результаты
-   занимают 3.6 ГБ, кэш чата и распознавания — ещё 917 МБ, и «что из этого можно
-   удалить» — настоящий вопрос этого продукта, а не абстрактная вкладка
-   настроек.
-
-   Кнопки очистки сейчас только объясняют, что будет удалено: эндпоинтов для
-   этого нет, и тихо ничего не делать было бы хуже, чем сказать прямо.
+   Хранилище — сколько места занимают клипы человека и сколько они живут;
+   удаляются они в истории (useHistoryActions).
 
    Смена пароля и удаление аккаунта — уже настоящие: за ними стоят
    POST /api/auth/password/change и /account/delete. Оба спрашивают пароль
@@ -30,17 +26,6 @@ export default function SettingsTab({ account, storage, onSignOut, t, lang = 'ru
     onClearError();
     setPrompt(kind);
   }
-
-  /* Полоса показывает, как делится ЗАНЯТОЕ, а не долю диска.
-
-     Сначала она считалась от всего объёма диска, и обе части выходили по
-     несколько пикселей на весь брусок: формально честно, а ответа не даёт.
-     Вкладка отвечает на вопрос «что удалить», и делить надо то, что удаляют:
-     клипы против кэша. Свободное место остаётся числом в легенде — как
-     контекст, а не как две трети пустой полосы. */
-  const used = storage.outputBytes + storage.cacheBytes;
-  const outputShare = used ? (storage.outputBytes / used) * 100 : 0;
-  const cacheShare = used ? (storage.cacheBytes / used) * 100 : 0;
 
   function setLanguage(lang) {
     if (typeof window !== 'undefined' && window.setLanguage) window.setLanguage(lang);
@@ -154,54 +139,28 @@ export default function SettingsTab({ account, storage, onSignOut, t, lang = 'ru
       </section>
       <section className="setgroup gcard sketchy">
         <h3 className="setgroup__title">{t('set_storage', 'Хранилище')}</h3>
+        {/* Профиль есть только у сервиса, а сервис знает про человека одно:
+            сколько места занимают его клипы и сколько они хранятся. Раньше
+            здесь стояла заглушка времён локального инструмента: «клипы и кэш
+            лежат на этой машине», кэш и свободный диск по нулям (сервер их
+            человеку не считает) и две кнопки, отвечавшие «заработает вместе с
+            сервером». Удалять клипы можно в истории — туда и ведёт ссылка. */}
         <p className="setgroup__lede">
-          {t('set_storage_lede',
-            'Клипы и кэш лежат на этой машине. Кэш чата и распознавания — причина, по которой повторный прогон занимает секунды вместо минут.')}
+          {storage.retentionDays
+            ? t('set_storage_lede_days',
+              'Готовые клипы хранятся на сервере {days} дн. после нарезки и потом удаляются сами. Удалить раньше можно в истории — по одной нарезке или всю историю сразу.')
+              .replace('{days}', String(storage.retentionDays))
+            : t('set_storage_lede_service',
+              'Готовые клипы хранятся на сервере. Удалить их можно в истории — по одной нарезке или всю историю сразу.')}
         </p>
-
-        {(() => {
-          const gbUnit = lang === 'ru' ? 'ГБ' : 'GB';
-          return (
-            <>
-              <div className="storagebar" role="img"
-                   aria-label={`${t('set_storage_used', 'Занято')} ${gigabytes(used, lang)} ${gbUnit}: `
-                     + `${t('set_storage_output', 'готовые клипы')} ${gigabytes(storage.outputBytes, lang)}, `
-                     + `${t('set_storage_cache', 'кэш чата и речи')} ${gigabytes(storage.cacheBytes, lang)}`}>
-                <span className="storagebar__part storagebar__part--out"
-                      style={{ width: `${outputShare}%` }} />
-                <span className="storagebar__part storagebar__part--cache"
-                      style={{ width: `${cacheShare}%` }} />
-              </div>
-
-              <ul className="storage__legend">
-                <li><i className="storage__dot storage__dot--out" />
-                  {t('set_storage_output', 'готовые клипы')}: {gigabytes(storage.outputBytes, lang)} {gbUnit}</li>
-                <li><i className="storage__dot storage__dot--cache" />
-                  {t('set_storage_cache', 'кэш чата и речи')}: {gigabytes(storage.cacheBytes, lang)} {gbUnit}</li>
-                <li><i className="storage__dot storage__dot--free" />
-                  {t('set_storage_free', 'свободно на диске')}: {gigabytes(storage.freeBytes, lang)} {gbUnit}</li>
-              </ul>
-            </>
-          );
-        })()}
-
+        <ul className="storage__legend">
+          <li><i className="storage__dot storage__dot--out" />
+            {t('set_storage_output', 'готовые клипы')}: {humanBytes(storage.outputBytes, lang)}</li>
+        </ul>
         <div className="setgroup__acts">
-          <button
-            type="button"
-            className="prof__chip"
-            onClick={() => setNotice(t('set_clear_cache_note',
-              'Очистка кэша освободит место, но следующий прогон по той же записи снова будет скачивать чат и распознавать речь. Кнопка заработает вместе с сервером.'))}
-          >
-            {t('set_clear_cache', 'Очистить кэш')}
-          </button>
-          <button
-            type="button"
-            className="prof__chip prof__chip--danger"
-            onClick={() => setNotice(t('set_clear_output_note',
-              'Удаление старых результатов не тронет кэш: история останется, а файлы клипов исчезнут. Кнопка заработает вместе с сервером.'))}
-          >
-            {t('set_clear_output', 'Удалить старые результаты')}
-          </button>
+          <Link className="prof__chip" to="/profile">
+            {t('set_storage_history', 'Открыть историю')}
+          </Link>
         </div>
       </section>
 
