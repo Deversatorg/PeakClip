@@ -1,6 +1,8 @@
 """Active encode subprocesses are registered and stop on pipeline cancel."""
 import os
+import pathlib
 import sys
+import tempfile
 import threading
 import time
 
@@ -46,6 +48,34 @@ finally:
     progress.subprocess.Popen = saved_popen
     progress.reset()
 
+print("wait exceptions terminate and unregister the active process")
+class WaitFailureProcess:
+    returncode = None
+    terminated = False
+
+    def communicate(self):
+        raise RuntimeError("simulated wait interruption")
+
+    def terminate(self):
+        self.terminated = True
+        self.returncode = -15
+
+saved_popen = progress.subprocess.Popen
+failed_wait = WaitFailureProcess()
+progress.subprocess.Popen = lambda *a, **kw: failed_wait
+progress.reset()
+try:
+    try:
+        progress.run_cancellable(["fake-command"])
+        raise AssertionError("expected communicate failure")
+    except RuntimeError as exc:
+        assert str(exc) == "simulated wait interruption"
+    assert failed_wait.terminated
+    assert failed_wait not in progress._active_procs
+finally:
+    progress.subprocess.Popen = saved_popen
+    progress.reset()
+
 print("captured FFmpeg-style output uses subprocess.run semantics")
 result = progress.run_cancellable(
     [sys.executable, "-c", "print('encoded')"],
@@ -77,3 +107,48 @@ thread.join(5)
 assert not thread.is_alive() and outcome == ["cancelled"]
 assert not progress._active_procs
 progress.reset()
+
+if sys.platform.startswith("linux"):
+    print("cancel terminates descendants of an active process")
+    # CI mounts tests/ read-only to the unprivileged application user.
+    pid_file = (pathlib.Path(tempfile.gettempdir()) /
+                f"peakclip-cancel-child-{os.getpid()}-{time.time_ns()}.pid")
+    script = (
+        "import subprocess,sys,time; "
+        "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)'], "
+        "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+        "open(sys.argv[1],'w').write(str(child.pid)); time.sleep(60)"
+    )
+    tree_outcome = []
+
+    def run_process_tree():
+        try:
+            progress.run_cancellable([sys.executable, "-c", script, str(pid_file)])
+        except InterruptedError:
+            tree_outcome.append("cancelled")
+
+    progress.reset()
+    tree_thread = threading.Thread(target=run_process_tree)
+    tree_thread.start()
+    deadline = time.monotonic() + 5
+    while not pid_file.exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert pid_file.exists(), "child process was not started"
+    child_pid = int(pid_file.read_text())
+    progress.request_cancel()
+    tree_thread.join(5)
+    assert not tree_thread.is_alive() and tree_outcome == ["cancelled"]
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        try:
+            state = pathlib.Path(f"/proc/{child_pid}/stat").read_text().split()[2]
+            if state == "Z":
+                break
+        except FileNotFoundError:
+            break
+        time.sleep(0.02)
+    else:
+        raise AssertionError(f"child process {child_pid} remained alive after cancellation")
+    assert not progress._active_procs
+    pid_file.unlink(missing_ok=True)
+    progress.reset()

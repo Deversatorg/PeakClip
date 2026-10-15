@@ -401,7 +401,7 @@ def health(user=Depends(optional_user)):
 
 
 @router.get("/api/youtube/info")
-def youtube_info(url: str, request: Request, user=Depends(current_user)):
+def youtube_info(url: str, request: Request, user=Depends(verified_user)):
     """Duration + Most-Replayed heatmap for a YouTube video, fetched (and
     cached, see fetch_youtube_metadata) ahead of a run so the 'Sequential'
     mode timeline can be drawn before the user commits to a job."""
@@ -427,7 +427,7 @@ def youtube_info(url: str, request: Request, user=Depends(current_user)):
 
 
 @router.get("/api/twitch/info")
-def twitch_info(url: str, request: Request, user=Depends(current_user)):
+def twitch_info(url: str, request: Request, user=Depends(verified_user)):
     """Название и длительность Twitch-записи — до запуска.
 
     Нужен форме, чтобы сказать «этот стрим — 4 часа, у вас осталось 2 часа 10

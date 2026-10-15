@@ -1151,6 +1151,7 @@ function renderSeqTimeline() {
     hint.textContent = seqVideo._error
       ? tr[seqVideo._errorKind === 'busy' ? 'hint_seq_timeline_busy'
         : seqVideo._errorKind === 'limited' ? 'hint_seq_timeline_limited'
+          : seqVideo._errorKind === 'unverified' ? 'hint_seq_timeline_unverified'
           : 'hint_seq_timeline_error']
       : (seqVideo._loading ? tr['hint_seq_timeline_loading'] : tr['hint_seq_timeline_empty']);
     hint.classList.toggle('is-error', !!seqVideo._error);
@@ -1417,7 +1418,8 @@ async function fetchYoutubeInfo(url) {
       const delay = Number.isFinite(retrySeconds) && retrySeconds > 0
         ? Math.min(retrySeconds, 3600) : fallback;
       seqVideo = { url, id: null, duration: null, heatmap: null, _loading: false, _error: true,
-                   _errorKind: res.status === 429 ? 'limited' : (res.status === 503 ? 'busy' : 'error'),
+                   _errorKind: data.detail === 'email_not_verified' ? 'unverified'
+                     : (res.status === 429 ? 'limited' : (res.status === 503 ? 'busy' : 'error')),
                    _retryAt: delay ? Date.now() + delay * 1000 : 0 };
       if (delay) setTimeout(() => {
         if (seqVideo.url === url && seqVideo._error && token === seqFetchToken) renderSeqTimeline();

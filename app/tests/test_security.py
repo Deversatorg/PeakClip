@@ -268,10 +268,12 @@ if os.environ.get("PEAKCLIP_DATABASE_URL"):
     with session_factory()() as db:
         admin = User(email=f"sec-{uuid_mod.uuid4().hex[:8]}@example.com",
                      password_hash=passwords.hash_password("check-this-pass"),
-                     display_name="sec", role="admin")
+                     display_name="sec", role="admin",
+                     email_verified_at=sessions.now())
         invited = User(email=f"invited-{uuid_mod.uuid4().hex[:8]}@example.com",
                        password_hash=passwords.hash_password("check-this-pass"),
-                       display_name="invited", role="user")
+                       display_name="invited", role="user",
+                       email_verified_at=sessions.now())
         db.add(admin)
         db.add(invited)
         db.flush()

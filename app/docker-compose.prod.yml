@@ -154,6 +154,9 @@ services:
 
   worker:
     <<: [*image, *app-env]
+    # RQ forks jobs, and yt-dlp may fork FFmpeg. Reap an orphaned child if a
+    # job is killed during cancellation or at its hard timeout.
+    init: true
     networks:
       default:
         ipv4_address: 172.31.240.19
@@ -176,6 +179,7 @@ services:
 
   render-worker:
     <<: [*image, *app-env]
+    init: true
     networks:
       default:
         ipv4_address: 172.31.240.20

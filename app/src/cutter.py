@@ -797,9 +797,9 @@ def _download_once(url, buffer_file, buffer_start_sec, buffer_end_sec, resolutio
                            audio_language=audio_language)
     # stderr перехватывается, чтобы узнать причину отказа: блокировку YouTube
     # нельзя пережидать клип за клипом, её надо назвать человеку.
-    proc_dl = subprocess.Popen(cmd_dl, stderr=subprocess.PIPE, text=True,
-                               encoding="utf-8", errors="replace")
-    progress.add_active_process(proc_dl)
+    proc_dl = progress.start_cancellable(
+        cmd_dl, stderr=subprocess.PIPE, text=True,
+        encoding="utf-8", errors="replace")
     try:
         _, err = proc_dl.communicate()
         ret_dl = proc_dl.returncode
@@ -814,6 +814,7 @@ def _download_once(url, buffer_file, buffer_start_sec, buffer_end_sec, resolutio
                 raise SourceBlocked(blocked)
             raise subprocess.CalledProcessError(ret_dl, cmd_dl, stderr=tail)
     finally:
+        progress.cleanup_cancellable(proc_dl)
         progress.remove_active_process(proc_dl)
 
 

@@ -8,8 +8,10 @@ interface elements. The CLI simply ignores it.
 One job runs at a time, so a single module-level state guarded by a lock is
 enough — no need for per-job plumbing through every function signature.
 """
-import threading
+import os
+import signal
 import subprocess
+import threading
 
 _ORIGINAL_SUBPROCESS_RUN = subprocess.run
 
@@ -97,10 +99,42 @@ def request_cancel():
 
 
 def _terminate(proc):
+    """Stop a process and, on POSIX, every child in its private process group."""
     try:
-        proc.terminate()
+        if os.name == "posix" and getattr(proc, "pid", None):
+            os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+            # The direct child may exit while one of its descendants keeps
+            # running. Give the whole group a short grace period, then reap it.
+            try:
+                os.killpg(proc.pid, 0)
+            except ProcessLookupError:
+                return
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except (subprocess.TimeoutExpired, AttributeError):
+                pass
     except Exception:
         pass
+
+
+def _process_is_running(proc):
+    poll = getattr(proc, "poll", None)
+    if poll is not None:
+        return poll() is None
+    return getattr(proc, "returncode", None) is None
+
+
+def cleanup_cancellable(proc):
+    """Stop a still-running process tree after an interrupted wait."""
+    if _process_is_running(proc):
+        _terminate(proc)
 
 
 def is_cancelled():
@@ -149,6 +183,18 @@ def remove_active_process(proc):
         _active_procs.discard(proc)
 
 
+def start_cancellable(cmd, **kwargs):
+    """Start and register a command; POSIX descendants share a private group."""
+    check_cancelled()
+    if os.name == "posix":
+        # _terminate uses proc.pid as a process-group id; never allow a caller
+        # to place this child in the worker's own group.
+        kwargs["start_new_session"] = True
+    proc = subprocess.Popen(cmd, **kwargs)
+    add_active_process(proc)
+    return proc
+
+
 def run_cancellable(cmd, **kwargs):
     """Run a captured subprocess that request_cancel can stop promptly."""
     # Keep module-level subprocess.run doubles used by existing tests usable.
@@ -161,13 +207,14 @@ def run_cancellable(cmd, **kwargs):
             raise ValueError("stdout and stderr arguments may not be used with capture_output")
         kwargs["stdout"] = subprocess.PIPE
         kwargs["stderr"] = subprocess.PIPE
-    check_cancelled()
-    proc = subprocess.Popen(cmd, **kwargs)
-    add_active_process(proc)
+    proc = start_cancellable(cmd, **kwargs)
     try:
         stdout, stderr = proc.communicate()
         result = subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
     finally:
+        # An exception from communicate (including RQ's timeout exception)
+        # must not leave the subprocess tree behind.
+        cleanup_cancellable(proc)
         remove_active_process(proc)
     if is_cancelled():
         raise InterruptedError("Job was cancelled by user")

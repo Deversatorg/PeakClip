@@ -425,6 +425,65 @@ test('expired session stops active-run polling and clears the signed-in UI', asy
   }
 });
 
+test('unverified invited user gets an email confirmation message for YouTube preview', async (t) => {
+  const playwright = playwrightModule();
+  if (!playwright) {
+    if (process.env.PEAKCLIP_BROWSER_SMOKE_REQUIRED === '1') {
+      throw new Error('Playwright is required for the CI browser smoke test');
+    }
+    t.skip('Install Playwright and set PEAKCLIP_PLAYWRIGHT_PATH if it is not on Node module paths');
+    return;
+  }
+  assert.ok(fs.existsSync(VITE), `Vite entrypoint missing: ${VITE}`);
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const vite = spawn(process.execPath, [VITE, '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+    cwd: FRONTEND,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  let browser;
+  try {
+    await waitForServer(`${base}/`, vite);
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage();
+    let previewReads = 0;
+    await page.route('**/api/**', async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.pathname === '/api/youtube/info') {
+        previewReads += 1;
+        return route.fulfill({ status: 403, contentType: 'application/json',
+          body: JSON.stringify({ detail: 'email_not_verified' }) });
+      }
+      if (url.pathname === '/api/health') return route.fulfill({ status: 200,
+        contentType: 'application/json', body: JSON.stringify({ ok: true, auth: true,
+          lab: false, google: false, pilotPaused: false, asr: true,
+          model: { available: true }, cv: true }) });
+      if (url.pathname === '/api/auth/me') return route.fulfill({ status: 200,
+        contentType: 'application/json', body: JSON.stringify({ id: 'pilot-user', name: 'Pilot',
+          email: 'pilot@example.com', emailVerified: false, fresh: true, role: 'user',
+          plan: 'free', hasPassword: true, providers: [] }) });
+      return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+    });
+    await page.goto(base);
+    await page.locator('#studio label.opt').filter({
+      has: page.locator('input[name="platform"][value="youtube"]'),
+    }).click();
+    await page.locator('#studio label.opt').filter({
+      has: page.locator('input[name="mode"][value="sequential"]'),
+    }).click();
+    await page.locator('#url').fill('https://www.youtube.com/watch?v=preview-lock');
+    await page.getByText('Подтвердите адрес электронной почты, чтобы загрузить данные YouTube.').waitFor({ timeout: 5_000 });
+    assert.ok(previewReads >= 1, 'the preview must attempt the guarded API');
+    assert.doesNotMatch(await page.locator('#seqHint').textContent(), /вручную|manual/i,
+      'the preview notice must not imply that manual start bypasses email verification');
+  } finally {
+    if (browser) await browser.close();
+    vite.kill();
+  }
+});
+
 test('profile history shows retry on load failure and signs out after a 401', async (t) => {
   const playwright = playwrightModule();
   if (!playwright) {
