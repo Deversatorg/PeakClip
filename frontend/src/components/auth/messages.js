@@ -65,6 +65,8 @@ const TEXT = {
   invalid_input: ['auth_err_invalid_input',
     'Сервер не принял данные формы. Проверьте поля и попробуйте ещё раз'],
   session_expired: ['auth_err_session_expired', 'Сессия закончилась — войдите заново'],
+  // credentials_invalid там, где спрашивают только пароль (SecretPrompt).
+  current_password_invalid: ['auth_err_current_password', 'Пароль не подошёл'],
 };
 
 export function errorText(t, code) {

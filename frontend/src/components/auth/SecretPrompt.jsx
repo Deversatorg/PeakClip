@@ -80,7 +80,12 @@ export default function SecretPrompt({
       ) : null}
 
       {(localError || error) ? (
-        <p className="auth__banner" role="alert">{errorText(t, localError || error)}</p>
+        <p className="auth__banner" role="alert">
+          {/* Здесь спрашивают только пароль: общий текст входа «Адрес или
+              пароль не подошли» говорил об адресе, которого никто не вводил. */}
+          {errorText(t, !localError && error === 'credentials_invalid'
+            ? 'current_password_invalid' : localError || error)}
+        </p>
       ) : null}
 
       <div className="secretprompt__acts">
