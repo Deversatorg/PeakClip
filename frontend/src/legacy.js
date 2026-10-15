@@ -8451,7 +8451,8 @@ async function rerenderSingleFraming(card, tr) {
     });
 
     if (statusEl) {
-      statusEl.textContent = `✓ Готово: версия ${data.version_id} (${data.template || data.mode})`;
+      statusEl.textContent = t(tr, 'js_framing_done', '✓ Готово: версия {version} ({mode})')
+        .replace('{version}', data.version_id).replace('{mode}', data.template || data.mode);
       statusEl.className = 'clip__framing-status is-success';
     }
   } catch (err) {
@@ -8461,7 +8462,7 @@ async function rerenderSingleFraming(card, tr) {
         statusEl.textContent = err.message || String(err);
         statusEl.className = 'clip__framing-status is-refusal';
       } else {
-        statusEl.textContent = `Ошибка: ${err.message || String(err)}`;
+        statusEl.textContent = `${t(tr, 'js_framing_err', 'Ошибка')}: ${err.message || String(err)}`;
         statusEl.className = 'clip__framing-status is-error';
       }
     }
