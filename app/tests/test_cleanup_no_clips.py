@@ -1,8 +1,10 @@
 """Finished runs without uploaded clips must not keep local output forever."""
+import json
 import os
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from datetime import timedelta
 
@@ -40,7 +42,9 @@ try:
         from db import session_factory
         from jobs import quota, runner, sweeper
         from jobs.cleanup import cleanup_expired
-        from models import Clip, Job, PilotFeedback, UsageEvent, User
+        from models import Clip, Job, PilotFeedback, RenderRequest, UsageEvent, User
+        import footage
+        footage.STORE_DIR = os.path.join(output_dir, "footage")
 
         with session_factory()() as db:
             owner = User(email="cleanup@example.com", password_hash="unused",
@@ -60,6 +64,7 @@ try:
                 ("recent_error", owner_id, "error", 1),
                 ("active", owner_id, "running", 8),
                 ("has_clip", owner_id, "done", 91),
+                ("mixed_expiry", owner_id, "done", 8),
                 ("pro_recent", long_owner.id, "error", 8),
                 ("pro_expired", long_owner.id, "error", 31),
                 ("history_old", owner_id, "done", 91),
@@ -99,6 +104,17 @@ try:
             db.add(Clip(job_id=jobs["has_clip"], user_id=owner_id,
                         kind="horizontal", storage_key="test/keep", bytes=1,
                         expires_at=now() + timedelta(days=1)))
+            # A long run can publish clips at different times. The run owns
+            # one storage prefix, so its first expired clip must not remove a
+            # later clip whose own retention has not elapsed.
+            db.add_all((
+                Clip(job_id=jobs["mixed_expiry"], user_id=owner_id,
+                     kind="horizontal", storage_key="test/mixed-old", bytes=1,
+                     expires_at=now() - timedelta(hours=1)),
+                Clip(job_id=jobs["mixed_expiry"], user_id=owner_id,
+                     kind="horizontal", storage_key="test/mixed-live", bytes=1,
+                     expires_at=now() + timedelta(hours=1)),
+            ))
             # A clip published during a long run can reach its retention date
             # before that run finishes. Cleanup must leave its working set.
             db.add(Clip(job_id=jobs["active"], user_id=owner_id,
@@ -128,18 +144,49 @@ try:
                         started_at=now() - timedelta(hours=1),
                         heartbeat_at=now() - timedelta(hours=1))
             db.add(ghost)
+            active_render = RenderRequest(user_id=owner_id, kind="title",
+                                          args={"payload": []}, status="running")
+            db.add(active_render)
             db.commit()
             ghost_id = ghost.id
             ghost_owner_id = ghost_owner.id
+            active_render_id = active_render.id
+        aged_footage = os.path.join(footage.STORE_DIR, "users", str(owner_id),
+                                    "abcdef123456")
+        os.makedirs(aged_footage)
+        with open(os.path.join(aged_footage, "meta.json"), "w", encoding="utf-8") as handle:
+            json.dump({"created": time.time() - 11 * 86400}, handle)
+        with open(os.path.join(aged_footage, "work.mp4"), "wb") as handle:
+            handle.write(b"old prepared insert")
         assert quota.reserve(ghost_id, ghost_owner_id, 3600, {}) is None
 
         summary = cleanup_expired()
         assert summary["jobs"] == 5 and summary["stale_jobs"] == 1, summary
         assert summary["history_pruned"] == 2, summary
         assert summary["idempotency_keys"] == 1, summary
+        assert os.path.isfile(os.path.join(aged_footage, "work.mp4")), (
+            "active render lost its prepared footage during cleanup")
+        from jobs import queue
+        stale_footage_edit = ([{"footage": {"id": "u_abcdef123456"}}], str(owner_id))
+        with session_factory()() as db:
+            assert queue._render_targets_available(db, stale_footage_edit, owner_id)
+        with session_factory()() as db:
+            active_render = db.get(RenderRequest, active_render_id)
+            active_render.status = "done"
+            active_render.finished_at = now()
+            db.commit()
+        from api.footage_slots import owner_slot
+        with owner_slot(str(owner_id)):
+            assert cleanup_expired()["footage"]["own"] == 0
+            assert os.path.isdir(aged_footage), "upload lease did not protect footage"
+        assert cleanup_expired()["footage"]["own"] == 1
+        assert not os.path.exists(aged_footage)
+        with session_factory()() as db:
+            assert not queue._render_targets_available(db, stale_footage_edit, owner_id), (
+                "stale editor queued a render with an expired footage insert")
         for name in ("expired_error", "expired_cancelled", "pro_expired", "queue_refused_old"):
             assert not os.path.exists(os.path.join(output_dir, str(jobs[name])))
-        for name in ("recent_error", "active", "has_clip", "pro_recent"):
+        for name in ("recent_error", "active", "has_clip", "mixed_expiry", "pro_recent"):
             assert os.path.isdir(os.path.join(output_dir, str(jobs[name])))
         assert os.path.isdir(os.path.join(output_dir, str(editing_id))), (
             "expiry removed the working folder of a queued extension")
@@ -152,6 +199,8 @@ try:
             assert db.get(Job, jobs["queue_refused_old"]) is None
             assert db.execute(select(Clip).where(
                 Clip.job_id == jobs["has_clip"])).scalar_one_or_none() is not None
+            assert len(db.execute(select(Clip).where(
+                Clip.job_id == jobs["mixed_expiry"])).scalars().all()) == 2
             assert db.get(Job, jobs["has_clip"]) is not None
             assert db.get(Job, jobs["active"]).status == "running"
             assert db.execute(select(Clip).where(
@@ -327,8 +376,6 @@ try:
         # Clip commit, then remove that new version with the whole prefix.
         from concurrent.futures import ThreadPoolExecutor
         from threading import Event
-        from jobs import cleanup as cleanup_module
-        import time
         with session_factory()() as db:
             racing_parent = Job(user_id=owner_id, status="done", kind="run",
                                 platform="twitch", source_url="https://twitch.tv/videos/8",
@@ -338,7 +385,8 @@ try:
             db.flush()
             racing_id = racing_parent.id
             db.add(Clip(job_id=racing_id, user_id=owner_id,
-                        kind="horizontal", storage_key="test/racing", bytes=1,
+                        kind="horizontal", storage_key=(
+                            f"users/{owner_id}/runs/{racing_id}/racing.mp4"), bytes=1,
                         expires_at=now() - timedelta(days=1)))
             db.commit()
         racing_folder = os.path.join(output_dir, str(racing_id))
@@ -346,29 +394,21 @@ try:
         racing_file = os.path.join(racing_folder, "racing.mp4")
         with open(racing_file, "wb") as handle:
             handle.write(b"video")
-        upload_entered, release_upload, cleanup_entered = Event(), Event(), Event()
-        original_claim = cleanup_module._claim_expired_run
+        upload_entered, release_upload = Event(), Event()
 
         def slow_put(*_args, **_kwargs):
             upload_entered.set()
             assert release_upload.wait(timeout=10), "upload was never released"
 
-        def observed_claim(*args):
-            if args[0] == racing_id:
-                cleanup_entered.set()
-            return original_claim(*args)
-
         with patch("blobs.enabled", return_value=True), \
              patch("blobs.put_file", side_effect=slow_put), \
              patch("blobs.signed_url", return_value="https://example.test/clip"), \
              patch("blobs.delete_prefix", return_value=2), \
-             patch.object(cleanup_module, "_claim_expired_run", side_effect=observed_claim), \
              ThreadPoolExecutor(max_workers=2) as pool:
             uploading = pool.submit(uploads.store_version, racing_id,
                                     {"horizontal": racing_file}, "new title")
             assert upload_entered.wait(timeout=10), "test upload did not reach PUT"
             cleaning = pool.submit(cleanup_expired)
-            assert cleanup_entered.wait(timeout=10), "cleaner did not reach this run"
             time.sleep(0.15)
             assert not cleaning.done(), "cleaner passed an in-flight upload"
             release_upload.set()

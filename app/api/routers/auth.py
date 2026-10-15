@@ -35,6 +35,8 @@ from models import AuditLog, Invitation, Job, OAuthAccount, PilotFeedback, Rende
 from settings import settings
 
 router = APIRouter(prefix="/api/auth")
+_ACCOUNT_PROOF_LIMIT = 10
+_ACCOUNT_PROOF_WINDOW_SECONDS = 600
 
 
 def _client_ip(request: Request) -> str | None:
@@ -92,6 +94,31 @@ def _account(user: User, db=None) -> dict:
         "providers": providers,
     }
 
+
+def _check_account_proof(user: User, supplied: str,
+                         *, invalid_code: str = "credentials_invalid",
+                         allow_email_proof: bool = False) -> None:
+    """Throttle authenticated password/email proofs shared by sensitive actions.
+
+    A stolen session must not turn password change or account deletion into an
+    unlimited online password oracle. Count attempts before verification so
+    concurrent guesses are bounded too; refund a successful proof so normal
+    account maintenance does not consume the failure budget.
+    """
+    key = f"account-proof:{user.id}"
+    allowed, backend = ratelimit.charge(
+        key, _ACCOUNT_PROOF_LIMIT, window_seconds=_ACCOUNT_PROOF_WINDOW_SECONDS)
+    if not allowed:
+        raise fail("rate_limited", 429)
+
+    if user.password_hash is None:
+        valid = allow_email_proof and supplied.strip().lower() == user.email
+    else:
+        valid = passwords.verify_password(user.password_hash, supplied)
+    if not valid:
+        raise fail(invalid_code, 401)
+
+    ratelimit.refund(key, backend)
 
 
 @router.post("/signup", status_code=201)
@@ -315,8 +342,7 @@ def reset_password(payload: ResetRequest, response: Response, db=Depends(db_sess
 def change_password(payload: ChangePasswordRequest, request: Request,
                     user: User = Depends(current_user), db=Depends(db_session)):
     user = db.merge(user)
-    if not passwords.verify_password(user.password_hash, payload.current_password):
-        raise fail("credentials_invalid", 401)
+    _check_account_proof(user, payload.current_password)
     user.password_hash = passwords.hash_password(payload.new_password)
     # Все устройства, кроме текущего: человек, меняющий пароль, остаётся
     # работать, остальные входят заново.
@@ -499,10 +525,10 @@ def _delete_account_locked(payload: DeleteAccountRequest, request: Request,
         # Аккаунт из входа через Google: пароля нет и не было. Подтверждение —
         # собственный адрес почты: его помнит владелец, а случайное нажатие
         # или чужая открытая вкладка его не наберут.
-        if payload.password.strip().lower() != user.email:
-            raise fail("confirm_mismatch", 401)
-    elif not passwords.verify_password(user.password_hash, payload.password):
-        raise fail("credentials_invalid", 401)
+        _check_account_proof(user, payload.password, invalid_code="confirm_mismatch",
+                             allow_email_proof=True)
+    else:
+        _check_account_proof(user, payload.password)
 
     # A direct version switch/restore is not represented by a Job or RQ row.
     # It holds this nonblocking advisory lock until its S3 writes finish.

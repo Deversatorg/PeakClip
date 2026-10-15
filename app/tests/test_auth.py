@@ -86,6 +86,7 @@ def run():
     from fastapi.testclient import TestClient
 
     import app as webapp
+    from api.routers import auth as auth_routes
     from api import footage_slots
     from auth import mail, ratelimit, sessions, tokens
     import footage
@@ -563,10 +564,48 @@ def run():
         ratelimit.reset("login:ip:None")
         client.post("/api/auth/login", json={"email": email, "password": new_password})
 
-        wrong = client.post("/api/auth/password/change", json={
-            "current_password": "мимо", "new_password": "ещё один длинный"})
-        check(wrong.status_code == 401 and wrong.json()["detail"] == "credentials_invalid",
-              f"смена пароля без текущего пароля: {wrong.status_code}")
+        with session_factory()() as db:
+            proof_user_id = db.execute(select(User.id).where(User.email == email)).scalar_one()
+        proof_key = f"account-proof:{proof_user_id}"
+        ratelimit.reset(proof_key)
+        # Lower the threshold only in this test so the shared per-user budget
+        # can be exercised with two failures and one blocked request.
+        with patch.object(auth_routes, "_ACCOUNT_PROOF_LIMIT", 2):
+            wrong = client.post("/api/auth/password/change", json={
+                "current_password": "мимо", "new_password": "ещё один длинный"})
+            check(wrong.status_code == 401 and wrong.json()["detail"] == "credentials_invalid",
+                  f"смена пароля без текущего пароля: {wrong.status_code}")
+
+            refused = client.post("/api/auth/account/delete", json={"password": "мимо"})
+            check(refused.status_code == 401,
+                  f"удаление без пароля не должно проходить: {refused.status_code}")
+
+            limited = client.post("/api/auth/password/change", json={
+                "current_password": "ещё одна догадка", "new_password": "ещё один длинный"})
+            check(limited.status_code == 429 and limited.json()["detail"] == "rate_limited",
+                  f"общий лимит подтверждения должен охватывать смену и удаление: "
+                  f"{limited.status_code} {limited.text}")
+        ratelimit.reset(proof_key)
+
+        # Google-only accounts have no password. Knowing their public email
+        # may confirm deletion, but must not allow setting a new password.
+        from types import SimpleNamespace
+        from fastapi import HTTPException
+        passwordless = SimpleNamespace(id=uuid.uuid4(), password_hash=None,
+                                       email="google-only@example.com")
+        with patch.object(ratelimit, "charge", return_value=(True, "local")), \
+             patch.object(ratelimit, "refund") as refunded:
+            try:
+                auth_routes._check_account_proof(passwordless, passwordless.email)
+            except HTTPException as exc:
+                check(exc.status_code == 401 and exc.detail == "credentials_invalid",
+                      "email must not authorize a password change")
+            else:
+                check(False, "email authorized a password change")
+            auth_routes._check_account_proof(
+                passwordless, passwordless.email, invalid_code="confirm_mismatch",
+                allow_email_proof=True)
+            check(refunded.call_count == 1, "valid deletion proof should refund its attempt")
 
         third_password = "третий пароль подлиннее"
         changed = client.post("/api/auth/password/change", json={
@@ -575,7 +614,8 @@ def run():
         check(client.get("/api/auth/me").status_code == 200,
               "тот, кто сменил пароль, обязан остаться внутри")
 
-        # Удаление: чужой пароль не годится, свой — годится.
+        # Удаление с неверным паролем остаётся отказом, затем правильный
+        # пароль должен пройти без лимитной ошибки.
         refused = client.post("/api/auth/account/delete", json={"password": "мимо"})
         check(refused.status_code == 401,
               f"удаление без пароля не должно проходить: {refused.status_code}")

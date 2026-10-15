@@ -241,6 +241,15 @@ def _find(item_id, owner, with_presets):
     return {**meta, "id": item_id, "kind": "own", "category": "own"}
 
 
+def available(item_id, owner, with_presets):
+    """Whether a queued render can still resolve this prepared insert."""
+    try:
+        _find(item_id, owner, with_presets)
+    except FootageError:
+        return False
+    return True
+
+
 def _probe(path):
     try:
         done = subprocess.run(
@@ -598,7 +607,7 @@ def remove_owner(owner):
         shutil.rmtree(teaser_target)
 
 
-def cleanup_expired():
+def cleanup_expired(owner_guard=None):
     """Удалить старые собственные ролики и брошенные временные загрузки.
 
     Пресеты и локальная библиотека не относятся к данным аккаунтов. Имена
@@ -668,30 +677,43 @@ def cleanup_expired():
             valid_owner = False
         if not valid_owner or not entry_is(owner, True):
             continue
-        for entry in entries(owner.path):
-            if not entry_is(entry, True):
-                continue
-            if re.fullmatch(r"[a-f0-9]{12}\.tmp[a-f0-9]{6}", entry.name):
-                if older(entry, cutoff_incoming):
-                    remove(entry.path, True, "temporary")
-                continue
-            if not re.fullmatch(r"[a-f0-9]{12}", entry.name):
-                continue
-            meta = _read_meta(entry.path)
-            if meta is None:
-                # После убийства процесса могла остаться папка без готовой
-                # рабочей копии. За сутки новый ffmpeg не должен ещё работать.
-                if older(entry, cutoff_incoming):
-                    remove(entry.path, True, "temporary")
-                continue
-            try:
-                created = float(meta["created"])
-            except (KeyError, TypeError, ValueError):
-                continue
-            if 0 < created < cutoff_own:
-                remove(entry.path, True, "own")
-                teaser = os.path.join(STORE_DIR, "teasers", owner.name,
-                                      entry.name + ".mp4")
-                if os.path.isfile(teaser):
-                    remove(teaser, False, "own")
+        try:
+            # The service guard excludes account uploads/deletion and keeps
+            # render admission fenced while old prepared files are removed.
+            with (owner_guard(owner.name) if owner_guard else nullcontext(True)) as safe:
+                if not safe:
+                    continue
+                for entry in entries(owner.path):
+                    if not entry_is(entry, True):
+                        continue
+                    if re.fullmatch(r"[a-f0-9]{12}\.tmp[a-f0-9]{6}", entry.name):
+                        if older(entry, cutoff_incoming):
+                            remove(entry.path, True, "temporary")
+                        continue
+                    if not re.fullmatch(r"[a-f0-9]{12}", entry.name):
+                        continue
+                    meta = _read_meta(entry.path)
+                    if meta is None:
+                        # После убийства процесса могла остаться папка без готовой
+                        # рабочей копии. За сутки новый ffmpeg не должен ещё работать.
+                        if older(entry, cutoff_incoming):
+                            remove(entry.path, True, "temporary")
+                        continue
+                    try:
+                        created = float(meta["created"])
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    if 0 < created < cutoff_own:
+                        remove(entry.path, True, "own")
+                        teaser = os.path.join(STORE_DIR, "teasers", owner.name,
+                                              entry.name + ".mp4")
+                        if os.path.isfile(teaser):
+                            remove(teaser, False, "own")
+        except Exception as exc:  # noqa: BLE001 — try other owners on an outage
+            if (getattr(exc, "status_code", None) == 503
+                    and getattr(exc, "detail", None) == "footage_busy"):
+                continue  # active upload/preparation; next sweep can retry
+            counts["errors"] += 1
+            print(f"Уборка footage: владелец {owner.name} пропущен "
+                  f"({type(exc).__name__})", flush=True)
     return counts

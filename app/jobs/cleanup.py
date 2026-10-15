@@ -16,6 +16,7 @@
 import os
 import shutil
 import uuid
+from contextlib import contextmanager
 from datetime import timedelta
 
 from sqlalchemy import delete, or_, select, update
@@ -43,6 +44,30 @@ def remove_run_folder(job_id):
         return False
     shutil.rmtree(folder)
     return True
+
+
+@contextmanager
+def _footage_owner_cleanup_guard(owner_id):
+    """Fence new work while deleting aged footage for one account."""
+    from api.footage_slots import owner_slot
+    from jobs import queue
+    from models import User
+
+    # Account deletion and API footage writes acquire this Redis lease first.
+    with owner_slot(owner_id):
+        with _session() as db:
+            owner = db.get(User, uuid.UUID(owner_id),
+                           with_for_update={"skip_locked": True})
+            if owner is None or owner.deleted_at is not None:
+                yield False
+                return
+            # Render admission takes the same User row lock. A running render
+            # may have resolved work.mp4 already but open it later in FFmpeg.
+            if queue.has_active_render(owner.id):
+                yield False
+                return
+            yield True
+            db.commit()
 
 
 def recover_interrupted_render_updates():
@@ -108,13 +133,20 @@ def _claim_expired_run(job_id, user_id, moment):
                 return None
             if run_edit_claims.reconcile_for_run(db, job.id, moment):
                 return None
-            has_expired_clip = db.execute(select(Clip.id).where(
-                Clip.job_id == job.id, Clip.expires_at < moment).limit(1)).first()
-            if not has_expired_clip:
-                has_any_clip = db.execute(select(Clip.id).where(
-                    Clip.job_id == job.id).limit(1)).first()
+            # Files share one run prefix, but a long run can publish its clips
+            # hours apart. Deleting the prefix after the first expiry would
+            # erase later clips before their own retention has elapsed.
+            has_live_clip = db.execute(select(Clip.id).where(
+                Clip.job_id == job.id,
+                or_(Clip.expires_at.is_(None), Clip.expires_at >= moment),
+            ).limit(1)).first()
+            if has_live_clip:
+                return None
+            has_any_clip = db.execute(select(Clip.id).where(
+                Clip.job_id == job.id).limit(1)).first()
+            if not has_any_clip:
                 retention_days = quota.plan_of(db, owner.plan).retention_days
-                if (has_any_clip or job.finished_at is None
+                if (job.finished_at is None
                         or job.finished_at >= moment - timedelta(days=retention_days)):
                     return None
         token = uuid.uuid4()
@@ -297,7 +329,8 @@ def cleanup_expired():
     pending_uploads = retry_upload_intents()
     deleted_accounts, tombstones_pruned = cleanup_deleted_accounts()
     import footage
-    footage_files = footage.cleanup_expired()
+    footage_files = footage.cleanup_expired(
+        owner_guard=_footage_owner_cleanup_guard if settings.database_url else None)
     return {"jobs": completed_jobs, "stale_jobs": stale_jobs,
             "history_pruned": history_pruned,
             "objects": removed_objects,

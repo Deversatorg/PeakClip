@@ -134,11 +134,18 @@ def _render_targets_available(db, args, user_id):
     from jobs.file_access import output_file
     from jobs.rerender import relative_clip_path
     from models import DeletionTask, Job
+    import footage
 
     items = args[0] if args else []
     for item in items if isinstance(items, list) else [items]:
         if not isinstance(item, dict):
             continue
+        pick = item.get("footage")
+        if pick is not None:
+            if (not isinstance(pick, dict)
+                    or not footage.available(pick.get("id"), str(user_id),
+                                             settings.footage_presets)):
+                return False
         for field in ("clip_url", "vertical_url"):
             url = item.get(field)
             if not url:
