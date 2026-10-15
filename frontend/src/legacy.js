@@ -71,6 +71,7 @@ let devModeHandler = null;    // слушатель peakclip:devmode из шап
    здесь лежит, как его остановить. */
 let runWatchStop = null;
 let runVisibilityHandler = null;
+let runAccountHandler = null; // смена человека в шапке, см. конец initLegacy
 const WATCH_KEY = 'peakclip:watchRun';
 
 export function initLegacy() {
@@ -10081,6 +10082,31 @@ document.querySelectorAll('.lever__key').forEach(key => {
   // (план 2026-10-07). После initQuotaForm: остаток тарифа под кнопкой
   // нужен и здесь.
   if (ON_FORM) resumeRun();
+
+  /* Человек вышел или вошёл другой. На общем компьютере экран прогона
+     прежнего человека — его клипы с подписанными ссылками — оставался на
+     главной, а опрос продолжал стучаться за ним. Теперь экран сбрасывается,
+     а у вошедшего ищется его собственный идущий прогон. Тот же человек после
+     истёкшей сессии — не смена: опрос просто продолжается. */
+  if (runAccountHandler) window.removeEventListener('peakclip:account', runAccountHandler);
+  runAccountHandler = (event) => {
+    if (!ON_FORM || !$('status-section')) return;
+    const owner = ownerTag(event && event.detail ? event.detail.account : null);
+    if (!CURRENT_JOB || owner === watchOwner) return;
+    stopRunWatch();
+    stopExtensionWatch();
+    if (jobClock) stopJobClock();
+    announceRun(CURRENT_JOB, false);
+    resetRunView({});
+    hide('status-section');
+    $('startBtn').disabled = false;
+    if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
+    CURRENT_JOB = null;
+    CURRENT_RUN_ID = null;
+    watchOwner = owner;
+    if (owner) resumeRun();
+  };
+  window.addEventListener('peakclip:account', runAccountHandler);
 
   /* Правка клипа из истории. Окно то же, что сразу после нарезки: вкладка
      истории ставит у себя ClipStage и зовёт initLegacy — без формы запуска
