@@ -543,3 +543,24 @@ test('идущий прогон: тексты главной, истории и 
     assert.ok(count >= 2, `ключа ${key} нет в словаре (ru и en): найдено ${count}`);
   }
 });
+
+test('«Забыли пароль?» шлёт письмо сброса, а не показывает заглушку', () => {
+  const fs = require('node:fs');
+  const read = (rel) => fs.readFileSync(path.join(SRC, rel), 'utf8');
+  const pane = read('components/auth/LoginPane.jsx');
+  const account = read('useAccount.js');
+  const routes = fs.readFileSync(path.join(__dirname, '..', 'api', 'routers', 'auth.py'), 'utf8');
+  const dict = read('../public/i18n.js');
+
+  // Маршрут есть на сервере, и интерфейс в него ходит. Раньше кнопка обещала
+  // «восстановление появится вместе с сервером» при уже работающем сервере.
+  assert.match(routes, /@router\.post\("\/password\/forgot"/, 'на сервере нет маршрута сброса');
+  assert.match(account, /\/api\/auth\/password\/forgot/, 'интерфейс не зовёт маршрут сброса');
+  assert.match(pane, /requestPasswordReset\(/, 'кнопка «Забыли пароль?» не отправляет письмо');
+  assert.doesNotMatch(pane, /auth_forgot_note/, 'в окне входа осталась заглушка');
+
+  for (const key of ['auth_forgot_sent', 'auth_forgot_need_email', 'auth_forgot_sending']) {
+    const count = dict.split(`"${key}":`).length - 1;
+    assert.ok(count >= 2, `ключа ${key} нет в словаре (ru и en): найдено ${count}`);
+  }
+});

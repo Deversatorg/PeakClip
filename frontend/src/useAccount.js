@@ -75,6 +75,13 @@ export function loadAccount() {
   return firstLoad.then(() => cached);
 }
 
+/* Письмо со ссылкой на новый пароль. Сервер отвечает 204 и на адрес без
+   аккаунта (см. app/api/routers/auth.py), поэтому успех здесь значит «если
+   аккаунт есть, письмо ушло», а не «аккаунт есть». */
+export function requestPasswordReset(email) {
+  return post('/api/auth/password/forgot', { email: String(email ?? '').trim() });
+}
+
 /* Перечитать аккаунт с сервера. Нужно там, где состояние меняет не эта
    вкладка: подтверждение адреса по ссылке из письма, например. */
 export async function refreshAccount() {
