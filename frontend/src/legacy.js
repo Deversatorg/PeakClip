@@ -1652,11 +1652,27 @@ async function startJob() {
   resetRunView({ platform: body.platform, burnSubs: body.burn_subs, vertical: body.vertical });
   $('status-section').scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'start' });
 
-  const res = await submitJob('/api/jobs', body, {
-    // devHeaders — режим разработчика: сервер снимет лимиты, если разрешено.
-    headers: devHeaders(),
-  });
-  const data = await res.json();
+  // Обрыв сети и ответ не JSON (502 от прокси, пока перезапускается API) —
+  // тоже ответ. Раньше они роняли startJob посреди дела: кнопка «Нарезать»
+  // оставалась выключенной, экран прогона — пустым, и выйти из этого можно
+  // было только перезагрузкой страницы.
+  let res = null;
+  let data = {};
+  try {
+    res = await submitJob('/api/jobs', body, {
+      // devHeaders — режим разработчика: сервер снимет лимиты, если разрешено.
+      headers: devHeaders(),
+    });
+    data = await res.json().catch(() => ({}));
+  } catch {
+    res = null;
+  }
+  if (!res || (res.ok && !data.job_id)) {
+    $('startBtn').disabled = false;
+    hide('status-section');
+    showStartError(res ? tk('err_start') : tk('err_offline'));
+    return;
+  }
 
   if (!res.ok) {
     // Прогон у человека уже идёт (один активный на аккаунт) — показываем его,
@@ -1674,8 +1690,11 @@ async function startJob() {
     // интерфейс. Коды аккаунта (адрес не подтверждён) переводит та же таблица,
     // что и окно входа. Остальные ответы — готовая строка, как и раньше.
     const detail = data.detail;
+    // Строкой показываем только строку: отказ проверки формы (422) — список
+    // полей, и в полосе раньше стояло «[object Object]».
     showStartError(res.status === 402 ? quotaRefusal(detail)
-                   : (errorText(tk, detail) || detail || tk('err_start')),
+                   : (errorText(tk, detail)
+                      || (typeof detail === 'string' && detail) || tk('err_start')),
                    // Адрес не подтверждён — рядом с отказом сразу кнопка
                    // нового письма, а не отсылка искать её где-то ещё.
                    { resend: detail === 'email_not_verified' });
