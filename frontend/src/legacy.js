@@ -10087,18 +10087,26 @@ document.querySelectorAll('.lever__key').forEach(key => {
      (GET /api/jobs/{id}): свежие подписанные ссылки, оформление, цветокор,
      версии кадра. Прогон ложится в стопку окна, и нужный клип открывается —
      человек остаётся на странице истории. */
+  // Отвечает только последнее нажатие: два клипа разных нарезок, открытые
+  // подряд, иначе гонялись бы ответами — медленный первый перерисовывал окно
+  // поверх второго, и открывался не тот клип.
+  let editTicket = 0;
   async function openRunForEditing(jobId, candidateId, intent = null) {
+    const ticket = ++editTicket;
     let data;
     try {
       const res = await fetch('/api/jobs/' + encodeURIComponent(jobId));
+      if (ticket !== editTicket) return;
       if (res.status === 401) { askToSignIn(); return; }
       if (!res.ok) throw new Error('HTTP ' + res.status);
       data = await res.json();
     } catch {
+      if (ticket !== editTicket) return;
       showBanner(tk('err_edit_open',
         'Не удалось открыть клип для правки. Вернитесь в историю и попробуйте ещё раз.'));
       return;
     }
+    if (ticket !== editTicket) return;
     const clips = data.clips || [];
     if (!clips.length) {
       showBanner(tk('err_edit_empty',
@@ -10109,6 +10117,7 @@ document.querySelectorAll('.lever__key').forEach(key => {
     // панель «Заголовок» вышла бы пустой. Сразу после нарезки они давно
     // пришли, а здесь страница только что открылась.
     await titleMetaReady;
+    if (ticket !== editTicket) return;
     // Другой прогон — другие карточки: состояние ручек прошлого открытого
     // прогона держалось бы за его ключи и копилось бы от раза к разу.
     if (CURRENT_JOB !== jobId) {
