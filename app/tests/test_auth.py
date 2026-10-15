@@ -224,6 +224,25 @@ def run():
         fresh = client.post("/api/auth/login", json={"email": email, "password": new_password})
         check(fresh.status_code == 200, f"вход новым паролем: {fresh.status_code}")
 
+        # Ссылка сброса пришла письмом на адрес — он доказан, как и ссылкой
+        # подтверждения. Иначе человек, не открывший первое письмо, после
+        # сброса снова упирался бы в «подтвердите адрес».
+        from auth import ratelimit
+        ratelimit.reset("signup:ip:None")
+        ratelimit.reset("forgot:ip:None")
+        with TestClient(webapp.app) as forgetful:
+            lost = "never-verified@example.com"
+            forgetful.post("/api/auth/signup", json={
+                "name": "Забывший", "email": lost, "password": password, "terms": True})
+            check(forgetful.get("/api/auth/me").json().get("emailVerified") is False,
+                  "только что заведённый адрес не может быть подтверждён")
+            forgetful.post("/api/auth/password/forgot", json={"email": lost})
+            forgetful.post("/api/auth/password/reset", json={
+                "token": token_from_last_letter(mail.RESET_PATH), "password": new_password})
+            forgetful.post("/api/auth/login", json={"email": lost, "password": new_password})
+            check(forgetful.get("/api/auth/me").json().get("emailVerified") is True,
+                  "сброс пароля по ссылке из письма обязан подтверждать адрес")
+
         # --- лимит попыток ---------------------------------------------------
         codes = [client.post("/api/auth/login",
                              json={"email": email, "password": "мимо"}).status_code
