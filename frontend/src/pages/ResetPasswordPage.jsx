@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useI18n } from '../useI18n';
-import { errorText } from '../components/auth/messages';
+import { errorText, responseErrorCode } from '../components/auth/messages';
 import { PASSWORD_MIN } from '../components/auth/validation';
 
 /* Куда ведёт ссылка из письма о сбросе пароля.
@@ -31,7 +31,9 @@ export default function ResetPasswordPage() {
       });
       if (response.ok) { setState('done'); return; }
       const body = await response.json().catch(() => null);
-      setError((body && body.detail) || 'server_unreachable');
+      // Без токена в адресе или с паролем длиннее 128 сервер отвечает 422
+      // списком полей — раньше он попадал сюда как есть и полоса была пустой.
+      setError(responseErrorCode(response.status, body));
     } catch {
       setError('server_unreachable');
     }

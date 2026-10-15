@@ -564,3 +564,24 @@ test('«Забыли пароль?» шлёт письмо сброса, а не
     assert.ok(count >= 2, `ключа ${key} нет в словаре (ru и en): найдено ${count}`);
   }
 });
+
+test('ответ сервера без кода ошибки всё равно читается словами', async () => {
+  const { responseErrorCode, errorText } = await load('components/auth/messages.js');
+  const t = (_key, fallback) => fallback;
+  // Проверка адреса в браузере грубая, «ivan..petrov@gmail.com» отклоняет
+  // только сервер — это опечатка в адресе, а не «сервер не ответил».
+  const field = (name, type = 'value_error') => ({ detail: [{ loc: ['body', name], type }] });
+  assert.equal(responseErrorCode(422, field('email')), 'email_malformed');
+  assert.equal(responseErrorCode(422, field('password', 'string_too_long')), 'password_long');
+  assert.equal(responseErrorCode(422, field('new_password', 'string_too_short')), 'password_short');
+  assert.equal(responseErrorCode(422, field('token', 'string_too_short')), 'token_expired');
+  assert.equal(responseErrorCode(422, field('whatever')), 'invalid_input');
+  // Код сервера проходит как есть, фраза вместо кода — по статусу.
+  assert.equal(responseErrorCode(401, { detail: 'credentials_invalid' }), 'credentials_invalid');
+  assert.equal(responseErrorCode(401, { detail: 'Нужно войти' }), 'session_expired');
+  assert.equal(responseErrorCode(429, { detail: 'Слишком часто' }), 'rate_limited');
+  assert.equal(responseErrorCode(500, null), 'server_unreachable');
+  for (const code of ['email_malformed', 'password_long', 'invalid_input', 'session_expired']) {
+    assert.ok(errorText(t, code), `для ${code} нет текста`);
+  }
+});

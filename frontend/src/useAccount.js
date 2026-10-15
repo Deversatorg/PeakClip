@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { requestResend } from './resendMail';
+import { responseErrorCode } from './components/auth/messages';
 
 /* Состояние «вошёл / гость» — теперь с сервером.
 
@@ -29,12 +30,9 @@ let loaded = false;
 let cached = null;
 
 async function readError(response) {
-  try {
-    const body = await response.json();
-    const detail = body && body.detail;
-    if (typeof detail === 'string') return detail;
-  } catch { /* ответ без тела или не JSON */ }
-  return 'server_unreachable';
+  // Ответ без тела или не JSON — тоже ответ: код решает статус.
+  const body = await response.json().catch(() => null);
+  return responseErrorCode(response.status, body);
 }
 
 async function post(path, body) {

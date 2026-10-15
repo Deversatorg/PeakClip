@@ -58,12 +58,49 @@ const TEXT = {
     'Google не подтвердил вход. Попробуйте ещё раз через минуту'],
   google_unverified: ['auth_err_google_unverified',
     'У этого Google-аккаунта не подтверждён адрес почты'],
+
+  /* Не коды сервера, а то, во что responseErrorCode превращает ответы без
+     кода: отказ проверки формы (422) и истёкшую сессию (401). */
+  password_long: ['auth_err_password_long', 'Не длиннее 128 символов'],
+  invalid_input: ['auth_err_invalid_input',
+    'Сервер не принял данные формы. Проверьте поля и попробуйте ещё раз'],
+  session_expired: ['auth_err_session_expired', 'Сессия закончилась — войдите заново'],
 };
 
 export function errorText(t, code) {
   const pair = TEXT[code];
   if (!pair) return '';
   return t(pair[0], pair[1]);
+}
+
+/* Код ошибки по ответу сервера — для любого запроса из экранов аккаунта.
+
+   Свои коды сервер присылает строкой в `detail`, но не всё приходит кодом.
+   Отказ проверки формы (422) — это список полей: проверка адреса в браузере
+   нарочно грубая, и «ivan..petrov@gmail.com» доходит до сервера. Раньше такой
+   ответ показывался как «сервер не ответил». Истёкшая сессия (401 «Нужно
+   войти») и прочие ответы фразой давали пустую полосу ошибки: для фразы в
+   таблице текста нет. */
+export function responseErrorCode(status, body) {
+  const detail = body && body.detail;
+  if (typeof detail === 'string' && TEXT[detail]) return detail;
+  if (status === 422 && Array.isArray(detail)) {
+    for (const item of detail) {
+      const loc = Array.isArray(item && item.loc) ? item.loc : [];
+      const field = loc[loc.length - 1];
+      if (field === 'email') return 'email_malformed';
+      if (field === 'token') return 'token_expired';
+      if (field === 'name') return 'name_long';
+      if (field === 'current_password') return 'password_required';
+      if (field === 'password' || field === 'new_password') {
+        return item.type === 'string_too_long' ? 'password_long' : 'password_short';
+      }
+    }
+    return 'invalid_input';
+  }
+  if (status === 401) return 'session_expired';
+  if (status === 429) return 'rate_limited';
+  return 'server_unreachable';
 }
 
 export const STRENGTH_TEXT = [
