@@ -1369,7 +1369,9 @@ const debouncedFetchYoutubeInfo = debounce(fetchYoutubeInfo, 600);
 function maybeFetchYoutubeInfo() {
   if (radioValue('platform') !== 'youtube') return;
   const url = $('url').value.trim();
-  if (!looksLikeYoutubeUrl(url) || url === seqVideo.url) return;
+  // Та же ссылка после сбоя спрашивается заново: раньше одна неудача
+  // (моргнула сеть) оставляла шкалу пустой, пока ссылку не поменяют.
+  if (!looksLikeYoutubeUrl(url) || (url === seqVideo.url && !seqVideo._error)) return;
   debouncedFetchYoutubeInfo(url);
 }
 
