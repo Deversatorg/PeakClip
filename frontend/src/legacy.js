@@ -302,6 +302,11 @@ function footageBusyMessage() {
     'Сейчас готовятся другие ролики. Повторите через несколько минут.');
 }
 
+function footageRenderBusyMessage() {
+  return t(currentTr(), 'js_footage_render_busy',
+    'Этот файл используется при обработке клипа. Дождитесь её завершения и повторите удаление.');
+}
+
 function renderQueueFullMessage() {
   return t(currentTr(), 'js_render_queue_full',
     'Очередь обработки клипов заполнена. Повторите через несколько минут.');
@@ -326,6 +331,7 @@ function workErrorMessage(detail, fallback = '') {
   return detail === 'pilot_paused' ? pilotPauseMessage()
     : detail === 'disk_space_low' ? diskSpaceMessage()
     : detail === 'footage_busy' ? footageBusyMessage()
+    : detail === 'footage_render_busy' ? footageRenderBusyMessage()
     : detail === 'render_queue_full' ? renderQueueFullMessage()
     : detail === 'render_already_queued' ? renderAlreadyQueuedMessage()
     : detail === 'render_queue_unavailable' ? renderQueueUnavailableMessage()
@@ -6220,7 +6226,13 @@ async function deleteFootage(card, button) {
   const id = button.dataset.footId;
   button.disabled = true;
   const res = await fetch('/api/footage/' + encodeURIComponent(id), { method: 'DELETE' }).catch(() => null);
-  if (!res || !res.ok) { button.disabled = false; return; }
+  if (!res || !res.ok) {
+    const data = res ? await res.json().catch(() => ({})) : {};
+    setFootageAddStatus(card, workErrorMessage(data.detail,
+      t(currentTr(), 'js_foot_delete_err', 'Не удалось удалить файл. Повторите позже.')), 'error');
+    button.disabled = false;
+    return;
+  }
   // Ролик мог стоять во вставке — и у этого клипа, и у других открытых.
   document.querySelectorAll('.clip').forEach(other => {
     const state = footageState(other.dataset.clipKey);

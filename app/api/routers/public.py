@@ -1172,7 +1172,35 @@ def footage_link(payload: FootageLinkRequest, request: Request, user=Depends(ver
 @router.delete("/api/footage/{item_id}")
 def footage_delete(item_id: str, user=Depends(current_user)):
     try:
-        footage.remove_own(footage.owner_of(user), item_id)
+        owner = footage.owner_of(user)
+        # Upload, preparation and teaser generation hold this owner lease.
+        # Without it, a concurrent deletion can remove a file while FFmpeg
+        # is reading it or recreate a teaser after the delete response.
+        with live_owner_slot(owner):
+            if settings.database_url:
+                # Render admission takes the same User row lock. Hold it until
+                # the file is gone so a queued/running render cannot read a
+                # disappearing insert, and a new render cannot slip between
+                # the active-request check and deletion.
+                from db import session_factory
+                from models import RenderRequest, User
+                from sqlalchemy import select
+
+                with session_factory()() as db:
+                    account = db.execute(select(User).where(
+                        User.id == uuid.UUID(owner)).with_for_update()).scalar_one_or_none()
+                    if account is None or account.deleted_at is not None:
+                        raise HTTPException(401, "Нужно войти")
+                    active = db.execute(select(RenderRequest.id).where(
+                        RenderRequest.user_id == account.id,
+                        RenderRequest.status.in_(("pending", "queued", "running")),
+                    ).limit(1)).first()
+                    if active:
+                        raise HTTPException(409, "footage_render_busy")
+                    footage.remove_own(owner, item_id)
+                    db.commit()
+            else:
+                footage.remove_own(owner, item_id)
     except footage.FootageError as exc:
         raise _footage_refusal(exc) from exc
     return {"ok": True}

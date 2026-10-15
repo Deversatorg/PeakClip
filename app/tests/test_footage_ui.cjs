@@ -13,8 +13,9 @@ const vm = require('node:vm');
 const src = fs.readFileSync(path.join(__dirname, '../../frontend/src/legacy.js'), 'utf8');
 
 function matchFn(name) {
-  const start = src.indexOf('function ' + name + '(');
+  let start = src.indexOf('function ' + name + '(');
   if (start === -1) throw new Error('Function not found in legacy.js: ' + name);
+  if (src.slice(start - 6, start) === 'async ') start -= 6;
   let depth = 0;
   for (let i = src.indexOf('{', src.indexOf(')', start)); i < src.length; i++) {
     if (src[i] === '{') depth++;
@@ -225,4 +226,22 @@ test('статичное фото во вставке сохраняет media_t
              JSON.stringify({ pick: { id: 'u_photo', title: 'Фото', share: 0.5, media_type: 'image' } }));
   sandbox.restoreFootageState('k_photo', 'run1', 'photo');
   assert.equal(sandbox.footageState('k_photo').pick.media_type, 'image');
+});
+
+test('отказ удаления вставки виден человеку и оставляет кнопку доступной', async () => {
+  const shown = [];
+  const tr = { js_footage_render_busy: 'File is being used by a render' };
+  const context = {
+    currentTr: () => tr,
+    t: (dict, key, fallback) => dict[key] || fallback,
+    fetch: async () => ({ ok: false, json: async () => ({ detail: 'footage_render_busy' }) }),
+    setFootageAddStatus: (_card, message, kind) => shown.push([message, kind]),
+    encodeURIComponent,
+  };
+  ['footageRenderBusyMessage', 'workErrorMessage', 'deleteFootage'].forEach(name =>
+    vm.runInNewContext(matchFn(name), context));
+  const button = { dataset: { armed: '1', footId: 'u_sample' }, disabled: false };
+  await context.deleteFootage({ dataset: { clipKey: 'clip' } }, button);
+  assert.deepEqual(shown, [['File is being used by a render', 'error']]);
+  assert.equal(button.disabled, false);
 });

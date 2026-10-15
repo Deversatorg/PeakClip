@@ -284,8 +284,36 @@ def run():
             UploadIntent.user_id == owner_id)))
         check(len(intents) == 2 and output_budget.charged_bytes(db, owner_id) > recorded_bytes,
               "обрыв worker потерял намерение загрузки или квоту")
+        check(all(intent.target_id == blobs.target_id() for intent in intents),
+              "намерение загрузки не запомнило цель хранилища")
+        interrupted_batch = intents[0].batch_id
     check(storage_audit.snapshot(at=now() + timedelta(hours=2))["untrackedUserObjects"] == 1,
           "обрыв worker не оставил ожидаемый объект для сверки")
+    from jobs import upload_intents
+    with patch.object(settings, "storage_endpoint", "https://other-provider.invalid"):
+        with patch.object(blobs, "delete_keys") as wrong_target_delete:
+            changed_target = upload_intents.recover_batch(interrupted_batch)
+            check(changed_target["errors"] == 2 and changed_target["remaining"],
+                  "после смены S3-адреса намерения должны остаться на разбор")
+            wrong_target_delete.assert_not_called()
+    with session_factory()() as db:
+        check(output_budget.charged_bytes(db, owner_id) > recorded_bytes,
+              "смена S3-адреса не должна освобождать квоту старых объектов")
+        legacy = db.get(UploadIntent, intents[0].id)
+        legacy.target_id = None
+        db.commit()
+    with patch.object(blobs, "delete_keys") as unproven_delete:
+        legacy_target = upload_intents.recover_batch(interrupted_batch)
+        check(legacy_target["errors"] >= 1 and legacy_target["remaining"],
+              "старое намерение без адреса хранилища нельзя удалять вслепую")
+        # The other intent in this batch may be safely reconciled; the legacy
+        # key itself must never be sent to the current target.
+        check(all(call.args[0] != [intents[0].storage_key]
+                  for call in unproven_delete.call_args_list),
+              "неизвестная цель старого намерения была передана в S3")
+    with session_factory()() as db:
+        db.get(UploadIntent, intents[0].id).target_id = blobs.target_id()
+        db.commit()
     check(retry_pending(older_than=timedelta(seconds=0))["completed"] == 1,
           "уборка не подобрала загрузку после смерти worker")
     check(storage_audit.snapshot()["untrackedUserObjects"] == 0,

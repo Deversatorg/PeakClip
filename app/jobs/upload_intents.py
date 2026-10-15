@@ -87,18 +87,20 @@ def recover_batch(batch_id):
         recorded = set(db.scalars(select(Clip.storage_key).where(
             Clip.storage_key.in_(keys)))) if keys else set()
         for row in rows:
+            # Do this before treating a matching Clip key as recorded: that
+            # key may now exist in a different provider with the same bucket
+            # name. Legacy non-local intents have no provable endpoint.
+            if row.bucket and (row.bucket != (settings.storage_bucket or "")
+                               or row.target_id != blobs.target_id()):
+                counts["errors"] += 1
+                print(f"Upload intent {row.id} retained: configured storage target changed",
+                      flush=True)
+                continue
             if row.storage_key in recorded:
                 db.delete(row)
                 counts["recorded"] += 1
                 continue
 
-            # The recorded bucket is part of the durable target. Never send an
-            # old key to a newly configured bucket by mistake.
-            if row.bucket != (settings.storage_bucket or ""):
-                counts["errors"] += 1
-                print(f"Upload intent {row.id} retained: configured bucket changed",
-                      flush=True)
-                continue
             try:
                 if row.bucket:
                     blobs.delete_keys([row.storage_key])

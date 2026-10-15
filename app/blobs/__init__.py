@@ -14,6 +14,7 @@
 начале ключа намеренно: удаление аккаунта — это удаление одного префикса, а не
 обход таблицы с надеждой ничего не забыть.
 """
+import hashlib
 import threading
 import time
 from urllib.parse import quote, urlsplit
@@ -45,6 +46,19 @@ class StorageReadinessError(RuntimeError):
 
 def enabled() -> bool:
     return bool(settings.storage_bucket)
+
+
+def target_id() -> str:
+    """Stable, non-secret identity of the configured object-storage target.
+
+    A bucket name alone is insufficient: different S3 providers may use the
+    same name. Keep the internal endpoint and region out of database rows and
+    logs while allowing recovery to reject a changed destination.
+    """
+    if not enabled():
+        return ""
+    target = (settings.storage_endpoint.strip(), settings.storage_region.strip())
+    return hashlib.sha256("\0".join(target).encode("utf-8")).hexdigest()
 
 
 def key_for(user_id, job_id, filename) -> str:

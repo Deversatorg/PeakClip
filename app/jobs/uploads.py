@@ -138,6 +138,7 @@ def _reserve_upload(db, job, specs):
             raise RuntimeError("output_key_pending_cleanup")
         db.add(UploadIntent(batch_id=batch_id, user_id=job.user_id,
                             job_id=job.id, bucket=settings.storage_bucket or "",
+                            target_id=blobs.target_id(),
                             storage_key=key, bytes=item["size"]))
         planned.append(item)
     db.commit()
@@ -160,6 +161,7 @@ def _claim_upload(db, job, batch_id, planned):
     actual = {row.storage_key: row.bytes for row in rows}
     if (actual != expected or any(row.user_id != job.user_id or row.job_id != job.id
                                   or row.bucket != (settings.storage_bucket or "")
+                                  or row.target_id != blobs.target_id()
                                   for row in rows)):
         raise RuntimeError("upload_intent_missing")
     return rows

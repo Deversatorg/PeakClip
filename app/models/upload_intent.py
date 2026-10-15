@@ -17,6 +17,9 @@ class UploadIntent(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(UUID_PK, nullable=False)
     job_id: Mapped[uuid.UUID] = mapped_column(UUID_PK, nullable=False)
     bucket: Mapped[str] = mapped_column(Text, nullable=False)
+    # NULL is a legacy reservation whose endpoint cannot be proven. Keep it
+    # until an operator reconciles it against the old storage target.
+    target_id: Mapped[str | None] = mapped_column(Text)
     storage_key: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
     bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     created_at: Mapped[datetime] = now_column()

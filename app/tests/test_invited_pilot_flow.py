@@ -65,7 +65,7 @@ def run():
     from cli import invite_create
     from db import session_factory
     from jobs import queue
-    from models import Job, Plan, User
+    from models import Job, Plan, RenderRequest, User
     from auth.sessions import now
     from settings import settings
 
@@ -166,6 +166,37 @@ def run():
         assert frame_before.status_code == 403, frame_before.text
         assert frame_before.json()["detail"] == "email_not_verified"
         assert first.post("/api/auth/email/verify", json={"token": verify}).status_code == 204
+
+        # Deleting an insert must not race an upload/teaser or a queued render
+        # that may still read its working copy. Use a stub only for the final
+        # filesystem removal; auth, Redis owner lease and Postgres are real.
+        with session_factory()() as db:
+            footage_owner = db.execute(select(User.id).where(
+                User.email == "first@example.com")).scalar_one()
+        with patch.object(public.footage, "remove_own") as remove_insert:
+            with footage_slots.owner_slot(str(footage_owner)):
+                busy_insert = first.delete("/api/footage/u_missing")
+                assert busy_insert.status_code == 503, busy_insert.text
+                assert busy_insert.json()["detail"] == "footage_busy"
+            remove_insert.assert_not_called()
+
+            render_id = uuid.uuid4()
+            with session_factory()() as db:
+                db.add(RenderRequest(id=render_id, user_id=footage_owner,
+                                     kind="title", args={"payload": []},
+                                     status="pending"))
+                db.commit()
+            busy_render = first.delete("/api/footage/u_missing")
+            assert busy_render.status_code == 409, busy_render.text
+            assert busy_render.json()["detail"] == "footage_render_busy"
+            remove_insert.assert_not_called()
+
+            with session_factory()() as db:
+                db.get(RenderRequest, render_id).status = "done"
+                db.commit()
+            removed_insert = first.delete("/api/footage/u_missing")
+            assert removed_insert.status_code == 200, removed_insert.text
+            remove_insert.assert_called_once_with(str(footage_owner), "u_missing")
 
         with patch.object(public.footage, "warm_teasers") as warm:
             catalog_after = first.get("/api/footage")
