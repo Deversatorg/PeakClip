@@ -29,6 +29,7 @@ import subprocess
 import threading
 import time
 import uuid
+from contextlib import nullcontext
 
 import encoder
 from config import BASE_DIR, CACHE_DIR, FFMPEG, FFPROBE, yt_dlp_cmd
@@ -423,7 +424,7 @@ TEASER_SIDE = 240
 _warming = threading.Lock()
 
 
-def teaser_path(item_id, owner, with_presets):
+def teaser_path(item_id, owner, with_presets, *, encode_guard=None):
     """Короткий немой отрывок ролика для обложки при наведении в библиотеке.
 
     Шесть секунд, короткая сторона 240 пикселей, без звука — сотня-другая
@@ -440,41 +441,44 @@ def teaser_path(item_id, owner, with_presets):
     with _item_lock(path):
         if os.path.isfile(path):
             return path
-        prepared = os.path.join(_prepared_dir(item["id"], owner), "preview.mp4")
-        source = prepared if os.path.isfile(prepared) else item.get("source")
-        if not source or not os.path.isfile(source):
-            raise FootageError(404, "Нет такого ролика")
-        info = _probe(source)
-        width, height = info["width"], info["height"]
-        factor = min(1.0, TEASER_SIDE / min(width, height))
-        is_image = item.get("media_type") == "image" or info.get("media_type") == "image"
-        # Отрывок не с первого кадра: у роликов бывает заставка, а суть — дальше.
-        start = 0.0 if is_image else min(5.0, max(0.0, info["duration"] * 0.15))
-        os.makedirs(folder, exist_ok=True)
-        temporary = path + f".tmp{uuid.uuid4().hex[:6]}.mp4"
-        try:
-            loop_args = (["-stream_loop", "-1"] if is_image and source.endswith(".mp4")
-                         else ["-loop", "1"] if is_image else [])
-            subprocess.run(
-                [FFMPEG, "-y", "-v", "error", "-nostdin", *loop_args, "-ss", f"{start:.2f}",
-                 "-t", str(TEASER_SECONDS), "-i", source, "-an",
-                 "-vf", f"fps=24,scale={_even(width * factor)}:{_even(height * factor)},"
-                        "setsar=1,format=yuv420p",
-                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "32",
-                 "-movflags", "+faststart", temporary],
-                capture_output=True, timeout=120, check=True)
-            os.replace(temporary, path)
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise FootageError(502, "Не удалось сделать отрывок") from exc
-        finally:
+        # Cached reads stay available while upload/encode slots are occupied.
+        # A cold teaser uses the same global capacity as other FFmpeg work.
+        with encode_guard() if encode_guard else nullcontext():
+            prepared = os.path.join(_prepared_dir(item["id"], owner), "preview.mp4")
+            source = prepared if os.path.isfile(prepared) else item.get("source")
+            if not source or not os.path.isfile(source):
+                raise FootageError(404, "Нет такого ролика")
+            info = _probe(source)
+            width, height = info["width"], info["height"]
+            factor = min(1.0, TEASER_SIDE / min(width, height))
+            is_image = item.get("media_type") == "image" or info.get("media_type") == "image"
+            # Отрывок не с первого кадра: у роликов бывает заставка, а суть — дальше.
+            start = 0.0 if is_image else min(5.0, max(0.0, info["duration"] * 0.15))
+            os.makedirs(folder, exist_ok=True)
+            temporary = path + f".tmp{uuid.uuid4().hex[:6]}.mp4"
             try:
-                os.remove(temporary)
-            except OSError:
-                pass
+                loop_args = (["-stream_loop", "-1"] if is_image and source.endswith(".mp4")
+                             else ["-loop", "1"] if is_image else [])
+                subprocess.run(
+                    [FFMPEG, "-y", "-v", "error", "-nostdin", *loop_args, "-ss", f"{start:.2f}",
+                     "-t", str(TEASER_SECONDS), "-i", source, "-an",
+                     "-vf", f"fps=24,scale={_even(width * factor)}:{_even(height * factor)},"
+                            "setsar=1,format=yuv420p",
+                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "32",
+                     "-movflags", "+faststart", temporary],
+                    capture_output=True, timeout=120, check=True)
+                os.replace(temporary, path)
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise FootageError(502, "Не удалось сделать отрывок") from exc
+            finally:
+                try:
+                    os.remove(temporary)
+                except OSError:
+                    pass
     return path
 
 
-def warm_teasers(owner, with_presets, guard=None):
+def warm_teasers(owner, with_presets, guard=None, encode_guard=None):
     """Отрывки для всей библиотеки — в фоне, по одному. Первое наведение на
     обложку тогда не ждёт ffmpeg. Второй прогрев, пока идёт первый, не нужен."""
     if not _warming.acquire(blocking=False):
@@ -485,10 +489,12 @@ def warm_teasers(owner, with_presets, guard=None):
             for item in catalog(owner, with_presets):
                 try:
                     if guard is None:
-                        teaser_path(item["id"], owner, with_presets)
+                        teaser_path(item["id"], owner, with_presets,
+                                    encode_guard=encode_guard)
                     else:
                         with guard():
-                            teaser_path(item["id"], owner, with_presets)
+                            teaser_path(item["id"], owner, with_presets,
+                                        encode_guard=encode_guard)
                 except FootageError:
                     pass
                 except Exception as exc:  # noqa: BLE001 — optional background warmup

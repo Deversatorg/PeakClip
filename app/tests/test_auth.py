@@ -9,6 +9,7 @@ Postgres набор тестов обязан оставаться зелёны�
 
     py tests/test_auth.py
 """
+import hashlib
 import os
 import shutil
 import subprocess
@@ -86,7 +87,7 @@ def run():
 
     import app as webapp
     from api import footage_slots
-    from auth import mail, sessions, tokens
+    from auth import mail, ratelimit, sessions, tokens
     import footage
     from config import OUTPUT_DIR
     from db import session_factory
@@ -109,6 +110,18 @@ def run():
 
     email = "tester@example.com"
     password = "correct horse battery"
+
+    # The database is fresh, but repeated local runs share Redis. Clear only
+    # this test's fixed rate-limit identities so an earlier run cannot suppress
+    # the reset email while still returning the intentionally opaque 204.
+    for key in ("signup:ip:None", "forgot:ip:None", "login:ip:None",
+                f"login:email:{email}"):
+        ratelimit.reset(key)
+    for address in (email, "никого@example.com"):
+        digest = hashlib.sha256(address.encode("utf-8")).hexdigest()
+        for key in (f"signup:email:{digest}",
+                    f"forgot:email:{digest}:10m", f"forgot:email:{digest}:1h"):
+            ratelimit.reset(key)
 
     with TestClient(webapp.app) as client:
         for schema_path in ("/openapi.json", "/docs", "/redoc"):
@@ -240,7 +253,6 @@ def run():
 
             # A leaked invite for an existing address must not allow unlimited
             # password hashing just by rotating the source IP.
-            import hashlib
             from api.routers import auth as auth_routes
             from auth import ratelimit
             with redirect_stdout(output := StringIO()):

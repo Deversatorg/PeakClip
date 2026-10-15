@@ -27,7 +27,7 @@ import speech
 import subtitles as subs
 from api.deps import (accounts_enabled, current_user, optional_user, spend,
                       verified_user)
-from api.footage_slots import capacity as footage_capacity, live_owner_slot
+from api.footage_slots import capacity as footage_capacity, encode_slot as footage_encode_slot, live_owner_slot
 from jobs import clip_versions, output_budget, rerender, store
 from obs import failures
 import sources
@@ -1048,7 +1048,8 @@ def footage_catalog(user=Depends(current_user)):
     # work must wait until the account is verified.
     if user is None or user.email_verified_at is not None:
         footage.warm_teasers(owner, settings.footage_presets,
-                            guard=lambda: live_owner_slot(owner))
+                            guard=lambda: live_owner_slot(owner),
+                            encode_guard=footage_encode_slot)
     return {"items": footage.catalog(owner, settings.footage_presets),
             "presets": settings.footage_presets, "links": settings.footage_links,
             "upload_mb": settings.footage_upload_mb, "own_limit": footage.OWN_LIMIT,
@@ -1081,7 +1082,8 @@ def footage_teaser(item_id: str, user=Depends(verified_user)):
     try:
         owner = footage.owner_of(user)
         with live_owner_slot(owner):
-            path = footage.teaser_path(item_id, owner, settings.footage_presets)
+            path = footage.teaser_path(item_id, owner, settings.footage_presets,
+                                      encode_guard=footage_encode_slot)
     except footage.FootageError as exc:
         raise _footage_refusal(exc) from exc
     return FileResponse(path, media_type="video/mp4",

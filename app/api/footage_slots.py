@@ -135,10 +135,17 @@ def slot():
             pass
 
 
-def capacity(_user=Depends(verified_user)):
-    """FastAPI yield dependency: authenticate before reserving capacity."""
+@contextmanager
+def encode_slot():
+    """Admit new footage FFmpeg work only while the pilot is open."""
     if settings.pilot_paused:
         raise HTTPException(503, "pilot_paused")
+    with slot():
+        yield
+
+
+def capacity(_user=Depends(verified_user)):
+    """FastAPI yield dependency: authenticate before reserving capacity."""
     owner = str(getattr(_user, "id", "") or "local").lower()
-    with live_owner_slot(owner), slot():
+    with live_owner_slot(owner), encode_slot():
         yield
