@@ -53,7 +53,7 @@ export default function LoginPane({
       <h2 className="auth__title" id={titleId}>{t('auth_login_title', 'С возвращением')}</h2>
       <p className="auth__lede">
         {t('auth_login_lede',
-          'Продолжим с того места, где остановились. Клипы и настройки остаются на вашей машине.')}
+          'Продолжим с того места, где остановились: история нарезки и готовые клипы ждут в аккаунте.')}
       </p>
 
       <div className="auth__fields">
