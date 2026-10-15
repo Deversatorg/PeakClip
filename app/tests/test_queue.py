@@ -266,10 +266,14 @@ def run():
         check(one.get(f"/api/renders/{uuid.uuid4()}").status_code == 404,
               "несуществующая перерисовка обязана отвечать 404")
 
+        # Считаем прирост, а не всю очередь: тесты, прошедшие раньше в том же
+        # Redis (test_framing_sequential_queue_flow), оставляют в ней свои
+        # перерисовки, которые без воркера никто не забирает.
+        before = len(queue.render_queue().job_ids)
         batch = one.post("/api/clips/rerender-title-batch", json={"items": [item, item]})
         check(batch.status_code == 202 and batch.json().get("render_id"),
               f"пакет — одна задача очереди: {batch.status_code} {batch.text}")
-        check(len(queue.render_queue().job_ids) == 2,
+        check(len(queue.render_queue().job_ids) == before + 1,
               "пакет обязан ставиться одной задачей, а не задачей на клип")
 
     # --- отмена в ту же секунду, когда воркер берёт задачу ------------------
