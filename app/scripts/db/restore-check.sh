@@ -4,7 +4,7 @@
 # Бэкап, который ни разу не восстанавливали, — это файл, а не бэкап. Проверка
 # раз в месяц, руками:
 #
-#   docker compose -f docker-compose.prod.yml --env-file .env.prod \
+#   docker compose -p peakclip-prod -f docker-compose.prod.yml --env-file .env.prod \
 #       exec backup sh /scripts/restore-check.sh
 #
 # Рабочую базу не трогает: восстанавливает во временную рядом и удаляет её.

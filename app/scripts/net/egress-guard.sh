@@ -188,5 +188,5 @@ while iptables -D "$CHAIN" -s "$SUBNET" -m conntrack --ctstate ESTABLISHED,RELAT
 
 echo "Готово. Проверить: sh $0 --check"
 echo "Проверить делом — из контейнера воркера:"
-echo "  docker compose -f docker-compose.prod.yml exec worker sh -c \\"
+echo "  docker compose -p peakclip-prod -f docker-compose.prod.yml exec worker sh -c \\"
 echo "    'wget -T 5 -qO- http://169.254.169.254/ || echo ЗАКРЫТО'"

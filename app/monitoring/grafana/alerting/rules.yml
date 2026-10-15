@@ -28,7 +28,7 @@ groups:
           severity: critical
         annotations:
           summary: "API Peakclip не отвечает на опрос метрик уже 5 минут"
-          description: "Проверить: docker compose -f docker-compose.prod.yml ps и логи службы api."
+          description: "Проверить: docker compose -p peakclip-prod -f docker-compose.prod.yml ps и логи службы api."
         noDataState: Alerting
         execErrState: Alerting
         data:

@@ -1341,7 +1341,7 @@ redis, minio), прогон трёхчасового стрима 2859763958 в 
       независимо друг от друга:
 
       ```bash
-      docker compose -f docker-compose.prod.yml exec worker ffmpeg -hide_banner -encoders | grep nvenc
+      docker compose -p peakclip-prod -f docker-compose.prod.yml exec worker ffmpeg -hide_banner -encoders | grep nvenc
       ```
 
 - [ ] Диск: под `/var/lib/docker` и тома — с запасом. Образ с библиотеками CUDA

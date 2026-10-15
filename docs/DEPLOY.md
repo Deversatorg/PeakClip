@@ -14,7 +14,7 @@
 Все команды — из папки `app/`. Для краткости:
 
 ```bash
-alias pc='docker compose -f docker-compose.prod.yml --env-file .env.prod'
+alias pc='docker compose -p peakclip-prod -f docker-compose.prod.yml --env-file .env.prod'
 ```
 
 ## Что в стеке
@@ -448,7 +448,12 @@ Postgres/Redis и хранилище; перенаправление на эти
 созданные до этой правки, остались за root — на них надо один раз поменять
 владельца, иначе воркер не сможет писать:
 
+Имя проекта `peakclip-prod` задано в `pc` и в команде репетиции. Перед
+исправлением проверьте, что это существующие тома именно запущенного стека:
+
 ```bash
+pc ps
+docker volume inspect peakclip-prod_peakclip_output peakclip-prod_peakclip_cache >/dev/null
 docker run --rm -v peakclip-prod_peakclip_output:/o -v peakclip-prod_peakclip_cache:/c \
     alpine chown -R 10001:10001 /o /c
 ```
