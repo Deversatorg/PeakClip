@@ -3,6 +3,11 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useI18n } from '../useI18n';
 import { errorText, responseErrorCode } from '../components/auth/messages';
 import { PASSWORD_MIN } from '../components/auth/validation';
+import { refreshAccount } from '../useAccount';
+
+// Внутри <main> из Layout: своя страница — блок, а не второй <main>. Отступы —
+// как у соседних служебных страниц (HistoryPage): класса auth-page в стилях нет.
+const PAGE_STYLE = { paddingTop: 'var(--s7)', paddingBottom: 'var(--s8)' };
 
 /* Куда ведёт ссылка из письма о сбросе пароля.
 
@@ -29,7 +34,13 @@ export default function ResetPasswordPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token: params.get('token') || '', password }),
       });
-      if (response.ok) { setState('done'); return; }
+      if (response.ok) {
+        // Сервер погасил все сессии, включая эту, — шапка не должна дальше
+        // показывать вошедшего человека с профилем, который уже не откроется.
+        refreshAccount();
+        setState('done');
+        return;
+      }
       const body = await response.json().catch(() => null);
       // Без токена в адресе или с паролем длиннее 128 сервер отвечает 422
       // списком полей — раньше он попадал сюда как есть и полоса была пустой.
@@ -42,16 +53,16 @@ export default function ResetPasswordPage() {
 
   if (state === 'done') {
     return (
-      <main className="shell auth-page">
+      <div className="shell auth-page" style={PAGE_STYLE}>
         <h1>{t('auth_reset_title', 'Новый пароль')}</h1>
         <p role="status">{t('auth_reset_done', 'Пароль изменён. Войдите с новым паролем')}</p>
         <p><Link to="/login">{t('auth_login', 'Войти')}</Link></p>
-      </main>
+      </div>
     );
   }
 
   return (
-    <main className="shell auth-page">
+    <div className="shell auth-page" style={PAGE_STYLE}>
       <h1>{t('auth_reset_title', 'Новый пароль')}</h1>
       <p>{t('auth_reset_lede', 'Задайте пароль, которым будете входить')}</p>
       <form onSubmit={submit} noValidate>
@@ -71,6 +82,6 @@ export default function ResetPasswordPage() {
           {t('auth_reset_submit', 'Сохранить пароль')}
         </button>
       </form>
-    </main>
+    </div>
   );
 }
