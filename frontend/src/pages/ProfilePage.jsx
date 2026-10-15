@@ -53,23 +53,26 @@ function ProfilePageContent({ accountState }) {
   // История перечитывается и после окна правки (ClipHistoryTab): новое
   // название и вшитый файл должны появиться в списке без перезагрузки.
   const aliveRef = useRef(true);
+  const runsRequestRef = useRef(0);
   const loadRuns = useCallback(async () => {
+    const request = ++runsRequestRef.current;
     try {
       const response = await fetch('/api/runs');
       if (response.status === 401) {
+        if (!aliveRef.current || request !== runsRequestRef.current) return;
         await refreshAccount();
         return;
       }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
-      if (!aliveRef.current) return;
+      if (!aliveRef.current || request !== runsRequestRef.current) return;
       setRuns(Array.isArray(data.runs) ? data.runs : []);
       setRunsTotal(Number.isFinite(data.total) ? data.total : null);
       setActiveRun(data.active || null);
       setRunsLoaded(true);
       setRunsError(false);
     } catch {
-      if (aliveRef.current) setRunsError(true);
+      if (aliveRef.current && request === runsRequestRef.current) setRunsError(true);
     }
   }, []);
   const loadStorage = useCallback(() => {

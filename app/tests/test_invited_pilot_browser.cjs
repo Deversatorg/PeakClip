@@ -727,6 +727,93 @@ test('profile does not show a previous account history response after account sw
   }
 });
 
+test('profile ignores an older same-account history response', async (t) => {
+  const playwright = playwrightModule();
+  if (!playwright) {
+    if (process.env.PEAKCLIP_BROWSER_SMOKE_REQUIRED === '1') {
+      throw new Error('Playwright is required for the CI browser smoke test');
+    }
+    t.skip('Install Playwright and set PEAKCLIP_PLAYWRIGHT_PATH if it is not on Node module paths');
+    return;
+  }
+  assert.ok(fs.existsSync(VITE), `Vite entrypoint missing: ${VITE}`);
+
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const vite = spawn(process.execPath, [VITE, '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+    cwd: FRONTEND,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  let browser;
+  let releaseInitial;
+  try {
+    await waitForServer(`${base}/`, vite);
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage();
+    const account = { id: 'same-account', name: 'Same Account', email: 'same@example.com',
+      emailVerified: true, fresh: false, role: 'user', plan: 'free', hasPassword: true, providers: [] };
+    let initialStarted;
+    const initialRequestStarted = new Promise((resolve) => { initialStarted = resolve; });
+    let reloadStarted;
+    const reloadRequestStarted = new Promise((resolve) => { reloadStarted = resolve; });
+    const initialResponseReleased = new Promise((resolve) => { releaseInitial = resolve; });
+    let runReads = 0;
+    const json = (route, body) => route.fulfill({ status: 200,
+      contentType: 'application/json', body: JSON.stringify(body) });
+    const history = (title) => ({
+      runs: [{ runId: title, title, sourceUrl: '', platform: 'twitch', status: 'done',
+        startedAt: '2026-10-12T10:00:00Z', vodDurationSec: 600, elapsedSec: 20,
+        reranker: 'off', expiresAt: null, pinned: false, pinnedAt: null, clips: [], feedback: null }],
+      total: 1,
+      active: null,
+    });
+    await page.route('**/api/**', async (route) => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === '/api/health') return json(route, { ok: true, auth: true, lab: false,
+        google: false, pilotPaused: false, asr: true, model: { available: true }, cv: true });
+      if (pathname === '/api/auth/me') return json(route, account);
+      if (pathname === '/api/runs') {
+        runReads += 1;
+        if (runReads === 1) {
+          initialStarted();
+          await initialResponseReleased;
+          return json(route, history('Older history response'));
+        }
+        reloadStarted();
+        return json(route, history('Newer history response'));
+      }
+      if (pathname === '/api/account/storage') return json(route, { outputBytes: 0, cacheBytes: 0, freeBytes: 0 });
+      if (pathname === '/api/account/quota') return json(route, { unlimited: false, remainingMinutes: 120,
+        plan: { id: 'free', monthlyMinutes: 120 }, usedMinutes: 0, reservedMinutes: 0,
+        resetsAt: '2026-11-01T00:00:00Z' });
+      if (pathname === '/api/account/active-job' || pathname === '/api/jobs/active') return json(route, { job: null });
+      return json(route, {});
+    });
+
+    await page.goto(`${base}/profile`);
+    await initialRequestStarted;
+    // This event uses the same history reload hook as a completed run/edit.
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('peakclip:job-finished')));
+    await reloadRequestStarted;
+    await page.getByText('Newer history response').waitFor({ timeout: 10_000 });
+
+    // The initial request began first but resolves last; it must not replace
+    // the fresher result for this same account.
+    releaseInitial();
+    await page.waitForTimeout(150);
+    assert.equal(await page.getByText('Older history response').count(), 0,
+      'a late same-account response must not replace the newer history');
+    assert.equal(await page.getByText('Newer history response').count(), 1,
+      'the newest history response should remain visible');
+    assert.equal(runReads, 2, 'the test should overlap exactly two history requests');
+  } finally {
+    if (releaseInitial) releaseInitial();
+    if (browser) await browser.close();
+    vite.kill();
+  }
+});
+
 test('history editor ignores a delayed previous-account run response after account switch', async (t) => {
   const playwright = playwrightModule();
   if (!playwright) {
