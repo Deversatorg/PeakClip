@@ -585,3 +585,19 @@ test('ответ сервера без кода ошибки всё равно �
     assert.ok(errorText(t, code), `для ${code} нет текста`);
   }
 });
+
+test('у каждого английского текста есть русский: иначе русский экран говорит по-английски', () => {
+  // useI18n ищет ключ в выбранном языке, затем в английском — ключ, которого
+  // нет в ru, показывается русскому читателю английским. Так в форме
+  // регистрации стояло «If you have an invite», а отказы приглашений и
+  // ссылка «Войти» после сброса пароля были на английском.
+  const vm = require('node:vm');
+  const fs = require('node:fs');
+  const sandbox = { window: {}, document: { querySelectorAll: () => [], addEventListener() {},
+                                            documentElement: {} },
+                    localStorage: { getItem: () => null, setItem() {} } };
+  vm.runInNewContext(fs.readFileSync(path.join(SRC, '../public/i18n.js'), 'utf8'), sandbox);
+  const { ru, en } = sandbox.window.translations;
+  const missing = Object.keys(en).filter((key) => !(key in ru));
+  assert.deepEqual(missing, [], `нет в русском словаре: ${missing.join(', ')}`);
+});
