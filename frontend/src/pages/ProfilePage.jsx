@@ -9,6 +9,7 @@ import SettingsTab from './profile/SettingsTab';
 import { accountStats, dayLabel, hours, initialOf } from './profile/format';
 import { humanMinutes, resetLabel } from '../quota';
 import { devHeaders } from '../quotaForm';
+import { openAuthInPlace } from '../components/auth/openAuth';
 import './ProfilePage.css';
 
 /* Профиль: шапка со статистикой и три вкладки.
@@ -196,7 +197,10 @@ export default function ProfilePage() {
             {t('prof_guest_text',
               'В профиле лежит история нарезки, сохранённые наборы настроек и состояние хранилища.')}
           </p>
-          <Link className="btn" to="/login">{t('acct_enter', 'Войти')}</Link>
+          {/* Окно входа — здесь же: после входа человек остаётся в профиле. */}
+          <Link className="btn" to="/login" onClick={(event) => openAuthInPlace(event, 'login')}>
+            {t('acct_enter', 'Войти')}
+          </Link>
         </div>
       </div>
     );

@@ -6,6 +6,7 @@ import HeaderSettings from './header/HeaderSettings';
 import TopNav from './header/TopNav';
 import './header/header.css';
 import AuthModal from './auth/AuthModal';
+import { OPEN_AUTH_EVENT } from './auth/openAuth';
 import SignInPrompt from './auth/SignInPrompt';
 import VerifyEmailNotice from './auth/VerifyEmailNotice';
 import { useAuthEnabled, useLab } from '../useLab';
@@ -37,6 +38,15 @@ export default function Layout() {
     const open = () => setGateOpen(true);
     window.addEventListener('peakclip:need-account', open);
     return () => window.removeEventListener('peakclip:need-account', open);
+  }, []);
+  // Окно входа на месте — с заглушек профиля и истории (openAuth.js).
+  useEffect(() => {
+    const open = (event) => {
+      setGateOpen(false);
+      setOpenedMode(event?.detail?.mode === 'signup' ? 'signup' : 'login');
+    };
+    window.addEventListener(OPEN_AUTH_EVENT, open);
+    return () => window.removeEventListener(OPEN_AUTH_EVENT, open);
   }, []);
   const lab = useLab();
   const authEnabled = useAuthEnabled();

@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom';
+import { openAuthInPlace } from '../../components/auth/openAuth';
 import './HistoryGuest.css';
 
 /* Экран истории для того, кто ещё не вошёл.
@@ -54,8 +55,13 @@ export default function HistoryGuest({ t }) {
         </ul>
 
         <div className="hguest__cta">
-          <Link className="btn" to="/login">{text('acct_enter', 'Войти')}</Link>
-          <Link className="btn btn--ghost" to="/signup">
+          {/* Окно входа — здесь же: после входа человек остаётся в истории,
+              а не попадает на главную (/login открывает окно поверх неё). */}
+          <Link className="btn" to="/login" onClick={(event) => openAuthInPlace(event, 'login')}>
+            {text('acct_enter', 'Войти')}
+          </Link>
+          <Link className="btn btn--ghost" to="/signup"
+                onClick={(event) => openAuthInPlace(event, 'signup')}>
             {text('acct_signup', 'Создать аккаунт')}
           </Link>
         </div>
