@@ -19,9 +19,10 @@ from models.run_edit_claim import RunEditClaim
 from models.render_request import RenderRequest
 from models.session import EmailToken, Session
 from models.usage import UsageEvent
+from models.upload_intent import UploadIntent
 from models.user import OAuthAccount, User
 
 __all__ = [
     "AuditLog", "Clip", "DeletionTask", "EmailToken", "ExtensionRequest", "Invitation", "Job", "OAuthAccount", "Plan", "Preset",
-    "PilotFeedback", "RenderRequest", "RunEditClaim", "Session", "UsageEvent", "User",
+    "PilotFeedback", "RenderRequest", "RunEditClaim", "Session", "UsageEvent", "UploadIntent", "User",
 ]

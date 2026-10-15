@@ -50,10 +50,11 @@ with tempfile.TemporaryDirectory(prefix="peakclip-authprune-") as temp:
         from db import session_factory
         from jobs.cleanup import cleanup_expired
         from models import (AuditLog, DeletionTask, EmailToken, Invitation,
-                            Session, UsageEvent, User)
+                            Session, UploadIntent, UsageEvent, User)
         from settings import settings
         import footage
         from jobs import deletion_tasks
+        from jobs import upload_intents
 
         assert settings.invite_record_grace_days == 30
         moment = now()
@@ -187,6 +188,29 @@ with tempfile.TemporaryDirectory(prefix="peakclip-authprune-") as temp:
         with session_factory()() as db:
             assert db.get(User, pending_deleted_id) is None
             assert db.get(DeletionTask, task_id) is None
+
+        # A crashed PUT can leave an upload reservation after the run is gone.
+        # Keep the account marker until that reservation is reconciled too.
+        with session_factory()() as db:
+            orphaned = User(email="pending-upload@example.invalid", display_name="",
+                            deleted_at=moment - timedelta(days=91))
+            db.add(orphaned)
+            db.flush()
+            orphaned_id = orphaned.id
+            intent = UploadIntent(batch_id=uuid.uuid4(), user_id=orphaned_id,
+                                  job_id=uuid.uuid4(), bucket="",
+                                  storage_key=f"users/{orphaned_id}/orphan.mp4",
+                                  bytes=123)
+            db.add(intent)
+            db.commit()
+            batch_id = intent.batch_id
+        assert cleanup_expired()["tombstones_pruned"] == 0
+        with session_factory()() as db:
+            assert db.get(User, orphaned_id) is not None
+        assert upload_intents.recover_batch(batch_id)["deleted"] == 1
+        assert cleanup_expired()["tombstones_pruned"] == 1
+        with session_factory()() as db:
+            assert db.get(User, orphaned_id) is None
         print("auth artifacts: expired credentials, invitation grace and idempotence OK")
     finally:
         admin.dispose()

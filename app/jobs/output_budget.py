@@ -2,7 +2,7 @@
 
 from sqlalchemy import func, select
 
-from models import Clip, DeletionTask
+from models import Clip, DeletionTask, UploadIntent
 from settings import settings
 
 
@@ -22,16 +22,18 @@ def limit_bytes():
 
 
 def charged_bytes(db, user_id):
-    """Include objects being deleted until their durable cleanup succeeds."""
+    """Count recorded, pending-delete and reserved uploads against the limit."""
     recorded = db.scalar(select(func.coalesce(func.sum(Clip.bytes), 0)).where(
         Clip.user_id == user_id)) or 0
     pending = sum(int((payload or {}).get("bytes") or 0) for payload in db.scalars(
         select(DeletionTask.payload).where(DeletionTask.user_id == user_id)))
-    return int(recorded) + pending
+    planned = db.scalar(select(func.coalesce(func.sum(UploadIntent.bytes), 0)).where(
+        UploadIntent.user_id == user_id)) or 0
+    return int(recorded) + pending + int(planned)
 
 
 def require_room(db, user_id, incoming):
-    """Call while holding the User row lock through commit of the upload."""
+    """Call under the User lock before durable reservation or Clip commit."""
     limit = limit_bytes()
     if not limit:
         return

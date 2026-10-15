@@ -79,70 +79,10 @@ def _put(db, job, path, name, kind, *, expected_bytes=None, uploaded=None, **fie
     return clip
 
 
-def _store(db, job, output_dir, filename, kind, *, expected_bytes=None,
-           uploaded=None, **fields):
-    """Один файл: залить и завести строку. Возвращает id строки или None."""
-    # Имени может не быть вовсе: у клипа без вертикали vertical_file пуст, а
-    # это самый частый случай. Проверка — до сборки пути, иначе os.path.join
-    # падает на None и роняет заливку всего клипа.
-    if not filename:
-        return None
-    path = os.path.join(output_dir, filename)
-    if not os.path.isfile(path):
-        return None
-    if expected_bytes is None:
-        raise RuntimeError("output_appeared_after_budget_check")
-    return str(_put(db, job, path, filename, kind,
-                    expected_bytes=expected_bytes, uploaded=uploaded, **fields).id)
-
-
-def _compensate_failed_upload(user_id, job_id, uploaded):
-    """Delete PUTs whose Clip transaction failed; retry durably if S3 is down."""
-    if not uploaded:
-        return
-    from sqlalchemy import select
-    from db import session_factory
-    from models import Clip, DeletionTask
-
-    sizes = dict(uploaded)
-    keys = list(sizes)
-    try:
-        # A commit error can mean that its response was lost after a successful
-        # commit. Never delete an object that a new transaction sees in Clip.
-        with session_factory()() as db:
-            recorded = set(db.scalars(select(Clip.storage_key).where(
-                Clip.storage_key.in_(keys))))
-        keys = [key for key in keys if key not in recorded]
-    except Exception as exc:  # noqa: BLE001 — ambiguous commit; keep the data
-        print(f"Не удалось проверить откат загрузки {job_id} "
-              f"({type(exc).__name__}: {exc}); нужна сверка бакета", flush=True)
-        return
-    if not keys:
-        return
-    try:
-        blobs.delete_keys(keys)
-        return
-    except Exception as exc:  # noqa: BLE001 — preserve a retry intent below
-        print(f"Не удалось откатить загрузку {job_id} ({type(exc).__name__}: {exc})",
-              flush=True)
-    try:
-        with session_factory()() as db:
-            db.add(DeletionTask(kind="objects", user_id=user_id,
-                                job_id=uuid.UUID(str(job_id)),
-                                payload={"bucket": settings.storage_bucket or "",
-                                         "keys": keys,
-                                         "bytes": sum(sizes[key] for key in keys)}))
-            db.commit()
-    except Exception as exc:  # noqa: BLE001 — storage audit finds any orphan
-        print(f"Не удалось записать повтор очистки {job_id} "
-              f"({type(exc).__name__}: {exc})", flush=True)
-
-
-def _prepare_upload(db, job, paths):
-    """Fence expiry and reserve room before the first storage PUT."""
+def _lock_upload(db, job):
+    """Fence account/run deletion while a publication holds its transaction."""
     from sqlalchemy import select
     from models import Job, User
-    from jobs import output_budget
 
     owner = db.get(User, job.user_id, with_for_update=True)
     if owner is None or owner.deleted_at is not None:
@@ -154,10 +94,86 @@ def _prepare_upload(db, job, paths):
                         .execution_options(populate_existing=True)).scalar_one_or_none()
     if parent is None or parent.retention_state != "live":
         raise RuntimeError("run_expired")
+    return parent
+
+
+def _prepare_upload(db, job, paths):
+    """Fence expiry and check the complete batch before reserving its bytes."""
+    from jobs import output_budget
+
+    _lock_upload(db, job)
     sizes = {path: os.path.getsize(path) for path in paths if path and os.path.isfile(path)}
     output_budget.require_room(db, job.user_id, sum(sizes[path] for path in paths
                                                      if path in sizes))
     return sizes
+
+
+def _reserve_upload(db, job, specs):
+    """Commit every prospective S3 key before the first PUT.
+
+    A separate publication transaction may then die at any instruction. The
+    committed rows retain both cleanup targets and the account byte charge.
+    """
+    from sqlalchemy import select
+    from models import Clip, DeletionTask, UploadIntent
+
+    specs = [spec for spec in specs if spec["path"] and os.path.isfile(spec["path"])]
+    sizes = _prepare_upload(db, job, [spec["path"] for spec in specs])
+    if not specs:
+        return None, []
+    batch_id = uuid.uuid4()
+    planned = []
+    for spec in specs:
+        item = dict(spec, size=sizes[spec["path"]],
+                    key=blobs.key_for(job.user_id, job.id, spec["name"]))
+        key = item["key"]
+        if db.scalar(select(Clip.id).where(Clip.storage_key == key)) is not None:
+            raise RuntimeError("output_key_already_recorded")
+        if db.scalar(select(UploadIntent.id).where(
+                UploadIntent.storage_key == key)) is not None:
+            raise RuntimeError("output_key_upload_in_progress")
+        if any(key in (payload or {}).get("keys", []) for payload in db.scalars(
+                select(DeletionTask.payload).where(DeletionTask.user_id == job.user_id))):
+            raise RuntimeError("output_key_pending_cleanup")
+        db.add(UploadIntent(batch_id=batch_id, user_id=job.user_id,
+                            job_id=job.id, bucket=settings.storage_bucket or "",
+                            storage_key=key, bytes=item["size"]))
+        planned.append(item)
+    db.commit()
+    return batch_id, planned
+
+
+def _claim_upload(db, job, batch_id, planned):
+    """Exclude the cleaner and validate the durable reservation before PUT."""
+    from sqlalchemy import select
+    from models import UploadIntent
+
+    _lock_upload(db, job)
+    if batch_id is None:
+        if planned:
+            raise RuntimeError("upload_intent_missing")
+        return []
+    rows = list(db.scalars(select(UploadIntent).where(
+        UploadIntent.batch_id == batch_id).with_for_update()))
+    expected = {item["key"]: item["size"] for item in planned}
+    actual = {row.storage_key: row.bytes for row in rows}
+    if (actual != expected or any(row.user_id != job.user_id or row.job_id != job.id
+                                  or row.bucket != (settings.storage_bucket or "")
+                                  for row in rows)):
+        raise RuntimeError("upload_intent_missing")
+    return rows
+
+
+def _recover_failed_batch(batch_id):
+    """Ordinary failures clean now; process death leaves the same durable work."""
+    if batch_id is None:
+        return
+    try:
+        from jobs.upload_intents import recover_batch
+        recover_batch(batch_id)
+    except Exception as exc:  # noqa: BLE001 — retain intent for hourly retry
+        print(f"Не удалось сверить загрузку {batch_id} "
+              f"({type(exc).__name__}: {exc}); повторит cleaner", flush=True)
 
 
 def thumbnail(output_dir, clip_file, duration):
@@ -211,41 +227,38 @@ def store_clip(job_id, record, output_dir, expires_at=None):
     if expires_at is not None:
         common["expires_at"] = expires_at
 
-    uploaded = []
-    owner_id = None
+    specs = [{"kind": kind, "name": name, "path": os.path.join(output_dir, name),
+              "fields": common}
+             for kind, name in (("horizontal", clip_file),
+                                ("vertical", record.get("vertical_file")),
+                                ("subtitle", subtitle), ("words", words),
+                                ("thumb", thumb)) if name]
+    batch_id = None
     try:
         with session_factory()() as db:
             job = db.get(Job, job_id)
             if job is None:
                 return {}
-            owner_id = job.user_id
-            names = (clip_file, record.get("vertical_file"), subtitle, words, thumb)
-            sizes = _prepare_upload(db, job, [os.path.join(output_dir, name)
-                                              for name in names if name])
-            def size_of(name):
-                return sizes.get(os.path.join(output_dir, name)) if name else None
-            ids = {
-                "horizontal": _store(db, job, output_dir, clip_file, "horizontal",
-                                     expected_bytes=size_of(clip_file), uploaded=uploaded,
-                                     **common),
-                "vertical": _store(db, job, output_dir, record.get("vertical_file"),
-                                   "vertical", expected_bytes=size_of(record.get("vertical_file")),
-                                   uploaded=uploaded, **common),
-                "subtitle": _store(db, job, output_dir, subtitle, "subtitle",
-                                   expected_bytes=size_of(subtitle), uploaded=uploaded,
-                                   **common),
-                "words": _store(db, job, output_dir, words, "words",
-                                expected_bytes=size_of(words), uploaded=uploaded,
-                                **common),
-                "thumb": _store(db, job, output_dir, thumb, "thumb",
-                                expected_bytes=size_of(thumb), uploaded=uploaded,
-                                **common),
-            }
+            batch_id, planned = _reserve_upload(db, job, specs)
+        with session_factory()() as db:
+            job = db.get(Job, job_id)
+            if job is None:
+                raise RuntimeError("run_expired")
+            intents = _claim_upload(db, job, batch_id, planned)
+            uploaded = []
+            ids = {}
+            for item in planned:
+                clip = _put(db, job, item["path"], item["name"], item["kind"],
+                            expected_bytes=item["size"], uploaded=uploaded,
+                            **item["fields"])
+                ids[item["kind"]] = str(clip.id)
+            for intent in intents:
+                db.delete(intent)
             db.commit()
     except Exception:
-        _compensate_failed_upload(owner_id, job_id, uploaded)
+        _recover_failed_batch(batch_id)
         raise
-    return {kind: value for kind, value in ids.items() if value}
+    return ids
 
 
 def store_plot(job_id, output_dir):
@@ -253,21 +266,32 @@ def store_plot(job_id, output_dir):
     from db import session_factory
     from models import Job
 
-    uploaded = []
-    owner_id = None
+    batch_id = None
     try:
         with session_factory()() as db:
             job = db.get(Job, job_id)
             if job is None:
                 return None
-            owner_id = job.user_id
-            plot = os.path.join(output_dir, "engagement_plot.png")
-            sizes = _prepare_upload(db, job, [plot])
-            plot_id = _store(db, job, output_dir, "engagement_plot.png", "plot",
-                             expected_bytes=sizes.get(plot), uploaded=uploaded)
+            batch_id, planned = _reserve_upload(db, job, [{
+                "kind": "plot", "name": "engagement_plot.png",
+                "path": os.path.join(output_dir, "engagement_plot.png"), "fields": {},
+            }])
+        with session_factory()() as db:
+            job = db.get(Job, job_id)
+            if job is None:
+                raise RuntimeError("run_expired")
+            intents = _claim_upload(db, job, batch_id, planned)
+            uploaded = []
+            plot_id = None
+            for item in planned:
+                clip = _put(db, job, item["path"], item["name"], "plot",
+                            expected_bytes=item["size"], uploaded=uploaded)
+                plot_id = str(clip.id)
+            for intent in intents:
+                db.delete(intent)
             db.commit()
     except Exception:
-        _compensate_failed_upload(owner_id, job_id, uploaded)
+        _recover_failed_batch(batch_id)
         raise
     return plot_id
 
@@ -301,8 +325,7 @@ def store_version(job_id, paths, title, *, publish_filename=None,
         raise ValueError("version_publication_incomplete")
 
     ids, urls = {}, {}
-    uploaded = []
-    owner_id = None
+    batch_id = None
     try:
         with session_factory()() as db:
             job = db.get(Job, job_id)
@@ -310,16 +333,17 @@ def store_version(job_id, paths, title, *, publish_filename=None,
                 if publishing:
                     raise RuntimeError("run_expired")
                 return ids, urls
-            owner_id = job.user_id
-            sizes = _prepare_upload(db, job, list(paths.values()))
-            if publishing and str(owner_id) != str(publish_user_id):
+            if publishing and str(job.user_id) != str(publish_user_id):
                 raise RuntimeError("account_deleted")
+            # Version numbers must be chosen under the same job lock used by
+            # competing renders and expiry. Otherwise both can plan v<N>.
+            _lock_upload(db, job)
+            specs = []
             for kind, path in paths.items():
                 if not path or not os.path.isfile(path):
                     continue
                 name = os.path.basename(path)
-                # Сравнение имени — в Python, а не через LIKE: в именах клипов
-                # полно подчёркиваний, а в LIKE это «любой символ».
+                # Compare basenames in Python: SQL LIKE treats '_' as a wildcard.
                 same = [row for row in db.execute(
                     select(Clip).where(Clip.job_id == job.id, Clip.kind == kind)
                     .order_by(Clip.created_at)).scalars()
@@ -329,10 +353,25 @@ def store_version(job_id, paths, title, *, publish_filename=None,
                     fields.update(candidate_id=same[-1].candidate_id,
                                   duration_sec=same[-1].duration_sec,
                                   expires_at=same[-1].expires_at)
-                clip = _put(db, job, path, f"v{len(same) + 1}/{name}", kind,
-                            expected_bytes=sizes[path], uploaded=uploaded, **fields)
-                ids[kind] = str(clip.id)
-                urls[kind] = blobs.signed_url(clip.storage_key, download_name=name)
+                specs.append({"kind": kind, "name": f"v{len(same) + 1}/{name}",
+                              "path": path, "fields": fields,
+                              "download_name": name})
+            batch_id, planned = _reserve_upload(db, job, specs)
+        with session_factory()() as db:
+            job = db.get(Job, job_id)
+            if job is None:
+                raise RuntimeError("run_expired")
+            intents = _claim_upload(db, job, batch_id, planned)
+            if publishing and str(job.user_id) != str(publish_user_id):
+                raise RuntimeError("account_deleted")
+            uploaded = []
+            for item in planned:
+                clip = _put(db, job, item["path"], item["name"], item["kind"],
+                            expected_bytes=item["size"], uploaded=uploaded,
+                            **item["fields"])
+                ids[item["kind"]] = str(clip.id)
+                urls[item["kind"]] = blobs.signed_url(
+                    clip.storage_key, download_name=item["download_name"])
             if publishing:
                 if not ids:
                     raise RuntimeError("render_version_empty")
@@ -340,8 +379,10 @@ def store_version(job_id, paths, title, *, publish_filename=None,
                 from jobs.service import _apply_clip_update
                 if not _apply_clip_update(job, publish_filename, title or None, ids):
                     raise RuntimeError("Clip result disappeared before version publication")
+            for intent in intents:
+                db.delete(intent)
             db.commit()
     except Exception:
-        _compensate_failed_upload(owner_id, job_id, uploaded)
+        _recover_failed_batch(batch_id)
         raise
     return ids, urls

@@ -199,8 +199,18 @@ def run():
     # If the database cannot commit after S3 accepted a file, compensate
     # immediately rather than leaving an invisible, billable object.
     from sqlalchemy.orm import Session
+    original_commit = Session.commit
+    commit_calls = 0
+
+    def publication_commit_fails(db):
+        nonlocal commit_calls
+        commit_calls += 1
+        if commit_calls == 2:
+            raise RuntimeError("commit failed")
+        return original_commit(db)
+
     try:
-        with patch.object(Session, "commit", side_effect=RuntimeError("commit failed")):
+        with patch.object(Session, "commit", publication_commit_fails):
             uploads.store_version(str(job_id), {
                 "horizontal": os.path.join(folder, clip_name)}, "DB failure")
     except RuntimeError as exc:
@@ -211,7 +221,7 @@ def run():
     check(inventory["dbObjects"] == 4 and inventory["untrackedUserObjects"] == 0,
           f"сбой БД оставил объект без учёта: {inventory}")
 
-    # If compensation itself fails, a durable task retains the byte charge
+    # If immediate cleanup fails, the pre-PUT intent retains the byte charge
     # until the hourly cleaner succeeds.
     original_put, original_delete = blobs.put_file, blobs.delete_keys
     def accepted_then_lost_reply(key, path, content_type=None):
@@ -230,28 +240,56 @@ def run():
             check(False, "сбой после PUT не передан вызывающему коду")
     finally:
         blobs.put_file, blobs.delete_keys = original_put, original_delete
-    from models import DeletionTask
+    from models import UploadIntent
     with session_factory()() as db:
-        tasks = list(db.scalars(select(DeletionTask).where(
-            DeletionTask.user_id == owner_id, DeletionTask.kind == "objects")))
-        check(len(tasks) == 1 and tasks[0].payload.get("bytes", 0) > 0,
-              "не записана задача повторной очистки после сбоя бакета")
+        intents = list(db.scalars(select(UploadIntent).where(
+            UploadIntent.user_id == owner_id)))
+        check(len(intents) == 1 and intents[0].bytes > 0,
+              "не сохранено намерение загрузки после сбоя бакета")
         check(output_budget.charged_bytes(db, owner_id) > recorded_bytes,
               "объект в очереди удаления не занимает квоту")
     try:
         uploads.store_version(str(job_id), {
             "horizontal": os.path.join(folder, clip_name)}, "Retry before cleanup")
     except RuntimeError as exc:
-        check(str(exc) == "output_key_pending_cleanup",
+        check(str(exc) == "output_key_upload_in_progress",
               f"неожиданный отказ повтора до очистки: {exc}")
     else:
         check(False, "повтор перезаписал объект, ожидающий удаления")
-    from jobs.deletion_tasks import retry_pending
-    check(retry_pending()["completed"] == 1,
+    from jobs.upload_intents import retry_pending
+    check(retry_pending(older_than=timedelta(seconds=0))["completed"] == 1,
           "повторная очистка объекта не завершилась")
     inventory = storage_audit.snapshot()
     check(inventory["dbObjects"] == 4 and inventory["untrackedUserObjects"] == 0,
           f"повторная очистка оставила объект: {inventory}")
+
+    # A hard worker death after the first PUT of a two-file batch skips
+    # Python's Exception handler. Both reservations remain, even though only
+    # one object reached S3, and the cleaner reconciles both keys.
+    def put_then_die(key, path, content_type=None):
+        original_put(key, path, content_type)
+        raise WorkerKilled()
+
+    try:
+        with patch.object(blobs, "put_file", put_then_die):
+            uploads.store_version(str(job_id), {
+                "horizontal": os.path.join(folder, clip_name),
+                "vertical": os.path.join(folder, vertical_name)}, "Killed after PUT")
+    except WorkerKilled:
+        pass
+    else:
+        check(False, "не удалось смоделировать смерть worker после PUT")
+    with session_factory()() as db:
+        intents = list(db.scalars(select(UploadIntent).where(
+            UploadIntent.user_id == owner_id)))
+        check(len(intents) == 2 and output_budget.charged_bytes(db, owner_id) > recorded_bytes,
+              "обрыв worker потерял намерение загрузки или квоту")
+    check(storage_audit.snapshot(at=now() + timedelta(hours=2))["untrackedUserObjects"] == 1,
+          "обрыв worker не оставил ожидаемый объект для сверки")
+    check(retry_pending(older_than=timedelta(seconds=0))["completed"] == 1,
+          "уборка не подобрала загрузку после смерти worker")
+    check(storage_audit.snapshot()["untrackedUserObjects"] == 0,
+          "уборка не удалила объект после смерти worker")
 
     record["files"] = files
     with session_factory()() as db:
@@ -502,10 +540,15 @@ def run():
         crash_entry, _ = clip_versions.add(
             folder, base, "burn", ("horizontal",), prune=False)
         original_commit = Session.commit
+        commit_calls = 0
 
         def commit_then_die(db):
-            original_commit(db)
-            raise WorkerKilled()
+            nonlocal commit_calls
+            commit_calls += 1
+            result = original_commit(db)
+            if commit_calls == 2:
+                raise WorkerKilled()
+            return result
 
         try:
             with patch.object(Session, "commit", commit_then_die):
@@ -546,9 +589,15 @@ def run():
         ambiguous_entry, _ = clip_versions.add(
             folder, base, "burn", ("horizontal",), prune=False)
 
+        commit_calls = 0
+
         def commit_then_lose_reply(db):
-            original_commit(db)
-            raise ConnectionError("commit reply lost")
+            nonlocal commit_calls
+            commit_calls += 1
+            result = original_commit(db)
+            if commit_calls == 2:
+                raise ConnectionError("commit reply lost")
+            return result
 
         try:
             with patch.object(Session, "commit", commit_then_lose_reply):
