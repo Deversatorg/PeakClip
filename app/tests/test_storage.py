@@ -661,6 +661,105 @@ def run():
               clip_versions.entry_of(rolled_back, failed_entry["id"]) is None,
               "сбой до commit оставил неопубликованную локальную версию")
 
+        # More than KEEP edits must retire old S3 rows as well as local files.
+        # Fail the final delete once: quota remains charged by the durable
+        # deletion task until a retry succeeds. Shared/current files survive.
+        from models import DeletionTask
+        version_keys = []
+        first_new_id = first_new_url = None
+        for index in range(clip_versions.KEEP + 2):
+            clip_versions.begin_render_update(folder, base)
+            latest_entry, _ = clip_versions.add(
+                folder, base, "burn", ("horizontal",), prune=False)
+            new_ids, new_urls = uploads.store_version(
+                str(job_id), {"horizontal": os.path.join(folder, clip_name)},
+                f"Version {index}", publish_filename=clip_name,
+                publish_user_id=owner_id,
+                before_commit=lambda ids, vid=latest_entry["id"]:
+                    clip_versions.set_blob(folder, base, vid, ids))
+            if index == 0:
+                first_new_id = new_ids["horizontal"]
+                first_new_url = new_urls["horizontal"]
+            with session_factory()() as db:
+                version_keys.append(db.get(Clip, uuid.UUID(new_ids["horizontal"])).storage_key)
+            clip_versions.finish_add(folder, base)
+            if index == clip_versions.KEEP + 1:
+                with patch.object(blobs, "delete_keys",
+                                  side_effect=ConnectionError("prune delete unavailable")):
+                    clip_versions.finish_render_update(folder, base)
+            else:
+                clip_versions.finish_render_update(folder, base)
+        numbers = [int(key.rsplit("/", 2)[-2][1:]) for key in version_keys]
+        check(numbers == sorted(set(numbers)),
+              f"после уборки версии повторно использовали ключ: {version_keys}")
+        pruned_history = clip_versions.load(folder, base)
+        check(len(pruned_history["versions"]) == clip_versions.KEEP + 1
+              and clip_versions.entry_of(pruned_history, "v1") is not None,
+              "локальная история не сохранила v1 и последние версии")
+        with session_factory()() as db:
+            check(db.get(Clip, uuid.UUID(first_new_id)) is None,
+                  "отброшенная версия осталась строкой clips")
+            check(db.get(Clip, uuid.UUID(new_ids["horizontal"])) is not None,
+                  "активная версия удалена вместе со старой")
+            current_vertical = (db.get(Job, job_id).result["clips"][0]
+                                ["files"].get("vertical"))
+            check(current_vertical and db.get(Clip, uuid.UUID(current_vertical)) is not None,
+                  "общая с прежней версией вертикаль удалена")
+            pending = list(db.scalars(select(DeletionTask).where(
+                DeletionTask.user_id == owner_id, DeletionTask.job_id == job_id,
+                DeletionTask.kind == "objects")))
+            check(bool(pending) and output_budget.charged_bytes(db, owner_id) >
+                  sum(row.bytes for row in db.scalars(select(Clip).where(
+                      Clip.user_id == owner_id))),
+                  "сбой удаления старой версии не удержал квоту")
+        check(fetch(first_new_url)[0] in (403, 404),
+              "ссылка на отброшенную версию всё ещё открывается")
+        check(fetch(new_urls["horizontal"])[0] == 200,
+              "ссылка на активную версию пропала при уборке")
+        from jobs.deletion_tasks import retry_pending as retry_deletions
+        check(retry_deletions()["completed"] >= 1,
+              "повтор удаления старой версии не завершился")
+        with session_factory()() as db:
+            check(not list(db.scalars(select(DeletionTask.id).where(
+                DeletionTask.user_id == owner_id, DeletionTask.job_id == job_id,
+                DeletionTask.kind == "objects"))),
+                "после успешного повтора осталась задача удаления версии")
+
+        # A worker can die after pruning the local manifest but before
+        # scheduling S3 cleanup. The hourly sweep must find the detached row.
+        from jobs import version_prune
+        before_sweep = storage_audit.snapshot()["dbObjects"]
+        clip_versions.begin_render_update(folder, base)
+        sweep_entry, _ = clip_versions.add(
+            folder, base, "burn", ("horizontal",), prune=False)
+        uploads.store_version(
+            str(job_id), {"horizontal": os.path.join(folder, clip_name)},
+            "Recover pruned storage", publish_filename=clip_name,
+            publish_user_id=owner_id,
+            before_commit=lambda ids: clip_versions.set_blob(
+                folder, base, sweep_entry["id"], ids))
+        clip_versions.finish_add(folder, base)
+        with patch.object(version_prune, "prune_clip",
+                          side_effect=ConnectionError("prune database unavailable")):
+            clip_versions.finish_render_update(folder, base)
+        sweep = version_prune.sweep_pending()
+        check(sweep["scheduled"] >= 1 and sweep["errors"] == 0,
+              f"часовая уборка не нашла отброшенную версию: {sweep}")
+        check(storage_audit.snapshot()["dbObjects"] == before_sweep,
+              "часовая уборка не восстановила число учтённых объектов")
+        kept = clip_versions.load(folder, base)["versions"][1]
+        with session_factory()() as db:
+            check(db.get(Clip, uuid.UUID(kept["blob"]["horizontal"])) is not None,
+                  "сохранённая версия потеряла объект")
+        clip_versions.begin_render_update(folder, base)
+        kept_entry, kept_history = clip_versions.activate(folder, base, kept["id"])
+        reopened_version = clip_versions.response(
+            folder, base, kept_entry, kept_history, owner,
+            {"clip_url": new_urls["horizontal"]})
+        clip_versions.finish_render_update(folder, base)
+        check(fetch(reopened_version["url"])[0] == 200,
+              "сохранённая старая версия не открылась после уборки")
+
         stranger = rerender.run_batch([item], str(other_id))["results"][0]
         check(stranger.get("ok") is False and stranger.get("status") == 404,
               f"воркер перерисовал чужой клип: {stranger}")

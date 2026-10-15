@@ -160,6 +160,8 @@ def cleanup_expired():
     from jobs import extend
     extension_idempotency_keys = extend.cleanup_requests(moment)
     render_updates = recover_interrupted_render_updates()
+    from jobs.version_prune import sweep_pending as sweep_old_versions
+    old_versions = sweep_old_versions()
     with _session() as db:
         candidates = db.execute(
             select(Clip.job_id, Job.user_id)
@@ -310,6 +312,7 @@ def cleanup_expired():
             "extension_idempotency_keys": extension_idempotency_keys,
             "render_requests": render_cleanup,
             "render_updates": render_updates,
+            "old_versions": old_versions,
             "footage": footage_files,
             "deletions_attempted": pending_deletions["attempted"],
             "deletions_completed": pending_deletions["completed"],

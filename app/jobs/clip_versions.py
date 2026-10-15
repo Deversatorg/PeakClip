@@ -166,6 +166,14 @@ def finish_render_update(folder, cb):
     except FileNotFoundError:
         pass
     release_render_update(folder, cb)
+    # The local history has already discarded old versions. Reconcile their
+    # stored rows now; the hourly sweep repeats this after a worker death.
+    try:
+        from jobs.version_prune import prune_clip
+        prune_clip(folder, cb)
+    except Exception as exc:  # noqa: BLE001 — publication already succeeded
+        print(f"Version prune {cb} postponed ({type(exc).__name__}: {exc})",
+              flush=True)
 
 
 def _load_manifest(folder, cb):

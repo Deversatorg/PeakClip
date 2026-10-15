@@ -10,6 +10,7 @@
 из бакета ради перерисовки незачем; со второй машиной (этап 9) это изменится.
 """
 import os
+import re
 import subprocess
 import uuid
 from datetime import timedelta
@@ -353,7 +354,14 @@ def store_version(job_id, paths, title, *, publish_filename=None,
                     fields.update(candidate_id=same[-1].candidate_id,
                                   duration_sec=same[-1].duration_sec,
                                   expires_at=same[-1].expires_at)
-                specs.append({"kind": kind, "name": f"v{len(same) + 1}/{name}",
+                # Pruning removes old Clip rows. Counting surviving rows would
+                # reuse a storage key and could make an old signed URL point to
+                # new content; the highest retained version is monotonic.
+                versions = [int(match.group(1)) for row in same
+                            if (match := re.fullmatch(
+                                r"v([0-9]+)", row.storage_key.rsplit("/", 2)[-2]))]
+                next_version = max(versions, default=1) + 1
+                specs.append({"kind": kind, "name": f"v{next_version}/{name}",
                               "path": path, "fields": fields,
                               "download_name": name})
             batch_id, planned = _reserve_upload(db, job, specs)
