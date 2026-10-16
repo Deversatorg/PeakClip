@@ -25,7 +25,46 @@ APP = os.path.dirname(HERE)
 sys.path.insert(0, APP)
 sys.path.insert(0, HERE)
 
-import app as webapp
+# Своя временная база, как у test_queue.py: раньше тест писал пользователя
+# test_flow_runner@example.com и задачи прямо в базу из PEAKCLIP_DATABASE_URL —
+# то есть в рабочую базу разработчика — и не убирал их. Окружение ставится
+# ДО импорта приложения: настройки читаются при импорте.
+from sqlalchemy import create_engine, text  # noqa: E402
+from sqlalchemy.engine import make_url  # noqa: E402
+
+SOURCE_URL = os.environ.get("PEAKCLIP_DATABASE_URL", "").strip()
+if not SOURCE_URL:
+    print("пропущен: не задан PEAKCLIP_DATABASE_URL")
+    sys.exit(0)
+_source = make_url(SOURCE_URL)
+TEMP_DB = f"peakclip_framingseq_{uuid.uuid4().hex[:8]}"
+_admin = create_engine(_source.set(database="postgres"), isolation_level="AUTOCOMMIT")
+with _admin.connect() as _connection:
+    _connection.execute(text(f'CREATE DATABASE "{TEMP_DB}"'))
+os.environ["PEAKCLIP_DATABASE_URL"] = _source.set(database=TEMP_DB).render_as_string(
+    hide_password=False)
+_migrate = subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], cwd=APP,
+                          env=dict(os.environ, PYTHONIOENCODING="utf-8"),
+                          capture_output=True, text=True, encoding="utf-8", errors="replace")
+if _migrate.returncode != 0:
+    print(_migrate.stdout, _migrate.stderr)
+    sys.exit(1)
+
+
+def drop_temp_db():
+    try:
+        import db as db_module
+        db_module.reset()
+    except Exception:
+        pass
+    with _admin.connect() as connection:
+        connection.execute(text(
+            f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{TEMP_DB}'"))
+        connection.execute(text(f'DROP DATABASE IF EXISTS "{TEMP_DB}"'))
+    _admin.dispose()
+
+
+import app as webapp  # noqa: E402
 from config import FFMPEG, OUTPUT_DIR
 from db import session_factory
 from models import User, Job
@@ -96,7 +135,39 @@ def wait_for_render_client(client, render_id, timeout_sec=60):
     raise TimeoutError(f"Render job {render_id} timed out after {timeout_sec}s")
 
 
+def start_render_worker():
+    """Свой воркер очереди перерисовок — в потоке этого же процесса.
+
+    Раньше тест ждал внешний render-worker, слушающий тот же Redis. В
+    полном прогоне тестов (свой номер базы Redis) его нет, и тест падал по
+    таймауту, хотя сама перерисовка работала. Сигналы RQ ставит только в
+    главном потоке, поэтому их здесь нет, а таймаут задачи — по таймеру.
+    """
+    import threading
+    from rq import SimpleWorker
+    from rq.timeouts import TimerDeathPenalty
+
+    class ThreadWorker(SimpleWorker):
+        death_penalty_class = TimerDeathPenalty
+
+        def _install_signal_handlers(self):
+            pass
+
+    target = queue.render_queue()
+    stop = threading.Event()
+
+    def loop():
+        worker = ThreadWorker([target], connection=target.connection)
+        while not stop.is_set():
+            worker.work(burst=True, logging_level="WARNING")
+            stop.wait(0.5)
+
+    threading.Thread(target=loop, daemon=True).start()
+    return stop
+
+
 def test_sequential_queue_flow():
+    worker_stop = start_render_worker()
     user, token = create_or_get_test_user()
     user_id_str = str(user.id)
     ratelimit.reset(f"render:{user_id_str}")
@@ -322,8 +393,12 @@ def test_sequential_queue_flow():
             print("=== ВСЕ ЭТАПЫ ПОСЛЕДОВАТЕЛЬНОГО ПЕРЕРЕНДЕРА И ПЕРЕКЛЮЧЕНИЯ УСПЕШНО ПРОЙДЕНЫ! ===")
 
     finally:
+        worker_stop.set()
         shutil.rmtree(test_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":
-    test_sequential_queue_flow()
+    try:
+        test_sequential_queue_flow()
+    finally:
+        drop_temp_db()
