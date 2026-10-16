@@ -64,3 +64,23 @@ if failures:
     print(f"\nПРОВАЛЫ: {failures}")
     sys.exit(1)
 print("\nотмена во время распознавания речи работает")
+
+
+# Кадрирование: отмена между кадрами поиска лиц и не превращается в
+# «анализ не удался — размытые поля».
+import numpy as np  # noqa: E402
+import framing  # noqa: E402
+
+if framing.faces_available():
+    progress.reset()
+    progress.request_cancel()
+    try:
+        framing.detect_faces(np.zeros((4, 32, 32, 3), dtype=np.uint8))
+        failures.append("поиск лиц не слышит отмену")
+        print("  FAIL поиск лиц не слышит отмену")
+    except InterruptedError:
+        print("  ok   поиск лиц прерывается отменой")
+    finally:
+        progress.reset()
+if failures:
+    sys.exit(1)

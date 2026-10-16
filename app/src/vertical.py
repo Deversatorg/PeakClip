@@ -1959,6 +1959,10 @@ def render_vertical_from_source(source_path, out_path, clip_start, clip_end, *,
                 report["fallback_from"].append(
                     "лиц нет (opencv или модель YuNet отсутствуют) — "
                     "кадрирование только по движению и заметности")
+        except InterruptedError:
+            # Отмена прогона — не «анализ не удался»: иначе вместо остановки
+            # клип дорендерился бы с размытыми полями.
+            raise
         except Exception as e:
             report["fallback_from"].append(f"анализ кадра не удался: {e}")
             auto_decisions = [AutoDecision(
@@ -1980,6 +1984,8 @@ def render_vertical_from_source(source_path, out_path, clip_start, clip_end, *,
                 report["fallback_from"].append(
                     "лиц нет (opencv или модель YuNet отсутствуют) — "
                     "кадрирование только по движению и заметности")
+        except InterruptedError:
+            raise
         except Exception as e:
             report["fallback_from"].append(f"анализ кадра не удался: {e}")
 

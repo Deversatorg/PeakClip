@@ -661,7 +661,12 @@ def detect_faces(frames_bgr):
     height, width = frames_bgr.shape[1:3]
     detector = _get_detector(width, height)
     found = []
-    for frame in frames_bgr:
+    import progress
+    for index, frame in enumerate(frames_bgr):
+        # Отмена прогона — между кадрами, а не после всей выборки: на
+        # процессоре без видеокарты длинный клип разбирается заметное время.
+        if index % 16 == 0 and progress.is_cancelled():
+            raise InterruptedError("Cancelled by user")
         _, boxes = detector.detect(np.ascontiguousarray(frame))
         if boxes is None:
             found.append([])
