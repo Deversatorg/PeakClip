@@ -1071,9 +1071,15 @@ function renderSeqDetail(segs) {
 function renderSeqSummary(segs) {
   const summary = $('seqSummary');
   if (!segs.length) { summary.textContent = ''; return; }
-  const len = +$('maxDuration').value || 45;
+  const len = Math.max(5, +$('maxDuration').value || 45);
   const last = segs[segs.length - 1];
-  summary.textContent = `${segs.length} × ${humanSeconds(len)} · ${formatHMS(seqStartSeconds)}–${formatHMS(last.end)}`;
+  // Последняя часть упирается в конец видео и бывает короче: у ролика на 19 с
+  // сводка обещала «1 × 45 с». Короткий хвост пишется своей длиной.
+  const tail = Math.round(last.end - last.start);
+  const parts = tail < len
+    ? (segs.length > 1 ? `${segs.length - 1} × ${humanSeconds(len)} + ` : '1 × ') + humanSeconds(tail)
+    : `${segs.length} × ${humanSeconds(len)}`;
+  summary.textContent = `${parts} · ${formatHMS(seqStartSeconds)}–${formatHMS(last.end)}`;
 }
 
 function renderSeqTimeline() {
