@@ -85,8 +85,8 @@ def fetch_youtube_metadata(url, use_cache=True):
             pass
 
     cmd = yt_dlp_cmd("--no-playlist", "--dump-single-json", url)
-    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
-                            errors="replace", check=True, timeout=120)
+    result = progress.run_cancellable(cmd, capture_output=True, text=True, encoding="utf-8",
+                                      errors="replace", check=True, timeout=120)
     full_data = json.loads(result.stdout)
 
     # Keep only essential fields to prevent megabyte-sized cache files
@@ -217,6 +217,8 @@ def get_heatmap_moments(url, top_k=5, window_seconds=15, output_dir=None,
 
     try:
         video_data = fetch_youtube_metadata(url, use_cache=use_cache)
+    except InterruptedError:
+        raise
     except Exception as e:
         print(f"Error fetching YouTube data: {e}")
         return []

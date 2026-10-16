@@ -18,13 +18,14 @@ import subprocess
 import tempfile
 import urllib.request
 
+import progress
 from config import yt_dlp_cmd
 
 
 def _dump_json(url, save_to=None):
     cmd = yt_dlp_cmd("--no-playlist", "--skip-download", "--dump-single-json", url)
-    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
-                            errors="replace", check=True, timeout=60)
+    result = progress.run_cancellable(cmd, capture_output=True, text=True, encoding="utf-8",
+                                      errors="replace", check=True, timeout=60)
     info = json.loads(result.stdout)
     if save_to:
         # Тот же ответ целиком — загрузчик буферов берёт его через
@@ -38,6 +39,8 @@ def fetch_info(url, save_to=None):
     """Полный JSON видео от yt-dlp (и копия в `save_to`) или None при сбое."""
     try:
         return _dump_json(url, save_to)
+    except InterruptedError:
+        raise
     except Exception as e:
         print(f"Could not read YouTube video info ({e}).")
         return None
@@ -125,8 +128,8 @@ def _fetch_json3_ytdlp(url, lang, automatic, info_path=None):
                          "--sub-langs", lang, "--sub-format", "json3",
                          "-o", os.path.join(tmp, "captions"),
                          *(["--load-info-json", info_path] if info_path else [url]))
-        subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
-                       errors="replace", check=True, timeout=60)
+        progress.run_cancellable(cmd, capture_output=True, text=True, encoding="utf-8",
+                                 errors="replace", check=True, timeout=60)
         path = os.path.join(tmp, f"captions.{lang}.json3")
         with open(path, encoding="utf-8", errors="replace") as f:
             return json.load(f)
@@ -183,6 +186,8 @@ def fetch_captions(url, language=None, info=None, info_path=None):
     if info is None:
         try:
             info = _dump_json(url)
+        except InterruptedError:
+            raise
         except Exception as e:
             print(f"Could not list YouTube captions ({e}); falling back to ASR.")
             return [], None
@@ -202,10 +207,14 @@ def fetch_captions(url, language=None, info=None, info_path=None):
 
     try:
         segments = _parse_json3(_fetch_json3(_json3_url(track_url)))
+    except InterruptedError:
+        raise
     except Exception as e:
         print(f"Could not read YouTube captions directly ({e}); retrying through yt-dlp.")
         try:
             segments = _parse_json3(_fetch_json3_ytdlp(url, lang, automatic, info_path))
+        except InterruptedError:
+            raise
         except Exception as e2:
             print(f"Could not read YouTube captions ({e2}); falling back to ASR.")
             return [], None
