@@ -8664,8 +8664,13 @@ async function switchCardVersion(card, verId, tr) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail ? String(data.detail) : `HTTP ${res.status}`);
 
+    // Название — той версии, на которую переключились (сервер уже записал его
+    // в прогон), а не то, что набрано в поле: после «Исходника» поле
+    // показывало вшитый в другую версию заголовок, а история — прежний.
+    const versionTitle = typeof data.title === 'string' && data.title.trim()
+      ? data.title.trim() : input.value.trim();
     [card].concat(twinCards(card)).forEach(target => {
-      applyFramingResult(target, data, input.value.trim(), tr);
+      applyFramingResult(target, data, versionTitle, tr);
     });
 
     if (statusEl) {
