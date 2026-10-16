@@ -23,12 +23,15 @@
 """
 import os
 import subprocess
+import threading
 import time
 from collections import deque
+from contextlib import closing
 
 import numpy as np
 
 import framing
+import progress
 from config import BIN_DIR, FFMPEG
 
 _MODEL_NAME = "active_speaker_light_asd.onnx"
@@ -152,7 +155,7 @@ def _get_session():
     return _session
 
 
-def _iter_frames(path, start, duration, width, height, limit):
+def _iter_frames(path, start, duration, width, height, limit, deadline=None):
     """Кадры отрезка по одному: оттенки серого, 25 к/с, разрешение источника.
 
     Полное разрешение здесь обязательно: лицо занимает десятки пикселей, и на
@@ -175,21 +178,41 @@ def _iter_frames(path, start, duration, width, height, limit):
     cmd += ["-vf", f"fps={FPS},scale={width}:{height}", "-pix_fmt", "gray",
             "-f", "rawvideo", "-"]
     size = width * height
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if deadline is not None and deadline <= time.monotonic():
+        raise TimeoutError("Light-ASD exceeded its analysis watchdog")
+    proc = progress.start_cancellable(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    timed_out = threading.Event()
+    timer = None
+    if deadline is not None:
+        def expire():
+            timed_out.set()
+            progress.cleanup_cancellable(proc)
+
+        timer = threading.Timer(max(0, deadline - time.monotonic()), expire)
+        timer.daemon = True
+        timer.start()
     try:
         for _ in range(limit):
+            progress.check_cancelled()
+            if timed_out.is_set():
+                raise TimeoutError("Light-ASD exceeded its analysis watchdog")
             raw = proc.stdout.read(size)
+            progress.check_cancelled()
+            if timed_out.is_set():
+                raise TimeoutError("Light-ASD exceeded its analysis watchdog")
             if len(raw) < size:
                 break
             yield np.frombuffer(raw, np.uint8).reshape(height, width)
     finally:
+        if timer is not None:
+            timer.cancel()
+        progress.cleanup_cancellable(proc)
+        progress.remove_active_process(proc)
         proc.stdout.close()
-        if proc.poll() is None:
-            proc.kill()
-        proc.wait()
 
 
-def _read_mfcc(path, start, duration):
+def _read_mfcc(path, start, duration, deadline=None):
     """MFCC отрезка: (отсчётов, 13), сто отсчётов в секунду."""
     from python_speech_features import mfcc
     cmd = [FFMPEG, "-v", "error"]
@@ -199,7 +222,12 @@ def _read_mfcc(path, start, duration):
     if duration:
         cmd += ["-t", f"{duration:.3f}"]
     cmd += ["-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"]
-    raw = subprocess.run(cmd, capture_output=True).stdout
+    remaining = (deadline - time.monotonic()
+                 if deadline is not None else WATCHDOG_MAX_SECONDS)
+    if remaining <= 0:
+        raise TimeoutError("Light-ASD exceeded its analysis watchdog")
+    raw = progress.run_cancellable(cmd, capture_output=True,
+                                   timeout=remaining).stdout
     audio = np.frombuffer(raw, np.int16)
     if audio.size < 1600:
         return np.zeros((0, 13), np.float32)
@@ -352,15 +380,17 @@ def speaking_scores(clip_path, tracks, geom, sample_width, start=0.0, duration=N
         deadline = time.monotonic() + watchdog
         # Звук первым: он лёгкий, а его длина ограничивает, сколько кадров
         # вообще понадобится, — дальше читать видео незачем.
-        feats = _read_mfcc(clip_path, start, duration)
+        feats = _read_mfcc(clip_path, start, duration, deadline=deadline)
         limit = len(feats) // MFCC_PER_FRAME
         if limit < FPS:
             return None
 
         scale = geom.src_w / float(sample_width)
         boxes = _boxes_at_fps(tracks, limit, framing.SAMPLE_FPS, scale)
-        frames = _iter_frames(clip_path, start, duration, geom.src_w, geom.src_h, limit)
-        all_crops, length = _stream_face_crops(frames, boxes, limit, deadline=deadline)
+        with closing(_iter_frames(clip_path, start, duration, geom.src_w, geom.src_h,
+                                  limit, deadline=deadline)) as frames:
+            all_crops, length = _stream_face_crops(frames, boxes, limit,
+                                                   deadline=deadline)
         if length < FPS:
             return None
         feats = feats[:length * MFCC_PER_FRAME]
@@ -400,6 +430,8 @@ def speaking_scores(clip_path, tracks, geom, sample_width, start=0.0, duration=N
             seen = boxes[t, :length, 3] > 0
             out[t] = np.where(seen, acc / len(DURATIONS), 0.0)
         return out
+    except InterruptedError:
+        raise
     except Exception as e:
         print(f"  Распознавание говорящего не сработало ({type(e).__name__}: {e}); "
               f"кадрирование обойдётся прежним сигналом.")
