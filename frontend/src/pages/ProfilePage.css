@@ -669,6 +669,7 @@
 
 .setgroup__value { font-family: var(--font-mono); font-size: .82rem; color: var(--text-muted) }
 .setgroup__pair { display: flex; gap: var(--s2) }
+.setgroup__pair--wrap { flex-wrap: wrap }
 .setgroup__acts { display: flex; flex-wrap: wrap; gap: var(--s2) }
 
 .storagebar {

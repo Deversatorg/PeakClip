@@ -3,6 +3,7 @@ import SecretPrompt from '../../components/auth/SecretPrompt';
 import DevModeToggle from '../../components/DevModeToggle';
 import { Link } from 'react-router-dom';
 import { humanBytes } from './format';
+import { LANGS } from '../../components/header/langs';
 
 /* Настройки: аккаунт, интерфейс, хранилище.
 
@@ -85,16 +86,18 @@ export default function SettingsTab({ account, storage, onSignOut, t, lang = 'ru
         <h3 className="setgroup__title">{t('set_ui', 'Интерфейс')}</h3>
         <div className="setgroup__row">
           <span className="setgroup__label">{t('set_lang', 'Язык')}</span>
-          <span className="setgroup__pair">
-            <button type="button" className={'prof__chip' + (lang === 'pl' ? ' is-on' : '')} onClick={() => setLanguage('pl')}>
-              Polski
-            </button>
-            <button type="button" className={'prof__chip' + (lang === 'en' ? ' is-on' : '')} onClick={() => setLanguage('en')}>
-              English
-            </button>
-            <button type="button" className={'prof__chip' + (lang === 'ru' ? ' is-on' : '')} onClick={() => setLanguage('ru')}>
-              Русский
-            </button>
+          {/* Все языки меню в шапке (langs.js), а не три: выбравший там
+              немецкий или украинский видел здесь ни одной отмеченной кнопки и
+              не мог вернуться к своему языку из профиля. */}
+          <span className="setgroup__pair setgroup__pair--wrap">
+            {LANGS.map(({ code, name }) => (
+              <button key={code} type="button" lang={code}
+                      className={'prof__chip' + (lang === code ? ' is-on' : '')}
+                      aria-pressed={lang === code}
+                      onClick={() => setLanguage(code)}>
+                {name}
+              </button>
+            ))}
           </span>
         </div>
         <div className="setgroup__row">
