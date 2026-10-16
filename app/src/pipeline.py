@@ -352,8 +352,12 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                 'mode': ranking_mode,
                 'chat_order': [c['candidate_id'] for c in candidates],
                 'ml_order': [c['candidate_id'] for c in reranked], 'clips': clips})
-            if len(clips) < len(selected):
-                status = 'partial'
+        # Часть моментов не нарезалась (кусок записи не скачался, кодирование
+        # упало) — это «частично», а не «готово». Раньше так помечался только
+        # прогон с локальной ML: на остальных 3 клипа из 5 рапортовали «ok», и
+        # человек не знал, что двух не хватает и почему.
+        if clips and len(clips) < len(selected):
+            status = 'partial'
 
         # Моменты были, а клипов нет — это провал нарезки, а не «готово»:
         # иначе прогон за 40 секунд рапортует об успехе с пустой папкой.
