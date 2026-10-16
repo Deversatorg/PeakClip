@@ -242,7 +242,26 @@ function ClipLine({ run, clip, index, gone, t, lang, onEdit, onFavorite, onDelet
   // прогон править нельзя — его клип качается как есть.
   const canAsk = !!clip.bare && !live && !!mainUrl;
   const [asking, setAsking] = useState(false);
-  const download = () => forceDownload(dlUrl, `${clip.title || 'clip'}.mp4`);
+  /* Ссылка из списка подписана при его загрузке и живёт 15 минут, а историю
+     держат открытой дольше. Раньше «Скачать» после этого открывал вкладку с
+     XML «Request has expired». Перед скачиванием берётся свежая ссылка на тот
+     же файл (как на главной, freshDownloadUrl в legacy.js); не вышло — об
+     этом пишется у кнопки, а не молча. */
+  const ids = clip.clipIds || {};
+  const fileId = (isVerticalPrimary ? ids.vertical : ids.horizontal) || ids.vertical || ids.horizontal;
+  const [dlFailed, setDlFailed] = useState(false);
+  const download = async () => {
+    setDlFailed(false);
+    let url = dlUrl;
+    if (fileId) {
+      try {
+        const response = await fetch(`/api/clips/${encodeURIComponent(fileId)}/url`);
+        const data = response.ok ? await response.json() : null;
+        if (data && data.url) url = data.url;
+      } catch { /* сеть — пробуем ссылку из списка */ }
+    }
+    if (!(await forceDownload(url, `${clip.title || 'clip'}.mp4`))) setDlFailed(true);
+  };
 
   return (
     <Fold as="li" gone={gone} data-clip-ref={clipRef(run.runId, clip.key)}
@@ -306,6 +325,11 @@ function ClipLine({ run, clip, index, gone, t, lang, onEdit, onFavorite, onDelet
                 </svg>
                 {t('prof_clip_download', 'Скачать')} {isVerticalPrimary ? '9:16' : '16:9'}
               </button>
+            ) : null}
+            {dlFailed ? (
+              <span className="clipline__dlerr" role="alert">
+                {t('prof_clip_download_err', 'Файл не скачался. Обновите страницу и попробуйте ещё раз.')}
+              </span>
             ) : null}
             {/* Правка — в том же окне, что сразу после нарезки, и
                 прямо здесь: открывает прогон с этим клипом в окне

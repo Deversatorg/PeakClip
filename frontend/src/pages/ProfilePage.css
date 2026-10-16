@@ -419,6 +419,9 @@
   margin-top: 4px;
 }
 
+/* «Файл не скачался» у кнопки «Скачать» (HistoryRun, ClipLine). */
+.clipline__dlerr { color: var(--signal); font-size: 12px }
+
 .clipline__dlbtn {
   display: inline-flex;
   align-items: center;

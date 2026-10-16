@@ -4840,6 +4840,7 @@ Object.assign(translations['ru'], {
   "prof_n_clips_many": "{n} клипов",
   "prof_n_clips_other": "{n} клипа",
   "prof_clip_download": "Скачать",
+  "prof_clip_download_err": "Файл не скачался. Обновите страницу и попробуйте ещё раз.",
   "prof_clip_open_wide": "Открыть версию 16:9",
   "prof_clip_open_vert": "Открыть версию 9:16",
 });
@@ -4901,6 +4902,7 @@ Object.assign(translations['en'], {
   "prof_n_clips_one": "{n} clip",
   "prof_n_clips_other": "{n} clips",
   "prof_clip_download": "Download",
+  "prof_clip_download_err": "The file did not download. Reload the page and try again.",
   "prof_clip_open_wide": "Open 16:9 version",
   "prof_clip_open_vert": "Open 9:16 version",
 });
@@ -4968,6 +4970,8 @@ Object.assign(translations['pl'], {
   "prof_n_clips_many": "{n} klipów",
   "prof_n_clips_other": "{n} klipy",
   "prof_clip_download": "Pobierz",
+  "prof_clip_download_err": "Plik się nie pobrał. Odśwież stronę i spróbuj ponownie.",
+  "js_dl_err": "Plik się nie pobrał. Odśwież stronę i spróbuj ponownie.",
   "prof_clip_open_wide": "Otwórz wersję 16:9",
   "prof_clip_open_vert": "Otwórz wersję 9:16",
 });
@@ -5085,6 +5089,7 @@ Object.assign(translations['ru'], {
   "js_dl_source_hint": "Без субтитров, заголовка, музыки и вставки",
   "js_dl_source_name": "исходник",
   "js_dl_source_err": "Исходник не скачался. Обновите страницу и попробуйте ещё раз.",
+  "js_dl_err": "Файл не скачался. Обновите страницу и попробуйте ещё раз.",
   "js_dl_into_file": "В файл ляжет: {list}",
   "js_burn_all_failed": "с ошибкой",
   "js_dl_burn": "Вшить и скачать",
@@ -5147,6 +5152,7 @@ Object.assign(translations['en'], {
   "js_dl_source_hint": "No subtitles, title, music or insert",
   "js_dl_source_name": "source",
   "js_dl_source_err": "The source did not download. Reload the page and try again.",
+  "js_dl_err": "The file did not download. Reload the page and try again.",
   "js_dl_into_file": "Goes into the file: {list}",
   "js_burn_all_failed": "failed",
   "js_dl_burn": "Burn and download",

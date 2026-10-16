@@ -10310,6 +10310,22 @@ function startDownload(btn) {
       if (fresh) btn.href = fresh;
       return forceDownload(fresh || btn.href, filename);
     })
+    .then((ok) => {
+      // Отказ сервера (forceDownload больше не открывает его вкладкой с XML)
+      // — словами в строке статуса карточки, а не молча.
+      if (ok) return;
+      const card = btn.closest('.clip, .cliptile');
+      const status = card && card.querySelector('.clip__title-status');
+      const lang = localStorage.getItem('ui_lang') || 'ru';
+      const dict = (window.translations && window.translations[lang]) || {};
+      const text = dict.js_dl_err || 'Файл не скачался. Обновите страницу и попробуйте ещё раз.';
+      if (status) {
+        status.textContent = text;
+        status.className = 'clip__title-status is-error';
+      } else {
+        window.alert(text);
+      }
+    })
     .finally(() => {
       btn.style.pointerEvents = '';
       btn.style.opacity = '';
