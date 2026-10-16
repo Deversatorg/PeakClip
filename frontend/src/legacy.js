@@ -10846,7 +10846,7 @@ document.querySelectorAll('.lever__key').forEach(key => {
    Играющее видео доигрывает, но перемотка или повтор делают новый запрос — и
    хранилище отвечает отказом. Плеер в этот момент получает событие error;
    тогда просим у сервера свежую ссылку на этот же файл и продолжаем с того же
-   места. Один раз: если и новая не открылась, дело не в сроке. */
+   места. После временного отказа API или новой ссылки разрешаем повтор. */
 function refreshExpiredMedia(event) {
   const player = event.target;
   if (!(player instanceof HTMLVideoElement)) return;
@@ -10855,16 +10855,32 @@ function refreshExpiredMedia(event) {
   player.dataset.refreshed = '1';
   const at = player.currentTime || 0;
   fetch('/api/clips/' + encodeURIComponent(fileId) + '/url')
-    .then((response) => (response.ok ? response.json() : null))
-    .then((data) => {
-      if (!data || !data.url) return;
-      player.src = data.url + '#t=' + Math.max(0.1, at);
-      // Следующая протухшая ссылка — через 15 минут, и её тоже надо суметь
-      // обновить: отметка снимается, как только новая загрузилась.
-      player.addEventListener('loadeddata', () => { delete player.dataset.refreshed; },
-                              { once: true });
+    .then((response) => {
+      if (response.ok) return response.json();
+      delete player.dataset.refreshed;
+      return null;
     })
-    .catch(() => {});
+    .then((data) => {
+      if (!data || !data.url) {
+        delete player.dataset.refreshed;
+        return;
+      }
+      const clearRefreshMark = () => { delete player.dataset.refreshed; };
+      const clearOnLoad = () => {
+        player.removeEventListener('error', clearOnError);
+        clearRefreshMark();
+      };
+      const clearOnError = () => {
+        player.removeEventListener('loadeddata', clearOnLoad);
+        clearRefreshMark();
+      };
+      // Keep retrying if the replacement URL also fails. Once it loads, a
+      // later expiration may trigger another refresh as usual.
+      player.addEventListener('loadeddata', clearOnLoad, { once: true });
+      player.addEventListener('error', clearOnError, { once: true });
+      player.src = data.url + '#t=' + Math.max(0.1, at);
+    })
+    .catch(() => { delete player.dataset.refreshed; });
 }
 // Ошибки медиа не всплывают, поэтому слушаем на погружении.
 document.addEventListener('error', refreshExpiredMedia, true);

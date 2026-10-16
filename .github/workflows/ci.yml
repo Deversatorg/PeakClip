@@ -173,6 +173,8 @@ jobs:
         working-directory: frontend
       - run: npm run build
         working-directory: frontend
+      - run: npm test
+        working-directory: frontend
       # Тесты интерфейса — чистые функции без DOM (формы, квоты, форматирование).
       - run: node --test tests/test_*.cjs
         working-directory: app
