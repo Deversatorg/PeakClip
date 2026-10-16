@@ -872,6 +872,8 @@ test('profile ignores an older same-account history response', async (t) => {
   });
   let browser;
   let releaseInitial;
+  let releaseInitialStorage;
+  let releaseInitialQuota;
   try {
     await waitForServer(`${base}/`, vite);
     browser = await playwright.chromium.launch({ headless: true });
@@ -883,7 +885,19 @@ test('profile ignores an older same-account history response', async (t) => {
     let reloadStarted;
     const reloadRequestStarted = new Promise((resolve) => { reloadStarted = resolve; });
     const initialResponseReleased = new Promise((resolve) => { releaseInitial = resolve; });
+    let initialStorageStarted;
+    const initialStorageRequestStarted = new Promise((resolve) => { initialStorageStarted = resolve; });
+    let storageReloadStarted;
+    const storageReloadRequestStarted = new Promise((resolve) => { storageReloadStarted = resolve; });
+    const initialStorageResponseReleased = new Promise((resolve) => { releaseInitialStorage = resolve; });
+    let bothInitialQuotaStarted;
+    const bothInitialQuotaRequestsStarted = new Promise((resolve) => { bothInitialQuotaStarted = resolve; });
+    let quotaReloadStarted;
+    const quotaReloadRequestStarted = new Promise((resolve) => { quotaReloadStarted = resolve; });
+    const initialQuotaResponseReleased = new Promise((resolve) => { releaseInitialQuota = resolve; });
     let runReads = 0;
+    let storageReads = 0;
+    let quotaReads = 0;
     const json = (route, body) => route.fulfill({ status: 200,
       contentType: 'application/json', body: JSON.stringify(body) });
     const history = (title) => ({
@@ -908,32 +922,172 @@ test('profile ignores an older same-account history response', async (t) => {
         reloadStarted();
         return json(route, history('Newer history response'));
       }
-      if (pathname === '/api/account/storage') return json(route, { outputBytes: 0, cacheBytes: 0, freeBytes: 0 });
-      if (pathname === '/api/account/quota') return json(route, { unlimited: false, remainingMinutes: 120,
-        plan: { id: 'free', monthlyMinutes: 120 }, usedMinutes: 0, reservedMinutes: 0,
-        resetsAt: '2026-11-01T00:00:00Z' });
+      if (pathname === '/api/account/storage') {
+        storageReads += 1;
+        if (storageReads === 1) {
+          initialStorageStarted();
+          await initialStorageResponseReleased;
+          return json(route, { outputBytes: 1_000_000_000, cacheBytes: 0, freeBytes: 0 });
+        }
+        storageReloadStarted();
+        return json(route, { outputBytes: 500_000_000, cacheBytes: 0, freeBytes: 0 });
+      }
+      if (pathname === '/api/account/quota') {
+        quotaReads += 1;
+        if (quotaReads <= 2) {
+          if (quotaReads === 2) bothInitialQuotaStarted();
+          await initialQuotaResponseReleased;
+          return json(route, { unlimited: false, remainingMinutes: 120,
+            plan: { id: 'free', monthlyMinutes: 120 }, usedMinutes: 0, reservedMinutes: 0,
+            resetsAt: '2026-11-01T00:00:00Z' });
+        }
+        quotaReloadStarted();
+        return json(route, { unlimited: false, remainingMinutes: 30,
+          plan: { id: 'free', monthlyMinutes: 120 }, usedMinutes: 90, reservedMinutes: 0,
+          resetsAt: '2026-11-01T00:00:00Z' });
+      }
       if (pathname === '/api/account/active-job' || pathname === '/api/jobs/active') return json(route, { job: null });
       return json(route, {});
     });
 
     await page.goto(`${base}/profile`);
     await initialRequestStarted;
+    await Promise.all([initialStorageRequestStarted, bothInitialQuotaRequestsStarted]);
+
+    // A second same-session quota response and a storage refresh after clearing
+    // should win if the initial requests resolve late.
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('peakclip:devmode')));
+    await quotaReloadRequestStarted;
+    await page.locator('.prof__stats').getByText('30 мин').waitFor({ timeout: 10_000 });
+
     // This event uses the same history reload hook as a completed run/edit.
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('peakclip:job-finished')));
     await reloadRequestStarted;
     await page.getByText('Newer history response').waitFor({ timeout: 10_000 });
 
-    // The initial request began first but resolves last; it must not replace
-    // the fresher result for this same account.
+    // Let the earlier history response settle now that its stale-result guard
+    // has been observed. Keep only the storage and quota requests pending for
+    // the remaining state-ordering checks.
     releaseInitial();
-    await page.waitForTimeout(150);
+    await page.waitForTimeout(100);
     assert.equal(await page.getByText('Older history response').count(), 0,
       'a late same-account response must not replace the newer history');
     assert.equal(await page.getByText('Newer history response').count(), 1,
       'the newest history response should remain visible');
-    assert.equal(runReads, 2, 'the test should overlap exactly two history requests');
+
+    // Clear-history uses the real storage refresh path, so the old storage
+    // request can now be released after its newer response has been rendered.
+    await page.getByRole('button', { name: 'Очистить историю…' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Удалить всё' }).click();
+    await storageReloadRequestStarted;
+    await page.getByRole('tab', { name: 'Настройки' }).click();
+    await page.getByRole('img', { name: /готовые клипы 0,5/ }).waitFor({ timeout: 10_000 });
+
+    releaseInitialStorage();
+    releaseInitialQuota();
+    await page.waitForTimeout(150);
+    assert.equal(await page.locator('.prof__stats').getByText('2 ч').count(), 0,
+      'a late profile quota response must not replace the latest devmode-triggered quota');
+    assert.equal(await page.getByRole('img', { name: /готовые клипы 0,5/ }).count(), 1,
+      'a late pre-clear storage response must not restore the old used-space total');
+    assert.ok(runReads >= 3, 'the test should exercise history refresh and clear-history refresh requests');
+    assert.equal(storageReads, 2, 'the test should overlap exactly two storage requests');
+    assert.ok(quotaReads >= 3, 'the test should overlap initial quota requests with a fresh response');
   } finally {
     if (releaseInitial) releaseInitial();
+    if (releaseInitialStorage) releaseInitialStorage();
+    if (releaseInitialQuota) releaseInitialQuota();
+    if (browser) await browser.close();
+    vite.kill();
+  }
+});
+
+test('run form keeps the latest quota after switching accounts', async (t) => {
+  const playwright = playwrightModule();
+  if (!playwright) {
+    if (process.env.PEAKCLIP_BROWSER_SMOKE_REQUIRED === '1') {
+      throw new Error('Playwright is required for the CI browser smoke test');
+    }
+    t.skip('Install Playwright and set PEAKCLIP_PLAYWRIGHT_PATH if it is not on Node module paths');
+    return;
+  }
+  assert.ok(fs.existsSync(VITE), `Vite entrypoint missing: ${VITE}`);
+
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const vite = spawn(process.execPath, [VITE, '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+    cwd: FRONTEND,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  let browser;
+  let releaseOldQuota;
+  try {
+    await waitForServer(`${base}/`, vite);
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage();
+    const accountA = { id: 'quota-a', name: 'Quota A', email: 'quota-a@example.com',
+      emailVerified: true, fresh: false, role: 'user', plan: 'free', hasPassword: true, providers: [] };
+    const accountB = { ...accountA, id: 'quota-b', name: 'Quota B', email: 'quota-b@example.com' };
+    let quotaReads = 0;
+    let oldQuotaStarted;
+    let bothOldQuotasStarted;
+    let freshQuotaStarted;
+    const oldQuotaRequestStarted = new Promise((resolve) => { oldQuotaStarted = resolve; });
+    const bothOldQuotaRequestsStarted = new Promise((resolve) => { bothOldQuotasStarted = resolve; });
+    const freshQuotaRequestStarted = new Promise((resolve) => { freshQuotaStarted = resolve; });
+    const oldQuotaResponseReleased = new Promise((resolve) => { releaseOldQuota = resolve; });
+    const json = (route, body) => route.fulfill({ status: 200,
+      contentType: 'application/json', body: JSON.stringify(body) });
+    const quota = (maxClips, maxHeight) => ({ unlimited: false, remainingMinutes: 120,
+      plan: { id: 'free', monthlyMinutes: 120, maxVodMinutes: 60, maxClips,
+        maxHeight, retentionDays: 7 }, usedMinutes: 0, reservedMinutes: 0,
+      resetsAt: '2026-11-01T00:00:00Z' });
+
+    await page.route('**/api/**', async (route) => {
+      const request = route.request();
+      const pathname = new URL(request.url()).pathname;
+      if (pathname === '/api/health') return json(route, { ok: true, auth: true, lab: false,
+        google: false, pilotPaused: false, asr: true, model: { available: true }, cv: true });
+      if (pathname === '/api/auth/me') return json(route, accountA);
+      if (pathname === '/api/account/quota') {
+        quotaReads += 1;
+        if (quotaReads <= 2) {
+          oldQuotaStarted();
+          if (quotaReads === 2) bothOldQuotasStarted();
+          await oldQuotaResponseReleased;
+          return json(route, quota(2, 480));
+        }
+        freshQuotaStarted();
+        return json(route, quota(9, 1080));
+      }
+      return json(route, {});
+    });
+
+    await page.goto(base);
+    await page.locator('#top').waitFor({ state: 'attached', timeout: 10_000 });
+    await page.locator('#resOpts input[name="resolution"][value="1080p"]')
+      .waitFor({ state: 'attached', timeout: 10_000 });
+    await oldQuotaRequestStarted;
+    await bothOldQuotaRequestsStarted;
+    await page.evaluate((account) => window.dispatchEvent(new CustomEvent('peakclip:account', {
+      detail: { account },
+    })), accountB);
+    await freshQuotaRequestStarted;
+    await page.waitForFunction(() => document.querySelector('#top')?.max === '9',
+      null, { timeout: 10_000 });
+    const fullResolution = page.locator('#resOpts input[name="resolution"][value="1080p"]');
+    assert.equal(await fullResolution.isDisabled(), false,
+      'the replacement account should be able to select its allowed resolution');
+
+    releaseOldQuota();
+    await page.waitForTimeout(100);
+    assert.equal(await page.locator('#top').getAttribute('max'), '9',
+      'a late prior-account response must not replace the latest clip limit');
+    assert.equal(await fullResolution.isDisabled(), false,
+      'a late prior-account response must not relock the replacement account resolution');
+  } finally {
+    if (releaseOldQuota) releaseOldQuota();
     if (browser) await browser.close();
     vite.kill();
   }

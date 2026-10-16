@@ -367,7 +367,8 @@ def _render_framing(item, user):
                 "-movflags", "+faststart",
                 temp_burned
             ]
-            proc = subprocess.run(cmd, capture_output=True, text=True, cwd=folder)
+            proc = rerender._run_render_ffmpeg(
+                cmd, capture_output=True, text=True, cwd=folder)
             if proc.returncode != 0 or not os.path.isfile(temp_burned) or os.path.getsize(temp_burned) == 0:
                 err_tail = (proc.stderr or "").strip().splitlines()[-2:]
                 raise RerenderError(500, f"Ошибка наложения субтитров и заголовка: {' '.join(err_tail) or 'ffmpeg failed'}")

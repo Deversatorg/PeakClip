@@ -22,6 +22,7 @@ let DURATION = null;       // длительность записи из пол�
 let durationUrl = '';      // для какой ссылки она получена
 let durationToken = 0;     // ответ на устаревший запрос не должен затирать свежий
 let durationTimer = null;
+let quotaToken = 0;        // ответ прежнего аккаунта/DEV-переключения не должен затирать свежий
 // Слушатели окна живут дольше формы: форма пересобирается при каждом возврате
 // на главную, и без снятия старых слушателей их набиралось бы по одному за
 // каждый визит.
@@ -118,12 +119,16 @@ function applyLimits() {
 }
 
 export async function refreshQuota() {
+  const token = ++quotaToken;
+  let quota = null;
   try {
     const response = await fetch('/api/account/quota', { headers: devHeaders() });
-    QUOTA = response.ok ? await response.json() : null;
+    quota = response.ok ? await response.json() : null;
   } catch {
-    QUOTA = null;
+    quota = null;
   }
+  if (token !== quotaToken) return QUOTA;
+  QUOTA = quota;
   applyLimits();
   renderLine();
   return QUOTA;
@@ -199,7 +204,20 @@ export function initQuotaForm() {
 
   // Вошли или вышли в окне входа — остаток и потолки другого человека.
   if (accountHandler) window.removeEventListener('peakclip:account', accountHandler);
-  accountHandler = () => { refreshQuota().then(lookupDuration); };
+  accountHandler = () => {
+    // Don't leave the previous session's quota visible or usable while the
+    // replacement session is loading. A pending duration lookup is scoped to
+    // the previous account too.
+    ++quotaToken;
+    ++durationToken;
+    clearTimeout(durationTimer);
+    QUOTA = null;
+    DURATION = null;
+    durationUrl = '';
+    applyLimits();
+    renderLine();
+    refreshQuota().then(lookupDuration);
+  };
   window.addEventListener('peakclip:account', accountHandler);
   // Язык сменили — строка собрана из словаря и должна пересобраться.
   if (langHandler) window.removeEventListener('peakclip:lang', langHandler);

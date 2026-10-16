@@ -15,6 +15,7 @@
 """
 import os
 import subprocess
+import progress
 from collections import namedtuple
 
 import numpy as np
@@ -152,7 +153,7 @@ def sample_frames(path, fps=SAMPLE_FPS, width=SAMPLE_WIDTH, height=None,
     cmd += ["-vf", f"fps={fps},scale={width}:{height}",
             "-pix_fmt", pixel_format, "-f", "rawvideo", "-"]
 
-    raw = subprocess.run(cmd, capture_output=True).stdout
+    raw = progress.run_cancellable(cmd, capture_output=True, timeout=600).stdout
     channels = 3 if colour else 1
     frame_bytes = width * height * channels
     shape = (height, width, 3) if colour else (height, width)
@@ -904,7 +905,7 @@ def audio_envelope(path, fps=SAMPLE_FPS, start=None, duration=None):
         cmd += ["-t", f"{duration:.3f}"]
     cmd += ["-ac", "1", "-ar", "16000", "-f", "s16le", "-"]
 
-    raw = subprocess.run(cmd, capture_output=True).stdout
+    raw = progress.run_cancellable(cmd, capture_output=True, timeout=600).stdout
     samples = np.frombuffer(raw, np.int16).astype(np.float32) / 32768.0
     per_window = max(1, 16000 // fps)
     count = len(samples) // per_window

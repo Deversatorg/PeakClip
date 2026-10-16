@@ -54,6 +54,8 @@ function ProfilePageContent({ accountState }) {
   // название и вшитый файл должны появиться в списке без перезагрузки.
   const aliveRef = useRef(true);
   const runsRequestRef = useRef(0);
+  const storageRequestRef = useRef(0);
+  const quotaRequestRef = useRef(0);
   const loadRuns = useCallback(async () => {
     const request = ++runsRequestRef.current;
     try {
@@ -76,9 +78,12 @@ function ProfilePageContent({ accountState }) {
     }
   }, []);
   const loadStorage = useCallback(() => {
+    const request = ++storageRequestRef.current;
     fetch('/api/account/storage')
       .then((response) => (response.ok ? response.json() : null))
-      .then((data) => { if (aliveRef.current && data) setStorage(data); })
+      .then((data) => {
+        if (aliveRef.current && request === storageRequestRef.current && data) setStorage(data);
+      })
       .catch(() => {});
   }, []);
   // После удаления в истории меняется и список, и занятое место (план
@@ -98,10 +103,15 @@ function ProfilePageContent({ accountState }) {
     window.addEventListener('peakclip:job-finished', loadRuns);
     loadStorage();
     // Остаток минут (этап 5): узнавать о лимите в момент отказа поздно.
-    const loadQuota = () => fetch('/api/account/quota', { headers: devHeaders() })
-      .then((response) => (response.ok ? response.json() : null))
-      .then((data) => { if (alive) setQuota(data); })
-      .catch(() => {});
+    const loadQuota = () => {
+      const request = ++quotaRequestRef.current;
+      return fetch('/api/account/quota', { headers: devHeaders() })
+        .then((response) => (response.ok ? response.json() : null))
+        .then((data) => {
+          if (alive && request === quotaRequestRef.current) setQuota(data);
+        })
+        .catch(() => {});
+    };
     loadQuota();
     // DEV переключили прямо на профиле — сняты ли лимиты, решает сервер заново.
     window.addEventListener('peakclip:devmode', loadQuota);

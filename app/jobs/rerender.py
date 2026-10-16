@@ -26,6 +26,7 @@ from types import SimpleNamespace
 
 import cutter
 import encoder
+import progress
 import subtitles as subs
 import vertical
 from api.helpers import _ass_canvas, _drop_lines, _measure_title_box, _put_event, _put_style
@@ -35,6 +36,17 @@ from jobs import clip_versions
 from jobs.output_budget import OutputBudgetExceeded
 from obs import failures
 from settings import settings
+
+
+# A single encode must leave room for the rest of the render job before RQ's
+# 30-minute hard deadline. This also bounds synchronous/local rerenders.
+RENDER_ENCODE_TIMEOUT = 900
+
+
+def _run_render_ffmpeg(cmd, **kwargs):
+    """Run one rerender encode with cancellation and a hard per-encode limit."""
+    kwargs["timeout"] = RENDER_ENCODE_TIMEOUT
+    return progress.run_cancellable(cmd, **kwargs)
 
 
 class RerenderError(Exception):
@@ -729,8 +741,8 @@ def _burn(item, user):
         try:
             # cwd=folder: filter_expr ссылается на файлы короткими именами рядом
             # с ними, иначе двоеточие диска в пути ломает разбор фильтра.
-            subprocess.run(cmd, cwd=folder, stdout=subprocess.PIPE,
-                           stderr=subprocess.PIPE, check=True)
+            _run_render_ffmpeg(cmd, cwd=folder, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, check=True)
             os.replace(temp_out, tf)
             print(f"Re-burned title into {os.path.basename(tf)} "
                   f"(from {'clean master' if src_video == clean_master else 'orig backup'}, "

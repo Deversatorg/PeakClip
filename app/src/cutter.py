@@ -33,6 +33,7 @@ SETUP_LEAD = 6         # lead-in before the chat reaction starts (chat reacts AF
                        # the punchline, so the setup sits just before the spike)
 DEFAULT_NOISE_DB = -30  # fallback silence threshold if loudness can't be measured
 MIN_SILENCE = 0.35     # min pause length (s) counted as a cut point
+SILENCE_PROBE_TIMEOUT = 120  # audio-only probe of a bounded clip buffer
 
 # How far a sequential clip may run past max_duration when dynamic_duration is
 # on, to land on the end of the sentence instead of cutting mid-word. Matches
@@ -91,7 +92,9 @@ def get_mean_volume(video_path):
     """Return the mean volume (dB) of the clip, or None. Used to adapt the
     silence threshold so pauses are found even under loud music/background."""
     cmd = [FFMPEG, "-i", video_path, "-vn", "-af", "volumedetect", "-f", "null", "-"]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = progress.run_cancellable(cmd, capture_output=True, text=True,
+                                      encoding="utf-8", errors="replace",
+                                      timeout=SILENCE_PROBE_TIMEOUT)
     match = re.search(r"mean_volume:\s*(-?\d+\.?\d*) dB", result.stderr)
     return float(match.group(1)) if match else None
 
@@ -105,7 +108,9 @@ def get_silences(video_path, noise_db=DEFAULT_NOISE_DB, min_dur=MIN_SILENCE):
         "-f", "null", "-"
     ]
 
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = progress.run_cancellable(cmd, capture_output=True, text=True,
+                                      encoding="utf-8", errors="replace",
+                                      timeout=SILENCE_PROBE_TIMEOUT)
 
     silences = []
     start_time = None
