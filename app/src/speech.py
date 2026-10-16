@@ -622,8 +622,15 @@ def speech_holes(speech_spans, segments, min_len=GAP_REPAIR_MIN):
 
 
 def _segment_dicts(raw_segments, offset=0.0):
+    # Whisper отдаёт фразы генератором и считает их по мере выдачи. Между
+    # фразами — проверка отмены: на процессоре распознавание клипа идёт
+    # минутами, и раньше «Остановить» ждало его конца (ffmpeg наблюдатель
+    # прогона гасит сам, а распознавание идёт внутри процесса).
+    import progress
     out = []
     for s in raw_segments:
+        if progress.is_cancelled():
+            raise InterruptedError("Cancelled by user")
         out.append({
             "start": s.start + offset,
             "end": s.end + offset,
@@ -761,6 +768,8 @@ def get_speech_segments(video_path, model_size="large-v3-turbo", language=None, 
         if audio is not None:
             try:
                 segments = _repair_holes(model, audio, segments, language)
+            except InterruptedError:
+                raise
             except Exception as e:
                 # Страховка, не основной путь: её сбой не стоит распознанного.
                 print(f"  ASR gap repair skipped ({e}).")
@@ -779,6 +788,10 @@ def get_speech_segments(video_path, model_size="large-v3-turbo", language=None, 
                       for w in s["words"]],
         } for s in segments]
         return result(segments_with_words, language, confidence)
+    except InterruptedError:
+        # Отмена — не «распознавание недоступно»: иначе клип продолжил бы
+        # резаться по паузам уже после нажатия «Остановить».
+        raise
     except Exception as e:
         print(f"ASR unavailable for this clip ({e}); falling back to silence detection.")
         return result([], None, 0.0)
