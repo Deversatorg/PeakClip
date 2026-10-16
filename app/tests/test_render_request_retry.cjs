@@ -111,6 +111,33 @@ test('terminal capacity and storage outcomes clear the render attempt', async ()
   }
 });
 
+test('expired session on render POST retains the 401 response status for UI handling', async () => {
+  const moduleUrl = pathToFileURL(path.join(__dirname, '../../frontend/src/jobRequests.js')).href;
+  const { submitRender } = await import(moduleUrl);
+  const originalFetch = global.fetch;
+  const originalStorage = global.sessionStorage;
+  global.sessionStorage = {
+    getItem: () => null,
+    setItem: () => {},
+    removeItem: () => {},
+  };
+  global.fetch = async (url) => url === '/api/auth/me'
+    ? { ok: true, json: async () => ({ id: 'account-1' }) }
+    : { ok: false, status: 401, headers: { get: () => null },
+        json: async () => ({ detail: 'Нужно войти' }) };
+  try {
+    for (const operation of ['title', 'framing']) {
+      const response = await submitRender(operation, `/api/clips/rerender-${operation}`,
+        { clip_url: '/files/run/clip.mp4' });
+      assert.equal(response.status, 401);
+      assert.equal((await response.json()).detail, 'Нужно войти');
+    }
+  } finally {
+    global.fetch = originalFetch;
+    global.sessionStorage = originalStorage;
+  }
+});
+
 test('temporary 503 and missing render status preserve the accepted key', async () => {
   const moduleUrl = pathToFileURL(path.join(__dirname, '../../frontend/src/jobRequests.js')).href;
   const { submitRender, waitForRenderAttempt } = await import(moduleUrl);

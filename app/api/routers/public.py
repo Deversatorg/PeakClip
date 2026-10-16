@@ -1125,6 +1125,7 @@ async def footage_upload(request: Request, user=Depends(verified_user)):
         raise too_big
     path = footage.new_upload_path()
     size = 0
+    digest = hashlib.sha256()
     try:
         async with asyncio.timeout(600):
             with open(path, "wb") as out:
@@ -1133,6 +1134,7 @@ async def footage_upload(request: Request, user=Depends(verified_user)):
                     if size > limit:
                         raise too_big
                     out.write(chunk)
+                    digest.update(chunk)
         if not size:
             raise HTTPException(400, "Файл пустой")
     except BaseException as exc:
@@ -1146,7 +1148,8 @@ async def footage_upload(request: Request, user=Depends(verified_user)):
     name = unquote(request.headers.get("x-footage-name", ""))
     try:
         return await run_in_threadpool(footage.add_own, owner, path,
-                                       os.path.splitext(os.path.basename(name))[0])
+                                       os.path.splitext(os.path.basename(name))[0],
+                                       source_digest=digest.hexdigest())
     except footage.FootageError as exc:
         raise _footage_refusal(exc) from exc
 

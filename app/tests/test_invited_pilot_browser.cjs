@@ -345,6 +345,7 @@ test('footage upload completion follows the current card after clip reconciliati
     const reconcileReleased = new Promise((resolve) => { releaseReconcile = resolve; });
     let polls = 0;
     let uploaded = false;
+    let failNextUpload = false;
     const clip = (title, uid = 'upload-race-clip.mp4', candidateId = 'upload-race-candidate') => ({
       uid, clip: uid, candidate_id: candidateId, event_time: '0:10', duration_s: 15, title,
       url: `/files/${jobId}/wide.mp4`, vertical_url: `/files/${jobId}/vertical.mp4`,
@@ -383,6 +384,10 @@ test('footage upload completion follows the current card after clip reconciliati
           upload_mb: 500, own_limit: 30, own_retention_days: 10 });
       }
       if (pathname === '/api/footage/upload' && method === 'POST') {
+        if (failNextUpload) {
+          failNextUpload = false;
+          return route.abort('failed');
+        }
         uploadStarted();
         await uploadResponseReleased;
         uploaded = true;
@@ -426,6 +431,16 @@ test('footage upload completion follows the current card after clip reconciliati
     assert.match(await currentCard.locator('.clip__foot-addstatus').textContent(), /Добавлено в библиотеку\./);
     assert.equal(await currentCard.locator('.clip__foot-pick-name').textContent(), 'My uploaded footage',
       'upload should auto-select its item on the reconciled current card');
+
+    failNextUpload = true;
+    await currentCard.locator('.clip__foot-file').setInputFiles({ name: 'my-footage.mp4',
+      mimeType: 'video/mp4', buffer: Buffer.from('fake-video') });
+    const uncertainStatus = currentCard.locator('.clip__foot-addstatus');
+    await page.waitForFunction(() => [...document.querySelectorAll('#clipsList .clip__foot-addstatus')]
+      .some((status) => status.textContent.includes('Связь прервалась')), null, { timeout: 10_000 });
+    assert.match(await uncertainStatus.textContent(), /файл мог уже добавиться.*Проверьте раздел «Своё».*безопасно выбрать тот же файл ещё раз/);
+    assert.doesNotMatch(await uncertainStatus.textContent(), /Добавлено в библиотеку/,
+      'network failure must not claim upload success');
   } finally {
     if (releaseReconcile) releaseReconcile();
     if (releaseUpload) releaseUpload();
@@ -1201,6 +1216,140 @@ test('history editor ignores a delayed previous-account run response after accou
       'the new account must not retain or open the previous account editor');
   } finally {
     if (releaseAResponse) releaseAResponse();
+    if (browser) await browser.close();
+    vite.kill();
+  }
+});
+
+test('restore and version switching offer sign-in when the editor session expires', async (t) => {
+  const playwright = playwrightModule();
+  if (!playwright) {
+    if (process.env.PEAKCLIP_BROWSER_SMOKE_REQUIRED === '1') {
+      throw new Error('Playwright is required for the CI browser smoke test');
+    }
+    t.skip('Install Playwright and set PEAKCLIP_PLAYWRIGHT_PATH if it is not on Node module paths');
+    return;
+  }
+  assert.ok(fs.existsSync(VITE), `Vite entrypoint missing: ${VITE}`);
+
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const vite = spawn(process.execPath, [VITE, '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+    cwd: FRONTEND,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  let browser;
+  try {
+    await waitForServer(`${base}/`, vite);
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage();
+    const account = { id: 'editor-expiry-account', name: 'Editor Expiry',
+      email: 'editor-expiry@example.com', emailVerified: true, fresh: false,
+      role: 'user', plan: 'free', hasPassword: true, providers: [] };
+    const state = { account, authReads: 0, unauthorizedAction: null };
+    const jobId = 'editor-expiry-run';
+    const json = (route, body, status = 200) => route.fulfill({ status,
+      contentType: 'application/json', body: JSON.stringify(body) });
+    const history = {
+      runs: [{ runId: jobId, title: 'Editor expiry run', sourceUrl: '', platform: 'twitch',
+        status: 'done', startedAt: '2026-10-12T10:00:00Z', vodDurationSec: 600,
+        elapsedSec: 20, reranker: 'off', expiresAt: null, pinned: false, pinnedAt: null,
+        clips: [{ key: 'clip-expiry', favorite: false, candidateId: 'candidate-expiry',
+          atSec: 10, durationSec: 15, title: 'Editor expiry clip', vertical: 'off',
+          subtitleStyle: '', resolution: '720p', burnSubs: false, thumb: null,
+          url: `/files/${jobId}/clip.mp4`, mainUrl: `/files/${jobId}/clip.mp4`,
+          downloadUrl: `/files/${jobId}/clip.mp4`, clipIds: {} }] }],
+      total: 1,
+      active: null,
+    };
+
+    await page.route('**/api/**', async (route) => {
+      const request = route.request();
+      const pathname = new URL(request.url()).pathname;
+      const method = request.method();
+      if (pathname === '/api/health') return json(route, { ok: true, auth: true, lab: false,
+        google: false, pilotPaused: false, asr: true, model: { available: true }, cv: true });
+      if (pathname === '/api/auth/legal') return json(route, { published: true,
+        termsVersion: 'pilot-terms-v1', termsUrl: 'https://pilot.example/terms',
+        privacyUrl: 'https://pilot.example/privacy' });
+      if (pathname === '/api/auth/me') {
+        state.authReads += 1;
+        return state.account ? json(route, state.account) : json(route, { detail: 'Нужно войти' }, 401);
+      }
+      if (pathname === '/api/runs') return json(route, history);
+      if (pathname === '/api/account/storage') return json(route, { outputBytes: 0, cacheBytes: 0, freeBytes: 0 });
+      if (pathname === '/api/account/quota') return json(route, { unlimited: false, remainingMinutes: 120,
+        plan: { id: 'free', monthlyMinutes: 120 }, usedMinutes: 0,
+        resetsAt: '2026-11-01T00:00:00Z' });
+      if (pathname === '/api/account/active-job' || pathname === '/api/jobs/active') return json(route, { job: null });
+      if (pathname === '/api/title-style') return json(route, { profiles: {}, bounds: {},
+        positions: ['top', 'middle', 'bottom'], base_size: {} });
+      if (pathname === `/api/jobs/${jobId}`) return json(route, { status: 'done',
+        progress: { stage: 'done', percent: 100 }, log_lines: [], log_total: 0,
+        run_id: jobId, clips: [{ uid: 'clip-expiry.mp4', clip: 'clip-expiry.mp4',
+          candidate_id: 'candidate-expiry', event_time: '0:10', duration_s: 15,
+          title: 'Editor expiry clip', url: `/files/${jobId}/clip.mp4`,
+          vertical_mode: 'off', files: {}, run_id: jobId, restorable: true,
+          versions: [{ version_id: 'v1', kind: 'original' },
+            { version_id: 'v2', kind: 'burn' }], active_version: 'v2' }] });
+      if (pathname === '/api/clips/restore-title' && method === 'POST') {
+        if (state.unauthorizedAction === 'restore') {
+          state.unauthorizedAction = null;
+          state.account = null;
+          return json(route, { detail: 'Нужно войти' }, 401);
+        }
+        return json(route, {});
+      }
+      if (pathname === '/api/clips/switch-version' && method === 'POST') {
+        if (state.unauthorizedAction === 'switch') {
+          state.unauthorizedAction = null;
+          state.account = null;
+          return json(route, { detail: 'Нужно войти' }, 401);
+        }
+        return json(route, {});
+      }
+      return json(route, {});
+    });
+    await page.route('**/files/**', (route) => route.fulfill({
+      status: 200, contentType: 'video/mp4', body: Buffer.alloc(0),
+    }));
+
+    async function openEditor() {
+      await page.goto(`${base}/profile`);
+      await page.locator('.prof__cliptoggle').waitFor({ timeout: 10_000 });
+      await page.locator('.prof__cliptoggle').click();
+      await page.getByText('Editor expiry clip').first().waitFor({ timeout: 10_000 });
+      await page.getByRole('button', { name: 'Редактировать' }).click();
+      await page.locator('#clipStage[open]').waitFor({ timeout: 10_000 });
+    }
+
+    async function expectSessionGate(action) {
+      const authReads = state.authReads;
+      await action();
+      await page.locator('.auth--sheet').getByRole('heading', {
+        name: 'Войдите, чтобы нарезать клипы',
+      }).waitFor({ timeout: 10_000 });
+      const deadline = Date.now() + 10_000;
+      while (state.authReads <= authReads && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.ok(state.authReads > authReads, '401 should refresh /api/auth/me');
+    }
+
+    await openEditor();
+    state.unauthorizedAction = 'restore';
+    const restore = page.locator('#clipStage .clip__restore');
+    await expectSessionGate(async () => {
+      await restore.click();
+      await restore.click();
+    });
+
+    state.account = account;
+    await openEditor();
+    state.unauthorizedAction = 'switch';
+    await expectSessionGate(() => page.locator('#clipStage .clip__ver[data-version-id="v1"]').click());
+  } finally {
     if (browser) await browser.close();
     vite.kill();
   }

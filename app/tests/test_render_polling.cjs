@@ -66,3 +66,10 @@ test('accepted render missing after Redis data loss explains lost result', async
   }), noWait), (err) => err.status === 404 &&
     err.message === 'render_result_unavailable' && err.errorType === 'busy');
 });
+
+test('expired session during render polling preserves the 401 for UI sign-in handling', async () => {
+  const { waitForRender } = await import(moduleUrl.href);
+  await assert.rejects(waitForRender('accepted', () => {}, async () => ({
+    ok: false, status: 401, json: async () => ({ detail: 'Нужно войти' }),
+  }), noWait), (err) => err.status === 401 && err.message === 'Нужно войти');
+});

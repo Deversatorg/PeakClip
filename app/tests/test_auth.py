@@ -749,7 +749,7 @@ def run():
             entered_upload = Event()
             finish_upload = Event()
 
-            def held_upload(_owner, source, _title):
+            def held_upload(_owner, source, _title, source_digest=None):
                 entered_upload.set()
                 if not finish_upload.wait(10):
                     raise AssertionError("footage upload was not released")

@@ -21,6 +21,7 @@ import {
 } from './jobRequests.js';
 import { canRetryPlatform } from './retryRun.js';
 import { forceDownload } from './download.js';
+import { handleRenderSessionExpiry } from './renderSessionExpiry.js';
 
 /* Оформление заголовка: умолчания приходят с сервера один раз за страницу,
    а состояние ручек живёт по карточке — клипы одного прогона можно оформить
@@ -6318,7 +6319,8 @@ function uploadFootage(card, file) {
     if (xhr.status >= 200 && xhr.status < 300) footageAdded(clipKey, data);
     else fail(workErrorMessage(data.detail));
   };
-  xhr.onerror = () => fail('');
+  xhr.onerror = () => fail(t(tr, 'js_foot_upload_uncertain',
+    'Связь прервалась: файл мог уже добавиться. Проверьте раздел «Своё»; если файла там нет, можно безопасно выбрать тот же файл ещё раз.'));
   updateStatus(t(tr, 'js_foot_uploading', 'Загружаю: {n}%').replace('{n}', 0), 'busy');
   xhr.send(file);
 }
@@ -8973,6 +8975,7 @@ async function rerenderSingleFraming(card, tr) {
       statusEl.className = 'clip__framing-status is-success';
     }
   } catch (err) {
+    handleRenderSessionExpiry(err, { askToSignIn, refreshAccount });
     if (statusEl) {
       const isRefusal = err.errorType === 'refusal' || err.errorType === 'capacity'
         || err.errorType === 'storage' || err.errorType === 'busy'
@@ -9179,6 +9182,7 @@ async function switchCardVersion(card, verId, tr) {
       statusEl.className = 'clip__vers-status is-success';
     }
   } catch (err) {
+    handleRenderSessionExpiry(err, { askToSignIn, refreshAccount });
     if (statusEl) {
       statusEl.textContent = `${t(tr, 'js_ver_switch_err', 'Не удалось переключить')}: `
         + (err.status === 402 ? t(tr, 'quota_storage_empty',
@@ -9917,6 +9921,7 @@ async function handleRestoreTitle(e) {
       statusEl.className = 'clip__title-status is-success';
     }
   } catch (err) {
+    handleRenderSessionExpiry(err, { askToSignIn, refreshAccount });
     if (statusEl) {
       // 409 — точки возврата нет: это уже осмысленный текст сервера.
       statusEl.textContent = `${t(tr, 'js_restore_err', 'Не удалось вернуть')}: ` +
@@ -10020,6 +10025,7 @@ async function burnSingleCard(card, tr) {
     }
     return { ok: true, data };
   } catch (err) {
+    handleRenderSessionExpiry(err, { askToSignIn, refreshAccount });
     stopTicker();
     if (statusEl) {
       statusEl.textContent = `${t(tr, 'js_burn_err', 'Ошибка вшивания')}: ${burnErrorText(err, tr)}`;

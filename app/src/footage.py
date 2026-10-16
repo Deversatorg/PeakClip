@@ -316,7 +316,7 @@ def preview_size(width, height):
     return _even(width * factor), _even(height * factor)
 
 
-def _prepare(source, folder, title, thumb=True):
+def _prepare(source, folder, title, thumb=True, source_digest=None):
     """Рабочая копия, копия для предпросмотра и описание — одним проходом ffmpeg."""
     info = _probe(source)
     is_image = info.get("media_type") == "image"
@@ -363,6 +363,8 @@ def _prepare(source, folder, title, thumb=True):
                 "has_audio": info["has_audio"],
                 "media_type": info.get("media_type", "video"),
                 "created": int(time.time())}
+        if source_digest:
+            meta["source_digest"] = source_digest
         with open(os.path.join(stage, "meta.json"), "w", encoding="utf-8") as handle:
             json.dump(meta, handle, ensure_ascii=False)
         # Папка встаёт на место целиком: наполовину готового ролика в каталоге
@@ -524,19 +526,28 @@ def new_upload_path():
     return os.path.join(folder, uuid.uuid4().hex + ".upload")
 
 
-def add_own(owner, source, title):
+def add_own(owner, source, title, source_digest=None):
     """Принять свой ролик: проверить, подготовить копии, положить в библиотеку.
 
     Исходный файл удаляется в любом случае: хранить оригинал незачем, рабочая
     копия — всё, что нужно прожигу.
+
+    Caller holds the owner lease through lookup and atomic publication. Uploads
+    supply the SHA-256 computed while receiving the original body; transformed
+    working copies cannot identify retries of older items without this digest.
     """
     try:
-        if len(_own_items(owner)) >= OWN_LIMIT:
+        title = " ".join(str(title or "").split())[:80] or "Свой файл"
+        items = _own_items(owner)
+        if source_digest:
+            for item in items:
+                if item.get("source_digest") == source_digest and item.get("title") == title:
+                    return _public(item, owner)
+        if len(items) >= OWN_LIMIT:
             raise FootageError(409, f"В библиотеке уже {OWN_LIMIT} своих файлов. "
                                     "Удалите ненужные и повторите.")
         item_id = "u_" + uuid.uuid4().hex[:12]
-        title = " ".join(str(title or "").split())[:80] or "Свой файл"
-        _prepare(source, _prepared_dir(item_id, owner), title)
+        _prepare(source, _prepared_dir(item_id, owner), title, source_digest=source_digest)
         return _public(_find(item_id, owner, False), owner)
     finally:
         try:
