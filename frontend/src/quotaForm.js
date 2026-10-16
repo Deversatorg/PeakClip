@@ -46,6 +46,8 @@ function platform() {
 }
 
 function ignore() {
+  // У YouTube поля пропуска скрыты и в запуск не уходят (legacy.js startJob).
+  if (platform() === 'youtube') return { start: 0, end: 0 };
   return { start: +($('ignoreStart') && $('ignoreStart').value) || 0,
            end: +($('ignoreEnd') && $('ignoreEnd').value) || 0 };
 }

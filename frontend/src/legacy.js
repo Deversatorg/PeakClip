@@ -1639,8 +1639,12 @@ async function startJob() {
     reranker,
     comparison_mode: false,
     max_duration: +$('maxDuration').value,
-    ignore_start: +$('ignoreStart').value,
-    ignore_end: +$('ignoreEnd').value,
+    // «Пропустить начало/конец» — карточка «Где искать», и у YouTube она
+    // скрыта. Раньше скрытые 300 с всё равно уходили: у ролика молча
+    // выпадали первые пять минут из выбора пиков, а тариф их не считал. У
+    // YouTube своя защита от заставки (15 с, youtube_analyzer).
+    ignore_start: radioValue('platform') === 'youtube' ? 0 : +$('ignoreStart').value,
+    ignore_end: radioValue('platform') === 'youtube' ? 0 : +$('ignoreEnd').value,
     delay_compensation: +$('delay').value,
     // Субтитры вшиваются в окне клипа после нарезки (план 2026-10-07):
     // нарезка их не вшивает, и в запросе этих полей больше нет.
