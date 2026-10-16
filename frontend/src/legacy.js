@@ -8628,6 +8628,10 @@ function handleVersionClick(e) {
   const pill = e.target.closest('.clip__ver');
   if (!pill || pill.disabled || pill.classList.contains('is-active')) return;
   const card = pill.closest('.clip');
+  // Пока карточка прожигается, версия не переключается: прожиг пишет новую
+  // версию поверх главных файлов, и подмена под ним путала бы итог (сервер
+  // такое тоже отбивает — clip_versions.switch).
+  if (card && card.dataset.burning) return;
   if (card) switchCardVersion(card, pill.dataset.versionId, currentTr());
 }
 

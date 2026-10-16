@@ -570,6 +570,15 @@ def switch(item, user):
     target = rerender._find_clip(item.get("clip_url") or "", user)
     folder = os.path.dirname(target)
     cb = clean_base_of(target)
+    # Перерисовка этого клипа ждёт в очереди или идёт: она читает главные
+    # файлы и пишет поверх них новую версию. Переключение подменило бы файлы
+    # у неё под ногами — как и удаление клипа, которое здесь уже отказывает
+    # (clip_manage.delete_clip, render_pending).
+    if rerender._service() and user is not None:
+        from jobs import queue
+        if queue.render_touches(os.path.basename(folder), set(main_names(cb).values()), user.id):
+            raise rerender.RerenderError(
+                409, "Клип сейчас перерисовывается — переключите версию, когда перерисовка закончится")
     data = ensure(folder, cb)
     if entry_of(data, vid) is None:
         raise rerender.RerenderError(404, f"Версии {vid} у этого клипа нет")
