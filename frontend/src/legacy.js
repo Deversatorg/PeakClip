@@ -7053,6 +7053,11 @@ function renderClips(clips, partial) {
     // Вставка, выбранная для клипа раньше, видна в плеере сразу, а не после
     // открытия вкладки: «Вшить в MP4» вшил бы её, и человек должен это видеть.
     syncFootagePick(card);
+    // A live run can replace this card while the footage catalog is loading.
+    // The old request fills a detached panel; populate the current open card.
+    if (card.dataset.clipKey === STAGE_KEY && STAGE_TAB === 'footage') {
+      fillFootageGrid(card);
+    }
   });
 }
 

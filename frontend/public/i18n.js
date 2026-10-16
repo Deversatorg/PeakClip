@@ -2931,6 +2931,9 @@ translations['fr'] = {
    который видно, а не пять машинных переводов, которые никто не проверял. */
 Object.assign(translations['ru'], {
   "acct_enter": "Войти",
+  "download_gate_eyebrow": "Сессия",
+  "download_gate_title": "Сессия закончилась — войдите, чтобы продолжить скачивание",
+  "download_gate_text": "Войдите снова, чтобы скачать файл.",
   "gate_eyebrow": "Нарезка",
   "gate_title": "Войдите, чтобы нарезать клипы",
   "gate_text": "Нарезка в пилоте выполняется на сервере Peakclip и привязана к аккаунту: там доступны готовые клипы, история и остаток лимита. Запускать обработку могут пользователи с приглашением и подтверждённой почтой.",
@@ -3173,6 +3176,9 @@ Object.assign(translations['ru'], {
 
 Object.assign(translations['en'], {
   "acct_enter": "Sign in",
+  "download_gate_eyebrow": "Session",
+  "download_gate_title": "Your session expired. Sign in to download.",
+  "download_gate_text": "Sign in again to download the file.",
   "gate_eyebrow": "Clipping",
   "gate_title": "Sign in to cut clips",
   "gate_text": "Clips are processed on the Peakclip server and tied to your account, where you can access finished clips, run history and your remaining quota. Only invited users with a confirmed email can start a run.",
@@ -3423,6 +3429,9 @@ Object.assign(translations['en'], {
 /* Polski przekład: konto, uwierzytelnianie, profile, presety, pamięć */
 Object.assign(translations['pl'], {
   "acct_enter": "Zaloguj się",
+  "download_gate_eyebrow": "Sesja",
+  "download_gate_title": "Sesja wygasła. Zaloguj się, aby pobrać klip.",
+  "download_gate_text": "Zaloguj się ponownie, aby pobrać plik.",
   "gate_eyebrow": "Cięcie",
   "gate_title": "Zaloguj się, aby tworzyć klipy",
   "acct_signup": "Utwórz konto",

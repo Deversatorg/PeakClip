@@ -10,6 +10,17 @@ export async function forceDownload(url, filename = 'clip.mp4') {
   if (!url) return false;
   try {
     const res = await fetch(url);
+    const requestUrl = new URL(url, window.location.href);
+    const responseUrl = new URL(res.url || url, window.location.href);
+    if (res.status === 401
+      && requestUrl.origin === window.location.origin
+      && requestUrl.pathname.startsWith('/api/')
+      && responseUrl.origin === window.location.origin) {
+      window.dispatchEvent(new CustomEvent('peakclip:need-account', {
+        detail: { reason: 'download' },
+      }));
+      return false;
+    }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const blob = await res.blob();
     const objectUrl = URL.createObjectURL(blob);

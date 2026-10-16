@@ -20,7 +20,7 @@ import './auth.css';
 
 const FOCUSABLE = 'button, [href], [tabindex]:not([tabindex="-1"])';
 
-export default function SignInPrompt({ onChoose, onClose }) {
+export default function SignInPrompt({ onChoose, onClose, reason = 'launch' }) {
   const { t } = useI18n();
   const windowRef = useRef(null);
   const primaryRef = useRef(null);
@@ -111,15 +111,21 @@ export default function SignInPrompt({ onChoose, onClose }) {
         </div>
 
         <div className="gate__body">
-          <span className="eyebrow eyebrow--data">{t('gate_eyebrow', 'Нарезка')}</span>
+          <span className="eyebrow eyebrow--data">{reason === 'download'
+            ? t('download_gate_eyebrow', 'Сессия')
+            : t('gate_eyebrow', 'Нарезка')}</span>
           <h2 className="auth__title gate__title" id={titleId}>
-            {t('gate_title', 'Войдите, чтобы нарезать клипы')}
+            {reason === 'download'
+            ? t('download_gate_title', 'Сессия закончилась — войдите, чтобы продолжить скачивание')
+              : t('gate_title', 'Войдите, чтобы нарезать клипы')}
           </h2>
           <p className="auth__lede" id={textId}>
-            {t('gate_text',
-              'Нарезка идёт на сервере и привязана к аккаунту: в нём хранятся готовые клипы, '
-              + 'история прогонов и остаток минут. Ссылка в форме никуда не денется — после '
-              + 'входа нажмите «Нарезать» ещё раз.')}
+            {reason === 'download'
+              ? t('download_gate_text', 'Войдите снова, чтобы скачать файл.')
+              : t('gate_text',
+                'Нарезка идёт на сервере и привязана к аккаунту: в нём хранятся готовые клипы, '
+                + 'история прогонов и остаток минут. Ссылка в форме никуда не денется — после '
+                + 'входа нажмите «Нарезать» ещё раз.')}
           </p>
 
           <div className="gate__actions">
@@ -127,14 +133,18 @@ export default function SignInPrompt({ onChoose, onClose }) {
                     onClick={() => onChoose('login')}>
               {t('acct_enter', 'Войти')}
             </button>
-            <button type="button" className="btn btn--ghost" onClick={() => onChoose('signup')}>
-              {t('acct_signup', 'Создать аккаунт')}
-            </button>
+            {reason !== 'download' ? (
+              <button type="button" className="btn btn--ghost" onClick={() => onChoose('signup')}>
+                {t('acct_signup', 'Создать аккаунт')}
+              </button>
+            ) : null}
           </div>
-          <p className="gate__note">
-            {t('gate_note', 'Аккаунт бесплатный: нужен только адрес почты. После регистрации '
-              + 'подтвердите его по ссылке из письма.')}
-          </p>
+          {reason !== 'download' ? (
+            <p className="gate__note">
+              {t('gate_note', 'Аккаунт бесплатный: нужен только адрес почты. После регистрации '
+                + 'подтвердите его по ссылке из письма.')}
+            </p>
+          ) : null}
         </div>
       </div>
     </div>

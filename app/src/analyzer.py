@@ -9,7 +9,7 @@ import re
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import timedelta
 
 import matplotlib.pyplot as plt
@@ -105,6 +105,8 @@ query VideoCommentsByOffsetOrCursor($videoID: ID!, $contentOffsetSeconds: Int) {
 
 _SKIPPED = object()   # worker result meaning "not attempted" (scan is stopping)
 _thread_local = threading.local()
+# Keep in-flight requests short when a cancelled scan releases its executor.
+_CHAT_REQUEST_TIMEOUT = (5, 5)  # connect / read inactivity, in seconds
 
 
 def _session():
@@ -119,7 +121,7 @@ def _session():
 
 def _fetch_page(video_id, offset, retries=4):
     """One page of chat starting at `offset` seconds. Returns a list of
-    {'t', 'uid', 'text'} dicts, or None if it could not be fetched.
+    {'t', 'uid', 'text'} dicts, None on failure, or _SKIPPED on cancellation.
 
     Retries transient failures with exponential backoff + jitter. GraphQL
     errors are retried too: Twitch answers rate limiting and integrity checks
@@ -127,12 +129,25 @@ def _fetch_page(video_id, offset, retries=4):
     """
     payload = {"query": _GQL_QUERY,
                "variables": {"videoID": video_id, "contentOffsetSeconds": int(offset)}}
+    # A scan's stop event survives progress.reset() when the next job starts.
+    should_stop = getattr(_thread_local, "should_stop", progress.is_cancelled)
 
     for attempt in range(retries):
+        if should_stop():
+            return _SKIPPED
         if attempt:
-            time.sleep(min(8.0, 0.5 * 2 ** attempt) + random.uniform(0, 0.3))
+            deadline = time.monotonic() + min(8.0, 0.5 * 2 ** attempt) + random.uniform(0, 0.3)
+            while time.monotonic() < deadline:
+                if should_stop():
+                    return _SKIPPED
+                time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+        if should_stop():
+            return _SKIPPED
         try:
-            r = _session().post(_GQL_URL, headers=_GQL_HEADERS, json=payload, timeout=30)
+            r = _session().post(_GQL_URL, headers=_GQL_HEADERS, json=payload,
+                                timeout=_CHAT_REQUEST_TIMEOUT)
+            if should_stop():
+                return _SKIPPED
             if r.status_code != 200:
                 continue
             jd = r.json()
@@ -271,6 +286,20 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
     def should_stop():
         return stop.is_set() or progress.is_cancelled()
 
+    def fetch(offset):
+        _thread_local.should_stop = should_stop
+        try:
+            return _fetch_page(video_id, offset)
+        finally:
+            del _thread_local.should_stop
+
+    def completed(futures):
+        pending = set(futures)
+        while pending:
+            progress.check_cancelled()
+            ready, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
+            yield from ready
+
     if ADAPTIVE_SCAN_CONCURRENCY:
         max_pool_size = max(workers, workers * SCAN_MAX_WORKERS_MULTIPLE)
         limiter = _AdaptiveLimiter(workers, 1, max_pool_size)
@@ -283,7 +312,7 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
             if not limiter.acquire(should_stop):
                 return _SKIPPED
             try:
-                rows = _fetch_page(video_id, offset)
+                rows = fetch(offset)
             except BaseException:
                 limiter.release(success=False)
                 raise
@@ -295,12 +324,13 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
         def worker(offset):
             if should_stop():
                 return _SKIPPED
-            return _fetch_page(video_id, offset)
+            return fetch(offset)
 
     try:
-        with ThreadPoolExecutor(max_workers=max_pool_size) as pool:
+        pool = ThreadPoolExecutor(max_workers=max_pool_size)
+        try:
             futures = {pool.submit(worker, o): o for o in grid}
-            for future in as_completed(futures):
+            for future in completed(futures):
                 if progress.is_cancelled():
                     stop.set()
                     for f in futures:
@@ -352,6 +382,12 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
                           f"| {len(messages)} unique messages")
                     if save:
                         save()  # checkpoint, so an interrupt doesn't lose the scan
+        finally:
+            # HTTP calls cannot be interrupted by Future.cancel(). Let their
+            # bounded request finish without blocking the cancelled job; the
+            # local event prevents retries even after the next job resets progress.
+            stop.set()
+            pool.shutdown(wait=False, cancel_futures=True)
     finally:
         if save:
             save()

@@ -222,11 +222,11 @@ def _response_body(response, budget=None):
         raise KickReplayLimitError(
             "Ответ Kick слишком велик для безопасной обработки. Попробуйте другую запись.")
 
-    chunks = []
+    body = bytearray()
     total = 0
     iterator = getattr(response, "iter_content", None)
     if callable(iterator):
-        for chunk in iterator(chunk_size=64 * 1024):
+        for chunk in iterator(chunk_size=getattr(budget, "response_chunk_size", 64 * 1024)):
             if not chunk:
                 continue
             total += len(chunk)
@@ -235,10 +235,10 @@ def _response_body(response, budget=None):
                     "Ответ Kick слишком велик для безопасной обработки. Попробуйте другую запись.")
             if budget is not None:
                 budget.add_bytes(len(chunk))
-            chunks.append(chunk)
+            body.extend(chunk)
             if budget is not None:
                 budget.check_time()
-        return b"".join(chunks)
+        return bytes(body)
 
     # Keeps small fake responses and older adapters usable; production
     # requests always uses stream=True and the bounded byte reader above.
@@ -260,8 +260,12 @@ def _get(url, *, params=None, budget=None):
             budget.check_time()
         response = None
         try:
+            timeout = (5, 15)
+            if budget is not None:
+                remaining = max(0.001, budget.deadline - time.monotonic())
+                timeout = (min(5, remaining), min(15, remaining))
             response = _SESSION.get(url, params=params, headers=_HEADERS,
-                                    timeout=(5, 15), allow_redirects=False, stream=True)
+                                    timeout=timeout, allow_redirects=False, stream=True)
             if response.status_code in (403, 423):
                 raise KickSourceError("Kick ограничил доступ к записи или архиву чата")
             if response.status_code == 404:
@@ -368,7 +372,7 @@ def _atomic_json(path, value):
             os.unlink(temporary)
 
 
-def metadata(url, *, use_cache=True):
+def metadata(url, *, use_cache=True, budget=None):
     """Validated metadata with a stable recording-relative clock."""
     channel, video_id = _parts(url)
     path = _metadata_cache_path(video_id)
@@ -381,7 +385,7 @@ def metadata(url, *, use_cache=True):
 
     source = ""
     try:
-        legacy = _get(f"https://kick.com/api/v1/video/{video_id}")
+        legacy = _get(f"https://kick.com/api/v1/video/{video_id}", budget=budget)
     except KickVideoNotFound:
         legacy = None
     if legacy is not None:
@@ -398,11 +402,11 @@ def metadata(url, *, use_cache=True):
         title = stream.get("session_title") or channel
         source = legacy.get("source") or ""
     else:
-        channel_data = _get(f"https://kick.com/api/v2/channels/{channel}")
+        channel_data = _get(f"https://kick.com/api/v2/channels/{channel}", budget=budget)
         channel_id = channel_data.get("id")
         if channel_data.get("slug", "").lower() != channel.lower() or not str(channel_id).isdigit():
             raise KickSourceError("Kick вернул данные другого канала")
-        payload = _get(f"https://web.kick.com/api/v1/channels/{channel_id}/videos/{video_id}")
+        payload = _get(f"https://web.kick.com/api/v1/channels/{channel_id}/videos/{video_id}", budget=budget)
         video = payload.get("data") or {}
         owner = video.get("channel") or {}
         if (str(video.get("id", "")).lower() != video_id or

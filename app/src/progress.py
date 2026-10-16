@@ -12,6 +12,7 @@ import os
 import signal
 import subprocess
 import threading
+import time
 
 _ORIGINAL_SUBPROCESS_RUN = subprocess.run
 
@@ -114,12 +115,16 @@ def _terminate(proc):
             except ProcessLookupError:
                 return
             os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=2)
         else:
             proc.terminate()
             try:
                 proc.wait(timeout=2)
             except (subprocess.TimeoutExpired, AttributeError):
-                pass
+                kill = getattr(proc, "kill", None)
+                if kill is not None:
+                    kill()
+                    proc.wait(timeout=2)
     except Exception:
         pass
 
@@ -201,6 +206,7 @@ def run_cancellable(cmd, **kwargs):
     if subprocess.run is not _ORIGINAL_SUBPROCESS_RUN:
         return subprocess.run(cmd, **kwargs)
     check = kwargs.pop("check", False)
+    timeout = kwargs.pop("timeout", None)
     capture_output = kwargs.pop("capture_output", False)
     if capture_output:
         if kwargs.get("stdout") is not None or kwargs.get("stderr") is not None:
@@ -209,13 +215,33 @@ def run_cancellable(cmd, **kwargs):
         kwargs["stderr"] = subprocess.PIPE
     proc = start_cancellable(cmd, **kwargs)
     try:
-        stdout, stderr = proc.communicate()
+        if timeout is None and _cancel_checker is None:
+            stdout, stderr = proc.communicate()
+        else:
+            deadline = None if timeout is None else time.monotonic() + timeout
+            while True:
+                check_cancelled()
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                try:
+                    stdout, stderr = proc.communicate(
+                        timeout=0.25 if remaining is None else min(0.25, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        check_cancelled()
+                        raise subprocess.TimeoutExpired(cmd, timeout) from None
         result = subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
     finally:
         # An exception from communicate (including RQ's timeout exception)
         # must not leave the subprocess tree behind.
         cleanup_cancellable(proc)
         remove_active_process(proc)
+        for stream in (getattr(proc, "stdin", None), getattr(proc, "stdout", None),
+                       getattr(proc, "stderr", None)):
+            if stream is not None:
+                stream.close()
     if is_cancelled():
         raise InterruptedError("Job was cancelled by user")
     if check and result.returncode:

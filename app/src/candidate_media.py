@@ -389,6 +389,7 @@ class CandidateMediaCache:
         progress.run_cancellable(
             [FFMPEG, "-y", "-i", media_path, *duration_args, "-vn", "-ac", "1", "-ar", "16000", wav_path],
             check=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=180,
         )
 
     def enrich(self, candidate, media_path=None, bounds=None, max_duration=DEFAULT_MAX_DURATION):
