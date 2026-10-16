@@ -211,6 +211,20 @@ if os.environ.get("PEAKCLIP_DATABASE_URL"):
     check(set(model) <= {"available", "reason"},
           f"гостю видно состояние ранкера целиком: {sorted(model)}")
 
+    # Причина недоступности — без путей к файлам модели («Файл модели не
+    # найден: /app/models/…»): путь — та же внутренняя кухня.
+    import ml_inference
+    real_status = ml_inference.LocalCandidateRanker.status
+    ml_inference.LocalCandidateRanker.status = lambda self, *a, **k: {
+        "available": False, "reason": "Файл модели не найден: /app/models/ranker/model.txt"}
+    try:
+        for answer in (client.get("/api/health").json()["local_ml"],
+                       client.get("/api/model/status").json()):
+            check("/app/" not in answer.get("reason", ""),
+                  f"гостю виден путь к файлу модели: {answer.get('reason')}")
+    finally:
+        ml_inference.LocalCandidateRanker.status = real_status
+
     # Администратор: всё как раньше — иначе чинить установку нечем.
     with session_factory()() as db:
         admin = User(email=f"sec-{uuid_mod.uuid4().hex[:8]}@example.com",

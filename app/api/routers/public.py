@@ -33,6 +33,7 @@ from api.schemas import (
 )
 from api.state import store as store_db
 from config import OUTPUT_DIR, missing_tools
+from obs.failures import strip_paths
 from ml_inference import LocalCandidateRanker
 from reranker import OllamaClient
 from settings import settings
@@ -312,8 +313,10 @@ def health(user=Depends(optional_user)):
         # «Умный отбор» и что написать, если нельзя. Остальное — пути к
         # файлам модели, хеш датасета и номера записей, на которых её учили, —
         # это внутренняя кухня, и посторонний человек в ней не участвует.
+        # Причина — без путей: «Файл модели не найден: /app/models/…» иначе
+        # отдавал бы постороннему ровно то, что здесь обещано не показывать.
         "local_ml": {"available": model.get("available", False),
-                     "reason": model.get("reason", "")},
+                     "reason": strip_paths(model.get("reason", ""))},
         "reranker": {"reachable": ollama.get("reachable", False),
                      "model_available": ollama.get("model_available", False)},
     }
@@ -590,7 +593,7 @@ def model_status(track: Literal["active", "staged_v3"] = "active",
     if _sees_internals(user):
         return status
     return {"available": status.get("available", False),
-            "reason": status.get("reason", "")}
+            "reason": strip_paths(status.get("reason", ""))}
 
 
 # Объявлен раньше /api/jobs/{job_id} намеренно: маршруты сверяются по порядку,
