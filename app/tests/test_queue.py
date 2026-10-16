@@ -266,6 +266,17 @@ def run():
         check(one.get(f"/api/renders/{uuid.uuid4()}").status_code == 404,
               "несуществующая перерисовка обязана отвечать 404")
 
+        # Вторая перерисовка того же клипа, пока первая в очереди, — отказ:
+        # два воркера взяли бы обе и затёрли бы версии друг друга.
+        twice = one.post("/api/clips/rerender-title", json=item)
+        check(twice.status_code == 409,
+              f"повторная перерисовка клипа в очереди обязана отбиваться: "
+              f"{twice.status_code} {twice.text}")
+        framing_twice = one.post("/api/clips/rerender-framing",
+                                 json={"clip_url": item["clip_url"], "mode": "blur"})
+        check(framing_twice.status_code in (400, 409),
+              f"перекадрирование клипа под перерисовкой: {framing_twice.status_code}")
+
         # Считаем прирост, а не всю очередь: тесты, прошедшие раньше в том же
         # Redis (test_framing_sequential_queue_flow), оставляют в ней свои
         # перерисовки, которые без воркера никто не забирает.

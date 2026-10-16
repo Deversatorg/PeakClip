@@ -1106,6 +1106,24 @@ def _render_in_queue():
     return queue.available()
 
 
+def _refuse_parallel_render(item, user):
+    """Вторая перерисовка того же клипа, пока первая ждёт или идёт, — 409.
+
+    Воркеров перерисовки два (render-worker и общий), и они взяли бы обе
+    задачи одновременно: обе пишут главные файлы клипа и манифест его версий
+    по принципу «прочитал — записал», и одна из версий пропадала. Так бывает,
+    например, когда перекадрирование ещё в очереди, а человек жмёт «Вшить».
+    """
+    from jobs import clip_versions, queue
+    from jobs.rerender import relative_clip_path
+    folder, _, name = relative_clip_path(str(item.get("clip_url") or "")).partition("/")
+    if not folder or not name:
+        return
+    names = set(clip_versions.main_names(clip_versions.clean_base_of(name)).values())
+    if queue.render_touches(folder, names, user.id):
+        raise HTTPException(409, "Клип уже перерисовывается — дождитесь конца и повторите")
+
+
 @router.post("/api/clips/rerender-title", dependencies=[Depends(verified_user)])
 def rerender_clip_title(payload: RerenderTitleRequest, request: Request, response: Response):
     """Перерисовать заголовок клипа. Сам прожиг — в jobs/rerender.py.
@@ -1121,6 +1139,7 @@ def rerender_clip_title(payload: RerenderTitleRequest, request: Request, respons
         rerender.locate(item, user)
         if _render_in_queue():
             from jobs import queue
+            _refuse_parallel_render(item, user)
             response.status_code = 202
             return {"render_id": queue.enqueue_render([item], user.id)}
         return rerender.burn(item, user)
@@ -1169,6 +1188,7 @@ def rerender_clip_framing(payload: RerenderFramingRequest, request: Request, res
         rerender_framing.locate_and_validate(item, user)
         if _render_in_queue():
             from jobs import queue
+            _refuse_parallel_render(item, user)
             response.status_code = 202
             return {"render_id": queue.enqueue_framing_render(item, user.id)}
         return rerender_framing.render_framing(item, user)
