@@ -9543,7 +9543,17 @@ async function burnAllCards(tr, fromCard) {
   for (let i = 0; i < cards.length; i++) {
     allBtns.forEach(b => { b.textContent = progress(i + 1); });
     if (cards[i] !== fromCard) say(progress(i + 1));
-    const res = await burnSingleCard(cards[i], tr);
+    // Исключение одной карточки (кривая ссылка в decodeURI, испорченный
+    // выбор трека) не должно обрывать пачку: иначе isBatchBurning оставался
+    // true, а кнопки «Вшить во все» и меню «Скачать» — выключенными до
+    // перезагрузки страницы.
+    let res;
+    try {
+      res = await burnSingleCard(cards[i], tr);
+    } catch (err) {
+      console.error('Burn failed', err);
+      res = { ok: false, error: err };
+    }
     if (res.ok) doneCount++;
     else failedCount++;
   }
