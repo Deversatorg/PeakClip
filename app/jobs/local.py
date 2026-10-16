@@ -173,9 +173,13 @@ def cancel(job_id, _user=None):
     if _job["id"] != job_id:
         return None
     if _job.get("status") == "running":
+        # Мягкая отмена, как в сервисе: флаг видит пайплайн, а статус меняет
+        # сам поток, когда выйдет (worker → InterruptedError → cancelled).
+        # Раньше статус становился «отменено» сразу, пока поток ещё работал и
+        # держал _lock: страница включала «Нарезать», новый запуск получал
+        # 409 «уже выполняется другой запуск», а найти этот запуск было
+        # нельзя — active_for его уже не видел.
         progress.request_cancel()
-        _job["status"] = "cancelled"
-        _job["error"] = "Задача отменена пользователем"
         return {"ok": True, "status": "cancelled"}
     return {"ok": False, "status": _job.get("status")}
 
