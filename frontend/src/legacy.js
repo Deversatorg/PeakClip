@@ -1555,6 +1555,12 @@ if (ON_FORM) $('urlField').addEventListener('animationend', e => {
 let pilotPauseTimer = null;
 let pilotPauseRequest = null;
 let pilotPauseNoticeText = null;
+let pilotHealthNoticeText = null;
+let pilotHealthBlocked = false;
+
+function pilotHealthNeedsWatch() {
+  return PILOT_PAUSED || pilotHealthBlocked;
+}
 
 function stopPilotPauseWatch() {
   if (pilotPauseTimer !== null) clearTimeout(pilotPauseTimer);
@@ -1562,7 +1568,7 @@ function stopPilotPauseWatch() {
 }
 
 function schedulePilotPauseCheck() {
-  if (!PILOT_PAUSED || disposed || document.hidden || pilotPauseTimer !== null) return;
+  if (!pilotHealthNeedsWatch() || disposed || document.hidden || pilotPauseTimer !== null) return;
   pilotPauseTimer = setTimeout(() => {
     pilotPauseTimer = null;
     void checkPilotPause();
@@ -1571,37 +1577,61 @@ function schedulePilotPauseCheck() {
 
 function setPilotPaused(paused, { healthOk = true } = {}) {
   const wasPaused = PILOT_PAUSED;
+  const wasHealthBlocked = pilotHealthBlocked;
   PILOT_PAUSED = paused;
+  pilotHealthBlocked = !healthOk;
+  if (healthOk) {
+    const banner = $('banner');
+    if (banner && pilotHealthNoticeText && banner.textContent === pilotHealthNoticeText) clearBanner();
+    const startError = $('startError');
+    if (startError && pilotHealthNoticeText && startError.textContent === pilotHealthNoticeText) {
+      clearStartError();
+    }
+    pilotHealthNoticeText = null;
+  }
   if (paused) {
     $('startBtn').disabled = true;
     schedulePilotPauseCheck();
     return;
   }
 
-  stopPilotPauseWatch();
-  if (!wasPaused) return;
-  const banner = $('banner');
-  if (banner && pilotPauseNoticeText && banner.textContent === pilotPauseNoticeText) clearBanner();
-  const startError = $('startError');
-  if (startError && pilotPauseNoticeText && startError.textContent === pilotPauseNoticeText) {
-    clearStartError();
+  if (wasPaused) {
+    const banner = $('banner');
+    if (banner && pilotPauseNoticeText && banner.textContent === pilotPauseNoticeText) clearBanner();
+    const startError = $('startError');
+    if (startError && pilotPauseNoticeText && startError.textContent === pilotPauseNoticeText) {
+      clearStartError();
+    }
+    pilotPauseNoticeText = null;
   }
-  pilotPauseNoticeText = null;
-  if (healthOk && !poller && !startRequestInFlight) $('startBtn').disabled = false;
+
+  if (healthOk) {
+    stopPilotPauseWatch();
+    if ((wasPaused || wasHealthBlocked) && !poller && !startRequestInFlight) {
+      $('startBtn').disabled = false;
+    }
+  } else {
+    schedulePilotPauseCheck();
+  }
 }
 
 async function checkPilotPause() {
-  if (!ON_FORM || disposed || !PILOT_PAUSED || document.hidden) return;
+  if (!ON_FORM || disposed || !pilotHealthNeedsWatch() || document.hidden) return;
   if (pilotPauseRequest) return pilotPauseRequest;
   const request = (async () => {
     try {
       const response = await fetch('/api/health');
       if (!response.ok) return;
       const data = await response.json();
-      if (disposed || typeof data.pilotPaused !== 'boolean') return;
+      if (disposed || typeof data.pilotPaused !== 'boolean' || typeof data.ok !== 'boolean') return;
       setPilotPaused(data.pilotPaused, { healthOk: data.ok === true });
-      if (!data.pilotPaused && data.ok === false) {
+      if (data.pilotPaused) {
+        pilotPauseNoticeText = pilotPauseMessage();
+        showBanner(pilotPauseNoticeText);
+        showStartError(pilotPauseNoticeText);
+      } else if (data.ok === false) {
         const message = healthFailureMessage(data);
+        pilotHealthNoticeText = message;
         showBanner(message);
         showStartError(message);
         $('startBtn').disabled = true;
@@ -1617,7 +1647,7 @@ async function checkPilotPause() {
 }
 
 function onPilotPauseVisibilityChange() {
-  if (!document.hidden && PILOT_PAUSED) {
+  if (!document.hidden && pilotHealthNeedsWatch()) {
     stopPilotPauseWatch();
     void checkPilotPause();
   }
@@ -1630,8 +1660,13 @@ if (ON_FORM) document.addEventListener('visibilitychange', onPilotPauseVisibilit
 if (ON_FORM) (async function checkHealth() {
   try {
     const data = await (await fetch('/api/health')).json();
+    if (typeof data.pilotPaused === 'boolean') {
+      setPilotPaused(data.pilotPaused, { healthOk: data.ok === true });
+    } else if (data.ok !== true) {
+      pilotHealthBlocked = true;
+      schedulePilotPauseCheck();
+    }
     if (data.pilotPaused) {
-      setPilotPaused(true);
       pilotPauseNoticeText = pilotPauseMessage();
       showBanner(pilotPauseNoticeText);
       showStartError(pilotPauseNoticeText);
@@ -1643,6 +1678,7 @@ if (ON_FORM) (async function checkHealth() {
       // постороннему человеку это не помощь, а рассказ об устройстве
       // сервера. Ему — что сломалось у нас, а не у него.
       const broken = healthFailureMessage(data);
+      pilotHealthNoticeText = broken;
       showBanner(broken);
       // Кнопка выключена — и причина должна стоять рядом с ней, а не только
       // вверху страницы: иначе внизу формы видна просто мёртвая кнопка.

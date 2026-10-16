@@ -1491,7 +1491,7 @@ test('an open paused pilot page recovers when the operator resumes the pilot', a
     const page = await browser.newPage();
     const account = { id: 'pause-account', name: 'Pilot User', email: 'pause@example.com',
       emailVerified: true, fresh: false, role: 'user', plan: 'free', hasPassword: true, providers: [] };
-    const state = { pilotPaused: true, healthOk: true, healthReads: 0, launchCount: 0 };
+    const state = { pilotPaused: true, healthOk: true, healthMode: 'valid', healthReads: 0, launchCount: 0 };
     const json = (route, body, status = 200) => route.fulfill({ status,
       contentType: 'application/json', body: JSON.stringify(body) });
     await page.route('**/api/**', async (route) => {
@@ -1499,6 +1499,10 @@ test('an open paused pilot page recovers when the operator resumes the pilot', a
       const pathname = new URL(request.url()).pathname;
       if (pathname === '/api/health') {
         state.healthReads += 1;
+        if (state.healthMode === 'network') return route.abort('failed');
+        if (state.healthMode === 'invalid') {
+          return json(route, { ok: true, auth: true, lab: false, google: false });
+        }
         return json(route, { ok: state.healthOk, auth: true, lab: false, google: false,
           pilotPaused: state.pilotPaused, asr: true, model: { available: true }, cv: true });
       }
@@ -1579,6 +1583,36 @@ test('an open paused pilot page recovers when the operator resumes the pilot', a
       'an unhealthy service should keep its explanation next to Start');
     assert.equal(await page.locator('#startBtn').isDisabled(), true,
       'clearing pilot pause must preserve the independent unhealthy-service block');
+
+    state.healthOk = true;
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.waitForFunction(() => !document.getElementById('startBtn')?.disabled,
+      null, { timeout: 10_000 });
+    assert.equal(await page.locator('#banner').isVisible(), false,
+      'a healthy response should clear the health banner');
+    assert.equal(await page.locator('#startError').isVisible(), false,
+      'a healthy response should clear the inline health error');
+
+    state.pilotPaused = true;
+    await page.reload();
+    await page.getByText('Новые задачи временно приостановлены. Готовые клипы и история доступны.')
+      .first().waitFor({ timeout: 10_000 });
+    state.healthMode = 'invalid';
+    state.pilotPaused = false;
+    const readsBeforeInvalid = state.healthReads;
+    const invalidHealthRead = page.waitForResponse((response) => response.url().endsWith('/api/health'));
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await invalidHealthRead;
+    assert.ok(state.healthReads > readsBeforeInvalid);
+    assert.equal(await page.locator('#startBtn').isDisabled(), true,
+      'an invalid health response must preserve the last confirmed pause');
+    assert.equal(await page.locator('#banner').textContent(),
+      'Новые задачи временно приостановлены. Готовые клипы и история доступны.');
+
+    state.healthMode = 'valid';
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.waitForFunction(() => !document.getElementById('startBtn')?.disabled,
+      null, { timeout: 10_000 });
   } finally {
     if (browser) await browser.close();
     vite.kill();
