@@ -230,6 +230,19 @@ function subsLabel(clip, t) {
     : t('prof_clip_subs_on', 'субтитры в кадре');
 }
 
+/* Свежая подписанная ссылка на файл клипа (GET /api/clips/{id}/url) или null.
+   Ссылки списка истории живут 15 минут с его загрузки. */
+async function freshClipUrl(fileId) {
+  if (!fileId) return null;
+  try {
+    const response = await fetch(`/api/clips/${encodeURIComponent(fileId)}/url`);
+    const data = response.ok ? await response.json() : null;
+    return (data && data.url) || null;
+  } catch {
+    return null;
+  }
+}
+
 function ClipLine({ run, clip, index, gone, t, lang, onEdit, onFavorite, onDelete, live = false }) {
   const mainUrl = clip.mainUrl || clip.verticalUrl || clip.url;
   const dlUrl = clip.downloadUrl || mainUrl;
@@ -252,15 +265,31 @@ function ClipLine({ run, clip, index, gone, t, lang, onEdit, onFavorite, onDelet
   const [dlFailed, setDlFailed] = useState(false);
   const download = async () => {
     setDlFailed(false);
-    let url = dlUrl;
-    if (fileId) {
-      try {
-        const response = await fetch(`/api/clips/${encodeURIComponent(fileId)}/url`);
-        const data = response.ok ? await response.json() : null;
-        if (data && data.url) url = data.url;
-      } catch { /* сеть — пробуем ссылку из списка */ }
-    }
+    const url = (await freshClipUrl(fileId)) || dlUrl;
     if (!(await forceDownload(url, `${clip.title || 'clip'}.mp4`))) setDlFailed(true);
+  };
+  /* То же у превью: клик открывает клип свежей ссылкой (вкладка открывается
+     сразу, чтобы её не съел блокировщик всплывающих окон, адрес — следом), а
+     обложка нарезки, раскрытой позже 15 минут, берёт свежую ссылку на ошибке
+     загрузки, а не остаётся пустой рамкой. */
+  const openClip = async (event) => {
+    if (!fileId || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) return;
+    event.preventDefault();
+    const tab = window.open('about:blank', '_blank');
+    const url = (await freshClipUrl(fileId)) || mainUrl;
+    if (tab) {
+      tab.opener = null;
+      tab.location.href = url;
+    } else {
+      window.location.href = url;
+    }
+  };
+  const retryThumb = async (event) => {
+    const img = event.currentTarget;
+    if (img.dataset.retried || !ids.thumb) return;
+    img.dataset.retried = '1';
+    const url = await freshClipUrl(ids.thumb);
+    if (url) img.src = url;
   };
 
   return (
@@ -270,11 +299,11 @@ function ClipLine({ run, clip, index, gone, t, lang, onEdit, onFavorite, onDelet
         {/* Превью — ссылка на главный вариант клипа (9:16 если заказывался). */}
         {mainUrl ? (
           <a href={mainUrl} target="_blank" rel="noopener noreferrer"
-             className="clipline__thumblink"
+             className="clipline__thumblink" onClick={openClip}
              aria-label={t('prof_clip_open', 'Открыть клип')}>
             {clip.thumb ? (
               <img className="clipline__thumb" src={clip.thumb} alt=""
-                   width="112" height="63" loading="lazy" />
+                   width="112" height="63" loading="lazy" onError={retryThumb} />
             ) : <span className="clipline__thumb" aria-hidden="true" />}
           </a>
         ) : <span className="clipline__thumb" aria-hidden="true" />}
