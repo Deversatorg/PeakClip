@@ -393,6 +393,11 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
             "degradation_reason": provider.degradation_reason,
             "run_id": run_id,
         }
+    except InterruptedError:
+        # Отмена — не авария: InterruptedError наследует Exception, и раньше
+        # отменённый прогон записывался в хранилище прогонов как error.
+        store.finish_run(run_id, "cancelled")
+        raise
     except Exception:
         store.finish_run(run_id, "error")
         raise
