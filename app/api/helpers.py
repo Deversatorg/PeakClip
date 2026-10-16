@@ -12,6 +12,7 @@ import threading
 import uuid
 
 import cutter
+import progress
 import subtitles as subs
 from config import FFMPEG
 
@@ -71,6 +72,7 @@ def _url_matches_platform(url, platform):
 
 _TITLE_BOX_CACHE = {}
 _CACHE_LOCK = threading.Lock()
+TITLE_BOX_PROBE_TIMEOUT = 30
 
 
 def _title_box_cache_key(title, canvas, style_key, override):
@@ -127,12 +129,13 @@ def _measure_title_box(folder, style_key, override, title, canvas):
 
         filter_expr, staged = cutter.prepare_subtitle_burn(
             probe, folder, style_key, tag=unique_tag)
-        raw = subprocess.run(
+        raw = progress.run_cancellable(
             [FFMPEG, "-v", "error", "-f", "lavfi",
              "-i", f"color=c=black:s={width}x{height}:d=0.04",
              "-vf", filter_expr, "-frames:v", "1",
              "-f", "rawvideo", "-pix_fmt", "gray", "-"],
-            cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True).stdout
+            cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=TITLE_BOX_PROBE_TIMEOUT, check=True).stdout
         frame = np.frombuffer(raw, dtype=np.uint8).reshape(height, width)
         ink = frame > 40
         cols = np.where(ink.any(axis=0))[0]
@@ -143,8 +146,11 @@ def _measure_title_box(folder, style_key, override, title, canvas):
         with _CACHE_LOCK:
             _TITLE_BOX_CACHE[cache_key] = box
         return box
+    except InterruptedError:
+        raise
     except Exception as exc:
-        print(f"Could not measure the title ({exc}); the plate falls back to per-line boxes")
+        print(f"Could not measure the title ({type(exc).__name__}); "
+              "the plate falls back to per-line boxes")
         return None
     finally:
         for path in staged + [probe]:
