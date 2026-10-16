@@ -736,6 +736,9 @@ def run():
             pending = list(db.scalars(select(DeletionTask).where(
                 DeletionTask.user_id == owner_id, DeletionTask.job_id == job_id,
                 DeletionTask.kind == "objects")))
+            check(bool(pending) and all(task.payload.get("target_id") == blobs.target_id()
+                                        for task in pending),
+                  "очистка старой версии не сохранила адрес хранилища")
             check(bool(pending) and output_budget.charged_bytes(db, owner_id) >
                   sum(row.bytes for row in db.scalars(select(Clip).where(
                       Clip.user_id == owner_id))),

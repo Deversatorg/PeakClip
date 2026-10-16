@@ -89,6 +89,7 @@ def prune_clip(folder, cb):
             scheduled = len(keys)
             task = DeletionTask(kind="objects", user_id=owner.id, job_id=job.id,
                                 payload={"bucket": settings.storage_bucket or "",
+                                         "target_id": blobs.target_id(),
                                          "keys": keys,
                                          "bytes": sum(row.bytes or 0 for row in candidates)})
             db.add(task)

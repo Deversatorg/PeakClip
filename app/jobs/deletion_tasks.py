@@ -22,6 +22,7 @@ def schedule_clip(db, job, keys, record, bytes_pending=0):
         kind="clip", user_id=job.user_id, job_id=job.id,
         payload={
             "bucket": settings.storage_bucket or "",
+            "target_id": blobs.target_id(),
             "keys": list(dict.fromkeys(keys)),
             "bytes": int(bytes_pending),
             # Only file identity is needed to retry; omit title/transcript.
@@ -38,6 +39,7 @@ def schedule_clip(db, job, keys, record, bytes_pending=0):
 def schedule_run(db, job, children, bytes_pending=0):
     task = DeletionTask(kind="run", user_id=job.user_id, job_id=job.id,
                         payload={"bucket": settings.storage_bucket or "",
+                                 "target_id": blobs.target_id(),
                                  "children": [str(child) for child in children],
                                  "bytes": int(bytes_pending)})
     db.add(task)
@@ -54,6 +56,16 @@ def _remove(task):
     bucket = task.payload.get("bucket") or ""
     if bucket and bucket != settings.storage_bucket:
         raise RuntimeError("Storage bucket changed before cleanup completed")
+    if bucket:
+        target = task.payload.get("target_id")
+        if not target:
+            raise RuntimeError(
+                "Deletion task has no storage target identity; verify the original "
+                "storage endpoint and region before backfilling payload.target_id")
+        if target != blobs.target_id():
+            raise RuntimeError(
+                "Storage target changed before cleanup completed; restore the "
+                "original storage endpoint and region to retry this deletion")
     if task.kind == "run":
         if bucket:
             removed_objects = blobs.delete_prefix(

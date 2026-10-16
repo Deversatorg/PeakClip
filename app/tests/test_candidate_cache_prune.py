@@ -98,6 +98,24 @@ class PruneTests(unittest.TestCase):
             self.assertEqual(external.read_text(), "safe")
             self.assertGreaterEqual(result["skipped_unsafe"], 1)
 
+    def test_growth_after_scan_uses_locked_size_for_freed_bytes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "candidates"
+            folder = vod(root, "growing", 6, 300)
+            from candidate_cache_store import vod_lease as real_lease
+
+            def grow_before_lock(cache_root, vod_id, *, blocking=True):
+                if vod_id == "growing":
+                    (folder / "candidate" / "audio.wav").write_bytes(b"x" * 10)
+                return real_lease(cache_root, vod_id, blocking=blocking)
+
+            with mock.patch("candidate_cache_store.vod_lease", grow_before_lock):
+                result = prune_candidate_cache(str(root), 1)
+            self.assertEqual(result["before_bytes"], 6)
+            self.assertEqual(result["removed_bytes"], 10)
+            self.assertEqual(result["after_bytes"], 0)
+            self.assertFalse(folder.exists())
+
     def test_cache_hit_refreshes_vod_recency(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "candidates"

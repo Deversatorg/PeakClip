@@ -275,6 +275,13 @@ def run():
                 refusal = first.post(path, json=body, headers=headers)
                 assert refusal.status_code == 503, (path, refusal.text)
                 assert refusal.json()["detail"] == "pilot_paused"
+            for path, body in (
+                (f"/api/jobs/{job_id}/clips", {"count": 1}),
+                (f"/api/jobs/{job_id}/clips/pilot-clip/replace", {}),
+            ):
+                refusal = first.post(path, json=body)
+                assert refusal.status_code == 503, (path, refusal.text)
+                assert refusal.json()["detail"] == "pilot_paused"
             prepare = first.post("/api/footage/p_sample/prepare")
             assert prepare.status_code == 503 and prepare.json()["detail"] == "pilot_paused"
             upload = first.post("/api/footage/upload", content=b"test")

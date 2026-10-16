@@ -120,7 +120,7 @@ def prune_candidate_cache(root, max_bytes, active_vod_ids=(), max_age_seconds=0)
                             size, oldest or stat.st_mtime_ns))
     total = sum(record[3] for record in records)
     before = total
-    removed = skipped_active = skipped_locked = expired_vods = 0
+    removed = removed_bytes = skipped_active = skipped_locked = expired_vods = 0
     for mtime, name, inode, measured_size, oldest in sorted(records):
         expired = age_cutoff_ns is not None and oldest < age_cutoff_ns
         if not expired and (max_bytes <= 0 or total <= max_bytes):
@@ -146,18 +146,23 @@ def prune_candidate_cache(root, max_bytes, active_vod_ids=(), max_age_seconds=0)
                     skipped_unsafe += 1
                     continue
                 current_size, current_oldest = current_stats
+                # Files may change after the initial scan without changing the
+                # parent directory's mtime. Use the locked size for the budget
+                # and for bytes actually freed by this deletion.
+                total += current_size - measured_size
                 current_expired = (age_cutoff_ns is not None
                                    and (current_oldest or stat.st_mtime_ns) < age_cutoff_ns)
                 if not current_expired and (max_bytes <= 0 or total <= max_bytes):
                     continue
                 shutil.rmtree(path)
-                total -= measured_size
+                total -= current_size
                 removed += 1
+                removed_bytes += current_size
                 expired_vods += int(current_expired)
             except OSError:
                 skipped_unsafe += 1
                 continue
     return {"before_bytes": before, "after_bytes": max(0, total),
-            "removed_vods": removed, "removed_bytes": before - max(0, total),
+            "removed_vods": removed, "removed_bytes": removed_bytes,
             "skipped_active": skipped_active, "skipped_locked": skipped_locked,
             "skipped_unsafe": skipped_unsafe, "expired_vods": expired_vods}

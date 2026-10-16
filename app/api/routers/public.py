@@ -523,6 +523,7 @@ def _clip_ops(job_id, user, request, specs):
     if replay is not None:
         replay.pop("_idempotent_replay", None)
         return replay
+    _require_pilot_open()
     _require_output_admission(user)
     # Дорезка занимает видеокарту, как перерисовка: тот же часовой счётчик.
     rate_token = spend(request, user, "clip-ops", settings.renders_per_hour)
