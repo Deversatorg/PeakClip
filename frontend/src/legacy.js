@@ -9162,6 +9162,8 @@ function burnTicker(statusEl, label) {
    причину и понятное следующее действие; исходная строка остаётся в title. */
 function burnErrorText(err, tr) {
   const status = err && err.status;
+  // Ожидание упёрлось в предел (waitForRender): текст уже готов и переведён.
+  if (err && err.errorType === 'stuck') return err.message;
   if (!status) {
     return t(tr, 'js_burn_err_net',
              'не удалось связаться с сервером — проверьте, что он запущен.');
@@ -9307,12 +9309,27 @@ async function handleCopyDescription(e) {
    Опрос раз в секунду: прожиг идёт секунды, и чаще спрашивать незачем. Сеть
    может моргнуть на одном опросе — это не повод объявлять прожиг проваленным,
    поэтому несколько сбоев подряд прощаются. Ошибка клипа приходит строкой
-   итога с кодом, и burnErrorText переводит её так же, как прямой ответ. */
+   итога с кодом, и burnErrorText переводит её так же, как прямой ответ.
+
+   Ответ 5xx (502 от прокси, пока перезапускается API) — такой же сбой связи:
+   раньше один такой ответ обрывал ожидание словами «сервер не смог
+   перекодировать видео», хотя перерисовка шла. И у ожидания есть предел:
+   без воркера перерисовок задача стоит в очереди вечно, и кнопка вечно
+   показывала «Вшиваю…». Предел — RENDER_QUEUED_MAX в очереди и
+   RENDER_WAIT_MAX всего (у сервера задача живёт до 30 минут, RENDER_TIMEOUT
+   в jobs/queue.py). */
+const RENDER_QUEUED_MAX = 15 * 60 * 1000;
+const RENDER_WAIT_MAX = 35 * 60 * 1000;
+
 async function waitForRender(renderId) {
   const failure = (message, status, errorType) => Object.assign(new Error(message), { status, errorType });
+  const stuck = () => failure(t(currentTr(), 'js_render_stuck',
+    'перерисовка не началась: очередь не движется. Попробуйте позже.'), 503, 'stuck');
+  const started = Date.now();
   let misses = 0;
   for (;;) {
     await new Promise((resolve) => setTimeout(resolve, 1000));
+    if (Date.now() - started > RENDER_WAIT_MAX) throw stuck();
     let res;
     try {
       res = await fetch('/api/renders/' + encodeURIComponent(renderId));
@@ -9320,9 +9337,11 @@ async function waitForRender(renderId) {
       if (++misses >= 5) throw err;
       continue;
     }
+    if (res.status >= 500 && ++misses < 5) continue;
     misses = 0;
     const state = await res.json().catch(() => ({}));
     if (!res.ok) throw failure(state.detail ? String(state.detail) : `HTTP ${res.status}`, res.status, state.error_type);
+    if (state.status === 'queued' && Date.now() - started > RENDER_QUEUED_MAX) throw stuck();
     if (state.status === 'done') {
       const item = (state.results || [])[0];
       if (!item) throw failure('render_empty', 500);
