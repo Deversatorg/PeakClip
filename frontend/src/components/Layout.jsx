@@ -30,7 +30,11 @@ export default function Layout() {
   const navigate = useNavigate();
   const routeMode = ROUTE_MODE[location.pathname] || null;
   const [openedMode, setOpenedMode] = useState(null);
-  const authMode = openedMode || routeMode;
+  const authEnabled = useAuthEnabled();
+  // Без аккаунтов (локальный инструмент, authEnabled === false) окна входа
+  // нет: по адресу /login оно открывалось и упиралось в «сервер не ответил»
+  // — база не настроена, входить некуда. /login и /signup там — просто главная.
+  const authMode = authEnabled === false ? null : (openedMode || routeMode);
   // «Чтобы нарезать, войдите»: его зовёт форма запуска (legacy.js) событием,
   // потому что сама она живёт вне React.
   const [gateOpen, setGateOpen] = useState(false);
@@ -49,7 +53,6 @@ export default function Layout() {
     return () => window.removeEventListener(OPEN_AUTH_EVENT, open);
   }, []);
   const lab = useLab();
-  const authEnabled = useAuthEnabled();
   const onLanding = LANDING_PATHS.includes(location.pathname);
   const section = useSectionSpy(LANDING_SECTIONS, onLanding);
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useI18n } from '../useI18n';
 import { useAccount } from '../useAccount';
+import { useAuthEnabled } from '../useLab';
 import ClipHistoryTab from './profile/ClipHistoryTab';
 import HistoryGuest from './profile/HistoryGuest';
 import PresetsTab from './profile/PresetsTab';
@@ -32,6 +33,7 @@ export default function ProfilePage() {
   const { account, ready, pending, error, signOut, changePassword, deleteAccount,
           clearError } = useAccount();
   const [params, setParams] = useSearchParams();
+  const authEnabled = useAuthEnabled();
   /* История прогонов и занятое место — с сервера (этап 4). Форму ответа
      задал бывший мок профиля, поэтому вкладки при подключении не менялись. */
   const [runs, setRuns] = useState([]);
@@ -182,6 +184,22 @@ export default function ProfilePage() {
      подождать. Но пустая страница в этот миг неотличима от поломки — а если
      сервер не отвечает вовсе, она такой и останется. Поэтому здесь надпись, а
      не пустота. */
+  /* Локальный инструмент: аккаунтов нет вовсе. Раньше здесь была заглушка
+     гостя «Войти / Создать аккаунт» — кнопки вели в окно входа, которому
+     некуда входить. Тот же разговор, что у /history (HistoryPage). */
+  if (authEnabled === false) {
+    return (
+      <div className="shell" style={{ paddingTop: 'var(--s7)', paddingBottom: 'var(--s8)' }}>
+        <h1>{t('prof_local_title', 'Профиль')}</h1>
+        <p className="lede" style={{ marginTop: 'var(--s3)' }}>
+          {t('prof_local',
+            'Профиль — это аккаунт, а этот сервер запущен как локальный инструмент без аккаунтов. '
+            + 'Готовые клипы лежат в папке output рядом с приложением.')}
+        </p>
+      </div>
+    );
+  }
+
   if (!ready) {
     return (
       <div className="shell prof">
