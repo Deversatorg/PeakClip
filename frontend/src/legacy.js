@@ -5907,7 +5907,16 @@ async function deleteFootage(card, button) {
   const id = button.dataset.footId;
   button.disabled = true;
   const res = await fetch('/api/footage/' + encodeURIComponent(id), { method: 'DELETE' }).catch(() => null);
-  if (!res || !res.ok) { button.disabled = false; return; }
+  if (!res || !res.ok) {
+    // Раньше отказ был молчаливым: кнопка так и стояла взведённой на
+    // «Точно удалить?», и было непонятно, удалилось ли что-нибудь.
+    button.disabled = false;
+    button.dataset.armed = '';
+    button.classList.remove('is-armed');
+    button.textContent = t(tr, 'js_foot_delete', 'Удалить');
+    setFootageAddStatus(card, t(tr, 'js_foot_delete_err', 'Не удалось удалить ролик. Попробуйте ещё раз.'), 'error');
+    return;
+  }
   // Ролик мог стоять во вставке — и у этого клипа, и у других открытых.
   document.querySelectorAll('.clip').forEach(other => {
     const state = footageState(other.dataset.clipKey);
