@@ -329,6 +329,7 @@ test('footage upload completion follows the current card after clip reconciliati
   });
   let browser;
   let releaseUpload;
+  let releaseReconcile;
   try {
     await waitForServer(`${base}/`, vite);
     browser = await playwright.chromium.launch({ headless: true });
@@ -341,6 +342,7 @@ test('footage upload completion follows the current card after clip reconciliati
     let uploadStarted;
     const uploadRequestStarted = new Promise((resolve) => { uploadStarted = resolve; });
     const uploadResponseReleased = new Promise((resolve) => { releaseUpload = resolve; });
+    const reconcileReleased = new Promise((resolve) => { releaseReconcile = resolve; });
     let polls = 0;
     let uploaded = false;
     const clip = (title, uid = 'upload-race-clip.mp4', candidateId = 'upload-race-candidate') => ({
@@ -369,6 +371,7 @@ test('footage upload completion follows the current card after clip reconciliati
       if (pathname === '/api/jobs' && method === 'POST') return json(route, { job_id: jobId }, 202);
       if (pathname === `/api/jobs/${jobId}` && method === 'GET') {
         polls += 1;
+        if (polls > 1) await reconcileReleased;
         return json(route, { status: 'running', progress: { stage: 'cutting', percent: 65 + polls },
           log_lines: [], log_total: 0, clips: polls === 1
             ? [clip('Clip version one')]
@@ -413,6 +416,7 @@ test('footage upload completion follows the current card after clip reconciliati
       mimeType: 'video/mp4', buffer: Buffer.from('fake-video') });
     await uploadRequestStarted;
 
+    releaseReconcile();
     await page.waitForFunction(() => window.__uploadRaceOldCard
       && !window.__uploadRaceOldCard.isConnected, null, { timeout: 10_000 });
     releaseUpload();
@@ -423,6 +427,7 @@ test('footage upload completion follows the current card after clip reconciliati
     assert.equal(await currentCard.locator('.clip__foot-pick-name').textContent(), 'My uploaded footage',
       'upload should auto-select its item on the reconciled current card');
   } finally {
+    if (releaseReconcile) releaseReconcile();
     if (releaseUpload) releaseUpload();
     if (browser) await browser.close();
     vite.kill();
@@ -1400,6 +1405,64 @@ test('retry restore resumes for the new account after a delayed previous-account
     assert.equal(state.retryReads, 1, 'account B should resume the retry restore that was coalesced while A was pending');
   } finally {
     releaseAResponse?.();
+    if (browser) await browser.close();
+    vite.kill();
+  }
+});
+
+test('retry restore accepts Kick runs', async (t) => {
+  const playwright = playwrightModule();
+  if (!playwright) {
+    if (process.env.PEAKCLIP_BROWSER_SMOKE_REQUIRED === '1') {
+      throw new Error('Playwright is required for the CI browser smoke test');
+    }
+    t.skip('Install Playwright and set PEAKCLIP_PLAYWRIGHT_PATH if it is not on Node module paths');
+    return;
+  }
+  assert.ok(fs.existsSync(VITE), `Vite entrypoint missing: ${VITE}`);
+
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const vite = spawn(process.execPath, [VITE, '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+    cwd: FRONTEND, stdio: 'ignore', windowsHide: true,
+  });
+  let browser;
+  try {
+    await waitForServer(`${base}/`, vite);
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage();
+    const account = { id: 'retry-kick-account', name: 'Kick user', email: 'kick@example.com',
+      emailVerified: true, fresh: false, role: 'user', plan: 'free', hasPassword: true, providers: [] };
+    const json = (route, body, status = 200) => route.fulfill({ status,
+      contentType: 'application/json', body: JSON.stringify(body) });
+    await page.route('**/api/**', async (route) => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === '/api/health') return json(route, { ok: true, auth: true,
+        lab: false, google: false, pilotPaused: false, asr: true,
+        model: { available: true }, cv: true });
+      if (pathname === '/api/auth/legal') return json(route, { published: true,
+        termsVersion: 'pilot-terms-v1', termsUrl: 'https://pilot.example/terms',
+        privacyUrl: 'https://pilot.example/privacy' });
+      if (pathname === '/api/auth/me') return json(route, account);
+      if (pathname === '/api/account/quota') return json(route, { unlimited: false, remainingMinutes: 120,
+        plan: { id: 'free', monthlyMinutes: 120 }, usedMinutes: 0, reservedMinutes: 0,
+        resetsAt: '2026-11-01T00:00:00Z' });
+      if (pathname === '/api/account/active-job') return json(route, { job: null });
+      if (pathname === '/api/jobs/retry-kick-run') return json(route, { status: 'error', job: {
+        retry_params: { url: 'https://kick.com/example/videos/123', platform: 'kick',
+          mode: 'highlights', top: 3, candidate_count: 12 },
+      } });
+      return json(route, {});
+    });
+
+    await page.goto(`${base}/?retryRun=retry-kick-run#run`);
+    await page.getByText('Настройки восстановлены. Проверьте их и нажмите «Запустить».')
+      .waitFor({ timeout: 10_000 });
+    assert.equal(await page.locator('input[name="platform"][value="kick"]').isChecked(), true);
+    assert.equal(await page.locator('#url').inputValue(), 'https://kick.com/example/videos/123');
+    assert.equal(new URL(page.url()).searchParams.has('retryRun'), false,
+      'successful restoration should clear the retry marker');
+  } finally {
     if (browser) await browser.close();
     vite.kill();
   }

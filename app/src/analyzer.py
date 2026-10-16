@@ -17,6 +17,7 @@ import pandas as pd
 import progress
 import requests
 from candidate_cache_store import vod_lease
+from chat_transport import ChatSession
 from config import CACHE_DIR
 from utils import get_output_dir, get_vod_info
 
@@ -105,17 +106,21 @@ query VideoCommentsByOffsetOrCursor($videoID: ID!, $contentOffsetSeconds: Int) {
 
 _SKIPPED = object()   # worker result meaning "not attempted" (scan is stopping)
 _thread_local = threading.local()
-# Keep in-flight requests short when a cancelled scan releases its executor.
+# Inactivity limits supplement the killable transport's wall-clock deadline.
 _CHAT_REQUEST_TIMEOUT = (5, 5)  # connect / read inactivity, in seconds
 
 
 def _session():
-    """One pooled Session per worker thread (connection reuse, thread-safe)."""
+    """One isolated, pooled HTTP session per worker thread."""
     s = getattr(_thread_local, "session", None)
-    if s is None:
-        s = requests.Session()
-        s.mount("https://", requests.adapters.HTTPAdapter(pool_maxsize=16))
+    if s is None or s._proc.poll() is not None:
+        if s is not None:
+            s.close()
+        s = ChatSession(getattr(_thread_local, "should_stop", progress.is_cancelled))
         _thread_local.session = s
+        sessions = getattr(_thread_local, "sessions", None)
+        if sessions is not None:
+            sessions.append(s)
     return s
 
 
@@ -282,16 +287,19 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
     consecutive_failures = 0
     lock = threading.Lock()
     stop = threading.Event()
+    sessions = []
 
     def should_stop():
         return stop.is_set() or progress.is_cancelled()
 
     def fetch(offset):
         _thread_local.should_stop = should_stop
+        _thread_local.sessions = sessions
         try:
             return _fetch_page(video_id, offset)
         finally:
             del _thread_local.should_stop
+            del _thread_local.sessions
 
     def completed(futures):
         pending = set(futures)
@@ -383,11 +391,12 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
                     if save:
                         save()  # checkpoint, so an interrupt doesn't lose the scan
         finally:
-            # HTTP calls cannot be interrupted by Future.cancel(). Let their
-            # bounded request finish without blocking the cancelled job; the
-            # local event prevents retries even after the next job resets progress.
+            # Stop the isolated HTTP processes and join every scan worker before
+            # releasing the job. No DNS/read work survives into the next scan.
             stop.set()
-            pool.shutdown(wait=False, cancel_futures=True)
+            pool.shutdown(wait=True, cancel_futures=True)
+            for session in sessions:
+                session.close()
     finally:
         if save:
             save()

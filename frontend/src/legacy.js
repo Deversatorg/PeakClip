@@ -19,6 +19,7 @@ import {
 import {
   clearJobAttempt, fetchWithTimeout, submitJob, submitRender, waitForRenderAttempt,
 } from './jobRequests.js';
+import { canRetryPlatform } from './retryRun.js';
 import { forceDownload } from './download.js';
 
 /* Оформление заголовка: умолчания приходят с сервера один раз за страницу,
@@ -5260,7 +5261,7 @@ async function restoreRetryRun(jobId) {
     if (disposed || epoch !== accountEpoch) return;
     const params = data.job?.retry_params;
     if (!['error', 'cancelled', 'done'].includes(data.status)
-        || !params?.url || !['twitch', 'youtube'].includes(params.platform)) {
+        || !params?.url || !canRetryPlatform(params.platform)) {
       throw new Error('Retry settings unavailable');
     }
     if (disposed) return;
