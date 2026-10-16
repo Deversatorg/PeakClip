@@ -351,7 +351,8 @@ def youtube_info(url: str):
     try:
         data = fetch_youtube_metadata(url)
     except Exception as e:
-        raise HTTPException(502, f"Не удалось получить данные видео: {e}")
+        # Текст yt-dlp бывает с путями к кэшу и файлу cookies — их наружу не надо.
+        raise HTTPException(502, f"Не удалось получить данные видео: {strip_paths(e)}")
     return {
         "id": data.get("id"),
         "title": data.get("title"),
@@ -380,7 +381,7 @@ def twitch_info(url: str):
     try:
         title, duration = get_vod_info(url)
     except Exception as e:
-        raise HTTPException(502, f"Не удалось получить данные записи: {e}")
+        raise HTTPException(502, f"Не удалось получить данные записи: {strip_paths(e)}")
     if not duration:
         raise HTTPException(502, "Площадка не отдала длительность записи")
     return {"title": title, "duration": duration}
