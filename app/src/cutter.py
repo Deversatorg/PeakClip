@@ -1,6 +1,8 @@
 import subprocess
 import argparse
+import errno
 import os
+import traceback
 import re
 import shutil
 import threading
@@ -1131,6 +1133,8 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
         warmup_pool.shutdown(wait=False)
 
     last_snapped_end_abs = None
+    # Первая ошибка клипа, не похожая на сбой ffmpeg: см. except в цикле.
+    first_error = None
 
     prefetcher = _Prefetcher(
         url, timestamps, output_dir, max_duration=max_duration,
@@ -1678,6 +1682,22 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
 
             except subprocess.CalledProcessError as e:
                 print(f"Failed to create clip: {e}")
+            except (InterruptedError, MemoryError):
+                raise
+            except Exception as e:  # noqa: BLE001 — один клип не роняет остальные
+                # Кончился диск — дальше резать бессмысленно, это авария прогона.
+                if isinstance(e, OSError) and e.errno == errno.ENOSPC:
+                    raise
+                # Раньше любая ошибка кроме сбоя ffmpeg (перенос файла,
+                # вертикаль, название) обрывала цикл, и прогон падал целиком,
+                # хотя остальные клипы нарезались бы. Теперь пропускается этот
+                # клип, а прогон становится «частичным» (pipeline). Не вышло
+                # ни одного — наружу уходит первая ошибка, как и раньше: в ней
+                # причина («видео недоступно»), понятная человеку.
+                print(f"Failed to create clip ({type(e).__name__}): {e}")
+                traceback.print_exc()
+                if first_error is None:
+                    first_error = e
             finally:
                 _cleanup_burn_assets(burn_assets)
                 remove_buffer_leftovers(buffer_file)
@@ -1694,6 +1714,8 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                 record['clip_version'], ensure_ascii=False, allow_nan=False)} for record in clip_records)
         print(f"\nClip index saved to {index_path}")
 
+    if not clip_records and first_error is not None:
+        raise first_error
     return clip_records
 
 
