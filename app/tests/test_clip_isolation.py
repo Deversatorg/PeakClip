@@ -91,6 +91,24 @@ try:
         check("если не вышло ни одного клипа, наружу уходит первая ошибка",
               "Video unavailable" in str(exc), str(exc))
 
+    # Площадка закрыла всё видео — остальные клипы не пробуются. Считаем не
+    # вызовы скачивания (их делает и фоновая предзагрузка), а клипы, за
+    # которые взялся цикл.
+    import contextlib
+    import io
+
+    def blocked(*args, **kwargs):
+        raise cutter.SourceBlocked("YouTube просит подтвердить, что вы не бот")
+    log = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(log):
+            cut(blocked)
+        check("блокировка площадки останавливает нарезку", False, "исключения нет")
+    except cutter.SourceBlocked:
+        started = log.getvalue().count("--- Processing Clip")
+        check("блокировка площадки останавливает нарезку на первом клипе", started == 1,
+              f"начато клипов: {started}")
+
     def cancelled(*args, **kwargs):
         raise InterruptedError("Cancelled by user")
     try:

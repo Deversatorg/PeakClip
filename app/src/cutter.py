@@ -1682,7 +1682,9 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
 
             except subprocess.CalledProcessError as e:
                 print(f"Failed to create clip: {e}")
-            except (InterruptedError, MemoryError):
+            except (InterruptedError, MemoryError, SourceBlocked):
+                # SourceBlocked — площадка закрыла всё видео: следующие клипы
+                # получат тот же отказ, и пробовать их — только тратить время.
                 raise
             except Exception as e:  # noqa: BLE001 — один клип не роняет остальные
                 # Кончился диск — дальше резать бессмысленно, это авария прогона.
