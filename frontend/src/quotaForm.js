@@ -148,7 +148,8 @@ function lookupDuration() {
   const looksRight = kind === 'youtube'
     ? /(youtube\.com|youtu\.be)/i.test(url)
     : kind === 'kick'
-      ? /^https?:\/\/(?:www\.)?kick\.com\/[^/]+\/videos\/[0-9a-f-]{36}(?:[/?#]|$)/i.test(url)
+      // Схема необязательна: сервер принимает и «kick.com/…» (sources.normalize).
+      ? /^(?:https?:\/\/)?(?:www\.)?kick\.com\/[^/]+\/videos\/[0-9a-f-]{36}(?:[/?#]|$)/i.test(url)
       : /twitch\.tv\/videos\/\d+/i.test(url);
   if (!looksRight) {
     DURATION = null;
