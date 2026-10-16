@@ -83,6 +83,14 @@ def normalize(url: str, platform: str) -> str:
     raw = (url or "").strip()
     if not raw:
         raise SourceError(hint(platform))
+    # Адрес без схемы — «twitch.tv/videos/123», «www.youtube.com/watch?v=…»:
+    # так его часто копируют, и ровно так он написан в подсказке формы. Раньше
+    # такой отбивался словами «нужен адрес вида twitch.tv/videos/12345».
+    # Схема дописывается только к строке, начинающейся с хоста из списка, —
+    # дальше хост и путь проверяются как обычно.
+    head = raw.split("/", 1)[0].lower()
+    if "://" not in raw and head in ALLOWED_HOSTS.get(platform, ()):
+        raw = "https://" + raw
     try:
         parsed = urlparse(raw)
     except ValueError:

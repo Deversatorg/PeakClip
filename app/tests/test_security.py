@@ -57,6 +57,12 @@ REJECTED = [
     ("https://www.twitch.tv/somestreamer", "twitch"),
     ("https://www.youtube.com/watch?v=../../etc", "youtube"),
     ("", "twitch"),
+    # Адрес без схемы получает https только с хостом из списка в начале.
+    ("evil.example/videos/1", "twitch"),
+    ("twitch.tv@evil.example/videos/1", "twitch"),
+    ("twitch.tv:8080/videos/1", "twitch"),
+    ("//twitch.tv/videos/1", "twitch"),
+    ("javascript:alert(1)", "twitch"),
 ]
 
 for url, platform in REJECTED:
@@ -79,6 +85,11 @@ ACCEPTED = {
         "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
     ("https://youtube.com/shorts/abc123DEF45", "youtube"):
         "https://youtube.com/shorts/abc123DEF45",
+    # Без схемы — так ссылку часто копируют и так она написана в подсказке
+    # формы. Раньше такая отбивалась «нужен адрес вида twitch.tv/videos/…».
+    ("twitch.tv/videos/123", "twitch"): "https://twitch.tv/videos/123",
+    ("www.youtube.com/watch?v=dQw4w9WgXcQ&si=x", "youtube"):
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
 }
 
 for (url, platform), expected in ACCEPTED.items():
