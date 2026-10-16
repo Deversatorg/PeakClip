@@ -42,7 +42,9 @@ RUN_FIELDS = {"runId", "vodId", "platform", "title", "startedAt", "vodDurationSe
 CLIP_FIELDS = {"key", "favorite", "candidateId", "atSec", "durationSec", "title", "vertical",
                "subtitleStyle", "resolution", "burnSubs", "thumb", "url", "clipIds",
                # «Скачать» у клипа без вшитого оформления спрашивает (этап 6 субтитров).
-               "words", "bare", "subtitlesBurned"}
+               "words", "bare", "subtitlesBurned",
+               # Оценка беты (ClipVote.jsx): null — ещё не оценён.
+               "rating"}
 
 failures = []
 
@@ -132,6 +134,12 @@ check(marked["pinnedAt"].startswith("2026-10-05T09:30"), f"время закре
 check(marked["clips"][0]["key"] == "u-1", "ключом клипа с uid обязан быть uid")
 check([clip["favorite"] for clip in marked["clips"]] == [True, False],
       "звезда стоит не у того клипа")
+
+# Оценка беты ложится на клип по тому же ключу, что звезда и удаление.
+check(all(clip["rating"] is None for clip in run["clips"]), "оценка без оценки")
+take = {"verdict": "take", "reasons": [], "note": "", "updatedAt": "2026-10-16T10:00:00+00:00"}
+rated = history._run(job(), marked_clips, ratings={"u-1": take, "gone-key": take})
+check([clip["rating"] for clip in rated["clips"]] == [take, None], "оценка стоит не у того клипа")
 
 # Прогон, где вместо названия была ссылка, а в клипах — "Часть 1. Название стрима"
 seq_clips = [{"clip": "c1.mp4", "title": "Часть 1. Lex Fridman Podcast #500", "event_time": "10:00", "duration_s": 30}]

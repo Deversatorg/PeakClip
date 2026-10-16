@@ -180,6 +180,12 @@ def delete_clip(job_id, user, key):
 
         keys = drop_record(db, job, payload, record)
         job.result = payload
+        # Удалённый клип — самый ясный отказ от него, даже без оценки. След —
+        # в той же транзакции: удаление без следа беты не увидела бы
+        # (jobs/clip_feedback). Замена удаляет старый клип через drop_record, а
+        # не отсюда, и удалением не считается.
+        from jobs import clip_feedback
+        clip_feedback.note_event(db, job, "delete", record)
         db.commit()
         job_id = job.id
 

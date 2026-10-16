@@ -24,33 +24,56 @@ export function clipRef(runId, key) {
 
 /* Отметки, нажатые на странице, поверх ответа сервера. Нажатие видно сразу, а
    не через круг до сервера; если сервер откажет, отметка просто снимается из
-   `pins` / `favs`, и карточка возвращается к тому, что сказал сервер. */
-export function applyMarks(runs, pins = new Map(), favs = new Map()) {
-  if (!pins.size && !favs.size) return runs;
+   `pins` / `favs`, и карточка возвращается к тому, что сказал сервер.
+
+   `rates` — оценки беты (ClipVote.jsx), уже подтверждённые сервером:
+   {rating, over}. Строка клипа живёт, только пока нарезка раскрыта, и без
+   них свёрнутая и снова раскрытая нарезка показала бы оценку из прошлого
+   ответа истории. `over` — что говорил тот ответ: оценка заменяет ровно его.
+   Ответ с чем-то другим — новее (оценку поменяли в окне клипа), и прав он. */
+export function applyMarks(runs, pins = new Map(), favs = new Map(), rates = new Map()) {
+  if (!pins.size && !favs.size && !rates.size) return runs;
   return runs.map((run) => {
     const pin = pins.get(run.runId);
     const clips = (run.clips || []).map((clip) => {
-      const fav = favs.get(clipRef(run.runId, clip.key));
-      return fav === undefined || fav === clip.favorite ? clip : { ...clip, favorite: fav };
+      const ref = clipRef(run.runId, clip.key);
+      const fav = favs.get(ref);
+      const next = fav === undefined || fav === clip.favorite ? clip : { ...clip, favorite: fav };
+      const rate = rates.get(ref);
+      return rate && sameRating(clip.rating, rate.over) && !sameRating(rate.rating, rate.over)
+        ? { ...next, rating: rate.rating } : next;
     });
     return { ...run, ...(pin || {}), clips };
   });
 }
 
+/* Оценки сравниваются по содержимому: каждый ответ — новые объекты. */
+export function sameRating(a, b) {
+  return JSON.stringify(a || null) === JSON.stringify(b || null);
+}
+
 /* Отметки, которые сервер уже подтвердил новым ответом, — больше не нужны. */
-export function settledMarks(runs, pins, favs) {
+export function settledMarks(runs, pins, favs, rates = new Map()) {
   const byId = new Map(runs.map((run) => [run.runId, run]));
+  const clipOf = (ref) => {
+    const sep = ref.indexOf(':');
+    const run = byId.get(ref.slice(0, sep));
+    return run && (run.clips || []).find((c) => c.key === ref.slice(sep + 1));
+  };
   const nextPins = new Map([...pins].filter(([runId, pin]) => {
     const run = byId.get(runId);
     return run && !!run.pinned !== pin.pinned;
   }));
   const nextFavs = new Map([...favs].filter(([ref, favorite]) => {
-    const sep = ref.indexOf(':');
-    const run = byId.get(ref.slice(0, sep));
-    const clip = run && (run.clips || []).find((c) => c.key === ref.slice(sep + 1));
+    const clip = clipOf(ref);
     return clip && !!clip.favorite !== favorite;
   }));
-  return { pins: nextPins, favs: nextFavs };
+  // Оценка нужна, пока ответ истории всё ещё говорит то, что она заменила.
+  const nextRates = new Map([...rates].filter(([ref, rate]) => {
+    const clip = clipOf(ref);
+    return clip && sameRating(clip.rating, rate.over) && !sameRating(rate.rating, rate.over);
+  }));
+  return { pins: nextPins, favs: nextFavs, rates: nextRates };
 }
 
 /* Звёзды во всей истории — число на фильтре «Избранное». Фильтры площадки и

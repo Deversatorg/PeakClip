@@ -130,6 +130,9 @@ class Settings(BaseSettings):
     # а перерисовок за один разбор клипов бывает много.
     job_starts_per_hour: int = 20
     renders_per_hour: int = 60
+    # Оценки клипов в бете (поставить, поменять, снять). Не стоят ничего, но
+    # каждая — запись в базу: потолок от скрипта, а не от человека.
+    clip_ratings_per_hour: int = 600
     # Защита от клик-спама (минутный лимит) и общий потолок ожидающих задач.
     job_starts_per_minute: int = 5
     queue_max_waiting: int = 10

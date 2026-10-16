@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from jobs import bus, links, queue
+from jobs import bus, clip_feedback, clip_files, links, queue
 from jobs.sweeper import sweep_stale
 from settings import settings
 
@@ -175,6 +175,8 @@ def view(job_id, user, log_from=0):
         stored_progress = job.progress
         extension = latest_extension(db, job.id) if job.kind == "run" else None
         params = dict(job.params or {})
+        # Оценки беты — окно клипа показывает выбранное слово сразу.
+        ratings = clip_feedback.ratings_for(db, job.user_id, [job.id]).get(job.id, {})
 
     lines, total = bus.read_log(job_id, log_from)
     # Снимок из Redis — пока прогон идёт; после завершения он там ещё сутки, но
@@ -184,6 +186,7 @@ def view(job_id, user, log_from=0):
     # через 15 минут у человека на глазах.
     clips, signed_plot = links.sign(clips, result.get("plot_id"),
                                     user.id if user is not None else None)
+    clips = [{**clip, "rating": ratings.get(clip_files.clip_key(clip))} for clip in clips]
     return {
         "status": status,
         "error": error,

@@ -3489,6 +3489,59 @@ pre#log{
 .clip__rating-hint{margin:var(--s2) 0 0; font-size:.8rem; line-height:1.5; color:var(--text-muted)}
 .clip__rating-status{min-height:1.2em; margin-top:var(--s2); color:var(--text-muted); font-size:.8rem}
 
+/* Оценка клипа в бете (clipVerdicts.js): «беру / так себе / мимо». Одна
+   разметка на два места — окно клипа и строку клипа в истории (cvote--line),
+   поэтому и вид один. Три слова — сегменты одной панели, как действия в
+   истории (.hbar): выбор виден цветом и словом, а не только заливкой.
+   Причины — тише, мелкими метками: их спрашивают по желанию. */
+.cvote{display:grid; gap:var(--s2); padding:var(--s3) 0; border-top:1px solid var(--border)}
+.cvote--line{padding:0; border-top:0; margin-top:6px}
+.cvote__row{display:flex; flex-wrap:wrap; align-items:center; gap:var(--s2) var(--s3)}
+.cvote__q{font-size:.82rem; font-weight:600; color:var(--text-muted)}
+.cvote--line .cvote__q{font-size:.75rem; font-weight:500}
+.cvote__acts{display:inline-flex; background:var(--ink-850);
+             border:1px solid var(--border); border-radius:2px}
+.cvote__btn{
+  min-height:36px; padding:0 12px; cursor:pointer;
+  background:transparent; color:var(--text-muted); border:0;
+  font-family:var(--font-mono); font-size:.75rem; font-weight:700; white-space:nowrap;
+  transition:color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+.cvote__btn + .cvote__btn{border-left:1px solid var(--border)}
+.cvote__btn:hover{color:var(--text)}
+.cvote__btn:focus-visible, .cvote__tag:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
+.cvote[aria-busy="true"] .cvote__btn, .cvote[aria-busy="true"] .cvote__tag{cursor:progress}
+.cvote__btn[aria-pressed="true"][data-verdict="take"]{color:var(--acid); background:rgba(216,255,62,.08)}
+.cvote__btn[aria-pressed="true"][data-verdict="meh"]{color:var(--res-fast); background:rgba(255,217,61,.08)}
+.cvote__btn[aria-pressed="true"][data-verdict="miss"]{color:var(--signal); background:rgba(255,77,46,.09)}
+.cvote__more{display:grid; gap:var(--s2)}
+.cvote__why{display:flex; flex-wrap:wrap; align-items:center; gap:6px}
+.cvote__more[hidden], .cvote__why[hidden]{display:none}
+.cvote__why-label{margin-right:2px; font-size:.75rem; color:var(--text-muted)}
+.cvote__tag{
+  min-height:30px; padding:2px 10px; cursor:pointer;
+  background:transparent; color:var(--text-muted);
+  border:1px solid var(--border); border-radius:999px;
+  font-family:var(--font-ui); font-size:.75rem;
+  transition:color var(--dur) var(--ease), border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+.cvote__tag:hover{color:var(--text); border-color:var(--border-strong)}
+.cvote__tag[aria-pressed="true"]{color:var(--text); border-color:var(--text); background:var(--ink-700)}
+.cvote__note{
+  width:100%; min-height:36px; padding:6px 10px;
+  background:var(--field-bg); color:var(--text);
+  border:1px solid var(--border); border-radius:2px;
+  font:inherit; font-size:.8rem;
+}
+.cvote__note:focus-visible{outline:2px solid var(--focus); outline-offset:1px}
+.cvote__status{min-height:1.2em; margin:0; font-size:.75rem; color:var(--text-muted)}
+.cvote--line .cvote__status{min-height:0}
+.cvote__status.is-error{color:var(--signal)}
+@media (pointer: coarse){
+  .cvote__btn{min-height:44px}
+  .cvote__tag{min-height:40px}
+}
+
 /* Подвал окна клипа.
    Прилипает к низу окна, пока колонка прокручивается: главное действие видно
    всегда. Действие одно — кнопка с меню (2026-10-12): она сама становится

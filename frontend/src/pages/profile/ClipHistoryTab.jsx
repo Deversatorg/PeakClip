@@ -92,10 +92,10 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
   const withLive = useMemo(() => withActive(serverRuns, active), [serverRuns, active]);
   const actions = useHistoryActions({ runs: withLive, t, onChanged });
   const { goneRuns, goneClips } = actions;
-  const runs = useMemo(() => applyMarks(serverRuns, actions.pins, actions.favs),
-    [serverRuns, actions.pins, actions.favs]);
-  const shownRuns = useMemo(() => applyMarks(withLive, actions.pins, actions.favs),
-    [withLive, actions.pins, actions.favs]);
+  const runs = useMemo(() => applyMarks(serverRuns, actions.pins, actions.favs, actions.rates),
+    [serverRuns, actions.pins, actions.favs, actions.rates]);
+  const shownRuns = useMemo(() => applyMarks(withLive, actions.pins, actions.favs, actions.rates),
+    [withLive, actions.pins, actions.favs, actions.rates]);
 
   /* Клипы идущего прогона раскрыты сразу: ради них вкладку и открыли —
      смотреть, как они появляются. Раскрытой карточка остаётся и после конца
@@ -235,6 +235,7 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
   useLayoutEffect(() => {
     latest.current = {
       onPin, onDeleteRun, onDeleteClip, onFavorite,
+      onRated: actions.rememberRating,
       onStop: (run) => (onStopRun ? onStopRun(run) : null),
       onEdit: (target, clip, intent) => openEditor(target.runId, clip.candidateId, intent),
     };
@@ -244,6 +245,7 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
     onDelete: (...args) => latest.current.onDeleteRun(...args),
     onDeleteClip: (...args) => latest.current.onDeleteClip(...args),
     onFavorite: (...args) => latest.current.onFavorite(...args),
+    onRated: (...args) => latest.current.onRated(...args),
     onEdit: (...args) => latest.current.onEdit(...args),
     onStop: (...args) => latest.current.onStop(...args),
   }), []);
@@ -262,6 +264,7 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
         onDelete={card.onDelete}
         onEdit={card.onEdit}
         onFavorite={card.onFavorite}
+        onRated={card.onRated}
         onDeleteClip={card.onDeleteClip}
         onStop={card.onStop}
       />

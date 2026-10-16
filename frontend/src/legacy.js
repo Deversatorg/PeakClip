@@ -9,6 +9,9 @@ import {
 } from './colorGrade.js';
 import { GRADES, GRADE_HINT, gradeLabel } from './clipGrades.js';
 import {
+  NOTE_MAX, REASONS, TEXT as VOTE_TEXT, VERDICTS, asksWhy, downloadUrl, sendRating,
+} from './clipVerdicts.js';
+import {
   devHeaders, initQuotaForm, quotaBlock, quotaRefusal, refreshQuota,
 } from './quotaForm.js';
 import { loadAccount } from './useAccount.js';
@@ -3119,12 +3122,18 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
     ? `<span class="clip__tag clip__warn" title="${esc(c.subtitle_warning)}">${esc(c.subtitle_warning)}</span>`
     : (c.subtitle_error ? `<span class="clip__tag clip__warn" title="${esc(c.subtitle_error)}">${t(tr, 'js_subs_error', 'Ошибка субтитров')}</span>` : '');
   const versionId = c.clip_version && c.clip_version.version_id;
+  // Оценка беты (clipVerdicts.js) — у всех вошедших, когда сервер её
+  // принимает: поле rating (null — ещё не оценён) в клипе есть только у
+  // сервиса. Лабораторная оценка версий ниже пишет в SQLite под общим
+  // «local-user» и у сервиса с людьми не показывается вовсе: две шкалы на
+  // одной карточке спрашивали бы об одном разными словами.
+  const vote = ('rating' in c) && clipServerKey(c) ? clipVote(c, domKey, tr) : '';
   // Оценка спрашивает ровно то же, что экран обучения, и теми же словами —
   // список ступеней у них общий (clipGrades.js). Раньше здесь стояли голые
   // «0 1 2 3» без легенды и жаргонный «Инвалид»: понять, чем 2 отличается от
   // 3, можно было только у автора датасета.
   const rateQ = t(tr, 'js_rate_q', 'Насколько хорош этот момент?');
-  const rating = versionId ? `
+  const rating = versionId && !vote ? `
           <div class="clip__rating dev-only" data-candidate="${esc(c.candidate_id)}"
                data-version="${esc(versionId)}">
             <p class="clip__rating-label">${rateQ}</p>
@@ -3246,6 +3255,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
               t(tr, 'js_files_more', 'ещё файлы')}: ${files.join('')}</div>` : ''}
             ${rating}
           </div>` : ''}
+          ${vote}
           <footer class="clip__foot">
             <div class="clip__title-status" aria-live="polite"></div>
             <div class="clip__cta">
@@ -3265,6 +3275,44 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
         </div>
       </div>
     </article>`;
+}
+
+/* Оценка клипа в бете. Разметка — та же, что у строки клипа в истории
+   (pages/profile/ClipVote.jsx), вид — общий .cvote в index.css. Прогон и ключ
+   — в атрибутах: карточка живёт дольше, чем CURRENT_JOB, и пара карточек
+   одного момента (два топа) находит друг друга по ним. Причины спрашиваются
+   у «так себе» и «мимо», заметка — у всех трёх. */
+function clipVote(c, domKey, tr) {
+  const rating = c.rating || null;
+  const verdict = rating ? rating.verdict : '';
+  const reasons = new Set((rating && rating.reasons) || []);
+  const qid = 'cvote-' + domKey;
+  const question = t(tr, ...VOTE_TEXT.question);
+  const why = t(tr, ...VOTE_TEXT.why);
+  const note = t(tr, ...VOTE_TEXT.note);
+  const clearHint = esc(t(tr, ...VOTE_TEXT.clearHint));
+  return `<section class="cvote" aria-labelledby="${qid}"
+      data-job="${esc(CURRENT_JOB || '')}" data-key="${esc(clipServerKey(c))}"
+      data-saved="${esc(JSON.stringify(rating))}">
+    <div class="cvote__row">
+      <span class="cvote__q" id="${qid}">${esc(question)}</span>
+      <div class="cvote__acts" role="group" aria-labelledby="${qid}">
+        ${VERDICTS.map(([value, label, key]) => `<button type="button" class="cvote__btn"
+            data-verdict="${value}" aria-pressed="${value === verdict}"${
+              value === verdict ? ` title="${clearHint}"` : ''}>${esc(t(tr, key, label))}</button>`).join('')}
+      </div>
+    </div>
+    <div class="cvote__more"${verdict ? '' : ' hidden'}>
+      <div class="cvote__why" role="group" aria-label="${esc(why)}"${asksWhy(verdict) ? '' : ' hidden'}>
+        <span class="cvote__why-label" aria-hidden="true">${esc(why)}</span>
+        ${REASONS.map(([value, label, key]) => `<button type="button" class="cvote__tag"
+            data-reason="${value}" aria-pressed="${reasons.has(value)}">${esc(t(tr, key, label))}</button>`).join('')}
+      </div>
+      <input type="text" class="cvote__note" maxlength="${NOTE_MAX}" autocomplete="off"
+             value="${esc((rating && rating.note) || '')}" placeholder="${esc(note)}" aria-label="${esc(note)}">
+    </div>
+    <p class="cvote__status" aria-live="polite"></p>
+  </section>`;
 }
 
 /* Вкладки инспектора. Три инструмента правки не нужны одновременно: цикл
@@ -7817,6 +7865,127 @@ async function saveClipRating(e) {
   }
 }
 
+/* Оценка беты в окне клипа (clipVote). Запрос — сразу на нажатие: оценка
+   ничего не стоит, и «Отменить» ей не нужно — повторное нажатие на выбранное
+   слово её снимает. В data-saved — то, что лежит на сервере: на отказе
+   карточка возвращается к нему, а не к тому, что успели нажать. */
+const VOTE_SAVED_MS = 4000;              // сколько висит «Оценка сохранена»
+const VOTE_STATUS_TIMERS = new WeakMap(); // строка статуса → её таймер
+
+function savedVote(box) {
+  try {
+    return JSON.parse(box.dataset.saved || 'null');
+  } catch {
+    return null;
+  }
+}
+
+function paintVote(box, rating) {
+  const verdict = rating ? rating.verdict : '';
+  const reasons = new Set((rating && rating.reasons) || []);
+  const clearHint = t(currentTr(), ...VOTE_TEXT.clearHint);
+  box.querySelectorAll('.cvote__btn').forEach(btn => {
+    const on = btn.dataset.verdict === verdict;
+    btn.setAttribute('aria-pressed', String(on));
+    if (on) btn.title = clearHint; else btn.removeAttribute('title');
+  });
+  box.querySelectorAll('.cvote__tag').forEach(tag => {
+    tag.setAttribute('aria-pressed', String(reasons.has(tag.dataset.reason)));
+  });
+  const more = box.querySelector('.cvote__more');
+  if (more) more.hidden = !verdict;
+  const why = box.querySelector('.cvote__why');
+  if (why) why.hidden = !asksWhy(verdict);
+  // Набираемую заметку не трогаем: ответ на прошлое нажатие стёр бы её.
+  const note = box.querySelector('.cvote__note');
+  if (note && document.activeElement !== note) note.value = (rating && rating.note) || '';
+}
+
+async function saveVote(box, next) {
+  // Тот же момент может стоять в обоих топах — оценка у пары карточек общая.
+  const twins = Array.from(document.querySelectorAll('.clip .cvote')).filter(other =>
+    other.dataset.job === box.dataset.job && other.dataset.key === box.dataset.key);
+  const prev = savedVote(box);
+  // Отклик — сразу, там, куда нажали. Кнопки не выключаются: порядок держит
+  // очередь (queueVote), а выключенная кнопка съела бы клик по слову сразу
+  // после заметки — уход из поля отправляет её раньше, чем доходит клик.
+  twins.forEach(one => { paintVote(one, next); one.setAttribute('aria-busy', 'true'); });
+  const result = await sendRating(box.dataset.job || CURRENT_JOB, box.dataset.key, next);
+  twins.forEach(one => one.removeAttribute('aria-busy'));
+  const saved = result.ok ? result.rating : prev;
+  const tr = currentTr();
+  twins.forEach(one => {
+    one.dataset.saved = JSON.stringify(saved);
+    paintVote(one, saved);
+    const status = one.querySelector('.cvote__status');
+    if (!status) return;
+    clearTimeout(VOTE_STATUS_TIMERS.get(status));
+    status.classList.toggle('is-error', !result.ok);
+    status.textContent = result.ok
+      ? t(tr, ...(next ? VOTE_TEXT.saved : VOTE_TEXT.cleared))
+      : t(tr, ...(VOTE_TEXT[result.problem] || VOTE_TEXT.failed));
+    // «Сохранено» видно и по самой кнопке — строка уходит, отказ остаётся.
+    if (result.ok) {
+      VOTE_STATUS_TIMERS.set(status, setTimeout(() => { status.textContent = ''; }, VOTE_SAVED_MS));
+    }
+  });
+  // В данных прогона тоже: пересобранная карточка (пополнение списка, новое
+  // название) иначе нарисовала бы прежнюю оценку.
+  if (result.ok) LAST_CLIPS.forEach(c => { if (clipServerKey(c) === box.dataset.key) c.rating = saved; });
+}
+
+/* Запросы одного клипа — по очереди. Каждый несёт оценку целиком, и
+   заметка, ушедшая, пока сохранялось новое слово, вернула бы прежнее.
+   Следующее действие собирается из того, что сервер подтвердил последним. */
+const VOTE_QUEUE = new Map();   // «прогон:ключ» → цепочка запросов
+
+function queueVote(box, build) {
+  const id = `${box.dataset.job}:${box.dataset.key}`;
+  const run = (VOTE_QUEUE.get(id) || Promise.resolve()).then(() => {
+    const next = build(savedVote(box));
+    return next === undefined ? null : saveVote(box, next);
+  });
+  VOTE_QUEUE.set(id, run.catch(() => {}));
+}
+
+/* Только карточки окна (.clip): та же разметка стоит в строке клипа истории,
+   а initLegacy работает и там — строку ведёт React (ClipVote.jsx), и второй
+   обработчик слал бы второй запрос. */
+function handleClipVoteClick(e) {
+  const target = e.target && e.target.closest
+    && e.target.closest('.clip .cvote__btn, .clip .cvote__tag');
+  const box = target && target.closest('.cvote');
+  if (!box) return;
+  const note = box.querySelector('.cvote__note');
+  const typed = () => (note ? note.value.trim() : '');
+  if (target.classList.contains('cvote__btn')) {
+    const verdict = target.dataset.verdict;
+    queueVote(box, prev => {
+      if (prev && prev.verdict === verdict) return null;   // снять
+      // У «беру» причин нет: при переходе к нему отмеченные снимаются.
+      const reasons = asksWhy(verdict) && prev ? prev.reasons || [] : [];
+      return { verdict, reasons, note: typed() };
+    });
+    return;
+  }
+  const reason = target.dataset.reason;
+  queueVote(box, prev => {
+    if (!prev) return undefined;
+    const had = prev.reasons || [];
+    const reasons = had.includes(reason) ? had.filter(one => one !== reason) : [...had, reason];
+    return { verdict: prev.verdict, reasons, note: typed() };
+  });
+}
+
+/* Заметка уходит, когда её дописали: по Enter или уходу из поля (change). */
+function handleClipVoteNote(e) {
+  const note = e.target && e.target.closest && e.target.closest('.clip .cvote__note');
+  const box = note && note.closest('.cvote');
+  if (!box) return;
+  queueVote(box, prev => (prev && note.value.trim() !== (prev.note || '')
+    ? { ...prev, note: note.value.trim() } : undefined));
+}
+
 
 /* Ручки оформления заголовка.
 
@@ -9617,7 +9786,7 @@ clipClickHandlers = [handleCopyDescription,
                      handleFramingClick, handleClipTabClick, handleMusicClick,
                      handleFootageClick, handleCompositeClick, handleClipManageClick,
                      handleTabClearClick, handleTitleReturnClick, handleVersionClick, handleSubtitleClick,
-                     handleDownloadMenuClick, handleCtaSync];
+                     handleDownloadMenuClick, handleClipVoteClick, handleCtaSync];
 clipClickHandlers.forEach(h => document.addEventListener('click', h));
 
 // Главная кнопка окна клипа: если в файле не то, что видно в окне, — сначала
@@ -9690,7 +9859,7 @@ clipInputHandlers = [handleTitleInput, handleTitleStyleInput, handleColorGradeIn
 clipInputHandlers.forEach(h => document.addEventListener('input', h));
 
 if (clipChangeHandlers) clipChangeHandlers.forEach(h => document.removeEventListener('change', h));
-clipChangeHandlers = [saveClipRating, handleFootageChange];
+clipChangeHandlers = [saveClipRating, handleClipVoteNote, handleFootageChange];
 clipChangeHandlers.forEach(h => document.addEventListener('change', h));
 
 if (clipKeydownHandlers) clipKeydownHandlers.forEach(h => document.removeEventListener('keydown', h));
@@ -10295,21 +10464,16 @@ document.addEventListener('error', refreshExpiredMedia, true);
    Плеер обновляет её сам по ошибке загрузки (refreshExpiredMedia), а
    скачивание раньше брало то, что лежало в href: хранилище отвечало
    «Request has expired», и человеку открывалась страница с XML. Главная
-   «Скачать» качает тот же файл, что играет плеер, — его id и спрашиваем. */
+   «Скачать» качает тот же файл, что играет плеер, — его id и спрашиваем.
+   Спрашиваем POST /api/clips/{id}/download, а не /url: ссылка та же, но
+   сервер заодно отмечает, что клип взяли (сигнал беты, clipVerdicts.js). */
 async function freshDownloadUrl(btn) {
   if (!btn.classList.contains('clip__download')) return null;
   const card = btn.closest('.clip');
   const player = card && card.querySelector('.clip__player');
   const fileId = player && player.dataset.fileId;
   if (!fileId) return null;   // локальный инструмент: ссылки не подписаны и не протухают
-  try {
-    const res = await fetch('/api/clips/' + encodeURIComponent(fileId) + '/url');
-    if (!res.ok) return null;
-    const data = await res.json();
-    return data && data.url ? data.url : null;
-  } catch {
-    return null;
-  }
+  return downloadUrl(fileId);
 }
 
 // Принудительное скачивание медиафайла вместо открытия в новой вкладке.

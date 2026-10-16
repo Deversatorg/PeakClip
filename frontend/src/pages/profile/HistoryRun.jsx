@@ -2,6 +2,8 @@ import { memo, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { duration, hms, methodLabel, statusLabel, timeLabel, verticalLabel } from './format';
 import { forceDownload } from '../../download';
+import { downloadUrl } from '../../clipVerdicts.js';
+import ClipVote from './ClipVote';
 import Fold from './Fold';
 import {
   clipRef, countText, liveCounter, livePlaceholders, liveStage,
@@ -243,7 +245,8 @@ async function freshClipUrl(fileId) {
   }
 }
 
-function ClipLine({ run, clip, index, gone, t, lang, onEdit, onFavorite, onDelete, live = false }) {
+function ClipLine({ run, clip, index, gone, t, lang, onEdit, onFavorite, onDelete, onRated,
+                    live = false }) {
   const mainUrl = clip.mainUrl || clip.verticalUrl || clip.url;
   const dlUrl = clip.downloadUrl || mainUrl;
   const hasVertical = !!clip.verticalUrl;
@@ -259,13 +262,14 @@ function ClipLine({ run, clip, index, gone, t, lang, onEdit, onFavorite, onDelet
      держат открытой дольше. Раньше «Скачать» после этого открывал вкладку с
      XML «Request has expired». Перед скачиванием берётся свежая ссылка на тот
      же файл (как на главной, freshDownloadUrl в legacy.js); не вышло — об
-     этом пишется у кнопки, а не молча. */
+     этом пишется у кнопки, а не молча. Ссылку даёт POST /api/clips/{id}/download:
+     сервер заодно отмечает, что клип взяли (сигнал беты). */
   const ids = clip.clipIds || {};
   const fileId = (isVerticalPrimary ? ids.vertical : ids.horizontal) || ids.vertical || ids.horizontal;
   const [dlFailed, setDlFailed] = useState(false);
   const download = async () => {
     setDlFailed(false);
-    const url = (await freshClipUrl(fileId)) || dlUrl;
+    const url = (await downloadUrl(fileId)) || dlUrl;
     if (!(await forceDownload(url, `${clip.title || 'clip'}.mp4`))) setDlFailed(true);
   };
   /* То же у превью: клик открывает клип свежей ссылкой (вкладка открывается
@@ -460,6 +464,13 @@ function ClipLine({ run, clip, index, gone, t, lang, onEdit, onFavorite, onDelet
               </div>
             </div>
           ) : null}
+
+          {/* Оценка беты: взяли бы этот клип (ClipVote.jsx). Ставится и по
+              ходу нарезки, как звезда. */}
+          {clip.key ? (
+            <ClipVote runId={run.runId} clipKey={clip.key} rating={clip.rating || null} t={t}
+                      onSaved={(rating) => onRated(clip, rating)} />
+          ) : null}
         </div>
       </div>
     </Fold>
@@ -493,7 +504,7 @@ const STRIP = 4;
 
 function HistoryRun({
   run, open, goneClips, t, lang, onToggle, onPin, onDelete, onEdit, onFavorite, onDeleteClip,
-  onStop,
+  onRated, onStop,
 }) {
   const displayTitle = getRunDisplayTitle(run);
   // Идущий прогон (план 2026-10-07): те же место и вид, что у законченной
@@ -758,6 +769,7 @@ function HistoryRun({
                   lang={lang}
                   onEdit={(target, intent) => onEdit(run, target, intent)}
                   onFavorite={(target) => onFavorite(run, target)}
+                  onRated={(target, rating) => onRated(run, target, rating)}
                   onDelete={(target, button) => onDeleteClip(run, target, button)}
                   live={isLive}
                 />
@@ -788,7 +800,7 @@ function sameCard(prev, next) {
       || prev.onToggle !== next.onToggle
       || prev.onPin !== next.onPin || prev.onDelete !== next.onDelete || prev.onEdit !== next.onEdit
       || prev.onFavorite !== next.onFavorite || prev.onDeleteClip !== next.onDeleteClip
-      || prev.onStop !== next.onStop) return false;
+      || prev.onRated !== next.onRated || prev.onStop !== next.onStop) return false;
   const a = prev.run;
   const b = next.run;
   if (a !== b) {

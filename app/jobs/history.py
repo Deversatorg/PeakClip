@@ -7,7 +7,7 @@
 """
 from sqlalchemy import func, select
 
-from jobs import clip_files, clip_versions, links
+from jobs import clip_feedback, clip_files, clip_versions, links
 
 # Прогон в истории — только законченный. Идущий или стоящий в очереди ещё не
 # дал ни клипов, ни длительности, а место для него — на главной, где виден
@@ -99,8 +99,11 @@ def _decor(clip, job_id):
     return {"words": True, "bare": burned is None, "subtitlesBurned": burned}
 
 
-def _run(job, clips, progress=None):
+def _run(job, clips, progress=None, ratings=None):
+    """Строка истории. `ratings` — оценки человека по ключам клипов этого
+    прогона (jobs/clip_feedback.ratings_for)."""
     params = job.params or {}
+    ratings = ratings or {}
     # У идущего прогона снимок в базе пишется только в конце (runner._finish),
     # и длительность записи с названием берутся из живого снимка в Redis.
     progress = progress if progress is not None else (job.progress or {})
@@ -138,6 +141,8 @@ def _run(job, clips, progress=None):
             # прогонов до него — имя файла (jobs/clip_files.clip_key).
             "key": clip_files.clip_key(clip),
             "favorite": clip_files.clip_key(clip) in favorites,
+            # Оценка беты (jobs/clip_feedback) или null — ещё не оценён.
+            "rating": ratings.get(clip_files.clip_key(clip)),
             "candidateId": clip.get("candidate_id") or clip.get("clip"),
             "atSec": _seconds(clip.get("event_time")),
             "durationSec": float(clip.get("duration_s") or 0),
@@ -210,6 +215,7 @@ def runs_for(user, limit=50, job_id=None):
                 query.where(Job.pinned_at.is_not(None)).order_by(Job.pinned_at.desc())
             ).scalars() if job.id not in seen]
         expiry = dict(db.execute(expiry_query.group_by(Clip.job_id)).all())
+        ratings = clip_feedback.ratings_for(db, user.id, [job.id for job in jobs])
         updated = False
         snapshot = []
         for job in jobs:
@@ -230,7 +236,7 @@ def runs_for(user, limit=50, job_id=None):
     runs = []
     for job, clips in snapshot:
         signed, _plot = links.sign(clips, None, user.id)
-        run = _run(job, signed)
+        run = _run(job, signed, ratings=ratings.get(job.id))
         moment = expiry.get(job.id)
         run["expiresAt"] = moment.isoformat() if moment else None
         runs.append(run)
@@ -289,10 +295,12 @@ def active_run(user):
         expires = db.execute(
             select(func.min(Clip.expires_at)).where(Clip.job_id == job.id)
         ).scalar()
+        # Оценку, как и звезду, ставят и по ходу нарезки.
+        ratings = clip_feedback.ratings_for(db, user.id, [job.id]).get(job.id)
 
     progress = bus.read_progress(str(job.id)) or {}
     signed, _plot = links.sign(clips, None, user.id)
-    run = _run(job, signed, progress=progress)
+    run = _run(job, signed, progress=progress, ratings=ratings)
     run["status"] = job.status
     run["live"] = _live(job, progress)
     run["expiresAt"] = expires.isoformat() if expires else None

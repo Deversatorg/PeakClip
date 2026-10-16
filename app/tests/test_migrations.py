@@ -39,8 +39,9 @@ except ImportError as exc:  # pragma: no cover — окружение без req
     sys.exit(0)
 
 failures = []
-# Таблиц после наката вместе с alembic_version.
-TABLES = 12
+# Таблиц после наката вместе с alembic_version: одиннадцать схемы, две беты
+# (clip_ratings, clip_events) и сама alembic_version.
+TABLES = 14
 
 
 def check(condition, message):
@@ -88,7 +89,6 @@ try:
     check(up.returncode == 0, f"upgrade head упал:\n{up.stdout}\n{up.stderr}")
 
     after_upgrade = table_count(temp_url.render_as_string(hide_password=False))
-    # Одиннадцать таблиц схемы (включая инвайты и тарифы) плюс alembic_version.
     check(after_upgrade == TABLES,
           f"после наката таблиц {after_upgrade}, ожидалось {TABLES}")
 
@@ -120,6 +120,48 @@ try:
     check(empty.returncode == 0,
           "модели разошлись со схемой — нужна новая ревизия "
           f"(alembic revision --autogenerate):\n{empty.stdout}\n{empty.stderr}")
+
+    # Оценки беты (d41f7a2c9e63): шаг назад убирает ровно две её таблицы и
+    # ничего больше, шаг вперёд возвращает их.
+    url = temp_url.render_as_string(hide_password=False)
+    step = alembic(["downgrade", "c5e9a1f3b7d2"], url)
+    check(step.returncode == 0, f"откат оценок беты упал:\n{step.stdout}\n{step.stderr}")
+    check(table_count(url) == TABLES - 2, "откат оценок беты убрал не две таблицы")
+    step = alembic(["upgrade", "head"], url)
+    check(step.returncode == 0, f"повторный накат оценок беты упал:\n{step.stdout}\n{step.stderr}")
+
+    # Слово оценки и «одна оценка на клип» держит сама база, а не только код:
+    # разметка беты — это данные для обучения, и кривая строка в них дороже
+    # отказа при записи.
+    from sqlalchemy.exc import IntegrityError
+
+    probe = create_engine(temp_url)
+    user_id, job_id = uuid.uuid4(), uuid.uuid4()
+    rating = ("INSERT INTO clip_ratings (id, user_id, job_id, clip_key, candidate_id, version_id, "
+              "verdict, reasons, note) VALUES (:id, :user, :job, 'k1', '', '', :verdict, '[]', '')")
+
+    def refused(statement, **params):
+        try:
+            with probe.begin() as connection:
+                connection.execute(text(statement), params)
+        except IntegrityError:
+            return True
+        return False
+
+    with probe.begin() as connection:
+        connection.execute(text("INSERT INTO users (id, email, display_name, role, plan) "
+                                "VALUES (:id, 'beta@example.com', '', 'user', 'free')"),
+                           {"id": user_id})
+        connection.execute(text(rating), {"id": uuid.uuid4(), "user": user_id, "job": job_id,
+                                          "verdict": "take"})
+    check(refused(rating, id=uuid.uuid4(), user=user_id, job=uuid.uuid4(), verdict="maybe"),
+          "база приняла оценку чужим словом")
+    check(refused(rating, id=uuid.uuid4(), user=user_id, job=job_id, verdict="miss"),
+          "база приняла вторую оценку того же клипа")
+    check(refused("INSERT INTO clip_events (user_id, job_id, clip_key, candidate_id, kind, meta) "
+                  "VALUES (:user, :job, '', '', 'like', '{}')", user=user_id, job=job_id),
+          "база приняла сигнал незнакомого вида")
+    probe.dispose()
 finally:
     try:
         with admin.connect() as connection:

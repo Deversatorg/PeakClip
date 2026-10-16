@@ -156,6 +156,7 @@ export function useHistoryActions({ runs, t, onChanged }) {
   const [goneClips, setGoneClips] = useState(() => new Set());
   const [pins, setPins] = useState(() => new Map());
   const [favs, setFavs] = useState(() => new Map());
+  const [rates, setRates] = useState(() => new Map());
   const [toasts, setToasts] = useState([]);
   const [emptied, setEmptied] = useState(false);
 
@@ -166,6 +167,8 @@ export function useHistoryActions({ runs, t, onChanged }) {
   const toastSeq = useRef(0);
   const changed = useRef(onChanged);
   useEffect(() => { changed.current = onChanged; }, [onChanged]);
+  const serverRuns = useRef(runs);
+  useEffect(() => { serverRuns.current = runs; }, [runs]);
 
   const dismiss = useCallback((id) => {
     setToasts((list) => list.filter((toast) => toast.id !== id));
@@ -192,6 +195,7 @@ export function useHistoryActions({ runs, t, onChanged }) {
     setGoneClips((prev) => new Set([...prev].filter((ref) => busy.has('clip:' + ref))));
     setPins((prev) => settledMarks(runs, prev, new Map()).pins);
     setFavs((prev) => settledMarks(runs, new Map(), prev).favs);
+    setRates((prev) => (prev.size ? settledMarks(runs, new Map(), new Map(), prev).rates : prev));
   }, [runs]);
 
   /* Отложенное удаление: общий ход для нарезки и клипа. */
@@ -326,6 +330,18 @@ export function useHistoryActions({ runs, t, onChanged }) {
     });
   }, [mark]);
 
+  /* Оценка беты, которую сервер подтвердил (ClipVote.jsx шлёт запрос сам).
+     Запоминается вместе с тем, что о ней говорил ответ истории (`over`):
+     поверх именно его она и накладывается (historyView.applyMarks). */
+  const rememberRating = useCallback((run, clip, rating) => {
+    const ref = clipRef(run.runId, clip.key);
+    const raw = serverRuns.current.find((one) => one.runId === run.runId);
+    const rawClip = raw && (raw.clips || []).find((one) => one.key === clip.key);
+    setRates((prev) => new Map(prev).set(ref, {
+      rating: rating || null, over: (rawClip && rawClip.rating) || null,
+    }));
+  }, []);
+
   /* Очистка всей истории — после окна подтверждения. Отложенные удаления
      входят в неё и так: их «Отменить» больше не нужно. Возвращает ответ
      сервера или бросает ошибку с кодом — её текст показывает окно. */
@@ -358,7 +374,7 @@ export function useHistoryActions({ runs, t, onChanged }) {
   }, []);
 
   return {
-    goneRuns, goneClips, pins, favs, toasts, emptied,
-    toast, dismiss, deleteRun, deleteClip, togglePin, toggleFavorite, clearAll,
+    goneRuns, goneClips, pins, favs, rates, toasts, emptied,
+    toast, dismiss, deleteRun, deleteClip, togglePin, toggleFavorite, rememberRating, clearAll,
   };
 }

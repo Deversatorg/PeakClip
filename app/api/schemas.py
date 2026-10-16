@@ -90,6 +90,19 @@ class ClipFavoriteRequest(BaseModel):
     favorite: bool
 
 
+class ClipRatingRequest(BaseModel):
+    """Оценка клипа в бете: «беру / так себе / мимо», причины и заметка.
+
+    Значения — те же, что проверяет база (models/clip_feedback.py): кривое
+    слово отсюда не пройдёт и мимо CHECK тоже не проскочит.
+    """
+    model_config = {"extra": "forbid"}
+    verdict: Literal["take", "meh", "miss"]
+    reasons: list[Literal["wrong_moment", "cut_start", "cut_end", "bad_frame",
+                          "subtitles", "title"]] = Field(default_factory=list, max_length=6)
+    note: str = Field("", max_length=1000)
+
+
 class CandidateFeedback(BaseModel):
     candidate_id: str
     verdict: Literal["approve", "reject", "skip"] = "skip"

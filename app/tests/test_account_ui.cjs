@@ -601,3 +601,100 @@ test('у каждого английского текста есть русск�
   const missing = Object.keys(en).filter((key) => !(key in ru));
   assert.deepEqual(missing, [], `нет в русском словаре: ${missing.join(', ')}`);
 });
+
+/* Оценка клипа в бете: общий модуль frontend/src/clipVerdicts.js, строка
+   клипа в истории (ClipVote.jsx) и окно клипа (clipVote в legacy.js). */
+function dictionaries() {
+  const vm = require('node:vm');
+  const fs = require('node:fs');
+  const sandbox = { window: {}, document: { querySelectorAll: () => [], addEventListener() {},
+                                            documentElement: {} },
+                    localStorage: { getItem: () => null, setItem() {} } };
+  vm.runInNewContext(fs.readFileSync(path.join(SRC, '../public/i18n.js'), 'utf8'), sandbox);
+  return sandbox.window.translations;
+}
+
+test('оценка беты: каждая подпись есть на всех семи языках', async () => {
+  const { VERDICTS, REASONS, TEXT } = await load('clipVerdicts.js');
+  const keys = [...VERDICTS, ...REASONS].map(([, , key]) => key)
+    .concat(Object.values(TEXT).map(([key]) => key));
+  assert.equal(new Set(keys).size, keys.length, 'ключ подписи повторяется');
+  const dicts = dictionaries();
+  for (const lang of ['ru', 'en', 'pl', 'uk', 'de', 'es', 'fr']) {
+    const missing = keys.filter((key) => !String((dicts[lang] || {})[key] || '').trim());
+    assert.deepEqual(missing, [], `нет в словаре ${lang}: ${missing.join(', ')}`);
+  }
+  // Запасной текст в коде — русский, как у соседних подписей, и он совпадает
+  // со словарём: иначе экран до загрузки словаря говорил бы другими словами.
+  for (const [, label, key] of [...VERDICTS, ...REASONS]) assert.equal(dicts.ru[key], label);
+});
+
+test('оценка беты: PUT несёт оценку целиком, снятие — DELETE, отказы — кодом', async () => {
+  const { sendRating, downloadUrl } = await load('clipVerdicts.js');
+  const calls = [];
+  let reply = { status: 200, body: { rating: { verdict: 'miss', reasons: ['title'], note: 'x' } } };
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url, method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null });
+    if (reply === 'network') throw new TypeError('Failed to fetch');
+    return { ok: reply.status < 400, status: reply.status, json: async () => reply.body };
+  };
+  try {
+    const key = 'clip_1 Момент.mp4';   // у старых прогонов ключ — имя файла
+    const ok = await sendRating('run-1', key, { verdict: 'miss', reasons: ['title'], note: 'x' });
+    assert.deepEqual(ok, { ok: true, rating: reply.body.rating, problem: '' });
+    assert.equal(calls[0].url, `/api/runs/run-1/clips/${encodeURIComponent(key)}/rating`);
+    assert.equal(calls[0].method, 'PUT');
+    assert.deepEqual(calls[0].body, { verdict: 'miss', reasons: ['title'], note: 'x' });
+
+    await sendRating('run-1', 'k', { verdict: 'take', reasons: ['title'], note: '' });
+    assert.deepEqual(calls[1].body.reasons, [], 'у «беру» причин нет — сервер их не получает');
+    await sendRating('run-1', 'k', { verdict: 'meh', reasons: [], note: 'я'.repeat(1200) });
+    assert.equal(calls[2].body.note.length, 1000, 'заметка обрезана до того, что примет сервер');
+
+    reply = { status: 204, body: null };
+    assert.deepEqual(await sendRating('run-1', 'k', null), { ok: true, rating: null, problem: '' });
+    assert.equal(calls[3].method, 'DELETE');
+
+    for (const [status, problem] of [[401, 'signin'], [404, 'gone'], [429, 'failed'], [500, 'failed']]) {
+      reply = { status, body: {} };
+      assert.equal((await sendRating('run-1', 'k', { verdict: 'take' })).problem, problem, `HTTP ${status}`);
+    }
+    reply = 'network';
+    assert.equal((await sendRating('run-1', 'k', { verdict: 'take' })).problem, 'failed');
+
+    // Скачивание: та же свежая ссылка, но POST — сервер отмечает, что клип взяли.
+    calls.length = 0;
+    reply = { status: 200, body: { url: 'https://storage/clip.mp4?sig=1' } };
+    assert.equal(await downloadUrl('f-1'), 'https://storage/clip.mp4?sig=1');
+    assert.deepEqual([calls[0].url, calls[0].method], ['/api/clips/f-1/download', 'POST']);
+    reply = { status: 404, body: {} };
+    assert.equal(await downloadUrl('f-1'), null, 'нет ссылки — вызывающий качает тем, что есть');
+    assert.equal(await downloadUrl(''), null);
+    assert.equal(calls.length, 2, 'без id файла запроса нет');
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('история: подтверждённая оценка лежит поверх ответа, пока он говорит старое', async () => {
+  const { applyMarks, settledMarks, clipRef } = await load('pages/profile/historyView.js');
+  const take = { verdict: 'take', reasons: [], note: '', updatedAt: '2026-10-16T10:00:00+00:00' };
+  const meh = { verdict: 'meh', reasons: ['title'], note: '', updatedAt: '2026-10-16T10:05:00+00:00' };
+  const server = (rating) => [{ runId: 'r', clips: [{ key: 'a', rating }, { key: 'b', rating: null }] }];
+  const rates = new Map([[clipRef('r', 'a'), { rating: take, over: null }]]);
+
+  const marked = applyMarks(server(null), new Map(), new Map(), rates);
+  assert.deepEqual(marked[0].clips.map((clip) => clip.rating), [take, null],
+    'свёрнутая и снова раскрытая нарезка показывает новую оценку, а не прошлый ответ');
+  assert.equal(settledMarks(server(null), new Map(), new Map(), rates).rates.size, 1,
+    'ответ истории всё ещё старый — оценка нужна');
+  assert.equal(settledMarks(server({ ...take }), new Map(), new Map(), rates).rates.size, 0,
+    'сервер подтвердил — отметка убрана');
+  // Оценку поменяли в окне клипа: ответ истории новее отметки, и прав он.
+  assert.equal(settledMarks(server(meh), new Map(), new Map(), rates).rates.size, 0);
+  assert.deepEqual(applyMarks(server(meh), new Map(), new Map(), rates)[0].clips[0].rating, meh);
+  // Снятая оценка — тоже отметка: null поверх старого ответа.
+  const cleared = new Map([[clipRef('r', 'a'), { rating: null, over: take }]]);
+  assert.equal(applyMarks(server(take), new Map(), new Map(), cleared)[0].clips[0].rating, null);
+});
