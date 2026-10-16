@@ -1562,6 +1562,16 @@ function pilotHealthNeedsWatch() {
   return PILOT_PAUSED || pilotHealthBlocked;
 }
 
+function blockUnconfirmedPilotHealth() {
+  pilotHealthBlocked = true;
+  const message = healthFailureMessage({});
+  pilotHealthNoticeText = message;
+  showBanner(message);
+  showStartError(message);
+  $('startBtn').disabled = true;
+  schedulePilotPauseCheck();
+}
+
 function stopPilotPauseWatch() {
   if (pilotPauseTimer !== null) clearTimeout(pilotPauseTimer);
   pilotPauseTimer = null;
@@ -1659,13 +1669,14 @@ if (ON_FORM) document.addEventListener('visibilitychange', onPilotPauseVisibilit
 // paste a link and watch nothing happen.
 if (ON_FORM) (async function checkHealth() {
   try {
-    const data = await (await fetch('/api/health')).json();
-    if (typeof data.pilotPaused === 'boolean') {
-      setPilotPaused(data.pilotPaused, { healthOk: data.ok === true });
-    } else if (data.ok !== true) {
-      pilotHealthBlocked = true;
-      schedulePilotPauseCheck();
+    const response = await fetch('/api/health');
+    if (!response.ok) throw new Error('health_unavailable');
+    const data = await response.json();
+    if (typeof data.pilotPaused !== 'boolean' || typeof data.ok !== 'boolean') {
+      blockUnconfirmedPilotHealth();
+      return;
     }
+    setPilotPaused(data.pilotPaused, { healthOk: data.ok });
     if (data.pilotPaused) {
       pilotPauseNoticeText = pilotPauseMessage();
       showBanner(pilotPauseNoticeText);
@@ -1711,7 +1722,11 @@ if (ON_FORM) (async function checkHealth() {
     // Без лиц модели всё равно не за кем следить — там уже висит совет про
     // лица, и второй поверх него только путал бы.
     else if (data.asd === false) noteAsdUnavailable(data.asd_problems || {});
-  } catch (e) { /* server not reachable yet */ }
+  } catch {
+    // The frontend can remain open while the API restarts. Keep Start closed
+    // and retry health until the server confirms both health and pilot state.
+    if (!disposed) blockUnconfirmedPilotHealth();
+  }
 })();
 
 /* Модель распознавания говорящего недоступна — чаще всего это не собранный
@@ -1892,7 +1907,7 @@ async function startJob() {
     if (disposed || accountEpochAtStart !== accountEpoch) return;
     startRequestInFlight = false;
     hide('status-section');
-    $('startBtn').disabled = PILOT_PAUSED;
+    $('startBtn').disabled = pilotHealthNeedsWatch();
     showStartError(tk('js_start_connection_lost',
       'Связь прервалась. Задача могла быть принята. Проверьте историю перед повторным запуском.'));
     return;
@@ -1906,7 +1921,7 @@ async function startJob() {
       setPilotPaused(true);
       pilotPauseNoticeText = pilotPauseMessage();
     }
-    $('startBtn').disabled = PILOT_PAUSED;
+    $('startBtn').disabled = pilotHealthNeedsWatch();
     // Прогон у человека уже идёт (один активный на аккаунт) — показываем его,
     // а не отказ: раньше это был тупик, прогон шёл, а увидеть его было негде.
     if (res.status === 409 && await resumeRun({ conflict: true })) return;
@@ -2261,8 +2276,8 @@ async function resumeActiveJob() {
       cancel.textContent = tk('btn_cancel', 'Остановить');
     }
     startJobClock(job.queuedAt);
-    await pollJob(job.jobId);
-    if (!disposed && epoch === accountEpoch && $('startBtn').disabled) {
+    const stillActive = await pollJob(job.jobId);
+    if (!disposed && epoch === accountEpoch && stillActive) {
       poller = setInterval(() => pollJob(job.jobId), 1200);
     }
     return true;
@@ -10275,7 +10290,7 @@ function failStatus(title, detail) {
   }
   if (poller) { clearInterval(poller); poller = null; }
   stopJobClock();
-  $('startBtn').disabled = PILOT_PAUSED;
+  $('startBtn').disabled = pilotHealthNeedsWatch();
 }
 
 function clearStatusFailure() {
@@ -10317,9 +10332,9 @@ let hiddenPolls = 0;
 async function pollJob(jobId) {
   // Страницы прогона больше нет (ушли на другую страницу без перезагрузки) —
   // следить некуда.
-  if (disposed || !$('status-section')) { stopRunWatch(); return; }
-  if (pollRequestInFlight) return;
-  if (document.hidden && (++hiddenPolls % 4)) return;
+  if (disposed || !$('status-section')) { stopRunWatch(); return false; }
+  if (pollRequestInFlight) return true;
+  if (document.hidden && (++hiddenPolls % 4)) return true;
   pollRequestInFlight = true;
   let data;
   try {
@@ -10327,7 +10342,7 @@ async function pollJob(jobId) {
       `/api/jobs/${jobId}?log_from=${LOG_AT}`, {}, 8_000,
       async (response) => ({ status: response.status, ok: response.ok,
                              body: response.ok ? await response.json() : null }));
-    if (disposed || CURRENT_JOB !== jobId) return;
+    if (disposed || CURRENT_JOB !== jobId) return false;
     if (status === 404) {
       clearPollingOffline();
       // Сервер жив, но этой задачи не помнит: его перезапустили посреди работы.
@@ -10338,7 +10353,7 @@ async function pollJob(jobId) {
       setRunNote(null);
       if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
       failStatus(tk('err_title'), tk('err_restarted'));
-      return;
+      return false;
     }
     if (status === 401) {
       // Session expiry is not a server restart or a network outage. Stop
@@ -10351,30 +10366,31 @@ async function pollJob(jobId) {
       CURRENT_RUN_ID = null;
       if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
       hide('status-section');
-      $('startBtn').disabled = PILOT_PAUSED;
+      $('startBtn').disabled = pilotHealthNeedsWatch();
       void refreshAccount();
-      return;
+      return false;
     }
     if (!ok) throw new Error('HTTP ' + status);
     data = body;
-    if (disposed || CURRENT_JOB !== jobId) return;
+    if (disposed || CURRENT_JOB !== jobId) return false;
     pollFails = 0;
     // A short polling outage does not mean the server-side run failed. Clear
     // the stale connection notice on the first successful status read and
     // let the ordinary response repaint progress below.
     clearPollingOffline();
   } catch {
-    if (disposed || CURRENT_JOB !== jobId) return;
+    if (disposed || CURRENT_JOB !== jobId) return false;
     // Одиночный сбой сети не повод пугать: ждём трёх подряд.
     pollFails++;
     if (pollFails >= 3) {
       showPollingOffline();
     }
-    return;
+    return true;
   } finally {
     pollRequestInFlight = false;
   }
   applyJobState(jobId, data);
+  return data.status === 'queued' || data.status === 'running';
 }
 
 /* Keep polling through a temporary status outage. The run itself lives on the
@@ -10476,7 +10492,7 @@ function applyJobState(jobId, data) {
     finishRunWatch(jobId);
     // Отмена списала прочитанную часть записи — остаток под кнопкой другой.
     refreshQuota();
-    $('startBtn').disabled = PILOT_PAUSED;
+    $('startBtn').disabled = pilotHealthNeedsWatch();
     if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
     failStatus(tk('status_cancelled', 'Отменено'), tk('msg_cancelled', 'Задача отменена'));
     // Клипы, успевшие нарезаться до отмены, остаются — и ими можно управлять.
@@ -10498,7 +10514,7 @@ function applyJobState(jobId, data) {
     finishRunWatch(jobId);
     // Готово — минуты списаны; ошибка — вернулись. Остаток пересчитан сервером.
     refreshQuota();
-    $('startBtn').disabled = PILOT_PAUSED;
+    $('startBtn').disabled = pilotHealthNeedsWatch();
     if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
     settleRun(data);
 
@@ -10797,7 +10813,7 @@ document.querySelectorAll('.lever__key').forEach(key => {
     resetRunView({});
     hide('status-section');
     if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
-    $('startBtn').disabled = PILOT_PAUSED;
+    $('startBtn').disabled = pilotHealthNeedsWatch();
     if (email) resumeWithRetry();
   }
   const accountEpochAtLoad = accountEpoch;

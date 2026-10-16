@@ -1491,7 +1491,8 @@ test('an open paused pilot page recovers when the operator resumes the pilot', a
     const page = await browser.newPage();
     const account = { id: 'pause-account', name: 'Pilot User', email: 'pause@example.com',
       emailVerified: true, fresh: false, role: 'user', plan: 'free', hasPassword: true, providers: [] };
-    const state = { pilotPaused: true, healthOk: true, healthMode: 'valid', healthReads: 0, launchCount: 0 };
+    const state = { pilotPaused: true, healthOk: true, healthMode: 'valid', healthReads: 0,
+      launchCount: 0, activeJob: false, activeReads: 0, jobReads: 0 };
     const json = (route, body, status = 200) => route.fulfill({ status,
       contentType: 'application/json', body: JSON.stringify(body) });
     await page.route('**/api/**', async (route) => {
@@ -1515,7 +1516,14 @@ test('an open paused pilot page recovers when the operator resumes the pilot', a
         remainingMinutes: 120, usedMinutes: 0, reservedMinutes: 0,
         resetsAt: '2026-11-01T00:00:00Z' });
       if (pathname === '/api/account/active-job' || pathname === '/api/jobs/active') {
-        return json(route, { job: null });
+        state.activeReads += 1;
+        return json(route, { job: state.activeJob
+          ? { jobId: 'finished-pilot-job', status: 'running', percent: 90 } : null });
+      }
+      if (pathname === '/api/jobs/finished-pilot-job') {
+        state.jobReads += 1;
+        return json(route, { status: 'done', progress: { stage: 'done', percent: 100 },
+          job: { job_id: 'finished-pilot-job', params: {} }, clips: [], log_lines: [] });
       }
       if (pathname === '/api/model/status') return json(route, { available: true, reason: '' });
       if (pathname === '/api/title-style') return json(route, { profiles: {}, bounds: {},
@@ -1583,6 +1591,11 @@ test('an open paused pilot page recovers when the operator resumes the pilot', a
       'an unhealthy service should keep its explanation next to Start');
     assert.equal(await page.locator('#startBtn').isDisabled(), true,
       'clearing pilot pause must preserve the independent unhealthy-service block');
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('peakclip:account', {
+      detail: { account: { email: 'switched@example.com' } },
+    })));
+    assert.equal(await page.locator('#startBtn').isDisabled(), true,
+      'switching accounts must not reopen Start while health is failing');
 
     state.healthOk = true;
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
@@ -1613,6 +1626,41 @@ test('an open paused pilot page recovers when the operator resumes the pilot', a
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await page.waitForFunction(() => !document.getElementById('startBtn')?.disabled,
       null, { timeout: 10_000 });
+
+    state.healthMode = 'network';
+    state.pilotPaused = false;
+    await page.reload();
+    await page.getByText('Сервис сейчас не может нарезать клипы. Мы уже знаем об этом — попробуйте позже.')
+      .first().waitFor({ timeout: 10_000 });
+    assert.equal(await page.locator('#startBtn').isDisabled(), true,
+      'an initial health connection failure must block Start');
+    state.healthMode = 'valid';
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.waitForFunction(() => !document.getElementById('startBtn')?.disabled,
+      null, { timeout: 10_000 });
+
+    state.healthOk = false;
+    await page.reload();
+    await page.getByText('Сервис сейчас не может нарезать клипы. Мы уже знаем об этом — попробуйте позже.')
+      .first().waitFor({ timeout: 10_000 });
+    state.activeJob = true;
+    const activeReadsBefore = state.activeReads;
+    const recoveredJob = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === '/api/jobs/finished-pilot-job', { timeout: 10_000 });
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('peakclip:account', {
+      detail: { account: { email: 'final@example.com' } },
+    })));
+    await recoveredJob;
+    assert.ok(state.activeReads > activeReadsBefore,
+      'account adoption should check for an active job');
+    assert.ok(state.jobReads >= 1,
+      `account adoption should fetch the recovered job (activeReads=${state.activeReads})`);
+    const settledReads = state.jobReads;
+    assert.ok(settledReads >= 1);
+    assert.equal(await page.locator('#startBtn').isDisabled(), true);
+    await page.waitForTimeout(1600);
+    assert.equal(state.jobReads, settledReads,
+      'a finished recovered job must not restart polling because health blocks Start');
   } finally {
     if (browser) await browser.close();
     vite.kill();
