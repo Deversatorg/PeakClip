@@ -1467,3 +1467,120 @@ test('retry restore accepts Kick runs', async (t) => {
     vite.kill();
   }
 });
+
+test('an open paused pilot page recovers when the operator resumes the pilot', async (t) => {
+  const playwright = playwrightModule();
+  if (!playwright) {
+    if (process.env.PEAKCLIP_BROWSER_SMOKE_REQUIRED === '1') {
+      throw new Error('Playwright is required for the CI browser smoke test');
+    }
+    t.skip('Install Playwright and set PEAKCLIP_PLAYWRIGHT_PATH if it is not on Node module paths');
+    return;
+  }
+  assert.ok(fs.existsSync(VITE), `Vite entrypoint missing: ${VITE}`);
+
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const vite = spawn(process.execPath, [VITE, '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+    cwd: FRONTEND, stdio: 'ignore', windowsHide: true,
+  });
+  let browser;
+  try {
+    await waitForServer(`${base}/`, vite);
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage();
+    const account = { id: 'pause-account', name: 'Pilot User', email: 'pause@example.com',
+      emailVerified: true, fresh: false, role: 'user', plan: 'free', hasPassword: true, providers: [] };
+    const state = { pilotPaused: true, healthOk: true, healthReads: 0, launchCount: 0 };
+    const json = (route, body, status = 200) => route.fulfill({ status,
+      contentType: 'application/json', body: JSON.stringify(body) });
+    await page.route('**/api/**', async (route) => {
+      const request = route.request();
+      const pathname = new URL(request.url()).pathname;
+      if (pathname === '/api/health') {
+        state.healthReads += 1;
+        return json(route, { ok: state.healthOk, auth: true, lab: false, google: false,
+          pilotPaused: state.pilotPaused, asr: true, model: { available: true }, cv: true });
+      }
+      if (pathname === '/api/auth/legal') return json(route, { published: true,
+        termsVersion: 'pilot-terms-v1', termsUrl: 'https://pilot.example/terms',
+        privacyUrl: 'https://pilot.example/privacy' });
+      if (pathname === '/api/auth/me') return json(route, account);
+      if (pathname === '/api/account/quota') return json(route, { unlimited: false,
+        plan: { id: 'free', monthlyMinutes: 120, maxVodMinutes: 60, maxClips: 3, maxHeight: 720 },
+        remainingMinutes: 120, usedMinutes: 0, reservedMinutes: 0,
+        resetsAt: '2026-11-01T00:00:00Z' });
+      if (pathname === '/api/account/active-job' || pathname === '/api/jobs/active') {
+        return json(route, { job: null });
+      }
+      if (pathname === '/api/model/status') return json(route, { available: true, reason: '' });
+      if (pathname === '/api/title-style') return json(route, { profiles: {}, bounds: {},
+        positions: ['top', 'middle', 'bottom'], base_size: {} });
+      if (pathname === '/api/jobs' && request.method() === 'POST') {
+        state.launchCount += 1;
+        return json(route, { job_id: 'resumed-pilot-job' }, 202);
+      }
+      return json(route, {});
+    });
+
+    await page.goto(`${base}/#run`);
+    await page.getByText('Новые задачи временно приостановлены. Готовые клипы и история доступны.')
+      .first().waitFor({ timeout: 10_000 });
+    await page.locator('#studio label.opt').filter({
+      has: page.locator('input[name="platform"][value="twitch"]'),
+    }).click();
+    assert.equal(await page.locator('#startBtn').isDisabled(), true);
+    const initialHealthReads = state.healthReads;
+    assert.ok(initialHealthReads >= 1 && initialHealthReads <= 2,
+      'health consumers should share their initial read and the pause watcher should not poll rapidly');
+
+    state.pilotPaused = false;
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.waitForFunction(() => !document.getElementById('startBtn')?.disabled,
+      null, { timeout: 10_000 });
+    assert.ok(state.healthReads >= 2, 'returning to the page should refresh the paused state');
+    assert.equal(await page.locator('#startError').isVisible(), false,
+      'the pause error should clear when the server resumes');
+    assert.equal(await page.locator('#banner').isVisible(), false,
+      'the pause banner should clear when the server resumes');
+
+    await page.locator('#studio label.opt').filter({
+      has: page.locator('input[name="platform"][value="twitch"]'),
+    }).click();
+    await page.locator('#url').fill('https://www.twitch.tv/videos/12345');
+    await page.locator('#presets [data-preset="best"]').click();
+    await page.locator('label').filter({
+      has: page.locator('input[name="resolution"][value="720p"]'),
+    }).click();
+    const launch = page.waitForResponse((response) => response.url().endsWith('/api/jobs')
+      && response.request().method() === 'POST');
+    await page.locator('#startBtn').click();
+    await launch;
+    assert.equal(state.launchCount, 1, 'the invited user can start work without reloading');
+
+    // A separate health failure remains a block after the pilot pause itself clears.
+    state.pilotPaused = true;
+    state.healthOk = true;
+    await page.reload();
+    await page.getByText('Новые задачи временно приостановлены. Готовые клипы и история доступны.')
+      .first().waitFor({ timeout: 10_000 });
+    await page.locator('#studio label.opt').filter({
+      has: page.locator('input[name="platform"][value="twitch"]'),
+    }).click();
+    assert.equal(await page.locator('#startBtn').isDisabled(), true);
+    state.pilotPaused = false;
+    state.healthOk = false;
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.getByText('Сервис сейчас не может нарезать клипы. Мы уже знаем об этом — попробуйте позже.')
+      .first().waitFor({ timeout: 10_000 });
+    assert.equal(await page.locator('#banner').isVisible(), true,
+      'an unhealthy service should replace the pause banner with its own explanation');
+    assert.equal(await page.locator('#startError').isVisible(), true,
+      'an unhealthy service should keep its explanation next to Start');
+    assert.equal(await page.locator('#startBtn').isDisabled(), true,
+      'clearing pilot pause must preserve the independent unhealthy-service block');
+  } finally {
+    if (browser) await browser.close();
+    vite.kill();
+  }
+});

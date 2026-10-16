@@ -367,7 +367,7 @@ def run():
                     SessionRow.token_hash == sessions._hash(session_token)
                 )).scalar_one()
                 check(session_row.remember_me is False,
-                      "nonpersistent preference must be stored for future renewals")
+                      "nonpersistent preference must be stored with the session")
                 expected_expiry = sessions.now() + timedelta(days=settings.session_days)
                 check(abs((session_row.expires_at - expected_expiry).total_seconds()) < 5,
                       "session cookie must keep the configured server-side idle expiry")
@@ -376,10 +376,8 @@ def run():
             renewed_session = session_only.get("/api/auth/me")
             renewed_session_cookie = renewed_session.headers.get("set-cookie", "")
             check(renewed_session.status_code == 200
-                  and sessions.COOKIE_NAME in renewed_session_cookie
-                  and "Max-Age=" not in renewed_session_cookie
-                  and "Expires=" not in renewed_session_cookie,
-                  f"session-cookie renewal must remain nonpersistent: {renewed_session_cookie}")
+                  and sessions.COOKIE_NAME not in renewed_session_cookie,
+                  f"session-cookie renewal must not overwrite a newer login: {renewed_session_cookie}")
 
         logged = client.post("/api/auth/login", json={"email": email, "password": password})
         check(logged.status_code == 200, f"вход: {logged.status_code} {logged.text}")
@@ -389,26 +387,57 @@ def run():
         check(sessions.COOKIE_NAME not in ordinary_me.headers.get("set-cookie", ""),
               "обычный запрос не должен перевыдавать куку сессии")
 
-        # Скользящее серверное продление раз в сутки должно обновлять и срок
-        # браузерной куки, иначе браузер выйдет раньше срока записи в базе.
+        # The server extends the idle deadline, but an ordinary response must
+        # never reissue an old account cookie after a concurrent login.
         with session_factory()() as db:
             session_row = db.execute(select(SessionRow).where(
                 SessionRow.token_hash == sessions._hash(active_token)
             )).scalar_one()
             session_row.last_seen_at = sessions.now() - sessions.RENEW_AFTER - timedelta(seconds=1)
+            session_row.expires_at = sessions.now() + timedelta(days=1)
             db.commit()
 
         renewed = client.get("/api/auth/me")
         renewed_cookie = renewed.headers.get("set-cookie", "")
         check(renewed.status_code == 200, "сессия должна остаться действительной при продлении")
-        check(sessions.COOKIE_NAME in renewed_cookie and "HttpOnly" in renewed_cookie
-              and "SameSite=lax" in renewed_cookie,
-              f"при продлении должна перевыдаваться защищённая кука: {renewed_cookie}")
-        check(f"Max-Age={settings.session_days * 24 * 3600}" in renewed_cookie,
-              f"срок куки должен соответствовать сроку сессии: {renewed_cookie}")
+        check(sessions.COOKIE_NAME not in renewed_cookie,
+              f"обычный ответ не должен перевыдавать куку: {renewed_cookie}")
+        with session_factory()() as db:
+            session_row = db.execute(select(SessionRow).where(
+                SessionRow.token_hash == sessions._hash(active_token)
+            )).scalar_one()
+            check(session_row.expires_at > sessions.now() + timedelta(days=settings.session_days - 1),
+                  "серверная сессия должна продлеваться при активности")
         not_due = client.get("/api/auth/me")
         check(not_due.status_code == 200 and "set-cookie" not in not_due.headers,
               "после продления кука не должна обновляться на каждом запросе")
+
+        # A response made under A can arrive after the browser logs in as B.
+        # It must carry no A cookie that could silently switch the browser back.
+        with TestClient(webapp.app) as switcher:
+            first_login = switcher.post("/api/auth/login", json={
+                "email": email, "password": password})
+            first_token = switcher.cookies.get(sessions.COOKIE_NAME)
+            check(first_login.status_code == 200 and
+                  f"Max-Age={max(settings.session_days, sessions.REMEMBER_COOKIE_MAX_DAYS) * 24 * 3600}"
+                  in first_login.headers.get("set-cookie", ""),
+                  "remembered cookie must survive server-side idle renewal")
+            with session_factory()() as db:
+                row = db.execute(select(SessionRow).where(
+                    SessionRow.token_hash == sessions._hash(first_token)
+                )).scalar_one()
+                row.last_seen_at = sessions.now() - sessions.RENEW_AFTER - timedelta(seconds=1)
+                db.commit()
+            delayed_a = switcher.get("/api/auth/me")
+            second_login = switcher.post("/api/auth/login", json={
+                "email": "invited@example.com", "password": password})
+            current_b = switcher.get("/api/auth/me")
+            check(delayed_a.status_code == 200
+                  and sessions.COOKIE_NAME not in delayed_a.headers.get("set-cookie", "")
+                  and second_login.status_code == 200
+                  and current_b.status_code == 200
+                  and current_b.json()["email"] == "invited@example.com",
+                  "late A response must not replace B login cookie")
 
         # --- восстановление пароля -----------------------------------------
         for address in (email, "никого@example.com"):

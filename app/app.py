@@ -123,22 +123,6 @@ async def tag_request(request: Request, call_next):
     journal.clear()
     journal.bind(request_id=request_id)
     response = await call_next(request)
-    # Keep the browser cookie's expiry aligned with the server-side sliding
-    # session. optional_user marks only sessions that crossed RENEW_AFTER, so
-    # frequently polled endpoints do not emit a Set-Cookie on every request.
-    refreshed_token = getattr(request.state, "session_cookie_refresh", None)
-    if refreshed_token:
-        from auth import sessions
-        cookie_prefix = f"{sessions.COOKIE_NAME}=".encode("ascii")
-        # Logout and account deletion can clear the cookie in the endpoint.
-        # Their explicit Set-Cookie must win over an earlier renewal decision.
-        replaced = any(name.lower() == b"set-cookie" and value.lstrip().startswith(cookie_prefix)
-                       for name, value in response.raw_headers)
-        if not replaced:
-            sessions.set_cookie(
-                response, refreshed_token,
-                remember_me=getattr(request.state, "session_cookie_remember_me", True),
-            )
     response.headers["X-Request-Id"] = request_id
     return response
 

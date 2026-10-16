@@ -91,6 +91,7 @@ export function initLegacy() {
 let poller = null;
 let pollRequestInFlight = false;
 let pollFails = 0;       // подряд идущие неудачные опросы, см. pollJob
+let startRequestInFlight = false;
 let lastLiveStage = null; // последний непровальный этап, для подсветки места сбоя
 let LAST_BURN = false;   // что просили в последнем запуске, для проверки результата
 let CURRENT_JOB = null;
@@ -293,6 +294,14 @@ function pilotPauseMessage() {
     'Новые задачи временно приостановлены. Готовые клипы и история доступны.');
 }
 
+function healthFailureMessage(data) {
+  return Array.isArray(data.missing_tools)
+    ? 'Не хватает инструментов: ' + data.missing_tools.join(', ') +
+      '. Пересоберите образ: docker compose up --build'
+    : 'Сервис сейчас не может нарезать клипы. Мы уже знаем об этом — ' +
+      'попробуйте позже.';
+}
+
 function diskSpaceMessage() {
   return t(currentTr(), 'js_disk_space_low',
     'На сервере мало свободного места. Новые задачи временно недоступны. Повторите позже.');
@@ -405,6 +414,7 @@ document.querySelectorAll('input[type=number]').forEach(el => {
    Значения по-прежнему живут в тех же полях, что уходят в /api/jobs. */
 let ASR_OK = true;   // уточняется /api/health при загрузке страницы
 let PILOT_PAUSED = false;
+const PILOT_PAUSE_RECHECK_MS = 30_000;
 let LOCAL_ML_OK = null;  // null — health ещё не ответил, вариант пока не блокируем
 let DEV_MODE = false;    // режим разработчика: переключатель в шапке, см. setDevMode
 
@@ -1542,15 +1552,89 @@ if (ON_FORM) $('urlField').addEventListener('animationend', e => {
   if (e.animationName === 'urlbox-sweep') $('urlField').classList.remove('is-flash');
 });
 
+let pilotPauseTimer = null;
+let pilotPauseRequest = null;
+let pilotPauseNoticeText = null;
+
+function stopPilotPauseWatch() {
+  if (pilotPauseTimer !== null) clearTimeout(pilotPauseTimer);
+  pilotPauseTimer = null;
+}
+
+function schedulePilotPauseCheck() {
+  if (!PILOT_PAUSED || disposed || document.hidden || pilotPauseTimer !== null) return;
+  pilotPauseTimer = setTimeout(() => {
+    pilotPauseTimer = null;
+    void checkPilotPause();
+  }, PILOT_PAUSE_RECHECK_MS);
+}
+
+function setPilotPaused(paused, { healthOk = true } = {}) {
+  const wasPaused = PILOT_PAUSED;
+  PILOT_PAUSED = paused;
+  if (paused) {
+    $('startBtn').disabled = true;
+    schedulePilotPauseCheck();
+    return;
+  }
+
+  stopPilotPauseWatch();
+  if (!wasPaused) return;
+  const banner = $('banner');
+  if (banner && pilotPauseNoticeText && banner.textContent === pilotPauseNoticeText) clearBanner();
+  const startError = $('startError');
+  if (startError && pilotPauseNoticeText && startError.textContent === pilotPauseNoticeText) {
+    clearStartError();
+  }
+  pilotPauseNoticeText = null;
+  if (healthOk && !poller && !startRequestInFlight) $('startBtn').disabled = false;
+}
+
+async function checkPilotPause() {
+  if (!ON_FORM || disposed || !PILOT_PAUSED || document.hidden) return;
+  if (pilotPauseRequest) return pilotPauseRequest;
+  const request = (async () => {
+    try {
+      const response = await fetch('/api/health');
+      if (!response.ok) return;
+      const data = await response.json();
+      if (disposed || typeof data.pilotPaused !== 'boolean') return;
+      setPilotPaused(data.pilotPaused, { healthOk: data.ok === true });
+      if (!data.pilotPaused && data.ok === false) {
+        const message = healthFailureMessage(data);
+        showBanner(message);
+        showStartError(message);
+        $('startBtn').disabled = true;
+      }
+    } catch { /* keep the pause notice and retry on the next interval */ }
+  })();
+  pilotPauseRequest = request;
+  try { await request; }
+  finally {
+    if (pilotPauseRequest === request) pilotPauseRequest = null;
+    schedulePilotPauseCheck();
+  }
+}
+
+function onPilotPauseVisibilityChange() {
+  if (!document.hidden && PILOT_PAUSED) {
+    stopPilotPauseWatch();
+    void checkPilotPause();
+  }
+}
+
+if (ON_FORM) document.addEventListener('visibilitychange', onPilotPauseVisibilityChange);
+
 // Surface a broken environment immediately instead of letting the user
 // paste a link and watch nothing happen.
 if (ON_FORM) (async function checkHealth() {
   try {
     const data = await (await fetch('/api/health')).json();
     if (data.pilotPaused) {
-      PILOT_PAUSED = true;
-      showBanner(pilotPauseMessage());
-      showStartError(pilotPauseMessage());
+      setPilotPaused(true);
+      pilotPauseNoticeText = pilotPauseMessage();
+      showBanner(pilotPauseNoticeText);
+      showStartError(pilotPauseNoticeText);
       $('startBtn').disabled = true;
     }
     if (!data.ok) {
@@ -1558,11 +1642,7 @@ if (ON_FORM) (async function checkHealth() {
       // показывает только владельцу машины и администратору (8.4 плана):
       // постороннему человеку это не помощь, а рассказ об устройстве
       // сервера. Ему — что сломалось у нас, а не у него.
-      const broken = Array.isArray(data.missing_tools)
-        ? 'Не хватает инструментов: ' + data.missing_tools.join(', ') +
-          '. Пересоберите образ: docker compose up --build'
-        : 'Сервис сейчас не может нарезать клипы. Мы уже знаем об этом — ' +
-          'попробуйте позже.';
+      const broken = healthFailureMessage(data);
       showBanner(broken);
       // Кнопка выключена — и причина должна стоять рядом с ней, а не только
       // вверху страницы: иначе внизу формы видна просто мёртвая кнопка.
@@ -1751,6 +1831,7 @@ async function startJob() {
     audio_language: chosenAudioLanguage(),
   };
   resetRunView({ platform: body.platform, burnSubs: body.burn_subs, vertical: body.vertical });
+  startRequestInFlight = true;
   $('status-section').scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'start' });
 
   let res;
@@ -1768,8 +1849,12 @@ async function startJob() {
     // The HTTP reply can be lost after the server accepted the job. Check the
     // owner's active job before turning the form back on; the stored attempt
     // keeps its Idempotency-Key for a deliberate retry with the same settings.
-    if (await resumeActiveJob()) return;
+    if (await resumeActiveJob()) {
+      startRequestInFlight = false;
+      return;
+    }
     if (disposed || accountEpochAtStart !== accountEpoch) return;
+    startRequestInFlight = false;
     hide('status-section');
     $('startBtn').disabled = PILOT_PAUSED;
     showStartError(tk('js_start_connection_lost',
@@ -1778,9 +1863,13 @@ async function startJob() {
   }
   if (disposed || accountEmailAtStart !== activeAccountEmail
       || accountEpochAtStart !== accountEpoch) return;
+  startRequestInFlight = false;
 
   if (!res.ok) {
-    if (data.detail === 'pilot_paused') PILOT_PAUSED = true;
+    if (data.detail === 'pilot_paused') {
+      setPilotPaused(true);
+      pilotPauseNoticeText = pilotPauseMessage();
+    }
     $('startBtn').disabled = PILOT_PAUSED;
     // Прогон у человека уже идёт (один активный на аккаунт) — показываем его,
     // а не отказ: раньше это был тупик, прогон шёл, а увидеть его было негде.
@@ -10661,6 +10750,8 @@ document.querySelectorAll('.lever__key').forEach(key => {
     if (email === activeAccountEmail) return;
     activeAccountEmail = email;
     accountEpoch += 1;
+    // The previous account's in-flight submission no longer owns this form.
+    startRequestInFlight = false;
     if (!ON_FORM) return;
     if (poller) clearInterval(poller);
     poller = null;
@@ -10686,6 +10777,8 @@ document.querySelectorAll('.lever__key').forEach(key => {
     openRunForEditing,
     dispose() {
       disposed = true;
+      stopPilotPauseWatch();
+      document.removeEventListener('visibilitychange', onPilotPauseVisibilityChange);
       if (poller) clearInterval(poller);
       poller = null;
       clearInterval(jobClock);

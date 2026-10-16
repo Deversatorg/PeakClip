@@ -9,8 +9,9 @@ import re
 import tempfile
 import threading
 import time
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from queue import Empty, Queue
 
 import matplotlib.pyplot as plt
 import pandas as pd
@@ -288,6 +289,7 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
     lock = threading.Lock()
     stop = threading.Event()
     sessions = []
+    completed_results = Queue()
 
     def should_stop():
         return stop.is_set() or progress.is_cancelled()
@@ -301,12 +303,24 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
             del _thread_local.should_stop
             del _thread_local.sessions
 
-    def completed(futures):
-        pending = set(futures)
+    def completed(count):
+        # `wait()` and `as_completed()` expose completed futures as a set. If
+        # several finish between coordinator polls, iterating that set invents
+        # an order and can turn interleaved successes/failures into a false
+        # run of consecutive failures. Workers publish each outcome to this
+        # FIFO as they finish instead.
+        pending = count
         while pending:
             progress.check_cancelled()
-            ready, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
-            yield from ready
+            try:
+                result = completed_results.get(timeout=0.1)
+            except Empty:
+                continue
+            pending -= 1
+            yield result
+
+    def publish(offset, rows=None, error=None):
+        completed_results.put((offset, rows, error))
 
     if ADAPTIVE_SCAN_CONCURRENCY:
         max_pool_size = max(workers, workers * SCAN_MAX_WORKERS_MULTIPLE)
@@ -316,14 +330,21 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
             # Checked before AND inside acquire() because cancelling a future
             # does nothing once the pool has already started running it.
             if should_stop():
+                publish(offset, _SKIPPED)
                 return _SKIPPED
             if not limiter.acquire(should_stop):
-                return _SKIPPED
+                rows = _SKIPPED
+                publish(offset, rows)
+                return rows
             try:
                 rows = fetch(offset)
-            except BaseException:
+            except BaseException as exc:
+                publish(offset, error=exc)
                 limiter.release(success=False)
                 raise
+            # Publish before releasing the limiter: the FIFO order reflects
+            # request completion, even if a newly admitted worker runs at once.
+            publish(offset, rows)
             limiter.release(success=(rows is not None))
             return rows
     else:
@@ -331,22 +352,28 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
 
         def worker(offset):
             if should_stop():
-                return _SKIPPED
-            return fetch(offset)
+                rows = _SKIPPED
+            else:
+                try:
+                    rows = fetch(offset)
+                except BaseException as exc:
+                    publish(offset, error=exc)
+                    raise
+            publish(offset, rows)
+            return rows
 
     try:
         pool = ThreadPoolExecutor(max_workers=max_pool_size)
         try:
-            futures = {pool.submit(worker, o): o for o in grid}
-            for future in completed(futures):
+            for offset in grid:
+                pool.submit(worker, offset)
+            for offset, rows, error in completed(len(grid)):
                 if progress.is_cancelled():
                     stop.set()
-                    for f in futures:
-                        f.cancel()
                     raise InterruptedError("Chat scan cancelled by user")
 
-                offset = futures[future]
-                rows = future.result()
+                if error is not None:
+                    raise error
 
                 if rows is _SKIPPED:
                     continue  # never attempted -> a later resume will retry it
@@ -363,8 +390,6 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
                             print(f"  {abort_after} failures in a row — Twitch is refusing "
                                   f"requests; stopping (progress is kept).")
                             stop.set()
-                            for f in futures:
-                                f.cancel()
                             break
                         continue
 

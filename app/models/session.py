@@ -34,7 +34,7 @@ class Session(Base):
     # Browser persistence is a client-side choice. The existing configured
     # server-side idle expiry remains the limit for both kinds of session; keep
     # this policy here so sliding renewals do not make session cookies durable.
-    # Existing rows default to True to preserve their 30-day cookie behavior.
+    # Existing rows default to True to preserve remembered browser sessions.
     remember_me: Mapped[bool] = mapped_column(nullable=False, default=True, server_default="true")
     # Выход гасит куки И помечает строку. Без второго выход на украденном
     # устройстве не даёт ничего.
