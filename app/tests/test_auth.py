@@ -115,7 +115,8 @@ def run():
     # The database is fresh, but repeated local runs share Redis. Clear only
     # this test's fixed rate-limit identities so an earlier run cannot suppress
     # the reset email while still returning the intentionally opaque 204.
-    for key in ("signup:ip:None", "forgot:ip:None", "login:ip:None",
+    for key in ("signup:ip:None", "signup:invite-probe:ip:None",
+                "forgot:ip:None", "login:ip:None",
                 f"login:email:{email}"):
         ratelimit.reset(key)
     for address in (email, "никого@example.com"):
@@ -240,11 +241,33 @@ def run():
             check(mismatch.status_code == 400 and mismatch.json()["detail"] == "invite_mismatch",
                   f"инвайт с другим email должен отбиваться: {mismatch.status_code} {mismatch.text}")
 
-            inv_ok = client.post("/api/auth/signup", json={
-                "name": "Инвайтер", "email": "invited@example.com", "password": password, "terms": True,
-                "invite_token": raw_token})
-            check(inv_ok.status_code == 201,
-                  f"регистрация по инвайту должна проходить: {inv_ok.status_code} {inv_ok.text}")
+            # Wrong tokens from the same shared IP must not block the real
+            # recipient, while repeated token probes still have a hard cap.
+            shared_ip = "198.51.100.210"
+            ratelimit.reset(f"signup:invite-probe:ip:{shared_ip}")
+            ratelimit.reset(f"signup:ip:{shared_ip}")
+            invited_payload = {
+                "name": "Инвайтер", "email": "invited@example.com",
+                "password": password, "terms": True, "invite_token": raw_token,
+            }
+            with patch.object(auth_routes, "_client_ip", return_value=shared_ip):
+                wrong_from_nat = [client.post("/api/auth/signup", json=dict(
+                    invited_payload, invite_token="wrong-code")) for _ in range(10)]
+                accepted_from_nat = client.post("/api/auth/signup", json=invited_payload)
+            check(all(answer.status_code == 400 for answer in wrong_from_nat)
+                  and accepted_from_nat.status_code == 201,
+                  "неверные инвайты с общего IP не должны блокировать адресата")
+            ratelimit.reset(f"signup:invite-probe:ip:{shared_ip}")
+            ratelimit.reset(f"signup:ip:{shared_ip}")
+
+            probe_ip = "198.51.100.211"
+            ratelimit.reset(f"signup:invite-probe:ip:{probe_ip}")
+            with patch.object(auth_routes, "_client_ip", return_value=probe_ip):
+                probes = [client.post("/api/auth/signup", json=dict(
+                    invited_payload, invite_token="wrong-code")) for _ in range(61)]
+            check([answer.status_code for answer in probes] == [400] * 60 + [429],
+                  "перебор инвайтов должен ограничиваться до чтения базы")
+            ratelimit.reset(f"signup:invite-probe:ip:{probe_ip}")
 
             inv_used = client.post("/api/auth/signup", json={
                 "name": "Инвайтер 2", "email": "invited2@example.com", "password": password, "terms": True,
@@ -254,8 +277,6 @@ def run():
 
             # A leaked invite for an existing address must not allow unlimited
             # password hashing just by rotating the source IP.
-            from api.routers import auth as auth_routes
-            from auth import ratelimit
             with redirect_stdout(output := StringIO()):
                 invite_create(email, hours=24)
             duplicate_token = parse_qs(urlsplit(output.getvalue().split("Ссылка: ", 1)[1].strip()).fragment)["invite"][0]

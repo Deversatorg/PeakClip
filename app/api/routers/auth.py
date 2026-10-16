@@ -132,12 +132,13 @@ def signup(payload: SignupRequest, request: Request, response: Response,
         settings.legal_terms_version if settings.legal_published else "local-preview")
 
     email = payload.email.strip().lower()
-    # Частота — и на адрес, и на IP: иначе регистрацией забивают базу.
-    if not ratelimit.hit(f"signup:ip:{_client_ip(request)}", 10):
-        raise fail("rate_limited", 429)
-
+    client_ip = _client_ip(request)
     invite = None
     if settings.invites_required:
+        # Bound token lookups without letting invalid guesses exhaust the
+        # smaller signup budget for everyone behind the same NAT.
+        if not ratelimit.hit(f"signup:invite-probe:ip:{client_ip}", 60):
+            raise fail("rate_limited", 429)
         raw_invite = (payload.invite_token or "").strip()
         if not raw_invite:
             raise fail("invite_required", 400)
@@ -154,6 +155,11 @@ def signup(payload: SignupRequest, request: Request, response: Response,
             raise fail("invite_expired", 400)
         if invite.email and invite.email.strip().lower() != email:
             raise fail("invite_mismatch", 400)
+
+    # Charge actual signups only after invite validation, before hashing the
+    # password or creating a user. Open signup keeps the same 10/min IP cap.
+    if not ratelimit.hit(f"signup:ip:{client_ip}", 10):
+        raise fail("rate_limited", 429)
 
     # In the closed pilot, an unknown invite must not be able to throttle a
     # legitimate recipient. Charge the address only after validating the code.
