@@ -501,11 +501,6 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
         raise HTTPException(503, f"Не хватает инструментов: {', '.join(missing)}. "
                                  f"Пересоберите образ: docker compose up --build")
 
-    # Прогон занимает видеокарту, то есть стоит денег и места в очереди для
-    # остальных (8.5 плана). Часовой лимит защищает от перегрузки, минутный — от клик-спама.
-    spend(request, user, "jobs:minute", settings.job_starts_per_minute, window_seconds=60)
-    spend(request, user, "jobs", settings.job_starts_per_hour)
-
     idempotency_key = request.headers.get("Idempotency-Key") or request.headers.get("X-Idempotency-Key")
     redis_client = None
     idempotency_cache_key = None
@@ -548,6 +543,16 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
             quota.check_start(user, req, unlimited=unmetered)
         except quota.QuotaError as exc:
             raise HTTPException(402, exc.payload()) from exc
+
+    # Прогон занимает видеокарту, то есть стоит денег и места в очереди для
+    # остальных (8.5 плана). Часовой лимит защищает от перегрузки, минутный — от клик-спама.
+    # Считаются только запуски, прошедшие проверку адреса и тарифа: раньше
+    # счётчик шёл первым, и человек, подбиравший параметры после отказов
+    # тарифа («столько клипов тариф не даёт»), на шестой попытке получал
+    # «слишком часто», не запустив ни одного прогона. Повтор с тем же
+    # Idempotency-Key выше тоже не считается.
+    spend(request, user, "jobs:minute", settings.job_starts_per_minute, window_seconds=60)
+    spend(request, user, "jobs", settings.job_starts_per_hour)
 
     job_id = store.create(req, user, unmetered=unmetered)
     if job_id is None:
