@@ -855,7 +855,8 @@ def run():
             with session_factory()() as db:
                 db.get(User, deletion_id).deleted_at = sessions.now() - timedelta(days=91)
                 db.commit()
-            with patch.object(bus, "clear", return_value=False):
+            with patch.object(bus, "clear", return_value=False), \
+                    patch.object(settings, "deleted_account_retention_days", 90):
                 cleanup.cleanup_expired()
             with session_factory()() as db:
                 check(db.get(Job, deletion_job_id) is None,
@@ -867,7 +868,8 @@ def run():
                     DeletionTask.job_id == deletion_job_id,
                     DeletionTask.kind == "redis",
                 ))
-            with patch.object(bus, "clear", return_value=True):
+            with patch.object(bus, "clear", return_value=True), \
+                    patch.object(settings, "deleted_account_retention_days", 90):
                 check(deletion_tasks.process_one(redis_task_id) is not None,
                       "очистка Redis должна повториться после восстановления")
                 cleanup.cleanup_deleted_accounts()
