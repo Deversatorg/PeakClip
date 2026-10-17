@@ -1,15 +1,18 @@
-"""Выгрузка оценок беты в обучающий набор ранжировщика (jobs/beta_export.py).
+"""Снимок момента у оценок беты и выгрузка их в обучающий набор ранжировщика.
 
-Без Postgres: временная лабораторная SQLite (PeakclipStore во временной
-папке) и оценки словарями — как слова и действия становятся метками и весами,
-что не легло на признаки и почему, и что выгрузку понимает загрузчик обучения
-(ml_training.load_labeled_rows): бета там — отдельный слабый источник, без
-include_weak её нет, а момент с лабораторной оценкой остаётся за лабораторией.
+Без Postgres. Снимок (jobs/clip_feedback.snapshot) берёт признаки из пула в
+результате прогона, а у прогона без пула — из базы воркера; эта база здесь
+временная (своя PEAKCLIP_CACHE_DIR), рабочая не трогается. Выгрузка
+(jobs/beta_export.py) делает из снимков строки: как слова и действия
+становятся метками и весами, что не легло в набор и почему. Загрузчик обучения
+(ml_training.load_labeled_rows) эти строки понимает, а бета для него — отдельный
+слабый источник.
 
-Со своей базой Postgres, как test_clip_feedback.py: команда
-`python -m jobs.beta_export` читает clip_ratings и clip_events, печатает счёт
-и пишет файл; без лабораторной базы или с базой без прогонов сервиса говорит
-об этом и файла не пишет. Пропускается без PEAKCLIP_DATABASE_URL.
+Со своей базой Postgres, как test_clip_feedback.py: оценка и сигналы через
+jobs.clip_feedback кладут снимок рядом со строкой, команда
+`python -m jobs.beta_export` пишет из снимков набор без базы воркера, а
+--with-lab без лабораторной базы отказывается. Пропускается без
+PEAKCLIP_DATABASE_URL.
 
     py tests/test_beta_export.py
 """
@@ -24,11 +27,17 @@ import sys
 import tempfile
 import uuid
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.dirname(HERE)
 sys.path.insert(0, APP)
 sys.path.insert(0, os.path.join(APP, "src"))
+
+# Своя папка cache: снимок прогона без пула читает базу воркера оттуда, и
+# тест кладёт туда свою. Ставится ДО config — он читает путь при импорте.
+CACHE = tempfile.mkdtemp(prefix="beta-export-cache-")
+os.environ["PEAKCLIP_CACHE_DIR"] = CACHE
 
 import config  # noqa: F401,E402 — UTF-8 в консоли Windows
 
@@ -54,7 +63,7 @@ if SOURCE_URL:
     })
 
 import ml_training  # noqa: E402
-from jobs import beta_export  # noqa: E402
+from jobs import beta_export, clip_feedback  # noqa: E402
 from storage import LABEL_SCHEMA_VERSION, PeakclipStore  # noqa: E402
 
 failures = []
@@ -68,18 +77,22 @@ def check(name, got, expected):
         failures.append(name)
 
 
-# --- лабораторная база -------------------------------------------------------
-JA, JB, JC, JY, JY_OLD, J3A, J3B, JZ = (uuid.uuid4() for _ in range(8))
+T0 = datetime(2026, 10, 17, 12, 0, tzinfo=timezone.utc)
 
 
-def chat(candidate_id, seconds, rank):
+def at(minutes):
+    return T0 + timedelta(minutes=minutes)
+
+
+# --- прогоны -----------------------------------------------------------------
+def chat(candidate_id, seconds, rank, **extra):
     """Кандидат по чату — с признаками, которые берёт chat-модель."""
     return {"candidate_id": candidate_id, "time": f"0:{seconds // 60:02d}:{seconds % 60:02d}",
             "event_seconds": seconds, "clip_start": seconds - 10, "clip_end": seconds + 20,
             "raw_score": 10.0 - rank, "z_score": 3.0 - rank / 10, "rank_score": 1.0 / rank,
             "rank_percentile": 1.0 - rank / 10, "coverage": 0.9, "local_baseline": 1.0,
             "unique_chatters": 40 - rank, "reaction_users": 20 - rank, "reaction_share": 0.5,
-            "signal_mode": "early"}
+            "signal_mode": "early", **extra}
 
 
 def replay(candidate_id, seconds, source="heatmap"):
@@ -97,31 +110,69 @@ def replay(candidate_id, seconds, source="heatmap"):
     return item
 
 
-def service_run(store, run_id, job_id, vod_id, candidates, platform="twitch"):
-    store.start_run(run_id, str(job_id), vod_id, {"platform": platform, "reranker": "off"},
-                    "contextual-reranker-v1")
-    store.save_candidates(run_id, candidates, [item["candidate_id"] for item in candidates], [])
-    store.finish_run(run_id, "ok")
+def clip_record(key, candidate_id, **extra):
+    """Запись клипа, как её хранит прогон: со ссылками, файлами и таймингами слов,
+    которым в снимке не место."""
+    return {"uid": key, "candidate_id": candidate_id, "title": f"Клип {key}",
+            "event_time": "0:10:00", "duration_s": 30.0, "vertical_mode": "auto",
+            "clip_version": {"version_id": f"v-{key}", "schema_version": 1},
+            "url": f"/files/x/{key}.mp4", "files": {"vertical": str(uuid.uuid4())},
+            "words": [{"w": "привет", "s": 0.1}], **extra}
 
 
-def make_lab(path, service=True):
+U1, U2, GONE = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+JA, JB, JC, JG, JY, JY_OLD, J3A, J3B, JZ = (uuid.uuid4() for _ in range(9))
+
+# Прогон: владелец, площадка, запись, пул (None — пула в результате нет:
+# прогон упал), клипы, номер прогона лаборатории, минута старта.
+RUNS = {
+    JA: (U1, "twitch", "111", [chat(f"c{n}", 600 + 60 * n, n) for n in range(1, 6)]
+         + [chat("c6", 1000, 9, widened=True)],
+         [clip_record(f"a{n}", f"c{n}") for n in range(1, 7)], "111-aaaa", 1),
+    JB: (U2, "twitch", "111", [chat("c1", 660, 1), chat("c2", 720, 2)],
+         [clip_record("b1", "c1"), clip_record("b2", "c2")], "111-bbbb", 2),
+    JG: (GONE, "twitch", "111", [chat("c1", 660, 1)], [clip_record("g1", "c1")], "111-gggg", 0),
+    JC: (U1, "twitch", "222", None, [clip_record("c9", "c9", chat_rank=1)], None, 3),
+    JY_OLD: (U2, "youtube", "yt1", [replay("yt1-youtube-0", 500)],
+             [clip_record("o0", "yt1-youtube-0")], "yt1-old", 4),
+    JY: (U1, "youtube", "yt1", [replay("yt1-youtube-0", 100),
+                                replay("yt1-youtube-1", 300, "chapters")],
+         [clip_record("y0", "yt1-youtube-0"), clip_record("y1", "yt1-youtube-1")], "yt1-new", 5),
+    J3A: (U2, "twitch", "333", [chat("c7", 700, 1)], [clip_record("s1", "c7")], "333-a", 6),
+    J3B: (U2, "twitch", "333", [chat("c7", 700, 1)], [clip_record("s2", "c7")], "333-b", 7),
+    JZ: (U1, "twitch", "999", None, [clip_record("z1", "cz"), clip_record("z2", "cz2")],
+         None, 8),
+}
+
+
+def fake_job(job_id):
+    owner, platform, vod_id, pool, clips, run_id, minute = RUNS[job_id]
+    result = {"clips": clips}
+    if pool is not None:
+        result.update(candidates=pool, run_id=run_id, status="ok",
+                      ranking_groups={"mode": "chat", "top": len(clips)})
+    return SimpleNamespace(
+        id=job_id, user_id=owner, kind="run", platform=platform, vod_id=vod_id,
+        status="done" if pool is not None else "error", result=result,
+        params={"platform": platform, "reranker": "off", "top": len(clips),
+                "url": f"https://example.com/{vod_id}"},
+        facts={"asr": True}, started_at=at(minute), finished_at=at(minute) + timedelta(seconds=30))
+
+
+def record_of(job_id, key):
+    return next(item for item in RUNS[job_id][4] if item["uid"] == key)
+
+
+def make_lab(path):
+    """База воркера: прогоны без пула в результате (JC — задачу перезапускали)
+    и ручная разметка лаборатории на записи 111; запись 333 — отложенная."""
     store = PeakclipStore(path)
-    if service:
-        service_run(store, "111-aaaa", JA, "111", [chat(f"c{n}", 600 + 60 * n, n)
-                                                   for n in range(1, 6)])
-        service_run(store, "111-bbbb", JB, "111", [chat("c1", 660, 1), chat("c2", 720, 2)])
-        # Под номером 0 у старого прогона — другой момент той же записи.
-        service_run(store, "yt1-old", JY_OLD, "yt1", [replay("yt1-youtube-0", 500)], "youtube")
-        service_run(store, "yt1-new", JY, "yt1", [replay("yt1-youtube-0", 100),
-                                                  replay("yt1-youtube-1", 300, "chapters")],
-                    "youtube")
-        # Задачу перезапускали: свежий прогон — второй.
-        service_run(store, "222-old", JC, "222", [dict(chat("c9", 900, 1), raw_score=1.0)])
-        service_run(store, "222-new", JC, "222", [dict(chat("c9", 900, 1), raw_score=2.0)])
-        service_run(store, "333-a", J3A, "333", [chat("c7", 700, 1)])
-        service_run(store, "333-b", J3B, "333", [chat("c7", 700, 1)])
-        store.mark_vod_role("333", "validation", "отложенная запись")
-    # Ручная разметка лаборатории на той же записи 111: c1 — лучший, c3 — мимо.
+    for run_id, raw in (("222-old", 1.0), ("222-new", 2.0)):
+        store.start_run(run_id, str(JC), "222", {"platform": "twitch", "reranker": "off"},
+                        "contextual-reranker-v1")
+        # NaN в признаках бывает (json.dumps его пишет), а JSONB его не примет.
+        store.save_candidates(run_id, [chat("c9", 900, 1, raw_score=raw,
+                                            coverage=float("nan"))], ["c9"], [])
     store.start_run("train-111", "train-111", "111",
                     {"mode": "training", "platform": "twitch",
                      "label_schema_version": LABEL_SCHEMA_VERSION},
@@ -129,54 +180,48 @@ def make_lab(path, service=True):
     store.save_candidates("train-111", [chat("c1", 660, 1), chat("c3", 780, 3)], ["c1", "c3"], [])
     store.save_training_annotations("train-111", [{"candidate_id": "c1", "relevance": 3},
                                                   {"candidate_id": "c3", "relevance": 0}])
+    store.mark_vod_role("333", "validation", "отложенная запись")
     return store
 
 
-# --- оценки и сигналы беты ---------------------------------------------------
-U1, U2, GONE = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
-T0 = datetime(2026, 10, 17, 12, 0, tzinfo=timezone.utc)
-
-
-def at(minutes):
-    return T0 + timedelta(minutes=minutes)
-
-
-def rating(user, job, key, candidate, verdict, reasons=(), note="", minute=0):
-    return {"user_id": user, "job_id": job, "clip_key": key, "candidate_id": candidate,
-            "verdict": verdict, "reasons": list(reasons), "note": note,
-            "created_at": at(minute), "updated_at": at(minute)}
-
-
-def event(user, job, key, candidate, kind, minute=0):
-    return {"user_id": user, "job_id": job, "clip_key": key, "candidate_id": candidate,
-            "kind": kind, "created_at": at(minute)}
-
-
+# Что люди сказали и сделали: (человек, прогон, клип, слово, причины, заметка).
 RATINGS = [
-    rating(U1, JA, "a1", "c1", "take", note="огонь", minute=1),
-    rating(U2, JB, "b1", "c1", "miss", minute=2),
-    rating(U1, JA, "a2", "c2", "meh", ["subtitles"], minute=3),          # не про момент
-    rating(U1, JA, "a3", "c3", "miss", ["wrong_moment", "subtitles"], minute=4),
-    rating(U1, JA, "a6", "c6", "take", minute=5),                        # дорезка из пула
-    rating(U1, JZ, "z1", "cz", "take", minute=6),                        # прогона нет
-    rating(U1, JY, "y0", "yt1-youtube-0", "take", minute=7),
-    rating(U2, JY_OLD, "o0", "yt1-youtube-0", "miss", minute=8),         # другой момент
-    rating(U1, JY, "y1", "yt1-youtube-1", "take", minute=9),             # главы
-    rating(GONE, JA, "g1", "c1", "miss", minute=10),                     # аккаунт удалён
-    rating(U1, JC, "c9", "c9", "take", minute=11),
-    rating(U2, J3A, "s1", "c7", "miss", minute=12),                      # передумал:
-    rating(U2, J3B, "s2", "c7", "take", minute=13),                      # голос — последний
+    (U1, JA, "a1", "take", (), "огонь"),
+    (U2, JB, "b1", "miss", (), ""),
+    (U1, JA, "a2", "meh", ("subtitles",), ""),                  # не про момент
+    (U1, JA, "a3", "miss", ("wrong_moment", "subtitles"), ""),
+    (U1, JA, "a6", "take", (), ""),                             # дорезка из расширенного пула
+    (U1, JZ, "z1", "take", (), ""),                             # признаков нет нигде
+    (U1, JY, "y0", "take", (), ""),
+    (U2, JY_OLD, "o0", "miss", (), ""),                         # тот же номер, другой момент
+    (U1, JY, "y1", "take", (), ""),                             # главы, а не перемотки
+    (GONE, JG, "g1", "miss", (), ""),                           # аккаунт удалён
+    (U1, JC, "c9", "take", (), ""),                             # прогон упал: признаки — у воркера
+    (U2, J3A, "s1", "miss", (), ""),                            # передумал:
+    (U2, J3B, "s2", "take", (), ""),                            # голос — последний
 ]
+# (человек, прогон, клип или None, вид). У «a3 без момента» момент найдётся по
+# оценке того же клипа, у None — ни ключа, ни момента.
 EVENTS = [
-    event(U1, JA, "a1", "c1", "download", 20),
-    event(U1, JA, "a3", "", "download", 21),       # момент — по оценке того же клипа
-    event(U1, JA, "a4", "c4", "download", 22),
-    event(U1, JA, "a4", "c4", "download", 23),
-    event(U1, JA, "a4", "c4", "delete", 24),       # скачал и удалил — уборка
-    event(U1, JA, "a5", "c5", "delete", 25),
-    event(U1, JZ, "z2", "cz2", "download", 26),    # прогона нет
-    event(U1, JA, "", "", "download", 27),         # клип без момента
+    (U1, JA, "a1", "download"),
+    (U1, JA, "a3*", "download"),
+    (U1, JA, "a4", "download"),
+    (U1, JA, "a4", "download"),
+    (U1, JA, "a4", "delete"),                                   # скачал и удалил — уборка
+    (U1, JA, "a5", "delete"),
+    (U1, JZ, "z2", "download"),
+    (U1, JA, None, "download"),
 ]
+# Оценка до снимков: строка без moment.
+LEGACY = (U2, JB, "b2", "c2", "take")
+
+
+def event_record(job_id, key):
+    if key is None:
+        return None
+    if key.endswith("*"):
+        return {"uid": key[:-1]}
+    return record_of(job_id, key)
 
 
 def brief(rows):
@@ -191,11 +236,22 @@ EXPECTED = [
     ("111", "111-aaaa", "c3", "0", "graded", "1.0", "beta"),
     ("111", "111-aaaa", "c4", "2", "graded", "0.5", "beta"),
     ("111", "111-aaaa", "c5", "0", "graded", "0.2", "beta"),
+    ("111", "111-aaaa", "c6", "2", "graded", "1.0", "beta"),
     ("111", "111-bbbb", "c1", "1", "graded", "1.0", "beta"),
     ("222", "222-new", "c9", "2", "graded", "1.0", "beta"),
     ("333", "333-b", "c7", "2", "graded", "1.0", "beta"),
     ("yt1", "yt1-new", "yt1-youtube-0", "2", "graded", "1.0", "beta"),
 ]
+LOST_LINES = (
+    "Голосов «человек × клип»: 18 — легли в набор 12, не выгружены 6:",
+    "  аккаунт удалён: оценок 1",
+    "  у клипа нет момента: сигналов без оценки 1",
+    "  нет снимка момента (записано до снимков): оценок 1",
+    f"  в снимке нет признаков момента: оценок 1, сигналов без оценки 1 (прогоны: {JZ})",
+    "  YouTube без карты перемоток: оценок 1",
+    "Строк: 9 на 4 записях — по оценке 6, по скачиванию 1, по удалению 1, "
+    "invalid 1 (оценка не про момент)",
+)
 
 
 def read(path):
@@ -203,93 +259,150 @@ def read(path):
         return list(csv.DictReader(handle))
 
 
+def by_moment(rows):
+    return {(row["vod_id"], row["candidate_id"]): row for row in rows}
+
+
+lab_path = os.path.join(CACHE, "peakclip.sqlite3")
+store = make_lab(lab_path)
 work = tempfile.mkdtemp(prefix="beta-export-")
 try:
-    lab_path = os.path.join(work, "lab.sqlite3")
-    store = make_lab(lab_path)
-    base = beta_export.LabBase(lab_path)
-    lab = beta_export.LabIndex(base)
+    print("снимок момента")
+    jobs = {job_id: fake_job(job_id) for job_id in RUNS}
+    moment = clip_feedback.snapshot(jobs[JA], record_of(JA, "a1"))
+    check("схема и прогон", (moment["schema"], moment["run"]["job_id"],
+                             moment["run"]["lab_run_id"], moment["run"]["vod_id"]),
+          ("beta-moment-v1", str(JA), "111-aaaa", "111"))
+    check("параметры прогона — без адреса записи",
+          ("url" in moment["run"]["params"], moment["run"]["params"]["reranker"],
+           moment["run"]["facts"]), (False, "off", {"asr": True}))
+    check("признаки — из пула результата", (moment["features_from"], moment["candidate"]),
+          ("result", RUNS[JA][3][0]))
+    check("версия клипа — да, ссылки, файлы и слова — нет",
+          (moment["clip"]["clip_version"]["version_id"],
+           sorted(set(moment["clip"]) & {"url", "files", "words"})), ("v-a1", []))
+    check("место в выдаче: клип 1 из 6, в пуле 1 из 6",
+          {key: moment["position"][key] for key in ("clip", "clips", "pool", "pool_size")},
+          {"clip": 1, "clips": 6, "pool": 1, "pool_size": 6})
+    widened = clip_feedback.snapshot(jobs[JA], record_of(JA, "a6"))
+    check("момент из расширенного пула дорезки — тоже с признаками",
+          (widened["candidate"]["widened"], widened["position"]["pool"]), (True, 6))
+    fallen = clip_feedback.snapshot(jobs[JC], record_of(JC, "c9"))
+    check("прогон без пула: признаки из базы воркера, свежий прогон задачи",
+          (fallen["features_from"], fallen["run"]["lab_run_id"],
+           fallen["candidate"]["raw_score"]), ("lab", "222-new", 2.0))
+    check("NaN из SQLite становится пустым — JSONB его не примет",
+          fallen["candidate"]["coverage"], None)
+    check("место у воркера: топ по чату, размер пула",
+          (fallen["position"]["pool"], fallen["position"]["pool_size"],
+           fallen["position"]["chat_rank"]), (1, 1, 1))
+    nowhere = clip_feedback.snapshot(jobs[JZ], record_of(JZ, "z1"))
+    check("признаков нет нигде — снимок без них, но с прогоном и местом",
+          (nowhere["candidate"], nowhere["features_from"], nowhere["position"]["clip"]),
+          (None, None, 1))
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        broken = clip_feedback.snapshot(SimpleNamespace(id="x"), {"candidate_id": "c1"})
+    check("сбой снимка не роняет оценку: None и строка в журнал",
+          (broken, "Снимок момента" in out.getvalue()), (None, True))
+    check("снимок сериализуется в JSON без NaN",
+          "NaN" in json.dumps(fallen), False)
 
+    # Строки Postgres словарями — со снимками, как их кладёт clip_feedback.
+    ratings, minute = [], 10
+    for user, job_id, key, verdict, reasons, note in RATINGS:
+        minute += 1
+        record = record_of(job_id, key)
+        ratings.append({"user_id": user, "job_id": job_id, "clip_key": key,
+                        "candidate_id": record["candidate_id"], "verdict": verdict,
+                        "reasons": list(reasons), "note": note,
+                        "moment": clip_feedback.snapshot(jobs[job_id], record),
+                        "created_at": at(minute), "updated_at": at(minute)})
+    user, job_id, key, candidate_id, verdict = LEGACY
+    ratings.append({"user_id": user, "job_id": job_id, "clip_key": key,
+                    "candidate_id": candidate_id, "verdict": verdict, "reasons": [], "note": "",
+                    "moment": None, "created_at": at(30), "updated_at": at(30)})
+    events = []
+    for user, job_id, key, kind in EVENTS:
+        minute += 1
+        record = event_record(job_id, key) or {}
+        events.append({"user_id": user, "job_id": job_id, "clip_key": record.get("uid", ""),
+                       "candidate_id": record.get("candidate_id", ""), "kind": kind,
+                       "moment": clip_feedback.snapshot(jobs[job_id], record),
+                       "created_at": at(minute)})
+
+    print()
     print("колонки снимка обучения")
-    snapshot = os.path.join(work, "graded.csv")
-    store.export_graded_csv(snapshot)
-    with open(snapshot, encoding="utf-8-sig", newline="") as handle:
+    snapshot_csv = os.path.join(work, "graded.csv")
+    store.export_graded_csv(snapshot_csv)
+    with open(snapshot_csv, encoding="utf-8-sig", newline="") as handle:
         header = next(csv.reader(handle))
     check("колонки = заголовок storage.export_graded_csv", beta_export.GRADED_FIELDS, header)
     check("свои колонки — в конце", beta_export.FIELDS[-2:], ["job_id", "evidence_json"])
 
     print()
-    print("лабораторная база: только на чтение и только сервис")
-    check("прогоны сервиса — по job_id, лабораторный без UUID не в счёт", lab.service_runs, 8)
-    check("перезапуск задачи: первым — свежий прогон",
-          [run["run_id"] for run in lab.by_job[str(JC)]], ["222-new", "222-old"])
-    with base.connect() as db:
-        try:
-            db.execute("DELETE FROM candidates")
-            written = True
-        except Exception:  # noqa: BLE001 — sqlite3.OperationalError: readonly
-            written = False
-    check("запись в базу воркера невозможна", written, False)
-    check("кандидаты на месте", len(store.run_candidates("111-aaaa")), 5)
-
-    print()
-    print("слова и действия → строки")
-    rows, report = beta_export.build(RATINGS, EVENTS, lab, gone={GONE})
+    print("снимки → строки")
+    rows, report = beta_export.build(ratings, events, gone={GONE})
     check("строки: момент — одна, по порядку снимка", brief(rows), EXPECTED)
-    by_id = {(row["vod_id"], row["candidate_id"]): row for row in rows}
-    merged = json.loads(by_id["111", "c1"]["evidence_json"])
-    check("c1: «беру» и «мимо» двух людей → «так себе» из последнего прогона",
-          (merged["people"], merged["verdicts"], by_id["111", "c1"]["job_id"]),
+    rows_by = by_moment(rows)
+    merged = json.loads(rows_by["111", "c1"]["evidence_json"])
+    check("c1: «беру» и «мимо» двух людей → «так себе» из свежего прогона",
+          (merged["people"], merged["verdicts"], rows_by["111", "c1"]["job_id"]),
           (2, {"take": 1, "miss": 1}, str(JB)))
-    check("заметка человека — в note", by_id["111", "c1"]["note"], "огонь")
+    check("заметка человека — в note", rows_by["111", "c1"]["note"], "огонь")
     check("«так себе» только из-за субтитров — invalid, без метки",
-          (by_id["111", "c2"]["verdict"], by_id["111", "c2"]["label"],
-           json.loads(by_id["111", "c2"]["evidence_json"])["label_from"]),
+          (rows_by["111", "c2"]["verdict"], rows_by["111", "c2"]["label"],
+           json.loads(rows_by["111", "c2"]["evidence_json"])["label_from"]),
           ("skip", "", {"invalid": 1}))
-    check("«не тот момент» среди причин — слово в силе", by_id["111", "c3"]["verdict"], "reject")
+    check("«не тот момент» среди причин — слово в силе", rows_by["111", "c3"]["verdict"], "reject")
+    c4 = json.loads(rows_by["111", "c4"]["evidence_json"])
     check("скачал дважды и удалил — одно «беру» с весом скачивания",
-          json.loads(by_id["111", "c4"]["evidence_json"]),
-          {"people": 1, "label_from": {"download": 1}, "verdicts": {}, "reasons": {},
-           "downloaded": 1, "deleted": 1})
-    check("признаки — из свежего прогона перезапущенной задачи",
-          json.loads(by_id["222", "c9"]["features_json"])["raw_score"], 2.0)
-    check("время строки — от первой оценки до последнего действия",
-          (by_id["111", "c4"]["created_at"], by_id["111", "c4"]["updated_at"]),
-          (at(22).isoformat(), at(24).isoformat()))
+          (c4["people"], c4["label_from"], c4["downloaded"], c4["deleted"]),
+          (1, {"download": 1}, 1, 1))
+    check("место в выдаче и версия — в evidence",
+          (c4["shown"], c4["version_id"], c4["features_from"]),
+          ({"clip": 4, "of": 6}, "v-a4", "result"))
+    check("ранг по чату — из места в пуле", rows_by["111", "c4"]["baseline_rank"], 4)
+    check("признаки — снимком кандидата",
+          json.loads(rows_by["111", "c6"]["features_json"])["widened"], True)
+    check("прогон без пула: прогон лаборатории и её признаки",
+          (rows_by["222", "c9"]["run_id"],
+           json.loads(rows_by["222", "c9"]["features_json"])["raw_score"]), ("222-new", 2.0))
+    check("площадка — в параметрах прогона, как у лаборатории",
+          json.loads(rows_by["yt1", "yt1-youtube-0"]["run_params_json"])["platform"], "youtube")
+    check("время строки — от первого действия до последнего",
+          (rows_by["111", "c4"]["created_at"], rows_by["111", "c4"]["updated_at"]),
+          (at(26).isoformat(), at(28).isoformat()))
     check("схема метки — своя", {row["label_schema_version"] for row in rows}, {"beta-verdict-v1"})
 
     print()
-    print("счёт: что не легло на признаки и почему")
+    print("счёт: что не легло в набор и почему")
     check("в Postgres: оценки, скачивания, удаления",
-          dict(report.source), {"rating": 13, "download": 6, "delete": 2})
-    check("легли на признаки — 11 голосов человек × клип", report.matched, 11)
+          dict(report.source), {"rating": 14, "download": 6, "delete": 2})
+    check("легли в набор — 12 голосов человек × клип", report.matched, 12)
     check("не легли — по причинам",
-          dict(report.lost), {("gone", "rating"): 1, ("no_run", "rating"): 1,
-                              ("no_run", "signal"): 1, ("no_candidate", "rating"): 1,
-                              ("no_moment", "signal"): 1, ("no_replay", "rating"): 1})
-    check("прогон, которого нет в базе, назван", report.lost_jobs, [str(JZ)])
+          dict(report.lost), {("gone", "rating"): 1, ("no_moment", "signal"): 1,
+                              ("no_snapshot", "rating"): 1, ("no_features", "rating"): 1,
+                              ("no_features", "signal"): 1, ("no_replay", "rating"): 1})
+    check("прогон со снимками без признаков назван", report.lost_jobs, [str(JZ)])
     check("«мимо», но скачал — расхождение", report.conflicts, 1)
     check("момент с голосами двух людей", report.merged, 1)
     check("YouTube: тот же номер, другой момент — не слит", report.clashes, 1)
     check("строки по тому, что решило метку",
-          dict(report.rows), {"rating": 5, "download": 1, "delete": 1, "invalid": 1})
-    check("признаки: чат, звук и речь, перемотки",
-          dict(report.features), {"chat": 6, "media": 0, "replay": 1})
-    check("запись с ролью validation посчитана", dict(report.roles), {"validation": 1})
+          dict(report.rows), {"rating": 6, "download": 1, "delete": 1, "invalid": 1})
+    check("признаки: чат, звук и речь, перемотки, из базы воркера",
+          dict(report.features), {"chat": 7, "media": 0, "replay": 1, "lab": 1})
+    check("без лаборатории ролей записей нет", dict(report.roles), {})
+    _, with_roles = beta_export.build(ratings, events, gone={GONE},
+                                      roles={"333": "validation"})
+    check("с лабораторией запись с ролью validation посчитана",
+          dict(with_roles.roles), {"validation": 1})
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        beta_export.print_report(report, rows, lab_path, lab)
-    printed = out.getvalue()
-    for line in ("Голосов «человек × клип»: 17 — легли на признаки 11, не выгружены 6:",
-                 "  аккаунт удалён: оценок 1",
-                 f"  прогона нет в лабораторной базе: оценок 1, сигналов без оценки 1 "
-                 f"(прогоны: {JZ})",
-                 "  момента нет среди кандидатов прогона: оценок 1",
-                 "  у клипа нет момента: сигналов без оценки 1",
-                 "  YouTube без карты перемоток: оценок 1",
-                 "Строк: 8 на 4 записях — по оценке 5, по скачиванию 1, по удалению 1, "
-                 "invalid 1 (оценка не про момент)"):
-        check(f"напечатано: {line.strip()[:48]}…", line in printed.splitlines(), True)
+        beta_export.print_report(report, rows)
+    printed = out.getvalue().splitlines()
+    for line in LOST_LINES:
+        check(f"напечатано: {line.strip()[:48]}…", line in printed, True)
 
     print()
     print("параметры перевода")
@@ -315,30 +428,31 @@ try:
           ({"take": 3, "meh": 1, "miss": 0}, 0.0, 0.0, frozenset()))
     check("по умолчанию — 2/1/0, веса 1/0.5/0.2",
           beta_export.parse([])[1], beta_export.Options())
-    rows, report = beta_export.build(RATINGS, EVENTS, lab, options, gone={GONE})
-    by_id = {(row["vod_id"], row["candidate_id"]): row for row in rows}
+    custom, custom_report = beta_export.build(ratings, events, options, gone={GONE})
+    custom_by = by_moment(custom)
     check("«беру»=3 и «мимо»=0 у двух людей → 1.5 → 2 (половина — вверх)",
-          by_id["111", "c1"]["relevance"], 2)
+          custom_by["111", "c1"]["relevance"], 2)
     check("без причин изготовления «так себе» из-за субтитров — просто 1",
-          (by_id["111", "c2"]["relevance"], by_id["111", "c2"]["review_status"]), (1, "graded"))
-    check("сигналы с весом 0 меток не дают", (("111", "c4") in by_id, ("111", "c5") in by_id,
-                                             report.switched_off), (False, False, 2))
-    rows, _ = beta_export.build(RATINGS, EVENTS, lab, beta_export.Options(download_weight=0.0),
-                                gone={GONE})
-    c4 = next(row for row in rows if row["candidate_id"] == "c4")
-    check("скачивание выключено — решает удаление", (c4["relevance"], c4["sample_weight"]),
-          (0, 0.2))
+          (custom_by["111", "c2"]["relevance"], custom_by["111", "c2"]["review_status"]),
+          (1, "graded"))
+    check("сигналы с весом 0 меток не дают", (("111", "c4") in custom_by,
+                                             ("111", "c5") in custom_by,
+                                             custom_report.switched_off), (False, False, 2))
+    custom, _ = beta_export.build(ratings, events, beta_export.Options(download_weight=0.0),
+                                  gone={GONE})
+    c4_row = by_moment(custom)["111", "c4"]
+    check("скачивание выключено — решает удаление",
+          (c4_row["relevance"], c4_row["sample_weight"]), (0, 0.2))
 
     print()
     print("загрузчик обучения читает выгрузку")
-    rows, _ = beta_export.build(RATINGS, EVENTS, lab, gone={GONE})
     beta_path = os.path.join(work, "beta.csv")
     beta_export.write(beta_path, rows)
     check("файл целиком, временного не осталось",
           sorted(name for name in os.listdir(work) if name.startswith("beta.csv")), ["beta.csv"])
     loaded, audit = ml_training.load_labeled_rows(beta_path)
     check("без include_weak беты нет — это слабый источник",
-          (loaded, audit["weak_excluded"]), ([], 8))
+          (loaded, audit["weak_excluded"]), ([], 9))
     loaded, audit = ml_training.load_labeled_rows(beta_path, include_weak=True)
     got = {(row["vod_id"], row["candidate_id"]): (row["label"], row["sample_weight"],
                                                   row["platform"], row["label_source"])
@@ -346,7 +460,8 @@ try:
     check("с include_weak — метки, веса и площадки", got, {
         ("111", "c1"): (1, 1.0, "twitch", "beta"), ("111", "c3"): (0, 1.0, "twitch", "beta"),
         ("111", "c4"): (2, 0.5, "twitch", "beta"), ("111", "c5"): (0, 0.2, "twitch", "beta"),
-        ("222", "c9"): (2, 1.0, "twitch", "beta"), ("333", "c7"): (2, 1.0, "twitch", "beta"),
+        ("111", "c6"): (2, 1.0, "twitch", "beta"), ("222", "c9"): (2, 1.0, "twitch", "beta"),
+        ("333", "c7"): (2, 1.0, "twitch", "beta"),
         ("yt1", "yt1-youtube-0"): (2, 1.0, "youtube", "beta"),
     })
     check("invalid пропущен загрузчиком, дублей нет",
@@ -357,14 +472,23 @@ try:
     check("отложенная запись режется загрузчиком",
           sorted(row["candidate_id"] for row in ml_training.load_labeled_rows(
               beta_path, include_weak=True, evaluation_vod_ids=["333"])[0]),
-          ["c1", "c3", "c4", "c5", "c9", "yt1-youtube-0"])
+          ["c1", "c3", "c4", "c5", "c6", "c9", "yt1-youtube-0"])
 
     print()
     print("смешивание с лабораторией — только флагом")
+    base = beta_export.LabBase(lab_path)
     manual = beta_export.lab_rows(base)
     check("ручная разметка лаборатории — её выгрузкой",
           sorted((row["candidate_id"], row["relevance"], row["label_source"]) for row in manual),
           [("c1", "3", "training"), ("c3", "0", "training")])
+    check("роли записей — из лаборатории", beta_export.lab_roles(base), {"333": "validation"})
+    with base.connect() as db:
+        try:
+            db.execute("DELETE FROM candidates")
+            written = True
+        except Exception:  # noqa: BLE001 — sqlite3.OperationalError: readonly
+            written = False
+    check("лабораторная база открыта только на чтение", written, False)
     mixed_path = os.path.join(work, "mixed.csv")
     beta_export.write(mixed_path, manual + rows)
     loaded, audit = ml_training.load_labeled_rows(mixed_path)
@@ -376,13 +500,11 @@ try:
     check("момент с лабораторной оценкой остаётся за лабораторией",
           (sources["c1"], sources["c3"], sources["c4"]),
           (("training", 3), ("training", 0), ("beta", 2)))
-    check("бета в общем файле — своим источником",
-          sorted({row["label_source"] for row in read(mixed_path)}), ["beta", "training"])
 finally:
     shutil.rmtree(work, ignore_errors=True)
 
 
-# --- команда на своей базе Postgres ------------------------------------------
+# --- запись и команда на своей базе Postgres ---------------------------------
 def run_command():
     migrate = subprocess.run(
         [sys.executable, "-m", "alembic", "upgrade", "head"], cwd=APP,
@@ -392,28 +514,28 @@ def run_command():
         check("схема накатилась", migrate.stderr[-500:], "")
         return
 
+    from sqlalchemy import select
+
     from auth.sessions import now
     from db import session_factory
-    from models import ClipEvent, ClipRating, User
+    from models import ClipEvent, ClipRating, Job, User
 
     folder = tempfile.mkdtemp(prefix="beta-export-cmd-")
     try:
-        lab_path = os.path.join(folder, "lab.sqlite3")
-        make_lab(lab_path)
-        bare_path = os.path.join(folder, "bare.sqlite3")
-        make_lab(bare_path, service=False)
         output = os.path.join(folder, "out", "beta.csv")
 
-        def command(*argv):
+        def command(*argv, cache=None):
+            env = dict(os.environ, PYTHONIOENCODING="utf-8")
+            if cache:
+                env["PEAKCLIP_CACHE_DIR"] = cache
             result = subprocess.run(
-                [sys.executable, "-m", "jobs.beta_export", *argv], cwd=APP,
-                env=dict(os.environ, PYTHONIOENCODING="utf-8"),
+                [sys.executable, "-m", "jobs.beta_export", *argv], cwd=APP, env=env,
                 capture_output=True, text=True, encoding="utf-8", errors="replace")
             return result.returncode, result.stdout + result.stderr
 
         print()
         print("команда: пустая бета")
-        code, text_ = command("--lab-db", lab_path, "--output", output)
+        code, text_ = command("--output", output)
         check("оценок нет — ответ 0 и «выгружать нечего»",
               (code, "выгружать нечего" in text_), (0, True))
         check("файл не писался", os.path.exists(output), False)
@@ -422,78 +544,111 @@ def run_command():
             for user_id, email in ((U1, "one@example.com"), (U2, "two@example.com"),
                                    (GONE, "gone@example.com")):
                 db.add(User(id=user_id, email=email, display_name=email.split("@")[0],
-                            accepted_terms_at=now(),
-                            deleted_at=now() if user_id == GONE else None))
+                            accepted_terms_at=now()))
             db.flush()
-            for item in RATINGS:
-                db.add(ClipRating(**item))
-            for item in EVENTS:
-                db.add(ClipEvent(**item, meta={}))
+            for job_id in RUNS:
+                fake = fake_job(job_id)
+                db.add(Job(id=job_id, user_id=fake.user_id, kind="run", status=fake.status,
+                           platform=fake.platform, source_url=fake.params["url"],
+                           vod_id=fake.vod_id, title=f"Запись {fake.vod_id}",
+                           params=fake.params, result=fake.result, facts=fake.facts,
+                           started_at=fake.started_at, finished_at=fake.finished_at))
             db.commit()
 
         print()
-        print("команда: выгрузка")
-        code, text_ = command("--lab-db", lab_path, "--output", output)
+        print("запись: снимок рядом со строкой")
+        people = {user_id: SimpleNamespace(id=user_id) for user_id in (U1, U2, GONE)}
+        for user, job_id, key, verdict, reasons, note in RATINGS:
+            clip_feedback.rate(job_id, people[user], key, verdict, list(reasons), note)
+        with session_factory()() as db:
+            for user, job_id, key, kind in EVENTS:
+                job = db.get(Job, job_id)
+                meta = {"file": "vertical", "via": "button"} if kind == "download" else {}
+                clip_feedback.note_event(db, job, kind, event_record(job_id, key), **meta)
+            user, job_id, key, candidate_id, verdict = LEGACY
+            db.add(ClipRating(user_id=user, job_id=job_id, clip_key=key,
+                              candidate_id=candidate_id, verdict=verdict, reasons=[], note=""))
+            db.get(User, GONE).deleted_at = now()
+            db.commit()
+        with session_factory()() as db:
+            plain = db.execute(select(ClipRating).where(ClipRating.clip_key == "a1")).scalar_one()
+            check("в обычном запросе снимок не грузится", "moment" in plain.__dict__, False)
+            check("а по требованию — на месте, с признаками из пула",
+                  (plain.moment["features_from"], plain.moment["candidate"]["rank_percentile"],
+                   plain.moment["position"]["clip"]), ("result", 0.9, 1))
+            fallen = db.execute(select(ClipRating).where(ClipRating.clip_key == "c9")
+                                ).scalar_one().moment
+            check("оценка у упавшего прогона — признаки из базы воркера, без NaN",
+                  (fallen["features_from"], fallen["candidate"]["coverage"]), ("lab", None))
+            signal = db.execute(select(ClipEvent).where(ClipEvent.kind == "delete",
+                                                        ClipEvent.clip_key == "a5")
+                                ).scalar_one().moment
+            check("у сигнала удаления — снимок с местом в выдаче",
+                  (signal["candidate"]["candidate_id"], signal["position"]["clip"]), ("c5", 5))
+            rerated = clip_feedback.rate(JA, people[U1], "a1", "take", [], "огонь")
+            check("повторная оценка отвечает как раньше", rerated["verdict"], "take")
+
+        print()
+        print("команда: выгрузка из снимков, без базы воркера")
+        empty_cache = os.path.join(folder, "empty-cache")
+        os.makedirs(empty_cache)
+        code, text_ = command("--output", output, cache=empty_cache)
         check("ответ 0", code, 0)
         check("строки — те же, что у разбора без базы", brief(read(output)), EXPECTED)
-        for line in ("  аккаунт удалён: оценок 1",
-                     f"  прогона нет в лабораторной базе: оценок 1, сигналов без оценки 1 "
-                     f"(прогоны: {JZ})",
-                     "  момента нет среди кандидатов прогона: оценок 1",
-                     "  у клипа нет момента: сигналов без оценки 1",
-                     "  YouTube без карты перемоток: оценок 1",
-                     "Строк: 8 на 4 записях — по оценке 5, по скачиванию 1, по удалению 1, "
-                     "invalid 1 (оценка не про момент)"):
-            check(f"напечатано: {line.strip()[:48]}…", line in text_.splitlines(), True)
+        lines = text_.splitlines()
+        for line in LOST_LINES:
+            check(f"напечатано: {line.strip()[:48]}…", line in lines, True)
         check("сказано, как его брать в обучение", "include_weak=True" in text_, True)
+        check("базы воркера в пустой папке так и не появилось",
+              os.listdir(empty_cache), [])
 
         print()
         print("команда: --with-lab")
         mixed = os.path.join(folder, "mixed.csv")
-        code, text_ = command("--lab-db", lab_path, "--output", mixed, "--with-lab")
+        code, text_ = command("--output", mixed, "--with-lab", "--lab-db", lab_path)
         rows = read(mixed)
         check("ответ 0, рядом с бетой — ручная разметка",
               (code, sorted({row["label_source"] for row in rows}), len(rows)),
-              (0, ["beta", "training"], 10))
+              (0, ["beta", "training"], 11))
         check("пересечение названо",
               "Ручная разметка лаборатории — строк: 2; моментов и там, и в бете: 2" in text_,
               True)
-
-        print()
-        print("команда: не та база")
+        check("роль записи названа",
+              "На записях с ролью в лаборатории (обучение отрежет их само): validation 1"
+              in text_, True)
         missing = os.path.join(folder, "nope", "peakclip.sqlite3")
         stray = os.path.join(folder, "stray.csv")
-        code, text_ = command("--lab-db", missing, "--output", stray)
-        check("базы нет — ответ 1 и так и сказано",
+        code, text_ = command("--output", stray, "--with-lab", "--lab-db", missing)
+        check("--with-lab без лабораторной базы — ответ 1 и так и сказано",
               (code, "Лабораторной базы нет" in text_), (1, True))
-        check("пустой базы на её месте не появилось", os.path.exists(missing), False)
-        code, text_ = command("--lab-db", bare_path, "--output", stray)
-        check("в базе нет прогонов сервиса — ответ 1 и так и сказано",
-              (code, "нет ни одного прогона сервиса" in text_), (1, True))
-        check("и файла нет", os.path.exists(stray), False)
+        check("пустой базы на её месте не появилось, файла нет",
+              (os.path.exists(missing), os.path.exists(stray)), (False, False))
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
 
-if not SOURCE_URL:
-    print()
-    print("команда на своей базе: пропущено — не задан PEAKCLIP_DATABASE_URL")
-else:
-    try:
-        run_command()
-    finally:
+try:
+    if not SOURCE_URL:
+        print()
+        print("запись и команда на своей базе: пропущено — не задан PEAKCLIP_DATABASE_URL")
+    else:
         try:
-            import db as db_module
-            db_module.reset()
-        except Exception:  # noqa: BLE001
-            pass
-        from sqlalchemy import text
-        with admin_engine.connect() as connection:
-            connection.execute(text(
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-                f"WHERE datname = '{temp_name}'"))
-            connection.execute(text(f'DROP DATABASE IF EXISTS "{temp_name}"'))
-        admin_engine.dispose()
+            run_command()
+        finally:
+            try:
+                import db as db_module
+                db_module.reset()
+            except Exception:  # noqa: BLE001
+                pass
+            from sqlalchemy import text
+            with admin_engine.connect() as connection:
+                connection.execute(text(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                    f"WHERE datname = '{temp_name}'"))
+                connection.execute(text(f'DROP DATABASE IF EXISTS "{temp_name}"'))
+            admin_engine.dispose()
+finally:
+    shutil.rmtree(CACHE, ignore_errors=True)
 
 print()
 if failures:

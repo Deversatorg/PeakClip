@@ -178,14 +178,15 @@ def delete_clip(job_id, user, key):
             raise ClipManageError(409, "render_pending",
                                   "Клип сейчас перерисовывается. Дождитесь конца перерисовки")
 
-        keys = drop_record(db, job, payload, record)
-        job.result = payload
         # Удалённый клип — самый ясный отказ от него, даже без оценки. След —
         # в той же транзакции: удаление без следа беты не увидела бы
-        # (jobs/clip_feedback). Замена удаляет старый клип через drop_record, а
-        # не отсюда, и удалением не считается.
+        # (jobs/clip_feedback). И до drop_record: снимок момента должен застать
+        # клип на его месте в выдаче. Замена удаляет старый клип через
+        # drop_record, а не отсюда, и удалением не считается.
         from jobs import clip_feedback
         clip_feedback.note_event(db, job, "delete", record)
+        keys = drop_record(db, job, payload, record)
+        job.result = payload
         db.commit()
         job_id = job.id
 

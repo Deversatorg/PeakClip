@@ -130,6 +130,27 @@ try:
     step = alembic(["upgrade", "head"], url)
     check(step.returncode == 0, f"повторный накат оценок беты упал:\n{step.stdout}\n{step.stderr}")
 
+    # Снимок момента (b7e2c4f19a85): шаг назад убирает только колонки moment,
+    # таблицы и строки оценок остаются.
+    def moment_columns():
+        probe = create_engine(temp_url)
+        with probe.connect() as connection:
+            found = sorted(connection.execute(text(
+                "SELECT table_name FROM information_schema.columns "
+                "WHERE column_name = 'moment' AND table_name IN ('clip_ratings', 'clip_events')"
+            )).scalars())
+        probe.dispose()
+        return found
+
+    check(moment_columns() == ["clip_events", "clip_ratings"], "нет колонок снимка момента")
+    step = alembic(["downgrade", "d41f7a2c9e63"], url)
+    check(step.returncode == 0, f"откат снимка момента упал:\n{step.stdout}\n{step.stderr}")
+    check(moment_columns() == [] and table_count(url) == TABLES,
+          "откат снимка момента убрал не только колонки")
+    step = alembic(["upgrade", "head"], url)
+    check(step.returncode == 0 and moment_columns() == ["clip_events", "clip_ratings"],
+          f"повторный накат снимка момента не вернул колонки:\n{step.stdout}\n{step.stderr}")
+
     # Слово оценки и «одна оценка на клип» держит сама база, а не только код:
     # разметка беты — это данные для обучения, и кривая строка в них дороже
     # отказа при записи.

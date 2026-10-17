@@ -8,10 +8,17 @@
 Прогон здесь — идентификатор БЕЗ внешнего ключа, и это намеренно. Удалить
 нарезку из истории можно в два нажатия, «Очистить историю» — в три, и
 каскад унёс бы вместе с ней оценки и удаления — то есть ровно разметку, ради
-которой бета идёт. Признаки момента живут в лабораторном хранилище
-(candidate_runs.job_id → candidates), так что по паре «прогон + кандидат»
-оценка находит свой момент и без строки прогона. Человек же — обычный внешний
-ключ с каскадом: это его данные, и уходят они вместе с ним.
+которой бета идёт. Человек же — обычный внешний ключ с каскадом: это его
+данные, и уходят они вместе с ним.
+
+Каждая строка несёт снимок момента (`moment`, 2026-10-18), снятый в минуту
+оценки или сигнала: признаки кандидата, параметры прогона, версия клипа и
+место в выдаче (jobs/clip_feedback.snapshot). Без него оценка — только
+ссылки, и признаки пришлось бы искать потом: в результате прогона, который
+уходит с удалением нарезки, или в лабораторной базе воркера, которая на
+другой машине или в cache без резервной копии. Со снимком строка — готовая
+запись датасета, и выгрузка для обучения (jobs/beta_export.py) берёт всё
+отсюда.
 """
 import uuid
 from datetime import datetime
@@ -56,6 +63,10 @@ class ClipRating(Base):
     verdict: Mapped[str] = mapped_column(String(8), nullable=False)
     reasons: Mapped[list] = mapped_column(JSON_COLUMN, nullable=False, default=list)
     note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # Снимок момента — см. docstring модуля. Обновляется вместе с оценкой: она
+    # про ту версию клипа, которую человек видел последней. Грузится только по
+    # требованию: истории он не нужен, а весит килобайты на строку.
+    moment: Mapped[dict | None] = mapped_column(JSON_COLUMN, deferred=True)
 
     created_at: Mapped[datetime] = now_column()
     updated_at: Mapped[datetime] = updated_column()
@@ -83,6 +94,8 @@ class ClipEvent(Base):
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
     # Подробности: какой файл скачан (вертикаль или горизонталь) и откуда.
     meta: Mapped[dict] = mapped_column(JSON_COLUMN, nullable=False, default=dict)
+    # Снимок момента на минуту сигнала — как у оценки.
+    moment: Mapped[dict | None] = mapped_column(JSON_COLUMN, deferred=True)
 
     created_at: Mapped[datetime] = now_column()
 

@@ -11,9 +11,17 @@
 ссылку на скачивание, — до самой загрузки, которую сервер не видит: файл
 браузер берёт прямо из хранилища.
 
+К оценке и сигналу прикладывается снимок момента (snapshot, 2026-10-18):
+признаки кандидата, параметры прогона, версия клипа и место в выдаче — в ту
+минуту, когда человек решил. Так каждая строка сразу годится в датасет, и
+обучению не нужен ни прогон, который успеют удалить, ни база воркера.
+
 Чужая нарезка, дорезка и кривой идентификатор отвечают одинаково — 404, как
 везде в истории.
 """
+import json
+import math
+import os
 import uuid
 
 from sqlalchemy import delete, func, select
@@ -21,6 +29,15 @@ from sqlalchemy import delete, func, select
 from jobs import clip_files
 from jobs.clip_manage import ClipManageError, find_clip
 from models.clip_feedback import REASONS
+
+# Снимок момента: какая у него схема и какие поля записи клипа в него идут.
+# Поля — списком, а не «всё, что есть»: в записи ещё ссылки, id файлов и
+# пословные тайминги субтитров, которые о моменте ничего не говорят.
+SNAPSHOT_SCHEMA = "beta-moment-v1"
+CLIP_FIELDS = ("uid", "title", "title_profile", "event_time", "duration_s", "boundary_source",
+               "audio_filter", "language", "subtitles", "subtitle_style", "vertical_mode",
+               "vertical_template", "vertical_confidence", "vertical_reason", "widened",
+               "clip_version")
 
 # Сколько событий скачивания за час записывается одному человеку. Сверх
 # этого скачивание работает, но в сводку не идёт: сигнал — не повод отказать
@@ -51,6 +68,116 @@ def _version_id(record):
     return str(version.get("version_id") or "")[:64] if isinstance(version, dict) else ""
 
 
+def snapshot(job, record, candidate_id=""):
+    """Снимок момента на минуту оценки или сигнала — готовая строка датасета.
+
+    Признаки кандидата берутся из пула в результате прогона: там весь пул,
+    включая расширенный дорезкой. У прогона, который ещё идёт, упал или
+    отменён, пула в результате нет (runner пишет его в конце) — тогда из
+    лабораторной базы воркера, только на чтение. Не нашлись нигде — снимок без
+    признаков: параметры, версия и место в выдаче пишутся всё равно, а
+    выгрузка такую строку посчитает отдельно.
+
+    Ничего не роняет: сбой снимка — не повод отказать в оценке или файле.
+    """
+    try:
+        return _snapshot(job, record or {}, candidate_id)
+    except Exception as exc:  # noqa: BLE001 — см. docstring
+        print(f"Снимок момента для прогона {job.id} не снят ({exc})", flush=True)
+        return None
+
+
+def _snapshot(job, record, candidate_id):
+    result = job.result or {}
+    candidate_id = str(record.get("candidate_id") or candidate_id or "")
+    clips = result.get("clips") or []
+    key = clip_files.clip_key(record) if record else ""
+    # Место в выдаче: номер клипа в наборе, который человек видел, место
+    # момента в пуле (у Twitch и Kick пул идёт по чату) и ранги умного отбора.
+    position = {"clip": next((index for index, item in enumerate(clips, 1)
+                              if key and clip_files.clip_key(item) == key), None),
+                "clips": len(clips), "pool": None, "pool_size": None,
+                **{name: record.get(name) for name in ("chat_rank", "ml_rank", "ranking_mode")}}
+    candidate, source, lab_run = None, None, ""
+    pool = result.get("candidates") or []
+    for index, item in enumerate(pool, 1):
+        if candidate_id and str(item.get("candidate_id") or "") == candidate_id:
+            candidate, source = item, "result"
+            position.update(pool=index, pool_size=len(pool))
+            break
+    if candidate is None and candidate_id:
+        found = _lab_candidate(job.id, candidate_id)
+        if found:
+            candidate, lab_run, rank, size = found
+            source = "lab"
+            position.update(pool=rank, pool_size=size)
+    return _finite({
+        "schema": SNAPSHOT_SCHEMA,
+        "run": {
+            "job_id": str(job.id),
+            "lab_run_id": str(result.get("run_id") or lab_run or ""),
+            "platform": job.platform, "vod_id": job.vod_id, "status": job.status,
+            "started_at": _stamp(job.started_at), "finished_at": _stamp(job.finished_at),
+            # Адрес записи — не признак: запись и так названа площадкой и vod_id.
+            "params": {name: value for name, value in (job.params or {}).items()
+                       if name != "url"},
+            "facts": job.facts or {},
+            "ranking_groups": result.get("ranking_groups"),
+            "degradation_reason": result.get("degradation_reason") or "",
+        },
+        "candidate": candidate,
+        "features_from": source,
+        "clip": {name: record[name] for name in CLIP_FIELDS if name in record},
+        "position": position,
+    })
+
+
+def _lab_candidate(job_id, candidate_id):
+    """(признаки, прогон лаборатории, место в чатовом топе, размер пула) из
+    базы воркера или None. Только чтение: база — воркера, и пишет её он."""
+    import pathlib
+    import sqlite3
+
+    from config import CACHE_DIR
+
+    path = os.path.join(CACHE_DIR, "peakclip.sqlite3")
+    if not os.path.isfile(path):
+        return None
+    try:
+        connection = sqlite3.connect(pathlib.Path(path).as_uri() + "?mode=ro", uri=True,
+                                     timeout=5)
+        try:
+            row = connection.execute(
+                """SELECT r.run_id, c.baseline_rank, c.features_json,
+                          (SELECT COUNT(*) FROM candidates p WHERE p.run_id = r.run_id)
+                   FROM candidates c JOIN candidate_runs r ON r.run_id = c.run_id
+                   WHERE r.job_id = ? AND c.candidate_id = ?
+                   ORDER BY r.started_at DESC, r.rowid DESC LIMIT 1""",
+                (str(job_id), candidate_id)).fetchone()
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        return None
+    if row is None:
+        return None
+    return json.loads(row[2] or "{}"), row[0], row[1], row[3]
+
+
+def _finite(value):
+    """JSONB не принимает NaN и бесконечности, а признаки из SQLite их знают."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {key: _finite(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite(item) for item in value]
+    return value
+
+
+def _stamp(value):
+    return value.isoformat() if value else None
+
+
 def public(row):
     """Оценка глазами страницы."""
     return {"verdict": row.verdict, "reasons": list(row.reasons or []), "note": row.note,
@@ -74,7 +201,8 @@ def rate(job_id, user, key, verdict, reasons=(), note=""):
                                   "Клип не найден — возможно, он уже удалён")
         values = {"candidate_id": str(record.get("candidate_id") or "")[:64],
                   "version_id": _version_id(record),
-                  "verdict": verdict, "reasons": reasons, "note": note}
+                  "verdict": verdict, "reasons": reasons, "note": note,
+                  "moment": snapshot(job, record)}
         # Upsert, а не «нашёл — поправил»: два быстрых нажатия иначе оба не
         # нашли бы строку, и второе упало бы на уникальном индексе.
         statement = insert(ClipRating).values(
@@ -118,14 +246,15 @@ def note_event(db, job, kind, record, candidate_id="", **meta):
 
     Человек — владелец прогона: до сюда доходят только его собственные
     действия, владельца проверяют раньше. `candidate_id` — момент, если
-    записи клипа под рукой нет.
+    записи клипа под рукой нет. Клип в этот момент ещё должен быть в
+    `job.result`: по нему снимок находит место в выдаче.
     """
     from models import ClipEvent
     record = record or {}
     db.add(ClipEvent(user_id=job.user_id, job_id=job.id, kind=kind,
                      clip_key=clip_files.clip_key(record),
                      candidate_id=str(record.get("candidate_id") or candidate_id or "")[:64],
-                     meta=meta))
+                     meta=meta, moment=snapshot(job, record, candidate_id)))
 
 
 def _record_of(job, row):

@@ -200,7 +200,11 @@ def run_service():
                                 "candidate_id": f"cand-{uid}", "event_time": "0:01:00",
                                 "duration_s": 1.0, "title": uid, "files": files,
                                 "clip_version": {"version_id": f"v-{uid}"}})
-            job.result = {"clips": records, "status": "ok", "run_id": f"1-{title}"}
+            # Пул прогона с признаками: из него берётся снимок момента.
+            pool = [{"candidate_id": f"cand-{uid}", "event_seconds": 60.0,
+                     "rank_percentile": 0.5} for uid in clips]
+            job.result = {"clips": records, "candidates": pool, "status": "ok",
+                          "run_id": f"1-{title}"}
             db.commit()
             folder = os.path.join(OUTPUT_DIR, str(job.id))
             os.makedirs(folder, exist_ok=True)
@@ -270,6 +274,13 @@ def run_service():
             check("с id человека, прогоном и ключом клипа",
                   (row.user_id, row.job_id, row.clip_key), (owner_id, mine_run, "m1"))
             check("и моментом с версией", (row.candidate_id, row.version_id), ("cand-m1", "v-m1"))
+            with session_factory()() as db:
+                moment = db.execute(select(ClipRating.moment).where(
+                    ClipRating.user_id == owner_id, ClipRating.clip_key == "m1")).scalar_one()
+            check("рядом с оценкой — снимок: признаки, версия, место в выдаче, прогон",
+                  (moment["candidate"]["candidate_id"], moment["clip"]["clip_version"],
+                   moment["position"]["clip"], moment["run"]["job_id"]),
+                  ("cand-m1", {"version_id": "v-m1"}, 1, str(mine_run)))
             first_update = row.updated_at
             again = mine.put(rate(mine_run, "m1"), json={"verdict": "take", "reasons": [],
                                                           "note": ""}).json()["rating"]
@@ -338,6 +349,12 @@ def run_service():
                   [(mine_run, "m1", "cand-m1", {"file": "vertical", "via": "button"}),
                    (mine_run, "m1", "cand-m1", {"file": "vertical", "via": "link"})])
             check("чужое скачивание не записано", events(other_id, "download"), [])
+            with session_factory()() as db:
+                moments = db.execute(select(ClipEvent.moment).where(
+                    ClipEvent.user_id == owner_id, ClipEvent.kind == "download")).scalars().all()
+            check("у скачивания — снимок того же момента",
+                  [(item["candidate"]["candidate_id"], item["position"]["clip"])
+                   for item in moments], [("cand-m1", 1), ("cand-m1", 1)])
 
             print()
             print("удаление — сигнал «не взял»")
@@ -347,6 +364,12 @@ def run_service():
             check("удаление записано",
                   [(e.job_id, e.clip_key, e.candidate_id) for e in got],
                   [(mine_run, "m3", "cand-m3")])
+            with session_factory()() as db:
+                moment = db.execute(select(ClipEvent.moment).where(
+                    ClipEvent.user_id == owner_id, ClipEvent.kind == "delete")).scalar_one()
+            check("у удаления — снимок с местом клипа до удаления",
+                  (moment["candidate"]["candidate_id"], moment["position"]["clip"],
+                   moment["position"]["clips"]), ("cand-m3", 3, 3))
             check("отказ удаления следа не оставляет",
                   theirs.delete(f"/api/jobs/{mine_run}/clips/m1").status_code, 404)
             check("и следа нет", len(events(owner_id, "delete")), 1)
@@ -385,6 +408,9 @@ def run_service():
             check("и ничего чужого",
                   [row["clip"] for row in theirs.get("/api/account/export").json()["clip_ratings"]],
                   ["t1"])
+            check("снимков момента в выгрузке данных нет — это наша кухня",
+                  any("moment" in row for row in export["clip_ratings"] + export["clip_events"]),
+                  False)
             command = subprocess.run(
                 [sys.executable, "cli.py", "beta-summary"], cwd=APP,
                 env=dict(os.environ, PYTHONIOENCODING="utf-8"),
