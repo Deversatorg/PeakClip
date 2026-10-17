@@ -791,6 +791,38 @@ def run():
         check(fetch(reopened_version["url"])[0] == 200,
               "сохранённая старая версия не открылась после уборки")
 
+        # Rerendered versions inherit their source clip's retention deadline.
+        # Their response URLs must be capped to the remaining lifetime, and
+        # no URL may be returned once that deadline has arrived.
+        with session_factory()() as db:
+            horizontal_rows = [row for row in db.scalars(select(Clip).where(
+                Clip.job_id == job_id, Clip.kind == "horizontal"))
+                if row.storage_key.rsplit("/", 1)[-1] == clip_name]
+            latest_horizontal = max(horizontal_rows, key=lambda row: row.created_at)
+            frozen_now = now()
+            short_deadline = frozen_now + timedelta(seconds=30)
+            latest_horizontal.expires_at = short_deadline
+            db.commit()
+        with patch("auth.sessions.now", return_value=frozen_now):
+            short_ids, short_urls = uploads.store_version(
+                str(job_id), {"horizontal": os.path.join(folder, clip_name)},
+                "Near expiry")
+        ttl = int(parse_qs(urlsplit(short_urls["horizontal"]).query)["X-Amz-Expires"][0])
+        check(ttl <= 30,
+              f"ссылка перерисованной версии переживёт срок клипа: TTL={ttl}s")
+        with session_factory()() as db:
+            short_row = db.get(Clip, uuid.UUID(short_ids["horizontal"]))
+            check(short_row.expires_at == short_deadline,
+                  "версия перерисовки продлила срок исходного клипа")
+            short_row.expires_at = frozen_now
+            db.commit()
+        with patch("auth.sessions.now", return_value=frozen_now):
+            _expired_ids, expired_urls = uploads.store_version(
+                str(job_id), {"horizontal": os.path.join(folder, clip_name)},
+                "At expiry")
+        check(expired_urls.get("horizontal") is None,
+              "перерисовка выписала ссылку после срока хранения клипа")
+
         stranger = rerender.run_batch([item], str(other_id))["results"][0]
         check(stranger.get("ok") is False and stranger.get("status") == 404,
               f"воркер перерисовал чужой клип: {stranger}")

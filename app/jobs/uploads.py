@@ -380,8 +380,11 @@ def store_version(job_id, paths, title, *, publish_filename=None,
                             expected_bytes=item["size"], uploaded=uploaded,
                             **item["fields"])
                 ids[item["kind"]] = str(clip.id)
-                urls[item["kind"]] = blobs.signed_url(
-                    clip.storage_key, download_name=item["download_name"])
+                # Reuse the same expiry gate as history and refreshed links.
+                # A render near retention expiry must not mint a fresh full-TTL
+                # URL for bytes that are about to be removed.
+                from jobs.links import url_for_clip
+                urls[item["kind"]] = url_for_clip(clip)
             if publishing:
                 if not ids:
                     raise RuntimeError("render_version_empty")

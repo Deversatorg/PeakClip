@@ -258,7 +258,7 @@ def me(user: User = Depends(current_user), db=Depends(db_session)):
     return _account(user, db)
 
 
-@router.post("/email/verify", status_code=204)
+@router.post("/email/verify")
 def verify_email(payload: TokenRequest, db=Depends(db_session)):
     user = tokens.consume(db, payload.token, tokens.VERIFY)
     if user is None:
@@ -266,6 +266,7 @@ def verify_email(payload: TokenRequest, db=Depends(db_session)):
     if user.email_verified_at is None:
         user.email_verified_at = sessions.now()
     db.commit()
+    return {"email": user.email}
 
 
 @router.post("/email/resend")

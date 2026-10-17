@@ -447,8 +447,9 @@ def _render_framing(item, user):
                 folder, clean_base, version_id, was_active)
         except OutputBudgetExceeded as exc:
             raise RerenderError(402, str(exc), error_type="storage") from exc
-        if urls.get("vertical"):
-            active_vurl = urls["vertical"]
+        # In S3 mode a missing signed URL means retention has reached its
+        # deadline; never fall back to the worker's local /files path.
+        active_vurl = urls.get("vertical")
 
     clip_versions.finish_add(folder, clean_base)
     clip_versions.finish_render_update(folder, clean_base)

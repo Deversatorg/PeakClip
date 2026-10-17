@@ -133,7 +133,7 @@ test('invited pilot can verify, launch a source, see a result, and rerender it',
         state.verificationBody = request.postDataJSON();
         state.verified = true;
         state.account = { ...state.account, fresh: false };
-        return route.fulfill({ status: 204, body: '' });
+        return json({ email: state.account.email });
       }
       if (pathname === '/api/account/quota' && method === 'GET') {
         return json({ unlimited: false, plan: { id: 'free', title: 'Free',
@@ -303,6 +303,91 @@ test('invited pilot can verify, launch a source, see a result, and rerender it',
     }, jobId);
     assert.deepEqual(postDelete, { account: 401, run: 401 });
     assert.deepEqual(pageErrors, [], `uncaught browser errors: ${pageErrors.join('; ')}`);
+  } finally {
+    if (browser) await browser.close();
+    vite.kill();
+  }
+});
+
+test('verification link for another account does not unlock the active account', async (t) => {
+  const playwright = playwrightModule();
+  if (!playwright) {
+    if (process.env.PEAKCLIP_BROWSER_SMOKE_REQUIRED === '1') {
+      throw new Error('Playwright is required for the CI browser smoke test');
+    }
+    t.skip('Install Playwright and set PEAKCLIP_PLAYWRIGHT_PATH if it is not on Node module paths');
+    return;
+  }
+  assert.ok(fs.existsSync(VITE), `Vite entrypoint missing: ${VITE}`);
+
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const vite = spawn(process.execPath, [VITE, '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+    cwd: FRONTEND,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  let browser;
+  try {
+    await waitForServer(`${base}/verify-email`, vite);
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage();
+    const activeAccount = {
+      name: 'Account B', email: 'b@example.com', createdAt: '2026-10-12T10:00:00Z',
+      fresh: true, role: 'user', plan: 'free', emailVerified: false,
+      hasPassword: true, providers: [],
+    };
+    const verifyRequests = [];
+    await page.route('**/api/**', async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.pathname === '/api/health') {
+        return route.fulfill({ status: 200, contentType: 'application/json',
+          body: JSON.stringify({ ok: true, auth: true, lab: false, google: false }) });
+      }
+      if (url.pathname === '/api/auth/me') {
+        return route.fulfill({ status: 200, contentType: 'application/json',
+          body: JSON.stringify(activeAccount) });
+      }
+      if (url.pathname === '/api/auth/email/verify' && request.method() === 'POST') {
+        const body = request.postDataJSON();
+        verifyRequests.push(body);
+        if (body.token === 'expired-token') {
+          return route.fulfill({ status: 400, contentType: 'application/json',
+            body: JSON.stringify({ detail: 'token_expired' }) });
+        }
+        return route.fulfill({ status: 200, contentType: 'application/json',
+          body: JSON.stringify({ email: 'a@example.com' }) });
+      }
+      return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+    });
+
+    await page.goto(`${base}/verify-email?token=account-a-token`);
+    await page.getByRole('heading', { name: 'Адрес подтверждён' }).waitFor();
+    assert.equal(await page.locator('.vmail__eyebrow').textContent(), 'a@example.com',
+      'success must identify the email owned by the verification token');
+    assert.equal(await page.getByText(
+      'Этот адрес подтверждён. Войдите в аккаунт с этим адресом, чтобы продолжить.',
+    ).count(), 1, 'mismatched account should be told to sign in to the verified address');
+    assert.equal(await page.getByRole('link', { name: 'Нарезать клип' }).count(), 0,
+      'a successful token for A must not unlock the active account B');
+    assert.equal(await page.getByRole('link', { name: 'Войти' }).getAttribute('href'), '/login',
+      'mismatch should offer account sign-in');
+    assert.deepEqual(verifyRequests, [{ token: 'account-a-token' }]);
+    assert.equal(activeAccount.emailVerified, false,
+      'the current account remains unverified');
+
+    activeAccount.emailVerified = true;
+    await page.goto(`${base}/verify-email?token=expired-token`);
+    await page.getByRole('heading', { name: 'Адрес уже подтверждён' }).waitFor();
+    assert.equal(await page.getByText(
+      'Ссылка устарела или уже использована. Адрес вошедшего в аккаунт b@example.com подтверждён — можно продолжить.',
+    ).count(), 1, 'expired link copy should describe the current account, not claim token ownership');
+    assert.equal(await page.getByRole('link', { name: 'Нарезать клип' }).count(), 1,
+      'a verified current account can continue after opening an expired link');
+    assert.deepEqual(verifyRequests, [
+      { token: 'account-a-token' }, { token: 'expired-token' },
+    ]);
   } finally {
     if (browser) await browser.close();
     vite.kill();

@@ -55,7 +55,8 @@ def _clip_rows(db, ids, user_id):
     return {str(row.id): row for row in db.execute(query).scalars()}
 
 
-def _url(row, disposition="inline"):
+def url_for_clip(row, disposition="inline"):
+    """Sign a clip URL only for the time its stored bytes remain available."""
     if row is None:
         return None
     from auth.sessions import now
@@ -98,7 +99,7 @@ def sign(records, plot_id=None, user_id=None, job_id=None):
         for field, kind in (("url", "horizontal"), ("vertical_url", "vertical"),
                             ("subtitle_url", "subtitle"), ("thumb_url", "thumb")):
             row = rows.get(files.get(kind))
-            url = _url(row, disposition="inline")
+            url = url_for_clip(row, disposition="inline")
             if url:
                 entry[field] = url
             else:
@@ -107,7 +108,7 @@ def sign(records, plot_id=None, user_id=None, job_id=None):
                 entry.pop(field, None)
             # Для прямого скачивания — ссылка с заголовком attachment
             if kind in ("horizontal", "vertical"):
-                dl_url = _url(row, disposition="attachment")
+                dl_url = url_for_clip(row, disposition="attachment")
                 if dl_url:
                     entry[f"{field}_download"] = dl_url
                 else:
@@ -123,7 +124,7 @@ def sign(records, plot_id=None, user_id=None, job_id=None):
                 else:
                     entry.pop(clean_field, None)
         signed.append(entry)
-    return signed, _url(rows.get(plot_id)) if plot_id else None
+    return signed, url_for_clip(rows.get(plot_id)) if plot_id else None
 
 
 def clip_url(clip_id, user_id, disposition="inline"):
@@ -133,4 +134,4 @@ def clip_url(clip_id, user_id, disposition="inline"):
     from db import session_factory
     with session_factory()() as db:
         row = _clip_rows(db, [clip_id], user_id).get(str(clip_id))
-        return _url(row, disposition=disposition)
+        return url_for_clip(row, disposition=disposition)

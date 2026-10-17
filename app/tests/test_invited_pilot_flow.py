@@ -165,7 +165,8 @@ def run():
                                  params={"clip": "missing", "t": 0})
         assert frame_before.status_code == 403, frame_before.text
         assert frame_before.json()["detail"] == "email_not_verified"
-        assert first.post("/api/auth/email/verify", json={"token": verify}).status_code == 204
+        verified = first.post("/api/auth/email/verify", json={"token": verify})
+        assert verified.status_code == 200 and verified.json() == {"email": "first@example.com"}
 
         # Deleting an insert must not race an upload/teaser or a queued render
         # that may still read its working copy. Use a stub only for the final
@@ -301,7 +302,8 @@ def run():
 
         second_token = invitation("second@example.com")
         second_verify = signup(second, "second@example.com", second_token)
-        assert second.post("/api/auth/email/verify", json={"token": second_verify}).status_code == 204
+        verified = second.post("/api/auth/email/verify", json={"token": second_verify})
+        assert verified.status_code == 200 and verified.json() == {"email": "second@example.com"}
 
         # Exercise the invited owner's completed-run journey and file boundary,
         # rather than inferring it from separate account and storage tests.
@@ -373,9 +375,9 @@ def run():
                 client = stack.enter_context(pilot_client())
                 email = f"pilot{number}@example.com"
                 verify = signup(client, email, invitation(email))
-                assert client.post("/api/auth/email/verify", json={
-                    "token": verify,
-                }).status_code == 204
+                verified = client.post("/api/auth/email/verify", json={"token": verify})
+                assert verified.status_code == 200
+                assert verified.json() == {"email": email}
                 attempt = client.post("/api/jobs", json=payload)
                 if number <= 5:
                     assert attempt.status_code == 202, attempt.text

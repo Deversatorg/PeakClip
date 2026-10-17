@@ -318,7 +318,7 @@ def run():
               f"ошибка повторной отправки должна быть видна: {failed_resend.status_code} "
               f"{failed_resend.text}")
         ok = client.post("/api/auth/email/verify", json={"token": verify_token})
-        check(ok.status_code == 204,
+        check(ok.status_code == 200 and ok.json() == {"email": "invited@example.com"},
               f"уже доставленная ссылка должна работать после сбоя resend: "
               f"{ok.status_code} {ok.text}")
 
@@ -332,7 +332,7 @@ def run():
         main_verify_token = token_from_last_letter(mail.VERIFY_PATH, email)
         main_verified = client.post("/api/auth/email/verify",
                                     json={"token": main_verify_token})
-        check(main_verified.status_code == 204,
+        check(main_verified.status_code == 200 and main_verified.json() == {"email": email},
               f"основной аккаунт для теста загрузки должен быть подтверждён: "
               f"{main_verified.status_code} {main_verified.text}")
 
