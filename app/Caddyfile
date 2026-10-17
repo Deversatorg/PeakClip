@@ -75,6 +75,12 @@
 		respond 404
 	}
 
+	# Readiness queries hit the database, Redis and storage. Operators inspect
+	# them inside the API container; public requests must not trigger probes.
+	handle /api/ready {
+		respond 404
+	}
+
 	# Grafana: дашборд и оповещения. Своим портом наружу она не смотрит —
 	# только сюда, под тем же сертификатом и со своим входом по паролю.
 	# Префикс не срезается: Grafana знает, что живёт в подпапке

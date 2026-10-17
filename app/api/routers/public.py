@@ -180,6 +180,8 @@ def clip_file(path: str, user=Depends(current_user)):
 OLLAMA_TTL = 30.0
 OLLAMA_FIRST_TIMEOUT = 0.5
 _ollama_state = {"value": None, "at": 0.0, "refreshing": False}
+_OLLAMA_UNAVAILABLE = {"provider": "ollama", "reachable": False,
+                       "model_available": False, "embedding_model_available": False}
 _ollama_lock = threading.Lock()
 
 
@@ -191,7 +193,9 @@ def _refresh_ollama(timeout=3):
     with _ollama_lock:
         if value is not None:
             _ollama_state["value"] = value
-            _ollama_state["at"] = time.monotonic()
+        # Cache even an unexpected failure. Otherwise every public /health
+        # request retries the network probe while Ollama is unavailable.
+        _ollama_state["at"] = time.monotonic()
         _ollama_state["refreshing"] = False
 
 
@@ -199,15 +203,16 @@ def _ollama_status():
     with _ollama_lock:
         value = _ollama_state["value"]
         stale = time.monotonic() - _ollama_state["at"] > OLLAMA_TTL
-        start = stale and value is not None and not _ollama_state["refreshing"]
+        start = stale and not _ollama_state["refreshing"]
         if start:
             _ollama_state["refreshing"] = True
+    if not start:
+        return value or _OLLAMA_UNAVAILABLE
     if value is None:
         _refresh_ollama(timeout=OLLAMA_FIRST_TIMEOUT)
         with _ollama_lock:
-            return _ollama_state["value"]
-    if start:
-        threading.Thread(target=_refresh_ollama, daemon=True).start()
+            return _ollama_state["value"] or _OLLAMA_UNAVAILABLE
+    threading.Thread(target=_refresh_ollama, daemon=True).start()
     return value
 
 

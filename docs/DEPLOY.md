@@ -152,7 +152,7 @@ pc run --rm --no-deps migrate python prod_secrets.py
 
 ```bash
 curl -s https://ваш-домен/api/live     # процесс жив
-curl -s https://ваш-домен/api/ready    # база, очередь, хранилище, воркеры с GPU
+pc exec api python -c "import requests; r=requests.get('http://127.0.0.1:8420/api/ready', timeout=10); print(r.status_code, r.text)"  # база, очередь, хранилище, воркеры с GPU
 pc exec worker ffmpeg -hide_banner -encoders | grep nvenc
 pc ps -q api | xargs docker inspect --format '{{.HostConfig.LogConfig.Type}}'  # journald
 pc exec redis redis-cli CONFIG GET appendonly   # yes
@@ -176,7 +176,9 @@ sudo journalctl CONTAINER_ID_FULL="$(pc ps -q api)" --since '1 day ago' --no-pag
 Версии объектов, операции и трафик смотреть у поставщика. Для пилота это часть
 ежедневной проверки бюджета хранения.
 
-`/api/ready` отвечает 503, если что-то из нужного не отвечает, и показывает
+`/api/ready` доступен оператору внутри контейнера API; Caddy отвечает 404 на
+внешний запрос, чтобы посторонний не запускал проверки базы, Redis и бакета.
+Маршрут отвечает 503, если что-то из нужного не отвечает, и показывает
 что именно. Для публичного сервиса хранилище готово только если `GetBucketVersioning`
 подтверждает, что versioning никогда не включали (ответ без `Status`), и
 проходит маленькая запись с удалением служебного объекта. `Enabled`, `Suspended`
