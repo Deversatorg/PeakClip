@@ -1038,6 +1038,13 @@ def _footage_refusal(exc):
     return HTTPException(exc.status, exc.message)
 
 
+def _footage_cache_headers(item_id, max_age):
+    # A browser profile may switch accounts while retaining the same HTTP
+    # cache. Owner-specific URLs must be re-authorized on every request.
+    value = "private, no-store" if item_id.startswith("u_") else f"private, max-age={max_age}"
+    return {"Cache-Control": value}
+
+
 @router.get("/api/footage")
 def footage_catalog(user=Depends(current_user)):
     """Что можно поставить во вставку: свои ролики и, если разрешено, пресеты."""
@@ -1063,7 +1070,7 @@ def footage_thumb(item_id: str, user=Depends(current_user)):
     if not path:
         raise HTTPException(404, "Обложки нет")
     return FileResponse(path, media_type="image/jpeg",
-                        headers={"Cache-Control": "private, max-age=3600"})
+                        headers=_footage_cache_headers(item_id, 3600))
 
 
 @router.get("/api/footage/{item_id}/preview")
@@ -1074,7 +1081,7 @@ def footage_preview(item_id: str, user=Depends(current_user)):
     if not path:
         raise HTTPException(404, "Ролик не подготовлен")
     return FileResponse(path, media_type="video/mp4",
-                        headers={"Cache-Control": "private, max-age=3600"})
+                        headers=_footage_cache_headers(item_id, 3600))
 
 
 @router.get("/api/footage/{item_id}/teaser")
@@ -1088,7 +1095,7 @@ def footage_teaser(item_id: str, user=Depends(verified_user)):
     except footage.FootageError as exc:
         raise _footage_refusal(exc) from exc
     return FileResponse(path, media_type="video/mp4",
-                        headers={"Cache-Control": "private, max-age=86400"})
+                        headers=_footage_cache_headers(item_id, 86400))
 
 
 @router.post("/api/footage/{item_id}/prepare", dependencies=[Depends(footage_capacity)])

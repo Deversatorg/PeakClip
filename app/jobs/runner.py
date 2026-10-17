@@ -391,17 +391,19 @@ def _supervisor(job_id, stop):
     from models import Job
 
     ticks = 0
+    cancel_requested = False
     while not stop.wait(1):
         ticks += 1
         # Keep a Redis witness even through a prolonged Postgres outage. A
         # newly recovered cleaner must not close a still-running pipeline.
         bus.touch_worker(job_id)
-        try:
-            if bus.is_cancelled(job_id):
-                progress.request_cancel()
-                return
-        except Exception:
-            pass
+        if not cancel_requested:
+            try:
+                if bus.is_cancelled(job_id):
+                    progress.request_cancel()
+                    cancel_requested = True
+            except Exception:
+                pass
 
         if ticks % STATUS_POLL_INTERVAL:
             continue

@@ -305,6 +305,26 @@ def run():
         verified = second.post("/api/auth/email/verify", json={"token": second_verify})
         assert verified.status_code == 200 and verified.json() == {"email": "second@example.com"}
 
+        # A shared browser profile can otherwise replay A's cached media URL
+        # after B signs in, without sending B's cookie through the owner check.
+        owned_media = os.path.join(output_tmp.name, "owned-footage.jpg")
+        with open(owned_media, "wb") as media:
+            media.write(b"private footage")
+        for path_method, suffix in (
+            ("thumb_path", "thumb"),
+            ("preview_path", "preview"),
+            ("teaser_path", "teaser"),
+        ):
+            with patch.object(public.footage, path_method, return_value=owned_media):
+                media_response = first.get(f"/api/footage/u_private/{suffix}")
+            assert media_response.status_code == 200, (suffix, media_response.text)
+            assert media_response.headers["cache-control"] == "private, no-store", suffix
+            with patch.object(public.footage, path_method, return_value=owned_media):
+                preset_response = first.get(f"/api/footage/p_public/{suffix}")
+            assert preset_response.status_code == 200, (suffix, preset_response.text)
+            assert preset_response.headers["cache-control"] == (
+                "private, max-age=86400" if suffix == "teaser" else "private, max-age=3600")
+
         # Exercise the invited owner's completed-run journey and file boundary,
         # rather than inferring it from separate account and storage tests.
         with session_factory()() as db:
