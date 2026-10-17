@@ -291,6 +291,34 @@ if os.environ.get("PEAKCLIP_DATABASE_URL"):
     check("modes" in full or "reason" in full,
           "администратору не видно состояние ранкера")
 
+    private_path = "/srv/private/models/pilot-ranker.joblib"
+    missing_model = {"available": False,
+                     "reason": f"Файл модели не найден: {private_path}",
+                     "modes": {"early": {"feature_set": "media"}}}
+    with patch("api.routers.public.LocalCandidateRanker.status",
+               return_value=missing_model), \
+         TestClient(webapp.app) as guest_browser, \
+         TestClient(webapp.app) as invited_browser:
+        invited_browser.cookies.set(sessions.COOKIE_NAME, invited_token)
+        for actor, browser in (("гость", guest_browser),
+                               ("приглашённый", invited_browser)):
+            for route in ("/api/health", "/api/model/status"):
+                answer = browser.get(route)
+                check(answer.status_code == 200 and private_path not in answer.text,
+                      f"{actor} увидел внутренний путь модели через {route}: {answer.text}")
+        admin_status = client.get("/api/model/status")
+        check(admin_status.status_code == 200 and private_path in admin_status.text,
+              "администратор потерял подробную диагностику модели")
+        with patch("jobs.queue.available", return_value=True), \
+             patch("local_ml_output.ready_model", side_effect=ValueError(missing_model["reason"])):
+            refused = invited_browser.post("/api/jobs", json={
+                "url": "https://www.twitch.tv/videos/123", "platform": "twitch",
+                "mode": "highlights", "reranker": "local_ml", "top": 1,
+                "candidate_count": 5, "resolution": "720p",
+            })
+            check(refused.status_code == 503 and private_path not in refused.text,
+                  f"отказ запуска раскрыл путь модели приглашённому: {refused.status_code} {refused.text}")
+
     # Старые версии хранятся в общей SQLite без владельца. Ни приглашённый,
     # ни администратор не должны читать/менять их через продуктовые маршруты.
     legacy = MagicMock()

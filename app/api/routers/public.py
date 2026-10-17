@@ -340,6 +340,15 @@ def _sees_internals(user) -> bool:
     return bool(user is not None and getattr(user, "role", "") == "admin")
 
 
+def _public_model_reason(reason: str) -> str:
+    # Missing model files are an operator problem; their absolute paths must
+    # not travel to the guest UI or an invited account in an error response.
+    if reason.startswith(("Файл модели не найден:",
+                          "Препроцессор модели не найден:")):
+        return "Файлы модели недоступны на сервере. Повторите позже."
+    return reason
+
+
 @router.get("/api/health")
 def health(user=Depends(optional_user)):
     # `asr` is reported separately from `ok`: the pipeline still runs without
@@ -382,7 +391,7 @@ def health(user=Depends(optional_user)):
         # файлам модели, хеш датасета и номера записей, на которых её учили, —
         # это внутренняя кухня, и посторонний человек в ней не участвует.
         "local_ml": {"available": model.get("available", False),
-                     "reason": model.get("reason", "")},
+                     "reason": _public_model_reason(model.get("reason", ""))},
         "reranker": {"reachable": ollama.get("reachable", False),
                      "model_available": ollama.get("model_available", False)},
     }
@@ -657,7 +666,8 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
             try:
                 ready_model(req.platform)
             except ValueError as exc:
-                raise HTTPException(503, str(exc)) from exc
+                reason = str(exc) if _sees_internals(user) else _public_model_reason(str(exc))
+                raise HTTPException(503, reason) from exc
         missing = missing_tools()
         if missing:
             raise HTTPException(503, f"Не хватает инструментов: {', '.join(missing)}. "
@@ -713,7 +723,7 @@ def model_status(track: Literal["active", "staged_v3"] = "active",
     if _sees_internals(user):
         return status
     return {"available": status.get("available", False),
-            "reason": status.get("reason", "")}
+            "reason": _public_model_reason(status.get("reason", ""))}
 
 
 # Объявлен раньше /api/jobs/{job_id} намеренно: маршруты сверяются по порядку,
