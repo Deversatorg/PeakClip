@@ -478,6 +478,65 @@ def run():
                     RenderRequest.id == uuid.UUID(first_render_id)))
                 db.commit()
 
+        # A transient DB failure before the worker can mark the request running
+        # leaves a FAILED RQ job beside a still-queued durable request. Replaying
+        # the same key must resume that exact job, without another admission.
+        from rq.job import Job as RQJob, JobStatus
+        from rq.registry import FailedJobRegistry
+        ratelimit.reset(f"render:{first}")
+        failed_headers = {"Idempotency-Key": f"render-failed-{uuid.uuid4()}"}
+        admitted = one.post("/api/clips/rerender-title", json=same_payload,
+                            headers=failed_headers)
+        failed_id = admitted.json().get("render_id") if admitted.status_code == 202 else None
+        check(failed_id is not None, "render для проверки повторной доставки принят")
+        if failed_id:
+            target = queue.render_queue()
+            failed_job = RQJob.fetch(failed_id, connection=target.connection)
+            original_args = failed_job.args
+            target.remove(failed_id)
+            failed_job.set_status(JobStatus.FAILED)
+            failed_registry = FailedJobRegistry(target.name, connection=target.connection)
+            failed_registry.add(failed_job, ttl=600)
+            with session_factory()() as db:
+                failed_row = db.get(RenderRequest, uuid.UUID(failed_id))
+                check(failed_row is not None and failed_row.status == "queued",
+                      "сбой до начала worker оставляет durable request в очереди")
+            failed_poll = one.get(f"/api/renders/{failed_id}")
+            check(failed_poll.status_code == 200
+                  and failed_poll.json().get("status") == "error"
+                  and failed_poll.json().get("retryable") is True,
+                  "API должен сообщить браузеру, что тот же запрос можно повторить")
+            replayed = one.post("/api/clips/rerender-title", json=same_payload,
+                                headers=failed_headers)
+            replayed_job = RQJob.fetch(failed_id, connection=target.connection)
+            check(replayed.status_code == 202
+                  and replayed.json().get("render_id") == failed_id
+                  and target.job_ids.count(failed_id) == 1
+                  and replayed_job.get_status() == JobStatus.QUEUED
+                  and failed_id not in failed_registry.get_job_ids()
+                  and replayed_job.args == original_args,
+                  "повтор должен вернуть ту же упавшую задачу RQ в очередь")
+            replay_again = one.post("/api/clips/rerender-title", json=same_payload,
+                                    headers=failed_headers)
+            check(replay_again.status_code == 202
+                  and replay_again.json().get("render_id") == failed_id
+                  and target.job_ids.count(failed_id) == 1,
+                  "повтор после восстановления не должен ставить задачу второй раз")
+            with session_factory()() as db:
+                durable_count = db.scalar(select(func.count()).select_from(
+                    RenderRequest).where(RenderRequest.id == uuid.UUID(failed_id)))
+            rate_uses = redis_lib.Redis.from_url(REDIS_URL).get(f"render:{first}")
+            check(durable_count == 1 and int(rate_uses or 0) == 1,
+                  "восстановление не создаёт новый запрос и не списывает лимит ещё раз")
+            target.remove(failed_id)
+            replayed_job.delete()
+            from jobs import run_edit_claims
+            run_edit_claims.release(failed_id)
+            with session_factory()() as db:
+                db.execute(delete(RenderRequest).where(
+                    RenderRequest.id == uuid.UUID(failed_id)))
+                db.commit()
+
         # Redis can accept the admission record in PostgreSQL and then lose
         # the enqueue reply. A retry must dispatch that same row and ID.
         recovery_key = f"render-recover-{uuid.uuid4()}"

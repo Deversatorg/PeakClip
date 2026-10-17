@@ -229,7 +229,7 @@ def _dispatch_render_locked(target, render_id):
     from db import session_factory
     from models import RenderRequest
     from rq.exceptions import NoSuchJobError
-    from rq.job import Job as RQJob
+    from rq.job import Job as RQJob, JobStatus
 
     with session_factory()() as db:
         row = db.execute(select(RenderRequest).where(
@@ -246,6 +246,12 @@ def _dispatch_render_locked(target, render_id):
         if rq_job is not None:
             if rq_job.func_name != func or rq_job.meta.get("user_id") != str(row.user_id):
                 raise RenderQueueUnavailable
+            if rq_job.get_status() == JobStatus.FAILED:
+                # A worker can fail before begin() commits, leaving this
+                # durable request queued. Requeue the same RQ job so its
+                # failed-registry entry is removed and its ID stays stable.
+                _render_capacity(target, row.user_id, replay_id=row.id)
+                rq_job.requeue()
         else:
             _render_capacity(target, row.user_id, replay_id=row.id)
             target.enqueue(
@@ -419,7 +425,9 @@ def render_status(render_id, user_id):
         # ошибка отдельного клипа приходит строкой в results. Текст исключения
         # наружу не отдаём — в нём пути на сервере.
         return {"status": "error",
-                "error": "Перерисовка не завершилась. Попробуйте ещё раз."}
+                "error": "Перерисовка не завершилась. Попробуйте ещё раз.",
+                "retryable": status == JobStatus.FAILED and persisted is not None
+                             and persisted["status"] in ("pending", "queued")}
     if status == JobStatus.STARTED:
         return {"status": "running"}
     return {"status": "queued", "position": rq_job.get_position()}

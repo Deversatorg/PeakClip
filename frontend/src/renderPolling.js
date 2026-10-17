@@ -42,6 +42,8 @@ export async function waitForRender(renderId, onStatus = () => {},
       }
       return item;
     }
-    if (state.status === 'error') throw failure(state.error || 'render_failed', 500, 'error', true);
+    if (state.status === 'error') {
+      throw failure(state.error || 'render_failed', 500, 'error', state.retryable !== true);
+    }
   }
 }
