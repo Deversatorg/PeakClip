@@ -75,6 +75,7 @@ x-app-env: &app-env
   environment:
     PYTHONUNBUFFERED: "1"
     PEAKCLIP_RELOAD: "false"
+    PEAKCLIP_PROD_STACK: "true"
     PEAKCLIP_LAB: "false"
     PEAKCLIP_MUSIC_TRENDS: "false"
     PEAKCLIP_INVITES_REQUIRED: "true"
@@ -255,7 +256,9 @@ services:
         ipv4_address: 172.31.240.22
     restart: "no"
     logging: *logging
-    command: ["alembic", "upgrade", "head"]
+    # Fail before API/Caddy/Grafana start if public .env.prod still contains
+    # sample credentials. Localhost rehearsal keeps the documented defaults.
+    command: ["sh", "-ec", "python prod_secrets.py && alembic upgrade head"]
     depends_on:
       postgres:
         condition: service_healthy

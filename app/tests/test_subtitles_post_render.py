@@ -296,6 +296,18 @@ try:
         tag = answer.headers.get("etag")
         again = client.get(url + "&style=neon_drop&target=vertical", headers={"if-none-match": tag})
         check("повтор того же стиля — 304", again.status_code, 304)
+
+        # Expensive preview reads must stop before touching the clip once the
+        # per-user/IP request budget is exhausted.
+        from fastapi import HTTPException
+        with mock.patch("api.routers.public.spend",
+                        side_effect=HTTPException(429, "rate_limited")) as spend, \
+             mock.patch("api.routers.public.rerender._find_clip") as find_clip:
+            limited = client.get(url + "&style=neon_drop&target=vertical")
+            check("предпросмотр субтитров ограничен по частоте", limited.status_code, 429)
+            check("лимит применяется до чтения клипа", find_clip.called, False)
+            check("лимит предпросмотра — 60 запросов в минуту",
+                  spend.call_args.args[2:], ("subtitle-preview:minute", 60))
         frame_url = url.replace("/api/clips/subtitles?", "/api/clips/subtitles/frame?")
         frame = client.get(frame_url + "&t=0.75&style=neon_drop&target=vertical")
         check("запасной кадр: PNG без кеширования",

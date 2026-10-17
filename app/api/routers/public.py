@@ -1301,6 +1301,8 @@ def clip_subtitles(clip: str, request: Request,
     user = optional_user(request)
     if accounts_enabled() and user is None:
         raise HTTPException(401, "Нужно войти")
+    spend(request, user, "subtitle-preview:minute", 60, window_seconds=60)
+    spend(request, user, "subtitle-preview", 600)
     if style not in subs.STYLES:
         raise HTTPException(422, "Неизвестный стиль субтитров")
     try:

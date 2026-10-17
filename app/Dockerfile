@@ -135,7 +135,7 @@ RUN if [ "$WITH_ASD" = "true" ] && [ "$WITH_CV" = "true" ]; then \
 COPY requirements-db.txt requirements-auth.txt requirements-queue.txt requirements-storage.txt ./
 RUN pip install --no-cache-dir -r requirements-db.txt -r requirements-auth.txt -r requirements-queue.txt -r requirements-storage.txt
 
-COPY app.py settings.py db.py sources.py disk_capacity.py cli.py worker.py run.py export_training.py train_ranker.py enrich_dataset.py ./
+COPY app.py settings.py prod_secrets.py db.py sources.py disk_capacity.py cli.py worker.py run.py export_training.py train_ranker.py enrich_dataset.py ./
 COPY api/ ./api/
 COPY auth/ ./auth/
 COPY blobs/ ./blobs/

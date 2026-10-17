@@ -361,6 +361,11 @@ class Settings(BaseSettings):
         local_hosts = {"localhost", "127.0.0.1", "::1"}
         public_address = hostname not in local_hosts or bool(
             site and site_host not in local_hosts)
+        if public_address and os.environ.get("PEAKCLIP_PROD_STACK") == "true":
+            # The migration gate checks these first; repeat on API startup so
+            # replacing an old container cannot bypass a failed migration.
+            from prod_secrets import secret_problems
+            problems.extend(secret_problems(os.environ))
         if public_address:
             if not self.legal_terms_version.strip():
                 problems.append("PEAKCLIP_LEGAL_TERMS_VERSION обязателен на публичном сервисе.")
