@@ -412,6 +412,30 @@ def render_status(render_id, user_id):
         return None
 
     status = rq_job.get_status()
+    abandoned = persisted is not None and (
+        (status == JobStatus.FAILED and persisted["status"] == "running")
+        or (status in (JobStatus.STOPPED, JobStatus.CANCELED)
+            and persisted["status"] in ("pending", "queued", "running"))
+    )
+    if abandoned:
+        # A terminal worker can no longer write files. Serialize this
+        # reconciliation with replay, then release the durable edit claim so
+        # the user can start a fresh request without waiting for the sweeper.
+        lock = connection.lock("peakclip:render:admit", timeout=60)
+        if not lock.acquire(blocking=True, blocking_timeout=3):
+            raise RenderQueueUnavailable
+        try:
+            try:
+                rq_job = RQJob.fetch(str(render_id), connection=connection)
+            except NoSuchJobError:
+                return persisted
+            status = rq_job.get_status()
+            render_requests.settle_terminal(render_id, user_id, status)
+            persisted = render_requests.status(render_id, user_id)
+        finally:
+            lock.release()
+        if persisted is None or persisted["status"] in ("done", "error"):
+            return persisted
     if status == JobStatus.FINISHED:
         # An older RQ result can outlive (or race) its durable DB result.
         val = render_requests._fresh_urls(dict(rq_job.return_value() or {}), user_id)

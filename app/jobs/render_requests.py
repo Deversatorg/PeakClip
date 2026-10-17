@@ -106,6 +106,35 @@ def fail(render_id):
             db.commit()
 
 
+def settle_terminal(render_id, user_id, rq_status):
+    """Release an edit once RQ confirms its worker can no longer write it."""
+    from auth.sessions import now
+    from models import RenderRequest, RunEditClaim
+    from rq.job import JobStatus
+
+    if rq_status not in (JobStatus.FAILED, JobStatus.STOPPED, JobStatus.CANCELED):
+        return False
+    with _session() as db:
+        row = db.get(RenderRequest, uuid.UUID(str(render_id)), with_for_update=True)
+        if row is None or str(row.user_id) != str(user_id) or row.status not in (
+                "pending", "queued", "running"):
+            return False
+        # A failed job whose worker never began is recoverable with the same
+        # ID. Its claim must stay in place until that replay finishes.
+        if rq_status == JobStatus.FAILED and row.status in ("pending", "queued"):
+            return False
+        moment = now()
+        row.status = "error"
+        row.result = {"error": ERROR_MESSAGE}
+        row.finished_at = moment
+        if row.key_hash is not None:
+            row.key_expires_at = max(row.key_expires_at or moment,
+                                     moment + KEY_WINDOW)
+        db.execute(delete(RunEditClaim).where(RunEditClaim.render_id == row.id))
+        db.commit()
+        return True
+
+
 def _fresh_urls(result, user_id):
     """Renew object links and redact older persisted failure messages."""
     import copy

@@ -537,6 +537,70 @@ def run():
                     RenderRequest.id == uuid.UUID(failed_id)))
                 db.commit()
 
+        # RQ can also terminate after begin(), or cancel/stop an admission
+        # before begin(). A terminal RQ task must not retain the durable edit
+        # claim for two hours and block the owner's next render.
+        from jobs import run_edit_claims
+        from models import RunEditClaim
+        settings.render_queue_max_per_user = 1
+        for terminal, durable in ((JobStatus.FAILED, "running"),
+                                  (JobStatus.STOPPED, "queued"),
+                                  (JobStatus.CANCELED, "queued")):
+            ratelimit.reset(f"render:{first}")
+            terminal_headers = {"Idempotency-Key": f"terminal-{uuid.uuid4()}"}
+            terminal_admission = one.post("/api/clips/rerender-title",
+                                          json=same_payload, headers=terminal_headers)
+            terminal_id = (terminal_admission.json().get("render_id")
+                           if terminal_admission.status_code == 202 else None)
+            check(terminal_id is not None,
+                  f"render для проверки конечного RQ-состояния {terminal} принят")
+            if not terminal_id:
+                continue
+            target = queue.render_queue()
+            terminal_job = RQJob.fetch(terminal_id, connection=target.connection)
+            if durable == "running":
+                with session_factory()() as db:
+                    row = db.get(RenderRequest, uuid.UUID(terminal_id))
+                    row.status = "running"
+                    row.started_at = now()
+                    db.commit()
+            if terminal == JobStatus.CANCELED:
+                terminal_job.cancel()
+            else:
+                target.remove(terminal_id)
+                terminal_job.set_status(terminal)
+                FailedJobRegistry(target.name, connection=target.connection).add(
+                    terminal_job, ttl=600)
+            terminal_poll = one.get(f"/api/renders/{terminal_id}")
+            with session_factory()() as db:
+                terminal_row = db.get(RenderRequest, uuid.UUID(terminal_id))
+                retained_claim = db.execute(select(RunEditClaim.run_id).where(
+                    RunEditClaim.render_id == uuid.UUID(terminal_id))).first()
+                check(terminal_poll.status_code == 200
+                      and terminal_poll.json().get("status") == "error"
+                      and terminal_row is not None and terminal_row.status == "error"
+                      and terminal_row.finished_at is not None
+                      and retained_claim is None,
+                      f"конечная RQ-задача {terminal} должна сразу освободить удержание")
+            fresh_render = post_render(one, "/api/clips/rerender-title",
+                                       json=same_payload)
+            fresh_id = (fresh_render.json().get("render_id")
+                        if fresh_render.status_code == 202 else None)
+            check(fresh_id is not None,
+                  f"после {terminal} пользователь может запустить новую перерисовку")
+            for old_or_new in (terminal_id, fresh_id):
+                if not old_or_new:
+                    continue
+                target.remove(old_or_new)
+                RQJob.fetch(old_or_new, connection=target.connection).delete()
+                run_edit_claims.release(old_or_new)
+                with session_factory()() as db:
+                    db.execute(delete(RenderRequest).where(
+                        RenderRequest.id == uuid.UUID(old_or_new)))
+                    db.commit()
+        settings.render_queue_max_per_user = 2
+        ratelimit.reset(f"render:{first}")
+
         # Redis can accept the admission record in PostgreSQL and then lose
         # the enqueue reply. A retry must dispatch that same row and ID.
         recovery_key = f"render-recover-{uuid.uuid4()}"
