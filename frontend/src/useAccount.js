@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { requestResend } from './resendMail';
 import { createAccountLoader, retryAccountUntilResolved } from './accountLoader';
+import { createAuthMutationQueue } from './authMutationQueue';
 
 /* Состояние «вошёл / гость» — теперь с сервером.
 
@@ -28,6 +29,7 @@ const ACCOUNT_EVENT = 'peakclip:account';
 const accountLoader = createAccountLoader((...args) => fetch(...args), (account) => {
   window.dispatchEvent(new CustomEvent(ACCOUNT_EVENT, { detail: { account } }));
 });
+const authMutations = createAuthMutationQueue();
 
 async function readError(response) {
   try {
@@ -66,7 +68,11 @@ async function post(path, body, { timeoutMs } = {}) {
   }
   if (!response.ok) return { ok: false, error: await readError(response) };
   if (response.status === 204) return { ok: true, account: null };
-  return { ok: true, account: await response.json() };
+  try {
+    return { ok: true, account: await response.json() };
+  } catch {
+    return { ok: false, error: 'server_unreachable' };
+  }
 }
 
 export const loadAccount = accountLoader.loadAccount;
@@ -83,6 +89,7 @@ export function useAccount() {
   const [ready, setReady] = useState(accountLoader.isLoaded());
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(null);
+  const submitRevision = useRef(0);
 
   useEffect(() => {
     let alive = true;
@@ -134,25 +141,35 @@ export function useAccount() {
      Для входа и регистрации это так, а вот смена пароля отвечает 204 без
      тела: без флага она обнулила бы состояние и выкинула человека из
      профиля, ничего при этом не сломав на сервере. */
-  const submit = useCallback(async (path, body, { adopt = true } = {}) => {
+  const submit = useCallback(async (path, body, {
+    adopt = true, sessionMutation = false, timeoutMs,
+  } = {}) => {
+    const revision = ++submitRevision.current;
     setPending(true);
     setError(null);
-    const outcome = await post(path, body);
-    setPending(false);
-    if (!outcome.ok) {
-      setError(outcome.error);
-    } else if (adopt) {
-      setAccount(outcome.account);
-      accountLoader.publish(outcome.account);
+    const outcome = sessionMutation
+      ? await authMutations.run(async () => {
+        const result = await post(path, body, { timeoutMs: timeoutMs ?? 30000 });
+        if (result.ok) accountLoader.publish(adopt ? result.account : null);
+        return result;
+      })
+      : await post(path, body, { timeoutMs });
+    if (revision === submitRevision.current) {
+      setPending(false);
+      if (!outcome.stale) {
+        if (!outcome.ok) setError(outcome.error);
+        else if (adopt && !sessionMutation) accountLoader.publish(outcome.account);
+      }
     }
-    return outcome;
+    // A superseded modal must not close or show an error for its old request.
+    return outcome.stale ? { ok: false, stale: true } : outcome;
   }, []);
 
   const signIn = useCallback((values) => submit('/api/auth/login', {
     email: String(values.email ?? '').trim(),
     password: String(values.password ?? ''),
     remember: values.remember !== false,
-  }), [submit]);
+  }, { sessionMutation: true }), [submit]);
 
   const signUp = useCallback((values) => submit('/api/auth/signup', {
     name: String(values.name ?? '').trim(),
@@ -161,21 +178,10 @@ export function useAccount() {
     terms: Boolean(values.terms),
     ...(values.termsVersion ? { terms_version: String(values.termsVersion) } : {}),
     ...(values.invite_token || values.inviteToken ? { invite_token: String(values.invite_token || values.inviteToken).trim() } : {}),
-  }), [submit]);
+  }, { sessionMutation: true }), [submit]);
 
-  const signOut = useCallback(async () => {
-    setError(null);
-    setPending(true);
-    const outcome = await post('/api/auth/logout', undefined, { timeoutMs: 8000 });
-    setPending(false);
-    if (!outcome.ok) {
-      setError(outcome.error);
-      return outcome;
-    }
-    setAccount(null);
-    accountLoader.publish(null);
-    return outcome;
-  }, []);
+  const signOut = useCallback(() => submit('/api/auth/logout', undefined,
+    { adopt: false, sessionMutation: true, timeoutMs: 8000 }), [submit]);
 
   // Сам запрос и толкование ответа — в resendMail.js: ими пользуется и форма
   // запуска в legacy.js, где React нет, а говорить они обязаны одинаково.
@@ -186,17 +192,11 @@ export function useAccount() {
     { current_password: current, new_password: next },
     { adopt: false }), [submit]);
 
-  /* Удаление аккаунта. Сервер уже погасил куку и отозвал сессии, поэтому
-     состояние гасим здесь руками: показывать профиль дальше нечему. */
-  const deleteAccount = useCallback(async (password) => {
-    const outcome = await submit('/api/auth/account/delete', { password },
-                                 { adopt: false });
-    if (outcome.ok) {
-      setAccount(null);
-      accountLoader.publish(null);
-    }
-    return outcome;
-  }, [submit]);
+  /* Удаление аккаунта меняет ту же сессию, что вход и выход. После ответа
+     сервера очередь публикует гостя для всех частей интерфейса. */
+  const deleteAccount = useCallback((password) => submit(
+    '/api/auth/account/delete', { password },
+    { adopt: false, sessionMutation: true, timeoutMs: 60000 }), [submit]);
 
   const clearError = useCallback(() => setError(null), []);
 

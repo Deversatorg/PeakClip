@@ -184,3 +184,7 @@ jobs:
         env:
           PEAKCLIP_BROWSER_SMOKE_REQUIRED: "1"
           PEAKCLIP_PLAYWRIGHT_PATH: ${{ github.workspace }}/frontend/node_modules/playwright
+      - run: node --test app/tests/test_auth_response_order.cjs
+        env:
+          PEAKCLIP_BROWSER_SMOKE_REQUIRED: "1"
+          PEAKCLIP_PLAYWRIGHT_PATH: ${{ github.workspace }}/frontend/node_modules/playwright

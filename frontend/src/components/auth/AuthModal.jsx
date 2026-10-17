@@ -73,6 +73,11 @@ export default function AuthModal({ mode, onModeChange, onClose }) {
   const { t } = useI18n();
   const { pending, error, signIn, signUp, clearError } = useAccount();
   const google = useGoogleAuth();
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [redirectError, setRedirectError] = useState(readRedirectError);
   const shownError = error || redirectError;
   useEffect(dropRedirectError, []);
@@ -237,6 +242,7 @@ export default function AuthModal({ mode, onModeChange, onClose }) {
       ? { ...values.signup, termsVersion: legal.published ? legal.termsVersion : null }
       : values.login;
     send(submittedValues).then((outcome) => {
+      if (!mounted.current || outcome.stale) return;
       if (outcome.ok) onClose();
       else if (outcome.error === 'terms_outdated') {
         setValues((all) => ({ ...all, signup: { ...all.signup, terms: false } }));
