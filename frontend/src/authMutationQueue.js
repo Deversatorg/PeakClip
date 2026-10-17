@@ -1,14 +1,17 @@
-/* Login, signup, logout and account deletion all change the browser's session
-   cookie. Serialize them so an older response cannot set its cookie after a
-   newer account has already been adopted in this tab. */
-export function createAuthMutationQueue() {
+/* Login, signup, logout and account deletion all change the browser's shared
+   session cookie. The local queue orders forms in one tab; Web Locks extends
+   that order across same-origin tabs through the whole response/adoption. */
+export function createAuthMutationQueue(lockManager = null) {
   let tail = Promise.resolve();
   let latest = 0;
 
   return {
     run(operation) {
       const revision = ++latest;
-      const result = tail.then(operation, operation);
+      const withBrowserLock = () => lockManager?.request
+        ? lockManager.request('peakclip-session-mutation', operation)
+        : operation();
+      const result = tail.then(withBrowserLock, withBrowserLock);
       tail = result.then(() => undefined, () => undefined);
       return result.then((outcome) => ({ ...outcome, stale: revision !== latest }));
     },

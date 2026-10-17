@@ -58,6 +58,8 @@ test('overlapping logins and cross-tab changes preserve the current session', as
     const second = deferred();
     const sawFirst = deferred();
     const sawSecond = deferred();
+    let loginGates = { alpha: first, beta: second };
+    let seenLogins = { alpha: sawFirst, beta: sawSecond };
     const sent = [];
     let session = null;
 
@@ -86,8 +88,9 @@ test('overlapping logins and cross-tab changes preserve the current session', as
       if (pathname === '/api/auth/login' && request.method() === 'POST') {
         const email = request.postDataJSON().email;
         sent.push(email);
-        if (email === 'alpha@example.com') { sawFirst.resolve(); await first.promise; }
-        else { sawSecond.resolve(); await second.promise; }
+        const who = email === 'alpha@example.com' ? 'alpha' : 'beta';
+        seenLogins[who].resolve();
+        await loginGates[who].promise;
         session = { name: email.startsWith('alpha') ? 'Alpha' : 'Beta',
           email, role: 'user', plan: 'free', emailVerified: true };
         return route.fulfill({ status: 200, contentType: 'application/json',
@@ -142,6 +145,34 @@ test('overlapping logins and cross-tab changes preserve the current session', as
     await page.waitForFunction(() => document.querySelector('.acct__btn')?.getAttribute('aria-label')?.includes('Alpha'));
     const switchedCookies = await context.cookies(base);
     assert.equal(switchedCookies.find((item) => item.name === 'peakclip_session')?.value, 'Alpha');
+
+    // A response in one tab must not set its cookie after a later sign-in in
+    // another tab. Both pages share one cookie jar, unlike the earlier forms.
+    await otherTab.locator('.acct__btn').click();
+    await otherTab.getByRole('menuitem', { name: /Выйти|Sign out|Wyloguj/i }).click();
+    await page.locator('.acct__enter').waitFor();
+    const heldAlpha = deferred();
+    const heldBeta = deferred();
+    const sawHeldAlpha = deferred();
+    const sawHeldBeta = deferred();
+    loginGates = { alpha: heldAlpha, beta: heldBeta };
+    seenLogins = { alpha: sawHeldAlpha, beta: sawHeldBeta };
+    const sentBefore = sent.length;
+    await page.locator('.acct__enter').click();
+    await login('alpha@example.com');
+    await sawHeldAlpha.promise;
+    await otherTab.locator('.acct__enter').click();
+    await otherTab.locator('.auth__pane--login input[type="email"]').fill('beta@example.com');
+    await otherTab.locator('.auth__pane--login input[type="password"]').fill('good pilot password');
+    await otherTab.locator('.auth__pane--login .auth__submit').click();
+    assert.deepEqual(sent.slice(sentBefore), ['alpha@example.com'],
+      'the second tab must wait for the first tab session response');
+    heldAlpha.resolve();
+    await sawHeldBeta.promise;
+    heldBeta.resolve();
+    await otherTab.waitForFunction(() => document.querySelector('.acct__btn')?.getAttribute('aria-label')?.includes('Beta'));
+    const finalCookies = await context.cookies(base);
+    assert.equal(finalCookies.find((item) => item.name === 'peakclip_session')?.value, 'Beta');
   } finally {
     await browser?.close();
     vite.kill();

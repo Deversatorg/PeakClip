@@ -30,7 +30,7 @@ const SESSION_CHANGE_KEY = 'peakclip:session-change';
 const accountLoader = createAccountLoader((...args) => fetch(...args), (account) => {
   window.dispatchEvent(new CustomEvent(ACCOUNT_EVENT, { detail: { account } }));
 });
-const authMutations = createAuthMutationQueue();
+const authMutations = createAuthMutationQueue(window.navigator.locks);
 
 function readSessionChange() {
   try { return window.localStorage.getItem(SESSION_CHANGE_KEY); }

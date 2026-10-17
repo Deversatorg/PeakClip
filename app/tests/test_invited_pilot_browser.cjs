@@ -212,7 +212,10 @@ test('invited pilot can verify, launch a source, see a result, and rerender it',
     await signup.getByLabel('Как к вам обращаться').fill('Pilot User');
     await signup.getByLabel('Пароль').fill('pilot smoke password');
     await signup.locator('input[type="checkbox"]').check();
+    const signupResponse = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === '/api/auth/signup');
     await signup.getByRole('button', { name: 'Создать аккаунт' }).click();
+    await signupResponse;
     await page.getByText('Подтвердите почту, чтобы нарезать клипы.').waitFor();
     assert.equal(state.signupBody?.invite_token, 'smoke-invite');
     assert.equal(state.signupBody?.terms, true);
@@ -738,6 +741,13 @@ test('profile history shows retry on load failure and signs out after a 401', as
       startedAt: '2026-10-12T10:00:00Z', vodDurationSec: 3600, status: 'running',
       reranker: 'off', clips: [], live: { stage: 'scanning', percent: 10,
         queued: false, stale: false, expected: 3, moments: 0 } };
+    const expiredRun = { runId: 'expired-media-run', platform: 'youtube',
+      title: 'Expired media run', startedAt: '2026-10-12T10:00:00Z',
+      vodDurationSec: 3600, elapsedSec: 40, status: 'done', reranker: 'off',
+      expiresAt: '2026-10-13T10:00:00Z', clips: [{ key: 'expired-clip',
+        title: 'Expired media clip', atSec: 20, durationSec: 15,
+        vertical: 'off', resolution: '720p', clipIds: { horizontal: 'expired-file-id' },
+        url: null, mainUrl: null, downloadUrl: null, thumb: null }] };
     const account = {
       id: 'pilot-user-profile', name: 'Pilot User', email: 'pilot@example.com',
       emailVerified: true, fresh: false, role: 'user', plan: 'free',
@@ -765,6 +775,9 @@ test('profile history shows retry on load failure and signs out after a 401', as
         if (state.runsMode === 'expired') return json({ detail: 'Нужно войти' }, 401);
         if (state.runsMode === 'unavailable') return route.abort('failed');
         if (state.runsMode === 'live') return json({ runs: [], total: 0, active: activeRun });
+        if (state.runsMode === 'expired-clip') {
+          return json({ runs: [expiredRun], total: 1, active: null });
+        }
         return json({ runs: [], total: 0, active: null });
       }
       if (pathname === '/api/runs/active') return json({ run: activeRun });
@@ -814,6 +827,16 @@ test('profile history shows retry on load failure and signs out after a 401', as
     assert.equal(await page.getByRole('alert').count(), 0,
       'a successful retry clears the prior error and only then shows stopping');
     assert.equal(state.cancelReads, 2);
+
+    state.runsMode = 'expired-clip';
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('peakclip:job-finished')));
+    await page.getByText('Expired media run').waitFor({ timeout: 10_000 });
+    await page.getByRole('button', { name: 'Показать 1 клип' }).click();
+    await page.getByText('Expired media clip').waitFor({ timeout: 10_000 });
+    assert.equal(await page.locator('[data-clip-ref="expired-media-run:expired-clip"] .clipline__dlbtn').count(), 0,
+      'an expired clip ID must not restore a download control after signed links disappear');
+    assert.equal(await page.locator('[data-clip-ref="expired-media-run:expired-clip"] .clipline__editbtn').count(), 0,
+      'an expired clip ID must not restore an editor control after signed links disappear');
 
     const readsBeforeExpiry = state.authReads;
     state.authenticated = false;

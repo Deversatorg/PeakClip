@@ -14,7 +14,9 @@ import {
 import { useHistoryActions } from './useHistoryActions';
 import PilotFeedback from './PilotFeedback';
 
-const clipRoute = (fileId, action, fallback) => fileId
+// The API omits signed URLs as soon as a file expires, before hourly cleanup
+// removes its ID. An ID alone must not resurrect controls that lead to 404.
+const clipRoute = (fileId, action, fallback) => fileId && fallback
   ? `/api/clips/${encodeURIComponent(fileId)}/${action}` : fallback;
 
 /* История клипов.
