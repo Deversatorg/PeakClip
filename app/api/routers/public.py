@@ -1146,12 +1146,30 @@ async def footage_upload(request: Request, user=Depends(verified_user)):
             raise HTTPException(408, "Загрузка заняла слишком много времени") from exc
         raise
     name = unquote(request.headers.get("x-footage-name", ""))
+    cancel_event = threading.Event() if callable(getattr(request, "is_disconnected", None)) else None
+
+    async def watch_disconnect():
+        try:
+            while not cancel_event.is_set():
+                if await request.is_disconnected():
+                    cancel_event.set()
+                    return
+                await asyncio.sleep(0.2)
+        except Exception:
+            # A failed disconnect probe must not abort an otherwise valid upload.
+            return
+
+    watcher = asyncio.create_task(watch_disconnect()) if cancel_event is not None else None
     try:
         return await run_in_threadpool(footage.add_own, owner, path,
                                        os.path.splitext(os.path.basename(name))[0],
-                                       source_digest=digest.hexdigest())
+                                       source_digest=digest.hexdigest(),
+                                       cancel_event=cancel_event)
     except footage.FootageError as exc:
         raise _footage_refusal(exc) from exc
+    finally:
+        if watcher is not None:
+            watcher.cancel()
 
 
 @router.post("/api/footage/link", dependencies=[Depends(footage_capacity)])

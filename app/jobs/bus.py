@@ -185,15 +185,16 @@ def is_cancelled(job_id) -> bool:
 
 
 def clear(job_id):
-    """Убрать всё про задачу. Зовётся, когда задача снята до запуска."""
+    """Убрать всё про задачу; вернуть False, если Redis не подтвердил очистку."""
     connection = client()
     if connection is None:
-        return
+        return False
     try:
         connection.delete(_key(job_id, "progress"), _key(job_id, "log"),
                           _key(job_id, "log_total"), _key(job_id, "cancel"))
+        return True
     except Exception:
-        pass
+        return False
 
 
 def touch_worker(job_id) -> bool:

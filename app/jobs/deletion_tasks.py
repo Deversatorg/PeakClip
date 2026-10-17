@@ -53,6 +53,13 @@ def _remove(task):
     removed_objects = 0
     removed_folder = False
     removed_files = 0
+    if task.kind == "redis":
+        from jobs import bus
+
+        if not bus.clear(str(task.job_id)):
+            raise RuntimeError("Redis job cache could not be cleared")
+        return {"removed_objects": 0, "removed_folder": False,
+                "removed_files": 0}
     bucket = task.payload.get("bucket") or ""
     if bucket and bucket != settings.storage_bucket:
         raise RuntimeError("Storage bucket changed before cleanup completed")

@@ -92,9 +92,9 @@ def run():
     import footage
     from config import OUTPUT_DIR
     from db import session_factory
-    from models import (AuditLog, Clip, Invitation, Job, Preset, RenderRequest,
+    from models import (AuditLog, Clip, DeletionTask, Invitation, Job, Preset, RenderRequest,
                         Session as SessionRow, UsageEvent, User)
-    from jobs import cleanup, uploads
+    from jobs import cleanup, deletion_tasks, uploads, bus
     import blobs
     from settings import settings
     from sqlalchemy import select
@@ -749,7 +749,7 @@ def run():
             entered_upload = Event()
             finish_upload = Event()
 
-            def held_upload(_owner, source, _title, source_digest=None):
+            def held_upload(_owner, source, _title, source_digest=None, cancel_event=None):
                 entered_upload.set()
                 if not finish_upload.wait(10):
                     raise AssertionError("footage upload was not released")
@@ -786,7 +786,9 @@ def run():
             with session_factory()() as db:
                 check(db.get(User, deletion_id).deleted_at is None,
                       "отказ при занятом footage должен оставить аккаунт живым")
-            removed = client.post("/api/auth/account/delete", json={"password": third_password})
+            with patch.object(bus, "clear", return_value=False):
+                removed = client.post("/api/auth/account/delete",
+                                      json={"password": third_password})
             check(removed.status_code == 204, f"удаление аккаунта: {removed.status_code} {removed.text}")
             check(not os.path.exists(own_footage),
                   "удаление аккаунта обязано удалить и собственный footage")
@@ -816,6 +818,13 @@ def run():
                     row.meta.get("email") != email and row.ip is None
                     for row in deleted_audit),
                     "email и IP удалённого аккаунта не должны оставаться в журнале")
+                redis_tasks = db.scalars(select(DeletionTask).where(
+                    DeletionTask.user_id == deletion_id,
+                    DeletionTask.job_id == deletion_job_id,
+                    DeletionTask.kind == "redis",
+                )).all()
+                check(len(redis_tasks) == 1,
+                      "ошибка очистки Redis должна оставить долговечное намерение")
                 linked_audit = next((row for row in deleted_audit
                                      if row.action == "account.link.google"), None)
                 check(linked_audit is not None
@@ -828,7 +837,8 @@ def run():
                       and str(unrelated_audit[0].ip) == "203.0.113.11",
                       "удаление не должно менять журнал другого аккаунта")
             blobs.delete_prefix = lambda prefix: (deleted_prefixes.append(prefix), 1)[1]
-            cleanup.cleanup_expired()
+            with patch.object(bus, "clear", return_value=False):
+                cleanup.cleanup_expired()
             with session_factory()() as db:
                 marker = db.get(Job, deletion_job_id)
                 check(marker is not None and marker.source_url == ""
@@ -845,10 +855,25 @@ def run():
             with session_factory()() as db:
                 db.get(User, deletion_id).deleted_at = sessions.now() - timedelta(days=9)
                 db.commit()
-            cleanup.cleanup_expired()
+            with patch.object(bus, "clear", return_value=False):
+                cleanup.cleanup_expired()
             with session_factory()() as db:
                 check(db.get(Job, deletion_job_id) is None,
                       "по окончании окна поздней перерисовки маркер удаляется")
+                check(db.get(User, deletion_id) is not None,
+                      "надгробие аккаунта сохраняется, пока Redis не очищен")
+                redis_task_id = db.scalar(select(DeletionTask.id).where(
+                    DeletionTask.user_id == deletion_id,
+                    DeletionTask.job_id == deletion_job_id,
+                    DeletionTask.kind == "redis",
+                ))
+            with patch.object(bus, "clear", return_value=True):
+                check(deletion_tasks.process_one(redis_task_id) is not None,
+                      "очистка Redis должна повториться после восстановления")
+                cleanup.cleanup_deleted_accounts()
+            with session_factory()() as db:
+                check(db.get(User, deletion_id) is None,
+                      "надгробие удаляется после успешной очистки Redis")
         finally:
             blobs.enabled, blobs.delete_prefix = original_enabled, original_delete
             shutil.rmtree(footage.STORE_DIR, ignore_errors=True)

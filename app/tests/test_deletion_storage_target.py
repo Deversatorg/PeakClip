@@ -78,6 +78,19 @@ class DeletionStorageTargetTests(unittest.TestCase):
             folder.assert_called_once_with(task.job_id)
             prefix.assert_not_called()
 
+    def test_redis_cache_task_fails_closed_until_purge_succeeds(self):
+        task = self.task("redis")
+        with mock.patch("jobs.bus.clear", return_value=False) as clear:
+            with self.assertRaisesRegex(RuntimeError, "Redis job cache"):
+                deletion_tasks._remove(task)
+            clear.assert_called_once_with(str(task.job_id))
+        with mock.patch("jobs.bus.clear", return_value=True) as clear:
+            result = deletion_tasks._remove(task)
+            clear.assert_called_once_with(str(task.job_id))
+        self.assertEqual(result, {"removed_objects": 0,
+                                  "removed_folder": False,
+                                  "removed_files": 0})
+
     def test_clip_and_run_scheduling_record_current_storage_identity(self):
         db = mock.Mock()
         job = SimpleNamespace(id=uuid.uuid4(), user_id=uuid.uuid4())

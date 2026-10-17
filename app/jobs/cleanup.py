@@ -398,14 +398,15 @@ def cleanup_deleted_accounts():
 def remove_user_files(user_id):
     """Убрать данные аккаунта; повторить сбои и поздние файлы через sweeper."""
     from auth.sessions import now
-    from models import (Clip, EmailToken, Job, PilotFeedback, Preset, Session,
-                        UsageEvent, User)
+    from models import (Clip, DeletionTask, EmailToken, Job, PilotFeedback, Preset,
+                        Session, UsageEvent, User)
     from jobs import bus
     import footage
 
     key = uuid.UUID(str(user_id))
     removed = 0
     errors = []
+    redis_cleanup_jobs = []
     with _session() as db:
         job_ids = list(db.scalars(select(Job.id).where(Job.user_id == key)))
 
@@ -420,10 +421,9 @@ def remove_user_files(user_id):
             remove_run_folder(job_id)
         except OSError as exc:
             errors.append(f"папка {job_id}: {exc}")
-        try:
-            bus.clear(str(job_id))
-        except Exception as exc:  # noqa: BLE001 — Redis хранит журнал лишь сутки
-            print(f"Уборка: журнал задачи {job_id} не очищен ({exc})", flush=True)
+        if not bus.clear(str(job_id)):
+            redis_cleanup_jobs.append(job_id)
+            print(f"Уборка: журнал задачи {job_id} не очищен; будет повтор", flush=True)
 
     # Свой footage лежит в общем cache. Сбой бакета не должен оставить и его.
     try:
@@ -432,6 +432,18 @@ def remove_user_files(user_id):
         errors.append(f"footage: {exc}")
 
     with _session() as db:
+        # Redis can be unavailable during account deletion. Keep a durable
+        # reference to each failed purge so the tombstone cannot be pruned
+        # until the job's cached log and progress have actually been removed.
+        for job_id in redis_cleanup_jobs:
+            pending = db.execute(select(DeletionTask.id).where(
+                DeletionTask.kind == "redis",
+                DeletionTask.user_id == key,
+                DeletionTask.job_id == job_id,
+            ).limit(1)).first()
+            if pending is None:
+                db.add(DeletionTask(kind="redis", user_id=key, job_id=job_id,
+                                    payload={}))
         db.execute(delete(Clip).where(Clip.user_id == key))
         db.execute(delete(UsageEvent).where(UsageEvent.user_id == key))
         db.execute(delete(PilotFeedback).where(PilotFeedback.user_id == key))

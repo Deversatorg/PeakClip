@@ -25,6 +25,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -250,13 +251,81 @@ def available(item_id, owner, with_presets):
     return True
 
 
-def _probe(path):
+def _check_upload_cancel(cancel_event):
+    if cancel_event is not None and cancel_event.is_set():
+        raise FootageError(499, "Загрузка прервана")
+
+
+def _stop_upload_process(proc):
+    """A disconnected upload must not leave FFmpeg or its children running."""
+    if proc.poll() is not None:
+        return
     try:
-        done = subprocess.run(
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+            try:
+                os.killpg(proc.pid, 0)
+            except ProcessLookupError:
+                return
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=2)
+        else:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _run_media(command, *, timeout, check, text=False, cancel_event=None):
+    """Run upload media stages with a request-local cancellation signal."""
+    if cancel_event is None:
+        return subprocess.run(command, capture_output=True, text=text,
+                              timeout=timeout, check=check)
+    _check_upload_cancel(cancel_event)
+    options = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": text}
+    if os.name == "posix":
+        options["start_new_session"] = True
+    proc = subprocess.Popen(command, **options)
+    try:
+        deadline = time.monotonic() + timeout
+        while True:
+            _check_upload_cancel(cancel_event)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(command, timeout)
+            try:
+                stdout, stderr = proc.communicate(timeout=min(0.25, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        _check_upload_cancel(cancel_event)
+        result = subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
+        if check and result.returncode:
+            raise subprocess.CalledProcessError(result.returncode, command,
+                                                output=stdout, stderr=stderr)
+        return result
+    finally:
+        _stop_upload_process(proc)
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                stream.close()
+
+
+def _probe(path, cancel_event=None):
+    try:
+        done = _run_media(
             [FFPROBE, "-v", "error", "-show_entries",
              "stream=codec_type,codec_name,width,height:stream_tags=rotate:stream_side_data=rotation:"
              "format=duration,format_name", "-of", "json", path],
-            capture_output=True, text=True, timeout=30, check=True)
+            text=True, timeout=30, check=True, cancel_event=cancel_event)
         data = json.loads(done.stdout or "{}")
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         raise FootageError(400, "Файл не читается как видео или изображение") from exc
@@ -316,9 +385,9 @@ def preview_size(width, height):
     return _even(width * factor), _even(height * factor)
 
 
-def _prepare(source, folder, title, thumb=True, source_digest=None):
+def _prepare(source, folder, title, thumb=True, source_digest=None, cancel_event=None):
     """Рабочая копия, копия для предпросмотра и описание — одним проходом ffmpeg."""
-    info = _probe(source)
+    info = _probe(source, cancel_event=cancel_event)
     is_image = info.get("media_type") == "image"
     work_w, work_h = work_size(info["width"], info["height"])
     prev_w, prev_h = preview_size(info["width"], info["height"])
@@ -350,14 +419,16 @@ def _prepare(source, folder, title, thumb=True, source_digest=None):
         "-movflags", "+faststart", os.path.join(stage, "preview.mp4"),
     ]
     try:
-        subprocess.run(command, capture_output=True, timeout=PREPARE_TIMEOUT, check=True)
+        _run_media(command, timeout=PREPARE_TIMEOUT, check=True,
+                   cancel_event=cancel_event)
         if thumb:
             thumb_ss = "0" if is_image else "1"
-            subprocess.run(
+            _run_media(
                 [FFMPEG, "-y", "-v", "error", "-nostdin", "-ss", thumb_ss, "-i",
                  os.path.join(stage, "preview.mp4"), "-frames:v", "1", "-q:v", "4",
                  os.path.join(stage, "thumb.jpg")],
-                capture_output=True, timeout=60, check=False)
+                timeout=60, check=False, cancel_event=cancel_event)
+        _check_upload_cancel(cancel_event)
         meta = {"title": title, "width": work_w, "height": work_h,
                 "duration": round(min(info["duration"], MAX_SECONDS), 2),
                 "has_audio": info["has_audio"],
@@ -526,7 +597,7 @@ def new_upload_path():
     return os.path.join(folder, uuid.uuid4().hex + ".upload")
 
 
-def add_own(owner, source, title, source_digest=None):
+def add_own(owner, source, title, source_digest=None, cancel_event=None):
     """Принять свой ролик: проверить, подготовить копии, положить в библиотеку.
 
     Исходный файл удаляется в любом случае: хранить оригинал незачем, рабочая
@@ -537,6 +608,7 @@ def add_own(owner, source, title, source_digest=None):
     working copies cannot identify retries of older items without this digest.
     """
     try:
+        _check_upload_cancel(cancel_event)
         title = " ".join(str(title or "").split())[:80] or "Свой файл"
         items = _own_items(owner)
         if source_digest:
@@ -547,7 +619,8 @@ def add_own(owner, source, title, source_digest=None):
             raise FootageError(409, f"В библиотеке уже {OWN_LIMIT} своих файлов. "
                                     "Удалите ненужные и повторите.")
         item_id = "u_" + uuid.uuid4().hex[:12]
-        _prepare(source, _prepared_dir(item_id, owner), title, source_digest=source_digest)
+        _prepare(source, _prepared_dir(item_id, owner), title,
+                 source_digest=source_digest, cancel_event=cancel_event)
         return _public(_find(item_id, owner, False), owner)
     finally:
         try:
