@@ -23,7 +23,7 @@ async function freePort() {
   return port;
 }
 
-test('a later login wins after a pending modal is closed and reopened', async (t) => {
+test('overlapping logins and cross-tab changes preserve the current session', async (t) => {
   let playwright;
   try {
     playwright = require(process.env.PEAKCLIP_PLAYWRIGHT_PATH || 'playwright');
@@ -52,7 +52,8 @@ test('a later login wins after a pending modal is closed and reopened', async (t
     }
     assert.ok(ready, `Vite did not start: ${viteOutput.slice(-1000)}`);
     browser = await playwright.chromium.launch({ headless: true });
-    const page = await browser.newPage();
+    const context = await browser.newContext();
+    const page = await context.newPage();
     const first = deferred();
     const second = deferred();
     const sawFirst = deferred();
@@ -60,7 +61,7 @@ test('a later login wins after a pending modal is closed and reopened', async (t
     const sent = [];
     let session = null;
 
-    await page.route('**/api/**', async (route) => {
+    const apiRoute = async (route) => {
       const request = route.request();
       const pathname = new URL(request.url()).pathname;
       const json = (body, status = 200) => route.fulfill({
@@ -76,6 +77,12 @@ test('a later login wins after a pending modal is closed and reopened', async (t
         return json({ published: true, termsVersion: 'pilot-v1',
           termsUrl: 'https://pilot.example/terms', privacyUrl: 'https://pilot.example/privacy' });
       }
+      if (pathname === '/api/auth/logout' && request.method() === 'POST') {
+        session = null;
+        return route.fulfill({ status: 204, headers: {
+          'set-cookie': 'peakclip_session=; Max-Age=0; Path=/; SameSite=Lax',
+        } });
+      }
       if (pathname === '/api/auth/login' && request.method() === 'POST') {
         const email = request.postDataJSON().email;
         sent.push(email);
@@ -88,7 +95,8 @@ test('a later login wins after a pending modal is closed and reopened', async (t
           body: JSON.stringify(session) });
       }
       return json({ detail: 'not_found' }, 404);
-    });
+    };
+    await page.route('**/api/**', apiRoute);
 
     await page.goto(base);
     await page.locator('.acct__enter').click();
@@ -115,6 +123,25 @@ test('a later login wins after a pending modal is closed and reopened', async (t
     assert.equal(session.email, 'beta@example.com');
     const cookies = await page.context().cookies(base);
     assert.equal(cookies.find((item) => item.name === 'peakclip_session')?.value, 'Beta');
+
+    const otherTab = await context.newPage();
+    await otherTab.route('**/api/**', apiRoute);
+    await otherTab.goto(base);
+    await otherTab.locator('.acct__btn').waitFor();
+    await otherTab.locator('.acct__btn').click();
+    await otherTab.getByRole('menuitem', { name: /Выйти|Sign out|Wyloguj/i }).click();
+    await otherTab.locator('.acct__enter').waitFor();
+    await page.bringToFront();
+    await page.waitForFunction(() => document.querySelector('.acct__enter'));
+
+    await otherTab.bringToFront();
+    await otherTab.locator('.acct__enter').click();
+    await otherTab.locator('.auth__pane--login input[type="email"]').fill('alpha@example.com');
+    await otherTab.locator('.auth__pane--login input[type="password"]').fill('good pilot password');
+    await otherTab.locator('.auth__pane--login .auth__submit').click();
+    await page.waitForFunction(() => document.querySelector('.acct__btn')?.getAttribute('aria-label')?.includes('Alpha'));
+    const switchedCookies = await context.cookies(base);
+    assert.equal(switchedCookies.find((item) => item.name === 'peakclip_session')?.value, 'Alpha');
   } finally {
     await browser?.close();
     vite.kill();

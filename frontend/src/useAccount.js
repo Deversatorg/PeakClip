@@ -19,6 +19,7 @@ import { createAuthMutationQueue } from './authMutationQueue';
    что-то, что хранится в браузере. */
 
 const ACCOUNT_EVENT = 'peakclip:account';
+const SESSION_CHANGE_KEY = 'peakclip:session-change';
 
 /* Один запрос на страницу: шапка, профиль и окно входа спрашивают вместе.
 
@@ -30,6 +31,38 @@ const accountLoader = createAccountLoader((...args) => fetch(...args), (account)
   window.dispatchEvent(new CustomEvent(ACCOUNT_EVENT, { detail: { account } }));
 });
 const authMutations = createAuthMutationQueue();
+
+function readSessionChange() {
+  try { return window.localStorage.getItem(SESSION_CHANGE_KEY); }
+  catch { return null; }
+}
+
+let seenSessionChange = readSessionChange();
+
+function announceSessionChange() {
+  const marker = `${Date.now()}:${Math.random()}`;
+  seenSessionChange = marker;
+  try { window.localStorage.setItem(SESSION_CHANGE_KEY, marker); }
+  catch { /* Focus still rechecks /me when storage is unavailable. */ }
+}
+
+function acceptSessionChange(marker) {
+  if (marker === seenSessionChange) return;
+  seenSessionChange = marker;
+  // Cookies are shared across tabs. Remove the old identity immediately, then
+  // ask the server which account owns the current cookie.
+  accountLoader.publish(null);
+  void accountLoader.refreshAccount();
+}
+
+window.addEventListener('storage', (event) => {
+  if (event.key === SESSION_CHANGE_KEY) acceptSessionChange(event.newValue);
+});
+window.addEventListener('focus', () => {
+  const marker = readSessionChange();
+  if (marker !== seenSessionChange) acceptSessionChange(marker);
+  else if (accountLoader.isLoaded()) void accountLoader.refreshAccount();
+});
 
 async function readError(response) {
   try {
@@ -150,7 +183,10 @@ export function useAccount() {
     const outcome = sessionMutation
       ? await authMutations.run(async () => {
         const result = await post(path, body, { timeoutMs: timeoutMs ?? 30000 });
-        if (result.ok) accountLoader.publish(adopt ? result.account : null);
+        if (result.ok) {
+          accountLoader.publish(adopt ? result.account : null);
+          announceSessionChange();
+        }
         return result;
       })
       : await post(path, body, { timeoutMs });
