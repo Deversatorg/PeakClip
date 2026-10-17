@@ -853,7 +853,7 @@ def run():
             check(len(deleted_prefixes) >= 2,
                   "уборка должна повторить удаление объектов после сбоя")
             with session_factory()() as db:
-                db.get(User, deletion_id).deleted_at = sessions.now() - timedelta(days=9)
+                db.get(User, deletion_id).deleted_at = sessions.now() - timedelta(days=91)
                 db.commit()
             with patch.object(bus, "clear", return_value=False):
                 cleanup.cleanup_expired()
