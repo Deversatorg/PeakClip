@@ -128,6 +128,15 @@ def run():
         login(one, "first@example.com")
         login(two, "second@example.com")
 
+        queue.available = lambda: False
+        try:
+            unavailable = one.post("/api/jobs", json=payload)
+            check(unavailable.status_code == 503 and
+                  unavailable.json().get("detail") == "queue_unavailable",
+                  "недоступная очередь должна возвращать стабильный код для интерфейса")
+        finally:
+            queue.available = lambda: True
+
         # --- постановка ------------------------------------------------------
         created = one.post("/api/jobs", json=payload)
         check(created.status_code == 202,
@@ -238,7 +247,9 @@ def run():
         settings.queue_max_waiting = 0
         try:
             full = two.post("/api/jobs", json=payload)
-            check(full.status_code == 503 and full.headers.get("Retry-After"),
+            check(full.status_code == 503 and
+                  full.json().get("detail") == "queue_full" and
+                  full.headers.get("Retry-After") == "30",
                   f"при переполнении очереди должен возвращаться 503: {full.status_code} {full.text}")
         finally:
             settings.queue_max_waiting = 10

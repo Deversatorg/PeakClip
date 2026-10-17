@@ -1940,6 +1940,8 @@ async function startJob() {
     const detail = data.detail;
     showStartError(detail === 'pilot_paused' ? pilotPauseMessage()
                    : detail === 'disk_space_low' ? diskSpaceMessage()
+                   : detail === 'queue_full' ? renderQueueFullMessage()
+                   : detail === 'queue_unavailable' ? renderQueueUnavailableMessage()
                    : res.status === 402 ? quotaRefusal(detail)
                    : (errorText(tk, detail) || detail || tk('err_start')),
                    // Адрес не подтверждён — рядом с отказом сразу кнопка

@@ -86,6 +86,7 @@ test('invited pilot can verify, launch a source, see a result, and rerender it',
       verificationBody: null,
       launchBody: null,
       launchCount: 0,
+      queueErrors: ['queue_full', 'queue_unavailable'],
       rerenderBody: null,
       statusReads: 0,
       deleteBody: null,
@@ -157,6 +158,7 @@ test('invited pilot can verify, launch a source, see a result, and rerender it',
       if (pathname === '/api/jobs' && method === 'POST') {
         state.launchBody = request.postDataJSON();
         state.launchCount += 1;
+        if (state.queueErrors.length) return json({ detail: state.queueErrors.shift() }, 503);
         return json({ job_id: jobId }, 202);
       }
       if (pathname === `/api/jobs/${jobId}` && method === 'GET') {
@@ -234,6 +236,18 @@ test('invited pilot can verify, launch a source, see a result, and rerender it',
     await page.locator('label').filter({
       has: page.locator('input[name="resolution"][value="720p"]'),
     }).click();
+    await page.evaluate(() => window.setLanguage('pl'));
+    for (const expected of [
+      /Kolejka przetwarzania klipów jest pełna/,
+      /Przetwarzanie klipów jest chwilowo niedostępne/,
+    ]) {
+      const rejected = page.waitForResponse((response) => response.url().endsWith('/api/jobs')
+        && response.request().method() === 'POST', { timeout: 5_000 });
+      await page.locator('#startBtn').click();
+      assert.equal((await rejected).status(), 503);
+      await page.locator('#startError').getByText(expected).waitFor();
+    }
+    await page.evaluate(() => window.setLanguage('ru'));
     const launch = page.waitForResponse((response) => response.url().endsWith('/api/jobs')
       && response.request().method() === 'POST', { timeout: 5_000 });
     await page.locator('#startBtn').click();
@@ -246,7 +260,7 @@ test('invited pilot can verify, launch a source, see a result, and rerender it',
     }
     assert.equal(state.verificationBody?.token, 'mock-verification-token');
     assert.equal(state.launchBody?.url, 'https://www.twitch.tv/videos/12345');
-    assert.equal(state.launchCount, 1);
+    assert.equal(state.launchCount, 3);
 
     await page.waitForFunction(() =>
       document.querySelector('#status-section')?.classList.contains('is-offline'),

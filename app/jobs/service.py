@@ -119,13 +119,12 @@ def create(req, user, unmetered=False, *, idempotency=None, admit=None):
                 db.flush()
 
         if not queue.available():
-            raise HTTPException(503, "Очередь недоступна: не настроен PEAKCLIP_REDIS_URL "
-                                     "или Redis не отвечает")
+            raise HTTPException(503, "queue_unavailable")
 
         # Ограничение ёмкости очереди: не накапливаем хвост задач при загруженном воркере
         queued_count = db.scalar(select(func.count()).select_from(Job).where(Job.status == "queued")) or 0
         if queued_count >= settings.queue_max_waiting:
-            raise HTTPException(503, "Очередь заполнена. Попробуйте позже.",
+            raise HTTPException(503, "queue_full",
                                 headers={"Retry-After": "30"})
 
         if admit is not None:
@@ -180,7 +179,7 @@ def create(req, user, unmetered=False, *, idempotency=None, admit=None):
             elif job is not None:
                 # A worker already picked it up before the Redis reply failed.
                 return job_id
-        raise HTTPException(503, "Очередь недоступна: задача не поставлена")
+        raise HTTPException(503, "queue_unavailable")
     return job_id
 
 
