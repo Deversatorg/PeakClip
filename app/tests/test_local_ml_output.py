@@ -332,6 +332,43 @@ class LocalMlOutputTests(unittest.TestCase):
                          sorted(row["candidate_id"] for row in rows))
         self.assertEqual([row["ml_rank"] for row in reranked], list(range(1, 7)))
 
+    def test_staged_v3_is_found_in_the_bundle_past_an_older_local_registry(self):
+        """Свой реестр в cache появляется от своего обучения и staged_v3 может
+        не знать. Тогда graded v3 берётся из бандла, а действующая — по-прежнему
+        из своего реестра."""
+        import ml_inference
+
+        def registry(folder, **extra):
+            with open(os.path.join(folder, "model_registry.json"), "w", encoding="utf-8") as handle:
+                json.dump({"schema_version": 2,
+                           "models": {"early": {"active_experiment_id": "local"}}, **extra}, handle)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache, binary = os.path.join(tmp, "cache"), os.path.join(tmp, "bin")
+            local, bundled = os.path.join(cache, "ml"), os.path.join(binary, "models", "ranker")
+            os.makedirs(local)
+            os.makedirs(bundled)
+            registry(local)
+            registry(bundled, staged_v3={"experiment_id": "bundled-v3"})
+            with mock.patch.object(ml_inference, "CACHE_DIR", cache), \
+                    mock.patch.object(ml_inference, "BIN_DIR", binary):
+                self.assertEqual(ml_inference.default_ml_root(), local)
+                self.assertEqual(ml_inference.default_ml_root("staged_v3"), bundled)
+                self.assertEqual(
+                    ml_inference.LocalCandidateRanker(model_track="staged_v3").ml_root, bundled)
+                self.assertEqual(ml_inference.LocalCandidateRanker().ml_root, local)
+                # Своя v3 в cache — первой: её могли переучить на месте.
+                registry(local, staged_v3={"experiment_id": "local-v3"})
+                self.assertEqual(ml_inference.default_ml_root("staged_v3"), local)
+                # Нет нигде — как раньше: свой реестр, и статус скажет, что модели нет.
+                registry(local)
+                os.remove(os.path.join(bundled, "model_registry.json"))
+                self.assertEqual(ml_inference.default_ml_root("staged_v3"), local)
+                with open(os.path.join(local, "model_registry.json"), "w", encoding="utf-8") as handle:
+                    handle.write("{битый")
+                self.assertEqual(ml_inference.default_ml_root("staged_v3"), local,
+                                 "битый реестр не роняет выбор папки")
+
     def test_experimental_model_needs_dev_mode(self):
         """graded v3 — служебная настройка: без DEV /api/jobs отказывает до
         загрузки модели, а форма узнаёт об этом заранее из /api/model/status."""

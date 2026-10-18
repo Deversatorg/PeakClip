@@ -34,11 +34,14 @@ from models.clip_feedback import REASONS_BY_GRADE
 # Снимок момента: какая у него схема и какие поля записи клипа в него идут.
 # Поля — списком, а не «всё, что есть»: в записи ещё ссылки, id файлов и
 # пословные тайминги субтитров, которые о моменте ничего не говорят.
-SNAPSHOT_SCHEMA = "beta-moment-v1"
+# v2 (2026-10-18): в месте выдачи — кто поставил момент в набор и какой
+# моделью резал прогон (pick_source, model_of); у v1 это выводится из прочего.
+SNAPSHOT_SCHEMA = "beta-moment-v2"
 CLIP_FIELDS = ("uid", "title", "title_profile", "event_time", "duration_s", "boundary_source",
                "audio_filter", "language", "subtitles", "subtitle_style", "vertical_mode",
                "vertical_template", "vertical_confidence", "vertical_reason", "widened",
-               "clip_version")
+               "clip_version", "added_by", "picked_by", "weak", "model_track", "model_seen_vod")
+LOCAL_ML = ("local_ml", "local_ml_only")
 
 # Сколько событий скачивания за час записывается одному человеку. Сверх
 # этого скачивание работает, но в сводку не идёт: сигнал — не повод отказать
@@ -67,6 +70,56 @@ def _run(db, job_id, user):
 def _version_id(record):
     version = record.get("clip_version")
     return str(version.get("version_id") or "")[:64] if isinstance(version, dict) else ""
+
+
+def pick_source(candidate_id, clip, ranking_groups, params):
+    """Кто поставил момент в набор — чтобы сравнивать модели по оценкам беты.
+
+    model — топ умного отбора, chat — топ по чату, chat+model — момент в обоих
+    топах «двух способов»; heuristic и ollama — свои методы; user — момент
+    выбрал человек («Выбрать момент…»), extension — дорезка из пула по силе
+    всплеска («+ Ещё клип», «Заменить»). Оценка клипа, который поставил не
+    метод, о методе ничего не говорит — по этому полю её и отделяют.
+
+    Работает и по живой записи клипа, и по её копии в снимке момента.
+    """
+    clip = clip or {}
+    if clip.get("added_by") == "extend":
+        return "user" if clip.get("picked_by") == "user" else "extension"
+    groups = ranking_groups or {}
+    # Группы выдачи — только у умного отбора; у прочих методов их нет вовсе
+    # или в них нечего искать.
+    if groups.get("mode") in ("chat_ml_union", "local_ml_only"):
+        in_chat = candidate_id in (groups.get("chat") or [])
+        in_model = candidate_id in (groups.get("ml") or [])
+        if in_chat and in_model:
+            return "chat+model"
+        if in_model:
+            return "model"
+        if in_chat:
+            return "chat"
+        return "unknown"
+    reranker = (params or {}).get("reranker") or "off"
+    if reranker == "off":
+        return "chat"
+    if reranker == "local_ml_only":
+        return "model"
+    return reranker
+
+
+def model_of(clip, ranking_groups, params):
+    """Какой моделью умного отбора резал прогон: (track, experiment_id).
+
+    (None, None) — прогон без модели. Прогоны до выбора модели (до 2026-10-18)
+    резала только действующая — у них track «active», а эксперимент неизвестен.
+    """
+    params = params or {}
+    if params.get("reranker") not in LOCAL_ML:
+        return None, None
+    groups = ranking_groups or {}
+    track = ((clip or {}).get("model_track") or groups.get("model_track")
+             or params.get("model_track") or "active")
+    return track, groups.get("model_experiment_id") or None
 
 
 def snapshot(job, record, candidate_id=""):
@@ -99,6 +152,11 @@ def _snapshot(job, record, candidate_id):
                               if key and clip_files.clip_key(item) == key), None),
                 "clips": len(clips), "pool": None, "pool_size": None,
                 **{name: record.get(name) for name in ("chat_rank", "ml_rank", "ranking_mode")}}
+    # Кто поставил момент и чьей моделью — у каждого голоса свои: один и тот
+    # же момент бывает и в прогоне действующей модели, и в прогоне graded v3.
+    groups, params = result.get("ranking_groups"), job.params or {}
+    position["picked_by"] = pick_source(candidate_id, record, groups, params)
+    position["model_track"], position["model_experiment_id"] = model_of(record, groups, params)
     candidate, source, lab_run = None, None, ""
     pool = result.get("candidates") or []
     for index, item in enumerate(pool, 1):

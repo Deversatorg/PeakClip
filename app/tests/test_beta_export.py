@@ -163,6 +163,28 @@ def record_of(job_id, key):
     return next(item for item in RUNS[job_id][4] if item["uid"] == key)
 
 
+# Один и тот же момент c1 записи 444 — в прогонах двух моделей умного отбора;
+# в прогоне graded v3 ещё клип c2, который человек выбрал сам («Выбрать момент…»).
+JM_ACTIVE, JM_V3 = uuid.uuid4(), uuid.uuid4()
+
+
+def ml_job(job_id, track, minute):
+    clips = [clip_record("m1", "c1", ranking_mode="local_ml_only", ml_rank=1, chat_rank=3,
+                         model_track=track, model_seen_vod=False)]
+    if track == "staged_v3":
+        clips.append(clip_record("m2", "c2", added_by="extend", picked_by="user"))
+    return SimpleNamespace(
+        id=job_id, user_id=U1, kind="run", platform="twitch", vod_id="444", status="done",
+        result={"clips": clips, "candidates": [chat("c1", 660, 3), chat("c2", 720, 5)],
+                "run_id": f"444-{track}", "status": "ok",
+                "ranking_groups": {"mode": "local_ml_only", "chat": [], "ml": ["c1"],
+                                   "model_track": track, "model_experiment_id": f"exp-{track}",
+                                   "model_seen_vod": False}},
+        params={"platform": "twitch", "reranker": "local_ml_only", "model_track": track,
+                "url": "https://example.com/444"},
+        facts={}, started_at=at(minute), finished_at=at(minute) + timedelta(seconds=30))
+
+
 def make_lab(path):
     """База воркера: прогоны без пула в результате (JC — задачу перезапускали)
     и ручная разметка лаборатории на записи 111; запись 333 — отложенная."""
@@ -272,7 +294,9 @@ try:
     moment = clip_feedback.snapshot(jobs[JA], record_of(JA, "a1"))
     check("схема и прогон", (moment["schema"], moment["run"]["job_id"],
                              moment["run"]["lab_run_id"], moment["run"]["vod_id"]),
-          ("beta-moment-v1", str(JA), "111-aaaa", "111"))
+          ("beta-moment-v2", str(JA), "111-aaaa", "111"))
+    check("кто поставил момент и чьей моделью: прогон по чату — чат, модели нет",
+          (moment["position"]["picked_by"], moment["position"]["model_track"]), ("chat", None))
     check("параметры прогона — без адреса записи",
           ("url" in moment["run"]["params"], moment["run"]["params"]["reranker"],
            moment["run"]["facts"]), (False, "off", {"asr": True}))
@@ -307,6 +331,28 @@ try:
           (broken, "Снимок момента" in out.getvalue()), (None, True))
     check("снимок сериализуется в JSON без NaN",
           "NaN" in json.dumps(fallen), False)
+
+    print()
+    print("кто поставил момент и чьей моделью")
+    union = {"mode": "chat_ml_union", "chat": ["c1", "c2"], "ml": ["c2", "c3"],
+             "model_track": "staged_v3", "model_experiment_id": "exp-v3"}
+    ml_params = {"reranker": "local_ml", "model_track": "staged_v3"}
+    check("два топа: чат, оба, модель",
+          [clip_feedback.pick_source(cid, {}, union, ml_params) for cid in ("c1", "c2", "c3")],
+          ["chat", "chat+model", "model"])
+    check("дорезка: выбрал человек / взята из пула / до поля picked_by",
+          [clip_feedback.pick_source("c9", {"added_by": "extend", **extra}, union, ml_params)
+           for extra in ({"picked_by": "user"}, {"picked_by": "pool"}, {})],
+          ["user", "extension", "extension"])
+    check("без групп выдачи: чат, модель, свой метод",
+          [clip_feedback.pick_source("c1", {}, None, {"reranker": reranker})
+           for reranker in ("off", "local_ml_only", "heuristic")],
+          ["chat", "model", "heuristic"])
+    check("модель прогона: из групп; до выбора модели — действующая; без модели — нет",
+          [clip_feedback.model_of({}, union, ml_params),
+           clip_feedback.model_of({}, None, {"reranker": "local_ml_only"}),
+           clip_feedback.model_of({}, None, {"reranker": "off"})],
+          [("staged_v3", "exp-v3"), ("active", None), (None, None)])
 
     # Строки Postgres словарями — со снимками, как их кладёт clip_feedback.
     ratings, minute = [], 10
@@ -393,6 +439,60 @@ try:
     check("сломанный голос не тянет вниз хороший — метка по 2, оба голоса в evidence",
           (pair_rows[0]["relevance"], json.loads(pair_rows[0]["evidence_json"])["label_from"]),
           (2, {"invalid": 1, "rating": 1}))
+
+    print()
+    print("один момент у двух моделей: строка обучения общая, голоса — свои")
+    two = {JM_ACTIVE: ml_job(JM_ACTIVE, "active", 50), JM_V3: ml_job(JM_V3, "staged_v3", 51)}
+
+    def ml_rating(user, job_id, key, grade, minute):
+        record = next(item for item in two[job_id].result["clips"] if item["uid"] == key)
+        return {"user_id": user, "job_id": job_id, "clip_key": key,
+                "candidate_id": record["candidate_id"], "grade": grade, "reasons": [],
+                "note": "", "moment": clip_feedback.snapshot(two[job_id], record),
+                "created_at": at(minute), "updated_at": at(minute)}
+
+    pair = [ml_rating(U1, JM_ACTIVE, "m1", 1, 52), ml_rating(U2, JM_V3, "m1", 3, 53),
+            ml_rating(U2, JM_V3, "m2", 2, 54)]
+    v3_position = pair[1]["moment"]["position"]
+    check("в снимке v3-прогона: модель, эксперимент и кто поставил момент",
+          (v3_position["model_track"], v3_position["model_experiment_id"],
+           v3_position["picked_by"], pair[2]["moment"]["position"]["picked_by"]),
+          ("staged_v3", "exp-staged_v3", "model", "user"))
+    check("и признаки, на которые потом ляжет снимок обучения — из пула",
+          pair[2]["moment"]["features_from"], "result")
+    merged_rows, _ = beta_export.build(pair, [], gone={GONE})
+    merged_c1 = by_moment(merged_rows)["444", "c1"]
+    votes = json.loads(merged_c1["evidence_json"])["votes"]
+    check("строка обучения одна: (1 + 3) / 2 = 2, параметры — свежего прогона",
+          (merged_c1["relevance"], json.loads(merged_c1["run_params_json"])["model_track"]),
+          (2, "staged_v3"))
+    check("а в evidence у каждого голоса — своя модель и кто поставил",
+          sorted((vote["model_track"], vote["picked_by"], vote["label"]) for vote in votes),
+          [("active", "model", 1), ("staged_v3", "model", 3)])
+    vote_rows, vote_report = beta_export.build_votes(pair, [], gone={GONE})
+    check("по голосам: строка на человека × клип прогона, без объединения",
+          sorted((row["vod_id"], row["candidate_id"], row["model_track"], row["picked_by"],
+                  row["label"], row["model_experiment_id"]) for row in vote_rows),
+          [("444", "c1", "active", "model", 1, "exp-active"),
+           ("444", "c1", "staged_v3", "model", 3, "exp-staged_v3"),
+           ("444", "c2", "staged_v3", "user", 2, "exp-staged_v3")])
+    check("у голосов — обезличенный человек, а не id",
+          ({len(row["person"]) for row in vote_rows}, str(U1) in json.dumps(vote_rows)),
+          ({8}, False))
+    check("сводка: модели сравниваются по тому, что поставила модель",
+          beta_export.vote_summary(vote_rows),
+          {("active", "model"): (1.0, 1), ("staged_v3", "model"): (3.0, 1),
+           ("staged_v3", "user"): (2.0, 1)})
+    main_votes, main_report = beta_export.build_votes(ratings, events, gone={GONE})
+    check("по голосам теряются только удалённые аккаунты, клипы без момента и без снимка",
+          dict(main_report.lost),
+          {("gone", "rating"): 1, ("no_moment", "signal"): 1, ("no_snapshot", "rating"): 1})
+    check("а без признаков и YouTube по главам — в таблице: прогон известен и так",
+          sorted((row["candidate_id"], row["has_features"]) for row in main_votes
+                 if row["candidate_id"] in ("cz", "yt1-youtube-1")),
+          [("cz", 0), ("yt1-youtube-1", 1)])
+    check("передумавший в двух прогонах — две строки, по строке на прогон",
+          sorted(row["label"] for row in main_votes if row["candidate_id"] == "c7"), [1, 2])
 
     print()
     print("счёт: что не легло в набор и почему")
@@ -649,6 +749,24 @@ def run_command():
               (code, "Лабораторной базы нет" in text_), (1, True))
         check("пустой базы на её месте не появилось, файла нет",
               (os.path.exists(missing), os.path.exists(stray)), (False, False))
+
+        print()
+        print("команда: --per-vote")
+        votes_path = os.path.join(folder, "votes.csv")
+        code, text_ = command("--per-vote", "--output", votes_path, cache=empty_cache)
+        votes = read(votes_path)
+        with open(votes_path, encoding="utf-8-sig", newline="") as handle:
+            header = next(csv.reader(handle))
+        check("ответ 0, колонки голосов, а не снимка обучения",
+              (code, header), (0, beta_export.VOTE_FIELDS))
+        check("голоса — те же, что у разбора тех же данных без базы",
+              sorted((row["candidate_id"], row["label_from"], row["label"]) for row in votes),
+              sorted((row["candidate_id"], row["label_from"], str(row["label"]))
+                     for row in main_votes))
+        check("сказано, что это не обучающий набор и как сравнивать модели",
+              ("это не обучающий набор" in text_, "picked_by=model" in text_), (True, True))
+        check("с --with-lab — отказ",
+              command("--per-vote", "--with-lab", "--output", votes_path)[0], 2)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 

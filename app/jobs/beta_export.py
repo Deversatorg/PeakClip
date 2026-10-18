@@ -13,6 +13,7 @@
     docker compose -f docker-compose.prod.yml exec api python -m jobs.beta_export
     ... --output cache/ml/beta.csv --download-weight 0 --delete-label 1
     ... --with-lab --lab-db cache/peakclip.sqlite3    # осознанно смешать с лабораторией
+    ... --per-vote                                    # голоса по моделям, не для обучения
 
 Нужен только Postgres: признаки лежат в снимках, база воркера выгрузке не
 нужна. Снимок бывает без признаков — когда их не нашлось в минуту оценки ни в
@@ -69,6 +70,15 @@ beta. Лабораторная разметка живёт там, где её �
 позиционный ({vod}-youtube-{i}), и в другом прогоне той же записи под ним
 бывает другой момент: такие голоса не сливаются, а считаются.
 
+Чей голос. Метка строки — про момент, и голоса из прогонов разных моделей
+в ней общие; параметры строки — самого свежего прогона. Поэтому у каждого
+голоса до объединения сохраняется своё происхождение (evidence_json → votes):
+модель прогона (model_track: active или staged_v3, и эксперимент) и кто
+поставил момент в набор (picked_by: model, chat, chat+model, user — выбрал
+человек, extension — дорезка из пула). Сравнивать модели — режимом
+--per-vote: строка на человека × клип прогона, без объединения, и сводка
+средней метки по модели; честное сравнение — по picked_by=model.
+
 Что не легло в набор, считается по причинам: аккаунт удалён (такие не
 выгружаются), у клипа нет момента, нет снимка, в снимке нет признаков, YouTube
 без карты перемоток (главы и ровная сетка — признаков у них нет, лаборатория
@@ -76,6 +86,7 @@ beta. Лабораторная разметка живёт там, где её �
 """
 import argparse
 import csv
+import hashlib
 import json
 import math
 import os
@@ -84,7 +95,7 @@ import sqlite3
 import sys
 import tempfile
 import uuid
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
@@ -94,6 +105,7 @@ for _path in (BASE_DIR, os.path.join(BASE_DIR, "src")):
         sys.path.insert(0, _path)
 
 from config import CACHE_DIR  # noqa: E402
+from jobs import clip_feedback  # noqa: E402
 from models.clip_feedback import REASONS  # noqa: E402
 from settings import settings  # noqa: E402
 from storage import PeakclipStore  # noqa: E402
@@ -122,6 +134,15 @@ GRADED_FIELDS = [
 ]
 # Свои колонки — в конце: загрузчик лишние пропускает, а разбору они нужны.
 FIELDS = [*GRADED_FIELDS, "job_id", "evidence_json"]
+# Голоса до объединения (--per-vote) — не снимок обучения, а таблица для
+# сравнения моделей: строка на человека × клип прогона. person — не id, а
+# обезличенный ключ: видно, что голоса одного человека, но не чьи.
+VOTE_FIELDS = [
+    "person", "job_id", "vod_id", "candidate_id", "platform", "reranker", "model_track",
+    "model_experiment_id", "picked_by", "ml_rank", "chat_rank", "shown_clip", "shown_of",
+    "model_seen_vod", "label_from", "grade", "label", "review_status", "sample_weight",
+    "reasons", "downloaded", "deleted", "has_features", "created_at", "updated_at",
+]
 
 # Почему голос не лёг в набор — в порядке печати.
 LOST = {
@@ -252,19 +273,46 @@ def _order(source):
     return str(source["moment"]["run"].get("started_at") or ""), source["time"]
 
 
-def build(ratings, events, options=None, gone=frozenset(), roles=None):
-    """Оценки и сигналы со снимками → строки снимка обучения: (строки, Report).
+def _provenance(moment, candidate_id):
+    """Чей это голос по выбору: модель прогона и кто поставил момент в набор.
 
-    `ratings` и `events` — словари с полями строк clip_ratings и clip_events,
-    включая `moment`; `gone` — люди, удалившие аккаунт; `roles` — роли
-    записей в лаборатории, если она под рукой. Без базы: всё приходит сюда.
+    Снимки v2 несут это в месте выдачи (clip_feedback.pick_source, model_of);
+    у v1 выводится тем же правилом из записи клипа, групп выдачи и параметров
+    прогона, лежащих в снимке.
     """
-    options = options or Options()
-    report = Report()
+    run = moment.get("run") or {}
+    position = moment.get("position") or {}
+    clip = moment.get("clip") or {}
+    groups, params = run.get("ranking_groups"), run.get("params") or {}
+    picked = (position.get("picked_by")
+              or clip_feedback.pick_source(candidate_id, clip, groups, params))
+    if "model_track" in position:
+        track, experiment = position.get("model_track"), position.get("model_experiment_id")
+    else:
+        track, experiment = clip_feedback.model_of(clip, groups, params)
+    seen = clip.get("model_seen_vod")
+    if seen is None:
+        seen = (groups or {}).get("model_seen_vod")
+    return {"job_id": run.get("job_id") or "", "reranker": params.get("reranker") or "off",
+            "model_track": track or "", "model_experiment_id": experiment or "",
+            "picked_by": picked, "ml_rank": position.get("ml_rank"),
+            "chat_rank": position.get("chat_rank"), "shown_clip": position.get("clip"),
+            "shown_of": position.get("clips"), "model_seen_vod": seen}
 
-    # 1. Человек × клип прогона: что сказал, что делал и какие снимки сняты.
-    # Момент берётся из самой строки, а у строки без него — из другой строки
-    # того же клипа.
+
+def _signal_record(records, kind):
+    """Запись, где был сигнал этого вида, — самая свежая."""
+    return max((record for record in records if record[kind]),
+               key=lambda record: max(record["times"]))
+
+
+def _collect(ratings, events, report):
+    """Человек × клип прогона: что сказал, что делал и какие снимки сняты.
+
+    Момент берётся из самой строки, а у строки без него — из другой строки
+    того же клипа. Общий первый шаг и обучающей строки (build), и голосов
+    до объединения (build_votes).
+    """
     moment_of = {(item["user_id"], str(item["job_id"]), item["clip_key"]): item["candidate_id"]
                  for item in (*ratings, *events)
                  if item.get("candidate_id") and item.get("clip_key")}
@@ -291,6 +339,25 @@ def build(ratings, events, options=None, gone=frozenset(), roles=None):
         record = clip(event, event["created_at"])
         record[event["kind"]] = True
         record["times"].append(event["created_at"])
+    return clips
+
+
+def build(ratings, events, options=None, gone=frozenset(), roles=None):
+    """Оценки и сигналы со снимками → строки снимка обучения: (строки, Report).
+
+    `ratings` и `events` — словари с полями строк clip_ratings и clip_events,
+    включая `moment`; `gone` — люди, удалившие аккаунт; `roles` — роли
+    записей в лаборатории, если она под рукой. Без базы: всё приходит сюда.
+
+    Голоса за момент сводятся в одну строку — метка про момент, а не про
+    модель. Чей был каждый голос (модель прогона, кто поставил момент),
+    остаётся в evidence_json → votes; сравнивать модели — по build_votes.
+    """
+    options = options or Options()
+    report = Report()
+
+    # 1. Человек × клип прогона.
+    clips = _collect(ratings, events, report)
 
     # 2. Снимок момента: самый свежий из тех, где признаки нашлись.
     people = {}
@@ -328,8 +395,9 @@ def build(ratings, events, options=None, gone=frozenset(), roles=None):
     # 3. Голос человека за момент — один, даже если клип был у него в разных прогонах.
     moments = {}
     for (user_id, vod_id, candidate_id), records in people.items():
-        rated = [rating for record in records for rating in record["ratings"]]
-        rating = max(rated, key=lambda item: item["updated_at"]) if rated else None
+        rated = [(rating, record) for record in records for rating in record["ratings"]]
+        rating, decider = (max(rated, key=lambda pair: pair[0]["updated_at"])
+                           if rated else (None, None))
         downloaded = any(record["download"] for record in records)
         deleted = any(record["delete"] for record in records)
         if rating is not None and (
@@ -340,10 +408,13 @@ def build(ratings, events, options=None, gone=frozenset(), roles=None):
         if vote is None:
             report.switched_off += 1
             continue
+        # Чей голос — по записи, где решилось: оценка, а без неё — сигнал.
+        decider = decider or _signal_record(records, vote[0])
         moments.setdefault((vod_id, candidate_id), []).append({
             "vote": vote, "rating": rating, "downloaded": downloaded, "deleted": deleted,
             "source": max((record["source"] for record in records), key=_order),
             "times": [moment for record in records for moment in record["times"]],
+            "provenance": _provenance(decider["source"]["moment"], candidate_id),
         })
 
     # 4. Голоса людей за момент → одна строка.
@@ -410,6 +481,11 @@ def _row(vod_id, candidate_id, source, cast, options, report, roles):
         "features_from": moment.get("features_from"),
         "shown": {"clip": position.get("clip"), "of": position.get("clips")},
         "version_id": ((moment.get("clip") or {}).get("clip_version") or {}).get("version_id"),
+        # Голоса до объединения: метка строки — общая, а модель и выбор у
+        # каждого свои (прогон в параметрах строки — только самый свежий).
+        "votes": sorted(({**item["provenance"], "label_from": item["vote"][0],
+                          "label": item["vote"][1]} for item in cast),
+                        key=lambda vote: (vote["job_id"], vote["label_from"])),
     }
     return {
         # Прогон лаборатории, если он известен, — тот же, что у её строк.
@@ -443,13 +519,62 @@ def _row(vod_id, candidate_id, source, cast, options, report, roles):
     }
 
 
-def write(path, rows):
+def build_votes(ratings, events, options=None, gone=frozenset()):
+    """Голоса до объединения — строка на человека × клип прогона: (строки, Report).
+
+    Для сравнения моделей, а не для обучения: у каждого голоса — модель
+    прогона, где он отдан, и кто поставил момент в набор (_provenance). Один
+    момент в прогонах двух моделей — две строки, каждая со своей моделью.
+    Признаки здесь не нужны, нужен снимок: без него неизвестен прогон.
+    """
+    options = options or Options()
+    report = Report()
+    rows = []
+    for (user_id, _job, candidate_id), record in _collect(ratings, events, report).items():
+        kind = "rating" if record["ratings"] else "signal"
+        reason = ("gone" if user_id in gone else "no_moment" if not candidate_id
+                  else "no_snapshot" if not record["moments"] else None)
+        if reason:
+            report.lost[reason, kind] += 1
+            continue
+        rating = (max(record["ratings"], key=lambda item: item["updated_at"])
+                  if record["ratings"] else None)
+        vote = _vote(rating, record["download"], record["delete"], options)
+        if vote is None:
+            report.switched_off += 1
+            continue
+        report.matched += 1
+        decided, label, weight = vote
+        report.rows[decided] += 1
+        moment = max(record["moments"], key=lambda item: item["time"])["moment"]
+        run = moment.get("run") or {}
+        times = sorted(record["times"])
+        rows.append({
+            **_provenance(moment, candidate_id),
+            "person": hashlib.sha256(str(user_id).encode("utf-8")).hexdigest()[:8],
+            "vod_id": str(run.get("vod_id") or ""), "candidate_id": candidate_id,
+            "platform": _platform(run), "label_from": decided,
+            "grade": "" if rating is None else rating["grade"],
+            "label": "" if label is None else label,
+            "review_status": "invalid" if decided == "invalid" else "graded",
+            "sample_weight": weight,
+            "reasons": json.dumps(list((rating or {}).get("reasons") or []), ensure_ascii=False),
+            "downloaded": int(record["download"]), "deleted": int(record["delete"]),
+            "has_features": int(bool(moment.get("candidate"))),
+            "created_at": _iso(times[0]) if times else "",
+            "updated_at": _iso(times[-1]) if times else "",
+        })
+    rows.sort(key=lambda row: (row["vod_id"], row["job_id"], row["candidate_id"], row["person"]))
+    return rows, report
+
+
+def write(path, rows, fields=None):
     """Целиком или никак: недописанный файл не должен выглядеть набором."""
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     temporary = f"{path}.{uuid.uuid4().hex}.tmp"
     try:
         with open(temporary, "w", encoding="utf-8-sig", newline="") as handle:
-            writer = csv.DictWriter(handle, fieldnames=FIELDS)
+            writer = csv.DictWriter(handle, fieldnames=fields or FIELDS)
             writer.writeheader()
             writer.writerows(rows)
         os.replace(temporary, path)
@@ -508,8 +633,13 @@ def parse(argv=None):
         description="Оценки беты со снимками моментов из Postgres → строки обучающего "
                     "набора ранжировщика (label_source=beta). Подробности — в docstring "
                     "jobs/beta_export.py.")
-    parser.add_argument("--output", default=os.path.join(CACHE_DIR, "ml", "beta_labels.csv"),
-                        help="куда писать CSV (по умолчанию cache/ml/beta_labels.csv)")
+    parser.add_argument("--output", default=None,
+                        help="куда писать CSV (по умолчанию cache/ml/beta_labels.csv, "
+                             "с --per-vote — cache/ml/beta_votes.csv)")
+    parser.add_argument("--per-vote", action="store_true",
+                        help="голоса до объединения, строка на человека × клип прогона, "
+                             "с моделью прогона и тем, кто поставил момент: для сравнения "
+                             "моделей, а не для обучения")
     parser.add_argument("--with-lab", action="store_true",
                         help="положить в тот же файл ручную разметку лаборатории")
     parser.add_argument("--lab-db", default=os.path.join(CACHE_DIR, "peakclip.sqlite3"),
@@ -530,6 +660,10 @@ def parse(argv=None):
                         help="причины про изготовление клипа, а не про момент; "
                              "пустая строка — верить каждой оценке")
     args = parser.parse_args(argv)
+    if args.per_vote and args.with_lab:
+        parser.error("--per-vote — голоса беты для сравнения моделей; лаборатории в них нет")
+    args.output = args.output or os.path.join(
+        CACHE_DIR, "ml", "beta_votes.csv" if args.per_vote else "beta_labels.csv")
     options = Options(rating_weight=args.rating_weight,
                       download_weight=args.download_weight,
                       delete_weight=args.delete_weight,
@@ -588,6 +722,35 @@ def print_report(report, rows, lab_count=None, overlap=0):
               f"{overlap} — загрузчик возьмёт лабораторную")
 
 
+def vote_summary(rows):
+    """Средняя метка явных оценок по модели прогона и тому, кто поставил момент:
+    {(модель, кто поставил): (средняя, голосов)}. Сигналы сюда не идут — у них
+    своя шкала доверия (вес), а сравнивать модели честнее по словам людей."""
+    labels = defaultdict(list)
+    for row in rows:
+        if row["label_from"] == "rating":
+            labels[row["model_track"] or "—", row["picked_by"]].append(row["label"])
+    return {key: (sum(values) / len(values), len(values))
+            for key, values in sorted(labels.items())}
+
+
+def print_votes(report, rows):
+    lost = sum(report.lost.values())
+    print(f"Голосов «человек × клип прогона»: {report.matched + lost} — в файле "
+          f"{report.matched}, не выгружены {lost}" + (":" if lost else ""))
+    for line in _lost_lines(report):
+        print(line)
+    print(f"По оценке {report.rows['rating']}, invalid {report.rows['invalid']}, "
+          f"по скачиванию {report.rows['download']}, по удалению {report.rows['delete']}")
+    summary = vote_summary(rows)
+    if summary:
+        print("Средняя метка оценок по модели прогона · кто поставил момент:")
+        for (track, picked), (mean, count) in summary.items():
+            print(f"  {track} · {picked}: {mean:.2f} ({count})")
+        print("  Модели сравнивают по picked_by=model: клипы, поставленные человеком "
+              "или дорезкой, о модели не говорят.")
+
+
 def main(argv=None):
     args, options = parse(argv)
     if not settings.database_url:
@@ -610,6 +773,17 @@ def main(argv=None):
     ratings, events, gone = load_beta()
     if not ratings and not events:
         print("Оценок и сигналов беты пока нет — выгружать нечего, файл не писался")
+        return 0
+    if args.per_vote:
+        rows, report = build_votes(ratings, events, options, gone)
+        if not rows:
+            print_votes(report, rows)
+            print("Ни один голос не лёг в таблицу — файл не писался")
+            return 1
+        write(args.output, rows, VOTE_FIELDS)
+        print_votes(report, rows)
+        print(f"Записано: {args.output} — голоса для сравнения моделей; "
+              "это не обучающий набор")
         return 0
     rows, report = build(ratings, events, options, gone, roles)
     if not rows:

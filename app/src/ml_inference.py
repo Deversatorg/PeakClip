@@ -20,20 +20,36 @@ class ModelUnavailableError(RuntimeError):
     pass
 
 
-def default_ml_root():
+def _has_staged(ml_root):
+    """Лежит ли в реестре этой папки замороженная graded v3."""
+    try:
+        with open(os.path.join(ml_root, "model_registry.json"), encoding="utf-8") as handle:
+            return bool(json.load(handle).get("staged_v3"))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def default_ml_root(model_track="active"):
     """Resolve ML models root with seamless fallback to bundled repository models.
 
     1. User's cache directory (CACHE_DIR/ml), if model_registry.json exists.
     2. Bundled repository models in app/bin/models/ranker, if present.
     3. Fallback to CACHE_DIR/ml if neither exists (reports registry not found).
+
+    staged_v3 ищется по реестрам отдельно: первый, где она есть. Реестр в
+    cache появляется от своего обучения и staged_v3 может не знать вовсе —
+    тогда замороженная модель из бандла иначе была бы не видна, хотя её файлы
+    на месте. Действующая модель — как прежде: свой реестр, если он есть.
     """
     cache_root = os.path.join(CACHE_DIR, "ml")
-    if os.path.exists(os.path.join(cache_root, "model_registry.json")):
-        return cache_root
     bundled_root = os.path.join(BIN_DIR, "models", "ranker")
-    if os.path.exists(os.path.join(bundled_root, "model_registry.json")):
-        return bundled_root
-    return cache_root
+    roots = [root for root in (cache_root, bundled_root)
+             if os.path.exists(os.path.join(root, "model_registry.json"))]
+    if model_track == "staged_v3":
+        for root in roots:
+            if _has_staged(root):
+                return root
+    return roots[0] if roots else cache_root
 
 
 def registry_path(ml_root=None):
@@ -57,7 +73,7 @@ class LocalCandidateRanker:
                  model_track="active"):
         if model_track not in {"active", "staged_v3"}:
             raise ValueError("model_track must be active or staged_v3")
-        self.ml_root = ml_root or default_ml_root()
+        self.ml_root = ml_root or default_ml_root(model_track)
         self.registry = read_registry(self.ml_root)
         self._booster = booster
         self._preprocessor = preprocessor
