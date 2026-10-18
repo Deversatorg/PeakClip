@@ -8,8 +8,10 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, redirect_stdout
 from io import StringIO
+from threading import Barrier
 from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
@@ -388,8 +390,8 @@ def run():
         assert first.get(f"/api/jobs/{job_id}").status_code == 401
         assert first.get("/api/account/active-job").status_code == 401
 
-        # Пять приглашённых: один GPU-прогон уже идёт, четыре ждут. Следующее
-        # приглашение может создать аккаунт, но не переполнить очередь.
+        # Пять приглашённых: один GPU-прогон уже идёт, четыре ждут. Даже если
+        # остальные запустят задания одновременно, очередь не переполнится.
         assert first.post("/api/auth/login", json={
             "email": "first@example.com", "password": "good pilot password",
         }).status_code == 200
@@ -406,6 +408,7 @@ def run():
         waiting = second.post("/api/jobs", json=payload)
         assert waiting.status_code == 202, waiting.text
         with ExitStack() as stack:
+            clients = {}
             for number in range(3, 7):
                 client = stack.enter_context(pilot_client())
                 email = f"pilot{number}@example.com"
@@ -413,12 +416,46 @@ def run():
                 verified = client.post("/api/auth/email/verify", json={"token": verify})
                 assert verified.status_code == 200
                 assert verified.json() == {"email": email}
-                attempt = client.post("/api/jobs", json=payload)
-                if number <= 5:
-                    assert attempt.status_code == 202, attempt.text
-                else:
-                    assert attempt.status_code == 503, attempt.text
-                    assert attempt.headers.get("Retry-After")
+                clients[number] = client
+
+            start = Barrier(len(clients))
+            enqueued_before = len(enqueued)
+
+            def launch(number):
+                start.wait(timeout=15)
+                return number, clients[number].post("/api/jobs", json=payload)
+
+            with ThreadPoolExecutor(max_workers=len(clients)) as pool:
+                attempts = dict(pool.map(launch, clients))
+
+            accepted = [response.json()["job_id"] for response in attempts.values()
+                        if response.status_code == 202]
+            rejected = [number for number, response in attempts.items()
+                        if response.status_code == 503]
+            assert len(accepted) == 3, {n: r.text for n, r in attempts.items()}
+            assert len(rejected) == 1, {n: r.text for n, r in attempts.items()}
+            refusal = attempts[rejected[0]]
+            assert refusal.json()["detail"] == "queue_full", refusal.text
+            assert refusal.headers.get("Retry-After")
+            assert set(enqueued[enqueued_before:]) == set(accepted)
+            assert len(enqueued) - enqueued_before == 3
+
+            with session_factory()() as db:
+                queued_ids = set(db.scalars(select(Job.id).where(
+                    Job.status == "queued")).all())
+                assert queued_ids == {uuid.UUID(waiting.json()["job_id"]),
+                                      *(uuid.UUID(job_id) for job_id in accepted)}
+                freed = db.get(Job, uuid.UUID(accepted[0]))
+                freed.status = "cancelled"
+                freed.finished_at = now()
+                db.commit()
+
+            retry = clients[rejected[0]].post("/api/jobs", json=payload)
+            assert retry.status_code == 202, retry.text
+            assert retry.json()["job_id"] in enqueued
+            with session_factory()() as db:
+                assert len(db.scalars(select(Job.id).where(
+                    Job.status == "queued")).all()) == 4
 
 
 try:
