@@ -432,8 +432,9 @@ def activate(folder, cb, vid):
             _place(src, os.path.join(folder, main[role]), copy=(role == "ass"))
     # Версия снята без .ass — значит, тогда в вертикали ничего не было вшито
     # (снимок берёт .ass всегда, когда он есть). Оставленный от другой версии
-    # .ass перекадрирование вожгло бы в вертикаль этой (план 2026-10-07:
-    # у чистого клипа после нарезки .ass нет вовсе).
+    # .ass перекадрирование вожгло бы в вертикаль этой. Обратное верно не
+    # всегда: .ass нарезки у клипа со словами не вшит никуда (см.
+    # rerender_framing.render_framing).
     main_ass = os.path.join(folder, main["ass"])
     if "ass" not in files and os.path.isfile(main_ass):
         os.remove(main_ass)
@@ -518,9 +519,21 @@ def active_details(folder, cb):
     return dict((entry or {}).get("details") or {})
 
 
+def burned_decor(details):
+    """Какие субтитры вшиты в версию по её подробностям: {style, position},
+    "off" (прожиг без субтитров: в кадре разве что заголовок) или None —
+    прожига не было (исходник после нарезки) или клип старый."""
+    subs = (details or {}).get("subtitles")
+    if isinstance(subs, dict):
+        if not subs.get("burned", True):
+            return None
+        res = {k: v for k, v in subs.items() if k in ("style", "position")}
+        return res or subs
+    return subs
+
+
 def burned_subtitles(clip, job_folder):
-    """Какие субтитры вшиты в активную версию: {style, position}, "off" или
-    None — ничего не вшито (исходник после нарезки) или клип старый.
+    """Какие субтитры вшиты в активную версию (burned_decor).
 
     По этому история решает, предлагать ли перед скачиванием вшить
     оформление (план субтитров, этап 6).
@@ -530,13 +543,7 @@ def burned_subtitles(clip, job_folder):
     if not name or not job_folder:
         return None
     root = os.path.join(OUTPUT_DIR, os.path.basename(str(job_folder)))
-    subs = active_details(root, clean_base_of(name)).get("subtitles")
-    if isinstance(subs, dict):
-        if not subs.get("burned", True):
-            return None
-        res = {k: v for k, v in subs.items() if k in ("style", "position")}
-        return res or subs
-    return subs
+    return burned_decor(active_details(root, clean_base_of(name)))
 
 
 def attach(clips, folder):
