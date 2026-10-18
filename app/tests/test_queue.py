@@ -83,6 +83,7 @@ def run():
     from fastapi.testclient import TestClient
 
     import app as webapp
+    from api.routers import public as public_router
     from auth.sessions import now
     from db import session_factory
     from jobs import bus, queue, service, store
@@ -91,6 +92,8 @@ def run():
     from sqlalchemy import func, select
 
     # Пайплайн не запускаем: очередь подменяется на «принял и молчу».
+    # Media binaries are only needed by the real worker, never by this queue test.
+    public_router.missing_tools = lambda: []
     enqueued = []
     queue.enqueue = lambda job_id: (enqueued.append(str(job_id)), True)[1]
     queue.available = lambda: True
@@ -141,6 +144,8 @@ def run():
         created = one.post("/api/jobs", json=payload)
         check(created.status_code == 202,
               f"задача обязана приниматься как 202: {created.status_code} {created.text}")
+        if created.status_code != 202:
+            return
         job_id = created.json()["job_id"]
         check(job_id in enqueued, "задача не попала в очередь")
         check(uuid.UUID(job_id), "идентификатор задачи обязан быть uuid")
@@ -234,6 +239,45 @@ def run():
         one.post(f"/api/jobs/{third_id}/cancel")
         check(bus.is_cancelled(third_id),
               "отмена идущего прогона обязана выставлять флаг для воркера")
+
+        # Worker holds the Job row while claiming it. Cancellation must wait
+        # for that commit, then see "running" and leave the Redis cancel flag
+        # intact. Reading stale "queued" would clear the flag after queue.stop.
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from jobs import service
+        make_user("pickup-race@example.com")
+        with TestClient(webapp.app) as racing:
+            login(racing, "pickup-race@example.com")
+            race_launch = racing.post("/api/jobs", json=payload)
+            if check(race_launch.status_code == 202,
+                     f"запуск для гонки отмены: {race_launch.status_code} {race_launch.text}"):
+                race_id = race_launch.json()["job_id"]
+                entered_lookup, completed_lookup = Event(), Event()
+                original_lookup = service._job_or_none
+
+                def observe_lookup(*args, **kwargs):
+                    entered_lookup.set()
+                    found = original_lookup(*args, **kwargs)
+                    completed_lookup.set()
+                    return found
+
+                with session_factory()() as claiming, \
+                     patch.object(service, "_job_or_none", side_effect=observe_lookup), \
+                     ThreadPoolExecutor(max_workers=1) as pool:
+                    claimed = claiming.get(Job, uuid.UUID(race_id), with_for_update=True)
+                    claimed.status = "running"
+                    claiming.flush()
+                    pending_cancel = pool.submit(racing.post, f"/api/jobs/{race_id}/cancel")
+                    check(entered_lookup.wait(5), "отмена не дошла до чтения задачи")
+                    check(not completed_lookup.wait(0.2),
+                          "отмена прочитала queued во время захвата задачи worker")
+                    claiming.commit()
+                    raced_cancel = pending_cancel.result(timeout=5)
+                check(raced_cancel.status_code == 200 and raced_cancel.json().get("ok"),
+                      f"отмена после захвата worker: {raced_cancel.status_code} {raced_cancel.text}")
+                check(bus.is_cancelled(race_id),
+                      "отмена после захвата worker не должна стирать флаг отмены")
 
         # --- идемпотентность и ограничение ёмкости ---------------------------
         idemp_key = f"key-{uuid.uuid4().hex}"
@@ -872,7 +916,7 @@ def run():
 
     with session_factory()() as db:
         total = len(db.execute(select(Job)).scalars().all())
-        check(total == 4, f"задач в базе: {total}, ожидалось 4")
+        check(total == 5, f"задач в базе: {total}, ожидалось 5")
 
     # Deletion and render admission share the owner row lock. Pause deletion
     # after it has the lock, then attempt to enqueue a render of that run.

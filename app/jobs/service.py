@@ -29,14 +29,14 @@ def _session():
     return session_factory()()
 
 
-def _job_or_none(db, job_id, user):
+def _job_or_none(db, job_id, user, *, for_update=False):
     """Задача этого человека. Чужая и несуществующая неразличимы намеренно."""
     from models import Job
     try:
         key = uuid.UUID(str(job_id))
     except (ValueError, AttributeError, TypeError):
         return None
-    job = db.get(Job, key)
+    job = db.get(Job, key, with_for_update=for_update)
     if job is None:
         return None
     if user is not None and str(job.user_id) != str(user.id):
@@ -338,7 +338,10 @@ def owns_folder(folder, user):
 
 def cancel(job_id, user):
     with _session() as db:
-        job = _job_or_none(db, job_id, user)
+        # Worker pickup locks the same row until it commits "running". Wait
+        # here so a concurrent cancel cannot act on stale "queued" and then
+        # clear the Redis cancel flag from a worker that has already started.
+        job = _job_or_none(db, job_id, user, for_update=True)
         if job is None:
             return None
         if job.status not in ACTIVE:
