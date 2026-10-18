@@ -49,9 +49,9 @@ os.environ.update({
     # Этот тест проверяет квоты, а не часовой/минутный лимитер API.
     "PEAKCLIP_JOB_STARTS_PER_HOUR": "100",
     "PEAKCLIP_JOB_STARTS_PER_MINUTE": "100",
-    # Хранилище и очередь здесь не нужны: проверяется счёт, а не файлы.
+    # Хранилище и очередь здесь подменены; Redis нужен для лимитов HTTP-запросов.
     "PEAKCLIP_STORAGE_BUCKET": "",
-    "PEAKCLIP_REDIS_URL": "",
+    "PEAKCLIP_REDIS_URL": os.environ.get("PEAKCLIP_REDIS_URL", ""),
 })
 
 failures = []
@@ -76,6 +76,7 @@ def run():
     from fastapi.testclient import TestClient
 
     import app as webapp
+    from api.routers import public
     from auth import passwords
     from auth.sessions import now
     from db import session_factory
@@ -86,6 +87,7 @@ def run():
     # Пайплайн не запускаем: очередь принимает задачу и молчит.
     queue.enqueue = lambda job_id: True
     queue.available = lambda: True
+    public.missing_tools = lambda: []  # This test never runs a media pipeline.
 
     # Этот набор проверяет арифметику старого общего тарифа 300/180/5/1080.
     # Пилотные 120/60/3/720 проверяет test_invited_pilot_flow.py. Явная
@@ -179,9 +181,12 @@ def run():
                 "resolution": "720p"}
 
         answer = client.post("/api/jobs", json={**base, "top": 6})
-        check(answer.status_code == 402, f"6 клипов на бесплатном: {answer.status_code}")
+        if not check(answer.status_code == 402,
+                     f"6 клипов на бесплатном: {answer.status_code} {answer.text}"):
+            return
         detail = answer.json().get("detail", {})
-        check(detail.get("code") == "plan_clips" and detail.get("allowed") == 5,
+        check(isinstance(detail, dict) and detail.get("code") == "plan_clips"
+              and detail.get("allowed") == 5,
               f"отказ по клипам без чисел: {detail}")
 
         # These modes render the union of two top-N lists. Billing only top
@@ -431,13 +436,43 @@ def run():
     got = row(dev_job)
     # 355, а не 360: по умолчанию формы пропускаются первые 5 минут записи
     # (ignore_start=300), и они не считаются и здесь.
-    check(got.kind == "unmetered" and got.source_minutes == 355 and got.clips == 20,
+    check(got.kind == "unmetered_final" and got.source_minutes == 355 and got.clips == 20,
           f"прогон в DEV обязан записываться для замеров: {got.kind} {got.source_minutes}")
     check(summary(free_id)["usedMinutes"] == before,
           "прогон в DEV съел остаток тарифа")
     with session_factory()() as db:
         db.get(Job, dev_job).status = "done"
         db.commit()
+
+    # An unmetered run can also lose its final usage transaction. Repair it
+    # once; retrying reconciliation must not multiply the cancellation fraction.
+    unmetered_job = make_job(free_id, status="running")
+    check(quota.reserve(unmetered_job, free_id, HOUR, {"unmetered": True}) is None,
+          "DEV reservation for the interrupted run")
+    initial_minutes = row(unmetered_job).source_minutes
+    with session_factory()() as db:
+        job = db.get(Job, unmetered_job)
+        job.status = "cancelled"
+        job.started_at = now() - timedelta(seconds=20)
+        job.finished_at = now()
+        job.progress = {"stage": "scanning", "scan": {"done": 1, "total": 2}}
+        db.commit()
+    with session_factory()() as db:
+        check(quota.reconcile_terminal_reservations(db, free_id) == 1,
+              "cancelled DEV run was not reconciled")
+        db.commit()
+    settled = row(unmetered_job)
+    check(settled.kind == "unmetered_final"
+          and settled.source_minutes == round(initial_minutes * 0.5, 1),
+          f"DEV cancellation accounting after recovery: {settled.kind} {settled.source_minutes}")
+    with session_factory()() as db:
+        check(quota.reconcile_terminal_reservations(db, free_id) == 0,
+              "already settled DEV run was reconciled again")
+        db.commit()
+    check(row(unmetered_job).source_minutes == settled.source_minutes,
+          "second reconciliation changed cancelled DEV minutes")
+    check(summary(free_id)["usedMinutes"] == before,
+          "recovered DEV run consumed the regular plan")
 
     # --- граница месяца ---------------------------------------------------
     # Прошлый месяц в остаток текущего не входит.

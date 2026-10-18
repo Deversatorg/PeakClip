@@ -321,7 +321,7 @@ def run():
             usage = db.execute(select(UsageEvent)
                                .where(UsageEvent.job_id == uuid.UUID(extension_id))).scalar_one()
         check("учёт: минут ноль, без счёта, клипов 3",
-              (usage.kind, usage.source_minutes, usage.clips), ("unmetered", 0.0, 3))
+              (usage.kind, usage.source_minutes, usage.clips), ("unmetered_final", 0.0, 3))
 
         print()
         print("лимит операций на прогон")

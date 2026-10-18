@@ -10,9 +10,9 @@
     final     — прогон закончился, в строке то, что реально потрачено;
     released  — прогон упал по вине сервиса, минуты вернулись целиком.
 
-    unmetered — прогон в режиме разработчика: записан ради замеров (минуты,
-                клипы, время слота), но в остаток не входит и ничем не
-                ограничен.
+    unmetered — незавершённый прогон в режиме разработчика;
+    unmetered_final — окончательный расход прогона без лимита или дорезки.
+                Оба вида нужны для замеров, но в остаток не входят.
 
 Режим разработчика — переключатель DEV в шапке плюс разрешение сервера
 (unlimited ниже): переключатель виден любому посетителю, и сам по себе лимиты
@@ -264,7 +264,7 @@ def record_unmetered(job_id, user_id, clips=0, seconds=0.0):
         else:
             db.add(UsageEvent(user_id=_uuid(user_id), job_id=_uuid(job_id), source_minutes=0.0,
                               clips=int(clips or 0), gpu_seconds=float(seconds or 0),
-                              period=period_of(), kind="unmetered"))
+                              period=period_of(), kind="unmetered_final"))
         db.commit()
 
 
@@ -380,6 +380,7 @@ def settle_in_session(db, job_id, status, snapshot=None, clips=0, seconds=0.0):
     if row is None or row.kind not in ("reserved", "unmetered"):
         return False
     if row.kind == "unmetered":
+        row.kind = "unmetered_final"
         if status == "cancelled":
             row.source_minutes = round(row.source_minutes * scanned_fraction(snapshot), 1)
     elif status == "done" and not clips:
@@ -413,9 +414,10 @@ def reconcile_terminal_reservations(db, user_id=None, period=None):
     """Repair committed terminal jobs whose usage transaction failed."""
     from models import Job, UsageEvent
     query = select(Job).join(UsageEvent, UsageEvent.job_id == Job.id).where(
+        Job.kind == "run",
         Job.status.in_(("done", "error", "cancelled")),
         Job.finished_at.is_not(None),
-        UsageEvent.kind == "reserved",
+        UsageEvent.kind.in_(("reserved", "unmetered")),
     )
     if user_id is not None:
         query = query.where(UsageEvent.user_id == _uuid(user_id))
