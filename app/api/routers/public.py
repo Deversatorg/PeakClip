@@ -21,8 +21,8 @@ import music_full
 import music_trends
 import speech
 import subtitles as subs
-from api.deps import (accounts_enabled, current_user, optional_user, spend,
-                      verified_user)
+from api.deps import (accounts_enabled, current_user, optional_user, require_admin,
+                      spend, verified_user)
 from jobs import clip_versions, rerender, store
 import sources
 from api.helpers import _IMMUTABLE, _url_matches_platform  # noqa: F401 — имя зовут тесты
@@ -43,8 +43,30 @@ router = APIRouter()
 
 
 def _check_version_access(run_id, candidate_id):
-    # Existing app is local/single-user. Do not expose blind-review recipes via
-    # the new API; workspace/session authorization is a separate pilot stage.
+    """Лабораторные версии кандидата: рецепты и оценки 0–3 из SQLite.
+
+    Кого пускать, решает require_admin на трёх маршрутах ниже. Без базы он
+    пропускает всех: это локальный инструмент одного человека, оценка пишется
+    под общим reviewer_id="local-user", и тут всё как было. Поэтому маршруты и
+    живут здесь, а не в lab.py: блок оценки в окне клипа нужен локальному
+    инструменту и без PEAKCLIP_LAB.
+
+    В режиме сервиса — только администратор. Раньше хватало входа, а
+    проверялось лишь, что кандидат есть в SQLite: любой вошедший, зная
+    лабораторный run_id чужого прогона (`<vod_id>-<12 hex>`), читал рецепты
+    его версий и дописывал оценки под тем же "local-user".
+
+    Владельца (run_id → candidate_runs.job_id → Job.user_id) не сверяем:
+    продуктовый интерфейс сюда больше не ходит — оценка беты теперь
+    PUT /api/runs/{run}/clips/{key}/rating (jobs/clip_feedback.py), а
+    лабораторную шкалу окно клипа у сервиса не рисует. Пустить владельца
+    значило бы оставить открытым вход, которым никто не пользуется, и смешать
+    оценки разных людей в лабораторной разметке под одним "local-user".
+    Отказ — 403 на любой прогон: свой, чужой и несуществующий неразличимы.
+
+    Версии слепого сравнения не отдаются никому — только через его
+    review-процесс.
+    """
     session = store_db().review_session(run_id)
     if session:
         raise HTTPException(409, "Версии слепого сравнения доступны только через его review-процесс")
@@ -52,13 +74,13 @@ def _check_version_access(run_id, candidate_id):
         raise HTTPException(404, "Кандидат не найден")
 
 
-@router.get("/api/runs/{run_id}/candidates/{candidate_id}/versions", dependencies=[Depends(current_user)])
+@router.get("/api/runs/{run_id}/candidates/{candidate_id}/versions", dependencies=[Depends(require_admin)])
 def stored_clip_versions(run_id: str, candidate_id: str):
     _check_version_access(run_id, candidate_id)
     return {"versions": store_db().clip_versions(run_id, candidate_id)}
 
 
-@router.post("/api/runs/{run_id}/candidates/{candidate_id}/versions/{version_id}/ratings", dependencies=[Depends(current_user)])
+@router.post("/api/runs/{run_id}/candidates/{candidate_id}/versions/{version_id}/ratings", dependencies=[Depends(require_admin)])
 def rate_stored_clip_version(run_id: str, candidate_id: str, version_id: str, payload: VersionRatingRequest):
     _check_version_access(run_id, candidate_id)
     try:
@@ -69,7 +91,7 @@ def rate_stored_clip_version(run_id: str, candidate_id: str, version_id: str, pa
     return {"rating_id": rating_id, "version_id": version_id}
 
 
-@router.get("/api/runs/{run_id}/candidates/{candidate_id}/versions/{version_id}/ratings", dependencies=[Depends(current_user)])
+@router.get("/api/runs/{run_id}/candidates/{candidate_id}/versions/{version_id}/ratings", dependencies=[Depends(require_admin)])
 def stored_clip_ratings(run_id: str, candidate_id: str, version_id: str):
     _check_version_access(run_id, candidate_id)
     return {"ratings": store_db().clip_rating_history(run_id, candidate_id, version_id)}
