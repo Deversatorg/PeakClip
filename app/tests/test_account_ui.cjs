@@ -602,7 +602,7 @@ test('у каждого английского текста есть русск�
   assert.deepEqual(missing, [], `нет в русском словаре: ${missing.join(', ')}`);
 });
 
-/* Оценка клипа в бете: общий модуль frontend/src/clipVerdicts.js, строка
+/* Оценка клипа в бете: общий модуль frontend/src/clipRating.js, строка
    клипа в истории (ClipVote.jsx) и окно клипа (clipVote в legacy.js). */
 function dictionaries() {
   const vm = require('node:vm');
@@ -615,9 +615,9 @@ function dictionaries() {
 }
 
 test('оценка беты: каждая подпись есть на всех семи языках', async () => {
-  const { VERDICTS, REASONS, TEXT } = await load('clipVerdicts.js');
-  const keys = [...VERDICTS, ...REASONS].map(([, , key]) => key)
-    .concat(Object.values(TEXT).map(([key]) => key));
+  const { GRADES, BROKEN_REASONS, WEAK_REASONS, TEXT } = await load('clipRating.js');
+  const labeled = [...GRADES, ...BROKEN_REASONS, ...WEAK_REASONS];
+  const keys = labeled.map(([, , key]) => key).concat(Object.values(TEXT).map(([key]) => key));
   assert.equal(new Set(keys).size, keys.length, 'ключ подписи повторяется');
   const dicts = dictionaries();
   for (const lang of ['ru', 'en', 'pl', 'uk', 'de', 'es', 'fr']) {
@@ -626,13 +626,29 @@ test('оценка беты: каждая подпись есть на всех 
   }
   // Запасной текст в коде — русский, как у соседних подписей, и он совпадает
   // со словарём: иначе экран до загрузки словаря говорил бы другими словами.
-  for (const [, label, key] of [...VERDICTS, ...REASONS]) assert.equal(dicts.ru[key], label);
+  for (const [, label, key] of labeled) assert.equal(dicts.ru[key], label);
+  // Прежних слов в словаре не осталось: забытая строка «Беру» — это кнопка,
+  // которой уже нет.
+  for (const old of ['js_clip_rate_take', 'js_clip_rate_meh', 'js_clip_rate_miss']) {
+    assert.equal(old in dicts.ru, false, `в словаре осталось ${old}`);
+  }
+});
+
+test('оценка беты: шкала 0–3, у 0 и 1 свои причины, у 2 и 3 — никаких', async () => {
+  const { GRADES, BROKEN_REASONS, WEAK_REASONS, asksWhy, gradeLabel, reasonsFor } =
+    await load('clipRating.js');
+  assert.deepEqual(GRADES.map(([value]) => value), [0, 1, 2, 3]);
+  assert.deepEqual(reasonsFor(0).reasons, BROKEN_REASONS);
+  assert.deepEqual(reasonsFor(1).reasons, WEAK_REASONS);
+  assert.deepEqual([asksWhy(0), asksWhy(1), asksWhy(2), asksWhy(3), asksWhy(null)],
+    [true, true, false, false, false], 'ноль спрашивает «что сломано», а не молчит');
+  assert.equal(gradeLabel(0, 'Сломан'), '0 · Сломан');
 });
 
 test('оценка беты: PUT несёт оценку целиком, снятие — DELETE, отказы — кодом', async () => {
-  const { sendRating, downloadUrl } = await load('clipVerdicts.js');
+  const { sendRating, downloadUrl } = await load('clipRating.js');
   const calls = [];
-  let reply = { status: 200, body: { rating: { verdict: 'miss', reasons: ['title'], note: 'x' } } };
+  let reply = { status: 200, body: { rating: { grade: 1, reasons: ['title'], note: 'x' } } };
   const original = globalThis.fetch;
   globalThis.fetch = async (url, init = {}) => {
     calls.push({ url, method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null });
@@ -641,27 +657,30 @@ test('оценка беты: PUT несёт оценку целиком, сня�
   };
   try {
     const key = 'clip_1 Момент.mp4';   // у старых прогонов ключ — имя файла
-    const ok = await sendRating('run-1', key, { verdict: 'miss', reasons: ['title'], note: 'x' });
+    const ok = await sendRating('run-1', key, { grade: 1, reasons: ['title'], note: 'x' });
     assert.deepEqual(ok, { ok: true, rating: reply.body.rating, problem: '' });
     assert.equal(calls[0].url, `/api/runs/run-1/clips/${encodeURIComponent(key)}/rating`);
     assert.equal(calls[0].method, 'PUT');
-    assert.deepEqual(calls[0].body, { verdict: 'miss', reasons: ['title'], note: 'x' });
+    assert.deepEqual(calls[0].body, { grade: 1, reasons: ['title'], note: 'x' });
 
-    await sendRating('run-1', 'k', { verdict: 'take', reasons: ['title'], note: '' });
-    assert.deepEqual(calls[1].body.reasons, [], 'у «беру» причин нет — сервер их не получает');
-    await sendRating('run-1', 'k', { verdict: 'meh', reasons: [], note: 'я'.repeat(1200) });
-    assert.equal(calls[2].body.note.length, 1000, 'заметка обрезана до того, что примет сервер');
+    await sendRating('run-1', 'k', { grade: 3, reasons: ['title'], note: '' });
+    assert.deepEqual(calls[1].body.reasons, [], 'у 3 причин нет — сервер их не получает');
+    await sendRating('run-1', 'k', { grade: 0, reasons: ['no_audio', 'title'], note: '' });
+    assert.deepEqual(calls[2].body, { grade: 0, reasons: ['no_audio'], note: '' },
+      'ноль уходит нулём, а причины — только «что сломано»');
+    await sendRating('run-1', 'k', { grade: 1, reasons: [], note: 'я'.repeat(1200) });
+    assert.equal(calls[3].body.note.length, 1000, 'заметка обрезана до того, что примет сервер');
 
     reply = { status: 204, body: null };
     assert.deepEqual(await sendRating('run-1', 'k', null), { ok: true, rating: null, problem: '' });
-    assert.equal(calls[3].method, 'DELETE');
+    assert.equal(calls[4].method, 'DELETE');
 
     for (const [status, problem] of [[401, 'signin'], [404, 'gone'], [429, 'failed'], [500, 'failed']]) {
       reply = { status, body: {} };
-      assert.equal((await sendRating('run-1', 'k', { verdict: 'take' })).problem, problem, `HTTP ${status}`);
+      assert.equal((await sendRating('run-1', 'k', { grade: 2 })).problem, problem, `HTTP ${status}`);
     }
     reply = 'network';
-    assert.equal((await sendRating('run-1', 'k', { verdict: 'take' })).problem, 'failed');
+    assert.equal((await sendRating('run-1', 'k', { grade: 2 })).problem, 'failed');
 
     // Скачивание: та же свежая ссылка, но POST — сервер отмечает, что клип взяли.
     calls.length = 0;
@@ -679,8 +698,8 @@ test('оценка беты: PUT несёт оценку целиком, сня�
 
 test('история: подтверждённая оценка лежит поверх ответа, пока он говорит старое', async () => {
   const { applyMarks, settledMarks, clipRef } = await load('pages/profile/historyView.js');
-  const take = { verdict: 'take', reasons: [], note: '', updatedAt: '2026-10-16T10:00:00+00:00' };
-  const meh = { verdict: 'meh', reasons: ['title'], note: '', updatedAt: '2026-10-16T10:05:00+00:00' };
+  const take = { grade: 2, reasons: [], note: '', updatedAt: '2026-10-16T10:00:00+00:00' };
+  const meh = { grade: 1, reasons: ['title'], note: '', updatedAt: '2026-10-16T10:05:00+00:00' };
   const server = (rating) => [{ runId: 'r', clips: [{ key: 'a', rating }, { key: 'b', rating: null }] }];
   const rates = new Map([[clipRef('r', 'a'), { rating: take, over: null }]]);
 

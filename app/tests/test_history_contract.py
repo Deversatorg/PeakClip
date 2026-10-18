@@ -137,9 +137,11 @@ check([clip["favorite"] for clip in marked["clips"]] == [True, False],
 
 # Оценка беты ложится на клип по тому же ключу, что звезда и удаление.
 check(all(clip["rating"] is None for clip in run["clips"]), "оценка без оценки")
-take = {"verdict": "take", "reasons": [], "note": "", "updatedAt": "2026-10-16T10:00:00+00:00"}
-rated = history._run(job(), marked_clips, ratings={"u-1": take, "gone-key": take})
-check([clip["rating"] for clip in rated["clips"]] == [take, None], "оценка стоит не у того клипа")
+broken = {"grade": 0, "reasons": ["no_audio"], "note": "",
+          "updatedAt": "2026-10-16T10:00:00+00:00"}
+rated = history._run(job(), marked_clips, ratings={"u-1": broken, "gone-key": broken})
+check([clip["rating"] for clip in rated["clips"]] == [broken, None],
+      "оценка стоит не у того клипа (или ноль потерялся как «нет оценки»)")
 
 # Прогон, где вместо названия была ссылка, а в клипах — "Часть 1. Название стрима"
 seq_clips = [{"clip": "c1.mp4", "title": "Часть 1. Lex Fridman Podcast #500", "event_time": "10:00", "duration_s": 30}]

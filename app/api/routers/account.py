@@ -104,7 +104,7 @@ def favorite_clip(run_id: str, key: str, payload: ClipFavoriteRequest,
 @router.put("/runs/{run_id}/clips/{key}/rating")
 def rate_clip(run_id: str, key: str, payload: ClipRatingRequest, request: Request,
               user=Depends(current_user)):
-    """Оценка клипа для беты: «беру / так себе / мимо», причины и заметка.
+    """Оценка клипа для беты: 0–3 (0 — клип сломан), причины и заметка.
 
     Пишется в продуктовую базу под этим человеком (jobs/clip_feedback), а не в
     лабораторную под общим «local-user», как оценка версий в public.py.
@@ -116,7 +116,7 @@ def rate_clip(run_id: str, key: str, payload: ClipRatingRequest, request: Reques
     from jobs import clip_feedback
     from jobs.clip_manage import ClipManageError
     try:
-        return {"rating": clip_feedback.rate(run_id, user, key, payload.verdict,
+        return {"rating": clip_feedback.rate(run_id, user, key, payload.grade,
                                              payload.reasons, payload.note)}
     except ClipManageError as exc:
         raise HTTPException(exc.status, exc.payload()) from exc
@@ -124,7 +124,7 @@ def rate_clip(run_id: str, key: str, payload: ClipRatingRequest, request: Reques
 
 @router.delete("/runs/{run_id}/clips/{key}/rating", status_code=204)
 def clear_clip_rating(run_id: str, key: str, request: Request, user=Depends(current_user)):
-    """Снять оценку — повторное нажатие на выбранное слово."""
+    """Снять оценку — повторное нажатие на выбранную цифру."""
     spend(request, user, "clip-rating", settings.clip_ratings_per_hour)
     from jobs import clip_feedback
     from jobs.clip_manage import ClipManageError
@@ -293,7 +293,7 @@ def export_account(user=Depends(current_user)):
             "clip_ratings": [{
                 "run_id": str(row.job_id),
                 "clip": row.clip_key,
-                "verdict": row.verdict,
+                "grade": row.grade,
                 "reasons": list(row.reasons or []),
                 "note": row.note,
                 "created_at": _stamp(row.created_at),

@@ -280,9 +280,11 @@ def invite_revoke(email):
     print(f"Отозвано инвайтов для {email}: {count}")
 
 
-# Слова оценок и причин — те же, что на экране (frontend/src/clipVerdicts.js).
-VERDICT_WORDS = {"take": "беру", "meh": "так себе", "miss": "мимо"}
-REASON_WORDS = {"wrong_moment": "не тот момент", "cut_start": "обрезано начало",
+# Слова оценок и причин — те же, что на экране (frontend/src/clipRating.js).
+GRADE_WORDS = {0: "0 · сломан", 1: "1 · слабый", 2: "2 · хороший", 3: "3 · очень сильный"}
+REASON_WORDS = {"no_audio": "нет звука", "bad_video": "плохая картинка",
+                "desync": "звук не совпадает с картинкой",
+                "wrong_moment": "не тот момент", "cut_start": "обрезано начало",
                 "cut_end": "обрезан конец", "bad_frame": "плохой кадр 9:16",
                 "subtitles": "субтитры", "title": "название"}
 
@@ -290,7 +292,7 @@ REASON_WORDS = {"wrong_moment": "не тот момент", "cut_start": "обр
 def _empty_numbers():
     from collections import Counter
     return {"runs": 0, "clips": 0, "last_run": None, "downloaded": 0, "downloads": 0,
-            "deleted": 0, "verdicts": Counter(), "reasons": Counter(), "notes": 0}
+            "deleted": 0, "grades": Counter(), "reasons": Counter(), "notes": 0}
 
 
 def _beta_numbers(db):
@@ -325,23 +327,23 @@ def _beta_numbers(db):
         elif kind == "delete":
             row["deleted"] = times
 
-    for user_id, verdict, reasons, note in db.execute(
-            select(ClipRating.user_id, ClipRating.verdict, ClipRating.reasons, ClipRating.note)):
+    for user_id, grade, reasons, note in db.execute(
+            select(ClipRating.user_id, ClipRating.grade, ClipRating.reasons, ClipRating.note)):
         row = numbers.setdefault(user_id, _empty_numbers())
-        row["verdicts"][verdict] += 1
+        row["grades"][grade] += 1
         row["reasons"].update(reasons or [])
         row["notes"] += bool(note.strip())
     return numbers
 
 
 def _beta_line(row):
-    rated = sum(row["verdicts"].values())
-    verdicts = ", ".join(f"{word} {row['verdicts'][key]}"
-                         for key, word in VERDICT_WORDS.items() if row["verdicts"][key])
+    rated = sum(row["grades"].values())
+    grades = ", ".join(f"{word}: {row['grades'][key]}"
+                       for key, word in GRADE_WORDS.items() if row["grades"][key])
     return (f"прогонов: {row['runs']}, клипов в истории: {row['clips']}"
             f" · скачано клипов: {row['downloaded']} (скачиваний: {row['downloads']})"
             f" · удалено: {row['deleted']}"
-            f" · оценок: {rated}" + (f" ({verdicts})" if verdicts else ""))
+            f" · оценок: {rated}" + (f" ({grades})" if grades else ""))
 
 
 def beta_summary():
@@ -366,7 +368,7 @@ def beta_summary():
         marks = (["админ"] if user.role == "admin" else []) + (["удалён"] if user.deleted_at else [])
         print()
         print(user.email + (f" ({', '.join(marks)})" if marks else ""))
-        if not (row["runs"] or row["downloads"] or row["deleted"] or row["verdicts"]):
+        if not (row["runs"] or row["downloads"] or row["deleted"] or row["grades"]):
             print("  ничего не нарезал")
             continue
         print("  " + _beta_line(row))
@@ -383,7 +385,7 @@ def beta_summary():
             print("  " + " · ".join(details))
         for key in ("runs", "clips", "downloaded", "downloads", "deleted", "notes"):
             total[key] += row[key]
-        total["verdicts"].update(row["verdicts"])
+        total["grades"].update(row["grades"])
     print()
     print("Всего: " + _beta_line(total))
 

@@ -96,25 +96,31 @@ def accepted(**payload):
         return False
 
 
-check("три слова и причины — принято",
-      accepted(verdict="miss", reasons=["cut_start", "title"], note="мимо"), True)
-check("одно слово без причин — принято", accepted(verdict="take"), True)
-check("чужое слово — отказ", accepted(verdict="maybe"), False)
-check("оценка числом из лаборатории — отказ", accepted(verdict=2), False)
-check("без слова — отказ", accepted(reasons=["title"]), False)
-check("незнакомая причина — отказ", accepted(verdict="meh", reasons=["boring"]), False)
-check("лишнее поле — отказ", accepted(verdict="take", reviewer_id="local-user"), False)
-check("заметка длиннее 1000 — отказ", accepted(verdict="meh", note="x" * 1001), False)
-check("причин больше шести — отказ", accepted(verdict="miss", reasons=["title"] * 7), False)
+check("ступень и причины — принято",
+      accepted(grade=1, reasons=["cut_start", "title"], note="слабый"), True)
+check("одна ступень без причин — принято", accepted(grade=3), True)
+check("сломанный клип — тоже оценка", accepted(grade=0, reasons=["no_audio"]), True)
+check("ступень выше 3 — отказ", accepted(grade=4), False)
+check("ступень ниже 0 — отказ", accepted(grade=-1), False)
+check("прежнее слово — отказ", accepted(grade="take"), False)
+check("цифра строкой — отказ", accepted(grade="2"), False)
+check("true вместо цифры — отказ", accepted(grade=True), False)
+check("без ступени — отказ", accepted(reasons=["title"]), False)
+check("незнакомая причина — отказ", accepted(grade=1, reasons=["boring"]), False)
+check("лишнее поле — отказ", accepted(grade=2, reviewer_id="local-user"), False)
+check("заметка длиннее 1000 — отказ", accepted(grade=1, note="x" * 1001), False)
+check("причин больше девяти — отказ", accepted(grade=1, reasons=["title"] * 10), False)
 
 print()
 print("коды совпадают: запрос, база, страница")
 fields = ClipRatingRequest.model_fields
-verdict_codes = tuple(fields["verdict"].annotation.__args__)
 reason_codes = tuple(fields["reasons"].annotation.__args__[0].__args__)
-check("слова запроса = слова базы", verdict_codes, feedback_model.VERDICTS)
+check("ступени базы — 0–3", feedback_model.GRADES, (0, 1, 2, 3))
 check("причины запроса = причины базы", reason_codes, feedback_model.REASONS)
-page = open(os.path.join(ROOT, "frontend", "src", "clipVerdicts.js"), encoding="utf-8").read()
+check("причины ступеней — это все причины базы, у каждой своя",
+      tuple(reason for grade in sorted(feedback_model.REASONS_BY_GRADE)
+            for reason in feedback_model.REASONS_BY_GRADE[grade]), feedback_model.REASONS)
+page = open(os.path.join(ROOT, "frontend", "src", "clipRating.js"), encoding="utf-8").read()
 
 
 def page_codes(name):
@@ -122,12 +128,19 @@ def page_codes(name):
     return tuple(re.findall(r"\['([a-z_]+)'", block))
 
 
-check("слова страницы = слова базы", page_codes("VERDICTS"), feedback_model.VERDICTS)
-check("причины страницы = причины базы", page_codes("REASONS"), feedback_model.REASONS)
+def page_grades():
+    block = re.search(r"export const GRADES = \[(.*?)\];", page, re.S).group(1)
+    return tuple(int(value) for value in re.findall(r"\[(\d),", block))
+
+
+check("ступени страницы = ступени базы", page_grades(), feedback_model.GRADES)
+check("причины сломанного: страница = база", page_codes("BROKEN_REASONS"),
+      feedback_model.BROKEN_REASONS)
+check("причины слабого: страница = база", page_codes("WEAK_REASONS"),
+      feedback_model.WEAK_REASONS)
 migration = open(os.path.join(APP, "migrations", "versions",
-                              "d41f7a2c9e63_clip_ratings_and_events.py"), encoding="utf-8").read()
-check("CHECK оценки в миграции — те же слова",
-      "verdict IN ('take', 'meh', 'miss')" in migration, True)
+                              "f3c1a7e9b2d4_clip_ratings_grade.py"), encoding="utf-8").read()
+check("CHECK оценки в миграции — те же ступени", "grade BETWEEN 0 AND 3" in migration, True)
 
 print()
 print("маршруты: свой человек и счётчик частоты")
@@ -238,7 +251,7 @@ def run_service():
 
             print()
             print("оценка: отказы")
-            body = {"verdict": "miss", "reasons": ["cut_end"], "note": ""}
+            body = {"grade": 1, "reasons": ["cut_end"], "note": ""}
             check("без входа — 401", guest.put(rate(mine_run, "m1"), json=body).status_code, 401)
             answer = theirs.put(rate(mine_run, "m1"), json=body)
             check("чужой прогон — 404 not_found",
@@ -251,8 +264,10 @@ def run_service():
             answer = mine.put(rate(mine_run, "nope"), json=body)
             check("несуществующий клип — 404 clip_not_found",
                   (answer.status_code, answer.json()["detail"]["code"]), (404, "clip_not_found"))
-            check("чужое слово — 422",
-                  mine.put(rate(mine_run, "m1"), json={"verdict": "maybe"}).status_code, 422)
+            check("ступень вне шкалы — 422",
+                  mine.put(rate(mine_run, "m1"), json={"grade": 7}).status_code, 422)
+            check("прежнее слово — 422",
+                  mine.put(rate(mine_run, "m1"), json={"verdict": "take"}).status_code, 422)
             check("лишнее поле — 422",
                   mine.put(rate(mine_run, "m1"),
                            json={**body, "reviewer_id": "local-user"}).status_code, 422)
@@ -261,12 +276,12 @@ def run_service():
             print()
             print("оценка: запись под своим человеком")
             answer = mine.put(rate(mine_run, "m1"), json={
-                "verdict": "miss", "reasons": ["title", "cut_start", "title"],
+                "grade": 1, "reasons": ["title", "cut_start", "title", "no_audio"],
                 "note": "  начало срезано  "})
             check("ответ 200", answer.status_code, 200)
             saved = answer.json()["rating"]
-            check("причины — в порядке экрана, без повторов", saved["reasons"],
-                  ["cut_start", "title"])
+            check("причины — только своей ступени, в порядке экрана, без повторов",
+                  saved["reasons"], ["cut_start", "title"])
             check("заметка без пробелов по краям", saved["note"], "начало срезано")
             rows = ratings(owner_id)
             check("одна строка в Postgres", len(rows), 1)
@@ -282,27 +297,30 @@ def run_service():
                    moment["position"]["clip"], moment["run"]["job_id"]),
                   ("cand-m1", {"version_id": "v-m1"}, 1, str(mine_run)))
             first_update = row.updated_at
-            again = mine.put(rate(mine_run, "m1"), json={"verdict": "take", "reasons": [],
+            again = mine.put(rate(mine_run, "m1"), json={"grade": 3, "reasons": ["title"],
                                                           "note": ""}).json()["rating"]
             rows = ratings(owner_id)
-            check("повторная оценка заменяет прежнюю, а не добавляет",
-                  [(r.verdict, r.reasons) for r in rows], [("take", [])])
+            check("повторная оценка заменяет прежнюю, а не добавляет; у 3 причин нет",
+                  [(r.grade, r.reasons) for r in rows], [(3, [])])
             check("время правки сдвинулось", rows[0].updated_at >= first_update, True)
-            check("ответ — новая оценка", again["verdict"], "take")
-            mine.put(rate(mine_run, "m2"), json={"verdict": "meh", "reasons": ["bad_frame"]})
+            check("ответ — новая оценка", again["grade"], 3)
+            # Ноль — настоящая оценка: сломанный клип, а не «не оценён».
+            mine.put(rate(mine_run, "m2"), json={"grade": 0, "reasons": ["bad_video", "title"]})
+            check("у сломанного — только его причины",
+                  [r.reasons for r in ratings(owner_id) if r.clip_key == "m2"], [["bad_video"]])
 
             print()
             print("оценка в истории и в окне клипа")
             runs = {run["runId"]: run for run in mine.get("/api/runs").json()["runs"]}
             by_key = {clip["key"]: clip["rating"] for clip in runs[str(mine_run)]["clips"]}
-            check("история видит оценки", {key: (value or {}).get("verdict")
-                                           for key, value in by_key.items()},
-                  {"m1": "take", "m2": "meh", "m3": None})
+            check("история видит оценки, и ноль — не «нет оценки»",
+                  {key: (value or {}).get("grade") for key, value in by_key.items()},
+                  {"m1": 3, "m2": 0, "m3": None})
             job = mine.get(f"/api/jobs/{mine_run}").json()
             check("окно клипа видит оценки",
-                  [(clip.get("uid"), (clip.get("rating") or {}).get("verdict"))
+                  [(clip.get("uid"), (clip.get("rating") or {}).get("grade"))
                    for clip in job["clips"]],
-                  [("m1", "take"), ("m2", "meh"), ("m3", None)])
+                  [("m1", 3), ("m2", 0), ("m3", None)])
             theirs_runs = theirs.get("/api/runs").json()["runs"]
             check("у другого человека чужих оценок нет",
                   [clip["rating"] for run in theirs_runs for clip in run["clips"]], [None])
@@ -322,14 +340,14 @@ def run_service():
             settings.clip_ratings_per_hour = 0
             try:
                 check("сверх потолка — 429",
-                      theirs.put(rate(theirs_run, "t1"), json={"verdict": "meh"}).status_code, 429)
+                      theirs.put(rate(theirs_run, "t1"), json={"grade": 1}).status_code, 429)
                 check("снятие тоже считается",
                       theirs.delete(rate(theirs_run, "t1")).status_code, 429)
             finally:
                 settings.clip_ratings_per_hour = limit
             check("и ничего не записано", ratings(other_id), [])
             check("под потолком — снова можно",
-                  theirs.put(rate(theirs_run, "t1"), json={"verdict": "take"}).status_code, 200)
+                  theirs.put(rate(theirs_run, "t1"), json={"grade": 2}).status_code, 200)
 
             print()
             print("скачивание — сигнал «взял»")
@@ -385,7 +403,7 @@ def run_service():
                   ("прогонов: 1, клипов в истории: 2" in owner_block,
                    "скачано клипов: 1 (скачиваний: 2)" in owner_block,
                    "удалено: 1" in owner_block,
-                   "оценок: 1 (беру 1)" in owner_block), (True, True, True, True))
+                   "оценок: 1 (3 · очень сильный: 1)" in owner_block), (True, True, True, True))
             check("у тихого — «ничего не нарезал»",
                   "ничего не нарезал" in text.split("quiet@example.com", 1)[1].split("\n\n", 1)[0],
                   True)
@@ -402,9 +420,9 @@ def run_service():
                                        len(events(owner_id, "delete"))), (2, 1))
             export = mine.get("/api/account/export").json()
             check("выгрузка данных отдаёт оценку и сигналы человека",
-                  ([(row["run_id"], row["clip"], row["verdict"]) for row in export["clip_ratings"]],
+                  ([(row["run_id"], row["clip"], row["grade"]) for row in export["clip_ratings"]],
                    [row["kind"] for row in export["clip_events"]]),
-                  ([(str(mine_run), "m1", "take")], ["download", "download", "delete"]))
+                  ([(str(mine_run), "m1", 3)], ["download", "download", "delete"]))
             check("и ничего чужого",
                   [row["clip"] for row in theirs.get("/api/account/export").json()["clip_ratings"]],
                   ["t1"])

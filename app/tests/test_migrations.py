@@ -151,15 +151,10 @@ try:
     check(step.returncode == 0 and moment_columns() == ["clip_events", "clip_ratings"],
           f"повторный накат снимка момента не вернул колонки:\n{step.stdout}\n{step.stderr}")
 
-    # Слово оценки и «одна оценка на клип» держит сама база, а не только код:
-    # разметка беты — это данные для обучения, и кривая строка в них дороже
-    # отказа при записи.
     from sqlalchemy.exc import IntegrityError
 
     probe = create_engine(temp_url)
     user_id, job_id = uuid.uuid4(), uuid.uuid4()
-    rating = ("INSERT INTO clip_ratings (id, user_id, job_id, clip_key, candidate_id, version_id, "
-              "verdict, reasons, note) VALUES (:id, :user, :job, 'k1', '', '', :verdict, '[]', '')")
 
     def refused(statement, **params):
         try:
@@ -169,15 +164,55 @@ try:
             return True
         return False
 
+    def ratings_by(column):
+        with probe.connect() as connection:
+            return dict(connection.execute(text(
+                f"SELECT clip_key, {column} FROM clip_ratings")).all())
+
     with probe.begin() as connection:
         connection.execute(text("INSERT INTO users (id, email, display_name, role, plan) "
                                 "VALUES (:id, 'beta@example.com', '', 'user', 'free')"),
                            {"id": user_id})
+
+    # Шкала 0–3 (f3c1a7e9b2d4): слова прежних оценок переносятся цифрами,
+    # обратный шаг сводит цифры к словам — строки не теряются ни в одну сторону.
+    step = alembic(["downgrade", "b7e2c4f19a85"], url)
+    check(step.returncode == 0, f"откат шкалы 0–3 упал:\n{step.stdout}\n{step.stderr}")
+    worded = ("INSERT INTO clip_ratings (id, user_id, job_id, clip_key, candidate_id, version_id, "
+              "verdict, reasons, note) VALUES (:id, :user, :job, :key, '', '', :verdict, '[]', '')")
+    with probe.begin() as connection:
+        for key, verdict in (("w1", "take"), ("w2", "meh"), ("w3", "miss")):
+            connection.execute(text(worded), {"id": uuid.uuid4(), "user": user_id,
+                                              "job": job_id, "key": key, "verdict": verdict})
+    step = alembic(["upgrade", "head"], url)
+    check(step.returncode == 0, f"накат шкалы 0–3 упал:\n{step.stdout}\n{step.stderr}")
+    check(ratings_by("grade") == {"w1": 2, "w2": 1, "w3": 1},
+          f"слова перенеслись не теми цифрами: {ratings_by('grade')}")
+    with probe.begin() as connection:
+        connection.execute(text("UPDATE clip_ratings SET grade = 3 WHERE clip_key = 'w1'"))
+        connection.execute(text("UPDATE clip_ratings SET grade = 0 WHERE clip_key = 'w3'"))
+    step = alembic(["downgrade", "b7e2c4f19a85"], url)
+    check(step.returncode == 0 and ratings_by("verdict") == {"w1": "take", "w2": "meh",
+                                                              "w3": "miss"},
+          f"обратный шаг свёл цифры не к тем словам:\n{step.stderr}")
+    step = alembic(["upgrade", "head"], url)
+    check(step.returncode == 0, f"повторный накат шкалы 0–3 упал:\n{step.stdout}\n{step.stderr}")
+    with probe.begin() as connection:
+        connection.execute(text("DELETE FROM clip_ratings"))
+
+    # Ступень оценки и «одна оценка на клип» держит сама база, а не только код:
+    # разметка беты — это данные для обучения, и кривая строка в них дороже
+    # отказа при записи.
+    rating = ("INSERT INTO clip_ratings (id, user_id, job_id, clip_key, candidate_id, version_id, "
+              "grade, reasons, note) VALUES (:id, :user, :job, 'k1', '', '', :grade, '[]', '')")
+    with probe.begin() as connection:
         connection.execute(text(rating), {"id": uuid.uuid4(), "user": user_id, "job": job_id,
-                                          "verdict": "take"})
-    check(refused(rating, id=uuid.uuid4(), user=user_id, job=uuid.uuid4(), verdict="maybe"),
-          "база приняла оценку чужим словом")
-    check(refused(rating, id=uuid.uuid4(), user=user_id, job=job_id, verdict="miss"),
+                                          "grade": 0})
+    check(refused(rating, id=uuid.uuid4(), user=user_id, job=uuid.uuid4(), grade=4),
+          "база приняла ступень выше 3")
+    check(refused(rating, id=uuid.uuid4(), user=user_id, job=uuid.uuid4(), grade=-1),
+          "база приняла ступень ниже 0")
+    check(refused(rating, id=uuid.uuid4(), user=user_id, job=job_id, grade=2),
           "база приняла вторую оценку того же клипа")
     check(refused("INSERT INTO clip_events (user_id, job_id, clip_key, candidate_id, kind, meta) "
                   "VALUES (:user, :job, '', '', 'like', '{}')", user=user_id, job=job_id),

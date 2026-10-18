@@ -3489,10 +3489,10 @@ pre#log{
 .clip__rating-hint{margin:var(--s2) 0 0; font-size:.8rem; line-height:1.5; color:var(--text-muted)}
 .clip__rating-status{min-height:1.2em; margin-top:var(--s2); color:var(--text-muted); font-size:.8rem}
 
-/* Оценка клипа в бете (clipVerdicts.js): «беру / так себе / мимо». Одна
+/* Оценка клипа в бете (clipRating.js): шкала 0–3, 0 — сломанный клип. Одна
    разметка на два места — окно клипа и строку клипа в истории (cvote--line),
-   поэтому и вид один. Три слова — сегменты одной панели, как действия в
-   истории (.hbar): выбор виден цветом и словом, а не только заливкой.
+   поэтому и вид один. Четыре ступени — сегменты одной панели, как действия в
+   истории (.hbar): выбор виден цветом и подписью, а не только заливкой.
    Причины — тише, мелкими метками: их спрашивают по желанию. */
 .cvote{display:grid; gap:var(--s2); padding:var(--s3) 0; border-top:1px solid var(--border)}
 .cvote--line{padding:0; border-top:0; margin-top:6px}
@@ -3511,9 +3511,22 @@ pre#log{
 .cvote__btn:hover{color:var(--text)}
 .cvote__btn:focus-visible, .cvote__tag:focus-visible{outline:2px solid var(--focus); outline-offset:2px}
 .cvote[aria-busy="true"] .cvote__btn, .cvote[aria-busy="true"] .cvote__tag{cursor:progress}
-.cvote__btn[aria-pressed="true"][data-verdict="take"]{color:var(--acid); background:rgba(216,255,62,.08)}
-.cvote__btn[aria-pressed="true"][data-verdict="meh"]{color:var(--res-fast); background:rgba(255,217,61,.08)}
-.cvote__btn[aria-pressed="true"][data-verdict="miss"]{color:var(--signal); background:rgba(255,77,46,.09)}
+/* Цвет ступени: 0 — сломан (красный сигнал), 1 — слабый (жёлтый), 2 и 3 —
+   кислотный, у тройки ярче фон. Тот же порядок цветов, что был у «мимо /
+   так себе / беру». */
+.cvote__btn[aria-pressed="true"][data-grade="0"]{color:var(--signal); background:rgba(255,77,46,.09)}
+.cvote__btn[aria-pressed="true"][data-grade="1"]{color:var(--res-fast); background:rgba(255,217,61,.08)}
+.cvote__btn[aria-pressed="true"][data-grade="2"]{color:var(--acid); background:rgba(216,255,62,.08)}
+.cvote__btn[aria-pressed="true"][data-grade="3"]{color:var(--acid); background:rgba(216,255,62,.18)}
+/* Четыре ступени с подписями в одну строку на телефоне не помещаются —
+   там они встают сеткой 2×2 на всю ширину, а не уезжают вбок. */
+@media (max-width:560px){
+  .cvote__acts{display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); width:100%}
+  .cvote__btn{white-space:normal; padding:6px 10px}
+  .cvote__btn + .cvote__btn{border-left:0}
+  .cvote__btn:nth-child(even){border-left:1px solid var(--border)}
+  .cvote__btn:nth-child(n+3){border-top:1px solid var(--border)}
+}
 .cvote__more{display:grid; gap:var(--s2)}
 .cvote__why{display:flex; flex-wrap:wrap; align-items:center; gap:6px}
 .cvote__more[hidden], .cvote__why[hidden]{display:none}

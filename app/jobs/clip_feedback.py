@@ -1,6 +1,7 @@
 """Оценка клипа и неявные сигналы — для закрытой беты (2026-10-16).
 
-Оценка — «беру / так себе / мимо», причины и заметка; одна у человека на
+Оценка — 0–3 (0 — клип сломан, 1 — слабый, 2 — хороший, 3 — очень
+сильный, models/clip_feedback.py), причины и заметка; одна у человека на
 клип, повторная заменяет прежнюю. Ставится и у идущей нарезки, как звезда
 (jobs/history_manage.set_favorite): живёт в своей таблице, и раннер,
 переписывающий `result`, её не задевает.
@@ -28,7 +29,7 @@ from sqlalchemy import delete, func, select
 
 from jobs import clip_files
 from jobs.clip_manage import ClipManageError, find_clip
-from models.clip_feedback import REASONS
+from models.clip_feedback import REASONS_BY_GRADE
 
 # Снимок момента: какая у него схема и какие поля записи клипа в него идут.
 # Поля — списком, а не «всё, что есть»: в записи ещё ссылки, id файлов и
@@ -180,18 +181,21 @@ def _stamp(value):
 
 def public(row):
     """Оценка глазами страницы."""
-    return {"verdict": row.verdict, "reasons": list(row.reasons or []), "note": row.note,
+    return {"grade": row.grade, "reasons": list(row.reasons or []), "note": row.note,
             "updatedAt": row.updated_at.isoformat() if row.updated_at else None}
 
 
-def rate(job_id, user, key, verdict, reasons=(), note=""):
+def rate(job_id, user, key, grade, reasons=(), note=""):
     """Поставить или заменить оценку клипа. Возвращает её в форме для страницы."""
     from sqlalchemy.dialects.postgresql import insert
 
     from models import ClipRating
 
-    # Причины — в порядке экрана и без повторов: так их проще считать в сводке.
-    reasons = [reason for reason in REASONS if reason in set(reasons or ())]
+    # Причины — только своей ступени, в порядке экрана и без повторов: «нет
+    # звука» у очень сильного клипа — противоречие, а не уточнение, и в
+    # сводке его не должно быть.
+    reasons = [reason for reason in REASONS_BY_GRADE.get(grade, ())
+               if reason in set(reasons or ())]
     note = (note or "").strip()
     with _session() as db:
         job = _run(db, job_id, user)
@@ -201,7 +205,7 @@ def rate(job_id, user, key, verdict, reasons=(), note=""):
                                   "Клип не найден — возможно, он уже удалён")
         values = {"candidate_id": str(record.get("candidate_id") or "")[:64],
                   "version_id": _version_id(record),
-                  "verdict": verdict, "reasons": reasons, "note": note,
+                  "grade": grade, "reasons": reasons, "note": note,
                   "moment": snapshot(job, record)}
         # Upsert, а не «нашёл — поправил»: два быстрых нажатия иначе оба не
         # нашли бы строку, и второе упало бы на уникальном индексе.

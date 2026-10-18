@@ -23,20 +23,28 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import (BigInteger, CheckConstraint, ForeignKey, Index, String, Text,
-                        UniqueConstraint)
+from sqlalchemy import (BigInteger, CheckConstraint, ForeignKey, Index, SmallInteger, String,
+                        Text, UniqueConstraint)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from db import Base
 from models.common import JSON_COLUMN, UUID_PK, now_column, updated_column, uuid_pk
 
-# Оценка — три слова, а не шкала: «беру / так себе / мимо». Шкала 0–3 из
-# лаборатории требует легенды, а в бете нужен ответ на один вопрос — взял бы
-# человек этот клип или нет.
-VERDICTS = ("take", "meh", "miss")
+# Оценка — шкала 0–3, как в лаборатории (frontend/src/clipGrades.js), с одним
+# отличием: 0 здесь не «мимо», а сломанный клип — нет звука, плохая картинка,
+# звук не совпадает с картинкой. О моменте такой клип не говорит ничего, и в
+# обучение он не идёт; 1–3 — слабый, хороший, очень сильный — ложатся в
+# датасет той же цифрой (jobs/beta_export.py). Решение 2026-10-18: прежние
+# «беру / так себе / мимо» не отличали сломанный файл от слабого момента.
+GRADES = (0, 1, 2, 3)
 
-# Что не так — по желанию и сколько угодно сразу. Порядок — как на экране.
-REASONS = ("wrong_moment", "cut_start", "cut_end", "bad_frame", "subtitles", "title")
+# Что не так — по желанию и сколько угодно сразу, у каждой нижней ступени
+# своё: у сломанного клипа — что сломано, у слабого — что с ним не так. У
+# хорошего и сильного «что не так» — странный вопрос. Порядок — как на экране.
+BROKEN_REASONS = ("no_audio", "bad_video", "desync")
+WEAK_REASONS = ("wrong_moment", "cut_start", "cut_end", "bad_frame", "subtitles", "title")
+REASONS = BROKEN_REASONS + WEAK_REASONS
+REASONS_BY_GRADE = {0: BROKEN_REASONS, 1: WEAK_REASONS}
 
 # Неявные сигналы. Скачал — значит взял; удалил — значит не взял, даже если
 # оценку так и не поставил.
@@ -60,7 +68,7 @@ class ClipRating(Base):
     candidate_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     version_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
 
-    verdict: Mapped[str] = mapped_column(String(8), nullable=False)
+    grade: Mapped[int] = mapped_column(SmallInteger, nullable=False)
     reasons: Mapped[list] = mapped_column(JSON_COLUMN, nullable=False, default=list)
     note: Mapped[str] = mapped_column(Text, nullable=False, default="")
     # Снимок момента — см. docstring модуля. Обновляется вместе с оценкой: она
@@ -75,7 +83,7 @@ class ClipRating(Base):
         # Одна оценка на клип — индексом, а не проверкой в коде: два нажатия
         # подряд обходят проверку, а уникальность — нет (запись — upsert).
         UniqueConstraint("user_id", "job_id", "clip_key", name="uq_clip_ratings_user_clip"),
-        CheckConstraint("verdict IN ('take', 'meh', 'miss')", name="verdict"),
+        CheckConstraint("grade BETWEEN 0 AND 3", name="grade"),
         Index("ix_clip_ratings_job_id", "job_id"),
     )
 

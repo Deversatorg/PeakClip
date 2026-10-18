@@ -184,21 +184,21 @@ def make_lab(path):
     return store
 
 
-# Что люди сказали и сделали: (человек, прогон, клип, слово, причины, заметка).
+# Что люди сказали и сделали: (человек, прогон, клип, оценка 0–3, причины, заметка).
 RATINGS = [
-    (U1, JA, "a1", "take", (), "огонь"),
-    (U2, JB, "b1", "miss", (), ""),
-    (U1, JA, "a2", "meh", ("subtitles",), ""),                  # не про момент
-    (U1, JA, "a3", "miss", ("wrong_moment", "subtitles"), ""),
-    (U1, JA, "a6", "take", (), ""),                             # дорезка из расширенного пула
-    (U1, JZ, "z1", "take", (), ""),                             # признаков нет нигде
-    (U1, JY, "y0", "take", (), ""),
-    (U2, JY_OLD, "o0", "miss", (), ""),                         # тот же номер, другой момент
-    (U1, JY, "y1", "take", (), ""),                             # главы, а не перемотки
-    (GONE, JG, "g1", "miss", (), ""),                           # аккаунт удалён
-    (U1, JC, "c9", "take", (), ""),                             # прогон упал: признаки — у воркера
-    (U2, J3A, "s1", "miss", (), ""),                            # передумал:
-    (U2, J3B, "s2", "take", (), ""),                            # голос — последний
+    (U1, JA, "a1", 3, (), "огонь"),
+    (U2, JB, "b1", 2, (), ""),                                  # с a1: 2.5 → 3
+    (U1, JA, "a2", 1, ("subtitles",), ""),                      # слабый только из-за монтажа
+    (U1, JA, "a3", 1, ("wrong_moment", "subtitles"), ""),
+    (U1, JA, "a6", 2, (), ""),                                  # дорезка из расширенного пула
+    (U1, JZ, "z1", 2, (), ""),                                  # признаков нет нигде
+    (U1, JY, "y0", 2, (), ""),
+    (U2, JY_OLD, "o0", 1, (), ""),                              # тот же номер, другой момент
+    (U1, JY, "y1", 2, (), ""),                                  # главы, а не перемотки
+    (GONE, JG, "g1", 1, (), ""),                                # аккаунт удалён
+    (U1, JC, "c9", 2, (), ""),                                  # прогон упал: признаки — у воркера
+    (U2, J3A, "s1", 1, (), ""),                                 # передумал:
+    (U2, J3B, "s2", 2, (), ""),                                 # голос — последний
 ]
 # (человек, прогон, клип или None, вид). У «a3 без момента» момент найдётся по
 # оценке того же клипа, у None — ни ключа, ни момента.
@@ -213,7 +213,7 @@ EVENTS = [
     (U1, JA, None, "download"),
 ]
 # Оценка до снимков: строка без moment.
-LEGACY = (U2, JB, "b2", "c2", "take")
+LEGACY = (U2, JB, "b2", "c2", 2)
 
 
 def event_record(job_id, key):
@@ -233,11 +233,11 @@ def brief(rows):
 
 EXPECTED = [
     ("111", "111-aaaa", "c2", "", "invalid", "1.0", "beta"),
-    ("111", "111-aaaa", "c3", "0", "graded", "1.0", "beta"),
+    ("111", "111-aaaa", "c3", "1", "graded", "1.0", "beta"),
     ("111", "111-aaaa", "c4", "2", "graded", "0.5", "beta"),
     ("111", "111-aaaa", "c5", "0", "graded", "0.2", "beta"),
     ("111", "111-aaaa", "c6", "2", "graded", "1.0", "beta"),
-    ("111", "111-bbbb", "c1", "1", "graded", "1.0", "beta"),
+    ("111", "111-bbbb", "c1", "3", "graded", "1.0", "beta"),
     ("222", "222-new", "c9", "2", "graded", "1.0", "beta"),
     ("333", "333-b", "c7", "2", "graded", "1.0", "beta"),
     ("yt1", "yt1-new", "yt1-youtube-0", "2", "graded", "1.0", "beta"),
@@ -250,7 +250,7 @@ LOST_LINES = (
     f"  в снимке нет признаков момента: оценок 1, сигналов без оценки 1 (прогоны: {JZ})",
     "  YouTube без карты перемоток: оценок 1",
     "Строк: 9 на 4 записях — по оценке 6, по скачиванию 1, по удалению 1, "
-    "invalid 1 (оценка не про момент)",
+    "invalid 1 (клип сломан или оценка не про момент)",
 )
 
 
@@ -310,17 +310,17 @@ try:
 
     # Строки Postgres словарями — со снимками, как их кладёт clip_feedback.
     ratings, minute = [], 10
-    for user, job_id, key, verdict, reasons, note in RATINGS:
+    for user, job_id, key, grade, reasons, note in RATINGS:
         minute += 1
         record = record_of(job_id, key)
         ratings.append({"user_id": user, "job_id": job_id, "clip_key": key,
-                        "candidate_id": record["candidate_id"], "verdict": verdict,
+                        "candidate_id": record["candidate_id"], "grade": grade,
                         "reasons": list(reasons), "note": note,
                         "moment": clip_feedback.snapshot(jobs[job_id], record),
                         "created_at": at(minute), "updated_at": at(minute)})
-    user, job_id, key, candidate_id, verdict = LEGACY
+    user, job_id, key, candidate_id, grade = LEGACY
     ratings.append({"user_id": user, "job_id": job_id, "clip_key": key,
-                    "candidate_id": candidate_id, "verdict": verdict, "reasons": [], "note": "",
+                    "candidate_id": candidate_id, "grade": grade, "reasons": [], "note": "",
                     "moment": None, "created_at": at(30), "updated_at": at(30)})
     events = []
     for user, job_id, key, kind in EVENTS:
@@ -346,15 +346,16 @@ try:
     check("строки: момент — одна, по порядку снимка", brief(rows), EXPECTED)
     rows_by = by_moment(rows)
     merged = json.loads(rows_by["111", "c1"]["evidence_json"])
-    check("c1: «беру» и «мимо» двух людей → «так себе» из свежего прогона",
-          (merged["people"], merged["verdicts"], rows_by["111", "c1"]["job_id"]),
-          (2, {"take": 1, "miss": 1}, str(JB)))
+    check("c1: 3 и 2 двух людей → 2.5 → 3 (половина — вверх) из свежего прогона",
+          (merged["people"], merged["grades"], rows_by["111", "c1"]["job_id"]),
+          (2, {"3": 1, "2": 1}, str(JB)))
     check("заметка человека — в note", rows_by["111", "c1"]["note"], "огонь")
-    check("«так себе» только из-за субтитров — invalid, без метки",
+    check("«слабый» только из-за субтитров — invalid, без метки",
           (rows_by["111", "c2"]["verdict"], rows_by["111", "c2"]["label"],
            json.loads(rows_by["111", "c2"]["evidence_json"])["label_from"]),
           ("skip", "", {"invalid": 1}))
-    check("«не тот момент» среди причин — слово в силе", rows_by["111", "c3"]["verdict"], "reject")
+    check("«не тот момент» среди причин — оценка в силе",
+          (rows_by["111", "c3"]["relevance"], rows_by["111", "c3"]["verdict"]), (1, "reject"))
     c4 = json.loads(rows_by["111", "c4"]["evidence_json"])
     check("скачал дважды и удалил — одно «беру» с весом скачивания",
           (c4["people"], c4["label_from"], c4["downloaded"], c4["deleted"]),
@@ -373,7 +374,25 @@ try:
     check("время строки — от первого действия до последнего",
           (rows_by["111", "c4"]["created_at"], rows_by["111", "c4"]["updated_at"]),
           (at(26).isoformat(), at(28).isoformat()))
-    check("схема метки — своя", {row["label_schema_version"] for row in rows}, {"beta-verdict-v1"})
+    check("схема метки — своя", {row["label_schema_version"] for row in rows}, {"beta-grade-v1"})
+
+    # 0 — сломанный клип: метки нет, и правило причин тут ни при чём — даже
+    # без него и даже рядом с хорошей оценкой другого человека.
+    broken = [dict(next(item for item in ratings if item["clip_key"] == "a6"),
+                   grade=0, reasons=["no_audio"])]
+    broken_rows, _ = beta_export.build(broken, [], gone={GONE})
+    check("0 — invalid, без метки",
+          [(row["candidate_id"], row["review_status"], row["label"],
+            json.loads(row["evidence_json"])["grades"]) for row in broken_rows],
+          [("c6", "invalid", "", {"0": 1})])
+    broken_rows, _ = beta_export.build(
+        broken, [], beta_export.Options(production_reasons=frozenset()), gone={GONE})
+    check("0 — invalid и без правила причин", broken_rows[0]["review_status"], "invalid")
+    pair = broken + [dict(broken[0], user_id=U2, grade=2, reasons=[])]
+    pair_rows, _ = beta_export.build(pair, [], gone={GONE})
+    check("сломанный голос не тянет вниз хороший — метка по 2, оба голоса в evidence",
+          (pair_rows[0]["relevance"], json.loads(pair_rows[0]["evidence_json"])["label_from"]),
+          (2, {"invalid": 1, "rating": 1}))
 
     print()
     print("счёт: что не легло в набор и почему")
@@ -385,7 +404,7 @@ try:
                               ("no_snapshot", "rating"): 1, ("no_features", "rating"): 1,
                               ("no_features", "signal"): 1, ("no_replay", "rating"): 1})
     check("прогон со снимками без признаков назван", report.lost_jobs, [str(JZ)])
-    check("«мимо», но скачал — расхождение", report.conflicts, 1)
+    check("«слабый», но скачал — расхождение", report.conflicts, 1)
     check("момент с голосами двух людей", report.merged, 1)
     check("YouTube: тот же номер, другой момент — не слит", report.clashes, 1)
     check("строки по тому, что решило метку",
@@ -408,8 +427,9 @@ try:
     print("параметры перевода")
     stderr = io.StringIO()
     with contextlib.redirect_stderr(stderr):
-        args, options = beta_export.parse(["--take", "3", "--download-weight", "0",
-                                           "--delete-weight", "0", "--production-reasons", ""])
+        args, options = beta_export.parse(["--download-weight", "0", "--delete-weight", "0",
+                                           "--production-reasons", "",
+                                           "--download-label", "3", "--delete-label", "1"])
 
         def refused(argv):
             try:
@@ -422,17 +442,18 @@ try:
               refused(["--production-reasons", "wrong_moment"]), True)
         check("незнакомая причина — отказ", refused(["--production-reasons", "boring"]), True)
         check("вес больше 1 — отказ", refused(["--rating-weight", "1.5"]), True)
-        check("метка вне 0–3 — отказ", refused(["--take", "4"]), True)
+        check("метка вне 0–3 — отказ", refused(["--download-label", "4"]), True)
+        check("прежних флагов слов нет", refused(["--take", "3"]), True)
     check("флаги дошли до правил", (options.labels, options.download_weight,
-                                     options.delete_weight, options.production_reasons),
-          ({"take": 3, "meh": 1, "miss": 0}, 0.0, 0.0, frozenset()))
-    check("по умолчанию — 2/1/0, веса 1/0.5/0.2",
+                                     options.delete_weight, options.production_reasons,
+                                     options.download_label, options.delete_label),
+          ({1: 1, 2: 2, 3: 3}, 0.0, 0.0, frozenset(), 3, 1))
+    check("по умолчанию — цифра = метка, сигналы 2 и 0, веса 1/0.5/0.2",
           beta_export.parse([])[1], beta_export.Options())
     custom, custom_report = beta_export.build(ratings, events, options, gone={GONE})
     custom_by = by_moment(custom)
-    check("«беру»=3 и «мимо»=0 у двух людей → 1.5 → 2 (половина — вверх)",
-          custom_by["111", "c1"]["relevance"], 2)
-    check("без причин изготовления «так себе» из-за субтитров — просто 1",
+    check("цифры оценок от флагов сигналов не зависят", custom_by["111", "c1"]["relevance"], 3)
+    check("без причин изготовления «слабый» из-за субтитров — просто 1",
           (custom_by["111", "c2"]["relevance"], custom_by["111", "c2"]["review_status"]),
           (1, "graded"))
     check("сигналы с весом 0 меток не дают", (("111", "c4") in custom_by,
@@ -443,6 +464,11 @@ try:
     c4_row = by_moment(custom)["111", "c4"]
     check("скачивание выключено — решает удаление",
           (c4_row["relevance"], c4_row["sample_weight"]), (0, 0.2))
+    relabeled = by_moment(beta_export.build(
+        ratings, events, beta_export.Options(download_label=3, delete_label=1),
+        gone={GONE})[0])
+    check("метки сигналов — из флагов: скачал → 3, удалил → 1",
+          (relabeled["111", "c4"]["relevance"], relabeled["111", "c5"]["relevance"]), (3, 1))
 
     print()
     print("загрузчик обучения читает выгрузку")
@@ -458,7 +484,7 @@ try:
                                                   row["platform"], row["label_source"])
            for row in loaded}
     check("с include_weak — метки, веса и площадки", got, {
-        ("111", "c1"): (1, 1.0, "twitch", "beta"), ("111", "c3"): (0, 1.0, "twitch", "beta"),
+        ("111", "c1"): (3, 1.0, "twitch", "beta"), ("111", "c3"): (1, 1.0, "twitch", "beta"),
         ("111", "c4"): (2, 0.5, "twitch", "beta"), ("111", "c5"): (0, 0.2, "twitch", "beta"),
         ("111", "c6"): (2, 1.0, "twitch", "beta"), ("222", "c9"): (2, 1.0, "twitch", "beta"),
         ("333", "c7"): (2, 1.0, "twitch", "beta"),
@@ -558,16 +584,16 @@ def run_command():
         print()
         print("запись: снимок рядом со строкой")
         people = {user_id: SimpleNamespace(id=user_id) for user_id in (U1, U2, GONE)}
-        for user, job_id, key, verdict, reasons, note in RATINGS:
-            clip_feedback.rate(job_id, people[user], key, verdict, list(reasons), note)
+        for user, job_id, key, grade, reasons, note in RATINGS:
+            clip_feedback.rate(job_id, people[user], key, grade, list(reasons), note)
         with session_factory()() as db:
             for user, job_id, key, kind in EVENTS:
                 job = db.get(Job, job_id)
                 meta = {"file": "vertical", "via": "button"} if kind == "download" else {}
                 clip_feedback.note_event(db, job, kind, event_record(job_id, key), **meta)
-            user, job_id, key, candidate_id, verdict = LEGACY
+            user, job_id, key, candidate_id, grade = LEGACY
             db.add(ClipRating(user_id=user, job_id=job_id, clip_key=key,
-                              candidate_id=candidate_id, verdict=verdict, reasons=[], note=""))
+                              candidate_id=candidate_id, grade=grade, reasons=[], note=""))
             db.get(User, GONE).deleted_at = now()
             db.commit()
         with session_factory()() as db:
@@ -585,8 +611,8 @@ def run_command():
                                 ).scalar_one().moment
             check("у сигнала удаления — снимок с местом в выдаче",
                   (signal["candidate"]["candidate_id"], signal["position"]["clip"]), ("c5", 5))
-            rerated = clip_feedback.rate(JA, people[U1], "a1", "take", [], "огонь")
-            check("повторная оценка отвечает как раньше", rerated["verdict"], "take")
+            rerated = clip_feedback.rate(JA, people[U1], "a1", 3, [], "огонь")
+            check("повторная оценка отвечает как раньше", rerated["grade"], 3)
 
         print()
         print("команда: выгрузка из снимков, без базы воркера")

@@ -5392,14 +5392,20 @@ Object.assign(translations['pl'], {
   "devbtn_title_off": "Tryb programisty: pokaż ustawienia techniczne do porównywania i debugowania metod",
 });
 
-// Оценка клипа в бете (frontend/src/clipVerdicts.js): окно клипа и история.
+// Оценка клипа в бете (frontend/src/clipRating.js): окно клипа и история,
+// шкала 0–3, где 0 — сломанный клип.
 // Переведена на все семь языков: блок видит каждый вошедший.
 
 Object.assign(translations['ru'], {
-  "js_clip_rate_q": "Взяли бы этот клип?",
-  "js_clip_rate_take": "Беру",
-  "js_clip_rate_meh": "Так себе",
-  "js_clip_rate_miss": "Мимо",
+  "js_clip_rate_q": "Насколько хорош клип?",
+  "js_clip_rate_0": "Сломан",
+  "js_clip_rate_1": "Слабый",
+  "js_clip_rate_2": "Хороший",
+  "js_clip_rate_3": "Очень сильный",
+  "js_clip_rate_why_broken": "Что сломано?",
+  "js_clip_rate_r_no_audio": "Нет звука",
+  "js_clip_rate_r_bad_video": "Плохая картинка",
+  "js_clip_rate_r_desync": "Звук не совпадает с картинкой",
   "js_clip_rate_why": "Что не так?",
   "js_clip_rate_r_wrong_moment": "Не тот момент",
   "js_clip_rate_r_cut_start": "Обрезано начало",
@@ -5417,10 +5423,15 @@ Object.assign(translations['ru'], {
 });
 
 Object.assign(translations['en'], {
-  "js_clip_rate_q": "Would you use this clip?",
-  "js_clip_rate_take": "Take it",
-  "js_clip_rate_meh": "So-so",
-  "js_clip_rate_miss": "Pass",
+  "js_clip_rate_q": "How good is this clip?",
+  "js_clip_rate_0": "Broken",
+  "js_clip_rate_1": "Weak",
+  "js_clip_rate_2": "Good",
+  "js_clip_rate_3": "Very strong",
+  "js_clip_rate_why_broken": "What's broken?",
+  "js_clip_rate_r_no_audio": "No sound",
+  "js_clip_rate_r_bad_video": "Bad picture",
+  "js_clip_rate_r_desync": "Sound out of sync",
   "js_clip_rate_why": "What's off?",
   "js_clip_rate_r_wrong_moment": "Wrong moment",
   "js_clip_rate_r_cut_start": "Start cut off",
@@ -5438,10 +5449,15 @@ Object.assign(translations['en'], {
 });
 
 Object.assign(translations['pl'], {
-  "js_clip_rate_q": "Bierzesz ten klip?",
-  "js_clip_rate_take": "Biorę",
-  "js_clip_rate_meh": "Tak sobie",
-  "js_clip_rate_miss": "Odpada",
+  "js_clip_rate_q": "Jak dobry jest ten klip?",
+  "js_clip_rate_0": "Zepsuty",
+  "js_clip_rate_1": "Słaby",
+  "js_clip_rate_2": "Dobry",
+  "js_clip_rate_3": "Bardzo mocny",
+  "js_clip_rate_why_broken": "Co jest zepsute?",
+  "js_clip_rate_r_no_audio": "Brak dźwięku",
+  "js_clip_rate_r_bad_video": "Zły obraz",
+  "js_clip_rate_r_desync": "Dźwięk nie zgadza się z obrazem",
   "js_clip_rate_why": "Co jest nie tak?",
   "js_clip_rate_r_wrong_moment": "Nie ten moment",
   "js_clip_rate_r_cut_start": "Ucięty początek",
@@ -5459,10 +5475,15 @@ Object.assign(translations['pl'], {
 });
 
 Object.assign(translations['uk'], {
-  "js_clip_rate_q": "Взяли б цей кліп?",
-  "js_clip_rate_take": "Беру",
-  "js_clip_rate_meh": "Так собі",
-  "js_clip_rate_miss": "Повз",
+  "js_clip_rate_q": "Наскільки добрий цей кліп?",
+  "js_clip_rate_0": "Зламаний",
+  "js_clip_rate_1": "Слабкий",
+  "js_clip_rate_2": "Добрий",
+  "js_clip_rate_3": "Дуже сильний",
+  "js_clip_rate_why_broken": "Що зламано?",
+  "js_clip_rate_r_no_audio": "Немає звуку",
+  "js_clip_rate_r_bad_video": "Погана картинка",
+  "js_clip_rate_r_desync": "Звук не збігається з картинкою",
   "js_clip_rate_why": "Що не так?",
   "js_clip_rate_r_wrong_moment": "Не той момент",
   "js_clip_rate_r_cut_start": "Обрізано початок",
@@ -5480,10 +5501,15 @@ Object.assign(translations['uk'], {
 });
 
 Object.assign(translations['de'], {
-  "js_clip_rate_q": "Würdest du den Clip nehmen?",
-  "js_clip_rate_take": "Nehme ich",
-  "js_clip_rate_meh": "Geht so",
-  "js_clip_rate_miss": "Daneben",
+  "js_clip_rate_q": "Wie gut ist der Clip?",
+  "js_clip_rate_0": "Kaputt",
+  "js_clip_rate_1": "Schwach",
+  "js_clip_rate_2": "Gut",
+  "js_clip_rate_3": "Sehr stark",
+  "js_clip_rate_why_broken": "Was ist kaputt?",
+  "js_clip_rate_r_no_audio": "Kein Ton",
+  "js_clip_rate_r_bad_video": "Schlechtes Bild",
+  "js_clip_rate_r_desync": "Ton passt nicht zum Bild",
   "js_clip_rate_why": "Was passt nicht?",
   "js_clip_rate_r_wrong_moment": "Falscher Moment",
   "js_clip_rate_r_cut_start": "Anfang abgeschnitten",
@@ -5501,10 +5527,15 @@ Object.assign(translations['de'], {
 });
 
 Object.assign(translations['es'], {
-  "js_clip_rate_q": "¿Te quedarías con este clip?",
-  "js_clip_rate_take": "Me lo quedo",
-  "js_clip_rate_meh": "Regular",
-  "js_clip_rate_miss": "Paso",
+  "js_clip_rate_q": "¿Qué nota le das al clip?",
+  "js_clip_rate_0": "Roto",
+  "js_clip_rate_1": "Flojo",
+  "js_clip_rate_2": "Bueno",
+  "js_clip_rate_3": "Muy fuerte",
+  "js_clip_rate_why_broken": "¿Qué está roto?",
+  "js_clip_rate_r_no_audio": "Sin sonido",
+  "js_clip_rate_r_bad_video": "Imagen mala",
+  "js_clip_rate_r_desync": "El sonido no va con la imagen",
   "js_clip_rate_why": "¿Qué falla?",
   "js_clip_rate_r_wrong_moment": "Momento equivocado",
   "js_clip_rate_r_cut_start": "Inicio cortado",
@@ -5522,10 +5553,15 @@ Object.assign(translations['es'], {
 });
 
 Object.assign(translations['fr'], {
-  "js_clip_rate_q": "Vous garderiez ce clip ?",
-  "js_clip_rate_take": "Je garde",
-  "js_clip_rate_meh": "Moyen",
-  "js_clip_rate_miss": "Raté",
+  "js_clip_rate_q": "Quelle note pour ce clip ?",
+  "js_clip_rate_0": "Cassé",
+  "js_clip_rate_1": "Faible",
+  "js_clip_rate_2": "Bon",
+  "js_clip_rate_3": "Très fort",
+  "js_clip_rate_why_broken": "Qu'est-ce qui est cassé ?",
+  "js_clip_rate_r_no_audio": "Pas de son",
+  "js_clip_rate_r_bad_video": "Image dégradée",
+  "js_clip_rate_r_desync": "Son décalé de l'image",
   "js_clip_rate_why": "Qu'est-ce qui cloche ?",
   "js_clip_rate_r_wrong_moment": "Mauvais moment",
   "js_clip_rate_r_cut_start": "Début coupé",

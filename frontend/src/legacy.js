@@ -8,9 +8,11 @@ import {
   colorDefaults, parseColorGrade, pickColorGrade, previewFilter,
 } from './colorGrade.js';
 import { GRADES, GRADE_HINT, gradeLabel } from './clipGrades.js';
+// Шкала беты — своя, с лабораторной (clipGrades.js выше) не путать: у беты 0 — сломанный клип.
 import {
-  NOTE_MAX, REASONS, TEXT as VOTE_TEXT, VERDICTS, asksWhy, downloadUrl, sendRating,
-} from './clipVerdicts.js';
+  GRADES as VOTE_GRADES, NOTE_MAX, TEXT as VOTE_TEXT, asksWhy, downloadUrl,
+  gradeLabel as voteLabel, reasonsFor, sendRating,
+} from './clipRating.js';
 import {
   devHeaders, initQuotaForm, quotaBlock, quotaRefusal, refreshQuota,
 } from './quotaForm.js';
@@ -3232,7 +3234,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
     ? `<span class="clip__tag clip__warn" title="${esc(c.subtitle_warning)}">${esc(c.subtitle_warning)}</span>`
     : (c.subtitle_error ? `<span class="clip__tag clip__warn" title="${esc(c.subtitle_error)}">${t(tr, 'js_subs_error', 'Ошибка субтитров')}</span>` : '');
   const versionId = c.clip_version && c.clip_version.version_id;
-  // Оценка беты (clipVerdicts.js) — у всех вошедших, когда сервер её
+  // Оценка беты (clipRating.js) — у всех вошедших, когда сервер её
   // принимает: поле rating (null — ещё не оценён) в клипе есть только у
   // сервиса. Лабораторная оценка версий ниже пишет в SQLite под общим
   // «local-user» и у сервиса с людьми не показывается вовсе: две шкалы на
@@ -3391,33 +3393,43 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
    (pages/profile/ClipVote.jsx), вид — общий .cvote в index.css. Прогон и ключ
    — в атрибутах: карточка живёт дольше, чем CURRENT_JOB, и пара карточек
    одного момента (два топа) находит друг друга по ним. Причины спрашиваются
-   у «так себе» и «мимо», заметка — у всех трёх. */
+   у 0 (что сломано) и у 1 (что не так) — у каждой ступени свой ряд, заметка —
+   у всех. Ступень — число, и 0 у неё настоящее: «нет оценки» — это null. */
+function voteGrade(rating) {
+  return rating && Number.isInteger(rating.grade) ? rating.grade : null;
+}
+
 function clipVote(c, domKey, tr) {
   const rating = c.rating || null;
-  const verdict = rating ? rating.verdict : '';
+  const grade = voteGrade(rating);
   const reasons = new Set((rating && rating.reasons) || []);
   const qid = 'cvote-' + domKey;
   const question = t(tr, ...VOTE_TEXT.question);
-  const why = t(tr, ...VOTE_TEXT.why);
   const note = t(tr, ...VOTE_TEXT.note);
   const clearHint = esc(t(tr, ...VOTE_TEXT.clearHint));
+  const whyRows = VOTE_GRADES.filter(([value]) => asksWhy(value)).map(([value]) => {
+    const own = reasonsFor(value);
+    const why = t(tr, ...own.why);
+    return `<div class="cvote__why" role="group" aria-label="${esc(why)}" data-for="${value}"${
+        grade === value ? '' : ' hidden'}>
+        <span class="cvote__why-label" aria-hidden="true">${esc(why)}</span>
+        ${own.reasons.map(([reason, label, key]) => `<button type="button" class="cvote__tag"
+            data-reason="${reason}" aria-pressed="${reasons.has(reason)}">${esc(t(tr, key, label))}</button>`).join('')}
+      </div>`;
+  }).join('');
   return `<section class="cvote" aria-labelledby="${qid}"
       data-job="${esc(CURRENT_JOB || '')}" data-key="${esc(clipServerKey(c))}"
       data-saved="${esc(JSON.stringify(rating))}">
     <div class="cvote__row">
       <span class="cvote__q" id="${qid}">${esc(question)}</span>
       <div class="cvote__acts" role="group" aria-labelledby="${qid}">
-        ${VERDICTS.map(([value, label, key]) => `<button type="button" class="cvote__btn"
-            data-verdict="${value}" aria-pressed="${value === verdict}"${
-              value === verdict ? ` title="${clearHint}"` : ''}>${esc(t(tr, key, label))}</button>`).join('')}
+        ${VOTE_GRADES.map(([value, label, key]) => `<button type="button" class="cvote__btn"
+            data-grade="${value}" aria-pressed="${value === grade}"${
+              value === grade ? ` title="${clearHint}"` : ''}>${esc(voteLabel(value, t(tr, key, label)))}</button>`).join('')}
       </div>
     </div>
-    <div class="cvote__more"${verdict ? '' : ' hidden'}>
-      <div class="cvote__why" role="group" aria-label="${esc(why)}"${asksWhy(verdict) ? '' : ' hidden'}>
-        <span class="cvote__why-label" aria-hidden="true">${esc(why)}</span>
-        ${REASONS.map(([value, label, key]) => `<button type="button" class="cvote__tag"
-            data-reason="${value}" aria-pressed="${reasons.has(value)}">${esc(t(tr, key, label))}</button>`).join('')}
-      </div>
+    <div class="cvote__more"${grade === null ? ' hidden' : ''}>
+      ${whyRows}
       <input type="text" class="cvote__note" maxlength="${NOTE_MAX}" autocomplete="off"
              value="${esc((rating && rating.note) || '')}" placeholder="${esc(note)}" aria-label="${esc(note)}">
     </div>
@@ -7993,11 +8005,11 @@ function savedVote(box) {
 }
 
 function paintVote(box, rating) {
-  const verdict = rating ? rating.verdict : '';
+  const grade = voteGrade(rating);
   const reasons = new Set((rating && rating.reasons) || []);
   const clearHint = t(currentTr(), ...VOTE_TEXT.clearHint);
   box.querySelectorAll('.cvote__btn').forEach(btn => {
-    const on = btn.dataset.verdict === verdict;
+    const on = grade !== null && Number(btn.dataset.grade) === grade;
     btn.setAttribute('aria-pressed', String(on));
     if (on) btn.title = clearHint; else btn.removeAttribute('title');
   });
@@ -8005,9 +8017,11 @@ function paintVote(box, rating) {
     tag.setAttribute('aria-pressed', String(reasons.has(tag.dataset.reason)));
   });
   const more = box.querySelector('.cvote__more');
-  if (more) more.hidden = !verdict;
-  const why = box.querySelector('.cvote__why');
-  if (why) why.hidden = !asksWhy(verdict);
+  if (more) more.hidden = grade === null;
+  // У каждой нижней ступени свой ряд причин; виден только ряд выбранной.
+  box.querySelectorAll('.cvote__why').forEach(why => {
+    why.hidden = grade === null || Number(why.dataset.for) !== grade;
+  });
   // Набираемую заметку не трогаем: ответ на прошлое нажатие стёр бы её.
   const note = box.querySelector('.cvote__note');
   if (note && document.activeElement !== note) note.value = (rating && rating.note) || '';
@@ -8071,12 +8085,13 @@ function handleClipVoteClick(e) {
   const note = box.querySelector('.cvote__note');
   const typed = () => (note ? note.value.trim() : '');
   if (target.classList.contains('cvote__btn')) {
-    const verdict = target.dataset.verdict;
+    const grade = Number(target.dataset.grade);
     queueVote(box, prev => {
-      if (prev && prev.verdict === verdict) return null;   // снять
-      // У «беру» причин нет: при переходе к нему отмеченные снимаются.
-      const reasons = asksWhy(verdict) && prev ? prev.reasons || [] : [];
-      return { verdict, reasons, note: typed() };
+      if (voteGrade(prev) === grade) return null;   // снять
+      // Причины у ступеней свои: при переходе остаются только подходящие
+      // новой (у 2 и 3 причин нет вовсе) — sendRating отсеивает остальные.
+      const reasons = asksWhy(grade) && prev ? prev.reasons || [] : [];
+      return { grade, reasons, note: typed() };
     });
     return;
   }
@@ -8085,7 +8100,7 @@ function handleClipVoteClick(e) {
     if (!prev) return undefined;
     const had = prev.reasons || [];
     const reasons = had.includes(reason) ? had.filter(one => one !== reason) : [...had, reason];
-    return { verdict: prev.verdict, reasons, note: typed() };
+    return { grade: prev.grade, reasons, note: typed() };
   });
 }
 
@@ -10606,7 +10621,7 @@ document.addEventListener('error', refreshExpiredMedia, true);
    «Request has expired», и человеку открывалась страница с XML. Главная
    «Скачать» качает тот же файл, что играет плеер, — его id и спрашиваем.
    Спрашиваем POST /api/clips/{id}/download, а не /url: ссылка та же, но
-   сервер заодно отмечает, что клип взяли (сигнал беты, clipVerdicts.js). */
+   сервер заодно отмечает, что клип взяли (сигнал беты, clipRating.js). */
 async function freshDownloadUrl(btn) {
   if (!btn.classList.contains('clip__download')) return null;
   const card = btn.closest('.clip');

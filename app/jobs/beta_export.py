@@ -1,7 +1,7 @@
 """Оценки закрытой беты → обучающий набор ранжировщика моментов.
 
-Бета пишет в Postgres, что человек сказал о клипе — «беру / так себе / мимо»
-с причинами (clip_ratings), — и что он с ним сделал: скачал, удалил
+Бета пишет в Postgres, что человек сказал о клипе — оценку 0–3 с причинами
+(clip_ratings), — и что он с ним сделал: скачал, удалил
 (clip_events). К каждой строке приложен снимок момента на ту минуту
 (jobs/clip_feedback.snapshot): признаки кандидата, параметры прогона, версия
 клипа и место в выдаче. Эта команда перекладывает их в строки снимка обучения —
@@ -11,7 +11,7 @@
 
     docker compose exec peakclip python -m jobs.beta_export                    # дев-стек
     docker compose -f docker-compose.prod.yml exec api python -m jobs.beta_export
-    ... --output cache/ml/beta.csv --take 3 --download-weight 0
+    ... --output cache/ml/beta.csv --download-weight 0 --delete-label 1
     ... --with-lab --lab-db cache/peakclip.sqlite3    # осознанно смешать с лабораторией
 
 Нужен только Postgres: признаки лежат в снимках, база воркера выгрузке не
@@ -30,30 +30,33 @@ b7e2c4f19a85), снимка не имеют вовсе. И те и другие 
 beta. Лабораторная разметка живёт там, где её ставили: на хосте config по
 умолчанию берёт phase0/cache, в контейнере — /app/cache.
 
-Слово → метка (шкала лаборатории 0–3, docs/ACTIVE_TRAINING.md):
+Оценка → метка (шкала лаборатории 0–3, docs/ACTIVE_TRAINING.md). Цифры у
+беты те же, кроме нуля (решение 2026-10-18):
 
-    беру      → 2  «Хороший: оставил бы для публикации»   --take
-    так себе  → 1  «Слабый: интересное есть, клип слабый»  --meh
-    мимо      → 0  «Мимо: нечего публиковать»              --miss
+    0 · сломан         → invalid  нет звука, плохая картинка — о моменте ничего
+    1 · слабый         → 1        «Слабый: интересное есть, клип слабый»
+    2 · хороший        → 2        «Хороший: оставил бы для публикации»
+    3 · очень сильный  → 3        «Один из лучших»
 
-3 («один из лучших») по умолчанию не ставится: бета этого не спрашивает.
+Лабораторного «0 · мимо» оценка беты не даёт: пустой момент там тоже 1.
+Сломанный клип пишется review_status=invalid, как «Invalid» лаборатории, —
+остаётся для разбора, а загрузчик его пропускает.
 
 Причины. Ранжировщик выбирает МОМЕНТ, а обрезанные начало и конец, кадр 9:16,
 субтитры и название — про изготовление клипа (--production-reasons).
-«Так себе» или «мимо», у которых все причины такие, о моменте ничего не
-говорят: строка пишется review_status=invalid, как «Invalid» лаборатории, —
-остаётся для разбора, а загрузчик её пропускает. Есть «не тот момент» или
-причин нет вовсе — слово берётся как есть; у «беру» причины метку не меняют.
+«Слабый», у которого все причины такие, о моменте ничего не говорит: его
+обидел монтаж, а не момент, и строка тоже пишется invalid. Есть «не тот
+момент» или причин нет вовсе — цифра берётся как есть; у 2 и 3 причин нет.
 
 Веса (sample_weight; у лаборатории 1.0 — оценка 0–3, 0.5 — старая бинарная,
-0.2 — автоматическая по Twitch Clips):
+0.2 — автоматическая по Twitch Clips) и метки сигналов:
 
-    оценка   --rating-weight 1.0    слово человека весит как оценка лаборатории
-    скачал   --download-weight 0.5  метка «беру»: скачал — значит взял
-    удалил   --delete-weight 0.2    метка «мимо»: удаляют и просто для уборки
+    оценка   --rating-weight 1.0     цифра весит как оценка лаборатории
+    скачал   --download-weight 0.5   метка 2 (--download-label): скачал — значит взял
+    удалил   --delete-weight 0.2     метка 0 (--delete-label): удаляют и для уборки
 
-Слово сильнее действий: при оценке сигналы метку не меняют, а расхождения
-(«мимо», но скачал; «беру», но удалил, не скачав) считаются и печатаются. Без
+Оценка сильнее действий: при ней сигналы метку не меняют, а расхождения
+(0 или 1, но скачал; 2 или 3, но удалил, не скачав) считаются и печатаются. Без
 оценки решает скачивание и только без него — удаление: скачал и удалил — это
 уборка после того, как взял. Вес 0 выключает свой вид, и решает следующий.
 
@@ -91,13 +94,18 @@ for _path in (BASE_DIR, os.path.join(BASE_DIR, "src")):
         sys.path.insert(0, _path)
 
 from config import CACHE_DIR  # noqa: E402
-from models.clip_feedback import REASONS, VERDICTS  # noqa: E402
+from models.clip_feedback import REASONS  # noqa: E402
 from settings import settings  # noqa: E402
 from storage import PeakclipStore  # noqa: E402
 
 BETA_SOURCE = "beta"
-LABEL_SCHEMA = "beta-verdict-v1"
-DEFAULT_LABELS = {"take": 2, "meh": 1, "miss": 0}
+# Схема меток сменилась вместе со шкалой (2026-10-18): строки прежней
+# выгрузки — beta-verdict-v1, где «беру» было 2, а тройки не было вовсе.
+LABEL_SCHEMA = "beta-grade-v1"
+# Цифра оценки → метка обучения; 0 (сломан) метки не получает — invalid.
+DEFAULT_LABELS = {1: 1, 2: 2, 3: 3}
+DOWNLOAD_LABEL = 2
+DELETE_LABEL = 0
 PRODUCTION_REASONS = frozenset({"cut_start", "cut_end", "bad_frame", "subtitles", "title"})
 
 # Колонки снимка обучения — ровно как у storage.export_graded_csv: строки
@@ -128,11 +136,13 @@ PROTECTED_ROLES = ("validation", "evaluation", "test", "excluded")
 
 @dataclass(frozen=True)
 class Options:
-    """Как слова и действия становятся метками — см. docstring модуля."""
+    """Как оценки и действия становятся метками — см. docstring модуля."""
     labels: dict = field(default_factory=lambda: dict(DEFAULT_LABELS))
     rating_weight: float = 1.0
     download_weight: float = 0.5
     delete_weight: float = 0.2
+    download_label: int = DOWNLOAD_LABEL
+    delete_label: int = DELETE_LABEL
     production_reasons: frozenset = PRODUCTION_REASONS
 
 
@@ -219,15 +229,17 @@ def _seconds(candidate):
 def _vote(rating, downloaded, deleted, options):
     """(откуда метка, метка, вес) одного человека или None — голосовать нечем."""
     if rating is not None and options.rating_weight > 0:
+        grade = rating["grade"]
         reasons = set(rating["reasons"] or ())
-        if (rating["verdict"] != "take" and reasons
-                and reasons <= options.production_reasons):
+        # 0 — клип сломан; «слабый» только из-за монтажа — момент не судили.
+        if grade not in options.labels or (
+                grade < 2 and reasons and reasons <= options.production_reasons):
             return "invalid", None, options.rating_weight
-        return "rating", options.labels[rating["verdict"]], options.rating_weight
+        return "rating", options.labels[grade], options.rating_weight
     if downloaded and options.download_weight > 0:
-        return "download", options.labels["take"], options.download_weight
+        return "download", options.download_label, options.download_weight
     if deleted and options.delete_weight > 0:
-        return "delete", options.labels["miss"], options.delete_weight
+        return "delete", options.delete_label, options.delete_weight
     return None
 
 
@@ -321,8 +333,8 @@ def build(ratings, events, options=None, gone=frozenset(), roles=None):
         downloaded = any(record["download"] for record in records)
         deleted = any(record["delete"] for record in records)
         if rating is not None and (
-                (rating["verdict"] != "take" and downloaded)
-                or (rating["verdict"] == "take" and deleted and not downloaded)):
+                (rating["grade"] < 2 and downloaded)
+                or (rating["grade"] >= 2 and deleted and not downloaded)):
             report.conflicts += 1
         vote = _vote(rating, downloaded, deleted, options)
         if vote is None:
@@ -390,7 +402,7 @@ def _row(vod_id, candidate_id, source, cast, options, report, roles):
     evidence = {
         "people": len(cast),
         "label_from": dict(Counter(item["vote"][0] for item in cast)),
-        "verdicts": dict(Counter(rating["verdict"] for rating in ratings)),
+        "grades": dict(Counter(str(rating["grade"]) for rating in ratings)),
         "reasons": dict(Counter(reason for rating in ratings
                                 for reason in rating["reasons"] or ())),
         "downloaded": sum(item["downloaded"] for item in cast),
@@ -457,7 +469,7 @@ def load_beta():
     with session_factory()() as db:
         gone = set(db.execute(select(User.id).where(User.deleted_at.is_not(None))).scalars())
         ratings = [{"user_id": row.user_id, "job_id": row.job_id, "clip_key": row.clip_key,
-                    "candidate_id": row.candidate_id, "verdict": row.verdict,
+                    "candidate_id": row.candidate_id, "grade": row.grade,
                     "reasons": list(row.reasons or []), "note": row.note or "",
                     "moment": row.moment,
                     "created_at": row.created_at, "updated_at": row.updated_at}
@@ -502,12 +514,12 @@ def parse(argv=None):
                         help="положить в тот же файл ручную разметку лаборатории")
     parser.add_argument("--lab-db", default=os.path.join(CACHE_DIR, "peakclip.sqlite3"),
                         help="лабораторная SQLite с ручной разметкой — только для --with-lab")
-    for verdict, word in zip(VERDICTS, ("беру", "так себе", "мимо"), strict=True):
-        parser.add_argument(f"--{verdict}", type=int, choices=range(4),
-                            default=DEFAULT_LABELS[verdict],
-                            help=f"метка 0–3 за «{word}» (по умолчанию "
-                                 f"{DEFAULT_LABELS[verdict]})")
     defaults = Options()
+    for name, what in (("download", "«скачал» без оценки"),
+                       ("delete", "«удалил» без оценки и скачивания")):
+        default = getattr(defaults, f"{name}_label")
+        parser.add_argument(f"--{name}-label", type=int, choices=range(4), default=default,
+                            help=f"метка 0–3: {what} (по умолчанию {default})")
     for name, what in (("rating", "строки по оценке"), ("download", "«скачал» без оценки"),
                        ("delete", "«удалил» без оценки и скачивания")):
         default = getattr(defaults, f"{name}_weight")
@@ -516,12 +528,13 @@ def parse(argv=None):
     parser.add_argument("--production-reasons", type=_reasons,
                         default=",".join(sorted(PRODUCTION_REASONS)),
                         help="причины про изготовление клипа, а не про момент; "
-                             "пустая строка — верить каждому слову")
+                             "пустая строка — верить каждой оценке")
     args = parser.parse_args(argv)
-    options = Options(labels={verdict: getattr(args, verdict) for verdict in VERDICTS},
-                      rating_weight=args.rating_weight,
+    options = Options(rating_weight=args.rating_weight,
                       download_weight=args.download_weight,
                       delete_weight=args.delete_weight,
+                      download_label=args.download_label,
+                      delete_label=args.delete_label,
                       production_reasons=args.production_reasons)
     return args, options
 
@@ -552,7 +565,7 @@ def print_report(report, rows, lab_count=None, overlap=0):
     vods = len({row["vod_id"] for row in rows})
     print(f"Строк: {len(rows)} на {vods} записях — по оценке {report.rows['rating']}, "
           f"по скачиванию {report.rows['download']}, по удалению {report.rows['delete']}, "
-          f"invalid {report.rows['invalid']} (оценка не про момент)")
+          f"invalid {report.rows['invalid']} (клип сломан или оценка не про момент)")
     notes = []
     if report.conflicts:
         notes.append(f"слово расходится с действием: {report.conflicts}")

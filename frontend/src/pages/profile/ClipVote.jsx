@@ -1,14 +1,14 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import {
-  NOTE_MAX, REASONS, TEXT, VERDICTS, asksWhy, sendRating,
-} from '../../clipVerdicts.js';
+  GRADES, NOTE_MAX, TEXT, asksWhy, gradeLabel, reasonsFor, sendRating,
+} from '../../clipRating.js';
 
 /* Оценка клипа в бете — в строке клипа истории.
 
-   Те же слова, те же запросы и та же разметка, что в окне клипа
+   Та же шкала 0–3, те же запросы и та же разметка, что в окне клипа
    (clipVote в legacy.js, общий .cvote в index.css): спрашивают об одном, и
    ответ ложится в одну таблицу. Запрос уходит сразу на нажатие, без
-   «Отменить»: повторное нажатие на выбранное слово снимает оценку.
+   «Отменить»: повторное нажатие на выбранную цифру снимает оценку.
 
    `saved` — то, что подтвердил сервер; на отказе строка возвращается к нему.
    Запросы одного клипа идут по очереди: каждый несёт оценку целиком, и
@@ -54,8 +54,10 @@ export default function ClipVote({ runId, clipKey, rating = null, t, onSaved }) 
   }, [saved]);
   useEffect(() => () => clearTimeout(statusTimer.current), []);
 
-  const verdict = shown ? shown.verdict : '';
+  // Ступень — число, и 0 у неё настоящее: «нет оценки» — это null.
+  const grade = shown && Number.isInteger(shown.grade) ? shown.grade : null;
   const reasons = new Set((shown && shown.reasons) || []);
+  const own = reasonsFor(grade);
   const typed = () => (noteRef.current ? noteRef.current.value.trim() : '');
 
   function act(build) {
@@ -85,10 +87,11 @@ export default function ClipVote({ runId, clipKey, rating = null, t, onSaved }) 
 
   function pick(value) {
     act((prev) => {
-      if (prev && prev.verdict === value) return null;   // снять
-      // У «беру» причин нет: при переходе к нему отмеченные снимаются.
+      if (prev && prev.grade === value) return null;   // снять
+      // Причины у ступеней свои: при переходе остаются только подходящие
+      // новой (у 2 и 3 причин нет вовсе) — sendRating отсеивает остальные.
       const kept = asksWhy(value) && prev ? prev.reasons || [] : [];
-      return { verdict: value, reasons: kept, note: typed() };
+      return { grade: value, reasons: kept, note: typed() };
     });
   }
 
@@ -97,7 +100,7 @@ export default function ClipVote({ runId, clipKey, rating = null, t, onSaved }) 
       if (!prev) return undefined;
       const had = prev.reasons || [];
       const next = had.includes(reason) ? had.filter((one) => one !== reason) : [...had, reason];
-      return { verdict: prev.verdict, reasons: next, note: typed() };
+      return { grade: prev.grade, reasons: next, note: typed() };
     });
   }
 
@@ -106,7 +109,7 @@ export default function ClipVote({ runId, clipKey, rating = null, t, onSaved }) 
       ? { ...prev, note: typed() } : undefined));
   }
 
-  const why = t(...TEXT.why);
+  const why = own.why ? t(...own.why) : '';
   const notePh = t(...TEXT.note);
   // Кнопки на время запроса не выключаются: порядок держит очередь, а
   // выключенная кнопка съела бы клик по слову сразу после заметки — уход из
@@ -116,20 +119,20 @@ export default function ClipVote({ runId, clipKey, rating = null, t, onSaved }) 
       <div className="cvote__row">
         <span className="cvote__q" id={qid}>{t(...TEXT.question)}</span>
         <div className="cvote__acts" role="group" aria-labelledby={qid}>
-          {VERDICTS.map(([value, label, key]) => (
-            <button key={value} type="button" className="cvote__btn" data-verdict={value}
-                    aria-pressed={verdict === value}
-                    title={verdict === value ? t(...TEXT.clearHint) : undefined}
+          {GRADES.map(([value, label, key]) => (
+            <button key={value} type="button" className="cvote__btn" data-grade={value}
+                    aria-pressed={grade === value}
+                    title={grade === value ? t(...TEXT.clearHint) : undefined}
                     onClick={() => pick(value)}>
-              {t(key, label)}
+              {gradeLabel(value, t(key, label))}
             </button>
           ))}
         </div>
       </div>
-      <div className="cvote__more" hidden={!verdict}>
-        <div className="cvote__why" role="group" aria-label={why} hidden={!asksWhy(verdict)}>
+      <div className="cvote__more" hidden={grade === null}>
+        <div className="cvote__why" role="group" aria-label={why} hidden={!asksWhy(grade)}>
           <span className="cvote__why-label" aria-hidden="true">{why}</span>
-          {REASONS.map(([value, label, key]) => (
+          {own.reasons.map(([value, label, key]) => (
             <button key={value} type="button" className="cvote__tag" data-reason={value}
                     aria-pressed={reasons.has(value)}
                     onClick={() => toggle(value)}>

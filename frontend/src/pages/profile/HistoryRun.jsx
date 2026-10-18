@@ -2,7 +2,7 @@ import { memo, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { duration, hms, methodLabel, statusLabel, timeLabel, verticalLabel } from './format';
 import { forceDownload } from '../../download';
-import { downloadUrl } from '../../clipVerdicts.js';
+import { downloadUrl } from '../../clipRating.js';
 import ClipVote from './ClipVote';
 import Fold from './Fold';
 import {
