@@ -201,6 +201,8 @@ def view(job_id, user, log_from=0):
         # «Подряд» — части записи по порядку: их не заменяют, а дорезают
         # следующие; странице это надо знать до первого нажатия.
         "sequential": _sequential(result, params),
+        # Готовый клип: удалить можно, дорезать и заменить — нечем.
+        "single_clip": _single_clip(result, params),
         "job": meta,
     }
 
@@ -208,6 +210,11 @@ def view(job_id, user, log_from=0):
 def _sequential(result, params):
     from jobs import moment_pool
     return moment_pool.is_sequential(result, params)
+
+
+def _single_clip(result, params):
+    from jobs import moment_pool
+    return moment_pool.is_single_clip(result, params)
 
 
 def latest_extension(db, job_id):
@@ -354,6 +361,8 @@ def moments_for(job_id, user):
     if result.get("comparison"):
         raise ClipManageError(409, "comparison",
                               "В слепом сравнении набор клипов не меняется")
+    if moment_pool.is_single_clip(result, params):
+        return {"mode": "clip", "moments": []}
     sequential = moment_pool.is_sequential(result, params)
     return {"mode": "sequential" if sequential else "highlights",
             "moments": moment_pool.public_remaining(result, busy_moments(extension), params)}

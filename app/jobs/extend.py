@@ -80,6 +80,10 @@ def request_ops(job_id, user, specs, unlimited=False):
         if (result.get("ranking_groups") or {}).get("mode") == "chat_ml_union":
             raise ClipManageError(409, "union",
                                   "В режиме двух топов клипы можно только удалять")
+        if moment_pool.is_single_clip(result, params):
+            # Расширять пул нечем: скан чата по ссылке на клип не идёт.
+            raise ClipManageError(409, "single_clip",
+                                  "Это нарезка готового клипа: других моментов у неё нет")
         sequential = moment_pool.is_sequential(result, params)
 
         extension = active_extension(db, parent.id, lock=True)

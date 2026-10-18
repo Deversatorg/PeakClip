@@ -409,6 +409,26 @@ def twitch_info(url: str):
     return {"title": title, "duration": duration}
 
 
+@router.get("/api/twitch/clip-info", dependencies=[Depends(current_user)])
+def twitch_clip_info(url: str):
+    """Название, канал и длительность готового Twitch Clip — для формы.
+
+    Тот же разговор, что /api/twitch/info: сколько минут уйдёт, человек видит
+    до запуска. Ответ кешируется на диске, и прогон берёт его же.
+    """
+    try:
+        url = sources.normalize(url, "twitch_clip")
+    except sources.SourceError as exc:
+        raise HTTPException(400, str(exc)) from None
+    from twitch_clip import TwitchClipError, metadata
+    try:
+        info = metadata(url)
+    except TwitchClipError as exc:
+        raise HTTPException(502, str(exc)) from None
+    return {"title": info["title"], "duration": info["duration"],
+            "channel": info["channel"]}
+
+
 @router.get("/api/kick/info", dependencies=[Depends(current_user)])
 def kick_info(url: str):
     """Validate a completed Kick VOD and return data for the quota preview."""
@@ -508,6 +528,16 @@ def job_moments(job_id: str, user=Depends(current_user)):
 def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
     if req.platform == "kick" and req.mode != "highlights":
         raise HTTPException(400, "Kick поддерживает только завершённые записи с поиском моментов по чату")
+    if req.mode == "clip":
+        if req.platform != "twitch":
+            raise HTTPException(400, "Готовый клип поддерживается только для Twitch")
+        # Один клип целиком: число роликов, отбор и пропуск начала/конца
+        # записи здесь не значат ничего. Приводятся к одному виду, чтобы
+        # тариф и история видели то, что на самом деле будет сделано.
+        req = req.model_copy(update={
+            "top": 1, "reranker": "off", "comparison_mode": False,
+            "ignore_start": 0, "ignore_end": 0, "dynamic_duration": False,
+        })
     if req.reranker in ('local_ml', 'local_ml_only'):
         if req.platform not in {'twitch', 'kick'} or req.mode != 'highlights' or req.comparison_mode:
             raise HTTPException(400, 'Локальная ML: только Twitch/Kick highlights, не слепое A/B')
@@ -558,8 +588,9 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
     # Разобранный и очищенный адрес заменяет присланный. Не «проверили и
     # пошли дальше со старой строкой»: именно расхождение между тем, что
     # проверили, и тем, что использовали, и обходит любую проверку (8.1).
+    source_kind = "twitch_clip" if req.mode == "clip" else req.platform
     try:
-        req = req.model_copy(update={"url": sources.normalize(req.url, req.platform)})
+        req = req.model_copy(update={"url": sources.normalize(req.url, source_kind)})
     except sources.SourceError as exc:
         raise HTTPException(400, str(exc)) from None
     if req.platform in {"twitch", "kick"} and req.candidate_count < req.top:
@@ -723,6 +754,7 @@ def job_status(job_id: str, request: Request, log_from: int = 0):
         # инструмента её не бывает.
         "extension": state.get("extension"),
         "sequential": bool(state.get("sequential")),
+        "single_clip": bool(state.get("single_clip")),
         # Время старта и параметры запуска: страница, открытая заново посреди
         # прогона, восстанавливает по ним часы и ожидания без формы.
         "job": state.get("job"),

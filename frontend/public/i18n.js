@@ -5650,6 +5650,64 @@ window.setLanguage = setLanguage;
 // язык при загрузке. Словарь и так доступен как window.translations, им
 // пользуются useI18n.js и legacy.js.
 
+/* Готовый Twitch Clip: режим формы «один клип по ссылке на клип». */
+Object.assign(translations['ru'], {
+  opt_clip: 'Готовый клип', opt_clip_desc: 'Один Twitch Clip по ссылке',
+  lbl_url_clip: 'Ссылка на клип',
+  hint_url_clip: 'Ссылка на Twitch Clip: twitch.tv/канал/clip/… или clips.twitch.tv/…. Клип режется целиком, с выбранным форматом и оформлением.',
+  plc_url_clip: 'https://www.twitch.tv/канал/clip/...',
+  btn_start_clip: 'Нарезать клип', step_scan_clip: 'Данные клипа',
+  js_ops_err_single_clip: 'Это нарезка готового клипа: других моментов у неё нет.',
+});
+Object.assign(translations['en'], {
+  opt_clip: 'Ready clip', opt_clip_desc: 'One Twitch Clip by link',
+  lbl_url_clip: 'Clip URL',
+  hint_url_clip: 'A Twitch Clip URL: twitch.tv/channel/clip/… or clips.twitch.tv/…. The whole clip is rendered with your format and styling.',
+  plc_url_clip: 'https://www.twitch.tv/channel/clip/...',
+  btn_start_clip: 'Clip it', step_scan_clip: 'Clip details',
+  js_ops_err_single_clip: 'This run is a single ready clip: it has no other moments.',
+});
+Object.assign(translations['pl'], {
+  opt_clip: 'Gotowy klip', opt_clip_desc: 'Jeden Twitch Clip z linku',
+  lbl_url_clip: 'Link do klipu',
+  hint_url_clip: 'Link do Twitch Clip: twitch.tv/kanal/clip/… lub clips.twitch.tv/…. Klip jest przetwarzany w całości, z wybranym formatem i stylem.',
+  plc_url_clip: 'https://www.twitch.tv/kanal/clip/...',
+  btn_start_clip: 'Przytnij klip', step_scan_clip: 'Dane klipu',
+  js_ops_err_single_clip: 'To przetworzenie gotowego klipu: nie ma innych momentów.',
+});
+Object.assign(translations['uk'], {
+  opt_clip: 'Готовий кліп', opt_clip_desc: 'Один Twitch Clip за посиланням',
+  lbl_url_clip: 'Посилання на кліп',
+  hint_url_clip: 'Посилання на Twitch Clip: twitch.tv/канал/clip/… або clips.twitch.tv/…. Кліп ріжеться цілим, з обраним форматом і оформленням.',
+  plc_url_clip: 'https://www.twitch.tv/канал/clip/...',
+  btn_start_clip: 'Нарізати кліп', step_scan_clip: 'Дані кліпу',
+  js_ops_err_single_clip: 'Це нарізка готового кліпу: інших моментів у неї немає.',
+});
+Object.assign(translations['de'], {
+  opt_clip: 'Fertiger Clip', opt_clip_desc: 'Ein Twitch-Clip per Link',
+  lbl_url_clip: 'Clip-Link',
+  hint_url_clip: 'Ein Twitch-Clip-Link: twitch.tv/kanal/clip/… oder clips.twitch.tv/…. Der ganze Clip wird mit deinem Format und Stil gerendert.',
+  plc_url_clip: 'https://www.twitch.tv/kanal/clip/...',
+  btn_start_clip: 'Clip schneiden', step_scan_clip: 'Clip-Daten',
+  js_ops_err_single_clip: 'Das ist ein fertiger Clip: Es gibt keine weiteren Momente.',
+});
+Object.assign(translations['es'], {
+  opt_clip: 'Clip listo', opt_clip_desc: 'Un Twitch Clip por enlace',
+  lbl_url_clip: 'Enlace del clip',
+  hint_url_clip: 'Un enlace de Twitch Clip: twitch.tv/canal/clip/… o clips.twitch.tv/…. El clip se procesa entero, con tu formato y estilo.',
+  plc_url_clip: 'https://www.twitch.tv/canal/clip/...',
+  btn_start_clip: 'Cortar clip', step_scan_clip: 'Datos del clip',
+  js_ops_err_single_clip: 'Es un clip listo: no tiene otros momentos.',
+});
+Object.assign(translations['fr'], {
+  opt_clip: 'Clip prêt', opt_clip_desc: 'Un Twitch Clip par lien',
+  lbl_url_clip: 'Lien du clip',
+  hint_url_clip: 'Un lien de Twitch Clip : twitch.tv/chaine/clip/… ou clips.twitch.tv/…. Le clip entier est rendu avec votre format et votre style.',
+  plc_url_clip: 'https://www.twitch.tv/chaine/clip/...',
+  btn_start_clip: 'Découper le clip', step_scan_clip: 'Données du clip',
+  js_ops_err_single_clip: 'C’est un clip prêt : il n’a pas d’autres moments.',
+});
+
 document.addEventListener('DOMContentLoaded', () => {
   const savedLang = localStorage.getItem('ui_lang') || 'ru';
   setLanguage(savedLang);

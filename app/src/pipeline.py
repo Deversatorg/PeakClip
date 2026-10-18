@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import uuid
 from types import SimpleNamespace
@@ -77,6 +78,16 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
         url = sources.normalize(url, "kick")
         if mode != "highlights":
             raise ValueError("Kick поддерживает только поиск моментов по чату")
+    if mode == "clip":
+        # Готовый Twitch Clip: один ролик, границы задал автор клипа. Искать
+        # и переранжировать нечего, поэтому методы отбора здесь не участвуют.
+        if platform != "twitch":
+            raise ValueError("Готовый клип поддерживается только для Twitch")
+        import sources
+        url = sources.normalize(url, "twitch_clip")
+        top, reranker, comparison_mode = 1, "off", False
+        # Пропуск начала и конца — про длинную запись; у клипа он съел бы всё.
+        ignore_start = ignore_end = 0
     # 'local_ml' unions the chat baseline with the model's own order (up to
     # 2*top unique clips); 'local_ml_only' takes the model's order straight,
     # same shape as ollama/heuristic. Both need the trained candidate ranker.
@@ -123,7 +134,55 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
     print(f"Output folder: {output_dir}")
     print("=" * 60)
 
-    vod_id = extract_vod_id(url)
+    # Откуда качать отрезки клипов. Это ссылка прогона, кроме готового клипа:
+    # его режут из записи стрима, когда она доступна. Источник решается до
+    # записи прогона в базу — прогон, кандидат и версия клипа должны ссылаться
+    # на одну и ту же запись (clip_store.save_clip_version это сверяет).
+    cut_url = url
+    local_source = None
+    clip_candidates = None
+    if mode == "clip":
+        from twitch_clip import metadata, moment, prepare_clip_file, source
+        print("STEP 1/3: Reading the Twitch Clip...")
+        with timings.track("scan"):
+            info = metadata(url)
+            # Длительность — сигнал воркеру списать минуты (jobs/runner.py,
+            # _QuotaGate): за клип платят его длиной, а не длиной записи.
+            progress.set_vod(info["title"], int(math.ceil(info["duration"])))
+            print(f"Twitch Clip «{info['title']}» ({info['channel']}), "
+                  f"{info['duration']:.0f} с")
+            # Тот же отрезок, но из записи — без субтитров и правок редактора
+            # Twitch; запись недоступна — сам клип.
+            os.makedirs(output_dir, exist_ok=True)
+            where = source(info, workdir=output_dir)
+        print(("Режу из записи стрима: " if where["from_vod"]
+               else "Режу сам клип: ") + where["reason"])
+        cut_url = where["url"]
+        prepared = None
+        if not where["from_vod"]:
+            # В файле клипа могут быть впаяны субтитры Twitch: нарезка берёт
+            # буфер из подготовленного файла, где их полоса срезана.
+            try:
+                with timings.track("scan"):
+                    prepared = prepare_clip_file(info, output_dir, resolution)
+                local_source = prepared["path"]
+            except Exception as exc:  # noqa: BLE001 — без подготовки клип всё равно режется
+                prepared = {"cropped": False, "keep": 1.0,
+                            "note": f"субтитры Twitch не проверены ({type(exc).__name__})"}
+            print(f"Файл клипа: {prepared['note']}")
+        clip_candidates = [moment(info, where)]
+        clip_candidates[0]["vod_id"] = extract_vod_id(cut_url)
+        # Откуда взят кадр — в данных момента: по ним видно, срезан ли низ.
+        clip_candidates[0]["clip_source"] = {
+            "from_vod": where["from_vod"], "reason": where["reason"],
+            "captions_cropped": bool(prepared and prepared["cropped"]),
+            "kept_height": prepared["keep"] if prepared else 1.0,
+            "note": prepared["note"] if prepared else ""}
+        # Окно зафиксировано и не может быть длиннее потолка клипа
+        # (clip_contract.final_window): клип режется целиком.
+        max_duration = max(max_duration, math.ceil(where["end"] - where["start"]))
+
+    vod_id = extract_vod_id(cut_url)
     run_id = f"{vod_id}-{uuid.uuid4().hex[:12]}"
     job_id = job_id or run_id
     store = PeakclipStore()
@@ -150,10 +209,13 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                         ollama_model if reranker == "ollama" else None,
                         embedding_model if reranker == "ollama" else None,
                         PROMPT_VERSION if reranker == "ollama" else None)
-        print("STEP 1/3: Analyzing chat engagement...")
+        if mode != "clip":
+            print("STEP 1/3: Analyzing chat engagement...")
         print("=" * 60)
         with timings.track("scan"):
-            if platform == "twitch":
+            if mode == "clip":
+                candidates = clip_candidates
+            elif platform == "twitch":
                 candidates = analyze_twitch_vod(
                     url,
                     top_k=candidate_count,
@@ -345,14 +407,14 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
             print(f"Source credit: {description or '(автор записи не определён)'}")
 
         clips = create_clips(
-            url, selected, max_duration, output_dir=output_dir,
+            cut_url, selected, max_duration, output_dir=output_dir,
             re_encode=re_encode, use_asr=use_asr, asr_model=asr_model,
             language=language, subtitles=subtitles, burn_subs=burn_subs,
             auto_title=auto_title, vertical_mode=vertical_mode,
             subtitle_style=subtitle_style, neutral_filenames=comparison is not None,
             audio_filter=audio_filter, resolution=resolution, dynamic_duration=dynamic_duration,
             on_clip=persist_clip, description=description,
-            audio_language=audio_language,
+            audio_language=audio_language, local_source=local_source,
         ) or []
         if platform == "kick" and not clips:
             from kick_vod import KickSourceError

@@ -141,6 +141,7 @@ const GONE_CLIPS = new Set();       // «прогон:ключ» удалённ�
    и пометки «Заменяю…», а набор клипов берёт из того же ответа: место нового
    клипа (замена — на место старого) задаёт сервер. */
 let RUN_SEQUENTIAL = false;   // «подряд»: части не заменяются, дорезаются следующие
+let RUN_SINGLE = false;       // готовый Twitch Clip: клип один, дорезать и заменить нечем
 let RUN_UNION = false;        // два топа: набор только уменьшается
 let EXTENSION = null;         // {id, status, ops} — активная или последняя дорезка
 const OP_STATES = new Map();  // id операции → последнее виденное состояние
@@ -370,6 +371,27 @@ const PRESETS = {
 function radioValue(name) {
   const el = document.querySelector(`input[name="${name}"]:checked`);
   return el ? el.value : '';
+}
+
+/* Готовый Twitch Clip (mode=clip): один ролик по ссылке на клип, целиком.
+   Режим есть только у Twitch; на других площадках радио «clip» не видно,
+   но могло остаться отмеченным — поэтому платформа проверяется каждый раз. */
+function isClipMode() {
+  return radioValue('platform') === 'twitch' && radioValue('mode') === 'clip';
+}
+
+/* Режим в запросе: у YouTube свой выбор, у Twitch — моменты или клип,
+   у Kick — только моменты. */
+function jobMode() {
+  const platform = radioValue('platform');
+  if (platform === 'youtube') return radioValue('mode') === 'clip' ? 'highlights' : radioValue('mode');
+  return isClipMode() ? 'clip' : 'highlights';
+}
+
+/* Чат сканируется только при поиске моментов на Twitch и Kick: от него
+   зависят «Точность нарезки», пропуск начала и конца и метод отбора. */
+function usesChatScan() {
+  return radioValue('platform') !== 'youtube' && !isClipMode();
 }
 function setRadio(name, value) {
   const el = document.querySelector(`input[name="${name}"][value="${value}"]`);
@@ -682,7 +704,7 @@ function applyPreset(name) {
   // выставлены, а группы, где они видны, остаются скрытыми. «Точность
   // нарезки» — исключение: на YouTube она ни на что не влияет и не
   // показывается вовсе (см. переключатель платформы).
-  const groupsToReveal = radioValue('platform') === 'youtube'
+  const groupsToReveal = !usesChatScan()
     ? ['formatGroup', 'subsGroup'] : ['qualityGroup', 'formatGroup', 'subsGroup'];
   groupsToReveal.forEach(id => $(id).classList.remove('hidden'));
   renderStudio();
@@ -720,7 +742,7 @@ if (ON_FORM) $('resOpts').querySelectorAll('input[type=radio]').forEach(radio =>
     // На YouTube «Точность нарезки» ни на что не влияет и вообще не
     // показывается (см. переключатель платформы) — выбор качества видео
     // ведёт сразу к формату кадра, минуя эту группу.
-    const nextId = radioValue('platform') === 'youtube' ? 'formatGroup' : 'qualityGroup';
+    const nextId = !usesChatScan() ? 'formatGroup' : 'qualityGroup';
     $(nextId).classList.remove('hidden');
   });
 });
@@ -745,7 +767,7 @@ const LOOK_GROUPS = [
     name: 'lbl_resolution', fallback: 'Качество видео' },
   { radio: 'cutQuality', opts: 'qualityOpts', label: 'qualityLabel', reveal: 'qualityGroup',
     name: 'lbl_cut_quality', fallback: 'Точность нарезки',
-    when: () => radioValue('platform') !== 'youtube' },
+    when: usesChatScan },
   { radio: 'vertical', opts: 'vertOpts', label: 'vertLabel', reveal: 'formatGroup',
     name: 'lbl_format', fallback: 'Формат кадра' },
 ];
@@ -1672,7 +1694,7 @@ async function startJob() {
   // сам и всегда в границах. Выйти за них можно только ручным вводом в режиме
   // разработчика — туда и возвращаем фокус.
   const reranker = rerankerValue();
-  if (['twitch', 'kick'].includes(radioValue('platform'))) {
+  if (usesChatScan()) {
     const [min, max] = poolBounds(reranker, +$('top').value || 1);
     const count = +$('candidateCount').value;
     if (count < min || count > max) {
@@ -1699,9 +1721,11 @@ async function startJob() {
     if (typed !== seqStartSeconds) setSeqStart(typed, { fromText: true });
   }
 
+  const clip = isClipMode();
   const body = {
     url,
-    top: +$('top').value,
+    // Готовый клип — один ролик; сервер всё равно приводит запрос к нему.
+    top: clip ? 1 : +$('top').value,
     candidate_count: +$('candidateCount').value,
     reranker,
     // Чьим порядком режет умный отбор: graded v3 — только из DEV и только с
@@ -1727,7 +1751,7 @@ async function startJob() {
     // Модель распознавания одна — large-v3-turbo; старую (small) сняли из формы.
     asr_model: 'large-v3-turbo',
     platform: radioValue('platform'),
-    mode: radioValue('platform') === 'youtube' ? radioValue('mode') : 'highlights',
+    mode: jobMode(),
     seq_start: +$('seqStart').value,
     dynamic_duration: $('dynamicDuration').checked,
     source_credit: $('sourceCredit').checked,
@@ -1833,6 +1857,7 @@ function resetRunView({ platform, burnSubs, vertical }) {
   RUN_SETTLED = false;
   RUN_COMPARISON = false;
   RUN_SEQUENTIAL = false;
+  RUN_SINGLE = false;
   RUN_UNION = false;
   stopExtensionWatch();
   EXTENSION = null;
@@ -7150,6 +7175,7 @@ function settleRun(data) {
   RUN_SETTLED = true;
   RUN_COMPARISON = !!(data && data.comparison);
   RUN_SEQUENTIAL = !!(data && data.sequential);
+  RUN_SINGLE = !!(data && data.single_clip);
   RUN_UNION = !!(data && data.ranking_groups && data.ranking_groups.mode === 'chat_ml_union');
   // Дорезка, начатая раньше (до перезагрузки страницы, в другой вкладке), —
   // её заготовки видны сразу, а сообщения о прошлых исходах не всплывают.
@@ -7407,7 +7433,7 @@ function tileOf(serverKey) {
 /* Два топа — один пул в двух порядках: добавленный клип не вписать ни в
    один из них. Поэтому там набор только уменьшается. */
 function extendAllowed() {
-  return manageAllowed() && !RUN_UNION;
+  return manageAllowed() && !RUN_UNION && !RUN_SINGLE;
 }
 
 /* «Подряд» — части записи по порядку, заменить часть другой нечем. */
@@ -7562,6 +7588,7 @@ function clipOpsRefusal(status, detail) {
     comparison: ['js_ops_err_comparison', 'В слепом сравнении набор клипов не меняется.'],
     union: ['js_ops_err_union', 'В режиме двух топов клипы можно только удалять.'],
     sequential_replace: ['js_ops_err_sequential', 'В режиме «подряд» части не заменяются — дорежьте следующие.'],
+    single_clip: ['js_ops_err_single_clip', 'Это нарезка готового клипа: других моментов у неё нет.'],
     clip_not_found: ['js_ops_err_not_found', 'Клип не найден — возможно, он уже удалён.'],
     clip_busy: ['js_ops_err_clip_busy', 'Этот клип уже заменяется.'],
     moment_unavailable: ['js_ops_err_moment', 'Этот момент уже занят — выберите другой.'],
@@ -10256,81 +10283,109 @@ document.querySelectorAll('input[name="platform"]').forEach(radio => {
     $('studio').classList.remove('no-platform');
     $('runActions').classList.remove('hidden');
 
-    const isYoutube = this.value === 'youtube';
-    const modeContainer = $('modeContainer');
-    const lblUrl = document.querySelector('label[for="url"]');
-    const inputUrl = $('url');
-    const hintUrl = document.querySelector('.urlbox .hint');
-    const urlCue = $('urlCue') || document.querySelector('.urlbox__cue span');
-    
-    $('whereCard').classList.toggle('hidden', isYoutube);
-    $('methodCard').classList.toggle('hidden', isYoutube);
-    $('whatCard').classList.toggle('is-full', isYoutube);
+    // Режимы у площадок разные: «Подряд» есть только у YouTube, «Готовый
+    // клип» — только у Twitch. Отмеченный режим, которого у новой площадки
+    // нет, сбрасывается на «Пики», иначе ни одна видимая карточка не горела
+    // бы, а таймлайн «Подряд» остался бы на экране.
+    const mode = radioValue('mode');
+    if ((this.value !== 'youtube' && mode === 'sequential')
+        || (this.value !== 'twitch' && mode === 'clip')) {
+      setRadio('mode', 'highlights');
+      const highlights = document.querySelector('input[name="mode"][value="highlights"]');
+      if (highlights) highlights.dispatchEvent(new Event('change', { bubbles: true }));
+    }
 
-    // «Точность нарезки» (второй, уточняющий проход анализа чата) на YouTube
-    // ни на что не влияет — там нет чата, который можно пересканировать
-    // (get_heatmap_moments/get_sequential_moments параметр refine не берут
-    // вовсе, см. src/pipeline.py). Держать карточку на экране означало бы
-    // дать выбор, который никак не отражается на результате.
-    if (isYoutube) {
-      $('qualityGroup').classList.add('hidden');
-    } else if (radioValue('resolution')) {
-      // Платформу переключили туда-обратно, а качество видео уже выбрано —
-      // возвращаем группу, а не заставляем нажимать по новой.
-      $('qualityGroup').classList.remove('hidden');
-    }
-    $('startBtn').setAttribute('data-i18n', isYoutube ? 'btn_start_youtube' :
-      this.value === 'kick' ? 'hero_btn_run_kick' : 'btn_start');
-    $('optRawHint').setAttribute('data-i18n', isYoutube ? 'opt_raw_h_youtube' : 'opt_raw_h');
-    $('stepScan').setAttribute('data-i18n', isYoutube ? 'step_scan_youtube' : 'step_scan');
-    const creditHint = $('sourceCreditHint');
-    if (creditHint) {
-      creditHint.setAttribute('data-i18n', isYoutube ? 'tgl_credit_h_youtube' : this.value === 'kick' ? 'tgl_credit_h_kick' : 'tgl_credit_h');
-    }
-    updateResHint();
+    if (this.value === 'youtube') maybeFetchYoutubeInfo();
+    else seqPausePlayer();
+
     syncMethod();   // на YouTube реранкер всегда off — пул и лор считаем заново
-
-    if (isYoutube) {
-      modeContainer.style.display = 'block';
-      lblUrl.setAttribute('data-i18n', 'lbl_url_youtube');
-      inputUrl.placeholder = "https://www.youtube.com/watch?v=...";
-      hintUrl.setAttribute('data-i18n', 'hint_url_youtube');
-      if (urlCue) {
-        urlCue.setAttribute('data-i18n', 'plc_url_youtube');
-        urlCue.textContent = "https://www.youtube.com/watch?v=...";
-      }
-      maybeFetchYoutubeInfo();
-    } else if (this.value === 'kick') {
-      modeContainer.style.display = 'none';
-      lblUrl.setAttribute('data-i18n', 'lbl_url');
-      inputUrl.placeholder = 'https://kick.com/channel/videos/00000000-0000-0000-0000-000000000000';
-      hintUrl.setAttribute('data-i18n', 'hint_url_kick');
-      if (urlCue) {
-        urlCue.setAttribute('data-i18n', 'plc_url_kick');
-        urlCue.textContent = 'https://kick.com/channel/videos/…';
-      }
-      seqPausePlayer();
-    } else {
-      modeContainer.style.display = 'none';
-      lblUrl.setAttribute('data-i18n', 'lbl_url');
-      inputUrl.placeholder = "https://www.twitch.tv/videos/...";
-      hintUrl.setAttribute('data-i18n', 'hint_url');
-      if (urlCue) {
-        urlCue.setAttribute('data-i18n', 'plc_url');
-        urlCue.textContent = "https://www.twitch.tv/videos/...";
-      }
-      seqPausePlayer();
-    }
 
     // Первый экран рассказывает про тот же источник, что выбран в форме:
     // рубильник, hero-график и демо нарезки читают body[data-src].
     setPageSource(this.value, false);
 
-    const curLang = localStorage.getItem('ui_lang') || 'ru';
-    if (typeof setLanguage === 'function') {
-      setLanguage(curLang);
-    }
+    // Последней: она же заново применяет словарь ко всем подписям выше.
+    syncSourceForm();
   });
+});
+
+/* Форма под выбранные площадку и режим: какие карточки видны, что написано у
+   поля ссылки и на кнопке. Зовут её и смена площадки, и смена режима. */
+function syncSourceForm() {
+  const platform = radioValue('platform');
+  if (!platform) return;
+  const isYoutube = platform === 'youtube';
+  const clip = isClipMode();
+  const scan = usesChatScan();
+  const lblUrl = document.querySelector('label[for="url"]');
+  const inputUrl = $('url');
+  const hintUrl = document.querySelector('.urlbox .hint');
+  const urlCue = $('urlCue') || document.querySelector('.urlbox__cue span');
+
+  // Режимы есть у YouTube и Twitch; у Kick выбирать не из чего.
+  $('modeContainer').style.display = platform === 'kick' ? 'none' : 'block';
+  $('optModeSeq').classList.toggle('hidden', !isYoutube);
+  $('optModeClip').classList.toggle('hidden', platform !== 'twitch');
+
+  // Пропуск начала и конца и метод отбора — про скан чата. У готового клипа
+  // нет и числа роликов с длиной: ролик один, и длину задал автор клипа.
+  $('whereCard').classList.toggle('hidden', !scan);
+  $('methodCard').classList.toggle('hidden', !scan);
+  $('whatCard').classList.toggle('is-full', !scan);
+  ['whatTitle', 'topRow', 'lenRow'].forEach(id => $(id).classList.toggle('hidden', clip));
+
+  // «Точность нарезки» (второй, уточняющий проход анализа чата) без скана
+  // чата ни на что не влияет: на YouTube нет чата (get_heatmap_moments и
+  // get_sequential_moments параметр refine не берут, см. src/pipeline.py), у
+  // готового клипа нет поиска. Держать карточку на экране означало бы дать
+  // выбор, который никак не отражается на результате.
+  if (!scan) {
+    $('qualityGroup').classList.add('hidden');
+  } else if (radioValue('resolution')) {
+    // Площадку или режим переключили туда-обратно, а качество видео уже
+    // выбрано — возвращаем группу, а не заставляем нажимать по новой.
+    $('qualityGroup').classList.remove('hidden');
+  }
+
+  $('startBtn').setAttribute('data-i18n', isYoutube ? 'btn_start_youtube' :
+    clip ? 'btn_start_clip' : platform === 'kick' ? 'hero_btn_run_kick' : 'btn_start');
+  $('optRawHint').setAttribute('data-i18n', isYoutube ? 'opt_raw_h_youtube' : 'opt_raw_h');
+  $('stepScan').setAttribute('data-i18n', isYoutube ? 'step_scan_youtube'
+    : clip ? 'step_scan_clip' : 'step_scan');
+  const creditHint = $('sourceCreditHint');
+  if (creditHint) {
+    creditHint.setAttribute('data-i18n', isYoutube ? 'tgl_credit_h_youtube' : platform === 'kick' ? 'tgl_credit_h_kick' : 'tgl_credit_h');
+  }
+  updateResHint();
+
+  const url = isYoutube
+    ? { label: 'lbl_url_youtube', hint: 'hint_url_youtube', cue: 'plc_url_youtube',
+        example: 'https://www.youtube.com/watch?v=...' }
+    : platform === 'kick'
+      ? { label: 'lbl_url', hint: 'hint_url_kick', cue: 'plc_url_kick',
+          example: 'https://kick.com/channel/videos/…',
+          placeholder: 'https://kick.com/channel/videos/00000000-0000-0000-0000-000000000000' }
+      : clip
+        ? { label: 'lbl_url_clip', hint: 'hint_url_clip', cue: 'plc_url_clip',
+            example: 'https://www.twitch.tv/channel/clip/...' }
+        : { label: 'lbl_url', hint: 'hint_url', cue: 'plc_url',
+            example: 'https://www.twitch.tv/videos/...' };
+  lblUrl.setAttribute('data-i18n', url.label);
+  inputUrl.placeholder = url.placeholder || url.example;
+  hintUrl.setAttribute('data-i18n', url.hint);
+  if (urlCue) {
+    urlCue.setAttribute('data-i18n', url.cue);
+    urlCue.textContent = url.example;
+  }
+
+  const curLang = localStorage.getItem('ui_lang') || 'ru';
+  if (typeof setLanguage === 'function') {
+    setLanguage(curLang);
+  }
+}
+
+document.querySelectorAll('input[name="mode"]').forEach(radio => {
+  radio.addEventListener('change', () => { if (radio.checked) syncSourceForm(); });
 });
 
 /* ================= РУБИЛЬНИК ИСТОЧНИКА =================

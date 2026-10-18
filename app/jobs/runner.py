@@ -326,8 +326,9 @@ def _run_pipeline(url, params, job_id, output_dir):
     # таблице переживает выкаты и правки кода, а yt-dlp запускает воркер —
     # значит, и решать, можно ли туда идти, должен он.
     import sources
+    source_kind = "twitch_clip" if request.mode == "clip" else request.platform
     request = request.model_copy(
-        update={"url": sources.normalize(request.url, request.platform)})
+        update={"url": sources.normalize(request.url, source_kind)})
     published = []
     # Какие файлы клипа уже в хранилище: {имя горизонтального файла: {вид: id}}.
     # Нужно, чтобы итоговый список, собранный заново после прогона, не заливал

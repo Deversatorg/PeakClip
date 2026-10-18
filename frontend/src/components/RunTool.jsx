@@ -180,7 +180,7 @@ export default function RunTool() {
                     <span className="opt__hint" data-i18n="opt_highlights_desc">Лучшие моменты</span>
                   </span>
                 </label>
-                <label className="opt">
+                <label className="opt" id="optModeSeq">
                   <input type="radio" name="mode" defaultValue="sequential" className="vh" />
                   <span className="opt__box sketchy">
                     <span className="opt__name">
@@ -192,6 +192,21 @@ export default function RunTool() {
                       <span data-i18n="opt_sequential">Подряд</span>
                     </span>
                     <span className="opt__hint" data-i18n="opt_sequential_desc">С таймкода частями</span>
+                  </span>
+                </label>
+                {/* Готовый Twitch Clip: один ролик по ссылке на клип, целиком.
+                     Только у Twitch — видимость переключает legacy.js. */}
+                <label className="opt hidden" id="optModeClip">
+                  <input type="radio" name="mode" defaultValue="clip" className="vh" />
+                  <span className="opt__box sketchy">
+                    <span className="opt__name">
+                      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#d8ff3e" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{  marginRight: '8px',   verticalAlign: 'middle'}}>
+                        <rect x="3" y="6" width="18" height="12" rx="2"/>
+                        <path d="M10 9.5l5 2.5-5 2.5z"/>
+                      </svg>
+                      <span data-i18n="opt_clip">Готовый клип</span>
+                    </span>
+                    <span className="opt__hint" data-i18n="opt_clip_desc">Один Twitch Clip по ссылке</span>
                   </span>
                 </label>
               </div>
@@ -251,9 +266,9 @@ export default function RunTool() {
               </div>
             </div>
 
-            <h3 className="gcard__t" aria-hidden="true" data-i18n="hdr_what">Сколько и какой длины</h3>
+            <h3 className="gcard__t" id="whatTitle" aria-hidden="true" data-i18n="hdr_what">Сколько и какой длины</h3>
 
-            <div className="gcard__row">
+            <div className="gcard__row" id="topRow">
               <div>
                 <label className="gcard__label" htmlFor="top" data-i18n="lbl_clips">Клипов за прогон</label>
                 <div className="tally" id="tally" aria-hidden="true"></div>
@@ -267,7 +282,7 @@ export default function RunTool() {
               </div>
             </div>
 
-            <div className="gcard__row">
+            <div className="gcard__row" id="lenRow">
               <div style={{  flex: '1',   minWidth: '150px'}}>
                 <label className="gcard__label" htmlFor="maxDuration" data-i18n="lbl_max_dur">Максимум на клип</label>
                 <div className="lenbar" aria-hidden="true"><b id="lenFill"></b></div>

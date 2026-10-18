@@ -76,8 +76,9 @@ def main():
                              "clean+denoise, see src/speech.py compare_presets)")
     parser.add_argument("--platform", choices=["twitch", "kick", "youtube"], default="twitch",
                         help="Platform to fetch video from (default: twitch)")
-    parser.add_argument("--mode", choices=["highlights", "sequential"], default="highlights",
-                        help="Slicing mode: 'highlights' or 'sequential' (default: highlights)")
+    parser.add_argument("--mode", choices=["highlights", "sequential", "clip"], default="highlights",
+                        help="Slicing mode: 'highlights', 'sequential', or 'clip' — a finished "
+                             "Twitch Clip URL rendered whole (default: highlights)")
     parser.add_argument("--seq-start", type=int, default=0,
                         help="Start time in seconds for sequential mode (default: 0)")
     parser.add_argument("--dynamic-duration", action="store_true",

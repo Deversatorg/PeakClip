@@ -14,6 +14,10 @@ def extract_vod_id(url):
     match_kick = re.search(r'/videos/([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})(?:[/?#]|$)', url)
     if match_kick:
         return match_kick.group(1).lower()
+    # Twitch Clip: clips.twitch.tv/<slug> (каноническая форма sources.py).
+    slug = twitch_clip_slug(url)
+    if slug:
+        return slug
     # Twitch VOD: videos/123456789
     match_tw = re.search(r'videos/(\d+)', url)
     if match_tw:
@@ -58,6 +62,14 @@ def get_cached_vod_title(url):
         # Service cache can live outside BASE_DIR (shared worktrees).
         from config import CACHE_DIR
         path = os.path.join(CACHE_DIR, f"kick_meta_{vod_id}.json")
+        try:
+            with open(path, encoding="utf-8") as handle:
+                return (json.load(handle) or {}).get("title") or ""
+        except (OSError, ValueError, TypeError):
+            return ""
+    if twitch_clip_slug(url):
+        from config import CACHE_DIR
+        path = os.path.join(CACHE_DIR, f"twitch_clip_{vod_id}.json")
         try:
             with open(path, encoding="utf-8") as handle:
                 return (json.load(handle) or {}).get("title") or ""
@@ -110,6 +122,14 @@ def _vod_meta(url, need_author=False):
         return {"title": info["title"], "duration": info["duration"],
                 "author": {"id": info["channel"], "channel": info["channel"],
                            "name": info["channel"]}}
+    if twitch_clip_slug(url):
+        # У клипа yt-dlp называет автором того, кто его нарезал, — подпись
+        # «twitch: <автор>» ушла бы не стримеру. Данные клипа — из Twitch.
+        from twitch_clip import metadata
+        info = metadata(url)
+        return {"title": info["title"], "duration": info["duration"],
+                "author": {"id": info["channel"], "channel": info["channel"],
+                           "name": info["channel_name"] or info["channel"]}}
     vod_id = extract_vod_id(url)
     cached_info = _META_CACHE.get(vod_id)
     if cached_info and (cached_info.get("author") or not need_author):
@@ -190,6 +210,17 @@ def _vod_meta(url, need_author=False):
 
     _META_CACHE[vod_id] = info
     return info
+
+
+def twitch_clip_slug(url):
+    """Slug готового Twitch Clip или None, если ссылка не на клип."""
+    match = re.match(r'https?://clips\.twitch\.tv/([A-Za-z0-9][A-Za-z0-9_-]{0,99})/?(?:[?#]|$)',
+                     url or "")
+    if match and match.group(1).lower() != "embed":
+        return match.group(1)
+    match = re.match(r'https?://(?:www\.|m\.)?twitch\.tv/(?:[^/?#]+/)?clip/'
+                     r'([A-Za-z0-9][A-Za-z0-9_-]{0,99})/?(?:[?#]|$)', url or "")
+    return match.group(1) if match else None
 
 
 def source_platform(url):

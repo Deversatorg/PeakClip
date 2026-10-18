@@ -43,6 +43,14 @@ class PoolError(Exception):
         self.message = message
 
 
+def is_single_clip(result, params=None):
+    """Нарезка готового Twitch Clip: момент один, и других у записи нет."""
+    if (params or {}).get("mode") == "clip":
+        return True
+    pool = result.get("candidates") or []
+    return bool(pool) and all(c.get("mode") == "clip" for c in pool)
+
+
 def is_sequential(result, params=None):
     if (params or {}).get("mode") == "sequential":
         return True
@@ -163,6 +171,8 @@ def widen(result, params, url, platform, vod_id, *, duration=None,
     """Новые моменты для пула (уже без повторов) — или []. Пул не меняет:
     дописывает их в запись прогона тот, кто держит её блокировку."""
     params = params or {}
+    if is_single_clip(result, params):
+        return []
     pool = list(result.get("candidates") or [])
     target = _widen_target(pool)
 
