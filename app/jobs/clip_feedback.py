@@ -17,6 +17,10 @@
 минуту, когда человек решил. Так каждая строка сразу годится в датасет, и
 обучению не нужен ни прогон, который успеют удалить, ни база воркера.
 
+У оценки «0 · сломан» в снимке ещё и паспорт файлов клипа (`file`,
+2026-10-19, jobs/clip_passport): что в них на самом деле — дорожки, сдвиг
+звука, громкость. Файлы уходят с уборкой, а разобрать поломку нужно и потом.
+
 Чужая нарезка, дорезка и кривой идентификатор отвечают одинаково — 404, как
 везде в истории.
 """
@@ -36,6 +40,8 @@ from models.clip_feedback import REASONS_BY_GRADE
 # пословные тайминги субтитров, которые о моменте ничего не говорят.
 # v2 (2026-10-18): в месте выдачи — кто поставил момент в набор и какой
 # моделью резал прогон (pick_source, model_of); у v1 это выводится из прочего.
+# Паспорт файла у оценки 0 (`file`, 2026-10-19) — поле добавочное: выгрузка
+# его не читает, и схема осталась прежней.
 SNAPSHOT_SCHEMA = "beta-moment-v2"
 CLIP_FIELDS = ("uid", "title", "title_profile", "event_time", "duration_s", "boundary_source",
                "audio_filter", "language", "subtitles", "subtitle_style", "vertical_mode",
@@ -191,6 +197,19 @@ def _snapshot(job, record, candidate_id):
     })
 
 
+def file_passport(job, record):
+    """Паспорт файлов сломанного клипа (jobs/clip_passport) или None.
+
+    Ничего не роняет, как и снимок: оценка важнее паспорта.
+    """
+    try:
+        from jobs import clip_passport
+        return _finite(clip_passport.passport(job, record))
+    except Exception as exc:  # noqa: BLE001 — см. docstring
+        print(f"Паспорт файлов клипа прогона {job.id} не снят ({exc})", flush=True)
+        return None
+
+
 def _lab_candidate(job_id, candidate_id):
     """(признаки, прогон лаборатории, место в чатовом топе, размер пула) из
     базы воркера или None. Только чтение: база — воркера, и пишет её он."""
@@ -265,6 +284,8 @@ def rate(job_id, user, key, grade, reasons=(), note=""):
                   "version_id": _version_id(record),
                   "grade": grade, "reasons": reasons, "note": note,
                   "moment": snapshot(job, record)}
+        if grade == 0 and values["moment"] is not None:
+            values["moment"]["file"] = file_passport(job, record)
         # Upsert, а не «нашёл — поправил»: два быстрых нажатия иначе оба не
         # нашли бы строку, и второе упало бы на уникальном индексе.
         statement = insert(ClipRating).values(

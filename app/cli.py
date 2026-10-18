@@ -14,6 +14,7 @@
     py cli.py invite-list           # список инвайтов
     py cli.py invite-revoke alex@example.com   # отозвать инвайты
     py cli.py beta-summary          # бета по людям: прогоны, клипы, скачано, удалено, оценки
+    py cli.py beta-broken           # сломанные клипы беты: жалоба и паспорт файлов
 
 Права администратора выдаются отсюда, а не галочкой в форме регистрации, по
 очевидной причине: галочку в форме регистрации поставит кто угодно.
@@ -390,6 +391,70 @@ def beta_summary():
     print("Всего: " + _beta_line(total))
 
 
+KIND_WORDS = {"vertical": "вертикаль", "horizontal": "горизонталь"}
+VERSION_WORDS = {"original": "исходник", "burn": "прожиг", "framing": "кадр"}
+
+
+def beta_broken():
+    """Сломанные клипы беты: на что пожаловались и что в файлах на самом деле.
+
+    Паспорт файлов снимается в минуту оценки «0 · сломан» (jobs/clip_passport):
+    сами файлы живут retention_days и уходят с уборкой, паспорт остаётся.
+    Свежие сверху; в конце — у каждой жалобы, что нашлось в паспортах: так
+    видно, «нет звука» — это пропавшая дорожка, тишина или файл в порядке.
+    """
+    from collections import Counter, defaultdict
+
+    from jobs import clip_passport
+    from models import ClipRating
+
+    with session_factory()() as db:
+        rows = db.execute(
+            select(ClipRating.updated_at, ClipRating.job_id, ClipRating.clip_key,
+                   ClipRating.reasons, ClipRating.note, ClipRating.moment, User.email)
+            .join(User, User.id == ClipRating.user_id)
+            .where(ClipRating.grade == 0)
+            .order_by(ClipRating.updated_at.desc())).all()
+    if not rows:
+        print("Сломанных клипов нет")
+        return
+
+    found_words = {**clip_passport.FINDING_WORDS, "nothing": "в файлах всё в порядке",
+                   "no_passport": "паспорта нет"}
+    tally = defaultdict(Counter)
+    print(f"Сломанных клипов: {len(rows)}")
+    for when, job_id, key, reasons, note, moment, email in rows:
+        moment = moment or {}
+        file = moment.get("file")
+        title = (moment.get("clip") or {}).get("title") or key
+        version = ""
+        if file:
+            made = file.get("version_kind")
+            version = " · " + ", ".join(part for part in (
+                file.get("version"), VERSION_WORDS.get(made, made), file.get("encoder")) if part)
+        print()
+        print(f"{when:%Y-%m-%d %H:%M} UTC · {email} · прогон {job_id} · «{title}»{version}")
+        print("  жалоба: " + (", ".join(REASON_WORDS.get(reason, reason) for reason in reasons)
+                              or "без причин") + (f" · заметка: {note}" if note else ""))
+        found = set()
+        if not file:
+            print("  паспорта нет: оценка поставлена раньше паспортов или он не снялся")
+            found.add("no_passport")
+        else:
+            for kind, described in (file.get("files") or {}).items():
+                print(f"  {KIND_WORDS.get(kind, kind)}: {clip_passport.summary(described)}")
+                found.update(clip_passport.findings(described))
+        for reason in reasons or ["none"]:
+            tally[reason].update(found or {"nothing"})
+
+    print()
+    print("Жалобы и что нашлось в файлах:")
+    for reason, counter in tally.items():
+        name = "без причин" if reason == "none" else REASON_WORDS.get(reason, reason)
+        print(f"  {name}: " + ", ".join(f"{found_words.get(code, code)} {count}"
+                                        for code, count in counter.most_common()))
+
+
 COMMANDS = {
     "grant-admin": (grant_admin, 1),
     "revoke-admin": (revoke_admin, 1),
@@ -405,6 +470,7 @@ COMMANDS = {
     "invite-list": (invite_list, 0),
     "invite-revoke": (invite_revoke, 1),
     "beta-summary": (beta_summary, 0),
+    "beta-broken": (beta_broken, 0),
 }
 
 

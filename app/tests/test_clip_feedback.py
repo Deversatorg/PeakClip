@@ -7,13 +7,16 @@
 Со своей базой Postgres и своим бакетом MinIO, как test_history_actions.py:
 владение (чужой прогон — 404), запись под своим user_id, одна оценка на клип,
 снятие, оценка в истории и в окне клипа, сигналы скачивания и удаления,
-частота, переживание удаления нарезки и сводка `cli.py beta-summary`.
+частота, переживание удаления нарезки и сводка `cli.py beta-summary`; паспорт
+файлов у оценки «0 · сломан» на настоящих файлах ffmpeg и отчёт
+`cli.py beta-broken`.
 Пропускается без PEAKCLIP_DATABASE_URL или без MinIO (127.0.0.1:9000).
 
     py tests/test_clip_feedback.py
 """
 import contextlib
 import io
+import json
 import os
 import re
 import shutil
@@ -21,6 +24,7 @@ import subprocess
 import sys
 import urllib.request
 import uuid
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.dirname(HERE)
@@ -143,6 +147,24 @@ migration = open(os.path.join(APP, "migrations", "versions",
 check("CHECK оценки в миграции — те же ступени", "grade BETWEEN 0 AND 3" in migration, True)
 
 print()
+print("паспорт файла: что считать поломкой")
+from jobs import clip_passport  # noqa: E402
+
+whole = {"video": {"width": 1080, "height": 1920}, "audio": {"max_db": -1.0},
+         "offset": 0.0, "gap": 0.02}
+check("целый файл — находок нет", clip_passport.findings(whole), [])
+check("нет звуковой дорожки", clip_passport.findings({**whole, "audio": None}), ["no_audio"])
+check("звук — тишина", clip_passport.findings({**whole, "audio": {"max_db": -91.0}}), ["silent"])
+check("звук сдвинут и другой длины",
+      clip_passport.findings({**whole, "offset": 0.4, "gap": -1.0}), ["offset", "length"])
+check("файла нет или он не читается",
+      [clip_passport.findings({"error": error}) for error in ("missing", "unreadable")],
+      [["missing"], ["unreadable"]])
+check("у каждой находки есть слова для отчёта",
+      {"missing", "unreadable", "no_video", "no_audio", "silent", "offset", "length"}
+      <= set(clip_passport.FINDING_WORDS), True)
+
+print()
 print("маршруты: свой человек и счётчик частоты")
 routes = open(os.path.join(APP, "api", "routers", "account.py"), encoding="utf-8").read()
 check("у оценки и её снятия — счётчик частоты",
@@ -169,7 +191,7 @@ def run_service():
     import cli
     from auth import passwords
     from auth.sessions import now
-    from config import OUTPUT_DIR
+    from config import FFMPEG, OUTPUT_DIR
     from db import session_factory
     from jobs import history
     from models import Clip, ClipEvent, ClipRating, Job, User
@@ -234,6 +256,20 @@ def run_service():
             return db.execute(select(ClipEvent).where(ClipEvent.user_id == user_id,
                                                       ClipEvent.kind == kind)
                               .order_by(ClipEvent.id)).scalars().all()
+
+    def moment_of(user_id, key):
+        with session_factory()() as db:
+            return db.execute(select(ClipRating.moment).where(
+                ClipRating.user_id == user_id, ClipRating.clip_key == key)).scalar_one()
+
+    def make_media(path, size, audio=None, delay=0.0):
+        """Настоящий файл на 2 с: паспорт читают ffprobe и ffmpeg, не заглушку."""
+        inputs = ["-f", "lavfi", "-i", f"testsrc=size={size}:rate=25:duration=2"]
+        if audio:
+            inputs += (["-itsoffset", str(delay)] if delay else []) + ["-f", "lavfi", "-i", audio]
+        subprocess.run([FFMPEG, "-v", "error", "-y", *inputs, "-t", "2", "-c:v", "libx264",
+                        "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                        *(["-c:a", "aac"] if audio else []), path], check=True)
 
     owner_id = make_user("owner@example.com")
     other_id = make_user("other@example.com")
@@ -308,6 +344,58 @@ def run_service():
             mine.put(rate(mine_run, "m2"), json={"grade": 0, "reasons": ["bad_video", "title"]})
             check("у сломанного — только его причины",
                   [r.reasons for r in ratings(owner_id) if r.clip_key == "m2"], [["bad_video"]])
+
+            print()
+            print("паспорт файлов у сломанного клипа")
+            passport = moment_of(owner_id, "m2")["file"]
+            check("файлов на диске нет — паспорт так и говорит, а оценка записана",
+                  (passport["version"], passport["version_kind"],
+                   {kind: item.get("error") for kind, item in passport["files"].items()}),
+                  ("v1", "original", {"vertical": "missing", "horizontal": "missing"}))
+            check("у хорошей оценки паспорта нет", "file" in moment_of(owner_id, "m1"), False)
+            folder = os.path.join(OUTPUT_DIR, str(mine_run))
+            # Вертикаль без звуковой дорожки; горизонталь — тишина, вступающая на 0,8 с позже.
+            make_media(os.path.join(folder, mine_clips[1]["vertical_file"]), "360x640")
+            make_media(os.path.join(folder, mine_clips[1]["clip"]), "640x360",
+                       audio="anullsrc=r=44100:cl=stereo", delay=0.8)
+            answer = mine.put(rate(mine_run, "m2"),
+                              json={"grade": 0, "reasons": ["no_audio", "desync"]})
+            check("оценка с паспортом — 200", answer.status_code, 200)
+            passport = moment_of(owner_id, "m2")["file"]
+            vertical, horizontal = passport["files"]["vertical"], passport["files"]["horizontal"]
+            check("вертикаль: звуковой дорожки нет",
+                  (vertical["audio"], clip_passport.findings(vertical)), (None, ["no_audio"]))
+            frame = vertical["video"]
+            check("вертикаль: кадр прочитан",
+                  (frame["width"], frame["height"], frame["fps"]), (360, 640, 25.0))
+            check("горизонталь: тишина, звук сдвинут и короче видео",
+                  clip_passport.findings(horizontal), ["silent", "offset", "length"])
+            check("сдвиг звука измерен", 0.6 < horizontal["offset"] < 1.0, True)
+            check("в паспорте нет путей сервера", OUTPUT_DIR in json.dumps(passport), False)
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                cli.beta_broken()
+            report = out.getvalue()
+            check("отчёт: клип, жалоба и что в каждом файле",
+                  ("Сломанных клипов: 1" in report, "«m2» · v1, исходник" in report,
+                   "жалоба: нет звука, звук не совпадает с картинкой" in report,
+                   "вертикаль: 360×640, 25 к/с, h264, 2.0 с · звуковой дорожки нет" in report,
+                   "звук сдвинут на +0." in report), (True, True, True, True, True))
+            summary_line = next((line for line in report.splitlines()
+                                 if line.strip().startswith("нет звука:")), "")
+            check("сводка: у жалобы «нет звука» — что нашлось в файлах",
+                  ("нет звуковой дорожки 1" in summary_line, "звук — тишина 1" in summary_line),
+                  (True, True))
+
+            mine.put(rate(mine_run, "m2"), json={"grade": 1, "reasons": ["bad_frame"]})
+            check("оценка не ноль — паспорта нет", "file" in moment_of(owner_id, "m2"), False)
+            failing = mock.patch.object(clip_passport, "passport",
+                                        side_effect=RuntimeError("ffprobe упал"))
+            with failing:
+                answer = mine.put(rate(mine_run, "m2"), json={"grade": 0, "reasons": ["bad_video"]})
+            check("сбой паспорта — оценка всё равно записана, без паспорта",
+                  (answer.status_code, moment_of(owner_id, "m2")["file"]), (200, None))
 
             print()
             print("оценка в истории и в окне клипа")
