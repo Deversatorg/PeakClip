@@ -1369,7 +1369,8 @@ test('restore and version switching offer sign-in when the editor session expire
     const account = { id: 'editor-expiry-account', name: 'Editor Expiry',
       email: 'editor-expiry@example.com', emailVerified: true, fresh: false,
       role: 'user', plan: 'free', hasPassword: true, providers: [] };
-    const state = { account, authReads: 0, unauthorizedAction: null, rateAction: null };
+    const state = { account, authReads: 0, unauthorizedAction: null,
+      rateAction: null, lostAction: null, activeVersion: 'v2' };
     const jobId = 'editor-expiry-run';
     const json = (route, body, status = 200) => route.fulfill({ status,
       contentType: 'application/json', body: JSON.stringify(body) });
@@ -1411,10 +1412,11 @@ test('restore and version switching offer sign-in when the editor session expire
         progress: { stage: 'done', percent: 100 }, log_lines: [], log_total: 0,
         run_id: jobId, clips: [{ uid: 'clip-expiry.mp4', clip: 'clip-expiry.mp4',
           candidate_id: 'candidate-expiry', event_time: '0:10', duration_s: 15,
-          title: 'Editor expiry clip', url: `/files/${jobId}/clip.mp4`,
+          title: 'Editor expiry clip', url: `/files/${jobId}/clip.mp4?v=${state.activeVersion}`,
           vertical_mode: 'off', files: {}, run_id: jobId, restorable: true,
-          versions: [{ version_id: 'v1', kind: 'original' },
-            { version_id: 'v2', kind: 'burn' }], active_version: 'v2' }] });
+          versions: [{ version_id: 'v1', kind: 'original', active: state.activeVersion === 'v1' },
+            { version_id: 'v2', kind: 'burn', active: state.activeVersion === 'v2' }],
+          active_version: state.activeVersion }] });
       if (pathname === '/api/clips/restore-title' && method === 'POST') {
         if (state.unauthorizedAction === 'restore') {
           state.unauthorizedAction = null;
@@ -1424,6 +1426,11 @@ test('restore and version switching offer sign-in when the editor session expire
         if (state.rateAction === 'restore') {
           state.rateAction = null;
           return json(route, { detail: 'Слишком часто. Подождите немного и повторите.' }, 429);
+        }
+        if (state.lostAction === 'restore') {
+          state.lostAction = null;
+          state.activeVersion = 'v1';
+          return route.abort('failed');
         }
         return json(route, {});
       }
@@ -1436,6 +1443,11 @@ test('restore and version switching offer sign-in when the editor session expire
         if (state.rateAction === 'switch') {
           state.rateAction = null;
           return json(route, { detail: 'Слишком часто. Подождите немного и повторите.' }, 429);
+        }
+        if (state.lostAction === 'switch') {
+          state.lostAction = null;
+          state.activeVersion = JSON.parse(request.postData()).version_id;
+          return route.abort('failed');
         }
         return json(route, {});
       }
@@ -1495,6 +1507,26 @@ test('restore and version switching offer sign-in when the editor session expire
     const switchStatus = page.locator('#clipStage .clip__vers-status.is-error');
     await switchStatus.waitFor({ timeout: 10_000 });
     assert.match(await switchStatus.textContent(), /Слишком часто — попробуйте через несколько минут\./);
+
+    state.lostAction = 'switch';
+    await page.locator('#clipStage .clip__ver[data-version-id="v1"]').click();
+    await page.locator('#clipStage .clip__vers-status.is-success').waitFor({ timeout: 10_000 });
+    assert.equal(state.activeVersion, 'v1');
+    assert.ok(await page.locator('#clipStage .clip__ver[data-version-id="v1"]').evaluate(
+      (pill) => pill.classList.contains('is-active')));
+    assert.match(await page.locator('#clipStage .clip__player').getAttribute('src'), /v=v1/);
+
+    state.activeVersion = 'v2';
+    await openEditor();
+    state.lostAction = 'restore';
+    const lostRestore = page.locator('#clipStage .clip__restore');
+    await lostRestore.click();
+    await lostRestore.click();
+    await page.locator('#clipStage .clip__title-status.is-success').waitFor({ timeout: 10_000 });
+    assert.equal(state.activeVersion, 'v1');
+    assert.ok(await page.locator('#clipStage .clip__ver[data-version-id="v1"]').evaluate(
+      (pill) => pill.classList.contains('is-active')));
+    assert.match(await page.locator('#clipStage .clip__player').getAttribute('src'), /v=v1/);
   } finally {
     if (browser) await browser.close();
     vite.kill();

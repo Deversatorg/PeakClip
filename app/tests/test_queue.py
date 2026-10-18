@@ -337,6 +337,79 @@ def run():
               "после уборки второй человек обязан снова запускать прогоны")
         recovered_id = recovered.json().get("job_id") if recovered.status_code == 202 else None
 
+        # A long Postgres outage leaves the DB heartbeat stale. If Redis then
+        # restarts and loses its lease, the live supervisor must restore that
+        # lease before the cleaner decides this worker has died.
+        from threading import Event, Thread, current_thread
+        from sqlalchemy.exc import OperationalError
+        from models import UsageEvent
+        from jobs import quota, runner
+        import db as db_module
+
+        outage_owner = make_user("db-redis-recovery@example.com")
+        with session_factory()() as db:
+            outage_job = Job(user_id=uuid.UUID(outage_owner), status="running",
+                             platform="twitch", source_url=payload["url"],
+                             vod_id="123", title="DB outage recovery",
+                             params=payload, started_at=now() - timedelta(minutes=4),
+                             heartbeat_at=now() - timedelta(minutes=4))
+            db.add(outage_job)
+            db.commit()
+            outage_id = outage_job.id
+        check(quota.reserve(outage_id, outage_owner, 60, payload) is None,
+              "прогон для отказа БД не занял минуты")
+        outage_seen, stop_supervisor = Event(), Event()
+        db_attempts = []
+        real_session_factory = db_module.session_factory
+
+        def unavailable_to_supervisor():
+            if current_thread().name == "test-db-outage-supervisor":
+                db_attempts.append(True)
+                if len(db_attempts) >= 2:
+                    outage_seen.set()
+                raise OperationalError("SELECT jobs", {}, OSError("db unavailable"))
+            return real_session_factory()
+
+        with patch.object(db_module, "session_factory", side_effect=unavailable_to_supervisor), \
+             patch.object(runner, "STATUS_POLL_INTERVAL", 1), \
+             patch.object(runner, "HEARTBEAT_INTERVAL", 1):
+            supervisor = Thread(target=runner._supervisor,
+                                args=(outage_id, stop_supervisor),
+                                name="test-db-outage-supervisor", daemon=True)
+            supervisor.start()
+            try:
+                check(outage_seen.wait(5), "наблюдатель не пережил два отказа БД")
+                check(bus.worker_alive(outage_id) is True,
+                      "наблюдатель перестал обновлять Redis при отказе БД")
+                bus.client().delete(bus._key(outage_id, "worker_alive"))
+                with session_factory()() as db:
+                    swept = service.sweep_stale(db)
+                    row = db.get(Job, outage_id)
+                    usage = db.execute(select(UsageEvent).where(
+                        UsageEvent.job_id == outage_id)).scalar_one()
+                    check(swept == 0 and row.status == "running"
+                          and usage.kind == "reserved",
+                          "после потери Redis-метки живой прогон ошибочно закрыт или возвращён резерв")
+                check(bus.worker_alive(outage_id) is True,
+                      "наблюдатель не восстановил Redis-метку после перезапуска")
+            finally:
+                stop_supervisor.set()
+                supervisor.join(timeout=5)
+                check(not supervisor.is_alive(), "наблюдатель не остановился")
+
+        completed_after_outage = {"clips": [{"clip": "recovered.mp4"}], "status": "ok"}
+        with patch.object(runner, "_facts", return_value={}):
+            check(runner._finish(outage_id, "done", {"kind": "", "human": "", "detail": ""},
+                                 completed_after_outage, payload),
+                  "после восстановления БД не сохранился итог живого прогона")
+        quota.settle(outage_id, "done", clips=1, seconds=1.0)
+        with session_factory()() as db:
+            row = db.get(Job, outage_id)
+            usage = db.execute(select(UsageEvent).where(
+                UsageEvent.job_id == outage_id)).scalar_one()
+            check(row.status == "done" and usage.kind == "final",
+                  "после восстановления БД резерв не стал фактическим расходом")
+
         # --- перерисовка заголовка уходит в свою очередь ----------------------
         # Прожиг здесь не выполняется: воркера нет, задача остаётся в очереди.
         # Проверяется стык — отказы до очереди, 202 и опрос только своим.
@@ -916,7 +989,7 @@ def run():
 
     with session_factory()() as db:
         total = len(db.execute(select(Job)).scalars().all())
-        check(total == 5, f"задач в базе: {total}, ожидалось 5")
+        check(total == 6, f"задач в базе: {total}, ожидалось 6 с прогоном после отказа БД")
 
     # Deletion and render admission share the owner row lock. Pause deletion
     # after it has the lock, then attempt to enqueue a render of that run.

@@ -9136,10 +9136,43 @@ function handleVersionClick(e) {
   if (card) switchCardVersion(card, pill.dataset.versionId, currentTr());
 }
 
+// A version change can commit even when its HTTP response is lost. Read the
+// authoritative clip before reporting a transport error to the editor.
+async function reconcileClipVersion(card, expectedVersion, jobId, epoch, tr) {
+  if (!jobId || !card.dataset.serverKey) return { checked: false };
+  let response;
+  try {
+    response = await fetchWithTimeout('/api/jobs/' + encodeURIComponent(jobId),
+      { cache: 'no-store' }, 8_000, async res => ({
+        status: res.status, ok: res.ok, body: res.ok ? await res.json() : null,
+      }));
+  } catch {
+    return { checked: false };
+  }
+  if (disposed || epoch !== accountEpoch || CURRENT_JOB !== jobId || !card.isConnected) {
+    return { stale: true };
+  }
+  if (response.status === 401) {
+    handleRenderSessionExpiry({ status: 401 }, { askToSignIn, refreshAccount });
+    return { checked: false };
+  }
+  if (!response.ok || !Array.isArray(response.body?.clips)) return { checked: false };
+  const clip = response.body.clips.find(item => clipServerKey(item) === card.dataset.serverKey);
+  if (!clip || !clip.active_version) return { checked: false };
+  const active = clip.versions?.find(version =>
+    (version.version_id || version.id) === clip.active_version);
+  const data = { ...clip, restored: active?.kind === 'original' };
+  [card].concat(twinCards(card)).forEach(target =>
+    applyFramingResult(target, data, clip.title || '', tr));
+  return { checked: true, matched: clip.active_version === expectedVersion };
+}
+
 async function switchCardVersion(card, verId, tr) {
   const input = card.querySelector('.clip__title-input');
   if (!input) return;
   const statusEl = card.querySelector('.clip__vers-status');
+  const jobId = CURRENT_JOB;
+  const epoch = accountEpoch;
 
   let clipUrl = input.dataset.url;
   if (!isValidClipUrl(clipUrl)) {
@@ -9184,6 +9217,26 @@ async function switchCardVersion(card, verId, tr) {
       statusEl.className = 'clip__vers-status is-success';
     }
   } catch (err) {
+    if (disposed || epoch !== accountEpoch || CURRENT_JOB !== jobId || !card.isConnected) return;
+    if (err.status == null || err.status >= 500) {
+      const recovered = await reconcileClipVersion(card, verId, jobId, epoch, tr);
+      if (recovered.stale) return;
+      if (recovered.matched) {
+        if (statusEl) {
+          statusEl.textContent = `✓ ${t(tr, 'js_framing_active_version', 'Активна версия')} ${verId}`;
+          statusEl.className = 'clip__vers-status is-success';
+        }
+        return;
+      }
+      if (!recovered.checked) {
+        if (statusEl) {
+          statusEl.textContent = t(tr, 'js_clip_result_unknown',
+            'Не удалось проверить результат. Обновите страницу.');
+          statusEl.className = 'clip__vers-status is-error';
+        }
+        return;
+      }
+    }
     handleRenderSessionExpiry(err, { askToSignIn, refreshAccount });
     if (statusEl) {
       statusEl.textContent = `${t(tr, 'js_ver_switch_err', 'Не удалось переключить')}: `
@@ -9891,6 +9944,8 @@ async function handleRestoreTitle(e) {
   }
 
   const statusEl = card.querySelector('.clip__title-status');
+  const jobId = CURRENT_JOB;
+  const epoch = accountEpoch;
 
   let clipUrl = input.dataset.url;
   if (!isValidClipUrl(clipUrl)) {
@@ -9930,6 +9985,26 @@ async function handleRestoreTitle(e) {
       statusEl.className = 'clip__title-status is-success';
     }
   } catch (err) {
+    if (disposed || epoch !== accountEpoch || CURRENT_JOB !== jobId || !card.isConnected) return;
+    if (err.status == null || err.status >= 500) {
+      const recovered = await reconcileClipVersion(card, 'v1', jobId, epoch, tr);
+      if (recovered.stale) return;
+      if (recovered.matched) {
+        if (statusEl) {
+          statusEl.textContent = t(tr, 'js_restored_ok', '✓ Возвращено исходное видео');
+          statusEl.className = 'clip__title-status is-success';
+        }
+        return;
+      }
+      if (!recovered.checked) {
+        if (statusEl) {
+          statusEl.textContent = t(tr, 'js_clip_result_unknown',
+            'Не удалось проверить результат. Обновите страницу.');
+          statusEl.className = 'clip__title-status is-error';
+        }
+        return;
+      }
+    }
     handleRenderSessionExpiry(err, { askToSignIn, refreshAccount });
     if (statusEl) {
       // 409 — точки возврата нет: это уже осмысленный текст сервера.
