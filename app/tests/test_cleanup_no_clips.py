@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -313,6 +314,42 @@ try:
         # cleaner can reconcile the orphan instead of retaining files forever.
         assert cleanup_expired()["jobs"] == 1
 
+        # A direct version switch has no RQ job. Its durable edit claim must
+        # keep expiry from deleting the clip while files are being changed.
+        with session_factory()() as db:
+            direct_parent = Job(user_id=owner_id, status="done", kind="run",
+                                platform="twitch", source_url="https://twitch.tv/videos/9",
+                                vod_id="9", params={}, result={"clips": []},
+                                finished_at=now() - timedelta(days=8))
+            db.add(direct_parent)
+            db.flush()
+            direct_id = direct_parent.id
+            db.add(Clip(job_id=direct_id, user_id=owner_id,
+                        kind="horizontal", storage_key="test/direct", bytes=1,
+                        expires_at=now() - timedelta(days=1)))
+            db.commit()
+        direct_folder = os.path.join(output_dir, str(direct_id))
+        os.makedirs(direct_folder)
+        direct_file = os.path.join(direct_folder, "direct.mp4")
+        with open(direct_file, "wb") as handle:
+            handle.write(b"video")
+        from jobs import run_edit_claims
+        direct_item = {"clip_url": f"/files/{direct_id}/direct.mp4"}
+        with run_edit_claims.direct_edit(direct_item, owner_id):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                concurrent_cleanup = pool.submit(cleanup_expired).result(timeout=15)
+            assert concurrent_cleanup["jobs"] == 0, concurrent_cleanup
+            assert os.path.isfile(direct_file)
+            with session_factory()() as db:
+                assert db.get(Job, direct_id).retention_state == "live"
+                assert db.scalar(select(Clip.id).where(Clip.job_id == direct_id))
+        released_direct = cleanup_expired()
+        assert released_direct["jobs"] == 1, released_direct
+        assert not os.path.exists(direct_folder)
+        with session_factory()() as db:
+            assert db.get(Job, direct_id).retention_state == "expired"
+            assert db.scalar(select(Clip.id).where(Clip.job_id == direct_id)) is None
+
         # A remote delete failure leaves a permanent write fence and a lease
         # that lets a later sweep retry after the cleaner crashes or recovers.
         from unittest.mock import patch
@@ -374,7 +411,6 @@ try:
 
         # In-flight PUT wins its row lock first. The cleaner must wait for its
         # Clip commit, then remove that new version with the whole prefix.
-        from concurrent.futures import ThreadPoolExecutor
         from threading import Event
         with session_factory()() as db:
             racing_parent = Job(user_id=owner_id, status="done", kind="run",

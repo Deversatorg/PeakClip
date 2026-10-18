@@ -34,6 +34,18 @@ class DisconnectedUpload(Upload):
         return True
 
 
+class InterruptedUpload(Upload):
+    async def stream(self):
+        yield b"partial source"
+        raise RuntimeError("body stream interrupted")
+
+
+class UndeclaredOversizedUpload(Upload):
+    async def stream(self):
+        yield b"x" * (1024 * 1024)
+        yield b"y"
+
+
 def wait_for_disconnect(_path, cancel_event=None):
     assert cancel_event is not None and cancel_event.wait(2), \
         "upload preparation did not observe the disconnected client"
@@ -131,6 +143,30 @@ with tempfile.TemporaryDirectory(prefix="peakclip-upload-retry-") as folder, \
     assert len(footage.catalog(alice, False)) == before_disconnect
     assert os.listdir(os.path.join(folder, "incoming")) == []
 
+    before_stream_failure = len(footage.catalog(alice, False))
+    try:
+        asyncio.run(public.footage_upload(InterruptedUpload(b""),
+                                          SimpleNamespace(id=alice)))
+    except RuntimeError as exc:
+        assert str(exc) == "body stream interrupted", exc
+    else:
+        raise AssertionError("interrupted body stream was accepted")
+    assert len(footage.catalog(alice, False)) == before_stream_failure
+    assert os.listdir(os.path.join(folder, "incoming")) == [], (
+        "interrupted upload left a partial file")
+
+    with patch.object(public.settings, "footage_upload_mb", 1):
+        try:
+            asyncio.run(public.footage_upload(UndeclaredOversizedUpload(b""),
+                                              SimpleNamespace(id=alice)))
+        except HTTPException as exc:
+            assert exc.status_code == 413, exc
+        else:
+            raise AssertionError("streamed body exceeded the byte cap")
+    assert len(footage.catalog(alice, False)) == before_stream_failure
+    assert os.listdir(os.path.join(folder, "incoming")) == [], (
+        "oversized upload left a partial file")
+
 cancel = threading.Event()
 timer = threading.Timer(0.2, cancel.set)
 started = time.monotonic()
@@ -147,4 +183,4 @@ finally:
     timer.join()
 assert time.monotonic() - started < 5, "cancelled media process held its slot"
 
-print("footage upload retry and disconnect: reuse, cleanup, child cancellation")
+print("footage upload retry and disconnect: reuse, stream cap, cleanup, child cancellation")
