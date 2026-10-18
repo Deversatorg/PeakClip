@@ -49,8 +49,9 @@ backend, браузерные сценарии, frontend build/lint/test и ау
 `892d02b`, `8316c03`, `c706654`, `8d18bdc`, `ccb026e`, `d488226` и `182118f` завершились за несколько секунд: в
 [39074961949](https://github.com/AlexandrGarkaviy/Peakclip/actions/runs/39074961949)
 все три задания имеют `runner_id=0` и пустой список шагов, тесты даже не
-начались. У текущего коммита `fee811e` тот же признак в
-[39117476948](https://github.com/AlexandrGarkaviy/Peakclip/actions/runs/39117476948):
+начались. У последнего проверенного коммита с исправлением учёта `d366add`
+тот же признак в
+[39117984458](https://github.com/AlexandrGarkaviy/Peakclip/actions/runs/39117984458):
 `test`, `frontend` и `audit` завершились с `runner_id=0` и нулём шагов.
 Причина отказа запуска runner пока не видна в доступных журналах;
 её нужно проверить в Actions/лимитах аккаунта и повторить полный CI на
@@ -695,7 +696,7 @@ heartbeat worker. Отдельные `[ ]` на целевом сервере п
       перед выкладкой нужно проверять отдельно.
 - [ ] 🔴 **Успешный CI для выпускаемого коммита.** После `513c9ea` несколько
       запусков GitHub Actions завершились до первого шага. В проверенном
-      [39117476948](https://github.com/AlexandrGarkaviy/Peakclip/actions/runs/39117476948)
+      [39117984458](https://github.com/AlexandrGarkaviy/Peakclip/actions/runs/39117984458)
       все три задания упали с `runner_id=0` и нулём шагов; это не результат тестов кода.
       Проверить аннотации запуска и лимиты Actions владельца, затем получить зелёные
       backend, frontend и audit на том SHA, из которого выпускается образ.
