@@ -17,6 +17,7 @@ import json
 import os
 import re
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 
 from config import FFMPEG, FFPROBE, OUTPUT_DIR
 from jobs import clip_versions
@@ -127,21 +128,33 @@ def describe(path):
     return passport
 
 
-def passport(job, record):
+def passport(job, record, kept=None):
     """Паспорт клипа на минуту оценки: какая версия активна и что в её файлах.
 
     Файлы — под главными именами в папке прогона: там всегда активная версия
     (jobs/clip_versions), та самая, что играет окно клипа и отдаёт «Скачать».
+
+    `kept` — паспорт прежней оценки 0 этого клипа. Каждое нажатие на причину
+    шлёт оценку целиком заново, а паспорт клипа 45 с 1080p снимается секунды
+    (замер 2026-10-19 на dev-стеке: 1,6 с вертикаль и 2,8 с горизонталь).
+    Пока активна та же версия и её файлы прочитались, он берётся как есть:
+    прожиг, перекадрирование и переключение дают другую версию.
     """
     folder = os.path.join(OUTPUT_DIR, str(job.id))
     names = {"vertical": record.get("vertical_file"), "horizontal": record.get("clip")}
-    files = {kind: describe(os.path.join(folder, os.path.basename(str(name))))
-             for kind, name in names.items() if name}
     any_name = next((name for name in names.values() if name), None)
     history = (clip_versions.load(folder, clip_versions.clean_base_of(any_name))
                if any_name else None)
     active = (history or {}).get("active") or "v1"
+    if (kept and kept.get("version") == active
+            and not any((item or {}).get("error") for item in (kept.get("files") or {}).values())):
+        return kept
     entry = clip_versions.entry_of(history, active) if history else None
+    paths = {kind: os.path.join(folder, os.path.basename(str(name)))
+             for kind, name in names.items() if name}
+    # Файлы читаются разом: ждёт человек, а не очередь.
+    with ThreadPoolExecutor(max_workers=max(1, len(paths))) as pool:
+        files = dict(zip(paths, pool.map(describe, paths.values())))
     return {"version": active, "version_kind": (entry or {}).get("kind") or "original",
             "encoder": (job.facts or {}).get("encoder") or "", "files": files}
 

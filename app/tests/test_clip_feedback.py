@@ -193,7 +193,7 @@ def run_service():
     from auth.sessions import now
     from config import FFMPEG, OUTPUT_DIR
     from db import session_factory
-    from jobs import history
+    from jobs import clip_versions, history
     from models import Clip, ClipEvent, ClipRating, Job, User
     from settings import settings
 
@@ -387,6 +387,29 @@ def run_service():
             check("сводка: у жалобы «нет звука» — что нашлось в файлах",
                   ("нет звуковой дорожки 1" in summary_line, "звук — тишина 1" in summary_line),
                   (True, True))
+
+            # Нажатие на причину шлёт оценку заново — файлы второй раз не читаются,
+            # пока активна та же версия; новая версия клипа — новый паспорт.
+            read = []
+            real_describe = clip_passport.describe
+
+            def counted(path):
+                read.append(os.path.basename(path))
+                return real_describe(path)
+
+            with mock.patch.object(clip_passport, "describe", side_effect=counted):
+                mine.put(rate(mine_run, "m2"), json={"grade": 0, "reasons": ["no_audio"]})
+                kept = moment_of(owner_id, "m2")["file"]
+                check("причину сняли — паспорт прежний, файлы не перечитывались",
+                      (read, kept["files"]["horizontal"]["offset"]), ([], horizontal["offset"]))
+                base = clip_versions.clean_base_of(mine_clips[1]["clip"])
+                clip_versions.ensure(folder, base)
+                clip_versions.add(folder, base, "burn", changed=("vertical",))
+                mine.put(rate(mine_run, "m2"), json={"grade": 0, "reasons": ["no_audio"]})
+                fresh = moment_of(owner_id, "m2")["file"]
+                both = sorted([mine_clips[1]["clip"], mine_clips[1]["vertical_file"]])
+                check("новая версия клипа — паспорт снят заново, оба файла",
+                      (sorted(read), fresh["version"], fresh["version_kind"]), (both, "v2", "burn"))
 
             mine.put(rate(mine_run, "m2"), json={"grade": 1, "reasons": ["bad_frame"]})
             check("оценка не ноль — паспорта нет", "file" in moment_of(owner_id, "m2"), False)

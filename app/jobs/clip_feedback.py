@@ -197,17 +197,27 @@ def _snapshot(job, record, candidate_id):
     })
 
 
-def file_passport(job, record):
+def file_passport(job, record, kept=None):
     """Паспорт файлов сломанного клипа (jobs/clip_passport) или None.
 
-    Ничего не роняет, как и снимок: оценка важнее паспорта.
+    `kept` — паспорт прежней оценки этого клипа (_kept_passport). Ничего не
+    роняет, как и снимок: оценка важнее паспорта.
     """
     try:
         from jobs import clip_passport
-        return _finite(clip_passport.passport(job, record))
+        return _finite(clip_passport.passport(job, record, kept))
     except Exception as exc:  # noqa: BLE001 — см. docstring
         print(f"Паспорт файлов клипа прогона {job.id} не снят ({exc})", flush=True)
         return None
+
+
+def _kept_passport(db, job, record):
+    """Паспорт, который уже лежит в оценке этого клипа, или None."""
+    from models import ClipRating
+    moment = db.execute(select(ClipRating.moment).where(
+        ClipRating.user_id == job.user_id, ClipRating.job_id == job.id,
+        ClipRating.clip_key == clip_files.clip_key(record))).scalar_one_or_none()
+    return (moment or {}).get("file")
 
 
 def _lab_candidate(job_id, candidate_id):
@@ -285,7 +295,7 @@ def rate(job_id, user, key, grade, reasons=(), note=""):
                   "grade": grade, "reasons": reasons, "note": note,
                   "moment": snapshot(job, record)}
         if grade == 0 and values["moment"] is not None:
-            values["moment"]["file"] = file_passport(job, record)
+            values["moment"]["file"] = file_passport(job, record, _kept_passport(db, job, record))
         # Upsert, а не «нашёл — поправил»: два быстрых нажатия иначе оба не
         # нашли бы строку, и второе упало бы на уникальном индексе.
         statement = insert(ClipRating).values(
