@@ -1369,7 +1369,7 @@ test('restore and version switching offer sign-in when the editor session expire
     const account = { id: 'editor-expiry-account', name: 'Editor Expiry',
       email: 'editor-expiry@example.com', emailVerified: true, fresh: false,
       role: 'user', plan: 'free', hasPassword: true, providers: [] };
-    const state = { account, authReads: 0, unauthorizedAction: null };
+    const state = { account, authReads: 0, unauthorizedAction: null, rateAction: null };
     const jobId = 'editor-expiry-run';
     const json = (route, body, status = 200) => route.fulfill({ status,
       contentType: 'application/json', body: JSON.stringify(body) });
@@ -1421,6 +1421,10 @@ test('restore and version switching offer sign-in when the editor session expire
           state.account = null;
           return json(route, { detail: 'Нужно войти' }, 401);
         }
+        if (state.rateAction === 'restore') {
+          state.rateAction = null;
+          return json(route, { detail: 'Слишком часто. Подождите немного и повторите.' }, 429);
+        }
         return json(route, {});
       }
       if (pathname === '/api/clips/switch-version' && method === 'POST') {
@@ -1428,6 +1432,10 @@ test('restore and version switching offer sign-in when the editor session expire
           state.unauthorizedAction = null;
           state.account = null;
           return json(route, { detail: 'Нужно войти' }, 401);
+        }
+        if (state.rateAction === 'switch') {
+          state.rateAction = null;
+          return json(route, { detail: 'Слишком часто. Подождите немного и повторите.' }, 429);
         }
         return json(route, {});
       }
@@ -1471,6 +1479,22 @@ test('restore and version switching offer sign-in when the editor session expire
     await openEditor();
     state.unauthorizedAction = 'switch';
     await expectSessionGate(() => page.locator('#clipStage .clip__ver[data-version-id="v1"]').click());
+
+    state.account = account;
+    await openEditor();
+    state.rateAction = 'restore';
+    const restoreRate = page.locator('#clipStage .clip__restore');
+    await restoreRate.click();
+    await restoreRate.click();
+    const restoreStatus = page.locator('#clipStage .clip__title-status.is-error');
+    await restoreStatus.waitFor({ timeout: 10_000 });
+    assert.match(await restoreStatus.textContent(), /Слишком часто — попробуйте через несколько минут\./);
+
+    state.rateAction = 'switch';
+    await page.locator('#clipStage .clip__ver[data-version-id="v1"]').click();
+    const switchStatus = page.locator('#clipStage .clip__vers-status.is-error');
+    await switchStatus.waitFor({ timeout: 10_000 });
+    assert.match(await switchStatus.textContent(), /Слишком часто — попробуйте через несколько минут\./);
   } finally {
     if (browser) await browser.close();
     vite.kill();

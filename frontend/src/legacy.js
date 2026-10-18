@@ -9189,7 +9189,9 @@ async function switchCardVersion(card, verId, tr) {
       statusEl.textContent = `${t(tr, 'js_ver_switch_err', 'Не удалось переключить')}: `
         + (err.status === 402 ? t(tr, 'quota_storage_empty',
           'Лимит хранения готовых клипов исчерпан. Удалите старые нарезки или дождитесь их очистки.')
-          : err.message || String(err));
+          : err.status === 429 ? t(tr, 'js_ops_err_rate',
+            'Слишком часто — попробуйте через несколько минут.')
+            : workErrorMessage(err.message, err.message || String(err)));
       statusEl.className = 'clip__vers-status is-error';
     }
   } finally {
@@ -9695,6 +9697,11 @@ function burnErrorText(err, tr) {
   if (err && err.errorType === 'busy') return workErrorMessage(err.message, err.message);
   if (status === 402) return t(tr, 'quota_storage_empty',
     'Лимит хранения готовых клипов исчерпан. Удалите старые нарезки или дождитесь их очистки.');
+  if (status === 429) return t(tr, 'js_ops_err_rate',
+    'Слишком часто — попробуйте через несколько минут.');
+  if (status === 503 && (err.message === 'pilot_paused' || err.message === 'disk_space_low')) {
+    return workErrorMessage(err.message, err.message);
+  }
   if (status === 503 && (err.errorType === 'capacity' || err.message === diskSpaceMessage())) {
     return diskSpaceMessage();
   }

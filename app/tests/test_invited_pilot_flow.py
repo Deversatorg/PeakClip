@@ -225,6 +225,8 @@ def run():
                 assert "free" not in readiness.text and "output" not in readiness.text
                 for path, body in (
                     ("/api/clips/rerender-title-batch", {"items": []}),
+                    ("/api/clips/restore-title", {"clip_url": "clip.mp4"}),
+                    ("/api/clips/switch-version", {"clip_url": "clip.mp4", "version_id": "v1"}),
                     ("/api/footage/p_sample/prepare", None),
                     ("/api/footage/upload", b"test"),
                 ):
@@ -268,6 +270,7 @@ def run():
                 ("/api/clips/rerender-title", {"clip_url": "clip.mp4", "new_title": "Pilot"}),
                 ("/api/clips/rerender-title-batch", {"items": []}),
                 ("/api/clips/restore-title", {"clip_url": "clip.mp4"}),
+                ("/api/clips/switch-version", {"clip_url": "clip.mp4", "version_id": "v1"}),
                 ("/api/clips/rerender-framing", {"clip_url": "clip.mp4", "mode": "auto"}),
                 ("/api/footage/link", {"url": "https://youtube.com/watch?v=123"}),
             )
@@ -291,6 +294,18 @@ def run():
             assert first.get(f"/api/jobs/{job_id}").status_code == 200
         finally:
             settings.pilot_paused = False
+        # Both routes touch local clip files and may publish older versions to S3.
+        with patch.object(public.rerender, "restore", return_value={"ok": True}) as restore, \
+                patch("jobs.rerender_framing.switch_version", return_value={"ok": True}) as switch:
+            for index in range(12):
+                path = ("/api/clips/restore-title" if index % 2 == 0
+                        else "/api/clips/switch-version")
+                attempt = first.post(path, json={"clip_url": "clip.mp4", "version_id": "v1"})
+                assert attempt.status_code == 200, (index, attempt.text)
+            blocked_switch = first.post("/api/clips/switch-version", json={
+                "clip_url": "clip.mp4", "version_id": "v1"})
+            assert blocked_switch.status_code == 429, blocked_switch.text
+            assert restore.call_count == 6 and switch.call_count == 6
         footage_slots.KEY_PREFIX = f"test-invited-footage:{uuid.uuid4().hex}"
         with footage_slots.slot(), footage_slots.slot():
             saturated = first.post("/api/footage/upload", content=b"test")

@@ -1551,6 +1551,14 @@ def rerender_clip_title(payload: RerenderTitleRequest, request: Request, respons
             raise _render_http_error(exc) from exc
 
 
+def _admit_clip_version_change(request: Request, user):
+    """Bound synchronous disk/S3 work shared by restore and version switching."""
+    _require_pilot_open()
+    _require_output_admission(user)
+    spend(request, user, "clip-version:minute", 12, window_seconds=60)
+    spend(request, user, "clip-version", 120)
+
+
 @router.post("/api/clips/restore-title", dependencies=[Depends(verified_user)])
 def restore_clip_title(payload: RestoreTitleRequest, request: Request):
     """Вернуть клип к виду до первого прожига заголовка.
@@ -1558,8 +1566,8 @@ def restore_clip_title(payload: RestoreTitleRequest, request: Request):
     Без очереди даже в сервисе: возврат — это переименование файлов на диске
     (и выгрузка версии в хранилище), без ffmpeg, так что ждать нечего.
     """
-    _require_pilot_open()
     user = optional_user(request)
+    _admit_clip_version_change(request, user)
     try:
         return rerender.restore(payload.model_dump(), user)
     except rerender.RerenderError as exc:
@@ -1628,6 +1636,7 @@ def rerender_clip_framing(payload: RerenderFramingRequest, request: Request, res
 def switch_clip_version(payload: dict, request: Request):
     """Переключить активное видео клипа на ранее сохранённую версию."""
     user = optional_user(request)
+    _admit_clip_version_change(request, user)
     try:
         from jobs import rerender_framing
         return rerender_framing.switch_version(payload, user)
