@@ -22,6 +22,12 @@ class JobRequest(BaseModel):
     top: int = Field(5, ge=1, le=20, description="How many clips to produce")
     candidate_count: int = Field(20, ge=5, le=200, description="Candidates to rerank")
     reranker: Literal["off", "heuristic", "ollama", "local_ml", "local_ml_only"] = "off"
+    # Чьим порядком «Умный отбор» (local_ml, local_ml_only) переставляет пул:
+    # active — действующая модель реестра, staged_v3 — замороженная graded v3,
+    # которая не прошла допуск. Вторая — для проверки на живых записях в
+    # режиме разработчика: сервер пускает к ней тех же, кому DEV снимает
+    # лимиты (jobs/quota.dev_options), и её не нужно делать действующей.
+    model_track: Literal["active", "staged_v3"] = "active"
     comparison_mode: bool = False
     max_duration: int = Field(45, ge=5, le=180, description="Max clip length, seconds")
     ignore_start: int = Field(300, ge=0, le=7200, description="Skip N seconds at the start")

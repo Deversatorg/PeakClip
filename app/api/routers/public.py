@@ -511,9 +511,16 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
     if req.reranker in ('local_ml', 'local_ml_only'):
         if req.platform not in {'twitch', 'kick'} or req.mode != 'highlights' or req.comparison_mode:
             raise HTTPException(400, 'Локальная ML: только Twitch/Kick highlights, не слепое A/B')
+        # Экспериментальная модель — служебная настройка: переключатель DEV
+        # виден любому посетителю, а пускает к ней сервер (jobs/quota).
+        if req.model_track != 'active':
+            from jobs import quota
+            if not quota.dev_options(user, request):
+                raise HTTPException(403, 'Экспериментальная модель умного отбора доступна '
+                                         'только в режиме разработчика')
         from local_ml_output import ready_model
         try:
-            ready_model(req.platform)
+            ready_model(req.platform, req.model_track)
         except ValueError as exc:
             raise HTTPException(503, str(exc)) from exc
         min_pool, max_pool = 2 * req.top, 10 * req.top
@@ -522,6 +529,11 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
                 400, f"Пул кандидатов для локальной ML должен быть от {min_pool} до "
                      f"{max_pool} (2–10× числа клипов)")
         req = req.model_copy(update={'signal_mode': 'early'})
+    elif req.model_track != 'active':
+        # Модель есть только у умного отбора. У остальных методов поле ни на
+        # что не влияет, и в параметрах прогона его быть не должно: иначе
+        # прогон по чату потом читался бы как «отбирала graded v3».
+        req = req.model_copy(update={'model_track': 'active'})
     missing = missing_tools()
     if missing:
         raise HTTPException(503, f"Не хватает инструментов: {', '.join(missing)}. "
@@ -610,13 +622,21 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
 # содержит пути к файлам, хеш датасета и номера записей, на которых модель
 # училась. Это данные лаборатории, и посторонним они не показываются.
 @router.get("/api/model/status")
-def model_status(track: Literal["active", "staged_v3"] = "active",
+def model_status(request: Request, track: Literal["active", "staged_v3"] = "active",
                  user=Depends(optional_user)):
     status = LocalCandidateRanker(model_track=track).status()
     if _sees_internals(user):
-        return status
-    return {"available": status.get("available", False),
-            "reason": strip_paths(status.get("reason", ""))}
+        answer = dict(status)
+    else:
+        answer = {"available": status.get("available", False),
+                  "reason": strip_paths(status.get("reason", ""))}
+    if track != "active":
+        # Выбрать экспериментальную модель можно не всем, кто видит DEV, —
+        # форма спрашивает заранее, чтобы не предлагать то, от чего
+        # /api/jobs откажет (тот же замок, jobs/quota.dev_options).
+        from jobs import quota
+        answer["allowed"] = quota.dev_options(user, request)
+    return answer
 
 
 # Объявлен раньше /api/jobs/{job_id} намеренно: маршруты сверяются по порядку,

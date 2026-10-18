@@ -292,6 +292,17 @@ def run():
     check(quota.unlimited(admin, request(True)), "администратор в DEV обязан быть без лимитов")
     check(not quota.unlimited(admin, request(False)),
           "без DEV лимиты действуют и для администратора")
+    # Экспериментальная модель умного отбора — за тем же замком.
+    check(not quota.dev_options(regular, request(True)),
+          "обычный пользователь выбрал graded v3 одним заголовком DEV")
+    check(quota.dev_options(admin, request(True)), "администратор в DEV выбирает модель")
+    check(not quota.dev_options(admin, request(False)), "без DEV модель не выбирается и админом")
+    settings.dev_unlimited = True
+    try:
+        check(quota.dev_options(regular, request(True)),
+              "на машине разработчика DEV открывает выбор модели любому вошедшему")
+    finally:
+        settings.dev_unlimited = False
 
     dev_body = {"url": "https://twitch.tv/videos/7", "top": 20, "candidate_count": 40,
                 "resolution": "1080p"}
@@ -302,6 +313,14 @@ def run():
         answer = client.post("/api/jobs", json=dev_body, headers=dev)
         check(answer.status_code == 402,
               f"без разрешения сервера DEV не должен снимать лимиты: {answer.status_code}")
+        staged_body = {**dev_body, "top": 2, "candidate_count": 12,
+                       "reranker": "local_ml_only", "model_track": "staged_v3"}
+        answer = client.post("/api/jobs", json=staged_body, headers=dev)
+        check(answer.status_code == 403,
+              f"graded v3 без разрешения сервера: {answer.status_code} {answer.text}")
+        allowed = client.get("/api/model/status?track=staged_v3", headers=dev).json()
+        check(allowed.get("allowed") is False,
+              f"форма должна заранее знать, что graded v3 этому человеку нельзя: {allowed}")
 
         settings.dev_unlimited = True
         try:

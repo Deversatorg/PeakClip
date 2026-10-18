@@ -63,8 +63,13 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                  signal_mode="auto", audio_filter="clean", resolution="1080p",
                  platform="twitch", mode="highlights", seq_start=0,
                  dynamic_duration=False, on_clip=None, output_dir=None,
-                 source_credit=False, audio_language=None):
-    """Run one local VOD job with optional heuristic/Ollama reranking."""
+                 source_credit=False, audio_language=None, model_track="active"):
+    """Run one local VOD job with optional heuristic/Ollama reranking.
+
+    model_track — чьим порядком переставляет пул умный отбор (local_ml*):
+    active или staged_v3, см. JobRequest.model_track. Для остальных методов
+    модели нет, и поле ни на что не влияет.
+    """
     if platform == "kick":
         # CLI and local workers share this entry point. Recheck the source at
         # execution time, even if the API already normalized it at enqueue.
@@ -80,7 +85,7 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
     # выбранная дорожка нужна лишь при скачивании самих клипов.
     audio_language = (audio_language or None) if platform == "youtube" else None
     union_mode = reranker == 'local_ml'
-    model, model_status = None, None
+    model, model_status, model_seen_vod = None, None, None
     if use_local_model:
         if mode != 'highlights' or comparison_mode:
             raise ValueError('Локальная ML доступна только для режима highlights, '
@@ -91,7 +96,9 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                 f"candidate_count must be between {min_pool} and {max_pool} (2-10x top) "
                 f"for the local ML reranker")
         signal_mode = 'early'
-        model, model_status = ready_model(platform)
+        model, model_status = ready_model(platform, model_track)
+    else:
+        model_track = None
     missing = missing_tools()
     if missing:
         raise RuntimeError(
@@ -133,7 +140,8 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
         "max_duration": max_duration, "vertical_mode": vertical_mode,
         "burn_subs": burn_subs, "subtitle_style": subtitle_style,
         "asr_model": asr_model, "language": language,
-        "ml_model": model_status, "source_credit": bool(source_credit),
+        "ml_model": model_status, "model_track": model_track,
+        "source_credit": bool(source_credit),
         "audio_language": audio_language,
     }
     lock_path = acquire_run_lock(output_dir)
@@ -220,6 +228,15 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
 
         local_ranked = None
         if use_local_model:
+            # Какая модель отбирает — в журнал, иначе прогоны действующей и
+            # graded v3 не различить. «Училась на этой записи» — её выбор здесь
+            # выглядит лучше, чем будет на новой, и сравнивать по такой записи
+            # модели нечестно.
+            model_seen_vod = bool(model.has_seen(vod_id))
+            print(f"Smart selection model: {model_track} "
+                  f"({model_status.get('experiment_id') or 'unknown'})"
+                  + (" - trained on this VOD, its picks here look better "
+                     "than on a new one" if model_seen_vod else ""))
             with timings.track('ml_features_and_ranking'):
                 candidates, local_ranked = rank_pool(
                     url, vod_id, candidates, model, model_status, output_count=top)
@@ -314,6 +331,8 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                 record['chat_rank'] = chat_ranks.get(cid)
                 record['ml_rank'] = ml_ranks.get(cid)
                 record['ranking_mode'] = ranking_mode
+                record['model_track'] = model_track
+                record['model_seen_vod'] = model_seen_vod
             store.save_clip_version(run_id, record)
             if on_clip:
                 on_clip(record)
@@ -344,6 +363,8 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                 clip['chat_rank'] = chat_ranks.get(clip['candidate_id'])
                 clip['ml_rank'] = ml_ranks.get(clip['candidate_id'])
                 clip['ranking_mode'] = ranking_mode
+                clip['model_track'] = model_track
+                clip['model_seen_vod'] = model_seen_vod
             store.save_clip_version(run_id, clip)
 
         if use_local_model:
@@ -388,6 +409,12 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                 "chat": [candidate["candidate_id"] for candidate in baseline] if union_mode else [],
                 "ml": [candidate["candidate_id"] for candidate in reranked_top],
                 "unique_render_count": len(selected),
+                # Чья это выдача: по ним оценки беты потом делятся на «отбирала
+                # действующая» и «отбирала graded v3» (снимок момента берёт
+                # ranking_groups целиком, jobs/clip_feedback.snapshot).
+                "model_track": model_track,
+                "model_experiment_id": model_status.get("experiment_id", ""),
+                "model_seen_vod": model_seen_vod,
             } if use_local_model else None),
             "status": status,
             "degradation_reason": provider.degradation_reason,

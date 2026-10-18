@@ -4531,6 +4531,31 @@ body:not(.is-dev) .dev-only{display:none !important}
 .devzone__pool > div:first-child{flex:1 1 200px; min-width:0}
 .devzone__pool .hint{margin-top:4px; line-height:1.45}
 
+/* Модель умного отбора — вторая строка полосы, на всю её ширину: у выбора
+   длинное пояснение, и в половине ширины он вырос бы в столбик. */
+.devzone__model{
+  grid-column:1 / -1; display:flex; align-items:center; justify-content:space-between;
+  gap:var(--s3) var(--s4); flex-wrap:wrap;
+  padding-top:var(--s4); border-top:1px dashed var(--border);
+}
+.devzone__model > div:first-child{flex:1 1 260px; min-width:0}
+.devzone__model .hint{margin-top:4px; line-height:1.45}
+.devzone__model.is-idle{opacity:.5}
+.mtrack{display:flex; flex-wrap:wrap; gap:var(--s2)}
+.mtrack__opt{position:relative; cursor:pointer}
+.mtrack__box{
+  display:inline-flex; align-items:center; min-height:44px; padding:0 14px;
+  border:1px solid var(--border-strong); color:var(--text-muted);
+  font-size:.86rem; line-height:1.2;
+}
+.mtrack__opt input:checked + .mtrack__box{
+  border-color:var(--data); color:var(--data); background:rgba(61,169,252,.12);
+}
+.mtrack__opt input:focus-visible + .mtrack__box{outline:2px solid var(--focus); outline-offset:3px}
+.mtrack__opt:has(input:disabled){cursor:not-allowed}
+.mtrack__opt input:disabled + .mtrack__box{opacity:.45}
+.mtrack__why{flex-basis:100%; margin:0; color:#ffc9bd}
+
 /* Контур выключенного тумблера: без него дорожка сливается с фоном (1.18:1). */
 .tgl input:not(:checked) + .tgl__sw{box-shadow:inset 0 0 0 1px var(--border-strong)}
 

@@ -507,6 +507,31 @@ export default function RunTool() {
                           aria-label="Больше кандидатов" data-i18n-aria="aria_more_candidates">+</button>
                 </div>
               </div>
+
+              {/* Чьим порядком режет умный отбор (поле model_track). Graded v3 не
+                   прошла допуск и действующей не стала — здесь её проверяют на
+                   живых записях. Сервер пускает к ней не всякого, кто видит DEV
+                   (jobs/quota.dev_options), поэтому вариант включается, только
+                   когда он ответил «можно» (legacy.js, loadStagedModel). Вне
+                   умного отбора блок спит, как и «Нарезать двумя способами». */}
+              <div className="devzone__model" id="mlModelBox">
+                <div>
+                  <p className="gcard__label" id="mlModelLabel" data-i18n="lbl_ml_model">Модель умного отбора</p>
+                  <p className="hint" id="mlModelHint" data-i18n="hint_ml_model">Graded v3 не прошла допуск и не стала действующей — здесь её можно проверить на живых записях. Сравнивайте на записях, которых не было в обучении: на знакомой записи модель выглядит лучше, чем есть.</p>
+                </div>
+                <div className="mtrack" role="radiogroup" aria-labelledby="mlModelLabel">
+                  <label className="mtrack__opt">
+                    <input type="radio" name="mlModel" defaultValue="active" className="vh" defaultChecked />
+                    <span className="mtrack__box" data-i18n="opt_ml_model_active">Действующая</span>
+                  </label>
+                  <label className="mtrack__opt">
+                    <input type="radio" name="mlModel" defaultValue="staged_v3" className="vh"
+                           aria-describedby="mlModelHint mlModelWhy" />
+                    <span className="mtrack__box" data-i18n="opt_ml_model_v3">Graded v3 · эксперимент</span>
+                  </label>
+                </div>
+                <p className="hint mtrack__why hidden" id="mlModelWhy" role="status"></p>
+              </div>
             </div>
           </fieldset>
         </div>

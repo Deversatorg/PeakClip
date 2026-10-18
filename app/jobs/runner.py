@@ -380,6 +380,7 @@ def _run_pipeline(url, params, job_id, output_dir):
             top=request.top,
             candidate_count=request.candidate_count,
             reranker=request.reranker,
+            model_track=request.model_track,
             comparison_mode=request.comparison_mode,
             job_id=job_id,
             output_dir=output_dir,

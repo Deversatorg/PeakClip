@@ -67,6 +67,7 @@ let clipTimeupdateHandler = null;
 let clipPauseHandler = null;
 let stageCloseHandler = null; // уборка после закрытия окна результатов
 let devModeHandler = null;    // слушатель peakclip:devmode из шапки, см. setDevMode
+let stagedAccountHandler = null; // смена человека — заново спросить про graded v3, см. loadStagedModel
 /* Слежение за прогоном переживает пересоздание initLegacy (план 2026-10-07).
    Почти весь этот файл — тело initLegacy, и каждый вызов (возврат на главную
    через SPA-переход, вкладка истории) заводит свои переменные. Интервал
@@ -472,6 +473,60 @@ function rerankerValue() {
   return method;
 }
 
+/* Модель умного отбора — служебный выбор DEV: действующая или замороженная
+   graded v3 (поле model_track). Есть ли v3 в этой установке и пускают ли к ней
+   этого человека, говорит сервер: /api/model/status?track=staged_v3 отвечает
+   available и allowed (тот же замок, что у /api/jobs, jobs/quota.dev_options).
+   До ответа и при отказе вариант выключен: выбор, от которого запуск потом
+   откажет, хуже, чем его отсутствие. */
+let STAGED_MODEL = null;  // null — сервер ещё не ответил
+let stagedToken = 0;      // ответ на устаревший запрос не должен затирать свежий
+
+async function loadStagedModel() {
+  const token = ++stagedToken;
+  let answer = {};
+  try {
+    // Заголовок DEV обязателен: без него сервер ответит «нельзя» и админу.
+    const res = await fetch('/api/model/status?track=staged_v3', { headers: devHeaders() });
+    answer = res.ok ? await res.json() : {};
+  } catch { answer = {}; }
+  if (token !== stagedToken || !$('mlModelBox')) return;
+  STAGED_MODEL = { available: answer.available === true, allowed: answer.allowed === true,
+                   reason: answer.reason || '' };
+  syncMethod();
+}
+
+function stagedModelOk() {
+  return !!(STAGED_MODEL && STAGED_MODEL.available && STAGED_MODEL.allowed);
+}
+
+function modelTrackValue() {
+  if (!DEV_MODE || !LOCAL_ML_MODES.includes(rerankerValue()) || !stagedModelOk()) return 'active';
+  return radioValue('mlModel') === 'staged_v3' ? 'staged_v3' : 'active';
+}
+
+function syncModelTrack() {
+  if (!$('mlModelBox')) return;
+  // Модель выбирается только для умного отбора — как и «двумя способами».
+  const mlPicked = LOCAL_ML_MODES.includes(rerankerValue());
+  const v3Ok = stagedModelOk();
+  if (radioValue('mlModel') === 'staged_v3' && !v3Ok) setRadio('mlModel', 'active');
+  document.querySelectorAll('input[name="mlModel"]').forEach(input => {
+    input.disabled = !mlPicked || (input.value === 'staged_v3' && !v3Ok);
+  });
+  $('mlModelBox').classList.toggle('is-idle', !mlPicked);
+  let why = '';
+  if (STAGED_MODEL && !STAGED_MODEL.available) {
+    why = tk('ml_model_v3_missing', 'Graded v3 нет в этой установке.') +
+          (STAGED_MODEL.reason ? ' ' + STAGED_MODEL.reason : '');
+  } else if (STAGED_MODEL && !STAGED_MODEL.allowed) {
+    why = tk('ml_model_v3_denied', 'Graded v3 выбирает администратор, а на машине разработчика — ' +
+             'любой вошедший (PEAKCLIP_DEV_UNLIMITED).');
+  }
+  $('mlModelWhy').textContent = why;
+  $('mlModelWhy').classList.toggle('hidden', !why);
+}
+
 // Пул должен быть заметно шире числа клипов (иначе методу почти нечего
 // пересортировывать), но не бесконечным: для ML каждый кандидат — отдельный
 // анализ медиа. 2–10× — тот же диапазон, что проверяет бэкенд; нижняя
@@ -550,6 +605,7 @@ function syncMethod(resetPool = false) {
   const dualOk = radioValue('method') === 'local_ml_only';
   $('dualCut').disabled = !dualOk;
   $('dualCutTgl').classList.toggle('is-idle', !dualOk);
+  syncModelTrack();
 
   // Лор (кэш фактов из публичных Telegram-каналов) читает только AI-редактор —
   // в остальных методах кнопка ничего не даёт, поэтому не видна.
@@ -566,6 +622,8 @@ function syncMethod(resetPool = false) {
 function setDevMode(on) {
   DEV_MODE = on;
   syncMethod();
+  // Пускают ли к graded v3, сервер решает по заголовку DEV — спросить заново.
+  if (on) loadStagedModel();
 }
 function storedDevMode() {
   try { return localStorage.getItem(DEV_MODE_KEY) === '1'; } catch (e) { return false; }
@@ -577,6 +635,12 @@ devModeHandler = e => {
   if (document.getElementById('methodList')) setDevMode(!!(e.detail && e.detail.on));
 };
 window.addEventListener('peakclip:devmode', devModeHandler);
+// Вошёл другой человек — к graded v3 его могут и не пускать (или наоборот).
+if (stagedAccountHandler) window.removeEventListener('peakclip:account', stagedAccountHandler);
+stagedAccountHandler = () => {
+  if (document.getElementById('mlModelBox') && DEV_MODE) loadStagedModel();
+};
+window.addEventListener('peakclip:account', stagedAccountHandler);
 
 document.querySelectorAll('input[name="method"]').forEach(radio => {
   radio.addEventListener('change', () => { noteMethod(''); syncMethod(true); });
@@ -1640,6 +1704,9 @@ async function startJob() {
     top: +$('top').value,
     candidate_count: +$('candidateCount').value,
     reranker,
+    // Чьим порядком режет умный отбор: graded v3 — только из DEV и только с
+    // разрешения сервера (modelTrackValue), иначе действующая модель.
+    model_track: modelTrackValue(),
     comparison_mode: false,
     max_duration: +$('maxDuration').value,
     // «Пропустить начало/конец» — карточка «Где искать», и у YouTube она
@@ -2787,10 +2854,14 @@ function clearVerdict() {
   setClipsCount(null);
 }
 
+// Имена моделей умного отбора для итога прогона (поле model_track клипа).
+const MODEL_TRACK_NAMES = { active: 'действующая', staged_v3: 'graded v3' };
+
 /* Факт итога: подпись тише, значение — ярче. Строка фактов — моно, через
-   тонкие черты (.vfact в index.css), а не россыпь одинаковых плашек. */
-function verdictFact(label, value, warn = false) {
-  return `<span class="vfact${warn ? ' vfact--warn' : ''}">` +
+   тонкие черты (.vfact в index.css), а не россыпь одинаковых плашек.
+   extra — дополнительный класс, например dev-only для служебного факта. */
+function verdictFact(label, value, warn = false, extra = '') {
+  return `<span class="vfact${warn ? ' vfact--warn' : ''}${extra ? ' ' + extra : ''}">` +
          (label ? `<span class="vfact__k">${label}</span>` : '') +
          (value ? `<b>${value}</b>` : '') + '</span>';
 }
@@ -2834,6 +2905,20 @@ function renderVerdict(clips, tr, wantVertical) {
   const lang = (clips.find(c => c.language) || {}).language;
   if (lang) {
     chips.push(verdictFact(t(tr, 'js_verdict_lang', 'Язык'), esc(String(lang).toUpperCase())));
+  }
+
+  // Чьим порядком резал умный отбор — только в DEV: без этого прогоны
+  // действующей модели и graded v3 не различить. «Училась на этой записи» —
+  // её выбор здесь выглядит лучше, чем будет на новой.
+  const ranked = clips.find(c => c.model_track);
+  if (ranked) {
+    const track = ranked.model_track;
+    chips.push(verdictFact(t(tr, 'js_verdict_model', 'Модель'),
+                           esc(t(tr, 'js_model_track_' + track, MODEL_TRACK_NAMES[track] || track)),
+                           false, 'dev-only'));
+    if (clips.some(c => c.model_seen_vod)) {
+      chips.push(verdictFact('', t(tr, 'js_model_seen_vod', 'училась на этой записи'), true, 'dev-only'));
+    }
   }
 
   box.innerHTML = chips.join('');

@@ -5542,6 +5542,49 @@ Object.assign(translations['fr'], {
   "js_clip_rate_clear_hint": "Cliquez à nouveau pour retirer l'évaluation",
 });
 
+// Выбор модели умного отбора (DEV): блок в «Как отбирать моменты» и чип в
+// итоге прогона. Служебное, как и остальная полоса DEV, — ru/en/pl; на прочих
+// языках строки показываются по-английски.
+
+Object.assign(translations['ru'], {
+  "lbl_ml_model": "Модель умного отбора",
+  "hint_ml_model": "Graded v3 не прошла допуск и не стала действующей — здесь её можно проверить на живых записях. Сравнивайте на записях, которых не было в обучении: на знакомой записи модель выглядит лучше, чем есть.",
+  "opt_ml_model_active": "Действующая",
+  "opt_ml_model_v3": "Graded v3 · эксперимент",
+  "ml_model_v3_missing": "Graded v3 нет в этой установке.",
+  "ml_model_v3_denied": "Graded v3 выбирает администратор, а на машине разработчика — любой вошедший (PEAKCLIP_DEV_UNLIMITED).",
+  "js_verdict_model": "Модель",
+  "js_model_track_active": "действующая",
+  "js_model_track_staged_v3": "graded v3",
+  "js_model_seen_vod": "училась на этой записи",
+});
+
+Object.assign(translations['en'], {
+  "lbl_ml_model": "Smart selection model",
+  "hint_ml_model": "Graded v3 failed the release gate and did not become the active model — here you can try it on real recordings. Compare on recordings it was not trained on: on a familiar recording a model looks better than it is.",
+  "opt_ml_model_active": "Active",
+  "opt_ml_model_v3": "Graded v3 · experiment",
+  "ml_model_v3_missing": "Graded v3 is not installed here.",
+  "ml_model_v3_denied": "Graded v3 can be picked by an admin, and on a developer machine by anyone signed in (PEAKCLIP_DEV_UNLIMITED).",
+  "js_verdict_model": "Model",
+  "js_model_track_active": "active",
+  "js_model_track_staged_v3": "graded v3",
+  "js_model_seen_vod": "trained on this recording",
+});
+
+Object.assign(translations['pl'], {
+  "lbl_ml_model": "Model inteligentnego wyboru",
+  "hint_ml_model": "Graded v3 nie przeszedł kontroli dopuszczenia i nie został aktywnym modelem — tutaj można go sprawdzić na prawdziwych nagraniach. Porównuj na nagraniach, na których się nie uczył: na znanym nagraniu model wygląda lepiej, niż jest.",
+  "opt_ml_model_active": "Aktywny",
+  "opt_ml_model_v3": "Graded v3 · eksperyment",
+  "ml_model_v3_missing": "W tej instalacji nie ma modelu Graded v3.",
+  "ml_model_v3_denied": "Graded v3 wybiera administrator, a na komputerze dewelopera — każdy zalogowany (PEAKCLIP_DEV_UNLIMITED).",
+  "js_verdict_model": "Model",
+  "js_model_track_active": "aktywny",
+  "js_model_track_staged_v3": "graded v3",
+  "js_model_seen_vod": "uczył się na tym nagraniu",
+});
+
 function setLanguage(lang) {
   if (!translations[lang]) lang = 'ru';
   localStorage.setItem('ui_lang', lang);

@@ -62,6 +62,22 @@ def unlimited(user, request):
     return getattr(user, "role", "") == "admin" or settings.dev_unlimited
 
 
+def dev_options(user, request):
+    """Можно ли этому запросу служебное в параметрах прогона — сейчас это
+    экспериментальная модель умного отбора (JobRequest.model_track).
+
+    Замок тот же, что у снятия лимитов: DEV включён в браузере, и сервер
+    разрешает его этому человеку. У локального инструмента аккаунтов нет, а
+    значит, нет и посторонних — там хватает включённого DEV.
+    """
+    from settings import settings
+    if request is None or request.headers.get(DEV_HEADER) != "1":
+        return False
+    if not settings.database_url:
+        return True
+    return unlimited(user, request)
+
+
 class QuotaError(Exception):
     """Отказ по тарифу. `details` — числа для интерфейса, `code` — что именно."""
 

@@ -9,10 +9,16 @@ from ml_inference import LocalCandidateRanker
 SUPPORTED_FEATURE_SETS = {'chat', 'media', 'replay', 'replay_text'}
 NEEDS_MEDIA = {'media', 'replay', 'replay_text'}
 PLATFORM_NAMES = {'twitch': 'Twitch', 'youtube': 'YouTube', 'kick': 'Kick'}
+# Как назвать модель в отказе: «активная» про staged_v3 была бы неправдой.
+TRACK_NAMES = {'active': 'Активная модель', 'staged_v3': 'Модель graded v3'}
 
 
-def ready_model(platform='twitch'):
-    """Активная модель, годная для этой платформы.
+def ready_model(platform='twitch', model_track='active'):
+    """Модель умного отбора, годная для этой платформы.
+
+    model_track — какую из моделей реестра брать: active (действующую) или
+    staged_v3 (замороженную graded v3, только для проверки в режиме
+    разработчика). Проверки у обеих одни и те же.
 
     Чатовые и replay-признаки не взаимозаменяемы: chat/media-модель училась на
     активности чата, которой у YouTube не существует, а replay-модель — на карте
@@ -20,19 +26,20 @@ def ready_model(platform='twitch'):
     «только Twitch»; теперь решает сам набор признаков модели, и YouTube-модель
     включится здесь же, как только будет обучена и зарегистрирована.
     """
-    model = LocalCandidateRanker(signal_mode='early', model_track='active')
+    name = TRACK_NAMES.get(model_track, model_track)
+    model = LocalCandidateRanker(signal_mode='early', model_track=model_track)
     status = model.status('early')
     if not status.get('available'):
-        raise ValueError(status.get('reason') or 'Активная МЛ недоступна')
+        raise ValueError(status.get('reason') or f'{name} недоступна')
     feature_set = status.get('feature_set')
     if feature_set not in SUPPORTED_FEATURE_SETS:
-        raise ValueError('Этот режим поддерживает активную chat/media/replay-модель '
+        raise ValueError('Этот режим поддерживает chat/media/replay-модель '
                          'без Twitch Clips')
     trained_for = platform_of(feature_set)
     if trained_for != platform and not (platform == 'kick' and trained_for == 'twitch'
                                          and feature_set in {'chat', 'media'}):
         raise ValueError(
-            f'Активная модель обучена на признаках {PLATFORM_NAMES.get(trained_for, trained_for)} '
+            f'{name} обучена на признаках {PLATFORM_NAMES.get(trained_for, trained_for)} '
             f'({feature_set}) и для {PLATFORM_NAMES.get(platform, platform)} не подходит'
         )
     if feature_set in NEEDS_MEDIA and not speech.is_available():

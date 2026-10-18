@@ -89,7 +89,8 @@ def create(req, _user=None, unmetered=False):
 
                 result = run_pipeline(
                     req.url, top=req.top, candidate_count=req.candidate_count,
-                    reranker=req.reranker, comparison_mode=req.comparison_mode,
+                    reranker=req.reranker, model_track=req.model_track,
+                    comparison_mode=req.comparison_mode,
                     job_id=job_id, max_duration=req.max_duration,
                     ignore_start=req.ignore_start, ignore_end=req.ignore_end,
                     delay_compensation=req.delay_compensation,
