@@ -65,7 +65,8 @@ class DeletionStorageTargetTests(unittest.TestCase):
              mock.patch("builtins.print") as diagnostic:
             self.assertIsNone(deletion_tasks.process_one(task.id))
             db.delete.assert_not_called()
-            db.commit.assert_not_called()
+            db.commit.assert_called_once()
+            self.assertIsNotNone(task.last_attempt_at)
             keys.assert_not_called()
             self.assertIn("backfilling payload.target_id", diagnostic.call_args.args[0])
 

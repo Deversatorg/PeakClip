@@ -30,6 +30,7 @@ def recover_batch(batch_id):
     compensation after an upload failure.
     """
     from models import Clip, Job, UploadIntent, User
+    from auth.sessions import now
 
     counts = {"attempted": 0, "deleted": 0, "recorded": 0,
               "active": 0, "errors": 0, "remaining": 0}
@@ -87,6 +88,9 @@ def recover_batch(batch_id):
         recorded = set(db.scalars(select(Clip.storage_key).where(
             Clip.storage_key.in_(keys)))) if keys else set()
         for row in rows:
+            # A failed old batch should move behind other pending batches on
+            # the next bounded cleaner pass without changing its creation age.
+            row.last_attempt_at = now()
             # Do this before treating a matching Clip key as recorded: that
             # key may now exist in a different provider with the same bucket
             # name. Legacy non-local intents have no provable endpoint.
@@ -139,6 +143,8 @@ def retry_pending(limit=100, older_than=timedelta(minutes=3)):
         batch_ids = list(db.scalars(select(UploadIntent.batch_id).where(
             UploadIntent.created_at < cutoff).group_by(
                 UploadIntent.batch_id).order_by(
+                    func.coalesce(func.max(UploadIntent.last_attempt_at),
+                                  func.min(UploadIntent.created_at)),
                     func.min(UploadIntent.created_at),
                     UploadIntent.batch_id).limit(limit)))
 

@@ -2,7 +2,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Index, Text
+from sqlalchemy import BigInteger, DateTime, Index, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from db import Base
@@ -23,6 +23,7 @@ class UploadIntent(Base):
     storage_key: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
     bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     created_at: Mapped[datetime] = now_column()
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     # No foreign keys: intents remain available for reconciliation after the
     # related account or job has been deleted.

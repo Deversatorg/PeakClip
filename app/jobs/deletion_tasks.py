@@ -7,7 +7,7 @@ bucket's optional lifecycle support.
 import os
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 import blobs
 from config import OUTPUT_DIR
@@ -107,6 +107,10 @@ def process_one(task_id):
         try:
             result = _remove(task)
         except Exception as exc:  # noqa: BLE001 — hourly cleaner retries
+            from auth.sessions import now
+
+            task.last_attempt_at = now()
+            db.commit()
             print(f"Очистка удалённого {task.kind} {task.id} не завершена "
                   f"({type(exc).__name__}: {exc})", flush=True)
             return None
@@ -121,6 +125,7 @@ def retry_pending(limit=100):
 
     with session_factory()() as db:
         ids = list(db.scalars(select(DeletionTask.id).order_by(
+            func.coalesce(DeletionTask.last_attempt_at, DeletionTask.created_at),
             DeletionTask.created_at, DeletionTask.id).limit(limit)))
     completed = 0
     for task_id in ids:

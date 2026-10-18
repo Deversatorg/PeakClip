@@ -2,7 +2,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Index, String
+from sqlalchemy import DateTime, Index, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from db import Base
@@ -19,5 +19,6 @@ class DeletionTask(Base):
     job_id: Mapped[uuid.UUID] = mapped_column(UUID_PK, nullable=False)
     payload: Mapped[dict] = mapped_column(JSON_COLUMN, nullable=False, default=dict)
     created_at: Mapped[datetime] = now_column()
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (Index("ix_deletion_tasks_created_at", "created_at"),)
