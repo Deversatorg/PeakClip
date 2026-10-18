@@ -9154,7 +9154,7 @@ async function reconcileClipVersion(card, expectedVersion, jobId, epoch, tr) {
   }
   if (response.status === 401) {
     handleRenderSessionExpiry({ status: 401 }, { askToSignIn, refreshAccount });
-    return { checked: false };
+    return { authExpired: true };
   }
   if (!response.ok || !Array.isArray(response.body?.clips)) return { checked: false };
   const clip = response.body.clips.find(item => clipServerKey(item) === card.dataset.serverKey);
@@ -9221,6 +9221,13 @@ async function switchCardVersion(card, verId, tr) {
     if (err.status == null || err.status >= 500) {
       const recovered = await reconcileClipVersion(card, verId, jobId, epoch, tr);
       if (recovered.stale) return;
+      if (recovered.authExpired) {
+        if (statusEl) {
+          statusEl.textContent = '';
+          statusEl.className = 'clip__vers-status';
+        }
+        return;
+      }
       if (recovered.matched) {
         if (statusEl) {
           statusEl.textContent = `✓ ${t(tr, 'js_framing_active_version', 'Активна версия')} ${verId}`;
@@ -9989,6 +9996,13 @@ async function handleRestoreTitle(e) {
     if (err.status == null || err.status >= 500) {
       const recovered = await reconcileClipVersion(card, 'v1', jobId, epoch, tr);
       if (recovered.stale) return;
+      if (recovered.authExpired) {
+        if (statusEl) {
+          statusEl.textContent = '';
+          statusEl.className = 'clip__title-status';
+        }
+        return;
+      }
       if (recovered.matched) {
         if (statusEl) {
           statusEl.textContent = t(tr, 'js_restored_ok', '✓ Возвращено исходное видео');

@@ -1370,7 +1370,7 @@ test('restore and version switching offer sign-in when the editor session expire
       email: 'editor-expiry@example.com', emailVerified: true, fresh: false,
       role: 'user', plan: 'free', hasPassword: true, providers: [] };
     const state = { account, authReads: 0, unauthorizedAction: null,
-      rateAction: null, lostAction: null, activeVersion: 'v2' };
+      rateAction: null, lostAction: null, reconciliation401: false, activeVersion: 'v2' };
     const jobId = 'editor-expiry-run';
     const json = (route, body, status = 200) => route.fulfill({ status,
       contentType: 'application/json', body: JSON.stringify(body) });
@@ -1408,6 +1408,10 @@ test('restore and version switching offer sign-in when the editor session expire
       if (pathname === '/api/account/active-job' || pathname === '/api/jobs/active') return json(route, { job: null });
       if (pathname === '/api/title-style') return json(route, { profiles: {}, bounds: {},
         positions: ['top', 'middle', 'bottom'], base_size: {} });
+      if (pathname === `/api/jobs/${jobId}` && state.reconciliation401) {
+        state.reconciliation401 = false;
+        return json(route, { detail: 'Нужно войти' }, 401);
+      }
       if (pathname === `/api/jobs/${jobId}`) return json(route, { status: 'done',
         progress: { stage: 'done', percent: 100 }, log_lines: [], log_total: 0,
         run_id: jobId, clips: [{ uid: 'clip-expiry.mp4', clip: 'clip-expiry.mp4',
@@ -1527,6 +1531,28 @@ test('restore and version switching offer sign-in when the editor session expire
     assert.ok(await page.locator('#clipStage .clip__ver[data-version-id="v1"]').evaluate(
       (pill) => pill.classList.contains('is-active')));
     assert.match(await page.locator('#clipStage .clip__player').getAttribute('src'), /v=v1/);
+
+    state.lostAction = 'switch';
+    state.reconciliation401 = true;
+    await expectSessionGate(() => page.locator('#clipStage .clip__ver[data-version-id="v2"]').click());
+    assert.doesNotMatch(await page.locator('#clipStage .clip__vers-status').textContent(),
+      /Не удалось проверить результат/);
+    assert.doesNotMatch(await page.locator('#clipStage .clip__vers-status').getAttribute('class'),
+      /is-busy/);
+
+    state.activeVersion = 'v2';
+    await openEditor();
+    state.lostAction = 'restore';
+    state.reconciliation401 = true;
+    await expectSessionGate(async () => {
+      const restoreAfterExpiry = page.locator('#clipStage .clip__restore');
+      await restoreAfterExpiry.click();
+      await restoreAfterExpiry.click();
+    });
+    assert.doesNotMatch(await page.locator('#clipStage .clip__title-status').textContent(),
+      /Не удалось проверить результат/);
+    assert.doesNotMatch(await page.locator('#clipStage .clip__title-status').getAttribute('class'),
+      /is-busy/);
   } finally {
     if (browser) await browser.close();
     vite.kill();
