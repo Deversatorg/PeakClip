@@ -74,7 +74,7 @@
 
 - CI на Node 22 не запускался. Локально: Node 25.6.1 (`typecheck`, `test`, `build`, `lint`) и Node 24.21.0 (`typecheck` и `vitest run --pool=threads`, прошли). Lockfile содержит Linux-пакеты (`@typescript/typescript-linux-x64` 7.0.2 и прежние `oxlint`, `rolldown`, `lightningcss`), но `npm ci` на Linux не гонялся.
 - Один раз, когда на машине почти не было свободной памяти (1,6 из 15,6 ГБ) и работал Defender, старт воркера Vitest не уложился в минуту: «Timeout waiting for worker to respond» (значение зашито в Vitest). Остальные запуски, включая первый после свежего `npm ci`, проходили за 2–15 секунд. CI это не касается.
-- `npm run lint` в CI `main` нет (в P есть) — появится при слиянии.
+- Перед открытием PR добавлен `npm run lint` в job `frontend`, сразу после `npm ci`. Линтер теперь проверяется вместе с типами, тестами и сборкой; в P этот шаг тоже есть, при объединении оставить один запуск.
 - Образ: `tsconfig.json` в сборку образа не копируется (см. Dockerfile в разделе про слияние).
 
 ## Объединение с production
