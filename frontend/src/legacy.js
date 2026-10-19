@@ -23,6 +23,20 @@ import {
 } from './resendMail.js';
 import { submitJob } from './jobRequests.js';
 import { forceDownload } from './download.js';
+// Арифметика ленты музыки — чистые функции. Те, что читают карточку клипа
+// (trackDuration, clipDuration, clipPeak, musicFragment, slipBase, dropUnderPeak,
+// seatFragment), остаются здесь обёртками с прежними именами; чистые ядра
+// импортируются под теми же именами с суффиксом Of.
+import {
+  LANE_MARGIN, PREVIEW_SECONDS, clampTo, clockFine, laneAt, loudnessAt, slipTo, trimTo,
+  clipDuration as clipDurationOf,
+  clipPeak as clipPeakOf,
+  dropUnderPeak as dropUnderPeakOf,
+  musicFragment as musicFragmentOf,
+  seatFragment as seatFragmentOf,
+  slipBase as slipBaseOf,
+  trackDuration as trackDurationOf,
+} from './shared/media/musicLane';
 
 /* Оформление заголовка: умолчания приходят с сервера один раз за страницу,
    а состояние ручек живёт по карточке — клипы одного прогона можно оформить
@@ -4045,7 +4059,6 @@ const musicTracks = new Map();         // id -> трек из чарта или 
 const musicSearches = new Map();       // запрос -> Promise ответа
 let musicTrends = null;                // Promise ответа /api/music/trends
 const MUSIC_FIRST = 10;                // сколько треков чарта видно сразу
-const PREVIEW_SECONDS = 30;            // превью Deezer — 30 секунд
 const MUSIC_DEFAULTS = { volume: 0.6, clipVolume: 1 };
 const musicPlay = { audio: null, mode: null, trackId: null, card: null, player: null,
                     clipVolume: 1, stopAt: 0, retried: false, full: false, raf: 0 };
@@ -4133,8 +4146,6 @@ function peakInClip(c) {
    Выбор хранится как раньше: start — секунда трека, length — длина, offset —
    секунда клипа, где музыка вступает. Положение ленты — их разность:
    p = offset − start, секунда клипа, на которую приходится начало трека. */
-const MIN_FRAGMENT = 3;                // короче трёх секунд трек не «читается»
-const LANE_MARGIN = 0.1;               // поля дорожки по бокам от рамки клипа; в index.css те же 10%
 const LANE_BAR = 3;                    // шаг столбика на ленте, пикселей
 const LANE_TAP = 4;                    // сдвиг меньше — это щелчок, а не перетаскивание
 const musicShapes = new Map();         // `${kind}:${id}` -> Promise {kind, id, duration, peaks, title, source}
@@ -4142,7 +4153,6 @@ let laneDrag = null;
 let lanePalette = null;
 
 function pct(part) { return `${Math.max(0, Math.min(1, part)) * 100}%`; }
-function clampTo(value, low, high) { return Math.min(Math.max(value, low), high); }
 
 function musicLane(card) { return card.querySelector('.clip__music-lane'); }
 
@@ -4151,87 +4161,49 @@ function laneReady(card) {
   return !!lane && lane.dataset.state === 'ready';
 }
 
-/* Секунды с десятыми: шаг подгонки — 0,1 с, и подпись должна его показывать. */
-function clockFine(value) {
-  const tenths = Math.max(0, Math.round((+value || 0) * 10));
-  const s = Math.floor((tenths % 600) / 10);
-  return `${Math.floor(tenths / 600)}:${String(s).padStart(2, '0')}.${tenths % 10}`;
-}
-
-/* Длина звука, от которого считан фрагмент. Лента загружена — говорит она;
-   иначе — длина, запомненная в выборе: прожиг с вкладки «Заголовок» не должен
-   обрезать секунду начала по тридцати секундам превью, пока «Музыку» у этого
-   клипа ещё не открывали. */
+/* Функции ниже читают карточку клипа — длину клипа и пик реакции из её
+   атрибутов, форму звука с дорожки — и отдают числа чистым функциям из
+   shared/media/musicLane.ts: вся арифметика выбора фрагмента лежит там. */
 function trackDuration(card, pick) {
   const lane = musicLane(card);
-  if (lane && lane.shape && pick && lane.shape.id === pick.id) return lane.shape.duration;
-  return Number(pick && pick.duration) || PREVIEW_SECONDS;
+  return trackDurationOf(lane && lane.shape, pick);
 }
 
 function clipDuration(card) {
   const box = card.querySelector('.clip__music');
-  return Number(box && box.dataset.duration) || PREVIEW_SECONDS;
+  return clipDurationOf(box && box.dataset.duration);
 }
 
 function clipPeak(card) {
-  const raw = card.querySelector('.clip__music').dataset.peak;
-  return raw === '' || raw === undefined ? null : Number(raw);
+  return clipPeakOf(card.querySelector('.clip__music').dataset.peak);
 }
 
-/* Место на дорожке для секунды клипа: доля ширины с учётом полей. */
-function laneAt(clipTime, clipLen) {
-  return LANE_MARGIN + (clipTime / clipLen) * (1 - 2 * LANE_MARGIN);
-}
-
-/* Выбор, приведённый к границам: фрагмент не длиннее трека и клипа и не
-   короче трёх секунд, начало внутри трека, место — внутри клипа. */
 function musicFragment(card, pick) {
-  const trackLen = trackDuration(card, pick);
-  const clipLen = clipDuration(card);
-  const maxLen = Math.max(0.5, Math.min(trackLen, clipLen));
-  const minLen = Math.min(MIN_FRAGMENT, maxLen);
-  const length = clampTo(Number(pick.length) || maxLen, minLen, maxLen);
-  const start = clampTo(Number(pick.start) || 0, 0, Math.max(0, trackLen - length));
-  const offset = clampTo(Number(pick.offset) || 0, 0, Math.max(0, clipLen - length));
-  const round = v => Math.round(v * 10) / 10;
-  return { start: round(start), length: round(length), offset: round(offset),
-           trackLen, clipLen, maxLen, minLen };
+  return musicFragmentOf(pick, { trackLen: trackDuration(card, pick), clipLen: clipDuration(card) });
 }
 
-/* С чего начинается жест: где музыка звучит в клипе (a…b), где лежит лента
-   (p) и какие края области «приклеены» к концам трека. Приклеенный край едет
-   вместе с лентой — так короткое превью целиком двигается по длинному клипу;
-   неприклеенный стоит в клипе, и под ним просто меняется кусок трека. */
 function slipBase(card, pick) {
-  const f = musicFragment(card, pick);
-  const a = f.offset, b = f.offset + f.length, near = 0.05;
-  return { a, b, p: f.offset - f.start, trackLen: f.trackLen, clipLen: f.clipLen, minLen: f.minLen,
-           glueL: f.start <= near && a > near,
-           glueR: f.start + f.length >= f.trackLen - near && b < f.clipLen - near };
+  return slipBaseOf(pick, { trackLen: trackDuration(card, pick), clipLen: clipDuration(card) });
 }
 
-/* Лента на новом месте p. Конец трека, заехавший в рамку, укорачивает
-   область — музыка кончается вместе с треком, и это видно; совсем увезти
-   ленту нельзя: в рамке остаётся не меньше minLen. */
-function slipTo(pick, base, p) {
-  const low = base.minLen + (base.glueL ? 0 : base.a) - base.trackLen;
-  const high = (base.glueR ? base.clipLen : base.b) - base.minLen;
-  p = clampTo(p, low, high);
-  const a = base.glueL ? Math.max(0, p) : Math.max(base.a, p);
-  const b = base.glueR ? Math.min(base.clipLen, p + base.trackLen) : Math.min(base.b, p + base.trackLen);
-  pick.offset = a;
-  pick.start = a - p;
-  pick.length = b - a;
+/* Всё, что нужно, чтобы искать дроп: форма звука на дорожке, длины и пик клипа.
+   Форма и пик — геттеры: ядро читает их само и в прежнем порядке (форма первой,
+   пик только если форма есть), как читали, пока функции лезли в карточку сами. */
+function dropTarget(card, pick) {
+  return {
+    get shape() { return musicLane(card).shape; },
+    trackLen: trackDuration(card, pick),
+    clipLen: clipDuration(card),
+    get peak() { return clipPeak(card); },
+  };
 }
 
-/* Подрезка: край области встаёт на секунду клипа at, лента под ним не едет. */
-function trimTo(pick, base, edge, at) {
-  let a = base.a, b = base.b;
-  if (edge === 'a') a = clampTo(at, Math.max(0, base.p), base.b - base.minLen);
-  else b = clampTo(at, base.a + base.minLen, Math.min(base.clipLen, base.p + base.trackLen));
-  pick.offset = a;
-  pick.start = a - base.p;
-  pick.length = b - a;
+function dropUnderPeak(card, pick) {
+  dropUnderPeakOf(pick, dropTarget(card, pick));
+}
+
+function seatFragment(card, pick) {
+  seatFragmentOf(pick, dropTarget(card, pick));
 }
 
 function loadShape(kind, trackId) {
@@ -4307,54 +4279,6 @@ async function loadLaneAudio(card, pick) {
   syncLane(card, current);
 }
 
-/* Дроп — место, где громкость резче всего выросла и удержалась: средняя за
-   две секунды после минус средняя за две секунды до. Секунда трека или null. */
-function findDrop(shape, from, to) {
-  const peaks = shape.peaks, n = peaks.length, per = n / shape.duration;
-  const span = Math.max(2, Math.round(2 * per));
-  const sums = [0];
-  peaks.forEach(v => sums.push(sums[sums.length - 1] + v));
-  let best = -Infinity, at = null;
-  const first = Math.max(span, Math.ceil(from * per));
-  const last = Math.min(n - span, Math.floor(to * per));
-  for (let i = first; i <= last; i++) {
-    const rise = sums[i + span] - 2 * sums[i] + sums[i - span];
-    if (rise > best) { best = rise; at = i / per; }
-  }
-  return at;
-}
-
-/* Поставить дроп трека под пик реакции (нет пика — на первую треть клипа).
-   Сначала ищем дроп там, откуда его можно довезти до пика, не укоротив
-   музыку: перед ним должно хватить трека до начала клипа, после — до конца. */
-function dropUnderPeak(card, pick) {
-  const shape = musicLane(card).shape;
-  if (!shape) return;
-  const base = slipBase(card, pick);
-  const peak = clipPeak(card);
-  const anchor = peak === null ? base.clipLen / 3 : peak;
-  const spare = base.trackLen - base.clipLen;
-  const from = spare >= 0 ? anchor : anchor + spare;
-  const to = spare >= 0 ? anchor + spare : anchor;
-  let at = findDrop(shape, Math.max(0, from), Math.min(base.trackLen, to));
-  if (at === null) at = findDrop(shape, 0, base.trackLen);
-  if (at !== null) slipTo(pick, base, anchor - at);
-}
-
-/* Новый выбор: музыка на весь клип (или весь трек, если он короче клипа) и
-   дроп под пиком. */
-function seatFragment(card, pick) {
-  pick.start = 0;
-  pick.offset = 0;
-  pick.length = undefined;
-  pick.length = musicFragment(card, pick).length;
-  dropUnderPeak(card, pick);
-  const f = musicFragment(card, pick);
-  pick.start = f.start;
-  pick.length = f.length;
-  pick.offset = f.offset;
-}
-
 function laneColors(lane) {
   if (!lanePalette) {
     const css = getComputedStyle(lane);
@@ -4375,23 +4299,6 @@ function fitCanvas(canvas) {
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   ctx.clearRect(0, 0, width, height);
   return { ctx, width, height };
-}
-
-/* Громкость на отрезке трека: самый громкий столбик отрезка. Если отрезок
-   уже одного столбика (короткий клип, лента растянута) — плавно между
-   соседними, иначе лента шла бы лесенкой. Формы нет — ровная полоса. */
-function loudnessAt(shape, from, to) {
-  if (!shape) return 0.18;
-  const peaks = shape.peaks, n = peaks.length;
-  const a = (from / shape.duration) * n, b = (to / shape.duration) * n;
-  if (b - a <= 1) {
-    const mid = clampTo((a + b) / 2 - 0.5, 0, n - 1);
-    const i = Math.floor(mid), next = Math.min(n - 1, i + 1);
-    return peaks[i] + (peaks[next] - peaks[i]) * (mid - i);
-  }
-  let top = 0;
-  for (let i = Math.max(0, Math.floor(a)); i < Math.min(n, Math.ceil(b)); i++) top = Math.max(top, peaks[i]);
-  return top;
 }
 
 /* Столбики трека на холсте. left — где на холсте начало трека, pps — пикселей
