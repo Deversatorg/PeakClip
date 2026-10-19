@@ -143,6 +143,11 @@ jobs:
         working-directory: frontend
       - run: npm run build
         working-directory: frontend
+      # Новый код на TypeScript: типы и модульные тесты (Vitest).
+      - run: npm run typecheck
+        working-directory: frontend
+      - run: npm run test:unit
+        working-directory: frontend
       # Тесты интерфейса — чистые функции без DOM (формы, квоты, форматирование).
       - run: node --test tests/test_*.cjs
         working-directory: app
