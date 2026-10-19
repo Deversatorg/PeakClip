@@ -10,7 +10,14 @@ from config import OUTPUT_DIR, BASE_DIR, yt_dlp_cmd
 
 
 def extract_vod_id(url):
-    """Pull the unique VOD/video id out of a Twitch or YouTube URL."""
+    """Pull the unique VOD/video id out of a supported source URL."""
+    match_kick = re.search(r'/videos/([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})(?:[/?#]|$)', url)
+    if match_kick:
+        return match_kick.group(1).lower()
+    # Twitch Clip: clips.twitch.tv/<slug> (каноническая форма sources.py).
+    slug = twitch_clip_slug(url)
+    if slug:
+        return slug
     # Twitch VOD: videos/123456789
     match_tw = re.search(r'videos/(\d+)', url)
     if match_tw:
@@ -51,6 +58,23 @@ def get_cached_vod_title(url):
     vod_id = extract_vod_id(url)
     if not vod_id:
         return ""
+    if source_platform(url) == "kick":
+        # Service cache can live outside BASE_DIR (shared worktrees).
+        from config import CACHE_DIR
+        path = os.path.join(CACHE_DIR, f"kick_meta_{vod_id}.json")
+        try:
+            with open(path, encoding="utf-8") as handle:
+                return (json.load(handle) or {}).get("title") or ""
+        except (OSError, ValueError, TypeError):
+            return ""
+    if twitch_clip_slug(url):
+        from config import CACHE_DIR
+        path = os.path.join(CACHE_DIR, f"twitch_clip_{vod_id}.json")
+        try:
+            with open(path, encoding="utf-8") as handle:
+                return (json.load(handle) or {}).get("title") or ""
+        except (OSError, ValueError, TypeError):
+            return ""
     cached_info = _META_CACHE.get(vod_id)
     if cached_info and cached_info.get("title") and cached_info["title"] != "Unknown Title":
         return cached_info["title"]
@@ -92,6 +116,20 @@ def _vod_meta(url, need_author=False):
     действительно нужен, и название с длительностью из него не теряются, даже
     если yt-dlp в этот раз не ответит.
     """
+    if source_platform(url) == "kick":
+        from kick_vod import metadata
+        info = metadata(url)
+        return {"title": info["title"], "duration": info["duration"],
+                "author": {"id": info["channel"], "channel": info["channel"],
+                           "name": info["channel"]}}
+    if twitch_clip_slug(url):
+        # У клипа yt-dlp называет автором того, кто его нарезал, — подпись
+        # «twitch: <автор>» ушла бы не стримеру. Данные клипа — из Twitch.
+        from twitch_clip import metadata
+        info = metadata(url)
+        return {"title": info["title"], "duration": info["duration"],
+                "author": {"id": info["channel"], "channel": info["channel"],
+                           "name": info["channel_name"] or info["channel"]}}
     vod_id = extract_vod_id(url)
     cached_info = _META_CACHE.get(vod_id)
     if cached_info and (cached_info.get("author") or not need_author):
@@ -174,10 +212,23 @@ def _vod_meta(url, need_author=False):
     return info
 
 
+def twitch_clip_slug(url):
+    """Slug готового Twitch Clip или None, если ссылка не на клип."""
+    match = re.match(r'https?://clips\.twitch\.tv/([A-Za-z0-9][A-Za-z0-9_-]{0,99})/?(?:[?#]|$)',
+                     url or "")
+    if match and match.group(1).lower() != "embed":
+        return match.group(1)
+    match = re.match(r'https?://(?:www\.|m\.)?twitch\.tv/(?:[^/?#]+/)?clip/'
+                     r'([A-Za-z0-9][A-Za-z0-9_-]{0,99})/?(?:[?#]|$)', url or "")
+    return match.group(1) if match else None
+
+
 def source_platform(url):
     host = url.split("://")[-1].split("/")[0].lower()
     if "twitch.tv" in host:
         return "twitch"
+    if host in {"kick.com", "www.kick.com"}:
+        return "kick"
     if "youtube.com" in host or "youtu.be" in host:
         return "youtube"
     return ""
@@ -193,7 +244,7 @@ def source_credit(url):
     """
     platform = source_platform(url)
     author = _vod_meta(url, need_author=True).get("author") or {}
-    if platform == "twitch":
+    if platform in {"twitch", "kick"}:
         name = author.get("id") or author.get("name") or author.get("channel")
     else:
         name = author.get("channel") or author.get("name") or author.get("id")

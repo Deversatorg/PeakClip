@@ -45,7 +45,16 @@ function platform() {
   return checked ? checked.value : 'twitch';
 }
 
+/* Готовый Twitch Clip: минуты считаются по длине клипа, без пропусков. */
+function clipMode() {
+  const mode = document.querySelector('input[name=mode]:checked');
+  return platform() === 'twitch' && !!mode && mode.value === 'clip';
+}
+
 function ignore() {
+  // У YouTube поля пропуска скрыты и в запуск не уходят (legacy.js startJob).
+  if (platform() === 'youtube') return { start: 0, end: 0 };
+  if (clipMode()) return { start: 0, end: 0 };
   return { start: +($('ignoreStart') && $('ignoreStart').value) || 0,
            end: +($('ignoreEnd') && $('ignoreEnd').value) || 0 };
 }
@@ -136,6 +145,7 @@ export async function refreshQuota() {
    ответ устаревшей ссылки не затирает свежий. */
 function lookupDuration() {
   clearTimeout(durationTimer);
+  const token = ++durationToken;
   const url = ($('url') && $('url').value.trim()) || '';
   if (!QUOTA || !url) {
     DURATION = null;
@@ -144,23 +154,35 @@ function lookupDuration() {
     return;
   }
   const kind = platform();
+  const clip = clipMode();
   const looksRight = kind === 'youtube'
     ? /(youtube\.com|youtu\.be)/i.test(url)
-    : /twitch\.tv\/videos\/\d+/i.test(url);
+    : kind === 'kick'
+      // Схема необязательна: сервер принимает и «kick.com/…» (sources.normalize).
+      ? /^(?:https?:\/\/)?(?:www\.)?kick\.com\/[^/]+\/videos\/[0-9a-f-]{36}(?:[/?#]|$)/i.test(url)
+      : clip
+        ? /(clips\.twitch\.tv\/[\w-]+|twitch\.tv\/(?:[^/?#]+\/)?clip\/[\w-]+)/i.test(url)
+        : /twitch\.tv\/videos\/\d+/i.test(url);
   if (!looksRight) {
     DURATION = null;
+    durationUrl = '';
     renderLine();
     return;
   }
-  if (url === durationUrl) return;
+  // Ключ — ссылка вместе с режимом: одна и та же строка в «Пиках» и в
+  // «Готовом клипе» спрашивается у разных маршрутов.
+  const key = `${clip ? 'clip' : kind}:${url}`;
+  if (key === durationUrl) return;
+  const endpoint = clip ? '/api/twitch/clip-info' : `/api/${kind}/info`;
   durationTimer = setTimeout(async () => {
-    const token = ++durationToken;
     try {
-      const response = await fetch(`/api/${kind}/info?url=${encodeURIComponent(url)}`);
+      const response = await fetch(`${endpoint}?url=${encodeURIComponent(url)}`);
       const data = response.ok ? await response.json() : null;
       if (token !== durationToken) return;
       DURATION = data && data.duration ? Number(data.duration) : null;
-      durationUrl = url;
+      // Запоминаем ссылку только с ответом: после отказа площадки (502) та
+      // же ссылка спрашивается снова, а не остаётся без цены навсегда.
+      durationUrl = DURATION ? key : '';
     } catch {
       if (token !== durationToken) return;
       DURATION = null;
@@ -187,7 +209,7 @@ export function initQuotaForm() {
     url.addEventListener('input', lookupDuration);
     url.addEventListener('change', lookupDuration);
   }
-  document.querySelectorAll('input[name=platform]').forEach((input) => {
+  document.querySelectorAll('input[name=platform], input[name=mode]').forEach((input) => {
     input.addEventListener('change', () => { durationUrl = ''; lookupDuration(); });
   });
   ['ignoreStart', 'ignoreEnd'].forEach((id) => {

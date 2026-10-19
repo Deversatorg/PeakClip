@@ -43,6 +43,14 @@ class PoolError(Exception):
         self.message = message
 
 
+def is_single_clip(result, params=None):
+    """Нарезка готового Twitch Clip: момент один, и других у записи нет."""
+    if (params or {}).get("mode") == "clip":
+        return True
+    pool = result.get("candidates") or []
+    return bool(pool) and all(c.get("mode") == "clip" for c in pool)
+
+
 def is_sequential(result, params=None):
     if (params or {}).get("mode") == "sequential":
         return True
@@ -163,15 +171,20 @@ def widen(result, params, url, platform, vod_id, *, duration=None,
     """Новые моменты для пула (уже без повторов) — или []. Пул не меняет:
     дописывает их в запись прогона тот, кто держит её блокировку."""
     params = params or {}
+    if is_single_clip(result, params):
+        return []
     pool = list(result.get("candidates") or [])
     target = _widen_target(pool)
 
     if is_sequential(result, params):
         found = _next_parts(result, params, duration)
         prefix = f"{vod_id}-yt-s"
-    elif platform == "twitch":
+    elif platform in {"twitch", "kick"}:
         if twitch_scan is None:
-            from analyzer import analyze_twitch_vod as twitch_scan
+            if platform == "kick":
+                from kick_analyzer import analyze_kick_vod as twitch_scan
+            else:
+                from analyzer import analyze_twitch_vod as twitch_scan
         # Анализатор пишет график и списки в папку: это рабочая папка, а не
         # папка прогона — иначе он перезаписал бы график, который видит человек.
         scratch = tempfile.mkdtemp(prefix="peakclip_widen_")

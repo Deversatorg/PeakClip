@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { requestResend } from './resendMail';
+import { responseErrorCode } from './components/auth/messages';
 
 /* Состояние «вошёл / гость» — теперь с сервером.
 
@@ -29,12 +30,9 @@ let loaded = false;
 let cached = null;
 
 async function readError(response) {
-  try {
-    const body = await response.json();
-    const detail = body && body.detail;
-    if (typeof detail === 'string') return detail;
-  } catch { /* ответ без тела или не JSON */ }
-  return 'server_unreachable';
+  // Ответ без тела или не JSON — тоже ответ: код решает статус.
+  const body = await response.json().catch(() => null);
+  return responseErrorCode(response.status, body);
 }
 
 async function post(path, body) {
@@ -73,6 +71,13 @@ export function loadAccount() {
   // Даже пока первый запрос в пути, отвечаем актуальным значением: вход мог
   // случиться раньше, чем он вернётся.
   return firstLoad.then(() => cached);
+}
+
+/* Письмо со ссылкой на новый пароль. Сервер отвечает 204 и на адрес без
+   аккаунта (см. app/api/routers/auth.py), поэтому успех здесь значит «если
+   аккаунт есть, письмо ушло», а не «аккаунт есть». */
+export function requestPasswordReset(email) {
+  return post('/api/auth/password/forgot', { email: String(email ?? '').trim() });
 }
 
 /* Перечитать аккаунт с сервера. Нужно там, где состояние меняет не эта
@@ -130,6 +135,8 @@ export function useAccount() {
   const signIn = useCallback((values) => submit('/api/auth/login', {
     email: String(values.email ?? '').trim(),
     password: String(values.password ?? ''),
+    // Галочка «Запомнить меня»: без неё сервер ставит куку до закрытия браузера.
+    remember: values.remember !== false,
   }), [submit]);
 
   const signUp = useCallback((values) => submit('/api/auth/signup', {

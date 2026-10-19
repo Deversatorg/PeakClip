@@ -257,6 +257,14 @@ def run():
         check("момент заменённого клипа — в отвергнутых", result.get("rejected"), ["c1"])
         check("счётчик операций прогона", result.get("ops_used"), 3)
         new = [c for c in result["clips"] if c.get("added_by") == "extend"]
+        # Пул записал момент в операцию (_choose), но выбирал не человек: по
+        # этой пометке оценки беты отделяют выбор метода от выбора человека.
+        check("моменты этой дорезки выбрал пул, не человек",
+              ({c.get("picked_by") for c in new}, {op.get("chosen") for op in ext[2]}),
+              ({"pool"}, {False}))
+        check("операция с моментом от человека помечена chosen",
+              (extend._new_op("add", None, "c9")["chosen"], extend._new_op("add")["chosen"]),
+              (True, False))
         check("у новых клипов свой uid и ссылка на файл",
               all(c.get("uid") and c.get("url", "").startswith(f"/files/{parent}/") for c in new), True)
         check("операции знают, какой клип получился",

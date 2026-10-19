@@ -35,7 +35,7 @@ def candidates(count=12):
     ]
 
 
-def _run_with_mocks(tmp, source, ranked, *, enriched=None, **run_kwargs):
+def _run_with_mocks(tmp, source, ranked, *, enriched=None, model=None, spy=None, **run_kwargs):
     store = PeakclipStore(os.path.join(tmp, "test.sqlite3"))
     with ExitStack() as stack:
         stack.enter_context(mock.patch.object(pipeline, "missing_tools", return_value=[]))
@@ -45,10 +45,12 @@ def _run_with_mocks(tmp, source, ranked, *, enriched=None, **run_kwargs):
         stack.enter_context(mock.patch.object(pipeline, "release_run_lock"))
         analyze = stack.enter_context(mock.patch.object(
             pipeline, "analyze_twitch_vod", return_value=source))
-        stack.enter_context(mock.patch.object(
-            pipeline, "ready_model", return_value=(mock.Mock(), {
+        ready = stack.enter_context(mock.patch.object(
+            pipeline, "ready_model", return_value=(model or mock.Mock(), {
                 "available": True, "feature_set": "media", "experiment_id": "active-1",
             })))
+        if spy is not None:
+            spy["ready_model"] = ready
         stack.enter_context(mock.patch.object(
             pipeline, "rank_pool", return_value=(source if enriched is None else enriched, ranked)))
 
@@ -73,6 +75,20 @@ def _run_with_mocks(tmp, source, ranked, *, enriched=None, **run_kwargs):
 
 
 class LocalMlOutputTests(unittest.TestCase):
+    def test_kick_uses_only_chat_compatible_twitch_model(self):
+        model = mock.Mock()
+        with mock.patch.object(local_ml_output, "LocalCandidateRanker", return_value=model):
+            for feature_set in ("chat", "media"):
+                model.status.return_value = {"available": True, "feature_set": feature_set}
+                with mock.patch.object(local_ml_output.speech, "is_available", return_value=True):
+                    selected, status = local_ml_output.ready_model("kick")
+                self.assertIs(selected, model)
+                self.assertEqual((status["trained_for"], status["applied_to"]),
+                                 ("twitch", "kick"))
+            model.status.return_value = {"available": True, "feature_set": "replay"}
+            with self.assertRaisesRegex(ValueError, "не подходит"):
+                local_ml_output.ready_model("kick")
+
     def test_ready_model_rejects_missing_model(self):
         fake = mock.Mock()
         fake.status.return_value = {"available": False, "reason": "missing"}
@@ -234,6 +250,164 @@ class LocalMlOutputTests(unittest.TestCase):
                 _run_with_mocks(tmp, source, ranked,
                                 reranker="local_ml_only", top=1, candidate_count=11)  # > 10x
 
+    def test_ready_model_takes_the_requested_track(self):
+        """Модель умного отбора выбирается полем model_track: проверки у
+        действующей и у graded v3 одни, а отказ называет ту, о которой речь."""
+        model = mock.Mock()
+        model.status.return_value = {"available": True, "feature_set": "media"}
+        with mock.patch.object(local_ml_output, "LocalCandidateRanker",
+                               return_value=model) as ranker, \
+                mock.patch.object(local_ml_output.speech, "is_available", return_value=True):
+            selected, _status = local_ml_output.ready_model("twitch", "staged_v3")
+            self.assertIs(selected, model)
+            self.assertEqual(ranker.call_args.kwargs["model_track"], "staged_v3")
+            local_ml_output.ready_model("twitch")
+            self.assertEqual(ranker.call_args.kwargs["model_track"], "active")
+            model.status.return_value = {"available": True, "feature_set": "replay"}
+            with self.assertRaisesRegex(ValueError, "graded v3 обучена .* не подходит"):
+                local_ml_output.ready_model("twitch", "staged_v3")
+
+    def test_pipeline_records_which_model_ranked(self):
+        """Прогон graded v3 должен отличаться от прогона действующей модели и в
+        результате, и в каждом клипе: по этому делятся оценки беты."""
+        source = candidates(12)
+        ranked = [dict(row, ml_rank=rank) for rank, row in enumerate(source, 1)]
+        model = mock.Mock()
+        model.has_seen.return_value = True
+        spy = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            result, _rendered, _analyze, _cut = _run_with_mocks(
+                tmp, source, ranked, model=model, spy=spy,
+                reranker="local_ml_only", top=2, candidate_count=12, model_track="staged_v3")
+            with open(os.path.join(tmp, "local_ml_run.json"), encoding="utf-8") as handle:
+                artifact = json.load(handle)
+
+        self.assertEqual(spy["ready_model"].call_args.args, ("twitch", "staged_v3"))
+        model.has_seen.assert_called_once_with("123")
+        groups = result["ranking_groups"]
+        self.assertEqual(groups["model_track"], "staged_v3")
+        self.assertEqual(groups["model_experiment_id"], "active-1")
+        self.assertIs(groups["model_seen_vod"], True)
+        self.assertTrue(all(clip["model_track"] == "staged_v3" and clip["model_seen_vod"] is True
+                            for clip in result["clips"]))
+        self.assertEqual(artifact["params"]["model_track"], "staged_v3")
+
+        # Без умного отбора модели нет: ни загрузки, ни отметки в клипах.
+        spy = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            result, _rendered, _analyze, _cut = _run_with_mocks(
+                tmp, source, ranked, spy=spy,
+                reranker="off", top=2, candidate_count=12, model_track="staged_v3")
+        spy["ready_model"].assert_not_called()
+        self.assertIsNone(result["ranking_groups"])
+        self.assertTrue(all("model_track" not in clip for clip in result["clips"]))
+
+    def test_bundled_registry_ships_graded_v3(self):
+        """graded v3 лежит в бандле образа рядом с действующей моделью и
+        загружается по-настоящему: иначе выбор в DEV вёл бы в «модели нет»."""
+        try:
+            import joblib  # noqa: F401
+            import lightgbm  # noqa: F401
+        except ImportError:
+            self.skipTest("нет ML-зависимостей (requirements-ml.txt)")
+        from ml_inference import LocalCandidateRanker
+        bundled = ROOT / "bin" / "models" / "ranker"
+        registry = json.loads((bundled / "model_registry.json").read_text(encoding="utf-8"))
+        staged = registry["staged_v3"]
+        # Действующая — по-прежнему сентябрьская: v3 рядом, а не вместо.
+        self.assertEqual(registry["models"]["early"]["active_experiment_id"],
+                         "20260901T184514Z-media-early-e6dc9d33")
+        for key in ("model_path", "preprocessor_path", "feature_schema_path"):
+            self.assertTrue((bundled / staged[key]).is_file(), staged[key])
+
+        ranker = LocalCandidateRanker(ml_root=str(bundled), signal_mode="early",
+                                      model_track="staged_v3")
+        status = ranker.status("early")
+        self.assertTrue(status["available"], status.get("reason"))
+        self.assertEqual(status["experiment_id"], staged["experiment_id"])
+        self.assertEqual(status["feature_set"], "media")
+        rows = [dict(row, transcript_text="") for row in candidates(6)]
+        reranked = ranker.rerank(rows)
+        self.assertEqual(sorted(row["candidate_id"] for row in reranked),
+                         sorted(row["candidate_id"] for row in rows))
+        self.assertEqual([row["ml_rank"] for row in reranked], list(range(1, 7)))
+
+    def test_staged_v3_is_found_in_the_bundle_past_an_older_local_registry(self):
+        """Свой реестр в cache появляется от своего обучения и staged_v3 может
+        не знать. Тогда graded v3 берётся из бандла, а действующая — по-прежнему
+        из своего реестра."""
+        import ml_inference
+
+        def registry(folder, **extra):
+            with open(os.path.join(folder, "model_registry.json"), "w", encoding="utf-8") as handle:
+                json.dump({"schema_version": 2,
+                           "models": {"early": {"active_experiment_id": "local"}}, **extra}, handle)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache, binary = os.path.join(tmp, "cache"), os.path.join(tmp, "bin")
+            local, bundled = os.path.join(cache, "ml"), os.path.join(binary, "models", "ranker")
+            os.makedirs(local)
+            os.makedirs(bundled)
+            registry(local)
+            registry(bundled, staged_v3={"experiment_id": "bundled-v3"})
+            with mock.patch.object(ml_inference, "CACHE_DIR", cache), \
+                    mock.patch.object(ml_inference, "BIN_DIR", binary):
+                self.assertEqual(ml_inference.default_ml_root(), local)
+                self.assertEqual(ml_inference.default_ml_root("staged_v3"), bundled)
+                self.assertEqual(
+                    ml_inference.LocalCandidateRanker(model_track="staged_v3").ml_root, bundled)
+                self.assertEqual(ml_inference.LocalCandidateRanker().ml_root, local)
+                # Своя v3 в cache — первой: её могли переучить на месте.
+                registry(local, staged_v3={"experiment_id": "local-v3"})
+                self.assertEqual(ml_inference.default_ml_root("staged_v3"), local)
+                # Нет нигде — как раньше: свой реестр, и статус скажет, что модели нет.
+                registry(local)
+                os.remove(os.path.join(bundled, "model_registry.json"))
+                self.assertEqual(ml_inference.default_ml_root("staged_v3"), local)
+                with open(os.path.join(local, "model_registry.json"), "w", encoding="utf-8") as handle:
+                    handle.write("{битый")
+                self.assertEqual(ml_inference.default_ml_root("staged_v3"), local,
+                                 "битый реестр не роняет выбор папки")
+
+    def test_experimental_model_needs_dev_mode(self):
+        """graded v3 — служебная настройка: без DEV /api/jobs отказывает до
+        загрузки модели, а форма узнаёт об этом заранее из /api/model/status."""
+        from fastapi.testclient import TestClient
+        from api.routers import public
+        from jobs import store as jobs_store
+
+        body = {"url": "https://www.twitch.tv/videos/123456", "top": 2,
+                "candidate_count": 12, "reranker": "local_ml_only",
+                "model_track": "staged_v3"}
+        dev = {"X-Peakclip-Dev": "1"}
+        created = []
+        ready = mock.Mock(return_value=(mock.Mock(), {"available": True}))
+        with mock.patch.object(local_ml_output, "ready_model", ready), \
+                mock.patch.object(public, "missing_tools", return_value=[]), \
+                mock.patch.object(jobs_store, "create",
+                                  side_effect=lambda req, *_a, **_k: created.append(req) or "job-1"):
+            with TestClient(webapp.app) as client:
+                answer = client.post("/api/jobs", json=body)
+                self.assertEqual(answer.status_code, 403, answer.text)
+                ready.assert_not_called()
+                self.assertEqual(created, [])
+
+                answer = client.post("/api/jobs", json=body, headers=dev)
+                self.assertEqual(answer.status_code, 202, answer.text)
+                self.assertEqual(ready.call_args.args, ("twitch", "staged_v3"))
+                self.assertEqual(created[-1].model_track, "staged_v3")
+
+                # У отбора по чату модели нет — и поля в параметрах прогона тоже.
+                answer = client.post("/api/jobs", json={**body, "reranker": "off"}, headers=dev)
+                self.assertEqual(answer.status_code, 202, answer.text)
+                self.assertEqual(created[-1].model_track, "active")
+
+                staged = client.get("/api/model/status?track=staged_v3", headers=dev).json()
+                self.assertIs(staged.get("allowed"), True)
+                staged = client.get("/api/model/status?track=staged_v3").json()
+                self.assertIs(staged.get("allowed"), False)
+                self.assertNotIn("allowed", client.get("/api/model/status").json())
+
     def test_public_contract_and_ui_expose_the_mode(self):
         request = webapp.JobRequest(
             url="https://twitch.tv/videos/123", reranker="local_ml", candidate_count=80,
@@ -260,6 +434,15 @@ class LocalMlOutputTests(unittest.TestCase):
         self.assertIn("clip__rating", html)
         self.assertIn("clip__grade", html)
         self.assertIn("CURRENT_RUN_ID", html)
+        # Модель умного отбора выбирается в DEV и уходит полем model_track;
+        # graded v3 доступна, только когда сервер ответил «можно».
+        self.assertIn('name="mlModel" defaultValue="staged_v3"', html)
+        self.assertIn("model_track: modelTrackValue()", html)
+        self.assertIn("/api/model/status?track=staged_v3", html)
+        self.assertIn("answer.allowed === true", html)
+        self.assertIn("js_model_seen_vod", html)
+        self.assertEqual(webapp.JobRequest(url="https://twitch.tv/videos/123").model_track,
+                         "active")
 
 
 if __name__ == "__main__":

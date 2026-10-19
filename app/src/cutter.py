@@ -1,6 +1,8 @@
 import subprocess
 import argparse
+import errno
 import os
+import traceback
 import re
 import shutil
 import threading
@@ -766,11 +768,28 @@ def _stderr_tail(err, limit=15):
     lines = [line for line in (err or "").replace("\r", "\n").splitlines()
              if line.strip() and not line.lstrip().startswith(("frame=", "size=", "Input #"))
              and "googlevideo.com" not in line]
-    return "\n".join(lines[-limit:])
+    return re.sub(r"https?://\S+", "[media URL]", "\n".join(lines[-limit:]))
+
+
+def _cut_local(path, buffer_file, buffer_start_sec, buffer_end_sec):
+    """Буфер из уже подготовленного файла на диске, а не с площадки.
+
+    С нуля — копированием потоков: начало файла и есть начало буфера. Со
+    сдвига — перекодированием, иначе копия начиналась бы с ближайшего
+    ключевого кадра, и все отсчёты в буфере уехали бы.
+    """
+    cmd = [FFMPEG, "-v", "error", "-y"]
+    if buffer_start_sec > 0:
+        cmd += ["-ss", f"{buffer_start_sec:.3f}", "-i", path,
+                "-t", f"{buffer_end_sec - buffer_start_sec:.3f}",
+                *encoder.intermediate_args(), "-c:a", "aac", buffer_file]
+    else:
+        cmd += ["-i", path, "-t", f"{buffer_end_sec:.3f}", "-c", "copy", buffer_file]
+    subprocess.run(cmd, check=True, capture_output=True)
 
 
 def _run_download(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution="1080p",
-                  info_json=None, audio_language=None):
+                  info_json=None, audio_language=None, local_source=None):
     """Скачивает один буфер: Popen + wait, поднимает исключение при ошибке.
 
     Вынесено из create_clips, чтобы им можно было пользоваться и синхронно
@@ -780,7 +799,13 @@ def _run_download(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution
     С `info_json` сначала пробуется загрузка по сохранённому JSON видео; если
     она упала не из-за отказа площадки (например, ссылки на поток протухли —
     они живут около 6 часов), делается одна попытка по обычной ссылке.
+
+    С `local_source` площадка не трогается: буфер режется из этого файла
+    (готовый Twitch Clip без субтитров Twitch, twitch_clip.prepare_clip_file).
     """
+    if local_source:
+        _cut_local(local_source, buffer_file, buffer_start_sec, buffer_end_sec)
+        return
     if info_json:
         try:
             _download_once(url, buffer_file, buffer_start_sec, buffer_end_sec,
@@ -789,8 +814,26 @@ def _run_download(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution
         except subprocess.CalledProcessError:
             progress.check_cancelled()
             print("  Загрузка по сохранённому JSON видео не удалась — пробую по ссылке.")
-    _download_once(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution, None,
-                   audio_language)
+    try:
+        _download_once(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution, None,
+                       audio_language)
+    except subprocess.CalledProcessError as exc:
+        # Kick's website VOD endpoint can outlive a broken yt-dlp page extractor.
+        # Its validated metadata includes the HLS master; only Kick takes this
+        # path, leaving Twitch and YouTube download semantics untouched.
+        from utils import source_platform
+        if source_platform(url) != "kick":
+            raise
+        from kick_vod import KickSourceError, metadata
+        media = metadata(url, use_cache=False).get("source")
+        if not media:
+            raise KickSourceError("Kick не отдал видеопоток этой записи") from exc
+        print("  Kick VOD extractor failed; retrying its HLS stream.")
+        try:
+            _download_once(media, buffer_file, buffer_start_sec, buffer_end_sec,
+                           resolution, None, audio_language)
+        except subprocess.CalledProcessError as fallback_exc:
+            raise KickSourceError("Не удалось скачать фрагмент записи Kick") from fallback_exc
 
 
 def _download_once(url, buffer_file, buffer_start_sec, buffer_end_sec, resolution, info_json,
@@ -885,9 +928,9 @@ class _Prefetcher:
     """
 
     def __init__(self, url, moments, output_dir, *, max_duration, dynamic_duration,
-                 resolution, info_json, depth, audio_language=None):
+                 resolution, info_json, depth, audio_language=None, local_source=None):
         self.url, self.moments, self.output_dir = url, moments, output_dir
-        self.audio_language = audio_language
+        self.audio_language, self.local_source = audio_language, local_source
         self.max_duration, self.dynamic_duration = max_duration, dynamic_duration
         self.resolution, self.info_json, self.depth = resolution, info_json, depth
         self.pool = ThreadPoolExecutor(max_workers=depth) if depth else None
@@ -924,7 +967,8 @@ class _Prefetcher:
                       f"{format_time_int(end)} in the background...")
             future = self.pool.submit(_run_download, self.url, path, start, end,
                                       self.resolution, info_json=self.info_json,
-                                      audio_language=self.audio_language)
+                                      audio_language=self.audio_language,
+                                      local_source=self.local_source)
             self.entries[j] = {'future': future, 'buffer_file': path, 'window': (start, end)}
 
     def take(self, i):
@@ -1021,7 +1065,8 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                  vertical_mode="off", subtitle_style=None,
                  audio_filter="clean", resolution="1080p",
                  dynamic_duration=False, neutral_filenames=False, on_clip=None,
-                 description="", used_titles=None, write_index=True, audio_language=None):
+                 description="", used_titles=None, write_index=True, audio_language=None,
+                 local_source=None):
     # Validate every explicit window before downloads or partial output. Copy
     # mode seeks to keyframes and cannot honour the final-window contract.
     for item in timestamps:
@@ -1113,11 +1158,14 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
         warmup_pool.shutdown(wait=False)
 
     last_snapped_end_abs = None
+    # Первая ошибка клипа, не похожая на сбой ffmpeg: см. except в цикле.
+    first_error = None
 
     prefetcher = _Prefetcher(
         url, timestamps, output_dir, max_duration=max_duration,
         dynamic_duration=dynamic_duration, resolution=resolution, info_json=info_json,
-        depth=_prefetch_depth() if PREFETCH_NEXT_BUFFER else 0, audio_language=audio_language)
+        depth=_prefetch_depth() if PREFETCH_NEXT_BUFFER else 0, audio_language=audio_language,
+        local_source=local_source)
 
     with prefetcher, _AsrAhead(asr_on and prefetcher.depth > 0) as asr_ahead:
         for i, moment in enumerate(timestamps):
@@ -1199,7 +1247,8 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                               f"to {format_time_int(buffer_end_sec)}...")
                         _run_download(url, buffer_file, buffer_start_sec, buffer_end_sec,
                                       resolution=resolution, info_json=info_json,
-                                      audio_language=audio_language)
+                                      audio_language=audio_language,
+                                      local_source=local_source)
 
                 progress.check_cancelled()
 
@@ -1660,6 +1709,24 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
 
             except subprocess.CalledProcessError as e:
                 print(f"Failed to create clip: {e}")
+            except (InterruptedError, MemoryError, SourceBlocked):
+                # SourceBlocked — площадка закрыла всё видео: следующие клипы
+                # получат тот же отказ, и пробовать их — только тратить время.
+                raise
+            except Exception as e:  # noqa: BLE001 — один клип не роняет остальные
+                # Кончился диск — дальше резать бессмысленно, это авария прогона.
+                if isinstance(e, OSError) and e.errno == errno.ENOSPC:
+                    raise
+                # Раньше любая ошибка кроме сбоя ffmpeg (перенос файла,
+                # вертикаль, название) обрывала цикл, и прогон падал целиком,
+                # хотя остальные клипы нарезались бы. Теперь пропускается этот
+                # клип, а прогон становится «частичным» (pipeline). Не вышло
+                # ни одного — наружу уходит первая ошибка, как и раньше: в ней
+                # причина («видео недоступно»), понятная человеку.
+                print(f"Failed to create clip ({type(e).__name__}): {e}")
+                traceback.print_exc()
+                if first_error is None:
+                    first_error = e
             finally:
                 _cleanup_burn_assets(burn_assets)
                 remove_buffer_leftovers(buffer_file)
@@ -1676,6 +1743,8 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                 record['clip_version'], ensure_ascii=False, allow_nan=False)} for record in clip_records)
         print(f"\nClip index saved to {index_path}")
 
+    if not clip_records and first_error is not None:
+        raise first_error
     return clip_records
 
 

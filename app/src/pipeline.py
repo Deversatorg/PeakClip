@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import uuid
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ from local_ml_output import ready_model, rank_pool
 import progress
 import timings
 from analyzer import analyze_twitch_vod
+from kick_analyzer import analyze_kick_vod
 from candidate_media import CandidateMediaCache
 from config import missing_tools
 from cutter import create_clips, sweep_work_files
@@ -62,8 +64,30 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                  signal_mode="auto", audio_filter="clean", resolution="1080p",
                  platform="twitch", mode="highlights", seq_start=0,
                  dynamic_duration=False, on_clip=None, output_dir=None,
-                 source_credit=False, audio_language=None):
-    """Run one local VOD job with optional heuristic/Ollama reranking."""
+                 source_credit=False, audio_language=None, model_track="active"):
+    """Run one local VOD job with optional heuristic/Ollama reranking.
+
+    model_track — чьим порядком переставляет пул умный отбор (local_ml*):
+    active или staged_v3, см. JobRequest.model_track. Для остальных методов
+    модели нет, и поле ни на что не влияет.
+    """
+    if platform == "kick":
+        # CLI and local workers share this entry point. Recheck the source at
+        # execution time, even if the API already normalized it at enqueue.
+        import sources
+        url = sources.normalize(url, "kick")
+        if mode != "highlights":
+            raise ValueError("Kick поддерживает только поиск моментов по чату")
+    if mode == "clip":
+        # Готовый Twitch Clip: один ролик, границы задал автор клипа. Искать
+        # и переранжировать нечего, поэтому методы отбора здесь не участвуют.
+        if platform != "twitch":
+            raise ValueError("Готовый клип поддерживается только для Twitch")
+        import sources
+        url = sources.normalize(url, "twitch_clip")
+        top, reranker, comparison_mode = 1, "off", False
+        # Пропуск начала и конца — про длинную запись; у клипа он съел бы всё.
+        ignore_start = ignore_end = 0
     # 'local_ml' unions the chat baseline with the model's own order (up to
     # 2*top unique clips); 'local_ml_only' takes the model's order straight,
     # same shape as ollama/heuristic. Both need the trained candidate ranker.
@@ -72,7 +96,7 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
     # выбранная дорожка нужна лишь при скачивании самих клипов.
     audio_language = (audio_language or None) if platform == "youtube" else None
     union_mode = reranker == 'local_ml'
-    model, model_status = None, None
+    model, model_status, model_seen_vod = None, None, None
     if use_local_model:
         if mode != 'highlights' or comparison_mode:
             raise ValueError('Локальная ML доступна только для режима highlights, '
@@ -83,7 +107,9 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                 f"candidate_count must be between {min_pool} and {max_pool} (2-10x top) "
                 f"for the local ML reranker")
         signal_mode = 'early'
-        model, model_status = ready_model(platform)
+        model, model_status = ready_model(platform, model_track)
+    else:
+        model_track = None
     missing = missing_tools()
     if missing:
         raise RuntimeError(
@@ -92,7 +118,7 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
             f"In Docker they come from the image — rebuild with "
             f"'docker compose up --build'."
         )
-    if top < 1 or ((platform == "twitch" or use_local_model) and candidate_count < top):
+    if top < 1 or ((platform in {"twitch", "kick"} or use_local_model) and candidate_count < top):
         raise ValueError("candidate_count must be greater than or equal to output_count")
     if signal_mode not in {"auto", "early", "mature"}:
         raise ValueError("signal_mode must be auto, early, or mature")
@@ -108,7 +134,55 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
     print(f"Output folder: {output_dir}")
     print("=" * 60)
 
-    vod_id = extract_vod_id(url)
+    # Откуда качать отрезки клипов. Это ссылка прогона, кроме готового клипа:
+    # его режут из записи стрима, когда она доступна. Источник решается до
+    # записи прогона в базу — прогон, кандидат и версия клипа должны ссылаться
+    # на одну и ту же запись (clip_store.save_clip_version это сверяет).
+    cut_url = url
+    local_source = None
+    clip_candidates = None
+    if mode == "clip":
+        from twitch_clip import metadata, moment, prepare_clip_file, source
+        print("STEP 1/3: Reading the Twitch Clip...")
+        with timings.track("scan"):
+            info = metadata(url)
+            # Длительность — сигнал воркеру списать минуты (jobs/runner.py,
+            # _QuotaGate): за клип платят его длиной, а не длиной записи.
+            progress.set_vod(info["title"], int(math.ceil(info["duration"])))
+            print(f"Twitch Clip «{info['title']}» ({info['channel']}), "
+                  f"{info['duration']:.0f} с")
+            # Тот же отрезок, но из записи — без субтитров и правок редактора
+            # Twitch; запись недоступна — сам клип.
+            os.makedirs(output_dir, exist_ok=True)
+            where = source(info, workdir=output_dir)
+        print(("Режу из записи стрима: " if where["from_vod"]
+               else "Режу сам клип: ") + where["reason"])
+        cut_url = where["url"]
+        prepared = None
+        if not where["from_vod"]:
+            # В файле клипа могут быть впаяны субтитры Twitch: нарезка берёт
+            # буфер из подготовленного файла, где их полоса срезана.
+            try:
+                with timings.track("scan"):
+                    prepared = prepare_clip_file(info, output_dir, resolution)
+                local_source = prepared["path"]
+            except Exception as exc:  # noqa: BLE001 — без подготовки клип всё равно режется
+                prepared = {"cropped": False, "keep": 1.0,
+                            "note": f"субтитры Twitch не проверены ({type(exc).__name__})"}
+            print(f"Файл клипа: {prepared['note']}")
+        clip_candidates = [moment(info, where)]
+        clip_candidates[0]["vod_id"] = extract_vod_id(cut_url)
+        # Откуда взят кадр — в данных момента: по ним видно, срезан ли низ.
+        clip_candidates[0]["clip_source"] = {
+            "from_vod": where["from_vod"], "reason": where["reason"],
+            "captions_cropped": bool(prepared and prepared["cropped"]),
+            "kept_height": prepared["keep"] if prepared else 1.0,
+            "note": prepared["note"] if prepared else ""}
+        # Окно зафиксировано и не может быть длиннее потолка клипа
+        # (clip_contract.final_window): клип режется целиком.
+        max_duration = max(max_duration, math.ceil(where["end"] - where["start"]))
+
+    vod_id = extract_vod_id(cut_url)
     run_id = f"{vod_id}-{uuid.uuid4().hex[:12]}"
     job_id = job_id or run_id
     store = PeakclipStore()
@@ -125,7 +199,8 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
         "max_duration": max_duration, "vertical_mode": vertical_mode,
         "burn_subs": burn_subs, "subtitle_style": subtitle_style,
         "asr_model": asr_model, "language": language,
-        "ml_model": model_status, "source_credit": bool(source_credit),
+        "ml_model": model_status, "model_track": model_track,
+        "source_credit": bool(source_credit),
         "audio_language": audio_language,
     }
     lock_path = acquire_run_lock(output_dir)
@@ -134,10 +209,13 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                         ollama_model if reranker == "ollama" else None,
                         embedding_model if reranker == "ollama" else None,
                         PROMPT_VERSION if reranker == "ollama" else None)
-        print("STEP 1/3: Analyzing chat engagement...")
+        if mode != "clip":
+            print("STEP 1/3: Analyzing chat engagement...")
         print("=" * 60)
         with timings.track("scan"):
-            if platform == "twitch":
+            if mode == "clip":
+                candidates = clip_candidates
+            elif platform == "twitch":
                 candidates = analyze_twitch_vod(
                     url,
                     top_k=candidate_count,
@@ -159,6 +237,15 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                     # прогона. Итоговый список публикуется ниже, перед нарезкой.
                     preview_count=top if reranker == "off" else 0,
                 ) or []
+            elif platform == "kick":
+                if mode != "highlights":
+                    raise ValueError("Kick поддерживает только поиск моментов по чату")
+                candidates = analyze_kick_vod(
+                    url, top_k=candidate_count, ignore_start=ignore_start,
+                    ignore_end=ignore_end, reaction_weight=reaction_weight,
+                    delay_compensation=delay_compensation, output_dir=output_dir,
+                    use_cache=use_cache, refine=refine,
+                    preview_count=top if reranker == "off" else 0) or []
             elif platform == "youtube":
                 if mode == "sequential":
                     from utils import get_vod_duration, get_vod_title
@@ -179,7 +266,7 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                 candidates = [dict(item, candidate_id=f"{vod_id}-youtube-{index}",
                                    vod_id=vod_id) for index, item in enumerate(candidates or [])]
             else:
-                raise ValueError("platform must be twitch or youtube")
+                raise ValueError("platform must be twitch, kick or youtube")
 
 
         if not candidates:
@@ -203,6 +290,15 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
 
         local_ranked = None
         if use_local_model:
+            # Какая модель отбирает — в журнал, иначе прогоны действующей и
+            # graded v3 не различить. «Училась на этой записи» — её выбор здесь
+            # выглядит лучше, чем будет на новой, и сравнивать по такой записи
+            # модели нечестно.
+            model_seen_vod = bool(model.has_seen(vod_id))
+            print(f"Smart selection model: {model_track} "
+                  f"({model_status.get('experiment_id') or 'unknown'})"
+                  + (" - trained on this VOD, its picks here look better "
+                     "than on a new one" if model_seen_vod else ""))
             with timings.track('ml_features_and_ranking'):
                 candidates, local_ranked = rank_pool(
                     url, vod_id, candidates, model, model_status, output_count=top)
@@ -297,6 +393,8 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                 record['chat_rank'] = chat_ranks.get(cid)
                 record['ml_rank'] = ml_ranks.get(cid)
                 record['ranking_mode'] = ranking_mode
+                record['model_track'] = model_track
+                record['model_seen_vod'] = model_seen_vod
             store.save_clip_version(run_id, record)
             if on_clip:
                 on_clip(record)
@@ -309,21 +407,26 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
             print(f"Source credit: {description or '(автор записи не определён)'}")
 
         clips = create_clips(
-            url, selected, max_duration, output_dir=output_dir,
+            cut_url, selected, max_duration, output_dir=output_dir,
             re_encode=re_encode, use_asr=use_asr, asr_model=asr_model,
             language=language, subtitles=subtitles, burn_subs=burn_subs,
             auto_title=auto_title, vertical_mode=vertical_mode,
             subtitle_style=subtitle_style, neutral_filenames=comparison is not None,
             audio_filter=audio_filter, resolution=resolution, dynamic_duration=dynamic_duration,
             on_clip=persist_clip, description=description,
-            audio_language=audio_language,
+            audio_language=audio_language, local_source=local_source,
         ) or []
+        if platform == "kick" and not clips:
+            from kick_vod import KickSourceError
+            raise KickSourceError("Не удалось нарезать запись Kick: видео недоступно")
         # A callback failure must not silently leave successful output unrecorded.
         for clip in clips:
             if use_local_model:
                 clip['chat_rank'] = chat_ranks.get(clip['candidate_id'])
                 clip['ml_rank'] = ml_ranks.get(clip['candidate_id'])
                 clip['ranking_mode'] = ranking_mode
+                clip['model_track'] = model_track
+                clip['model_seen_vod'] = model_seen_vod
             store.save_clip_version(run_id, clip)
 
         if use_local_model:
@@ -332,8 +435,12 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                 'mode': ranking_mode,
                 'chat_order': [c['candidate_id'] for c in candidates],
                 'ml_order': [c['candidate_id'] for c in reranked], 'clips': clips})
-            if len(clips) < len(selected):
-                status = 'partial'
+        # Часть моментов не нарезалась (кусок записи не скачался, кодирование
+        # упало) — это «частично», а не «готово». Раньше так помечался только
+        # прогон с локальной ML: на остальных 3 клипа из 5 рапортовали «ok», и
+        # человек не знал, что двух не хватает и почему.
+        if clips and len(clips) < len(selected):
+            status = 'partial'
 
         # Моменты были, а клипов нет — это провал нарезки, а не «готово»:
         # иначе прогон за 40 секунд рапортует об успехе с пустой папкой.
@@ -364,11 +471,22 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                 "chat": [candidate["candidate_id"] for candidate in baseline] if union_mode else [],
                 "ml": [candidate["candidate_id"] for candidate in reranked_top],
                 "unique_render_count": len(selected),
+                # Чья это выдача: по ним оценки беты потом делятся на «отбирала
+                # действующая» и «отбирала graded v3» (снимок момента берёт
+                # ranking_groups целиком, jobs/clip_feedback.snapshot).
+                "model_track": model_track,
+                "model_experiment_id": model_status.get("experiment_id", ""),
+                "model_seen_vod": model_seen_vod,
             } if use_local_model else None),
             "status": status,
             "degradation_reason": provider.degradation_reason,
             "run_id": run_id,
         }
+    except InterruptedError:
+        # Отмена — не авария: InterruptedError наследует Exception, и раньше
+        # отменённый прогон записывался в хранилище прогонов как error.
+        store.finish_run(run_id, "cancelled")
+        raise
     except Exception:
         store.finish_run(run_id, "error")
         raise

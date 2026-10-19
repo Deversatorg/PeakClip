@@ -84,6 +84,7 @@ def run():
     from db import session_factory
     from jobs import bus, queue, service
     from models import Job, User
+    from settings import settings
     from sqlalchemy import select
 
     # Пайплайн не запускаем: очередь подменяется на «принял и молчу».
@@ -265,15 +266,71 @@ def run():
         check(one.get(f"/api/renders/{uuid.uuid4()}").status_code == 404,
               "несуществующая перерисовка обязана отвечать 404")
 
+        # Вторая перерисовка того же клипа, пока первая в очереди, — отказ:
+        # два воркера взяли бы обе и затёрли бы версии друг друга.
+        twice = one.post("/api/clips/rerender-title", json=item)
+        check(twice.status_code == 409,
+              f"повторная перерисовка клипа в очереди обязана отбиваться: "
+              f"{twice.status_code} {twice.text}")
+        framing_twice = one.post("/api/clips/rerender-framing",
+                                 json={"clip_url": item["clip_url"], "mode": "blur"})
+        check(framing_twice.status_code in (400, 409),
+              f"перекадрирование клипа под перерисовкой: {framing_twice.status_code}")
+
+        # Считаем прирост, а не всю очередь: тесты, прошедшие раньше в том же
+        # Redis (test_framing_sequential_queue_flow), оставляют в ней свои
+        # перерисовки, которые без воркера никто не забирает.
+        before = len(queue.render_queue().job_ids)
         batch = one.post("/api/clips/rerender-title-batch", json={"items": [item, item]})
         check(batch.status_code == 202 and batch.json().get("render_id"),
               f"пакет — одна задача очереди: {batch.status_code} {batch.text}")
-        check(len(queue.render_queue().job_ids) == 2,
+        check(len(queue.render_queue().job_ids) == before + 1,
               "пакет обязан ставиться одной задачей, а не задачей на клип")
+
+        # Перерисовка клипа ждёт в очереди — переключать его версию нельзя:
+        # подмена главных файлов под прожигом путала бы итог.
+        switched = one.post("/api/clips/switch-version",
+                            json={"clip_url": item["clip_url"], "version_id": "v1"})
+        check(switched.status_code == 409,
+              f"версию клипа под перерисовкой переключать нельзя: "
+              f"{switched.status_code} {switched.text}")
+
+    # --- отмена в ту же секунду, когда воркер берёт задачу ------------------
+    # Раньше обе стороны читали «queued» без блокировки: отмена писала
+    # cancelled и стирала флаг, воркер поверх писал running — отменённый
+    # прогон шёл дальше. Воркер держит строку (как runner.run_job), отмена
+    # обязана его дождаться и пойти мягким путём.
+    import threading
+    racer = make_user("racer@example.com")
+    with session_factory()() as db:
+        race = Job(user_id=uuid.UUID(racer), status="queued", platform="twitch",
+                   source_url="https://twitch.tv/videos/7", params={})
+        db.add(race)
+        db.commit()
+        race_id = str(race.id)
+    racer_user = type("Racer", (), {"id": uuid.UUID(racer)})()
+    answer = {}
+    with session_factory()() as worker_db:
+        row = worker_db.get(Job, uuid.UUID(race_id), with_for_update=True)
+        pressed = threading.Thread(
+            target=lambda: answer.update(service.cancel(race_id, racer_user) or {}))
+        pressed.start()
+        pressed.join(1.0)
+        check(pressed.is_alive(), "отмена обязана ждать воркера, взявшего задачу")
+        row.status = "running"
+        row.started_at = row.heartbeat_at = now()
+        worker_db.commit()
+    pressed.join(10)
+    with session_factory()() as db:
+        row = db.get(Job, uuid.UUID(race_id))
+        check(row.status == "running",
+              f"взятая воркером задача не должна перетираться отменой: {row.status}")
+    check(answer.get("ok") is True, f"отмена обязана быть принята: {answer}")
+    check(bus.is_cancelled(race_id), "флаг отмены обязан остаться для воркера")
 
     with session_factory()() as db:
         total = len(db.execute(select(Job)).scalars().all())
-        check(total == 4, f"задач в базе: {total}, ожидалось 4")
+        check(total == 5, f"задач в базе: {total}, ожидалось 5")
 
 
 rendered = []

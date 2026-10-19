@@ -22,6 +22,12 @@ class JobRequest(BaseModel):
     top: int = Field(5, ge=1, le=20, description="How many clips to produce")
     candidate_count: int = Field(20, ge=5, le=200, description="Candidates to rerank")
     reranker: Literal["off", "heuristic", "ollama", "local_ml", "local_ml_only"] = "off"
+    # Чьим порядком «Умный отбор» (local_ml, local_ml_only) переставляет пул:
+    # active — действующая модель реестра, staged_v3 — замороженная graded v3,
+    # которая не прошла допуск. Вторая — для проверки на живых записях в
+    # режиме разработчика: сервер пускает к ней тех же, кому DEV снимает
+    # лимиты (jobs/quota.dev_options), и её не нужно делать действующей.
+    model_track: Literal["active", "staged_v3"] = "active"
     comparison_mode: bool = False
     max_duration: int = Field(45, ge=5, le=180, description="Max clip length, seconds")
     ignore_start: int = Field(300, ge=0, le=7200, description="Skip N seconds at the start")
@@ -51,8 +57,9 @@ class JobRequest(BaseModel):
     audio_language: str | None = Field(
         None, max_length=20, pattern=r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$",
         description="YouTube audio track language for clips (default: original)")
-    platform: Literal["twitch", "youtube"] = Field("twitch", description="Source platform")
-    mode: Literal["highlights", "sequential"] = Field("highlights", description="Slicing mode")
+    platform: Literal["twitch", "youtube", "kick"] = Field("twitch", description="Source platform")
+    # clip — готовый Twitch Clip по ссылке на него: один ролик, целиком.
+    mode: Literal["highlights", "sequential", "clip"] = Field("highlights", description="Slicing mode")
     seq_start: int = Field(0, ge=0, description="Start time in seconds for sequential mode")
     dynamic_duration: bool = Field(
         False, description="Sequential mode only: let a clip run past max_duration "
@@ -88,6 +95,21 @@ class ClipFavoriteRequest(BaseModel):
     """Отметить клип звездой или снять отметку (план 2026-10-05)."""
     model_config = {"extra": "forbid"}
     favorite: bool
+
+
+class ClipRatingRequest(BaseModel):
+    """Оценка клипа в бете: 0–3 (0 — клип сломан), причины и заметка.
+
+    Значения — те же, что проверяет база (models/clip_feedback.py): кривая
+    цифра отсюда не пройдёт и мимо CHECK тоже не проскочит. strict — чтобы
+    «2» строкой и true не становились оценкой молча.
+    """
+    model_config = {"extra": "forbid"}
+    grade: int = Field(ge=0, le=3, strict=True)
+    reasons: list[Literal["no_audio", "bad_video", "desync",
+                          "wrong_moment", "cut_start", "cut_end", "bad_frame",
+                          "subtitles", "title"]] = Field(default_factory=list, max_length=9)
+    note: str = Field("", max_length=1000)
 
 
 class CandidateFeedback(BaseModel):

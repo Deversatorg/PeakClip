@@ -314,9 +314,13 @@ def _stream_face_crops(frames, boxes, limit, deadline=None):
     smooth = _smoothed(boxes, limit)
     recent = deque(maxlen=SMOOTH_WINDOW)
     count = 0
+    import progress
     for i, frame in enumerate(frames):
         if deadline is not None and time.monotonic() > deadline:
             raise TimeoutError("Light-ASD exceeded its analysis watchdog")
+        # Отмена прогона — между кадрами, не дожидаясь сторожевого таймера.
+        if i % 16 == 0 and progress.is_cancelled():
+            raise InterruptedError("Cancelled by user")
         for t in range(tracks):
             crop = _face_crop(frame, smooth[t, i])
             if crop is not None:
@@ -400,6 +404,9 @@ def speaking_scores(clip_path, tracks, geom, sample_width, start=0.0, duration=N
             seen = boxes[t, :length, 3] > 0
             out[t] = np.where(seen, acc / len(DURATIONS), 0.0)
         return out
+    except InterruptedError:
+        # Отмена прогона — не сбой распознавания говорящего.
+        raise
     except Exception as e:
         print(f"  Распознавание говорящего не сработало ({type(e).__name__}: {e}); "
               f"кадрирование обойдётся прежним сигналом.")

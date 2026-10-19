@@ -13,7 +13,7 @@ def main():
     parser = argparse.ArgumentParser(
         description="Peakclip: one-command runner (analyze chat -> cut clips)"
     )
-    parser.add_argument("url", help="Twitch VOD URL")
+    parser.add_argument("url", help="Completed Twitch or Kick VOD, or YouTube video URL")
     parser.add_argument("--top", type=int, default=5, help="Number of clips to produce")
     parser.add_argument("--candidates", type=int, default=20,
                         help="Chat candidates passed to the reranker (default 20)")
@@ -74,10 +74,11 @@ def main():
                         help="Preprocess audio before speech recognition only — "
                              "does not touch the clip's own sound (default: "
                              "clean+denoise, see src/speech.py compare_presets)")
-    parser.add_argument("--platform", choices=["twitch", "youtube"], default="twitch",
+    parser.add_argument("--platform", choices=["twitch", "kick", "youtube"], default="twitch",
                         help="Platform to fetch video from (default: twitch)")
-    parser.add_argument("--mode", choices=["highlights", "sequential"], default="highlights",
-                        help="Slicing mode: 'highlights' or 'sequential' (default: highlights)")
+    parser.add_argument("--mode", choices=["highlights", "sequential", "clip"], default="highlights",
+                        help="Slicing mode: 'highlights', 'sequential', or 'clip' — a finished "
+                             "Twitch Clip URL rendered whole (default: highlights)")
     parser.add_argument("--seq-start", type=int, default=0,
                         help="Start time in seconds for sequential mode (default: 0)")
     parser.add_argument("--dynamic-duration", action="store_true",

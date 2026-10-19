@@ -2,6 +2,8 @@ import { memo, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { duration, hms, methodLabel, statusLabel, timeLabel, verticalLabel } from './format';
 import { forceDownload } from '../../download';
+import { downloadUrl } from '../../clipRating.js';
+import ClipVote from './ClipVote';
 import Fold from './Fold';
 import {
   clipRef, countText, liveCounter, livePlaceholders, liveStage,
@@ -30,6 +32,13 @@ import { PinIcon, StarIcon, TrashIcon } from './HistoryIcons';
    чтобы запись узнавалась с одного взгляда. Подпись рядом остаётся: значок
    для узнавания, слово — для того, кто значка не знает. */
 function SourceMark({ platform }) {
+  if (platform === 'kick') {
+    return (
+      <svg className="prof__srcmark" width="14" height="14" viewBox="0 0 20 20" aria-hidden="true">
+        <path d="M2 2h5v6l5-6h6l-7 8 7 8h-6l-5-6v6H2z" fill="#53fc18" />
+      </svg>
+    );
+  }
   if (platform === 'twitch') {
     return (
       <svg className="prof__srcmark" width="13" height="14" viewBox="0 0 20 22" aria-hidden="true">
@@ -190,7 +199,7 @@ function getRunDisplayTitle(run) {
       }
     }
   }
-  return run.title || (run.platform === 'twitch' ? 'Twitch' : 'YouTube');
+  return run.title || ({ twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube' }[run.platform] || 'Видео');
 }
 
 /* Микроанимация нажатия — только от нажатия. Повесь её на состояние
@@ -223,7 +232,21 @@ function subsLabel(clip, t) {
     : t('prof_clip_subs_on', 'субтитры в кадре');
 }
 
-function ClipLine({ run, clip, index, gone, t, lang, onEdit, onFavorite, onDelete, live = false }) {
+/* Свежая подписанная ссылка на файл клипа (GET /api/clips/{id}/url) или null.
+   Ссылки списка истории живут 15 минут с его загрузки. */
+async function freshClipUrl(fileId) {
+  if (!fileId) return null;
+  try {
+    const response = await fetch(`/api/clips/${encodeURIComponent(fileId)}/url`);
+    const data = response.ok ? await response.json() : null;
+    return (data && data.url) || null;
+  } catch {
+    return null;
+  }
+}
+
+function ClipLine({ run, clip, index, gone, t, lang, onEdit, onFavorite, onDelete, onRated,
+                    live = false }) {
   const mainUrl = clip.mainUrl || clip.verticalUrl || clip.url;
   const dlUrl = clip.downloadUrl || mainUrl;
   const hasVertical = !!clip.verticalUrl;
@@ -235,7 +258,43 @@ function ClipLine({ run, clip, index, gone, t, lang, onEdit, onFavorite, onDelet
   // прогон править нельзя — его клип качается как есть.
   const canAsk = !!clip.bare && !live && !!mainUrl;
   const [asking, setAsking] = useState(false);
-  const download = () => forceDownload(dlUrl, `${clip.title || 'clip'}.mp4`);
+  /* Ссылка из списка подписана при его загрузке и живёт 15 минут, а историю
+     держат открытой дольше. Раньше «Скачать» после этого открывал вкладку с
+     XML «Request has expired». Перед скачиванием берётся свежая ссылка на тот
+     же файл (как на главной, freshDownloadUrl в legacy.js); не вышло — об
+     этом пишется у кнопки, а не молча. Ссылку даёт POST /api/clips/{id}/download:
+     сервер заодно отмечает, что клип взяли (сигнал беты). */
+  const ids = clip.clipIds || {};
+  const fileId = (isVerticalPrimary ? ids.vertical : ids.horizontal) || ids.vertical || ids.horizontal;
+  const [dlFailed, setDlFailed] = useState(false);
+  const download = async () => {
+    setDlFailed(false);
+    const url = (await downloadUrl(fileId)) || dlUrl;
+    if (!(await forceDownload(url, `${clip.title || 'clip'}.mp4`))) setDlFailed(true);
+  };
+  /* То же у превью: клик открывает клип свежей ссылкой (вкладка открывается
+     сразу, чтобы её не съел блокировщик всплывающих окон, адрес — следом), а
+     обложка нарезки, раскрытой позже 15 минут, берёт свежую ссылку на ошибке
+     загрузки, а не остаётся пустой рамкой. */
+  const openClip = async (event) => {
+    if (!fileId || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) return;
+    event.preventDefault();
+    const tab = window.open('about:blank', '_blank');
+    const url = (await freshClipUrl(fileId)) || mainUrl;
+    if (tab) {
+      tab.opener = null;
+      tab.location.href = url;
+    } else {
+      window.location.href = url;
+    }
+  };
+  const retryThumb = async (event) => {
+    const img = event.currentTarget;
+    if (img.dataset.retried || !ids.thumb) return;
+    img.dataset.retried = '1';
+    const url = await freshClipUrl(ids.thumb);
+    if (url) img.src = url;
+  };
 
   return (
     <Fold as="li" gone={gone} data-clip-ref={clipRef(run.runId, clip.key)}
@@ -244,11 +303,11 @@ function ClipLine({ run, clip, index, gone, t, lang, onEdit, onFavorite, onDelet
         {/* Превью — ссылка на главный вариант клипа (9:16 если заказывался). */}
         {mainUrl ? (
           <a href={mainUrl} target="_blank" rel="noopener noreferrer"
-             className="clipline__thumblink"
+             className="clipline__thumblink" onClick={openClip}
              aria-label={t('prof_clip_open', 'Открыть клип')}>
             {clip.thumb ? (
               <img className="clipline__thumb" src={clip.thumb} alt=""
-                   width="112" height="63" loading="lazy" />
+                   width="112" height="63" loading="lazy" onError={retryThumb} />
             ) : <span className="clipline__thumb" aria-hidden="true" />}
           </a>
         ) : <span className="clipline__thumb" aria-hidden="true" />}
@@ -299,6 +358,11 @@ function ClipLine({ run, clip, index, gone, t, lang, onEdit, onFavorite, onDelet
                 </svg>
                 {t('prof_clip_download', 'Скачать')} {isVerticalPrimary ? '9:16' : '16:9'}
               </button>
+            ) : null}
+            {dlFailed ? (
+              <span className="clipline__dlerr" role="alert">
+                {t('prof_clip_download_err', 'Файл не скачался. Обновите страницу и попробуйте ещё раз.')}
+              </span>
             ) : null}
             {/* Правка — в том же окне, что сразу после нарезки, и
                 прямо здесь: открывает прогон с этим клипом в окне
@@ -400,6 +464,13 @@ function ClipLine({ run, clip, index, gone, t, lang, onEdit, onFavorite, onDelet
               </div>
             </div>
           ) : null}
+
+          {/* Оценка беты: взяли бы этот клип (ClipVote.jsx). Ставится и по
+              ходу нарезки, как звезда. */}
+          {clip.key ? (
+            <ClipVote runId={run.runId} clipKey={clip.key} rating={clip.rating || null} t={t}
+                      onSaved={(rating) => onRated(clip, rating)} />
+          ) : null}
         </div>
       </div>
     </Fold>
@@ -433,7 +504,7 @@ const STRIP = 4;
 
 function HistoryRun({
   run, open, goneClips, t, lang, onToggle, onPin, onDelete, onEdit, onFavorite, onDeleteClip,
-  onStop,
+  onRated, onStop,
 }) {
   const displayTitle = getRunDisplayTitle(run);
   // Идущий прогон (план 2026-10-07): те же место и вид, что у законченной
@@ -493,7 +564,7 @@ function HistoryRun({
         <header className="prof__runhead">
           <span className={'prof__src prof__src--' + run.platform}>
             <SourceMark platform={run.platform} />
-            {run.platform === 'twitch' ? 'Twitch' : 'YouTube'}
+            {{ twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube' }[run.platform] || 'Видео'}
           </span>
           <h4 className="prof__runtitle">
             {sourceUrl ? (
@@ -698,6 +769,7 @@ function HistoryRun({
                   lang={lang}
                   onEdit={(target, intent) => onEdit(run, target, intent)}
                   onFavorite={(target) => onFavorite(run, target)}
+                  onRated={(target, rating) => onRated(run, target, rating)}
                   onDelete={(target, button) => onDeleteClip(run, target, button)}
                   live={isLive}
                 />
@@ -728,7 +800,7 @@ function sameCard(prev, next) {
       || prev.onToggle !== next.onToggle
       || prev.onPin !== next.onPin || prev.onDelete !== next.onDelete || prev.onEdit !== next.onEdit
       || prev.onFavorite !== next.onFavorite || prev.onDeleteClip !== next.onDeleteClip
-      || prev.onStop !== next.onStop) return false;
+      || prev.onRated !== next.onRated || prev.onStop !== next.onStop) return false;
   const a = prev.run;
   const b = next.run;
   if (a !== b) {

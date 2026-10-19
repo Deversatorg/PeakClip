@@ -47,6 +47,19 @@ export default function RunTool() {
               </span>
             </label>
             <label className="opt">
+              <input type="radio" name="platform" defaultValue="kick" className="vh" />
+              <span className="opt__box sketchy">
+                <span className="opt__name">
+                  <svg width="22" height="22" viewBox="0 0 20 20" aria-hidden="true"
+                       style={{ marginRight: '8px', verticalAlign: 'middle' }}>
+                    <path d="M2 2h5v6l5-6h6l-7 8 7 8h-6l-5-6v6H2z" fill="#53fc18" />
+                  </svg>
+                  <span data-i18n="opt_kick">Kick</span>
+                </span>
+                <span className="opt__hint" data-i18n="opt_kick_desc">Завершённая запись · момент по всплеску чата</span>
+              </span>
+            </label>
+            <label className="opt">
               <input type="radio" name="platform" defaultValue="youtube" className="vh" />
               <span className="opt__box sketchy">
                 <span className="opt__name">
@@ -167,7 +180,7 @@ export default function RunTool() {
                     <span className="opt__hint" data-i18n="opt_highlights_desc">Лучшие моменты</span>
                   </span>
                 </label>
-                <label className="opt">
+                <label className="opt" id="optModeSeq">
                   <input type="radio" name="mode" defaultValue="sequential" className="vh" />
                   <span className="opt__box sketchy">
                     <span className="opt__name">
@@ -179,6 +192,21 @@ export default function RunTool() {
                       <span data-i18n="opt_sequential">Подряд</span>
                     </span>
                     <span className="opt__hint" data-i18n="opt_sequential_desc">С таймкода частями</span>
+                  </span>
+                </label>
+                {/* Готовый Twitch Clip: один ролик по ссылке на клип, целиком.
+                     Только у Twitch — видимость переключает legacy.js. */}
+                <label className="opt hidden" id="optModeClip">
+                  <input type="radio" name="mode" defaultValue="clip" className="vh" />
+                  <span className="opt__box sketchy">
+                    <span className="opt__name">
+                      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#d8ff3e" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{  marginRight: '8px',   verticalAlign: 'middle'}}>
+                        <rect x="3" y="6" width="18" height="12" rx="2"/>
+                        <path d="M10 9.5l5 2.5-5 2.5z"/>
+                      </svg>
+                      <span data-i18n="opt_clip">Готовый клип</span>
+                    </span>
+                    <span className="opt__hint" data-i18n="opt_clip_desc">Один Twitch Clip по ссылке</span>
                   </span>
                 </label>
               </div>
@@ -238,9 +266,9 @@ export default function RunTool() {
               </div>
             </div>
 
-            <h3 className="gcard__t" aria-hidden="true" data-i18n="hdr_what">Сколько и какой длины</h3>
+            <h3 className="gcard__t" id="whatTitle" aria-hidden="true" data-i18n="hdr_what">Сколько и какой длины</h3>
 
-            <div className="gcard__row">
+            <div className="gcard__row" id="topRow">
               <div>
                 <label className="gcard__label" htmlFor="top" data-i18n="lbl_clips">Клипов за прогон</label>
                 <div className="tally" id="tally" aria-hidden="true"></div>
@@ -254,7 +282,7 @@ export default function RunTool() {
               </div>
             </div>
 
-            <div className="gcard__row">
+            <div className="gcard__row" id="lenRow">
               <div style={{  flex: '1',   minWidth: '150px'}}>
                 <label className="gcard__label" htmlFor="maxDuration" data-i18n="lbl_max_dur">Максимум на клип</label>
                 <div className="lenbar" aria-hidden="true"><b id="lenFill"></b></div>
@@ -493,6 +521,31 @@ export default function RunTool() {
                   <button type="button" className="stepper__btn" data-step="5" data-target="candidateCount"
                           aria-label="Больше кандидатов" data-i18n-aria="aria_more_candidates">+</button>
                 </div>
+              </div>
+
+              {/* Чьим порядком режет умный отбор (поле model_track). Graded v3 не
+                   прошла допуск и действующей не стала — здесь её проверяют на
+                   живых записях. Сервер пускает к ней не всякого, кто видит DEV
+                   (jobs/quota.dev_options), поэтому вариант включается, только
+                   когда он ответил «можно» (legacy.js, loadStagedModel). Вне
+                   умного отбора блок спит, как и «Нарезать двумя способами». */}
+              <div className="devzone__model" id="mlModelBox">
+                <div>
+                  <p className="gcard__label" id="mlModelLabel" data-i18n="lbl_ml_model">Модель умного отбора</p>
+                  <p className="hint" id="mlModelHint" data-i18n="hint_ml_model">Graded v3 не прошла допуск и не стала действующей — здесь её можно проверить на живых записях. Сравнивайте на записях, которых не было в обучении: на знакомой записи модель выглядит лучше, чем есть.</p>
+                </div>
+                <div className="mtrack" role="radiogroup" aria-labelledby="mlModelLabel">
+                  <label className="mtrack__opt">
+                    <input type="radio" name="mlModel" defaultValue="active" className="vh" defaultChecked />
+                    <span className="mtrack__box" data-i18n="opt_ml_model_active">Действующая</span>
+                  </label>
+                  <label className="mtrack__opt">
+                    <input type="radio" name="mlModel" defaultValue="staged_v3" className="vh"
+                           aria-describedby="mlModelHint mlModelWhy" />
+                    <span className="mtrack__box" data-i18n="opt_ml_model_v3">Graded v3 · эксперимент</span>
+                  </label>
+                </div>
+                <p className="hint mtrack__why hidden" id="mlModelWhy" role="status"></p>
               </div>
             </div>
           </fieldset>

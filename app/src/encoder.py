@@ -180,6 +180,22 @@ def name():
     return video_args()[1]
 
 
+_NVENC_INTERMEDIATE_ARGS = ["-c:v", "h264_nvenc", "-preset", NVENC_PRESET,
+                            "-rc", "vbr", "-cq", "18", "-b:v", "0"]
+_X264_INTERMEDIATE_ARGS = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "14"]
+
+
+def intermediate_args():
+    """Кодировщик промежуточного файла, который потом пережмёт нарезка.
+
+    Качество выше, чем у готового клипа: второе сжатие не должно добавить
+    заметных потерь к первому.
+    """
+    if video_args()[1] == "h264_nvenc":
+        return list(_NVENC_INTERMEDIATE_ARGS)
+    return list(_X264_INTERMEDIATE_ARGS)
+
+
 _X264_BURNED_ARGS = ["-c:v", "libx264", "-preset", "ultrafast"]
 
 

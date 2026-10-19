@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from jobs import bus, links, queue
+from jobs import bus, clip_feedback, clip_files, links, queue
 from jobs.sweeper import sweep_stale
 from settings import settings
 
@@ -25,14 +25,16 @@ def _session():
     return session_factory()()
 
 
-def _job_or_none(db, job_id, user):
-    """Задача этого человека. Чужая и несуществующая неразличимы намеренно."""
+def _job_or_none(db, job_id, user, lock=False):
+    """Задача этого человека. Чужая и несуществующая неразличимы намеренно.
+
+    `lock` — взять строку под блокировку до конца транзакции: см. cancel."""
     from models import Job
     try:
         key = uuid.UUID(str(job_id))
     except (ValueError, AttributeError, TypeError):
         return None
-    job = db.get(Job, key)
+    job = db.get(Job, key, with_for_update=lock)
     if job is None:
         return None
     if user is not None and str(job.user_id) != str(user.id):
@@ -173,6 +175,8 @@ def view(job_id, user, log_from=0):
         stored_progress = job.progress
         extension = latest_extension(db, job.id) if job.kind == "run" else None
         params = dict(job.params or {})
+        # Оценки беты — окно клипа показывает выбранное слово сразу.
+        ratings = clip_feedback.ratings_for(db, job.user_id, [job.id]).get(job.id, {})
 
     lines, total = bus.read_log(job_id, log_from)
     # Снимок из Redis — пока прогон идёт; после завершения он там ещё сутки, но
@@ -182,6 +186,7 @@ def view(job_id, user, log_from=0):
     # через 15 минут у человека на глазах.
     clips, signed_plot = links.sign(clips, result.get("plot_id"),
                                     user.id if user is not None else None)
+    clips = [{**clip, "rating": ratings.get(clip_files.clip_key(clip))} for clip in clips]
     return {
         "status": status,
         "error": error,
@@ -196,6 +201,8 @@ def view(job_id, user, log_from=0):
         # «Подряд» — части записи по порядку: их не заменяют, а дорезают
         # следующие; странице это надо знать до первого нажатия.
         "sequential": _sequential(result, params),
+        # Готовый клип: удалить можно, дорезать и заменить — нечем.
+        "single_clip": _single_clip(result, params),
         "job": meta,
     }
 
@@ -203,6 +210,11 @@ def view(job_id, user, log_from=0):
 def _sequential(result, params):
     from jobs import moment_pool
     return moment_pool.is_sequential(result, params)
+
+
+def _single_clip(result, params):
+    from jobs import moment_pool
+    return moment_pool.is_single_clip(result, params)
 
 
 def latest_extension(db, job_id):
@@ -239,7 +251,12 @@ def owns_folder(folder, user):
 
 def cancel(job_id, user):
     with _session() as db:
-        job = _job_or_none(db, job_id, user)
+        # Под блокировкой, как и взятие задачи воркером (runner.run_job): без
+        # неё отмена и воркер в одну секунду оба читали «queued». Отмена
+        # писала cancelled и стирала флаг отмены, воркер поверх писал running —
+        # и отменённый прогон шёл дальше. Теперь кто-то из двоих ждёт другого:
+        # либо воркер увидит cancelled, либо отмена — running и мягкий путь.
+        job = _job_or_none(db, job_id, user, lock=True)
         if job is None:
             return None
         if job.status not in ACTIVE:
@@ -344,6 +361,8 @@ def moments_for(job_id, user):
     if result.get("comparison"):
         raise ClipManageError(409, "comparison",
                               "В слепом сравнении набор клипов не меняется")
+    if moment_pool.is_single_clip(result, params):
+        return {"mode": "clip", "moments": []}
     sequential = moment_pool.is_sequential(result, params)
     return {"mode": "sequential" if sequential else "highlights",
             "moments": moment_pool.public_remaining(result, busy_moments(extension), params)}

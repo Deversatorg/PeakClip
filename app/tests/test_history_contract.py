@@ -33,7 +33,7 @@ SUBTITLE_STYLE = {"tiktok_classic", "minimal_pop", "neon_drop",
                   "marker_box", "editorial_serif",
                   "podcast_clean", "beast_mode", "impact_caps", "tiktok_box", ""}
 RESOLUTION = {"1080p", "720p", "480p"}
-PLATFORM = {"twitch", "youtube"}
+PLATFORM = {"twitch", "kick", "youtube"}
 
 # Поля, которые читают ClipHistoryTab и шапка профиля. Лишнее — можно,
 # недостающее — пустое место на экране.
@@ -42,7 +42,9 @@ RUN_FIELDS = {"runId", "vodId", "platform", "title", "startedAt", "vodDurationSe
 CLIP_FIELDS = {"key", "favorite", "candidateId", "atSec", "durationSec", "title", "vertical",
                "subtitleStyle", "resolution", "burnSubs", "thumb", "url", "clipIds",
                # «Скачать» у клипа без вшитого оформления спрашивает (этап 6 субтитров).
-               "words", "bare", "subtitlesBurned"}
+               "words", "bare", "subtitlesBurned",
+               # Оценка беты (ClipVote.jsx): null — ещё не оценён.
+               "rating"}
 
 failures = []
 
@@ -133,12 +135,35 @@ check(marked["clips"][0]["key"] == "u-1", "ключом клипа с uid обя
 check([clip["favorite"] for clip in marked["clips"]] == [True, False],
       "звезда стоит не у того клипа")
 
+# Оценка беты ложится на клип по тому же ключу, что звезда и удаление.
+check(all(clip["rating"] is None for clip in run["clips"]), "оценка без оценки")
+broken = {"grade": 0, "reasons": ["no_audio"], "note": "",
+          "updatedAt": "2026-10-16T10:00:00+00:00"}
+rated = history._run(job(), marked_clips, ratings={"u-1": broken, "gone-key": broken})
+check([clip["rating"] for clip in rated["clips"]] == [broken, None],
+      "оценка стоит не у того клипа (или ноль потерялся как «нет оценки»)")
+
 # Прогон, где вместо названия была ссылка, а в клипах — "Часть 1. Название стрима"
 seq_clips = [{"clip": "c1.mp4", "title": "Часть 1. Lex Fridman Podcast #500", "event_time": "10:00", "duration_s": 30}]
 run_from_clip = history._run(job(title="https://youtube.com/watch?v=123", progress={}), seq_clips)
 check(run_from_clip["title"] == "Lex Fridman Podcast #500",
       f"название не извлечено из клипа: {run_from_clip['title']}")
 check(run_from_clip["sourceUrl"] == "https://twitch.tv/videos/2859763958", "sourceUrl потерян")
+
+# Kick uses the same persisted run/clip contract as Twitch highlights.
+kick_job = job(progress={"vod": {"title": "Kick recording", "duration": 3600}})
+kick_job.platform = "kick"
+kick_job.vod_id = "a15a5db2-1319-4c7a-a185-6b1a3968ef9a"
+kick_job.source_url = f"https://kick.com/test_channel/videos/{kick_job.vod_id}"
+kick_clip = [{"candidate_id": "kick-peak-1", "clip": "kick.mp4",
+              "event_time": "0:10:15", "duration_s": 25, "url": "https://storage/kick.mp4"}]
+kick_run = history._run(kick_job, kick_clip)
+check(kick_run["platform"] in PLATFORM and kick_run["platform"] == "kick",
+      "Kick показан другой платформой")
+check(kick_run["title"] == "Kick recording" and kick_run["sourceUrl"] == kick_job.source_url,
+      "название или ссылка Kick потеряны в истории")
+check(kick_run["clips"][0]["atSec"] == 615 and kick_run["clips"][0]["url"] == "https://storage/kick.mp4",
+      "клип Kick потерял положение или ссылку в истории")
 
 if failures:
     print("ПРОВАЛЫ:")

@@ -92,6 +92,7 @@ function freshSandbox() {
     console,
     // Дорезка и замена (этап 6)
     RUN_SEQUENTIAL: false,
+    RUN_SINGLE: false,
     RUN_UNION: false,
     EXTENSION: null,
     OP_STATES: new Map(),
@@ -383,6 +384,14 @@ test('где что можно: «подряд» — без замены, два
   sandbox.RUN_UNION = true;
   assert.equal(sandbox.extendAllowed(), false);
   assert.equal(sandbox.manageAllowed(), true, 'удалять по-прежнему можно');
+  sandbox.RUN_UNION = false;
+  // Готовый Twitch Clip: момент один, дорезать и заменить нечем.
+  sandbox.RUN_SINGLE = true;
+  assert.equal(sandbox.extendAllowed(), false);
+  assert.equal(sandbox.replaceAllowed(), false);
+  assert.equal(sandbox.manageAllowed(), true, 'готовый клип тоже можно удалить');
+  sandbox.RUN_SINGLE = false;
+  sandbox.RUN_UNION = true;
 });
 
 test('нельзя дорезать — запрос не уходит', async () => {

@@ -34,6 +34,7 @@
 первый адрес, а `yt-dlp` пойдёт туда, куда его перенаправят. Это лечится не
 здесь, а правилами исходящего трафика воркера (см. docs/DEPLOY.md и 8.1).
 """
+import re
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 # Точный список. Не «домен и все поддомены»: у Twitch и YouTube поддоменов
@@ -47,7 +48,18 @@ ALLOWED_HOSTS = {
         "youtube.com", "www.youtube.com", "m.youtube.com",
         "music.youtube.com", "youtu.be", "www.youtu.be",
     ),
+    "kick": ("kick.com", "www.kick.com"),
+    # Готовый Twitch Clip — отдельный вид источника, а не ещё одна форма
+    # «twitch»: запись по номеру и клип режутся по-разному, и ссылка на клип
+    # в режиме поиска моментов должна отбиваться, а не тихо уходить в скан.
+    "twitch_clip": (
+        "twitch.tv", "www.twitch.tv", "m.twitch.tv", "clips.twitch.tv",
+    ),
 }
+
+# Slug клипа: «AdjectiveNounName-AbCdEf123_xyz». Ограничение длины — чтобы в
+# путь и в базу не уехала простыня.
+TWITCH_CLIP_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
 
 # Параметры, которые имеют смысл для нас. Всё остальное отбрасывается: метки
 # кампаний, идентификаторы сессий площадки и прочий хвост, который иначе
@@ -58,6 +70,11 @@ TWITCH_HINT = ("Ссылка не похожа на Twitch VOD (нужен ад�
                "twitch.tv/videos/12345)")
 YOUTUBE_HINT = ("Ссылка не похожа на YouTube (нужен адрес вида "
                 "youtube.com/watch?v=... или youtu.be/...)")
+KICK_HINT = ("Нужна ссылка на завершённую запись Kick вида "
+             "kick.com/канал/videos/xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx. "
+             "Канал, текущий эфир и готовый Kick Clip не подходят")
+TWITCH_CLIP_HINT = ("Нужна ссылка на Twitch Clip вида "
+                    "twitch.tv/канал/clip/... или clips.twitch.tv/...")
 
 
 class SourceError(ValueError):
@@ -65,7 +82,8 @@ class SourceError(ValueError):
 
 
 def hint(platform: str) -> str:
-    return YOUTUBE_HINT if platform == "youtube" else TWITCH_HINT
+    return {"youtube": YOUTUBE_HINT, "kick": KICK_HINT,
+            "twitch_clip": TWITCH_CLIP_HINT}.get(platform, TWITCH_HINT)
 
 
 def normalize(url: str, platform: str) -> str:
@@ -78,6 +96,14 @@ def normalize(url: str, platform: str) -> str:
     raw = (url or "").strip()
     if not raw:
         raise SourceError(hint(platform))
+    # Адрес без схемы — «twitch.tv/videos/123», «www.youtube.com/watch?v=…»:
+    # так его часто копируют, и ровно так он написан в подсказке формы. Раньше
+    # такой отбивался словами «нужен адрес вида twitch.tv/videos/12345».
+    # Схема дописывается только к строке, начинающейся с хоста из списка, —
+    # дальше хост и путь проверяются как обычно.
+    head = raw.split("/", 1)[0].lower()
+    if "://" not in raw and head in ALLOWED_HOSTS.get(platform, ()):
+        raw = "https://" + raw
     try:
         parsed = urlparse(raw)
     except ValueError:
@@ -95,14 +121,22 @@ def normalize(url: str, platform: str) -> str:
         raise SourceError(hint(platform))
     # Нестандартный порт у площадки — признак того, что адрес ведёт не туда,
     # куда написано.
-    if parsed.port not in (None, 80, 443):
+    try:
+        port = parsed.port
+    except ValueError:
+        raise SourceError(hint(platform)) from None
+    if port not in (None, 80, 443):
         raise SourceError(hint(platform))
 
     path = parsed.path
     query = [(key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=False)
-             if key in KEEP_QUERY]
+             if platform in ("twitch", "youtube") and key in KEEP_QUERY]
     if not _path_fits(host, path, dict(query), platform):
         raise SourceError(hint(platform))
+    if platform == "twitch_clip":
+        # Одна каноническая форма на клип, какой бы из адресов ни прислали:
+        # по ней клип узнаётся в истории и кэше, и yt-dlp её понимает.
+        return f"https://clips.twitch.tv/{twitch_clip_slug(path, host)}"
 
     # Схема всегда https: хост из списка, и отдавать его по открытому каналу
     # незачем. Якорь отбрасывается — он живёт только в браузере.
@@ -114,6 +148,16 @@ def _path_fits(host, path, query, platform):
     if platform == "twitch":
         # Единственная форма, которую умеет пайплайн: запись по номеру.
         return len(parts) == 2 and parts[0] == "videos" and parts[1].isdigit()
+    if platform == "twitch_clip":
+        return twitch_clip_slug(path, host) is not None
+    if platform == "kick":
+        return re.fullmatch(
+            r"/[A-Za-z0-9_-]{1,80}/videos/"
+            r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/?",
+            path,
+        ) is not None
+    if platform != "youtube":
+        return False
     if host in ("youtu.be", "www.youtu.be"):
         return len(parts) == 1 and _looks_like_video_id(parts[0])
     if not parts:
@@ -124,6 +168,27 @@ def _path_fits(host, path, query, platform):
     # extract_vod_id в utils.py.
     return len(parts) == 2 and parts[0] in ("shorts", "live", "embed") \
         and _looks_like_video_id(parts[1])
+
+
+def twitch_clip_slug(path, host):
+    """Slug клипа из пути или None.
+
+    Формы, которые даёт сам Twitch: «Поделиться» на сайте —
+    twitch.tv/<канал>/clip/<slug>, мобильная — m.twitch.tv/clip/<slug>,
+    старая короткая — clips.twitch.tv/<slug>.
+    """
+    parts = [item for item in path.split("/") if item]
+    if host == "clips.twitch.tv":
+        slug = parts[0] if len(parts) == 1 else None
+    elif len(parts) == 3 and parts[1] == "clip":
+        slug = parts[2]
+    elif len(parts) == 2 and parts[0] == "clip":
+        slug = parts[1]
+    else:
+        slug = None
+    if not slug or slug.lower() == "embed" or not TWITCH_CLIP_SLUG.fullmatch(slug):
+        return None
+    return slug
 
 
 def _looks_like_video_id(value):

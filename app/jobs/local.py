@@ -89,7 +89,8 @@ def create(req, _user=None, unmetered=False):
 
                 result = run_pipeline(
                     req.url, top=req.top, candidate_count=req.candidate_count,
-                    reranker=req.reranker, comparison_mode=req.comparison_mode,
+                    reranker=req.reranker, model_track=req.model_track,
+                    comparison_mode=req.comparison_mode,
                     job_id=job_id, max_duration=req.max_duration,
                     ignore_start=req.ignore_start, ignore_end=req.ignore_end,
                     delay_compensation=req.delay_compensation,
@@ -173,9 +174,13 @@ def cancel(job_id, _user=None):
     if _job["id"] != job_id:
         return None
     if _job.get("status") == "running":
+        # Мягкая отмена, как в сервисе: флаг видит пайплайн, а статус меняет
+        # сам поток, когда выйдет (worker → InterruptedError → cancelled).
+        # Раньше статус становился «отменено» сразу, пока поток ещё работал и
+        # держал _lock: страница включала «Нарезать», новый запуск получал
+        # 409 «уже выполняется другой запуск», а найти этот запуск было
+        # нельзя — active_for его уже не видел.
         progress.request_cancel()
-        _job["status"] = "cancelled"
-        _job["error"] = "Задача отменена пользователем"
         return {"ok": True, "status": "cancelled"}
     return {"ok": False, "status": _job.get("status")}
 

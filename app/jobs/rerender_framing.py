@@ -284,11 +284,25 @@ def render_framing(item, user):
             raise RerenderError(500, "Не удалось выполнить анализ видео для перерендера",
                                 error_type="error") from e
 
-    # Подготовка субтитров и цветокоррекции
+    # История заводится до того, как тронута вертикаль: при первом обращении
+    # она снимает текущие файлы исходником (см. clip_versions).
+    clip_versions.ensure(folder, clean_base)
+    prev = clip_versions.active_details(folder, clean_base)
+
+    # Подготовка субтитров и цветокоррекции. .ass вжигается, только если он и
+    # есть то, что вшито в активную версию. У клипа со словами оформление
+    # вшивает прожиг, и версия это помнит; .ass, который нарезка кладёт рядом
+    # для ссылки «Субтитры», в кадре нет. Вжечь его — получить субтитры, о
+    # которых окно клипа не знает: оно нарисует свои поверх, и их станет
+    # двое. У старых клипов (слов нет) субтитры вшиты при нарезке, и .ass —
+    # их запись.
     ass_path = os.path.join(folder, f"{clean_base}.ass")
+    words_doc = subs.load_words(os.path.join(folder, f"{clean_base}.words.json"))
+    burn_ass = os.path.isfile(ass_path) and (
+        words_doc is None or clip_versions.burned_decor(prev) is not None)
     staged_assets = []
     sub_expr = None
-    if os.path.isfile(ass_path):
+    if burn_ass:
         tag_name = f"f_{uuid.uuid4().hex[:4]}"
         try:
             # Шрифты всех профилей: в .ass бывают стиль субтитров и
@@ -309,9 +323,6 @@ def render_framing(item, user):
     color_filter = encoder.color_grade_filter(color_values)
     sub_filter = ",".join(p for p in (color_filter, sub_expr) if p) or None
 
-    # История заводится до того, как тронута вертикаль: при первом обращении
-    # она снимает текущие файлы исходником (см. clip_versions).
-    clip_versions.ensure(folder, clean_base)
     orig_vertical = os.path.join(folder, f"{clean_base}_vertical.mp4")
     orig_clean_v = os.path.join(folder, f"{clean_base}_vertical.clean.mp4")
 
@@ -401,7 +412,6 @@ def render_framing(item, user):
     # Тот же .ass лёг и на новую вертикаль — значит, вшито то же, что было.
     inherited = {}
     if report.get("subs_burned"):
-        prev = clip_versions.active_details(folder, clean_base)
         inherited = {key: prev[key] for key in clip_versions.DECOR_FIELDS
                      if prev.get(key) is not None}
     entry, history = clip_versions.add(folder, clean_base, "framing",

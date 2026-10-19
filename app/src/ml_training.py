@@ -4,12 +4,13 @@ from __future__ import annotations
 import csv
 import hashlib
 import importlib.metadata
+import io
 import json
 import math
 import os
 import platform
 import uuid
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
 import numpy as np
@@ -40,6 +41,14 @@ EXPERIMENTAL_MIN_LABELS = 50
 EXPERIMENTAL_MIN_VODS = 5
 FEATURE_NAMES = CHAT_FEATURES  # Backward-compatible public alias.
 DEFAULT_EVALUATION_VOD_IDS = ["2812816602", "2837096294", "2852399773"]
+# Оценки закрытой беты (python -m jobs.beta_export) — слабый источник: в
+# обучение идут только по явному --beta-labels, в оценку — никогда.
+BETA_SOURCE = "beta"
+# Без этих колонок строку беты не прочитать как строку снимка обучения.
+BETA_COLUMNS = (
+    "run_id", "vod_id", "run_params_json", "candidate_id", "label_source",
+    "relevance", "review_status", "sample_weight", "features_json",
+)
 
 RANKER_PARAMS = {
     "objective": "lambdarank", "metric": "ndcg", "n_estimators": 120,
@@ -100,15 +109,30 @@ def rows_for_platform(rows, platform):
 
 
 def load_labeled_rows(path, include_comparison=False, include_weak=False,
-                      evaluation_vod_ids=None, include_protected=False):
-    """Read labels while keeping manual truth separate from weak supervision."""
+                      evaluation_vod_ids=None, include_protected=False,
+                      include_sources=()):
+    """Read labels while keeping manual truth separate from weak supervision.
+
+    include_sources — слабые источники поимённо, без include_weak:
+    {"beta"} берёт оценки беты и не тянет за собой старые Twitch weak labels.
+    По каждому такому источнику в audit["sources"] — сколько его строк было,
+    сколько отрезано по отложенным записям, уступило лабораторной оценке того
+    же момента, заменено более поздней строкой, invalid, с нечитаемой меткой
+    и сколько взято.
+    """
     evaluation_vod_ids = {str(value) for value in (evaluation_vod_ids or [])}
+    include_sources = set(include_sources or ())
+    if not all(_is_weak(source) for source in include_sources):
+        raise ValueError("include_sources — только слабые источники")
     audit = {
         "snapshot_rows": 0, "skipped": 0, "comparison_excluded": 0,
         "weak_excluded": 0, "evaluation_excluded": 0,
         "protected_excluded": 0, "invalid_excluded": 0,
         "duplicate_labels_replaced": 0,
     }
+    tally = {source: dict.fromkeys(
+        ("rows", "evaluation_excluded", "lab_preferred", "duplicates_replaced"), 0,
+    ) for source in include_sources}
     latest = {}
     priorities = {}
     with open(path, encoding="utf-8-sig", newline="") as handle:
@@ -118,22 +142,33 @@ def load_labeled_rows(path, include_comparison=False, include_weak=False,
             if source == "comparison" and not include_comparison:
                 audit["comparison_excluded"] += 1
                 continue
-            if _is_weak(source) and not include_weak:
+            if _is_weak(source) and not (include_weak or source in include_sources):
                 audit["weak_excluded"] += 1
                 continue
+            counts = tally.get(source)
+            if counts is not None:
+                counts["rows"] += 1
             if source in {"validation", "test"} and not include_protected:
                 audit["protected_excluded"] += 1
                 continue
             vod_id = str(raw.get("vod_id", ""))
             if vod_id in evaluation_vod_ids:
                 audit["evaluation_excluded"] += 1
+                if counts is not None:
+                    counts["evaluation_excluded"] += 1
                 continue
             key = (vod_id, raw.get("candidate_id", ""))
             priority = 2 if not _is_weak(source) else 1
             if key in latest:
                 if priority < priorities[key]:
+                    if counts is not None:
+                        counts["lab_preferred"] += 1
                     continue
                 audit["duplicate_labels_replaced"] += 1
+                replaced = tally.get(latest[key].get("label_source", ""))
+                if replaced is not None:
+                    replaced["lab_preferred" if priority > priorities[key]
+                             else "duplicates_replaced"] += 1
             latest[key] = raw
             priorities[key] = priority
 
@@ -189,7 +224,57 @@ def load_labeled_rows(path, include_comparison=False, include_weak=False,
             "feature_payload": payload,
             "features": {name: value_from_payload(payload, name) for name in CHAT_FEATURES},
         })
+    if tally:
+        # Дошедшая до меток строка либо взята, либо invalid, либо с нечитаемой меткой.
+        reached = Counter(raw.get("label_source", "") for raw in latest.values())
+        invalid = Counter(raw.get("label_source", "") for raw in latest.values()
+                          if raw.get("review_status") == "invalid")
+        used = Counter(row["label_source"] for row in rows)
+        for source, counts in tally.items():
+            counts.update(invalid_excluded=invalid[source], used=used[source],
+                          skipped=reached[source] - invalid[source] - used[source])
+        audit["sources"] = tally
     return rows, audit
+
+
+def read_beta_labels(path):
+    """Строки выгрузки беты (python -m jobs.beta_export) и что о файле сказать в отчёте.
+
+    Берутся только строки label_source=beta. Выгрузка с --with-lab несёт рядом
+    ручную разметку лаборатории — она не берётся: лабораторная правда приходит
+    из базы обучения (store.export_graded_csv), а копия из другого файла
+    задвоила бы её, а на отложенной записи — подменила бы.
+    """
+    with open(path, "rb") as handle:
+        data = handle.read()
+    reader = csv.DictReader(io.StringIO(data.decode("utf-8-sig"), newline=""))
+    missing = [name for name in BETA_COLUMNS if name not in (reader.fieldnames or ())]
+    if missing:
+        raise ValueError(f"{path} — не выгрузка беты: нет колонок {', '.join(missing)}")
+    rows, others = [], Counter()
+    for raw in reader:
+        if raw.get("label_source") == BETA_SOURCE:
+            rows.append(raw)
+        else:
+            others[raw.get("label_source") or ""] += 1
+    if not rows:
+        raise ValueError(f"{path}: нет строк беты (label_source={BETA_SOURCE})")
+    return rows, {
+        "path": os.path.abspath(path), "sha256": hashlib.sha256(data).hexdigest(),
+        "other_sources_skipped": dict(sorted(others.items())),
+    }
+
+
+def _append_snapshot_rows(path, rows):
+    """Дописать строки в конец снимка его колонками.
+
+    Свои колонки строк (у беты — job_id и evidence_json) остаются в их файле:
+    снимок — это то, что читает обучение, и формат у него один.
+    """
+    with open(path, encoding="utf-8-sig", newline="") as handle:
+        fields = next(csv.reader(handle))
+    with open(path, "a", encoding="utf-8", newline="") as handle:
+        csv.DictWriter(handle, fieldnames=fields, extrasaction="ignore").writerows(rows)
 
 
 def validate_dataset(rows, min_labels, min_vods, numeric_names=None):
@@ -409,10 +494,20 @@ def _report_markdown(report):
         f"Feature set: `{report['feature_set']}` / `{report['signal_mode']}`  ",
         f"Manual labels: {report['dataset']['manual_binary_labels']} across "
         f"{report['dataset']['vods']} VODs. Weak rows: {report['dataset']['weak_labels']}.",
+    ]
+    beta = report["dataset"].get("beta")
+    if beta:
+        lines.extend(["", (
+            f"Beta labels (training folds only, never evaluated): {beta['used']} of "
+            f"{beta['rows']} used; held-out records {beta['evaluation_excluded']}, "
+            f"lab grade kept {beta['lab_preferred']}, invalid {beta['invalid_excluded']}, "
+            f"other platform {beta['other_platform_excluded']}."
+        )])
+    lines.extend([
         "", "## Grouped leave-one-VOD-out macro metrics", "",
         "| Method | Precision@5 | Recall@10 | NDCG@5 | MRR |",
         "|---|---:|---:|---:|---:|",
-    ]
+    ])
     for method in ("baseline", "heuristic", "ml_oof"):
         metric = report["metrics"]["macro"][method]
         lines.append(
@@ -480,7 +575,19 @@ def write_model_registry(experiment_dir, report, registry_path=None):
 
 def run_experiment(store=None, output_root=None, seed=42, experimental=False,
                    include_comparison=False, include_weak=False,
-                   feature_set="chat", signal_mode="early", register=True):
+                   feature_set="chat", signal_mode="early", register=None,
+                   beta_labels=None):
+    """Эксперимент на снимке лаборатории; beta_labels — выгрузка беты в него же.
+
+    Бета дописывается в снимок после лабораторной разметки и остаётся слабым
+    источником: учит фолды и итоговую модель, но не оценивается. register=None
+    — регистрировать, только если беты нет: замена активной модели моделью с
+    бетой — отдельное решение, а не побочный эффект эксперимента.
+    """
+    # Файл беты — до всего остального: чужой файл — отказ без полупустой папки.
+    beta_rows, beta = read_beta_labels(beta_labels) if beta_labels else (None, None)
+    if register is None:
+        register = beta is None
     store = store or PeakclipStore()
     for vod_id in DEFAULT_EVALUATION_VOD_IDS:
         store.mark_vod_role(vod_id, "validation", "protected graded validation VOD")
@@ -502,9 +609,12 @@ def run_experiment(store=None, output_root=None, seed=42, experimental=False,
     os.makedirs(experiment_dir, exist_ok=False)
     snapshot_path = os.path.join(experiment_dir, "dataset.csv")
     store.export_graded_csv(snapshot_path)
+    if beta is not None:
+        _append_snapshot_rows(snapshot_path, beta_rows)
     rows, audit = load_labeled_rows(
         snapshot_path, include_comparison=include_comparison,
         include_weak=include_weak, evaluation_vod_ids=evaluation_ids,
+        include_sources={BETA_SOURCE} if beta is not None else (),
     )
     # Набор признаков задаёт платформу: replay-наборы учатся только на
     # YouTube-строках, чатовые — только на Twitch. Смешанный датасет дал бы
@@ -514,6 +624,10 @@ def run_experiment(store=None, output_root=None, seed=42, experimental=False,
     rows = rows_for_platform(rows, platform)
     audit["platform"] = platform
     audit["other_platform_excluded"] = before - len(rows)
+    if beta is not None:
+        counts = audit.pop("sources")[BETA_SOURCE]
+        used = sum(row["label_source"] == BETA_SOURCE for row in rows)
+        beta.update(counts, used=used, other_platform_excluded=counts["used"] - used)
     min_labels = EXPERIMENTAL_MIN_LABELS if experimental else PRODUCTION_MIN_LABELS
     min_vods = EXPERIMENTAL_MIN_VODS if experimental else PRODUCTION_MIN_VODS
     vods = validate_dataset(rows, min_labels, min_vods, numeric_names=numeric_names)
@@ -594,6 +708,8 @@ def run_experiment(store=None, output_root=None, seed=42, experimental=False,
         "model_path": "model.txt", "preprocessor_path": "preprocessor.joblib",
         "feature_schema_path": "feature_schema.json", "decision": decision,
     }
+    if beta is not None:
+        report["dataset"]["beta"] = beta
     _write_predictions(os.path.join(experiment_dir, "oof_predictions.csv"), manual_rows, numeric_names)
     with open(os.path.join(experiment_dir, "report.json"), "w", encoding="utf-8") as handle:
         json.dump(report, handle, ensure_ascii=False, indent=2)
@@ -988,8 +1104,16 @@ def finalize_graded_v3_test(store, run_id, registry_file=None):
 
 def run_ablation_suite(store=None, output_root=None, seed=42, experimental=True,
                        include_comparison=False, include_weak=False,
-                       modes=("early", "mature")):
-    """Train the planned configurations and apply the exact activation gate."""
+                       modes=("early", "mature"), beta_labels=None, register=None):
+    """Train the planned configurations and apply the exact activation gate.
+
+    beta_labels — выгрузка беты в каждый эксперимент набора (см. run_experiment).
+    С ней набор по умолчанию модели не регистрирует, а сводку пишет в свой
+    ablation_suite.beta.json: сводка набора, из которого выбрана действующая
+    модель, остаётся как была.
+    """
+    if register is None:
+        register = beta_labels is None
     store = store or PeakclipStore()
     output_root = output_root or os.path.join(CACHE_DIR, "ml", "experiments")
     jobs = [("chat", "early"), ("clips", "early"), ("media", "early"),
@@ -1005,7 +1129,7 @@ def run_ablation_suite(store=None, output_root=None, seed=42, experimental=True,
                 store=store, output_root=output_root, seed=seed,
                 experimental=experimental, include_comparison=include_comparison,
                 include_weak=include_weak, feature_set=features,
-                signal_mode=mode, register=False,
+                signal_mode=mode, register=False, beta_labels=beta_labels,
             )
         except ValueError as exc:
             if features in {"clips", "combined"} and " is empty for every row" in str(exc):
@@ -1073,11 +1197,14 @@ def run_ablation_suite(store=None, output_root=None, seed=42, experimental=True,
                 "baseline remains default."
             )
         )
+        if not register:
+            report["decision"] += " Not registered: the active model is unchanged."
         with open(os.path.join(result["experiment_dir"], "report.json"), "w", encoding="utf-8") as handle:
             json.dump(report, handle, ensure_ascii=False, indent=2)
         with open(os.path.join(result["experiment_dir"], "report.md"), "w", encoding="utf-8") as handle:
             handle.write(_report_markdown(report))
-        write_model_registry(result["experiment_dir"], report)
+        if register:
+            write_model_registry(result["experiment_dir"], report)
         selected[mode] = report["experiment_id"]
         gates[mode] = {**report["activation_gate"], "eligible": eligible}
 
@@ -1087,7 +1214,11 @@ def run_ablation_suite(store=None, output_root=None, seed=42, experimental=True,
         "experiments": {key: value["report"]["experiment_id"] for key, value in results.items()},
         "skipped": skipped,
     }
-    suite_path = os.path.join(os.path.dirname(output_root), "ablation_suite.json")
+    name = "ablation_suite.json"
+    if beta_labels:
+        suite.update(beta_labels=os.path.abspath(beta_labels), registered=register)
+        name = "ablation_suite.beta.json"
+    suite_path = os.path.join(os.path.dirname(output_root), name)
     os.makedirs(os.path.dirname(suite_path), exist_ok=True)
     with open(suite_path, "w", encoding="utf-8") as handle:
         json.dump(suite, handle, ensure_ascii=False, indent=2)

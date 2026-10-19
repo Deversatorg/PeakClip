@@ -7,9 +7,10 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 
-from api.deps import current_user
-from api.schemas import ClipFavoriteRequest, RunPinRequest
+from api.deps import current_user, spend
+from api.schemas import ClipFavoriteRequest, ClipRatingRequest, RunPinRequest
 from jobs import history, links
+from settings import settings
 
 router = APIRouter(prefix="/api", dependencies=[Depends(current_user)])
 
@@ -100,6 +101,40 @@ def favorite_clip(run_id: str, key: str, payload: ClipFavoriteRequest,
         raise HTTPException(exc.status, exc.payload()) from exc
 
 
+@router.put("/runs/{run_id}/clips/{key}/rating")
+def rate_clip(run_id: str, key: str, payload: ClipRatingRequest, request: Request,
+              user=Depends(current_user)):
+    """Оценка клипа для беты: 0–3 (0 — клип сломан), причины и заметка.
+
+    Пишется в продуктовую базу под этим человеком (jobs/clip_feedback), а не в
+    лабораторную под общим «local-user», как оценка версий в public.py.
+    Подтверждённая почта не нужна — это своя отметка, как звезда. Счётчик
+    частоты — защита таблицы от зациклившегося скрипта: человеку и сотни
+    переоценок в час хватит с запасом.
+    """
+    spend(request, user, "clip-rating", settings.clip_ratings_per_hour)
+    from jobs import clip_feedback
+    from jobs.clip_manage import ClipManageError
+    try:
+        return {"rating": clip_feedback.rate(run_id, user, key, payload.grade,
+                                             payload.reasons, payload.note)}
+    except ClipManageError as exc:
+        raise HTTPException(exc.status, exc.payload()) from exc
+
+
+@router.delete("/runs/{run_id}/clips/{key}/rating", status_code=204)
+def clear_clip_rating(run_id: str, key: str, request: Request, user=Depends(current_user)):
+    """Снять оценку — повторное нажатие на выбранную цифру."""
+    spend(request, user, "clip-rating", settings.clip_ratings_per_hour)
+    from jobs import clip_feedback
+    from jobs.clip_manage import ClipManageError
+    try:
+        clip_feedback.clear(run_id, user, key)
+    except ClipManageError as exc:
+        raise HTTPException(exc.status, exc.payload()) from exc
+    return Response(status_code=204)
+
+
 @router.get("/clips/{clip_id}/url")
 def refresh_clip_url(clip_id: str, user=Depends(current_user)):
     """Свежая подписанная ссылка на файл.
@@ -107,6 +142,9 @@ def refresh_clip_url(clip_id: str, user=Depends(current_user)):
     Ссылка живёт 15 минут, а вкладку держат открытой часами. Плеер, получивший
     отказ от хранилища, приходит сюда за новой и повторяет запрос один раз —
     иначе человек возвращался бы к сломанному видео.
+
+    Скачиванием не считается: сюда же ходят плеер и превью. Кнопка «Скачать»
+    берёт ссылку у POST /clips/{id}/download.
     """
     url = links.clip_url(clip_id, user.id)
     if url is None:
@@ -120,7 +158,30 @@ def download_clip(clip_id: str, user=Depends(current_user)):
     url = links.clip_url(clip_id, user.id, disposition="attachment")
     if url is None:
         raise HTTPException(404, "Файл не найден")
+    from jobs import clip_feedback
+    clip_feedback.note_download(clip_id, user, via="link")
     return RedirectResponse(url, status_code=307)
+
+
+@router.post("/clips/{clip_id}/download")
+def start_clip_download(clip_id: str, user=Depends(current_user)):
+    """Свежая ссылка на скачивание — для кнопок «Скачать» в окне клипа и в истории.
+
+    Скачанный клип — неявный сигнал беты «взял» (jobs/clip_feedback). Пишет
+    его сервер при выдаче ссылки: саму загрузку он не видит — файл браузер
+    берёт прямо из хранилища. Раньше обе кнопки брали ссылку у /url, и
+    скачивание не оставляло следа вовсе.
+
+    POST — потому что запрос записывает сигнал. Ответ — адрес, а не
+    перенаправление, как у GET выше: страница тянет файл сама (download.js),
+    тем же путём, что и до сигнала, и при сбое открывает этот адрес напрямую.
+    """
+    url = links.clip_url(clip_id, user.id, disposition="attachment")
+    if url is None:
+        raise HTTPException(404, "Файл не найден")
+    from jobs import clip_feedback
+    clip_feedback.note_download(clip_id, user, via="button")
+    return {"url": url}
 
 
 @router.get("/renders/{render_id}")
@@ -146,8 +207,9 @@ def storage_usage(user=Depends(current_user)):
 def export_account(user=Depends(current_user)):
     """Забрать свои данные одним файлом (8.6 плана).
 
-    Отдаётся то, что сервис о человеке хранит: профиль, прогоны с клипами и
-    расход по месяцам. Файлы сюда не кладутся — они тяжёлые и лежат по
+    Отдаётся то, что сервис о человеке хранит: профиль, прогоны с клипами,
+    расход по месяцам, оценки клипов и что он с клипами делал (скачал,
+    удалил). Файлы сюда не кладутся — они тяжёлые и лежат по
     подписанным ссылкам, которые живут пятнадцать минут; в выгрузке вместо
     них список с названиями, размерами и сроком хранения.
 
@@ -159,7 +221,7 @@ def export_account(user=Depends(current_user)):
     from sqlalchemy import select
 
     from db import session_factory
-    from models import Clip, Job, UsageEvent
+    from models import Clip, ClipEvent, ClipRating, Job, UsageEvent
 
     with session_factory()() as db:
         jobs = db.execute(
@@ -171,6 +233,13 @@ def export_account(user=Depends(current_user)):
         usage = db.execute(
             select(UsageEvent).where(UsageEvent.user_id == user.id)
             .order_by(UsageEvent.created_at.desc())
+        ).scalars().all()
+        ratings = db.execute(
+            select(ClipRating).where(ClipRating.user_id == user.id)
+            .order_by(ClipRating.created_at)
+        ).scalars().all()
+        clip_events = db.execute(
+            select(ClipEvent).where(ClipEvent.user_id == user.id).order_by(ClipEvent.id)
         ).scalars().all()
 
         by_job = {}
@@ -218,6 +287,24 @@ def export_account(user=Depends(current_user)):
                 "clips": event.clips,
                 "created_at": _stamp(event.created_at),
             } for event in usage],
+            # Оценки клипов и что человек с клипами делал (бета, 2026-10-16) —
+            # это тоже заведено на него, и переживает удаление нарезки
+            # (models/clip_feedback.py), поэтому прогона может уже не быть.
+            "clip_ratings": [{
+                "run_id": str(row.job_id),
+                "clip": row.clip_key,
+                "grade": row.grade,
+                "reasons": list(row.reasons or []),
+                "note": row.note,
+                "created_at": _stamp(row.created_at),
+                "updated_at": _stamp(row.updated_at),
+            } for row in ratings],
+            "clip_events": [{
+                "run_id": str(event.job_id),
+                "clip": event.clip_key,
+                "kind": event.kind,
+                "created_at": _stamp(event.created_at),
+            } for event in clip_events],
         }
 
 

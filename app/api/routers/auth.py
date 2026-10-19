@@ -186,7 +186,7 @@ def login(payload: LoginRequest, request: Request, response: Response,
     ratelimit.reset(ip_key)
     ratelimit.reset(email_key)
 
-    sessions.set_cookie(response, token)
+    sessions.set_cookie(response, token, remember=payload.remember)
     return _account(user, db)
 
 
@@ -281,6 +281,11 @@ def reset_password(payload: ResetRequest, response: Response, db=Depends(db_sess
     if user is None:
         raise fail("token_expired", 400)
     user.password_hash = passwords.hash_password(payload.password)
+    # Ссылка сброса пришла письмом на этот адрес — владение им доказано так же,
+    # как ссылкой подтверждения. Без этого человек, так и не открывший первое
+    # письмо, после сброса снова упирался в «подтвердите адрес» перед нарезкой.
+    if user.email_verified_at is None:
+        user.email_verified_at = sessions.now()
     # Сброс пароля выбивает все сессии, включая ту, из которой его сбрасывают:
     # если пароль уводили, у того, кто увёл, доступ обязан кончиться сейчас.
     sessions.revoke_all(db, user)

@@ -259,6 +259,11 @@
   color: #e6dcff;
   background: #16101f;
 }
+.prof__src--kick {
+  --src-rgb: 83, 252, 24;
+  color: #53fc18;
+  background: #10200d;
+}
 .prof__src--youtube {
   --src-rgb: 255, 0, 0;
   color: #ffe1e1;
@@ -413,6 +418,9 @@
   gap: var(--s2);
   margin-top: 4px;
 }
+
+/* «Файл не скачался» у кнопки «Скачать» (HistoryRun, ClipLine). */
+.clipline__dlerr { color: var(--signal); font-size: 12px }
 
 .clipline__dlbtn {
   display: inline-flex;
@@ -664,6 +672,7 @@
 
 .setgroup__value { font-family: var(--font-mono); font-size: .82rem; color: var(--text-muted) }
 .setgroup__pair { display: flex; gap: var(--s2) }
+.setgroup__pair--wrap { flex-wrap: wrap }
 .setgroup__acts { display: flex; flex-wrap: wrap; gap: var(--s2) }
 
 .storagebar {

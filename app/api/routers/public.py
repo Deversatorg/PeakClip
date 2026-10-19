@@ -21,8 +21,8 @@ import music_full
 import music_trends
 import speech
 import subtitles as subs
-from api.deps import (accounts_enabled, current_user, optional_user, spend,
-                      verified_user)
+from api.deps import (accounts_enabled, current_user, optional_user, require_admin,
+                      spend, verified_user)
 from jobs import clip_versions, rerender, store
 import sources
 from api.helpers import _IMMUTABLE, _url_matches_platform  # noqa: F401 — имя зовут тесты
@@ -33,6 +33,7 @@ from api.schemas import (
 )
 from api.state import store as store_db
 from config import OUTPUT_DIR, missing_tools
+from obs.failures import strip_paths
 from ml_inference import LocalCandidateRanker
 from reranker import OllamaClient
 from settings import settings
@@ -42,8 +43,30 @@ router = APIRouter()
 
 
 def _check_version_access(run_id, candidate_id):
-    # Existing app is local/single-user. Do not expose blind-review recipes via
-    # the new API; workspace/session authorization is a separate pilot stage.
+    """Лабораторные версии кандидата: рецепты и оценки 0–3 из SQLite.
+
+    Кого пускать, решает require_admin на трёх маршрутах ниже. Без базы он
+    пропускает всех: это локальный инструмент одного человека, оценка пишется
+    под общим reviewer_id="local-user", и тут всё как было. Поэтому маршруты и
+    живут здесь, а не в lab.py: блок оценки в окне клипа нужен локальному
+    инструменту и без PEAKCLIP_LAB.
+
+    В режиме сервиса — только администратор. Раньше хватало входа, а
+    проверялось лишь, что кандидат есть в SQLite: любой вошедший, зная
+    лабораторный run_id чужого прогона (`<vod_id>-<12 hex>`), читал рецепты
+    его версий и дописывал оценки под тем же "local-user".
+
+    Владельца (run_id → candidate_runs.job_id → Job.user_id) не сверяем:
+    продуктовый интерфейс сюда больше не ходит — оценка беты теперь
+    PUT /api/runs/{run}/clips/{key}/rating (jobs/clip_feedback.py), а
+    лабораторную шкалу окно клипа у сервиса не рисует. Пустить владельца
+    значило бы оставить открытым вход, которым никто не пользуется, и смешать
+    оценки разных людей в лабораторной разметке под одним "local-user".
+    Отказ — 403 на любой прогон: свой, чужой и несуществующий неразличимы.
+
+    Версии слепого сравнения не отдаются никому — только через его
+    review-процесс.
+    """
     session = store_db().review_session(run_id)
     if session:
         raise HTTPException(409, "Версии слепого сравнения доступны только через его review-процесс")
@@ -51,13 +74,13 @@ def _check_version_access(run_id, candidate_id):
         raise HTTPException(404, "Кандидат не найден")
 
 
-@router.get("/api/runs/{run_id}/candidates/{candidate_id}/versions", dependencies=[Depends(current_user)])
+@router.get("/api/runs/{run_id}/candidates/{candidate_id}/versions", dependencies=[Depends(require_admin)])
 def stored_clip_versions(run_id: str, candidate_id: str):
     _check_version_access(run_id, candidate_id)
     return {"versions": store_db().clip_versions(run_id, candidate_id)}
 
 
-@router.post("/api/runs/{run_id}/candidates/{candidate_id}/versions/{version_id}/ratings", dependencies=[Depends(current_user)])
+@router.post("/api/runs/{run_id}/candidates/{candidate_id}/versions/{version_id}/ratings", dependencies=[Depends(require_admin)])
 def rate_stored_clip_version(run_id: str, candidate_id: str, version_id: str, payload: VersionRatingRequest):
     _check_version_access(run_id, candidate_id)
     try:
@@ -68,7 +91,7 @@ def rate_stored_clip_version(run_id: str, candidate_id: str, version_id: str, pa
     return {"rating_id": rating_id, "version_id": version_id}
 
 
-@router.get("/api/runs/{run_id}/candidates/{candidate_id}/versions/{version_id}/ratings", dependencies=[Depends(current_user)])
+@router.get("/api/runs/{run_id}/candidates/{candidate_id}/versions/{version_id}/ratings", dependencies=[Depends(require_admin)])
 def stored_clip_ratings(run_id: str, candidate_id: str, version_id: str):
     _check_version_access(run_id, candidate_id)
     return {"ratings": store_db().clip_rating_history(run_id, candidate_id, version_id)}
@@ -312,8 +335,10 @@ def health(user=Depends(optional_user)):
         # «Умный отбор» и что написать, если нельзя. Остальное — пути к
         # файлам модели, хеш датасета и номера записей, на которых её учили, —
         # это внутренняя кухня, и посторонний человек в ней не участвует.
+        # Причина — без путей: «Файл модели не найден: /app/models/…» иначе
+        # отдавал бы постороннему ровно то, что здесь обещано не показывать.
         "local_ml": {"available": model.get("available", False),
-                     "reason": model.get("reason", "")},
+                     "reason": strip_paths(model.get("reason", ""))},
         "reranker": {"reachable": ollama.get("reachable", False),
                      "model_available": ollama.get("model_available", False)},
     }
@@ -348,7 +373,8 @@ def youtube_info(url: str):
     try:
         data = fetch_youtube_metadata(url)
     except Exception as e:
-        raise HTTPException(502, f"Не удалось получить данные видео: {e}")
+        # Текст yt-dlp бывает с путями к кэшу и файлу cookies — их наружу не надо.
+        raise HTTPException(502, f"Не удалось получить данные видео: {strip_paths(e)}")
     return {
         "id": data.get("id"),
         "title": data.get("title"),
@@ -377,10 +403,45 @@ def twitch_info(url: str):
     try:
         title, duration = get_vod_info(url)
     except Exception as e:
-        raise HTTPException(502, f"Не удалось получить данные записи: {e}")
+        raise HTTPException(502, f"Не удалось получить данные записи: {strip_paths(e)}")
     if not duration:
         raise HTTPException(502, "Площадка не отдала длительность записи")
     return {"title": title, "duration": duration}
+
+
+@router.get("/api/twitch/clip-info", dependencies=[Depends(current_user)])
+def twitch_clip_info(url: str):
+    """Название, канал и длительность готового Twitch Clip — для формы.
+
+    Тот же разговор, что /api/twitch/info: сколько минут уйдёт, человек видит
+    до запуска. Ответ кешируется на диске, и прогон берёт его же.
+    """
+    try:
+        url = sources.normalize(url, "twitch_clip")
+    except sources.SourceError as exc:
+        raise HTTPException(400, str(exc)) from None
+    from twitch_clip import TwitchClipError, metadata
+    try:
+        info = metadata(url)
+    except TwitchClipError as exc:
+        raise HTTPException(502, str(exc)) from None
+    return {"title": info["title"], "duration": info["duration"],
+            "channel": info["channel"]}
+
+
+@router.get("/api/kick/info", dependencies=[Depends(current_user)])
+def kick_info(url: str):
+    """Validate a completed Kick VOD and return data for the quota preview."""
+    try:
+        url = sources.normalize(url, "kick")
+    except sources.SourceError as exc:
+        raise HTTPException(400, str(exc)) from None
+    from kick_vod import KickSourceError, metadata
+    try:
+        info = metadata(url)
+    except KickSourceError as exc:
+        raise HTTPException(502, str(exc)) from None
+    return {"title": info["title"], "duration": info["duration"]}
 
 
 @router.post("/api/jobs/{job_id}/cancel")
@@ -465,12 +526,31 @@ def job_moments(job_id: str, user=Depends(current_user)):
 
 @router.post("/api/jobs", status_code=202)
 def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
+    if req.platform == "kick" and req.mode != "highlights":
+        raise HTTPException(400, "Kick поддерживает только завершённые записи с поиском моментов по чату")
+    if req.mode == "clip":
+        if req.platform != "twitch":
+            raise HTTPException(400, "Готовый клип поддерживается только для Twitch")
+        # Один клип целиком: число роликов, отбор и пропуск начала/конца
+        # записи здесь не значат ничего. Приводятся к одному виду, чтобы
+        # тариф и история видели то, что на самом деле будет сделано.
+        req = req.model_copy(update={
+            "top": 1, "reranker": "off", "comparison_mode": False,
+            "ignore_start": 0, "ignore_end": 0, "dynamic_duration": False,
+        })
     if req.reranker in ('local_ml', 'local_ml_only'):
-        if req.platform != 'twitch' or req.mode != 'highlights' or req.comparison_mode:
-            raise HTTPException(400, 'Локальная ML: только Twitch highlights, не слепое A/B')
+        if req.platform not in {'twitch', 'kick'} or req.mode != 'highlights' or req.comparison_mode:
+            raise HTTPException(400, 'Локальная ML: только Twitch/Kick highlights, не слепое A/B')
+        # Экспериментальная модель — служебная настройка: переключатель DEV
+        # виден любому посетителю, а пускает к ней сервер (jobs/quota).
+        if req.model_track != 'active':
+            from jobs import quota
+            if not quota.dev_options(user, request):
+                raise HTTPException(403, 'Экспериментальная модель умного отбора доступна '
+                                         'только в режиме разработчика')
         from local_ml_output import ready_model
         try:
-            ready_model()
+            ready_model(req.platform, req.model_track)
         except ValueError as exc:
             raise HTTPException(503, str(exc)) from exc
         min_pool, max_pool = 2 * req.top, 10 * req.top
@@ -479,15 +559,15 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
                 400, f"Пул кандидатов для локальной ML должен быть от {min_pool} до "
                      f"{max_pool} (2–10× числа клипов)")
         req = req.model_copy(update={'signal_mode': 'early'})
+    elif req.model_track != 'active':
+        # Модель есть только у умного отбора. У остальных методов поле ни на
+        # что не влияет, и в параметрах прогона его быть не должно: иначе
+        # прогон по чату потом читался бы как «отбирала graded v3».
+        req = req.model_copy(update={'model_track': 'active'})
     missing = missing_tools()
     if missing:
         raise HTTPException(503, f"Не хватает инструментов: {', '.join(missing)}. "
                                  f"Пересоберите образ: docker compose up --build")
-
-    # Прогон занимает видеокарту, то есть стоит денег и места в очереди для
-    # остальных (8.5 плана). Часовой лимит защищает от перегрузки, минутный — от клик-спама.
-    spend(request, user, "jobs:minute", settings.job_starts_per_minute, window_seconds=60)
-    spend(request, user, "jobs", settings.job_starts_per_hour)
 
     idempotency_key = request.headers.get("Idempotency-Key") or request.headers.get("X-Idempotency-Key")
     redis_client = None
@@ -508,11 +588,12 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
     # Разобранный и очищенный адрес заменяет присланный. Не «проверили и
     # пошли дальше со старой строкой»: именно расхождение между тем, что
     # проверили, и тем, что использовали, и обходит любую проверку (8.1).
+    source_kind = "twitch_clip" if req.mode == "clip" else req.platform
     try:
-        req = req.model_copy(update={"url": sources.normalize(req.url, req.platform)})
+        req = req.model_copy(update={"url": sources.normalize(req.url, source_kind)})
     except sources.SourceError as exc:
         raise HTTPException(400, str(exc)) from None
-    if req.platform == "twitch" and req.candidate_count < req.top:
+    if req.platform in {"twitch", "kick"} and req.candidate_count < req.top:
         raise HTTPException(400, "candidate_count must be at least top")
 
     # Тариф — отдельно от проверки формы и другим кодом: 422 значит «запрос
@@ -531,6 +612,16 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
             quota.check_start(user, req, unlimited=unmetered)
         except quota.QuotaError as exc:
             raise HTTPException(402, exc.payload()) from exc
+
+    # Прогон занимает видеокарту, то есть стоит денег и места в очереди для
+    # остальных (8.5 плана). Часовой лимит защищает от перегрузки, минутный — от клик-спама.
+    # Считаются только запуски, прошедшие проверку адреса и тарифа: раньше
+    # счётчик шёл первым, и человек, подбиравший параметры после отказов
+    # тарифа («столько клипов тариф не даёт»), на шестой попытке получал
+    # «слишком часто», не запустив ни одного прогона. Повтор с тем же
+    # Idempotency-Key выше тоже не считается.
+    spend(request, user, "jobs:minute", settings.job_starts_per_minute, window_seconds=60)
+    spend(request, user, "jobs", settings.job_starts_per_hour)
 
     job_id = store.create(req, user, unmetered=unmetered)
     if job_id is None:
@@ -562,13 +653,21 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
 # содержит пути к файлам, хеш датасета и номера записей, на которых модель
 # училась. Это данные лаборатории, и посторонним они не показываются.
 @router.get("/api/model/status")
-def model_status(track: Literal["active", "staged_v3"] = "active",
+def model_status(request: Request, track: Literal["active", "staged_v3"] = "active",
                  user=Depends(optional_user)):
     status = LocalCandidateRanker(model_track=track).status()
     if _sees_internals(user):
-        return status
-    return {"available": status.get("available", False),
-            "reason": status.get("reason", "")}
+        answer = dict(status)
+    else:
+        answer = {"available": status.get("available", False),
+                  "reason": strip_paths(status.get("reason", ""))}
+    if track != "active":
+        # Выбрать экспериментальную модель можно не всем, кто видит DEV, —
+        # форма спрашивает заранее, чтобы не предлагать то, от чего
+        # /api/jobs откажет (тот же замок, jobs/quota.dev_options).
+        from jobs import quota
+        answer["allowed"] = quota.dev_options(user, request)
+    return answer
 
 
 # Объявлен раньше /api/jobs/{job_id} намеренно: маршруты сверяются по порядку,
@@ -655,6 +754,7 @@ def job_status(job_id: str, request: Request, log_from: int = 0):
         # инструмента её не бывает.
         "extension": state.get("extension"),
         "sequential": bool(state.get("sequential")),
+        "single_clip": bool(state.get("single_clip")),
         # Время старта и параметры запуска: страница, открытая заново посреди
         # прогона, восстанавливает по ним часы и ожидания без формы.
         "job": state.get("job"),
@@ -1089,6 +1189,24 @@ def _render_in_queue():
     return queue.available()
 
 
+def _refuse_parallel_render(item, user):
+    """Вторая перерисовка того же клипа, пока первая ждёт или идёт, — 409.
+
+    Воркеров перерисовки два (render-worker и общий), и они взяли бы обе
+    задачи одновременно: обе пишут главные файлы клипа и манифест его версий
+    по принципу «прочитал — записал», и одна из версий пропадала. Так бывает,
+    например, когда перекадрирование ещё в очереди, а человек жмёт «Вшить».
+    """
+    from jobs import clip_versions, queue
+    from jobs.rerender import relative_clip_path
+    folder, _, name = relative_clip_path(str(item.get("clip_url") or "")).partition("/")
+    if not folder or not name:
+        return
+    names = set(clip_versions.main_names(clip_versions.clean_base_of(name)).values())
+    if queue.render_touches(folder, names, user.id):
+        raise HTTPException(409, "Клип уже перерисовывается — дождитесь конца и повторите")
+
+
 @router.post("/api/clips/rerender-title", dependencies=[Depends(verified_user)])
 def rerender_clip_title(payload: RerenderTitleRequest, request: Request, response: Response):
     """Перерисовать заголовок клипа. Сам прожиг — в jobs/rerender.py.
@@ -1104,6 +1222,7 @@ def rerender_clip_title(payload: RerenderTitleRequest, request: Request, respons
         rerender.locate(item, user)
         if _render_in_queue():
             from jobs import queue
+            _refuse_parallel_render(item, user)
             response.status_code = 202
             return {"render_id": queue.enqueue_render([item], user.id)}
         return rerender.burn(item, user)
@@ -1152,6 +1271,7 @@ def rerender_clip_framing(payload: RerenderFramingRequest, request: Request, res
         rerender_framing.locate_and_validate(item, user)
         if _render_in_queue():
             from jobs import queue
+            _refuse_parallel_render(item, user)
             response.status_code = 202
             return {"render_id": queue.enqueue_framing_render(item, user.id)}
         return rerender_framing.render_framing(item, user)

@@ -201,8 +201,19 @@ def run():
         check(unknown.status_code == 401 and unknown.json()["detail"] == "credentials_invalid",
               "неизвестный адрес обязан отвечать тем же кодом, что и неверный пароль")
 
+        # «Запомнить меня» снята — кука до закрытия браузера, без срока.
+        # Раньше галочка ни на что не влияла: вход на чужом компьютере жил месяц.
+        brief = client.post("/api/auth/login",
+                            json={"email": email, "password": password, "remember": False})
+        check(brief.status_code == 200, f"вход без «запомнить»: {brief.status_code}")
+        cookie = brief.headers.get("set-cookie", "").lower()
+        check("max-age" not in cookie and "expires" not in cookie,
+              f"без «запомнить меня» кука обязана жить до закрытия браузера: {cookie}")
+
         logged = client.post("/api/auth/login", json={"email": email, "password": password})
         check(logged.status_code == 200, f"вход: {logged.status_code} {logged.text}")
+        check("max-age" in logged.headers.get("set-cookie", "").lower(),
+              "обычный вход обязан запоминать сессию на срок")
         check(client.get("/api/auth/me").status_code == 200, "после входа /me молчит")
 
         # --- восстановление пароля -----------------------------------------
@@ -223,6 +234,25 @@ def run():
         check(old.status_code == 401, "старый пароль обязан перестать работать")
         fresh = client.post("/api/auth/login", json={"email": email, "password": new_password})
         check(fresh.status_code == 200, f"вход новым паролем: {fresh.status_code}")
+
+        # Ссылка сброса пришла письмом на адрес — он доказан, как и ссылкой
+        # подтверждения. Иначе человек, не открывший первое письмо, после
+        # сброса снова упирался бы в «подтвердите адрес».
+        from auth import ratelimit
+        ratelimit.reset("signup:ip:None")
+        ratelimit.reset("forgot:ip:None")
+        with TestClient(webapp.app) as forgetful:
+            lost = "never-verified@example.com"
+            forgetful.post("/api/auth/signup", json={
+                "name": "Забывший", "email": lost, "password": password, "terms": True})
+            check(forgetful.get("/api/auth/me").json().get("emailVerified") is False,
+                  "только что заведённый адрес не может быть подтверждён")
+            forgetful.post("/api/auth/password/forgot", json={"email": lost})
+            forgetful.post("/api/auth/password/reset", json={
+                "token": token_from_last_letter(mail.RESET_PATH), "password": new_password})
+            forgetful.post("/api/auth/login", json={"email": lost, "password": new_password})
+            check(forgetful.get("/api/auth/me").json().get("emailVerified") is True,
+                  "сброс пароля по ссылке из письма обязан подтверждать адрес")
 
         # --- лимит попыток ---------------------------------------------------
         codes = [client.post("/api/auth/login",

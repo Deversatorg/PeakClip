@@ -11,7 +11,7 @@
    ждал письма, которое никуда не уходило. Теперь сервер говорит, куда письмо
    ушло (`delivery`), и текст от этого зависит. */
 
-import { errorText } from './components/auth/messages';
+import { errorText, responseErrorCode } from './components/auth/messages';
 
 // После отправки кнопка молчит минуту: сервер пускает три письма за десять
 // минут, и двойной клик иначе сжигал бы лимит впустую.
@@ -30,8 +30,7 @@ export async function requestResend() {
   }
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const code = typeof body.detail === 'string' ? body.detail : 'server_unreachable';
-    return { ok: false, error: code };
+    return { ok: false, error: responseErrorCode(response.status, body) };
   }
   return { ok: true, delivery: body.delivery || 'email', alreadyVerified: !!body.alreadyVerified };
 }

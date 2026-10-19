@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import AuthField from './AuthField';
 import { errorText } from './messages';
+import { validateEmail } from './validation';
+import { requestPasswordReset } from '../../useAccount';
 
 /* Дорожка входа.
 
@@ -13,14 +15,45 @@ import { errorText } from './messages';
 export default function LoginPane({
   values, errors, onChange, onBlur, onSubmit, pending, onSwitch, t, titleId,
 }) {
-  const [hint, setHint] = useState(false);
+  /* «Забыли пароль?» шлёт письмо со ссылкой на адрес из поля «Почта».
+     Раньше кнопка показывала заглушку «восстановление появится вместе с
+     сервером» — сервер давно есть, а человек без пароля оставался без входа.
+     null | {email, sending} | {email, sent} | {email, error: код} */
+  const [stored, setReset] = useState(null);
+  const email = String(values.email ?? '').trim();
+  // Другой адрес — прежнее «отправили на …» уже не про него.
+  const reset = stored && stored.email === email ? stored : null;
+
+  async function forgot() {
+    if (validateEmail(email)) {
+      setReset({ email, error: 'need_email' });
+      return;
+    }
+    setReset({ email, sending: true });
+    const outcome = await requestPasswordReset(email);
+    setReset(outcome.ok ? { email, sent: true } : { email, error: outcome.error });
+  }
+
+  let resetNote = null;
+  if (reset?.sending) {
+    resetNote = t('auth_forgot_sending', 'Отправляю письмо…');
+  } else if (reset?.sent) {
+    resetNote = t('auth_forgot_sent',
+      'Если на {email} есть аккаунт, мы отправили на него ссылку для нового пароля. Она действует час.')
+      .replace('{email}', reset.email);
+  } else if (reset?.error === 'need_email') {
+    resetNote = t('auth_forgot_need_email',
+      'Впишите адрес почты выше — пришлём на него ссылку для нового пароля');
+  } else if (reset?.error) {
+    resetNote = errorText(t, reset.error) || errorText(t, 'server_unreachable');
+  }
 
   return (
     <form className="auth__pane auth__pane--login" onSubmit={onSubmit} noValidate>
       <h2 className="auth__title" id={titleId}>{t('auth_login_title', 'С возвращением')}</h2>
       <p className="auth__lede">
         {t('auth_login_lede',
-          'Продолжим с того места, где остановились. Клипы и настройки остаются на вашей машине.')}
+          'Продолжим с того места, где остановились: история нарезки и готовые клипы ждут в аккаунте.')}
       </p>
 
       <div className="auth__fields">
@@ -55,16 +88,14 @@ export default function LoginPane({
           />
           <span>{t('auth_remember', 'Запомнить меня на этой машине')}</span>
         </label>
-        <button type="button" className="auth__link" onClick={() => setHint(true)}>
+        <button type="button" className="auth__link" onClick={forgot}
+                disabled={Boolean(reset?.sending)}>
           {t('auth_forgot', 'Забыли пароль?')}
         </button>
       </div>
 
-      {hint ? (
-        <p className="auth__note" role="status">
-          {t('auth_forgot_note',
-            'Восстановление появится вместе с сервером аккаунтов. Пока данные лежат только на этой машине, и сбрасывать нечего.')}
-        </p>
+      {resetNote ? (
+        <p className="auth__note" role="status">{resetNote}</p>
       ) : null}
 
       <button className="auth__submit" type="submit" disabled={pending}>

@@ -68,7 +68,7 @@ export default function Hero() {
             <span data-i18n="hero_h1_3">. Момент выбираете не вы, а зрители</span>
           </h1>
           <p className="lede" data-i18n="hero_lede">
-            Вставьте ссылку на стрим с Twitch или видео с YouTube. Peakclip находит места,
+            Вставьте ссылку на запись Twitch или Kick либо видео с YouTube. Peakclip находит места,
             где зрители среагировали сильнее всего, вырезает их по границам фраз и отдаёт готовые
             вертикальные клипы с субтитрами. Ничего не выгружается в облако — всё считается на вашей машине.
           </p>
@@ -94,6 +94,23 @@ export default function Hero() {
               <span className="lever__what" data-i18n="lever_tw">
                 Момент по всплеску чата
               </span>
+            </button>
+
+            <button
+              type="button"
+              className="lever__key"
+              data-src="kick"
+              aria-pressed={platform === 'kick'}
+              onClick={() => handleLeverClick('kick')}
+            >
+              <span className="lever__led" aria-hidden="true"></span>
+              <span className="lever__name">
+                <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+                  <path d="M2 2h5v6l5-6h6l-7 8 7 8h-6l-5-6v6H2z" fill="currentColor" />
+                </svg>
+                <span>Kick</span>
+              </span>
+              <span className="lever__what" data-i18n="lever_kick">Момент по всплеску чата</span>
             </button>
 
             <button
@@ -129,6 +146,7 @@ export default function Hero() {
         <div className="hero__cta">
           <a className="btn" href="#run">
             <span className="src--tw" data-i18n="hero_btn_run_tw">Нарезать стрим</span>
+            <span className="src--kick" data-i18n="hero_btn_run_kick">Нарезать запись Kick</span>
             <span className="src--yt" data-i18n="hero_btn_run_yt">Нарезать видео</span>
           </a>
           <a className="btn btn--ghost" href="#how" data-i18n="hero_btn_how">
@@ -143,6 +161,7 @@ export default function Hero() {
               <span className="src--tw" data-i18n="fact1_desc_tw">
                 чата 3,5-часового VOD — примерно за минуту сканирования
               </span>
+              <span className="src--kick" data-i18n="fact1_desc_kick">архивного чата Kick — до поиска лучших моментов</span>
               <span className="src--yt" data-i18n="fact1_desc_yt">
                 графика перемоток — читается целиком, без сэмплирования
               </span>
@@ -160,6 +179,7 @@ export default function Hero() {
               <span className="src--tw" data-i18n="fact3_desc_tw">
                 момент выбирает z-score всплеска чата, а не пересказ транскрипта
               </span>
+              <span className="src--kick" data-i18n="fact3_desc_kick">момент выбирает всплеск чата в записи Kick</span>
               <span className="src--yt" data-i18n="fact3_desc_yt">
                 момент выбирает пик перемоток, а не пересказ транскрипта
               </span>

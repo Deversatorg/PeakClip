@@ -45,8 +45,12 @@ def _session():
 
 
 def _new_op(op, target=None, candidate_id=None):
+    # chosen — момент назвал человек. Отдельно от candidate_id: тот операция
+    # получает и сама, когда момент выбран из пула (_choose), и после сбоя и
+    # повтора выбор пула выглядел бы выбором человека.
     return {"id": uuid.uuid4().hex[:12], "op": op, "target": target,
-            "candidate_id": candidate_id, "state": "pending", "error": "", "result_uid": None}
+            "candidate_id": candidate_id, "chosen": bool(candidate_id),
+            "state": "pending", "error": "", "result_uid": None}
 
 
 # --- приём операций (API) --------------------------------------------------------
@@ -80,6 +84,10 @@ def request_ops(job_id, user, specs, unlimited=False):
         if (result.get("ranking_groups") or {}).get("mode") == "chat_ml_union":
             raise ClipManageError(409, "union",
                                   "В режиме двух топов клипы можно только удалять")
+        if moment_pool.is_single_clip(result, params):
+            # Расширять пул нечем: скан чата по ссылке на клип не идёт.
+            raise ClipManageError(409, "single_clip",
+                                  "Это нарезка готового клипа: других моментов у неё нет")
         sequential = moment_pool.is_sequential(result, params)
 
         extension = active_extension(db, parent.id, lock=True)
@@ -400,6 +408,15 @@ def _run_op(extension_id, parent_id, op):
     entry = _attach_urls(dict(record), folder)
     entry["uid"] = uuid.uuid4().hex
     entry["added_by"] = "extend"
+    # Кто выбрал момент: человек («Выбрать момент…» — операция пришла с
+    # моментом) или пул по силе всплеска («+ Ещё клип», «Заменить»). По этому
+    # полю оценки беты отделяют выбор метода от выбора человека
+    # (jobs/clip_feedback.pick_source). У операций, заведённых до поля chosen,
+    # остаётся прежний признак — момент в самой операции; после сбоя и повтора
+    # его мог записать и пул, но такие операции — только те, что шли в минуту
+    # выката.
+    chosen = op.get("chosen", bool(op.get("candidate_id")))
+    entry["picked_by"] = "user" if chosen else "pool"
     if moment.get("widened"):
         entry["weak"] = True
     if blobs.enabled():
@@ -417,7 +434,8 @@ def run_extend(extension_id: str):
 
     extension_id = str(extension_id)
     with _session() as db:
-        extension = db.get(Job, uuid.UUID(extension_id))
+        # Под блокировкой — та же гонка с отменой, что у прогона (runner.run_job).
+        extension = db.get(Job, uuid.UUID(extension_id), with_for_update=True)
         if extension is None or extension.status == "cancelled":
             return
         parent_id, user_id = extension.parent_id, extension.user_id

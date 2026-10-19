@@ -479,6 +479,108 @@ def test_manual_and_blur_skip_face_analysis():
         shutil.rmtree(test_dir, ignore_errors=True)
 
 
+def test_cut_ass_not_burned_on_reframe():
+    """Регрессия 2026-10-18: «перерендерил клип в полный кадр с размытием —
+    вылезли вторые субтитры; со вставкой фото вторые пропадают».
+
+    Нарезка кладёт рядом с клипом со словами .ass (субтитры стилем по
+    умолчанию под холст 16:9 — для ссылки «Субтитры»), но в кадр их не
+    вшивает: окно клипа рисует субтитры поверх чистого файла, в файл они
+    ложатся по «Вшить в MP4». Перекадрирование вжигало этот .ass в новую
+    вертикаль, а версия кадра не помнила, что в ней что-то вшито, — окно
+    рисовало свои субтитры поверх вшитых. Со вставкой превью играет чистый
+    мастер без наложения, поэтому там второй слой и пропадал.
+    """
+    import hashlib
+    import cutter
+    import subtitles as subs
+    from jobs import clip_versions
+
+    def digest(path):
+        with open(path, "rb") as fh:
+            return hashlib.sha1(fh.read()).hexdigest()
+
+    def active(res):
+        return next(ver for ver in res["versions"] if ver["active"])
+
+    job = "_test_reframe_cut_ass"
+    folder = os.path.join(OUTPUT_DIR, job)
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder)
+    try:
+        base = "clip_1_0-00-05_Кадр"
+        # Как после нарезки: чистые мастера, главные имена — ссылки на них.
+        for name, size in ((f"{base}.clean.mp4", "1280x720"), (f"{base}_vertical.clean.mp4", "720x1280")):
+            subprocess.run([FFMPEG, "-v", "error", "-y",
+                            "-f", "lavfi", "-i", f"testsrc=size={size}:rate=25:duration=2",
+                            "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-shortest",
+                            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                            "-c:a", "aac", os.path.join(folder, name)], check=True)
+        cutter.link_or_copy(os.path.join(folder, f"{base}.clean.mp4"), os.path.join(folder, f"{base}.mp4"))
+        cutter.link_or_copy(os.path.join(folder, f"{base}_vertical.clean.mp4"),
+                            os.path.join(folder, f"{base}_vertical.mp4"))
+        words = [{"word": "Привет", "start": 0.2, "end": 0.9}, {"word": "мир", "start": 1.0, "end": 1.7}]
+        subs.save_words(os.path.join(folder, f"{base}.words.json"), words, 2.0, language="ru",
+                        canvas={"horizontal": [1280, 720], "vertical": [720, 1280]})
+        # .ass — тем же вызовом, что в cutter.create_clips: только субтитры, холст горизонтали.
+        ass_path = os.path.join(folder, f"{base}.ass")
+        subs.write_ass([{"words": words}], 0.0, 2.0, ass_path=ass_path,
+                       style_id=subs.DEFAULT_STYLE_ID, canvas=(1280, 720))
+        assert os.path.isfile(ass_path)
+        with open(os.path.join(folder, "clips.csv"), "w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=["clip", "vertical_file", "title", "subtitles", "words"])
+            writer.writeheader()
+            writer.writerow({"clip": f"{base}.mp4", "vertical_file": f"{base}_vertical.mp4", "title": "Кадр",
+                             "subtitles": {"burned": False, "style": subs.DEFAULT_STYLE_ID, "position": "auto"},
+                             "words": True})
+
+        url = f"/files/{job}/{base}_vertical.mp4"
+        main_v = os.path.join(folder, f"{base}_vertical.mp4")
+        clean_v = os.path.join(folder, f"{base}_vertical.clean.mp4")
+        record = {"clip": f"{base}.mp4"}
+
+        # Свежий клип: в новый кадр не вшивается ничего, и версия так и говорит —
+        # окно рисует субтитры поверх чистого файла один раз.
+        for mode in ("blur", "crop", "auto"):
+            res = rerender_framing.render_framing({"clip_url": url, "mode": mode}, user=None)
+            assert res["ok"] is True, res
+            assert digest(main_v) == digest(clean_v), f"{mode}: .ass нарезки вжёгся в новую вертикаль"
+            assert active(res)["subtitles"] is None, f"{mode}: {active(res)}"
+            assert clip_versions.burned_subtitles(record, job) is None
+        assert os.path.isfile(ass_path), "ссылка «Субтитры» не должна пропадать"
+
+        # Оформление вшили — новый кадр получает его же, из .ass прожига, и версия
+        # это помнит: окно играет файл без наложения.
+        burned = rerender.burn({"clip_url": f"/files/{job}/{base}.mp4", "vertical_url": url,
+                                "new_title": "Кадр", "subtitle_style": subs.DEFAULT_STYLE_ID,
+                                "subtitles": {"enabled": True, "style": "neon_drop", "position": "top"}},
+                               None)
+        assert burned["subtitles"] == {"style": "neon_drop", "position": "top"}, burned
+        with open(ass_path, encoding="utf-8-sig") as fh:
+            styles = {line.split(",", 4)[3] for line in fh if line.startswith("Dialogue:")}
+        # Один слой субтитров (выбранный стиль) и заголовок с подложкой.
+        assert {s for s in styles if not s.startswith("Title")} == {"NeonDrop"}, styles
+        res = rerender_framing.render_framing({"clip_url": url, "mode": "blur"}, user=None)
+        assert digest(main_v) != digest(clean_v), "вшитое оформление потерялось при смене кадра"
+        assert active(res)["subtitles"] == {"style": "neon_drop", "position": "top"}, active(res)
+
+        # Назад к исходнику: его снимок вернул .ass нарезки, но вшитым он от этого не стал.
+        clip_versions.activate(folder, base, "v1")
+        assert os.path.isfile(ass_path)
+        res = rerender_framing.render_framing({"clip_url": url, "mode": "crop"}, user=None)
+        assert digest(main_v) == digest(clean_v), "после возврата к исходнику .ass нарезки вжёгся"
+        assert active(res)["subtitles"] is None
+
+        # Старый клип (слов нет): субтитры вшиты при нарезке, .ass — их запись,
+        # и новый кадр получает их, как раньше.
+        os.remove(os.path.join(folder, f"{base}.words.json"))
+        rerender_framing.render_framing({"clip_url": url, "mode": "blur"}, user=None)
+        assert digest(main_v) != digest(clean_v), "у старого клипа субтитры пропали при смене кадра"
+        print("test_cut_ass_not_burned_on_reframe PASSED")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def test_queue_refusal_and_recovery():
     """Тест обработки отказа воркером: status done, ok False, http_status 400, refusal."""
     item_refusal = {
@@ -572,6 +674,7 @@ if __name__ == "__main__":
     test_rerender_framing_api_and_versions()
     test_extract_clip_speech_intervals_metadata_and_ass()
     test_manual_and_blur_skip_face_analysis()
+    test_cut_ass_not_burned_on_reframe()
     test_queue_refusal_and_recovery()
     test_real_clip_smart_multiperson_if_available()
     print("ALL FRAMING TESTS PASSED SUCCESSFULLY!")

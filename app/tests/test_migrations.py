@@ -39,8 +39,9 @@ except ImportError as exc:  # pragma: no cover — окружение без req
     sys.exit(0)
 
 failures = []
-# Таблиц после наката вместе с alembic_version.
-TABLES = 12
+# Таблиц после наката вместе с alembic_version: одиннадцать схемы, две беты
+# (clip_ratings, clip_events) и сама alembic_version.
+TABLES = 14
 
 
 def check(condition, message):
@@ -88,7 +89,6 @@ try:
     check(up.returncode == 0, f"upgrade head упал:\n{up.stdout}\n{up.stderr}")
 
     after_upgrade = table_count(temp_url.render_as_string(hide_password=False))
-    # Одиннадцать таблиц схемы (включая инвайты и тарифы) плюс alembic_version.
     check(after_upgrade == TABLES,
           f"после наката таблиц {after_upgrade}, ожидалось {TABLES}")
 
@@ -120,6 +120,104 @@ try:
     check(empty.returncode == 0,
           "модели разошлись со схемой — нужна новая ревизия "
           f"(alembic revision --autogenerate):\n{empty.stdout}\n{empty.stderr}")
+
+    # Оценки беты (d41f7a2c9e63): шаг назад убирает ровно две её таблицы и
+    # ничего больше, шаг вперёд возвращает их.
+    url = temp_url.render_as_string(hide_password=False)
+    step = alembic(["downgrade", "c5e9a1f3b7d2"], url)
+    check(step.returncode == 0, f"откат оценок беты упал:\n{step.stdout}\n{step.stderr}")
+    check(table_count(url) == TABLES - 2, "откат оценок беты убрал не две таблицы")
+    step = alembic(["upgrade", "head"], url)
+    check(step.returncode == 0, f"повторный накат оценок беты упал:\n{step.stdout}\n{step.stderr}")
+
+    # Снимок момента (b7e2c4f19a85): шаг назад убирает только колонки moment,
+    # таблицы и строки оценок остаются.
+    def moment_columns():
+        probe = create_engine(temp_url)
+        with probe.connect() as connection:
+            found = sorted(connection.execute(text(
+                "SELECT table_name FROM information_schema.columns "
+                "WHERE column_name = 'moment' AND table_name IN ('clip_ratings', 'clip_events')"
+            )).scalars())
+        probe.dispose()
+        return found
+
+    check(moment_columns() == ["clip_events", "clip_ratings"], "нет колонок снимка момента")
+    step = alembic(["downgrade", "d41f7a2c9e63"], url)
+    check(step.returncode == 0, f"откат снимка момента упал:\n{step.stdout}\n{step.stderr}")
+    check(moment_columns() == [] and table_count(url) == TABLES,
+          "откат снимка момента убрал не только колонки")
+    step = alembic(["upgrade", "head"], url)
+    check(step.returncode == 0 and moment_columns() == ["clip_events", "clip_ratings"],
+          f"повторный накат снимка момента не вернул колонки:\n{step.stdout}\n{step.stderr}")
+
+    from sqlalchemy.exc import IntegrityError
+
+    probe = create_engine(temp_url)
+    user_id, job_id = uuid.uuid4(), uuid.uuid4()
+
+    def refused(statement, **params):
+        try:
+            with probe.begin() as connection:
+                connection.execute(text(statement), params)
+        except IntegrityError:
+            return True
+        return False
+
+    def ratings_by(column):
+        with probe.connect() as connection:
+            return dict(connection.execute(text(
+                f"SELECT clip_key, {column} FROM clip_ratings")).all())
+
+    with probe.begin() as connection:
+        connection.execute(text("INSERT INTO users (id, email, display_name, role, plan) "
+                                "VALUES (:id, 'beta@example.com', '', 'user', 'free')"),
+                           {"id": user_id})
+
+    # Шкала 0–3 (f3c1a7e9b2d4): слова прежних оценок переносятся цифрами,
+    # обратный шаг сводит цифры к словам — строки не теряются ни в одну сторону.
+    step = alembic(["downgrade", "b7e2c4f19a85"], url)
+    check(step.returncode == 0, f"откат шкалы 0–3 упал:\n{step.stdout}\n{step.stderr}")
+    worded = ("INSERT INTO clip_ratings (id, user_id, job_id, clip_key, candidate_id, version_id, "
+              "verdict, reasons, note) VALUES (:id, :user, :job, :key, '', '', :verdict, '[]', '')")
+    with probe.begin() as connection:
+        for key, verdict in (("w1", "take"), ("w2", "meh"), ("w3", "miss")):
+            connection.execute(text(worded), {"id": uuid.uuid4(), "user": user_id,
+                                              "job": job_id, "key": key, "verdict": verdict})
+    step = alembic(["upgrade", "head"], url)
+    check(step.returncode == 0, f"накат шкалы 0–3 упал:\n{step.stdout}\n{step.stderr}")
+    check(ratings_by("grade") == {"w1": 2, "w2": 1, "w3": 1},
+          f"слова перенеслись не теми цифрами: {ratings_by('grade')}")
+    with probe.begin() as connection:
+        connection.execute(text("UPDATE clip_ratings SET grade = 3 WHERE clip_key = 'w1'"))
+        connection.execute(text("UPDATE clip_ratings SET grade = 0 WHERE clip_key = 'w3'"))
+    step = alembic(["downgrade", "b7e2c4f19a85"], url)
+    check(step.returncode == 0 and ratings_by("verdict") == {"w1": "take", "w2": "meh",
+                                                              "w3": "miss"},
+          f"обратный шаг свёл цифры не к тем словам:\n{step.stderr}")
+    step = alembic(["upgrade", "head"], url)
+    check(step.returncode == 0, f"повторный накат шкалы 0–3 упал:\n{step.stdout}\n{step.stderr}")
+    with probe.begin() as connection:
+        connection.execute(text("DELETE FROM clip_ratings"))
+
+    # Ступень оценки и «одна оценка на клип» держит сама база, а не только код:
+    # разметка беты — это данные для обучения, и кривая строка в них дороже
+    # отказа при записи.
+    rating = ("INSERT INTO clip_ratings (id, user_id, job_id, clip_key, candidate_id, version_id, "
+              "grade, reasons, note) VALUES (:id, :user, :job, 'k1', '', '', :grade, '[]', '')")
+    with probe.begin() as connection:
+        connection.execute(text(rating), {"id": uuid.uuid4(), "user": user_id, "job": job_id,
+                                          "grade": 0})
+    check(refused(rating, id=uuid.uuid4(), user=user_id, job=uuid.uuid4(), grade=4),
+          "база приняла ступень выше 3")
+    check(refused(rating, id=uuid.uuid4(), user=user_id, job=uuid.uuid4(), grade=-1),
+          "база приняла ступень ниже 0")
+    check(refused(rating, id=uuid.uuid4(), user=user_id, job=job_id, grade=2),
+          "база приняла вторую оценку того же клипа")
+    check(refused("INSERT INTO clip_events (user_id, job_id, clip_key, candidate_id, kind, meta) "
+                  "VALUES (:user, :job, '', '', 'like', '{}')", user=user_id, job=job_id),
+          "база приняла сигнал незнакомого вида")
+    probe.dispose()
 finally:
     try:
         with admin.connect() as connection:

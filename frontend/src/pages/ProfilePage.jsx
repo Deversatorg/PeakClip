@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useI18n } from '../useI18n';
 import { useAccount } from '../useAccount';
+import { useAuthEnabled } from '../useLab';
 import ClipHistoryTab from './profile/ClipHistoryTab';
 import HistoryGuest from './profile/HistoryGuest';
 import PresetsTab from './profile/PresetsTab';
@@ -9,6 +10,7 @@ import SettingsTab from './profile/SettingsTab';
 import { accountStats, dayLabel, hours, initialOf } from './profile/format';
 import { humanMinutes, resetLabel } from '../quota';
 import { devHeaders } from '../quotaForm';
+import { openAuthInPlace } from '../components/auth/openAuth';
 import './ProfilePage.css';
 
 /* Профиль: шапка со статистикой и три вкладки.
@@ -31,6 +33,7 @@ export default function ProfilePage() {
   const { account, ready, pending, error, signOut, changePassword, deleteAccount,
           clearError } = useAccount();
   const [params, setParams] = useSearchParams();
+  const authEnabled = useAuthEnabled();
   /* История прогонов и занятое место — с сервера (этап 4). Форму ответа
      задал бывший мок профиля, поэтому вкладки при подключении не менялись. */
   const [runs, setRuns] = useState([]);
@@ -40,14 +43,25 @@ export default function ProfilePage() {
   const [activeRun, setActiveRun] = useState(null);
   const [storage, setStorage] = useState({ outputBytes: 0, cacheBytes: 0, freeBytes: 0 });
   const [quota, setQuota] = useState(null);
+  // Аккаунт только что удалён: экран говорит об этом прямо. Раньше после
+  // удаления оставалась заглушка «профиль открывается после входа» — и
+  // человек не знал, удалилось ли что-нибудь.
+  const [deleted, setDeleted] = useState(false);
+  const removeAccount = useCallback((password) => deleteAccount(password).then((outcome) => {
+    if (outcome.ok) setDeleted(true);
+    return outcome;
+  }), [deleteAccount]);
   // История перечитывается и после окна правки (ClipHistoryTab): новое
   // название и вшитый файл должны появиться в списке без перезагрузки.
   const aliveRef = useRef(true);
   const loadRuns = useCallback(() => {
     fetch('/api/runs')
-      .then((response) => (response.ok ? response.json() : { runs: [] }))
+      // Отказ (500, истёкшая сессия) — не «нарезок нет»: раньше он затирал
+      // список пустым, и человек видел пустую историю и нули в сводке, как
+      // будто всё пропало. Показанное остаётся до удачного ответа.
+      .then((response) => (response.ok ? response.json() : null))
       .then((data) => {
-        if (!aliveRef.current) return;
+        if (!aliveRef.current || !data) return;
         setRuns(Array.isArray(data.runs) ? data.runs : []);
         setRunsTotal(Number.isFinite(data.total) ? data.total : null);
         setActiveRun(data.active || null);
@@ -133,8 +147,12 @@ export default function ProfilePage() {
   /* «Остановить» на карточке: та же мягкая отмена, что и кнопкой на главной.
      Нарезанное до остановки остаётся в истории. */
   const stopRun = useCallback(async (run) => {
+    // Отказ сервера — не остановка: карточка не должна навсегда застыть на
+    // «Останавливаю», пока прогон идёт дальше. Кнопка остаётся под рукой.
     try {
-      await fetch('/api/jobs/' + encodeURIComponent(run.runId) + '/cancel', { method: 'POST' });
+      const response = await fetch('/api/jobs/' + encodeURIComponent(run.runId) + '/cancel',
+                                   { method: 'POST' });
+      if (!response.ok) return false;
     } catch {
       return false;
     }
@@ -166,12 +184,43 @@ export default function ProfilePage() {
      подождать. Но пустая страница в этот миг неотличима от поломки — а если
      сервер не отвечает вовсе, она такой и останется. Поэтому здесь надпись, а
      не пустота. */
+  /* Локальный инструмент: аккаунтов нет вовсе. Раньше здесь была заглушка
+     гостя «Войти / Создать аккаунт» — кнопки вели в окно входа, которому
+     некуда входить. Тот же разговор, что у /history (HistoryPage). */
+  if (authEnabled === false) {
+    return (
+      <div className="shell" style={{ paddingTop: 'var(--s7)', paddingBottom: 'var(--s8)' }}>
+        <h1>{t('prof_local_title', 'Профиль')}</h1>
+        <p className="lede" style={{ marginTop: 'var(--s3)' }}>
+          {t('prof_local',
+            'Профиль — это аккаунт, а этот сервер запущен как локальный инструмент без аккаунтов. '
+            + 'Готовые клипы лежат в папке output рядом с приложением.')}
+        </p>
+      </div>
+    );
+  }
+
   if (!ready) {
     return (
       <div className="shell prof">
         <p className="lede" style={{ paddingTop: 'var(--s7)' }}>
           {t('prof_loading', 'Загружаю профиль…')}
         </p>
+      </div>
+    );
+  }
+
+  if (!account && deleted) {
+    return (
+      <div className="shell prof prof--guest">
+        <div className="prof__empty gcard sketchy" role="status">
+          <h1>{t('prof_deleted_title', 'Аккаунт удалён')}</h1>
+          <p>
+            {t('prof_deleted_text',
+              'Вход закрыт, адрес почты освобождён, история и готовые клипы стёрты.')}
+          </p>
+          <Link className="btn" to="/">{t('prof_deleted_home', 'На главную')}</Link>
+        </div>
       </div>
     );
   }
@@ -189,7 +238,10 @@ export default function ProfilePage() {
             {t('prof_guest_text',
               'В профиле лежит история нарезки, сохранённые наборы настроек и состояние хранилища.')}
           </p>
-          <Link className="btn" to="/login">{t('acct_enter', 'Войти')}</Link>
+          {/* Окно входа — здесь же: после входа человек остаётся в профиле. */}
+          <Link className="btn" to="/login" onClick={(event) => openAuthInPlace(event, 'login')}>
+            {t('acct_enter', 'Войти')}
+          </Link>
         </div>
       </div>
     );
@@ -277,7 +329,7 @@ export default function ProfilePage() {
           <SettingsTab account={account} storage={storage} onSignOut={signOut} t={t} lang={lang}
                        pending={pending} error={error}
                        onChangePassword={changePassword}
-                       onDeleteAccount={deleteAccount}
+                       onDeleteAccount={removeAccount}
                        onClearError={clearError} />
         ) : null}
       </div>

@@ -543,3 +543,177 @@ test('идущий прогон: тексты главной, истории и 
     assert.ok(count >= 2, `ключа ${key} нет в словаре (ru и en): найдено ${count}`);
   }
 });
+
+test('«Забыли пароль?» шлёт письмо сброса, а не показывает заглушку', () => {
+  const fs = require('node:fs');
+  const read = (rel) => fs.readFileSync(path.join(SRC, rel), 'utf8');
+  const pane = read('components/auth/LoginPane.jsx');
+  const account = read('useAccount.js');
+  const routes = fs.readFileSync(path.join(__dirname, '..', 'api', 'routers', 'auth.py'), 'utf8');
+  const dict = read('../public/i18n.js');
+
+  // Маршрут есть на сервере, и интерфейс в него ходит. Раньше кнопка обещала
+  // «восстановление появится вместе с сервером» при уже работающем сервере.
+  assert.match(routes, /@router\.post\("\/password\/forgot"/, 'на сервере нет маршрута сброса');
+  assert.match(account, /\/api\/auth\/password\/forgot/, 'интерфейс не зовёт маршрут сброса');
+  assert.match(pane, /requestPasswordReset\(/, 'кнопка «Забыли пароль?» не отправляет письмо');
+  assert.doesNotMatch(pane, /auth_forgot_note/, 'в окне входа осталась заглушка');
+
+  for (const key of ['auth_forgot_sent', 'auth_forgot_need_email', 'auth_forgot_sending']) {
+    const count = dict.split(`"${key}":`).length - 1;
+    assert.ok(count >= 2, `ключа ${key} нет в словаре (ru и en): найдено ${count}`);
+  }
+});
+
+test('ответ сервера без кода ошибки всё равно читается словами', async () => {
+  const { responseErrorCode, errorText } = await load('components/auth/messages.js');
+  const t = (_key, fallback) => fallback;
+  // Проверка адреса в браузере грубая, «ivan..petrov@gmail.com» отклоняет
+  // только сервер — это опечатка в адресе, а не «сервер не ответил».
+  const field = (name, type = 'value_error') => ({ detail: [{ loc: ['body', name], type }] });
+  assert.equal(responseErrorCode(422, field('email')), 'email_malformed');
+  assert.equal(responseErrorCode(422, field('password', 'string_too_long')), 'password_long');
+  assert.equal(responseErrorCode(422, field('new_password', 'string_too_short')), 'password_short');
+  assert.equal(responseErrorCode(422, field('token', 'string_too_short')), 'token_expired');
+  assert.equal(responseErrorCode(422, field('whatever')), 'invalid_input');
+  // Код сервера проходит как есть, фраза вместо кода — по статусу.
+  assert.equal(responseErrorCode(401, { detail: 'credentials_invalid' }), 'credentials_invalid');
+  assert.equal(responseErrorCode(401, { detail: 'Нужно войти' }), 'session_expired');
+  assert.equal(responseErrorCode(429, { detail: 'Слишком часто' }), 'rate_limited');
+  assert.equal(responseErrorCode(500, null), 'server_unreachable');
+  for (const code of ['email_malformed', 'password_long', 'invalid_input', 'session_expired']) {
+    assert.ok(errorText(t, code), `для ${code} нет текста`);
+  }
+});
+
+test('у каждого английского текста есть русский: иначе русский экран говорит по-английски', () => {
+  // useI18n ищет ключ в выбранном языке, затем в английском — ключ, которого
+  // нет в ru, показывается русскому читателю английским. Так в форме
+  // регистрации стояло «If you have an invite», а отказы приглашений и
+  // ссылка «Войти» после сброса пароля были на английском.
+  const vm = require('node:vm');
+  const fs = require('node:fs');
+  const sandbox = { window: {}, document: { querySelectorAll: () => [], addEventListener() {},
+                                            documentElement: {} },
+                    localStorage: { getItem: () => null, setItem() {} } };
+  vm.runInNewContext(fs.readFileSync(path.join(SRC, '../public/i18n.js'), 'utf8'), sandbox);
+  const { ru, en } = sandbox.window.translations;
+  const missing = Object.keys(en).filter((key) => !(key in ru));
+  assert.deepEqual(missing, [], `нет в русском словаре: ${missing.join(', ')}`);
+});
+
+/* Оценка клипа в бете: общий модуль frontend/src/clipRating.js, строка
+   клипа в истории (ClipVote.jsx) и окно клипа (clipVote в legacy.js). */
+function dictionaries() {
+  const vm = require('node:vm');
+  const fs = require('node:fs');
+  const sandbox = { window: {}, document: { querySelectorAll: () => [], addEventListener() {},
+                                            documentElement: {} },
+                    localStorage: { getItem: () => null, setItem() {} } };
+  vm.runInNewContext(fs.readFileSync(path.join(SRC, '../public/i18n.js'), 'utf8'), sandbox);
+  return sandbox.window.translations;
+}
+
+test('оценка беты: каждая подпись есть на всех семи языках', async () => {
+  const { GRADES, BROKEN_REASONS, WEAK_REASONS, TEXT } = await load('clipRating.js');
+  const labeled = [...GRADES, ...BROKEN_REASONS, ...WEAK_REASONS];
+  const keys = labeled.map(([, , key]) => key).concat(Object.values(TEXT).map(([key]) => key));
+  assert.equal(new Set(keys).size, keys.length, 'ключ подписи повторяется');
+  const dicts = dictionaries();
+  for (const lang of ['ru', 'en', 'pl', 'uk', 'de', 'es', 'fr']) {
+    const missing = keys.filter((key) => !String((dicts[lang] || {})[key] || '').trim());
+    assert.deepEqual(missing, [], `нет в словаре ${lang}: ${missing.join(', ')}`);
+  }
+  // Запасной текст в коде — русский, как у соседних подписей, и он совпадает
+  // со словарём: иначе экран до загрузки словаря говорил бы другими словами.
+  for (const [, label, key] of labeled) assert.equal(dicts.ru[key], label);
+  // Прежних слов в словаре не осталось: забытая строка «Беру» — это кнопка,
+  // которой уже нет.
+  for (const old of ['js_clip_rate_take', 'js_clip_rate_meh', 'js_clip_rate_miss']) {
+    assert.equal(old in dicts.ru, false, `в словаре осталось ${old}`);
+  }
+});
+
+test('оценка беты: шкала 0–3, у 0 и 1 свои причины, у 2 и 3 — никаких', async () => {
+  const { GRADES, BROKEN_REASONS, WEAK_REASONS, asksWhy, gradeLabel, reasonsFor } =
+    await load('clipRating.js');
+  assert.deepEqual(GRADES.map(([value]) => value), [0, 1, 2, 3]);
+  assert.deepEqual(reasonsFor(0).reasons, BROKEN_REASONS);
+  assert.deepEqual(reasonsFor(1).reasons, WEAK_REASONS);
+  assert.deepEqual([asksWhy(0), asksWhy(1), asksWhy(2), asksWhy(3), asksWhy(null)],
+    [true, true, false, false, false], 'ноль спрашивает «что сломано», а не молчит');
+  assert.equal(gradeLabel(0, 'Сломан'), '0 · Сломан');
+});
+
+test('оценка беты: PUT несёт оценку целиком, снятие — DELETE, отказы — кодом', async () => {
+  const { sendRating, downloadUrl } = await load('clipRating.js');
+  const calls = [];
+  let reply = { status: 200, body: { rating: { grade: 1, reasons: ['title'], note: 'x' } } };
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url, method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null });
+    if (reply === 'network') throw new TypeError('Failed to fetch');
+    return { ok: reply.status < 400, status: reply.status, json: async () => reply.body };
+  };
+  try {
+    const key = 'clip_1 Момент.mp4';   // у старых прогонов ключ — имя файла
+    const ok = await sendRating('run-1', key, { grade: 1, reasons: ['title'], note: 'x' });
+    assert.deepEqual(ok, { ok: true, rating: reply.body.rating, problem: '' });
+    assert.equal(calls[0].url, `/api/runs/run-1/clips/${encodeURIComponent(key)}/rating`);
+    assert.equal(calls[0].method, 'PUT');
+    assert.deepEqual(calls[0].body, { grade: 1, reasons: ['title'], note: 'x' });
+
+    await sendRating('run-1', 'k', { grade: 3, reasons: ['title'], note: '' });
+    assert.deepEqual(calls[1].body.reasons, [], 'у 3 причин нет — сервер их не получает');
+    await sendRating('run-1', 'k', { grade: 0, reasons: ['no_audio', 'title'], note: '' });
+    assert.deepEqual(calls[2].body, { grade: 0, reasons: ['no_audio'], note: '' },
+      'ноль уходит нулём, а причины — только «что сломано»');
+    await sendRating('run-1', 'k', { grade: 1, reasons: [], note: 'я'.repeat(1200) });
+    assert.equal(calls[3].body.note.length, 1000, 'заметка обрезана до того, что примет сервер');
+
+    reply = { status: 204, body: null };
+    assert.deepEqual(await sendRating('run-1', 'k', null), { ok: true, rating: null, problem: '' });
+    assert.equal(calls[4].method, 'DELETE');
+
+    for (const [status, problem] of [[401, 'signin'], [404, 'gone'], [429, 'failed'], [500, 'failed']]) {
+      reply = { status, body: {} };
+      assert.equal((await sendRating('run-1', 'k', { grade: 2 })).problem, problem, `HTTP ${status}`);
+    }
+    reply = 'network';
+    assert.equal((await sendRating('run-1', 'k', { grade: 2 })).problem, 'failed');
+
+    // Скачивание: та же свежая ссылка, но POST — сервер отмечает, что клип взяли.
+    calls.length = 0;
+    reply = { status: 200, body: { url: 'https://storage/clip.mp4?sig=1' } };
+    assert.equal(await downloadUrl('f-1'), 'https://storage/clip.mp4?sig=1');
+    assert.deepEqual([calls[0].url, calls[0].method], ['/api/clips/f-1/download', 'POST']);
+    reply = { status: 404, body: {} };
+    assert.equal(await downloadUrl('f-1'), null, 'нет ссылки — вызывающий качает тем, что есть');
+    assert.equal(await downloadUrl(''), null);
+    assert.equal(calls.length, 2, 'без id файла запроса нет');
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('история: подтверждённая оценка лежит поверх ответа, пока он говорит старое', async () => {
+  const { applyMarks, settledMarks, clipRef } = await load('pages/profile/historyView.js');
+  const take = { grade: 2, reasons: [], note: '', updatedAt: '2026-10-16T10:00:00+00:00' };
+  const meh = { grade: 1, reasons: ['title'], note: '', updatedAt: '2026-10-16T10:05:00+00:00' };
+  const server = (rating) => [{ runId: 'r', clips: [{ key: 'a', rating }, { key: 'b', rating: null }] }];
+  const rates = new Map([[clipRef('r', 'a'), { rating: take, over: null }]]);
+
+  const marked = applyMarks(server(null), new Map(), new Map(), rates);
+  assert.deepEqual(marked[0].clips.map((clip) => clip.rating), [take, null],
+    'свёрнутая и снова раскрытая нарезка показывает новую оценку, а не прошлый ответ');
+  assert.equal(settledMarks(server(null), new Map(), new Map(), rates).rates.size, 1,
+    'ответ истории всё ещё старый — оценка нужна');
+  assert.equal(settledMarks(server({ ...take }), new Map(), new Map(), rates).rates.size, 0,
+    'сервер подтвердил — отметка убрана');
+  // Оценку поменяли в окне клипа: ответ истории новее отметки, и прав он.
+  assert.equal(settledMarks(server(meh), new Map(), new Map(), rates).rates.size, 0);
+  assert.deepEqual(applyMarks(server(meh), new Map(), new Map(), rates)[0].clips[0].rating, meh);
+  // Снятая оценка — тоже отметка: null поверх старого ответа.
+  const cleared = new Map([[clipRef('r', 'a'), { rating: null, over: take }]]);
+  assert.equal(applyMarks(server(take), new Map(), new Map(), cleared)[0].clips[0].rating, null);
+});

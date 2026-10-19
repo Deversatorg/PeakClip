@@ -13,6 +13,8 @@
     py cli.py invite-create alex@example.com   # создать инвайт в закрытую бету
     py cli.py invite-list           # список инвайтов
     py cli.py invite-revoke alex@example.com   # отозвать инвайты
+    py cli.py beta-summary          # бета по людям: прогоны, клипы, скачано, удалено, оценки
+    py cli.py beta-broken           # сломанные клипы беты: жалоба и паспорт файлов
 
 Права администратора выдаются отсюда, а не галочкой в форме регистрации, по
 очевидной причине: галочку в форме регистрации поставит кто угодно.
@@ -279,6 +281,180 @@ def invite_revoke(email):
     print(f"Отозвано инвайтов для {email}: {count}")
 
 
+# Слова оценок и причин — те же, что на экране (frontend/src/clipRating.js).
+GRADE_WORDS = {0: "0 · сломан", 1: "1 · слабый", 2: "2 · хороший", 3: "3 · очень сильный"}
+REASON_WORDS = {"no_audio": "нет звука", "bad_video": "плохая картинка",
+                "desync": "звук не совпадает с картинкой",
+                "wrong_moment": "не тот момент", "cut_start": "обрезано начало",
+                "cut_end": "обрезан конец", "bad_frame": "плохой кадр 9:16",
+                "subtitles": "субтитры", "title": "название"}
+
+
+def _empty_numbers():
+    from collections import Counter
+    return {"runs": 0, "clips": 0, "last_run": None, "downloaded": 0, "downloads": 0,
+            "deleted": 0, "grades": Counter(), "reasons": Counter(), "notes": 0}
+
+
+def _beta_numbers(db):
+    """Числа беты по людям: {user_id: {...}}. Только запросы, без печати."""
+    from sqlalchemy import case, distinct, func, tuple_
+
+    from models import ClipEvent, ClipRating, Job
+
+    numbers = {}
+
+    # Клипы прогона — длина списка в `result`; у прогона без клипов (сбой,
+    # отмена до нарезки) списка может не быть вовсе.
+    clips = Job.result["clips"]
+    in_run = case((func.jsonb_typeof(clips) == "array", func.jsonb_array_length(clips)), else_=0)
+    for user_id, runs, count, last in db.execute(
+            select(Job.user_id, func.count(), func.coalesce(func.sum(in_run), 0),
+                   func.max(Job.queued_at))
+            .where(Job.kind == "run").group_by(Job.user_id)):
+        numbers.setdefault(user_id, _empty_numbers()).update(
+            runs=runs, clips=int(count), last_run=last)
+
+    # Один и тот же клип качают по нескольку раз: «скачано клипов» — сколько
+    # разных, «скачиваний» — сколько всего.
+    for user_id, kind, times, unique in db.execute(
+            select(ClipEvent.user_id, ClipEvent.kind, func.count(),
+                   func.count(distinct(tuple_(ClipEvent.job_id, ClipEvent.clip_key,
+                                              ClipEvent.candidate_id))))
+            .group_by(ClipEvent.user_id, ClipEvent.kind)):
+        row = numbers.setdefault(user_id, _empty_numbers())
+        if kind == "download":
+            row.update(downloaded=unique, downloads=times)
+        elif kind == "delete":
+            row["deleted"] = times
+
+    for user_id, grade, reasons, note in db.execute(
+            select(ClipRating.user_id, ClipRating.grade, ClipRating.reasons, ClipRating.note)):
+        row = numbers.setdefault(user_id, _empty_numbers())
+        row["grades"][grade] += 1
+        row["reasons"].update(reasons or [])
+        row["notes"] += bool(note.strip())
+    return numbers
+
+
+def _beta_line(row):
+    rated = sum(row["grades"].values())
+    grades = ", ".join(f"{word}: {row['grades'][key]}"
+                       for key, word in GRADE_WORDS.items() if row["grades"][key])
+    return (f"прогонов: {row['runs']}, клипов в истории: {row['clips']}"
+            f" · скачано клипов: {row['downloaded']} (скачиваний: {row['downloads']})"
+            f" · удалено: {row['deleted']}"
+            f" · оценок: {rated}" + (f" ({grades})" if grades else ""))
+
+
+def beta_summary():
+    """Сводка закрытой беты: что каждый нарезал, взял и как оценил.
+
+    Прогоны и клипы — то, что лежит в истории сейчас. Скачивания, удаления и
+    оценки — всё, что было: они переживают удаление нарезки
+    (models/clip_feedback.py), поэтому удалённых клипов бывает больше, чем
+    клипов в истории.
+    """
+    with session_factory()() as db:
+        users = db.execute(select(User).order_by(User.created_at)).scalars().all()
+        numbers = _beta_numbers(db)
+    if not users:
+        print("Пользователей нет")
+        return
+
+    total = _empty_numbers()
+    print(f"Людей в бете: {len(users)}")
+    for user in users:
+        row = numbers.get(user.id) or _empty_numbers()
+        marks = (["админ"] if user.role == "admin" else []) + (["удалён"] if user.deleted_at else [])
+        print()
+        print(user.email + (f" ({', '.join(marks)})" if marks else ""))
+        if not (row["runs"] or row["downloads"] or row["deleted"] or row["grades"]):
+            print("  ничего не нарезал")
+            continue
+        print("  " + _beta_line(row))
+        details = []
+        if row["reasons"]:
+            details.append("причины: " + ", ".join(
+                f"{REASON_WORDS.get(key, key)} {count}"
+                for key, count in row["reasons"].most_common()))
+        if row["notes"]:
+            details.append(f"заметок: {row['notes']}")
+        if row["last_run"]:
+            details.append(f"последний прогон: {row['last_run']:%Y-%m-%d %H:%M} UTC")
+        if details:
+            print("  " + " · ".join(details))
+        for key in ("runs", "clips", "downloaded", "downloads", "deleted", "notes"):
+            total[key] += row[key]
+        total["grades"].update(row["grades"])
+    print()
+    print("Всего: " + _beta_line(total))
+
+
+KIND_WORDS = {"vertical": "вертикаль", "horizontal": "горизонталь"}
+VERSION_WORDS = {"original": "исходник", "burn": "прожиг", "framing": "кадр"}
+
+
+def beta_broken():
+    """Сломанные клипы беты: на что пожаловались и что в файлах на самом деле.
+
+    Паспорт файлов снимается в минуту оценки «0 · сломан» (jobs/clip_passport):
+    сами файлы живут retention_days и уходят с уборкой, паспорт остаётся.
+    Свежие сверху; в конце — у каждой жалобы, что нашлось в паспортах: так
+    видно, «нет звука» — это пропавшая дорожка, тишина или файл в порядке.
+    """
+    from collections import Counter, defaultdict
+
+    from jobs import clip_passport
+    from models import ClipRating
+
+    with session_factory()() as db:
+        rows = db.execute(
+            select(ClipRating.updated_at, ClipRating.job_id, ClipRating.clip_key,
+                   ClipRating.reasons, ClipRating.note, ClipRating.moment, User.email)
+            .join(User, User.id == ClipRating.user_id)
+            .where(ClipRating.grade == 0)
+            .order_by(ClipRating.updated_at.desc())).all()
+    if not rows:
+        print("Сломанных клипов нет")
+        return
+
+    found_words = {**clip_passport.FINDING_WORDS, "nothing": "в файлах всё в порядке",
+                   "no_passport": "паспорта нет"}
+    tally = defaultdict(Counter)
+    print(f"Сломанных клипов: {len(rows)}")
+    for when, job_id, key, reasons, note, moment, email in rows:
+        moment = moment or {}
+        file = moment.get("file")
+        title = (moment.get("clip") or {}).get("title") or key
+        version = ""
+        if file:
+            made = file.get("version_kind")
+            version = " · " + ", ".join(part for part in (
+                file.get("version"), VERSION_WORDS.get(made, made), file.get("encoder")) if part)
+        print()
+        print(f"{when:%Y-%m-%d %H:%M} UTC · {email} · прогон {job_id} · «{title}»{version}")
+        print("  жалоба: " + (", ".join(REASON_WORDS.get(reason, reason) for reason in reasons)
+                              or "без причин") + (f" · заметка: {note}" if note else ""))
+        found = set()
+        if not file:
+            print("  паспорта нет: оценка поставлена раньше паспортов или он не снялся")
+            found.add("no_passport")
+        else:
+            for kind, described in (file.get("files") or {}).items():
+                print(f"  {KIND_WORDS.get(kind, kind)}: {clip_passport.summary(described)}")
+                found.update(clip_passport.findings(described))
+        for reason in reasons or ["none"]:
+            tally[reason].update(found or {"nothing"})
+
+    print()
+    print("Жалобы и что нашлось в файлах:")
+    for reason, counter in tally.items():
+        name = "без причин" if reason == "none" else REASON_WORDS.get(reason, reason)
+        print(f"  {name}: " + ", ".join(f"{found_words.get(code, code)} {count}"
+                                        for code, count in counter.most_common()))
+
+
 COMMANDS = {
     "grant-admin": (grant_admin, 1),
     "revoke-admin": (revoke_admin, 1),
@@ -293,6 +469,8 @@ COMMANDS = {
     "invite-create": (invite_create, 1),
     "invite-list": (invite_list, 0),
     "invite-revoke": (invite_revoke, 1),
+    "beta-summary": (beta_summary, 0),
+    "beta-broken": (beta_broken, 0),
 }
 
 

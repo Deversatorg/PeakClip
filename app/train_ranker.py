@@ -16,6 +16,20 @@ from ml_training import (
 from storage import PeakclipStore
 
 
+def print_beta(beta):
+    """Что стало со строками беты в эксперименте."""
+    print(f"Бета: строк {beta['rows']}, в обучении {beta['used']}; отрезано по "
+          f"отложенным записям {beta['evaluation_excluded']}, уступило лабораторной "
+          f"оценке {beta['lab_preferred']}, invalid {beta['invalid_excluded']}, "
+          f"другая площадка {beta['other_platform_excluded']}")
+    if beta["other_sources_skipped"]:
+        others = ", ".join(f"{source or '—'} {count}"
+                           for source, count in beta["other_sources_skipped"].items())
+        print(f"  строки не беты из файла не дописаны ({others}): ручная разметка "
+              "берётся из базы обучения")
+    print("Модель не зарегистрирована: реестр и активная модель не менялись.")
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Grouped leave-one-VOD-out experiment for Peakclip labels",
@@ -34,6 +48,12 @@ def main():
     parser.add_argument(
         "--include-weak", action="store_true",
         help="Use stored Twitch weak labels at weight 0.2",
+    )
+    parser.add_argument(
+        "--beta-labels", metavar="PATH",
+        help="Дописать в снимок оценки беты (выгрузка python -m jobs.beta_export): "
+             "слабый источник — в обучающие фолды, но не в оценку. Модель не "
+             "регистрируется, активная остаётся прежней",
     )
     parser.add_argument(
         "--feature-set", choices=["chat", "clips", "media", "combined", "all"],
@@ -61,6 +81,12 @@ def main():
         help="Evaluate one submitted test run with the frozen staged_v3 bundle",
     )
     args = parser.parse_args()
+    if args.beta_labels:
+        if args.graded_v3 or args.finalize_validation or args.finalize_test:
+            parser.error("--beta-labels — для эксперимента и набора ablation; "
+                         "graded-v3 бету не берёт")
+        if not os.path.isfile(args.beta_labels):
+            parser.error(f"--beta-labels: нет файла {args.beta_labels}")
     if args.finalize_validation:
         result = finalize_graded_v3_validation(PeakclipStore())
         print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -85,9 +111,12 @@ def main():
             experimental=args.experimental,
             include_comparison=args.include_comparison,
             include_weak=args.include_weak, modes=modes,
+            beta_labels=args.beta_labels,
         )
         print(f"Suite: {result['suite_path']}")
         print(json.dumps(result["suite"]["gates"], ensure_ascii=False, indent=2))
+        # Все эксперименты набора — по Twitch: бета в них режется одинаково.
+        report = result["results"]["chat:early"]["report"]
     else:
         if len(modes) != 1:
             parser.error("a single --feature-set requires early or mature --signal-mode")
@@ -97,11 +126,14 @@ def main():
             include_comparison=args.include_comparison,
             include_weak=args.include_weak,
             feature_set=args.feature_set, signal_mode=modes[0],
+            beta_labels=args.beta_labels,
         )
         report = result["report"]
         print(f"Experiment: {result['experiment_dir']}")
         print(json.dumps(report["metrics"]["macro"], indent=2))
         print(report["decision"])
+    if args.beta_labels:
+        print_beta(report["dataset"]["beta"])
 
 
 if __name__ == "__main__":

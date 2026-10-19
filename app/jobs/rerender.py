@@ -838,7 +838,12 @@ def attempt(item, user):
     except RerenderError as exc:
         error, status = exc.message, exc.status
     except Exception as exc:  # noqa: BLE001 — один клип не должен ронять остальные
-        error, status = str(exc), 500
+        # Текст исключения — в журнал, а не в ответ: в нём пути на сервере и
+        # вывод ffmpeg (как и у аварии всей задачи, queue.render_status).
+        # Интерфейс по статусу 500 и так говорит «не смог перекодировать».
+        import traceback
+        print(f"Перерисовка клипа упала: {exc}\n{traceback.format_exc()}", flush=True)
+        error, status = "Перерисовка не удалась. Попробуйте ещё раз.", 500
     return {"ok": False, "status": status, "error": error,
             "clip_url": item.get("clip_url"), "title": item.get("new_title")}
 
