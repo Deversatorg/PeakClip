@@ -165,6 +165,63 @@ check("у каждой находки есть слова для отчёта",
       <= set(clip_passport.FINDING_WORDS), True)
 
 print()
+print("версия клипа: что вшито и чей кадр")
+from jobs import clip_versions  # noqa: E402
+
+# Запись клипа, как её пишет нарезка с октября 2026, и что тогда в её файлах.
+CUT = {"clip": "c.mp4", "vertical_file": "c_vertical.mp4", "vertical_mode": "smart",
+       "vertical_template": "smart",
+       "subtitles": {"burned": False, "style": "tiktok_classic", "position": "auto"}}
+ORIGINAL = {"id": "v1", "kind": "original", "subtitles": None, "title_profile": None,
+            "title_off": False, "music": None, "footage": None,
+            "framing": {"mode": "smart", "template": "smart", "version": "v1"}}
+MARKER = {"style": "marker_box", "position": "bottom"}
+BLUR = {"mode": "blur", "template": "blur", "confidence": 1.0, "reason": "", "manual_crop": None}
+
+
+def entry(n, kind, clean, **details):
+    """Версия истории, как её пишет clip_versions.add: чистую вертикаль, которую
+    правка не переписывала, она держит файлом прежней версии (`clean`)."""
+    own = clip_versions.version_names("c", f"v{n}")
+    return {"id": f"v{n}", "n": n, "kind": kind, "details": details,
+            "files": {"vertical": own["vertical"],
+                      "vertical_clean": clip_versions.version_names("c", clean)["vertical_clean"]}}
+
+
+edited = {"active": "v4", "versions": [
+    entry(1, "original", "v1"),
+    entry(2, "burn", "v1", subtitles=MARKER, title_profile="tiktok_classic", title_off=None,
+          music={"track_id": "t1"}, footage=None),
+    entry(3, "framing", "v3", subtitles=MARKER, title_profile="tiktok_classic", framing=BLUR),
+    entry(4, "burn", "v3", subtitles="off", title_profile="tiktok_classic", title_off=True,
+          music=None, footage={"id": "f1"}),
+]}
+check("истории нет — исходник: ничего не вшито, кадр нарезки",
+      clip_versions.contents(None, "c", "v1", CUT), ORIGINAL)
+check("нарезка с burn_subs — у исходника её субтитры",
+      clip_versions.contents(None, "c", "v1", {**CUT, "subtitles": {
+          "burned": True, "style": "boxed", "position": "auto"}})["subtitles"],
+      {"style": "boxed", "position": "auto"})
+check("прожиг: субтитры, заголовок и музыка — его, кадр — нарезки",
+      clip_versions.contents(edited, "c", "v2", CUT),
+      {"id": "v2", "kind": "burn", "subtitles": MARKER, "title_profile": "tiktok_classic",
+       "title_off": False, "music": {"track_id": "t1"}, "footage": None,
+       "framing": {"mode": "smart", "template": "smart", "version": "v1"}})
+check("кадр: свой, вшитое — унаследованное от прожига, музыки в новой вертикали нет",
+      [clip_versions.contents(edited, "c", "v3", CUT)[key]
+       for key in ("kind", "subtitles", "music", "framing")],
+      ["framing", MARKER, None, {"mode": "blur", "template": "blur", "version": "v3"}])
+check("прожиг после кадра: кадр — той версии, чью чистую вертикаль он взял",
+      [clip_versions.contents(edited, "c", "v4", CUT)[key]
+       for key in ("subtitles", "title_off", "footage", "framing")],
+      ["off", True, {"id": "f1"}, {"mode": "blur", "template": "blur", "version": "v3"}])
+pruned = {"active": "v4", "versions": [edited["versions"][0], edited["versions"][3]]}
+check("версия, кадрировавшая вертикаль, ушла из истории — кадр не узнать",
+      clip_versions.contents(pruned, "c", "v4", CUT)["framing"], None)
+check("вертикали нет — и кадра нет",
+      clip_versions.contents(None, "c", "v1", {**CUT, "vertical_file": None})["framing"], None)
+
+print()
 print("маршруты: свой человек и счётчик частоты")
 routes = open(os.path.join(APP, "api", "routers", "account.py"), encoding="utf-8").read()
 check("у оценки и её снятия — счётчик частоты",
@@ -230,11 +287,16 @@ def run_service():
                     db.add(row)
                     db.flush()
                     files[kind_] = str(row.id)
+                # Как пишет нарезка с октября 2026: субтитры не вшиты, кадр —
+                # тот, что она выбрала.
                 records.append({"uid": uid, "clip": f"clip_{n}_{title}.mp4",
                                 "vertical_file": f"clip_{n}_{title}_vertical.mp4",
                                 "candidate_id": f"cand-{uid}", "event_time": "0:01:00",
                                 "duration_s": 1.0, "title": uid, "files": files,
-                                "clip_version": {"version_id": f"v-{uid}"}})
+                                "clip_version": {"version_id": f"v-{uid}"},
+                                "vertical_mode": "smart", "vertical_template": "smart",
+                                "subtitles": {"burned": False, "style": "tiktok_classic",
+                                              "position": "auto"}})
             # Пул прогона с признаками: из него берётся снимок момента.
             pool = [{"candidate_id": f"cand-{uid}", "event_seconds": 60.0,
                      "rank_percentile": 0.5} for uid in clips]
@@ -261,6 +323,13 @@ def run_service():
         with session_factory()() as db:
             return db.execute(select(ClipRating.moment).where(
                 ClipRating.user_id == user_id, ClipRating.clip_key == key)).scalar_one()
+
+    def downloads(user_id):
+        """(meta, снимок) скачиваний человека по порядку."""
+        with session_factory()() as db:
+            return db.execute(select(ClipEvent.meta, ClipEvent.moment).where(
+                ClipEvent.user_id == user_id, ClipEvent.kind == "download")
+                .order_by(ClipEvent.id)).all()
 
     def make_media(path, size, audio=None, delay=0.0):
         """Настоящий файл на 2 с: паспорт читают ffprobe и ffmpeg, не заглушку."""
@@ -332,6 +401,9 @@ def run_service():
                   (moment["candidate"]["candidate_id"], moment["clip"]["clip_version"],
                    moment["position"]["clip"], moment["run"]["job_id"]),
                   ("cand-m1", {"version_id": "v-m1"}, 1, str(mine_run)))
+            check("клип без истории версий — перед глазами исходник после нарезки",
+                  (moment["schema"], moment["version"]),
+                  ("beta-moment-v3", {**ORIGINAL, "active": "v1"}))
             first_update = row.updated_at
             again = mine.put(rate(mine_run, "m1"), json={"grade": 3, "reasons": ["title"],
                                                           "note": ""}).json()["rating"]
@@ -473,17 +545,18 @@ def run_service():
             check("чужой файл — 404",
                   theirs.post(f"/api/clips/{vertical}/download").status_code, 404)
             got = events(owner_id, "download")
-            check("два скачивания записаны",
+            check("два скачивания записаны, с id строки скачанного файла",
                   [(e.job_id, e.clip_key, e.candidate_id, e.meta) for e in got],
-                  [(mine_run, "m1", "cand-m1", {"file": "vertical", "via": "button"}),
-                   (mine_run, "m1", "cand-m1", {"file": "vertical", "via": "link"})])
+                  [(mine_run, "m1", "cand-m1",
+                    {"file": "vertical", "via": "button", "clip_id": vertical}),
+                   (mine_run, "m1", "cand-m1",
+                    {"file": "vertical", "via": "link", "clip_id": vertical})])
             check("чужое скачивание не записано", events(other_id, "download"), [])
-            with session_factory()() as db:
-                moments = db.execute(select(ClipEvent.moment).where(
-                    ClipEvent.user_id == owner_id, ClipEvent.kind == "download")).scalars().all()
-            check("у скачивания — снимок того же момента",
-                  [(item["candidate"]["candidate_id"], item["position"]["clip"])
-                   for item in moments], [("cand-m1", 1), ("cand-m1", 1)])
+            moments = [moment for _, moment in downloads(owner_id)]
+            check("у скачивания — снимок того же момента и версия файла: исходник",
+                  [(item["candidate"]["candidate_id"], item["position"]["clip"],
+                    item["version"]["id"]) for item in moments],
+                  [("cand-m1", 1, "v1"), ("cand-m1", 1, "v1")])
 
             print()
             print("удаление — сигнал «не взял»")
@@ -550,6 +623,109 @@ def run_service():
                   True)
             check("history.runs_for не падает без прогонов",
                   history.runs_for(type("U", (), {"id": owner_id})()), [])
+
+        print()
+        print("версия перед глазами: прожиг, кадр, скачивание")
+        from jobs import service, uploads
+        seer_id = make_user("seer@example.com")
+        seen_run, (record,) = make_run(seer_id, "Версии", clips=("w1",))
+        folder = os.path.join(OUTPUT_DIR, str(seen_run))
+        base = clip_versions.clean_base_of(record["clip"])
+        main = clip_versions.main_names(base)
+        for role, name in main.items():
+            with open(os.path.join(folder, name), "w", encoding="utf-8") as handle:
+                handle.write(role)
+
+        def edit(kind, changed, details, uploaded):
+            """Правка, как её делают у сервиса прожиг (rerender.burn) и кадр
+            (rerender_framing): новая версия истории, её файлы — в хранилище, и
+            запись прогона указывает на них. Файлы на диске — те же: что в
+            них, снимку не важно."""
+            clip_versions.ensure(folder, base)
+            made, _ = clip_versions.add(folder, base, kind, changed, details=details)
+            files, _ = uploads.store_version(
+                str(seen_run), {role: os.path.join(folder, main[role]) for role in uploaded},
+                "Версии")
+            clip_versions.set_blob(folder, base, made["id"], files)
+            service.rename_clip(str(seen_run), main[uploaded[0]], "Версии",
+                                type("U", (), {"id": seer_id})(), files=files)
+            return files
+
+        with TestClient(webapp.app) as seer:
+            seer.post("/api/auth/login",
+                      json={"email": "seer@example.com", "password": "dlinnyiparol"})
+
+            def rated():
+                answer = seer.put(rate(seen_run, "w1"), json={"grade": 1, "reasons": ["bad_frame"]})
+                return answer.status_code, moment_of(seer_id, "w1")
+
+            def downloaded(clip_id):
+                seer.post(f"/api/clips/{clip_id}/download")
+                return downloads(seer_id)[-1]
+
+            burned = edit("burn", ("ass", "horizontal", "vertical"), {
+                "music": {"track_id": "t-1"}, "footage": None, "title_off": None,
+                "subtitles": MARKER, "title_profile": "tiktok_classic"},
+                ("horizontal", "vertical"))
+            status, moment = rated()
+            check("оценка после «Вшить в MP4» — про вшитую версию",
+                  (status, moment["version"]),
+                  (200, {"id": "v2", "active": "v2", "kind": "burn", "subtitles": MARKER,
+                         "title_profile": "tiktok_classic", "title_off": False,
+                         "music": {"track_id": "t-1"}, "footage": None,
+                         "framing": {"mode": "smart", "template": "smart", "version": "v1"}}))
+            with session_factory()() as db:
+                version_id = db.execute(select(ClipRating.version_id).where(
+                    ClipRating.user_id == seer_id)).scalar_one()
+            check("запись клипа в снимке — как нарезан, рецепт нарезки в строке — тот же",
+                  (moment["clip"]["subtitles"]["burned"], version_id), (False, "v-w1"))
+            meta, moment = downloaded(burned["vertical"])
+            check("скачана вшитая вертикаль: id её строки и версия с её субтитрами",
+                  (meta, moment["version"]["id"], moment["version"]["subtitles"]),
+                  ({"file": "vertical", "via": "button", "clip_id": burned["vertical"]},
+                   "v2", MARKER))
+
+            prev = clip_versions.active_details(folder, base)
+            edit("framing", ("vertical", "vertical_clean"), {
+                **{key: prev[key] for key in clip_versions.DECOR_FIELDS
+                   if prev.get(key) is not None},
+                "framing": {**BLUR, "reason": "режим выбран вручную"}}, ("vertical",))
+            _, moment = rated()
+            check("оценка после перекадрирования — кадр новой версии, вшитое унаследовано",
+                  [moment["version"][key] for key in ("id", "kind", "framing", "subtitles")],
+                  ["v3", "framing", {"mode": "blur", "template": "blur", "version": "v3"},
+                   MARKER])
+            check("а запись клипа так и говорит, что кадр — smart",
+                  moment["clip"]["vertical_mode"], "smart")
+            meta, moment = downloaded(burned["horizontal"])
+            check("горизонталь после кадра — файл прожига: версия v2 с её музыкой, активна v3",
+                  (meta["clip_id"], [moment["version"][key] for key in ("id", "active", "music")]),
+                  (burned["horizontal"], ["v2", "v3", {"track_id": "t-1"}]))
+            meta, moment = downloaded(record["files"]["vertical"])
+            check("вкладка, открытая до прожига, отдаёт файл нарезки — так и записано",
+                  (meta["clip_id"], moment["version"]["id"], moment["version"]["active"],
+                   moment["version"]["subtitles"]),
+                  (record["files"]["vertical"], "v1", "v3", None))
+
+            edit("burn", ("ass", "horizontal", "vertical"), {
+                "music": None, "footage": {"id": "f-1"}, "title_off": True, "subtitles": "off",
+                "title_profile": "tiktok_classic"}, ("horizontal", "vertical"))
+            _, moment = rated()
+            check("прожиг после кадра: кадр — по-прежнему v3, субтитры выключены, заголовка нет",
+                  [moment["version"][key] for key in ("id", "framing", "subtitles", "title_off",
+                                                      "footage")],
+                  ["v4", {"mode": "blur", "template": "blur", "version": "v3"}, "off", True,
+                   {"id": "f-1"}])
+            clip_versions.activate(folder, base, "v1")
+            _, moment = rated()
+            check("вернулись к исходнику — снова v1, ничего не вшито",
+                  moment["version"], {**ORIGINAL, "active": "v1"})
+            with mock.patch.object(clip_versions, "contents",
+                                   side_effect=RuntimeError("история не читается")):
+                status, moment = rated()
+            check("версия не узналась — оценка и снимок с признаками всё равно записаны",
+                  (status, moment["version"], moment["candidate"]["candidate_id"]),
+                  (200, None, "cand-w1"))
     finally:
         for folder in folders:
             shutil.rmtree(folder, ignore_errors=True)

@@ -63,8 +63,11 @@ class ClipRating(Base):
     # Ключ клипа в наборе прогона (jobs/clip_files.clip_key): uid, у старых
     # прогонов — имя файла.
     clip_key: Mapped[str] = mapped_column(Text, nullable=False)
-    # Момент и версия на момент оценки: по ним разметка ложится на признаки
-    # кандидата, а причина «плохой кадр» — на ту версию, которую видели.
+    # Момент и рецепт нарезки (clip_contract.clip_version): по моменту
+    # разметка ложится на признаки кандидата. Рецепт прожиг и
+    # перекадрирование не меняют; версия, которую видели, и что в неё вшито —
+    # в снимке (moment["version"], с 2026-10-19), и причина «плохой кадр»
+    # ложится на неё.
     candidate_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     version_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
 
@@ -100,7 +103,9 @@ class ClipEvent(Base):
     candidate_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
 
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
-    # Подробности: какой файл скачан (вертикаль или горизонталь) и откуда.
+    # Подробности: какой файл скачан (вертикаль или горизонталь), id его
+    # строки clips (`clip_id`, с 2026-10-19: у каждой версии клипа свои) и
+    # откуда.
     meta: Mapped[dict] = mapped_column(JSON_COLUMN, nullable=False, default=dict)
     # Снимок момента на минуту сигнала — как у оценки.
     moment: Mapped[dict | None] = mapped_column(JSON_COLUMN, deferred=True)

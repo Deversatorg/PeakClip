@@ -642,3 +642,70 @@ def response(folder, cb, entry, data, user, item=None):
         name = main["horizontal"] if "horizontal" in paths else main["vertical"]
         store.rename_clip(os.path.basename(folder), name, title, user, files=files)
     return result
+
+
+# --- для разметки беты -----------------------------------------------------
+
+def made_by(data, cb, entry, role):
+    """Версия, которая сняла файл роли `role` у версии `entry`, или None.
+
+    Правка снимает заново только то, что переписала (add, `changed`); прочие
+    роли версия берёт у прежней активной тем же файлом — под именем той
+    версии. Так прожиг после перекадрирования держит чистую вертикаль «Кадра».
+    """
+    name = ((entry or {}).get("files") or {}).get(role)
+    if not name:
+        return None
+    return next((item for item in (data or {}).get("versions") or []
+                 if version_names(cb, item.get("id"))[role] == name), None)
+
+
+def contents(data, cb, vid, clip):
+    """Что в файлах версии `vid` — вшитое и кадр, для снимка оценки беты.
+
+    `data` — история клипа (None — её нет: клип такой, каким вышел из
+    нарезки), `clip` — его запись в прогоне. subtitles — как у burned_decor:
+    {style, position}, "off" или None, если не вшиты; у исходника — то, что
+    вшила сама нарезка (burn_subs; с октября 2026 у клипов формы — ничего).
+    Заголовок, музыка и вставка — из подробностей версии. framing — кадр
+    вертикали: {mode, template, version} — режим, шаблон и версия, которая
+    кадрировала (v1 — нарезка); None — вертикали нет или кадр не узнать.
+    """
+    entry = (entry_of(data, vid) if data else None) or {}
+    details = entry.get("details") or {}
+    subtitles = burned_decor(details)
+    if (subtitles is None and entry.get("kind", "original") == "original"
+            and isinstance(clip.get("subtitles"), dict)):
+        subtitles = burned_decor(clip)
+    return {"id": vid, "kind": entry.get("kind") or "original", "subtitles": subtitles,
+            "title_profile": details.get("title_profile"),
+            "title_off": bool(details.get("title_off")),
+            "music": details.get("music") or None, "footage": details.get("footage") or None,
+            "framing": _framing(data, cb, entry, clip)}
+
+
+def _framing(data, cb, entry, clip):
+    """Кадр вертикали версии — см. contents.
+
+    Свой кадр — у версии «Кадр». Прожиг кадр не меняет: вертикаль он собирает
+    из чистой вертикали прежней активной версии и берёт её файл как есть,
+    поэтому кадр — той версии, что этот файл сняла (made_by). Кадр исходника
+    выбрала нарезка — он в записи клипа.
+    """
+    files = entry.get("files") or {}
+    if not (files.get("vertical") or clip.get("vertical_file")):
+        return None
+    source = entry
+    if not (entry.get("details") or {}).get("framing") and files.get("vertical_clean"):
+        source = made_by(data, cb, entry, "vertical_clean")
+        if source is None:
+            # Версия, кадрировавшая вертикаль, ушла из истории (_prune).
+            return None
+    framing = (source.get("details") or {}).get("framing")
+    if framing:
+        return {"mode": framing.get("mode"), "template": framing.get("template"),
+                "version": source.get("id")}
+    if source.get("kind", "original") != "original" or not clip.get("vertical_mode"):
+        return None
+    return {"mode": clip.get("vertical_mode"), "template": clip.get("vertical_template"),
+            "version": "v1"}

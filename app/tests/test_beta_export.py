@@ -114,6 +114,7 @@ def clip_record(key, candidate_id, **extra):
     """Запись клипа, как её хранит прогон: со ссылками, файлами и таймингами слов,
     которым в снимке не место."""
     return {"uid": key, "candidate_id": candidate_id, "title": f"Клип {key}",
+            "clip": f"clip_{key}.mp4",
             "event_time": "0:10:00", "duration_s": 30.0, "vertical_mode": "auto",
             "clip_version": {"version_id": f"v-{key}", "schema_version": 1},
             "url": f"/files/x/{key}.mp4", "files": {"vertical": str(uuid.uuid4())},
@@ -294,7 +295,11 @@ try:
     moment = clip_feedback.snapshot(jobs[JA], record_of(JA, "a1"))
     check("схема и прогон", (moment["schema"], moment["run"]["job_id"],
                              moment["run"]["lab_run_id"], moment["run"]["vod_id"]),
-          ("beta-moment-v2", str(JA), "111-aaaa", "111"))
+          ("beta-moment-v3", str(JA), "111-aaaa", "111"))
+    check("версия перед глазами: истории нет — исходник, без вертикали — без кадра",
+          moment["version"], {"id": "v1", "active": "v1", "kind": "original", "subtitles": None,
+                              "title_profile": None, "title_off": False, "music": None,
+                              "footage": None, "framing": None})
     check("кто поставил момент и чьей моделью: прогон по чату — чат, модели нет",
           (moment["position"]["picked_by"], moment["position"]["model_track"]), ("chat", None))
     check("параметры прогона — без адреса записи",
@@ -421,6 +426,19 @@ try:
           (rows_by["111", "c4"]["created_at"], rows_by["111", "c4"]["updated_at"]),
           (at(26).isoformat(), at(28).isoformat()))
     check("схема метки — своя", {row["label_schema_version"] for row in rows}, {"beta-grade-v1"})
+
+    def older(item):
+        """Та же строка со снимком прежней схемы: у v2 версии перед глазами нет."""
+        moment = item["moment"]
+        if moment:
+            moment = {key: value for key, value in moment.items() if key != "version"}
+            moment["schema"] = "beta-moment-v2"
+        return {**item, "moment": moment}
+
+    old = ([older(item) for item in ratings], [older(item) for item in events])
+    check("снимки v2 читаются как раньше: те же строки и те же голоса",
+          (beta_export.build(*old, gone={GONE})[0], beta_export.build_votes(*old, gone={GONE})[0]),
+          (rows, beta_export.build_votes(ratings, events, gone={GONE})[0]))
 
     # 0 — сломанный клип: метки нет, и правило причин тут ни при чём — даже
     # без него и даже рядом с хорошей оценкой другого человека.

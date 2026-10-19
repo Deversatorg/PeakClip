@@ -17,6 +17,12 @@
 минуту, когда человек решил. Так каждая строка сразу годится в датасет, и
 обучению не нужен ни прогон, который успеют удалить, ни база воркера.
 
+Версия — та, что была перед глазами (seen_version, 2026-10-19): версия
+истории клипа (jobs/clip_versions), что в неё вшито и чей кадр. Запись клипа
+в прогоне этого не знает: прожиг и перекадрирование правят в ней только
+название и файлы. У скачивания версия — та, чей файл взят, а в `meta` — id
+его строки clips.
+
 У оценки «0 · сломан» в снимке ещё и паспорт файлов клипа (`file`,
 2026-10-19, jobs/clip_passport): что в них на самом деле — дорожки, сдвиг
 звука, громкость. Файлы уходят с уборкой, а разобрать поломку нужно и потом.
@@ -27,11 +33,12 @@
 import json
 import math
 import os
+import re
 import uuid
 
 from sqlalchemy import delete, func, select
 
-from jobs import clip_files
+from jobs import clip_files, clip_versions
 from jobs.clip_manage import ClipManageError, find_clip
 from models.clip_feedback import REASONS_BY_GRADE
 
@@ -42,7 +49,10 @@ from models.clip_feedback import REASONS_BY_GRADE
 # моделью резал прогон (pick_source, model_of); у v1 это выводится из прочего.
 # Паспорт файла у оценки 0 (`file`, 2026-10-19) — поле добавочное: выгрузка
 # его не читает, и схема осталась прежней.
-SNAPSHOT_SCHEMA = "beta-moment-v2"
+# v3 (2026-10-19): версия перед глазами (`version`, seen_version). `clip` —
+# по-прежнему запись клипа: субтитры и кадр в ней — какими их оставила
+# нарезка, хоть клип потом и прожигали. У v1 и v2 версии нет вовсе.
+SNAPSHOT_SCHEMA = "beta-moment-v3"
 CLIP_FIELDS = ("uid", "title", "title_profile", "event_time", "duration_s", "boundary_source",
                "audio_filter", "language", "subtitles", "subtitle_style", "vertical_mode",
                "vertical_template", "vertical_confidence", "vertical_reason", "widened",
@@ -53,6 +63,10 @@ LOCAL_ML = ("local_ml", "local_ml_only")
 # этого скачивание работает, но в сводку не идёт: сигнал — не повод отказать
 # в файле, а зациклившийся скрипт не должен раздувать таблицу.
 DOWNLOAD_EVENTS_PER_HOUR = 300
+
+# Файлы правок клипа лежат в хранилище в папке своей версии хранилища
+# (uploads.store_version: …/v2/<файл>), файлы нарезки — без неё.
+EDIT_KEY = re.compile(r"/v\d+/[^/]+$")
 
 
 def _session():
@@ -128,7 +142,7 @@ def model_of(clip, ranking_groups, params):
     return track, groups.get("model_experiment_id") or None
 
 
-def snapshot(job, record, candidate_id=""):
+def snapshot(job, record, candidate_id="", taken=None):
     """Снимок момента на минуту оценки или сигнала — готовая строка датасета.
 
     Признаки кандидата берутся из пула в результате прогона: там весь пул,
@@ -138,16 +152,66 @@ def snapshot(job, record, candidate_id=""):
     признаков: параметры, версия и место в выдаче пишутся всё равно, а
     выгрузка такую строку посчитает отдельно.
 
+    `taken` — строка clips скачанного файла: версия в снимке — его
+    (seen_version).
+
     Ничего не роняет: сбой снимка — не повод отказать в оценке или файле.
     """
     try:
-        return _snapshot(job, record or {}, candidate_id)
+        return _snapshot(job, record or {}, candidate_id, taken)
     except Exception as exc:  # noqa: BLE001 — см. docstring
         print(f"Снимок момента для прогона {job.id} не снят ({exc})", flush=True)
         return None
 
 
-def _snapshot(job, record, candidate_id):
+def seen_version(job, record, taken=None):
+    """Версия клипа перед глазами: что в неё вшито и чей кадр
+    (clip_versions.contents), плюс `active` — какая версия активна.
+
+    Оценка — про активную версию истории: её играет окно клипа. Скачивание —
+    про версию, чей файл взят (`taken`, строка clips). Обычно это та же
+    активная, но горизонталь после перекадрирования — файл прежней версии
+    (кадр её не трогает), а вкладка, открытая до переключения версий, отдаёт
+    файл той, что была. Клип без истории — исходник после нарезки, v1.
+
+    Ничего не роняет: не узнали — None, а снимок пишется и без версии.
+    """
+    try:
+        return _seen_version(job, record or {}, taken)
+    except Exception as exc:  # noqa: BLE001 — см. docstring
+        print(f"Версия клипа прогона {job.id} для снимка не узнана ({exc})", flush=True)
+        return None
+
+
+def _seen_version(job, record, taken):
+    from config import OUTPUT_DIR
+    # История лежит рядом с файлами клипа в папке прогона. Записи клипа у
+    # скачивания может уже не быть — тогда её найдёт имя самого файла.
+    name = (record.get("clip") or record.get("vertical_file")
+            or (taken.storage_key.rsplit("/", 1)[-1] if taken is not None else None))
+    if not name:
+        return None
+    cb = clip_versions.clean_base_of(str(name))
+    data = clip_versions.load(os.path.join(OUTPUT_DIR, str(job.id)), cb)
+    active = (data or {}).get("active") or "v1"
+    vid = (_taken_version(data, taken) if taken is not None else None) or active
+    return {**clip_versions.contents(data, cb, vid, record), "active": active}
+
+
+def _taken_version(data, row):
+    """Версия истории, чей файл — строка clips `row`, или None, если не узнать.
+
+    Файл правки записан у своей версии (blob, clip_versions.set_blob); файл
+    нарезки лежит в хранилище без папки версии (EDIT_KEY) — это исходник v1.
+    """
+    wanted = str(row.id)
+    for entry in (data or {}).get("versions") or []:
+        if wanted in {str(value) for value in (entry.get("blob") or {}).values()}:
+            return entry.get("id")
+    return None if EDIT_KEY.search(row.storage_key or "") else "v1"
+
+
+def _snapshot(job, record, candidate_id, taken):
     result = job.result or {}
     candidate_id = str(record.get("candidate_id") or candidate_id or "")
     clips = result.get("clips") or []
@@ -193,6 +257,7 @@ def _snapshot(job, record, candidate_id):
         "candidate": candidate,
         "features_from": source,
         "clip": {name: record[name] for name in CLIP_FIELDS if name in record},
+        "version": seen_version(job, record, taken),
         "position": position,
     })
 
@@ -334,20 +399,21 @@ def ratings_for(db, user_id, job_ids):
     return found
 
 
-def note_event(db, job, kind, record, candidate_id="", **meta):
+def note_event(db, job, kind, record, candidate_id="", taken=None, **meta):
     """Записать сигнал в открытой транзакции вызывающего; коммитит он.
 
     Человек — владелец прогона: до сюда доходят только его собственные
     действия, владельца проверяют раньше. `candidate_id` — момент, если
     записи клипа под рукой нет. Клип в этот момент ещё должен быть в
-    `job.result`: по нему снимок находит место в выдаче.
+    `job.result`: по нему снимок находит место в выдаче. `taken` — строка
+    clips скачанного файла (см. snapshot).
     """
     from models import ClipEvent
     record = record or {}
     db.add(ClipEvent(user_id=job.user_id, job_id=job.id, kind=kind,
                      clip_key=clip_files.clip_key(record),
                      candidate_id=str(record.get("candidate_id") or candidate_id or "")[:64],
-                     meta=meta, moment=snapshot(job, record, candidate_id)))
+                     meta=meta, moment=snapshot(job, record, candidate_id, taken)))
 
 
 def _record_of(job, row):
@@ -383,9 +449,11 @@ def note_download(clip_id, user, via):
             if job is None:
                 return
             # Записи клипа может уже не быть в наборе, но момент известен по
-            # самому файлу — сигнал без ключа всё равно чего-то стоит.
+            # самому файлу — сигнал без ключа всё равно чего-то стоит. Какой
+            # именно файл взят — id его строки: у каждой версии клипа свои.
             note_event(db, job, "download", _record_of(job, row),
-                       candidate_id=row.candidate_id, file=row.kind, via=via)
+                       candidate_id=row.candidate_id, taken=row,
+                       file=row.kind, clip_id=str(row.id), via=via)
             db.commit()
     except Exception as exc:  # noqa: BLE001 — см. docstring
         print(f"Сигнал скачивания клипа {clip_id} не записан ({exc})", flush=True)
