@@ -296,10 +296,8 @@ try:
     check("схема и прогон", (moment["schema"], moment["run"]["job_id"],
                              moment["run"]["lab_run_id"], moment["run"]["vod_id"]),
           ("beta-moment-v3", str(JA), "111-aaaa", "111"))
-    check("версия перед глазами: истории нет — исходник, без вертикали — без кадра",
-          moment["version"], {"id": "v1", "active": "v1", "kind": "original", "subtitles": None,
-                              "title_profile": None, "title_off": False, "music": None,
-                              "footage": None, "framing": None})
+    check("папки прогона нет (файлы убраны по сроку) — версию перед глазами не узнать",
+          ("version" in moment, moment["version"]), (True, None))
     check("кто поставил момент и чьей моделью: прогон по чату — чат, модели нет",
           (moment["position"]["picked_by"], moment["position"]["model_track"]), ("chat", None))
     check("параметры прогона — без адреса записи",

@@ -172,7 +172,8 @@ def seen_version(job, record, taken=None):
     про версию, чей файл взят (`taken`, строка clips). Обычно это та же
     активная, но горизонталь после перекадрирования — файл прежней версии
     (кадр её не трогает), а вкладка, открытая до переключения версий, отдаёт
-    файл той, что была. Клип без истории — исходник после нарезки, v1.
+    файл той, что была. Клип без истории — исходник после нарезки, v1; а
+    без папки прогона (файлы убраны по сроку) версию не узнать.
 
     Ничего не роняет: не узнали — None, а снимок пишется и без версии.
     """
@@ -189,10 +190,11 @@ def _seen_version(job, record, taken):
     # скачивания может уже не быть — тогда её найдёт имя самого файла.
     name = (record.get("clip") or record.get("vertical_file")
             or (taken.storage_key.rsplit("/", 1)[-1] if taken is not None else None))
-    if not name:
+    folder = os.path.join(OUTPUT_DIR, str(job.id))
+    if not name or not os.path.isdir(folder):
         return None
     cb = clip_versions.clean_base_of(str(name))
-    data = clip_versions.load(os.path.join(OUTPUT_DIR, str(job.id)), cb)
+    data = clip_versions.load(folder, cb)
     active = (data or {}).get("active") or "v1"
     vid = (_taken_version(data, taken) if taken is not None else None) or active
     return {**clip_versions.contents(data, cb, vid, record), "active": active}

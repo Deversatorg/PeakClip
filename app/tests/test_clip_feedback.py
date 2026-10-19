@@ -720,6 +720,9 @@ def run_service():
             _, moment = rated()
             check("вернулись к исходнику — снова v1, ничего не вшито",
                   moment["version"], {**ORIGINAL, "active": "v1"})
+            from jobs import clip_feedback
+            check("папки прогона нет (файлы убраны по сроку) — версию не узнать",
+                  clip_feedback.seen_version(type("J", (), {"id": uuid.uuid4()})(), record), None)
             with mock.patch.object(clip_versions, "contents",
                                    side_effect=RuntimeError("история не читается")):
                 status, moment = rated()
