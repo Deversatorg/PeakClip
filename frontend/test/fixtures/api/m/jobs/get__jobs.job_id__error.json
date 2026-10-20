@@ -1,0 +1,87 @@
+{
+  "meta": {
+    "id": "m.jobs.get__jobs.job_id__error",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/jobs/{job_id}",
+    "scenario": "error",
+    "capturedAt": "2026-10-20",
+    "notes": "Прогон закрыт сборщиком зависших (jobs/sweeper): воркер перестал стучать больше трёх минут. Сборщик настоящий, его запустил запрос GET /api/jobs/active; снимок и журнал — что успел опубликовать воркер. Состояние задано данными, как в test_queue.py и test_resume_run.py: строка в jobs, снимок прогресса и журнал в Redis; воркер не запускался. Хранилища (S3) в снятии нет: адреса клипов /files/..., без подписанных ссылок."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/jobs/<uuid:1>",
+    "query": {
+      "log_from": "0"
+    },
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "status": "error",
+      "run_id": null,
+      "progress": {
+        "stage": "scanning",
+        "label": "Сканирую чат",
+        "percent": 16,
+        "scan": {
+          "done": 14,
+          "total": 40,
+          "messages": 18230,
+          "phase": "scan"
+        },
+        "coverage": 35.0,
+        "moments": [],
+        "signal": null,
+        "cutting": null,
+        "vod": {
+          "title": "Стрим",
+          "duration": 7200.0
+        }
+      },
+      "log_lines": [
+        "Читаю информацию о стриме",
+        "Запись: Стрим, 2 ч 00 мин",
+        "Сканирую чат: 40 окон"
+      ],
+      "log_total": 3,
+      "clips": [],
+      "plot_url": null,
+      "error": "Прогон прервался: воркер перестал отвечать. Запустите заново — скачанное и распознанное осталось в кэше, поэтому будет быстрее.",
+      "run_status": null,
+      "degradation_reason": "",
+      "comparison": null,
+      "ranking_groups": null,
+      "candidates": {},
+      "feedback_submitted": false,
+      "extension": null,
+      "sequential": false,
+      "single_clip": false,
+      "job": {
+        "job_id": "<uuid:1>",
+        "kind": "run",
+        "parent_id": null,
+        "status": "error",
+        "title": "Стрим",
+        "queued_at": "<ts>",
+        "started_at": "<ts>",
+        "finished_at": "<ts>",
+        "params": {
+          "url": "https://www.twitch.tv/videos/1",
+          "platform": "twitch",
+          "mode": "highlights",
+          "top": 3,
+          "burn_subs": false,
+          "vertical": "off"
+        }
+      }
+    }
+  }
+}

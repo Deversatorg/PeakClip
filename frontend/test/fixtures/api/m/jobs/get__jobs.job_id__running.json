@@ -1,0 +1,216 @@
+{
+  "meta": {
+    "id": "m.jobs.get__jobs.job_id__running",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/jobs/{job_id}",
+    "scenario": "running",
+    "capturedAt": "2026-10-20",
+    "notes": "Очередной опрос идущего прогона: log_from=3 из шести строк журнала, пришли три новые. Нарезка второго клипа, первый уже в списке. Состояние задано данными, как в test_queue.py и test_resume_run.py: строка в jobs, снимок прогресса и журнал в Redis; воркер не запускался. Хранилища (S3) в снятии нет: адреса клипов /files/..., без подписанных ссылок."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/jobs/<uuid:1>",
+    "query": {
+      "log_from": "3"
+    },
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "status": "running",
+      "run_id": null,
+      "progress": {
+        "stage": "cutting",
+        "label": "Нарезаю клипы",
+        "percent": 72,
+        "scan": {
+          "done": 5,
+          "total": 5,
+          "messages": 52310,
+          "phase": "refine"
+        },
+        "coverage": 100.0,
+        "moments": [
+          {
+            "index": 1,
+            "time": "0:05:00",
+            "z": 7.2,
+            "span": 30,
+            "chapter_title": null,
+            "mode": null,
+            "at": 310.0,
+            "percentile": 98.5,
+            "reactors": 48.0,
+            "from": 300.0,
+            "to": 330.0
+          },
+          {
+            "index": 2,
+            "time": "0:10:00",
+            "z": 6.1,
+            "span": 30,
+            "chapter_title": null,
+            "mode": null,
+            "at": 610.0,
+            "percentile": 97.5,
+            "reactors": 37.0,
+            "from": 600.0,
+            "to": 630.0
+          },
+          {
+            "index": 3,
+            "time": "0:15:00",
+            "z": 5.4,
+            "span": 30,
+            "chapter_title": null,
+            "mode": null,
+            "at": 910.0,
+            "percentile": 96.5,
+            "reactors": 29.0,
+            "from": 900.0,
+            "to": 930.0
+          }
+        ],
+        "signal": {
+          "duration": 7200.0,
+          "values": [
+            0.2667,
+            0.3333,
+            0.6,
+            0.4,
+            0.8,
+            0.5333,
+            0.2667,
+            1.0,
+            0.4,
+            0.3333,
+            0.2667,
+            0.2667
+          ]
+        },
+        "cutting": {
+          "current": 2,
+          "total": 3,
+          "label": "Клип 2 из 3",
+          "step": "Кодирую видео"
+        },
+        "vod": {
+          "title": "Стрим",
+          "duration": 7200.0
+        }
+      },
+      "log_lines": [
+        "Найдено сообщений: 52310",
+        "Моменты найдены: 3",
+        "Клип 1 из 3: готов"
+      ],
+      "log_total": 6,
+      "clips": [
+        {
+          "uid": "uid-c1",
+          "url": "/files/<uuid:1>/clip_1_0-01-00_Клип c1.mp4",
+          "clip": "clip_1_0-01-00_Клип c1.mp4",
+          "title": "Клип c1",
+          "words": false,
+          "language": "ru",
+          "subtitles": {
+            "style": "tiktok_classic",
+            "burned": false,
+            "position": "auto"
+          },
+          "duration_s": 30.0,
+          "event_time": "0:05:00",
+          "description": "",
+          "audio_filter": "clean",
+          "candidate_id": "c1",
+          "clip_version": {
+            "moment": {
+              "platform": "twitch",
+              "source_id": "1",
+              "candidate_id": "c1",
+              "event_seconds": 310.0,
+              "schema_version": "clip-contract-v1"
+            },
+            "settings": {
+              "use_asr": true,
+              "language": "ru",
+              "renderer": "cutter-v1",
+              "asr_model": "large-v3-turbo",
+              "resolution": "720p",
+              "audio_filter": "clean",
+              "max_duration": 45,
+              "vertical_mode": "",
+              "subtitle_style": "tiktok_classic",
+              "dynamic_duration": false
+            },
+            "version_id": "81187a9e338ba7deeed46654",
+            "verification": "unverified",
+            "render_window": {
+              "end": 330.0,
+              "start": 300.0
+            },
+            "schema_version": "clip-contract-v1",
+            "boundary_source": "chat",
+            "requested_window": {
+              "end": 330.0,
+              "start": 300.0
+            },
+            "measured_duration": null,
+            "parent_version_id": null
+          },
+          "subtitle_url": "/files/<uuid:1>/clip_1_0-01-00_Клип c1.ass",
+          "title_profile": "tiktok_classic",
+          "vertical_file": "",
+          "vertical_mode": "",
+          "subtitle_error": "",
+          "subtitle_lines": 0,
+          "subtitle_style": "tiktok_classic",
+          "boundary_source": "chat",
+          "vertical_reason": "",
+          "subtitle_warning": "",
+          "version_manifest": "clip-version-81187a9e338ba7deeed46654.json",
+          "vertical_template": "",
+          "vertical_confidence": 0.0,
+          "rating": null
+        }
+      ],
+      "plot_url": null,
+      "error": "",
+      "run_status": null,
+      "degradation_reason": "",
+      "comparison": null,
+      "ranking_groups": null,
+      "candidates": {},
+      "feedback_submitted": false,
+      "extension": null,
+      "sequential": false,
+      "single_clip": false,
+      "job": {
+        "job_id": "<uuid:1>",
+        "kind": "run",
+        "parent_id": null,
+        "status": "running",
+        "title": "Стрим",
+        "queued_at": "<ts>",
+        "started_at": "<ts>",
+        "finished_at": null,
+        "params": {
+          "url": "https://www.twitch.tv/videos/1",
+          "platform": "twitch",
+          "mode": "highlights",
+          "top": 3,
+          "burn_subs": false,
+          "vertical": "off"
+        }
+      }
+    }
+  }
+}

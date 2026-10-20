@@ -1,0 +1,117 @@
+{
+  "meta": {
+    "id": "m.system.get__health__admin",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/health",
+    "scenario": "admin",
+    "capturedAt": "2026-10-20",
+    "notes": "Администратор: дополнительно missing_tools, faces_status, asd_status, asd_problems, полные reranker и local_ml, context. Подмена: public._ollama_status отвечает «Ollama недоступен» — внешний сервис не опрашивается, иначе ответ зависел бы от машины. Остальное (asr, faces, asd, local_ml, missing_tools) настоящее, из образа peakclip-app:dev; на другом образе будет другим."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/health",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "ok": true,
+      "asr": true,
+      "lab": true,
+      "auth": true,
+      "google": false,
+      "faces": false,
+      "asd": true,
+      "local_ml": {
+        "available": true,
+        "reason": "",
+        "signal_mode": "early",
+        "requested_signal_mode": "auto",
+        "feature_set": "media",
+        "experiment_id": "20260901T184514Z-media-early-e6dc9d33",
+        "created_at": "<ts>",
+        "dataset_sha256": "62e2d109603beddd8a3a57539e4ab189ceeeb910c873ad9972552e8919952188",
+        "binary_labels": 161,
+        "graded_labels": 161,
+        "weak_labels": 0,
+        "vod_count": 14,
+        "trained_vod_ids": [
+          "2810402852",
+          "2828710559",
+          "2833694987",
+          "2838081978",
+          "2840607471",
+          "2842369291",
+          "2844190712",
+          "2847839882",
+          "2848779052",
+          "2849652587",
+          "2854332317",
+          "2858844591",
+          "2859763958",
+          "2861625404"
+        ],
+        "evaluation_vod_ids": [
+          "2812816602",
+          "2837096294",
+          "2852399773"
+        ],
+        "validation_vod_ids": [],
+        "test_vod_ids": [],
+        "deployment_eligible": true,
+        "eligible_for_test": false,
+        "status": "",
+        "numeric_gate_passed": false,
+        "blind_validation": {},
+        "model_track": "active",
+        "modes": {
+          "early": {
+            "experiment_id": "20260901T184514Z-media-early-e6dc9d33",
+            "feature_set": "media",
+            "deployment_eligible": true,
+            "created_at": "<ts>"
+          }
+        }
+      },
+      "reranker": {
+        "provider": "ollama",
+        "reachable": false,
+        "model": "qwen2.5:3b",
+        "embedding_model": "qwen3-embedding:0.6b",
+        "model_available": false,
+        "embedding_model_available": false
+      },
+      "missing_tools": [],
+      "faces_status": {
+        "opencv": true,
+        "model": false
+      },
+      "asd_status": {
+        "model": true,
+        "onnxruntime": true,
+        "mfcc": true
+      },
+      "asd_problems": {},
+      "context": {
+        "asr_available": true,
+        "twitch_clips": "public_graphql",
+        "model_modes": {
+          "early": {
+            "experiment_id": "20260901T184514Z-media-early-e6dc9d33",
+            "feature_set": "media",
+            "deployment_eligible": true,
+            "created_at": "<ts>"
+          }
+        }
+      }
+    }
+  }
+}

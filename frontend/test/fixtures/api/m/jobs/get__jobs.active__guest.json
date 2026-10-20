@@ -1,0 +1,27 @@
+{
+  "meta": {
+    "id": "m.jobs.get__jobs.active__guest",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/jobs/active",
+    "scenario": "guest",
+    "capturedAt": "2026-10-20",
+    "notes": "Гость получает тот же пустой ответ, а не 401: шапка спрашивает на каждой странице."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/jobs/active",
+    "query": {},
+    "headers": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "job": null
+    }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "meta": {
+    "id": "m.jobs.get__runs.active__unauthorized",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/runs/active",
+    "scenario": "unauthorized",
+    "capturedAt": "2026-10-20",
+    "notes": "Гость: роутер закрыт целиком."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/runs/active",
+    "query": {},
+    "headers": {},
+    "body": null
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Нужно войти"
+    }
+  }
+}

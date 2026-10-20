@@ -1,0 +1,27 @@
+{
+  "meta": {
+    "id": "m.jobs.post__jobs.job_id.cancel__unauthorized",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/jobs/{job_id}/cancel",
+    "scenario": "unauthorized",
+    "capturedAt": "2026-10-20",
+    "notes": "Гость."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/jobs/<uuid:1>/cancel",
+    "query": {},
+    "headers": {},
+    "body": null
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Нужно войти"
+    }
+  }
+}

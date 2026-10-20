@@ -1,0 +1,29 @@
+{
+  "meta": {
+    "id": "m.jobs.get__runs.active__during_extension",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/runs/active",
+    "scenario": "during_extension",
+    "capturedAt": "2026-10-20",
+    "notes": "Идёт только дорезка готового прогона: в истории активным считается лишь kind=run, поэтому {run: null}, тогда как GET /api/jobs/active отдаёт дорезку. Очередь подменена: дорезка остаётся в статусе queued, воркер не запускается. Состояние задано данными, как в test_queue.py и test_resume_run.py: строка в jobs, снимок прогресса и журнал в Redis; воркер не запускался. Хранилища (S3) в снятии нет: адреса клипов /files/..., без подписанных ссылок."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/runs/active",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "run": null
+    }
+  }
+}

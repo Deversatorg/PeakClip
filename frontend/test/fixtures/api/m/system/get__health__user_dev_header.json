@@ -1,0 +1,44 @@
+{
+  "meta": {
+    "id": "m.system.get__health__user_dev_header",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/health",
+    "scenario": "user_dev_header",
+    "capturedAt": "2026-10-20",
+    "notes": "Обычный человек с заголовком X-Peakclip-Dev: 1: состав как у гостя. Режим разработчика на здоровье не влияет; расширенный состав видят администратор и локальный режим без аккаунтов. Подмена: public._ollama_status отвечает «Ollama недоступен» — внешний сервис не опрашивается, иначе ответ зависел бы от машины. Остальное (asr, faces, asd, local_ml, missing_tools) настоящее, из образа peakclip-app:dev; на другом образе будет другим."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/health",
+    "query": {},
+    "headers": {
+      "x-peakclip-dev": "1",
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "ok": true,
+      "asr": true,
+      "lab": true,
+      "auth": true,
+      "google": false,
+      "faces": false,
+      "asd": true,
+      "local_ml": {
+        "available": true,
+        "reason": ""
+      },
+      "reranker": {
+        "reachable": false,
+        "model_available": false
+      }
+    }
+  }
+}

@@ -1,0 +1,81 @@
+{
+  "meta": {
+    "id": "m.jobs.get__runs.active__running",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/runs/active",
+    "scenario": "running",
+    "capturedAt": "2026-10-20",
+    "notes": "Идёт прогон: Run истории с status, live (стадия, процент, нарезка 2 из 3) и первым готовым клипом. Опрашивает карточка «режется» в профиле. Состояние задано данными, как в test_queue.py и test_resume_run.py: строка в jobs, снимок прогресса и журнал в Redis; воркер не запускался. Хранилища (S3) в снятии нет: адреса клипов /files/..., без подписанных ссылок."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/runs/active",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "run": {
+        "runId": "<uuid:1>",
+        "vodId": "1",
+        "platform": "twitch",
+        "title": "Стрим",
+        "sourceUrl": "https://www.twitch.tv/videos/1",
+        "startedAt": "<ts>",
+        "vodDurationSec": 7200.0,
+        "status": "running",
+        "reranker": "off",
+        "elapsedSec": 0,
+        "expiresAt": null,
+        "pinned": false,
+        "pinnedAt": null,
+        "clips": [
+          {
+            "key": "uid-c1",
+            "favorite": false,
+            "rating": null,
+            "candidateId": "c1",
+            "atSec": 300.0,
+            "durationSec": 30.0,
+            "title": "Клип c1",
+            "vertical": "off",
+            "subtitleStyle": "tiktok_classic",
+            "resolution": "720p",
+            "burnSubs": false,
+            "subtitleWarning": null,
+            "subtitleError": null,
+            "words": false,
+            "bare": false,
+            "subtitlesBurned": null,
+            "thumb": null,
+            "url": "/files/<uuid:1>/clip_1_0-01-00_Клип c1.mp4",
+            "verticalUrl": null,
+            "mainUrl": "/files/<uuid:1>/clip_1_0-01-00_Клип c1.mp4",
+            "downloadUrl": "/files/<uuid:1>/clip_1_0-01-00_Клип c1.mp4",
+            "clipIds": {}
+          }
+        ],
+        "live": {
+          "stage": "cutting",
+          "percent": 72,
+          "cutting": {
+            "current": 2,
+            "total": 3
+          },
+          "queued": false,
+          "stale": false,
+          "expected": 3,
+          "moments": 3
+        }
+      }
+    }
+  }
+}

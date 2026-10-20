@@ -1,0 +1,41 @@
+{
+  "meta": {
+    "id": "m.system.get__health__guest",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/health",
+    "scenario": "guest",
+    "capturedAt": "2026-10-20",
+    "notes": "Гость: общий состав (да/нет и причина local_ml без путей). Подмена: public._ollama_status отвечает «Ollama недоступен» — внешний сервис не опрашивается, иначе ответ зависел бы от машины. Остальное (asr, faces, asd, local_ml, missing_tools) настоящее, из образа peakclip-app:dev; на другом образе будет другим."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/health",
+    "query": {},
+    "headers": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "ok": true,
+      "asr": true,
+      "lab": true,
+      "auth": true,
+      "google": false,
+      "faces": false,
+      "asd": true,
+      "local_ml": {
+        "available": true,
+        "reason": ""
+      },
+      "reranker": {
+        "reachable": false,
+        "model_available": false
+      }
+    }
+  }
+}

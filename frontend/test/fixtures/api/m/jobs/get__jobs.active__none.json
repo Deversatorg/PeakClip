@@ -1,0 +1,29 @@
+{
+  "meta": {
+    "id": "m.jobs.get__jobs.active__none",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/jobs/active",
+    "scenario": "none",
+    "capturedAt": "2026-10-20",
+    "notes": "Прогона нет: обычный ответ, а не 404."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/jobs/active",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "job": null
+    }
+  }
+}

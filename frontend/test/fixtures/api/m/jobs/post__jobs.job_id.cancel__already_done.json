@@ -1,0 +1,30 @@
+{
+  "meta": {
+    "id": "m.jobs.post__jobs.job_id.cancel__already_done",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/jobs/{job_id}/cancel",
+    "scenario": "already_done",
+    "capturedAt": "2026-10-20",
+    "notes": "Отмена пришла, когда прогон уже закончился: не ошибка, ok равно false, статус текущий. Состояние задано данными, как в test_queue.py и test_resume_run.py: строка в jobs, снимок прогресса и журнал в Redis; воркер не запускался. Хранилища (S3) в снятии нет: адреса клипов /files/..., без подписанных ссылок."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/jobs/<uuid:1>/cancel",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "ok": false,
+      "status": "done"
+    }
+  }
+}

@@ -14,6 +14,7 @@
 | Читатель | Исполнитель, который по этому документу напишет `app/tools/capture_api_fixtures.py` и снимет эталоны в `frontend/test/fixtures/api/`. |
 | Чего не было на диске | 2026-10-19 `app/tools/capture_api_fixtures.py` и `frontend/test/fixtures/api/` не существовали ни в одном worktree проекта (поиск по `C:\projects\PeakClip` до глубины 8). С 2026-10-20 они есть в `.worktrees/legacy-migration` (ветка `feat/legacy-stage2`): скрипт и первые эталоны, см. 5.7. Этот документ их не создаёт. |
 | Сверка маршрутов клипов (2026-10-20) | Строки `DELETE /api/jobs/{job_id}/clips/{key}`, `POST /api/jobs/{job_id}/clips` и `POST /api/jobs/{job_id}/clips/{key}/replace` сверены с `app/api/routers/public.py`, `jobs/clip_manage.py`, `jobs/extend.py`, `jobs/quota.py` и сняты настоящими ответами (5.7). `app/api` с a4610e3 не менялся; в `app/jobs` между a4610e3 и main (4f67ed3) правились `clip_feedback.py` (снимок момента и паспорт файла для оценок и сигналов беты) и `clip_versions.py` (`made_by`, `contents`), добавлен `clip_passport.py`. На ответы трёх маршрутов это не влияет: единственное касание, `clip_feedback.note_event` внутри удаления, пишет сигнал `delete` с версией клипа и ничего не роняет. Расхождения были в полноте строк (не хватало кодов и формы `ops`), а не в поведении: исправлено в 1.3, 3.3 и 4.12. |
+| Сверка маршрутов запуска и сопровождения задания (2026-10-21) | Строки `POST /api/jobs`, `GET /api/jobs/{job_id}`, `POST /api/jobs/{job_id}/cancel`, `GET /api/jobs/active`, `GET /api/runs/active` и `GET /api/health` сверены с `app/api/routers/public.py`, `account.py`, `jobs/service.py`, `jobs/history.py`, `jobs/quota.py`, `src/progress.py` и сняты настоящими ответами (5.7). `app/api` с a4610e3 не менялся; относительно 4f67ed3 в `app/` отличается только комментарий в `jobs/rerender.py`. Расхождения: каталог не знал большей части отказов `POST /api/jobs` (401, 403 `email_not_verified`, 422, 429, коды 402, четыре разных 503), ответ отмены стоял с `(?)`, `GET /api/health` приписывал расширенный состав «режиму разработчика» (его видят администратор и локальный режим без аккаунтов, заголовок `X-Peakclip-Dev` на health не влияет), `ClipResult` и `progress` были описаны по догадке (у клипа есть ещё `clip_version` и `version_manifest`, они уходят клиенту), `GET /api/runs/active` не говорил, что дорезку он не показывает, а M не сравнивает тело при повторе с тем же ключом. Исправлено в 1.5, 3.2, 3.3, 3.6, 4.2, 4.4, 4.5, 4.9, 4.12 и 6.2. Фронтенд: `jobRequests.jobError` знает коды P (`active_job`, `queue_full`, `rate_limited`, `clip_limit_exceeded`), а M отвечает фразами и кодами тарифа (см. п. 4 раздела 2); файла `ActiveJobNotice.jsx` в рабочей папке нет, активное задание опрашивает `useRunActive.js`, а `GET /api/runs/active` — `ProfilePage.jsx`. |
 
 Как читать пометки:
 
@@ -67,7 +68,7 @@
 
 | Операция | M | в P |
 |---|---|---|
-| `POST /api/jobs` | Необязателен. Работает только при включённых аккаунтах. Ключ длиннее 128 молча игнорируется. Повтор отдаёт тот же `job_id` из Redis, окно 60 секунд. | Необязателен. Длиннее 128: 400 `invalid_idempotency_key`. Окно 24 часа в базе. Повтор: 202 `{job_id}` прежнего задания до проверок паузы, лимитов и квоты. Тот же ключ с другим телом: 409 `idempotency_conflict`. Задание, упавшее с `QueueUnavailable`, повтором не считается. |
+| `POST /api/jobs` | Необязателен. Работает только при включённых аккаунтах. Ключ длиннее 128 молча игнорируется. Повтор отдаёт тот же `job_id` из Redis, окно 60 секунд. Тело не сравнивается: тот же ключ с другим телом отдаёт тот же `job_id`, а не 409 (снято 2026-10-21, `idempotent_other_body`). Повтор узнаётся после проверок площадки, режима, локальной ML и инструментов, но до проверки адреса, тарифа и счётчиков частоты. Ключ длиннее 128 игнорируется, и повтор идёт как новый запуск (`idempotency_key_ignored`: 409, пока первое задание активно). | Необязателен. Длиннее 128: 400 `invalid_idempotency_key`. Окно 24 часа в базе. Повтор: 202 `{job_id}` прежнего задания до проверок паузы, лимитов и квоты. Тот же ключ с другим телом: 409 `idempotency_conflict`. Задание, упавшее с `QueueUnavailable`, повтором не считается. |
 | `POST /api/clips/rerender-title`, `rerender-title-batch`, `rerender-framing` | Ключ не нужен и не учитывается. | В сервисном режиме обязателен. Нет ключа: 400 `idempotency_key_required`. Длиннее 128: 400 `invalid_idempotency_key`. Повтор с тем же ключом и телом: 202 `{render_id}` прежнего рендера. Другое тело: 409 `idempotency_conflict`. Хеш запроса включает вид (`title`, `title-batch`, `framing`). В локальном режиме ключ не требуется. |
 | `POST /api/jobs/{id}/clips`, `.../clips/{key}/replace` | Не учитывается. | Необязателен. Повтор отдаёт прежний исход; другое тело: 409 `idempotency_conflict`. |
 | `POST /api/clips/switch-version`, `POST /api/clips/restore-title` | Нет. | Ключ не требуется. Защита другая: раздел 1.6. |
@@ -151,7 +152,7 @@
 | Маршрут | Запрос | Успех | Ошибки | В P |
 |---|---|---|---|---|
 | `GET /api/runs` | нет | 200 `{runs: [Run], total, active: Run или null}`; в списке завершённые, свежие сверху, до 50, закреплённые приходят всегда | 401 | Форма `Run` другая (раздел 2, п. 13) |
-| `GET /api/runs/active` | нет | 200 `{run: Run или null}`; у Run есть `status`, `live`, `expiresAt` | 401 | = |
+| `GET /api/runs/active` | нет | 200 `{run: Run или null}`; у Run есть `status` (`queued` или `running`), `live`, `expiresAt`. Только прогоны `kind=run`: пока идёт одна дорезка готового прогона, ответ `{run: null}`, а `GET /api/jobs/active` отдаёт дорезку. Сняты 2026-10-21 | 401 `Нужно войти` | = |
 | `GET /api/runs/{run_id}` | нет | 200 `Run` | 404 `Прогон не найден` | Форма `Run` другая |
 | `POST /api/runs/clear` | нет | 200 `{deleted, skipped}` | 401 | = |
 | `DELETE /api/runs/{run_id}` | нет | 204 | `{code, message}` с кодом `not_found` (404) и другими из `ClipManageError` | = |
@@ -175,10 +176,10 @@
 | `GET /api/twitch/info` | guest | `url` | 200 `{title, duration}` | 400; 502 | `verified`, лимиты, 502 общим текстом |
 | `GET /api/twitch/clip-info` | guest | `url` | 200 `{title, duration, channel}` | 400; 502 | нет |
 | `GET /api/kick/info` | guest | `url` | 200 `{title, duration}` | 400; 502 | `verified`, лимиты, свой 502 |
-| `POST /api/jobs` | verified | `JobRequest` (`url`, `top`, `candidate_count`, `reranker`, `model_track`, `mode`, `platform`, `vertical`, `resolution`, `subtitle_style` и другие, значения по умолчанию в `schemas.py`) | 202 `{job_id}` | 400 (площадка, режим, локальная ML, `candidate_count must be at least top`, текст `sources.normalize`); 402 `QuotaError.payload()`; 403 (staged-модель вне режима разработчика); 409 `Уже выполняется другой запуск...`; 503 (нет инструментов, ML, очередь) | Разделы 1.5 и 1.6; нет `model_track` и `mode: "clip"`; новые 400 `ollama_requires_lab`, `invalid_idempotency_key`; 409 `idempotency_conflict`; 503 `pilot_paused`, `queue_unavailable`, `queue_full`; 429 |
-| `GET /api/jobs/active` | guest | нет | 200 `{job: Describe или null}`; гость получает `{job: null}` | нет | = по форме; внутри `resume_active_for` |
-| `GET /api/jobs/{job_id}` | user | `log_from` (по умолчанию 0) | 200 `JobStatus` | 401 `Нужно войти`; 404 `Задача не найдена` | `error_code` и `job.retry_params` добавлены, `single_clip` убран |
-| `POST /api/jobs/{job_id}/cancel` | user | нет | 200 (ответ `store.cancel`, (?)) | 404 `Задача не найдена` | = |
+| `POST /api/jobs` | verified | `JobRequest` (`url`, `top`, `candidate_count`, `reranker`, `model_track`, `mode`, `platform`, `vertical`, `resolution`, `subtitle_style` и другие, значения по умолчанию в `schemas.py`) | 202 `{job_id}` (повтор с тем же ключом — тоже 202 и тот же `job_id`); заголовок `X-Peakclip-Dev: 1` снимает лимиты тарифа у администратора | Сняты 2026-10-21; `detail` строкой, кроме 402 и 422. 401 `Нужно войти`; 403 `email_not_verified`; 403 `Экспериментальная модель умного отбора доступна только в режиме разработчика` (`model_track: staged_v3` без заголовка); 400: адрес не с площадки (текст `sources.normalize`, у Twitch `Ссылка не похожа на Twitch VOD (...)`), `Kick поддерживает только завершённые записи...` (Kick и режим не `highlights`), `Готовый клип поддерживается только для Twitch`, `Локальная ML: только Twitch/Kick highlights, не слепое A/B`, `Пул кандидатов для локальной ML должен быть от N до M (2–10× числа клипов)`, `candidate_count must be at least top`; 402 `QuotaError.payload()`: `plan_clips` и `plan_resolution` (`requested`, `allowed`, `plan`, `resetsAt`), `quota_exhausted` (`remainingMinutes`, `monthlyMinutes`, `plan`, `resetsAt`); 409 `Уже выполняется другой запуск. Дождитесь его завершения.` (уникальный индекс «одно активное задание на человека»; в локальном режиме текст «Дождись»); 422 pydantic; 429 `Слишком часто. Подождите немного и повторите.` (без `Retry-After`; пять запусков в минуту и двадцать в час); 503: `Не хватает инструментов: <список>. Пересоберите образ: docker compose up --build`, `Очередь недоступна: не настроен PEAKCLIP_REDIS_URL или Redis не отвечает`, `Очередь недоступна: задача не поставлена` (задача помечена ошибкой, `error_kind` `QueueUnavailable`), `Очередь заполнена. Попробуйте позже.` с `Retry-After: 30`; 503 от `ready_model` (модель умного отбора не готова) не снят | Разделы 1.5 и 1.6; нет `model_track` и `mode: "clip"`; новые 400 `ollama_requires_lab`, `invalid_idempotency_key`; 409 `idempotency_conflict`; 503 `pilot_paused`, `queue_unavailable`, `queue_full`; 429 |
+| `GET /api/jobs/active` | guest | нет | 200 `{job: Describe или null}`; гость получает `{job: null}`; может вернуть дорезку (`kind: "extend"`, `parent_id`, `params: {}`); перед поиском сборщик закрывает зависшие прогоны (`jobs/sweeper`). Сняты 2026-10-21 | нет | = по форме; внутри `resume_active_for` |
+| `GET /api/jobs/{job_id}` | user | `log_from` (целое, по умолчанию 0) | 200 `JobStatus` (4.5); сняты 2026-10-21 `queued`, `running`, `done`, `error`, `cancelled` | 401 `Нужно войти` (проверка внутри маршрута, а не зависимость); 404 `Задача не найдена` (чужая, неизвестная и с непригодным id — один ответ) | `error_code` и `job.retry_params` добавлены, `single_clip` убран |
+| `POST /api/jobs/{job_id}/cancel` | user | нет | 200 `{ok: true, status: "cancelled"}`: задача из очереди закрыта сразу, у идущего прогона строка остаётся `running`, в Redis ставится флаг отмены, закроет воркер; 200 `{ok: false, status: <текущий статус>}`, если задача уже не активна (`done`, `error`, `cancelled`, повторная отмена). Сняты 2026-10-21 | 401 `Нужно войти`; 404 `Задача не найдена` (чужая и неизвестная — одинаково) | = |
 | `POST /api/jobs/{job_id}/feedback` | user | `FeedbackRequest` (слепое A/B: `overall_choice`, `ratings`) | 200 `{ok: true, comparison}` | 401, 404, 409, 400 с текстами | = |
 | `GET /api/jobs/{job_id}/moments` | user | нет | 200 список моментов (`store.moments_for`, (?)) | `{code, message}` из `ClipManageError` | = |
 | `POST /api/jobs/{job_id}/clips` | verified | `ClipAddRequest`: `count` 1–20 (по умолчанию 1), `candidate_id` (до 128 символов); лишние поля запрещены | 202 `{extension_id, ops: [ClipOp]}` (4.12). Все операции одного нажатия попадают в одну задачу дорезки; нажатие во время работы дописывает операции в идущую | 401 `Нужно войти`; 403 `email_not_verified` (строки); 400 строкой `Выбранный момент — это один клип` (`candidate_id` при `count` не равном 1); 402 `{code: "plan_clips" или "plan_clip_ops", requested, allowed, plan}`; 404 `not_found`; 409 `run_active`, `comparison`, `union`, `single_clip`, `busy` (у человека идёт другой прогон), `moment_unavailable` (момент уже в наборе или занят); 422 pydantic; 429 строкой; 503 `queue` (очередь недоступна, дорезка помечена ошибкой); 501 `local_mode` (только без базы, не снят). Сняты 2026-10-20 | Необязательный `Idempotency-Key`; допуск из 1.6 |
@@ -232,7 +233,7 @@
 |---|---|---|---|---|
 | `GET /api/live` | guest | 200 `{ok: true}` | нет | = |
 | `GET /api/ready` | guest | 200 `{ok, checks}`; при `ok` равном false статус ответа 503 | нет | + `diagnostics` |
-| `GET /api/health` | guest | 200 `Health` (расширенный состав видит администратор или режим разработчика) | нет | + `pilotPaused` |
+| `GET /api/health` | guest | 200 `Health` (расширенный состав видят администратор и локальный режим без аккаунтов; режим разработчика, заголовок `X-Peakclip-Dev`, на него не влияет; сняты 2026-10-21) | нет | + `pilotPaused` |
 | `GET /metrics` | токен или режим без базы | 200 `text/plain` (Prometheus) | 404 `Not found` (раздел 1.1) | = |
 | `GET /api/<что угодно>` | guest | нет | 404 `{"detail": "Not Found"}` | = |
 | `POST`, `PUT`, `PATCH`, `DELETE` на неизвестный путь | guest | нет | 404 `{"detail": "Not Found"}` | = |
@@ -290,7 +291,7 @@ M: `{runId, vodId, platform, title, sourceUrl, startedAt, vodDurationSec, status
 
 Для идущего прогона (`/api/runs/active`) добавлены `status` (`queued` или `running`), `live` и `expiresAt`:
 
-`live`: `{stage, percent, cutting: {current, total} или null, queued, stale, expected, moments}`. `stage` — `queued` либо стадия прогона (по умолчанию `resolving`).
+`live`: `{stage, percent, cutting: {current, total} или null, queued, stale, expected, moments}`. `stage` — `queued` либо стадия прогона (по умолчанию `resolving`); `expected` — сколько клипов заказано (`params.top`), `moments` — число найденных моментов, `queued` и `stale` — булевы. Сняты 2026-10-21.
 
 `status` строки истории: `error`, `cancelled`, а для остальных `ok`, `degraded`, `partial`, `empty` (раздел 1.7).
 
@@ -306,7 +307,7 @@ M: `{key, favorite, rating, candidateId, atSec, durationSec, title, vertical, su
 
 `/api/jobs/active`, `/api/account/active-job`: `{job: Describe или null}`.
 
-`Describe`: `{job_id, kind, parent_id, status, title, queued_at, started_at, finished_at, params}`. В локальном режиме `kind` всегда `run`, `parent_id` null. У P в `job` ответа `GET /api/jobs/{id}` у завершённых run есть ещё `retry_params`: `{url, platform, mode, top, candidate_count, reranker, max_duration, ignore_start, ignore_end, delay_compensation, refine, vertical, resolution, seq_start, dynamic_duration, source_credit, audio_language}` (только те, что были в параметрах).
+`Describe`: `{job_id, kind, parent_id, status, title, queued_at, started_at, finished_at, params}`. В локальном режиме `kind` всегда `run`, `parent_id` null. `params` — только публичные поля запуска (`url`, `platform`, `mode`, `top`, `burn_subs`, `vertical`; `jobs/store.PUBLIC_PARAMS`); у дорезки (`kind: "extend"`) `params` пуст `{}`, а `parent_id` — прогон. `started_at` равно null, пока задача в очереди. Снято 2026-10-21. У P в `job` ответа `GET /api/jobs/{id}` у завершённых run есть ещё `retry_params`: `{url, platform, mode, top, candidate_count, reranker, max_duration, ignore_start, ignore_end, delay_compensation, refine, vertical, resolution, seq_start, dynamic_duration, source_credit, audio_language}` (только те, что были в параметрах).
 
 ### 4.5 `JobStatus` (`GET /api/jobs/{id}`)
 
@@ -314,8 +315,8 @@ M: `{key, favorite, rating, candidateId, atSec, durationSec, title, vertical, su
 {
   status,                    // раздел 1.7
   run_id,                    // строка или null
-  progress,                  // объект: stage, percent, cutting {current, total}, vod, moments (?)
-  log_lines, log_total,      // строки журнала с позиции log_from; клиент возвращает log_total как log_from
+  progress,                  // {} пока задача в очереди; иначе снимок src/progress.py: stage, label, percent, scan {done, total, messages, phase}, coverage, moments [{index, time, z, span, chapter_title, mode, at, percentile, reactors, from, to}], signal {duration, values}, cutting {current, total, label, step}, vod {title, duration}; у идущего прогона из Redis, у законченного из базы
+  log_lines, log_total,      // строки журнала с позиции log_from; клиент возвращает log_total как log_from; журнал живёт в Redis сутки, потом log_lines пуст, а log_total равно 0
   clips: [ClipResult],       // запись клипа результата + версии (clip_versions.attach)
   plot_url,
   error,
@@ -326,7 +327,7 @@ M: `{key, favorite, rating, candidateId, atSec, durationSec, title, vertical, su
                                   rank_score, rank_percentile, coverage, reaction_share} },
                              // после отправки отзыва добавляются rerank, lore, acoustic
   feedback_submitted,        // bool
-  extension,                 // дорезка: активная или последняя, иначе null
+  extension,                 // дорезка: активная или последняя {id, status, error, ops: [ClipOp]} (4.12), иначе null
   sequential,                // bool
   single_clip,               // bool; только M
   job,                       // Describe; у P ещё retry_params у завершённых
@@ -334,7 +335,7 @@ M: `{key, favorite, rating, candidateId, atSec, durationSec, title, vertical, su
 }
 ```
 
-`ClipResult` — запись клипа результата: `clip`, `title`, `event_time`, `duration_s`, `candidate_id`, `vertical_mode`, `subtitle_style`, `url`, `vertical_url`, `subtitle_url`, `thumb_url`, `files`, а также `versions` и `active_version` (форма (?)).
+`ClipResult` — запись клипа результата. Снято 2026-10-21 без хранилища: `uid`, `clip`, `candidate_id`, `title`, `event_time`, `duration_s`, `language`, `words`, `subtitles` `{burned, style, position}`, `subtitle_lines`, `subtitle_style`, `title_profile`, `subtitle_warning`, `subtitle_error`, `audio_filter`, `boundary_source`, `vertical_file`, `vertical_mode`, `vertical_confidence`, `vertical_template`, `vertical_reason`, `description`, `url`, `subtitle_url` (и `vertical_url`, если есть вертикаль; адреса `/files/<job>/<файл>` ставит `api.helpers._attach_urls`), `rating` (оценка беты или null, добавляет `service.view`), а также внутренние `clip_version` `{moment, requested_window, render_window, boundary_source, settings, version_id, verification, measured_duration, parent_version_id, schema_version}` и `version_manifest`: они уходят клиенту как есть. С хранилищем `links.sign` заменяет `url`, `vertical_url`, `subtitle_url` подписанными ссылками и добавляет `thumb_url`, `*_download` и `files`; такие ответы не снимались. `versions` и `active_version` приходят только у клипа с историей версий (после перерисовки или переключения); эталоном не снимались.
 
 ### 4.6 `VersionResult` (`restore-title`, `switch-version`)
 
@@ -355,7 +356,7 @@ M: `{key, favorite, rating, candidateId, atSec, durationSec, title, vertical, su
 
 ### 4.9 `Health`
 
-Для всех: `{ok, asr, lab, auth, google, faces, asd, local_ml: {available, reason}, reranker: {reachable, model_available}}`. P добавляет `pilotPaused`. Администратор или режим разработчика дополнительно получают `missing_tools`, `faces_status`, `asd_status`, `asd_problems`, полный `reranker`, полный `local_ml`, `context: {asr_available, twitch_clips, model_modes}`.
+Для всех: `{ok, asr, lab, auth, google, faces, asd, local_ml: {available, reason}, reranker: {reachable, model_available}}`. P добавляет `pilotPaused`. Администратор (и локальный режим без аккаунтов) дополнительно получает `missing_tools`, `faces_status`, `asd_status`, `asd_problems`, полный `reranker`, полный `local_ml`, `context: {asr_available, twitch_clips, model_modes}`. Режим разработчика (`X-Peakclip-Dev`) состав не меняет. Снято 2026-10-21: полный `reranker` — `{provider, reachable, model, embedding_model, model_available, embedding_model_available}`; полный `local_ml` — `available`, `reason`, `signal_mode`, `requested_signal_mode`, `feature_set`, `experiment_id`, `created_at`, `dataset_sha256`, `binary_labels`, `graded_labels`, `weak_labels`, `vod_count`, `trained_vod_ids`, `evaluation_vod_ids`, `validation_vod_ids`, `test_vod_ids`, `deployment_eligible`, `eligible_for_test`, `status`, `numeric_gate_passed`, `blind_validation`, `model_track`, `modes`; `faces_status` — `{opencv, model}`; `asd_status` — `{model, onnxruntime, mfcc}`; `asd_problems` — словарь (пустой, пока всё на месте).
 
 ### 4.10 `TitleStyleDefaults` (`GET /api/title-style`)
 
@@ -377,7 +378,7 @@ M: `{account: {email, name, plan, created_at, email_verified_at, accepted_terms_
 - `op` — `"add"` или `"replace"`; `target` — ключ заменяемого клипа у `replace`, иначе `null`.
 - `candidate_id` — момент: назван человеком (тогда `chosen: true`) или `null`; момент из пула воркер назначит позже, и `chosen` останется `false`.
 - При приёме `state` равно `"pending"`, `error` — пустая строка, `result_uid` — `null`; дальше воркер переводит операцию в `working`, `done` или `failed` (остальные значения этим эталоном не снимались).
-- `extension_id` ответа — uuid задачи дорезки (`kind="extend"`). Операции из `JobStatus.extension.ops` (`GET /api/jobs/{id}`) читают те же поля `op` и `state` (по `test_extend.py`); полная форма этого элемента эталоном не снималась.
+- `extension_id` ответа — uuid задачи дорезки (`kind="extend"`). Элемент `JobStatus.extension.ops` (`GET /api/jobs/{id}`) снят 2026-10-21 (`done_extending`): те же восемь полей, а сама `extension` — `{id, status, error, ops}`.
 
 ## 5. Задание исполнителю: скрипт и эталоны
 
@@ -446,21 +447,29 @@ M: `{account: {email, name, plan, created_at, email_verified_at, accepted_terms_
 - Каждая строка раздела 2 подтверждена парой эталонов (M и P) либо помечена `synthetic` с причиной.
 - Все места с пометкой `(?)` в разделах 3 и 4 подтверждены или исправлены по снятым ответам; исправления вносятся обратно в этот документ.
 
-### 5.7 Состояние: что снято, как запускать, сколько осталось (2026-10-20)
+### 5.7 Состояние: что снято, как запускать, сколько осталось (2026-10-21)
 
-Сторона M, срез 5 этапа 2 (`60-stage2.md`). Сняты три маршрута, которые уходят из `legacy.js` в `shared/api` первыми: `commitClipDelete` (удаление), `requestClipOps` («+ Ещё клип», выбор момента) и `requestClipReplace` («Заменить»). Бэкенд — `app/` рабочей папки `legacy-migration`: он равен `main` на 4f67ed3, отличаются комментарий в `app/jobs/rerender.py` и копирование `tsconfig.json` в `app/Dockerfile`.
+Сторона M, срез 5 этапа 2 (`60-stage2.md`). Сняты три маршрута, которые уходят из `legacy.js` в `shared/api` первыми: `commitClipDelete` (удаление), `requestClipOps` («+ Ещё клип», выбор момента) и `requestClipReplace` («Заменить»). Бэкенд — `app/` рабочей папки `legacy-migration`: он равен `main` на 4f67ed3, отличаются комментарий в `app/jobs/rerender.py` и копирование `tsconfig.json` в `app/Dockerfile`. Срез этапа 3 (2026-10-21): запуск и сопровождение задания, шесть маршрутов; `--sha` остаётся 4f67ed3, потому что `git diff 4f67ed3 HEAD -- app` показывает тот же комментарий в `jobs/rerender.py`.
 
-| Маршрут | Эталонов | Сценарии (`frontend/test/fixtures/api/m/clips/`) |
+| Маршрут | Эталонов | Сценарии (`frontend/test/fixtures/api/m/clips/`, `jobs/`, `system/`) |
 |---|---|---|
 | `DELETE /api/jobs/{job_id}/clips/{key}` | 8 | `ok` (204), `unauthorized` (401), `not_found`, `clip_not_found` (404), `run_active`, `comparison`, `clip_busy`, `render_pending` (409) |
 | `POST /api/jobs/{job_id}/clips` | 17 | `ok`, `ok_candidate` (202), `unauthorized` (401), `email_not_verified` (403), `not_found` (404), `run_active`, `comparison`, `union`, `single_clip`, `busy`, `moment_unavailable` (409), `candidate_needs_one_clip` (400), `plan_clips`, `plan_clip_ops` (402), `invalid_body` (422), `rate_limited` (429), `queue_unavailable` (503) |
 | `POST /api/jobs/{job_id}/clips/{key}/replace` | 18 | `ok`, `ok_candidate` (202), `unauthorized` (401), `email_not_verified` (403), `not_found`, `clip_not_found` (404), `run_active`, `comparison`, `union`, `single_clip`, `sequential_replace`, `clip_busy`, `busy`, `moment_unavailable` (409), `plan_clip_ops` (402), `invalid_body` (422), `rate_limited` (429), `queue_unavailable` (503) |
+| `POST /api/jobs` | 24 | `jobs/`: `ok`, `ok_dev_unlimited`, `idempotent_repeat`, `idempotent_other_body` (202), `idempotency_key_ignored`, `already_running` (409), `unauthorized` (401), `email_not_verified`, `staged_model_dev_only` (403), `plan_clips`, `plan_resolution`, `quota_exhausted` (402), `invalid_body` (422), `rate_limited` (429), `bad_url`, `candidate_count_below_top`, `kick_needs_highlights`, `clip_mode_twitch_only`, `local_ml_scope`, `local_ml_pool` (400), `tools_missing`, `queue_not_configured`, `queue_unavailable`, `queue_full` (503) |
+| `GET /api/jobs/{job_id}` | 9 | `jobs/`: `queued`, `running_scanning`, `running` (`log_from=3`), `done`, `done_extending`, `error`, `cancelled` (200), `unauthorized` (401), `not_found` (404) |
+| `POST /api/jobs/{job_id}/cancel` | 6 | `jobs/`: `ok_queued`, `ok_running`, `already_done`, `already_cancelled` (200), `unauthorized` (401), `not_found` (404) |
+| `GET /api/jobs/active` | 5 | `jobs/`: `running`, `queued`, `none`, `guest`, `extend` (200) |
+| `GET /api/runs/active` | 5 | `jobs/`: `running`, `queued`, `none`, `during_extension` (200), `unauthorized` (401) |
+| `GET /api/health` | 3 | `system/`: `guest`, `admin`, `user_dev_header` (200) |
 
-Итого 43 файла и `index.json`. Не снято в этих маршрутах: 501 `local_mode` — он отдаётся только без базы, а эталоны снимаются в сервисном режиме (1.4); запись есть в `skipped` манифеста.
+Итого 95 файлов (43 по клипам и 52 по запуску и сопровождению задания) и `index.json`. Не снято в маршрутах задания (записи `skipped` манифеста): статус `publishing` у трёх маршрутов (его нет в коде, 1.7), прогон слепого сравнения (`comparison`), `local_mode` у `POST /api/jobs`, 503 от `ready_model`; нет ответов с хранилищем (подписанные ссылки, `files`, `thumb_url`) и клипов с `versions`. Не снято в маршрутах клипов: 501 `local_mode` — он отдаётся только без базы, а эталоны снимаются в сервисном режиме (1.4); запись есть в `skipped` манифеста.
 
 Подменено в сценариях (остальное — настоящие база и код; каждая подмена названа в `meta.notes` эталона): `queue.enqueue` во всех сценариях (воркера нет, дорезка остаётся `queued`); `queue.render_touches` только в `render_pending` (настоящая очередь перерисовок не заполнялась); счётчик `clip-ops` в `rate_limited` заполнен вызовами `ratelimit.hit` на тот же ключ. Хранилища (S3) в снятии нет, поэтому подписанных ссылок в этих ответах нет.
 
-**Осталось.** В каталоге M (3.1–3.7) 100 маршрутов, если считать по методам: `HEAD /files/{path}` и запасная страница `/{path:path}` (шесть методов) идут отдельно. Снято 3, в манифесте записей `pending` 97. Ещё 8 записей `exceptions`: страницы документации FastAPI (`/openapi.json`, `/docs`, `/docs/oauth2-redirect`, `/redoc`, каждая GET и HEAD), их в каталоге нет. Сторона P, пары M/P, `synthetic` и записи `publishing` не начаты (5.2, 5.6).
+Подменено в сценариях запуска и сопровождения (каждая подмена названа в `meta.notes`): `queue.enqueue`, как выше; `queue.available` только в `queue_not_configured`; `settings.queue_max_waiting` равное нулю только в `queue_full`; `public.missing_tools` только в `tools_missing`; `public._ollama_status` в трёх эталонах health (Ollama не опрашивается); строка тарифа free с `max_height` 720 только в `plan_resolution`; запись расхода в `usage_events` только в `quota_exhausted`; счётчик `jobs:minute` заполнен вызовами `ratelimit.hit` в `rate_limited`, а между остальными сценариями счётчики запусков обнуляются. Состояния `queued`, `running` и `done` заведены данными: строка `jobs`, снимок прогресса и журнал в Redis DB 15 (снимки пишет настоящий `src/progress.py`, версию клипа — `clip_contract.clip_version`, адреса — `_attach_urls`); `error` и `cancelled` получены настоящим кодом (сборщик зависших `jobs/sweeper` и `POST .../cancel`). Придуманы текст журнала, название записи и содержимое файлов клипов. Площадки не трогались: адрес Twitch только проходит `sources.normalize`. Значения health (`asr`, `faces`, `asd`, `local_ml`, `missing_tools`) настоящие, из образа `peakclip-app:dev` и файлов модели: на другом образе `--check` покажет расхождение.
+
+**Осталось.** В каталоге M (3.1–3.7) 100 маршрутов, если считать по методам: `HEAD /files/{path}` и запасная страница `/{path:path}` (шесть методов) идут отдельно. Снято 9, в манифесте записей `pending` 91. Ещё 8 записей `exceptions`: страницы документации FastAPI (`/openapi.json`, `/docs`, `/docs/oauth2-redirect`, `/redoc`, каждая GET и HEAD), их в каталоге нет. Сторона P, пары M/P, `synthetic` и записи `publishing` не начаты (5.2, 5.6).
 
 **Запуск** (образ проекта, сеть живого стека, Redis только DB 15; монтировать `app` и `frontend` рабочей папки `legacy-migration`, не основной; около 35 секунд):
 
@@ -468,7 +477,7 @@ M: `{account: {email, name, plan, created_at, email_verified_at, accepted_terms_
 MSYS_NO_PATHCONV=1 docker run --rm --user 0 --network app_default -e HOME=/tmp -e PYTHONIOENCODING=utf-8 -e PEAKCLIP_DATABASE_URL=postgresql+psycopg://peakclip:peakclip@postgres:5432/peakclip -e PEAKCLIP_REDIS_URL=redis://redis:6379/15 -e PEAKCLIP_MAIL_BACKEND=log -e PEAKCLIP_CORS_ORIGINS=http://localhost:8420 -v "<рабочая папка>\app:/app" -v "<рабочая папка>\frontend:/frontend" -w /app --entrypoint python peakclip-app:dev tools/capture_api_fixtures.py --sha 4f67ed3
 ```
 
-Скрипт сам создаёт одноразовую базу на сервере из `PEAKCLIP_DATABASE_URL` и удаляет её, накатывает миграции, пишет вывод и кэш приложения во временную папку и отказывается стартовать, если Redis не DB 15. `--check` ничего не пишет и возвращает 1, если ответы бэкенда разошлись с эталонами (так видно, что серверная функция изменилась); `--list` показывает сценарии без базы. Повторный запуск на том же бэкенде даёт те же байты: проверено `--check` в другой день (расхождений нет) и снятием в чистый каталог (`diff -r` пуст); `capturedAt` обновляется, только если изменилось что-то ещё.
+Скрипт сам создаёт одноразовую базу на сервере из `PEAKCLIP_DATABASE_URL` и удаляет её, накатывает миграции, пишет вывод и кэш приложения во временную папку и отказывается стартовать, если Redis не DB 15. `--check` ничего не пишет и возвращает 1, если ответы бэкенда разошлись с эталонами (так видно, что серверная функция изменилась); `--list` показывает сценарии без базы. Повторный запуск на том же бэкенде даёт те же байты: проверено `--check` в другой день (расхождений нет) и снятием в чистый каталог (`diff -r` пуст); `capturedAt` обновляется, только если изменилось что-то ещё. Нюанс (2026-10-21): сравнение идёт по разобранному JSON, поэтому замена целого на дробное (`310` на `310.0`) расхождением не считается и файл не перезаписывается; после такой правки сценария удалите каталог области (`m/jobs/`) и снимите заново.
 
 **Как добавить маршруты.** Модуль `app/tools/api_fixtures/<область>.py` с функциями `@scenario(маршрут, имя, статус, code=..., area=...)`: сценарий делает один запрос через мир (`w.owner.client`, `w.guest`, `w.run(...)`) и возвращает ответ, образец — `clips.py`. Скрипт и движок не правятся: модуль подхватывается сам, запись `pending` для снятого маршрута исчезает сама. Потом уменьшить `REMAINING` в тесте и числа в этом разделе. Статус и код сценария проверяются при снятии: расхождение — ошибка, и тогда ничего не записывается.
 
@@ -491,7 +500,7 @@ MSYS_NO_PATHCONV=1 docker run --rm --user 0 --network app_default -e HOME=/tmp -
 
 ### 6.2 Не проверено
 
-- Тела ответов хелперов, не вошедших в 6.1: `store.cancel`, `store.moments_for`, `rerender.burn`, `rerender_framing.render_framing`, `footage.catalog` и `footage.add_own`, JSON слов у `clips/subtitles`, `comparison` и `ranking_groups` в `JobStatus`, `progress` в `JobStatus`, `/api/ready.checks`, содержимое `/api/clips/{id}/url`. (`extend.request_ops`, элемент `ops`, снят 2026-10-20: 4.12.)
+- Тела ответов хелперов, не вошедших в 6.1: `store.moments_for`, `rerender.burn`, `rerender_framing.render_framing`, `footage.catalog` и `footage.add_own`, JSON слов у `clips/subtitles`, `comparison` и `ranking_groups` в `JobStatus`, `/api/ready.checks`, содержимое `/api/clips/{id}/url`. (`extend.request_ops`, элемент `ops`, снят 2026-10-20: 4.12; `store.cancel` и `progress` в `JobStatus` сняты 2026-10-21: 3.3, 4.5.)
 - Все ответы, зависящие от данных (`Run.clips[*].rating`, `versions`): форма взята из кода, значения не видны.
 - Различия P во внутренностях `clip_versions.py`, `rerender.py`, `rerender_framing.py`, `queue.py` не сравнивались. Для P они подтверждаются эталонами.
 - Локальный режим (без базы) не описан: в нём другие значения статуса (`jobs/local.py`), нет аккаунтов и лимитов.

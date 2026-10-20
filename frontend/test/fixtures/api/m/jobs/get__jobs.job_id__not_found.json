@@ -1,0 +1,29 @@
+{
+  "meta": {
+    "id": "m.jobs.get__jobs.job_id__not_found",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/jobs/{job_id}",
+    "scenario": "not_found",
+    "capturedAt": "2026-10-20",
+    "notes": "Чужая задача неотличима от несуществующей: тот же ответ. legacy.js считает 404 перезапуском сервера посреди работы."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/jobs/<uuid:1>",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Задача не найдена"
+    }
+  }
+}

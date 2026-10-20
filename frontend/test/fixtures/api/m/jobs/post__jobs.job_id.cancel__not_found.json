@@ -1,0 +1,29 @@
+{
+  "meta": {
+    "id": "m.jobs.post__jobs.job_id.cancel__not_found",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/jobs/{job_id}/cancel",
+    "scenario": "not_found",
+    "capturedAt": "2026-10-20",
+    "notes": "Чужая задача неотличима от несуществующей: чужую оборвать нельзя. legacy.js считает 404 принятой отменой."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/jobs/<uuid:1>/cancel",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Задача не найдена"
+    }
+  }
+}
