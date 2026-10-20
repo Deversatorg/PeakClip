@@ -37,6 +37,20 @@ import {
   slipBase as slipBaseOf,
   trackDuration as trackDurationOf,
 } from './shared/media/musicLane';
+// Вставка под клипом — чистые функции: геометрия холста, часы ролика, ключи.
+// Те, что читают перевод или карточку клипа (footageSummary, footageForBurn),
+// остаются здесь обёртками с прежними именами, а чистые ядра импортируются с
+// суффиксом Of; restoreFootageState — обёртка над readFootageState.
+import {
+  FOOTAGE_DEFAULTS, footageBand, footageCatchUp, footageCleanUrl, footageClock, footageCover,
+  footageDrift, footageGeometry, footagePlacement,
+} from './shared/media/footage';
+import { footageStoreKey, readFootageState } from './shared/storage/footageStore';
+import {
+  footageLayoutKey,
+  footageForBurn as footageForBurnOf,
+  footageSummary as footageSummaryOf,
+} from './features/clip-editor/footageLayout';
 
 /* Оформление заголовка: умолчания приходят с сервера один раз за страницу,
    а состояние ручек живёт по карточке — клипы одного прогона можно оформить
@@ -5058,7 +5072,6 @@ function handleMusicInput(e) {
    мастер вертикали, иначе готовый сплит делился бы надвое ещё раз. */
 const footageStates = new Map();       // domKey -> {pick: {...}|null, burned: раскладка в файле|null}
 let footageCatalog = null;             // Promise ответа /api/footage
-const FOOTAGE_DEFAULTS = { position: 'bottom', share: 0.45, focus: 0.5, start: 0, volume: 0, scale: 1, media_type: 'video' };
 const FOOTAGE_CATS = [
   ['all', 'js_foot_cat_all', 'Все'],
   ['games', 'js_foot_cat_games', 'Игры'],
@@ -5069,10 +5082,6 @@ const FOOTAGE_CATS = [
   ['own', 'js_foot_cat_own', 'Своё'],
 ];
 
-function footageStoreKey(runId, candidate, domKey) {
-  return `peakclip:footage:${runId || ''}:${candidate || domKey}`;
-}
-
 function footageState(domKey) {
   if (!footageStates.has(domKey)) footageStates.set(domKey, { pick: null, burned: null });
   return footageStates.get(domKey);
@@ -5080,17 +5089,14 @@ function footageState(domKey) {
 
 /* Выбор переживает перезагрузку и открытие клипа из истории, как трек во
    «Музыке». Вместе с ним хранится, что уже вшито в файл: без этого после
-   перезагрузки предпросмотр лёг бы поверх готового сплита. */
+   перезагрузки предпросмотр лёг бы поверх готового сплита. Запись читает и
+   разбирает shared/storage/footageStore.ts, здесь она ложится в состояние
+   страницы. */
 function restoreFootageState(domKey, runId, candidate) {
   if (footageStates.has(domKey)) return;
   try {
-    const saved = JSON.parse(localStorage.getItem(footageStoreKey(runId, candidate, domKey)) || 'null');
-    if (saved && typeof saved === 'object') {
-      footageStates.set(domKey, {
-        pick: saved.pick && saved.pick.id ? { ...FOOTAGE_DEFAULTS, ...saved.pick } : null,
-        burned: typeof saved.burned === 'string' ? saved.burned : null,
-      });
-    }
+    const saved = readFootageState(localStorage, runId, candidate, domKey);
+    if (saved) footageStates.set(domKey, saved);
   } catch { /* приватный режим — просто без памяти */ }
 }
 
@@ -5109,32 +5115,6 @@ function storeFootage(card) {
 function commitFootage(card) {
   storeFootage(card);
   syncDownloadCta(card);
-}
-
-/* Раскладка одной строкой: по ней видно, совпадает ли выбор с тем, что уже
-   вшито в файл. */
-function footageLayoutKey(pick) {
-  const scale = Number(pick.scale) || 1;
-  // Масштаб 100% в строку не пишется: отметки «вшито», сделанные до появления
-  // масштаба, остаются верными.
-  return [pick.id, pick.position, Number(pick.share).toFixed(2), Number(pick.focus).toFixed(2),
-          Number(pick.start).toFixed(1), Number(pick.volume).toFixed(2)]
-    .concat(Math.abs(scale - 1) > 0.001 ? [scale.toFixed(2)] : []).join('|');
-}
-
-/* Где должен быть ролик вставки, когда клип на секунде clipTime: ролик идёт
-   по кругу с секунды start. */
-function footageClock(start, clipTime, duration) {
-  const length = Math.max(0.1, Number(duration) || 60);
-  return (((Number(start) || 0) + (Number(clipTime) || 0)) % length + length) % length;
-}
-
-/* Чистый мастер вертикали лежит рядом с ней под именем *.clean.mp4. У ссылки
-   хранилища (подписанной) такого соседа не вывести — тогда пусто. */
-function footageCleanUrl(url) {
-  const path = String(url || '').split('#')[0].split('?')[0];
-  if (!path.startsWith('/files/') || !/\.mp4$/i.test(path) || /\.clean\.mp4$/i.test(path)) return '';
-  return path.replace(/\.mp4$/i, '.clean.mp4');
 }
 
 /* Чистый мастер того, что играет плеер карточки. Локально — сосед файла;
@@ -5165,20 +5145,18 @@ function footagePositionLabel(tr, position) {
   return position === 'top' ? t(tr, 'js_foot_top', 'Сверху') : t(tr, 'js_foot_bottom', 'Снизу');
 }
 
+/* Сводка на кнопке вкладки. Подпись положения (footagePositionLabel с переводом
+   страницы) уходит в ядро функцией: без вставки её не зовут. */
 function footageSummary(pick, tr) {
-  if (!pick) return '';   // без вставки кнопка вкладки чистая
-  return `${pick.title} · ${footagePositionLabel(tr, pick.position).toLowerCase()} ${Math.round(pick.share * 100)}%`;
+  return footageSummaryOf(pick, position => footagePositionLabel(tr, position));
 }
 
 /* Что уходит в прожиг: выбранный ролик и раскладка. null — кадр как есть.
-   Вставка ложится только на вертикальную версию. */
+   Вставка ложится только на вертикальную версию: класс карточки читается,
+   лишь когда выбор есть. */
 function footageForBurn(card) {
-  const pick = footageState(card.dataset.clipKey).pick;
-  if (!pick || !card.classList.contains('clip--v')) return null;
-  return { id: pick.id, position: pick.position === 'top' ? 'top' : 'bottom',
-           share: Number(pick.share), focus: Number(pick.focus),
-           start: Number(pick.start) || 0, volume: Number(pick.volume) || 0,
-           scale: Number(pick.scale) || 1 };
+  return footageForBurnOf(footageState(card.dataset.clipKey).pick,
+                          () => card.classList.contains('clip--v'));
 }
 
 function footageControls(domKey, c, tr, isVertical) {
@@ -5398,44 +5376,6 @@ const footageComposites = new Set();   // карточки, у которых с
 let footageRaf = 0;
 const VOLUME_ON_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6h3l4-3v10L5 10H2z" fill="currentColor"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.5a6 6 0 0 1 0 9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
 const VOLUME_OFF_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6h3l4-3v10L5 10H2z" fill="currentColor"/><path d="M11 6l4 4M15 6l-4 4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
-
-/* Раскладка холста W x H: где полоса клипа и где ролик. */
-function footageGeometry(width, height, pick) {
-  const footH = height * (Number(pick.share) || 0.45);
-  const clipH = height - footH;
-  const bottom = pick.position !== 'top';
-  return { clipY: bottom ? 0 : footH, clipH, footY: bottom ? clipH : 0, footH };
-}
-
-/* Какую часть кадра клипа (vw x vh) показать в полосе width x bandH: во всю
-   ширину, высота — сколько влезает, сдвиг по высоте — focus. Как crop в ffmpeg. */
-function footageBand(vw, vh, width, bandH, focus) {
-  const sh = Math.min(vh, (bandH * vw) / Math.max(1, width));
-  return { sx: 0, sy: (vh - sh) * Math.min(1, Math.max(0, Number(focus) || 0)), sw: vw, sh };
-}
-
-/* Ролик w x h «с заполнением» в окно width x height, обрезка по центру. Как
-   scale=…:force_original_aspect_ratio=increase,crop в ffmpeg. */
-function footageCover(w, h, width, height) {
-  const scale = Math.max(width / w, height / h);
-  const sw = width / scale, sh = height / scale;
-  return { sx: (w - sw) / 2, sy: (h - sh) / 2, sw, sh };
-}
-
-/* Ролик w x h в окне width x height с масштабом zoom, по центру.
-
-   zoom 1 — «с заполнением» (как без масштаба); больше 1 — крупнее, края
-   уходят за окно поровну. Меньше 1 — ролик мельче окна и виден целиком или
-   почти: по краям остаётся место, его заполняет размытая копия того же ролика
-   (fill), как размытые поля у вертикали. Где на холсте рисуется сам ролик —
-   dest; он может выходить за окно, лишнее срезает рамка окна. Та же
-   арифметика — в jobs/rerender.py (footage_graph). */
-function footagePlacement(w, h, width, height, zoom) {
-  const scale = Math.max(width / w, height / h) * (Number(zoom) || 1);
-  const dw = w * scale, dh = h * scale;
-  return { dx: (width - dw) / 2, dy: (height - dh) / 2, dw, dh,
-           fill: dw < width - 0.5 || dh < height - 0.5 };
-}
 
 function compositeParts(card) {
   const box = card.querySelector('.clip__preview-box');
@@ -5730,24 +5670,6 @@ function syncFootageClock(card) {
     video.playbackRate = footageCatchUp(drift);
   }
   if (video.paused) video.play().catch(() => {});
-}
-
-/* На сколько ролик должен уйти вперёд (минус — назад), с учётом круга: на
-   стыке 59,9 и 0,1 — это 0,2 с, а не минута. */
-function footageDrift(want, now, duration) {
-  let drift = want - now;
-  const length = Number(duration) || 0;
-  if (length > 0) {
-    if (drift > length / 2) drift -= length;
-    else if (drift < -length / 2) drift += length;
-  }
-  return drift;
-}
-
-/* Скорость ролика, чтобы догнать клип за пару секунд: не больше ±40%. */
-function footageCatchUp(drift) {
-  if (Math.abs(drift) < 0.04) return 1;
-  return Math.min(1.4, Math.max(0.6, 1 + drift * 0.8));
 }
 
 const FOOTAGE_MEDIA_EVENTS = ['play', 'pause', 'seeked', 'timeupdate', 'ended',

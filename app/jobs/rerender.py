@@ -162,7 +162,8 @@ def footage_placement(size, width, height, zoom):
     (ширина, высота) ролика в кадре и признак «нужна подложка». zoom 1 —
     заполнить полосу с обрезкой; больше — крупнее, края срезаются поровну;
     меньше — ролик мельче полосы, свободное место закрывает размытая копия.
-    Та же арифметика — у предпросмотра (legacy.js: footagePlacement).
+    Та же арифметика — у предпросмотра (frontend/src/shared/media/footage.ts:
+    footagePlacement).
     """
     w, h = size
     scale = max(width / w, height / h) * zoom
