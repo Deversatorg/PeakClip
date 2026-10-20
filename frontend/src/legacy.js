@@ -72,6 +72,13 @@ import {
   clipOpsRefusal as clipOpsRefusalOf,
   deleteRefusalText as deleteRefusalTextOf,
 } from './shared/api/clipRefusals';
+// Запросы к клипам прогона — удаление, дорезка («+ Ещё клип») и замена: адрес,
+// метод, заголовки, тело, fetch и разбор ответа. Что страница делает с ответом
+// (таймер «Отменить», плитки, сообщения, опрос дорезки, окно входа), остаётся
+// здесь. Опрос дорезки и список моментов — другие запросы, их в модуле нет.
+import {
+  CLIP_ADD_PATH, clipReplaceBody, clipReplacePath, deleteClip, sendClipOps,
+} from './shared/api/clipOps';
 // Ссылки на файлы клипа — чистые проверки; legacy.js отдаёт их же странице как
 // window.isNonEmptyString и window.isValidClipUrl.
 import { isNonEmptyString, isValidClipUrl } from './shared/api/clipUrls';
@@ -7166,19 +7173,14 @@ function requestClipDelete(serverKey, fromTile) {
 async function commitClipDelete(pkey, jobId, serverKey) {
   const pending = PENDING_DELETES.get(pkey);
   if (!pending) return;   // успели отменить
-  let res = null;
-  try {
-    res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/clips/${encodeURIComponent(serverKey)}`,
-                      { method: 'DELETE' });
-  } catch (e) {
-    console.error('Clip delete failed', e);
-  }
+  const reply = await deleteClip(jobId, serverKey);
   PENDING_DELETES.delete(pkey);
   pending.toast.remove();
   const here = jobId === CURRENT_JOB;
 
-  // 404 — клипа на сервере уже нет (удалён из другой вкладки): цель достигнута.
-  if (res && (res.status === 204 || res.status === 404)) {
+  // Клипа на сервере больше нет — удалён сейчас или раньше, из другой вкладки:
+  // цель достигнута.
+  if (reply.kind === 'gone') {
     GONE_CLIPS.add(pkey);
     if (here) {
       LAST_CLIPS = LAST_CLIPS.filter(c => clipServerKey(c) !== serverKey);
@@ -7189,10 +7191,8 @@ async function commitClipDelete(pkey, jobId, serverKey) {
 
   // Не удалён — клип возвращается на место, а причина — в сообщении.
   if (here) renderClips(LAST_CLIPS, LAST_PARTIAL);
-  if (res && res.status === 401) { askToSignIn(); return; }
-  let code = '';
-  try { code = ((await res.json()).detail || {}).code || ''; } catch { code = ''; }
-  showClipToast(deleteRefusalText(code), { error: true });
+  if (reply.kind === 'signin') { askToSignIn(); return; }
+  showClipToast(deleteRefusalText(await reply.readCode()), { error: true });
 }
 
 function undoClipDelete(pkey) {
@@ -7346,24 +7346,13 @@ function clipOpsRefusal(status, detail) {
 async function requestClipOps(path, body) {
   if (!extendAllowed()) return null;
   const jobId = CURRENT_JOB;
-  let res = null;
-  try {
-    res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}${path}`, {
-      method: 'POST',
-      // devHeaders — режим разработчика: сервер снимет лимиты, если разрешено.
-      headers: Object.assign({ 'Content-Type': 'application/json' }, devHeaders()),
-      body: JSON.stringify(body),
-    });
-  } catch (e) {
-    console.error('Clip operation request failed', e);
-  }
-  if (res && res.status === 401) { askToSignIn(); return null; }
-  let data = null;
-  try { data = res ? await res.json() : null; } catch { data = null; }
-  if (!res || res.status !== 202 || !data) {
-    showClipToast(clipOpsRefusal(res ? res.status : 0, data && data.detail), { error: true });
+  const reply = await sendClipOps(jobId, path, body, devHeaders);
+  if (reply.kind === 'signin') { askToSignIn(); return null; }
+  if (reply.kind === 'refused') {
+    showClipToast(clipOpsRefusal(reply.status, reply.detail), { error: true });
     return null;
   }
+  const data = reply.data;
   if (jobId !== CURRENT_JOB) return data;
 
   const now = Date.now();
@@ -7385,7 +7374,7 @@ async function requestClipAdd(button) {
   const count = Math.max(1, Math.min(20, parseInt(field ? field.value : '1', 10) || 1));
   if (button) button.disabled = true;
   try {
-    const data = await requestClipOps('/clips', { count });
+    const data = await requestClipOps(CLIP_ADD_PATH, { count });
     if (data) {
       const tr = currentTr();
       showClipToast(t(tr, 'js_ops_added', 'Режу — новые клипы появятся в конце колоды'));
@@ -7398,8 +7387,7 @@ async function requestClipAdd(button) {
 async function requestClipReplace(serverKey, candidateId = null) {
   if (!serverKey || !replaceAllowed()) return null;
   if (replacingTargets().has(serverKey) || clipHidden({ uid: serverKey })) return null;
-  const data = await requestClipOps('/clips/' + encodeURIComponent(serverKey) + '/replace',
-                                    candidateId ? { candidate_id: candidateId } : {});
+  const data = await requestClipOps(clipReplacePath(serverKey), clipReplaceBody(candidateId));
   if (data) {
     const tr = currentTr();
     showClipToast(t(tr, 'js_ops_replacing', 'Режу замену — старый клип останется, пока новый не готов'));
@@ -7607,7 +7595,7 @@ async function pickMoment(button, kind) {
   controls.forEach(el => { el.disabled = true; });
   const data = kind === 'replace'
     ? await requestClipReplace(target, candidate)
-    : await requestClipOps('/clips', { candidate_id: candidate });
+    : await requestClipOps(CLIP_ADD_PATH, { candidate_id: candidate });
   if (data && kind === 'add') {
     showClipToast(t(currentTr(), 'js_ops_added', 'Режу — новые клипы появятся в конце колоды'));
   }

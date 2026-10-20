@@ -7,14 +7,15 @@ import slice1 from './slices/slice1-music-lane.mjs'
 import slice2 from './slices/slice2-footage.mjs'
 import slice3 from './slices/slice3-clip-rules.mjs'
 import slice4 from './slices/slice4-clip-links.mjs'
+import slice5 from './slices/slice5-clip-requests.mjs'
 
-const SLICES = [slice1, slice2, slice3, slice4]
+const SLICES = [slice1, slice2, slice3, slice4, slice5]
 const DEFAULT_RUNS = 2000
 const DEFAULT_SEED = 20261020
 
 const USAGE = `Сверка старого legacy.js с новым на случайных входах.
 
-  npm run compare:legacy -- [--slice 1|2|3|4|all] [--runs N] [--seed S] [--base <sha>]
+  npm run compare:legacy -- [--slice 1|2|3|4|5|all] [--runs N] [--seed S] [--base <sha>]
                             [--mutations] [--fn имя[,имя]] [--case N] [--strict-messages]
 
   --slice             какой срез сверять (по умолчанию all)
@@ -74,7 +75,7 @@ function intOption(name, fallback, min) {
 }
 
 const wanted = values.slice === 'all' ? SLICES : SLICES.filter((slice) => String(slice.id) === values.slice)
-if (!wanted.length) usageError(`--slice: 1, 2, 3, 4 или all, получено «${values.slice}»`)
+if (!wanted.length) usageError(`--slice: 1, 2, 3, 4, 5 или all, получено «${values.slice}»`)
 if (values.base && wanted.length > 1) usageError('--base задаётся для одного среза: у каждого среза своя база')
 if (values.mutations && values.case !== undefined) usageError('--case повторяет один случай сверки и с --mutations не совмещается')
 
@@ -107,7 +108,7 @@ async function main() {
     if (sides.newSide.moduleOnly.length) {
       console.log(`   из модуля напрямую (legacy.js их не использует): ${sides.newSide.moduleOnly.join(', ')}`)
     }
-    const { rows } = compareSlice(slice, sides, opts)
+    const { rows } = await compareSlice(slice, sides, opts)
     printRows(rows)
     const found = sideProblems(slice, sides)
     for (const problem of found) console.log(`  ПРОБЛЕМА: ${problem}`)

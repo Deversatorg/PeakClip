@@ -57,6 +57,8 @@ import { canon, canonErr, caseSeed, decode, isMeaningful, makeRng } from './obse
  * @property {(label: string, obs: Observation) => string[]} [tags]   какие ветки прошёл случай (для отчёта)
  * @property {(sides: { oldSide: import('./world.mjs').World, newSide: import('./world.mjs').World }) => string[]} [check]   дополнительные проверки; вернуть описания нарушений
  * @property {import('./source.mjs').Mutation[]} mutations
+ * @property {boolean} [async]                         функции среза асинхронные: результат дожидается (await)
+ * @property {(side: import('./world.mjs').World) => (() => void) | void} [hostScope]   перед каждым случаем подменить то, что читают модули в основном контуре (fetch, console); возвращает откат
  */
 
 const SHOWN_PER_FUNCTION = 3
@@ -83,23 +85,29 @@ export async function openSlice(slice, opts) {
  * @param {import('./world.mjs').World} oldSide
  * @param {string} label
  * @param {number} seed
- * @returns {Observation}
+ * @returns {Promise<Observation>}
  */
-function observe(slice, side, oldSide, label, seed) {
+async function observe(slice, side, oldSide, label, seed) {
   const cur = side.cur
   cur.log = []
   /** @type {Env} */
   const env = { side: side.kind, world: side.sandbox, old: oldSide.sandbox, cur, log: cur.log }
   const made = /** @type {Slice['cases'][string]} */ (slice.cases[label])(makeRng(seed), env)
   cur.log.length = 0
+  // Модули среза живут в основном контуре, а не в песочнице: то, что они читают
+  // из глобалов (fetch, console), срез подменяет на время случая.
+  const leave = slice.hostScope?.(side)
   let result
   let error
   let threw = false
   try {
     result = side.sandbox[made.fn ?? label](...made.args)
+    if (slice.async) result = await result
   } catch (e) {
     threw = true
     error = e
+  } finally {
+    leave?.()
   }
   // Журнал снимается раньше остального: разбор значений может дёрнуть прокси.
   const log = canon(cur.log)
@@ -244,7 +252,7 @@ function constantRows(slice, { oldSide, newSide }) {
  * @param {CompareOptions} opts
  * @param {{ firstOnly?: boolean }} [mode]
  */
-export function compareSlice(slice, sides, opts, mode = {}) {
+export async function compareSlice(slice, sides, opts, mode = {}) {
   const { oldSide, newSide } = sides
   const constants = constantRows(slice, sides)
   const rows = mode.firstOnly ? [] : [...constants]
@@ -261,10 +269,10 @@ export function compareSlice(slice, sides, opts, mode = {}) {
    * @param {Row} row
    * @param {number} index
    */
-  const step = (row, index) => {
+  const step = async (row, index) => {
     const seed = caseSeed(opts.seed, row.label, index)
-    const a = observe(slice, oldSide, oldSide, row.label, seed)
-    const b = observe(slice, newSide, oldSide, row.label, seed)
+    const a = await observe(slice, oldSide, oldSide, row.label, seed)
+    const b = await observe(slice, newSide, oldSide, row.label, seed)
     row.cases++
     if (a.threw) row.threw++
     else if (isMeaningful(a.result)) row.value++
@@ -283,12 +291,12 @@ export function compareSlice(slice, sides, opts, mode = {}) {
     // Поломке нужен один промах: идём по номерам случаев вширь, по всем функциям сразу.
     for (let index = from; index < to; index++) {
       for (const row of funcRows) {
-        const first = step(row, index)
+        const first = await step(row, index)
         if (first) return { rows, first }
       }
     }
   } else {
-    for (const row of funcRows) for (let index = from; index < to; index++) step(row, index)
+    for (const row of funcRows) for (let index = from; index < to; index++) await step(row, index)
   }
   // Константа, разошедшаяся с прежней, тоже расхождение; для поломок она — последний довод.
   const wrong = constants.find((row) => row.bad)
@@ -323,7 +331,7 @@ export async function runMutations(slice, { oldSide }, opts) {
       const message = e instanceof Error ? e.message : String(e)
       throw new Error(message.includes(`Поломка ${mutation.id}`) ? message : `Поломка ${mutation.id}: сломанный код не собрался: ${message}`)
     }
-    const { first } = compareSlice(slice, { oldSide, newSide }, opts, { firstOnly: true })
+    const { first } = await compareSlice(slice, { oldSide, newSide }, opts, { firstOnly: true })
     out.push({ mutation, first })
   }
   return out

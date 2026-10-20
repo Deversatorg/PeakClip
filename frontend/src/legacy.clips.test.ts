@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeEach, expect, it } from 'vitest'
+import { beforeEach, expect, it, vi } from 'vitest'
 import {
   clipDomKey,
   clipHidden as clipHiddenOf,
@@ -11,6 +11,13 @@ import {
   pendingTiles as pendingTilesOf,
   replaceAllowed as replaceAllowedOf,
 } from './features/clips/clipRules'
+import {
+  CLIP_ADD_PATH,
+  clipReplaceBody,
+  clipReplacePath,
+  deleteClip,
+  sendClipOps,
+} from './shared/api/clipOps'
 import {
   clipOpsRefusal as clipOpsRefusalOf,
   deleteRefusalText as deleteRefusalTextOf,
@@ -26,7 +33,11 @@ import { sliceLegacy } from './test/legacySlice'
 // Функции вырезаются из legacy.js и запускаются в vm (test/legacySlice.ts); то,
 // что legacy.js импортирует из features/clips и shared/api, подставляется
 // настоящими функциями из модулей. Сами правила и тексты отказов проверены
-// рядом с модулями: clipRules.test.ts, clipRefusals.test.ts.
+// рядом с модулями: clipRules.test.ts, clipRefusals.test.ts. Запросы к серверу
+// (удаление, дорезка, замена) тоже в модуле, shared/api/clipOps.ts: он зовёт
+// глобальный fetch, поэтому fetch подменяется и глобально (vi.stubGlobal), и в
+// vm — для опроса дорезки, который остаётся в legacy.js. Адреса, заголовки и
+// тела запросов, разбор ответов — в clipOps.test.ts.
 //
 // Раньше все эти проверки жили в app/tests/test_clip_manage_ui.cjs.
 
@@ -70,7 +81,7 @@ interface Timer {
 
 interface Request {
   url: string
-  init: { method: string; body: string }
+  init: { method: string; body: string; headers?: Record<string, string> }
 }
 
 interface Toast {
@@ -120,6 +131,7 @@ interface Scope {
   announceOps(result: unknown): void
   pendingTiles(tr: Translations, clips: Clip[]): { key: string }[]
   clipOpsRefusal(status: number, detail: unknown): string
+  devHeaders(): Record<string, string>
   requestClipOps(path: string, body: object): Promise<unknown>
   requestClipReplace(serverKey: string, candidateId?: string): Promise<unknown>
   watchExtension(): void
@@ -143,6 +155,13 @@ beforeEach(() => {
   renders = []
   toasts = []
   fetchAnswer = { status: 204, json: async () => ({}) }
+  const fakeFetch = async (url: string, init: Request['init']) => {
+    fetches.push({ url, init })
+    return fetchAnswer
+  }
+  // Запросы удаления и дорезки уходят из shared/api/clipOps: он зовёт глобальный
+  // fetch. В vm fetch нужен опросу дорезки, который остался в legacy.js.
+  vi.stubGlobal('fetch', fakeFetch)
   scope = sliceLegacy<Scope>(
     [
       'clipHidden',
@@ -221,10 +240,7 @@ beforeEach(() => {
         const timer = timers[id]
         if (timer) timer.cleared = true
       },
-      fetch: async (url: string, init: Request['init']) => {
-        fetches.push({ url, init })
-        return fetchAnswer
-      },
+      fetch: fakeFetch,
       encodeURIComponent,
       console,
       // Дорезка и замена (этап 6)
@@ -268,6 +284,11 @@ beforeEach(() => {
       replaceAllowedOf,
       clipOpsRefusalOf,
       deleteRefusalTextOf,
+      CLIP_ADD_PATH,
+      clipReplaceBody,
+      clipReplacePath,
+      deleteClip,
+      sendClipOps,
     },
   )
 })
@@ -567,4 +588,54 @@ it('новый прогон — опрос старой дорезки оста�
   await at(intervals, 0).fn()
   expect(activePollers()).toBe(0)
   expect(fetches.length, 'опрос в чужой прогон не ушёл').toBe(1)
+})
+
+// --- Запросы уходят из модуля: что видит человек, когда сеть или ответ не те --
+
+it('обрыв сети при удалении: клип возвращается, причина — общим сообщением', async () => {
+  const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  vi.stubGlobal('fetch', async () => {
+    throw new TypeError('Failed to fetch')
+  })
+  scope.requestClipDelete('u1', true)
+  await at(timers, 0).fn()
+  expect(error).toHaveBeenCalledWith('Clip delete failed', expect.any(TypeError))
+  expect(scope.GONE_CLIPS.size).toBe(0)
+  expect(scope.PENDING_DELETES.size, 'ожидание снято').toBe(0)
+  expect(renders.at(-1), 'клип вернулся').toEqual(['u1', 'clip_2_старый.mp4'])
+  expect(at(toasts, -1).error).toBe(true)
+  expect(at(toasts, -1).text).toMatch(/Клип не удалён/)
+})
+
+it('удаление: отказ с телом не в JSON — клип возвращается, сообщение общее', async () => {
+  fetchAnswer = {
+    status: 502,
+    json: async () => {
+      throw new SyntaxError('Unexpected token <')
+    },
+  }
+  scope.requestClipDelete('u1', true)
+  await at(timers, 0).fn()
+  expect(renders.at(-1), 'клип вернулся').toEqual(['u1', 'clip_2_старый.mp4'])
+  expect(at(toasts, -1).text).toMatch(/Клип не удалён/)
+})
+
+it('дорезка: ответ не в JSON — объяснение отказа, а не исключение', async () => {
+  fetchAnswer = {
+    status: 502,
+    json: async () => {
+      throw new SyntaxError('Unexpected token <')
+    },
+  }
+  expect(await scope.requestClipOps('/clips', { count: 1 })).toBeNull()
+  expect(at(toasts, -1).error).toBe(true)
+  expect(at(toasts, -1).text).toMatch(/попробуйте ещё раз/)
+  expect(tileKeys()).toEqual([])
+})
+
+it('дорезка: заголовок режима разработчика уходит вместе с запросом', async () => {
+  scope.devHeaders = () => ({ 'X-Peakclip-Dev': '1' })
+  fetchAnswer = accepted([op('a', 'add', 'pending')])
+  await scope.requestClipOps('/clips', { count: 1 })
+  expect(at(fetches, 0).init.headers).toEqual({ 'Content-Type': 'application/json', 'X-Peakclip-Dev': '1' })
 })
