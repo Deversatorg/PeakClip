@@ -6,7 +6,7 @@
 
 1. Музыкальная лента (`test_music_lane.cjs`) — сделан, итог ниже.
 2. Геометрия и ключи вставки (`test_footage_ui.cjs`: 13 чистых функций; `footageState` остаётся до этапа 4) — сделан, итог ниже.
-3. Правила клипов и тексты отказов (`test_clip_manage_ui.cjs`: `clipServerKey`, `clipHidden`, `manageAllowed`, `clipDomKey`, `extendAllowed`, `replaceAllowed`, `extensionActive`, `extensionBusy`, `pendingTiles`, `deleteRefusalText`, `clipOpsRefusal`).
+3. Правила клипов и тексты отказов (`test_clip_manage_ui.cjs`: `clipServerKey`, `clipHidden`, `manageAllowed`, `clipDomKey`, `extendAllowed`, `replaceAllowed`, `extensionActive`, `extensionBusy`, `pendingTiles`, `deleteRefusalText`, `clipOpsRefusal`) — сделан, итог ниже.
 4. Проверка и восстановление ссылок, хранилище клипа (`isNonEmptyString`, `isValidClipUrl`, чистая часть `recoverClipUrl`, `storeClipData`; первые два — ещё и мосты `window.*`, их не ломать).
 5. HTTP-модули `shared/api` — только после эталонов ответов (перенесённая задача в `00-plan.md`, §5 в `40-api-responses.md`).
 
@@ -16,7 +16,7 @@
 - `legacy.js` импортирует модуль без расширения (`./shared/media/musicLane`). Копии логики в `legacy.js` не остаётся.
 - Чтение DOM остаётся в `legacy.js` тонкими обёртками: прочитать данные карточки, вызвать чистую функцию. Имя и сигнатура обёртки прежние (места вызова не трогаются), чистое ядро импортируется под тем же именем с суффиксом `Of` (как уже принято в файле: `fileIdOf`, `rgbaOf`).
 - Тест вырезки меняется в той же правке. Что шло через карточку, в `.test.ts` идёт чистой функцией с теми же значениями; смысл и сообщения каждого утверждения те же. Для чистой логики окружение `// @vitest-environment node`. `.cjs` удаляется, когда из него ушли все тесты: CI запускает `app/tests/test_*.cjs` по маске, `ci.yml` не меняется.
-- То, что остаётся в `legacy.js` (например `footageState`), по-прежнему проверяется вырезкой, но помощником `frontend/src/test/legacySlice.ts`: он берёт текст функции из `legacy.js` (через `?raw`) и запускает её в пустом vm-контексте, где есть только то, что положил тест. Вынесенные функции тест подставляет туда из модулей под теми же именами, под которыми `legacy.js` их импортирует. Вырезка ищет конец функции так же, как `.cjs` (по первой `)` и парным `{}`): функция с вызовом в списке параметров вырезается обрывком — таковы `clipCard` и `clipTile` (`domKey = String(i)`); остальные 445 из 447 функций `legacy.js` вырезаются целиком.
+- То, что остаётся в `legacy.js` (например `footageState`), по-прежнему проверяется вырезкой, но помощником `frontend/src/test/legacySlice.ts`: он берёт текст функции из `legacy.js` (через `?raw`) и запускает её в пустом vm-контексте, где есть только то, что положил тест. Вынесенные функции тест подставляет туда из модулей под теми же именами, под которыми `legacy.js` их импортирует. Вырезка ищет конец функции так же, как `.cjs` (по первой `)` и парным `{}`): функция с вызовом в списке параметров вырезается обрывком — таковы `clipCard` и `clipTile` (`domKey = String(i)`); остальные 443 из 445 функций `legacy.js` вырезаются целиком.
 - Типов Node в проекте нет (`tsconfig.json`: `types` — только `vite/client`; с `@types/node` `setTimeout` двоился бы с DOM), поэтому два вызова `node:vm` описаны в `frontend/src/test/node-vm.d.ts`.
 - Файл настроек, от которого зависит сборка, добавляется в `COPY` стадии `frontend` в `app/Dockerfile` (в срезе 1 — `tsconfig.json`): образ собирается теми же настройками, что локальная сборка.
 - Перед сдачей среза — разовая сверка старых функций (вырезка из `legacy.js` до правки) с новыми на случайных входах, включая мусор. В репозиторий она не входит.
@@ -92,3 +92,40 @@
 - Начальная загрузка не замерялась; размер файла её не заменяет (`00-plan.md`).
 - Python-тесты гонялись выборочно (те, что читают фронтенд или `rerender.py`), весь набор — нет.
 - `30-source-tests.md` и карты `12`, `13`, `20` — снимок на `a4610e3`: `test_footage_ui.cjs`, имена и номера строк функций вставки там прежние.
+
+## Срез 3: правила клипов и тексты отказов
+
+**Файлы.**
+
+- `frontend/src/features/clips/clipRules.ts` (новый, 180 строк): `clipServerKey`, `clipDomKey`, `extensionActive` — чистые как были. Остальное получает состояние страницы аргументами: `clipHidden(c, job, pending, gone)`; `manageAllowed(run)`, `extendAllowed(run)`, `replaceAllowed(run)`, где `run` — флаги прогона (`SERVICE_MODE`, `RUN_SETTLED`, `RUN_COMPARISON`, `CURRENT_JOB`, `RUN_UNION`, `RUN_SINGLE`, `RUN_SEQUENTIAL`) и функция `deck()` — поиск колоды, который зовётся, только когда флаги разрешили (как `$('clipDeck')` в конце цепочки `&&`); `extensionBusy(ext, openOps)` и `pendingTiles(clips, run, read)`, где операции, `isNativeVertical`, `esc` и подпись по переводу приходят функциями: операции не спрашиваются, пока дорезка идёт сама, и заготовок нет, пока набор менять нельзя. Разметка заготовки прежняя, вместе с отступами внутри шаблонной строки.
+- `frontend/src/shared/api/clipRefusals.ts` (новый, 79 строк): `deleteRefusalText(code, say)` и `clipOpsRefusal(status, detail, texts)` — таблицы кодов и порядок проверок. Перевод (`say`), текст отказа по тарифу (`quotaRefusal`) и текст формы входа (`errorText(tk, …)`) приходят аргументами: модуль не знает ни `quotaForm.js`, ни `messages.js`.
+- Тесты: `features/clips/clipRules.test.ts` (9), `shared/api/clipRefusals.test.ts` (5) и `frontend/src/legacy.clips.test.ts` (23: всё, что идёт через `requestClipDelete`, `requestClipOps`, `applyRunUpdate` и остальное, что осталось в `legacy.js`; функции вырезаются помощником `legacySlice`, вынесенные подставляются из модулей под именами, которые их импортирует `legacy.js`).
+- `app/tests/test_clip_manage_ui.cjs` — удалён (433 строки). Его 27 тестов и 103 утверждения перешли в Vitest с теми же значениями и сообщениями; тест «отказы сервера — словами, лимиты тарифа с числом» разделён: ход через `requestClipOps` остался в `legacy.clips.test.ts`, четыре прямых вызова `clipOpsRefusal` ушли в `clipRefusals.test.ts`. Вынесенные функции, которые прежний файл проверял только на ходу (`clipHidden`, `clipDomKey`, `extensionActive`, `extensionBusy`, `pendingTiles`, словарь страницы и лимиты тарифа в отказах), получили 9 прямых тестов; хеш `clipDomKey` закреплён значением.
+- `frontend/src/legacy.js`: 10 517 → 10 474 строки (удалено 94, добавлено 51: импорты и обёртки). `clipServerKey`, `clipDomKey`, `extensionActive` теперь импортируются под прежними именами. Обёртками с прежними именами и сигнатурами остались восемь функций, которые читают переменные страницы или перевод: `clipHidden`, `manageAllowed`, `extendAllowed`, `replaceAllowed`, `extensionBusy`, `pendingTiles`, `deleteRefusalText`, `clipOpsRefusal`; четыре из них (`manageAllowed`, `extendAllowed`, `replaceAllowed`, `pendingTiles`) берут флаги прогона у общего читателя `runRules()`. Места вызова не менялись. В `legacy.js` без изменений остались остальные функции `test_clip_manage_ui.cjs` (`requestClipDelete`, `commitClipDelete`, `undoClipDelete`, `esc`, `openOps`, `replacingTargets`, `adoptExtension`, `announceOps`, `requestClipOps`, `requestClipReplace`, `watchExtension`, `stopExtensionWatch`, `pollExtension`, `applyRunUpdate`): они держат состояние страницы и таймеры, их черёд — этапы 5–6; `openOps` отдаётся ядру `extensionBusy` и `pendingTiles` функцией.
+
+**Проверки (Node 25.6.1 на машине разработки).**
+
+| Проверка | До | После |
+|---|---|---|
+| `npm run typecheck` | 0 ошибок | 0 ошибок |
+| `npm test` (Vitest) | 6 файлов, 34 теста | 9 файлов, 71 тест (34 + 28 перенесённых + 9 новых) |
+| `npm run lint` | 0 ошибок, 25 предупреждений | 0 ошибок, те же 25 (12 в `legacy.js`); в новых файлах чисто |
+| `npm run build` | 123 модуля | 125 модулей |
+| `index-*.js` | 802 795 байт (802,79 КБ, gzip 233,31) | 803 415 байт (803,41 КБ, gzip 233,74): +620 байт, +0,08% |
+| `index-*.css` | 258 854 байт | 258 854 байт |
+| `node --test tests/test_*.cjs` (app) | 84 теста, 6 файлов | 57 тестов, 5 файлов (минус 27 перенесённых), все прошли |
+| Python в образе `peakclip-app:dev` (Redis DB 15): `test_context_ml`, `test_context_reranker`, `test_local_ml_output` (ищет `clipDomKey`), `test_title_style`, `test_vertical` (читают `legacy.js` через `page_source`), `test_framing_sequential_queue_flow`, `test_graded_review`, `test_clip_feedback`, `test_history_contract` | 9 из 9 (в составе 13 из 13 среза 2) | 9 из 9 |
+
+Сверка поведения (разовая, вне репозитория): 11 старых функций, вырезанных из `legacy.js` на HEAD до правки так же, как делал `.cjs`, против новых — экспорты модулей (типы стёрты `node:module.stripTypeScriptTypes`) и обёртки, вырезанные из правленного `legacy.js` (список импортов разобран из самого файла, а не задан вручную). 55 000 сравнений, по 5 000 на функцию, на случайных входах без экзотики: флаги `true`, `false`, `0`, `1`, `''`, `null`, `undefined`, `NaN`; прогон `null`, `undefined`, пустой, числовой; клипы без полей и с `null`, `NaN`, числами и пустыми строками в ключах, сам клип `null`, `undefined`, `''`; дорезка `null`, без `ops`, с `ops` не списком, с `null`, `undefined` и дырами среди операций, со статусами-мусором; коды отказа `constructor`, `__proto__`, `toString`, числа, `null`; `detail` — объект, строка, `null`, число, массив, `allowed` — `undefined`, `NaN`, `'$&'`, `''`; переводы пустые, с не-строками, `null`. Сравнивались результат, исключение, журнал вызовов заглушек (`$`, `currentTr`, `t`, `esc`, `isNativeVertical`, `quotaRefusal`, `errorText`), аргументы после вызова и `PENDING_DELETES`, `GONE_CLIPS`, `EXTENSION` после него. Расхождений нет. В 11 случаях `clipOpsRefusal` (перевод вернул не строку) отличается только текст исключения: V8 вписывает в него вызванное выражение (`t(...).replace is not a function` и `texts.say(...).replace is not a function`) — тот же `TypeError` в том же месте. Чувствительность проверена 10 намеренными поломками: пять в `clipRules.ts` (`clip` раньше `uid`, забытый прогон в `manageAllowed`, `clipHidden` без удалённых, операции дорезки спрашиваются заранее, половина «вертикальных»), две в `clipRefusals.ts` (потерян разбор 429, пустое место вместо `undefined` в лимите) и три в обёртках `legacy.js` (`replaceAllowed` зовёт ядро `extendAllowed`, `runRules` читает `RUN_UNION` вместо `RUN_SINGLE`, `clipOpsRefusal` теряет текст тарифа) — каждая ловится. `oxlint -D no-undef` на старом и новом `legacy.js` даёт один и тот же набор «неопределённых» имён (глобалы браузера): потерянного импорта нет.
+
+Как было, так и осталось: `known[code]` в обоих отказах ищет и среди свойств `Object.prototype`, поэтому код `constructor` или `__proto__` по-прежнему падает с `TypeError` (в сверку такие коды входят, падают одинаково). Не чинилось: срез не меняет поведение.
+
+Новые файлы лежат в `src/`, который `Dockerfile` копирует целиком; сам `Dockerfile` не менялся.
+
+**Не проверено.**
+
+- Образ не собирался, `npm ci` на Node 22 и Linux не запускался. CI не запускался.
+- Браузер не открывался: удаление с «Отменить», «+ Ещё клип», «Заменить», заготовки в колоде и тексты отказов руками не пройдены. Вместо этого — сверка выше.
+- Начальная загрузка не замерялась; размер файла её не заменяет (`00-plan.md`). Размеры «до» взяты из итога среза 2, HEAD заново не собирался.
+- Python-тесты гонялись выборочно (те, что читают `legacy.js` или ищут `clipDomKey`), весь набор — нет.
+- `30-source-tests.md` и карты `11`, `13` — снимок на `a4610e3`: `test_clip_manage_ui.cjs`, имена и номера строк функций клипов там прежние.

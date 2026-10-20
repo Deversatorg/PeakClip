@@ -51,6 +51,27 @@ import {
   footageForBurn as footageForBurnOf,
   footageSummary as footageSummaryOf,
 } from './features/clip-editor/footageLayout';
+// Правила набора клипов — чистые функции: ключи клипов, что можно делать с
+// набором, заготовки дорезки. Те, что читают состояние страницы (clipHidden,
+// manageAllowed, extendAllowed, replaceAllowed, extensionBusy, pendingTiles),
+// остаются здесь обёртками с прежними именами; чистые ядра импортируются с
+// суффиксом Of. Что известно о прогоне, обёртки берут из runRules().
+import {
+  clipDomKey, clipServerKey, extensionActive,
+  clipHidden as clipHiddenOf,
+  extendAllowed as extendAllowedOf,
+  extensionBusy as extensionBusyOf,
+  manageAllowed as manageAllowedOf,
+  pendingTiles as pendingTilesOf,
+  replaceAllowed as replaceAllowedOf,
+} from './features/clips/clipRules';
+// Тексты отказов сервера на удаление и дорезку: таблицы кодов и порядок
+// проверок. deleteRefusalText и clipOpsRefusal здесь — обёртки: словарь
+// страницы и тексты форм берутся тут.
+import {
+  clipOpsRefusal as clipOpsRefusalOf,
+  deleteRefusalText as deleteRefusalTextOf,
+} from './shared/api/clipRefusals';
 
 /* Оформление заголовка: умолчания приходят с сервера один раз за страницу,
    а состояние ручек живёт по карточке — клипы одного прогона можно оформить
@@ -2977,18 +2998,6 @@ function renderVerdict(clips, tr, wantVertical) {
   }
 
   box.innerHTML = chips.join('');
-}
-
-/* Ключ карточки в DOM. Порядковый номер для этого не годится: клипы приходят
-   по одному и отсортированы по силе всплеска, поэтому новый сильный момент
-   сдвигает все индексы — а на индексах висят id полей и записи в titleStyles.
-   Ключ ведётся от candidate_id: у момента он один на весь прогон. */
-function clipDomKey(c, fallback) {
-  const raw = c.candidate_id || c.clip || c.url || '';
-  if (!raw) return 'i' + fallback;
-  let h = 5381;
-  for (let i = 0; i < raw.length; i++) h = ((h << 5) + h + raw.charCodeAt(i)) | 0;
-  return 'k' + (h >>> 0).toString(36);
 }
 
 /* Ссылка на файл клипа, готовая для атрибута src или href.
@@ -6964,24 +6973,27 @@ function unmarkTileBurned(card) {
    секунды не шлёт его вовсе — поэтому и закрытая до срока вкладка ничего не
    удаляет. */
 
-/* Ключ клипа на сервере: uid, у прогонов до него — имя файла (jobs/clip_files). */
-function clipServerKey(c) {
-  return (c && (c.uid || c.clip)) || '';
+/* Что страница знает о прогоне — это читают правила набора клипов
+   (features/clips/clipRules): что можно удалять, дорезать и заменять. */
+function runRules() {
+  return {
+    serviceMode: SERVICE_MODE,
+    settled: RUN_SETTLED,
+    comparison: RUN_COMPARISON,
+    job: CURRENT_JOB,
+    union: RUN_UNION,
+    single: RUN_SINGLE,
+    sequential: RUN_SEQUENTIAL,
+    deck: () => $('clipDeck'),
+  };
 }
 
 function clipHidden(c) {
-  const key = clipServerKey(c);
-  if (!key || !CURRENT_JOB) return false;
-  const pkey = CURRENT_JOB + ':' + key;
-  return PENDING_DELETES.has(pkey) || GONE_CLIPS.has(pkey);
+  return clipHiddenOf(c, CURRENT_JOB, PENDING_DELETES, GONE_CLIPS);
 }
 
-/* Удалять можно у сервиса, после конца прогона (итог прогона пишется
-   целиком и вернул бы удалённое), не в слепом сравнении и только на главной:
-   в окне из истории список прогона живёт в другом месте и не узнал бы об
-   удалении. */
 function manageAllowed() {
-  return SERVICE_MODE && RUN_SETTLED && !RUN_COMPARISON && !!CURRENT_JOB && !!$('clipDeck');
+  return manageAllowedOf(runRules());
 }
 
 function syncManage() {
@@ -7151,17 +7163,9 @@ function showClipToast(text, { undoKey = '', error = false } = {}) {
   return toast;
 }
 
-/* Причина отказа — по коду сервера (jobs/clip_manage.ClipManageError). */
 function deleteRefusalText(code) {
   const tr = currentTr();
-  const known = {
-    run_active: ['js_del_err_run_active', 'Дождитесь конца нарезки: пока она идёт, клипы удалять нельзя'],
-    comparison: ['js_del_err_comparison', 'В слепом сравнении клипы не удаляются'],
-    render_pending: ['js_del_err_render', 'Клип сейчас перерисовывается — удалите его, когда перерисовка закончится'],
-    clip_busy: ['js_del_err_busy', 'Клип сейчас заменяется — удалите его, когда замена закончится'],
-  };
-  const [key, text] = known[code] || ['js_del_err', 'Клип не удалён. Попробуйте ещё раз.'];
-  return t(tr, key, text);
+  return deleteRefusalTextOf(code, (key, text) => t(tr, key, text));
 }
 
 /* Плитка, на которую перевести фокус, когда удаляемая исчезнет: следующая,
@@ -7271,19 +7275,12 @@ function tileOf(serverKey) {
    несделанные операции: заготовка добавления сменяется клипом, пометка
    «Заменяю…» снимается, когда новый клип встал на место старого. */
 
-/* Два топа — один пул в двух порядках: добавленный клип не вписать ни в
-   один из них. Поэтому там набор только уменьшается. */
 function extendAllowed() {
-  return manageAllowed() && !RUN_UNION && !RUN_SINGLE;
+  return extendAllowedOf(runRules());
 }
 
-/* «Подряд» — части записи по порядку, заменить часть другой нечем. */
 function replaceAllowed() {
-  return extendAllowed() && !RUN_SEQUENTIAL;
-}
-
-function extensionActive(ext) {
-  return !!ext && (ext.status === 'queued' || ext.status === 'running');
+  return replaceAllowedOf(runRules());
 }
 
 function openOps() {
@@ -7292,7 +7289,7 @@ function openOps() {
 }
 
 function extensionBusy() {
-  return extensionActive(EXTENSION) || openOps().length > 0;
+  return extensionBusyOf(EXTENSION, openOps);
 }
 
 function replacingTargets() {
@@ -7349,28 +7346,13 @@ function announceOps({ done, failed }) {
   }
 }
 
-/* Заготовки добавлений в конце колоды. Ключ — id операции: клип придёт с
-   другим ключом (uid), и заготовка уйдёт сама, когда операция станет done. */
 function pendingTiles(tr, clips) {
-  if (!manageAllowed()) return [];
-  const vertical = clips.filter(c => c.vertical_url || isNativeVertical(c)).length * 2 > clips.length;
-  return openOps().filter(op => op.op === 'add').map(op => {
-    const working = op.state === 'working';
-    const label = working ? t(tr, 'js_clip_cutting', 'Режу клип…')
-                          : t(tr, 'js_clip_queued', 'Ждёт очереди…');
-    return {
-      key: 'op-' + op.id,
-      sig: 'op|' + op.state,
-      html: `<div class="cliptile cliptile--pending${working ? ' is-working' : ''}"
-          data-clip-key="op-${esc(op.id)}" aria-busy="true">
-          <span class="cliptile__frame cliptile__frame--${vertical ? 'v' : 'h'}">
-            <span class="cliptile__spinner" aria-hidden="true"></span>
-          </span>
-          <span class="cliptile__body">
-            <span class="cliptile__name">${esc(label)}</span>
-          </span>
-        </div>`,
-    };
+  return pendingTilesOf(clips, runRules(), {
+    openOps,
+    isNativeVertical,
+    esc,
+    label: working => working ? t(tr, 'js_clip_cutting', 'Режу клип…')
+                              : t(tr, 'js_clip_queued', 'Ждёт очереди…'),
   });
 }
 
@@ -7405,38 +7387,13 @@ function syncOpsMarks() {
   });
 }
 
-/* Отказ сервера — словами: коды jobs/extend.request_ops и лимиты тарифа. */
 function clipOpsRefusal(status, detail) {
   const tr = currentTr();
-  const d = detail && typeof detail === 'object' ? detail : {};
-  if (d.code === 'plan_clips') {
-    return t(tr, 'js_ops_err_plan_clips', 'По тарифу в прогоне может быть до {n} клипов.')
-      .replace('{n}', d.allowed);
-  }
-  if (d.code === 'plan_clip_ops') {
-    return t(tr, 'js_ops_err_plan_ops', 'По тарифу в прогоне до {n} замен и добавлений — они закончились.')
-      .replace('{n}', d.allowed);
-  }
-  if (status === 402) return quotaRefusal(d);
-  if (status === 429) return t(tr, 'js_ops_err_rate', 'Слишком часто — попробуйте через несколько минут.');
-  if (typeof detail === 'string') {
-    const text = errorText(tk, detail);
-    if (text) return text;
-  }
-  const known = {
-    run_active: ['js_ops_err_run_active', 'Дождитесь конца нарезки — потом можно дорезать.'],
-    busy: ['js_ops_err_busy', 'Сейчас идёт другая нарезка — дорежем, когда она закончится.'],
-    comparison: ['js_ops_err_comparison', 'В слепом сравнении набор клипов не меняется.'],
-    union: ['js_ops_err_union', 'В режиме двух топов клипы можно только удалять.'],
-    sequential_replace: ['js_ops_err_sequential', 'В режиме «подряд» части не заменяются — дорежьте следующие.'],
-    single_clip: ['js_ops_err_single_clip', 'Это нарезка готового клипа: других моментов у неё нет.'],
-    clip_not_found: ['js_ops_err_not_found', 'Клип не найден — возможно, он уже удалён.'],
-    clip_busy: ['js_ops_err_clip_busy', 'Этот клип уже заменяется.'],
-    moment_unavailable: ['js_ops_err_moment', 'Этот момент уже занят — выберите другой.'],
-    queue: ['js_ops_err_queue', 'Очередь недоступна — попробуйте чуть позже.'],
-  };
-  const [key, text] = known[d.code] || ['js_ops_err', 'Не получилось — попробуйте ещё раз.'];
-  return t(tr, key, text);
+  return clipOpsRefusalOf(status, detail, {
+    say: (key, text) => t(tr, key, text),
+    quota: quotaRefusal,
+    serverText: code => errorText(tk, code),
+  });
 }
 
 /* Отправить операцию. Возвращает ответ 202 или null — отказ уже объяснён
