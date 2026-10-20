@@ -1,0 +1,32 @@
+{
+  "meta": {
+    "id": "m.clips.delete__jobs.job_id.clips.key__clip_busy",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "DELETE /api/jobs/{job_id}/clips/{key}",
+    "scenario": "clip_busy",
+    "capturedAt": "2026-10-20",
+    "notes": "Клип стоит в дорезке на замену (замена принята первым запросом). Очередь подменена: дорезка остаётся в статусе queued, воркер не запускается."
+  },
+  "request": {
+    "method": "DELETE",
+    "path": "/api/jobs/<uuid:1>/clips/uid-c1",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": {
+        "code": "clip_busy",
+        "message": "Клип сейчас заменяется — дождитесь замены"
+      }
+    }
+  }
+}

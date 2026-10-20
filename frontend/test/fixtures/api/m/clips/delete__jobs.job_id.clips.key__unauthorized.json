@@ -1,0 +1,27 @@
+{
+  "meta": {
+    "id": "m.clips.delete__jobs.job_id.clips.key__unauthorized",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "DELETE /api/jobs/{job_id}/clips/{key}",
+    "scenario": "unauthorized",
+    "capturedAt": "2026-10-20",
+    "notes": "Гость."
+  },
+  "request": {
+    "method": "DELETE",
+    "path": "/api/jobs/<uuid:1>/clips/uid-c1",
+    "query": {},
+    "headers": {},
+    "body": null
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Нужно войти"
+    }
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "meta": {
+    "id": "m.clips.post__jobs.job_id.clips__not_found",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/jobs/{job_id}/clips",
+    "scenario": "not_found",
+    "capturedAt": "2026-10-20",
+    "notes": "Чужой прогон."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/jobs/<uuid:1>/clips",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "count": 1
+    }
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": {
+        "code": "not_found",
+        "message": "Задача не найдена"
+      }
+    }
+  }
+}

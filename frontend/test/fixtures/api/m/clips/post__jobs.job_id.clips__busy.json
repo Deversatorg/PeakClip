@@ -1,0 +1,35 @@
+{
+  "meta": {
+    "id": "m.clips.post__jobs.job_id.clips__busy",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/jobs/{job_id}/clips",
+    "scenario": "busy",
+    "capturedAt": "2026-10-20",
+    "notes": "У человека идёт другой прогон: активная задача на человека одна (уникальный индекс)."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/jobs/<uuid:1>/clips",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "count": 1
+    }
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": {
+        "code": "busy",
+        "message": "Дождитесь конца текущей нарезки — потом дорежем"
+      }
+    }
+  }
+}

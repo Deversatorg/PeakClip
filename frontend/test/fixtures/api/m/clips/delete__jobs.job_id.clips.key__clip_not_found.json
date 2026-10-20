@@ -1,0 +1,32 @@
+{
+  "meta": {
+    "id": "m.clips.delete__jobs.job_id.clips.key__clip_not_found",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "DELETE /api/jobs/{job_id}/clips/{key}",
+    "scenario": "clip_not_found",
+    "capturedAt": "2026-10-20",
+    "notes": "Повторное удаление того же клипа (удалён с другой вкладки). legacy.js считает 404 успехом."
+  },
+  "request": {
+    "method": "DELETE",
+    "path": "/api/jobs/<uuid:1>/clips/uid-c1",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": {
+        "code": "clip_not_found",
+        "message": "Клип не найден — возможно, он уже удалён"
+      }
+    }
+  }
+}

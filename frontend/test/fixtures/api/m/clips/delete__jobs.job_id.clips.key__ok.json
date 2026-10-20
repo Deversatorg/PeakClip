@@ -1,0 +1,25 @@
+{
+  "meta": {
+    "id": "m.clips.delete__jobs.job_id.clips.key__ok",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "DELETE /api/jobs/{job_id}/clips/{key}",
+    "scenario": "ok",
+    "capturedAt": "2026-10-20",
+    "notes": "Клип удалён вместе с файлами; тела нет. Хранилища (S3) в снятии нет: файлы только на диске."
+  },
+  "request": {
+    "method": "DELETE",
+    "path": "/api/jobs/<uuid:1>/clips/uid-c1",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 204,
+    "headers": {},
+    "body": null
+  }
+}

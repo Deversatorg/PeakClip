@@ -1,0 +1,32 @@
+{
+  "meta": {
+    "id": "m.clips.delete__jobs.job_id.clips.key__not_found",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "DELETE /api/jobs/{job_id}/clips/{key}",
+    "scenario": "not_found",
+    "capturedAt": "2026-10-20",
+    "notes": "Чужой прогон неотличим от несуществующего: тот же ответ."
+  },
+  "request": {
+    "method": "DELETE",
+    "path": "/api/jobs/<uuid:1>/clips/uid-c1",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": {
+        "code": "not_found",
+        "message": "Задача не найдена"
+      }
+    }
+  }
+}

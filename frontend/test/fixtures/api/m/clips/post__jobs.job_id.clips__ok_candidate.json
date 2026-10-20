@@ -1,0 +1,44 @@
+{
+  "meta": {
+    "id": "m.clips.post__jobs.job_id.clips__ok_candidate",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/jobs/{job_id}/clips",
+    "scenario": "ok_candidate",
+    "capturedAt": "2026-10-20",
+    "notes": "Момент выбран вручную (панель «Выбрать момент»): тело с candidate_id, операция chosen. Очередь подменена: дорезка остаётся в статусе queued, воркер не запускается."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/jobs/<uuid:1>/clips",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "candidate_id": "c4"
+    }
+  },
+  "response": {
+    "status": 202,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "extension_id": "<uuid:2>",
+      "ops": [
+        {
+          "id": "<op-id:1>",
+          "op": "add",
+          "target": null,
+          "candidate_id": "c4",
+          "chosen": true,
+          "state": "pending",
+          "error": "",
+          "result_uid": null
+        }
+      ]
+    }
+  }
+}
