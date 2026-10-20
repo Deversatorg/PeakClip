@@ -147,7 +147,7 @@ function show(o, field) {
  * @param {number} index
  * @param {Observation} a
  * @param {Observation} b
- * @param {{ seed: number }} opts
+ * @param {CompareOptions} opts
  */
 function describeMismatch(slice, oldSide, label, seed, index, a, b, opts) {
   // Входы строятся заново: после вызова аргументы уже изменены.
@@ -163,7 +163,7 @@ function describeMismatch(slice, oldSide, label, seed, index, a, b, opts) {
   const lines = [
     `  расхождение: срез ${slice.id}, ${label}`,
     `    сид прогона ${opts.seed}, случай ${index}, сид случая ${seed}`,
-    `    повторить: npm run compare:legacy -- --slice ${slice.id} --seed ${opts.seed} --fn ${label.split('/')[0]} --case ${index}`,
+    `    повторить: ${repeatCommand(slice, label, index, opts)}`,
     `    вход: ${clip(decode(canon(made.input ?? made.args)))}`,
   ]
   for (const field of /** @type {(keyof Observation)[]} */ (['error', 'result', 'args', 'after', 'log'])) {
@@ -193,7 +193,23 @@ function describeMismatch(slice, oldSide, label, seed, index, a, b, opts) {
  * @property {string[] | null} fn
  * @property {number | undefined} case
  * @property {boolean} strictMessages
+ * @property {string} [base]
  */
+
+/**
+ * Команда, которая повторяет одно расхождение. Флаги, от которых зависит
+ * итог сравнения (другая база, строгое сравнение текста), идут в неё тоже,
+ * иначе повтор сравнил бы не то и мог бы не найти расхождения.
+ * @param {Slice} slice @param {string} label @param {number} index @param {CompareOptions} opts
+ */
+function repeatCommand(slice, label, index, opts) {
+  return [
+    `npm run compare:legacy -- --slice ${slice.id}`,
+    opts.base ? `--base ${opts.base}` : '',
+    `--seed ${opts.seed} --fn ${label.split('/')[0]} --case ${index}`,
+    opts.strictMessages ? '--strict-messages' : '',
+  ].filter(Boolean).join(' ')
+}
 
 /** @param {Slice} slice @param {string[] | null} fn */
 function pickLabels(slice, fn) {

@@ -84,6 +84,7 @@ const opts = {
   fn: values.fn ? String(values.fn).split(',').map((s) => s.trim()).filter(Boolean) : null,
   case: intOption('case', undefined, 0),
   strictMessages: Boolean(values['strict-messages']),
+  base: values.base ? String(values.base) : undefined,
 }
 
 /** @param {number} ms */
