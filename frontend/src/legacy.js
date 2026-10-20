@@ -72,6 +72,16 @@ import {
   clipOpsRefusal as clipOpsRefusalOf,
   deleteRefusalText as deleteRefusalTextOf,
 } from './shared/api/clipRefusals';
+// Ссылки на файлы клипа — чистые проверки; legacy.js отдаёт их же странице как
+// window.isNonEmptyString и window.isValidClipUrl.
+import { isNonEmptyString, isValidClipUrl } from './shared/api/clipUrls';
+// Хранилище клипов страницы (CLIP_STORE) — чистые функции. storeClipData и
+// recoverClipUrl здесь остаются обёртками с прежними именами: первая берёт
+// прогон страницы, вторая разбирает карточку и спрашивает хранилище.
+import {
+  storedClipUrl,
+  storeClipData as storeClipDataOf,
+} from './features/clips/clipStore';
 
 /* Оформление заголовка: умолчания приходят с сервера один раз за страницу,
    а состояние ручек живёт по карточке — клипы одного прогона можно оформить
@@ -3049,48 +3059,9 @@ function twinCards(card) {
   return Array.from(document.querySelectorAll(sel)).filter(other => other !== card);
 }
 
-function isNonEmptyString(val) {
-  return typeof val === 'string' && val.trim().length > 0 && val !== 'undefined' && val !== 'null';
-}
-
-function isValidClipUrl(url) {
-  if (!isNonEmptyString(url)) return false;
-  try {
-    const d = decodeURI(url).trim();
-    if (d === '' || d === 'undefined' || d === 'null') return false;
-  } catch {}
-  return true;
-}
-
+// Обёртка над features/clips/clipStore: прогон страницы берётся здесь.
 function storeClipData(c, i, runId = '') {
-  if (!c) return;
-  const currentRun = typeof CURRENT_RUN_ID !== 'undefined' ? CURRENT_RUN_ID : '';
-  const effectiveRunId = c.run_id || runId || currentRun || '';
-  const wide = c.url ? mediaUrl(c.url) : '';
-  const vert = c.vertical_url ? mediaUrl(c.vertical_url) : '';
-  const candId = c.candidate_id || '';
-  const domKey = clipDomKey(c, i);
-  const clipName = c.clip || '';
-
-  const data = {
-    url: wide,
-    vertical_url: vert,
-    subtitle_url: c.subtitle_url ? mediaUrl(c.subtitle_url) : '',
-    candidate_id: candId,
-    clip: clipName,
-    run_id: effectiveRunId
-  };
-
-  // Поиск в кэше строго ограничиваем идентификатором прогона и клипа.
-  // Никаких сохранений по чистому имени файла, чтобы не вернуть чужую версию из другого прогона.
-  if (effectiveRunId) {
-    if (candId) CLIP_STORE.set(`run:${effectiveRunId}:cand:${candId}`, data);
-    if (domKey) CLIP_STORE.set(`run:${effectiveRunId}:key:${domKey}`, data);
-    if (clipName) CLIP_STORE.set(`run:${effectiveRunId}:clip:${clipName}`, data);
-  } else {
-    if (candId) CLIP_STORE.set('cand:' + candId, data);
-    if (domKey) CLIP_STORE.set('key:' + domKey, data);
-  }
+  storeClipDataOf(CLIP_STORE, c, i, runId, typeof CURRENT_RUN_ID !== 'undefined' ? CURRENT_RUN_ID : '', mediaUrl);
 }
 
 function recoverClipUrl(card) {
@@ -3125,36 +3096,10 @@ function recoverClipUrl(card) {
   const candId = (card.dataset && card.dataset.candidate) || (input && input.dataset && input.dataset.candidateId) || null;
   const clipKey = (card.dataset && card.dataset.clipKey) || (input && input.dataset && input.dataset.clipId) || null;
 
-  if (runId) {
-    if (candId && CLIP_STORE.has(`run:${runId}:cand:${candId}`)) {
-      const item = CLIP_STORE.get(`run:${runId}:cand:${candId}`);
-      if (isValidClipUrl(item.url)) {
-        if (input) input.dataset.url = item.url;
-        return item.url;
-      }
-    }
-    if (clipKey && CLIP_STORE.has(`run:${runId}:key:${clipKey}`)) {
-      const item = CLIP_STORE.get(`run:${runId}:key:${clipKey}`);
-      if (isValidClipUrl(item.url)) {
-        if (input) input.dataset.url = item.url;
-        return item.url;
-      }
-    }
-  } else {
-    if (candId && CLIP_STORE.has('cand:' + candId)) {
-      const item = CLIP_STORE.get('cand:' + candId);
-      if (isValidClipUrl(item.url)) {
-        if (input) input.dataset.url = item.url;
-        return item.url;
-      }
-    }
-    if (clipKey && CLIP_STORE.has('key:' + clipKey)) {
-      const item = CLIP_STORE.get('key:' + clipKey);
-      if (isValidClipUrl(item.url)) {
-        if (input) input.dataset.url = item.url;
-        return item.url;
-      }
-    }
+  const stored = storedClipUrl(CLIP_STORE, runId, candId, clipKey);
+  if (stored !== null) {
+    if (input) input.dataset.url = stored;
+    return stored;
   }
 
   // 4. Ссылки на 16:9 в DOM карточки (.clip__files a)
