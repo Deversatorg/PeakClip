@@ -10,6 +10,7 @@ npm run build   # сборка в dist/ — её раздаёт app.py на http
 npm run lint
 npm run typecheck   # tsc --noEmit: строго для .ts/.tsx, старый JS типами не проверяется
 npm test            # Vitest: src/**/*.test.ts и .tsx
+npm run compare:legacy -- --slice all   # сверка старого legacy.js с новым (нужна история git), см. tools/legacy-compare/README.md
 ```
 
 ## Устройство
@@ -23,6 +24,7 @@ npm test            # Vitest: src/**/*.test.ts и .tsx
 | `src/comparison.js` | слепое A/B-сравнение моделей |
 | `public/i18n.js` | переводы интерфейса (7 языков), `window.setLanguage` |
 | `public/demo/` | ролики первого экрана, см. README там |
+| `tools/legacy-compare/` | стенд сверки: старые функции `legacy.js` из git против новых на случайных входах (этап 2 миграции) |
 | `tsconfig.json`, `vitest.config.ts` | типы и тесты нового кода на TypeScript, см. `../docs/superpowers/plans/legacy-migration/50-tooling.md` |
 
 Логика страниц пока не переписана на идиоматический React: компоненты рисуют
