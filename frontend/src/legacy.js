@@ -21,7 +21,11 @@ import { errorText } from './components/auth/messages.js';
 import {
   RESEND_COOLDOWN, requestResend, resendButtonLabel, resendResultText,
 } from './resendMail.js';
-import { submitJob } from './jobRequests.js';
+// Запросы к заданиям — запуск, состояние, активное задание, отмена: адрес,
+// заголовки, разбор ответа в shared/api/jobs. Страница получает результат и
+// решает, что показать. startJob в файле своя (обёртка над формой), поэтому
+// модульная — под именем launchJob.
+import { cancelJob, fetchActiveJob, fetchJob, startJob as launchJob } from './shared/api/jobs';
 import { forceDownload } from './download.js';
 // Арифметика ленты музыки — чистые функции. Те, что читают карточку клипа
 // (trackDuration, clipDuration, clipPeak, musicFragment, slipBase, dropUnderPeak,
@@ -1832,43 +1836,45 @@ async function startJob() {
   // тоже ответ. Раньше они роняли startJob посреди дела: кнопка «Нарезать»
   // оставалась выключенной, экран прогона — пустым, и выйти из этого можно
   // было только перезагрузкой страницы.
-  let res = null;
-  let data = {};
+  // Запрос и разбор ответа — в shared/api/jobs, сюда приходит результат:
+  // принято, вход, отказ или «ответа нет». Бросить может только devHeaders —
+  // это, как и обрыв сети, тот же текст «нет связи».
+  let reply = null;
   try {
-    res = await submitJob('/api/jobs', body, {
+    reply = await launchJob(body, {
       // devHeaders — режим разработчика: сервер снимет лимиты, если разрешено.
       headers: devHeaders(),
     });
-    data = await res.json().catch(() => ({}));
   } catch {
-    res = null;
+    reply = null;
   }
-  if (!res || (res.ok && !data.job_id)) {
+  if (!reply || reply.kind === 'lost') {
     $('startBtn').disabled = false;
     hide('status-section');
-    showStartError(res ? tk('err_start') : tk('err_offline'));
+    // 2xx без номера прогона — «не удалось начать», обрыв сети — «нет связи».
+    showStartError(reply && reply.reason === 'body' ? tk('err_start') : tk('err_offline'));
     return;
   }
 
-  if (!res.ok) {
+  if (reply.kind !== 'accepted') {
     // Прогон у человека уже идёт (один активный на аккаунт) — показываем его,
     // а не отказ: раньше это был тупик, прогон шёл, а увидеть его было негде.
-    if (res.status === 409 && await resumeRun({ conflict: true })) return;
+    if (reply.status === 409 && await resumeRun({ conflict: true })) return;
     $('startBtn').disabled = false;
     hide('status-section');
     // 401 — сессия кончилась, пока страница была открыта: разговор тот же,
     // что с гостем.
-    if (res.status === 401) {
+    if (reply.kind === 'signin') {
       askToSignIn();
       return;
     }
     // 402 — отказ тарифа: сервер прислал код и числа, слова собирает
     // интерфейс. Коды аккаунта (адрес не подтверждён) переводит та же таблица,
     // что и окно входа. Остальные ответы — готовая строка, как и раньше.
-    const detail = data.detail;
+    const detail = reply.detail;
     // Строкой показываем только строку: отказ проверки формы (422) — список
     // полей, и в полосе раньше стояло «[object Object]».
-    showStartError(res.status === 402 ? quotaRefusal(detail)
+    showStartError(reply.status === 402 ? quotaRefusal(detail)
                    : (errorText(tk, detail)
                       || (typeof detail === 'string' && detail) || tk('err_start')),
                    // Адрес не подтверждён — рядом с отказом сразу кнопка
@@ -1877,7 +1883,7 @@ async function startJob() {
     return;
   }
 
-  watchRun(data.job_id, null);
+  watchRun(reply.jobId, null);
 }
 
 /* Экран прогона в исходное состояние: новый запуск и возвращение к идущему
@@ -2087,11 +2093,9 @@ async function resumeRun({ conflict = false } = {}) {
   if (poller && CURRENT_JOB && !conflict) return true;
   watchOwner = ownerTag(await loadAccount());
 
-  let active = null;
-  try {
-    const res = await fetch('/api/jobs/active');
-    if (res.ok) active = (await res.json()).job || null;
-  } catch { /* сервер не ответил — возвращаться не к чему */ }
+  // Сервер не ответил, ответил не-OK или не JSON — идущего нет, возвращаться не к чему.
+  const found = await fetchActiveJob();
+  const active = found.kind === 'job' ? found.job : null;
 
   if (active && active.kind === 'extend') {
     // Идёт дорезка готового прогона: он законченный, а ход дорезки покажет
@@ -2124,17 +2128,13 @@ function restoreRunView(job, note) {
    показал бы последний опрос, — шаги, график, клипы или причина сбоя. */
 async function showFinishedRun(jobId, { quiet = false } = {}) {
   if (!jobId) return false;
-  let data;
-  try {
-    const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
-    if (!res.ok) {
-      if (res.status === 404 || res.status === 401) forgetRun(jobId);
-      return false;
-    }
-    data = await res.json();
-  } catch {
+  const reply = await fetchJob(jobId);
+  if (reply.kind === 'gone' || reply.kind === 'signin') {
+    forgetRun(jobId);
     return false;
   }
+  if (reply.kind !== 'snapshot') return false;
+  const data = reply.data;
   const job = data.job || {};
   if (data.status === 'queued' || data.status === 'running') {
     restoreRunView({ ...job, job_id: jobId }, 'resumed');
@@ -7413,12 +7413,11 @@ async function pollExtension(jobId) {
   if (EXT_POLL_BUSY) return;
   EXT_POLL_BUSY = true;
   try {
-    const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}?log_from=${LOG_AT}`);
-    if (res.status === 401) { stopExtensionWatch(); askToSignIn(); return; }
-    if (res.status === 404) { stopExtensionWatch(); return; }
-    if (!res.ok) return;   // одиночный сбой — следующий опрос
-    const data = await res.json();
-    if (jobId === CURRENT_JOB) applyRunUpdate(data);
+    const reply = await fetchJob(jobId, LOG_AT);
+    if (reply.kind === 'signin') { stopExtensionWatch(); askToSignIn(); return; }
+    if (reply.kind === 'gone') { stopExtensionWatch(); return; }
+    if (reply.kind === 'failed') return;   // одиночный сбой — следующий опрос
+    if (jobId === CURRENT_JOB) applyRunUpdate(reply.data);
   } catch {
     // Сеть моргнула — следующий опрос.
   } finally {
@@ -9794,16 +9793,11 @@ async function cancelCurrentJob() {
   // уже нет, об этом тоже скажет опрос. Остальное — отмена не дошла, и
   // кнопка возвращается: раньше она оставалась навсегда выключенной на
   // «Останавливаю…», и остановить прогон было больше нечем.
-  let accepted = false;
-  try {
-    // Отмена адресная: раньше запрос гасил единственную задачу сервера, и
-    // любой вошедший человек мог оборвать чужой прогон.
-    const res = await fetch('/api/jobs/' + encodeURIComponent(CURRENT_JOB) + '/cancel',
-                            { method: 'POST' });
-    accepted = res.ok || res.status === 404;
-  } catch (e) {
-    console.error('Cancel request failed', e);
-  }
+  // Отмена адресная: раньше запрос гасил единственную задачу сервера, и
+  // любой вошедший человек мог оборвать чужой прогон. Запрос и его сбой
+  // (запись в консоль) — в shared/api/jobs; прогон «уже нет» (404) — тоже принято.
+  const reply = await cancelJob(CURRENT_JOB);
+  const accepted = reply.kind === 'accepted' || reply.kind === 'gone';
   if (!accepted && btn) {
     btn.disabled = false;
     btn.textContent = tk('btn_cancel', 'Остановить');
@@ -9835,8 +9829,8 @@ async function pollJob(jobId) {
 async function pollJobOnce(jobId) {
   let data;
   try {
-    const res = await fetch(`/api/jobs/${jobId}?log_from=${LOG_AT}`);
-    if (res.status === 404) {
+    const reply = await fetchJob(jobId, LOG_AT);
+    if (reply.kind === 'gone') {
       // Сервер жив, но этой задачи не помнит: его перезапустили посреди работы.
       stopRunWatch();
       stopJobClock();
@@ -9847,7 +9841,7 @@ async function pollJobOnce(jobId) {
       failStatus(tk('err_title'), tk('err_restarted'));
       return;
     }
-    if (res.status === 401) {
+    if (reply.kind === 'signin') {
       // Сессия закончилась посреди прогона. Окно входа — один раз; после
       // входа следующий же опрос пройдёт, и экран оживёт сам.
       if (!POLL_LOST) askToSignIn();
@@ -9855,8 +9849,9 @@ async function pollJobOnce(jobId) {
         'Сессия закончилась. Войдите снова — нарезка продолжается на сервере, и экран оживёт сам.'));
       return;
     }
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    data = await res.json();
+    // Не-OK, обрыв сети и тело не JSON — один и тот же сбой.
+    if (reply.kind === 'failed') throw new Error('HTTP ' + reply.status);
+    data = reply.data;
   } catch {
     // Одиночный сбой сети не повод пугать: ждём трёх подряд.
     pollFails++;
@@ -10228,11 +10223,11 @@ document.querySelectorAll('.lever__key').forEach(key => {
     const ticket = ++editTicket;
     let data;
     try {
-      const res = await fetch('/api/jobs/' + encodeURIComponent(jobId));
+      const reply = await fetchJob(jobId);
       if (ticket !== editTicket) return;
-      if (res.status === 401) { askToSignIn(); return; }
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      data = await res.json();
+      if (reply.kind === 'signin') { askToSignIn(); return; }
+      if (reply.kind !== 'snapshot') throw new Error('job state unavailable');
+      data = reply.data;
     } catch {
       if (ticket !== editTicket) return;
       showBanner(tk('err_edit_open',

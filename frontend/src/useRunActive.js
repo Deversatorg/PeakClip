@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { fetchActiveJob } from './shared/api/jobs';
 
 /* Идёт ли у человека нарезка — для точки «идёт нарезка» в шапке (план
    2026-10-07).
@@ -35,10 +36,12 @@ function schedule() {
 
 function check() {
   if (inFlight) return inFlight;
-  inFlight = fetch('/api/jobs/active')
-    .then((response) => (response.ok ? response.json() : null))
-    .then((data) => {
-      const job = data && data.job;
+  inFlight = fetchActiveJob()
+    .then((found) => {
+      // Обрыв сети и тело не JSON — сеть моргнула, оставляем, что было; ответ не-OK
+      // читается как «идущего нет».
+      if (found.kind === 'failed' && found.reason !== 'status') return;
+      const job = found.kind === 'job' ? found.job : null;
       publish({ active: !!job, jobId: job ? job.job_id : null });
     })
     .catch(() => { /* сеть моргнула — оставляем, что было */ })

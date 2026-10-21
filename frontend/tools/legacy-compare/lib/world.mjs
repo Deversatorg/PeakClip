@@ -51,7 +51,9 @@ export async function buildSide(kind, slice, { reader }) {
   const available = new Map()
   const seen = new Set()
   for (const imp of parseImports(legacy)) {
-    const rel = `${path.posix.normalize(imp.from)}.ts`
+    // Модуль среза обычно .ts; старой стороне бывает нужен и .js (jobRequests.js до выноса).
+    const bare = path.posix.normalize(imp.from)
+    const rel = wanted.includes(bare) ? bare : `${bare}.ts`
     if (!wanted.includes(rel)) continue
     seen.add(rel)
     const { exports } = await loader.load(rel)

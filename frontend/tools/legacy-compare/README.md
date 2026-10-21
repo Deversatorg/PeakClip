@@ -16,7 +16,7 @@
 Из папки `frontend/`:
 
 ```bash
-npm run compare:legacy -- --slice all                  # все пять срезов, по 2000 случаев на функцию
+npm run compare:legacy -- --slice all                  # все шесть срезов, по 2000 случаев на функцию
 npm run compare:legacy -- --slice 3 --runs 20000       # один срез, больше случаев
 npm run compare:legacy -- --slice all --mutations      # плюс проверка самого стенда намеренными поломками
 ```
@@ -29,7 +29,7 @@ npm run compare:legacy -- --slice all --mutations      # плюс проверк
 
 | Флаг | Что делает |
 |---|---|
-| `--slice 1\|2\|3\|4\|5\|all` | какой срез сверять (по умолчанию `all`) |
+| `--slice 1\|2\|3\|4\|5\|6\|all` | какой срез сверять (по умолчанию `all`) |
 | `--runs N` | случаев на функцию (по умолчанию 2000) |
 | `--seed S` | сид прогона (по умолчанию 20261020): с одним сидом входы одни и те же на любой машине |
 | `--base <sha>` | коммит, с которого берётся старый `legacy.js`, вместо коммита перед срезом; только с одним срезом |
@@ -55,6 +55,7 @@ npm run compare:legacy -- --slice all --mutations      # плюс проверк
 | 3. Правила клипов и тексты отказов | 11 функций: `clipServerKey`, `clipHidden`, `manageAllowed`, `clipDomKey`, `extendAllowed`, `replaceAllowed`, `extensionActive`, `extensionBusy`, `pendingTiles`, `deleteRefusalText`, `clipOpsRefusal` (`features/clips/clipRules.ts`, `shared/api/clipRefusals.ts`) | `9dee480` | 10 |
 | 4. Ссылки и хранилище клипа | 4 функции: `isNonEmptyString`, `isValidClipUrl`, `storeClipData`, `recoverClipUrl` (`shared/api/clipUrls.ts`, `features/clips/clipStore.ts`) | `4fc53a9` | 5 |
 | 5. Запросы к клипам прогона | 5 функций: `commitClipDelete`, `requestClipOps`, `requestClipReplace` (из них вынесены запросы) и места вызова `requestClipAdd`, `pickMoment` (адрес дорезки из модуля); `fetch` подменён, ответы — настоящие `Response`: эталоны `test/fixtures/api/m/clips/`, не JSON, пустое и обрезанное тело, обрыв сети (`shared/api/clipOps.ts`, `shared/api/http.ts`) | `36d452c` | 5 |
+| 6. Запросы к заданиям | 6 функций: `startJob` (отправка; запуск и дважды подряд), `pollJobOnce`, `cancelCurrentJob`, `resumeRun`, `showFinishedRun`, `pollExtension`; `fetch`, `sessionStorage`, `crypto` и `console.error` подменены, ответы — настоящие `Response`: эталоны `test/fixtures/api/m/jobs/`, не JSON, пустое тело, обрыв сети, ответ `GET /api/auth/me`, хранилище попыток (пустое, чужая запись, мусор, недоступное) (`shared/api/jobs.ts`, `shared/storage/jobAttempt.ts`; старая сторона — `jobRequests.js`) | `3ade1cf` | 5 |
 
 ## Что и как сравнивается
 
@@ -92,6 +93,16 @@ npm run compare:legacy -- --slice all --mutations      # плюс проверк
   консоль и вызовы страницы, поэтому сравнивается и порядок: тело отказа на
   удаление читается после того, как клип вернулся на место, а не раньше. Число
   тактов промисов между записями не сравнивается.
+- **Хранилище, ключи и владелец попытки (срез 6).** Помимо `fetch` и консоли срез
+  подменяет `sessionStorage` (журнал `get`, `set`, `remove`; бывает пустым, с
+  записью — своей, чужой, мусором — и недоступным на чтение, запись, снятие,
+  целиком или отсутствующим) и `crypto.randomUUID` (ключи по порядку). Ответ
+  `GET /api/auth/me` отдельный от ответа запуска. Запуск идёт и дважды подряд,
+  чтобы второй раз нашёл попытку первого. Два намеренных отличия в сверку не
+  входят: тело ответа JSON `null` (раньше `TypeError`, теперь «не вышло») и id
+  задания с символами, которые кодируются, для `pollJobOnce` (раньше без
+  `encodeURIComponent`, теперь с ним; id сервера — uuid). Старая сторона берёт
+  `submitJob` из `jobRequests.js` на базе: `oldModules` может называть и `.js`.
 
 ## Как читать отчёт
 
@@ -153,7 +164,7 @@ tools/legacy-compare/
   lib/world.mjs              одна сторона сверки: песочница vm с функциями под их именами
   lib/engine.mjs             сравнение, поломки, таблица и описание расхождений
   lib/observe.mjs            сид и генератор, разбор значения в сравнимое дерево, чтение обратно в текст
-  slices/slice1-music-lane.mjs … slice5-clip-requests.mjs
+  slices/slice1-music-lane.mjs … slice6-job-requests.mjs
                              по срезу: база, список функций, заглушки, генераторы входов, поломки
 ```
 

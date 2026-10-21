@@ -96,6 +96,8 @@
 
 ### Шаг б1. Транспорт заданий
 
+**Статус: сделан 2026-10-21.** Итог и отличия от плана — в конце документа, «Итог шага б1»; проверка на production SHA — перед ним.
+
 **Что.** Запрос запуска, состояния, активного задания и отмены уходит из `legacy.js` в типизированный модуль; поведение старой формы не меняется.
 
 **Файлы.**
@@ -430,4 +432,54 @@
 8. Нужен ли предел наблюдения за заданием (сейчас нет)?
 9. Таймлайн «Подряд» и пресеты: остров или перенос в этапе 3 — решить после доразбора карты.
 10. Playwright: отдельным изменением е0 или в составе слияния инструментов P (P17)?
-11. Формат `/api/account/active-job` (camelCase против «такая же форма») решит эталон P.
+11. Формат `/api/account/active-job` (camelCase против «такая же форма») решит эталон P. (Частично закрыт чтением кода P, см. п. 5 проверки ниже; эталон P не снимался.)
+
+## Проверка на production SHA (2026-10-21, `e3a9fa2`)
+
+Только чтение: `git show`, `git grep`, `git diff --name-status`; один тест запущен из `git archive` в папке вне репозитория (Node 25.6.1). Аудит не правился, исходные SHA не заменялись. Нумерация — как в таблице «Что проверить на production SHA перед шагом б».
+
+| № | Результат |
+|---|---|
+| 1 | `production-v1.0` по-прежнему `e3a9fa2`. В `.worktrees/production-pilot` не закоммичены 35 файлов, из фронтенда — `public/i18n.js`, `components/RunTool.jsx`, `legacy.js`: публикация W01 не в истории, эталонов `publishing` нет; в б1 тип только зарезервирован. |
+| 2 | `git diff --name-status e3a9fa2 production-v1.0` пуст. `a4610e3..main` (`958679f`): `frontend` и `app/api` не менялись; в `app/jobs` — `clip_feedback.py`, `clip_versions.py`, новый `clip_passport.py`; в `app/tests` — `test_beta_export.py`, `test_clip_feedback.py`. Участок прогона не затронут, карты 10 и 20 верны. |
+| 3 | `jobRequests.js` на P экспортирует `fetchWithTimeout`, `clearJobAttempt`, `jobError`, `submitJob`, `submitRender`, `clearRenderAttempt`, `waitForRenderAttempt`, `recoverJobRequest`; `LAUNCH_TIMEOUT_MS` 30 с, `identity()` 8 с, срок покрывает и заголовки, и чтение тела (`cacheJson`), владелец — из `/api/auth/me`, при его сбое `options.actor`. `test_job_request_retry.cjs` берёт из файла `submitJob` и `clearJobAttempt` обычным `import()` в Node: 3 из 3 прошли на SHA (запущен из `git archive`; то же в TAP аудита). Выводы для б1: реэкспорт несёт и `clearJobAttempt`; такой тест не загрузит реэкспорт на `.ts` с импортами без расширения (нет Vite) — при слиянии тест переносится в Vitest (те же три случая покрыты в `jobs.test.ts`) или файл остаётся на чистом JS. Сервер: `invalid_idempotency_key` — `public.py:605`, `idempotency_conflict` — `service.py:59`; окно 24 ч и порядок «повтор до проверок паузы и квоты» кодом не перепроверялись, `test_invited_pilot_flow.py` и `test_queue.py` на SHA не запускались. |
+| 4 | `GET /api/health` на P добавляет `pilotPaused` (`public.py:383`); клиент P принимает ответ только с булевыми `pilotPaused` и `ok`, иначе «не подтверждено» (P `legacy.js:1637, 1676`): правило для б2 подтверждается. Сценарий `an open paused pilot page recovers when the operator resumes the pilot` — `ok 18` в TAP аудита (18 из 18 на SHA); сам не запускался (нужны Playwright и Vite). |
+| 5 | `GET /api/account/active-job` на P отдаёт `{job: {jobId, status, platform, title, queuedAt, percent}}` (`service.active_for`: camelCase, шесть полей, без `kind`, `params`, `started_at`). `GET /api/jobs/active` на P отдаёт полное описание (`resume_active_for`, snake_case, как на M). Запись в `40-api-responses.md`, §2 п. 5 («такая же форма») неверна, карта 10 права; эталон P не снимался, вывод по коду. `peakclip:job-created` шлёт `watchRun` (P `legacy.js:2025`), `peakclip:job-finished` — `ActiveJobNotice`, когда задание исчезло; слушает оба он же. |
+| 6 | Отказы `POST /api/jobs` на P: `pilot_paused` 503 (`public.py:60–61`), `disk_space_low` 503 с `Retry-After: 300` (`public.py:65`, код из исключения), `queue_full` 503 с `Retry-After: 30` (`service.py:127`), `queue_unavailable` 503 (`service.py:122, 182`), `storage_exhausted` 402 с телом `{code, …}` (`public.py:75`), 429 с `Retry-After` (`deps.py:107`). Маршрут отмены на P — тот же код (`store.cancel`, 404 «Задача не найдена»); тело ответа на P отдельно не снималось; клиент P считает успехом только истинный `ok` и 404 не принимает (P `legacy.js:10417`). Предпросмотр (401, 403, 429, 503) и `test_source_preview.py`, `test_pilot_settings.py`, `test_disk_capacity.py` не разбирались: это б2. |
+| 7 | Сценарии `landing ignores a completed run response from a previous account` (14), `header does not show another account active run after a delayed response` (15), `expired session stops active-run polling and clears the signed-in UI` (5), `run form keeps the latest quota after switching accounts` (10) — `ok` в TAP аудита; сами не запускались. |
+| 8 | Ключи P в `public/i18n.js` (7 языков): `js_start_connection_lost`, `js_cancel_retry`, `js_pilot_paused`, `js_disk_space_low`; `workErrorMessage` читает ещё `js_footage_busy`, `js_footage_render_busy`, `js_render_already_queued`, `js_render_queue_full`, `js_render_queue_unavailable`, `js_render_result_unavailable` (это рендер, не запуск). Тексты `queue_full`, `queue_unavailable`, `disk_space_low`, `storage_exhausted` и «Повторите через N с» в запуске P держит `jobError` русскими строками, а не ключами словаря: в таблицу отказов г1 для них придётся завести ключи, имена согласовать с P при слиянии. |
+| 9 | Учтено: `jobRequests.js` не переносился частично (набор экспортов P — целевой контракт слияния), `publishing` только зарезервирован типом, эталонов не придумано. |
+
+**Меняет ли состав б1.** Нет. Три уточнения без расширения шага: реэкспорт `jobRequests.js` несёт `clearJobAttempt` вместе с `submitJob`; `ActiveJob` — форма `/api/jobs/active`, компактную форму `/api/account/active-job` приводить при слиянии; риск загрузки реэкспорта в обычном Node (п. 3) записан для слияния.
+
+## Итог шага б1 (2026-10-21, ветка `feat/legacy-stage3`, база `3ade1cf`)
+
+Запросы запуска, состояния, активного задания и отмены ушли из `legacy.js` и React-потребителей в `shared/api/jobs`. Поведение старой формы то же (стенд, срез 6). Не закоммичено.
+
+**Файлы.**
+
+- Новые: `shared/api/jobs.ts` (310 строк: `startJob`, `fetchJob`, `fetchActiveJob`, `cancelJob`, `submitJob`, `LAUNCH_TIMEOUT_MS`; результаты — размеченные объединения), `shared/api/jobTypes.ts` (149: `JobStatusValue` с `publishing`, `JobStage`, `JobRequestBody`, `ActiveJob`, `JobStatus`), `shared/storage/jobAttempt.ts` (70: попытка в `sessionStorage`, формат прежний), `test/fakeApi.ts` (105: эталоны по маршруту и сценарию, `stall`, `hang`, отмена по `AbortSignal`).
+- Тесты: `jobs.test.ts` (89 тестов: каждый из 44 эталонов четырёх маршрутов, адрес, метод, заголовки, тело, результат; обрыв, не JSON, 401 и 404 без чтения тела, фальшивые таймеры для срока), `jobAttempt.test.ts` (9), `useRunActive.test.ts` (5: не-OK читается как «нет», обрыв и не JSON оставляют прежнее, два слушателя — один запрос). В `legacy.clips.test.ts` в vm добавлен `fetchJob`: вырезанный `pollExtension` теперь зовёт его.
+- Стенд: `slices/slice6-job-requests.mjs` (531 строка, 5 поломок), `run.mjs`, `lib/world.mjs` (старая сторона может грузить `.js`-модуль: `jobRequests.js`), README стенда.
+- Изменены: `legacy.js`, `useRunActive.js`, `ProfilePage.jsx` (`stopRun`), `jobRequests.js` (реэкспорт `submitJob` и `clearJobAttempt`; `jobError` и `recoverJobRequest` убраны, их никто не вызывал).
+
+**legacy.js:** 10 407 → 10 402 строки (удалено 53, добавлено 48, из них 4 — комментарий к импорту); вызовов `fetch(` 23 → 17. Обёртки с прежними именами: `startJob` (отправка), `pollJobOnce`, `cancelCurrentJob`, `resumeRun`, `showFinishedRun`, `pollExtension`, `openRunForEditing`. Опрос, таймеры, DOM и тексты не тронуты.
+
+**Отличия от плана (шаг не расширялся).**
+
+1. `setPageSource` запросов не содержит: «его GET `/api/jobs/{id}`» в плане и в итоге среза 5 — это `openRunForEditing` рядом (внутри `initLegacy`). Переведён он и `pollExtension` (тот же `GET /api/jobs/{id}?log_from=`), чтобы у запроса был один вход. `loadMoments`, `GET /api/runs/active` профиля и остальные запросы — как были.
+2. `jobRequests.js` реэкспортирует и `submitJob`, и `clearJobAttempt` (тест P берёт оба).
+3. `JobRequestBody` — 21 поле (по коду `startJob` и эталону), не 24.
+4. Тип `Health` не заводился: он нужен б2 (`health.ts`).
+5. Режим P (`timeoutMs`, `actor`, `strict`) есть в модуле и в тестах, но форма его не использует: старая форма параметров не передаёт.
+6. На 401 `startJob` по-прежнему читает тело, как M (результат от этого не зависит); «401 без чтения тела» выполнено для состояния, активного задания и отмены.
+
+**Намеренные смягчения** (стендом не сравниваются, проверены в тестах модуля). Ответ с телом JSON `null`: раньше `TypeError` (запуск — кнопка оставалась выключенной; опрос и восстановление — исключение), теперь это сбой («не вышло»). `pollJobOnce` кодирует id в адресе (`encodeURIComponent`), раньше нет: у id сервера (uuid) разницы нет. `stopRun` в профиле при обрыве сети пишет в консоль «Cancel request failed» (раньше молча).
+
+**Проверки.** Frontend: `typecheck` — 0 ошибок; `test` — 18 файлов, 266 тестов (было 15 и 163: +103); `lint` — 0 ошибок, 25 предупреждений (те же, в новых файлах чисто); `build` — 130 модулей (было 129), `index-*.js` 806,11 КБ, gzip 234,75 (было 803,89 и 234,03: +2,22 КБ, +0,28%), `index-*.css` без изменений; `compare:legacy -- --slice all` — 6 срезов, 118 003 сравнения, 0 расхождений, проблем 0; с `--mutations` — 56 из 56 (51 + 5 новых). App: `node --test tests/test_*.cjs` — 51 из 51. Python в образе `peakclip-app:dev` (Redis DB 15): `test_context_ml`, `test_context_reranker`, `test_local_ml_output`, `test_title_style`, `test_vertical`, `test_framing_sequential_queue_flow`, `test_graded_review` — 7 из 7.
+
+**Сверка (срез 6, `npm run compare:legacy -- --slice 6`).** Шесть функций старого `legacy.js` против новых обёрток при подменённых `fetch`, `sessionStorage`, `crypto`, `console.error`; по 2 000 случаев на функцию, 12 000 сравнений. Сравнивались вызовы `fetch` (адрес и `init`), чтение тела, обращения к хранилищу, ключи, записи в консоль, вызовы страницы в порядке вызова, результат, состояние страницы. Входы: эталоны `m/jobs` (свой и чужой маршрут), настоящий статус с испорченным телом, случайные статус и тело, обрыв, ответ `/api/auth/me` (id, почта, пусто, не JSON, ошибка), хранилище (пустое, чужая запись, мусор, недоступное), запуск дважды подряд. Поломки: 404 на отмене как отказ; активное без проверки `ok`; попытка снимается и на 429; тело читается до проверки статуса; id без кодирования.
+
+**Не проверено.** Браузер не открывался: запуск, опрос, отмена, возвращение к прогону, окно входа, правка клипа из истории и «Остановить» в профиле руками не пройдены, реальный сервер не участвовал. `openRunForEditing` (внутри `initLegacy`) и `stopRun` в профиле не покрыты ни стендом, ни тестами — только `typecheck`, `lint`, `build`; `useRunActive` покрыт Vitest, но не стендом. Режим P проверен только модульно. Сценарии P01, P03, P14 на SHA не запускались (взяты из TAP аудита), `test_invited_pilot_flow.py` и `test_queue.py` на SHA — тоже. Python — только семь файлов, читающих `legacy.js`; полный набор, сборка образа, `npm ci` на Node 22, CI — не запускались. Сеть в стенде и тестах — заглушка (медленный ответ и обрыв посреди тела воспроизводятся только в Vitest через `hang` и `stall`); число тактов промисов между записями стенд не сравнивает. Начальная загрузка не замерялась.
+
+**Открытые вопросы плана — поведение M оставлено, не решались.** 4 (эпоха аккаунта), 5 (404 на отмене по-прежнему «принято»; «Остановить» в `publishing` — без решения), 6 (экран прежнего прогона сбрасывается до ответа сервера), 7 (сбой восстановления — тихое «нет»), 8 (предела наблюдения нет), 11 (форма `/api/account/active-job`: по коду P — `{jobId, status, platform, title, queuedAt, percent}`; эталон P не снимался).

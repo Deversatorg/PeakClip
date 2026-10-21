@@ -22,6 +22,7 @@ import {
   clipOpsRefusal as clipOpsRefusalOf,
   deleteRefusalText as deleteRefusalTextOf,
 } from './shared/api/clipRefusals'
+import { fetchJob } from './shared/api/jobs'
 import { sliceLegacy } from './test/legacySlice'
 
 // Удаление, дорезка и замена клипов в legacy.js (план управления клипами, этапы 2
@@ -289,6 +290,7 @@ beforeEach(() => {
       clipReplacePath,
       deleteClip,
       sendClipOps,
+      fetchJob,
     },
   )
 })
