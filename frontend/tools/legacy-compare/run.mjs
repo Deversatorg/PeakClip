@@ -10,14 +10,15 @@ import slice4 from './slices/slice4-clip-links.mjs'
 import slice5 from './slices/slice5-clip-requests.mjs'
 import slice6 from './slices/slice6-job-requests.mjs'
 import slice6b from './slices/slice6b-form-requests.mjs'
+import slice7 from './slices/slice7-progress.mjs'
 
-const SLICES = [slice1, slice2, slice3, slice4, slice5, slice6, slice6b]
+const SLICES = [slice1, slice2, slice3, slice4, slice5, slice6, slice6b, slice7]
 const DEFAULT_RUNS = 2000
 const DEFAULT_SEED = 20261020
 
 const USAGE = `Сверка старого legacy.js с новым на случайных входах.
 
-  npm run compare:legacy -- [--slice 1|2|3|4|5|6|6b|all] [--runs N] [--seed S] [--base <sha>]
+  npm run compare:legacy -- [--slice 1|2|3|4|5|6|6b|7|all] [--runs N] [--seed S] [--base <sha>]
                             [--mutations] [--fn имя[,имя]] [--case N] [--strict-messages]
 
   --slice             какой срез сверять (по умолчанию all)
@@ -77,7 +78,7 @@ function intOption(name, fallback, min) {
 }
 
 const wanted = values.slice === 'all' ? SLICES : SLICES.filter((slice) => String(slice.id) === values.slice)
-if (!wanted.length) usageError(`--slice: 1, 2, 3, 4, 5, 6, 6b или all, получено «${values.slice}»`)
+if (!wanted.length) usageError(`--slice: 1, 2, 3, 4, 5, 6, 6b, 7 или all, получено «${values.slice}»`)
 if (values.base && wanted.length > 1) usageError('--base задаётся для одного среза: у каждого среза своя база')
 if (values.mutations && values.case !== undefined) usageError('--case повторяет один случай сверки и с --mutations не совмещается')
 

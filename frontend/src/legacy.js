@@ -27,6 +27,10 @@ import {
 // модульная — под именем launchJob.
 import { cancelJob, fetchActiveJob, fetchJob, startJob as launchJob } from './shared/api/jobs';
 import { fetchHealthResponse } from './shared/api/health';
+import {
+  humanElapsed, barUpdate, creepValue, barFraction, barLabel,
+  stepState, stepClass, progressCells,
+} from './features/run/progress';
 import { fetchModelStatus } from './shared/api/modelStatus';
 import { fetchSourceInfoResponse } from './shared/api/sourceInfo';
 import { fetchMe } from './shared/api/account';
@@ -165,7 +169,6 @@ export function initLegacy() {
   // Умолчания и границы ручек оформления заголовка. Если сервер не ответил,
   // карточки просто останутся без ручек — название и прожиг работают и так.
   const titleMetaReady = loadTitleStyleMeta().then(meta => { titleStyleMeta = meta; });
-  const STAGE_ORDER = ['resolving','scanning','scoring','refining','moments','cutting','done'];
 let poller = null;
 let pollFails = 0;       // подряд идущие неудачные опросы, см. pollJob
 let POLL_LOST = false;   // связь с прогоном пропала, см. showPollLost
@@ -232,13 +235,6 @@ let EXT_SEEN = '';            // подпись последнего приме�
    стоять на 40% и десять секунд, и три минуты. Время отсчитывается от ответа
    сервера на создание задачи, а не от нажатия кнопки: до ответа задачи ещё
    нет, и мерить было бы нечего. */
-function humanElapsed(ms) {
-  const total = Math.max(0, Math.floor(ms / 1000));
-  const h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), sec = total % 60;
-  const mm = h ? String(m).padStart(2, '0') : String(m);
-  return (h ? h + ':' : '') + mm + ':' + String(sec).padStart(2, '0');
-}
-
 function tickJobClock() {
   $('stageTime').textContent = humanElapsed(Date.now() - jobStartedAt);
 }
@@ -274,53 +270,26 @@ function stopJobClock() {
    вначале, всё медленнее к краю, и до края не доходит — дальше её двигает
    только сервер. Назад не едет: число меньше нарисованного просто ждёт, пока
    догонит. Процент в шапке идёт вместе с полосой.
-   Диапазоны повторяют _STAGE_RANGES из app/src/progress.py. */
-const STAGE_SPAN = {
-  resolving: [0, 3], scanning: [3, 40], scoring: [40, 45], refining: [45, 55],
-  moments: [55, 58], cutting: [58, 100],
-};
-const CREEP_SHARE = 0.9;  // какую долю шага можно проползти без новостей
-const CREEP_LEAD = 6;     // но не дальше стольких процентов впереди сервера
-const CREEP_RATE = 0.05;  // доля оставшегося пути за секунду
+   Диапазоны и расчёты лежат в features/run/progress.ts. */
 let barShown = 0;         // что нарисовано
 let barTarget = 0;        // докуда можно доползти до следующего ответа
-
-/* Конец текущего шага: у сканирования — следующий кусок чата, у нарезки —
-   текущий клип, у остальных этапов — сам этап. Ожидание в очереди (idle) не
-   шаг: там ползти некуда. */
-function stepEnd(p) {
-  const span = STAGE_SPAN[p.stage];
-  if (!span) return 0;
-  const [lo, hi] = span;
-  const part = (done, total) => (total ? Math.min(hi, lo + (hi - lo) * done / total) : hi);
-  const scan = p.scan;
-  // scan остаётся в ответе и после сканирования — берём его, только пока
-  // идёт его же проход.
-  if (scan && ((p.stage === 'scanning' && scan.phase !== 'refine')
-               || (p.stage === 'refining' && scan.phase === 'refine'))) {
-    return part(scan.done + 1, scan.total);
-  }
-  if (p.stage === 'cutting' && p.cutting) return part(p.cutting.current, p.cutting.total);
-  return hi;
-}
 
 /* Значение уходит переменной, а не width: см. #barFill в index.css. */
 function drawBar(value) {
   barShown = value;
-  $('barFill').style.setProperty('--fill', value / 100);
-  $('stagePct').textContent = Math.floor(value) + '%';
+  $('barFill').style.setProperty('--fill', barFraction(value));
+  $('stagePct').textContent = barLabel(value);
 }
 
 function setBar(p) {
-  const real = p.percent || 0;
-  const end = stepEnd(p);
-  barTarget = end > real ? Math.min(real + (end - real) * CREEP_SHARE, real + CREEP_LEAD) : real;
-  if (real > barShown) drawBar(real);
+  const next = barUpdate(p, barShown);
+  barTarget = next.target;
+  if (next.advance !== null) drawBar(next.advance);
 }
 
 function creepBar() {
-  if (barTarget - barShown < 0.01) return;
-  drawBar(barShown + (barTarget - barShown) * CREEP_RATE);
+  const next = creepValue(barShown, barTarget);
+  if (next !== null) drawBar(next);
 }
 
 /* Новый прогон начинается с нуля сразу, без перехода: иначе 100% прошлого
@@ -2161,24 +2130,7 @@ async function showFinishedRun(jobId, { quiet = false } = {}) {
 }
 
 function renderStats(p) {
-  const cells = [];
-  if (p.vod && p.vod.duration) {
-    const min = Math.round(p.vod.duration / 60);
-    cells.push([tk('js_stream_dur'), min + ' ' + tk('js_min')]);
-  }
-  if (p.scan) {
-    cells.push([p.scan.phase === 'refine' ? tk('js_refined') : tk('js_scanned'),
-                p.scan.done + ' / ' + p.scan.total]);
-    cells.push([tk('js_msgs'), p.scan.messages.toLocaleString(localStorage.getItem('ui_lang') || 'ru')]);
-  }
-  if (p.coverage !== null && p.coverage !== undefined) {
-    cells.push([tk('js_coverage'), p.coverage + '%']);
-  }
-  // Per-clip detail is only meaningful while cutting is actually happening.
-  if (p.cutting && p.stage !== 'done') {
-    cells.push([tk('js_clip'), p.cutting.current + ' / ' + p.cutting.total]);
-    if (p.cutting.step) cells.push([tk('js_step'), p.cutting.step]);
-  }
+  const cells = progressCells(p, tk, () => localStorage.getItem('ui_lang') || 'ru');
   $('stats').innerHTML = cells.map(([k, v]) =>
     `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
 }
@@ -2188,16 +2140,12 @@ function renderSteps(stage) {
   // без этого все чипы разом гасли и терялось единственное место, где видно,
   // на чём именно всё встало. Держим последний настоящий этап и подсвечиваем
   // его: под .is-failed он красный.
-  if (stage === 'error') stage = lastLiveStage;
-  else if (stage) lastLiveStage = stage;
-
-  const currentIdx = STAGE_ORDER.indexOf(stage === 'moments' ? 'refining' : stage);
+  const state = stepState(stage, lastLiveStage);
+  lastLiveStage = state.lastLive;
   document.querySelectorAll('#steps li').forEach(li => {
-    const idx = STAGE_ORDER.indexOf(li.dataset.stage);
+    const status = stepClass(state.stage, li.dataset.stage);
     li.classList.remove('active', 'done');
-    if (stage === 'done') { li.classList.add('done'); return; }
-    if (idx < currentIdx) li.classList.add('done');
-    else if (idx === currentIdx) li.classList.add('active');
+    if (status) li.classList.add(status);
   });
 }
 

@@ -197,7 +197,7 @@ export function declares(source, name) {
  * @param {string} name
  */
 export function cutConst(source, name) {
-  const found = new RegExp(`^(?:const|let|var) ${name}\\s*=\\s*`, 'm').exec(source)
+  const found = new RegExp(`^[ \\t]*(?:const|let|var) ${name}\\s*=\\s*`, 'm').exec(source)
   if (!found) throw new Error(`Константа ${name} не найдена`)
   const start = found.index + found[0].length
   let depth = 0

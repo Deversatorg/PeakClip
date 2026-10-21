@@ -68,6 +68,15 @@ export async function buildSide(kind, slice, { reader }) {
     if (!seen.has(rel)) throw new Error(`legacy.js (${reader.label}) не импортирует ${rel}, а срез его ждёт`)
   }
 
+  // Чистые константы может использовать только модуль, без прямого импорта
+  // в legacy.js. Для сверки берём их из экспортов того же модуля.
+  if (kind === 'new') {
+    for (const name of slice.sameConsts ?? []) {
+      if (!available.has(name)) throw new Error(`${reader.label}: модуль среза не экспортирует ${name}`)
+      sandbox[name] = available.get(name)
+    }
+  }
+
   if (kind === 'old') {
     for (const name of slice.oldConsts ?? []) {
       sandbox[name] = vm.runInContext(`(${cutConst(legacy, name)})`, sandbox)
