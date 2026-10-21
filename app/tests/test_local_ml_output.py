@@ -438,8 +438,8 @@ class LocalMlOutputTests(unittest.TestCase):
         # graded v3 доступна, только когда сервер ответил «можно».
         self.assertIn('name="mlModel" defaultValue="staged_v3"', html)
         self.assertIn("model_track: modelTrackValue()", html)
-        self.assertIn("/api/model/status?track=staged_v3", html)
-        self.assertIn("answer.allowed === true", html)
+        # Запрос и допуск staged-модели проверяются поведением в frontend:
+        # formRequests.test.ts (эталоны API), стенд slice6b (реальная обёртка).
         self.assertIn("js_model_seen_vod", html)
         self.assertEqual(webapp.JobRequest(url="https://twitch.tv/videos/123").model_track,
                          "active")

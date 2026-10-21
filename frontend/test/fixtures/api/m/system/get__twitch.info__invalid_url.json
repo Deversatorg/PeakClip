@@ -1,0 +1,31 @@
+{
+  "meta": {
+    "id": "m.system.get__twitch.info__invalid_url",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/twitch/info",
+    "scenario": "invalid_url",
+    "capturedAt": "2026-10-21",
+    "notes": "Метаданные площадки заменены фиксированным ответом или ошибкой; внешняя сеть не используется. Маршрут, авторизация и нормализация URL настоящие."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/twitch/info",
+    "query": {
+      "url": "https://example.com/wrong"
+    },
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Ссылка не похожа на Twitch VOD (нужен адрес вида twitch.tv/videos/12345)"
+    }
+  }
+}

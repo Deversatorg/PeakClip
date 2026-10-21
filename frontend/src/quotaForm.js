@@ -9,6 +9,8 @@
    заранее то, что иначе прозвучало бы отказом после ожидания. */
 import { quotaErrorText, quotaHint } from './quota.js';
 import { readDevMode } from './useDevMode';
+import { fetchQuota } from './shared/api/account';
+import { fetchSourceInfoResponse } from './shared/api/sourceInfo';
 
 /* Заголовок «у меня включён DEV». Сам по себе он лимиты не снимает: сервер
    снимает их только тому, кому разрешено (администратору или всем на машине
@@ -128,8 +130,7 @@ function applyLimits() {
 
 export async function refreshQuota() {
   try {
-    const response = await fetch('/api/account/quota', { headers: devHeaders() });
-    QUOTA = response.ok ? await response.json() : null;
+    QUOTA = await fetchQuota(devHeaders());
   } catch {
     QUOTA = null;
   }
@@ -173,11 +174,9 @@ function lookupDuration() {
   // «Готовом клипе» спрашивается у разных маршрутов.
   const key = `${clip ? 'clip' : kind}:${url}`;
   if (key === durationUrl) return;
-  const endpoint = clip ? '/api/twitch/clip-info' : `/api/${kind}/info`;
   durationTimer = setTimeout(async () => {
     try {
-      const response = await fetch(`${endpoint}?url=${encodeURIComponent(url)}`);
-      const data = response.ok ? await response.json() : null;
+      const { data } = await fetchSourceInfoResponse(clip ? 'twitch_clip' : kind, url);
       if (token !== durationToken) return;
       DURATION = data && data.duration ? Number(data.duration) : null;
       // Запоминаем ссылку только с ответом: после отказа площадки (502) та

@@ -1,0 +1,34 @@
+{
+  "meta": {
+    "id": "m.system.get__model.status__staged_v3_admin_ready",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/model/status",
+    "scenario": "staged_v3_admin_ready",
+    "capturedAt": "2026-10-21",
+    "notes": "LocalCandidateRanker.status заменён: фиксированное наличие модели; проверка прав настоящая."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/model/status",
+    "query": {
+      "track": "staged_v3"
+    },
+    "headers": {
+      "x-peakclip-dev": "1",
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "available": true,
+      "reason": "",
+      "allowed": true
+    }
+  }
+}

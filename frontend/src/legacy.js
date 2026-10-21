@@ -26,6 +26,10 @@ import {
 // решает, что показать. startJob в файле своя (обёртка над формой), поэтому
 // модульная — под именем launchJob.
 import { cancelJob, fetchActiveJob, fetchJob, startJob as launchJob } from './shared/api/jobs';
+import { fetchHealthResponse } from './shared/api/health';
+import { fetchModelStatus } from './shared/api/modelStatus';
+import { fetchSourceInfoResponse } from './shared/api/sourceInfo';
+import { fetchMe } from './shared/api/account';
 import { forceDownload } from './download.js';
 // Арифметика ленты музыки — чистые функции. Те, что читают карточку клипа
 // (trackDuration, clipDuration, clipPeak, musicFragment, slipBase, dropUnderPeak,
@@ -581,8 +585,7 @@ async function loadStagedModel() {
   let answer = {};
   try {
     // Заголовок DEV обязателен: без него сервер ответит «нельзя» и админу.
-    const res = await fetch('/api/model/status?track=staged_v3', { headers: devHeaders() });
-    answer = res.ok ? await res.json() : {};
+    answer = await fetchModelStatus('staged_v3', devHeaders());
   } catch { answer = {}; }
   if (token !== stagedToken || !$('mlModelBox')) return;
   STAGED_MODEL = { available: answer.available === true, allowed: answer.allowed === true,
@@ -1514,8 +1517,8 @@ async function fetchYoutubeInfo(url) {
   setDubTracks([]);
   renderSeqTimeline();
   try {
-    const res = await fetch('/api/youtube/info?url=' + encodeURIComponent(url));
-    const data = await res.json();
+    const res = await fetchSourceInfoResponse('youtube', url, true);
+    const data = res.data;
     if (token !== seqFetchToken) return; // a newer request superseded this one
     if (!res.ok || !data.duration) {
       seqVideo = { url, id: null, duration: null, heatmap: null, _loading: false, _error: true };
@@ -1625,7 +1628,7 @@ if (ON_FORM) $('urlField').addEventListener('animationend', e => {
 // paste a link and watch nothing happen.
 if (ON_FORM) (async function checkHealth() {
   try {
-    const data = await (await fetch('/api/health')).json();
+    const { data } = await fetchHealthResponse();
     if (!data.ok) {
       // Список недостающих программ и команду пересборки сервер теперь
       // показывает только владельцу машины и администратору (8.4 плана):
@@ -1722,7 +1725,7 @@ function noteFacesUnavailable(status) {
 async function needsAccount() {
   if (await loadAccount()) return false;
   try {
-    return (await fetch('/api/auth/me')).status === 401;
+    return (await fetchMe(true)).status === 401;
   } catch {
     return false;   // сервер не ответил — пусть о нём скажет сам запуск
   }

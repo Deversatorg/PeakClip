@@ -1,0 +1,43 @@
+{
+  "meta": {
+    "id": "m.account.get__account.quota__owner",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/account/quota",
+    "scenario": "owner",
+    "capturedAt": "2026-10-21",
+    "notes": ""
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/account/quota",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "unlimited": false,
+      "plan": {
+        "id": "free",
+        "title": "Бесплатный",
+        "monthlyMinutes": 300,
+        "maxVodMinutes": 180,
+        "maxClips": 5,
+        "maxHeight": 1080,
+        "retentionDays": 7
+      },
+      "period": "2026-10",
+      "usedMinutes": 0.0,
+      "reservedMinutes": 0.0,
+      "remainingMinutes": 300.0,
+      "resetsAt": "<ts>"
+    }
+  }
+}

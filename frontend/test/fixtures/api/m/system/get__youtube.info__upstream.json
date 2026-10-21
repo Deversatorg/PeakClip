@@ -1,0 +1,31 @@
+{
+  "meta": {
+    "id": "m.system.get__youtube.info__upstream",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/youtube/info",
+    "scenario": "upstream",
+    "capturedAt": "2026-10-21",
+    "notes": "Метаданные площадки заменены фиксированным ответом или ошибкой; внешняя сеть не используется. Маршрут, авторизация и нормализация URL настоящие."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/youtube/info",
+    "query": {
+      "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    },
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 502,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Не удалось получить данные видео: Площадка временно недоступна"
+    }
+  }
+}

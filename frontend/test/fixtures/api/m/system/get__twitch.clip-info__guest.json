@@ -1,0 +1,29 @@
+{
+  "meta": {
+    "id": "m.system.get__twitch.clip-info__guest",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/twitch/clip-info",
+    "scenario": "guest",
+    "capturedAt": "2026-10-21",
+    "notes": "Метаданные площадки заменены фиксированным ответом или ошибкой; внешняя сеть не используется. Маршрут, авторизация и нормализация URL настоящие."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/twitch/clip-info",
+    "query": {
+      "url": "https://clips.twitch.tv/FixtureClipSlug"
+    },
+    "headers": {},
+    "body": null
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Нужно войти"
+    }
+  }
+}

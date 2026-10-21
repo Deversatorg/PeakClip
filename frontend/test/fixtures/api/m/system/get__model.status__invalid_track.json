@@ -1,0 +1,44 @@
+{
+  "meta": {
+    "id": "m.system.get__model.status__invalid_track",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/model/status",
+    "scenario": "invalid_track",
+    "capturedAt": "2026-10-21",
+    "notes": ""
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/model/status",
+    "query": {
+      "track": "invalid"
+    },
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 422,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": [
+        {
+          "type": "literal_error",
+          "loc": [
+            "query",
+            "track"
+          ],
+          "msg": "Input should be 'active' or 'staged_v3'",
+          "input": "invalid",
+          "ctx": {
+            "expected": "'active' or 'staged_v3'"
+          }
+        }
+      ]
+    }
+  }
+}

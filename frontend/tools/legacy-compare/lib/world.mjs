@@ -29,7 +29,7 @@ import { createLoader, cutConst, cutFunction, declares, parseImports } from './s
  * @returns {Promise<World>}
  */
 export async function buildSide(kind, slice, { reader }) {
-  const legacy = reader.read('legacy.js')
+  const legacy = (slice.sources ?? ['legacy.js']).map(file => reader.read(file)).join('\n')
   const cur = { log: /** @type {unknown[]} */ ([]) }
   const tools = {
     kind,

@@ -42,7 +42,8 @@ import { canon, canonErr, caseSeed, decode, isMeaningful, makeRng } from './obse
 
 /**
  * @typedef {object} Slice
- * @property {number} id
+ * @property {number | string} id
+ * @property {string[]} [sources]             исходники обёрток (по умолчанию legacy.js)
  * @property {string} title
  * @property {string} base                    коммит перед срезом: от него берётся старый legacy.js
  * @property {string[]} modules               модули новой стороны (от frontend/src), которые legacy.js импортирует

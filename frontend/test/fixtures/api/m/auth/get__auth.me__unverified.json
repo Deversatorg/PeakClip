@@ -1,0 +1,37 @@
+{
+  "meta": {
+    "id": "m.auth.get__auth.me__unverified",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/auth/me",
+    "scenario": "unverified",
+    "capturedAt": "2026-10-21",
+    "notes": ""
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/auth/me",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "name": "unverified",
+      "email": "<redacted>",
+      "createdAt": "<ts>",
+      "fresh": true,
+      "role": "user",
+      "plan": "free",
+      "emailVerified": false,
+      "hasPassword": true,
+      "providers": []
+    }
+  }
+}

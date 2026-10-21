@@ -1,0 +1,31 @@
+{
+  "meta": {
+    "id": "m.system.get__kick.info__upstream",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/kick/info",
+    "scenario": "upstream",
+    "capturedAt": "2026-10-21",
+    "notes": "Метаданные площадки заменены фиксированным ответом или ошибкой; внешняя сеть не используется. Маршрут, авторизация и нормализация URL настоящие."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/kick/info",
+    "query": {
+      "url": "https://kick.com/fixture/videos/<uuid:1>"
+    },
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 502,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Площадка временно недоступна"
+    }
+  }
+}
