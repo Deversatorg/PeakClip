@@ -40,6 +40,7 @@ let signins: number
 let rendered: string[][]
 let opened: string[]
 let settled: string[]
+let accountEpoch: number
 
 beforeEach(() => {
   banners = []
@@ -47,10 +48,12 @@ beforeEach(() => {
   rendered = []
   opened = []
   settled = []
+  accountEpoch = 0
   scope = sliceLegacy<Scope>(['openRunForEditing'], {
     // `let editTicket = 0` стоит в legacy.js рядом с функцией, а не внутри неё.
     editTicket: 0,
     fetchJob,
+    runStore: { getSnapshot: () => ({ epoch: accountEpoch }) },
     clipDomKey,
     CURRENT_JOB: null,
     CURRENT_RUN_ID: null,
@@ -183,6 +186,19 @@ it('одно нажатие: прогон открывается, нужный �
   expect(rendered).toEqual([['c-A']])
   expect(opened).toEqual([keyOf('A')])
   expect(banners).toEqual([])
+})
+
+it('смена аккаунта во время ответа истории не показывает прежний клип', async () => {
+  const pending = gate()
+  serve(() => pending.promise)
+  const click = scope.openRunForEditing('job-A', 'c-A')
+  accountEpoch++
+  pending.settle(json(run('A')))
+  await click
+  expect(scope.CURRENT_JOB).toBeNull()
+  expect(signins).toBe(0)
+  expect(banners).toEqual([])
+  nothingShown()
 })
 
 // --- 401: вход только у актуального запроса ------------------------------------

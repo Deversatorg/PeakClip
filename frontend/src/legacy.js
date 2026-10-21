@@ -25,7 +25,10 @@ import {
 // заголовки, разбор ответа в shared/api/jobs. Страница получает результат и
 // решает, что показать. startJob в файле своя (обёртка над формой), поэтому
 // модульная — под именем launchJob.
-import { cancelJob, fetchActiveJob, fetchJob, startJob as launchJob } from './shared/api/jobs';
+import { cancelJob, fetchJob, startJob as launchJob } from './shared/api/jobs';
+import { runStore } from './features/run/runStore';
+import { isTerminalJob } from './features/run/jobStatus';
+import { ownerTag } from './shared/storage/runMark';
 import { fetchHealthResponse } from './shared/api/health';
 import {
   humanElapsed, barUpdate, creepValue, barFraction, barLabel,
@@ -154,9 +157,7 @@ let stagedAccountHandler = null; // смена человека — заново
    опроса прошлого вызова при этом продолжал бы тикать в старом замыкании —
    здесь лежит, как его остановить. */
 let runWatchStop = null;
-let runVisibilityHandler = null;
 let runAccountHandler = null; // смена человека в шапке, см. конец initLegacy
-const WATCH_KEY = 'peakclip:watchRun';
 
 export function initLegacy() {
   const translations = (typeof window !== 'undefined' && window.translations) ? window.translations : {};
@@ -169,8 +170,6 @@ export function initLegacy() {
   // Умолчания и границы ручек оформления заголовка. Если сервер не ответил,
   // карточки просто останутся без ручек — название и прожиг работают и так.
   const titleMetaReady = loadTitleStyleMeta().then(meta => { titleStyleMeta = meta; });
-let poller = null;
-let pollFails = 0;       // подряд идущие неудачные опросы, см. pollJob
 let POLL_LOST = false;   // связь с прогоном пропала, см. showPollLost
 let lastLiveStage = null; // последний непровальный этап, для подсветки места сбоя
 let LAST_BURN = false;   // что просили в последнем запуске, для проверки результата
@@ -1803,6 +1802,7 @@ async function startJob() {
   };
   resetRunView({ platform: body.platform, burnSubs: body.burn_subs, vertical: body.vertical });
   $('status-section').scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'start' });
+  const launchEpoch = runStore.getSnapshot().epoch;
 
   // Обрыв сети и ответ не JSON (502 от прокси, пока перезапускается API) —
   // тоже ответ. Раньше они роняли startJob посреди дела: кнопка «Нарезать»
@@ -1819,6 +1819,12 @@ async function startJob() {
     });
   } catch {
     reply = null;
+  }
+  if (launchEpoch !== runStore.getSnapshot().epoch) {
+    hide('status-section');
+    $('startBtn').disabled = false;
+    await resumeRun();
+    return;
   }
   if (!reply || reply.kind === 'lost') {
     $('startBtn').disabled = false;
@@ -1937,23 +1943,18 @@ function watchRun(jobId, startedAt) {
   startJobClock(startedAt);
   LOG_LINES = [];
   LOG_AT = 0;
-  pollFails = 0;
   stopRunWatch();
-  poller = setInterval(() => pollJob(jobId), 1200);
-  runWatchStop = stopRunWatch;
-  // Вкладка вернулась из фона — опрос сразу, а не через пропущенные такты.
-  if (runVisibilityHandler) document.removeEventListener('visibilitychange', runVisibilityHandler);
-  runVisibilityHandler = () => {
-    if (!document.hidden && poller && CURRENT_JOB === jobId) pollJob(jobId);
-  };
-  document.addEventListener('visibilitychange', runVisibilityHandler);
-  rememberRun(jobId);
-  announceRun(jobId, true);
+  runWatchStop = runStore.watch(jobId, startedAt, onWatchEvent);
+  watchOwner = runStore.getSnapshot().owner;
+  loadAccount().then(account => {
+    if (CURRENT_JOB === jobId) watchOwner = ownerTag(account);
+  });
   if (!startedAt) setRunNote('live');
 }
 
 function stopRunWatch() {
-  if (poller) { clearInterval(poller); poller = null; }
+  runStore.stopWatching();
+  runWatchStop = null;
 }
 
 /* Метка «за этим прогоном следила страница». По ней главная, открытая
@@ -1962,50 +1963,8 @@ function stopRunWatch() {
    чужой прогон не всплывёт (сервер и так ответил бы 404). */
 let watchOwner = null;
 
-/* Чей прогон — отпечаток адреса, а не сам адрес: держать почту в
-   localStorage ради сравнения «тот же человек или нет» незачем. */
-function ownerTag(account) {
-  const email = account && account.email;
-  if (!email) return null;
-  let hash = 5381;
-  for (const ch of email) hash = ((hash * 33) ^ ch.codePointAt(0)) >>> 0;
-  return hash.toString(36);
-}
-
-function rememberRun(jobId) {
-  loadAccount().then((account) => {
-    watchOwner = ownerTag(account);
-    try {
-      localStorage.setItem(WATCH_KEY, JSON.stringify({ job: jobId, owner: watchOwner }));
-    } catch { /* хранилище закрыто — итог просто не покажется повторно */ }
-  });
-}
-
 function forgetRun(jobId) {
-  try {
-    const saved = JSON.parse(localStorage.getItem(WATCH_KEY) || 'null');
-    if (!jobId || !saved || saved.job === jobId) localStorage.removeItem(WATCH_KEY);
-  } catch { /* нечего забывать */ }
-}
-
-function watchedRun() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(WATCH_KEY) || 'null');
-    if (!saved || !saved.job) return null;
-    if ((saved.owner || null) !== (watchOwner || null)) {
-      localStorage.removeItem(WATCH_KEY);
-      return null;
-    }
-    return saved.job;
-  } catch {
-    return null;
-  }
-}
-
-/* Шапка сайта держит точку «идёт нарезка» у пункта «История». Сама она
-   спрашивает сервер редко, а о начале и конце прогона узнаёт отсюда сразу. */
-function announceRun(jobId, active) {
-  window.dispatchEvent(new CustomEvent('peakclip:run', { detail: { jobId, active } }));
+  runStore.forget(jobId);
 }
 
 /* Строка под полосой. live — «можно закрыть вкладку»; resumed — то же плюс
@@ -2062,12 +2021,11 @@ function setRunNote(kind, startedAt) {
    Возвращает true, если прогон показан. */
 async function resumeRun({ conflict = false } = {}) {
   if (!ON_FORM || !$('status-section')) return false;
-  if (poller && CURRENT_JOB && !conflict) return true;
-  watchOwner = ownerTag(await loadAccount());
-
-  // Сервер не ответил, ответил не-OK или не JSON — идущего нет, возвращаться не к чему.
-  const found = await fetchActiveJob();
-  const active = found.kind === 'job' ? found.job : null;
+  if (runStore.getSnapshot().active && CURRENT_JOB && !conflict) return true;
+  const recovered = await runStore.recover({ fresh: conflict });
+  if (recovered.kind === 'stale') return false;
+  watchOwner = runStore.getSnapshot().owner;
+  const active = recovered.kind === 'active' ? recovered.job : null;
 
   if (active && active.kind === 'extend') {
     // Идёт дорезка готового прогона: он законченный, а ход дорезки покажет
@@ -2079,8 +2037,7 @@ async function resumeRun({ conflict = false } = {}) {
     return true;
   }
   if (conflict) return false;
-  const watched = watchedRun();
-  return watched ? showFinishedRun(watched) : false;
+  return recovered.kind === 'finished' ? showFinishedRun(recovered.jobId) : false;
 }
 
 function restoreRunView(job, note) {
@@ -2090,7 +2047,7 @@ function restoreRunView(job, note) {
   watchRun(job.job_id, started);
   setRunNote(note, started);
   // Сразу, а не через такт интервала: человек вернулся посмотреть, а не ждать.
-  pollJob(job.job_id);
+  void runStore.tick();
   if (note === 'conflict' || location.hash === '#run') {
     $('status-section').scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'start' });
   }
@@ -2100,7 +2057,9 @@ function restoreRunView(job, note) {
    показал бы последний опрос, — шаги, график, клипы или причина сбоя. */
 async function showFinishedRun(jobId, { quiet = false } = {}) {
   if (!jobId) return false;
+  const { epoch, owner } = runStore.getSnapshot();
   const reply = await fetchJob(jobId);
+  if (epoch !== runStore.getSnapshot().epoch || owner !== runStore.getSnapshot().owner) return false;
   if (reply.kind === 'gone' || reply.kind === 'signin') {
     forgetRun(jobId);
     return false;
@@ -2108,13 +2067,14 @@ async function showFinishedRun(jobId, { quiet = false } = {}) {
   if (reply.kind !== 'snapshot') return false;
   const data = reply.data;
   const job = data.job || {};
-  if (data.status === 'queued' || data.status === 'running') {
+  if (!isTerminalJob(data.status)) {
     restoreRunView({ ...job, job_id: jobId }, 'resumed');
     return true;
   }
   const params = job.params || {};
   resetRunView({ platform: params.platform, burnSubs: params.burn_subs, vertical: params.vertical });
   CURRENT_JOB = jobId;
+  runStore.adopt(jobId, data);
   LOG_LINES = [];
   LOG_AT = 0;
   const from = Date.parse(job.started_at || job.queued_at || '');
@@ -9705,7 +9665,6 @@ function failStatus(title, detail) {
   } else {
     $('stageDetail').classList.add('hidden');
   }
-  if (poller) { clearInterval(poller); poller = null; }
   stopJobClock();
   $('startBtn').disabled = false;
 }
@@ -9713,7 +9672,6 @@ function failStatus(title, detail) {
 function clearStatusFailure() {
   $('status-section').classList.remove('is-failed');
   $('stageDetail').classList.add('hidden');
-  pollFails = 0;
   POLL_LOST = false;
 }
 
@@ -9735,6 +9693,8 @@ function showPollLost(detail) {
 }
 
 async function cancelCurrentJob() {
+  const jobId = CURRENT_JOB;
+  const epoch = runStore.getSnapshot().epoch;
   const btn = $('cancelBtn');
   if (btn) {
     btn.disabled = true;
@@ -9747,7 +9707,8 @@ async function cancelCurrentJob() {
   // Отмена адресная: раньше запрос гасил единственную задачу сервера, и
   // любой вошедший человек мог оборвать чужой прогон. Запрос и его сбой
   // (запись в консоль) — в shared/api/jobs; прогон «уже нет» (404) — тоже принято.
-  const reply = await cancelJob(CURRENT_JOB);
+  const reply = await cancelJob(jobId);
+  if (jobId !== CURRENT_JOB || epoch !== runStore.getSnapshot().epoch) return;
   const accepted = reply.kind === 'accepted' || reply.kind === 'gone';
   if (!accepted && btn) {
     btn.disabled = false;
@@ -9756,77 +9717,41 @@ async function cancelCurrentJob() {
   }
 }
 
-let pollBusy = false;
-let hiddenPolls = 0;
-
-/* Опрос прогона. Два запроса в полёте одновременно (такт интервала и
-   возвращение вкладки из фона) прибавили бы одни и те же строки журнала
-   дважды — поэтому следующий ждёт, пока вернётся предыдущий. В фоне
-   спрашиваем раз в четыре такта: смотреть некому, а сервер общий. */
-async function pollJob(jobId) {
-  // Страницы прогона больше нет (ушли на другую страницу без перезагрузки) —
-  // следить некуда.
+/* Стор владеет интервалом, курсором журнала и отбрасывает запоздавшие ответы.
+   Здесь остаётся только реакция старого экрана на уже проверенное событие. */
+function onWatchEvent(event) {
+  const jobId = event.jobId;
+  if (CURRENT_JOB !== jobId) return;
   if (!$('status-section')) { stopRunWatch(); return; }
-  if (pollBusy) return;
-  if (document.hidden && (++hiddenPolls % 4)) return;
-  pollBusy = true;
-  try {
-    await pollJobOnce(jobId);
-  } finally {
-    pollBusy = false;
-  }
-}
-
-async function pollJobOnce(jobId) {
-  let data;
-  try {
-    const reply = await fetchJob(jobId, LOG_AT);
-    if (reply.kind === 'gone') {
-      // Сервер жив, но этой задачи не помнит: его перезапустили посреди работы.
-      stopRunWatch();
-      stopJobClock();
-      forgetRun(jobId);
-      announceRun(jobId, false);
-      setRunNote(null);
-      if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
-      failStatus(tk('err_title'), tk('err_restarted'));
-      return;
-    }
-    if (reply.kind === 'signin') {
-      // Сессия закончилась посреди прогона. Окно входа — один раз; после
-      // входа следующий же опрос пройдёт, и экран оживёт сам.
-      if (!POLL_LOST) askToSignIn();
-      showPollLost(tk('err_poll_signin',
-        'Сессия закончилась. Войдите снова — нарезка продолжается на сервере, и экран оживёт сам.'));
-      return;
-    }
-    // Не-OK, обрыв сети и тело не JSON — один и тот же сбой.
-    if (reply.kind === 'failed') throw new Error('HTTP ' + reply.status);
-    data = reply.data;
-  } catch {
-    // Одиночный сбой сети не повод пугать: ждём трёх подряд.
-    pollFails++;
-    if (pollFails >= 3) {
-      showPollLost(tk('err_poll_offline',
-        'Нет связи с сервером. Нарезка продолжается там — переподключаюсь…'));
-    }
+  if (event.kind === 'gone') {
+    runStore.finish(jobId);
+    stopJobClock();
+    setRunNote(null);
+    if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
+    failStatus(tk('err_title'), tk('err_restarted'));
     return;
   }
-  // Пока ответ шёл, страница могла переключиться на другой прогон.
-  if (CURRENT_JOB !== jobId) return;
+  if (event.kind === 'signin') {
+    if (event.first) askToSignIn();
+    showPollLost(tk('err_poll_signin',
+      'Сессия закончилась. Войдите снова — нарезка продолжается на сервере, и экран оживёт сам.'));
+    return;
+  }
+  if (event.kind === 'offline') {
+    showPollLost(tk('err_poll_offline',
+      'Нет связи с сервером. Нарезка продолжается там — переподключаюсь…'));
+    return;
+  }
   if (POLL_LOST) clearStatusFailure();
-  pollFails = 0;
-  applyJobState(jobId, data);
+  applyJobState(jobId, event.data);
 }
 
 /* Прогон закончился: опрос и часы встают, метка «следили» снимается — итог
    уже на экране, и при следующем заходе показывать его снова незачем. */
 function finishRunWatch(jobId) {
-  stopRunWatch();
-  if (runWatchStop === stopRunWatch) runWatchStop = null;
+  runStore.finish(jobId);
+  runWatchStop = null;
   if (jobClock) stopJobClock();
-  forgetRun(jobId);
-  announceRun(jobId, false);
   const note = $('runNote');
   if (note && note.dataset.kind !== 'finished') setRunNote(null);
 }
@@ -9912,7 +9837,7 @@ function applyJobState(jobId, data) {
   // Клипы показываются по мере готовности, а не после всей нарезки: сервер
   // публикует каждый сразу, как он дописан на диск (см. on_clip в app.py).
   // Перерисовка всего списка дешева — их единицы.
-  if (data.clips && data.clips.length && data.status === 'running') {
+  if (data.clips && data.clips.length && (data.status === 'running' || data.status === 'publishing')) {
     if (data.clips.length !== RENDERED_CLIPS) {
       RENDERED_CLIPS = data.clips.length;
       renderClips(data.clips, true);
@@ -10142,12 +10067,14 @@ document.querySelectorAll('.lever__key').forEach(key => {
   if (runAccountHandler) window.removeEventListener('peakclip:account', runAccountHandler);
   runAccountHandler = (event) => {
     if (!ON_FORM || !$('status-section')) return;
-    const owner = ownerTag(event && event.detail ? event.detail.account : null);
+    const account = event && event.detail ? event.detail.account : null;
+    const owner = ownerTag(account);
+    runStore.setOwner(account, true);
     if (!CURRENT_JOB || owner === watchOwner) return;
     stopRunWatch();
     stopExtensionWatch();
     if (jobClock) stopJobClock();
-    announceRun(CURRENT_JOB, false);
+    runStore.announce(CURRENT_JOB, false);
     resetRunView({});
     hide('status-section');
     $('startBtn').disabled = false;
@@ -10172,20 +10099,22 @@ document.querySelectorAll('.lever__key').forEach(key => {
   let editTicket = 0;
   async function openRunForEditing(jobId, candidateId, intent = null) {
     const ticket = ++editTicket;
+    const epoch = runStore.getSnapshot().epoch;
+    const current = () => ticket === editTicket && epoch === runStore.getSnapshot().epoch;
     let data;
     try {
       const reply = await fetchJob(jobId);
-      if (ticket !== editTicket) return;
+      if (!current()) return;
       if (reply.kind === 'signin') { askToSignIn(); return; }
       if (reply.kind !== 'snapshot') throw new Error('job state unavailable');
       data = reply.data;
     } catch {
-      if (ticket !== editTicket) return;
+      if (!current()) return;
       showBanner(tk('err_edit_open',
         'Не удалось открыть клип для правки. Вернитесь в историю и попробуйте ещё раз.'));
       return;
     }
-    if (ticket !== editTicket) return;
+    if (!current()) return;
     const clips = data.clips || [];
     if (!clips.length) {
       showBanner(tk('err_edit_empty',
@@ -10196,7 +10125,7 @@ document.querySelectorAll('.lever__key').forEach(key => {
     // панель «Заголовок» вышла бы пустой. Сразу после нарезки они давно
     // пришли, а здесь страница только что открылась.
     await titleMetaReady;
-    if (ticket !== editTicket) return;
+    if (!current()) return;
     // Другой прогон — другие карточки: состояние ручек прошлого открытого
     // прогона держалось бы за его ключи и копилось бы от раза к разу.
     if (CURRENT_JOB !== jobId) {

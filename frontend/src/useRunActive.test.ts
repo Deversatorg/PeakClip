@@ -1,5 +1,6 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { createElement, StrictMode, type PropsWithChildren } from 'react'
 
 // Точка «идёт нарезка» в шапке читает GET /api/jobs/active через shared/api/jobs.
 // Что она делает с исходами, не должно было измениться при выносе запроса:
@@ -8,15 +9,19 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 type UseRunActive = (enabled?: boolean) => { active: boolean; jobId: string | null }
 let useRunActive: UseRunActive
 let answers: (Response | Error)[]
+let activeCalls: number
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
 
 beforeEach(async () => {
   answers = []
+  activeCalls = 0
   vi.resetModules()
   vi.stubGlobal(
     'fetch',
-    vi.fn(async () => {
+    vi.fn(async (url: string) => {
+      if (url === '/api/auth/me') return json({ email: 'owner@example.com' })
+      activeCalls++
       const next = answers.shift()
       if (!next) throw new Error('нет подготовленного ответа')
       if (next instanceof Error) throw next
@@ -46,7 +51,7 @@ const settle = () =>
 it('идущее задание: точка включена, номер прогона из job_id', async () => {
   answers.push(json({ job: { job_id: 'j1', kind: 'run' } }))
   const { result, unmount } = renderHook(() => useRunActive())
-  await vi.waitFor(() => expect(result.current).toEqual({ active: true, jobId: 'j1' }))
+  await vi.waitFor(() => expect(result.current).toMatchObject({ active: true, jobId: 'j1' }))
   unmount()
 })
 
@@ -55,7 +60,7 @@ it('идущего нет (в том числе у гостя) — точка в
   const { result, unmount } = renderHook(() => useRunActive())
   await vi.waitFor(() => expect(result.current.active).toBe(true))
   await recheck()
-  await vi.waitFor(() => expect(result.current).toEqual({ active: false, jobId: null }))
+  await vi.waitFor(() => expect(result.current).toMatchObject({ active: false, jobId: null }))
   unmount()
 })
 
@@ -73,13 +78,13 @@ it('обрыв сети и тело не JSON оставляют прежнее'
   const { result, unmount } = renderHook(() => useRunActive())
   await vi.waitFor(() => expect(result.current.active).toBe(true))
   await recheck()
-  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  await vi.waitFor(() => expect(activeCalls).toBe(2))
   await settle()
-  expect(result.current).toEqual({ active: true, jobId: 'j1' })
+  expect(result.current).toMatchObject({ active: true, jobId: 'j1' })
   await recheck()
-  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+  await vi.waitFor(() => expect(activeCalls).toBe(3))
   await settle()
-  expect(result.current).toEqual({ active: true, jobId: 'j1' })
+  expect(result.current).toMatchObject({ active: true, jobId: 'j1' })
   unmount()
 })
 
@@ -88,7 +93,19 @@ it('два слушателя — один запрос', async () => {
   const first = renderHook(() => useRunActive())
   const second = renderHook(() => useRunActive())
   await vi.waitFor(() => expect(second.result.current.active).toBe(true))
-  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(activeCalls).toBe(1)
   first.unmount()
   second.unmount()
+})
+
+it('StrictMode не удваивает поиск задания и очищает подписку', async () => {
+  answers.push(json({ job: { job_id: 'j1' } }))
+  const wrapper = ({ children }: PropsWithChildren) => createElement(StrictMode, null, children)
+  const { result, unmount } = renderHook(() => useRunActive(), { wrapper })
+  await vi.waitFor(() => expect(result.current.jobId).toBe('j1'))
+  expect(activeCalls).toBe(1)
+  unmount()
+  const before = activeCalls
+  await recheck()
+  expect(activeCalls).toBe(before)
 })

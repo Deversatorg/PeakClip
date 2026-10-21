@@ -31,6 +31,8 @@ export interface RequestOptions {
    * запуска и охватывает ещё и GET /api/auth/me. Не задан — без срока, как в M.
    */
   timeoutMs?: number
+  /** Отмена наблюдения при смене задания, аккаунта или размонтировании. */
+  signal?: AbortSignal
 }
 
 /** Параметры запуска. */
@@ -149,10 +151,13 @@ function exchange<T>(
   url: string,
   init: RequestInit | undefined,
   read: (res: Response) => Promise<T>,
+  externalSignal?: AbortSignal,
 ): Promise<T> {
-  return underDeadline(timeoutMs, async (signal) =>
-    read(await (signal ? fetch(url, { ...init, signal }) : init ? fetch(url, init) : fetch(url))),
-  )
+  return underDeadline(timeoutMs, async (deadlineSignal) => {
+    const signal = deadlineSignal && externalSignal
+      ? AbortSignal.any([deadlineSignal, externalSignal]) : deadlineSignal || externalSignal
+    return read(await (signal ? fetch(url, { ...init, signal }) : init ? fetch(url, init) : fetch(url)))
+  })
 }
 
 /** Имя ошибки: AbortError — вышел наш срок. */
@@ -303,7 +308,7 @@ export async function fetchJob(jobId: string, logFrom?: number | null, options: 
       if (!res.ok) return { kind: 'failed', reason: 'status', status }
       const data = await readJson(res)
       return data === null ? { kind: 'failed', reason: 'body', status } : { kind: 'snapshot', data: data as JobStatus }
-    })
+    }, options.signal)
   } catch (e) {
     return { kind: 'failed', reason: failReason(e), status }
   }
@@ -328,7 +333,7 @@ export async function fetchActiveJob(options: RequestOptions = {}): Promise<Acti
       }
       const job = data && (data as { job?: unknown }).job
       return job ? { kind: 'job', job: job as ActiveJob } : { kind: 'none' }
-    })
+    }, options.signal)
   } catch (e) {
     return { kind: 'failed', reason: failReason(e), status }
   }

@@ -1,9 +1,16 @@
 # Сверка старого `legacy.js` с новым
 
+После шага в2 старый опрос задания и восстановление больше не являются
+обёртками `legacy.js`. Срез 6 продолжает сравнивать запуск и дорезку; отмена
+проверяется поведенчески в `legacy.cancel.test.ts`, опрос и восстановление — в
+`jobWatch.test.ts`, `runStore.test.ts` и браузерном тесте. Полный прежний срез 6
+сохранён в истории на `a707176`. Сейчас весь стенд даёт 136 008 сравнений и
+77 пойманных намеренных поломок.
+
 Дополнение в1 этапа 3: `--slice 7` сравнивает полосу прогресса, часы, шаги и
 статистику с `b0d7815`. Старые диапазоны и коэффициенты также сверяются с
 экспортами нового модуля. При стандартном запуске это 14 005 сравнений и 13
-намеренных поломок. Весь стенд — 144 008 сравнений и 79 поломок.
+намеренных поломок. До шага в2 весь стенд давал 144 008 сравнений и 79 поломок.
 
 Дополнение этапа 3: `--slice 6b` сравнивает оставшиеся запросы формы с `8d92f67`.
 У среза два исходника обёрток — `legacy.js` и `quotaForm.js` (`sources` в описании).
@@ -67,7 +74,9 @@ npm run compare:legacy -- --slice all --mutations      # плюс проверк
 | 3. Правила клипов и тексты отказов | 11 функций: `clipServerKey`, `clipHidden`, `manageAllowed`, `clipDomKey`, `extendAllowed`, `replaceAllowed`, `extensionActive`, `extensionBusy`, `pendingTiles`, `deleteRefusalText`, `clipOpsRefusal` (`features/clips/clipRules.ts`, `shared/api/clipRefusals.ts`) | `9dee480` | 10 |
 | 4. Ссылки и хранилище клипа | 4 функции: `isNonEmptyString`, `isValidClipUrl`, `storeClipData`, `recoverClipUrl` (`shared/api/clipUrls.ts`, `features/clips/clipStore.ts`) | `4fc53a9` | 5 |
 | 5. Запросы к клипам прогона | 5 функций: `commitClipDelete`, `requestClipOps`, `requestClipReplace` (из них вынесены запросы) и места вызова `requestClipAdd`, `pickMoment` (адрес дорезки из модуля); `fetch` подменён, ответы — настоящие `Response`: эталоны `test/fixtures/api/m/clips/`, не JSON, пустое и обрезанное тело, обрыв сети (`shared/api/clipOps.ts`, `shared/api/http.ts`) | `36d452c` | 5 |
-| 6. Запросы к заданиям | 6 функций: `startJob` (отправка; запуск и дважды подряд), `pollJobOnce`, `cancelCurrentJob`, `resumeRun`, `showFinishedRun`, `pollExtension`; `fetch`, `sessionStorage`, `crypto` и `console.error` подменены, ответы — настоящие `Response`: эталоны `test/fixtures/api/m/jobs/`, не JSON, пустое тело, обрыв сети, ответ `GET /api/auth/me`, хранилище попыток (пустое, чужая запись, мусор, недоступное) (`shared/api/jobs.ts`, `shared/storage/jobAttempt.ts`; старая сторона — `jobRequests.js`) | `3ade1cf` | 5 |
+| 6. Запросы к заданиям | `startJob` (отправка; запуск и дважды подряд), `pollExtension`; `fetch`, `sessionStorage`, `crypto` и `console.error` подменены, ответы — настоящие `Response`: эталоны `test/fixtures/api/m/jobs/`, не JSON, пустое тело, обрыв сети, ответ `GET /api/auth/me`, хранилище попыток (пустое, чужая запись, мусор, недоступное) (`shared/api/jobs.ts`, `shared/storage/jobAttempt.ts`; старая сторона — `jobRequests.js`) | `3ade1cf` | 4 |
+| 6b. Остальные запросы формы | `checkHealth`, `loadStagedModel`, `fetchYoutubeInfo`, `needsAccount`, `refreshQuota`, `lookupDuration` | `8d92f67` | 9 |
+| 7. Прогресс | полоса, часы, шаги, статистика и константы диапазонов | `b0d7815` | 13 |
 
 ## Что и как сравнивается
 
@@ -111,9 +120,8 @@ npm run compare:legacy -- --slice all --mutations      # плюс проверк
   целиком или отсутствующим) и `crypto.randomUUID` (ключи по порядку). Ответ
   `GET /api/auth/me` отдельный от ответа запуска. Запуск идёт и дважды подряд,
   чтобы второй раз нашёл попытку первого. Два намеренных отличия в сверку не
-  входят: тело ответа JSON `null` (раньше `TypeError`, теперь «не вышло») и id
-  задания с символами, которые кодируются, для `pollJobOnce` (раньше без
-  `encodeURIComponent`, теперь с ним; id сервера — uuid). Старая сторона берёт
+  входят: тело ответа JSON `null` (раньше `TypeError`, теперь «не вышло»).
+  Старая сторона берёт
   `submitJob` из `jobRequests.js` на базе: `oldModules` может называть и `.js`.
 - **Намеренные отличия, которые сверяются иначе (`knownDifferences` среза).** Если
   отличие согласовано (ревью б1, п. 2: ответ 2xx без `job_id` больше не снимает

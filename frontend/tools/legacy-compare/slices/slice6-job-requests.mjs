@@ -1,5 +1,13 @@
 /* Срез 6: запросы к заданиям (shared/api/jobs, shared/storage/jobAttempt).
 
+   После шага в2 опрос и восстановление перенесены из legacy.js в JobWatch и
+   RunStore. Их старые функции больше не существует: новое поведение проверяют
+   jobWatch.test.ts, runStore.test.ts и браузерный сценарий восстановления.
+   Отмена теперь отбрасывает ответ при смене прогона/аккаунта: её проверяет
+   legacy.cancel.test.ts, не сравнение с прежней ошибочной реализацией.
+   Здесь остаются запуск и опрос дорезки. Исторический полный отчёт сохранён
+   на коммите a707176 (до шага в2).
+
    Что сверяется: шесть асинхронных функций legacy.js, в которых запрос ушёл в
    модуль. startJob (отправка), pollJobOnce, cancelCurrentJob, resumeRun,
    showFinishedRun и pollExtension остались в legacy.js обёртками; на новой
@@ -460,7 +468,7 @@ export default {
   base: '3ade1cf',
   modules: ['shared/api/jobs.ts'],
   oldModules: ['jobRequests.js'],
-  functions: ['startJob', 'pollJobOnce', 'cancelCurrentJob', 'resumeRun', 'showFinishedRun', 'pollExtension'],
+  functions: ['startJob', 'pollExtension'],
   async: true,
   hostScope(side) {
     const cur = side.cur
@@ -484,6 +492,7 @@ export default {
     const note = (/** @type {unknown[]} */ ...entry) => { cur.log.push(entry) }
     /** @type {Record<string, any>} */
     const sandbox = {
+      runStore: { getSnapshot: () => ({ epoch: 0 }) },
       console: { error: (/** @type {unknown[]} */ ...args) => note('console.error', ...args) },
       fetch: (/** @type {unknown[]} */ ...args) => cur.fetch(...args),
       // Элементы страницы. Нет элемента (cur.noEls) — null, как у страницы без формы.
@@ -557,7 +566,7 @@ export default {
     }
     return sandbox
   },
-  cases,
+  cases: { startJob: cases.startJob, pollExtension: cases.pollExtension },
   tags: (_label, obs) => {
     const seen = new Set()
     for (const entry of obs.log[1]) {
@@ -573,23 +582,11 @@ export default {
   knownDifferences: KNOWN_DIFFERENCES,
   check({ newSide }) {
     // Запрос ушёл в модуль целиком: в обёртках legacy.js не осталось своего fetch.
-    return ['startJob', 'pollJobOnce', 'cancelCurrentJob', 'resumeRun', 'showFinishedRun', 'pollExtension']
+    return ['startJob', 'pollExtension']
       .filter((name) => /\bfetch\s*\(/.test(String(newSide.sandbox[name])))
       .map((name) => `в новом legacy.js ${name} сам зовёт fetch: запрос должен быть в shared/api/jobs`)
   },
   mutations: [
-    {
-      id: 'jobs-cancel-404-refused',
-      file: 'shared/api/jobs.ts',
-      from: "        if (res.status === 404) return { kind: 'gone' }\n        if (res.status === 401) return { kind: 'signin' }\n        if (!res.ok) return { kind: 'refused', status: res.status }",
-      to: "        if (res.status === 401) return { kind: 'signin' }\n        if (!res.ok) return { kind: 'refused', status: res.status }",
-    },
-    {
-      id: 'jobs-active-ignores-not-ok',
-      file: 'shared/api/jobs.ts',
-      from: "      if (!res.ok) return { kind: 'failed', reason: 'status', status }\n      let data: unknown",
-      to: '      let data: unknown',
-    },
     {
       id: 'jobs-attempt-cleared-on-429',
       file: 'shared/api/jobs.ts',

@@ -49,7 +49,7 @@ function fixture(route, scenario) {
   return JSON.parse(fs.readFileSync(path.join(root, record.file), 'utf8'));
 }
 
-async function mockHome(page, base) {
+async function mockHome(page, base, handlers = {}) {
   const seen = [];
   const unexpected = [];
   const errors = [];
@@ -72,6 +72,11 @@ async function mockHome(page, base) {
     if (url.pathname.startsWith('/files/') || url.pathname.startsWith('/fonts/')) return route.abort();
     if (!url.pathname.startsWith('/api/')) return route.continue();
     seen.push({ path: url.pathname, method: request.method(), query: Object.fromEntries(url.searchParams) });
+    const custom = handlers[`${request.method()} ${url.pathname}`];
+    if (custom) {
+      const answer = typeof custom === 'function' ? await custom(request, url) : custom;
+      return route.fulfill({ status: answer.status, contentType: 'application/json', body: JSON.stringify(answer.body) });
+    }
     if (request.method() !== 'GET') { unexpected.push(request.method() + ' ' + url.pathname); return route.abort(); }
     let answer = routes.get(url.pathname)?.response;
     if (url.pathname === '/api/model/status') {
