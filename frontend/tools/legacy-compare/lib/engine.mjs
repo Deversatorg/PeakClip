@@ -56,6 +56,7 @@ import { canon, canonErr, caseSeed, decode, isMeaningful, makeRng } from './obse
  * @property {Record<string, (r: import('./observe.mjs').Rng, env: Env) => Made>} cases   по метке: построить случай
  * @property {(label: string, obs: Observation) => string[]} [tags]   какие ветки прошёл случай (для отчёта)
  * @property {(sides: { oldSide: import('./world.mjs').World, newSide: import('./world.mjs').World }) => string[]} [check]   дополнительные проверки; вернуть описания нарушений
+ * @property {{ id: string, reason: string, accepted: string }[]} [knownDifferences]   намеренные отличия новой стороны от старой: чем отличается, почему и как сверка это принимает (печатаются в отчёте; всё остальное сверяется как раньше)
  * @property {import('./source.mjs').Mutation[]} mutations
  * @property {boolean} [async]                         функции среза асинхронные: результат дожидается (await)
  * @property {(side: import('./world.mjs').World) => (() => void) | void} [hostScope]   перед каждым случаем подменить то, что читают модули в основном контуре (fetch, console); возвращает откат

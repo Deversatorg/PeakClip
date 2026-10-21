@@ -12,9 +12,10 @@
    Два режима вызова. Без параметров запросы ведут себя как у страницы до выноса
    (M): без срока, владелец попытки запуска — отдельным GET /api/auth/me,
    отмена принимается и по 404. Параметры включают требования P (аудит): `timeoutMs`
-   — один срок на заголовки и на чтение тела (P02), `actor` — владелец известен
-   заранее, отдельного /api/auth/me нет, `strict` — отмена принята только при
-   `ok: true` (P05). Старая форма параметров не передаёт, новая — передаст. */
+   — один срок на запрос, у запуска от его начала и на GET /api/auth/me, POST и
+   чтение тела вместе (P02), `actor` — владелец известен заранее, отдельного
+   /api/auth/me нет, `strict` — отмена принята только при `ok: true` (P05).
+   Старая форма параметров не передаёт, новая — передаст. */
 
 import { clearJobAttempt, takeJobAttempt } from '../storage/jobAttempt'
 import { readJson } from './http'
@@ -25,7 +26,10 @@ export const LAUNCH_TIMEOUT_MS = 30_000
 
 /** Параметры любого запроса модуля. */
 export interface RequestOptions {
-  /** Срок в мс на заголовки и чтение тела вместе. Не задан — без срока, как в M. */
+  /**
+   * Срок в мс на заголовки и чтение тела вместе. У запуска он считается от начала
+   * запуска и охватывает ещё и GET /api/auth/me. Не задан — без срока, как в M.
+   */
   timeoutMs?: number
 }
 
@@ -66,8 +70,11 @@ export type StartReply =
   | { kind: 'refused'; status: number; code: string | null; detail: unknown; retryAfter: number | null }
   /**
    * Ответа нет или он не годится. network — обрыв сети и всё, что бросила сборка
-   * запроса; timeout — вышел срок (только с timeoutMs); body — тело не JSON или
-   * в 2xx нет job_id. Сервер мог принять задание: попытка в sessionStorage осталась.
+   * запроса; timeout — вышел срок (только с timeoutMs), считая от начала запуска;
+   * body — тело не JSON или в 2xx нет job_id (`202 {}`). Сервер мог принять задание:
+   * попытка в sessionStorage осталась, повтор с теми же настройками идёт с тем же
+   * ключом. Исключение — срок, вышедший на GET /api/auth/me: POST ещё не уходил,
+   * принять нечего, попытки нет.
    */
   | { kind: 'lost'; reason: 'network' | 'timeout' | 'body'; status: number }
 
@@ -108,21 +115,20 @@ export type CancelReply =
   | { kind: 'lost' }
 
 /**
- * fetch; если задан срок, то один AbortController на запрос и на чтение тела
- * (read), таймер снимается в finally. Без срока fetch зовётся как есть — один
- * аргумент или два, как у вызвавшего.
+ * Выполнить run под одним сроком: один AbortController и один таймер на всё, что
+ * run запрашивает и читает, таймер снимается в finally. Сигнал run передаёт в
+ * каждый свой fetch, поэтому по истечении отменяется тот запрос, который в этот
+ * момент в пути, и следующие не уходят. Без срока run зовётся без сигнала.
  */
-async function exchange<T>(
+async function underDeadline<T>(
   timeoutMs: number | undefined,
-  url: string,
-  init: RequestInit | undefined,
-  read: (res: Response) => Promise<T>,
+  run: (signal: AbortSignal | undefined) => Promise<T>,
 ): Promise<T> {
-  if (timeoutMs === undefined) return read(await (init ? fetch(url, init) : fetch(url)))
+  if (timeoutMs === undefined) return run(undefined)
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const result = await read(await fetch(url, { ...init, signal: controller.signal }))
+    const result = await run(controller.signal)
     // Срок вышел, пока читалось тело: читатели глотают сбой чтения, поэтому срок проверяется здесь.
     if (controller.signal.aborted) throw controller.signal.reason
     return result
@@ -134,19 +140,38 @@ async function exchange<T>(
   }
 }
 
+/**
+ * Один запрос и чтение его тела (read) под сроком. Без срока fetch зовётся как
+ * есть — один аргумент или два, как у вызвавшего.
+ */
+function exchange<T>(
+  timeoutMs: number | undefined,
+  url: string,
+  init: RequestInit | undefined,
+  read: (res: Response) => Promise<T>,
+): Promise<T> {
+  return underDeadline(timeoutMs, async (signal) =>
+    read(await (signal ? fetch(url, { ...init, signal }) : init ? fetch(url, init) : fetch(url))),
+  )
+}
+
 /** Имя ошибки: AbortError — вышел наш срок. */
 const nameOf = (e: unknown): unknown => (e as { name?: unknown } | null | undefined)?.name
 
 const failReason = (e: unknown): Failure['reason'] => (nameOf(e) === 'AbortError' ? 'timeout' : 'network')
 
-/** Владелец попытки по GET /api/auth/me. Любой сбой — null (попытка ляжет под `anon`). */
-async function identity(): Promise<string | null> {
+/**
+ * Владелец попытки по GET /api/auth/me. Любой сбой — null (попытка ляжет под
+ * `anon`), кроме срока запуска: он кончает запуск, а не уводит его дальше под `anon`.
+ */
+async function identity(signal: AbortSignal | undefined): Promise<string | null> {
   try {
-    const response = await fetch('/api/auth/me', { credentials: 'same-origin' })
+    const response = await fetch('/api/auth/me', signal ? { credentials: 'same-origin', signal } : { credentials: 'same-origin' })
     if (!response.ok) return null
     const data = (await response.json()) as { id?: unknown; email?: unknown }
     return String(data.id || data.email || 'user')
-  } catch {
+  } catch (e) {
+    if (signal?.aborted) throw e
     return null
   }
 }
@@ -157,31 +182,50 @@ async function cacheJson(response: Response): Promise<JobReply> {
   return { ok: response.ok, status: response.status, headers: response.headers, json: async () => data }
 }
 
+/** Отказ, который повтор не изменит, ясен по одному статусу: 4xx, кроме 429 (с ним повтор позже имеет смысл). */
+const finalRefusal = (status: number): boolean => status >= 400 && status < 500 && status !== 429
+
+/** Что отправил запуск: ответ и чья это попытка (чтобы снять её, когда исход ясен). */
+interface Posted {
+  reply: JobReply
+  actor: string | null
+}
+
+/**
+ * Запуск до ответа, без снятия попытки: владелец (GET /api/auth/me, если не задан
+ * `actor`), попытка в sessionStorage, POST с Idempotency-Key. Всё это под одним
+ * сроком, если задан `timeoutMs`: он идёт от начала запуска и охватывает /me, POST
+ * и чтение тела; вышел на /me — POST не уходит и попытки нет. Обрыв и срок — исключение.
+ */
+async function post(url: string, payload: unknown, options: SubmitOptions): Promise<Posted> {
+  return underDeadline(options.timeoutMs, async (signal) => {
+    const actor = options.actor !== undefined ? options.actor : await identity(signal)
+    // Срок вышел, пока определялся владелец: запрос не уходит и попытка не берётся.
+    if (signal?.aborted) throw signal.reason
+    const body = JSON.stringify(payload)
+    const attempt = takeJobAttempt(actor, url, body)
+    const headers = {
+      'Content-Type': 'application/json',
+      'Idempotency-Key': attempt.key,
+      ...(options.headers || {}),
+    }
+    const init: RequestInit = { method: 'POST', credentials: 'same-origin', headers, body: attempt.body }
+    const response = await fetch(attempt.url, signal ? { ...init, signal } : init)
+    return { reply: signal ? await cacheJson(response) : response, actor }
+  })
+}
+
 /**
  * POST с Idempotency-Key и памятью о попытке (P02). Тот же адрес и тело — тот же
  * ключ, пока попытка не снята; снимается при 2xx и при 4xx кроме 429, остаётся при
- * 429, 5xx, обрыве и сроке. Возвращает ответ как есть; обрыв и срок — исключение.
- * startJob — то же, но с переводом ответа в результат; этот вход оставлен под
- * именем из jobRequests.js (его читает тест production).
+ * 429, 5xx, обрыве и сроке. Возвращает ответ как есть (тела не читает, поэтому
+ * «2xx без номера прогона» от «принято» не отличает: это делает startJob); обрыв и
+ * срок — исключение. Этот вход оставлен под именем из jobRequests.js, его читает
+ * тест production.
  */
 export async function submitJob(url: string, payload: unknown, options: SubmitOptions = {}): Promise<JobReply> {
-  const actor = options.actor !== undefined ? options.actor : await identity()
-  const body = JSON.stringify(payload)
-  const attempt = takeJobAttempt(actor, url, body)
-  const headers = {
-    'Content-Type': 'application/json',
-    'Idempotency-Key': attempt.key,
-    ...(options.headers || {}),
-  }
-  const read: (res: Response) => Promise<JobReply> =
-    options.timeoutMs === undefined ? async (res) => res : cacheJson
-  const reply = await exchange(
-    options.timeoutMs,
-    attempt.url,
-    { method: 'POST', credentials: 'same-origin', headers, body: attempt.body },
-    read,
-  )
-  if (reply.ok || (reply.status >= 400 && reply.status < 500 && reply.status !== 429)) clearJobAttempt(actor)
+  const { reply, actor } = await post(url, payload, options)
+  if (reply.ok || finalRefusal(reply.status)) clearJobAttempt(actor)
   return reply
 }
 
@@ -203,14 +247,23 @@ const lostReason = (e: unknown): 'network' | 'timeout' | 'body' => {
   return name === 'AbortError' ? 'timeout' : name === 'SyntaxError' ? 'body' : 'network'
 }
 
-/** Запустить прогон: POST /api/jobs с телом формы. */
+/**
+ * Запустить прогон: POST /api/jobs с телом формы. Попытка (ключ повтора) живёт до
+ * ответа с номером прогона или окончательного отказа, и решает это startJob, а не
+ * submitJob: 2xx без `job_id` (например, `202 {}`) — не ответ на запуск, сервер мог
+ * принять задание, а ответ потерялся, поэтому ключ остаётся, и повтор с теми же
+ * настройками вернёт то же задание, а не заведёт второе.
+ */
 export async function startJob(body: JobRequestBody, options: SubmitOptions = {}): Promise<StartReply> {
-  let reply: JobReply
+  let sent: Posted
   try {
-    reply = await submitJob('/api/jobs', body, options)
+    sent = await post('/api/jobs', body, options)
   } catch (e) {
     return { kind: 'lost', reason: lostReason(e), status: 0 }
   }
+  const { reply, actor } = sent
+  // Окончательный отказ ясен по статусу, тело ничего не изменит: ключ больше не нужен.
+  if (finalRefusal(reply.status)) clearJobAttempt(actor)
   // Тело читается при любом статусе, как и раньше. Нечитаемое и JSON null — пустой ответ.
   let data: { job_id?: unknown; detail?: unknown } | null
   try {
@@ -220,9 +273,9 @@ export async function startJob(body: JobRequestBody, options: SubmitOptions = {}
   }
   const answer = data == null ? {} : data
   if (reply.ok) {
-    return answer.job_id
-      ? { kind: 'accepted', jobId: answer.job_id as string }
-      : { kind: 'lost', reason: 'body', status: reply.status }
+    if (!answer.job_id) return { kind: 'lost', reason: 'body', status: reply.status }
+    clearJobAttempt(actor)
+    return { kind: 'accepted', jobId: answer.job_id as string }
   }
   if (reply.status === 401) return { kind: 'signin' }
   return {

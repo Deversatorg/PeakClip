@@ -274,6 +274,147 @@ it('P: срок снимается, когда ответ пришёл вовр�
   expect(vi.getTimerCount(), 'таймер срока снят').toBe(0)
 })
 
+// --- Срок запуска от его начала: /api/auth/me, POST и чтение тела под одним сроком ----
+
+/** Следит, кончился ли промис: до срока запуск кончаться не должен. */
+function watch(promise: Promise<unknown>) {
+  const state = { done: false }
+  void promise.then(() => {
+    state.done = true
+  })
+  return state
+}
+
+type Hanging = ReturnType<typeof stall> | ReturnType<typeof hang>
+const ME_HANGS: [string, () => Hanging][] = [
+  ['заголовки не пришли', () => stall()],
+  ['заголовки пришли, тело зависло', () => hang(200)],
+]
+
+it.each(ME_HANGS)('срок запуска: /api/auth/me зависает (%s) — срок кончает запуск, POST не уходит, попытки нет', async (_label, hangs) => {
+  vi.useFakeTimers()
+  const calls = serve(() => hangs())
+  const pending = startJob(BODY, { timeoutMs: 5000 })
+  const state = watch(pending)
+  await vi.advanceTimersByTimeAsync(4999)
+  expect(state.done, 'до срока запуск не кончается').toBe(false)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(await pending).toEqual({ kind: 'lost', reason: 'timeout', status: 0 })
+  expect(calls.map((c) => c.url), 'POST не уходил').toEqual([ME])
+  expect(at(calls, 0).init?.signal?.aborted, 'запрос /api/auth/me отменён').toBe(true)
+  expect(storage.data.size, 'POST не уходил — попытки нет').toBe(0)
+  expect(vi.getTimerCount(), 'таймер срока снят').toBe(0)
+})
+
+it('срок запуска идёт от его начала: /api/auth/me занял часть срока, зависший POST кончается вместе со всем запуском', async () => {
+  vi.useFakeTimers()
+  const calls = serve((c) =>
+    c.url === ME ? new Promise<Response>((resolve) => setTimeout(() => resolve(json({ id: 'u-1' })), 3000)) : stall(),
+  )
+  const pending = startJob(BODY, { timeoutMs: 5000 })
+  const state = watch(pending)
+  await vi.advanceTimersByTimeAsync(3000)
+  expect(calls.map((c) => c.url), '/api/auth/me ответил на 3-й секунде, POST ушёл').toEqual([ME, '/api/jobs'])
+  await vi.advanceTimersByTimeAsync(1999)
+  expect(state.done, 'на 4999-й мс от начала запуска ещё нет').toBe(false)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(await pending, 'срок вышел на 5000-й мс от начала, а не через 5000 мс после /api/auth/me').toEqual({
+    kind: 'lost',
+    reason: 'timeout',
+    status: 0,
+  })
+  const me = at(calls, 0).init?.signal
+  const launch = at(calls, 1).init?.signal
+  expect(launch, 'один срок на оба запроса').toBe(me)
+  expect(launch?.aborted, 'по истечении отменён и он').toBe(true)
+  expect(storage.data.has(KEY), 'POST уходил — ключ остался для повтора').toBe(true)
+  expect(vi.getTimerCount(), 'таймер срока снят').toBe(0)
+})
+
+it('срок запуска: заголовки POST пришли, тело зависло — через срок «потерян», ключ остаётся для повтора', async () => {
+  vi.useFakeTimers()
+  const calls = serve((c) => (c.url === ME ? json({ id: 'u-1' }) : hang(202)))
+  const pending = startJob(BODY, { timeoutMs: 5000 })
+  const state = watch(pending)
+  await vi.advanceTimersByTimeAsync(4999)
+  expect(state.done, 'до срока ответа нет').toBe(false)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(await pending).toEqual({ kind: 'lost', reason: 'timeout', status: 0 })
+  expect(at(calls, 1).init?.signal?.aborted, 'чтение тела отменено сроком').toBe(true)
+  expect(storage.data.has(KEY)).toBe(true)
+  const retry = serve((c) => (c.url === ME ? json({ id: 'u-1' }) : json({ job_id: 'j1' }, 202)))
+  expect(await startJob(BODY, { timeoutMs: 5000 })).toEqual({ kind: 'accepted', jobId: 'j1' })
+  expect(keyOf(at(retry, 1)), 'повтор — с тем же ключом').toBe(keyOf(at(calls, 1)))
+  expect(storage.data.has(KEY), 'принят — попытка снята').toBe(false)
+})
+
+it('срок запуска вышел в тот миг, когда /api/auth/me ответил: POST не уходит, попытка не берётся', async () => {
+  vi.useFakeTimers()
+  const calls = serve(() => new Promise<Response>((resolve) => setTimeout(() => resolve(json({ id: 'u-1' })), 5000)))
+  const pending = startJob(BODY, { timeoutMs: 5000 })
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(await pending).toEqual({ kind: 'lost', reason: 'timeout', status: 0 })
+  expect(calls.map((c) => c.url)).toEqual([ME])
+  expect(storage.data.size).toBe(0)
+})
+
+// --- Попытка живёт до ответа с номером прогона или окончательного отказа ----------
+
+const NO_JOB_ID: [string, () => Response][] = [
+  ['202 {}', () => json({}, 202)],
+  ['202 null', () => json(null, 202)],
+  ['200 []', () => json([])],
+  ['202 с пустым job_id', () => json({ job_id: '' }, 202)],
+  ['204 без тела', () => new Response(null, { status: 204 })],
+  ['200 не JSON', () => new Response('<html>ok</html>', { status: 200 })],
+]
+
+it.each(NO_JOB_ID)('2xx без номера прогона (%s): «ответ потерян», ключ жив — повтор идёт с тем же Idempotency-Key', async (_label, answer) => {
+  const calls = serve((c) => (c.url === ME ? json({ id: 'u-1' }) : answer()))
+  expect(await startJob(BODY)).toMatchObject({ kind: 'lost', reason: 'body' })
+  expect(storage.data.has(KEY), 'попытка не снята: сервер мог принять задание').toBe(true)
+  const retry = serve((c) => (c.url === ME ? json({ id: 'u-1' }) : json({ job_id: 'j1' }, 202)))
+  expect(await startJob(BODY)).toEqual({ kind: 'accepted', jobId: 'j1' })
+  expect(keyOf(at(retry, 1)), 'тот же ключ — сервер вернёт то же задание, а не заведёт второе').toBe(keyOf(at(calls, 1)))
+  expect(storage.data.has(KEY), 'ответ с job_id снял попытку').toBe(false)
+})
+
+it('попытка живёт до ответа с номером прогона или окончательного отказа: 202 {}, 503 и 429 её оставляют, 409 снимает', async () => {
+  const answers: (() => Response)[] = [
+    () => json({}, 202),
+    () => json({ detail: 'queue_full' }, 503),
+    () => json({ detail: 'rate_limited' }, 429),
+    () => json({ detail: 'already_running' }, 409),
+  ]
+  let next = 0
+  const calls = serve((c) => (c.url === ME ? json({ id: 'u-1' }) : (answers[next++] as () => Response)()))
+  const alive: boolean[] = []
+  for (let i = 0; i < answers.length; i++) {
+    await startJob(BODY)
+    alive.push(storage.data.has(KEY))
+  }
+  expect(alive).toEqual([true, true, true, false])
+  const keys = calls.filter((c) => c.url === '/api/jobs').map(keyOf)
+  expect(new Set(keys).size, 'все четыре запуска шли с одним ключом').toBe(1)
+})
+
+it('P: 202 {} при сроке — тоже «ответ потерян» (статус 202), ключ доживает до ответа с номером прогона', async () => {
+  const calls = serve(() => json({}, 202))
+  expect(await startJob(BODY, { actor: 'acct', timeoutMs: LAUNCH_TIMEOUT_MS })).toEqual({ kind: 'lost', reason: 'body', status: 202 })
+  expect(storage.data.has('peakclip:job-attempt:acct')).toBe(true)
+  const retry = serve(() => json({ job_id: 'j1' }, 202))
+  expect(await startJob(BODY, { actor: 'acct', timeoutMs: LAUNCH_TIMEOUT_MS })).toEqual({ kind: 'accepted', jobId: 'j1' })
+  expect(keyOf(at(retry, 0))).toBe(keyOf(at(calls, 0)))
+  expect(storage.data.has('peakclip:job-attempt:acct')).toBe(false)
+})
+
+it('submitJob (вход для теста production) тела не читает: 2xx снимает попытку, номер прогона проверяет startJob', async () => {
+  serve(() => json({}, 202))
+  const reply = await submitJob('/api/jobs', BODY, { actor: 'acct' })
+  expect(reply.status).toBe(202)
+  expect(storage.data.has('peakclip:job-attempt:acct')).toBe(false)
+})
+
 // --- Состояние задания -------------------------------------------------------
 
 const STATE_OUTCOME: Record<string, 'snapshot' | 'signin' | 'gone'> = {

@@ -111,6 +111,10 @@ async function main() {
     }
     const { rows } = await compareSlice(slice, sides, opts)
     printRows(rows)
+    if (slice.knownDifferences?.length) {
+      console.log(`  намеренные отличия среза ${slice.id} (сверяются иначе, всё остальное — как раньше):`)
+      for (const known of slice.knownDifferences) console.log(`    ${known.id}: ${known.reason}\n      принимается так: ${known.accepted}`)
+    }
     const found = sideProblems(slice, sides)
     for (const problem of found) console.log(`  ПРОБЛЕМА: ${problem}`)
     const sliceCases = rows.reduce((sum, row) => sum + row.cases, 0)

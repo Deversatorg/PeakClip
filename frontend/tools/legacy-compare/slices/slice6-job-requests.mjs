@@ -32,7 +32,17 @@
    тело ответа JSON null (раньше TypeError или тихий разбор, теперь «не вышло»);
    id задания с символами, которые кодируются, в pollJobOnce (раньше без
    encodeURIComponent, теперь с ним; id сервера — uuid, разницы нет): для него
-   берутся id без таких символов, остальные функции кодировали и раньше. */
+   берутся id без таких символов, остальные функции кодировали и раньше.
+
+   Сверяется иначе (KNOWN_DIFFERENCES ниже; ревью шага б1, п. 2): попытка запуска
+   (ключ повтора) теперь живёт, пока нет ответа с номером прогона. Это единственное,
+   что в startJob отличается от прежнего. Обе стороны по-прежнему гоняются на всех
+   входах, включая такие ответы, и всё остальное в них сверяется как раньше:
+   вызовы fetch, чтение тела, ключи, записи в консоль, вызовы страницы, результат,
+   состояние страницы и хранилище. Исключение — ровно два факта, перечисленные в
+   списке, и для каждого стенд проверяет, что новая сторона делает именно то, что
+   записано в причине, а не что-то другое: поломка «попытка снимается при 202 без
+   job_id» (jobs-attempt-cleared-without-job-id) поэтому ловится. */
 
 import fs from 'node:fs'
 import path from 'node:path'
@@ -40,6 +50,53 @@ import { FRONTEND_DIR } from '../lib/source.mjs'
 
 /** @typedef {import('../lib/observe.mjs').Rng} Rng */
 /** @typedef {import('../lib/engine.mjs').Env} Env */
+
+// --- Намеренные отличия ------------------------------------------------------
+
+/**
+ * Явный список: чем новая сторона отличается от старой нарочно, почему и как стенд
+ * это принимает. Печатается в отчёте среза. Всё, чего в списке нет, сверяется как
+ * раньше; отключать сверку целиком или выбрасывать входы из генератора нельзя.
+ */
+export const KNOWN_DIFFERENCES = [
+  {
+    id: 'attempt-kept-on-2xx-without-job-id',
+    reason:
+      'ответ 2xx без номера прогона (202 {}, не JSON, пустое тело, пустой job_id) — «ответ потерян», сервер мог ' +
+      'принять задание. Старая форма снимала попытку на любом 2xx, и повтор шёл с новым ключом (второе задание); ' +
+      'теперь ключ живёт до ответа с job_id или окончательного отказа (ревью б1, п. 2).',
+    accepted:
+      'старая сторона в таком случае попытку не снимает (заглушка хранилища пропускает снятие и не пишет его), ' +
+      'новая не должна снимать вовсе: любое снятие на ней — расхождение. Дальше всё идёт своим ходом: ' +
+      'повторный запуск находит попытку и берёт её ключ на обеих сторонах, и это тоже сверяется.',
+  },
+  {
+    id: 'attempt-cleared-after-body-read',
+    reason:
+      'чтобы отличить принятый запуск от ответа без номера прогона, тело читается раньше, чем снимается попытка; ' +
+      'раньше она снималась до чтения тела. Порядок двух записей журнала поэтому другой (ревью б1, п. 2).',
+    accepted:
+      'после ответа 2xx снятие попытки пишется не в общий журнал, а в отдельный список okRemoves состояния после ' +
+      'вызова, на обеих сторонах: сравнивается, снята ли попытка и сколько раз, а не место в журнале. После других ' +
+      'статусов снятие остаётся в журнале в прежнем порядке (4xx кроме 429 снимает до чтения тела, как раньше).',
+  },
+]
+
+/** Читает тело так же, как startJob: не JSON, пусто, null и пустой job_id — «номера прогона нет». @param {unknown} text */
+function hasJobId(text) {
+  try {
+    const data = JSON.parse(/** @type {string} */ (text))
+    return Boolean(data && data.job_id)
+  } catch {
+    return false
+  }
+}
+
+/** Ответ сервера — 2xx. @param {Record<string, any>} answer */
+const isOk = (answer) => !answer.fail && answer.status >= 200 && answer.status < 300
+
+/** Ответ из класса «2xx без номера прогона» (attempt-kept-on-2xx-without-job-id). @param {Record<string, any>} answer */
+const isEdge = (answer) => isOk(answer) && !hasJobId(answer.text)
 
 // --- Эталоны ответов -------------------------------------------------------
 
@@ -185,7 +242,16 @@ function makeStorage(spec, cur) {
     data,
     getItem: (/** @type {string} */ key) => { note('storage.get', key); guard('get'); return data.has(key) ? data.get(key) : null },
     setItem: (/** @type {string} */ key, /** @type {string} */ value) => { note('storage.set', key, value); guard('set'); data.set(key, value) },
-    removeItem: (/** @type {string} */ key) => { note('storage.remove', key); guard('remove'); data.delete(key) },
+    removeItem: (/** @type {string} */ key) => {
+      if (cur.afterOk && SEED_KEYS.includes(key)) {
+        // Снятие попытки после ответа 2xx — намеренные отличия (KNOWN_DIFFERENCES): не в журнал, а в список.
+        // Старая сторона в классе «2xx без номера прогона» попытку снимала, новая — нет: её снятие не берётся в счёт.
+        if (cur.afterEdge && cur.side === 'old') return
+        cur.okRemoves.push(key)
+      } else note('storage.remove', key)
+      guard('remove')
+      data.delete(key)
+    },
   }
 }
 
@@ -211,9 +277,14 @@ function makeFetch(answers, me, env) {
   }
   return (/** @type {unknown} */ url, /** @type {unknown} */ init) => {
     env.cur.log.push(['fetch', url, init])
+    env.cur.afterOk = false
+    env.cur.afterEdge = false
     if (url === '/api/auth/me') return reply(me)
     const answer = /** @type {Record<string, any>} */ (answers[Math.min(posts++, answers.length - 1)])
     if ('switchTo' in answer) env.world.CURRENT_JOB = answer.switchTo
+    // Дальше, до следующего запроса, снятие попытки учитывается как после ответа 2xx (см. makeStorage).
+    env.cur.afterOk = isOk(answer)
+    env.cur.afterEdge = isEdge(answer)
     return reply(answer)
   }
 }
@@ -262,6 +333,8 @@ function common(r, env, spec) {
   const answers = Array.from({ length: spec.answers ?? 1 }, () => genAnswer(r, spec.own, spec.withNull))
   const me = genMe(r)
   const storage = genStorage(r)
+  // Для намеренных отличий (KNOWN_DIFFERENCES): какая это сторона, после какого ответа идёт снятие попытки, класс случая.
+  Object.assign(cur, { side: env.side, okRemoves: [], afterOk: false, afterEdge: false, edge: false })
   cur.fetch = makeFetch(answers, me, env)
   cur.storage = makeStorage(storage, cur)
   let uuids = 0
@@ -300,6 +373,8 @@ const snapshot = (env) => () => {
     CURRENT_JOB: w.CURRENT_JOB, CURRENT_RUN_ID: w.CURRENT_RUN_ID, LOG_AT: w.LOG_AT, LOG_LINES: w.LOG_LINES, pollFails: w.pollFails,
     POLL_LOST: w.POLL_LOST, watchOwner: w.watchOwner, jobStartedAt: w.jobStartedAt, EXT_POLL_BUSY: w.EXT_POLL_BUSY,
     LOOKS_ERROR: w.LOOKS_ERROR, storage: cur.storage ? [...cur.storage.data] : null, els,
+    // Намеренные отличия (KNOWN_DIFFERENCES): класс случая и снятия попытки после ответа 2xx.
+    edge: cur.edge, okRemoves: [...cur.okRemoves],
   }
 }
 
@@ -312,6 +387,7 @@ const cases = {
     const twice = r.chance(0.35)
     const page = r.weighted([['job-1', 8], [null, 0.3]])
     const state = common(r, env, { own: START_FIXTURES, withNull: false, answers: twice ? 2 : 1, page })
+    env.cur.edge = state.answers.some(isEdge)
     env.cur.resumeResult = r.pick([true, false, false])
     env.world.ON_FORM = r.chance(0.2)
     swapStub(env, 'resumeRun', async (/** @type {unknown} */ ...args) => { env.cur.log.push(['resumeRun', ...args]); return env.cur.resumeResult })
@@ -488,8 +564,13 @@ export default {
       const name = entry[1]?.[0]?.[1]
       if (SHOWN_IN_REPORT.has(name)) seen.add(name)
     }
+    // Случаи с намеренными отличиями (KNOWN_DIFFERENCES): по состоянию после вызова.
+    const after = Object.fromEntries((obs.after?.[2] ?? []).map((/** @type {any[]} */ [key, value]) => [key, value]))
+    if (after.edge?.[1] === true) seen.add('known:attempt-kept-on-2xx-without-job-id')
+    if (after.okRemoves?.[1]?.length) seen.add('known:attempt-cleared-after-body-read')
     return [...seen]
   },
+  knownDifferences: KNOWN_DIFFERENCES,
   check({ newSide }) {
     // Запрос ушёл в модуль целиком: в обёртках legacy.js не осталось своего fetch.
     return ['startJob', 'pollJobOnce', 'cancelCurrentJob', 'resumeRun', 'showFinishedRun', 'pollExtension']
@@ -512,8 +593,15 @@ export default {
     {
       id: 'jobs-attempt-cleared-on-429',
       file: 'shared/api/jobs.ts',
-      from: 'reply.status >= 400 && reply.status < 500 && reply.status !== 429',
-      to: 'reply.status >= 400 && reply.status < 500',
+      from: 'status >= 400 && status < 500 && status !== 429',
+      to: 'status >= 400 && status < 500',
+    },
+    {
+      // Ревью б1, п. 2: ответ 2xx без номера прогона снова снимает попытку, как до исправления.
+      id: 'jobs-attempt-cleared-without-job-id',
+      file: 'shared/api/jobs.ts',
+      from: "    if (!answer.job_id) return { kind: 'lost', reason: 'body', status: reply.status }\n    clearJobAttempt(actor)",
+      to: "    clearJobAttempt(actor)\n    if (!answer.job_id) return { kind: 'lost', reason: 'body', status: reply.status }",
     },
     {
       id: 'jobs-state-reads-body-before-status',
