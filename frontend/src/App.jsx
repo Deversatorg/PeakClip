@@ -10,6 +10,7 @@ import ResetPasswordPage from './pages/ResetPasswordPage';
 import { useLab } from './useLab';
 import { useDevMode } from './useDevMode';
 import { HealthProvider } from './features/run/HealthProvider';
+import { PlatformProvider } from './features/run/PlatformProvider';
 
 /* /login и /signup показывают главную с открытым окном входа (его держит
    Layout). Отдельной страницы входа нет намеренно: она была заглушкой, которая
@@ -53,7 +54,7 @@ function AppRoutes() {
 }
 
 function App() {
-  return <HealthProvider><AppRoutes /></HealthProvider>;
+  return <HealthProvider><PlatformProvider><AppRoutes /></PlatformProvider></HealthProvider>;
 }
 
 export default App;

@@ -1,61 +1,12 @@
-import { useState, useEffect } from 'react';
 import HeroDeco from './HeroDeco';
 import HeroStage from './HeroStage';
+import { usePlatform } from '../features/run/usePlatform';
 
 export default function Hero() {
-  const [platform, setPlatform] = useState(() => {
-    return (typeof document !== 'undefined' && document.body.dataset.src) || 'twitch';
-  });
-
-  // Keep body[data-src] in sync so CSS rules (.src--tw / .src--yt) apply across whole page
-  useEffect(() => {
-    document.body.dataset.src = platform;
-  }, [platform]);
-
-  // Listen to platform changes triggered by other components (like RunTool form)
-  useEffect(() => {
-    const handlePlatformSync = (e) => {
-      if (e.target && e.target.name === 'platform' && e.target.checked) {
-        setPlatform(e.target.value);
-      }
-    };
-    const handleCustomPlatformSync = (e) => {
-      if (e.detail && e.detail.platform) {
-        setPlatform(e.detail.platform);
-      }
-    };
-    document.addEventListener('change', handlePlatformSync);
-    window.addEventListener('peakclip:platform', handleCustomPlatformSync);
-
-    // Also expose global setter if legacy or external scripts invoke it
-    window.setPageSource = (src, syncForm) => {
-      setPlatform(src);
-      document.body.dataset.src = src;
-      if (syncForm) {
-        const radio = document.querySelector(`input[name="platform"][value="${src}"]`);
-        if (radio && !radio.checked) {
-          radio.checked = true;
-          radio.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-      }
-    };
-
-    return () => {
-      document.removeEventListener('change', handlePlatformSync);
-      window.removeEventListener('peakclip:platform', handleCustomPlatformSync);
-    };
-  }, []);
+  const { platform, setPlatform } = usePlatform();
 
   const handleLeverClick = (newSrc) => {
-    setPlatform(newSrc);
-    document.body.dataset.src = newSrc;
-
-    // Sync form radio button if present
-    const radio = document.querySelector(`input[name="platform"][value="${newSrc}"]`);
-    if (radio && !radio.checked) {
-      radio.checked = true;
-      radio.dispatchEvent(new Event('change', { bubbles: true }));
-    }
+    setPlatform(newSrc, true);
   };
 
   return (

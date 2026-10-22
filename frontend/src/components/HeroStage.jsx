@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef, useMemo } from 'react';
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { useRegisterHeroStageReset } from '../features/run/usePlatform';
 
 const BARS = 84;
 const PEAK_AT = Math.round(BARS * 0.58); // 58% - where window and timestamp are aligned
@@ -63,29 +64,24 @@ export default function HeroStage({ platform = 'twitch' }) {
     });
   }, [platform]);
 
-  // Expose global heroStageReset for legacy compatibility
-  useEffect(() => {
-    window.heroStageReset = () => {
-      const activePlatform = (typeof document !== 'undefined' && document.body.dataset.src) || platform;
-      const clip = CLIPS[activePlatform] || CLIPS.twitch;
-      setNoVideo(false);
-      [wideVidRef.current, vertVidRef.current].forEach((v) => {
-        if (!v) return;
-        v.pause();
-        const srcEl = v.querySelector('source');
-        if (srcEl) srcEl.setAttribute('src', clip.src);
-        v.src = clip.src;
-        v.setAttribute('poster', clip.poster);
-        v.load();
-        const p = v.play();
-        if (p && p.catch) p.catch(() => {});
-      });
-      setPhase(0);
-    };
-    return () => {
-      delete window.heroStageReset;
-    };
+  const resetStage = useCallback(() => {
+    const activePlatform = (typeof document !== 'undefined' && document.body.dataset.src) || platform;
+    const clip = CLIPS[activePlatform] || CLIPS.twitch;
+    setNoVideo(false);
+    [wideVidRef.current, vertVidRef.current].forEach((v) => {
+      if (!v) return;
+      v.pause();
+      const srcEl = v.querySelector('source');
+      if (srcEl) srcEl.setAttribute('src', clip.src);
+      v.src = clip.src;
+      v.setAttribute('poster', clip.poster);
+      v.load();
+      const p = v.play();
+      if (p && p.catch) p.catch(() => {});
+    });
+    setPhase(0);
   }, [platform]);
+  useRegisterHeroStageReset(resetStage);
 
   // Handle phase progression and seek on phase 4
   useEffect(() => {

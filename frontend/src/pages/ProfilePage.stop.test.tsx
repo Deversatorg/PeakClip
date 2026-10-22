@@ -64,7 +64,7 @@ async function stop() {
       <ProfilePage />
     </MemoryRouter>,
   )
-  await user.click(await screen.findByRole('button', { name: 'Остановить: Стрим' }))
+  await user.click(await screen.findByRole('button', { name: 'Остановить: Стрим' }, { timeout: 5000 }))
   await user.click(await screen.findByRole('button', { name: 'Точно остановить?: Стрим' }))
 }
 

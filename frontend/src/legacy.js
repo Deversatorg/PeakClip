@@ -9965,37 +9965,14 @@ document.querySelectorAll('input[name="mode"]').forEach(radio => {
    Обратный вызов из формы приходит с syncForm=false, иначе события
    ходили бы по кругу. */
 function setPageSource(src, syncForm) {
-  const same = document.body.dataset.src === src;
-  if (same && !syncForm) return;
-  document.body.dataset.src = src;
-
-  const creditHint = document.getElementById('sourceCreditHint');
-  if (creditHint) {
-    creditHint.setAttribute('data-i18n', src === 'youtube' ? 'tgl_credit_h_youtube' : src === 'kick' ? 'tgl_credit_h_kick' : 'tgl_credit_h');
-  }
-
-  document.querySelectorAll('.lever__key').forEach(k => {
-    k.setAttribute('aria-pressed', String(k.dataset.src === src));
-  });
-
-  // Сигнал у источников разный по форме: у чата это рваные всплески,
-  // у перемоток — плавная кривая удержания. Перерисовываем дорожку и
-  // прогоняем сцену с начала, чтобы переключение было видно на деле.
-  if (!same && typeof window.heroStageReset === 'function') window.heroStageReset();
-  window.dispatchEvent(new CustomEvent('peakclip:platform', { detail: { platform: src } }));
-
-  if (syncForm) {
-    const radio = document.querySelector('input[name="platform"][value="' + src + '"]');
-    if (radio && !radio.checked) {
-      radio.checked = true;
-      radio.dispatchEvent(new Event('change', { bubbles: true }));
-    }
+  // The PlatformProvider owns page source state. Keep this local wrapper only
+  // for legacy call sites until the remaining platform UI migrates to React.
+  if (typeof window.setPageSource === 'function' && window.setPageSource !== setPageSource) {
+    window.setPageSource(src, syncForm);
   }
 }
 
-document.querySelectorAll('.lever__key').forEach(key => {
-  key.addEventListener('click', () => setPageSource(key.dataset.src, true));
-});
+// Hero's React click handler owns the lever; legacy listens only to platform radios.
 
 /* ================= СТЕНА КАНДИДАТОВ =================
    Фон справа от вводного текста. Смысл ровно один: записи много,
@@ -10120,7 +10097,6 @@ document.querySelectorAll('.lever__key').forEach(key => {
   if (typeof window !== 'undefined') {
     window.startJob = startJob;
     window.cancelCurrentJob = cancelCurrentJob;
-    window.setPageSource = setPageSource;
     window.applyPreset = applyPreset;
     window.renderStudio = renderStudio;
     window.applyBurnResult = applyBurnResult;
