@@ -75,10 +75,11 @@ test('React-форма запускает один прогон и показы�
     await page.locator('input[name="resolution"][value="720p"]').check({ force: true });
     await page.locator('#startBtn').waitFor({ state: 'visible' });
     await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-    await page.locator('#startBtn').click();
+    await page.evaluate(() => { document.querySelector('#startBtn').click(); document.querySelector('#startBtn').click(); });
     await page.locator('#status-section').waitFor();
     await page.waitForFunction(() => document.querySelector('#status-section')?.textContent.includes('Готово'));
     assert.equal(state.seen.filter(r => r.method === 'POST' && r.path === '/api/jobs').length, 1);
+    await page.waitForFunction(() => /клип c1/i.test(document.querySelector('#clipsList')?.textContent || ''));
     const clipsText = await page.locator('#clipsList').textContent();
     assert.match(clipsText, /клип c1/i, JSON.stringify({ errors: state.errors, unexpected: state.unexpected }));
     assert.equal(await page.locator('#tabPeaks').isVisible(), true);
@@ -258,6 +259,46 @@ test('React-форма переживает сеть и 401, затем оста
     await new Promise(resolve => setTimeout(resolve, 1500));
     assert.equal(reads, completedReads);
     assert.equal(await page.evaluate(() => window.__needAccountCount), 1);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
+test('React-форма после ответа без job_id повторяет тот же ключ запуска', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ serviceWorkers: 'block' });
+    const keys = [];
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': request => {
+        keys.push(request.headers()['idempotency-key']);
+        return keys.length === 1 ? { status: 202, body: {} }
+          : { status: 202, body: { job_id: 'react-retry-job' } };
+      },
+      'GET /api/jobs/react-retry-job': fixture('GET /api/jobs/{job_id}', 'running').response,
+    });
+    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    await page.locator('input[name="resolution"][value="720p"]').check({ force: true });
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.locator('#startError').waitFor();
+    assert.match(await page.locator('#startError').textContent(), /мог принять задание/i);
+    assert.equal(keys.length, 1);
+    await page.locator('#startBtn').click();
+    await page.locator('#status-section').waitFor();
+    assert.equal(keys.length, 2);
+    assert.ok(keys[0]);
+    assert.equal(keys[0], keys[1]);
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
