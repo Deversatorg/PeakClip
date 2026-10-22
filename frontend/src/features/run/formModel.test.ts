@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { fixture } from '../../test/fakeApi'
-import { buildJobBody, canStart, DEFAULT_FORM, jobMode, methodAvailable,
+import { autoPool, buildJobBody, canStart, DEFAULT_FORM, jobMode, methodAvailable,
   modelTrackValue, poolBounds, reduceForm, rerankerValue, syncMethod,
   usesChatScan, validateForm, visibleParts, type RunFormState } from './formModel'
 
@@ -58,6 +58,12 @@ describe('метод и допуск модели', () => {
     expect(modelTrackValue(state, true, { available: true, allowed: false })).toBe('active')
     expect(modelTrackValue({ ...state, platform: 'youtube' }, true, { available: true, allowed: true })).toBe('active')
     expect(poolBounds('local_ml', 5)).toEqual([10, 50])
+  })
+  it('ступень умного отбора рассчитывает пул, а чат сохраняет обычный минимум', () => {
+    expect(autoPool(ready({ method: 'local_ml_only', mlDepth: 'fast' }), false)).toBe(20)
+    expect(autoPool(ready({ method: 'local_ml_only', mlDepth: 'standard' }), false)).toBe(30)
+    expect(autoPool(ready({ method: 'local_ml_only', mlDepth: 'max' }), false)).toBe(40)
+    expect(autoPool(ready({ method: 'off', mlDepth: 'max' }), false)).toBe(20)
   })
 })
 

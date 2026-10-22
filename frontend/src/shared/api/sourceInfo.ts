@@ -34,10 +34,12 @@ export function sourceRetryAfter(raw: string | null, fallback: number): number {
   return raw !== null && /^\s*\d+\s*$/.test(raw) ? Math.min(Number(raw), 3600) : fallback
 }
 
-export async function fetchSourceInfo(platform: SourcePlatform, url: string): Promise<SourceReply> {
+export async function fetchSourceInfo(platform: SourcePlatform, url: string, signal?: AbortSignal): Promise<SourceReply> {
   let response: Response
   try {
-    response = await fetch(sourceAddress(platform, url))
+    response = signal
+      ? await fetch(sourceAddress(platform, url), { signal })
+      : await fetch(sourceAddress(platform, url))
   } catch {
     return { kind: 'error', reason: 'network', status: 0 }
   }

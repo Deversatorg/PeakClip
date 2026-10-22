@@ -10,6 +10,7 @@ export interface RunFormState {
   platform: Platform | ''
   mode: FormMode
   method: Method
+  mlDepth: 'fast' | 'standard' | 'max'
   dualCut: boolean
   mlModel: 'active' | 'staged_v3'
   top: number
@@ -31,7 +32,7 @@ export interface RunFormState {
 // Новая форма стартует с умного отбора и автоматического кадра (P). Старая
 // форма до переключателя читает свои значения из DOM через readFormState.
 export const DEFAULT_FORM: RunFormState = {
-  url: '', platform: '', mode: 'highlights', method: 'local_ml_only', dualCut: false,
+  url: '', platform: '', mode: 'highlights', method: 'local_ml_only', mlDepth: 'standard', dualCut: false,
   mlModel: 'active', top: 5, candidateCount: 30, maxDuration: 45,
   ignoreStart: 300, ignoreEnd: 0, delay: 15, cutQuality: '', vertical: 'auto',
   resolution: '', seqStart: 0, seqStartText: '00:00:00',
@@ -88,6 +89,16 @@ export function modelTrackValue(state: Pick<RunFormState, 'platform' | 'method' 
 
 export function poolBounds(reranker: string, top: number): [number, number] {
   return isMl(reranker) ? [Math.max(5, 2 * top), 10 * top] : [Math.max(5, top), 200]
+}
+
+const DEPTH_FACTOR = { fast: 4, standard: 6, max: 8 } as const
+
+export function autoPool(state: Pick<RunFormState, 'top' | 'platform' | 'method' | 'dualCut' | 'mlDepth'>,
+  devMode: boolean): number {
+  const top = Math.max(1, state.top || 1)
+  return isMl(rerankerValue(state, devMode))
+    ? Math.max(5, DEPTH_FACTOR[state.mlDepth] * top)
+    : Math.max(20, top)
 }
 
 export function parseStartTime(str: string): number | null {

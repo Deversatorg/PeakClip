@@ -43,6 +43,7 @@ import {
 import { fetchModelStatus } from './shared/api/modelStatus';
 import { fetchSourceInfoResponse } from './shared/api/sourceInfo';
 import { fetchMe } from './shared/api/account';
+import { readSourceCredit, writeSourceCredit } from './shared/storage/sourceCredit';
 import { forceDownload } from './download.js';
 // Арифметика ленты музыки — чистые функции. Те, что читают карточку клипа
 // (trackDuration, clipDuration, clipPeak, musicFragment, slipBase, dropUnderPeak,
@@ -1463,12 +1464,11 @@ if (LEGACY_FORM) $('dynamicDuration').addEventListener('change', () => {
 /* Подпись автора — привычка человека, а не свойство одной записи: кто
    подписывает клипы, делает это всегда. Поэтому выбор помнится между
    запусками, в отличие от параметров самого прогона. */
-const SOURCE_CREDIT_KEY = 'peakclip_source_credit';
 if (LEGACY_FORM) {
-  try { $('sourceCredit').checked = localStorage.getItem(SOURCE_CREDIT_KEY) === '1'; } catch { /* приватный режим */ }
+  $('sourceCredit').checked = readSourceCredit();
 }
 if (LEGACY_FORM) $('sourceCredit').addEventListener('change', () => {
-  try { localStorage.setItem(SOURCE_CREDIT_KEY, $('sourceCredit').checked ? '1' : '0'); } catch { /* приватный режим */ }
+  writeSourceCredit($('sourceCredit').checked);
 });
 
 function debounce(fn, ms) {
