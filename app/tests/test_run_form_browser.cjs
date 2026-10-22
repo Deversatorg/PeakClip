@@ -95,6 +95,134 @@ test('React-форма запускает один прогон и показы�
   }
 });
 
+test('React-форма после 409 открывает активное задание без повторного POST', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ serviceWorkers: 'block' });
+    const materialize = record => ({ status: record.response.status,
+      body: JSON.parse(JSON.stringify(record.response.body).replaceAll('<uuid:1>', 'job-browser')
+        .replaceAll('<ts>', '2026-10-21T19:00:00Z')) });
+    let activeReads = 0;
+    const state = await mockHome(page, site.base, {
+      'GET /api/jobs/active': () => ++activeReads === 1
+        ? fixture('GET /api/jobs/active', 'none').response
+        : materialize(fixture('GET /api/jobs/active', 'running')),
+      'POST /api/jobs': materialize(fixture('POST /api/jobs', 'already_running')),
+      'GET /api/jobs/job-browser': materialize(fixture('GET /api/jobs/{job_id}', 'running')),
+    });
+    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    await page.locator('input[name="resolution"][value="720p"]').check({ force: true });
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelector('.run-note')?.dataset.kind === 'conflict');
+    assert.equal(state.seen.filter(r => r.method === 'POST' && r.path === '/api/jobs').length, 1);
+    assert.ok(activeReads >= 2);
+    assert.equal(await page.locator('#startError').count(), 0);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
+test('React-форма оставляет отмену доступной после отказа и ждёт статус сервера', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ serviceWorkers: 'block' });
+    const materialize = record => ({ status: record.response.status,
+      body: JSON.parse(JSON.stringify(record.response.body).replaceAll('<uuid:1>', 'job-browser')
+        .replaceAll('<ts>', '2026-10-21T19:00:00Z')) });
+    const running = materialize(fixture('GET /api/jobs/{job_id}', 'running'));
+    const cancelled = materialize(fixture('GET /api/jobs/{job_id}', 'cancelled'));
+    cancelled.body.clips = running.body.clips;
+    let attempts = 0;
+    const state = await mockHome(page, site.base, {
+      'GET /api/jobs/active': materialize(fixture('GET /api/jobs/active', 'running')),
+      'GET /api/jobs/job-browser': () => attempts < 2 ? running : cancelled,
+      'POST /api/jobs/job-browser/cancel': () => ++attempts === 1
+        ? { status: 500, body: { detail: 'temporary' } }
+        : materialize(fixture('POST /api/jobs/{job_id}/cancel', 'ok_running')),
+    });
+    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    await page.locator('#status-section [data-status="running"]').waitFor();
+    const cancel = page.locator('#status-section').getByRole('button', { name: 'Остановить' });
+    await cancel.click();
+    await page.waitForFunction(() => document.querySelector('#status-section .run-error')?.textContent.includes('Остановить не получилось'));
+    assert.equal(await cancel.isEnabled(), true);
+    await cancel.click();
+    await page.locator('#status-section [data-status="cancelled"]').waitFor();
+    assert.equal(attempts, 2);
+    assert.match(await page.locator('#clipsList').textContent(), /клип c1/i);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
+test('React-форма отбрасывает ответ прежнего аккаунта', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ serviceWorkers: 'block' });
+    const authA = fixture('GET /api/auth/me', 'owner').response;
+    const authB = { ...authA, body: { ...authA.body, email: 'b@example.com' } };
+    const activeRecord = fixture('GET /api/jobs/active', 'running').response;
+    const stateRecord = fixture('GET /api/jobs/{job_id}', 'running').response;
+    const forJob = (record, id) => ({ status: record.status,
+      body: JSON.parse(JSON.stringify(record.body).replaceAll('<uuid:1>', id)
+        .replaceAll('<ts>', '2026-10-21T19:00:00Z')) });
+    const stateB = forJob(stateRecord, 'job-B');
+    stateB.body.progress.percent = 39;
+    stateB.body.log_lines = ['прогон B'];
+    let account = 'A';
+    let oldReads = 0;
+    const state = await mockHome(page, site.base, {
+      'GET /api/auth/me': () => account === 'A' ? authA : authB,
+      'GET /api/jobs/active': () => forJob(activeRecord, `job-${account}`),
+      'GET /api/jobs/job-A': async () => {
+        oldReads++;
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        return forJob(stateRecord, 'job-A');
+      },
+      'GET /api/jobs/job-B': stateB,
+    });
+    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    await page.locator('#status-section').waitFor();
+    const untilOldStarts = Date.now() + 4000;
+    while (!oldReads && Date.now() < untilOldStarts) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(oldReads, 1);
+    account = 'B';
+    await page.evaluate(async () => { await (await import('/src/useAccount.js')).refreshAccount(); });
+    await page.waitForFunction(() => document.querySelector('#status-section [role="progressbar"]')?.getAttribute('aria-valuenow') === '39');
+    await new Promise(resolve => setTimeout(resolve, 1700));
+    assert.equal(await page.locator('#status-section [role="progressbar"]').getAttribute('aria-valuenow'), '39');
+    await page.locator('#status-section .reveal__tab').click();
+    assert.match(await page.locator('#log').textContent(), /прогон B/);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
 test('главная и предпросмотр источника работают с API из эталонов', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен; CI запускает с PEAKCLIP_BROWSER_SMOKE_REQUIRED=1'); return; }
