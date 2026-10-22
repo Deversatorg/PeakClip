@@ -17,7 +17,7 @@ PAGES = {
     # ClipStage.jsx — окно правки клипа: общее для главной и истории в
     # профиле, но разметкой оно часть главной.
     "main": ["components/RunTool.jsx", "components/ClipStage.jsx", "legacy.js",
-             "clipGrades.js"],
+             "features/run/RunForm.tsx", "features/run/formVersion.ts", "clipGrades.js"],
     "training": ["pages/TrainingPage.jsx", "pages/TrainingPage.css", "training.js",
                  "trainingRating.js", "trainingPreview.js", "clipGrades.js"],
     "comparison": ["pages/ComparePage.jsx", "comparison.js"],

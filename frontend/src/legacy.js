@@ -165,13 +165,16 @@ let stagedAccountHandler = null; // смена человека — заново
 let runWatchStop = null;
 let runAccountHandler = null; // смена человека в шапке, см. конец initLegacy
 
-export function initLegacy() {
+export function initLegacy({ runForm = 'legacy' } = {}) {
   const translations = (typeof window !== 'undefined' && window.translations) ? window.translations : {};
   // initLegacy запускается на главной (форма запуска + окно клипа) и во
   // вкладке истории профиля, где есть только окно клипа (ClipStage). Всё, что
   // вешается на поля формы при запуске, делается только там, где форма есть:
   // иначе первый же $('url').addEventListener ронял бы всю правку в истории.
   const ON_FORM = !!document.getElementById('form-section');
+  // DOM presence keeps the result islands available in both form versions.
+  // Only the legacy form may initialize its own controls and run lifecycle.
+  const LEGACY_FORM = ON_FORM && runForm !== 'react';
   if (runWatchStop) { runWatchStop(); runWatchStop = null; }
   // Умолчания и границы ручек оформления заголовка. Если сервер не ответил,
   // карточки просто останутся без ручек — название и прожиг работают и так.
@@ -390,7 +393,7 @@ function clearStartError() {
 
 // Scrolling the page over a focused number field would otherwise silently
 // change the value under the cursor.
-document.querySelectorAll('input[type=number]').forEach(el => {
+if (LEGACY_FORM) document.querySelectorAll('input[type=number]').forEach(el => {
   el.addEventListener('wheel', e => { if (document.activeElement === el) el.blur(); });
 });
 
@@ -689,22 +692,22 @@ function storedDevMode() {
 // initLegacy запускается при каждом заходе на главную, а window живёт дольше:
 // старый слушатель снимаем, а на других страницах (формы нет) новый молчит.
 if (devModeHandler) window.removeEventListener('peakclip:devmode', devModeHandler);
-devModeHandler = e => {
+devModeHandler = LEGACY_FORM ? e => {
   if (document.getElementById('methodList')) setDevMode(!!(e.detail && e.detail.on));
-};
-window.addEventListener('peakclip:devmode', devModeHandler);
+} : null;
+if (devModeHandler) window.addEventListener('peakclip:devmode', devModeHandler);
 // Вошёл другой человек — к graded v3 его могут и не пускать (или наоборот).
 if (stagedAccountHandler) window.removeEventListener('peakclip:account', stagedAccountHandler);
-stagedAccountHandler = () => {
+stagedAccountHandler = LEGACY_FORM ? () => {
   if (document.getElementById('mlModelBox') && DEV_MODE) loadStagedModel();
-};
-window.addEventListener('peakclip:account', stagedAccountHandler);
+} : null;
+if (stagedAccountHandler) window.addEventListener('peakclip:account', stagedAccountHandler);
 
-document.querySelectorAll('input[name="method"]').forEach(radio => {
+if (LEGACY_FORM) document.querySelectorAll('input[name="method"]').forEach(radio => {
   radio.addEventListener('change', () => { noteMethod(''); syncMethod(true); });
 });
-if (ON_FORM) $('dualCut').addEventListener('change', () => syncMethod(true));
-document.querySelectorAll('input[name="mlDepth"]').forEach(radio => {
+if (LEGACY_FORM) $('dualCut').addEventListener('change', () => syncMethod(true));
+if (LEGACY_FORM) document.querySelectorAll('input[name="mlDepth"]').forEach(radio => {
   radio.addEventListener('change', () => syncMethod(true));
 });
 
@@ -746,7 +749,7 @@ function applyPreset(name) {
   renderStudio();
 }
 
-document.querySelectorAll('.stepper__btn').forEach(btn => {
+if (LEGACY_FORM) document.querySelectorAll('.stepper__btn').forEach(btn => {
   btn.addEventListener('click', () => {
     const el = $(btn.dataset.target);
     if (el.disabled) return;
@@ -755,12 +758,12 @@ document.querySelectorAll('.stepper__btn').forEach(btn => {
     renderStudio();
   });
 });
-if (ON_FORM) ['top', 'candidateCount', 'maxDuration', 'ignoreStart', 'ignoreEnd'].forEach(id => {
+if (LEGACY_FORM) ['top', 'candidateCount', 'maxDuration', 'ignoreStart', 'ignoreEnd'].forEach(id => {
   $(id).addEventListener('input', renderStudio);
   $(id).addEventListener('change', () => { clampField($(id)); renderStudio(); });
 });
-if (ON_FORM) $('delay').addEventListener('input', renderStudio);
-document.querySelectorAll('input[name=vertical], input[name=resolution], input[name=cutQuality]')
+if (LEGACY_FORM) $('delay').addEventListener('input', renderStudio);
+if (LEGACY_FORM) document.querySelectorAll('input[name=vertical], input[name=resolution], input[name=cutQuality]')
   .forEach(el => el.addEventListener('change', renderStudio));
 
 /* «Как будет выглядеть» раскрывается по шагу за реальный выбор, а не всё
@@ -773,7 +776,7 @@ document.querySelectorAll('input[name=vertical], input[name=resolution], input[n
    первый же клик — это настоящий выбор, а не переклик по уже стоящей галке.
    Если человек остановится на середине цепочки и нажмёт «Запустить», запуск
    не начнётся: см. LOOK_GROUPS ниже. */
-if (ON_FORM) $('resOpts').querySelectorAll('input[type=radio]').forEach(radio => {
+if (LEGACY_FORM) $('resOpts').querySelectorAll('input[type=radio]').forEach(radio => {
   radio.addEventListener('change', () => {
     // На YouTube «Точность нарезки» ни на что не влияет и вообще не
     // показывается (см. переключатель платформы) — выбор качества видео
@@ -782,7 +785,7 @@ if (ON_FORM) $('resOpts').querySelectorAll('input[type=radio]').forEach(radio =>
     $(nextId).classList.remove('hidden');
   });
 });
-if (ON_FORM) [['qualityOpts', 'formatGroup'], ['vertOpts', 'subsGroup']]
+if (LEGACY_FORM) [['qualityOpts', 'formatGroup'], ['vertOpts', 'subsGroup']]
   .forEach(([fromId, toId]) => {
     $(fromId).querySelectorAll('input[type=radio]').forEach(radio => {
       radio.addEventListener('change', () => $(toId).classList.remove('hidden'));
@@ -862,11 +865,11 @@ function refreshLooks() {
     clearStartError();
   }
 }
-LOOK_GROUPS.forEach(g => {
+if (LEGACY_FORM) LOOK_GROUPS.forEach(g => {
   document.querySelectorAll(`input[name="${g.radio}"]`)
     .forEach(el => el.addEventListener('change', refreshLooks));
 });
-document.querySelectorAll('input[name="platform"]')
+if (LEGACY_FORM) document.querySelectorAll('input[name="platform"]')
   .forEach(el => el.addEventListener('change', refreshLooks));
 
 window.updateDynamicI18n = function() {
@@ -877,7 +880,7 @@ window.updateDynamicI18n = function() {
      из эффекта React, дерево размонтировалось, человек видел чёрный экран.
      Полная перезагрузка при этом помогала — обработчик регистрирует этот же
      файл, и до загрузки главной его просто нет. */
-  if (!document.getElementById('top')) return;
+  if (!LEGACY_FORM || !document.getElementById('top')) return;
   renderStudio();
   updateResHint();
   renderDubOptions();   // названия языков — на языке интерфейса
@@ -897,10 +900,10 @@ function lockSubtitles() {
   renderStudio();
 }
 
-document.querySelectorAll('.preset')
+if (LEGACY_FORM) document.querySelectorAll('.preset')
   .forEach(b => b.addEventListener('click', () => applyPreset(b.dataset.preset)));
 
-if (ON_FORM) $('refreshLore').addEventListener('click', async () => {
+if (LEGACY_FORM) $('refreshLore').addEventListener('click', async () => {
   const button = $('refreshLore');
   button.disabled = true;
   $('loreStatus').textContent = 'Лор: обновляю публичные источники…';
@@ -915,17 +918,17 @@ if (ON_FORM) $('refreshLore').addEventListener('click', async () => {
 
 // Вставил ссылку и нажал Enter — самый частый способ запустить, а формы здесь
 // нет, поэтому вешаем руками. Ctrl+Enter работает из любого поля панели.
-if (ON_FORM) $('url').addEventListener('keydown', e => {
+if (LEGACY_FORM) $('url').addEventListener('keydown', e => {
   if (e.key === 'Enter' && !$('startBtn').disabled) { e.preventDefault(); startJob(); }
 });
-if (ON_FORM) $('form-section').addEventListener('keydown', e => {
+if (LEGACY_FORM) $('form-section').addEventListener('keydown', e => {
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !$('startBtn').disabled) {
     e.preventDefault();
     startJob();
   }
 });
 
-if (ON_FORM) setDevMode(storedDevMode());
+if (LEGACY_FORM) setDevMode(storedDevMode());
 
 // Landing sections fade in once as they scroll into view. A plain scroll
 // check (not IntersectionObserver) is deliberate: the fade must never be the
@@ -957,6 +960,7 @@ if (ON_FORM) setDevMode(storedDevMode());
 })();
 
 (function initFormLogic() {
+  if (!LEGACY_FORM) return;
   const modeRadios = document.querySelectorAll('input[name="mode"]');
   const seqTimelineBlock = document.getElementById('seqTimelineBlock');
   const dynTgl = document.getElementById('dynTgl');
@@ -1261,6 +1265,7 @@ function seqPointToSeconds(clientX) {
 }
 
 (function initSeqTimelineInteraction() {
+  if (!LEGACY_FORM) return;
   const track = $('seqTrack');
   const marker = $('seqMarker');
   if (!track || !marker) return;
@@ -1442,6 +1447,7 @@ function seqPausePlayer() {
 }
 
 (function initSeqUseHereButton() {
+  if (!LEGACY_FORM) return;
   const btn = $('seqUseHereBtn');
   if (!btn) return;
   btn.addEventListener('click', () => {
@@ -1450,7 +1456,7 @@ function seqPausePlayer() {
   });
 })();
 
-if (ON_FORM) $('dynamicDuration').addEventListener('change', () => {
+if (LEGACY_FORM) $('dynamicDuration').addEventListener('change', () => {
   $('dynTgl').classList.toggle('is-on', $('dynamicDuration').checked);
 });
 
@@ -1458,8 +1464,10 @@ if (ON_FORM) $('dynamicDuration').addEventListener('change', () => {
    подписывает клипы, делает это всегда. Поэтому выбор помнится между
    запусками, в отличие от параметров самого прогона. */
 const SOURCE_CREDIT_KEY = 'peakclip_source_credit';
-try { $('sourceCredit').checked = localStorage.getItem(SOURCE_CREDIT_KEY) === '1'; } catch { /* приватный режим */ }
-if (ON_FORM) $('sourceCredit').addEventListener('change', () => {
+if (LEGACY_FORM) {
+  try { $('sourceCredit').checked = localStorage.getItem(SOURCE_CREDIT_KEY) === '1'; } catch { /* приватный режим */ }
+}
+if (LEGACY_FORM) $('sourceCredit').addEventListener('change', () => {
   try { localStorage.setItem(SOURCE_CREDIT_KEY, $('sourceCredit').checked ? '1' : '0'); } catch { /* приватный режим */ }
 });
 
@@ -1507,8 +1515,8 @@ function maybeFetchYoutubeInfo() {
   debouncedFetchYoutubeInfo(url);
 }
 
-if (ON_FORM) $('url').addEventListener('input', maybeFetchYoutubeInfo);
-if (ON_FORM) $('url').addEventListener('change', maybeFetchYoutubeInfo);
+if (LEGACY_FORM) $('url').addEventListener('input', maybeFetchYoutubeInfo);
+if (LEGACY_FORM) $('url').addEventListener('change', maybeFetchYoutubeInfo);
 
 /* Озвучка. У видео YouTube бывает несколько дорожек — свой дубляж автора или
    автодубляж; сервер отдаёт их в /api/youtube/info (оригинал первым, пусто,
@@ -1556,7 +1564,7 @@ function chosenAudioLanguage() {
   return $('audioLanguage').value || undefined;
 }
 
-if (ON_FORM) document.querySelectorAll('input[name="platform"]')
+if (LEGACY_FORM) document.querySelectorAll('input[name="platform"]')
   .forEach(el => el.addEventListener('change', renderDubOptions));
 
 /* Ссылка появилась в поле — вставкой, подсказкой браузера или вводом с
@@ -1570,9 +1578,9 @@ function flashUrlField() {
   void field.offsetWidth;   // перезапуск анимации, если вставляют подряд
   field.classList.add('is-flash');
 }
-let urlWasEmpty = ON_FORM && !$('url').value.trim();
-if (ON_FORM) $('url').addEventListener('paste', () => requestAnimationFrame(flashUrlField));
-if (ON_FORM) $('url').addEventListener('input', e => {
+let urlWasEmpty = LEGACY_FORM && !$('url').value.trim();
+if (LEGACY_FORM) $('url').addEventListener('paste', () => requestAnimationFrame(flashUrlField));
+if (LEGACY_FORM) $('url').addEventListener('input', e => {
   const empty = !$('url').value.trim();
   if (urlWasEmpty && !empty && e.inputType !== 'insertFromPaste') flashUrlField();
   urlWasEmpty = empty;
@@ -1581,13 +1589,13 @@ if (ON_FORM) $('url').addEventListener('input', e => {
   const err = $('startError');
   if (!empty && err && err.textContent === tk('err_no_url')) clearStartError();
 });
-if (ON_FORM) $('urlField').addEventListener('animationend', e => {
+if (LEGACY_FORM) $('urlField').addEventListener('animationend', e => {
   if (e.animationName === 'urlbox-sweep') $('urlField').classList.remove('is-flash');
 });
 
 // Surface a broken environment immediately instead of letting the user
 // paste a link and watch nothing happen.
-if (ON_FORM) (async function checkHealth() {
+if (LEGACY_FORM) (async function checkHealth() {
   try {
     const { data } = await healthStore.load();
     if (!data.ok) {
@@ -1980,7 +1988,7 @@ function setRunNote(kind, startedAt) {
    закончился в отсутствие человека, и итог показывается один раз.
    Возвращает true, если прогон показан. */
 async function resumeRun({ conflict = false } = {}) {
-  if (!ON_FORM || !$('status-section')) return false;
+  if (!LEGACY_FORM || !$('status-section')) return false;
   if (runStore.getSnapshot().active && CURRENT_JOB && !conflict) return true;
   const recovered = await runStore.recover({ fresh: conflict });
   if (recovered.kind === 'stale') return false;
@@ -9840,7 +9848,7 @@ function applyJobState(jobId, data) {
 }
 
 // Переключение интерфейса Платформы
-document.querySelectorAll('input[name="platform"]').forEach(radio => {
+if (LEGACY_FORM) document.querySelectorAll('input[name="platform"]').forEach(radio => {
   radio.addEventListener('change', function() {
     // Первый выбор платформы открывает всю остальную форму — до этого она
     // намеренно спрятана (см. #studio.no-platform), потому что половина
@@ -9950,7 +9958,7 @@ function syncSourceForm() {
   }
 }
 
-document.querySelectorAll('input[name="mode"]').forEach(radio => {
+if (LEGACY_FORM) document.querySelectorAll('input[name="mode"]').forEach(radio => {
   radio.addEventListener('change', () => { if (radio.checked) syncSourceForm(); });
 });
 
@@ -9991,11 +9999,11 @@ function setPageSource(src, syncForm) {
 
   // Остаток и потолки тарифа в форме (этап 5). Без аккаунта — ничего не
   // меняет: /api/account/quota отвечает отказом, и форма остаётся прежней.
-  if (ON_FORM) initQuotaForm();
+  if (LEGACY_FORM) initQuotaForm();
   // Перезашли посреди прогона — тот же экран прогона, а не чистая форма
   // (план 2026-10-07). После initQuotaForm: остаток тарифа под кнопкой
   // нужен и здесь.
-  if (ON_FORM) resumeRun();
+  if (LEGACY_FORM) resumeRun();
 
   /* Человек вышел или вошёл другой. На общем компьютере экран прогона
      прежнего человека — его клипы с подписанными ссылками — оставался на
@@ -10003,8 +10011,8 @@ function setPageSource(src, syncForm) {
      а у вошедшего ищется его собственный идущий прогон. Тот же человек после
      истёкшей сессии — не смена: опрос просто продолжается. */
   if (runAccountHandler) window.removeEventListener('peakclip:account', runAccountHandler);
-  runAccountHandler = (event) => {
-    if (!ON_FORM || !$('status-section')) return;
+  runAccountHandler = LEGACY_FORM ? (event) => {
+    if (!LEGACY_FORM || !$('status-section')) return;
     const account = event && event.detail ? event.detail.account : null;
     const owner = ownerTag(account);
     runStore.setOwner(account, true);
@@ -10021,8 +10029,8 @@ function setPageSource(src, syncForm) {
     CURRENT_RUN_ID = null;
     watchOwner = owner;
     if (owner) resumeRun();
-  };
-  window.addEventListener('peakclip:account', runAccountHandler);
+  } : null;
+  if (runAccountHandler) window.addEventListener('peakclip:account', runAccountHandler);
 
   /* Правка клипа из истории. Окно то же, что сразу после нарезки: вкладка
      истории ставит у себя ClipStage и зовёт initLegacy — без формы запуска
@@ -10095,10 +10103,17 @@ function setPageSource(src, syncForm) {
   }
 
   if (typeof window !== 'undefined') {
-    window.startJob = startJob;
-    window.cancelCurrentJob = cancelCurrentJob;
-    window.applyPreset = applyPreset;
-    window.renderStudio = renderStudio;
+    if (LEGACY_FORM) {
+      window.startJob = startJob;
+      window.cancelCurrentJob = cancelCurrentJob;
+      window.applyPreset = applyPreset;
+      window.renderStudio = renderStudio;
+    } else {
+      delete window.startJob;
+      delete window.cancelCurrentJob;
+      delete window.applyPreset;
+      delete window.renderStudio;
+    }
     window.applyBurnResult = applyBurnResult;
     window.applyFramingResult = applyFramingResult;
     window.recoverClipUrl = recoverClipUrl;

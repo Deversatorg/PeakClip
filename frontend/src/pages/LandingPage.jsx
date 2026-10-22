@@ -4,7 +4,11 @@ import Ticker from '../components/Ticker';
 import How from '../components/How';
 import Shorts from '../components/Shorts';
 import RunTool from '../components/RunTool';
+import RunForm from '../features/run/RunForm';
+import { resolveRunFormVersion } from '../features/run/formVersion';
 import { initLegacy } from '../legacy';
+
+const runForm = resolveRunFormVersion();
 
 export default function LandingPage() {
   useEffect(() => {
@@ -21,7 +25,7 @@ export default function LandingPage() {
 
     // 3. Boot legacy form handlers and studio previews
     try {
-      initLegacy();
+      initLegacy({ runForm });
     } catch (e) {
       console.warn('Legacy init:', e);
     }
@@ -33,7 +37,7 @@ export default function LandingPage() {
       <Ticker />
       <How />
       <Shorts />
-      <RunTool />
+      {runForm === 'react' ? <RunForm /> : <RunTool />}
     </>
   );
 }

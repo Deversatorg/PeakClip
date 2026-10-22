@@ -3,6 +3,40 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { playwrightModule, startSite, fixture, mockHome, homeReady } = require('../../frontend/tools/browser/harness.cjs');
 
+test('переключатель React монтирует один каркас без старых обработчиков формы', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const state = await mockHome(page, site.base);
+    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    await page.locator('#react-run-shell').waitFor();
+    assert.equal(await page.locator('#form-section').count(), 0);
+    assert.equal(await page.locator('#clipStage').count(), 1);
+    assert.equal(await page.locator('#clipsList').count(), 1);
+    assert.equal(await page.evaluate(() => typeof window.startJob), 'undefined');
+    assert.equal(await page.evaluate(() => typeof window.applyBurnResult), 'function');
+    await page.locator('.lever__key[data-src="youtube"]').click();
+    assert.equal(await page.locator('body').getAttribute('data-src'), 'youtube');
+    const oldFormReads = state.seen.filter(r => ['/api/lore/status', '/api/youtube/info'].includes(r.path));
+    assert.deepEqual(oldFormReads, []);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
+    await page.locator('#form-section').waitFor();
+    assert.equal(await page.locator('#react-run-shell').count(), 0);
+    assert.equal(await page.locator('#clipStage').count(), 1);
+    assert.equal(await page.evaluate(() => typeof window.startJob), 'function');
+    assert.equal(await page.evaluate(() => localStorage.getItem('peakclip:run-form')), 'legacy');
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
 test('главная и предпросмотр источника работают с API из эталонов', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен; CI запускает с PEAKCLIP_BROWSER_SMOKE_REQUIRED=1'); return; }
