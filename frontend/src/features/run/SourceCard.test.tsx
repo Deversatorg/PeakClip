@@ -25,13 +25,13 @@ describe('SourceCard', () => {
     const onChange = vi.fn()
     const state = { ...DEFAULT_FORM, platform: 'youtube' as const, url: 'https://youtu.be/example', mode: 'sequential' as const }
     const { onSubmit } = renderCard(state, onChange)
-    expect(screen.getByLabelText('Ссылка на запись')).toHaveValue(state.url)
-    fireEvent.change(screen.getByLabelText('Ссылка на запись'), { target: { value: 'https://youtu.be/next' } })
+    expect(screen.getByLabelText('Ссылка на YouTube')).toHaveValue(state.url)
+    fireEvent.change(screen.getByLabelText('Ссылка на YouTube'), { target: { value: 'https://youtu.be/next' } })
     expect(onChange).toHaveBeenCalledWith({ url: 'https://youtu.be/next' })
     expect(screen.getByLabelText('Старт')).toHaveValue('00:00:00')
     fireEvent.change(screen.getByLabelText('Старт'), { target: { value: '00:12:34' } })
     expect(onChange).toHaveBeenCalledWith({ seqStartText: '00:12:34' })
-    fireEvent.keyDown(screen.getByLabelText('Ссылка на запись'), { key: 'Enter' })
+    fireEvent.keyDown(screen.getByLabelText('Ссылка на YouTube'), { key: 'Enter' })
     expect(onSubmit).toHaveBeenCalledOnce()
   })
 

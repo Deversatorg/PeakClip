@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { usesChatScan, type RunFormState } from './formModel'
 import { useI18n } from '../../useI18n'
+import { useHealth } from './useHealth'
 
 type Props = { state: RunFormState; onChange: (patch: Partial<RunFormState>) => void }
 
@@ -18,11 +19,33 @@ const PRESET_LABELS = [
   ['quick', 'preset_3_n', 'Максимум', 'preset_3_m', '10 шт · 60 с · 9:16'],
 ] as const
 
+const stepLabels = {
+  top: ['aria_less_clips', 'aria_more_clips', 'Меньше клипов', 'Больше клипов'],
+  maxDuration: ['aria_shorter', 'aria_longer', 'Короче клип', 'Длиннее клип'],
+  ignoreStart: ['aria_skip_less_start', 'aria_skip_more_start', 'Пропустить меньше с начала', 'Пропустить больше с начала'],
+  ignoreEnd: ['aria_skip_less_end', 'aria_skip_more_end', 'Пропустить меньше с конца', 'Пропустить больше с конца'],
+} as const
+
 export default function ParamsCard({ state, onChange }: Props) {
   const { t } = useI18n()
+  const health = useHealth()
   const [revealed, setRevealed] = useState(false)
   const [presetExpanded, setPresetExpanded] = useState(false)
   const scan = usesChatScan(state)
+  const clip = state.platform === 'twitch' && state.mode === 'clip'
+  const facesStatus = health.data?.faces_status as { opencv?: boolean; model?: boolean } | undefined
+  const asdProblems = health.data?.asd_problems as Record<string, string> | undefined
+  const faceWarning = health.data?.faces === false
+    ? facesStatus?.opencv === true && facesStatus.model === false
+      ? `${t('js_faces_no_model', 'Слежение за лицом выключено: нет модели YuNet.')} ${facesStatus ? 'bin/models/face_detection_yunet_2023mar.onnx' : ''}`
+      : `${t('js_faces_no_cv', 'Слежение за лицом выключено. «Умный 9:16» сейчас даёт размытые поля.')} ${facesStatus && (facesStatus.opencv !== undefined || facesStatus.model !== undefined) ? 'docker compose up -d --build' : ''}`
+    : health.data?.asd === false
+      ? `${t('js_asd_unavailable', 'Слежение за говорящим выключено.')} ${asdProblems ? Object.entries(asdProblems).map(([part, why]) => `${part}: ${why}`).join('; ') : ''}`
+      : ''
+  const seconds = (value: number) => value < 60 ? `${value} ${t('js_sec', 'с')}`
+    : `${Math.floor(value / 60)} ${t('js_min', 'мин')}${value % 60 ? ` ${value % 60} ${t('js_sec', 'с')}` : ''}`
+  const cutWidth = (value: number) => value > 0 ? `${Math.min(38, Math.max(2, 38 * Math.sqrt(value / 7200)))}%` : '0%'
+  const clipCount = state.method === 'local_ml_only' ? 2 * state.top : state.top
   const chosen = (key: 'resolution' | 'cutQuality' | 'vertical') => Boolean(state[key])
   const matchesPreset = (preset: Partial<RunFormState>) => Object.entries(preset)
     .every(([key, value]) => state[key as keyof RunFormState] === value)
@@ -32,12 +55,23 @@ export default function ParamsCard({ state, onChange }: Props) {
     revealLooks()
   }
 
-  function numberField(id: keyof RunFormState, labelKey: string, fallback: string,
-    min: number, max: number, step: number, value: number, className = '') {
-    return <div className={'gcard__row ' + className} key={id}>
-      <label className="gcard__label" htmlFor={id}>{t(labelKey, fallback)}</label>
-      <input id={id} type="number" value={Number.isFinite(value) ? value : ''} min={min} max={max} step={step}
-        onChange={event => onChange({ [id]: event.currentTarget.value === '' ? 0 : Number(event.currentTarget.value) })} />
+  function stepper(id: 'top' | 'maxDuration' | 'ignoreStart' | 'ignoreEnd',
+    labelKey: string, fallback: string, min: number, max: number, step: number) {
+    const value = state[id]
+    return <div className="gcard__row" id={id === 'top' ? 'topRow' : id === 'maxDuration' ? 'lenRow' : undefined}>
+      <div><label className="gcard__label" htmlFor={id}>{t(labelKey, fallback)}</label>
+        {id === 'top' && <div className="tally" id="tally" aria-hidden="true">{Array.from({ length: Math.max(0, Math.min(clipCount, 20)) }, (_, index) => <i key={index} />)}</div>}
+        {id === 'maxDuration' && <div className="lenbar" aria-hidden="true"><b style={{ width: `${Math.min(100, Math.max(0, value / 180 * 100))}%` }} /></div>}
+        {id === 'maxDuration' && <p className="metric" id="lenMetric">{seconds(value)}{t(value <= 60 ? 'js_len_shorts' : 'js_len_youtube', value <= 60 ? ' — влезает в Shorts и Reels' : ' — длиннее ленты, ближе к YouTube')}</p>}
+      </div>
+      <div className="stepper">
+        <button type="button" className="stepper__btn" aria-label={t(stepLabels[id][0], stepLabels[id][2])}
+          onClick={() => onChange({ [id]: Math.max(min, value - step) })}>−</button>
+        <input id={id} type="number" value={Number.isFinite(value) ? value : ''} min={min} max={max} step={step}
+          onChange={event => onChange({ [id]: event.currentTarget.value === '' ? 0 : Number(event.currentTarget.value) })} />
+        <button type="button" className="stepper__btn" aria-label={t(stepLabels[id][1], stepLabels[id][3])}
+          onClick={() => onChange({ [id]: Math.min(max, value + step) })}>+</button>
+      </div>
     </div>
   }
 
@@ -55,22 +89,14 @@ export default function ParamsCard({ state, onChange }: Props) {
       </div>
     </div>
 
-    <fieldset className="gcard sketchy" id="paramsCard">
+    <fieldset className={`gcard sketchy${!scan ? ' is-full' : ''}`} id="whatCard">
       <legend className="vh">{t('hdr_what', 'Сколько и какой длины')}</legend>
-      <h3 className="gcard__t">{t('hdr_what', 'Сколько и какой длины')}</h3>
+      {!clip && <h3 className="gcard__t" id="whatTitle">{t('hdr_what', 'Сколько и какой длины')}</h3>}
       <div className="params">
-        {numberField('top', 'lbl_clips', 'Клипов за прогон', 1, 20, 1, state.top)}
-        {numberField('maxDuration', 'lbl_max_dur', 'Максимум на клип', 5, 180, 5, state.maxDuration)}
-        {scan && <>
-          <div className="gcard__row">
-            {numberField('ignoreStart', 'lbl_ign_start', 'Пропустить с начала, сек', 0, 7200, 30, state.ignoreStart)}
-            {numberField('ignoreEnd', 'lbl_ign_end', 'И с конца, сек', 0, 7200, 30, state.ignoreEnd)}
-          </div>
-          <label className="gcard__label" htmlFor="delay">{t('lbl_delay', 'Задержка чата')}</label>
-          <input id="delay" type="range" min={0} max={60} step={1} value={state.delay}
-            onChange={event => onChange({ delay: Number(event.currentTarget.value) })} />
-        </>}
+        {!clip && stepper('top', 'lbl_clips', 'Клипов за прогон', 1, 20, 1)}
+        {!clip && stepper('maxDuration', 'lbl_max_dur', 'Максимум на клип', 5, 180, 5)}
       </div>
+      {!clip && <p className="metric metric--sum" id="totalMetric">{t('js_total_up_to', 'Итого до ')}{seconds(clipCount * state.maxDuration)}{t('js_ready_video', ' готового видео')}</p>}
       {state.platform === 'youtube' && state.mode === 'sequential' && <label className="tgl seqtl__dyntgl" id="dynTgl">
         <input id="dynamicDuration" type="checkbox" className="vh" checked={state.dynamicDuration}
           onChange={event => onChange({ dynamicDuration: event.currentTarget.checked })} />
@@ -78,6 +104,34 @@ export default function ParamsCard({ state, onChange }: Props) {
         <span className="tgl__txt">{t('tgl_dyndur_n', 'Динамическая обрезка')}</span>
       </label>}
     </fieldset>
+
+    {scan && <fieldset className="gcard sketchy" id="whereCard">
+      <legend className="vh">{t('hdr_where', 'Где искать на стриме')}</legend>
+      <h3 className="gcard__t" aria-hidden="true">{t('hdr_where', 'Где искать на стриме')}</h3>
+      <p className="hint gcard__lead">{t('hint_where_lead', 'В начале и в конце стрима обычно заставка и прощание — их лучше пропустить.')}</p>
+      <div className="strip" aria-hidden="true">
+        <div className={`strip__cut${state.ignoreStart === 0 ? ' is-zero' : ''}`} id="stripStart" style={{ width: cutWidth(state.ignoreStart) }} />
+        <div className="strip__live" />
+        <div className={`strip__cut strip__cut--end${state.ignoreEnd === 0 ? ' is-zero' : ''}`} id="stripEnd" style={{ width: cutWidth(state.ignoreEnd) }} />
+        <span className={`strip__tag strip__tag--a${state.ignoreStart === 0 ? ' is-zero' : ''}`} id="stripTagA">{state.ignoreStart ? seconds(state.ignoreStart) : t('js_strip_start', 'с начала')}</span>
+        <span className={`strip__tag strip__tag--b${state.ignoreEnd === 0 ? ' is-zero' : ''}`} id="stripTagB">{state.ignoreEnd ? seconds(state.ignoreEnd) : t('js_strip_end', 'до конца')}</span>
+      </div>
+      <div className="gcard__row">
+        {stepper('ignoreStart', 'lbl_ign_start', 'Пропустить с начала, сек', 0, 7200, 30)}
+        {stepper('ignoreEnd', 'lbl_ign_end', 'И с конца, сек', 0, 7200, 30)}
+      </div>
+      <details><summary>{t('sum_delay', 'Тонкая настройка поиска')}</summary>
+        <div><label className="gcard__label" htmlFor="delay">{t('lbl_delay', 'Задержка чата')}</label>
+          <div className="slider-wrap">
+            <span className="slider-bubble" id="delayBubble" style={{ left: `calc(${state.delay / 60 * 100}% + ${13 - state.delay / 60 * 26}px)` }}>{state.delay} {t('js_sec', 'с')}</span>
+            <input id="delay" className="slider" type="range" min={0} max={60} step={1} value={state.delay}
+              aria-describedby="delayHint" onChange={event => onChange({ delay: Number(event.currentTarget.value) })} />
+            <div className="scale" aria-hidden="true"><span>0</span><span>30</span><span>60</span></div>
+          </div>
+          <p className="metric" id="delayHint">{t('hint_delay_full', 'Через сколько секунд после события зрители начинают писать в чат.')}</p>
+        </div>
+      </details>
+    </fieldset>}
 
     <fieldset className="gcard sketchy" id="looksCard">
       <legend className="vh">{t('hdr_looks', 'Как это будет выглядеть')}</legend>
@@ -125,6 +179,11 @@ export default function ParamsCard({ state, onChange }: Props) {
         <span className="tgl__sw" aria-hidden="true" />
         <span className="tgl__txt">{t('tgl_credit_n', 'Указать автора')}<small id="sourceCreditHint">{t('tgl_credit_h', 'Добавить автора источника к клипу')}</small></span>
       </label>
+      {faceWarning && <p className="subs-warn" id="facesWarn" role="status">{faceWarning}</p>}
+      {health.data?.asr === false && <div id="subsGroup">
+        <p className="subs-note" id="subsNote">{t('note_subs_after', 'Субтитры настраиваются у каждого клипа после нарезки.')}</p>
+        <p className="subs-warn" id="subsWarn" role="status">{t('js_asr_unavailable', 'Распознавание речи не установлено в этой сборке, поэтому субтитров не будет.')}</p>
+      </div>}
     </fieldset>
   </div>
 }

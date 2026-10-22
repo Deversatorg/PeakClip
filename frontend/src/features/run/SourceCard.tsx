@@ -32,6 +32,19 @@ export default function SourceCard({ state, onChange, onSubmit }: Props) {
   const { t } = useI18n()
   const { setPlatform } = usePlatform()
   const platform = state.platform
+  const clip = platform === 'twitch' && state.mode === 'clip'
+  const urlCopy = platform === 'youtube'
+    ? { label: 'lbl_url_youtube', hint: 'hint_url_youtube', cue: 'plc_url_youtube',
+      title: 'Ссылка на YouTube', help: 'Вставь ссылку на YouTube-видео.', example: 'https://www.youtube.com/watch?v=...' }
+    : platform === 'kick'
+      ? { label: 'lbl_url', hint: 'hint_url_kick', cue: 'plc_url_kick',
+        title: 'Ссылка на запись', help: 'Нужна ссылка на завершённую запись Kick.', example: 'https://kick.com/channel/videos/00000000-0000-0000-0000-000000000000' }
+      : clip
+        ? { label: 'lbl_url_clip', hint: 'hint_url_clip', cue: 'plc_url_clip',
+          title: 'Ссылка на клип', help: 'Вставь ссылку на готовый Twitch Clip.', example: 'https://www.twitch.tv/channel/clip/...' }
+        : { label: 'lbl_url', hint: 'hint_url', cue: 'plc_url',
+          title: 'Ссылка на запись', help: 'Нужен адрес записи стрима, а не канала: twitch.tv/videos/12345. Enter запускает сразу, с параметрами ниже.',
+          example: 'https://www.twitch.tv/videos/...' }
   const changePlatform = (value: Platform) => {
     setPlatform(value)
     onChange({ platform: value })
@@ -61,22 +74,22 @@ export default function SourceCard({ state, onChange, onSubmit }: Props) {
     </p>}
 
     <div className="urlbox">
-      <label htmlFor="url">{t('lbl_url', 'Ссылка на запись')}</label>
+      <label htmlFor="url">{t(urlCopy.label, urlCopy.title)}</label>
       <div className="urlbox__cue" aria-hidden="true">
-        <span id="urlCue">{t('plc_url', 'https://www.twitch.tv/videos/...')}</span>
+        <span id="urlCue">{t(urlCopy.cue, urlCopy.example)}</span>
         <svg width="46" height="32" viewBox="0 0 46 32" fill="none" aria-hidden="true">
           <path d="M4 4c15 0 27 8 33 21" stroke="#ff5fc4" strokeWidth="2.5" strokeLinecap="round" />
           <path d="M28 22l10 4 1-10" stroke="#ff5fc4" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </div>
       <div className="urlbox__field" id="urlField">
-        <input type="url" id="url" value={state.url} placeholder="https://www.twitch.tv/videos/..."
+        <input type="url" id="url" value={state.url} placeholder={t(urlCopy.cue, urlCopy.example)}
           onChange={event => onChange({ url: event.currentTarget.value })} onKeyDown={submitOnEnter} />
       </div>
-      <p className="hint">{t('hint_url', 'Нужен адрес записи стрима, а не канала: twitch.tv/videos/12345. Enter запускает сразу, с параметрами ниже.')}</p>
+      <p className="hint">{t(urlCopy.hint, urlCopy.help)}</p>
     </div>
 
-    {platform && <div id="modeContainer" style={{ display: 'block', borderBottom: '1px dashed rgba(255,255,255,0.15)', paddingBottom: '20px', marginBottom: '20px' }}>
+    {platform && platform !== 'kick' && <div id="modeContainer" style={{ display: 'block', borderBottom: '1px dashed rgba(255,255,255,0.15)', paddingBottom: '20px', marginBottom: '20px' }}>
       <h3 className="gcard__t" style={{ marginBottom: '15px' }}>{t('hdr_mode', 'Режим нарезки')}</h3>
       <div className="opts">
         <Choice name="mode" value="highlights" checked={state.mode === 'highlights'}

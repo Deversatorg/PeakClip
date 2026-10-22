@@ -56,7 +56,7 @@ export default function YoutubePreview({ state, onChange }: Props) {
     {info?.title && <p className="hint" id="sourcePreviewTitle">{info.title}</p>}
     {errorText && <p className="subs-warn" id="sourcePreviewError" role="alert">
       {errorText} <button className="btn btn--ghost btn--sm" type="button" onClick={preview.retry}>
-        {t('btn_retry', 'Повторить')}
+        {t('js_source_retry', 'Повторить')}
       </button>
     </p>}
     {tracks.length > 1 && <div className="dubbox" id="dubBox">

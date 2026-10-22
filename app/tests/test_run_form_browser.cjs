@@ -35,6 +35,8 @@ test('переключатель React монтирует один каркас 
     assert.equal(await page.locator('#seqMarker').getAttribute('aria-valuenow'), '83');
     await page.evaluate(() => window.setLanguage('en'));
     assert.equal(await page.locator('#url').inputValue(), 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+    assert.equal(await page.locator('#react-run-shell label[for="url"]').innerText(), 'YouTube Video URL');
+    assert.equal(await page.locator('#url').getAttribute('placeholder'), 'https://www.youtube.com/watch?v=...');
     assert.equal(await page.locator('#react-run-shell [data-i18n]').count(), 0);
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);

@@ -3,6 +3,8 @@ import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import ParamsCard from './ParamsCard'
 import { DEFAULT_FORM, type RunFormState } from './formModel'
+import { HealthContext } from './healthContext'
+import { HealthStore } from './healthStore'
 
 function Harness({ initial = DEFAULT_FORM, onPatch = vi.fn() }: { initial?: RunFormState; onPatch?: (patch: Partial<RunFormState>) => void }) {
   const [state, setState] = useState(initial)
@@ -42,13 +44,37 @@ describe('ParamsCard', () => {
     expect(document.getElementById('formatGroup')).not.toHaveClass('hidden')
   })
 
-  it('hides scan-only controls for YouTube clips and keeps numeric values controlled', () => {
-    const initial = { ...DEFAULT_FORM, platform: 'youtube' as const, mode: 'clip' as const }
+  it('hides scan-only controls for YouTube and keeps numeric values controlled', () => {
+    const initial = { ...DEFAULT_FORM, platform: 'youtube' as const, mode: 'highlights' as const }
     const onPatch = vi.fn()
     render(<Harness initial={initial} onPatch={onPatch} />)
     expect(screen.queryByLabelText('Пул кандидатов')).not.toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Клипов за прогон'), { target: { value: '8' } })
     expect(onPatch).toHaveBeenCalledWith({ top: 8 })
     expect(screen.getByLabelText('Клипов за прогон')).toHaveValue(8)
+  })
+
+  it('hides count, duration and chat scan settings for a ready Twitch clip', () => {
+    const initial = { ...DEFAULT_FORM, platform: 'twitch' as const, mode: 'clip' as const }
+    render(<Harness initial={initial} />)
+    expect(screen.queryByLabelText('Клипов за прогон')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Максимум на клип')).not.toBeInTheDocument()
+    expect(document.getElementById('whereCard')).not.toBeInTheDocument()
+  })
+
+  it('preserves chat delay guidance and stepper controls for Twitch recordings', () => {
+    render(<Harness initial={{ ...DEFAULT_FORM, platform: 'twitch' }} />)
+    expect(screen.getByLabelText('Пропустить с начала, сек')).toHaveValue(300)
+    fireEvent.click(screen.getByText('Тонкая настройка поиска'))
+    expect(screen.getByLabelText('Задержка чата')).toHaveAttribute('aria-describedby', 'delayHint')
+  })
+
+  it('explains unavailable face tracking and speech recognition from health', async () => {
+    const store = new HealthStore(async () => ({ ok: true, status: 200,
+      data: { ok: true, faces: false, faces_status: { opencv: true, model: false }, asr: false } }), null)
+    await store.load()
+    render(<HealthContext.Provider value={store}><Harness /></HealthContext.Provider>)
+    expect(document.getElementById('facesWarn')).toHaveTextContent('YuNet')
+    expect(document.getElementById('subsWarn')).toHaveTextContent('субтитров не будет')
   })
 })
