@@ -19,6 +19,7 @@ describe('ParamsCard', () => {
     expect(screen.queryByLabelText('Пул кандидатов')).not.toBeInTheDocument()
     expect(screen.getByRole('checkbox', { name: /Указать автора/ })).not.toBeChecked()
     expect(screen.getByRole('radio', { name: /Автоматически/ })).toBeChecked()
+    expect(document.querySelectorAll('#tally i')).toHaveLength(5)
   })
 
   it('reveals appearance choices progressively after a selection', () => {

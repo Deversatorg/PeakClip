@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { usesChatScan, type RunFormState } from './formModel'
+import { rerankerValue, usesChatScan, type RunFormState } from './formModel'
 import { useI18n } from '../../useI18n'
+import { useDevMode } from '../../useDevMode'
 import { useHealth } from './useHealth'
 
 type Props = { state: RunFormState; onChange: (patch: Partial<RunFormState>) => void }
@@ -28,6 +29,7 @@ const stepLabels = {
 
 export default function ParamsCard({ state, onChange }: Props) {
   const { t } = useI18n()
+  const devMode = useDevMode()
   const health = useHealth()
   const [revealed, setRevealed] = useState(false)
   const [presetExpanded, setPresetExpanded] = useState(false)
@@ -45,7 +47,7 @@ export default function ParamsCard({ state, onChange }: Props) {
   const seconds = (value: number) => value < 60 ? `${value} ${t('js_sec', 'с')}`
     : `${Math.floor(value / 60)} ${t('js_min', 'мин')}${value % 60 ? ` ${value % 60} ${t('js_sec', 'с')}` : ''}`
   const cutWidth = (value: number) => value > 0 ? `${Math.min(38, Math.max(2, 38 * Math.sqrt(value / 7200)))}%` : '0%'
-  const clipCount = state.method === 'local_ml_only' ? 2 * state.top : state.top
+  const clipCount = rerankerValue(state, devMode) === 'local_ml' ? 2 * state.top : state.top
   const chosen = (key: 'resolution' | 'cutQuality' | 'vertical') => Boolean(state[key])
   const matchesPreset = (preset: Partial<RunFormState>) => Object.entries(preset)
     .every(([key, value]) => state[key as keyof RunFormState] === value)
