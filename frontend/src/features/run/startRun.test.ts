@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ActiveJob } from '../../shared/api/jobTypes'
 import type { ActiveReply, StartReply } from '../../shared/api/jobs'
+import { ownerTag } from '../../shared/storage/runMark'
 import { DEFAULT_FORM, type RunFormState } from './formModel'
 import { startRun, type LaunchDeps } from './startRun'
 
@@ -48,6 +49,10 @@ describe('React run start sequence', () => {
     const identified = deps({ checkAccount: async () => ({ status: 200, data: { id: 'account-42', email: 'new@example.com' } }) })
     await startRun(ready, identified)
     expect(identified.submit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ actor: 'account-42' }))
+    const switched = deps({ owner: ownerTag({ email: 'old@example.com' }),
+      checkAccount: async () => ({ status: 200, data: { email: 'new@example.com' } }) })
+    expect(await startRun(ready, switched)).toEqual({ kind: 'stale' })
+    expect(switched.submit).not.toHaveBeenCalled()
   })
 
   it('checks active job after a lost response or conflict without sending a second POST', async () => {

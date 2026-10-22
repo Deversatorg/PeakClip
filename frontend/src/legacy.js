@@ -27,6 +27,7 @@ import {
 // модульная — под именем launchJob.
 import { cancelJob, fetchJob, startJob as launchJob } from './shared/api/jobs';
 import { runStore } from './features/run/runStore';
+import { registerResultsPort } from './features/run/resultsPort';
 import { startFailure } from './features/run/startFailure';
 import {
   buildJobBody, methodAvailable as formMethodAvailable,
@@ -165,6 +166,7 @@ let stagedAccountHandler = null; // смена человека — заново
    здесь лежит, как его остановить. */
 let runWatchStop = null;
 let runAccountHandler = null; // смена человека в шапке, см. конец initLegacy
+let resultsPortStop = null;
 
 export function initLegacy({ runForm = 'legacy' } = {}) {
   const translations = (typeof window !== 'undefined' && window.translations) ? window.translations : {};
@@ -1836,19 +1838,11 @@ async function startJob() {
    прогону начинают с одного и того же чистого листа. Параметры — то, что
    страница ждёт от результата (вшитые субтитры, формат) и чем подписывает
    график (площадка). */
-function resetRunView({ platform, burnSubs, vertical }) {
+function resetResultsView({ platform, burnSubs, vertical } = {}) {
   LAST_BURN = !!burnSubs;
   LAST_VERTICAL = vertical || 'off';
-
-  $('startBtn').disabled = true;
-  show('status-section');
-  resetReveal();
-  hide('clips-section');
-  hide('plot-section');
-  $('momentsTrack').innerHTML = '';
-  $('momentsAxis').innerHTML = '';
-  $('momentsReadout').textContent = '';
-  $('momentsPlot').innerHTML = '';
+  CURRENT_JOB = null;
+  CURRENT_RUN_ID = null;
   _lastMoments = null;
   _pinnedMoment = null;
   _signal = null;
@@ -1858,8 +1852,20 @@ function resetRunView({ platform, burnSubs, vertical }) {
   // него вынут карточку, иначе оно осталось бы висеть пустым.
   closeStage();
   STAGE_KEYS = [];
-  $('clipsList').innerHTML = '';
-  $('clipDeck').innerHTML = '';
+  const clipsList = $('clipsList');
+  if (clipsList) clipsList.innerHTML = '';
+  const clipDeck = $('clipDeck');
+  if (clipDeck) clipDeck.innerHTML = '';
+  if ($('clips-section')) hide('clips-section');
+  if ($('plot-section')) hide('plot-section');
+  if ($('tabPeaks')) hide('tabPeaks');
+  if ($('panePeaks')) hide('panePeaks');
+  ['momentsTrack', 'momentsAxis', 'momentsPlot'].forEach(id => {
+    const node = $(id);
+    if (node) node.innerHTML = '';
+  });
+  if ($('momentsCount')) $('momentsCount').textContent = '';
+  if ($('momentsReadout')) $('momentsReadout').textContent = '';
   clearVerdict();
   // Ключи карточек теперь держатся за candidate_id прошлого прогона: без
   // очистки карта росла бы от запуска к запуску.
@@ -1884,6 +1890,21 @@ function resetRunView({ platform, burnSubs, vertical }) {
   OP_STATES.clear();
   closeMoments();
   syncManage();
+}
+
+/* Legacy result reset also clears the status screen. React uses only the
+   result half because its status panel has a different owner and markup. */
+function resetRunView({ platform, burnSubs, vertical }) {
+  resetResultsView({ platform, burnSubs, vertical });
+  const start = $('startBtn');
+  if (start) start.disabled = true;
+  if ($('status-section')) show('status-section');
+  resetReveal();
+  if ($('clips-section')) hide('clips-section');
+  if ($('plot-section')) hide('plot-section');
+  ['momentsTrack', 'momentsAxis', 'momentsPlot'].forEach(id => { const node = $(id); if (node) node.innerHTML = ''; });
+  const readout = $('momentsReadout');
+  if (readout) readout.textContent = '';
   $('log').textContent = '';
   $('stageText').textContent = tk('status_running');
   $('stageTime').textContent = '0:00';
@@ -6868,6 +6889,49 @@ function settleRun(data) {
   if (manageAllowed() && extensionBusy()) watchExtension();
 }
 
+/* The React run page owns progress, logs, quota and polling. This adapter only
+   mirrors job context into the legacy clip/editor islands and renders clips. */
+function resultSnapshot(jobId, data) {
+  if (!jobId || !data) return;
+  if (CURRENT_JOB && CURRENT_JOB !== jobId) {
+    titleStyles.clear(); titleOff.clear(); clipVersions.clear(); colorGrades.clear();
+    subtitleStates.clear(); bakedDecor.clear();
+    RENDERED_CLIPS = 0;
+  }
+  CURRENT_JOB = jobId;
+  if (data.run_id) CURRENT_RUN_ID = data.run_id;
+  const progress = data.progress || {};
+  if (progress.vod && progress.vod.duration) setVodDuration(progress.vod.duration);
+  if (progress.signal) setSignal(progress.signal);
+  if (progress.moments) renderMoments(progress.moments);
+  if (!Array.isArray(data.clips)) return;
+  const terminal = isTerminalJob(data.status);
+  if (!terminal && data.clips.length && data.clips.length !== RENDERED_CLIPS) {
+    RENDERED_CLIPS = data.clips.length;
+    renderClips(data.clips, true);
+  }
+}
+
+function resultSettle(jobId, data) {
+  if (!jobId || !data) return;
+  resultSnapshot(jobId, data);
+  CURRENT_JOB = jobId;
+  if (data.run_id) CURRENT_RUN_ID = data.run_id;
+  settleRun(data);
+  if (data.status === 'done') {
+    renderPlot(data.plot_url);
+    if (data.run_status === 'partial') showBanner(tk('msg_partial'));
+    else if (LAST_BURN && Array.isArray(data.clips) && data.clips.length &&
+      data.clips.every(c => !c.subtitle_lines)) showBanner(tk('msg_no_subs'));
+  }
+  if (Array.isArray(data.clips)) {
+    RENDERED_CLIPS = data.clips.length;
+    renderClips(data.clips, false);
+    if (data.status === 'done' && !data.clips.length && $('clipsList'))
+      $('clipsList').innerHTML = '<p class="muted">' + tk('msg_no_moments') + '</p>';
+  }
+}
+
 /* Место клипа после удаления соседа. Нетронутые узлы пересобирает
    reconcileClips (место входит в подпись), а тронутые — с правкой названия,
    оформлением, прожигом — пересобирать нельзя: правка уехала бы вместе со
@@ -10125,6 +10189,13 @@ function setPageSource(src, syncForm) {
     window.switchCardVersion = switchCardVersion;
     window.burnSingleCard = burnSingleCard;
   }
+
+  if (resultsPortStop) resultsPortStop();
+  resultsPortStop = registerResultsPort({
+    reset: resetResultsView,
+    snapshot: resultSnapshot,
+    settle: resultSettle,
+  });
 
   // Вкладка истории открывает окно правки этим вызовом (ClipHistoryTab).
   return { openRunForEditing };

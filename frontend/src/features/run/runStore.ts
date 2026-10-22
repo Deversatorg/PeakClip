@@ -273,7 +273,8 @@ export class RunStore {
     if (event.kind === 'snapshot') {
       this.publish({ active: !isTerminalJob(event.data.status), jobId: event.jobId,
         status: event.data.status, percent: event.data.progress?.percent ?? null,
-        snapshot: event.data, logFrom: event.data.log_total ?? this.watcher.cursor, failures: 0 })
+        snapshot: event.data, logFrom: event.data.log_total ?? this.watcher.cursor, failures: 0,
+        startedAt: this.state.startedAt || event.data.job?.started_at || event.data.job?.queued_at || null })
     } else if (event.kind === 'offline') this.publish({ failures: event.failures })
     this.legacyListener?.(event)
     if ((event.kind === 'snapshot' && isTerminalJob(event.data.status)) || event.kind === 'gone') {

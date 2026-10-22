@@ -8,6 +8,11 @@ import MethodCard from './MethodCard'
 import ParamsCard from './ParamsCard'
 import SourceCard from './SourceCard'
 import { usePlatform } from './usePlatform'
+import { useRunController } from './useRunController'
+import RunActions from './RunActions'
+import { StatusPanel } from './StatusPanel'
+import { PeaksIsland } from './PeaksIsland'
+import type { SourceInfo } from '../../shared/api/sourceInfo'
 
 /** Opt-in controlled form. Job actions and status are connected in g4. */
 export default function RunForm() {
@@ -16,7 +21,11 @@ export default function RunForm() {
   const { platform } = usePlatform()
   const previousPlatform = useRef(platform)
   const [state, setState] = useState<RunFormState>(() => ({ ...DEFAULT_FORM, sourceCredit: readSourceCredit() }))
+  const [youtubeDuration, setYoutubeDuration] = useState<number | null>(null)
+  const onSourceInfo = useCallback((info: SourceInfo | null) => setYoutubeDuration(info?.duration ?? null), [])
+  const controller = useRunController(state, youtubeDuration)
   const onChange = useCallback((patch: Partial<RunFormState>) => {
+    if (patch.url !== undefined || patch.platform !== undefined) setYoutubeDuration(null)
     setState(previous => {
       const next = reduceForm(previous, patch)
       if ((patch.url !== undefined && patch.url !== previous.url) ||
@@ -43,27 +52,62 @@ export default function RunForm() {
           </h2></div>
       </div>
       <div id="banner" className="banner hidden" role="alert" />
-      <div className="panel" id="react-run-shell">
+      <div className="panel" id="react-run-shell" onKeyDown={event => {
+        if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+          event.preventDefault()
+          controller.launch()
+        }
+      }}>
         <div className="panel__head">
           <span className="panel__title">{t('panel_source', 'Источник')}</span>
           <span className="chip">{t('chip_one', 'один запуск за раз')}</span>
         </div>
-        <SourceCard state={state} onChange={onChange} />
+        <SourceCard state={state} onChange={onChange} onSubmit={controller.launch} onSourceInfo={onSourceInfo} />
         {state.platform && <div className="studio__row" id="studioRow">
           <ParamsCard state={state} onChange={onChange} />
-          {usesChatScan(state) && <MethodCard state={state} onChange={onChange} />}
+          {usesChatScan(state) && <MethodCard state={state} onChange={onChange}
+            onStagedModelChange={controller.setStaged} />}
         </div>}
-        {state.platform && <div className="run-actions" id="runActions">
-          <button className="btn" id="startBtn" disabled>{t('btn_start', 'Запустить')}</button>
-          <p className="hint">{t('js_start_unavailable', 'Запуск сейчас недоступен. Попробуйте позже.')}</p>
-        </div>}
+        {state.platform && <RunActions ready={controller.ready} sending={controller.sending}
+          platform={state.platform} quotaHint={controller.quotaHint} error={controller.error}
+          resend={controller.resend} onLaunch={controller.launch} />}
       </div>
-      <div id="panePeaks" className="hidden" />
+      {(controller.run.jobId || controller.sending || controller.watchEvent?.kind === 'gone') &&
+        <StatusPanel state={controller.run} note={controller.note}
+          watchEvent={controller.watchEvent?.kind === 'snapshot' ? null : controller.watchEvent}
+          cancelling={controller.cancelling} onCancel={controller.cancel}
+          logs={controller.logs} cancelError={controller.cancelError} />}
+      <PeaksIsland />
       <div id="clips-section" className="panel hidden">
-        <div id="clipDeck" />
+        <div className="panel__head clipshead">
+          <div className="clipshead__main">
+            <h2 className="clipshead__title">{t('panel_clips', 'Готовые клипы')} <span className="clipshead__count" id="clipsCount" /></h2>
+            <div className="verdict" id="clipsVerdict" />
+          </div>
+          <div className="panel__title-group clipshead__acts">
+            <button type="button" className="btn btn--burn-all" id="burnAllTitlesBtn"
+              title={t('js_burn_all_title', 'Вшить оформление во все клипы, где оно ещё не вшито. Прежние версии сохранятся')}>
+              {t('js_burn_all_btn', 'Вшить во все клипы')}
+            </button>
+          </div>
+        </div>
+        <div className="clipbar" id="clipManageBar" hidden>
+          <button type="button" className="clipbar__add" id="clipAddBtn">{t('js_clip_add', '+ Ещё клип')}</button>
+          <select className="clipbar__count" id="clipAddCount" aria-label={t('js_clip_add_count', 'Сколько клипов дорезать')}>
+            {[1, 2, 3, 5].map(count => <option key={count} value={count}>{count}</option>)}
+          </select>
+          <button type="button" className="clipbar__pick" id="clipPickBtn" aria-expanded="false" aria-controls="clipMoments">
+            {t('js_clip_pick', 'Выбрать момент…')}
+          </button>
+        </div>
+        <div className="clipmoments" id="clipMoments" hidden />
+        <div className="clipdeck" id="clipDeck" />
         <ClipStage />
       </div>
-      <div id="plot-section" className="panel hidden dev-only" />
+      <div id="plot-section" className="panel hidden dev-only">
+        <div className="panel__head"><span className="panel__title">{t('panel_plot', 'График вовлечённости')}</span></div>
+        <img id="plotImg" alt={t('alt_plot', 'График сигнала зрителей по всей длине записи')} />
+      </div>
     </div>
   </section>
 }

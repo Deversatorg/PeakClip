@@ -52,6 +52,49 @@ test('переключатель React монтирует один каркас 
   }
 });
 
+test('React-форма запускает один прогон и показывает клипы из эталонного ответа', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const running = fixture('GET /api/jobs/{job_id}', 'running').response.body;
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    let polls = 0;
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': { status: 202, body: { job_id: 'react-job-1' } },
+      'GET /api/jobs/react-job-1': () => ({ status: 200, body: ++polls === 1 ? running : done }),
+    });
+    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    await page.locator('#react-run-shell').waitFor();
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    await page.locator('input[name="resolution"][value="720p"]').check({ force: true });
+    await page.locator('#startBtn').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.locator('#status-section').waitFor();
+    await page.waitForFunction(() => document.querySelector('#status-section')?.textContent.includes('Готово'));
+    assert.equal(state.seen.filter(r => r.method === 'POST' && r.path === '/api/jobs').length, 1);
+    const clipsText = await page.locator('#clipsList').textContent();
+    assert.match(clipsText, /клип c1/i, JSON.stringify({ errors: state.errors, unexpected: state.unexpected }));
+    assert.equal(await page.locator('#tabPeaks').isVisible(), true);
+    assert.ok(await page.locator('#momentsTrack .peakpin').count() > 0);
+    await page.locator('#tabPeaks').click();
+    assert.equal(await page.locator('#panePeaks').isVisible(), true);
+    await page.locator('#status-section .reveal__tab').click();
+    assert.match(await page.locator('#log').textContent(), /./);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
 test('главная и предпросмотр источника работают с API из эталонов', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен; CI запускает с PEAKCLIP_BROWSER_SMOKE_REQUIRED=1'); return; }

@@ -75,6 +75,17 @@ it('восстановление формы использует свежий о
   expect(get).toHaveBeenCalledOnce()
 })
 
+it('время запуска приходит из первого снимка, если POST не вернул дату', async () => {
+  const started = '2026-10-22T12:34:00Z'
+  const reply = state('running')
+  if (reply.kind !== 'snapshot') throw new Error('expected snapshot')
+  reply.data.job = { ...job, started_at: started } as ActiveJob
+  const store = makeStore({ job: async () => reply })
+  store.watch('job-1', null, () => undefined)
+  await store.tick()
+  expect(store.getSnapshot().startedAt).toBe(started)
+})
+
 it('после размонтирования и нового подписчика прерванный поиск запускается снова', async () => {
   const first = deferred<ActiveReply>()
   const get = vi.fn()

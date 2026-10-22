@@ -4,11 +4,13 @@ import type { Platform } from './platformStore'
 import type { RunFormState } from './formModel'
 import { useI18n } from '../../useI18n'
 import YoutubePreview from './YoutubePreview'
+import type { SourceInfo } from '../../shared/api/sourceInfo'
 
 type Props = {
   state: RunFormState
   onChange: (patch: Partial<RunFormState>) => void
   onSubmit?: () => void
+  onSourceInfo?: (info: SourceInfo | null) => void
 }
 
 const platformChoices: { value: Platform; key: string; label: string; hintKey: string; hint: string }[] = [
@@ -28,7 +30,7 @@ function Choice({ checked, children, hint, name, value, onChange }: {
   </label>
 }
 
-export default function SourceCard({ state, onChange, onSubmit }: Props) {
+export default function SourceCard({ state, onChange, onSubmit, onSourceInfo }: Props) {
   const { t } = useI18n()
   const { setPlatform } = usePlatform()
   const platform = state.platform
@@ -108,6 +110,6 @@ export default function SourceCard({ state, onChange, onSubmit }: Props) {
         </label>}
       </div>
     </div>}
-    {platform === 'youtube' && <YoutubePreview state={state} onChange={onChange} />}
+    {platform === 'youtube' && <YoutubePreview state={state} onChange={onChange} onInfoChange={onSourceInfo} />}
   </div>
 }

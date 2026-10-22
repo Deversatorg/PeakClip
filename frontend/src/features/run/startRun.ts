@@ -1,6 +1,7 @@
 import { fetchMe } from '../../shared/api/account'
 import { fetchActiveJob, LAUNCH_TIMEOUT_MS, startJob, type ActiveReply, type StartReply, type SubmitOptions } from '../../shared/api/jobs'
 import type { JobRequestBody } from '../../shared/api/jobTypes'
+import { ownerTag } from '../../shared/storage/runMark'
 import { buildJobBody, parseStartTime, validateForm, type FormIssue, type RunFormState } from './formModel'
 import { startFailure, type FailureDecision } from './startFailure'
 
@@ -19,6 +20,8 @@ export interface LaunchDeps {
   currentEpoch: () => number
   /** Fallback for local auth-less mode; an authenticated response supplies its own actor. */
   actor: string | null
+  /** Known owner fingerprint from RunStore; a different account may reply before its event arrives. */
+  owner?: string | null
   quotaBlock: string
   devMode: boolean
   staged: { available: boolean; allowed: boolean } | null
@@ -38,6 +41,8 @@ export async function startRun(form: RunFormState, deps: LaunchDeps): Promise<La
   if (!current()) return { kind: 'stale' }
   if (account.status === 401) return { kind: 'signin' }
   if (account.status >= 500) return { kind: 'unconfirmed' }
+  if (deps.owner && account.data?.email && ownerTag({ email: String(account.data.email) }) !== deps.owner)
+    return { kind: 'stale' }
 
   const issue = validateForm(form, deps.devMode)
   if (issue) return { kind: 'invalid', issue }

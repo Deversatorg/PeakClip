@@ -12,6 +12,8 @@ export interface QuotaInput {
   url: string
   ignoreStart?: number | string
   ignoreEnd?: number | string
+  /** YouTube preview already owns this lookup; null means it has no duration yet. */
+  sourceDuration?: number | null
 }
 
 export interface QuotaLimits {
@@ -47,6 +49,7 @@ export function useQuota(input: QuotaInput) {
   const urlValue = input.url
   const ignoreStart = input.ignoreStart
   const ignoreEnd = input.ignoreEnd
+  const sourceDuration = input.sourceDuration
   const { t, lang } = useI18n()
   const [quota, setQuota] = useState<Quota | null>(null)
   const [duration, setDuration] = useState<number | null>(null)
@@ -80,6 +83,13 @@ export function useQuota(input: QuotaInput) {
   useEffect(() => {
     const id = ++requestId.current
     let active = true
+    if (platform === 'youtube' && sourceDuration !== undefined) {
+      durationKey.current = ''
+      // The preview is the sole source metadata request for this URL.
+      // oxlint-disable-next-line react/set-state-in-effect
+      setDuration(sourceDuration)
+      return () => { active = false }
+    }
     const currentInput = { platform, mode, url: urlValue }
     const url = urlValue.trim()
     if (!quota || !url || !sourceLooksValid(currentInput)) {
@@ -109,7 +119,7 @@ export function useQuota(input: QuotaInput) {
       active = false
       clearTimeout(timer)
     }
-  }, [platform, mode, urlValue, quota])
+  }, [platform, mode, urlValue, quota, sourceDuration])
 
   const ignore = useMemo(() => platform === 'youtube' || clipMode({ platform, mode, url: urlValue })
     ? { start: 0, end: 0 }

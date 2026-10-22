@@ -6,7 +6,8 @@ import SeqTimeline from './SeqTimeline'
 import { useSourceInfo } from './useSourceInfo'
 
 type AudioTrack = { language: string; original?: boolean }
-type Props = { state: RunFormState; onChange: (patch: Partial<RunFormState>) => void }
+type Props = { state: RunFormState; onChange: (patch: Partial<RunFormState>) => void;
+  onInfoChange?: (info: SourceInfo | null) => void }
 
 function tracksOf(info: SourceInfo | null): AudioTrack[] {
   if (!Array.isArray(info?.audio_tracks)) return []
@@ -24,7 +25,7 @@ function languageName(code: string, lang: string) {
 }
 
 /** Metadata is requested after a settled, plausible YouTube URL, never on each keystroke. */
-export default function YoutubePreview({ state, onChange }: Props) {
+export default function YoutubePreview({ state, onChange, onInfoChange }: Props) {
   const { t, lang } = useI18n()
   const url = state.url.trim()
   const validUrl = /(youtube\.com|youtu\.be)/i.test(url)
@@ -41,6 +42,7 @@ export default function YoutubePreview({ state, onChange }: Props) {
   const preview = useSourceInfo(settledUrl)
   const current = validUrl && settledUrl === url
   const info = current ? preview.data : null
+  useEffect(() => { onInfoChange?.(info) }, [info, onInfoChange])
   const tracks = tracksOf(info)
   const error = current ? preview.error : null
   const loading = current ? preview.loading : validUrl

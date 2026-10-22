@@ -1,7 +1,9 @@
 /* Б2: реальные обёртки legacy.js и quotaForm.js до/после выноса запросов.
  * Включая их состояние, порядок чтения тела, DOM-вызовы и запоздалые ответы.
  * Никаких нормализованных отличий: новое поведение строгих API проверяет Vitest. */
-const functions = ['checkHealth', 'loadStagedModel', 'fetchYoutubeInfo', 'needsAccount', 'refreshQuota', 'lookupDuration']
+// Health moved behind HealthStore for the React form. Its behavior is covered by
+// healthStore tests and the browser suite; no legacy.js import remains to compare.
+const functions = ['loadStagedModel', 'fetchYoutubeInfo', 'needsAccount', 'refreshQuota', 'lookupDuration']
 
 const cases = Object.fromEntries(functions.map(name => [name, (r, { world: w, cur }) => {
   cur.els = {}
@@ -40,7 +42,7 @@ const cases = Object.fromEntries(functions.map(name => [name, (r, { world: w, cu
 export default {
   id: '6b', title: 'остальные запросы формы', base: '8d92f67', async: true,
   sources: ['legacy.js', 'quotaForm.js'],
-  modules: ['shared/api/health.ts', 'shared/api/modelStatus.ts', 'shared/api/sourceInfo.ts', 'shared/api/account.ts'],
+  modules: ['shared/api/modelStatus.ts', 'shared/api/sourceInfo.ts', 'shared/api/account.ts'],
   functions, cases,
   hostScope(side) {
     const original = globalThis.fetch
@@ -89,7 +91,6 @@ export default {
     { id: 'source-read-error', file: 'shared/api/sourceInfo.ts', from: 'response.ok || readOnError ?', to: 'true ?' },
     { id: 'quota-ignore-status', file: 'shared/api/account.ts', from: 'response.ok ? await response.json() as Quota : null', to: 'await response.json() as Quota' },
     { id: 'me-ignore-status-only', file: 'shared/api/account.ts', from: '!statusOnly && response.ok ?', to: 'response.ok ?' },
-    { id: 'health-discard-failure-body', file: 'shared/api/health.ts', from: 'data: await response.json() as unknown', to: 'data: response.ok ? await response.json() as unknown : null' },
     { id: 'model-stale-response', file: 'legacy.js', from: "if (token !== stagedToken || !$('mlModelBox')) return;", to: "if (!$('mlModelBox')) return;" },
     { id: 'duration-stale-response', file: 'quotaForm.js', from: 'if (token !== durationToken) return;\n      DURATION = data', to: 'DURATION = data' },
   ],
