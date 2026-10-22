@@ -35,7 +35,7 @@ import {
 } from './features/run/formModel';
 import { isTerminalJob } from './features/run/jobStatus';
 import { ownerTag } from './shared/storage/runMark';
-import { fetchHealthResponse } from './shared/api/health';
+import { healthStore } from './features/run/healthStore';
 import {
   humanElapsed, barUpdate, creepValue, barFraction, barLabel,
   stepState, stepClass, progressCells,
@@ -1589,7 +1589,7 @@ if (ON_FORM) $('urlField').addEventListener('animationend', e => {
 // paste a link and watch nothing happen.
 if (ON_FORM) (async function checkHealth() {
   try {
-    const { data } = await fetchHealthResponse();
+    const { data } = await healthStore.load();
     if (!data.ok) {
       // Список недостающих программ и команду пересборки сервер теперь
       // показывает только владельцу машины и администратору (8.4 плана):
