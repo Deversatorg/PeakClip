@@ -49,7 +49,8 @@ export interface JobRequestBody {
   seq_start: number
   dynamic_duration: boolean
   source_credit: boolean
-  audio_language: string | null
+  /** Omitted when source preview has no applicable dubbing choice (legacy wire format). */
+  audio_language?: string | null
 }
 
 /** Параметры запуска, которые сервер отдаёт назад (jobs/store.PUBLIC_PARAMS). У дорезки пусты. */

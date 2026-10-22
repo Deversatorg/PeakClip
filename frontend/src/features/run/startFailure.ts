@@ -1,0 +1,35 @@
+import type { StartReply } from '../../shared/api/jobs'
+
+export type FailureDecision =
+  | { action: 'signin' | 'resume' }
+  | { action: 'show'; key: string; fallback?: string; detail?: string;
+      retryAfter?: number; resend?: boolean; quota?: boolean }
+
+/** One decision table for the old form and the new form's future start flow. */
+const CODE_TEXT: Record<string, { key: string; fallback: string }> = {
+  pilot_paused: { key: 'js_pilot_paused', fallback: 'Новые прогоны временно приостановлены. Попробуйте позже.' },
+  disk_space_low: { key: 'js_disk_space_low', fallback: 'Сейчас недостаточно места для обработки видео. Попробуйте позже.' },
+  queue_full: { key: 'js_start_queue_full', fallback: 'Очередь заполнена. Попробуйте позже.' },
+  queue_unavailable: { key: 'js_start_queue_unavailable', fallback: 'Очередь сейчас недоступна. Попробуйте позже.' },
+  storage_exhausted: { key: 'js_start_storage_exhausted', fallback: 'Не хватает места для новых клипов.' },
+  email_not_verified: { key: 'auth_err_unverified', fallback: 'Сначала подтвердите адрес почты.' },
+}
+
+export function startFailure(reply: StartReply): FailureDecision {
+  if (reply.kind === 'signin') return { action: 'signin' }
+  if (reply.kind === 'lost') return {
+    action: 'show', key: reply.reason === 'body' ? 'err_start' : 'err_offline',
+  }
+  if (reply.kind === 'accepted') throw new Error('Принятый запуск не является отказом')
+  if (reply.status === 401) return { action: 'signin' }
+  if (reply.status === 409) return { action: 'resume' }
+  const code = reply.code || (typeof reply.detail === 'string' ? reply.detail : null)
+  const known = code && Object.hasOwn(CODE_TEXT, code) ? CODE_TEXT[code] : undefined
+  if (known) return { action: 'show', ...known, resend: code === 'email_not_verified' }
+  if (reply.status === 402) return { action: 'show', key: 'quota_err_generic', quota: true }
+  if (reply.status === 429 && reply.retryAfter !== null)
+    return { action: 'show', key: 'js_start_retry_after',
+      fallback: 'Слишком часто. Повторите через {seconds} с.', retryAfter: reply.retryAfter }
+  if (typeof reply.detail === 'string') return { action: 'show', key: '', detail: reply.detail }
+  return { action: 'show', key: 'err_start' }
+}

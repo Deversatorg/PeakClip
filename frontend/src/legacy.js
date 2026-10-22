@@ -27,6 +27,12 @@ import {
 // модульная — под именем launchJob.
 import { cancelJob, fetchJob, startJob as launchJob } from './shared/api/jobs';
 import { runStore } from './features/run/runStore';
+import { startFailure } from './features/run/startFailure';
+import {
+  buildJobBody, methodAvailable as formMethodAvailable,
+  poolBounds as formPoolBounds, rerankerValue as formRerankerValue,
+  usesChatScan as formUsesChatScan, visibleParts,
+} from './features/run/formModel';
 import { isTerminalJob } from './features/run/jobStatus';
 import { ownerTag } from './shared/storage/runMark';
 import { fetchHealthResponse } from './shared/api/health';
@@ -417,25 +423,26 @@ function radioValue(name) {
   return el ? el.value : '';
 }
 
-/* Готовый Twitch Clip (mode=clip): один ролик по ссылке на клип, целиком.
-   Режим есть только у Twitch; на других площадках радио «clip» не видно,
-   но могло остаться отмеченным — поэтому платформа проверяется каждый раз. */
-function isClipMode() {
-  return radioValue('platform') === 'twitch' && radioValue('mode') === 'clip';
-}
-
-/* Режим в запросе: у YouTube свой выбор, у Twitch — моменты или клип,
-   у Kick — только моменты. */
-function jobMode() {
-  const platform = radioValue('platform');
-  if (platform === 'youtube') return radioValue('mode') === 'clip' ? 'highlights' : radioValue('mode');
-  return isClipMode() ? 'clip' : 'highlights';
+// Старые элементы формы — временный адаптер к чистой модели шага г1.
+function readFormState() {
+  return {
+    url: $('url').value.trim(), platform: radioValue('platform'), mode: radioValue('mode'),
+    method: radioValue('method') || 'off', dualCut: $('dualCut').checked,
+    mlModel: radioValue('mlModel') || 'active', top: +$('top').value,
+    candidateCount: +$('candidateCount').value, maxDuration: +$('maxDuration').value,
+    ignoreStart: +$('ignoreStart').value, ignoreEnd: +$('ignoreEnd').value,
+    delay: +$('delay').value, cutQuality: radioValue('cutQuality'),
+    vertical: radioValue('vertical'), resolution: radioValue('resolution'),
+    seqStart: +$('seqStart').value, seqStartText: $('seqStartText').value,
+    dynamicDuration: $('dynamicDuration').checked, sourceCredit: $('sourceCredit').checked,
+    audioLanguage: chosenAudioLanguage(),
+  };
 }
 
 /* Чат сканируется только при поиске моментов на Twitch и Kick: от него
    зависят «Точность нарезки», пропуск начала и конца и метод отбора. */
 function usesChatScan() {
-  return radioValue('platform') !== 'youtube' && !isClipMode();
+  return formUsesChatScan({ platform: radioValue('platform'), mode: radioValue('mode') });
 }
 function setRadio(name, value) {
   const el = document.querySelector(`input[name="${name}"][value="${value}"]`);
@@ -517,7 +524,6 @@ function renderStudio() {
    разработчика «Умный отбор» можно нарезать сразу двумя способами — это
    реранкер local_ml (топ чата ∪ топ модели, две группы в результатах). */
 const LOCAL_ML_MODES = ['local_ml', 'local_ml_only'];
-const DEV_ONLY_METHODS = ['heuristic', 'ollama'];
 const DEFAULT_POOL = 20;
 const DEV_MODE_KEY = 'peakclip_dev_mode';
 // Что случилось + почему + что теперь: выбор поменялся не по клику человека,
@@ -531,12 +537,8 @@ const METHOD_FALLBACK_NOTE = {
 };
 
 function rerankerValue() {
-  // На YouTube карточка метода скрыта: выбор, которого не видно, не должен
-  // менять прогон. Там и переставлять нечего — кандидатов ровно N.
-  if (radioValue('platform') === 'youtube') return 'off';
-  const method = radioValue('method') || 'off';
-  if (method === 'local_ml_only' && DEV_MODE && $('dualCut').checked) return 'local_ml';
-  return method;
+  return formRerankerValue({ platform: radioValue('platform'),
+    method: radioValue('method') || 'off', dualCut: $('dualCut').checked }, DEV_MODE);
 }
 
 /* Модель умного отбора — служебный выбор DEV: действующая или замороженная
@@ -563,11 +565,6 @@ async function loadStagedModel() {
 
 function stagedModelOk() {
   return !!(STAGED_MODEL && STAGED_MODEL.available && STAGED_MODEL.allowed);
-}
-
-function modelTrackValue() {
-  if (!DEV_MODE || !LOCAL_ML_MODES.includes(rerankerValue()) || !stagedModelOk()) return 'active';
-  return radioValue('mlModel') === 'staged_v3' ? 'staged_v3' : 'active';
 }
 
 function syncModelTrack() {
@@ -597,9 +594,7 @@ function syncModelTrack() {
 // анализ медиа. 2–10× — тот же диапазон, что проверяет бэкенд; нижняя
 // граница 5 — минимум, который принимает /api/jobs.
 function poolBounds(reranker, top) {
-  return LOCAL_ML_MODES.includes(reranker)
-    ? [Math.max(5, 2 * top), 10 * top]
-    : [Math.max(5, top), 200];
+  return formPoolBounds(reranker, top);
 }
 // Тщательность умного отбора: из скольких всплесков на один клип выбирает
 // модель. Все ступени внутри 2–10×, которые принимает бэкенд.
@@ -637,9 +632,7 @@ function syncPool(reset) {
 }
 
 function methodAvailable(value) {
-  if (LOCAL_ML_MODES.includes(value)) return LOCAL_ML_OK !== false;
-  if (DEV_ONLY_METHODS.includes(value)) return DEV_MODE;
-  return true;
+  return formMethodAvailable(value, DEV_MODE, LOCAL_ML_OK);
 }
 
 function noteMethod(text) {
@@ -1764,42 +1757,8 @@ async function startJob() {
     if (typed !== seqStartSeconds) setSeqStart(typed, { fromText: true });
   }
 
-  const clip = isClipMode();
-  const body = {
-    url,
-    // Готовый клип — один ролик; сервер всё равно приводит запрос к нему.
-    top: clip ? 1 : +$('top').value,
-    candidate_count: +$('candidateCount').value,
-    reranker,
-    // Чьим порядком режет умный отбор: graded v3 — только из DEV и только с
-    // разрешения сервера (modelTrackValue), иначе действующая модель.
-    model_track: modelTrackValue(),
-    comparison_mode: false,
-    max_duration: +$('maxDuration').value,
-    // «Пропустить начало/конец» — карточка «Где искать», и у YouTube она
-    // скрыта. Раньше скрытые 300 с всё равно уходили: у ролика молча
-    // выпадали первые пять минут из выбора пиков, а тариф их не считал. У
-    // YouTube своя защита от заставки (15 с, youtube_analyzer).
-    ignore_start: radioValue('platform') === 'youtube' ? 0 : +$('ignoreStart').value,
-    ignore_end: radioValue('platform') === 'youtube' ? 0 : +$('ignoreEnd').value,
-    delay_compensation: +$('delay').value,
-    // Субтитры вшиваются в окне клипа после нарезки (план 2026-10-07):
-    // нарезка их не вшивает, и в запросе этих полей больше нет.
-    use_asr: true,
-    refine: radioValue('cutQuality') === 'deep',
-    // Качество и формат обязательны (checkLooks выше), подставлять за
-    // человека нечего.
-    vertical: radioValue('vertical'),
-    resolution: radioValue('resolution'),
-    // Модель распознавания одна — large-v3-turbo; старую (small) сняли из формы.
-    asr_model: 'large-v3-turbo',
-    platform: radioValue('platform'),
-    mode: jobMode(),
-    seq_start: +$('seqStart').value,
-    dynamic_duration: $('dynamicDuration').checked,
-    source_credit: $('sourceCredit').checked,
-    audio_language: chosenAudioLanguage(),
-  };
+  const form = readFormState(); // setSeqStart мог обновить скрытое поле.
+  const body = buildJobBody(form, DEV_MODE, STAGED_MODEL);
   resetRunView({ platform: body.platform, burnSubs: body.burn_subs, vertical: body.vertical });
   $('status-section').scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'start' });
   const launchEpoch = runStore.getSnapshot().epoch;
@@ -1830,34 +1789,35 @@ async function startJob() {
     $('startBtn').disabled = false;
     hide('status-section');
     // 2xx без номера прогона — «не удалось начать», обрыв сети — «нет связи».
-    showStartError(reply && reply.reason === 'body' ? tk('err_start') : tk('err_offline'));
+    const decision = reply ? startFailure(reply) : { key: 'err_offline' };
+    showStartError(tk(decision.key));
     return;
   }
 
   if (reply.kind !== 'accepted') {
+    const decision = startFailure(reply);
     // Прогон у человека уже идёт (один активный на аккаунт) — показываем его,
     // а не отказ: раньше это был тупик, прогон шёл, а увидеть его было негде.
-    if (reply.status === 409 && await resumeRun({ conflict: true })) return;
+    if (decision.action === 'resume' && await resumeRun({ conflict: true })) return;
     $('startBtn').disabled = false;
     hide('status-section');
     // 401 — сессия кончилась, пока страница была открыта: разговор тот же,
     // что с гостем.
-    if (reply.kind === 'signin') {
+    if (decision.action === 'signin') {
       askToSignIn();
       return;
     }
     // 402 — отказ тарифа: сервер прислал код и числа, слова собирает
     // интерфейс. Коды аккаунта (адрес не подтверждён) переводит та же таблица,
     // что и окно входа. Остальные ответы — готовая строка, как и раньше.
-    const detail = reply.detail;
-    // Строкой показываем только строку: отказ проверки формы (422) — список
-    // полей, и в полосе раньше стояло «[object Object]».
-    showStartError(reply.status === 402 ? quotaRefusal(detail)
-                   : (errorText(tk, detail)
-                      || (typeof detail === 'string' && detail) || tk('err_start')),
-                   // Адрес не подтверждён — рядом с отказом сразу кнопка
-                   // нового письма, а не отсылка искать её где-то ещё.
-                   { resend: detail === 'email_not_verified' });
+    const display = decision.action === 'show' ? decision
+      : { key: '', detail: typeof reply.detail === 'string' ? reply.detail : undefined,
+          resend: reply.detail === 'email_not_verified' };
+    const translated = display.quota ? quotaRefusal(reply.detail) : errorText(tk, reply.detail);
+    const text = display.retryAfter !== undefined
+      ? tk(display.key, display.fallback || undefined).replace('{seconds}', String(display.retryAfter))
+      : translated || display.detail || tk(display.key || 'err_start', display.fallback || undefined);
+    showStartError(text, { resend: display.resend === true });
     return;
   }
 
@@ -9919,18 +9879,19 @@ document.querySelectorAll('input[name="platform"]').forEach(radio => {
 function syncSourceForm() {
   const platform = radioValue('platform');
   if (!platform) return;
-  const isYoutube = platform === 'youtube';
-  const clip = isClipMode();
-  const scan = usesChatScan();
+  const parts = visibleParts({ platform, mode: radioValue('mode') });
+  const isYoutube = parts.sequential;
+  const clip = !parts.clipLength;
+  const scan = parts.where;
   const lblUrl = document.querySelector('label[for="url"]');
   const inputUrl = $('url');
   const hintUrl = document.querySelector('.urlbox .hint');
   const urlCue = $('urlCue') || document.querySelector('.urlbox__cue span');
 
   // Режимы есть у YouTube и Twitch; у Kick выбирать не из чего.
-  $('modeContainer').style.display = platform === 'kick' ? 'none' : 'block';
-  $('optModeSeq').classList.toggle('hidden', !isYoutube);
-  $('optModeClip').classList.toggle('hidden', platform !== 'twitch');
+  $('modeContainer').style.display = parts.mode ? 'block' : 'none';
+  $('optModeSeq').classList.toggle('hidden', !parts.sequential);
+  $('optModeClip').classList.toggle('hidden', !parts.clip);
 
   // Пропуск начала и конца и метод отбора — про скан чата. У готового клипа
   // нет и числа роликов с длиной: ролик один, и длину задал автор клипа.

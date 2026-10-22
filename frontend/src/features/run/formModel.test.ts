@@ -1,0 +1,100 @@
+// @vitest-environment node
+import { describe, expect, it } from 'vitest'
+import { fixture } from '../../test/fakeApi'
+import { buildJobBody, canStart, DEFAULT_FORM, jobMode, methodAvailable,
+  modelTrackValue, poolBounds, reduceForm, rerankerValue, syncMethod,
+  usesChatScan, validateForm, visibleParts, type RunFormState } from './formModel'
+
+const ready = (patch: Partial<RunFormState> = {}): RunFormState => ({
+  ...DEFAULT_FORM, url: 'https://twitch.tv/videos/123', platform: 'twitch',
+  resolution: '720p', cutQuality: 'deep', vertical: 'off', method: 'off', candidateCount: 20, ...patch,
+})
+
+describe('площадка и режим', () => {
+  it('новая форма начинает с умного отбора и автоматического кадра', () => {
+    expect(DEFAULT_FORM).toMatchObject({ method: 'local_ml_only', vertical: 'auto', candidateCount: 30 })
+  })
+  it.each([
+    ['twitch', 'highlights', true, 'highlights'],
+    ['twitch', 'clip', false, 'clip'],
+    ['kick', 'highlights', true, 'highlights'],
+    ['kick', 'clip', true, 'highlights'],
+    ['youtube', 'highlights', false, 'highlights'],
+    ['youtube', 'sequential', false, 'sequential'],
+    ['youtube', 'clip', false, 'highlights'],
+  ] as const)('%s/%s', (platform, mode, scan, wireMode) => {
+    const state = ready({ platform, mode })
+    expect(usesChatScan(state)).toBe(scan)
+    expect(jobMode(state)).toBe(wireMode)
+    expect(visibleParts(state)).toMatchObject({
+      mode: platform !== 'kick', sequential: platform === 'youtube',
+      clip: platform === 'twitch', where: scan, method: scan, quality: scan,
+    })
+  })
+
+  it('сбрасывает только режим, которого нет у новой площадки', () => {
+    expect(reduceForm(ready({ mode: 'clip' }), { platform: 'youtube' }).mode).toBe('highlights')
+    expect(reduceForm(ready({ platform: 'youtube', mode: 'sequential' }), { platform: 'kick' }).mode).toBe('highlights')
+    expect(reduceForm(ready({ mode: 'highlights' }), { platform: 'kick' }).mode).toBe('highlights')
+  })
+})
+
+describe('метод и допуск модели', () => {
+  it.each(['local_ml', 'local_ml_only'])('%s исчезает только при явном отказе health', method => {
+    expect(methodAvailable(method, false, null)).toBe(true)
+    expect(methodAvailable(method, false, false)).toBe(false)
+    expect(syncMethod(ready({ method: method as RunFormState['method'] }), false, false).method).toBe('off')
+  })
+  it('служебный метод пропадает при выключении DEV', () => {
+    expect(methodAvailable('ollama', false, true)).toBe(false)
+    expect(methodAvailable('heuristic', true, false)).toBe(true)
+  })
+  it('две группы и staged_v3 разрешены только при DEV, ML и допуске сервера', () => {
+    const state = ready({ method: 'local_ml_only', dualCut: true, mlModel: 'staged_v3' })
+    expect(rerankerValue(state, true)).toBe('local_ml')
+    expect(rerankerValue(state, false)).toBe('local_ml_only')
+    expect(modelTrackValue(state, true, { available: true, allowed: true })).toBe('staged_v3')
+    expect(modelTrackValue(state, false, { available: true, allowed: true })).toBe('active')
+    expect(modelTrackValue(state, true, { available: true, allowed: false })).toBe('active')
+    expect(modelTrackValue({ ...state, platform: 'youtube' }, true, { available: true, allowed: true })).toBe('active')
+    expect(poolBounds('local_ml', 5)).toEqual([10, 50])
+  })
+})
+
+describe('запуск', () => {
+  it('создаёт тело как у эталона POST /api/jobs и сохраняет отсутствие дорожки', () => {
+    const expected = fixture('POST /api/jobs', 'ok').request.body as Record<string, unknown>
+    const state = ready({
+      url: expected.url as string,
+      top: expected.top as number, candidateCount: expected.candidate_count as number,
+      maxDuration: expected.max_duration as number, ignoreStart: expected.ignore_start as number,
+      ignoreEnd: expected.ignore_end as number, delay: expected.delay_compensation as number,
+      sourceCredit: expected.source_credit as boolean, dynamicDuration: expected.dynamic_duration as boolean,
+      audioLanguage: expected.audio_language as string | null,
+    })
+    expect(buildJobBody(state, false, null)).toEqual(expected)
+    expect(JSON.parse(JSON.stringify(buildJobBody({ ...state, audioLanguage: undefined }, false, null))))
+      .not.toHaveProperty('audio_language')
+  })
+  it('готовый Twitch-клип всегда один; YouTube не получает скрытые пропуски', () => {
+    expect(buildJobBody(ready({ mode: 'clip', top: 9 }), false, null)).toMatchObject({ top: 1, mode: 'clip' })
+    expect(buildJobBody(ready({ platform: 'youtube', mode: 'sequential' }), false, null))
+      .toMatchObject({ mode: 'sequential', reranker: 'off', ignore_start: 0, ignore_end: 0 })
+  })
+  it('проверяет ссылку, обязательные решения, пул и введённый старт по порядку', () => {
+    expect(validateForm(DEFAULT_FORM, false)?.field).toBe('url')
+    expect(validateForm(ready({ resolution: '' }), false)).toMatchObject({ field: 'looks', missing: ['resolution'] })
+    expect(validateForm(ready({ method: 'local_ml_only', candidateCount: 5 }), false))
+      .toMatchObject({ field: 'candidateCount', min: 10, max: 50 })
+    expect(validateForm(ready({ platform: 'youtube', mode: 'sequential', seqStartText: '01:70:00' }), false)?.field)
+      .toBe('seqStartText')
+    expect(validateForm(ready({ platform: 'youtube', mode: 'sequential', seqStartText: '01:20:00' }), false))
+      .toBeNull()
+  })
+  it('готовность требует health и отсутствия параллельного запуска/опроса и блока квоты', () => {
+    const input = { healthReady: true, sending: false, watching: false, quotaBlocked: false }
+    expect(canStart(input)).toBe(true)
+    for (const key of ['healthReady', 'sending', 'watching', 'quotaBlocked'] as const)
+      expect(canStart({ ...input, [key]: key !== 'healthReady' })).toBe(false)
+  })
+})

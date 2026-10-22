@@ -68,6 +68,11 @@ import { FRONTEND_DIR } from '../lib/source.mjs'
  */
 export const KNOWN_DIFFERENCES = [
   {
+    id: 'retry-after-shown-on-empty-429',
+    reason: 'если 429 прислал Retry-After без текста detail, форма теперь показывает срок повтора вместо общей ошибки; это требование P05',
+    accepted: 'только ключ js_start_retry_after и его показ приводятся к прежнему err_start для сравнения остальных эффектов; срок и выбор ключа отдельно проверяет startFailure.test.ts',
+  },
+  {
     id: 'attempt-kept-on-2xx-without-job-id',
     reason:
       'ответ 2xx без номера прогона (202 {}, не JSON, пустое тело, пустой job_id) — «ответ потерян», сервер мог ' +
@@ -466,9 +471,28 @@ export default {
   id: 6,
   title: 'запросы к заданиям (shared/api/jobs, shared/storage/jobAttempt)',
   base: '3ade1cf',
-  modules: ['shared/api/jobs.ts'],
+  modules: ['shared/api/jobs.ts', 'features/run/formModel.ts', 'features/run/startFailure.ts'],
   oldModules: ['jobRequests.js'],
   functions: ['startJob', 'pollExtension'],
+  helpers: ['readFormState'],
+  // Г1 меняет только способ чтения полей: число и порядок вызовов `$` больше
+  // не контракт транспорта. Сохраняем запросы, ответы, хранилище и эффекты UI.
+  project(label, data) {
+    if (label !== 'startJob') return data
+    const after = /** @type {any} */ (data.after)
+    const relevant = ['startBtn', 'status-section', 'cancelBtn']
+    const log = data.log.filter((entry) => /** @type {any[]} */ (entry)[0] !== '$')
+      .map((entry) => {
+        const effect = /** @type {any[]} */ (entry)
+        if (effect[0] === 'tk' && effect[1] === 'js_start_retry_after') return ['tk', 'err_start', undefined]
+        if (effect[0] === 'showStartError' && effect[1] === 'T:js_start_retry_after')
+          return ['showStartError', 'T:err_start', effect[2]]
+        return effect
+      })
+    return { log,
+      after: { ...after, els: Object.fromEntries(relevant.filter(id => id in after.els)
+        .map(id => [id, after.els[id]])) } }
+  },
   async: true,
   hostScope(side) {
     const cur = side.cur
@@ -493,6 +517,8 @@ export default {
     /** @type {Record<string, any>} */
     const sandbox = {
       runStore: { getSnapshot: () => ({ epoch: 0 }) },
+      DEV_MODE: false,
+      STAGED_MODEL: null,
       console: { error: (/** @type {unknown[]} */ ...args) => note('console.error', ...args) },
       fetch: (/** @type {unknown[]} */ ...args) => cur.fetch(...args),
       // Элементы страницы. Нет элемента (cur.noEls) — null, как у страницы без формы.
@@ -515,6 +541,10 @@ export default {
       quotaRefusal: (/** @type {unknown} */ detail) => { note('quotaRefusal', detail); return 'Q:' + JSON.stringify(detail) },
       errorText: (/** @type {unknown} */ fn, /** @type {unknown} */ detail) => {
         note('errorText', typeof fn, detail)
+        if (detail === 'email_not_verified') {
+          note('tk', 'auth_err_unverified', 'Сначала подтвердите адрес почты: ссылка — в письме, которое пришло при регистрации')
+          return 'T:auth_err_unverified'
+        }
         return typeof detail === 'string' && detail.length < 14 ? 'E:' + detail : ''
       },
       rerankerValue: () => 'off',
