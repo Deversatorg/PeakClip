@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useI18n } from '../../useI18n'
-import { humanElapsed, progressCells, stepClass, stepState, STAGE_ORDER } from './progress'
+import { barUpdate, creepValue, humanElapsed, progressCells, stepClass, stepState, STAGE_ORDER } from './progress'
 import { canCancelJob } from './jobStatus'
 import type { RunState } from './runStore'
 import type { WatchEvent } from './jobWatch'
@@ -46,6 +46,7 @@ export function StatusPanel({ state, note, watchEvent, cancelling = false, onCan
   const { t, lang } = useI18n()
   const [logOpen, setLogOpen] = useState(false)
   const [now, setNow] = useState(() => Date.now())
+  const [shownPercent, setShownPercent] = useState(0)
   useEffect(() => {
     if (!state.active) return
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
@@ -53,10 +54,20 @@ export function StatusPanel({ state, note, watchEvent, cancelling = false, onCan
   }, [state.active])
   const snapshot = state.snapshot
   const progress = snapshot?.progress ?? {}
+  const realPercent = Math.min(100, Math.max(0, state.percent ?? progress.percent ?? 0))
+  const target = barUpdate(progress, Math.max(shownPercent, realPercent)).target
+  useEffect(() => {
+    if (!state.active || target <= realPercent) return
+    const timer = window.setInterval(() => setShownPercent(previous => {
+      const base = Math.max(previous, realPercent)
+      return creepValue(base, target) ?? base
+    }), 1000)
+    return () => window.clearInterval(timer)
+  }, [state.active, realPercent, target])
   const stage = state.status === 'publishing' ? 'publishing' : (progress.stage ?? state.status)
   const lastLive = useMemo(() => stage === 'error' ? 'cutting' : stage, [stage])
   const displayStage = stepState(stage, lastLive).stage
-  const percent = Math.min(100, Math.max(0, state.percent ?? progress.percent ?? 0))
+  const percent = state.active ? Math.max(realPercent, shownPercent) : realPercent
   const label = statusLabels[state.status || '']
   const title = label ? t(`status_${state.status}`, lang === 'ru' ? label[0] : label[1]) : (state.status || '—')
   const cells = progressCells(progress, key => t(key, key), () => lang)

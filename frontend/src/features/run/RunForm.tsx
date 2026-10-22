@@ -73,7 +73,7 @@ export default function RunForm() {
           resend={controller.resend} onLaunch={controller.launch} />}
       </div>
       {(controller.run.jobId || controller.sending || controller.watchEvent?.kind === 'gone') &&
-        <StatusPanel state={controller.run} note={controller.note}
+        <StatusPanel key={controller.run.jobId || 'pending'} state={controller.run} note={controller.note}
           watchEvent={controller.watchEvent?.kind === 'snapshot' ? null : controller.watchEvent}
           cancelling={controller.cancelling} onCancel={controller.cancel}
           logs={controller.logs} cancelError={controller.cancelError} />}

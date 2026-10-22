@@ -223,6 +223,49 @@ test('React-форма отбрасывает ответ прежнего акк
   }
 });
 
+test('React-форма переживает сеть и 401, затем останавливается на 404', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ serviceWorkers: 'block' });
+    await page.addInitScript(() => {
+      window.__needAccountCount = 0;
+      window.addEventListener('peakclip:need-account', () => { window.__needAccountCount++; });
+    });
+    const materialize = record => ({ status: record.response.status,
+      body: JSON.parse(JSON.stringify(record.response.body).replaceAll('<uuid:1>', 'job-browser')
+        .replaceAll('<ts>', '2026-10-21T19:00:00Z')) });
+    let reads = 0;
+    const state = await mockHome(page, site.base, {
+      'GET /api/jobs/active': materialize(fixture('GET /api/jobs/active', 'running')),
+      'GET /api/jobs/job-browser': () => {
+        reads++;
+        if (reads <= 3) return { status: 503, body: { detail: 'offline' } };
+        if (reads === 4) return materialize(fixture('GET /api/jobs/{job_id}', 'running'));
+        if (reads <= 6) return materialize(fixture('GET /api/jobs/{job_id}', 'unauthorized'));
+        return materialize(fixture('GET /api/jobs/{job_id}', 'not_found'));
+      },
+    });
+    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => document.querySelector('#status-section')?.textContent.includes('Нет связи с сервером'));
+    await page.waitForFunction(() => document.querySelector('#status-section [role="progressbar"]')?.getAttribute('aria-valuenow') === '72');
+    await page.waitForFunction(() => window.__needAccountCount === 1);
+    await page.waitForFunction(() => document.querySelector('#status-section')?.textContent.includes('Задача больше не найдена'));
+    const completedReads = reads;
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    assert.equal(reads, completedReads);
+    assert.equal(await page.evaluate(() => window.__needAccountCount), 1);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
 test('главная и предпросмотр источника работают с API из эталонов', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен; CI запускает с PEAKCLIP_BROWSER_SMOKE_REQUIRED=1'); return; }

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { RunState } from './runStore'
 import { StatusPanel } from './StatusPanel'
@@ -38,6 +38,22 @@ describe('StatusPanel', () => {
     expect(screen.getByText('2 / 4')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Журнал работы' }))
     expect(document.querySelector('pre')?.textContent).toBe('first line\nsecond line')
+  })
+
+  it('moves the bar gently toward the current step while the server works', () => {
+    vi.useFakeTimers()
+    try {
+      const snapshot = { status: 'running', progress: { stage: 'scanning', percent: 10 },
+        log_lines: [], log_total: 0 } as unknown as RunState['snapshot']
+      render(<StatusPanel state={run('running', { percent: 10, snapshot })} />)
+      expect(document.querySelector('#barFill')).toHaveStyle({ '--fill': '0.1' })
+      act(() => vi.advanceTimersByTime(1000))
+      const fill = Number((document.querySelector('#barFill') as HTMLElement).style.getPropertyValue('--fill'))
+      expect(fill).toBeGreaterThan(0.1)
+      expect(fill).toBeLessThan(0.16)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it.each([
