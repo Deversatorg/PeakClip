@@ -1,3 +1,4 @@
+import { StrictMode } from 'react'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { RunState } from './runStore'
@@ -54,6 +55,18 @@ describe('StatusPanel', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('cleans up the clock and progress timers after a StrictMode remount', () => {
+    vi.useFakeTimers()
+    try {
+      const snapshot = { status: 'running', progress: { stage: 'scanning', percent: 10 },
+        log_lines: [], log_total: 0 } as unknown as RunState['snapshot']
+      const view = render(<StrictMode><StatusPanel state={run('running', { percent: 10, snapshot })} /></StrictMode>)
+      expect(vi.getTimerCount()).toBe(2)
+      view.unmount()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { vi.useRealTimers() }
   })
 
   it.each([
