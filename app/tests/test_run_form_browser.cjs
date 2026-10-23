@@ -308,45 +308,54 @@ test('React-форма находит принятое задание после
   }
 });
 
-test('React-форма после 402, 403 и 422 показывает отказ и разрешает исправить запуск', { timeout: 60_000 }, async t => {
-  const playwright = playwrightModule();
-  if (!playwright) { t.skip('Playwright не установлен'); return; }
-  const site = await startSite();
-  let browser;
-  try {
-    browser = await playwright.chromium.launch({ headless: true });
-    const page = await browser.newPage({ serviceWorkers: 'block' });
-    const refusals = ['quota_exhausted', 'email_not_verified', 'invalid_body']
-      .map(name => fixture('POST /api/jobs', name).response);
-    const messages = [/лимит|минут|квот/i, /подтверд.*почт|почт.*подтверд/i, /ошиб|проверь/i];
-    let posts = 0;
-    const state = await mockHome(page, site.base, {
-      'POST /api/jobs': () => refusals[Math.min(posts++, refusals.length - 1)],
-    });
-    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
-    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
-    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
-    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-    await page.locator('input[name="resolution"][value="720p"]').check({ force: true });
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
-      const posted = page.waitForResponse(response => new URL(response.url()).pathname === '/api/jobs'
-        && response.request().method() === 'POST');
-      await page.locator('#startBtn').click();
-      await posted;
-      await page.waitForFunction(() => document.querySelector('#startError')?.textContent?.trim()
-        && !document.querySelector('#startBtn')?.disabled);
-      assert.equal(posts, attempt);
-      assert.match(await page.locator('#startError').textContent(), messages[attempt - 1]);
-      if (attempt === 2) assert.equal(await page.locator('#startError .resend__btn').count(), 1);
+for (const form of ['legacy', 'react']) {
+  test(`общий сценарий: ${form} после 402, 403 и 422 показывает отказ и разрешает повторить`, { timeout: 60_000 }, async t => {
+    const playwright = playwrightModule();
+    if (!playwright) { t.skip('Playwright не установлен'); return; }
+    const site = await startSite();
+    let browser;
+    try {
+      browser = await playwright.chromium.launch({ headless: true });
+      const page = await browser.newPage({ serviceWorkers: 'block' });
+      const refusals = ['quota_exhausted', 'email_not_verified', 'invalid_body']
+        .map(name => fixture('POST /api/jobs', name).response);
+      const messages = [/лимит|минут|квот/i, /подтверд.*почт|почт.*подтверд/i, /ошиб|проверь/i];
+      let posts = 0;
+      const state = await mockHome(page, site.base, {
+        'POST /api/jobs': () => refusals[Math.min(posts++, refusals.length - 1)],
+      });
+      await page.goto(`${site.base}/?runForm=${form}`, { waitUntil: 'domcontentloaded' });
+      if (form === 'legacy') await homeReady(page, state);
+      await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+      await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+      await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+      await page.locator('input[name="resolution"][value="720p"]').check({ force: true });
+      await page.locator('label').filter({ has: page.locator('input[name="vertical"][value="off"]') }).click();
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+        const posted = page.waitForResponse(response => new URL(response.url()).pathname === '/api/jobs'
+          && response.request().method() === 'POST');
+        await page.locator('#startBtn').click();
+        await posted;
+        await page.waitForFunction(() => {
+          const error = document.querySelector('#startError');
+          return error?.textContent?.trim() && !error.classList.contains('hidden')
+            && !document.querySelector('#startBtn')?.disabled;
+        });
+        assert.equal(posts, attempt);
+        const message = await page.locator('#startError').textContent();
+        assert.ok(message.trim().length > 0);
+        if (form === 'react') assert.match(message, messages[attempt - 1]);
+        if (attempt === 2) assert.equal(await page.locator('#startError .resend__btn').count(), 1);
+      }
+      assert.deepEqual(state.errors, []);
+      assert.deepEqual(state.unexpected, []);
+    } finally {
+      await browser?.close();
+      await site.close();
     }
-    assert.deepEqual(state.errors, []);
-    assert.deepEqual(state.unexpected, []);
-  } finally {
-    await browser?.close();
-    await site.close();
-  }
-});
+  });
+}
 
 test('React-форма восстанавливает запуск после сбоя health без перезагрузки', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
@@ -995,46 +1004,6 @@ for (const mode of ['legacy', 'react']) {
     }
   });
 }
-
-test('отказы 402, 403 и 422 возвращают форму и показывают причину', { timeout: 60_000 }, async t => {
-  const playwright = playwrightModule();
-  if (!playwright) { t.skip('Playwright не установлен; CI запускает с PEAKCLIP_BROWSER_SMOKE_REQUIRED=1'); return; }
-  const site = await startSite();
-  let browser;
-  try {
-    browser = await playwright.chromium.launch({ headless: true });
-    const page = await browser.newPage({ serviceWorkers: 'block' });
-    const refusals = ['quota_exhausted', 'email_not_verified', 'invalid_body']
-      .map(name => fixture('POST /api/jobs', name).response);
-    let posts = 0;
-    const state = await mockHome(page, site.base, {
-      'POST /api/jobs': () => refusals[Math.min(posts++, refusals.length - 1)],
-    });
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.locator('label').filter({ has: page.locator('input[name="platform"][value="twitch"]') }).click();
-    await page.locator('#url').fill('https://www.twitch.tv/videos/2345678901');
-    for (const [name, value] of [['resolution', '720p'], ['cutQuality', 'deep'], ['vertical', 'off']]) {
-      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
-    }
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      const posted = page.waitForResponse(response => new URL(response.url()).pathname === '/api/jobs'
-        && response.request().method() === 'POST');
-      await page.locator('#startBtn').click();
-      await posted;
-      await page.waitForFunction(() => document.querySelector('#startError')?.classList.contains('hidden') === false
-        && document.querySelector('#startBtn')?.disabled === false);
-      assert.equal(posts, attempt);
-      assert.ok((await page.locator('#startError').textContent()).trim().length > 0);
-      if (attempt === 2) assert.equal(await page.locator('#startError .resend__btn').count(), 1);
-    }
-    assert.deepEqual(state.errors, []);
-    assert.deepEqual(state.unexpected, []);
-  } finally {
-    await browser?.close();
-    await site.close();
-  }
-});
 
 test('смена аккаунта отбрасывает поздний ответ прежнего прогона', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
