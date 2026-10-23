@@ -3879,6 +3879,11 @@ pre#log{
 /* stretch: «Сколько» и «Где искать» стоят парой и должны кончаться на одной
    линии — иначе под короткой из них остаётся пустой угол. */
 .studio__row{display:grid; grid-template-columns:1fr 1fr; gap:var(--s5); align-items:stretch}
+#react-run-shell .run-presets{grid-column:1 / -1; order:0}
+#react-run-shell #whatCard{order:1}
+#react-run-shell #whereCard{order:2}
+#react-run-shell #methodCard{order:3}
+#react-run-shell #looksCard{grid-column:1 / -1; order:4}
 /* «Где искать» не имеет смысла на YouTube (это Twitch-параметры: задержка
    чата и пропуски меряются от начала стрима), поэтому карточку прячем и
    отдаём освободившееся место соседней. */

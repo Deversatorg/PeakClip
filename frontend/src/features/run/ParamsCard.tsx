@@ -77,8 +77,8 @@ export default function ParamsCard({ state, onChange }: Props) {
     </div>
   }
 
-  return <div className="run-params">
-    <div>
+  return <>
+    <div className="run-presets">
       <h3 className="gcard__t">{t('hdr_presets', 'С чего начать')}</h3>
       <div className="presets" id="presets">
         {PRESET_LABELS.map(([id, nameKey, name, metaKey, meta]) => <button key={id} type="button"
@@ -187,5 +187,5 @@ export default function ParamsCard({ state, onChange }: Props) {
         <p className="subs-warn" id="subsWarn" role="status">{t('js_asr_unavailable', 'Распознавание речи не установлено в этой сборке, поэтому субтитров не будет.')}</p>
       </div>}
     </fieldset>
-  </div>
+  </>
 }

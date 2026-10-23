@@ -347,6 +347,71 @@ test('React-форма держит publishing активным и показы�
   }
 });
 
+test('переключение legacy → React → legacy сохраняет активный прогон', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ serviceWorkers: 'block' });
+    const materialize = record => ({ status: record.response.status,
+      body: JSON.parse(JSON.stringify(record.response.body).replaceAll('<uuid:1>', 'job-browser')
+        .replaceAll('<ts>', '2026-10-21T19:00:00Z')) });
+    const state = await mockHome(page, site.base, {
+      'GET /api/jobs/active': materialize(fixture('GET /api/jobs/active', 'running')),
+      'GET /api/jobs/job-browser': materialize(fixture('GET /api/jobs/{job_id}', 'running')),
+    });
+    for (const form of ['legacy', 'react', 'legacy']) {
+      await page.goto(`${site.base}/?runForm=${form}`, { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => document.querySelector('#status-section')?.classList.contains('is-live'));
+      assert.equal(await page.locator('#clipStage').count(), 1);
+      assert.equal(await page.locator('#form-section').count(), form === 'legacy' ? 1 : 0);
+      assert.equal(await page.locator('#react-run-shell').count(), form === 'react' ? 1 : 0);
+      assert.equal(await page.locator('.topnav__link.is-live').count(), 1);
+    }
+    assert.ok(state.seen.filter(r => r.path === '/api/jobs/job-browser').length >= 3);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
+test('карточки React-формы занимают две колонки на широком экране и одну на узком', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const state = await mockHome(page, site.base);
+    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    const positions = () => page.evaluate(() => {
+      const box = id => document.getElementById(id).getBoundingClientRect();
+      return { what: box('whatCard').toJSON(), where: box('whereCard').toJSON(),
+        method: box('methodCard').toJSON(), looks: box('looksCard').toJSON() };
+    });
+    const wide = await positions();
+    assert.ok(Math.abs(wide.what.top - wide.where.top) < 2);
+    assert.ok(wide.where.left > wide.what.right);
+    assert.ok(wide.method.top >= wide.what.bottom);
+    assert.ok(wide.looks.top >= wide.method.bottom);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const narrow = await positions();
+    assert.ok(narrow.where.top >= narrow.what.bottom);
+    assert.ok(narrow.method.top >= narrow.where.bottom);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
 test('главная и предпросмотр источника работают с API из эталонов', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен; CI запускает с PEAKCLIP_BROWSER_SMOKE_REQUIRED=1'); return; }
