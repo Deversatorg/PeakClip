@@ -329,16 +329,27 @@ test('React-форма восстанавливает запуск после с
     const healthy = fixture('GET /api/health', 'guest').response;
     let healthReads = 0;
     const state = await mockHome(page, site.base, {
-      'GET /api/health': () => ++healthReads === 1
-        ? { status: 503, body: { detail: 'unavailable' } } : healthy,
+      'GET /api/health': () => {
+        healthReads++;
+        if (healthReads === 1) return { status: 503, body: { detail: 'unavailable' } };
+        if (healthReads === 2) return { ...healthy, body: { ...healthy.body, pilotPaused: true } };
+        return { ...healthy, body: { ...healthy.body, pilotPaused: false } };
+      },
     });
     await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.waitForFunction(() => document.querySelector('#startBtn')?.disabled === true);
     assert.equal(healthReads, 1);
+    const paused = page.waitForResponse(response => new URL(response.url()).pathname === '/api/health');
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-    await page.waitForFunction(() => document.querySelector('#startBtn')?.disabled === false);
+    await paused;
     assert.equal(healthReads, 2);
+    assert.equal(await page.locator('#startBtn').isDisabled(), true);
+    const recovered = page.waitForResponse(response => new URL(response.url()).pathname === '/api/health');
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await recovered;
+    await page.waitForFunction(() => document.querySelector('#startBtn')?.disabled === false);
+    assert.equal(healthReads, 3);
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
@@ -834,45 +845,49 @@ test('запуск из формы посылает согласованное �
   }
 });
 
-test('завершившийся без вкладки прогон показывается ровно один раз', { timeout: 60_000 }, async t => {
-  const playwright = playwrightModule();
-  if (!playwright) { t.skip('Playwright не установлен; CI запускает с PEAKCLIP_BROWSER_SMOKE_REQUIRED=1'); return; }
-  const site = await startSite();
-  let browser;
-  try {
-    browser = await playwright.chromium.launch({ headless: true });
-    const page = await browser.newPage({ serviceWorkers: 'block' });
-    await page.addInitScript(() => {
-      let hash = 5381;
-      for (const ch of '<redacted>') hash = ((hash * 33) ^ ch.codePointAt(0)) >>> 0;
-      if (!sessionStorage.getItem('finished-seeded')) {
-        localStorage.setItem('peakclip:watchRun', JSON.stringify({ job: 'job-browser', owner: hash.toString(36) }));
-        sessionStorage.setItem('finished-seeded', '1');
-      }
-    });
-    const doneRecord = fixture('GET /api/jobs/{job_id}', 'done');
-    const done = { status: doneRecord.response.status,
-      body: JSON.parse(JSON.stringify(doneRecord.response.body).replaceAll('<uuid:1>', 'job-browser')
-        .replaceAll('<uuid:2>', 'run-browser').replaceAll('<ts>', '2026-10-21T19:00:00Z')) };
-    const state = await mockHome(page, site.base, { 'GET /api/jobs/job-browser': done });
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%');
-    assert.equal(await page.locator('#clips-section').isVisible(), true);
-    assert.equal(await page.evaluate(() => localStorage.getItem('peakclip:watchRun')), null);
-    const firstReads = state.seen.filter(r => r.path === '/api/jobs/job-browser').length;
-    assert.equal(firstReads, 1);
-    await page.reload({ waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    assert.equal(await page.locator('#status-section').isVisible(), false);
-    assert.equal(state.seen.filter(r => r.path === '/api/jobs/job-browser').length, firstReads);
-    assert.deepEqual(state.errors, []);
-    assert.deepEqual(state.unexpected, []);
-  } finally {
-    await browser?.close();
-    await site.close();
-  }
-});
+for (const mode of ['legacy', 'react']) {
+  test(`общий сценарий: завершившийся без вкладки прогон ${mode} показывается ровно один раз`, { timeout: 60_000 }, async t => {
+    const playwright = playwrightModule();
+    if (!playwright) { t.skip('Playwright не установлен; CI запускает с PEAKCLIP_BROWSER_SMOKE_REQUIRED=1'); return; }
+    const site = await startSite();
+    let browser;
+    try {
+      browser = await playwright.chromium.launch({ headless: true });
+      const page = await browser.newPage({ serviceWorkers: 'block' });
+      await page.addInitScript(() => {
+        let hash = 5381;
+        for (const ch of '<redacted>') hash = ((hash * 33) ^ ch.codePointAt(0)) >>> 0;
+        if (!sessionStorage.getItem('finished-seeded')) {
+          localStorage.setItem('peakclip:watchRun', JSON.stringify({ job: 'job-browser', owner: hash.toString(36) }));
+          sessionStorage.setItem('finished-seeded', '1');
+        }
+      });
+      const doneRecord = fixture('GET /api/jobs/{job_id}', 'done');
+      const done = { status: doneRecord.response.status,
+        body: JSON.parse(JSON.stringify(doneRecord.response.body).replaceAll('<uuid:1>', 'job-browser')
+          .replaceAll('<uuid:2>', 'run-browser').replaceAll('<ts>', '2026-10-21T19:00:00Z')) };
+      const state = await mockHome(page, site.base, { 'GET /api/jobs/job-browser': done });
+      await page.goto(`${site.base}/?runForm=${mode}`, { waitUntil: 'domcontentloaded' });
+      if (mode === 'legacy') await homeReady(page, state);
+      await page.waitForFunction(form => form === 'legacy'
+        ? document.querySelector('#stagePct')?.textContent === '100%'
+        : document.querySelector('#status-section .stage-name')?.getAttribute('data-status') === 'done', mode);
+      assert.equal(await page.locator('#clips-section').isVisible(), true);
+      assert.equal(await page.evaluate(() => localStorage.getItem('peakclip:watchRun')), null);
+      const firstReads = state.seen.filter(r => r.path === '/api/jobs/job-browser').length;
+      assert.equal(firstReads, 1);
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      if (mode === 'legacy') await homeReady(page, state);
+      assert.equal(await page.locator('#status-section').isVisible(), false);
+      assert.equal(state.seen.filter(r => r.path === '/api/jobs/job-browser').length, firstReads);
+      assert.deepEqual(state.errors, []);
+      assert.deepEqual(state.unexpected, []);
+    } finally {
+      await browser?.close();
+      await site.close();
+    }
+  });
+}
 
 test('отказ отмены возвращает кнопку, принятую отмену завершает статус сервера', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
