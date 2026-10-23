@@ -33,6 +33,7 @@ import {
   normalizeSubState, burnedSubtitles, subtitlePreferenceKey,
   parseSavedSubtitleState, subtitleStateFromVersion, changeSubtitleState,
 } from './features/clip-editor/subtitleModel';
+import { editorSession } from './features/clip-editor/editorSession';
 import { startFailure } from './features/run/startFailure';
 import {
   buildJobBody, methodAvailable as formMethodAvailable,
@@ -1857,6 +1858,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   // него вынут карточку, иначе оно осталось бы висеть пустым.
   closeStage();
   STAGE_KEYS = [];
+  editorSession.replaceClips([]);
   const clipsList = $('clipsList');
   if (clipsList) clipsList.innerHTML = '';
   const clipDeck = $('clipDeck');
@@ -6332,8 +6334,12 @@ function observeClipPlayers() {
   const io = new IntersectionObserver((entries, obs) => {
     entries.forEach(e => {
       if (!e.isIntersecting) return;
-      e.target.preload = 'metadata';
-      e.target.load();
+      // Открытая сцена могла уже запросить этот плеер. Повторный load()
+      // прерывает play(), если наблюдатель сработал после открытия окна.
+      if (e.target.preload === 'none') {
+        e.target.preload = 'metadata';
+        e.target.load();
+      }
       obs.unobserve(e.target);
     });
   }, { rootMargin: '200px' });
@@ -6552,6 +6558,8 @@ function renderClips(clips, partial) {
   const fresh = reconcileClips($('clipsList'), cards);
   if (deck) reconcileClips(deck, tiles);
   STAGE_KEYS = cards.map(entry => entry.key);
+  editorSession.replaceClips(STAGE_KEYS);
+  if (STAGE_KEY) editorSession.open(STAGE_KEY);
   syncRanks(entries);
   // Порядок и состав могли измениться, а сцена держит ключ: пересобранная
   // карточка приходит скрытой, и показать её заново обязан именно этот вызов.
@@ -6597,8 +6605,7 @@ function stageTile(key) {
   return document.querySelector(`#clipDeck .cliptile[data-clip-key="${safe}"]`);
 }
 
-/* Видимость, шапка и кнопки листания — от одного источника, чтобы состояние
-   окна не расползлось по вызывающим. */
+/* Видимость карточек остаётся здесь; React получает выбор через editorSession. */
 function syncStage() {
   const dialog = $('clipStage');
   if (!dialog) return;
@@ -6614,16 +6621,7 @@ function syncStage() {
   // Прогон мог отдать последний клип, пока окно открыто на предпоследнем:
   // счётчик обязан догнать, иначе он врёт про «3 из 3».
   const tr = currentTr();
-  const at = STAGE_KEYS.indexOf(STAGE_KEY);
   const card = stageCard(STAGE_KEY);
-  const count = $('clipStageCount');
-  if (count) {
-    // Полоса объявляется читалке (aria-live), и записывать в неё то же самое
-    // значит повторять «2 из 10» на каждом доехавшем клипе.
-    const text = at < 0 ? '' : t(tr, 'js_stage_count', '{i} из {n}')
-      .replace('{i}', at + 1).replace('{n}', STAGE_KEYS.length);
-    if (count.textContent !== text) count.textContent = text;
-  }
   // Имя окна читалке: номер в шапке говорит «второй из десяти», а место в
   // топе и название клипа — что именно открыли.
   if (card) {
@@ -6635,13 +6633,6 @@ function syncStage() {
   } else {
     dialog.removeAttribute('aria-label');
   }
-  // Листание по кругу: на десяти клипах упереться в край и не понять, почему
-  // кнопка перестала работать, — хуже, чем вернуться к первому.
-  const single = STAGE_KEYS.length < 2;
-  ['clipStagePrev', 'clipStageNext'].forEach(id => {
-    const btn = $(id);
-    if (btn) btn.disabled = single;
-  });
   syncOpsMarks();
 
   if (dialog.open && !card) closeStage();
@@ -6653,6 +6644,7 @@ function openStage(key) {
   if (!dialog || !card) return;
 
   STAGE_KEY = key;
+  editorSession.open(key);
   // Карточки в стопке отрисованы заранее и помнят вкладку на момент отрисовки;
   // открытая сейчас обязана показать ту, на которой человек остановился.
   selectClipTab(card, STAGE_TAB);
@@ -6706,6 +6698,7 @@ function releaseStage() {
   // Подсветка держится ровно столько, сколько нужно, чтобы его найти.
   const tile = stageTile(STAGE_KEY);
   STAGE_KEY = null;
+  editorSession.close();
   syncStage();
   if (!tile) return;
   tile.classList.add('is-flashed');

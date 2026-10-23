@@ -1,15 +1,25 @@
 
+import { useSyncExternalStore } from 'react';
+import { editorSession } from '../features/clip-editor/editorSession';
+import { useI18n } from '../useI18n';
+
 /* Окно правки клипа. Одно на два места: главная (RunTool — сразу после
-   нарезки) и вкладка истории в профиле (ClipHistoryTab). Разметка здесь, а
-   всё поведение — в legacy.js: карточки собирает clipCard, обработчики
-   делегированы на document и ищут .clip, поэтому окну всё равно, на какой
-   странице оно стоит.
+   нарезки) и вкладка истории в профиле (ClipHistoryTab). React выводит счётчик
+   и доступность листания из editorSession; карточки и остальные действия пока
+   остаются в legacy.js. Поэтому окну всё равно, на какой странице оно стоит.
 
    Нативный <dialog>: ловушка фокуса, Esc, inert для фона и возврат фокуса на
    то, откуда открыли, — всё это браузер делает сам. В окне входа тот же
    минимум пришлось писать руками (components/auth/AuthModal.jsx), и
    повторять это второй раз незачем. */
-export default function ClipStage() {
+export default function ClipStage({ session = editorSession }) {
+  const { t } = useI18n();
+  const { clipKeys, selectedKey } = useSyncExternalStore(
+    session.subscribe, session.getSnapshot, session.getSnapshot);
+  const index = selectedKey === null ? -1 : clipKeys.indexOf(selectedKey);
+  const count = index < 0 ? '' : t('js_stage_count', '{i} из {n}')
+    .replace('{i}', String(index + 1)).replace('{n}', String(clipKeys.length));
+  const single = clipKeys.length < 2;
   return (
     <dialog className="clipstage" id="clipStage">
       <div className="clipstage__bar">
@@ -18,7 +28,7 @@ export default function ClipStage() {
              посмотреть. В полосе нет ничего, кроме навигации: «Вшить во все»
              стоит в подвале карточки, рядом с «Вшить в MP4», — оба действия
              пишут файл и должны стоять рядом. */}
-        <span className="clipstage__count" id="clipStageCount" aria-live="polite"></span>
+        <span className="clipstage__count" id="clipStageCount" aria-live="polite">{count}</span>
         <div className="clipstage__nav">
           {/* Удалить открытый клип. Скрыта, пока удалять нельзя: идёт нарезка,
                слепое сравнение, локальный инструмент или окно открыто из
@@ -42,14 +52,14 @@ export default function ClipStage() {
                     strokeLinecap="round" strokeLinejoin="round"/>
             </svg>
           </button>
-          <button type="button" className="clipstage__step" id="clipStagePrev"
+          <button type="button" className="clipstage__step" id="clipStagePrev" disabled={single}
                   data-i18n-aria="js_stage_prev" aria-label="Предыдущий клип (←)">
             <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
               <path d="M12.5 3.5L6 10l6.5 6.5" fill="none" stroke="currentColor"
                     strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"/>
             </svg>
           </button>
-          <button type="button" className="clipstage__step" id="clipStageNext"
+          <button type="button" className="clipstage__step" id="clipStageNext" disabled={single}
                   data-i18n-aria="js_stage_next" aria-label="Следующий клип (→)">
             <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
               <path d="M7.5 3.5L14 10l-6.5 6.5" fill="none" stroke="currentColor"
