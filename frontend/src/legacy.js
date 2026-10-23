@@ -28,6 +28,11 @@ import {
 import { cancelJob, fetchJob, startJob as launchJob } from './shared/api/jobs';
 import { runStore } from './features/run/runStore';
 import { registerResultsPort } from './features/run/resultsPort';
+import {
+  SUB_STYLE_IDS, SUB_POSITIONS, SUB_FONT, SUB_LAST_KEY,
+  normalizeSubState, burnedSubtitles, subtitlePreferenceKey,
+  parseSavedSubtitleState, subtitleStateFromVersion, changeSubtitleState,
+} from './features/clip-editor/subtitleModel';
 import { startFailure } from './features/run/startFailure';
 import {
   buildJobBody, methodAvailable as formMethodAvailable,
@@ -3571,24 +3576,6 @@ function titleStyleForBurn(domKey) {
    Включить или выключить, стиль, положение. Всё видно сразу поверх клипа
    (applySubtitlePreview), в файл ложится по «Вшить в MP4» вместе с
    заголовком, цветом, музыкой и вставкой. */
-const SUB_STYLE_IDS = ['tiktok_classic', 'minimal_pop', 'neon_drop', 'marker_box',
-  'editorial_serif', 'podcast_clean', 'beast_mode', 'impact_caps', 'tiktok_box'];
-const SUB_POSITIONS = [
-  ['auto', 'js_subs_pos_auto', 'Авто'],
-  ['bottom', 'js_subs_pos_bottom', 'Внизу'],
-  ['middle', 'js_subs_pos_middle', 'По центру'],
-  ['top', 'js_subs_pos_top', 'Вверху'],
-];
-// Тем же файлом шрифта, что уходит в прожиг (@font-face в index.css).
-const SUB_FONT = {
-  tiktok_classic: '"Peakclip Title"', minimal_pop: '"Peakclip Title"',
-  neon_drop: '"Peakclip Title"', marker_box: '"Peakclip Sub Marker"',
-  editorial_serif: '"Peakclip Sub Editorial"',
-  podcast_clean: '"Peakclip Sub Podcast"', beast_mode: '"Peakclip Sub Beast"',
-  impact_caps: '"Peakclip Sub Impact"', tiktok_box: '"Peakclip Sub TikTok"',
-};
-const SUB_LAST_KEY = 'peakclip:subs:last';
-
 function subStyleName(tr, style) {
   return t(tr, SUB_KEY[style] || '', style);
 }
@@ -3596,15 +3583,6 @@ function subStyleName(tr, style) {
 function subPositionName(tr, position) {
   const row = SUB_POSITIONS.find(([id]) => id === position) || SUB_POSITIONS[0];
   return t(tr, row[1], row[2]);
-}
-
-function normalizeSubState(raw) {
-  const s = raw && typeof raw === 'object' ? raw : {};
-  return {
-    enabled: s.enabled !== false,
-    style: SUB_STYLE_IDS.includes(s.style) ? s.style : 'tiktok_classic',
-    position: SUB_POSITIONS.some(([id]) => id === s.position) ? s.position : 'auto',
-  };
 }
 
 function lastSubStyle() {
@@ -3616,17 +3594,10 @@ function lastSubStyle() {
   }
 }
 
-/* Что вшито в активную версию: {style, position}, "off" или null (исходник
-   после нарезки — в нём ничего не вшито). */
-function burnedSubtitles(versions) {
-  const active = (versions || []).find(v => v.active);
-  return active ? active.subtitles || null : null;
-}
-
 function subtitleStorageKey(card) {
   const runId = card && card.dataset.runId;
   const candidate = card && card.dataset.candidate;
-  return runId && candidate ? `peakclip:subs:${runId}:${candidate}` : '';
+  return subtitlePreferenceKey(runId, candidate);
 }
 
 /* Состояние вкладки при отрисовке карточки: сохранённое для этого клипа;
@@ -3636,18 +3607,17 @@ function subtitleStateFor(domKey, c, runId) {
   if (subtitleStates.has(domKey)) return subtitleStates.get(domKey);
   let state = null;
   try {
-    const key = runId && c.candidate_id ? `peakclip:subs:${runId}:${c.candidate_id}` : '';
+    const key = subtitlePreferenceKey(runId, c.candidate_id);
     const saved = key ? localStorage.getItem(key) : null;
-    if (saved) state = normalizeSubState(JSON.parse(saved));
+    state = parseSavedSubtitleState(saved);
   } catch {
     state = null;
   }
   if (!state) {
     const burned = burnedSubtitles(c.versions);
-    if (burned === 'off') state = normalizeSubState({ enabled: false, style: lastSubStyle() });
-    else if (burned) state = normalizeSubState({ enabled: true, ...burned });
+    state = subtitleStateFromVersion(burned,
+      burned && burned !== 'off' ? 'tiktok_classic' : lastSubStyle());
   }
-  if (!state) state = normalizeSubState({ enabled: true, style: lastSubStyle(), position: 'auto' });
   subtitleStates.set(domKey, state);
   return state;
 }
@@ -3728,11 +3698,11 @@ function handleSubtitleClick(e) {
   if (!input) return;
   e.preventDefault();
   const prev = subtitleStates.get(input.dataset.clipId) || normalizeSubState({});
-  let next;
-  if (btn.classList.contains('clip__subs-on')) next = { ...prev, enabled: !prev.enabled };
-  else if (btn.dataset.subStyle) next = { ...prev, enabled: true, style: btn.dataset.subStyle };
-  else next = { ...prev, enabled: true, position: btn.dataset.subPos };
-  next = normalizeSubState(next);
+  const next = btn.classList.contains('clip__subs-on')
+    ? changeSubtitleState(prev, { kind: 'toggle' })
+    : btn.dataset.subStyle
+      ? changeSubtitleState(prev, { kind: 'style', value: btn.dataset.subStyle })
+      : changeSubtitleState(prev, { kind: 'position', value: btn.dataset.subPos });
   [card, ...twinCards(card)].forEach(one => {
     storeSubtitleState(one, next);
     one.dataset.touched = '1';
