@@ -41,7 +41,9 @@ describe('решение по отказу запуска', () => {
       .toMatchObject({ action: 'show', detail: 'Слишком часто' })
   })
   it('список 422 и потерянный ответ дают безопасный текст', () => {
-    expect(startFailure(refused(422, [{ loc: ['body', 'url'] }]))).toMatchObject({ key: 'err_start' })
+    expect(startFailure(refused(422, [{ loc: ['body', 'url'] }]))).toMatchObject({
+      key: 'js_start_invalid_body', fallback: 'Сервер не принял параметры. Проверьте поля и попробуйте снова.',
+    })
     expect(startFailure(refused(503, 'constructor'))).toMatchObject({ action: 'show', detail: 'constructor' })
     expect(startFailure({ kind: 'lost', reason: 'body', status: 202 })).toMatchObject({ key: 'err_start' })
     expect(startFailure({ kind: 'lost', reason: 'network', status: 0 })).toMatchObject({ key: 'err_offline' })

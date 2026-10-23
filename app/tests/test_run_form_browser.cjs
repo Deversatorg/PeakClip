@@ -134,6 +134,46 @@ test('React-форма после 409 открывает активное зад
   }
 });
 
+test('React-форма после 402, 403 и 422 показывает отказ и разрешает исправить запуск', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ serviceWorkers: 'block' });
+    const refusals = ['quota_exhausted', 'email_not_verified', 'invalid_body']
+      .map(name => fixture('POST /api/jobs', name).response);
+    const messages = [/лимит|минут|квот/i, /подтверд.*почт|почт.*подтверд/i, /ошиб|проверь/i];
+    let posts = 0;
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': () => refusals[Math.min(posts++, refusals.length - 1)],
+    });
+    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    await page.locator('input[name="resolution"][value="720p"]').check({ force: true });
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+      const posted = page.waitForResponse(response => new URL(response.url()).pathname === '/api/jobs'
+        && response.request().method() === 'POST');
+      await page.locator('#startBtn').click();
+      await posted;
+      await page.waitForFunction(() => document.querySelector('#startError')?.textContent?.trim()
+        && !document.querySelector('#startBtn')?.disabled);
+      assert.equal(posts, attempt);
+      assert.match(await page.locator('#startError').textContent(), messages[attempt - 1]);
+      if (attempt === 2) assert.equal(await page.locator('#startError .resend__btn').count(), 1);
+    }
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
 test('React-форма оставляет отмену доступной после отказа и ждёт статус сервера', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен'); return; }

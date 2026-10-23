@@ -27,6 +27,8 @@ export function startFailure(reply: StartReply): FailureDecision {
   const known = code && Object.hasOwn(CODE_TEXT, code) ? CODE_TEXT[code] : undefined
   if (known) return { action: 'show', ...known, resend: code === 'email_not_verified' }
   if (reply.status === 402) return { action: 'show', key: 'quota_err_generic', quota: true }
+  if (reply.status === 422) return { action: 'show', key: 'js_start_invalid_body',
+    fallback: 'Сервер не принял параметры. Проверьте поля и попробуйте снова.' }
   if (reply.status === 429 && reply.retryAfter !== null)
     return { action: 'show', key: 'js_start_retry_after',
       fallback: 'Слишком часто. Повторите через {seconds} с.', retryAfter: reply.retryAfter }
