@@ -307,6 +307,46 @@ test('React-форма после ответа без job_id повторяет 
   }
 });
 
+test('React-форма держит publishing активным и показывает частичный итог', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ serviceWorkers: 'block' });
+    const materialize = record => ({ status: record.response.status,
+      body: JSON.parse(JSON.stringify(record.response.body).replaceAll('<uuid:1>', 'job-browser')
+        .replaceAll('<uuid:2>', 'run-browser').replaceAll('<ts>', '2026-10-21T19:00:00Z')) });
+    const active = materialize(fixture('GET /api/jobs/active', 'running'));
+    const publishing = materialize(fixture('GET /api/jobs/{job_id}', 'running'));
+    const partial = materialize(fixture('GET /api/jobs/{job_id}', 'done'));
+    active.body.job.status = 'publishing';
+    publishing.body.status = 'publishing';
+    publishing.body.job.status = 'publishing';
+    partial.body.run_status = 'partial';
+    let phase = 'publishing';
+    const state = await mockHome(page, site.base, {
+      'GET /api/jobs/active': active,
+      'GET /api/jobs/job-browser': () => phase === 'publishing' ? publishing : partial,
+    });
+    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    await page.locator('#status-section [data-status="publishing"]').waitFor();
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    assert.equal(await page.locator('#startBtn').isDisabled(), true);
+    assert.equal(await page.locator('.topnav__link.is-live').count(), 1);
+    phase = 'done';
+    await page.locator('#status-section [data-status="done"]').waitFor();
+    await page.waitForFunction(() => document.querySelector('#banner')?.textContent.includes('Часть клипов'));
+    assert.equal(await page.locator('.topnav__link.is-live').count(), 0);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
 test('главная и предпросмотр источника работают с API из эталонов', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен; CI запускает с PEAKCLIP_BROWSER_SMOKE_REQUIRED=1'); return; }
