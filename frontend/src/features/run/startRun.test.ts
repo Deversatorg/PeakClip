@@ -45,7 +45,9 @@ describe('React run start sequence', () => {
     const valid = deps()
     expect(await startRun(ready, valid)).toMatchObject({ kind: 'accepted', jobId: 'job-1', body: { seq_start: 83 } })
     expect(valid.submit).toHaveBeenCalledWith(expect.objectContaining({ seq_start: 83 }),
-      expect.objectContaining({ actor: 'user@example.com', timeoutMs: 30_000 }))
+      expect.objectContaining({ actor: 'user@example.com', timeoutMs: expect.any(Number) }))
+    expect(vi.mocked(valid.submit!).mock.calls[0]![1].timeoutMs).toBeGreaterThan(0)
+    expect(vi.mocked(valid.submit!).mock.calls[0]![1].timeoutMs).toBeLessThanOrEqual(30_000)
     const identified = deps({ checkAccount: async () => ({ status: 200, data: { id: 'account-42', email: 'new@example.com' } }) })
     await startRun(ready, identified)
     expect(identified.submit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ actor: 'account-42' }))
@@ -76,5 +78,33 @@ describe('React run start sequence', () => {
       submit: vi.fn().mockImplementation(async () => { epoch++; return accepted }) })
     expect(await startRun(ready, stale)).toEqual({ kind: 'stale' })
     expect(stale.recover).not.toHaveBeenCalled()
+  })
+
+  it('bounds account discovery and never sends POST after its deadline', async () => {
+    vi.useFakeTimers()
+    try {
+      const checkAccount = vi.fn((_signal: AbortSignal) => new Promise<never>(() => {}))
+      const waiting = deps({ checkAccount })
+      const result = startRun(ready, waiting)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(await result).toEqual({ kind: 'unconfirmed' })
+      expect(checkAccount.mock.calls[0]![0].aborted).toBe(true)
+      expect(waiting.submit).not.toHaveBeenCalled()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('passes only the remaining launch budget to POST and body reading', async () => {
+    vi.useFakeTimers()
+    try {
+      const checked = deps({ checkAccount: vi.fn(async () => {
+        await new Promise(resolve => setTimeout(resolve, 12_000))
+        return { status: 200 }
+      }) })
+      const result = startRun(ready, checked)
+      await vi.advanceTimersByTimeAsync(12_000)
+      expect(await result).toMatchObject({ kind: 'accepted', jobId: 'job-1' })
+      expect(checked.submit).toHaveBeenCalledWith(expect.anything(),
+        expect.objectContaining({ timeoutMs: 18_000 }))
+    } finally { vi.useRealTimers() }
   })
 })

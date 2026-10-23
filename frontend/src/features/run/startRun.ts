@@ -26,7 +26,7 @@ export interface LaunchDeps {
   devMode: boolean
   staged: { available: boolean; allowed: boolean } | null
   headers?: Record<string, string>
-  checkAccount?: () => Promise<{ status: number; data?: { id?: unknown; email?: unknown } | null }>
+  checkAccount?: (signal: AbortSignal) => Promise<{ status: number; data?: { id?: unknown; email?: unknown } | null }>
   submit?: (body: JobRequestBody, options: SubmitOptions) => Promise<StartReply>
   recover?: () => Promise<ActiveReply>
 }
@@ -35,9 +35,23 @@ export interface LaunchDeps {
  * before presenting an uncertain result and never issue another POST here. */
 export async function startRun(form: RunFormState, deps: LaunchDeps): Promise<LaunchResult> {
   const current = () => deps.currentEpoch() === deps.epoch
+  const deadline = Date.now() + LAUNCH_TIMEOUT_MS
+  const controller = new AbortController()
+  let accountTimer: ReturnType<typeof setTimeout> | null = null
   let account: { status: number; data?: { id?: unknown; email?: unknown } | null }
-  try { account = await (deps.checkAccount || (() => fetchMe()))() }
+  try {
+    const timeout = new Promise<never>((_, reject) => {
+      accountTimer = setTimeout(() => {
+        controller.abort()
+        reject(new Error('account timeout'))
+      }, LAUNCH_TIMEOUT_MS)
+    })
+    account = await Promise.race([
+      (deps.checkAccount || (signal => fetchMe(false, signal)))(controller.signal), timeout,
+    ])
+  }
   catch { return current() ? { kind: 'unconfirmed' } : { kind: 'stale' } }
+  finally { if (accountTimer !== null) clearTimeout(accountTimer) }
   if (!current()) return { kind: 'stale' }
   if (account.status === 401) return { kind: 'signin' }
   if (account.status >= 500) return { kind: 'unconfirmed' }
@@ -52,10 +66,12 @@ export async function startRun(form: RunFormState, deps: LaunchDeps): Promise<La
   const body = buildJobBody(typedStart === null ? form : { ...form, seqStart: typedStart }, deps.devMode, deps.staged)
 
   const actor = account.data ? String(account.data.id || account.data.email || deps.actor || 'user') : deps.actor
+  const remaining = deadline - Date.now()
+  if (remaining <= 0) return { kind: 'unconfirmed' }
   let reply: StartReply | null = null
   try {
     reply = await (deps.submit || startJob)(body, {
-      actor, timeoutMs: LAUNCH_TIMEOUT_MS, headers: deps.headers,
+      actor, timeoutMs: remaining, headers: deps.headers,
     })
   } catch { /* Header construction and an unexpected transport error are uncertain too. */ }
   if (!current()) return { kind: 'stale' }

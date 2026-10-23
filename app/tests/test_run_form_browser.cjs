@@ -32,7 +32,7 @@ for (const mode of ['legacy', 'react']) {
       await page.locator('input[name="mode"][value="clip"]').check({ force: true });
       await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
       for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
-        await page.locator(`input[name="${name}"][value="${value}"]`).check({ force: true });
+        await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
       }
       await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
       await page.locator('#startBtn').click();

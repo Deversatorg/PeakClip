@@ -21,8 +21,8 @@ export interface Quota {
 
 /** needsAccount проверяет только статус: тело не должно задерживать окно входа.
  * Сбой сети бросается, чтобы будущий владелец состояния не принимал его за гостя. */
-export async function fetchMe(statusOnly = false): Promise<{ status: number; data: Account | null }> {
-  const response = await fetch('/api/auth/me')
+export async function fetchMe(statusOnly = false, signal?: AbortSignal): Promise<{ status: number; data: Account | null }> {
+  const response = await fetch('/api/auth/me', signal ? { signal } : undefined)
   return { status: response.status, data: !statusOnly && response.ok ? await response.json() as Account : null }
 }
 
