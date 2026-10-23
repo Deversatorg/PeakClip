@@ -483,55 +483,68 @@ test('React-форма оставляет отмену доступной пос
   }
 });
 
-test('React-форма отбрасывает ответ прежнего аккаунта', { timeout: 60_000 }, async t => {
-  const playwright = playwrightModule();
-  if (!playwright) { t.skip('Playwright не установлен'); return; }
-  const site = await startSite();
-  let browser;
-  try {
-    browser = await playwright.chromium.launch({ headless: true });
-    const page = await browser.newPage({ serviceWorkers: 'block' });
-    const authA = fixture('GET /api/auth/me', 'owner').response;
-    const authB = { ...authA, body: { ...authA.body, email: 'b@example.com' } };
-    const activeRecord = fixture('GET /api/jobs/active', 'running').response;
-    const stateRecord = fixture('GET /api/jobs/{job_id}', 'running').response;
-    const forJob = (record, id) => ({ status: record.status,
-      body: JSON.parse(JSON.stringify(record.body).replaceAll('<uuid:1>', id)
-        .replaceAll('<ts>', '2026-10-21T19:00:00Z')) });
-    const stateB = forJob(stateRecord, 'job-B');
-    stateB.body.progress.percent = 39;
-    stateB.body.log_lines = ['прогон B'];
-    let account = 'A';
-    let oldReads = 0;
-    const state = await mockHome(page, site.base, {
-      'GET /api/auth/me': () => account === 'A' ? authA : authB,
-      'GET /api/jobs/active': () => forJob(activeRecord, `job-${account}`),
-      'GET /api/jobs/job-A': async () => {
-        oldReads++;
-        await new Promise(resolve => setTimeout(resolve, 1500));
-        return forJob(stateRecord, 'job-A');
-      },
-      'GET /api/jobs/job-B': stateB,
-    });
-    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
-    await page.locator('#status-section').waitFor();
-    const untilOldStarts = Date.now() + 4000;
-    while (!oldReads && Date.now() < untilOldStarts) await new Promise(resolve => setTimeout(resolve, 20));
-    assert.equal(oldReads, 1);
-    account = 'B';
-    await page.evaluate(async () => { await (await import('/src/useAccount.js')).refreshAccount(); });
-    await page.waitForFunction(() => document.querySelector('#status-section [role="progressbar"]')?.getAttribute('aria-valuenow') === '39');
-    await new Promise(resolve => setTimeout(resolve, 1700));
-    assert.equal(await page.locator('#status-section [role="progressbar"]').getAttribute('aria-valuenow'), '39');
-    await page.locator('#status-section .reveal__tab').click();
-    assert.match(await page.locator('#log').textContent(), /прогон B/);
-    assert.deepEqual(state.errors, []);
-    assert.deepEqual(state.unexpected, []);
-  } finally {
-    await browser?.close();
-    await site.close();
-  }
-});
+for (const form of ['legacy', 'react']) {
+  test(`общий сценарий: ${form} отбрасывает поздний ответ прежнего аккаунта`, { timeout: 60_000 }, async t => {
+    const playwright = playwrightModule();
+    if (!playwright) { t.skip('Playwright не установлен'); return; }
+    const site = await startSite();
+    let browser;
+    try {
+      browser = await playwright.chromium.launch({ headless: true });
+      const page = await browser.newPage({ serviceWorkers: 'block' });
+      const authA = fixture('GET /api/auth/me', 'owner').response;
+      const authB = { ...authA, body: { ...authA.body, email: 'b@example.com' } };
+      const activeRecord = fixture('GET /api/jobs/active', 'running').response;
+      const stateRecord = fixture('GET /api/jobs/{job_id}', 'running').response;
+      const forJob = (record, id) => ({ status: record.status,
+        body: JSON.parse(JSON.stringify(record.body).replaceAll('<uuid:1>', id)
+          .replaceAll('<ts>', '2026-10-21T19:00:00Z')) });
+      const stateA = forJob(stateRecord, 'job-A');
+      stateA.body.log_lines = ['прогон A'];
+      const stateB = forJob(stateRecord, 'job-B');
+      stateB.body.progress.percent = 39;
+      stateB.body.log_lines = ['прогон B'];
+      let account = 'A';
+      let oldReads = 0;
+      const state = await mockHome(page, site.base, {
+        'GET /api/auth/me': () => account === 'A' ? authA : authB,
+        'GET /api/jobs/active': () => forJob(activeRecord, `job-${account}`),
+        'GET /api/jobs/job-A': async () => {
+          oldReads++;
+          await new Promise(resolve => setTimeout(resolve, 1500));
+          return stateA;
+        },
+        'GET /api/jobs/job-B': stateB,
+      });
+      await page.goto(`${site.base}/?runForm=${form}`, { waitUntil: 'domcontentloaded' });
+      if (form === 'legacy') {
+        await homeReady(page, state);
+        await page.waitForFunction(() => document.querySelector('#runNote')?.dataset.kind === 'resumed');
+      } else await page.locator('#status-section').waitFor();
+      const untilOldStarts = Date.now() + 4000;
+      while (!oldReads && Date.now() < untilOldStarts) await new Promise(resolve => setTimeout(resolve, 20));
+      assert.equal(oldReads, 1);
+      account = 'B';
+      await page.evaluate(async () => { await (await import('/src/useAccount.js')).refreshAccount(); });
+      await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '39%');
+      await new Promise(resolve => setTimeout(resolve, 1700));
+      assert.equal(await page.locator('#status-section .stage-pct').textContent(), '39%');
+      if (form === 'react') {
+        assert.equal(await page.locator('#status-section [role="progressbar"]').getAttribute('aria-valuenow'), '39');
+        await page.locator('#status-section .reveal__tab').click();
+      }
+      const log = await page.locator('#log').textContent();
+      assert.match(log, /прогон B/);
+      assert.doesNotMatch(log, /прогон A/);
+      assert.equal(await page.locator('.topnav__link.is-live').count(), 1);
+      assert.deepEqual(state.errors, []);
+      assert.deepEqual(state.unexpected, []);
+    } finally {
+      await browser?.close();
+      await site.close();
+    }
+  });
+}
 
 for (const form of ['legacy', 'react']) {
   test(`общий сценарий: ${form} переживает сбои опроса, 401 и 404`, { timeout: 60_000 }, async t => {
@@ -969,58 +982,6 @@ for (const mode of ['legacy', 'react']) {
     }
   });
 }
-
-test('смена аккаунта отбрасывает поздний ответ прежнего прогона', { timeout: 60_000 }, async t => {
-  const playwright = playwrightModule();
-  if (!playwright) { t.skip('Playwright не установлен; CI запускает с PEAKCLIP_BROWSER_SMOKE_REQUIRED=1'); return; }
-  const site = await startSite();
-  let browser;
-  try {
-    browser = await playwright.chromium.launch({ headless: true });
-    const page = await browser.newPage({ serviceWorkers: 'block' });
-    const authA = fixture('GET /api/auth/me', 'owner').response;
-    const authB = { ...authA, body: { ...authA.body, email: 'b@example.com' } };
-    const activeRecord = fixture('GET /api/jobs/active', 'running').response;
-    const stateRecord = fixture('GET /api/jobs/{job_id}', 'running').response;
-    const forJob = (record, id) => ({ status: record.status,
-      body: JSON.parse(JSON.stringify(record.body).replaceAll('<uuid:1>', id)
-        .replaceAll('<ts>', '2026-10-21T19:00:00Z')) });
-    const stateB = forJob(stateRecord, 'job-B');
-    stateB.body.progress.percent = 39;
-    stateB.body.log_lines = ['прогон B'];
-    let account = 'A';
-    let oldReads = 0;
-    const state = await mockHome(page, site.base, {
-      'GET /api/auth/me': () => account === 'A' ? authA : authB,
-      'GET /api/jobs/active': () => forJob(activeRecord, `job-${account}`),
-      'GET /api/jobs/job-A': async () => {
-        oldReads++;
-        await new Promise(resolve => setTimeout(resolve, 1500));
-        return forJob(stateRecord, 'job-A');
-      },
-      'GET /api/jobs/job-B': stateB,
-    });
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.waitForFunction(() => window.startJob && document.querySelector('#status-section')
-      && document.querySelector('#runNote')?.dataset.kind === 'resumed');
-    const untilOldStarts = Date.now() + 4000;
-    while (!oldReads && Date.now() < untilOldStarts) await new Promise(resolve => setTimeout(resolve, 20));
-    assert.equal(oldReads, 1);
-    account = 'B';
-    await page.evaluate(async () => { await (await import('/src/useAccount.js')).refreshAccount(); });
-    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '39%');
-    await new Promise(resolve => setTimeout(resolve, 1700));
-    assert.equal(await page.locator('#stagePct').textContent(), '39%');
-    assert.match(await page.locator('#log').textContent(), /прогон B/);
-    assert.equal(await page.locator('.topnav__link.is-live').count(), 1);
-    assert.deepEqual(state.errors, []);
-    assert.deepEqual(state.unexpected, []);
-  } finally {
-    await browser?.close();
-    await site.close();
-  }
-});
 
 test('publishing сохраняет наблюдение и блокировку нового запуска', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
