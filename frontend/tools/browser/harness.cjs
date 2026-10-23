@@ -75,7 +75,8 @@ async function mockHome(page, base, handlers = {}) {
     const custom = handlers[`${request.method()} ${url.pathname}`];
     if (custom) {
       const answer = typeof custom === 'function' ? await custom(request, url) : custom;
-      return route.fulfill({ status: answer.status, contentType: 'application/json', body: JSON.stringify(answer.body) });
+      return route.fulfill({ status: answer.status, contentType: 'application/json',
+        headers: answer.headers, body: JSON.stringify(answer.body) });
     }
     if (request.method() !== 'GET') { unexpected.push(request.method() + ' ' + url.pathname); return route.abort(); }
     let answer = routes.get(url.pathname)?.response;
@@ -88,7 +89,8 @@ async function mockHome(page, base, handlers = {}) {
     if (url.pathname === '/api/lore/status') answer = { status: 200, body: { post_count: 0, fact_count: 0 }, headers: {} };
     if (url.pathname === '/api/title-style') answer = { status: 200, body: { profiles: {} }, headers: {} };
     if (!answer) { unexpected.push(request.method() + ' ' + url.pathname); return route.abort(); }
-    return route.fulfill({ status: answer.status, contentType: 'application/json', body: JSON.stringify(answer.body) });
+    return route.fulfill({ status: answer.status, contentType: 'application/json',
+      headers: answer.headers, body: JSON.stringify(answer.body) });
   });
   return { seen, unexpected, errors };
 }
