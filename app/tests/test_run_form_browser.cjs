@@ -359,7 +359,7 @@ test('React-форма восстанавливает запуск после с
   }
 });
 
-test('React-форма объясняет 429 и 503 с учётом Retry-After', { timeout: 60_000 }, async t => {
+test('React-форма объясняет production-отказы запуска и Retry-After', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен'); return; }
   const site = await startSite();
@@ -368,11 +368,14 @@ test('React-форма объясняет 429 и 503 с учётом Retry-After
     browser = await playwright.chromium.launch({ headless: true });
     const page = await browser.newPage({ serviceWorkers: 'block' });
     const refusals = [
-      { status: 429, headers: { 'retry-after': '37' }, body: { detail: 'rate_limited' } },
-      fixture('POST /api/jobs', 'queue_full').response,
+      fixture('POST /api/jobs', 'rate_limited', 'p').response,
+      fixture('POST /api/jobs', 'queue_full', 'p').response,
+      fixture('POST /api/jobs', 'disk_space_low', 'p').response,
+      fixture('POST /api/jobs', 'storage_exhausted', 'p').response,
       fixture('POST /api/jobs', 'pilot_paused', 'p').response,
     ];
-    const messages = [/37/, /очередь/i, /приостановлен/i];
+    const messages = [/60/, /очередь/i, /места для обработки/i,
+      /места для новых клипов/i, /приостановлен/i];
     let posts = 0;
     const state = await mockHome(page, site.base, {
       'POST /api/jobs': () => refusals[Math.min(posts++, refusals.length - 1)],

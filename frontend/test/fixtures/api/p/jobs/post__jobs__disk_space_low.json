@@ -1,0 +1,53 @@
+{
+  "meta": {
+    "id": "p.jobs.post__jobs__disk_space_low",
+    "source": "p",
+    "sha": "e3a9fa2",
+    "route": "POST /api/jobs",
+    "scenario": "disk_space_low",
+    "capturedAt": "2026-10-23",
+    "notes": "Disk admission raises the real DiskCapacityError without changing host disk usage."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/jobs",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "url": "https://www.twitch.tv/videos/2345678901",
+      "top": 3,
+      "candidate_count": 15,
+      "reranker": "off",
+      "model_track": "active",
+      "comparison_mode": false,
+      "max_duration": 45,
+      "ignore_start": 300,
+      "ignore_end": 0,
+      "delay_compensation": 15,
+      "use_asr": true,
+      "refine": true,
+      "vertical": "off",
+      "resolution": "720p",
+      "asr_model": "large-v3-turbo",
+      "platform": "twitch",
+      "mode": "highlights",
+      "seq_start": 0,
+      "dynamic_duration": false,
+      "source_credit": false,
+      "audio_language": null
+    }
+  },
+  "response": {
+    "status": 503,
+    "headers": {
+      "content-type": "application/json",
+      "retry-after": "300"
+    },
+    "body": {
+      "detail": "disk_space_low"
+    }
+  }
+}
