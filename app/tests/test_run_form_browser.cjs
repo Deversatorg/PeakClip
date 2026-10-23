@@ -63,6 +63,40 @@ for (const mode of ['legacy', 'react']) {
   });
 }
 
+test('некорректный сохранённый флаг не включает React-форму, default возвращает старую', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ serviceWorkers: 'block' });
+    await page.addInitScript(() => {
+      if (!sessionStorage.getItem('run-form-seeded')) {
+        localStorage.setItem('peakclip:run-form', 'broken');
+        sessionStorage.setItem('run-form-seeded', '1');
+      }
+    });
+    const state = await mockHome(page, site.base);
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    assert.equal(await page.locator('#react-run-shell').count(), 0);
+    assert.equal(await page.evaluate(() => typeof window.startJob), 'function');
+    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    await page.locator('#react-run-shell').waitFor();
+    assert.equal(await page.evaluate(() => localStorage.getItem('peakclip:run-form')), 'react');
+    await page.goto(`${site.base}/?runForm=default`, { waitUntil: 'domcontentloaded' });
+    await page.locator('#form-section').waitFor();
+    assert.equal(await page.evaluate(() => localStorage.getItem('peakclip:run-form')), null);
+    assert.equal(await page.locator('#react-run-shell').count(), 0);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
 test('переключатель React монтирует один каркас без старых обработчиков формы', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен'); return; }
