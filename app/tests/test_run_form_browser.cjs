@@ -1031,7 +1031,8 @@ for (const form of ['legacy', 'react']) {
   });
 }
 
-test('смена языка во время прогона сохраняет ввод и живой статус', { timeout: 60_000 }, async t => {
+for (const form of ['legacy', 'react']) {
+test(`общий сценарий: ${form} сохраняет ввод и живой статус при смене языка`, { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен; CI запускает с PEAKCLIP_BROWSER_SMOKE_REQUIRED=1'); return; }
   const site = await startSite();
@@ -1046,17 +1047,18 @@ test('смена языка во время прогона сохраняет в
       'GET /api/jobs/active': materialize(fixture('GET /api/jobs/active', 'running')),
       'GET /api/jobs/job-browser': materialize(fixture('GET /api/jobs/{job_id}', 'running')),
     });
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
-    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '72%');
+    await page.goto(`${site.base}/?runForm=${form}`, { waitUntil: 'domcontentloaded' });
+    if (form === 'legacy') await homeReady(page, state);
+    await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '72%');
     const url = 'https://www.twitch.tv/videos/2345678901';
     await page.locator('label').filter({ has: page.locator('input[name="platform"][value="twitch"]') }).click();
     await page.locator('#url').fill(url);
     await page.evaluate(() => window.setLanguage('en'));
     await page.waitForFunction(() => document.documentElement.lang === 'en');
     assert.equal(await page.locator('#url').inputValue(), url);
-    assert.equal(await page.locator('#stagePct').textContent(), '72%');
+    assert.equal(await page.locator('#status-section .stage-pct').textContent(), '72%');
     assert.equal(await page.locator('#status-section').isVisible(), true);
+    assert.equal(await page.locator('.topnav__link.is-live').count(), 1);
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
@@ -1064,6 +1066,7 @@ test('смена языка во время прогона сохраняет в
     await site.close();
   }
 });
+}
 
 test('общий сценарий: Kick и YouTube запускаются со своей площадкой и режимом', { timeout: 120_000 }, async t => {
   const playwright = playwrightModule();
@@ -1130,7 +1133,8 @@ test('общий сценарий: Kick и YouTube запускаются со �
   }
 });
 
-test('смена языка во время отправки не меняет запрос и итог', { timeout: 60_000 }, async t => {
+for (const form of ['legacy', 'react']) {
+test(`общий сценарий: ${form} сохраняет запрос и итог при смене языка во время отправки`, { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен; CI запускает с PEAKCLIP_BROWSER_SMOKE_REQUIRED=1'); return; }
   const site = await startSite();
@@ -1152,8 +1156,8 @@ test('смена языка во время отправки не меняет �
       },
       'GET /api/jobs/job-browser': materialize(fixture('GET /api/jobs/{job_id}', 'done')),
     });
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
-    await homeReady(page, state);
+    await page.goto(`${site.base}/?runForm=${form}`, { waitUntil: 'domcontentloaded' });
+    if (form === 'legacy') await homeReady(page, state);
     const url = 'https://www.twitch.tv/videos/2345678901';
     await page.locator('label').filter({ has: page.locator('input[name="platform"][value="twitch"]') }).click();
     await page.locator('#url').fill(url);
@@ -1166,8 +1170,13 @@ test('смена языка во время отправки не меняет �
     await posted;
     await page.evaluate(() => window.setLanguage('en'));
     release();
-    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%');
+    await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '100%');
     assert.equal(body.url, url);
+    assert.equal(body.platform, 'twitch');
+    assert.equal(body.mode, 'highlights');
+    assert.equal(body.resolution, '720p');
+    assert.equal(body.vertical, 'off');
+    assert.equal(state.seen.filter(request => request.path === '/api/jobs' && request.method === 'POST').length, 1);
     assert.equal(await page.locator('#url').inputValue(), url);
     assert.equal(await page.locator('#status-section').isVisible(), true);
     assert.deepEqual(state.errors, []);
@@ -1177,3 +1186,4 @@ test('смена языка во время отправки не меняет �
     await site.close();
   }
 });
+}
