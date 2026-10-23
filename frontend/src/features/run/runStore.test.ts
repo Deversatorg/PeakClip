@@ -202,6 +202,19 @@ it('чужая метка стирается; свой законченный п
   expect(await store.recover()).toEqual({ kind: 'none' })
 })
 
+it('поздний поиск пустого активного задания не стирает восстановленный итог', async () => {
+  const answer = deferred<ActiveReply>()
+  const store = makeStore({ active: () => answer.promise })
+  store.setOwner(account)
+  cleanup.push(store.subscribe(() => undefined))
+  const recovered = state('done')
+  if (recovered.kind !== 'snapshot') throw new Error('expected snapshot')
+  store.adopt('finished', recovered.data)
+  answer.resolve({ kind: 'none' })
+  await store.discover()
+  expect(store.getSnapshot()).toMatchObject({ jobId: 'finished', status: 'done', active: false })
+})
+
 it('позднее определение аккаунта не возвращает метку уже завершённого прогона', async () => {
   const response = deferred<typeof account>()
   const store = makeStore({ account: () => response.promise })

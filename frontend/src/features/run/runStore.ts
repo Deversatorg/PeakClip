@@ -183,7 +183,8 @@ export class RunStore {
       if (!this.watcher.id) {
         if (reply.kind === 'job') this.publish({ active: true, jobId: reply.job.job_id,
           status: reply.job.status || null, startedAt: reply.job.started_at || reply.job.queued_at || null })
-        else if (reply.kind === 'none' || (reply.kind === 'failed' && reply.reason === 'status')) {
+        else if ((reply.kind === 'none' || (reply.kind === 'failed' && reply.reason === 'status')) &&
+          !(this.state.snapshot && this.state.status && isTerminalJob(this.state.status))) {
           this.publish({ active: false, jobId: null, status: null, percent: null, snapshot: null })
         }
         this.scheduleDiscovery()
