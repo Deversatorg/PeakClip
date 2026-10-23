@@ -66,6 +66,33 @@ it('две подписки делят один запрос активного 
   expect(get).toHaveBeenCalledOnce()
 })
 
+it('повторный монтаж подписчика не копит слушателей и запросы', async () => {
+  const addWindow = vi.spyOn(window, 'addEventListener')
+  const removeWindow = vi.spyOn(window, 'removeEventListener')
+  const addDocument = vi.spyOn(document, 'addEventListener')
+  const removeDocument = vi.spyOn(document, 'removeEventListener')
+  try {
+    const get = vi.fn(async (): Promise<ActiveReply> => ({ kind: 'none' }))
+    const store = makeStore({ active: get })
+    const first = store.subscribe(() => undefined)
+    first()
+    const second = store.subscribe(() => undefined)
+    await vi.waitFor(() => expect(get).toHaveBeenCalledOnce())
+    second()
+    for (const name of ['peakclip:run', 'peakclip:account']) {
+      expect(addWindow.mock.calls.filter(([event]) => event === name)).toHaveLength(2)
+      expect(removeWindow.mock.calls.filter(([event]) => event === name)).toHaveLength(2)
+    }
+    expect(addDocument.mock.calls.filter(([event]) => event === 'visibilitychange')).toHaveLength(2)
+    expect(removeDocument.mock.calls.filter(([event]) => event === 'visibilitychange')).toHaveLength(2)
+  } finally {
+    addWindow.mockRestore()
+    removeWindow.mockRestore()
+    addDocument.mockRestore()
+    removeDocument.mockRestore()
+  }
+})
+
 it('восстановление формы использует свежий ответ шапки', async () => {
   const get = vi.fn(async () => active)
   const store = makeStore({ active: get })
