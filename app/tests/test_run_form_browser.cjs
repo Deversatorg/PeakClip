@@ -194,6 +194,56 @@ test('React-форма после 409 открывает активное зад
   }
 });
 
+test('React-форма находит принятое задание после потерянного сетевого ответа', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ serviceWorkers: 'block' });
+    const materialize = record => ({ status: record.response.status,
+      body: JSON.parse(JSON.stringify(record.response.body).replaceAll('<uuid:1>', 'job-browser')
+        .replaceAll('<ts>', '2026-10-21T19:00:00Z')) });
+    let accepted = false;
+    let posts = 0;
+    let key = null;
+    let activeReads = 0;
+    const state = await mockHome(page, site.base, {
+      'GET /api/jobs/active': () => {
+        activeReads++;
+        return accepted ? materialize(fixture('GET /api/jobs/active', 'running'))
+          : fixture('GET /api/jobs/active', 'none').response;
+      },
+      'POST /api/jobs': request => {
+        posts++;
+        key = request.headers()['idempotency-key'];
+        accepted = true;
+        return { abort: 'failed' };
+      },
+      'GET /api/jobs/job-browser': materialize(fixture('GET /api/jobs/{job_id}', 'running')),
+    });
+    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    await page.locator('input[name="resolution"][value="720p"]').check({ force: true });
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelector('#status-section .stage-name')
+      ?.getAttribute('data-status') === 'running');
+    assert.equal(posts, 1);
+    assert.match(key, /^[0-9a-f-]{36}$/i);
+    assert.ok(activeReads >= 2);
+    assert.equal(await page.locator('#startError').count(), 0);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
 test('React-форма после 402, 403 и 422 показывает отказ и разрешает исправить запуск', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен'); return; }

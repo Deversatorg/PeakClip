@@ -75,6 +75,7 @@ async function mockHome(page, base, handlers = {}) {
     const custom = handlers[`${request.method()} ${url.pathname}`];
     if (custom) {
       const answer = typeof custom === 'function' ? await custom(request, url) : custom;
+      if (answer.abort) return route.abort(answer.abort);
       return route.fulfill({ status: answer.status, contentType: 'application/json',
         headers: answer.headers, body: JSON.stringify(answer.body) });
     }
