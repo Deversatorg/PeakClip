@@ -62,8 +62,8 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it('эталоны на месте: запуск 24, состояние 9, отмена 6, активное 5', () => {
-  expect(fixturesOf(START).length).toBe(24)
+it('эталоны на месте: запуск 27, состояние 9, отмена 6, активное 5', () => {
+  expect(fixturesOf(START).length).toBe(27)
   expect(fixturesOf(STATE).length).toBe(9)
   expect(fixturesOf(CANCEL).length).toBe(6)
   expect(fixturesOf(ACTIVE).length).toBe(5)
@@ -74,6 +74,9 @@ it('эталоны на месте: запуск 24, состояние 9, от�
 const START_OUTCOME: Record<string, 'accepted' | 'signin' | 'refused'> = {
   ok: 'accepted',
   ok_dev_unlimited: 'accepted',
+  clip_ok: 'accepted',
+  kick_highlights_ok: 'accepted',
+  youtube_sequential_ok: 'accepted',
   idempotent_repeat: 'accepted',
   idempotent_other_body: 'accepted',
   unauthorized: 'signin',

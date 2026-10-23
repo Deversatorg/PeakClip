@@ -1,0 +1,65 @@
+{
+  "meta": {
+    "id": "p.jobs.post__jobs__clip_schema_rejected",
+    "source": "p",
+    "sha": "e3a9fa2",
+    "route": "POST /api/jobs",
+    "scenario": "clip_schema_rejected",
+    "capturedAt": "2026-10-23",
+    "notes": "Production e3a9fa2 accepts only highlights/sequential in JobRequest.mode; Twitch Clip support from M must be retained when the backends merge."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/jobs",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "url": "https://www.twitch.tv/example/clip/TestClip",
+      "top": 1,
+      "candidate_count": 30,
+      "reranker": "off",
+      "model_track": "active",
+      "comparison_mode": false,
+      "max_duration": 45,
+      "ignore_start": 300,
+      "ignore_end": 0,
+      "delay_compensation": 15,
+      "use_asr": true,
+      "refine": false,
+      "vertical": "off",
+      "resolution": "720p",
+      "asr_model": "large-v3-turbo",
+      "platform": "twitch",
+      "mode": "clip",
+      "seq_start": 0,
+      "dynamic_duration": false,
+      "source_credit": false,
+      "audio_language": null
+    }
+  },
+  "response": {
+    "status": 422,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": [
+        {
+          "type": "literal_error",
+          "loc": [
+            "body",
+            "mode"
+          ],
+          "msg": "Input should be 'highlights' or 'sequential'",
+          "input": "clip",
+          "ctx": {
+            "expected": "'highlights' or 'sequential'"
+          }
+        }
+      ]
+    }
+  }
+}

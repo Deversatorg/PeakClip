@@ -54,11 +54,26 @@ export default {
   id: 8, title: 'правила формы запуска', base: '4ebcd92',
   modules: ['features/run/formModel.ts'],
   functions: Object.keys(cases), cases,
-  project(label, data) {
+  project(label, data, env) {
     // Новые чистые функции не читают DOM, старые обёртки ещё читают. Сравниваем
     // значение и побочные эффекты, но сам факт чтения чекбокса не является ими.
-    return { ...data, log: data.log.filter(entry => entry[0] !== '$') }
+    const clipMl = label === 'modelTrackValue' && env.side === 'new' &&
+      env.cur.radio.platform === 'twitch' && env.cur.radio.mode === 'clip' &&
+      ['local_ml', 'local_ml_only'].includes(env.cur.radio.method) && env.cur.dev &&
+      env.cur.radio.mlModel === 'staged_v3' &&
+      env.cur.staged?.available && env.cur.staged.allowed
+    return { ...data,
+      log: data.log.filter(entry => entry[0] !== '$'),
+      // В скрытой карточке ML модель теперь не влияет на Twitch Clip. Старый
+      // helper её читал; ожидаем именно active, и всё остальное сверяем.
+      result: clipMl ? data.result === 'active' ? 'staged_v3'
+        : ['unexpected clip model track', data.result] : data.result }
   },
+  knownDifferences: [{
+    id: 'clip-hidden-ml-model',
+    reason: 'скрытый выбор ML и staged-модели не должен влиять на Twitch Clip',
+    accepted: 'только active на новой стороне приводится к старому staged_v3 при доступной staged-модели и скрытом ML; остальные входы и эффекты сверяются без изменения',
+  }],
   stubs({ cur }) {
     return {
       DEV_MODE: false, LOCAL_ML_OK: null,
@@ -75,7 +90,11 @@ export default {
       from: "state.platform !== 'youtube' && !(state.platform === 'twitch' && state.mode === 'clip')",
       to: "state.platform === 'youtube' && !(state.platform === 'twitch' && state.mode === 'clip')" },
     { id: 'form-youtube-reranker', file: 'features/run/formModel.ts',
-      from: "if (state.platform === 'youtube') return 'off'", to: "if (state.platform === 'kick') return 'off'" },
+      from: "if (state.platform === 'youtube' || (state.platform === 'twitch' && state.mode === 'clip')) return 'off'",
+      to: "if (state.platform === 'kick') return 'off'" },
+    { id: 'form-clip-hidden-ml', file: 'features/run/formModel.ts',
+      from: "if (state.platform === 'youtube' || (state.platform === 'twitch' && state.mode === 'clip')) return 'off'",
+      to: "if (state.platform === 'youtube') return 'off'" },
     { id: 'form-dev-method', file: 'features/run/formModel.ts',
       from: "if (method === 'heuristic' || method === 'ollama') return devMode",
       to: "if (method === 'heuristic' || method === 'ollama') return true" },

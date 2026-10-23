@@ -269,6 +269,31 @@ def start_ok_dev_unlimited(w):
     return start_job(w, admin(w).client, headers=DEV, top=6)
 
 
+@scenario(START, "clip_ok", 202, area=AREA,
+          notes="Готовый Twitch Clip из React-формы: один клип, без скрытого ML. "
+                + SOURCE_NOTE + " " + QUEUE_NOTE)
+def start_clip_ok(w):
+    return start_job(w, url="https://www.twitch.tv/example/clip/TestClip", top=1,
+                     candidate_count=30, mode="clip", reranker="off", refine=False)
+
+
+@scenario(START, "kick_highlights_ok", 202, area=AREA,
+          notes="Kick highlights from the React form, including its smart selection defaults. "
+                + SOURCE_NOTE + " " + QUEUE_NOTE)
+def start_kick_highlights_ok(w):
+    return start_job(w, url="https://kick.com/streamer/videos/12345678-1234-1234-1234-123456789abc",
+                     platform="kick", top=5, candidate_count=30, reranker="local_ml_only")
+
+
+@scenario(START, "youtube_sequential_ok", 202, area=AREA,
+          notes="YouTube sequential from the React form; skipped start is always zero. "
+                + SOURCE_NOTE + " " + QUEUE_NOTE)
+def start_youtube_sequential_ok(w):
+    return start_job(w, url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                     platform="youtube", mode="sequential", top=5, candidate_count=30,
+                     ignore_start=0, reranker="off", refine=False)
+
+
 def idempotent(w, key=None, ignored=False, **changes):
     """Два запроса с одним Idempotency-Key. Возвращает второй; первый проверяется здесь."""
     from jobs import bus

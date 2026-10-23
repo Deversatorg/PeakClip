@@ -73,6 +73,11 @@ export const KNOWN_DIFFERENCES = [
     accepted: 'только ключ js_start_retry_after и его показ приводятся к прежнему err_start для сравнения остальных эффектов; срок и выбор ключа отдельно проверяет startFailure.test.ts',
   },
   {
+    id: 'invalid-body-shown-on-422',
+    reason: 'ответ 422 теперь объясняет, что сервер не принял параметры, вместо общей ошибки запуска',
+    accepted: 'только ключ js_start_invalid_body и его показ приводятся к прежнему err_start; выбор нового ключа и текст проверяет startFailure.test.ts',
+  },
+  {
     id: 'attempt-kept-on-2xx-without-job-id',
     reason:
       'ответ 2xx без номера прогона (202 {}, не JSON, пустое тело, пустой job_id) — «ответ потерян», сервер мог ' +
@@ -486,6 +491,9 @@ export default {
         const effect = /** @type {any[]} */ (entry)
         if (effect[0] === 'tk' && effect[1] === 'js_start_retry_after') return ['tk', 'err_start', undefined]
         if (effect[0] === 'showStartError' && effect[1] === 'T:js_start_retry_after')
+          return ['showStartError', 'T:err_start', effect[2]]
+        if (effect[0] === 'tk' && effect[1] === 'js_start_invalid_body') return ['tk', 'err_start', undefined]
+        if (effect[0] === 'showStartError' && effect[1] === 'T:js_start_invalid_body')
           return ['showStartError', 'T:err_start', effect[2]]
         return effect
       })

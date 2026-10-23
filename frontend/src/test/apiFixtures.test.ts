@@ -164,7 +164,7 @@ describe('каталог маршрутов и манифест эталонов
   it('production хранит собственные маршруты и не подменяет ими покрытие M', () => {
     const production = manifest.records.filter(record => record.source === 'p')
     expect(new Set(production.map(keyOf)).size).toBe(103)
-    expect(production.filter(record => record.kind !== 'pending')).toHaveLength(9)
+    expect(production.filter(record => record.kind !== 'pending')).toHaveLength(10)
   })
 })
 

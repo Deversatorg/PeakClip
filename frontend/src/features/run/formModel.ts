@@ -76,12 +76,12 @@ export function syncMethod(state: RunFormState, devMode: boolean, localMlOk: boo
   return methodAvailable(state.method, devMode, localMlOk) ? state : { ...state, method: 'off' }
 }
 
-export function rerankerValue(state: Pick<RunFormState, 'platform' | 'method' | 'dualCut'>, devMode: boolean): Method {
-  if (state.platform === 'youtube') return 'off'
+export function rerankerValue(state: Pick<RunFormState, 'platform' | 'mode' | 'method' | 'dualCut'>, devMode: boolean): Method {
+  if (state.platform === 'youtube' || (state.platform === 'twitch' && state.mode === 'clip')) return 'off'
   return state.method === 'local_ml_only' && devMode && state.dualCut ? 'local_ml' : state.method
 }
 
-export function modelTrackValue(state: Pick<RunFormState, 'platform' | 'method' | 'dualCut' | 'mlModel'>,
+export function modelTrackValue(state: Pick<RunFormState, 'platform' | 'mode' | 'method' | 'dualCut' | 'mlModel'>,
   devMode: boolean, staged: { available: boolean; allowed: boolean } | null): 'active' | 'staged_v3' {
   return devMode && isMl(rerankerValue(state, devMode)) && staged?.available && staged.allowed
     ? state.mlModel : 'active'
@@ -93,7 +93,7 @@ export function poolBounds(reranker: string, top: number): [number, number] {
 
 const DEPTH_FACTOR = { fast: 4, standard: 6, max: 8 } as const
 
-export function autoPool(state: Pick<RunFormState, 'top' | 'platform' | 'method' | 'dualCut' | 'mlDepth'>,
+export function autoPool(state: Pick<RunFormState, 'top' | 'platform' | 'mode' | 'method' | 'dualCut' | 'mlDepth'>,
   devMode: boolean): number {
   const top = Math.max(1, state.top || 1)
   return isMl(rerankerValue(state, devMode))

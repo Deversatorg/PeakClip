@@ -85,6 +85,23 @@ def start_storage_full(w):
         return w.owner.client.post("/api/jobs", json=BODY)
 
 
+CLIP_BODY = {
+    **BODY,
+    "url": "https://www.twitch.tv/example/clip/TestClip",
+    "top": 1,
+    "candidate_count": 30,
+    "mode": "clip",
+    "refine": False,
+}
+
+
+@scenario("POST /api/jobs", "clip_schema_rejected", 422, area="jobs", source="p",
+          notes="Production e3a9fa2 accepts only highlights/sequential in JobRequest.mode; "
+                "Twitch Clip support from M must be retained when the backends merge.")
+def start_clip_schema_rejected(w):
+    return w.owner.client.post("/api/jobs", json=CLIP_BODY)
+
+
 @scenario("GET /api/jobs/active", "queued", 200, area="jobs", source="p",
           notes="The main form receives the full active job descriptor with params and start time.")
 def active_main(w):

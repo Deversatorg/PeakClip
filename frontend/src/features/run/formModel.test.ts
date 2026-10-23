@@ -82,8 +82,9 @@ describe('запуск', () => {
     expect(JSON.parse(JSON.stringify(buildJobBody({ ...state, audioLanguage: undefined }, false, null))))
       .not.toHaveProperty('audio_language')
   })
-  it('готовый Twitch-клип всегда один; YouTube не получает скрытые пропуски', () => {
-    expect(buildJobBody(ready({ mode: 'clip', top: 9 }), false, null)).toMatchObject({ top: 1, mode: 'clip' })
+  it('готовый Twitch-клип всегда один и не отправляет скрытый ML; YouTube не получает скрытые пропуски', () => {
+    expect(buildJobBody(ready({ mode: 'clip', method: 'local_ml_only', top: 9 }), false, null))
+      .toMatchObject({ top: 1, mode: 'clip', reranker: 'off' })
     expect(buildJobBody(ready({ platform: 'youtube', mode: 'sequential' }), false, null))
       .toMatchObject({ mode: 'sequential', reranker: 'off', ignore_start: 0, ignore_end: 0 })
   })

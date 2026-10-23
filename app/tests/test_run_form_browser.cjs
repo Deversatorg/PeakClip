@@ -3,6 +3,20 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { playwrightModule, startSite, fixture, mockHome, homeReady } = require('../../frontend/tools/browser/harness.cjs');
 
+// These three requests were accepted by the M backend. Legacy keeps its older
+// pool and Kick method defaults; every other field must match the fixture.
+function expectedLaunchBody(form, { platform, mode, url }) {
+  const scenario = mode === 'clip' ? 'clip_ok'
+    : platform === 'kick' ? 'kick_highlights_ok' : 'youtube_sequential_ok';
+  const expected = { ...fixture('POST /api/jobs', scenario).request.body, url };
+  if (form === 'legacy') {
+    expected.candidate_count = 20;
+    if (platform === 'kick') expected.reranker = 'off';
+  }
+  delete expected.audio_language;
+  return expected;
+}
+
 for (const mode of ['legacy', 'react']) {
   test(`общий сценарий: ${mode} запускает Twitch Clip и показывает результат`, { timeout: 60_000 }, async t => {
     const playwright = playwrightModule();
@@ -51,6 +65,9 @@ for (const mode of ['legacy', 'react']) {
       }
       await page.waitForFunction(() => /клип c1/i.test(document.querySelector('#clipsList')?.textContent || ''));
       assert.equal(body.url, 'https://www.twitch.tv/example/clip/TestClip');
+      assert.deepEqual(body, expectedLaunchBody(mode, {
+        platform: 'twitch', mode: 'clip', url: 'https://www.twitch.tv/example/clip/TestClip',
+      }));
       assert.equal(body.platform, 'twitch');
       assert.equal(body.mode, 'clip');
       assert.equal(state.seen.filter(r => r.method === 'POST' && r.path === '/api/jobs').length, 1);
@@ -1258,6 +1275,7 @@ test('общий сценарий: Kick и YouTube запускаются со �
       assert.equal(body.platform, choice.platform);
       assert.equal(body.mode, choice.mode);
       assert.equal(body.url, choice.url);
+      assert.deepEqual(body, expectedLaunchBody(form, choice));
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
       await page.close();
