@@ -1151,7 +1151,7 @@ test('смена языка во время прогона сохраняет в
   }
 });
 
-test('Kick и YouTube запускаются со своей площадкой и режимом', { timeout: 60_000 }, async t => {
+test('общий сценарий: Kick и YouTube запускаются со своей площадкой и режимом', { timeout: 120_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен; CI запускает с PEAKCLIP_BROWSER_SMOKE_REQUIRED=1'); return; }
   const site = await startSite();
@@ -1159,39 +1159,48 @@ test('Kick и YouTube запускаются со своей площадкой 
   try {
     browser = await playwright.chromium.launch({ headless: true });
     const acceptedRecord = fixture('POST /api/jobs', 'ok').response;
-    const doneRecord = fixture('GET /api/jobs/{job_id}', 'done').response;
     const materialize = record => ({ status: record.status,
       body: JSON.parse(JSON.stringify(record.body).replaceAll('<uuid:1>', 'job-browser')
         .replaceAll('<uuid:2>', 'run-browser').replaceAll('<ts>', '2026-10-21T19:00:00Z')) });
-    for (const choice of [
+    for (const [form, choice] of ['legacy', 'react'].flatMap(form => [
       { platform: 'kick', mode: 'highlights', url: 'https://kick.com/streamer/videos/12345678-1234-1234-1234-123456789abc' },
       { platform: 'youtube', mode: 'sequential', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
-    ]) {
+    ].map(choice => [form, choice]))) {
       const page = await browser.newPage({ serviceWorkers: 'block' });
       let body = null;
+      let reads = 0;
+      const replies = ['queued', 'running', 'done']
+        .map(name => materialize(fixture('GET /api/jobs/{job_id}', name).response));
       const state = await mockHome(page, site.base, {
         'POST /api/jobs': request => { body = request.postDataJSON(); return materialize(acceptedRecord); },
-        'GET /api/jobs/job-browser': materialize(doneRecord),
+        'GET /api/jobs/job-browser': () => replies[Math.min(reads++, replies.length - 1)],
       });
-      await page.goto(site.base, { waitUntil: 'domcontentloaded' });
-      await homeReady(page, state);
-      await page.locator('label').filter({ has: page.locator(`input[name="platform"][value="${choice.platform}"]`) }).click();
+      await page.goto(`${site.base}/?runForm=${form}`, { waitUntil: 'domcontentloaded' });
+      if (form === 'legacy') await homeReady(page, state);
+      await page.locator(`input[name="platform"][value="${choice.platform}"]`).check({ force: true });
       await page.locator('#url').fill(choice.url);
       if (choice.mode !== 'highlights') {
-        await page.locator('label').filter({ has: page.locator(`input[name="mode"][value="${choice.mode}"]`) }).click();
+        await page.locator(`input[name="mode"][value="${choice.mode}"]`).check({ force: true });
       }
-      await page.locator('label').filter({ has: page.locator('input[name="resolution"][value="720p"]') }).click();
-      const quality = page.locator('label').filter({ has: page.locator('input[name="cutQuality"][value="deep"]') });
-      if (await quality.isVisible()) await quality.click();
-      const format = page.locator('label').filter({ has: page.locator('input[name="vertical"][value="off"]') });
-      if (await format.isVisible()) await format.click();
+      await page.locator('input[name="resolution"][value="720p"]').check({ force: true });
+      const quality = page.locator('input[name="cutQuality"][value="deep"]');
+      if (await quality.isVisible()) await page.locator('label').filter({ has: quality }).click();
+      const format = page.locator('input[name="vertical"][value="off"]');
+      if (await format.isVisible()) await page.locator('label').filter({ has: format }).click();
+      await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
       await page.locator('#startBtn').click();
       try {
-        await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 8000 });
+        await page.waitForFunction(form => form === 'legacy'
+          ? document.querySelector('#stagePct')?.textContent === '100%'
+          : document.querySelector('#status-section .stage-name')?.getAttribute('data-status') === 'done',
+        form, { timeout: 10_000 });
       } catch (error) {
-        throw new Error(`${choice.platform}/${choice.mode}: ${JSON.stringify({ body, seen: state.seen,
-          startError: await page.locator('#startError').textContent(),
-          stage: await page.locator('#stagePct').textContent() })}`, { cause: error });
+        throw new Error(`${form}/${choice.platform}/${choice.mode}: ${JSON.stringify({ body, reads,
+          seen: state.seen, errors: state.errors, unexpected: state.unexpected,
+          startError: await page.locator('#startError').count()
+            ? await page.locator('#startError').textContent() : null,
+          stage: await page.locator('#status-section').count()
+            ? await page.locator('#status-section').textContent() : null })}`, { cause: error });
       }
       assert.equal(body.platform, choice.platform);
       assert.equal(body.mode, choice.mode);
