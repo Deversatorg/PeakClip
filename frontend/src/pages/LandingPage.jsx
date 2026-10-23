@@ -1,14 +1,27 @@
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import Hero from '../components/Hero';
 import Ticker from '../components/Ticker';
 import How from '../components/How';
 import Shorts from '../components/Shorts';
 import RunTool from '../components/RunTool';
-import RunForm from '../features/run/RunForm';
 import { resolveRunFormVersion } from '../features/run/formVersion';
 import { initLegacy } from '../legacy';
 
+const RunForm = lazy(() => import('../features/run/RunForm'));
 const runForm = resolveRunFormVersion();
+
+function bootLegacy(version) {
+  try {
+    initLegacy({ runForm: version });
+  } catch (e) {
+    console.warn('Legacy init:', e);
+  }
+}
+
+function ReactRunForm() {
+  useEffect(() => bootLegacy('react'), []);
+  return <RunForm />;
+}
 
 export default function LandingPage() {
   useEffect(() => {
@@ -23,12 +36,8 @@ export default function LandingPage() {
       window.setLanguage(savedLang);
     }
 
-    // 3. Boot legacy form handlers and studio previews
-    try {
-      initLegacy({ runForm });
-    } catch (e) {
-      console.warn('Legacy init:', e);
-    }
+    // The React form's clip stage must exist before its legacy island boots.
+    if (runForm === 'legacy') bootLegacy('legacy');
   }, []);
 
   return (
@@ -37,7 +46,7 @@ export default function LandingPage() {
       <Ticker />
       <How />
       <Shorts />
-      {runForm === 'react' ? <RunForm /> : <RunTool />}
+      {runForm === 'react' ? <Suspense fallback={null}><ReactRunForm /></Suspense> : <RunTool />}
     </>
   );
 }

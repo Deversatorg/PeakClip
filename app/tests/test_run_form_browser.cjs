@@ -88,6 +88,10 @@ test('некорректный сохранённый флаг не включа
   try {
     browser = await playwright.chromium.launch({ headless: true });
     const page = await browser.newPage({ serviceWorkers: 'block' });
+    const runFormLoads = [];
+    page.on('request', request => {
+      if (/\/src\/features\/run\/RunForm\.tsx(?:\?|$)/.test(request.url())) runFormLoads.push(request.url());
+    });
     await page.addInitScript(() => {
       if (!sessionStorage.getItem('run-form-seeded')) {
         localStorage.setItem('peakclip:run-form', 'broken');
@@ -99,8 +103,10 @@ test('некорректный сохранённый флаг не включа
     await homeReady(page, state);
     assert.equal(await page.locator('#react-run-shell').count(), 0);
     assert.equal(await page.evaluate(() => typeof window.startJob), 'function');
+    assert.equal(runFormLoads.length, 0, 'legacy не должен загружать модуль React-формы');
     await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
     await page.locator('#react-run-shell').waitFor();
+    assert.equal(runFormLoads.length, 1, 'React-форма загружается по запросу');
     assert.equal(await page.evaluate(() => localStorage.getItem('peakclip:run-form')), 'react');
     await page.goto(`${site.base}/?runForm=default`, { waitUntil: 'domcontentloaded' });
     await page.locator('#form-section').waitFor();
@@ -220,11 +226,17 @@ for (const form of ['legacy', 'react']) {
         body: JSON.parse(JSON.stringify(record.response.body).replaceAll('<uuid:1>', 'job-browser')
           .replaceAll('<ts>', '2026-10-21T19:00:00Z')) });
       let activeReads = 0;
+      let launchAttempted = false;
       const state = await mockHome(page, site.base, {
-        'GET /api/jobs/active': () => ++activeReads === 1
-          ? fixture('GET /api/jobs/active', 'none').response
-          : materialize(fixture('GET /api/jobs/active', 'running')),
-        'POST /api/jobs': materialize(fixture('POST /api/jobs', 'already_running')),
+        'GET /api/jobs/active': () => {
+          activeReads++;
+          return launchAttempted ? materialize(fixture('GET /api/jobs/active', 'running'))
+            : fixture('GET /api/jobs/active', 'none').response;
+        },
+        'POST /api/jobs': () => {
+          launchAttempted = true;
+          return materialize(fixture('POST /api/jobs', 'already_running'));
+        },
         'GET /api/jobs/job-browser': materialize(fixture('GET /api/jobs/{job_id}', 'running')),
       });
       await page.goto(`${site.base}/?runForm=${form}`, { waitUntil: 'domcontentloaded' });
