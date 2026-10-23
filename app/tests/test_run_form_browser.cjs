@@ -390,6 +390,7 @@ test('карточки React-формы занимают две колонки �
     const state = await mockHome(page, site.base);
     await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    assert.equal(await page.locator('#whatCard #modeContainer').count(), 1);
     const positions = () => page.evaluate(() => {
       const box = id => document.getElementById(id).getBoundingClientRect();
       return { what: box('whatCard').toJSON(), where: box('whereCard').toJSON(),

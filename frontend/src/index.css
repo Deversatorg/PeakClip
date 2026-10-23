@@ -3884,6 +3884,7 @@ pre#log{
 #react-run-shell #whereCard{order:2}
 #react-run-shell #methodCard{order:3}
 #react-run-shell #looksCard{grid-column:1 / -1; order:4}
+#react-run-shell .mode-selector{border-bottom:1px dashed rgba(255,255,255,.15); padding-bottom:20px; margin-bottom:20px}
 /* «Где искать» не имеет смысла на YouTube (это Twitch-параметры: задержка
    чата и пропуски меряются от начала стрима), поэтому карточку прячем и
    отдаём освободившееся место соседней. */

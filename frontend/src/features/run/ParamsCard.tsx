@@ -3,6 +3,7 @@ import { rerankerValue, usesChatScan, type RunFormState } from './formModel'
 import { useI18n } from '../../useI18n'
 import { useDevMode } from '../../useDevMode'
 import { useHealth } from './useHealth'
+import { ModeSelector } from './SourceCard'
 
 type Props = { state: RunFormState; onChange: (patch: Partial<RunFormState>) => void }
 
@@ -93,6 +94,7 @@ export default function ParamsCard({ state, onChange }: Props) {
 
     <fieldset className={`gcard sketchy${!scan ? ' is-full' : ''}`} id="whatCard">
       <legend className="vh">{t('hdr_what', 'Сколько и какой длины')}</legend>
+      <ModeSelector state={state} onChange={onChange} />
       {!clip && <h3 className="gcard__t" id="whatTitle">{t('hdr_what', 'Сколько и какой длины')}</h3>}
       <div className="params">
         {!clip && stepper('top', 'lbl_clips', 'Клипов за прогон', 1, 20, 1)}

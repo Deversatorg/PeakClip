@@ -3,12 +3,13 @@ import { describe, expect, it, vi } from 'vitest'
 import { DEFAULT_FORM, type RunFormState } from './formModel'
 import { PlatformContext } from './platformContext'
 import { PlatformStore } from './platformStore'
-import SourceCard from './SourceCard'
+import SourceCard, { ModeSelector } from './SourceCard'
 
 function renderCard(state: RunFormState = DEFAULT_FORM, onChange = vi.fn(), onSubmit = vi.fn()) {
   const store = new PlatformStore(null, null)
   return { ...render(<PlatformContext.Provider value={store}>
     <SourceCard state={state} onChange={onChange} onSubmit={onSubmit} />
+    <ModeSelector state={state} onChange={onChange} />
   </PlatformContext.Provider>), onChange, onSubmit, store }
 }
 
@@ -41,6 +42,7 @@ describe('SourceCard', () => {
     expect(screen.getByText('Готовый клип').closest('label')).toBeInTheDocument()
     rerender(<PlatformContext.Provider value={new PlatformStore(null, null)}>
       <SourceCard state={{ ...DEFAULT_FORM, platform: 'kick' }} onChange={vi.fn()} />
+      <ModeSelector state={{ ...DEFAULT_FORM, platform: 'kick' }} onChange={vi.fn()} />
     </PlatformContext.Provider>)
     expect(screen.queryByText('Готовый клип')).not.toBeInTheDocument()
   })

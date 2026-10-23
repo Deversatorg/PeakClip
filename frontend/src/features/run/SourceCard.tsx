@@ -30,6 +30,32 @@ function Choice({ checked, children, hint, name, value, onChange }: {
   </label>
 }
 
+/** Mode is displayed inside the parameter card, but shares controlled form state. */
+export function ModeSelector({ state, onChange }: Pick<Props, 'state' | 'onChange'>) {
+  const { t } = useI18n()
+  const platform = state.platform
+  if (!platform || platform === 'kick') return null
+  return <div id="modeContainer" className="mode-selector">
+    <h3 className="gcard__t">{t('hdr_mode', 'Режим нарезки')}</h3>
+    <div className="opts">
+      <Choice name="mode" value="highlights" checked={state.mode === 'highlights'}
+        onChange={() => onChange({ mode: 'highlights' })} hint={t('opt_highlights_desc', 'Лучшие моменты')}>
+        {t('opt_highlights', 'Пики')}
+      </Choice>
+      {platform === 'youtube' && <Choice name="mode" value="sequential" checked={state.mode === 'sequential'}
+        onChange={() => onChange({ mode: 'sequential' })} hint={t('opt_sequential_desc', 'С таймкода частями')}>
+        {t('opt_sequential', 'Подряд')}
+      </Choice>}
+      {platform === 'twitch' && <label className="opt" id="optModeClip">
+        <input type="radio" name="mode" value="clip" className="vh" checked={state.mode === 'clip'}
+          onChange={() => onChange({ mode: 'clip' })} />
+        <span className="opt__box sketchy"><span className="opt__name">{t('opt_clip', 'Готовый клип')}</span>
+          <span className="opt__hint">{t('opt_clip_desc', 'Один Twitch Clip по ссылке')}</span></span>
+      </label>}
+    </div>
+  </div>
+}
+
 export default function SourceCard({ state, onChange, onSubmit, onSourceInfo }: Props) {
   const { t } = useI18n()
   const { setPlatform } = usePlatform()
@@ -91,25 +117,6 @@ export default function SourceCard({ state, onChange, onSubmit, onSourceInfo }: 
       <p className="hint">{t(urlCopy.hint, urlCopy.help)}</p>
     </div>
 
-    {platform && platform !== 'kick' && <div id="modeContainer" style={{ display: 'block', borderBottom: '1px dashed rgba(255,255,255,0.15)', paddingBottom: '20px', marginBottom: '20px' }}>
-      <h3 className="gcard__t" style={{ marginBottom: '15px' }}>{t('hdr_mode', 'Режим нарезки')}</h3>
-      <div className="opts">
-        <Choice name="mode" value="highlights" checked={state.mode === 'highlights'}
-          onChange={() => onChange({ mode: 'highlights' })} hint={t('opt_highlights_desc', 'Лучшие моменты')}>
-          {t('opt_highlights', 'Пики')}
-        </Choice>
-        {platform === 'youtube' && <Choice name="mode" value="sequential" checked={state.mode === 'sequential'}
-          onChange={() => onChange({ mode: 'sequential' })} hint={t('opt_sequential_desc', 'С таймкода частями')}>
-          {t('opt_sequential', 'Подряд')}
-        </Choice>}
-        {platform === 'twitch' && <label className="opt" id="optModeClip">
-          <input type="radio" name="mode" value="clip" className="vh" checked={state.mode === 'clip'}
-            onChange={() => onChange({ mode: 'clip' })} />
-          <span className="opt__box sketchy"><span className="opt__name">{t('opt_clip', 'Готовый клип')}</span>
-            <span className="opt__hint">{t('opt_clip_desc', 'Один Twitch Clip по ссылке')}</span></span>
-        </label>}
-      </div>
-    </div>}
     {platform === 'youtube' && <YoutubePreview state={state} onChange={onChange} onInfoChange={onSourceInfo} />}
   </div>
 }
