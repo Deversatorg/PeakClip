@@ -118,8 +118,14 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
   const showFailure = useCallback((result: LaunchResult) => {
     if (result.kind === 'invalid') {
       const issue = result.issue
+      const missingNames = {
+        resolution: t('lbl_resolution', 'Качество видео'),
+        cutQuality: t('lbl_cut_quality', 'Точность нарезки'),
+        vertical: t('lbl_format', 'Формат кадра'),
+      }
       setError(t(issue.key, 'Проверьте настройки нарезки.')
-        .replace('{min}', String(issue.min ?? '')).replace('{max}', String(issue.max ?? '')))
+        .replace('{min}', String(issue.min ?? '')).replace('{max}', String(issue.max ?? ''))
+        .replace('{list}', (issue.missing ?? []).map(field => missingNames[field]).join(', ')))
       const field = issue.field === 'looks' ? issue.missing?.[0] || 'resolution' : issue.field
       document.getElementById(field)?.focus({ preventScroll: true })
     } else if (result.kind === 'quota') setError(result.message)
