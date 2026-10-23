@@ -9,11 +9,14 @@ const { FRONTEND, playwrightModule, startSite, mockHome, homeReady } = require('
 const { values } = parseArgs({ options: {
   frontend: { type: 'string', default: FRONTEND }, label: { type: 'string', default: 'working-tree' },
   out: { type: 'string' }, runs: { type: 'string', default: '3' },
+  'run-form': { type: 'string', default: 'legacy' },
 } });
 
 async function main() {
   const count = Number(values.runs);
+  const runForm = values['run-form'];
   assert.ok(Number.isInteger(count) && count > 0 && count <= 20, '--runs: 1..20');
+  assert.ok(['legacy', 'react'].includes(runForm), '--run-form: legacy or react');
   assert.ok(fs.existsSync(path.join(values.frontend, 'dist/index.html')), 'Сначала npm run build');
   const playwright = playwrightModule();
   assert.ok(playwright, 'Установите Playwright и Chromium');
@@ -34,8 +37,17 @@ async function main() {
           encoding: Object.entries(e.response.headers).find(([k]) => k.toLowerCase() === 'content-encoding')?.[1] ?? 'identity' }));
         cdp.on('Network.loadingFinished', e => { const r = resources.get(e.requestId); if (r) r.bytes = e.encodedDataLength; });
         const state = await mockHome(page, site.base);
-        await page.goto(site.base, { waitUntil: 'domcontentloaded' });
-        await homeReady(page, state);
+        await page.goto(`${site.base}/?runForm=${runForm}`, { waitUntil: 'domcontentloaded' });
+        if (runForm === 'legacy') await homeReady(page, state);
+        else {
+          await page.locator('#react-run-shell').waitFor();
+          const required = ['/api/health', '/api/auth/me', '/api/account/quota', '/api/jobs/active'];
+          const deadline = Date.now() + 10_000;
+          while (!required.every(path => state.seen.some(request => request.path === path))) {
+            if (Date.now() >= deadline) throw new Error(`React home requests incomplete: ${JSON.stringify(state.seen)}; ${state.errors}`);
+            await new Promise(resolve => setTimeout(resolve, 25));
+          }
+        }
         const readyMs = await page.evaluate(() => performance.now());
         // Фиксированное окно после готовности: не ждём networkidle (опрос и видео).
         await page.waitForTimeout(1000);
@@ -53,9 +65,9 @@ async function main() {
       } finally { await context.close(); }
     }
     const median = key => runs.map(r => r[key]).sort((a,b) => a-b)[Math.floor(runs.length / 2)];
-    const report = { label: values.label, measuredAt: new Date().toISOString(), node: process.version,
+    const report = { label: values.label, runForm, measuredAt: new Date().toISOString(), node: process.version,
       chromium: browser.version(), os: `${os.platform()} ${os.release()}`, viewport: '1365x900',
-      method: 'Vite preview; cold context; HTTP localhost, server compression (see assets.encoding), no throttling; API fixtures; external network blocked; ready = legacy entry + health UI and initial API requests; bytes = completed CDP transfers through ready + 1s (including headers), no API; not a production-network benchmark',
+      method: `Vite preview; cold context; HTTP localhost, server compression (see assets.encoding), no throttling; API fixtures; external network blocked; ready = ${runForm} form + initial health/me/quota/active-job requests; bytes = completed CDP transfers through ready + 1s (including headers), no API; not a production-network benchmark`,
       runs, median: Object.fromEntries(['readyMs', 'scriptBytes', 'cssBytes', 'totalBytes'].map(k => [k, median(k)])) };
     if (values.out) fs.writeFileSync(values.out, JSON.stringify(report, null, 2) + '\n');
     console.log(JSON.stringify(report, null, 2));
