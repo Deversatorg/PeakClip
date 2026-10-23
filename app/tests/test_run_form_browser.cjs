@@ -326,14 +326,15 @@ test('React-форма восстанавливает запуск после с
   try {
     browser = await playwright.chromium.launch({ headless: true });
     const page = await browser.newPage({ serviceWorkers: 'block' });
-    const healthy = fixture('GET /api/health', 'guest').response;
+    const healthy = fixture('GET /api/health', 'pilot_ready', 'p').response;
+    const pilotPaused = fixture('GET /api/health', 'pilot_paused', 'p').response;
     let healthReads = 0;
     const state = await mockHome(page, site.base, {
       'GET /api/health': () => {
         healthReads++;
         if (healthReads === 1) return { status: 503, body: { detail: 'unavailable' } };
-        if (healthReads === 2) return { ...healthy, body: { ...healthy.body, pilotPaused: true } };
-        return { ...healthy, body: { ...healthy.body, pilotPaused: false } };
+        if (healthReads === 2) return pilotPaused;
+        return healthy;
       },
     });
     await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
@@ -369,7 +370,7 @@ test('React-форма объясняет 429 и 503 с учётом Retry-After
     const refusals = [
       { status: 429, headers: { 'retry-after': '37' }, body: { detail: 'rate_limited' } },
       fixture('POST /api/jobs', 'queue_full').response,
-      { status: 503, body: { detail: 'pilot_paused' } },
+      fixture('POST /api/jobs', 'pilot_paused', 'p').response,
     ];
     const messages = [/37/, /очередь/i, /приостановлен/i];
     let posts = 0;

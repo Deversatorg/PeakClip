@@ -1,0 +1,36 @@
+{
+  "meta": {
+    "id": "p.jobs.get__account.active-job__queued",
+    "source": "p",
+    "sha": "e3a9fa2",
+    "route": "GET /api/account/active-job",
+    "scenario": "queued",
+    "capturedAt": "2026-10-23",
+    "notes": "The account banner receives a compact active job shape, unlike /api/jobs/active."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/account/active-job",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "job": {
+        "jobId": "<uuid:1>",
+        "status": "queued",
+        "platform": "twitch",
+        "title": "Стрим",
+        "queuedAt": "<ts>",
+        "percent": 0
+      }
+    }
+  }
+}

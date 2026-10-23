@@ -108,6 +108,9 @@ const catalog = catalogRoutes(catalogSource)
 
 const captured = manifest.records.filter(record => record.kind !== 'pending')
 const pending = manifest.records.filter(record => record.kind === 'pending')
+const mainRecords = manifest.records.filter(record => record.source === 'm')
+const mainCaptured = mainRecords.filter(record => record.kind !== 'pending')
+const mainPending = mainRecords.filter(record => record.kind === 'pending')
 // По `route` (шаблон пути из кода), а не по `path`: у снятых записей путь — настоящий запрос.
 const keyOf = (item: { route: string }) => {
   const [method = '', path = ''] = item.route.split(' ')
@@ -124,13 +127,13 @@ describe('каталог маршрутов и манифест эталонов
   })
 
   it('у каждого маршрута каталога есть эталон, запись «ещё не снято» или исключение', () => {
-    const known = new Set([...manifest.records, ...manifest.exceptions].map(keyOf))
+    const known = new Set([...mainRecords, ...manifest.exceptions.filter(item => item.source === 'm')].map(keyOf))
     const missing = [...catalog.keys()].filter(key => !known.has(key))
     expect(missing, 'маршруты каталога, о которых манифест молчит (запустите capture_api_fixtures.py)').toEqual([])
   })
 
   it('в манифесте нет маршрутов, которых нет в каталоге', () => {
-    const extra = manifest.records.map(keyOf).filter(key => !catalog.has(key))
+    const extra = mainRecords.map(keyOf).filter(key => !catalog.has(key))
     expect(new Set(extra), 'маршруты приложения без строки в разделе 3 документа').toEqual(new Set())
   })
 
@@ -142,17 +145,26 @@ describe('каталог маршрутов и манифест эталонов
   })
 
   it('маршрут не бывает одновременно снятым и «ещё не снято»', () => {
-    const done = new Set(captured.map(keyOf))
-    expect(pending.map(keyOf).filter(key => done.has(key))).toEqual([])
-    expect(new Set(pending.map(keyOf)).size).toBe(pending.length)
+    for (const source of new Set(manifest.records.map(record => record.source))) {
+      const done = new Set(captured.filter(record => record.source === source).map(keyOf))
+      const left = pending.filter(record => record.source === source).map(keyOf)
+      expect(left.filter(key => done.has(key))).toEqual([])
+      expect(new Set(left).size).toBe(left.length)
+    }
   })
 
   it(`осталось снять ${REMAINING} из ${catalog.size} маршрутов каталога`, () => {
-    const done = new Set(captured.map(keyOf))
-    const left = new Set(pending.map(keyOf))
+    const done = new Set(mainCaptured.map(keyOf))
+    const left = new Set(mainPending.map(keyOf))
     expect(done.size + left.size).toBe(catalog.size)
     expect(left.size, 'снято больше (или меньше), чем записано в REMAINING: поправьте число и §5.7 документа').toBe(REMAINING)
     expect(pending.every(record => record.file === null && record.scenario === null)).toBe(true)
+  })
+
+  it('production хранит собственные маршруты и не подменяет ими покрытие M', () => {
+    const production = manifest.records.filter(record => record.source === 'p')
+    expect(new Set(production.map(keyOf)).size).toBe(103)
+    expect(production.filter(record => record.kind !== 'pending')).toHaveLength(5)
   })
 })
 

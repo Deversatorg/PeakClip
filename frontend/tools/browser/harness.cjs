@@ -41,11 +41,11 @@ async function startSite({ frontend = FRONTEND, preview = false } = {}) {
   } catch (error) { await close(); throw error; }
 }
 
-function fixture(route, scenario) {
+function fixture(route, scenario, source = 'm') {
   const root = path.join(FRONTEND, 'test/fixtures/api');
   const index = JSON.parse(fs.readFileSync(path.join(root, 'index.json'), 'utf8'));
-  const record = index.records.find(r => r.source === 'm' && r.route === route && r.scenario === scenario);
-  if (!record?.file) throw new Error(`Missing fixture ${route}: ${scenario}`);
+  const record = index.records.find(r => r.source === source && r.route === route && r.scenario === scenario);
+  if (!record?.file) throw new Error(`Missing ${source} fixture ${route}: ${scenario}`);
   return JSON.parse(fs.readFileSync(path.join(root, record.file), 'utf8'));
 }
 
