@@ -630,12 +630,18 @@ test('footage selection controls persist layout and clear the preview', { timeou
       .replaceAll('<uuid:2>', 'clip-editor-footage-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
     reply.clips[0].vertical_url = '/files/clip-editor-footage-job/vertical.mp4';
     reply.clips[0].vertical_mode = 'split';
+    let ownDeleted = false;
+    let footageLoads = 0;
     const state = await mockHome(page, site.base, {
       'POST /api/jobs': { status: 202, body: { job_id: 'clip-editor-footage-job' } },
       'GET /api/jobs/clip-editor-footage-job': { status: 200, body: reply },
-      'GET /api/footage': { status: 200, body: { upload_mb: 500, links: false,
+      'GET /api/footage': () => (++footageLoads === 1 ? { status: 500, body: { detail: 'temporary outage' } }
+        : { status: 200, body: { upload_mb: 500, links: false,
         items: [{ id: 'preset-1', title: 'Rain Loop', category: 'games', kind: 'preset',
-          media_type: 'video', duration: 18, ready: true, has_audio: true }] } },
+          media_type: 'video', duration: 18, ready: true, has_audio: true },
+        ...ownDeleted ? [] : [{ id: 'own-1', title: 'My Loop', category: 'own', kind: 'own',
+          media_type: 'video', duration: 10, ready: true, has_audio: true }]] } }),
+      'DELETE /api/footage/own-1': () => { ownDeleted = true; return { status: 200, body: { ok: true } }; },
     });
     const video = fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4'));
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4', body: video }));
@@ -644,6 +650,8 @@ test('footage selection controls persist layout and clear the preview', { timeou
       body: route.request().url().endsWith('/thumb')
         ? Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')
         : video }));
+    await page.route('**/api/footage/own-1/thumb', route => route.fulfill({ status: 200, contentType: 'image/png',
+      body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64') }));
     await page.goto(site.base, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
@@ -659,6 +667,8 @@ test('footage selection controls persist layout and clear the preview', { timeou
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
     const card = page.locator('#clipStage .clip:not([hidden])');
     await card.locator('.clip__tab[data-tab="footage"]').click();
+    await card.locator('.clip__foot-note.is-error').waitFor();
+    await card.locator('.clip__foot-chip[data-cat="all"]').click();
     await card.locator('.clip__foot-tilebtn[data-foot-id="preset-1"]').click();
     await card.locator('.clip__foot-pick-name').waitFor();
     assert.equal(await card.locator('.clip__foot-pick-name').textContent(), 'Rain Loop');
@@ -677,6 +687,15 @@ test('footage selection controls persist layout and clear the preview', { timeou
     await card.locator('.clip__foot-remove').click();
     assert.equal(await card.locator('.clip__foot-pick').isVisible(), false);
     assert.equal(await card.locator('.clip__preview-box').evaluate(box => box.classList.contains('has-footage')), false);
+    await card.locator('.clip__foot-chip[data-cat="own"]').click();
+    await card.locator('.clip__foot-tilebtn[data-foot-id="own-1"]').waitFor();
+    const deleteButton = card.locator('.clip__foot-del[data-foot-id="own-1"]');
+    await deleteButton.click();
+    assert.equal(state.seen.filter(request => request.method === 'DELETE').length, 0);
+    await deleteButton.click();
+    await page.waitForFunction(() => !document.querySelector('#clipStage .clip:not([hidden]) .clip__foot-del[data-foot-id="own-1"]'));
+    assert.equal(state.seen.filter(request => request.path === '/api/footage/own-1' && request.method === 'DELETE').length, 1);
+    assert.equal(await card.locator('.clip__foot-add').getAttribute('open'), '');
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {

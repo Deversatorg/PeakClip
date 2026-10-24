@@ -9,6 +9,7 @@ import ColorPanel from './features/clip-editor/ColorPanel.jsx';
 import MusicCatalog from './features/clip-editor/MusicCatalog.jsx';
 import { MusicPickHeader, MusicPickActions } from './features/clip-editor/MusicSelection.jsx';
 import FootageSelection from './features/clip-editor/FootageSelection.jsx';
+import { FootageCategoryChips, FootageGrid } from './features/clip-editor/FootageCatalog.jsx';
 import {
   loadTitleStyleMeta, defaultsFor, baseSizeFor, emScaleOf, previewVars,
   rememberStyle, recallStyle, pickStyle, listPresets, savePreset, deletePreset,
@@ -1876,6 +1877,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   unmountMusicCatalogs();
   unmountMusicSelections();
   unmountFootageSelections();
+  unmountFootageCatalogs();
   subtitleNotes.clear();
   const clipsList = $('clipsList');
   if (clipsList) clipsList.innerHTML = '';
@@ -3641,6 +3643,59 @@ const musicCatalogRoots = new Map();
 const musicSelectionRoots = new Map();
 const footageSelectionRoots = new Map();
 const footageSelectionStatuses = new Map();
+const footageCatalogRoots = new Map();
+
+function unmountFootageCatalog(key) {
+  const entry = footageCatalogRoots.get(key);
+  if (!entry) return;
+  entry.chipsRoot.unmount();
+  entry.gridRoot.unmount();
+  footageCatalogRoots.delete(key);
+}
+
+function unmountFootageCatalogs() {
+  for (const key of footageCatalogRoots.keys()) unmountFootageCatalog(key);
+}
+
+function renderFootageCatalog(card) {
+  const key = card && card.dataset.clipKey;
+  const chipsHost = card && card.querySelector('.clip__foot-chips-mount');
+  const gridHost = card && card.querySelector('.clip__foot-grid-mount');
+  if (!key || !chipsHost || !gridHost || !card.isConnected) return;
+  let entry = footageCatalogRoots.get(key);
+  if (entry && (entry.chipsHost !== chipsHost || entry.gridHost !== gridHost)) {
+    unmountFootageCatalog(key); entry = null;
+  }
+  if (!entry) {
+    entry = { chipsHost, gridHost, chipsRoot: createRoot(chipsHost), gridRoot: createRoot(gridHost),
+      category: 'all', items: [], loading: true, error: false, request: null, data: null };
+    footageCatalogRoots.set(key, entry);
+  }
+  entry.chipsRoot.render(createElement(FootageCategoryChips, {
+    items: entry.items, category: entry.category,
+    onCategory: category => {
+      entry.category = category;
+      syncFootageCatalogForm(card, entry);
+      if (category === 'own' && entry.data && !entry.items.some(item => item.category === 'own')) {
+        card.querySelector('.clip__foot-add').open = true;
+      }
+      if (entry.error) fillFootageGrid(card);
+      else renderFootageCatalog(card);
+    },
+  }));
+  entry.gridRoot.render(createElement(FootageGrid, {
+    items: entry.items, category: entry.category, loading: entry.loading,
+    error: entry.error, pickedId: footageState(key).pick?.id || null,
+    onShowOwn: () => {
+      entry.category = 'own';
+      syncFootageCatalogForm(card, entry);
+      card.querySelector('.clip__foot-add').open = true;
+      renderFootageCatalog(card);
+    },
+    onPick: id => pickFootage(card, id),
+    onDelete: id => deleteFootage(card, id),
+  }));
+}
 
 function unmountFootageSelection(key) {
   const entry = footageSelectionRoots.get(key);
@@ -5056,16 +5111,6 @@ function changeMusicVolume(card, name, value) {
    мастер вертикали, иначе готовый сплит делился бы надвое ещё раз. */
 const footageStates = new Map();       // domKey -> {pick: {...}|null, burned: раскладка в файле|null}
 let footageCatalog = null;             // Promise ответа /api/footage
-const FOOTAGE_CATS = [
-  ['all', 'js_foot_cat_all', 'Все'],
-  ['games', 'js_foot_cat_games', 'Игры'],
-  ['asmr', 'js_foot_cat_asmr', 'Мыло и песок'],
-  ['press', 'js_foot_cat_press', 'Пресс'],
-  ['challenge', 'js_foot_cat_challenge', 'Челленджи'],
-  ['other', 'js_foot_cat_other', 'Другое'],
-  ['own', 'js_foot_cat_own', 'Своё'],
-];
-
 function footageState(domKey) {
   if (!footageStates.has(domKey)) footageStates.set(domKey, { pick: null, burned: null });
   return footageStates.get(domKey);
@@ -5160,7 +5205,7 @@ function footageControls(domKey, c, tr, isVertical) {
       <div class="clip__foot-pick-mount"></div>
       <p class="clip__foot-state" aria-live="polite"></p>
 
-      <div class="clip__foot-chips" role="group" aria-label="${esc(t(tr, 'js_foot_cats', 'Раздел библиотеки'))}"></div>
+      <div class="clip__foot-chips-mount"></div>
       <details class="disclosure clip__foot-add" hidden>
         <summary>${t(tr, 'js_foot_add', 'Добавить своё видео или фото')}</summary>
         <div class="clip__foot-addbody">
@@ -5181,9 +5226,7 @@ function footageControls(domKey, c, tr, isVertical) {
           <p class="clip__foot-addstatus" aria-live="polite"></p>
         </div>
       </details>
-      <ul class="clip__foot-grid">
-        <li class="clip__foot-note">${t(tr, 'js_foot_loading', 'Загружаю библиотеку…')}</li>
-      </ul>
+      <div class="clip__foot-grid-mount"></div>
     </div>`;
 }
 
@@ -5197,58 +5240,53 @@ function loadFootageCatalog(fresh) {
 
 function footageThumb(id) { return `/api/footage/${encodeURIComponent(id)}/thumb`; }
 
-function footageTile(item, tr) {
-  const own = item.kind === 'own';
-  return `<li class="clip__foot-tile" data-foot-id="${esc(item.id)}">
-      <button type="button" class="clip__foot-tilebtn" data-foot-id="${esc(item.id)}" aria-pressed="false">
-        <span class="clip__foot-tilemedia"><img src="${footageThumb(item.id)}" alt="" loading="lazy"></span>
-        <span class="clip__foot-tilename">${esc(item.title)}</span>
-      </button>
-      ${own ? `<button type="button" class="clip__foot-del" data-foot-id="${esc(item.id)}"
-                aria-label="${esc(t(tr, 'js_foot_delete', 'Удалить'))}: ${esc(item.title)}">
-                ${t(tr, 'js_foot_delete', 'Удалить')}</button>` : ''}
-    </li>`;
-}
-
 /* Библиотека: чипы разделов и сетка обложек. Чипы — фильтр, а не вкладки:
    «Все» показывает всё сразу, и плитка «Своё видео» в конце ведёт туда, где
    лежит раскрывашка с загрузкой. */
-async function fillFootageGrid(card) {
+function syncFootageCatalogForm(card, entry) {
   const panel = card.querySelector('.clip__footpanel');
-  if (!panel || panel.dataset.vertical !== '1') return;
+  if (!panel || !entry.data) return;
   const tr = currentTr();
-  const grid = panel.querySelector('.clip__foot-grid');
-  let data;
-  try {
-    data = await loadFootageCatalog();
-  } catch {
-    grid.innerHTML = `<li class="clip__foot-note is-error">${t(tr, 'js_foot_error',
-      'Библиотека сейчас недоступна. Попробуйте позже.')}</li>`;
-    return;
-  }
-  const items = data.items || [];
-  const cat = panel.dataset.cat || 'all';
-  const present = new Set(items.map(item => item.category));
-  panel.querySelector('.clip__foot-chips').innerHTML = FOOTAGE_CATS
-    .filter(([id]) => id === 'all' || id === 'own' || present.has(id))
-    .map(([id, key, label]) => `<button type="button" class="clip__foot-chip${id === cat ? ' is-active' : ''}"
-        data-cat="${id}" aria-pressed="${id === cat}">${t(tr, key, label)}</button>`).join('');
-
-  panel.dataset.uploadMb = String(data.upload_mb || 500);
-  panel.querySelector('.clip__foot-add').hidden = cat !== 'own';
-  panel.querySelector('.clip__foot-linkrow').hidden = !data.links;
+  panel.dataset.cat = entry.category;
+  panel.dataset.uploadMb = String(entry.data.upload_mb || 500);
+  panel.querySelector('.clip__foot-add').hidden = entry.category !== 'own';
+  panel.querySelector('.clip__foot-linkrow').hidden = !entry.data.links;
   panel.querySelector('.clip__foot-filehint').textContent = t(tr, 'js_foot_file_hint',
     'Видео или фото (mp4, mov, webm, jpg, png, webp) до {n} МБ.')
     .replace('{n}', panel.dataset.uploadMb);
+}
 
-  const shown = items.filter(item => cat === 'all' || item.category === cat);
-  const plus = cat === 'all' ? `<li class="clip__foot-tile"><button type="button"
-      class="clip__foot-tilebtn clip__foot-plus"><span class="clip__foot-plusmark" aria-hidden="true">+</span>
-      <span class="clip__foot-tilename">${t(tr, 'js_foot_plus', 'Своё видео или фото')}</span></button></li>` : '';
-  grid.innerHTML = shown.length || plus
-    ? shown.map(item => footageTile(item, tr)).join('') + plus
-    : `<li class="clip__foot-note">${t(tr, 'js_foot_empty', 'Здесь пока пусто. Добавьте своё видео.')}</li>`;
-  if (cat === 'own' && !shown.length) panel.querySelector('.clip__foot-add').open = true;
+async function fillFootageGrid(card) {
+  const panel = card.querySelector('.clip__footpanel');
+  if (!panel || panel.dataset.vertical !== '1') return;
+  renderFootageCatalog(card);
+  const entry = footageCatalogRoots.get(card.dataset.clipKey);
+  if (!entry) return;
+  const request = loadFootageCatalog();
+  entry.request = request;
+  entry.loading = !entry.items.length;
+  entry.error = false;
+  renderFootageCatalog(card);
+  let data;
+  try {
+    data = await request;
+  } catch {
+    if (entry.request !== request || !card.isConnected) return;
+    entry.loading = false;
+    entry.error = true;
+    renderFootageCatalog(card);
+    return;
+  }
+  if (entry.request !== request || !card.isConnected) return;
+  entry.data = data;
+  entry.items = data.items || [];
+  entry.loading = false;
+  entry.error = false;
+  syncFootageCatalogForm(card, entry);
+  renderFootageCatalog(card);
+  if (entry.category === 'own' && !entry.items.some(item => item.category === 'own')) {
+    panel.querySelector('.clip__foot-add').open = true;
+  }
   syncFootagePick(card);
 }
 
@@ -5269,11 +5307,7 @@ function syncFootagePick(card) {
         ? t(tr, 'js_foot_burned_gone', 'Вставка убрана, но в файле она ещё есть. Нажмите «Вшить в MP4», чтобы убрать её из видео.')
         : '';
   }
-  panel.querySelectorAll('.clip__foot-tile[data-foot-id]').forEach(tile => {
-    const on = !!pick && tile.dataset.footId === pick.id;
-    tile.classList.toggle('is-picked', on);
-    tile.querySelector('.clip__foot-tilebtn').setAttribute('aria-pressed', String(on));
-  });
+  renderFootageCatalog(card);
   syncTabSummary(card, 'footage');
   applyFootagePreview(card);
 }
@@ -5750,9 +5784,9 @@ function setFootageAddStatus(card, text, kind) {
 /* Новый свой ролик в библиотеке: показать раздел «Своё» и сразу поставить
    ролик во вставку — за этим его и добавляли. */
 async function footageAdded(card, item) {
-  const panel = card.querySelector('.clip__footpanel');
   loadFootageCatalog(true);
-  panel.dataset.cat = 'own';
+  const entry = footageCatalogRoots.get(card.dataset.clipKey);
+  if (entry) entry.category = 'own';
   await fillFootageGrid(card);
   setFootageAddStatus(card, t(currentTr(), 'js_foot_added', 'Добавлено в библиотеку.'), 'success');
   if (item && item.id) pickFootage(card, item.id);
@@ -5818,34 +5852,14 @@ async function addFootageLink(card) {
   }
 }
 
-/* Удаление своего ролика — в два нажатия: рабочую копию не вернуть, а кнопка
-   стоит на плитке, по которой легко попасть мимо. */
-async function deleteFootage(card, button) {
+/* Подтверждение удаления живёт в React-плитке; здесь остаётся запрос и
+   синхронизация всех карточек, где был выбран этот ролик. */
+async function deleteFootage(card, id) {
   const tr = currentTr();
-  if (button.dataset.armed !== '1') {
-    button.dataset.armed = '1';
-    button.classList.add('is-armed');
-    button.textContent = t(tr, 'js_foot_delete_sure', 'Точно удалить?');
-    setTimeout(() => {
-      if (!button.isConnected) return;
-      button.dataset.armed = '';
-      button.classList.remove('is-armed');
-      button.textContent = t(tr, 'js_foot_delete', 'Удалить');
-    }, 4000);
-    return;
-  }
-  const id = button.dataset.footId;
-  button.disabled = true;
   const res = await fetch('/api/footage/' + encodeURIComponent(id), { method: 'DELETE' }).catch(() => null);
   if (!res || !res.ok) {
-    // Раньше отказ был молчаливым: кнопка так и стояла взведённой на
-    // «Точно удалить?», и было непонятно, удалилось ли что-нибудь.
-    button.disabled = false;
-    button.dataset.armed = '';
-    button.classList.remove('is-armed');
-    button.textContent = t(tr, 'js_foot_delete', 'Удалить');
     setFootageAddStatus(card, t(tr, 'js_foot_delete_err', 'Не удалось удалить ролик. Попробуйте ещё раз.'), 'error');
-    return;
+    return false;
   }
   // Ролик мог стоять во вставке — и у этого клипа, и у других открытых.
   document.querySelectorAll('.clip').forEach(other => {
@@ -5857,26 +5871,15 @@ async function deleteFootage(card, button) {
     }
   });
   loadFootageCatalog(true);
-  fillFootageGrid(card);
+  await fillFootageGrid(card);
+  return true;
 }
 
-async function handleFootageClick(e) {
+function handleFootageClick(e) {
   const target = e.target;
   const card = target.closest && target.closest('.clip');
   const panel = card && target.closest('.clip__footpanel');
   if (!panel) return;
-  const chip = target.closest('.clip__foot-chip');
-  if (chip) { panel.dataset.cat = chip.dataset.cat; fillFootageGrid(card); return; }
-  if (target.closest('.clip__foot-plus')) {
-    panel.dataset.cat = 'own';
-    await fillFootageGrid(card);
-    panel.querySelector('.clip__foot-add').open = true;
-    return;
-  }
-  const del = target.closest('.clip__foot-del');
-  if (del) { deleteFootage(card, del); return; }
-  const tile = target.closest('.clip__foot-tilebtn');
-  if (tile) { pickFootage(card, tile.dataset.footId); return; }
   if (target.closest('.clip__foot-linkbtn')) addFootageLink(card);
 }
 
@@ -6698,6 +6701,14 @@ function renderClips(clips, partial) {
       unmountFootageSelection(key);
     }
   }
+  for (const [key, entry] of footageCatalogRoots) {
+    const active = cards.find(card => card.key === entry.chipsHost.closest('.clip')?.dataset.clipKey);
+    const current = entry.chipsHost.closest('.clip');
+    if (!active || !current ||
+        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
+      unmountFootageCatalog(key);
+    }
+  }
   const fresh = reconcileClips($('clipsList'), cards);
   if (deck) reconcileClips(deck, tiles);
   STAGE_KEYS = cards.map(entry => entry.key);
@@ -6722,6 +6733,7 @@ function renderClips(clips, partial) {
     renderMusicCatalog(card);
     renderMusicSelection(card);
     renderFootageSelection(card);
+    renderFootageCatalog(card);
     if (card.dataset.clipKey === STAGE_KEY && STAGE_TAB === 'music') fillMusicList(card);
     applyTitlePreview(card);
     // Что вшито в файл — с первого появления карточки; пересобранная
