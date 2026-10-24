@@ -84,7 +84,7 @@ describe('FootageUpload', () => {
     await waitFor(() => expect(props.onStatus).toHaveBeenLastCalledWith('Bad URL', 'error'))
   })
 
-  it('aborts active upload and link requests on unmount and ignores late completion', async () => {
+  it('keeps requests alive across unmount so a replacement card can receive the result', async () => {
     let finishFetch: ((value: { ok: boolean; json: () => Promise<{ id: string }> }) => void) | undefined
     vi.stubGlobal('fetch', vi.fn(() => new Promise<{ ok: boolean; json: () => Promise<{ id: string }> }>(resolve => { finishFetch = resolve })))
     const { container, unmount } = render(<FootageUpload {...props} />)
@@ -94,9 +94,25 @@ describe('FootageUpload', () => {
     fireEvent.change(screen.getByLabelText('Ссылка на YouTube'), { target: { value: 'https://youtu.be/x' } })
     fireEvent.click(screen.getByRole('button', { name: 'Добавить по ссылке' }))
     unmount()
-    expect(xhr.abort).toHaveBeenCalledOnce()
-    expect(props.onStatus).not.toHaveBeenCalledWith('Добавлено в библиотеку.', 'success')
+    expect(xhr.abort).not.toHaveBeenCalled()
+    xhr.status = 201
+    xhr.responseText = '{"id":"uploaded"}'
+    await act(async () => xhr.onload?.())
     await act(async () => finishFetch?.({ ok: true, json: async () => ({ id: 'late' }) }))
+    expect(props.onAdded).toHaveBeenCalledWith({ id: 'uploaded' })
+    expect(props.onAdded).toHaveBeenCalledWith({ id: 'late' })
+  })
+
+  it('ignores a completed request after the account changes', async () => {
+    const { container } = render(<FootageUpload {...props} />)
+    const input = container.querySelector<HTMLInputElement>('input[type="file"]')!
+    fireEvent.change(input, { target: { files: [new File(['x'], 'x.mp4')] } })
+    const xhr = MockXHR.instances[0]!
+    window.dispatchEvent(new Event('peakclip:account'))
+    xhr.status = 201
+    xhr.responseText = '{"id":"other-account"}'
+    await act(async () => xhr.onload?.())
     expect(props.onAdded).not.toHaveBeenCalled()
+    expect(props.onStatus).not.toHaveBeenCalledWith('Добавлено в библиотеку.', 'success')
   })
 })

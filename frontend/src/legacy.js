@@ -3693,8 +3693,8 @@ function renderFootageCatalog(card) {
     expanded: entry.uploadOpen,
     onExpandedChange: open => { entry.uploadOpen = open; renderFootageCatalog(card); },
     status: entry.uploadStatus,
-    onStatus: (text, kind) => setFootageAddStatus(card, text, kind),
-    onAdded: item => footageAdded(card, item),
+    onStatus: (text, kind) => setFootageAddStatus(key, text, kind),
+    onAdded: item => footageAdded(key, item),
   }));
   entry.gridRoot.render(createElement(FootageGrid, {
     items: entry.items, category: entry.category, loading: entry.loading,
@@ -5753,9 +5753,12 @@ async function pickFootage(card, id) {
   prepareFootage(card);
 }
 
-function setFootageAddStatus(card, text, kind) {
-  if (!card.isConnected) return;
-  const entry = footageCatalogRoots.get(card.dataset.clipKey);
+function setFootageAddStatus(cardOrKey, text, kind) {
+  const key = typeof cardOrKey === 'string' ? cardOrKey : cardOrKey?.dataset.clipKey;
+  const card = stageCard(key);
+  if (!card) return;
+  renderFootageCatalog(card);
+  const entry = footageCatalogRoots.get(key);
   if (!entry) return;
   entry.uploadStatus = { text, kind };
   renderFootageCatalog(card);
@@ -5763,12 +5766,22 @@ function setFootageAddStatus(card, text, kind) {
 
 /* Новый свой ролик в библиотеке: показать раздел «Своё» и сразу поставить
    ролик во вставку — за этим его и добавляли. */
-async function footageAdded(card, item) {
+async function footageAdded(cardOrKey, item) {
+  const key = typeof cardOrKey === 'string' ? cardOrKey : cardOrKey?.dataset.clipKey;
+  if (!key) return;
   loadFootageCatalog(true);
-  const entry = footageCatalogRoots.get(card.dataset.clipKey);
-  if (entry) entry.category = 'own';
-  await fillFootageGrid(card);
-  if (item && item.id) pickFootage(card, item.id);
+  let card = stageCard(key);
+  while (card) {
+    renderFootageCatalog(card);
+    const entry = footageCatalogRoots.get(key);
+    if (entry) entry.category = 'own';
+    await fillFootageGrid(card);
+    const current = stageCard(key);
+    if (current === card) break;
+    card = current;
+  }
+  const current = stageCard(key);
+  if (current && item?.id) pickFootage(current, item.id);
 }
 
 /* Подтверждение удаления живёт в React-плитке; здесь остаётся запрос и

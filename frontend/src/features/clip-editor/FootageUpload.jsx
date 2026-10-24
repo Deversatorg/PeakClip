@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { useI18n } from '../../useI18n'
 
 const FILE_ACCEPT = 'video/mp4,video/quicktime,video/webm,video/x-matroska,image/jpeg,image/png,image/webp,.mp4,.mov,.webm,.mkv,.m4v,.jpg,.jpeg,.png,.webp'
+let accountEpoch = 0
+if (typeof window !== 'undefined') window.addEventListener('peakclip:account', () => { accountEpoch += 1 })
 
 /** @param {{domKey: string, visible?: boolean, linksAllowed?: boolean, uploadMb?: number, expanded?: boolean, onExpandedChange?: (expanded: boolean) => void, status?: {text?: string, kind?: string} | null, onStatus?: (text: string, kind: string) => void, onAdded?: (item: any) => Promise<void> | void}} props */
 export default function FootageUpload({
@@ -13,23 +15,19 @@ export default function FootageUpload({
   const [linkLoading, setLinkLoading] = useState(false)
   const alive = useRef(true)
   const xhrRef = useRef(null)
-  const controllerRef = useRef(null)
 
   useEffect(() => {
     alive.current = true
-    return () => {
-      alive.current = false
-      xhrRef.current?.abort()
-      controllerRef.current?.abort()
-    }
+    return () => { alive.current = false }
   }, [])
 
   const report = (text, kind) => {
-    if (alive.current) onStatus?.(text, kind)
+    onStatus?.(text, kind)
   }
   const fail = detail => report(detail || t('js_foot_add_err', 'Не удалось добавить файл.'), 'error')
 
   function upload(file, input) {
+    const requestEpoch = accountEpoch
     // Clear immediately so choosing the same file again still emits change.
     if (input) input.value = ''
     const limit = Number(uploadMb) || 500
@@ -45,15 +43,16 @@ export default function FootageUpload({
     xhr.setRequestHeader('Content-Type', 'application/octet-stream')
     xhr.setRequestHeader('X-Footage-Name', encodeURIComponent(file.name))
     xhr.upload.onprogress = event => {
-      if (!alive.current || xhrRef.current !== xhr || !event.lengthComputable) return
+      if (requestEpoch !== accountEpoch || xhrRef.current !== xhr || !event.lengthComputable) return
       report(t('js_foot_uploading', 'Загружаю: {n}%').replace('{n}', Math.round(event.loaded / event.total * 100)), 'busy')
     }
     xhr.upload.onload = () => {
-      if (xhrRef.current === xhr) report(t('js_foot_processing', 'Готовлю рабочую копию…'), 'busy')
+      if (requestEpoch === accountEpoch && xhrRef.current === xhr) report(t('js_foot_processing', 'Готовлю рабочую копию…'), 'busy')
     }
     xhr.onload = async () => {
-      if (!alive.current || xhrRef.current !== xhr) return
+      if (xhrRef.current !== xhr) return
       xhrRef.current = null
+      if (requestEpoch !== accountEpoch) return
       let data = {}
       try { data = JSON.parse(xhr.responseText) } catch { /* use the translated fallback */ }
       if (xhr.status < 200 || xhr.status >= 300) {
@@ -62,15 +61,15 @@ export default function FootageUpload({
       }
       try {
         await onAdded?.(data)
-        if (alive.current) report(t('js_foot_added', 'Добавлено в библиотеку.'), 'success')
+        if (requestEpoch === accountEpoch) report(t('js_foot_added', 'Добавлено в библиотеку.'), 'success')
       } catch (error) {
-        fail(error?.message || '')
+        if (requestEpoch === accountEpoch) fail(error?.message || '')
       }
     }
     xhr.onerror = () => {
       if (xhrRef.current !== xhr) return
       xhrRef.current = null
-      fail('')
+      if (requestEpoch === accountEpoch) fail('')
     }
     xhr.onabort = () => { if (xhrRef.current === xhr) xhrRef.current = null }
     report(t('js_foot_uploading', 'Загружаю: {n}%').replace('{n}', 0), 'busy')
@@ -81,9 +80,8 @@ export default function FootageUpload({
     event.preventDefault()
     const value = url.trim()
     if (!value || linkLoading) return
+    const requestEpoch = accountEpoch
     const controller = new AbortController()
-    controllerRef.current?.abort()
-    controllerRef.current = controller
     setLinkLoading(true)
     report(t('js_foot_linking', 'Скачиваю и готовлю: обычно до минуты…'), 'busy')
     try {
@@ -94,15 +92,13 @@ export default function FootageUpload({
         signal: controller.signal,
       })
       const data = await response.json().catch(() => ({}))
-      if (!alive.current || controller.signal.aborted) return
+      if (requestEpoch !== accountEpoch || controller.signal.aborted) return
       if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : '')
       await onAdded?.(data)
-      if (alive.current) {
-        setUrl('')
-        report(t('js_foot_added', 'Добавлено в библиотеку.'), 'success')
-      }
+      if (alive.current) setUrl('')
+      if (requestEpoch === accountEpoch) report(t('js_foot_added', 'Добавлено в библиотеку.'), 'success')
     } catch (error) {
-      if (alive.current && error?.name !== 'AbortError') {
+      if (requestEpoch === accountEpoch && error?.name !== 'AbortError') {
         report(error?.message || t('js_foot_add_err', 'Не удалось добавить видео.'), 'error')
       }
     } finally {
