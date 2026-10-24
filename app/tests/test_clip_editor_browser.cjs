@@ -382,3 +382,74 @@ test('switching clip versions restores the baked title style before further edit
     await site.close();
   }
 });
+
+test('manual framing controls keep crop state in the rerender request', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'clip-editor-frame-job')
+      .replaceAll('<uuid:2>', 'clip-editor-frame-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': { status: 202, body: { job_id: 'clip-editor-frame-job' } },
+      'GET /api/jobs/clip-editor-frame-job': { status: 200, body: reply },
+      'POST /api/clips/rerender-framing': { status: 400, body: { detail: 'test refusal' } },
+    });
+    await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
+      body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 10_000 });
+    await page.locator('#clipDeck .cliptile').first().click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    const card = page.locator('#clipStage .clip:not([hidden])');
+    await card.locator('.clip__tab[data-tab="frame"]').click();
+    const manual = card.locator('.clip__framing-mode-btn[data-mode="manual"]');
+    await manual.click();
+    assert.equal(await manual.getAttribute('aria-pressed'), 'true');
+    assert.equal(await card.locator('.clip__crop-editor').isVisible(), true);
+    const lock = card.locator('.clip__crop-lock');
+    await lock.click();
+    assert.equal(await lock.getAttribute('aria-pressed'), 'false');
+    await card.locator('.clip__crop-center').click();
+    const box = card.locator('.clip__crop-box');
+    const before = await box.evaluate(el => el.style.left);
+    const bounds = await card.locator('.clip__crop-container').boundingBox();
+    assert.ok(bounds?.width > 0 && bounds.height > 0);
+    const handle = card.locator('.clip__crop-handle[data-handle="se"]');
+    await handle.scrollIntoViewIfNeeded();
+    const point = await handle.boundingBox();
+    assert.ok(point);
+    await page.mouse.move(point.x + point.width / 2, point.y + point.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(point.x + point.width / 2 + 20, point.y + point.height / 2 + 12, { steps: 3 });
+    await page.mouse.up();
+    assert.notEqual(await box.evaluate(el => el.style.width), '31.64%');
+    assert.equal(await box.evaluate(el => el.style.left), before);
+    const request = page.waitForRequest(req => req.method() === 'POST' && req.url().includes('/api/clips/rerender-framing'));
+    await card.locator('.btn--rerender-framing').click();
+    const payload = (await request).postDataJSON();
+    assert.equal(payload.mode, 'manual');
+    assert.ok(payload.manual_crop.width > 0.3164);
+    assert.equal(payload.manual_crop.x, 0.3418);
+    await card.locator('.clip__framing-status.is-refusal').waitFor();
+    assert.match(await card.locator('.clip__framing-status').textContent(), /test refusal/);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});

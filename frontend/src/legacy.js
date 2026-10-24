@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { hideSubtitles, showSubtitles, subtitlesOn } from './subtitleOverlay.js';
 import SubtitlePanel from './features/clip-editor/SubtitlePanel.jsx';
 import TitlePanel from './features/clip-editor/TitlePanel.jsx';
+import FramePanel from './features/clip-editor/FramePanel.jsx';
 import {
   loadTitleStyleMeta, defaultsFor, baseSizeFor, emScaleOf, previewVars,
   rememberStyle, recallStyle, pickStyle, listPresets, savePreset, deletePreset,
@@ -157,7 +158,6 @@ let downloadClickHandler = null; // «Скачать»: один на докум
 // true — клик обработан выбором, файл не качаем.
 let downloadGate = null;
 let clipInputHandlers = null;
-let cropPointerHandlers = null;
 let lanePointerHandlers = null; // перетаскивание ленты трека под рамкой клипа, вкладка «Музыка»
 let laneResizeHandler = null;
 let footageMediaHandler = null;
@@ -1867,6 +1867,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   editorSession.replaceClips([]);
   unmountSubtitlePanel();
   unmountTitlePanels();
+  unmountFramePanels();
   subtitleNotes.clear();
   const clipsList = $('clipsList');
   if (clipsList) clipsList.innerHTML = '';
@@ -3194,6 +3195,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
   // показывает.
   restoreMusicPick(domKey, effectiveRunId, c.candidate_id);
   restoreFootageState(domKey, effectiveRunId, c.candidate_id);
+  framingState(domKey, c);
   if (c.words) subtitleStateFor(domKey, c, effectiveRunId);
   // Порядок колонки — порядок работы: что это за клип, как он называется,
   // чем его править (вкладки), что к нему приложено. Подвал держит всё, что
@@ -3253,7 +3255,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
                 </p>
               </div>` : null),
             color: colorGradeControls(domKey, tr, initialGrade),
-            frame: framingControls(domKey, c, tr),
+            frame: `<div class="clip__framing-mount"></div>`,
             music: musicControls(domKey, c, tr),
             footage: footageControls(domKey, c, tr, isVertical),
           })}
@@ -3624,6 +3626,71 @@ const subtitleNotes = new Map();
 let subtitlePanelHost = null;
 let subtitlePanelRoot = null;
 const titlePanelRoots = new Map();
+const framePanelRoots = new Map();
+const framePanelUi = new Map();
+
+function unmountFramePanel(key) {
+  const entry = framePanelRoots.get(key);
+  if (!entry) return;
+  entry.root.unmount();
+  framePanelRoots.delete(key);
+  framePanelUi.delete(key);
+}
+
+function unmountFramePanels() {
+  for (const key of framePanelRoots.keys()) unmountFramePanel(key);
+}
+
+function renderFramePanel(card) {
+  const host = card && card.querySelector('.clip__framing-mount');
+  const input = card && card.querySelector('.clip__title-input');
+  const key = input && input.dataset.clipId;
+  if (!host || !key) return;
+  let entry = framePanelRoots.get(key);
+  if (entry && entry.host !== host) { unmountFramePanel(key); entry = null; }
+  if (!entry) {
+    entry = { host, root: createRoot(host) };
+    framePanelRoots.set(key, entry);
+  }
+  const state = framingState(key);
+  const ui = framePanelUi.get(key) || { status: null, busy: false };
+  // The input already holds mediaUrl(c.url); encoding it again breaks signed file URLs.
+  const cleanWideUrl = input.dataset.url.replace('.mp4', '.clean.mp4');
+  entry.root.render(createElement(FramePanel, {
+    domKey: key,
+    mode: state.mode || 'auto',
+    crop: { ...state.manual_crop },
+    locked: state.aspect_locked !== false,
+    cleanWideUrl,
+    status: ui.status,
+    busy: ui.busy,
+    onModeChange: mode => {
+      state.mode = mode;
+      renderFramePanel(card);
+      syncTabSummary(card, 'frame');
+    },
+    onCropChange: crop => {
+      state.manual_crop = crop;
+      renderFramePanel(card);
+    },
+    onLockChange: locked => {
+      state.aspect_locked = locked;
+      renderFramePanel(card);
+    },
+    onCenter: () => {
+      state.manual_crop = { x: 0.3418, y: 0, width: 0.3164, height: 1 };
+      renderFramePanel(card);
+    },
+    onRerender: () => rerenderSingleFraming(card, currentTr()),
+  }));
+}
+
+function setFramePanelUi(card, status, busy = false) {
+  const input = card && card.querySelector('.clip__title-input');
+  if (!input) return;
+  framePanelUi.set(input.dataset.clipId, { status, busy });
+  renderFramePanel(card);
+}
 
 function unmountTitlePanel(key) {
   const entry = titlePanelRoots.get(key);
@@ -6591,6 +6658,14 @@ function renderClips(clips, partial) {
       unmountTitlePanel(key);
     }
   }
+  for (const [key, entry] of framePanelRoots) {
+    const active = cards.find(card => card.key === entry.host.closest('.clip')?.dataset.clipKey);
+    const current = entry.host.closest('.clip');
+    if (!active || !current ||
+        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
+      unmountFramePanel(key);
+    }
+  }
   const fresh = reconcileClips($('clipsList'), cards);
   if (deck) reconcileClips(deck, tiles);
   STAGE_KEYS = cards.map(entry => entry.key);
@@ -6610,6 +6685,7 @@ function renderClips(clips, partial) {
   // карточкам оно применено при их появлении — повторять нечего.
   fresh.forEach(card => {
     renderTitlePanel(card);
+    renderFramePanel(card);
     applyTitlePreview(card);
     // Что вшито в файл — с первого появления карточки; пересобранная
     // карточка помнит прежнее (правки могли быть и не вшиты).
@@ -7934,309 +8010,18 @@ function framingModeLabels(tr) {
   };
 }
 
-function framingControls(domKey, c, tr) {
-  const fState = framingState(domKey, c);
-  const currentMode = fState.mode || 'auto';
-  const wideUrl = mediaUrl(c.url);
-  const cleanWideUrl = wideUrl.replace('.mp4', '.clean.mp4');
-
-  const modeLabels = framingModeLabels(tr);
-
-  const isManual = currentMode === 'manual';
-  const crop = fState.manual_crop || { x: 0.3418, y: 0.0, width: 0.3164, height: 1.0 };
-  const locked = fState.aspect_locked !== false;
-
-  // Режимы названы словами. Коды (smart, asd…) и эмодзи-значки на кнопках
-  // были языком разработчика; код остаётся видимым только в режиме DEV.
-  return `
-    <div class="clip__style clip__framing" data-clip-id="${esc(domKey)}">
-      <div class="clip__panel-head">
-        <p class="clip__panel-hint">${t(tr, 'js_framing_hint',
-          'Как вертикальная версия кадрирует исходник. Меняется после перерендера.')}</p>
-        <span class="clip__framing-current-badge dev-only" data-framing-badge="1">${esc(currentMode)}</span>
-      </div>
-      <div class="clip__framing-body">
-        <div class="clip__framing-modes" role="group" aria-label="${t(tr, 'js_framing_title', 'Кадрирование 9:16')}">
-          ${Object.entries(modeLabels).map(([mKey, mLabel]) => `
-            <button type="button" class="clip__framing-mode-btn${mKey === currentMode ? ' is-active' : ''}"
-                    aria-pressed="${mKey === currentMode}"
-                    data-mode="${esc(mKey)}" data-clip-id="${esc(domKey)}">
-              <span class="clip__framing-mode-name">${esc(mLabel)}</span>
-              <span class="clip__framing-mode-code dev-only">${esc(mKey)}</span>
-            </button>
-          `).join('')}
-        </div>
-
-        <div class="clip__crop-editor${isManual ? '' : ' hidden'}" data-clip-id="${esc(domKey)}">
-          <div class="clip__crop-editor-header">
-            <span class="clip__crop-hint">${t(tr, 'js_crop_hint', 'Перетащите рамку и потяните за углы, чтобы выбрать область.')}</span>
-            <div class="clip__crop-tools">
-              <button type="button" class="clip__ghost clip__crop-lock${locked ? ' is-active' : ''}"
-                      aria-pressed="${locked}" data-clip-id="${esc(domKey)}">
-                ${locked ? t(tr, 'js_crop_lock_on', 'Пропорция 9:16') : t(tr, 'js_crop_lock_off', 'Свободная рамка')}
-              </button>
-              <button type="button" class="clip__ghost clip__crop-center" data-clip-id="${esc(domKey)}">
-                ${t(tr, 'js_crop_center', 'По центру 9:16')}
-              </button>
-            </div>
-          </div>
-
-          <div class="clip__crop-container" data-clip-id="${esc(domKey)}">
-            <video class="clip__crop-source" src="${cleanWideUrl}#t=0.1" preload="metadata" muted playsinline></video>
-            <div class="clip__crop-box" style="left:${(crop.x * 100).toFixed(2)}%; top:${(crop.y * 100).toFixed(2)}%; width:${(crop.width * 100).toFixed(2)}%; height:${(crop.height * 100).toFixed(2)}%;">
-              <div class="clip__crop-grid"></div>
-              <div class="clip__crop-handle clip__crop-handle--nw" data-handle="nw"></div>
-              <div class="clip__crop-handle clip__crop-handle--ne" data-handle="ne"></div>
-              <div class="clip__crop-handle clip__crop-handle--sw" data-handle="sw"></div>
-              <div class="clip__crop-handle clip__crop-handle--se" data-handle="se"></div>
-              <div class="clip__crop-handle clip__crop-handle--n" data-handle="n"></div>
-              <div class="clip__crop-handle clip__crop-handle--s" data-handle="s"></div>
-              <div class="clip__crop-handle clip__crop-handle--w" data-handle="w"></div>
-              <div class="clip__crop-handle clip__crop-handle--e" data-handle="e"></div>
-              <span class="clip__crop-badge">9:16</span>
-            </div>
-          </div>
-
-          <div class="clip__crop-scrub-row">
-            <span class="clip__crop-scrub-label">${t(tr, 'js_crop_frame', 'Кадр')}</span>
-            <input type="range" class="clip__crop-scrub" data-clip-id="${esc(domKey)}" min="0" max="100" step="0.1" value="0">
-            <span class="clip__crop-time" data-clip-id="${esc(domKey)}">00:00</span>
-            <span class="clip__crop-coords dev-only" data-clip-id="${esc(domKey)}">X: ${(crop.x * 100).toFixed(0)}% Y: ${(crop.y * 100).toFixed(0)}% W: ${(crop.width * 100).toFixed(0)}% H: ${(crop.height * 100).toFixed(0)}%</span>
-          </div>
-        </div>
-
-        <div class="clip__framing-actions">
-          <button type="button" class="clip__ghost btn--rerender-framing" data-clip-id="${esc(domKey)}">
-            ${t(tr, 'js_framing_rerender_btn', 'Перерендерить клип')}
-          </button>
-          <div class="clip__framing-status" aria-live="polite"></div>
-        </div>
-
-
-      </div>
-    </div>
-  `;
-}
-
-let activeCropDrag = null;
-
-function handleCropPointerDown(e) {
-  const target = e.target;
-  const handle = target.closest && target.closest('.clip__crop-handle');
-  const box = target.closest && target.closest('.clip__crop-box');
-  if (!handle && !box) return;
-
-  const container = (handle || box).closest('.clip__crop-container');
-  if (!container) return;
-
-  const domKey = container.dataset.clipId;
-  const fState = framingState(domKey);
-  const rect = container.getBoundingClientRect();
-  if (!rect.width || !rect.height) return;
-
-  e.preventDefault();
-  if (target.setPointerCapture) {
-    try { target.setPointerCapture(e.pointerId); } catch (_) {}
-  }
-
-  const editor = container.closest('.clip__crop-editor');
-
-  activeCropDrag = {
-    pointerId: e.pointerId,
-    domKey,
-    container,
-    box: container.querySelector('.clip__crop-box'),
-    coordsEl: editor ? editor.querySelector('.clip__crop-coords') : null,
-    badgeEl: container.querySelector('.clip__crop-badge'),
-    handle: handle ? handle.dataset.handle : null,
-    startX: e.clientX,
-    startY: e.clientY,
-    initCrop: { ...(fState.manual_crop || { x: 0.3418, y: 0.0, width: 0.3164, height: 1.0 }) },
-    rectW: rect.width,
-    rectH: rect.height,
-    locked: fState.aspect_locked !== false
-  };
-}
-
-function handleCropPointerMove(e) {
-  if (!activeCropDrag || e.pointerId !== activeCropDrag.pointerId) return;
-  e.preventDefault();
-
-  const dX = (e.clientX - activeCropDrag.startX) / activeCropDrag.rectW;
-  const dY = (e.clientY - activeCropDrag.startY) / activeCropDrag.rectH;
-  const init = activeCropDrag.initCrop;
-  const fState = framingState(activeCropDrag.domKey);
-
-  let newX = init.x;
-  let newY = init.y;
-  let newW = init.width;
-  let newH = init.height;
-
-  // Normalized width/height ratio for 9:16 target on 16:9 container
-  const normRatio = (9.0 / 16.0) / (activeCropDrag.rectW / activeCropDrag.rectH);
-
-  if (!activeCropDrag.handle) {
-    // Moving the whole crop box
-    newX = Math.max(0, Math.min(1.0 - newW, init.x + dX));
-    newY = Math.max(0, Math.min(1.0 - newH, init.y + dY));
-  } else {
-    // Resizing
-    const h = activeCropDrag.handle;
-    if (h.includes('e')) newW = Math.max(0.05, Math.min(1.0 - init.x, init.width + dX));
-    if (h.includes('s')) newH = Math.max(0.05, Math.min(1.0 - init.y, init.height + dY));
-    if (h.includes('w')) {
-      const candW = Math.max(0.05, Math.min(init.x + init.width, init.width - dX));
-      newX = init.x + (init.width - candW);
-      newW = candW;
-    }
-    if (h.includes('n')) {
-      const candH = Math.max(0.05, Math.min(init.y + init.height, init.height - dY));
-      newY = init.y + (init.height - candH);
-      newH = candH;
-    }
-
-    if (activeCropDrag.locked) {
-      if (h === 'w' || h === 'e') {
-        newH = Math.min(1.0 - newY, newW / normRatio);
-        newW = newH * normRatio;
-      } else {
-        newW = Math.min(1.0 - newX, newH * normRatio);
-        newH = newW / normRatio;
-      }
-    }
-  }
-
-  // Bounds clamp
-  newW = Math.max(0.05, Math.min(1.0, newW));
-  newH = Math.max(0.05, Math.min(1.0, newH));
-  newX = Math.max(0, Math.min(1.0 - newW, newX));
-  newY = Math.max(0, Math.min(1.0 - newH, newY));
-
-  fState.manual_crop = { x: newX, y: newY, width: newW, height: newH };
-
-  activeCropDrag.box.style.left = (newX * 100).toFixed(2) + '%';
-  activeCropDrag.box.style.top = (newY * 100).toFixed(2) + '%';
-  activeCropDrag.box.style.width = (newW * 100).toFixed(2) + '%';
-  activeCropDrag.box.style.height = (newH * 100).toFixed(2) + '%';
-
-  if (activeCropDrag.coordsEl) {
-    activeCropDrag.coordsEl.textContent = `X: ${(newX * 100).toFixed(0)}% Y: ${(newY * 100).toFixed(0)}% W: ${(newW * 100).toFixed(0)}% H: ${(newH * 100).toFixed(0)}%`;
-  }
-  if (activeCropDrag.badgeEl) {
-    activeCropDrag.badgeEl.textContent = activeCropDrag.locked ? '9:16' : `${(newW * activeCropDrag.rectW / (newH * activeCropDrag.rectH)).toFixed(2)}`;
-  }
-}
-
-function handleCropPointerUp(e) {
-  if (activeCropDrag && (!e || e.pointerId === activeCropDrag.pointerId)) {
-    activeCropDrag = null;
-  }
-}
-
-function handleFramingInput(e) {
-  const scrub = e.target.closest && e.target.closest('.clip__crop-scrub');
-  if (!scrub) return;
-  const editor = scrub.closest('.clip__crop-editor');
-  if (!editor) return;
-  const video = editor.querySelector('.clip__crop-source');
-  const timeEl = editor.querySelector('.clip__crop-time');
-  if (video && video.duration) {
-    const time = (parseFloat(scrub.value) / 100) * video.duration;
-    video.currentTime = time;
-    if (timeEl) {
-      const mins = Math.floor(time / 60);
-      const secs = Math.floor(time % 60);
-      timeEl.textContent = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-    }
-  }
-}
-
-function handleFramingClick(e) {
-  const target = e.target;
-
-  const modeBtn = target.closest && target.closest('.clip__framing-mode-btn');
-  if (modeBtn) {
-    const card = modeBtn.closest('.clip');
-    const domKey = modeBtn.dataset.clipId;
-    const fState = framingState(domKey);
-    const newMode = modeBtn.dataset.mode;
-    fState.mode = newMode;
-
-    const body = modeBtn.closest('.clip__framing-body');
-    if (body) {
-      body.querySelectorAll('.clip__framing-mode-btn').forEach(b => {
-        b.classList.toggle('is-active', b.dataset.mode === newMode);
-        b.setAttribute('aria-pressed', String(b.dataset.mode === newMode));
-      });
-      const editor = body.querySelector('.clip__crop-editor');
-      if (editor) editor.classList.toggle('hidden', newMode !== 'manual');
-    }
-    const badge = card && card.querySelector('[data-framing-badge]');
-    if (badge) badge.textContent = newMode;
-    syncTabSummary(card, 'frame');
-    return;
-  }
-
-  const lockBtn = target.closest && target.closest('.clip__crop-lock');
-  if (lockBtn) {
-    const domKey = lockBtn.dataset.clipId;
-    const fState = framingState(domKey);
-    fState.aspect_locked = fState.aspect_locked === false ? true : false;
-    lockBtn.classList.toggle('is-active', fState.aspect_locked);
-    lockBtn.setAttribute('aria-pressed', String(fState.aspect_locked));
-    const tr = currentTr();
-    lockBtn.textContent = fState.aspect_locked
-      ? t(tr, 'js_crop_lock_on', 'Пропорция 9:16')
-      : t(tr, 'js_crop_lock_off', 'Свободная рамка');
-    return;
-  }
-
-  const centerBtn = target.closest && target.closest('.clip__crop-center');
-  if (centerBtn) {
-    const domKey = centerBtn.dataset.clipId;
-    const fState = framingState(domKey);
-    fState.manual_crop = { x: 0.3418, y: 0.0, width: 0.3164, height: 1.0 };
-    const editor = centerBtn.closest('.clip__crop-editor');
-    if (editor) {
-      const box = editor.querySelector('.clip__crop-box');
-      if (box) {
-        box.style.left = '34.18%';
-        box.style.top = '0%';
-        box.style.width = '31.64%';
-        box.style.height = '100%';
-      }
-      const coords = editor.querySelector('.clip__crop-coords');
-      if (coords) coords.textContent = 'X: 34% Y: 0% W: 32% H: 100%';
-    }
-    return;
-  }
-
-  const rerenderBtn = target.closest && target.closest('.btn--rerender-framing');
-  if (rerenderBtn) {
-    const card = rerenderBtn.closest('.clip');
-    if (card) rerenderSingleFraming(card, currentTr());
-    return;
-  }
-
-}
-
 async function rerenderSingleFraming(card, tr) {
   const input = card.querySelector('.clip__title-input');
   if (!input) return;
   const domKey = input.dataset.clipId;
   const fState = framingState(domKey);
-  const btn = card.querySelector('.btn--rerender-framing');
-  const statusEl = card.querySelector('.clip__framing-status');
 
   let clipUrl = input.dataset.url;
   if (!isValidClipUrl(clipUrl)) {
     clipUrl = recoverClipUrl(card);
   }
   if (!isValidClipUrl(clipUrl)) {
-    if (statusEl) {
-      statusEl.textContent = t(tr, 'js_clip_url_damaged', 'Ссылка на исходный клип утеряна. Пожалуйста, обновите список клипов (перезагрузите страницу).');
-      statusEl.className = 'clip__framing-status is-error';
-    }
+    setFramePanelUi(card, { kind: 'error', text: t(tr, 'js_clip_url_damaged', 'Ссылка на исходный клип утеряна. Пожалуйста, обновите список клипов (перезагрузите страницу).') });
     return;
   }
 
@@ -8249,14 +8034,7 @@ async function rerenderSingleFraming(card, tr) {
     color_grade: pickColorGrade(colorGrades.get(domKey))
   };
 
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = t(tr, 'js_framing_rerendering', 'Кадрирую…');
-  }
-  if (statusEl) {
-    statusEl.textContent = t(tr, 'js_framing_processing', 'Рендер кадрирования в ffmpeg…');
-    statusEl.className = 'clip__framing-status is-busy';
-  }
+  setFramePanelUi(card, { kind: 'busy', text: t(tr, 'js_framing_processing', 'Рендер кадрирования в ffmpeg…') }, true);
 
   try {
     const res = await fetch('/api/clips/rerender-framing', {
@@ -8279,27 +8057,16 @@ async function rerenderSingleFraming(card, tr) {
       applyFramingResult(target, data, input.value.trim(), tr);
     });
 
-    if (statusEl) {
-      statusEl.textContent = t(tr, 'js_framing_done', '✓ Готово: версия {version} ({mode})')
-        .replace('{version}', data.version_id).replace('{mode}', data.template || data.mode);
-      statusEl.className = 'clip__framing-status is-success';
-    }
+    setFramePanelUi(card, { kind: 'success', text: t(tr, 'js_framing_done', '✓ Готово: версия {version} ({mode})')
+      .replace('{version}', data.version_id).replace('{mode}', data.template || data.mode) });
   } catch (err) {
-    if (statusEl) {
-      const isRefusal = err.errorType === 'refusal' || err.status === 400;
-      if (isRefusal) {
-        statusEl.textContent = err.message || String(err);
-        statusEl.className = 'clip__framing-status is-refusal';
-      } else {
-        statusEl.textContent = `${t(tr, 'js_framing_err', 'Ошибка')}: ${err.message || String(err)}`;
-        statusEl.className = 'clip__framing-status is-error';
-      }
-    }
+    const isRefusal = err.errorType === 'refusal' || err.status === 400;
+    setFramePanelUi(card, { kind: isRefusal ? 'refusal' : 'error', text: isRefusal
+      ? err.message || String(err)
+      : `${t(tr, 'js_framing_err', 'Ошибка')}: ${err.message || String(err)}` });
   } finally {
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = t(tr, 'js_framing_rerender_btn', 'Перерендерить клип');
-    }
+    const ui = framePanelUi.get(domKey);
+    if (ui) setFramePanelUi(card, ui.status, false);
   }
 }
 
@@ -9328,7 +9095,7 @@ clipClickHandlers = [handleCopyDescription,
                      handleBurnAllTitles,
                      handleColorGradeClick, handleMomentClick,
                      handleRevealTab, handleTileClick, handleStageClick,
-                     handleFramingClick, handleClipTabClick, handleMusicClick,
+                     handleClipTabClick, handleMusicClick,
                      handleFootageClick, handleCompositeClick, handleClipManageClick,
                      handleTabClearClick, handleVersionClick,
                      handleDownloadMenuClick, handleClipVoteClick, handleCtaSync];
@@ -9369,18 +9136,6 @@ document.addEventListener('pointerleave', railHoverHandlers[2], true);
 document.addEventListener('focusout', railHoverHandlers[3], true);
 document.addEventListener('pointermove', railHoverHandlers[4]);
 
-if (cropPointerHandlers) {
-  document.removeEventListener('pointerdown', cropPointerHandlers[0]);
-  document.removeEventListener('pointermove', cropPointerHandlers[1]);
-  document.removeEventListener('pointerup', cropPointerHandlers[2]);
-  document.removeEventListener('pointercancel', cropPointerHandlers[2]);
-}
-cropPointerHandlers = [handleCropPointerDown, handleCropPointerMove, handleCropPointerUp];
-document.addEventListener('pointerdown', cropPointerHandlers[0]);
-document.addEventListener('pointermove', cropPointerHandlers[1]);
-document.addEventListener('pointerup', cropPointerHandlers[2]);
-document.addEventListener('pointercancel', cropPointerHandlers[2]);
-
 if (lanePointerHandlers) {
   document.removeEventListener('pointerdown', lanePointerHandlers[0]);
   document.removeEventListener('pointermove', lanePointerHandlers[1]);
@@ -9399,7 +9154,7 @@ laneResizeHandler = handleLaneResize;
 window.addEventListener('resize', laneResizeHandler);
 
 if (clipInputHandlers) clipInputHandlers.forEach(h => document.removeEventListener('input', h));
-clipInputHandlers = [handleTitleInput, handleColorGradeInput, handleFramingInput,
+clipInputHandlers = [handleTitleInput, handleColorGradeInput,
                      handleMusicInput, handleFootageInput, handleCompositeInput, handleCtaSync];
 clipInputHandlers.forEach(h => document.addEventListener('input', h));
 
