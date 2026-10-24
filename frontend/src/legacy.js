@@ -17,6 +17,7 @@ import FootageComposite from './features/clip-editor/FootageComposite.jsx';
 import VersionStrip from './features/clip-editor/VersionStrip';
 import ExportControls from './features/clip-editor/ExportControls';
 import ClipHeader from './features/clip-editor/ClipHeader.jsx';
+import ClipTabs from './features/clip-editor/ClipTabs.jsx';
 import {
   loadTitleStyleMeta, defaultsFor, baseSizeFor, emScaleOf, previewVars,
   rememberStyle, recallStyle, pickStyle, listPresets, savePreset, deletePreset,
@@ -1878,6 +1879,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   unmountMusicSelections();
   unmountMusicLanes();
   unmountClipHeaders();
+  unmountAllClipTabs();
   unmountFootageSelections();
   unmountFootageCatalogs();
   unmountFootageComposites();
@@ -3396,21 +3398,7 @@ function tabSummary(domKey, id, tr) {
 }
 
 function syncTabSummary(card, id) {
-  const input = card && card.querySelector('.clip__title-input');
-  const tab = card && card.querySelector(`.clip__tab[data-tab="${id}"]`);
-  if (!input || !tab) return;
-  const sum = tabSummary(input.dataset.clipId, id, currentTr());
-  const value = tab.querySelector('.clip__tab-val');
-  if (value) value.textContent = sum.value;
-  const pv = tab.querySelector('.clip__tab-pv');
-  if (pv) pv.style.cssText = sum.style || '';
-  tab.classList.toggle('is-on', Boolean(sum.on));
-  // Крестик есть, только пока функция включена: убрал — кнопка чистая.
-  const x = tab.parentElement && tab.parentElement.querySelector('.clip__tab-x');
-  if (x) {
-    x.hidden = !sum.on;
-    tab.classList.toggle('has-x', Boolean(sum.on));
-  }
+  if (card?.querySelector(`.clip__panel[data-tab="${id}"]`)) renderClipTabs(card);
 }
 
 /* Крестик «убрать» на кнопке вкладки. Вкладка — сама кнопка, а кнопка в
@@ -3426,18 +3414,9 @@ const TAB_CLEAR = {
   footage: ['js_foot_remove', 'Убрать вставку'],
 };
 
-function tabClearButton(id, on, tr) {
-  const label = t(tr, TAB_CLEAR[id][0], TAB_CLEAR[id][1]);
-  return `<button type="button" class="clip__tab-x" data-tab-clear="${id}"
-      aria-label="${esc(label)}" title="${esc(label)}"${on ? '' : ' hidden'}>
-      <svg class="clip__tab-x-ico" viewBox="0 0 12 12" aria-hidden="true">
-        <path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
-    </button>`;
-}
-
 /* Всё, что зависит от «заголовок убран», у одной карточки: превью, вкладка,
    крестик, панель. Зовётся и при переключении, и после пересборки карточки. */
-function syncTitleOff(card, tr = currentTr()) {
+function syncTitleOff(card) {
   const input = card && card.querySelector('.clip__title-input');
   if (!input) return;
   const key = input.dataset.clipId;
@@ -3452,15 +3431,9 @@ function syncTitleOff(card, tr = currentTr()) {
    «Убрать заголовок», выключателя субтитров, «Сбросить цветокор», снятия
    трека и «Убрать вставку» в панелях. Решения, общие у пары карточек одного
    момента (заголовок, субтитры, цвет), применяются к обеим. */
-function handleTabClearClick(e) {
-  const btn = e.target.closest('[data-tab-clear]');
-  if (!btn) return;
-  const card = btn.closest('.clip');
+function clearClipTab(card, id, btn) {
   const input = card && card.querySelector('.clip__title-input');
   if (!input) return;
-  e.preventDefault();
-  const id = btn.dataset.tabClear;
-  const tr = currentTr();
   const pair = [card, ...twinCards(card)];
   if (id === 'title') {
     pair.forEach(one => {
@@ -3469,7 +3442,7 @@ function handleTabClearClick(e) {
       titleOff.add(field.dataset.clipId);
       one.dataset.touched = '1';
       syncDownloadCta(one);
-      syncTitleOff(one, tr);
+      syncTitleOff(one);
     });
   } else if (id === 'subs') {
     const prev = subtitleStates.get(input.dataset.clipId) || normalizeSubState({});
@@ -3506,14 +3479,13 @@ function handleTabClearClick(e) {
 
 /* «Вернуть» в панели убранного заголовка — обратное крестику действие. */
 function returnTitle(card) {
-  const tr = currentTr();
   [card, ...twinCards(card)].forEach(one => {
     const field = one.querySelector('.clip__title-input');
     if (!field) return;
     titleOff.delete(field.dataset.clipId);
     one.dataset.touched = '1';
     syncDownloadCta(one);
-    syncTitleOff(one, tr);
+    syncTitleOff(one);
   });
   // Вернули заголовок — показываем его сразу, а не только до конца интро.
   applyTitlePreview(card, true);
@@ -3589,6 +3561,7 @@ const musicCatalogRoots = new Map();
 const musicSelectionRoots = new Map();
 const musicLaneRoots = new Map();
 const clipHeaderRoots = new Map();
+const clipTabsRoots = new Map();
 const footageSelectionRoots = new Map();
 const footageSelectionStatuses = new Map();
 const footageCatalogRoots = new Map();
@@ -3607,6 +3580,44 @@ function unmountClipHeader(key) {
 
 function unmountClipHeaders() {
   for (const key of clipHeaderRoots.keys()) unmountClipHeader(key);
+}
+
+function unmountClipTabs(key) {
+  const entry = clipTabsRoots.get(key);
+  if (!entry) return;
+  entry.root.unmount();
+  clipTabsRoots.delete(key);
+}
+
+function unmountAllClipTabs() {
+  for (const key of clipTabsRoots.keys()) unmountClipTabs(key);
+}
+
+function renderClipTabs(card) {
+  const key = card?.dataset.clipKey;
+  const host = card?.querySelector('.clip__tabs-mount');
+  if (!key || !host) return;
+  let entry = clipTabsRoots.get(key);
+  if (entry && entry.host !== host) { unmountClipTabs(key); entry = null; }
+  if (!entry) {
+    entry = { host, root: createRoot(host) };
+    clipTabsRoots.set(key, entry);
+  }
+  const tr = currentTr();
+  const tabs = CLIP_TABS.filter(([id]) => card.querySelector(`.clip__panel[data-tab="${id}"]`))
+    .map(([id, labelKey, label]) => ({
+      id, labelKey, label, summary: tabSummary(key, id, tr),
+      clearLabel: TAB_CLEAR[id] ? t(tr, ...TAB_CLEAR[id]) : null,
+    }));
+  const active = card.querySelector('.clip__panel:not([hidden])')?.dataset.tab || null;
+  flushSync(() => entry.root.render(createElement(ClipTabs, {
+    domKey: key, tabs, active,
+    onSelect: id => {
+      STAGE_TAB = STAGE_TAB === id ? null : id;
+      selectClipTab(card, STAGE_TAB);
+    },
+    onClear: (id, button) => clearClipTab(card, id, button),
+  })));
 }
 
 function renderClipHeader(card, entry, wantVertical) {
@@ -4255,30 +4266,8 @@ function clipTabs(domKey, tr, panels) {
   const key = esc(domKey);
   const empty = `<p class="clip__panel-empty">${t(tr, 'js_panel_unavailable',
     'Настройки не загрузились. Обновите страницу.')}</p>`;
-  const glyph = { title: 'Aa', subs: 'ab', color: '', frame: '<i></i>',
-                  music: '<i></i><i></i><i></i><i></i>', footage: '<i></i><i></i>' };
   return `
-    <p class="clip__tabs-label" id="cliptabs-${key}">${esc(t(tr, 'js_tabs_label', 'Настроить клип'))}</p>
-    <div class="clip__tabs" role="group" aria-labelledby="cliptabs-${key}">
-      ${tabs.map(([id, labelKey, label]) => {
-        const sum = tabSummary(domKey, id, tr);
-        const tab = `<button type="button"
-          class="clip__tab clip__tab--${id}${sum.on ? ' is-on' : ''}${TAB_CLEAR[id] && sum.on ? ' has-x' : ''}" id="cliptab-${key}-${id}" data-tab="${id}"
-          aria-controls="clippanel-${key}-${id}" aria-expanded="${id === active}">
-          <span class="clip__tab-pv clip__tab-pv--${id}" style="${esc(sum.style)}" aria-hidden="true">${glyph[id]}</span>
-          <span class="clip__tab-txt">
-            <span class="clip__tab-name">${esc(t(tr, labelKey, label))}</span>
-            <span class="clip__tab-val">${esc(sum.value)}</span>
-          </span>
-          ${TAB_CLEAR[id] ? '<i class="clip__tab-xslot" aria-hidden="true"></i>' : ''}
-          <i class="clip__tab-chev" aria-hidden="true"></i></button>`;
-        // Кнопка в кнопке недопустима, поэтому крестик — соседняя кнопка,
-        // положенная поверх пустого места во вкладке (clip__tab-xslot).
-        return TAB_CLEAR[id]
-          ? `<div class="clip__tabcell">${tab}${tabClearButton(id, sum.on, tr)}</div>`
-          : tab;
-      }).join('')}
-    </div>
+    <div class="clip__tabs-mount"></div>
     ${tabs.map(([id]) => `<div class="clip__panel" role="region" data-tab="${id}"
         id="clippanel-${key}-${id}" aria-labelledby="cliptab-${key}-${id}"${
         id === active ? '' : ' hidden'}>${panels[id] || empty}</div>`).join('')}`;
@@ -4287,12 +4276,10 @@ function clipTabs(domKey, tr, panels) {
 /* tab === null сворачивает все панели. */
 function selectClipTab(card, tab) {
   if (!card) return;
-  card.querySelectorAll('.clip__tab').forEach(btn => {
-    btn.setAttribute('aria-expanded', String(btn.dataset.tab === tab));
-  });
   card.querySelectorAll('.clip__panel').forEach(panel => {
     panel.hidden = panel.dataset.tab !== tab;
   });
+  renderClipTabs(card);
   // Чарт грузится, только когда «Музыку» открыли: большинство клипов
   // скачивают без неё, и ходить за списком на каждое окно незачем.
   if (tab === 'music') fillMusicList(card);
@@ -5836,28 +5823,6 @@ function handleCtaSync(e) {
   });
 }
 
-function handleClipTabClick(e) {
-  const btn = e.target.closest && e.target.closest('.clip__tab');
-  if (!btn) return;
-  STAGE_TAB = STAGE_TAB === btn.dataset.tab ? null : btn.dataset.tab;
-  selectClipTab(btn.closest('.clip'), STAGE_TAB);
-}
-
-function handleClipTabKey(e) {
-  const btn = e.target && e.target.closest && e.target.closest('.clip__tab');
-  if (!btn) return;
-  const tabs = Array.from(btn.closest('.clip__tabs').querySelectorAll('.clip__tab'));
-  const at = tabs.indexOf(btn);
-  let next = -1;
-  if (e.key === 'ArrowRight') next = (at + 1) % tabs.length;
-  else if (e.key === 'ArrowLeft') next = (at - 1 + tabs.length) % tabs.length;
-  else if (e.key === 'Home') next = 0;
-  else if (e.key === 'End') next = tabs.length - 1;
-  if (next < 0) return;
-  e.preventDefault();
-  tabs[next].focus();
-}
-
 /* Плитка дека. Сознательно не несёт ни одного контрола карточки: название,
    оформление, прожиг и оценка живут в одном месте — в самой карточке, — и
    второй копии, которую пришлось бы синхронизировать, здесь нет. Плитка
@@ -6213,6 +6178,14 @@ function renderClips(clips, partial) {
       unmountClipHeader(key);
     }
   }
+  for (const [key, mounted] of clipTabsRoots) {
+    const active = cards.find(card => card.key === key);
+    const current = mounted.host.closest('.clip');
+    if (!active || !current ||
+        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
+      unmountClipTabs(key);
+    }
+  }
   // React roots must be released before reconcileClips replaces their hosts.
   for (const [key, entry] of titlePanelRoots) {
     const active = cards.find(card => card.key === entry.host.closest('.clip')?.dataset.clipKey);
@@ -6309,6 +6282,7 @@ function renderClips(clips, partial) {
   if (STAGE_KEY) editorSession.open(STAGE_KEY);
   syncRanks(entries);
   cards.forEach(({ key }) => renderClipHeader(stageCard(key), cardEntries.get(key), wantVertical));
+  cards.forEach(({ key }) => renderClipTabs(stageCard(key)));
   // Порядок и состав могли измениться, а сцена держит ключ: пересобранная
   // карточка приходит скрытой, и показать её заново обязан именно этот вызов.
   syncStage();
@@ -6506,7 +6480,7 @@ function handleStageKeydown(e) {
   if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
   if (!e.target || !e.target.closest) return;
   // На вкладках инспектора стрелки переводят фокус между ними
-  // (handleClipTabKey), и перехватить их здесь значило бы открыть соседний клип.
+  // (ClipTabs), и перехватить их здесь значило бы открыть соседний клип.
   if (e.target.closest('input, textarea, select, video, .clip__tab, [role="slider"], [contenteditable=""], [contenteditable=true]')) return;
   e.preventDefault();
   stepStage(e.key === 'ArrowLeft' ? -1 : 1);
@@ -7761,7 +7735,7 @@ function restoreVersionTitleStyle(card, style, tr) {
   Object.assign(values, next);
   syncKnobControls(card, values);
   syncKnobLabels(card, values, tr);
-  syncTitleOff(card, tr);
+  syncTitleOff(card);
   applyTitlePreview(card);
 }
 
@@ -8550,9 +8524,7 @@ clipClickHandlers = [handleCopyDescription,
                      handleBurnAllTitles,
                      handleMomentClick,
                      handleRevealTab, handleTileClick, handleStageClick,
-                     handleClipTabClick,
                      handleClipManageClick,
-                     handleTabClearClick,
                      handleClipVoteClick, handleCtaSync];
 clipClickHandlers.forEach(h => document.addEventListener('click', h));
 
@@ -8589,8 +8561,7 @@ clipChangeHandlers = [saveClipRating, handleClipVoteNote];
 clipChangeHandlers.forEach(h => document.addEventListener('change', h));
 
 if (clipKeydownHandlers) clipKeydownHandlers.forEach(h => document.removeEventListener('keydown', h));
-clipKeydownHandlers = [handleStageKeydown,
-                       handleClipTabKey];
+clipKeydownHandlers = [handleStageKeydown];
 clipKeydownHandlers.forEach(h => document.addEventListener('keydown', h));
 
 if (clipTimeupdateHandler) document.removeEventListener('timeupdate', clipTimeupdateHandler, true);
