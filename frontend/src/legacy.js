@@ -14,6 +14,7 @@ import { FootageCategoryChips, FootageGrid } from './features/clip-editor/Footag
 import FootageUpload from './features/clip-editor/FootageUpload.jsx';
 import FootageComposite from './features/clip-editor/FootageComposite.jsx';
 import VersionStrip from './features/clip-editor/VersionStrip';
+import ExportControls from './features/clip-editor/ExportControls';
 import {
   loadTitleStyleMeta, defaultsFor, baseSizeFor, emScaleOf, previewVars,
   rememberStyle, recallStyle, pickStyle, listPresets, savePreset, deletePreset,
@@ -161,10 +162,6 @@ const CLIP_STORE = new Map();
 
 let clipClickHandlers = null; // обработчики клика по карточкам клипов, см. конец initLegacy
 let downloadClickHandler = null; // «Скачать»: один на документ, сколько бы раз ни звали initLegacy
-// Выбор перед скачиванием (этап 6 субтитров): его ставит initLegacy, потому
-// что знает оформление карточек, а обработчик «Скачать» живёт вне него.
-// true — клик обработан выбором, файл не качаем.
-let downloadGate = null;
 let clipInputHandlers = null;
 let lanePointerHandlers = null; // перетаскивание ленты трека под рамкой клипа, вкладка «Музыка»
 let laneResizeHandler = null;
@@ -1882,6 +1879,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   unmountFootageCatalogs();
   unmountFootageComposites();
   unmountVersionStrips();
+  unmountExportControls();
   versionStripUi.clear();
   subtitleNotes.clear();
   const clipsList = $('clipsList');
@@ -3292,19 +3290,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
           ${vote}
           <footer class="clip__foot">
             <div class="clip__title-status" aria-live="polite"></div>
-            <div class="clip__cta">
-              <div class="clip__dl">
-                <a class="btn btn--sm clip__download" href="${mainUrl}" data-fmt="${mainFmt}"
-                   download="${esc(downloadName(titleVal, mainUrl))}">
-                  <span class="clip__dl-label">${t(tr, 'js_dl_169', 'Скачать')} ${mainFmt}</span></a>
-                <button type="button" class="clip__dl-more" aria-haspopup="menu" aria-expanded="false"
-                        aria-label="${esc(t(tr, 'js_dl_more', 'Ещё: вшить без скачивания, исходник'))}"
-                        title="${esc(t(tr, 'js_dl_more', 'Ещё: вшить без скачивания, исходник'))}">
-                  <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5L6 8l3.5-3.5"/></svg>
-                </button>
-              </div>
-              <p class="clip__dl-note" hidden></p>
-            </div>
+            <div class="clip__export-mount" data-href="${esc(mainUrl)}" data-fmt="${mainFmt}"></div>
           </footer>
         </div>
       </div>
@@ -3654,6 +3640,8 @@ const footageCatalogRoots = new Map();
 const footageCompositeRoots = new Map();
 const versionStripRoots = new Map();
 const versionStripUi = new Map();
+const exportRoots = new Map();
+const exportUi = new Map();
 
 function unmountFootageComposite(key) {
   const entry = footageCompositeRoots.get(key);
@@ -5785,50 +5773,94 @@ function decorSummary(now, tr) {
    просто «Скачать». Под ней мелко — что именно ляжет в файл. Остальное
    (вшить без скачивания, вшить во все клипы, исходник без оформления) — в
    меню у стрелки: нужно редко, но должно быть под рукой. */
-function syncDownloadCta(card) {
-  const btn = card && card.querySelector('.clip__download');
-  if (!btn || card.dataset.burning) return;
+function unmountExportControl(key) {
+  const entry = exportRoots.get(key);
+  if (!entry) return;
+  entry.root.unmount();
+  exportRoots.delete(key);
+  exportUi.delete(key);
+}
+
+function unmountExportControls() {
+  for (const key of exportRoots.keys()) unmountExportControl(key);
+}
+
+function setExportMenu(card, open) {
+  const key = card.dataset.clipKey;
+  if (open) {
+    for (const [otherKey, other] of exportRoots) {
+      const state = exportUi.get(otherKey);
+      if (otherKey !== key && state?.open) {
+        state.open = false;
+        renderExportControls(other.card);
+      }
+    }
+  }
+  const state = exportUi.get(key);
+  if (!state || state.open === open) return;
+  state.open = open;
+  renderExportControls(card);
+}
+
+function renderExportControls(card) {
+  const key = card?.dataset.clipKey;
+  const host = card?.querySelector('.clip__export-mount');
+  const input = card?.querySelector('.clip__title-input');
+  if (!key || !host || !input || !card.isConnected) return;
+  let entry = exportRoots.get(key);
+  if (entry && entry.host !== host) { unmountExportControl(key); entry = null; }
+  if (!entry) {
+    entry = { card, host, root: createRoot(host) };
+    exportRoots.set(key, entry);
+  }
+  let ui = exportUi.get(key);
+  if (!ui) {
+    ui = { href: host.dataset.href || '', fmt: host.dataset.fmt || '', open: false };
+    exportUi.set(key, ui);
+  }
   const tr = currentTr();
   const now = unbakedDecor(card);
-  const fmt = btn.dataset.fmt || '';
-  const label = btn.querySelector('.clip__dl-label');
-  const text = now ? `${t(tr, 'js_dl_burn', 'Вшить и скачать')} ${fmt}`
-                   : `${t(tr, 'js_dl_169', 'Скачать')} ${fmt}`;
-  if (label && label.textContent !== text) label.textContent = text;
-  btn.classList.toggle('is-burn', !!now);
+  const decorNote = now
+    ? t(tr, 'js_dl_into_file', 'В файл ляжет: {list}').replace('{list}', decorSummary(now, tr)) : '';
+  entry.root.render(createElement(ExportControls, {
+    href: ui.href,
+    filename: downloadName(input.value.trim(), ui.href),
+    fmt: ui.fmt,
+    hasUnbaked: !!now,
+    decorNote,
+    busy: !!card.dataset.burning,
+    batchBusy: isBatchBurning,
+    otherUnbakedCount: ui.open ? unbakedCards().length : 0,
+    open: ui.open,
+    onOpenChange: open => setExportMenu(card, open),
+    onPrimary: () => burnAndDownload(card, currentTr()),
+    onBurn: () => burnSingleCard(card, currentTr()),
+    onBurnAll: () => burnAllCards(currentTr(), card),
+    onSource: () => downloadSource(card, currentTr()),
+  }));
+}
+
+function renderAllExportControls() {
+  for (const { card } of exportRoots.values()) renderExportControls(card);
+}
+
+function syncDownloadCta(card) {
+  if (!card || card.dataset.burning) return;
   // Плеер и наложения — по тому же сравнению (syncLiveBase). Пока карточка
   // принимает ответ прожига, файл и отметка «вшито» ещё не сошлись.
   if (card.dataset.clipKey === STAGE_KEY && !card.dataset.settling) applySubtitlePreview(card);
-  const note = card.querySelector('.clip__dl-note');
-  if (note) {
-    note.hidden = !now;
-    note.textContent = now
-      ? t(tr, 'js_dl_into_file', 'В файл ляжет: {list}').replace('{list}', decorSummary(now, tr)) : '';
-  }
+  renderExportControls(card);
 }
 
 /* Кнопка на время прожига: занята и говорит об этом. */
-function setDownloadBusy(card, busy, tr) {
-  const btn = card.querySelector('.clip__download');
-  const more = card.querySelector('.clip__dl-more');
+function setDownloadBusy(card, busy) {
   if (busy) {
     card.dataset.burning = '1';
     closeDownloadMenu(card);
-    if (btn) {
-      btn.classList.add('is-busy');
-      btn.setAttribute('aria-disabled', 'true');
-      const label = btn.querySelector('.clip__dl-label');
-      if (label) label.textContent = t(tr, 'js_burning', 'Вшиваю…');
-    }
-    if (more) more.disabled = true;
+    renderExportControls(card);
     return;
   }
   delete card.dataset.burning;
-  if (btn) {
-    btn.classList.remove('is-busy');
-    btn.removeAttribute('aria-disabled');
-  }
-  if (more) more.disabled = false;
   syncDownloadCta(card);
 }
 
@@ -5846,43 +5878,7 @@ function unbakedCards() {
 }
 
 function closeDownloadMenu(card) {
-  const menu = card && card.querySelector('.clip__dl-menu');
-  if (menu) menu.remove();
-  const more = card && card.querySelector('.clip__dl-more');
-  if (more) more.setAttribute('aria-expanded', 'false');
-}
-
-function openDownloadMenu(card, tr) {
-  const group = card.querySelector('.clip__dl');
-  const more = card.querySelector('.clip__dl-more');
-  if (!group || !more) return;
-  const own = !!unbakedDecor(card);
-  const others = unbakedCards().length;
-  const item = (act, name, hint, disabled) => `<button type="button" role="menuitem"
-      class="clip__dl-item" data-dl-act="${act}"${disabled ? ' disabled' : ''}>
-      <span class="clip__dl-item-name">${esc(name)}</span>
-      ${hint ? `<span class="clip__dl-item-hint">${esc(hint)}</span>` : ''}</button>`;
-  const menu = document.createElement('div');
-  menu.className = 'clip__dl-menu';
-  menu.setAttribute('role', 'menu');
-  menu.setAttribute('aria-label', t(tr, 'js_dl_more', 'Ещё: вшить без скачивания, исходник'));
-  menu.innerHTML = [
-    own ? item('burn', t(tr, 'js_dl_only_burn', 'Только вшить'),
-               t(tr, 'js_dl_only_burn_hint', 'Записать в файл, не скачивая')) : '',
-    others
-      ? item('burn-all', t(tr, 'js_dl_burn_all', 'Вшить во все клипы'),
-             t(tr, 'js_dl_burn_all_hint', 'Не вшито в {n} — у каждого своё оформление')
-               .replace('{n}', String(others)))
-      : item('burn-all', t(tr, 'js_dl_burn_all', 'Вшить во все клипы'),
-             t(tr, 'js_dl_burn_all_none', 'Во всех клипах всё вшито'), true),
-    '<i class="clip__dl-sep" role="separator"></i>',
-    item('source', t(tr, 'js_dl_source', 'Скачать исходник'),
-         t(tr, 'js_dl_source_hint', 'Без субтитров, заголовка, музыки и вставки')),
-  ].join('');
-  group.append(menu);
-  more.setAttribute('aria-expanded', 'true');
-  const first = menu.querySelector('.clip__dl-item:not([disabled])');
-  if (first) first.focus();
+  if (card) setExportMenu(card, false);
 }
 
 /* Исходник: чистый мастер с сервера (GET /api/clips/source), той же формы,
@@ -5904,59 +5900,6 @@ function downloadSource(card, tr) {
       status.textContent = t(tr, 'js_dl_source_err', 'Исходник не скачался. Обновите страницу и попробуйте ещё раз.');
       status.className = 'clip__title-status is-error';
     });
-}
-
-function handleDownloadMenuClick(e) {
-  const target = e.target;
-  if (!target || !target.closest) return;
-  const card = target.closest('.clip');
-  // Клик мимо меню его закрывает — как у любого всплывающего меню.
-  document.querySelectorAll('.clip__dl-menu').forEach(menu => {
-    const owner = menu.closest('.clip');
-    if (menu.contains(target) || (owner === card && target.closest('.clip__dl-more'))) return;
-    closeDownloadMenu(owner);
-  });
-  if (!card) return;
-  const more = target.closest('.clip__dl-more');
-  if (more) {
-    e.preventDefault();
-    if (card.querySelector('.clip__dl-menu')) closeDownloadMenu(card);
-    else openDownloadMenu(card, currentTr());
-    return;
-  }
-  const act = target.closest('[data-dl-act]');
-  if (!act || act.disabled) return;
-  e.preventDefault();
-  closeDownloadMenu(card);
-  const tr = currentTr();
-  if (act.dataset.dlAct === 'burn') burnSingleCard(card, tr);
-  else if (act.dataset.dlAct === 'burn-all') burnAllCards(tr, card);
-  else if (act.dataset.dlAct === 'source') downloadSource(card, tr);
-}
-
-/* Клавиши в меню: стрелки ходят по пунктам, Esc закрывает и возвращает фокус
-   на стрелку. Esc не должен закрыть всё окно клипа — дальше он не идёт. */
-function handleDownloadMenuKey(e) {
-  const menu = e.target && e.target.closest && e.target.closest('.clip__dl-menu');
-  if (!menu) return;
-  const items = Array.from(menu.querySelectorAll('.clip__dl-item:not([disabled])'));
-  const at = items.indexOf(document.activeElement);
-  if (e.key === 'Escape') {
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    const card = menu.closest('.clip');
-    closeDownloadMenu(card);
-    const more = card && card.querySelector('.clip__dl-more');
-    if (more) more.focus();
-  } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-    e.preventDefault();
-    if (!items.length) return;
-    const step = e.key === 'ArrowDown' ? 1 : -1;
-    items[(at + step + items.length) % items.length].focus();
-  } else if (e.key === 'Home' || e.key === 'End') {
-    e.preventDefault();
-    if (items.length) items[e.key === 'Home' ? 0 : items.length - 1].focus();
-  }
 }
 
 /* Вшить всё, что видно в окне, и отдать получившийся файл. */
@@ -6392,6 +6335,14 @@ function renderClips(clips, partial) {
       unmountVersionStrip(key);
     }
   }
+  for (const [key, entry] of exportRoots) {
+    const active = cards.find(card => card.key === entry.card.dataset.clipKey);
+    const current = entry.card;
+    if (!active ||
+        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
+      unmountExportControl(key);
+    }
+  }
   for (const [key, entry] of musicCatalogRoots) {
     const active = cards.find(card => card.key === entry.host.closest('.clip')?.dataset.clipKey);
     const current = entry.host.closest('.clip');
@@ -6451,6 +6402,7 @@ function renderClips(clips, partial) {
   // карточкам оно применено при их появлении — повторять нечего.
   fresh.forEach(card => {
     renderVersionStrip(card);
+    renderExportControls(card);
     renderTitlePanel(card);
     renderFramePanel(card);
     renderColorPanel(card);
@@ -8175,25 +8127,19 @@ function handleTitleInput(e) {
   if (overlay) {
     overlay.classList.remove('is-hidden');
   }
-  const ctaBtn = card.querySelector('.clip__cta a');
-  if (ctaBtn) {
-    ctaBtn.download = downloadName(val, ctaBtn.href);
-  }
   syncTileTitle(card);
 
   // Название уходит в файл, а файл у пары один. Оставить во второй карточке
   // прежний текст значит показать неправду и дать вшить не то.
   twinCards(card).forEach(twin => {
     twin.dataset.touched = '1';
-    syncDownloadCta(twin);
     const field = twin.querySelector('.clip__title-input');
     if (field && field.value !== input.value) field.value = input.value;
+    syncDownloadCta(twin);
     const text = twin.querySelector('.clip__title-overlay-text');
     if (text) text.textContent = formatTitleForOverlay(val);
     const layer = twin.querySelector('.clip__title-overlay');
     if (layer) layer.classList.remove('is-hidden');
-    const link = twin.querySelector('.clip__cta a');
-    if (link) link.download = downloadName(val, link.href);
     syncTileTitle(twin);
   });
 }
@@ -8372,16 +8318,12 @@ function applyBurnResult(card, data, newTitle, tr) {
   if (card.dataset) delete card.dataset.settling;
   markBaked(card);
 
-  const ctaBtn = card.querySelector('.clip__cta a');
-  if (ctaBtn) {
-    const activeCta = (isNonEmptyString(data.vertical_url) && data.vertical_url) ||
-                      (isNonEmptyString(data.url) && data.url) ||
-                      (field && (field.dataset.vurl || field.dataset.url));
-    if (activeCta) {
-      ctaBtn.href = activeCta;
-      ctaBtn.download = downloadName(newTitle || (field ? field.value.trim() : ''), ctaBtn.href);
-    }
-  }
+  const activeCta = (isNonEmptyString(data.vertical_url) && data.vertical_url) ||
+                    (isNonEmptyString(data.url) && data.url) ||
+                    (field && (field.dataset.vurl || field.dataset.url));
+  const exportState = exportUi.get(card.dataset.clipKey);
+  if (activeCta && exportState) exportState.href = activeCta;
+  renderExportControls(card);
   card.querySelectorAll('.clip__files a').forEach(a => {
     if (a.textContent.includes('9:16') && isNonEmptyString(data.vertical_url)) a.href = data.vertical_url;
     else if (a.textContent.includes('16:9') && isNonEmptyString(data.url)) a.href = data.url;
@@ -8656,13 +8598,14 @@ async function burnAllCards(tr, fromCard) {
   }
 
   isBatchBurning = true;
+  for (const ui of exportUi.values()) ui.open = false;
   allBtns.forEach(b => {
     if (!b.dataset.idleText) b.dataset.idleText = b.textContent.trim();
     b.disabled = true;
     b.classList.add('is-burning');
     b.textContent = progress(0);
   });
-  document.querySelectorAll('#clipsList .clip__dl-more').forEach(m => { m.disabled = true; });
+  renderAllExportControls();
 
   let doneCount = 0;
   let failedCount = 0;
@@ -8685,7 +8628,7 @@ async function burnAllCards(tr, fromCard) {
   }
 
   isBatchBurning = false;
-  document.querySelectorAll('#clipsList .clip__dl-more').forEach(m => { m.disabled = false; });
+  renderAllExportControls();
   const summary = failedCount === 0
     ? t(tr, 'js_burn_all_done', '✓ Вшито во все клипы') + ` (${doneCount})`
     : t(tr, 'js_burn_all_partial', 'Вшито {done} из {total}')
@@ -8715,19 +8658,8 @@ clipClickHandlers = [handleCopyDescription,
                      handleClipTabClick, handleMusicClick,
                      handleClipManageClick,
                      handleTabClearClick,
-                     handleDownloadMenuClick, handleClipVoteClick, handleCtaSync];
+                     handleClipVoteClick, handleCtaSync];
 clipClickHandlers.forEach(h => document.addEventListener('click', h));
-
-// Главная кнопка окна клипа: если в файле не то, что видно в окне, — сначала
-// вшить, потом отдать файл. Пока идёт прожиг, нажатие ничего не делает.
-downloadGate = (btn) => {
-  const card = btn.closest('.clip');
-  if (!card) return false;
-  if (card.dataset.burning) return true;
-  if (!unbakedDecor(card)) return false;
-  burnAndDownload(card, currentTr());
-  return true;
-};
 
 // Окно результатов. Уборка после закрытия висит на самом окне, а не на
 // document: Esc закрывает <dialog> мимо наших обработчиков, и событие close —
@@ -8780,7 +8712,7 @@ clipChangeHandlers = [saveClipRating, handleClipVoteNote];
 clipChangeHandlers.forEach(h => document.addEventListener('change', h));
 
 if (clipKeydownHandlers) clipKeydownHandlers.forEach(h => document.removeEventListener('keydown', h));
-clipKeydownHandlers = [handleDownloadMenuKey, handleTitleKeydown, handleStageKeydown,
+clipKeydownHandlers = [handleTitleKeydown, handleStageKeydown,
                        handleClipTabKey, handleLaneKey];
 clipKeydownHandlers.forEach(h => document.addEventListener('keydown', h));
 
@@ -9382,7 +9314,6 @@ downloadClickHandler = (event) => {
 
   event.preventDefault();
   event.stopPropagation();
-  if (downloadGate && downloadGate(btn)) return;
   startDownload(btn);
 };
 document.addEventListener('click', downloadClickHandler);
@@ -9392,7 +9323,6 @@ function startDownload(btn) {
   // атрибута download берём из адреса.
   const filename = btn.getAttribute('download')
     || decodeURIComponent(String(btn.href).split('?')[0].split('/').pop() || 'clip.mp4');
-  const prevText = btn.innerHTML;
   btn.style.pointerEvents = 'none';
   btn.style.opacity = '0.7';
 
@@ -9420,7 +9350,6 @@ function startDownload(btn) {
     .finally(() => {
       btn.style.pointerEvents = '';
       btn.style.opacity = '';
-      btn.innerHTML = prevText;
     });
 }
 

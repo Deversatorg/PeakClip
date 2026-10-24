@@ -52,6 +52,18 @@ test('legacy clip editor opens, wraps through clips, pauses on close, and reopen
     const count = page.locator('#clipStageCount');
     assert.match(await count.textContent(), /1\s*(из|of)\s*3/);
 
+    const exportMore = page.locator('#clipStage .clip:not([hidden]) .clip__dl-more');
+    await exportMore.click();
+    const exportMenu = page.locator('#clipStage .clip:not([hidden]) .clip__dl-menu');
+    await exportMenu.waitFor();
+    assert.equal(await exportMore.getAttribute('aria-expanded'), 'true');
+    await page.keyboard.press('End');
+    assert.equal(await page.locator(':focus').getAttribute('data-dl-act'), 'source');
+    await page.keyboard.press('Escape');
+    await exportMenu.waitFor({ state: 'detached' });
+    assert.equal(await exportMore.getAttribute('aria-expanded'), 'false');
+    assert.equal(await exportMore.evaluate(button => button === document.activeElement), true);
+
     await page.locator('#clipStagePrev').click();
     assert.match(await count.textContent(), /3\s*(из|of)\s*3/);
     await page.locator('#clipStageNext').click();
@@ -520,8 +532,15 @@ test('color controls update the preview and burn request, then reset to neutral'
     assert.equal(await brightness.inputValue(), '0.3', 'version switch restores its baked color controls');
     assert.match(await card.locator('.clip__player').evaluate(video => video.style.filter), /brightness\(1(?:\.000)?\)/);
     assert.equal(await card.locator('.clip__download').evaluate(button => button.classList.contains('is-burn')), false);
+    assert.equal(await card.locator('.clip__download').getAttribute('href'), '/files/clip-editor-color-job/color-v2.mp4',
+      'export points to the newly selected version');
     await brightness.fill('0.2');
     assert.equal(await card.locator('.clip__download').evaluate(button => button.classList.contains('is-burn')), true);
+    const primaryRequest = page.waitForRequest(req => req.method() === 'POST' && req.url().includes('/api/clips/rerender-title'));
+    await card.locator('.clip__download').click();
+    assert.equal((await primaryRequest).postDataJSON().color_grade.brightness, 0.2,
+      'primary export action sends the current edit to the burn endpoint');
+    await card.locator('.clip__title-status.is-error').waitFor();
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
