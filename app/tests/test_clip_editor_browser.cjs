@@ -51,6 +51,11 @@ test('legacy clip editor opens, wraps through clips, pauses on close, and reopen
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
     const count = page.locator('#clipStageCount');
     assert.match(await count.textContent(), /1\s*(из|of)\s*3/);
+    const firstTitle = page.locator('#clipStage .clip:not([hidden]) .clip__title-input');
+    await firstTitle.fill('Название после правки');
+    assert.match(await page.locator('#clipStage .clip:not([hidden]) .clip__title-overlay-text').textContent(),
+      /НАЗВАНИЕ ПОСЛЕ ПРАВКИ/);
+    assert.equal(await tiles.first().locator('.cliptile__name').textContent(), 'Название после правки');
 
     const exportMore = page.locator('#clipStage .clip:not([hidden]) .clip__dl-more');
     await exportMore.click();
@@ -68,6 +73,7 @@ test('legacy clip editor opens, wraps through clips, pauses on close, and reopen
     assert.match(await count.textContent(), /3\s*(из|of)\s*3/);
     await page.locator('#clipStageNext').click();
     assert.match(await count.textContent(), /1\s*(из|of)\s*3/);
+    assert.equal(await firstTitle.inputValue(), 'Название после правки');
     await page.locator('#clipStageNext').click();
     assert.match(await count.textContent(), /2\s*(из|of)\s*3/);
 

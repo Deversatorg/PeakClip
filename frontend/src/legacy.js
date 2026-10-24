@@ -16,6 +16,7 @@ import FootageUpload from './features/clip-editor/FootageUpload.jsx';
 import FootageComposite from './features/clip-editor/FootageComposite.jsx';
 import VersionStrip from './features/clip-editor/VersionStrip';
 import ExportControls from './features/clip-editor/ExportControls';
+import ClipHeader from './features/clip-editor/ClipHeader.jsx';
 import {
   loadTitleStyleMeta, defaultsFor, baseSizeFor, emScaleOf, previewVars,
   rememberStyle, recallStyle, pickStyle, listPresets, savePreset, deletePreset,
@@ -1876,6 +1877,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   unmountMusicCatalogs();
   unmountMusicSelections();
   unmountMusicLanes();
+  unmountClipHeaders();
   unmountFootageSelections();
   unmountFootageCatalogs();
   unmountFootageComposites();
@@ -3082,21 +3084,10 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
   // #t=0.1 просит браузер отмотать на кадр вглубь, иначе он рисует чёрный
   // прямоугольник вместо первого кадра.
   const main = (vert || wide) + '#t=0.1';
-  const missed = wantVertical && !isVertical;
 
   // Метаданные грузит только герой. Остальные подтягивают первый кадр,
   // когда доедут до экрана (см. observeClipPlayers).
   const preload = hero ? 'metadata' : 'none';
-
-  // Паспорт клипа — одна строка фактов над названием. Раньше они жили в трёх
-  // местах: медальон над карточкой, «корона» сверху и тайм-код посреди ручек.
-  const facts = [
-    `<span>${clock(c.event_time)} <b>${t(tr, 'js_timecode', 'в исходнике')}</b></span>`,
-    `<span>${c.duration_s} ${t(tr, 'js_sec', 'с')}</span>`,
-  ];
-  if (c.subtitle_lines > 0) {
-    facts.push(`<span>${c.subtitle_lines} ${t(tr, 'js_lines', 'строк')}</span>`);
-  }
 
   const rows = [];
   if (c.boundary_source) {
@@ -3144,13 +3135,6 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
                `${t(tr, 'js_dl_subs', 'Субтитры')}</a>`);
   }
 
-  const crown = hero
-    ? `<span class="clip__tag clip__crown">${t(tr, 'js_top_moment', 'Сильнейший сигнал зрителей')}</span>` : '';
-  const warn = missed
-    ? `<span class="clip__tag clip__warn">${t(tr, 'js_vert_failed', '9:16 не вышло')}</span>` : '';
-  const subWarn = c.subtitle_warning
-    ? `<span class="clip__tag clip__warn" title="${esc(c.subtitle_warning)}">${esc(c.subtitle_warning)}</span>`
-    : (c.subtitle_error ? `<span class="clip__tag clip__warn" title="${esc(c.subtitle_error)}">${t(tr, 'js_subs_error', 'Ошибка субтитров')}</span>` : '');
   const versionId = c.clip_version && c.clip_version.version_id;
   // Оценка беты (clipRating.js) — у всех вошедших, когда сервер её
   // принимает: поле rating (null — ещё не оценён) в клипе есть только у
@@ -3194,17 +3178,6 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
   // В групповом режиме нумерация идёт 1…N и снова 1…N. Без названия источника
   // на самом медальоне номер читается как сквозной, а он свой в каждом топе.
   const srcName = opts.source ? t(tr, 'js_rank_src_' + opts.source, RANK_SRC[opts.source]) : '';
-  const rankLabel = srcName
-    ? `${srcName}, ${t(tr, 'js_rank', 'Место')} ${i + 1}`
-    : `${t(tr, 'js_rank', 'Место')} ${i + 1}`;
-
-  // Тот же момент во втором топе: пересечение списков — это и есть ответ на
-  // вопрос «модель выбрала то же самое или другое», и молчать о нём нельзя.
-  const twin = opts.twin
-    ? `<span class="clip__tag clip__twin">${t(tr, 'js_also_in_' + opts.twin.source,
-         opts.twin.source === 'ml' ? 'Также в топе ML' : 'Также в топе чата')} · #${opts.twin.rank}</span>`
-    : '';
-
   const effectiveRunId = c.run_id || CURRENT_RUN_ID || '';
   // Выбранный для клипа трек — до сводки на кнопке «Музыка», которая его
   // показывает.
@@ -3239,28 +3212,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
           ${versionStrip(domKey, c, tr)}
         </div>
         <div class="clip__info">
-          <header class="clip__head">
-            <div class="clip__meta">
-              <span class="clip__rank" aria-label="${esc(rankLabel)}">#${i + 1}</span>${
-                srcName ? `<span class="clip__rank-src" aria-hidden="true">${esc(srcName)}</span>` : ''}
-              <span class="clip__facts">${facts.join('')}</span>
-            </div>
-            ${crown || twin || warn || subWarn ? `<div class="clip__tags">${crown}${twin}${warn}${subWarn}</div>` : ''}
-            <label class="clip__title-label" for="cliptitle-${domKey}">
-              ${t(tr, 'js_title_label', 'Название')}
-            </label>
-            <input type="text" id="cliptitle-${domKey}" class="clip__title-input"
-                   value="${esc(titleVal)}"
-                   placeholder="${t(tr, 'js_edit_title_ph', 'Название клипа...')}"
-                   data-clip-id="${esc(domKey)}"
-                   data-candidate-id="${esc(c.candidate_id || '')}"
-                   data-run-id="${esc(effectiveRunId)}"
-                   data-url="${wide}"
-                   data-orig-url="${wide}"
-                   data-vurl="${vert}"
-                   data-sub="${mediaUrl(c.subtitle_url)}"
-                   data-style="${esc(c.title_profile || c.subtitle_style || '')}">
-          </header>
+          <div class="clip__head-mount"></div>
           ${clipTabs(domKey, tr, {
             title: titleStyles.has(domKey)
               ? `<div class="clip__title-mount" data-clip-seconds="${esc(c.duration_s ?? '')}"></div>` : '',
@@ -3636,6 +3588,7 @@ const colorPanelRoots = new Map();
 const musicCatalogRoots = new Map();
 const musicSelectionRoots = new Map();
 const musicLaneRoots = new Map();
+const clipHeaderRoots = new Map();
 const footageSelectionRoots = new Map();
 const footageSelectionStatuses = new Map();
 const footageCatalogRoots = new Map();
@@ -3644,6 +3597,56 @@ const versionStripRoots = new Map();
 const versionStripUi = new Map();
 const exportRoots = new Map();
 const exportUi = new Map();
+
+function unmountClipHeader(key) {
+  const entry = clipHeaderRoots.get(key);
+  if (!entry) return;
+  entry.root.unmount();
+  clipHeaderRoots.delete(key);
+}
+
+function unmountClipHeaders() {
+  for (const key of clipHeaderRoots.keys()) unmountClipHeader(key);
+}
+
+function renderClipHeader(card, entry, wantVertical) {
+  const key = card?.dataset.clipKey;
+  const host = card?.querySelector('.clip__head-mount');
+  if (!key || !host || !entry) return;
+  let mounted = clipHeaderRoots.get(key);
+  if (mounted && mounted.host !== host) { unmountClipHeader(key); mounted = null; }
+  if (!mounted) {
+    mounted = { host, root: createRoot(host) };
+    clipHeaderRoots.set(key, mounted);
+  }
+  const { clip, rank, opts } = entry;
+  const input = card.querySelector('.clip__title-input');
+  const wide = mediaUrl(clip.url);
+  const vertical = mediaUrl(clip.vertical_url);
+  flushSync(() => mounted.root.render(createElement(ClipHeader, {
+    domKey: key,
+    rank: rank + 1,
+    source: opts.source || null,
+    eventTime: clock(clip.event_time),
+    durationSeconds: clip.duration_s,
+    subtitleLines: clip.subtitle_lines,
+    hero: opts.hero !== undefined ? opts.hero : rank === 0,
+    twin: opts.twin || null,
+    missedVertical: wantVertical && !vertical && !isNativeVertical(clip),
+    subtitleWarning: clip.subtitle_warning,
+    subtitleError: clip.subtitle_error,
+    titleValue: input ? input.value : (clip.title || clip.clip || ''),
+    candidateId: input?.dataset.candidateId ?? clip.candidate_id ?? '',
+    runId: input?.dataset.runId ?? clip.run_id ?? CURRENT_RUN_ID ?? '',
+    wideUrl: input?.dataset.url ?? wide,
+    originalUrl: input?.dataset.origUrl ?? wide,
+    verticalUrl: input?.dataset.vurl ?? vertical,
+    subtitleUrl: input?.dataset.sub ?? mediaUrl(clip.subtitle_url),
+    styleId: input?.dataset.style ?? clip.title_profile ?? clip.subtitle_style ?? '',
+    onTitleInput: handleTitleInput,
+    onTitleKeyDown: handleTitleKeydown,
+  })));
+}
 
 function unmountFootageComposite(key) {
   const entry = footageCompositeRoots.get(key);
@@ -6162,9 +6165,11 @@ function renderClips(clips, partial) {
   // переписывает syncRanks.
   const cards = [];
   const tiles = [];
+  const cardEntries = new Map();
   for (const entry of entries) {
     if (!entry.key) { tiles.push(entry); continue; }   // заголовок группы — только в деке
     const { clip, rank, key, opts } = entry;
+    cardEntries.set(key, entry);
     const sig = clipSignature(clip) + '|' + JSON.stringify(opts) + '|' + rank;
     cards.push({ key, sig, html: clipCard(clip, rank, tr, wantVertical, key, opts) });
     tiles.push({ key, sig, html: clipTile(clip, rank, tr, wantVertical, key, opts) });
@@ -6198,6 +6203,14 @@ function renderClips(clips, partial) {
     if (!active || !current ||
         (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
       unmountSubtitlePanel();
+    }
+  }
+  for (const [key, mounted] of clipHeaderRoots) {
+    const active = cards.find(card => card.key === key);
+    const current = mounted.host.closest('.clip');
+    if (!active || !current ||
+        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
+      unmountClipHeader(key);
     }
   }
   // React roots must be released before reconcileClips replaces their hosts.
@@ -6295,6 +6308,7 @@ function renderClips(clips, partial) {
   editorSession.replaceClips(STAGE_KEYS);
   if (STAGE_KEY) editorSession.open(STAGE_KEY);
   syncRanks(entries);
+  cards.forEach(({ key }) => renderClipHeader(stageCard(key), cardEntries.get(key), wantVertical));
   // Порядок и состав могли измениться, а сцена держит ключ: пересобранная
   // карточка приходит скрытой, и показать её заново обязан именно этот вызов.
   syncStage();
@@ -6681,34 +6695,8 @@ function syncRanks(entries) {
 
     const card = stageCard(entry.key);
     if (!card) continue;
-    if (card.dataset.rank !== String(n)) {
-      card.dataset.rank = String(n);
-      const rank = card.querySelector('.clip__rank');
-      if (rank) {
-        rank.textContent = '#' + n;
-        rank.setAttribute('aria-label', rankLabel);
-      }
-    }
+    card.dataset.rank = String(n);
     card.classList.toggle('clip--hero', hero);
-    const crown = card.querySelector('.clip__crown');
-    if (!hero && crown) {
-      const tags = crown.parentElement;
-      crown.remove();
-      if (tags && !tags.children.length) tags.remove();
-    } else if (hero && !crown) {
-      let tags = card.querySelector('.clip__tags');
-      if (!tags) {
-        const meta = card.querySelector('.clip__meta');
-        if (!meta) continue;
-        tags = document.createElement('div');
-        tags.className = 'clip__tags';
-        meta.after(tags);
-      }
-      const tag = document.createElement('span');
-      tag.className = 'clip__tag clip__crown';
-      tag.textContent = t(tr, 'js_top_moment', 'Сильнейший сигнал зрителей');
-      tags.prepend(tag);
-    }
   }
 }
 
@@ -8593,8 +8581,7 @@ document.addEventListener('focusout', railHoverHandlers[3], true);
 document.addEventListener('pointermove', railHoverHandlers[4]);
 
 if (clipInputHandlers) clipInputHandlers.forEach(h => document.removeEventListener('input', h));
-clipInputHandlers = [handleTitleInput,
-                     handleCtaSync];
+clipInputHandlers = [handleCtaSync];
 clipInputHandlers.forEach(h => document.addEventListener('input', h));
 
 if (clipChangeHandlers) clipChangeHandlers.forEach(h => document.removeEventListener('change', h));
@@ -8602,7 +8589,7 @@ clipChangeHandlers = [saveClipRating, handleClipVoteNote];
 clipChangeHandlers.forEach(h => document.addEventListener('change', h));
 
 if (clipKeydownHandlers) clipKeydownHandlers.forEach(h => document.removeEventListener('keydown', h));
-clipKeydownHandlers = [handleTitleKeydown, handleStageKeydown,
+clipKeydownHandlers = [handleStageKeydown,
                        handleClipTabKey];
 clipKeydownHandlers.forEach(h => document.addEventListener('keydown', h));
 
