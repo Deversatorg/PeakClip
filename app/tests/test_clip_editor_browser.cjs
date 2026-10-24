@@ -270,3 +270,115 @@ test('switching clip versions restores baked subtitle controls and keeps live ed
     await site.close();
   }
 });
+
+test('switching clip versions restores the baked title style before further edits', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'clip-editor-title-job')
+      .replaceAll('<uuid:2>', 'clip-editor-title-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    const baseStyle = { colour: '#FFFFFF', size: 1, outline: 4, shadow: 2, plate: false,
+      plate_colour: '#000000', plate_alpha: 0.55, plate_radius: 16, position: 'center',
+      duration: 2.5, mode: 'intro' };
+    const bakedStyle = { ...baseStyle, colour: '#FF0000', size: 1.4, position: 'top' };
+    const versions = [
+      { id: 'v1', version_id: 'v1', n: 1, kind: 'original', active: true, title: 'Клип c1', title_off: false },
+      { id: 'v2', version_id: 'v2', n: 2, kind: 'burn', active: false, title: 'Версия два', title_off: false },
+    ];
+    reply.clips[0].versions = versions;
+    reply.clips[0].active_version = 'v1';
+    const state = await mockHome(page, site.base, {
+      'GET /api/title-style': { status: 200, body: { profiles: { tiktok_classic: baseStyle }, bounds: {},
+        base_size: { tiktok_classic: 108 } } },
+      'POST /api/jobs': { status: 202, body: { job_id: 'clip-editor-title-job' } },
+      'GET /api/jobs/clip-editor-title-job': { status: 200, body: reply },
+      'POST /api/clips/switch-version': { status: 200, body: {
+        // Synthetic public-response-shaped payload; backend compatibility is checked separately.
+        ok: true, version_id: 'v2', active_version: 'v2', versions: versions.map(version => ({
+          ...version, active: version.version_id === 'v2',
+        })), title: 'Версия два', title_style: bakedStyle, color_grade: null, restored: false,
+        music: null, footage: null, url: '/files/clip-editor-title-job/title-v2.mp4',
+        vertical_url: null, subtitle_url: null,
+      } },
+      'POST /api/clips/rerender-title': { status: 400, body: { detail: 'test refusal' } },
+    });
+    await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
+      body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 10_000 });
+    await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length >= 2);
+    await page.locator('#clipDeck .cliptile').first().click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    const card = page.locator('#clipStage .clip:not([hidden])');
+    await card.locator('.clip__tab[data-tab="title"]').click();
+    assert.equal(await card.locator('[data-knob="colour"]').inputValue(), '#ffffff');
+    await card.locator('.clip__ver[data-version-id="v2"]').click();
+    await page.waitForFunction(() => document.querySelector('#clipStage .clip:not([hidden]) .clip__ver.is-active')
+      ?.dataset.versionId === 'v2');
+    assert.equal(await card.locator('.clip__title-input').inputValue(), 'Версия два');
+    assert.match(await card.locator('.clip__title-overlay-text').textContent(), /ВЕРСИЯ ДВА/i);
+    assert.equal(await card.locator('[data-knob="colour"]').inputValue(), '#ff0000');
+    assert.equal(await card.locator('[data-knob="size"]').inputValue(), '1.4');
+    assert.equal(await card.locator('.clip__pos button[data-pos="top"]').getAttribute('aria-pressed'), 'true');
+    assert.equal(await card.locator('.clip__title-overlay').getAttribute('data-position'), 'top');
+    assert.equal(await card.locator('.clip__download').evaluate(link => link.classList.contains('is-burn')),
+      false, 'restored controls must agree with the active MP4');
+    await card.locator('[data-knob="colour"]').fill('#00ff00');
+    await card.locator('.clip__pos button[data-pos="bottom"]').click();
+    await page.waitForFunction(() => document.querySelector('#clipStage .clip:not([hidden]) .clip__title-overlay')
+      ?.dataset.position === 'bottom');
+    assert.equal(await card.locator('[data-knob="colour"]').inputValue(), '#00ff00');
+    assert.equal(await card.locator('.clip__download').evaluate(link => link.classList.contains('is-burn')),
+      true, 'a live style edit must ask to burn the changed preview');
+    await page.locator('#clipStageNext').click();
+    const nextCard = page.locator('#clipStage .clip:not([hidden])');
+    await nextCard.locator('.clip__tab[data-tab="title"]').click();
+    assert.equal(await nextCard.locator('[data-knob="colour"]').inputValue(), '#00ff00',
+      'title formatting is shared across the run');
+    await page.locator('#clipStagePrev').click();
+    assert.equal(await card.locator('[data-knob="colour"]').inputValue(), '#00ff00');
+    const titleTab = card.locator('.clip__tab[data-tab="title"]');
+    if (await titleTab.getAttribute('aria-expanded') !== 'true') await titleTab.click();
+    await card.locator('.clip__preset-name').fill('Зелёный');
+    await card.locator('.clip__preset-save-btn').click();
+    assert.equal(await card.locator('.clip__preset-name').inputValue(), '');
+    assert.equal(await card.locator('.clip__preset-apply').count(), 1);
+    await card.locator('[data-knob="colour"]').fill('#0000ff');
+    await card.locator('.clip__preset-apply').click();
+    assert.equal(await card.locator('[data-knob="colour"]').inputValue(), '#00ff00',
+      'saved preset must restore the shared title controls');
+    await card.locator('.clip__preset-del').click();
+    assert.equal(await card.locator('.clip__preset-apply').count(), 0);
+    await card.locator('[data-tab-clear="title"]').click();
+    assert.equal(await card.locator('.clip__title-overlay').evaluate(layer => layer.classList.contains('is-off')), true);
+    assert.equal(await card.locator('[data-knob="colour"]').isDisabled(), true);
+    await card.locator('[data-title-return]').click();
+    assert.equal(await card.locator('.clip__title-overlay').evaluate(layer => layer.classList.contains('is-off')), false);
+    assert.equal(await card.locator('[data-knob="colour"]').isEnabled(), true);
+    const burnRequest = page.waitForRequest(request => request.method() === 'POST' &&
+      request.url().includes('/api/clips/rerender-title'));
+    await card.locator('.clip__title-input').press('Control+Enter');
+    const burnPayload = (await burnRequest).postDataJSON();
+    assert.equal(burnPayload.title_style.colour, '#00ff00');
+    assert.equal(burnPayload.title_style.position, 'bottom');
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});

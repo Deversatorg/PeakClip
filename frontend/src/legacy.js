@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { hideSubtitles, showSubtitles, subtitlesOn } from './subtitleOverlay.js';
 import SubtitlePanel from './features/clip-editor/SubtitlePanel.jsx';
+import TitlePanel from './features/clip-editor/TitlePanel.jsx';
 import {
   loadTitleStyleMeta, defaultsFor, baseSizeFor, emScaleOf, previewVars,
   rememberStyle, recallStyle, pickStyle, listPresets, savePreset, deletePreset,
@@ -1865,6 +1866,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   STAGE_KEYS = [];
   editorSession.replaceClips([]);
   unmountSubtitlePanel();
+  unmountTitlePanels();
   subtitleNotes.clear();
   const clipsList = $('clipsList');
   if (clipsList) clipsList.innerHTML = '';
@@ -3242,7 +3244,8 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
                    data-style="${esc(c.title_profile || c.subtitle_style || '')}">
           </header>
           ${clipTabs(domKey, tr, {
-            title: titleStyleControls(domKey, styleId, tr, c.title_style, c.duration_s),
+            title: titleStyles.has(domKey)
+              ? `<div class="clip__title-mount" data-clip-seconds="${esc(c.duration_s ?? '')}"></div>` : '',
             subs: c.words ? '<div class="clip__subs-mount"></div>' : (c.subtitle_warning || c.subtitle_error ? `
               <div class="clip__style is-off">
                 <p class="clip__panel-hint is-warn" style="color: #ffaa40; padding: 12px 16px;">
@@ -3483,15 +3486,7 @@ function syncTitleOff(card, tr = currentTr()) {
   const off = titleOff.has(key);
   const overlay = card.querySelector('.clip__title-overlay');
   if (overlay) overlay.classList.toggle('is-off', off);
-  const style = card.querySelector('.clip__style');
-  if (style) {
-    style.classList.toggle('is-title-off', off);
-    // Ручки ни на что не влияют, пока заголовка нет: fieldset disabled гасит
-    // их разом и убирает из обхода клавишей Tab.
-    style.querySelectorAll('.clip__group').forEach(group => { group.disabled = off; });
-    const note = style.querySelector('.clip__title-offnote');
-    if (note) note.hidden = !off;
-  }
+  renderTitlePanel(card);
   syncTabSummary(card, 'title');
 }
 
@@ -3552,12 +3547,7 @@ function handleTabClearClick(e) {
 }
 
 /* «Вернуть» в панели убранного заголовка — обратное крестику действие. */
-function handleTitleReturnClick(e) {
-  const btn = e.target.closest('[data-title-return]');
-  if (!btn) return;
-  const card = btn.closest('.clip');
-  if (!card || !card.querySelector('.clip__title-input')) return;
-  e.preventDefault();
+function returnTitle(card) {
   const tr = currentTr();
   [card, ...twinCards(card)].forEach(one => {
     const field = one.querySelector('.clip__title-input');
@@ -3633,6 +3623,51 @@ function subtitleStateFor(domKey, c, runId) {
 const subtitleNotes = new Map();
 let subtitlePanelHost = null;
 let subtitlePanelRoot = null;
+const titlePanelRoots = new Map();
+
+function unmountTitlePanel(key) {
+  const entry = titlePanelRoots.get(key);
+  if (!entry) return;
+  entry.root.unmount();
+  titlePanelRoots.delete(key);
+}
+
+function unmountTitlePanels() {
+  for (const key of titlePanelRoots.keys()) unmountTitlePanel(key);
+}
+
+function renderTitlePanel(card) {
+  const host = card && card.querySelector('.clip__title-mount');
+  const input = card && card.querySelector('.clip__title-input');
+  const key = input && input.dataset.clipId;
+  const values = key && titleStyles.get(key);
+  if (!host || !values) return;
+  let entry = titlePanelRoots.get(key);
+  if (entry && entry.host !== host) { unmountTitlePanel(key); entry = null; }
+  if (!entry) {
+    entry = { host, root: createRoot(host) };
+    titlePanelRoots.set(key, entry);
+  }
+  entry.root.render(createElement(TitlePanel, {
+    domKey: key, values: { ...values }, bounds: titleStyleMeta?.bounds || {},
+    durationBounds: titleDurationBounds(host.dataset.clipSeconds),
+    off: titleOff.has(key), presets: listPresets(),
+    onChange: change => changeTitleStyle(card, change),
+    onReturn: () => returnTitle(card),
+    onReset: () => resetTitleStyle(card),
+    onPresetApply: id => {
+      const preset = listPresets().find(p => p.id === id);
+      if (preset) applyPresetValues(card, preset.values);
+    },
+    onPresetDelete: id => { deletePreset(id); refreshPresetLists(); },
+    onPresetSave: name => {
+      const valuesToSave = titleStyles.get(key);
+      if (!valuesToSave) return;
+      savePreset(name, valuesToSave);
+      refreshPresetLists();
+    },
+  }));
+}
 
 function unmountSubtitlePanel() {
   if (subtitlePanelRoot) subtitlePanelRoot.unmount();
@@ -6547,6 +6582,15 @@ function renderClips(clips, partial) {
       unmountSubtitlePanel();
     }
   }
+  // React roots must be released before reconcileClips replaces their hosts.
+  for (const [key, entry] of titlePanelRoots) {
+    const active = cards.find(card => card.key === entry.host.closest('.clip')?.dataset.clipKey);
+    const current = entry.host.closest('.clip');
+    if (!active || !current ||
+        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
+      unmountTitlePanel(key);
+    }
+  }
   const fresh = reconcileClips($('clipsList'), cards);
   if (deck) reconcileClips(deck, tiles);
   STAGE_KEYS = cards.map(entry => entry.key);
@@ -6565,6 +6609,7 @@ function renderClips(clips, partial) {
   // показывала бы умолчания профиля вместо выбранного оформления. Уже стоящим
   // карточкам оно применено при их появлении — повторять нечего.
   fresh.forEach(card => {
+    renderTitlePanel(card);
     applyTitlePreview(card);
     // Что вшито в файл — с первого появления карточки; пересобранная
     // карточка помнит прежнее (правки могли быть и не вшиты).
@@ -7785,159 +7830,8 @@ function titleDurationBounds(clipSeconds) {
   return { min: bounds.min, max };
 }
 
-function titleStyleControls(domKey, styleId, tr, initial = null, clipSeconds = null) {
-  const values = titleStyleState(domKey, styleId, initial);
-  if (!values) return '';   // сервер не ответил — карточка просто без ручек
-  const size = knobBounds('size', 0.6, 1.8);
-  const outline = knobBounds('outline', 0, 16);
-  const shadow = knobBounds('shadow', 0, 16);
-  const duration = titleDurationBounds(clipSeconds);
-  const radius = knobBounds('plate_radius', 0, 48);
-  const positions = [
-    ['top', t(tr, 'js_title_pos_top', 'Сверху')],
-    ['center', t(tr, 'js_title_pos_center', 'Центр')],
-    ['bottom', t(tr, 'js_title_pos_bottom', 'Снизу')],
-  ];
-
-  // Одиннадцать ручек разложены на четыре подгруппы по вопросу, на который
-  // они отвечают: как выглядят буквы, что под ними, когда и где заголовок
-  // виден, и готовые наборы. Раньше все лежали одной сеткой, и сетка сама
-  // перескакивала с двух колонок на четыре по ширине окна.
-  const sec = t(tr, 'js_sec', 'с');
-  return `<div class="clip__style" data-clip-id="${esc(domKey)}">
-      <div class="clip__title-offnote" role="status" ${titleOff.has(domKey) ? '' : 'hidden'}>
-        <span>${t(tr, 'js_title_off_note', 'Заголовок убран: в видео его не будет. Название клипа останется.')}</span>
-        <button type="button" class="clip__ghost" data-title-return>${t(tr, 'js_title_return', 'Вернуть')}</button>
-      </div>
-      <div class="clip__panel-head">
-        <p class="clip__panel-hint">${t(tr, 'js_title_shared',
-          'Одно оформление на все клипы прогона.')}</p>
-        <button type="button" class="clip__panel-reset clip__title-reset">
-          ${t(tr, 'js_title_reset', 'Вернуть как в профиле')}
-        </button>
-      </div>
-
-      <fieldset class="clip__group">
-        <legend class="clip__group-name">${t(tr, 'js_group_text', 'Текст')}</legend>
-        <div class="clip__grid">
-          <label class="clip__knob">
-            <span>${t(tr, 'js_title_colour', 'Цвет текста')}</span>
-            <input type="color" data-knob="colour" value="${esc(values.colour)}">
-          </label>
-          <label class="clip__knob">
-            <span>${t(tr, 'js_title_size', 'Кегль')} <b data-out="size">×${values.size.toFixed(2)}</b></span>
-            <input type="range" data-knob="size" min="${size.min}" max="${size.max}" step="0.05"
-                   value="${values.size}">
-          </label>
-          <label class="clip__knob">
-            <span>${t(tr, 'js_title_outline', 'Обводка')} <b data-out="outline">${values.outline}</b></span>
-            <input type="range" data-knob="outline" min="${outline.min}" max="${outline.max}" step="1"
-                   value="${values.outline}">
-          </label>
-          <label class="clip__knob">
-            <span>${t(tr, 'js_title_shadow', 'Тень')} <b data-out="shadow">${values.shadow}</b></span>
-            <input type="range" data-knob="shadow" min="${shadow.min}" max="${shadow.max}" step="1"
-                   value="${values.shadow}">
-          </label>
-        </div>
-      </fieldset>
-
-      <fieldset class="clip__group clip__group--plate">
-        <legend class="clip__group-name">${t(tr, 'js_group_plate', 'Подложка')}</legend>
-        <label class="clip__switch">
-          <input type="checkbox" class="vh" data-knob="plate" ${values.plate ? 'checked' : ''}>
-          <i aria-hidden="true"></i>
-          <span>${t(tr, 'js_title_plate', 'Подложка под текстом')}</span>
-        </label>
-        <div class="clip__grid clip__plate-knobs">
-          <label class="clip__knob">
-            <span>${t(tr, 'js_title_plate_colour', 'Цвет подложки')}</span>
-            <input type="color" data-knob="plate_colour" value="${esc(values.plate_colour)}">
-          </label>
-          <label class="clip__knob">
-            <span>${t(tr, 'js_title_plate_alpha', 'Плотность подложки')}
-                  <b data-out="plate_alpha">${Math.round(values.plate_alpha * 100)}%</b></span>
-            <input type="range" data-knob="plate_alpha" min="0" max="1" step="0.05"
-                   value="${values.plate_alpha}">
-          </label>
-          <label class="clip__knob">
-            <span>${t(tr, 'js_title_plate_radius', 'Скругление углов')}
-                  <b data-out="plate_radius">${values.plate_radius}</b></span>
-            <input type="range" data-knob="plate_radius" min="${radius.min}" max="${radius.max}"
-                   step="2" value="${values.plate_radius}">
-          </label>
-        </div>
-      </fieldset>
-
-      <fieldset class="clip__group">
-        <legend class="clip__group-name">${t(tr, 'js_group_show', 'Показ')}</legend>
-        <div class="clip__grid">
-          <div class="clip__knob">
-            <span id="clipmode-${esc(domKey)}">${t(tr, 'js_title_mode', 'Режим заголовка')}</span>
-            <div class="clip__seg clip__mode" role="group" aria-labelledby="clipmode-${esc(domKey)}">
-              <button type="button" data-mode="intro"
-                      aria-pressed="${values.mode !== 'static'}">
-                ${t(tr, 'js_title_mode_intro', 'В начале')}
-              </button>
-              <button type="button" data-mode="static"
-                      aria-pressed="${values.mode === 'static'}">
-                ${t(tr, 'js_title_mode_static', 'Постоянный')}
-              </button>
-            </div>
-          </div>
-          <div class="clip__knob">
-            <span id="clippos-${esc(domKey)}">${t(tr, 'js_title_position', 'Положение в кадре')}</span>
-            <div class="clip__seg clip__pos" role="group" aria-labelledby="clippos-${esc(domKey)}">
-              ${positions.map(([id, label]) => `<button type="button" data-pos="${id}"
-                  aria-pressed="${values.position === id}">${esc(label)}</button>`).join('')}
-            </div>
-          </div>
-          <label class="clip__knob clip__knob--wide">
-            <span>${t(tr, 'js_title_duration', 'Держится в кадре')}
-                  <b data-out="duration">${Math.min(values.duration, duration.max).toFixed(1)} ${sec}</b></span>
-            <input type="range" data-knob="duration" min="${duration.min}" max="${duration.max}" step="0.5"
-                   value="${values.duration}" ${values.mode === 'static' ? 'disabled' : ''}>
-          </label>
-        </div>
-      </fieldset>
-
-      <fieldset class="clip__group clip__presets">
-        <legend class="clip__group-name">${t(tr, 'js_title_presets', 'Пресеты оформления')}</legend>
-        <div class="clip__preset-list">${presetChips(tr)}</div>
-        <div class="clip__preset-save">
-          <input type="text" class="clip__preset-name" maxlength="40"
-                 placeholder="${esc(t(tr, 'js_title_preset_name', 'Название пресета'))}"
-                 aria-label="${esc(t(tr, 'js_title_preset_name', 'Название пресета'))}">
-          <button type="button" class="clip__ghost clip__preset-save-btn">
-            ${t(tr, 'js_title_preset_save', 'Сохранить как пресет')}
-          </button>
-        </div>
-      </fieldset>
-    </div>`;
-}
-
-/* Кнопки сохранённых пресетов. Пересобираются во всех карточках разом, когда
-   пресет добавили или удалили (refreshPresetLists). */
-function presetChips(tr) {
-  const presets = listPresets();
-  if (!presets.length) {
-    return `<p class="clip__preset-empty">${t(tr, 'js_title_presets_empty',
-      'Пока пусто: настройте заголовок и сохраните его под именем.')}</p>`;
-  }
-  return presets.map(p => `<span class="clip__preset">
-      <button type="button" class="clip__preset-apply" data-preset="${esc(p.id)}"
-              title="${esc(t(tr, 'js_title_preset_apply', 'Применить ко всем клипам'))}">
-        <i class="clip__style-swatch" style="background:${esc(p.values.colour || '#ffffff')}"
-           aria-hidden="true"></i>${esc(p.name)}
-      </button>
-      <button type="button" class="clip__preset-del" data-preset="${esc(p.id)}"
-              aria-label="${esc(t(tr, 'js_title_preset_delete', 'Удалить пресет'))} ${esc(p.name)}">×</button>
-    </span>`).join('');
-}
-
 function refreshPresetLists() {
-  const html = presetChips(currentTr());
-  document.querySelectorAll('.clip__preset-list').forEach(list => { list.innerHTML = html; });
+  document.querySelectorAll('#clipsList .clip').forEach(renderTitlePanel);
 }
 
 /* Цветокор живёт отдельно по каждому файлу. В отличие от оформления
@@ -8591,6 +8485,7 @@ async function switchCardVersion(card, verId, tr) {
     const versionTitle = typeof data.title === 'string' && data.title.trim()
       ? data.title.trim() : input.value.trim();
     [card].concat(twinCards(card)).forEach(target => {
+      restoreVersionTitleStyle(target, data.title_style, tr);
       applyFramingResult(target, data, versionTitle, tr);
     });
 
@@ -8606,6 +8501,28 @@ async function switchCardVersion(card, verId, tr) {
   } finally {
     card.querySelectorAll('.clip__ver').forEach(pill => { pill.disabled = false; });
   }
+}
+
+/* The active version carries the title styling baked into its MP4. Restore
+   those controls before markBaked snapshots the newly selected file. */
+function restoreVersionTitleStyle(card, style, tr) {
+  if (!style || typeof style !== 'object' || Array.isArray(style)) return;
+  const input = card.querySelector('.clip__title-input');
+  const values = input && titleStyles.get(input.dataset.clipId);
+  if (!values) return;
+  const defaults = defaultsFor(titleStyleMeta, input.dataset.style || 'tiktok_classic') || {};
+  const next = { ...defaults, ...pickStyle(style) };
+  if (next.mode === 'off') {
+    titleOff.add(input.dataset.clipId);
+    next.mode = defaults.mode || 'intro';
+  } else {
+    titleOff.delete(input.dataset.clipId);
+  }
+  Object.assign(values, next);
+  syncKnobControls(card, values);
+  syncKnobLabels(card, values, tr);
+  syncTitleOff(card, tr);
+  applyTitlePreview(card);
 }
 
 function applyFramingResult(card, data, title, tr) {
@@ -8684,80 +8601,29 @@ function applyTitlePreview(card, reveal = false) {
   overlay.classList.toggle('is-off', titleOff.has(key));
 }
 
-function syncKnobLabels(card, values, tr) {
-  const out = (name, text) => {
-    const el = card.querySelector(`[data-out="${name}"]`);
-    if (el) el.textContent = text;
-  };
-  out('size', `×${Number(values.size).toFixed(2)}`);
-  out('outline', String(values.outline));
-  out('shadow', String(values.shadow));
-  // Оформление общее на прогон, а клипы разной длины: на коротком клипе
-  // показываем, сколько заголовок провисит именно здесь.
-  const durationKnob = card.querySelector('[data-knob="duration"]');
-  const shown = durationKnob
-    ? Math.min(Number(values.duration), Number(durationKnob.max))
-    : Number(values.duration);
-  out('duration', `${shown.toFixed(1)} ${t(tr, 'js_sec', 'с')}`);
-  out('plate_alpha', `${Math.round(values.plate_alpha * 100)}%`);
-  out('plate_radius', String(values.plate_radius));
-  const swatch = card.querySelector('[data-sum="colour"]');
-  if (swatch) swatch.style.background = values.colour;
-  const putSummary = (name, text) => {
-    const el = card.querySelector(`[data-sum="${name}"]`);
-    if (el) el.textContent = text;
-  };
-  putSummary('position', positionLabel(tr, values.position));
-  putSummary('mode', values.mode === 'static'
-    ? t(tr, 'js_title_mode_static', 'Постоянный')
-    : t(tr, 'js_title_mode_intro', 'В начале'));
-  const duration = card.querySelector('[data-knob="duration"]');
-  if (duration) duration.disabled = values.mode === 'static';
+function syncKnobLabels(card) {
+  renderTitlePanel(card);
   syncTabSummary(card, 'title');
 }
 
-function handleTitleStyleInput(e) {
-  const control = e.target.closest('[data-knob]');
-  if (!control) return;
-  const card = control.closest('.clip');
-  const input = card && card.querySelector('.clip__title-input');
-  if (!input) return;
-  const values = titleStyles.get(input.dataset.clipId);
+function changeTitleStyle(card, change) {
+  const input = card.querySelector('.clip__title-input');
+  const values = input && titleStyles.get(input.dataset.clipId);
   if (!values) return;
-  // Ручки крутят — значит карточку открыли и настроили. Пересобирать её на
-  // очередном пополнении списка нельзя: закроется раскрытый блок настроек.
+  if (change.kind === 'knob') values[change.name] = change.value;
+  else if (change.kind === 'position') values.position = change.value;
+  else if (change.kind === 'mode') values.mode = change.value;
+  else return;
   card.dataset.touched = '1';
-  syncDownloadCta(card);
-
-  const name = control.dataset.knob;
-  if (control.type === 'checkbox') values[name] = control.checked;
-  else if (control.type === 'range') values[name] = Number(control.value);
-  else values[name] = control.value;
-
   const tr = currentTr();
   syncKnobLabels(card, values, tr);
   applyTitlePreview(card, true);
   syncAllStyles(card, values, tr);
+  syncDownloadCta(card);
   rememberStyle(values);
 }
 
-/* Значения -> сами контролы. Раньше этот обход стоял только в сбросе к
-   профилю; теперь им же выравнивается вторая карточка того же момента. */
-function syncKnobControls(card, values) {
-  card.querySelectorAll('[data-knob]').forEach(control => {
-    const name = control.dataset.knob;
-    if (control.type === 'checkbox') control.checked = Boolean(values[name]);
-    else control.value = values[name];
-  });
-  card.querySelectorAll('.clip__pos button').forEach(b => {
-    b.setAttribute('aria-pressed', String(b.dataset.pos === values.position));
-  });
-  card.querySelectorAll('.clip__mode button').forEach(b => {
-    b.setAttribute('aria-pressed', String(b.dataset.mode === values.mode));
-  });
-  const duration = card.querySelector('[data-knob="duration"]');
-  if (duration) duration.disabled = values.mode === 'static';
-}
+function syncKnobControls(card) { renderTitlePanel(card); }
 
 /* Оформление заголовка одно на весь прогон: правка на одной карточке сразу
    переносится на все остальные. Подбирать одни и те же кегль, цвет и подложку
@@ -8810,46 +8676,6 @@ function applyPresetValues(card, values) {
   applyTitlePreview(card, true);
   syncAllStyles(card, own, tr);
   rememberStyle(own);
-}
-
-function handleTitlePresetClick(e) {
-  const apply = e.target.closest('.clip__preset-apply');
-  const del = e.target.closest('.clip__preset-del');
-  const save = e.target.closest('.clip__preset-save-btn');
-  if (!apply && !del && !save) return;
-  const card = (apply || del || save).closest('.clip');
-  if (!card) return;
-
-  if (apply) {
-    const preset = listPresets().find(p => p.id === apply.dataset.preset);
-    if (preset) applyPresetValues(card, preset.values);
-    return;
-  }
-  if (del) {
-    deletePreset(del.dataset.preset);
-    refreshPresetLists();
-    return;
-  }
-  const nameField = card.querySelector('.clip__preset-name');
-  const input = card.querySelector('.clip__title-input');
-  const values = input && titleStyles.get(input.dataset.clipId);
-  const name = nameField ? nameField.value.trim() : '';
-  if (!values) return;
-  if (!name) {
-    if (nameField) nameField.focus();
-    return;
-  }
-  savePreset(name, values);
-  nameField.value = '';
-  refreshPresetLists();
-}
-
-/* Enter в поле названия сохраняет пресет, а не отправляет форму вокруг. */
-function handleTitlePresetKey(e) {
-  if (e.key !== 'Enter' || !e.target.closest('.clip__preset-name')) return;
-  e.preventDefault();
-  const btn = e.target.closest('.clip__preset-save')?.querySelector('.clip__preset-save-btn');
-  if (btn) btn.click();
 }
 
 function bakedGradeOf(player) {
@@ -8929,46 +8755,19 @@ function handleColorGradeClick(e) {
   syncTwinColor(card, values);
 }
 
-function handleTitleStyleClick(e) {
-  const posBtn = e.target.closest('.clip__pos button');
-  const modeBtn = e.target.closest('.clip__mode button');
-  const resetBtn = e.target.closest('.clip__title-reset');
-  if (!posBtn && !modeBtn && !resetBtn) return;
-  const card = (posBtn || modeBtn || resetBtn).closest('.clip');
-  const input = card && card.querySelector('.clip__title-input');
-  if (!input) return;
-  const key = input.dataset.clipId;
-  const values = titleStyles.get(key);
-  if (!values) return;
-
-  const tr = currentTr();
+function resetTitleStyle(card) {
+  const input = card.querySelector('.clip__title-input');
+  const values = input && titleStyles.get(input.dataset.clipId);
+  const fresh = input && defaultsFor(titleStyleMeta, input.dataset.style || 'tiktok_classic');
+  if (!values || !fresh) return;
+  Object.assign(values, fresh);
   card.dataset.touched = '1';
-  syncDownloadCta(card);
-
-  if (posBtn) {
-    values.position = posBtn.dataset.pos;
-    card.querySelectorAll('.clip__pos button').forEach(b => {
-      b.setAttribute('aria-pressed', String(b === posBtn));
-    });
-    syncKnobLabels(card, values, tr);
-  } else if (modeBtn) {
-    values.mode = modeBtn.dataset.mode;
-    card.querySelectorAll('.clip__mode button').forEach(b => {
-      b.setAttribute('aria-pressed', String(b === modeBtn));
-    });
-    syncKnobLabels(card, values, tr);
-  } else {
-    // Возврат к профилю: ручки снова показывают то, что даёт сам стиль
-    // субтитров, и память забывается — иначе следующий клип снова получил бы
-    // старое оформление.
-    const fresh = defaultsFor(titleStyleMeta, input.dataset.style || 'tiktok_classic');
-    if (!fresh) return;
-    Object.assign(values, fresh);
-    syncKnobControls(card, values);
-    syncKnobLabels(card, values, tr);
-  }
+  const tr = currentTr();
+  syncKnobControls(card, values);
+  syncKnobLabels(card, values, tr);
   applyTitlePreview(card, true);
   syncAllStyles(card, values, tr);
+  syncDownloadCta(card);
   rememberStyle(values);
 }
 
@@ -9137,6 +8936,8 @@ function applyBurnResult(card, data, newTitle, tr) {
     if (isNonEmptyString(data.subtitle_url)) field.dataset.sub = data.subtitle_url;
     if (newTitle && typeof newTitle === 'string' && field.value.trim() !== newTitle) field.value = newTitle;
     if (!isValidClipUrl(field.dataset.url)) recoverClipUrl(card);
+    const overlayText = card.querySelector('.clip__title-overlay-text');
+    if (overlayText) overlayText.textContent = formatTitleForOverlay(field.value.trim());
   }
   card.dataset.touched = '1';
   syncTileTitle(card);
@@ -9524,12 +9325,12 @@ async function burnAllCards(tr, fromCard) {
 // (то есть не открывались), а оценка уходила бы на сервер повторно.
 if (clipClickHandlers) clipClickHandlers.forEach(h => document.removeEventListener('click', h));
 clipClickHandlers = [handleCopyDescription,
-                     handleBurnAllTitles, handleTitleStyleClick, handleTitlePresetClick,
+                     handleBurnAllTitles,
                      handleColorGradeClick, handleMomentClick,
                      handleRevealTab, handleTileClick, handleStageClick,
                      handleFramingClick, handleClipTabClick, handleMusicClick,
                      handleFootageClick, handleCompositeClick, handleClipManageClick,
-                     handleTabClearClick, handleTitleReturnClick, handleVersionClick,
+                     handleTabClearClick, handleVersionClick,
                      handleDownloadMenuClick, handleClipVoteClick, handleCtaSync];
 clipClickHandlers.forEach(h => document.addEventListener('click', h));
 
@@ -9598,7 +9399,7 @@ laneResizeHandler = handleLaneResize;
 window.addEventListener('resize', laneResizeHandler);
 
 if (clipInputHandlers) clipInputHandlers.forEach(h => document.removeEventListener('input', h));
-clipInputHandlers = [handleTitleInput, handleTitleStyleInput, handleColorGradeInput, handleFramingInput,
+clipInputHandlers = [handleTitleInput, handleColorGradeInput, handleFramingInput,
                      handleMusicInput, handleFootageInput, handleCompositeInput, handleCtaSync];
 clipInputHandlers.forEach(h => document.addEventListener('input', h));
 
@@ -9607,7 +9408,7 @@ clipChangeHandlers = [saveClipRating, handleClipVoteNote, handleFootageChange];
 clipChangeHandlers.forEach(h => document.addEventListener('change', h));
 
 if (clipKeydownHandlers) clipKeydownHandlers.forEach(h => document.removeEventListener('keydown', h));
-clipKeydownHandlers = [handleDownloadMenuKey, handleTitleKeydown, handleStageKeydown, handleTitlePresetKey,
+clipKeydownHandlers = [handleDownloadMenuKey, handleTitleKeydown, handleStageKeydown,
                        handleClipTabKey, handleLaneKey];
 clipKeydownHandlers.forEach(h => document.addEventListener('keydown', h));
 
