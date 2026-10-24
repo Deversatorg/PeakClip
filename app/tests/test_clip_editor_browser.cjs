@@ -453,3 +453,79 @@ test('manual framing controls keep crop state in the rerender request', { timeou
     await site.close();
   }
 });
+
+test('color controls update the preview and burn request, then reset to neutral', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'clip-editor-color-job')
+      .replaceAll('<uuid:2>', 'clip-editor-color-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    const versions = [
+      { id: 'v1', version_id: 'v1', n: 1, kind: 'original', active: true, title: 'Клип c1' },
+      { id: 'v2', version_id: 'v2', n: 2, kind: 'burn', active: false, title: 'Клип c1' },
+    ];
+    reply.clips[0].versions = versions;
+    reply.clips[0].active_version = 'v1';
+    const state = await mockHome(page, site.base, {
+      'GET /api/title-style': { status: 200, body: { profiles: {}, bounds: {},
+        color_grade: { defaults: { brightness: 0, contrast: 1, saturation: 1, gamma: 1 }, bounds: {} } } },
+      'POST /api/jobs': { status: 202, body: { job_id: 'clip-editor-color-job' } },
+      'GET /api/jobs/clip-editor-color-job': { status: 200, body: reply },
+      'POST /api/clips/switch-version': { status: 200, body: {
+        ok: true, version_id: 'v2', active_version: 'v2', versions: versions.map(version => ({
+          ...version, active: version.version_id === 'v2',
+        })), title: 'Клип c1', title_style: null, restored: false,
+        color_grade: { brightness: 0.3, contrast: 1, saturation: 1, gamma: 1 },
+        music: null, footage: null, url: '/files/clip-editor-color-job/color-v2.mp4',
+        vertical_url: null, subtitle_url: null,
+      } },
+      'POST /api/clips/rerender-title': { status: 400, body: { detail: 'test refusal' } },
+    });
+    await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
+      body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 10_000 });
+    await page.locator('#clipDeck .cliptile').first().click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    const card = page.locator('#clipStage .clip:not([hidden])');
+    await card.locator('.clip__tab[data-tab="color"]').click();
+    const brightness = card.locator('[data-grade="brightness"]');
+    await brightness.fill('0.2');
+    assert.equal(await card.locator('[data-color-out="brightness"]').textContent(), '+0.20');
+    assert.match(await card.locator('.clip__player').evaluate(video => video.style.filter), /brightness/);
+    assert.match(await card.locator('.clip__tab[data-tab="color"] .clip__tab-val').textContent(), /Яркость|Brightness/i);
+    const request = page.waitForRequest(req => req.method() === 'POST' && req.url().includes('/api/clips/rerender-title'));
+    await card.locator('.clip__title-input').press('Control+Enter');
+    assert.equal((await request).postDataJSON().color_grade.brightness, 0.2);
+    await card.locator('.clip__color-reset').click();
+    assert.equal(await brightness.inputValue(), '0');
+    assert.equal(await card.locator('.clip__tab[data-tab="color"] .clip__tab-val').textContent(), '');
+    await card.locator('.clip__ver[data-version-id="v2"]').click();
+    await page.waitForFunction(() => document.querySelector('#clipStage .clip:not([hidden]) .clip__ver.is-active')
+      ?.dataset.versionId === 'v2');
+    assert.equal(await brightness.inputValue(), '0.3', 'version switch restores its baked color controls');
+    assert.match(await card.locator('.clip__player').evaluate(video => video.style.filter), /brightness\(1(?:\.000)?\)/);
+    assert.equal(await card.locator('.clip__download').evaluate(button => button.classList.contains('is-burn')), false);
+    await brightness.fill('0.2');
+    assert.equal(await card.locator('.clip__download').evaluate(button => button.classList.contains('is-burn')), true);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});

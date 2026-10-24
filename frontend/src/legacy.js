@@ -5,6 +5,7 @@ import { hideSubtitles, showSubtitles, subtitlesOn } from './subtitleOverlay.js'
 import SubtitlePanel from './features/clip-editor/SubtitlePanel.jsx';
 import TitlePanel from './features/clip-editor/TitlePanel.jsx';
 import FramePanel from './features/clip-editor/FramePanel.jsx';
+import ColorPanel from './features/clip-editor/ColorPanel.jsx';
 import {
   loadTitleStyleMeta, defaultsFor, baseSizeFor, emScaleOf, previewVars,
   rememberStyle, recallStyle, pickStyle, listPresets, savePreset, deletePreset,
@@ -1868,6 +1869,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   unmountSubtitlePanel();
   unmountTitlePanels();
   unmountFramePanels();
+  unmountColorPanels();
   subtitleNotes.clear();
   const clipsList = $('clipsList');
   if (clipsList) clipsList.innerHTML = '';
@@ -3254,7 +3256,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
                   ⚠ ${esc(c.subtitle_warning || c.subtitle_error)}
                 </p>
               </div>` : null),
-            color: colorGradeControls(domKey, tr, initialGrade),
+            color: colorGrades.has(domKey) ? `<div class="clip__color-mount"></div>` : '',
             frame: `<div class="clip__framing-mount"></div>`,
             music: musicControls(domKey, c, tr),
             footage: footageControls(domKey, c, tr, isVertical),
@@ -3628,6 +3630,38 @@ let subtitlePanelRoot = null;
 const titlePanelRoots = new Map();
 const framePanelRoots = new Map();
 const framePanelUi = new Map();
+const colorPanelRoots = new Map();
+
+function unmountColorPanel(key) {
+  const entry = colorPanelRoots.get(key);
+  if (!entry) return;
+  entry.root.unmount();
+  colorPanelRoots.delete(key);
+}
+
+function unmountColorPanels() {
+  for (const key of colorPanelRoots.keys()) unmountColorPanel(key);
+}
+
+function renderColorPanel(card) {
+  const host = card && card.querySelector('.clip__color-mount');
+  const input = card && card.querySelector('.clip__title-input');
+  const key = input && input.dataset.clipId;
+  const values = key && colorGrades.get(key);
+  if (!host || !values) return;
+  let entry = colorPanelRoots.get(key);
+  if (entry && entry.host !== host) { unmountColorPanel(key); entry = null; }
+  if (!entry) {
+    entry = { host, root: createRoot(host) };
+    colorPanelRoots.set(key, entry);
+  }
+  entry.root.render(createElement(ColorPanel, {
+    domKey: key, values: { ...values },
+    bounds: titleStyleMeta?.color_grade?.bounds || {},
+    onChange: (name, value) => changeColorGrade(card, name, value),
+    onReset: () => resetColorGrade(card),
+  }));
+}
 
 function unmountFramePanel(key) {
   const entry = framePanelRoots.get(key);
@@ -6666,6 +6700,14 @@ function renderClips(clips, partial) {
       unmountFramePanel(key);
     }
   }
+  for (const [key, entry] of colorPanelRoots) {
+    const active = cards.find(card => card.key === entry.host.closest('.clip')?.dataset.clipKey);
+    const current = entry.host.closest('.clip');
+    if (!active || !current ||
+        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
+      unmountColorPanel(key);
+    }
+  }
   const fresh = reconcileClips($('clipsList'), cards);
   if (deck) reconcileClips(deck, tiles);
   STAGE_KEYS = cards.map(entry => entry.key);
@@ -6686,6 +6728,7 @@ function renderClips(clips, partial) {
   fresh.forEach(card => {
     renderTitlePanel(card);
     renderFramePanel(card);
+    renderColorPanel(card);
     applyTitlePreview(card);
     // Что вшито в файл — с первого появления карточки; пересобранная
     // карточка помнит прежнее (правки могли быть и не вшиты).
@@ -7922,64 +7965,6 @@ function colorGradeState(domKey, initial = null) {
   return colorGrades.get(domKey);
 }
 
-function colorBound(name, fallbackMin, fallbackMax) {
-  const all = titleStyleMeta && titleStyleMeta.color_grade && titleStyleMeta.color_grade.bounds;
-  const bounds = (all && all[name]) || {};
-  return {
-    min: bounds.min !== undefined ? bounds.min : fallbackMin,
-    max: bounds.max !== undefined ? bounds.max : fallbackMax,
-  };
-}
-
-function signed(value) {
-  const number = Number(value) || 0;
-  return `${number > 0 ? '+' : ''}${number.toFixed(2)}`;
-}
-
-function colorGradeControls(domKey, tr, initial = null) {
-  const values = colorGradeState(domKey, initial);
-  if (!values) return '';
-  const brightness = colorBound('brightness', -0.5, 0.5);
-  const contrast = colorBound('contrast', 0.5, 2);
-  const saturation = colorBound('saturation', 0, 3);
-  const gamma = colorBound('gamma', 0.5, 2);
-  return `<div class="clip__style clip__color" data-clip-id="${esc(domKey)}">
-      <div class="clip__panel-head">
-        <p class="clip__panel-hint">${t(tr, 'js_color_hint',
-          'Своя настройка у каждого клипа. В файл попадает вместе с заголовком.')}</p>
-        <button type="button" class="clip__panel-reset clip__color-reset">
-          ${t(tr, 'js_color_reset', 'Сбросить цветокор')}
-        </button>
-      </div>
-      <div class="clip__grid">
-        <label class="clip__knob">
-          <span>${t(tr, 'js_color_brightness', 'Яркость')}
-            <b data-color-out="brightness">${signed(values.brightness)}</b></span>
-          <input type="range" data-grade="brightness" min="${brightness.min}"
-                 max="${brightness.max}" step="0.02" value="${values.brightness}">
-        </label>
-        <label class="clip__knob">
-          <span>${t(tr, 'js_color_contrast', 'Контраст')}
-            <b data-color-out="contrast">×${Number(values.contrast).toFixed(2)}</b></span>
-          <input type="range" data-grade="contrast" min="${contrast.min}"
-                 max="${contrast.max}" step="0.05" value="${values.contrast}">
-        </label>
-        <label class="clip__knob">
-          <span>${t(tr, 'js_color_saturation', 'Насыщенность')}
-            <b data-color-out="saturation">×${Number(values.saturation).toFixed(2)}</b></span>
-          <input type="range" data-grade="saturation" min="${saturation.min}"
-                 max="${saturation.max}" step="0.05" value="${values.saturation}">
-        </label>
-        <label class="clip__knob">
-          <span>${t(tr, 'js_color_gamma', 'Гамма / средние тона')}
-            <b data-color-out="gamma">×${Number(values.gamma).toFixed(2)}</b></span>
-          <input type="range" data-grade="gamma" min="${gamma.min}"
-                 max="${gamma.max}" step="0.05" value="${values.gamma}">
-        </label>
-      </div>
-    </div>`;
-}
-
 /* ==========================================================================
    Кадрирование 9:16 (Framing): режимы, ручная рамка, перерендер и версии
    ========================================================================== */
@@ -8253,6 +8238,7 @@ async function switchCardVersion(card, verId, tr) {
       ? data.title.trim() : input.value.trim();
     [card].concat(twinCards(card)).forEach(target => {
       restoreVersionTitleStyle(target, data.title_style, tr);
+      restoreVersionColorGrade(target, data);
       applyFramingResult(target, data, versionTitle, tr);
     });
 
@@ -8290,6 +8276,18 @@ function restoreVersionTitleStyle(card, style, tr) {
   syncKnobLabels(card, values, tr);
   syncTitleOff(card, tr);
   applyTitlePreview(card);
+}
+
+/* The selected MP4 determines the neutral point for the live color preview.
+   Restore its grade before applyBurnResult snapshots what is baked. */
+function restoreVersionColorGrade(card, data) {
+  if (!Object.hasOwn(data, 'color_grade')) return;
+  const input = card.querySelector('.clip__title-input');
+  const values = input && colorGrades.get(input.dataset.clipId);
+  const defaults = colorDefaults(titleStyleMeta);
+  if (!values || !defaults) return;
+  Object.assign(values, defaults, parseColorGrade(data.color_grade) || {});
+  syncColorControls(card);
 }
 
 function applyFramingResult(card, data, title, tr) {
@@ -8458,27 +8456,12 @@ function applyColorPreview(card) {
   player.style.filter = previewFilter(values, player.dataset.footBase ? null : bakedGradeOf(player));
 }
 
-function syncColorLabels(card, values) {
-  const put = (selector, text) => {
-    const el = card.querySelector(selector);
-    if (el) el.textContent = text;
-  };
-  put('[data-color-out="brightness"]', signed(values.brightness));
-  put('[data-color-sum="brightness"]', signed(values.brightness));
-  for (const name of ['contrast', 'saturation', 'gamma']) {
-    const text = `×${Number(values[name]).toFixed(2)}`;
-    put(`[data-color-out="${name}"]`, text);
-    put(`[data-color-sum="${name}"]`, text);
-  }
+function syncColorLabels(card) {
+  renderColorPanel(card);
   syncTabSummary(card, 'color');
 }
 
-function syncColorControls(card, values) {
-  card.querySelectorAll('[data-grade]').forEach(control => {
-    control.value = values[control.dataset.grade];
-  });
-  syncColorLabels(card, values);
-}
+function syncColorControls(card) { syncColorLabels(card); }
 
 function syncTwinColor(card, values) {
   twinCards(card).forEach(twin => {
@@ -8491,14 +8474,11 @@ function syncTwinColor(card, values) {
   });
 }
 
-function handleColorGradeInput(e) {
-  const control = e.target.closest('[data-grade]');
-  if (!control) return;
-  const card = control.closest('.clip');
+function changeColorGrade(card, name, value) {
   const input = card && card.querySelector('.clip__title-input');
   const values = input && colorGrades.get(input.dataset.clipId);
   if (!card || !values) return;
-  values[control.dataset.grade] = Number(control.value);
+  values[name] = value;
   card.dataset.touched = '1';
   syncDownloadCta(card);
   syncColorLabels(card, values);
@@ -8506,10 +8486,7 @@ function handleColorGradeInput(e) {
   syncTwinColor(card, values);
 }
 
-function handleColorGradeClick(e) {
-  const reset = e.target.closest('.clip__color-reset');
-  if (!reset) return;
-  const card = reset.closest('.clip');
+function resetColorGrade(card) {
   const input = card && card.querySelector('.clip__title-input');
   const values = input && colorGrades.get(input.dataset.clipId);
   const fresh = colorDefaults(titleStyleMeta);
@@ -9093,7 +9070,7 @@ async function burnAllCards(tr, fromCard) {
 if (clipClickHandlers) clipClickHandlers.forEach(h => document.removeEventListener('click', h));
 clipClickHandlers = [handleCopyDescription,
                      handleBurnAllTitles,
-                     handleColorGradeClick, handleMomentClick,
+                     handleMomentClick,
                      handleRevealTab, handleTileClick, handleStageClick,
                      handleClipTabClick, handleMusicClick,
                      handleFootageClick, handleCompositeClick, handleClipManageClick,
@@ -9154,7 +9131,7 @@ laneResizeHandler = handleLaneResize;
 window.addEventListener('resize', laneResizeHandler);
 
 if (clipInputHandlers) clipInputHandlers.forEach(h => document.removeEventListener('input', h));
-clipInputHandlers = [handleTitleInput, handleColorGradeInput,
+clipInputHandlers = [handleTitleInput,
                      handleMusicInput, handleFootageInput, handleCompositeInput, handleCtaSync];
 clipInputHandlers.forEach(h => document.addEventListener('input', h));
 
