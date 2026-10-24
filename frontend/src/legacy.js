@@ -48,6 +48,7 @@ import {
 } from './features/clip-editor/subtitleModel';
 import { editorSession } from './features/clip-editor/editorSession';
 import { StageMedia } from './features/clip-editor/stageMedia';
+import { FootagePreviewAdapter } from './shared/media/footagePreview';
 import { startFailure } from './features/run/startFailure';
 import {
   buildJobBody, methodAvailable as formMethodAvailable,
@@ -80,14 +81,12 @@ import {
   slipBase as slipBaseOf,
   trackDuration as trackDurationOf,
 } from './shared/media/musicLane';
-// Вставка под клипом — чистые функции: геометрия холста, часы ролика, ключи.
+// Вставка под клипом — чистые функции геометрии, часов и ключей; рисование и
+// синхронизация видео живут в shared/media/footagePreview.
 // Те, что читают перевод или карточку клипа (footageSummary, footageForBurn),
 // остаются здесь обёртками с прежними именами, а чистые ядра импортируются с
 // суффиксом Of; restoreFootageState — обёртка над readFootageState.
-import {
-  FOOTAGE_DEFAULTS, footageBand, footageCatchUp, footageCleanUrl, footageClock, footageCover,
-  footageDrift, footageGeometry, footagePlacement,
-} from './shared/media/footage';
+import { FOOTAGE_DEFAULTS, footageCleanUrl } from './shared/media/footage';
 import { footageStoreKey, readFootageState } from './shared/storage/footageStore';
 import {
   footageLayoutKey,
@@ -168,8 +167,7 @@ let downloadGate = null;
 let clipInputHandlers = null;
 let lanePointerHandlers = null; // перетаскивание ленты трека под рамкой клипа, вкладка «Музыка»
 let laneResizeHandler = null;
-let footageMediaHandler = null;
-let footageHoverHandler = null; // вставка в предпросмотре идёт в ногу с плеером, вкладка «Вставка»
+let footageHoverHandler = null; // короткий предпросмотр ролика при наведении в библиотеке
 let clipKeydownHandlers = null;
 let clipChangeHandlers = null;
 let railHoverHandlers = null;
@@ -3654,14 +3652,7 @@ const footageCompositeRoots = new Map();
 function unmountFootageComposite(key) {
   const entry = footageCompositeRoots.get(key);
   if (!entry) return;
-  footageComposites.delete(entry.card);
-  if (!footageComposites.size && footageRaf) {
-    cancelAnimationFrame(footageRaf);
-    footageRaf = 0;
-  }
-  if (entry.card._footThumb) entry.card._footThumb.onload = null;
-  delete entry.card._footThumb;
-  delete entry.card._footFrame;
+  entry.adapter?.dispose();
   entry.root.unmount();
   footageCompositeRoots.delete(key);
 }
@@ -3679,15 +3670,23 @@ function renderFootageComposite(card) {
   let entry = footageCompositeRoots.get(key);
   if (entry && entry.host !== host) { unmountFootageComposite(key); entry = null; }
   if (entry) return;
-  entry = { card, host, root: createRoot(host) };
+  entry = { card, host, root: createRoot(host), adapter: null };
   footageCompositeRoots.set(key, entry);
   // applyFootagePreview needs the video and canvas in the same call stack.
   flushSync(() => entry.root.render(createElement(FootageComposite, {
     player, formatTime: clock,
     canHearFootage: activePlayer => !activePlayer.muted && !!(footageState(key).pick?.volume > 0),
-    onFrame: () => drawFootage(card),
+    onFrame: () => footageCompositeRoots.get(key)?.adapter?.draw(),
     onVideoError: event => handleFootageVideoError(card, event.currentTarget),
   })));
+  entry.adapter = new FootagePreviewAdapter({
+    box, player,
+    canvas: box.querySelector('.clip__composite'),
+    video: box.querySelector('.clip__footage'),
+    getPick: () => footageState(key).pick,
+    getGradeFilter: () => footageGradeFilter(card, player),
+    thumbUrl: footageThumb,
+  });
 }
 
 function unmountFootageCatalog(key) {
@@ -5350,9 +5349,6 @@ function syncFootagePick(card) {
    что и без вставки. Плеер остаётся на своём месте и своего размера (по нему
    меряется рамка и кегль заголовка), но его закрывает холст, а управление —
    одна полоса на весь кадр: пуск, время, перемотка, звук. */
-const footageComposites = new Set();   // карточки, у которых сейчас играет собранный кадр
-let footageRaf = 0;
-
 function compositeParts(card) {
   const box = card.querySelector('.clip__preview-box');
   return {
@@ -5411,9 +5407,6 @@ function applyFootagePreview(card) {
   if (!show) {
     if (!box.classList.contains('has-footage')) return;
     box.classList.remove('has-footage');
-    footageComposites.delete(card);
-    const { video } = compositeParts(card);
-    if (video) video.pause();
     unmountFootageComposite(card.dataset.clipKey);
     player.controls = true;
     player.removeAttribute('tabindex');
@@ -5422,30 +5415,12 @@ function applyFootagePreview(card) {
     return;
   }
   renderFootageComposite(card);
-  const { video } = compositeParts(card);
   box.classList.add('has-footage');
   // Свои кнопки плеера закрыты холстом; управляет полоса на весь кадр.
   player.controls = false;
   player.tabIndex = -1;
-  const src = pick.ready ? `/api/footage/${encodeURIComponent(pick.id)}/preview` : '';
-  if (video.dataset.src !== src) {
-    video.dataset.src = src;
-    if (src) video.src = src;
-    else { video.removeAttribute('src'); video.load(); }
-  }
-  if (!card._footThumb || card._footThumb.dataset.footId !== pick.id) {
-    const thumb = new Image();
-    thumb.dataset.footId = pick.id;
-    thumb.onload = () => drawFootage(card);
-    thumb.src = footageThumb(pick.id);
-    card._footThumb = thumb;
-  }
-  video.volume = Math.min(1, Math.max(0, Number(pick.volume) || 0));
-  video.muted = player.muted || !(pick.volume > 0);
   swapFootageBase(player, true);
-  syncFootageClock(card);
-  if (!player.paused && !player.ended) startFootageLoop(card);
-  drawFootage(card);
+  footageCompositeRoots.get(card.dataset.clipKey)?.adapter?.update();
   applySubtitlePreview(card);
 }
 
@@ -5456,135 +5431,6 @@ function footageGradeFilter(card, player) {
   const values = input && colorGrades.get(input.dataset.clipId);
   if (!values) return 'none';
   return previewFilter(values, player.dataset.footBase ? null : bakedGradeOf(player)) || 'none';
-}
-
-function drawFootage(card) {
-  const { box, player, canvas, video } = compositeParts(card);
-  const pick = footageState(card.dataset.clipKey).pick;
-  if (!canvas || !pick || !box.classList.contains('has-footage')) return;
-  const width = canvas.clientWidth, height = canvas.clientHeight;
-  if (!width || !height) return;   // карточка скрыта: нарисуем, когда покажут
-  const ratio = window.devicePixelRatio || 1;
-  const w = Math.round(width * ratio), h = Math.round(height * ratio);
-  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-  const ctx = canvas.getContext('2d');
-  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-  ctx.fillStyle = '#000';
-  ctx.fillRect(0, 0, width, height);
-  const geo = footageGeometry(width, height, pick);
-  if (player.readyState >= 2 && player.videoWidth) {
-    const band = footageBand(player.videoWidth, player.videoHeight, width, geo.clipH, pick.focus);
-    ctx.filter = footageGradeFilter(card, player);
-    ctx.drawImage(player, band.sx, band.sy, band.sw, band.sh, 0, geo.clipY, width, geo.clipH);
-    ctx.filter = 'none';
-  }
-  const media = footageFrame(card, video, pick.id);
-  if (media) {
-    const w = media.videoWidth || media.naturalWidth || media.width;
-    const h = media.videoHeight || media.naturalHeight || media.height;
-    const place = footagePlacement(w, h, width, geo.footH, pick.scale);
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, geo.footY, width, geo.footH);
-    ctx.clip();
-    if (place.fill) {
-      const cover = footageCover(w, h, width, geo.footH);
-      ctx.filter = 'blur(12px) brightness(0.85)';
-      ctx.drawImage(media, cover.sx, cover.sy, cover.sw, cover.sh, 0, geo.footY, width, geo.footH);
-      ctx.filter = 'none';
-    }
-    ctx.drawImage(media, place.dx, geo.footY + place.dy, place.dw, place.dh);
-    ctx.restore();
-  }
-}
-
-/* Кадр ролика для холста. Пока ролик перематывается или подгружается, кадра
-   у него нет, и прежде на это время в полосе вставала обложка: при частой
-   подгонке ролик из неё почти не выходил и выглядел картинкой. Теперь
-   последний настоящий кадр запоминается и держится до следующего. Обложка —
-   только пока у ролика не было ни одного кадра. */
-function footageFrame(card, video, id) {
-  let frame = card._footFrame;
-  if (video && video.readyState >= 2 && video.videoWidth && !video.seeking) {
-    if (!frame) frame = card._footFrame = document.createElement('canvas');
-    if (frame.width !== video.videoWidth || frame.height !== video.videoHeight) {
-      frame.width = video.videoWidth;
-      frame.height = video.videoHeight;
-    }
-    frame.getContext('2d').drawImage(video, 0, 0);
-    frame.dataset.footId = id;
-    return frame;
-  }
-  if (frame && frame.dataset.footId === id) return frame;
-  const thumb = card._footThumb;
-  return thumb && thumb.complete && thumb.naturalWidth ? thumb : null;
-}
-
-function footageLoop() {
-  footageRaf = 0;
-  footageComposites.forEach(card => {
-    const { player } = compositeParts(card);
-    if (!card.isConnected || !player || player.paused || player.ended) {
-      footageComposites.delete(card);
-      return;
-    }
-    syncFootageClock(card);
-    drawFootage(card);
-  });
-  if (footageComposites.size) footageRaf = requestAnimationFrame(footageLoop);
-}
-
-function startFootageLoop(card) {
-  footageComposites.add(card);
-  if (!footageRaf) footageRaf = requestAnimationFrame(footageLoop);
-}
-
-/* Ролик в предпросмотре идёт в ногу с клипом: стоит, когда он стоит, и
-   показывает ту же секунду, что окажется рядом с этим кадром после прожига.
-
-   Прежде он подгонялся перемоткой при любом отставании больше 0,35 с. Ролик
-   стартует на долю секунды позже клипа, отставал, перематывался, на время
-   перемотки терял кадр и снова отставал — и так по кругу: в полосе стояла
-   обложка вместо видео. Теперь небольшое расхождение выбирается скоростью
-   (ролик чуть быстрее или медленнее, на глаз незаметно), перемотка — только
-   при большом, при остановке клипа и не поверх незаконченной. */
-function syncFootageClock(card) {
-  const { player, video } = compositeParts(card);
-  const pick = footageState(card.dataset.clipKey).pick;
-  if (!video || !player || !pick || !video.getAttribute('src')) return;
-  const want = footageClock(pick.start, player.currentTime, pick.duration);
-  const drift = footageDrift(want, video.currentTime || 0, video.duration || pick.duration);
-  const seek = () => {
-    if (video.seeking) return;
-    try { video.currentTime = want; } catch { /* метаданные ещё не пришли */ }
-  };
-  if (player.paused || player.ended) {
-    video.playbackRate = 1;
-    if (!video.paused) video.pause();
-    if (Math.abs(drift) > 0.05) seek();
-    return;
-  }
-  if (Math.abs(drift) > 1.5) {
-    video.playbackRate = 1;
-    seek();
-  } else {
-    video.playbackRate = footageCatchUp(drift);
-  }
-  if (video.paused) video.play().catch(() => {});
-}
-
-const FOOTAGE_MEDIA_EVENTS = ['play', 'pause', 'seeked', 'timeupdate', 'ended',
-                              'loadeddata', 'durationchange', 'volumechange'];
-
-function handleFootageMedia(e) {
-  const player = e.target;
-  if (!player || !player.matches || !player.matches('.clip__player')) return;
-  const box = player.closest('.clip__preview-box');
-  if (!box || !box.classList.contains('has-footage')) return;
-  const card = player.closest('.clip');
-  syncFootageClock(card);
-  if (e.type === 'play') startFootageLoop(card);
-  drawFootage(card);
 }
 
 /* Наведение на обложку в библиотеке — короткий немой отрывок ролика вместо
@@ -9020,13 +8866,6 @@ document.addEventListener('timeupdate', clipTimeupdateHandler, true);
 if (clipPauseHandler) document.removeEventListener('pause', clipPauseHandler, true);
 clipPauseHandler = handlePlayerPause;
 document.addEventListener('pause', clipPauseHandler, true);
-
-// События плеера не всплывают, поэтому слушаются на захвате, как и два выше.
-if (footageMediaHandler) {
-  FOOTAGE_MEDIA_EVENTS.forEach(name => document.removeEventListener(name, footageMediaHandler, true));
-}
-footageMediaHandler = handleFootageMedia;
-FOOTAGE_MEDIA_EVENTS.forEach(name => document.addEventListener(name, footageMediaHandler, true));
 
 // Отрывок ролика при наведении на обложку во вкладке «Вставка».
 const FOOTAGE_HOVER_EVENTS = ['pointerover', 'pointerout', 'focusin', 'focusout'];
