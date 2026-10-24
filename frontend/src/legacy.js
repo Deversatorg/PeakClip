@@ -7,6 +7,7 @@ import TitlePanel from './features/clip-editor/TitlePanel.jsx';
 import FramePanel from './features/clip-editor/FramePanel.jsx';
 import ColorPanel from './features/clip-editor/ColorPanel.jsx';
 import MusicCatalog from './features/clip-editor/MusicCatalog.jsx';
+import { MusicPickHeader, MusicPickActions } from './features/clip-editor/MusicSelection.jsx';
 import {
   loadTitleStyleMeta, defaultsFor, baseSizeFor, emScaleOf, previewVars,
   rememberStyle, recallStyle, pickStyle, listPresets, savePreset, deletePreset,
@@ -1872,6 +1873,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   unmountFramePanels();
   unmountColorPanels();
   unmountMusicCatalogs();
+  unmountMusicSelections();
   subtitleNotes.clear();
   const clipsList = $('clipsList');
   if (clipsList) clipsList.innerHTML = '';
@@ -3634,6 +3636,52 @@ const framePanelRoots = new Map();
 const framePanelUi = new Map();
 const colorPanelRoots = new Map();
 const musicCatalogRoots = new Map();
+const musicSelectionRoots = new Map();
+
+function unmountMusicSelection(key) {
+  const entry = musicSelectionRoots.get(key);
+  if (!entry) return;
+  entry.headerRoot.unmount();
+  entry.actionsRoot.unmount();
+  musicSelectionRoots.delete(key);
+}
+
+function unmountMusicSelections() {
+  for (const key of musicSelectionRoots.keys()) unmountMusicSelection(key);
+}
+
+function renderMusicSelection(card) {
+  const key = card && card.dataset.clipKey;
+  const header = card && card.querySelector('.clip__music-pick-header-mount');
+  const actions = card && card.querySelector('.clip__music-pick-actions-mount');
+  if (!key || !header || !actions) return;
+  let entry = musicSelectionRoots.get(key);
+  if (entry && (entry.header !== header || entry.actions !== actions)) {
+    unmountMusicSelection(key);
+    entry = null;
+  }
+  if (!entry) {
+    entry = { header, actions, headerRoot: createRoot(header), actionsRoot: createRoot(actions) };
+    musicSelectionRoots.set(key, entry);
+  }
+  const pick = musicPicks.get(key) || null;
+  entry.headerRoot.render(createElement(MusicPickHeader, {
+    pick, onVolumeChange: (name, value) => changeMusicVolume(card, name, value),
+  }));
+  entry.actionsRoot.render(createElement(MusicPickActions, {
+    pick, burnAllowed: musicBurnFlag === true,
+    trying: musicPlay.mode === 'try' && musicPlay.card === card,
+    onTry: () => tryOnClip(card), onCopy: () => copyMusicName(card),
+    onBurnChange: checked => changeMusicBurn(card, checked),
+  }));
+}
+
+function renderAllMusicSelections() {
+  for (const entry of musicSelectionRoots.values()) {
+    const card = entry.header.closest('.clip');
+    if (card) renderMusicSelection(card);
+  }
+}
 
 function unmountMusicCatalog(key) {
   const entry = musicCatalogRoots.get(key);
@@ -4595,17 +4643,8 @@ function musicControls(domKey, c, tr) {
         <span>${t(tr, 'js_music_peak', 'пик реакции: поставьте на него дроп трека')}</span></p>`}
 
       <div class="clip__music-pick" hidden>
-        <span class="clip__music-pick-label">${t(tr, 'js_music_pick', 'Для этого клипа')}</span>
-        <b class="clip__music-pick-name"></b>
+        <div class="clip__music-pick-header-mount"></div>
         <div class="clip__grid clip__music-set">
-          <label class="clip__knob">
-            <span>${t(tr, 'js_music_volume', 'Громкость музыки')} <b data-music-out="volume"></b></span>
-            <input type="range" data-music="volume" min="0" max="1" step="0.05">
-          </label>
-          <label class="clip__knob">
-            <span>${t(tr, 'js_music_clip_volume', 'Звук клипа')} <b data-music-out="clipVolume"></b></span>
-            <input type="range" data-music="clipVolume" min="0" max="1" step="0.05">
-          </label>
           <div class="clip__knob clip__knob--wide clip__music-tl is-loading">
             <span>${t(tr, 'js_music_segment', 'Фрагмент трека')}
               <b data-music-out="start"></b></span>
@@ -4652,22 +4691,7 @@ function musicControls(domKey, c, tr) {
               'Тяните ленту трека под рамкой клипа: что в рамке, то и звучит. Щелчок по громкому месту ставит его под красную черту пика. Ручки по краям подрезают, где музыка вступает и уходит.')}</p>
           </div>
         </div>
-        <div class="clip__music-pick-actions">
-          <button type="button" class="clip__ghost clip__music-try">${PLAY_ICON}
-            <span>${t(tr, 'js_music_try', 'Примерить на клипе')}</span></button>
-          <a class="clip__ghost clip__music-tiktok" target="_blank" rel="noopener noreferrer">
-            ${t(tr, 'js_music_tiktok', 'Найти в TikTok')}</a>
-          <button type="button" class="clip__ghost clip__music-copy">
-            ${t(tr, 'js_music_copy', 'Скопировать название')}</button>
-        </div>
-        <p class="clip__music-app" data-music-out="app"></p>
-        <label class="clip__switch clip__music-burn" hidden>
-          <input type="checkbox" class="vh" data-music-burn>
-          <i aria-hidden="true"></i>
-          <span>${t(tr, 'js_music_burn', 'Вшить трек в MP4')}
-            <small>${t(tr, 'js_music_burn_note',
-              'только для личного просмотра: опубликованный клип площадки заглушат')}</small></span>
-        </label>
+        <div class="clip__music-pick-actions-mount"></div>
       </div>
 
       <div class="clip__music-catalog-mount"></div>
@@ -4737,34 +4761,18 @@ function percent(value) { return `${Math.round(Number(value) * 100)}%`; }
 function syncMusicPick(card) {
   const box = card.querySelector('.clip__music-pick');
   const pick = musicPicks.get(card.dataset.clipKey);
-  const tr = currentTr();
   if (box) {
     box.hidden = !pick;
     if (pick) {
-      box.querySelector('.clip__music-pick-name').textContent = `${pick.artist} — ${pick.title}`;
-      box.querySelector('.clip__music-tiktok').href = pick.tiktok;
-      box.querySelectorAll('[data-music]').forEach(input => {
-        input.value = String(pick[input.dataset.music]);
-      });
-      const out = name => box.querySelector(`[data-music-out="${name}"]`);
-      out('volume').textContent = percent(pick.volume);
-      out('clipVolume').textContent = percent(pick.clipVolume);
       syncLane(card, pick);
       loadLaneAudio(card, pick);
-      const burn = box.querySelector('.clip__music-burn');
-      if (burn) {
-        burn.hidden = musicBurnFlag !== true;
-        burn.querySelector('[data-music-burn]').checked = pick.burn !== false;
-      }
-      out('app').textContent = t(tr, 'js_music_app',
-        'В приложении выставьте так же: добавленный звук {music}, исходный {clip}.')
-        .replace('{music}', percent(pick.volume)).replace('{clip}', percent(pick.clipVolume));
     } else {
       // Выбор снят: тот же трек, выбранный снова, рассаживается заново.
       const lane = musicLane(card);
       if (lane) { lane.dataset.track = ''; lane.shape = null; }
     }
   }
+  renderMusicSelection(card);
   renderMusicCatalog(card);
   syncTabSummary(card, 'music');
 }
@@ -4801,7 +4809,7 @@ function stopMusic() {
   }
   cancelAnimationFrame(musicPlay.raf);
   if (card) {
-    card.querySelectorAll('.clip__music-try, .clip__music-solo').forEach(btn => {
+    card.querySelectorAll('.clip__music-solo').forEach(btn => {
       btn.classList.remove('is-active');
       btn.setAttribute('aria-pressed', 'false');
     });
@@ -4812,6 +4820,7 @@ function stopMusic() {
   musicPlay.player = null;
   musicPlay.card = null;
   musicPlay.full = false;
+  renderAllMusicSelections();
   renderAllMusicCatalogs();
 }
 
@@ -4875,15 +4884,18 @@ function cueFragment(card, pick, mode, url, volume) {
   audio.src = url;
   audio.currentTime = f.start;
   audio.volume = volume;
-  const btn = card.querySelector(mode === 'try' ? '.clip__music-try' : '.clip__music-solo');
-  if (btn) { btn.classList.add('is-active'); btn.setAttribute('aria-pressed', 'true'); }
+  if (mode === 'try') renderMusicSelection(card);
+  else {
+    const btn = card.querySelector('.clip__music-solo');
+    if (btn) { btn.classList.add('is-active'); btn.setAttribute('aria-pressed', 'true'); }
+  }
   runLaneHead();
   return { audio, f };
 }
 
 /* Послушать сам фрагмент, без клипа: так быстрее понять, тот ли кусок трека
    попал в рамку. Громкость — с ползунка «Громкость музыки», и двигать его
-   можно прямо во время прослушивания (handleMusicInput). */
+   можно прямо во время прослушивания (changeMusicVolume). */
 function soloFragment(card) {
   const pick = musicPicks.get(card.dataset.clipKey);
   const same = musicPlay.mode === 'solo' && musicPlay.card === card;
@@ -4921,11 +4933,10 @@ function tryOnClip(card) {
   }, player ? lead * 1000 : 0);
 }
 
-async function handleMusicClick(e) {
+function handleMusicClick(e) {
   const target = e.target;
   const card = target.closest && target.closest('.clip');
   if (!card || !target.closest('.clip__music')) return;
-  if (target.closest('.clip__music-try')) { tryOnClip(card); return; }
   if (target.closest('.clip__music-solo')) { soloFragment(card); return; }
   const step = target.closest('.clip__music-step');
   if (step) { nudgeLane(card, Number(step.dataset.step)); return; }
@@ -4936,17 +4947,13 @@ async function handleMusicClick(e) {
     applyFragment(card, pick, true);
     return;
   }
-  const copy = target.closest('.clip__music-copy');
-  if (copy) {
-    const pick = musicPicks.get(card.dataset.clipKey);
-    if (!pick) return;
-    const tr = currentTr();
-    try { await navigator.clipboard.writeText(`${pick.artist} — ${pick.title}`); }
-    catch { return; }
-    copy.textContent = t(tr, 'js_music_copied', 'Скопировано');
-    setTimeout(() => { copy.textContent = t(tr, 'js_music_copy', 'Скопировать название'); }, 1600);
-    return;
-  }
+}
+
+async function copyMusicName(card) {
+  const pick = musicPicks.get(card.dataset.clipKey);
+  if (!pick) return false;
+  try { await navigator.clipboard.writeText(`${pick.artist} — ${pick.title}`); return true; }
+  catch { return false; }
 }
 
 function pickMusicTrack(card, trackId) {
@@ -4968,25 +4975,20 @@ function pickMusicTrack(card, trackId) {
   syncMusicPick(card);
 }
 
-/* Ползунки громкости выбранного трека и строка поиска. Громкость во время
-   примерки и прослушивания фрагмента меняется на слух сразу. Фрагмент
-   выбирается лентой (applyFragment). */
-function handleMusicInput(e) {
-  const target = e.target;
-  const card = target.closest && target.closest('.clip');
-  if (!card || !target.closest('.clip__music')) return;
-  if (target.matches('[data-music-burn]')) {
-    const pick = musicPicks.get(card.dataset.clipKey);
-    if (!pick) return;
-    pick.burn = target.checked;
-    saveMusicPick(card, pick);
-    syncDownloadCta(card);   // в файл теперь ляжет другой звук
-    return;
-  }
-  const name = target.dataset && target.dataset.music;
-  const pick = name && musicPicks.get(card.dataset.clipKey);
+/* Громкость выбранного трека меняется на слух во время примерки и
+   прослушивания фрагмента. Фрагмент по-прежнему выбирает лента (applyFragment). */
+function changeMusicBurn(card, checked) {
+  const pick = musicPicks.get(card.dataset.clipKey);
   if (!pick) return;
-  pick[name] = Number(target.value);
+  pick.burn = checked;
+  saveMusicPick(card, pick);
+  renderMusicSelection(card);
+}
+
+function changeMusicVolume(card, name, value) {
+  const pick = musicPicks.get(card.dataset.clipKey);
+  if (!pick) return;
+  pick[name] = value;
   saveMusicPick(card, pick);
   syncMusicPick(card);
   // Звучит фрагмент этого клипа — громкость меняется на слух сразу: музыка и
@@ -6713,6 +6715,14 @@ function renderClips(clips, partial) {
       unmountMusicCatalog(key);
     }
   }
+  for (const [key, entry] of musicSelectionRoots) {
+    const active = cards.find(card => card.key === entry.header.closest('.clip')?.dataset.clipKey);
+    const current = entry.header.closest('.clip');
+    if (!active || !current ||
+        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
+      unmountMusicSelection(key);
+    }
+  }
   const fresh = reconcileClips($('clipsList'), cards);
   if (deck) reconcileClips(deck, tiles);
   STAGE_KEYS = cards.map(entry => entry.key);
@@ -6735,6 +6745,7 @@ function renderClips(clips, partial) {
     renderFramePanel(card);
     renderColorPanel(card);
     renderMusicCatalog(card);
+    renderMusicSelection(card);
     if (card.dataset.clipKey === STAGE_KEY && STAGE_TAB === 'music') fillMusicList(card);
     applyTitlePreview(card);
     // Что вшито в файл — с первого появления карточки; пересобранная
@@ -9139,7 +9150,7 @@ window.addEventListener('resize', laneResizeHandler);
 
 if (clipInputHandlers) clipInputHandlers.forEach(h => document.removeEventListener('input', h));
 clipInputHandlers = [handleTitleInput,
-                     handleMusicInput, handleFootageInput, handleCompositeInput, handleCtaSync];
+                     handleFootageInput, handleCompositeInput, handleCtaSync];
 clipInputHandlers.forEach(h => document.addEventListener('input', h));
 
 if (clipChangeHandlers) clipChangeHandlers.forEach(h => document.removeEventListener('change', h));

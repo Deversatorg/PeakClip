@@ -552,7 +552,7 @@ test('music chart search and picks remain linked to the selected clip', { timeou
     const state = await mockHome(page, site.base, {
       'POST /api/jobs': { status: 202, body: { job_id: 'clip-editor-music-job' } },
       'GET /api/jobs/clip-editor-music-job': { status: 200, body: reply },
-      'GET /api/music/trends': { status: 200, body: { tracks, burn: false, full: false, stale: false } },
+      'GET /api/music/trends': { status: 200, body: { tracks, burn: true, full: false, stale: false } },
       'GET /api/music/search': async (_request, url) => {
         if (url.searchParams.get('q') === 'slow') await new Promise(resolve => setTimeout(resolve, 1500));
         return { status: 200, body: { tracks: [url.searchParams.get('q') === 'soft' ? softTrack : searchTrack] } };
@@ -583,8 +583,16 @@ test('music chart search and picks remain linked to the selected clip', { timeou
     assert.equal(await card.locator('.clip__track').count(), 11);
     await card.locator('.clip__track[data-track-id="chart-1"] .clip__track-pick').click();
     await card.locator('.clip__music-pick:not([hidden])').waitFor();
+    await card.locator('.clip__music-pick-name').waitFor();
+    assert.equal(await card.locator('.clip__music-pick-name').textContent(), 'Mira — Chart 1');
+    assert.equal(await card.locator('.clip__music-tiktok').getAttribute('href'), tracks[0].tiktok);
+    assert.equal(await card.locator('[data-music-burn]').isChecked(), true);
+    await card.locator('[data-music-burn]').uncheck({ force: true });
+    assert.equal(await card.locator('[data-music-burn]').isChecked(), false);
     assert.equal(await card.locator('.clip__track[data-track-id="chart-1"] .clip__track-pick').getAttribute('aria-pressed'), 'true');
     await card.locator('[data-music="volume"]').fill('0.4');
+    assert.equal(await card.locator('[data-music-out="volume"]').textContent(), '40%');
+    assert.match(await card.locator('[data-music-out="app"]').textContent(), /40%/);
     await card.locator('.clip__music-q').fill('night');
     await card.locator('.clip__track[data-track-id="search-1"]').waitFor();
     assert.equal(await card.locator('.clip__track').count(), 1);

@@ -3094,9 +3094,11 @@ pre#log{
   text-transform:uppercase; color:var(--text-dim);
 }
 .clip__music-pick-name{font-family:var(--font-display); font-size:.95rem; font-weight:600; color:var(--text)}
+.clip__music-pick-header{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--s4) var(--s5); margin-top:var(--s3)}
 .clip__music-pick-actions{display:flex; flex-wrap:wrap; gap:6px; margin-top:var(--s2)}
 .clip__music-tiktok{text-decoration:none}
 .clip__music-set{margin-top:var(--s3)}
+@media (max-width:640px){.clip__music-pick-header{grid-template-columns:minmax(0,1fr)}}
 /* Лента под рамкой (legacy.js, «Выбор фрагмента»). Дорожка — клип в своём
    масштабе: рамка клипа и красная черта пика стоят, под ними едет лента трека
    (холст со столбиками громкости). Поля по бокам притушены — там трек, который
