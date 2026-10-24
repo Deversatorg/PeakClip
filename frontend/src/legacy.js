@@ -9,6 +9,7 @@ import FramePanel from './features/clip-editor/FramePanel.jsx';
 import ColorPanel from './features/clip-editor/ColorPanel.jsx';
 import MusicCatalog from './features/clip-editor/MusicCatalog.jsx';
 import { MusicPickHeader, MusicPickActions } from './features/clip-editor/MusicSelection.jsx';
+import MusicLane from './features/clip-editor/MusicLane.jsx';
 import FootageSelection from './features/clip-editor/FootageSelection.jsx';
 import { FootageCategoryChips, FootageGrid } from './features/clip-editor/FootageCatalog.jsx';
 import FootageUpload from './features/clip-editor/FootageUpload.jsx';
@@ -163,8 +164,6 @@ const CLIP_STORE = new Map();
 let clipClickHandlers = null; // обработчики клика по карточкам клипов, см. конец initLegacy
 let downloadClickHandler = null; // «Скачать»: один на документ, сколько бы раз ни звали initLegacy
 let clipInputHandlers = null;
-let lanePointerHandlers = null; // перетаскивание ленты трека под рамкой клипа, вкладка «Музыка»
-let laneResizeHandler = null;
 let footageHoverHandler = null; // короткий предпросмотр ролика при наведении в библиотеке
 let clipKeydownHandlers = null;
 let clipChangeHandlers = null;
@@ -1875,6 +1874,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   unmountColorPanels();
   unmountMusicCatalogs();
   unmountMusicSelections();
+  unmountMusicLanes();
   unmountFootageSelections();
   unmountFootageCatalogs();
   unmountFootageComposites();
@@ -3634,6 +3634,7 @@ const framePanelUi = new Map();
 const colorPanelRoots = new Map();
 const musicCatalogRoots = new Map();
 const musicSelectionRoots = new Map();
+const musicLaneRoots = new Map();
 const footageSelectionRoots = new Map();
 const footageSelectionStatuses = new Map();
 const footageCatalogRoots = new Map();
@@ -3788,6 +3789,47 @@ function unmountMusicSelection(key) {
 
 function unmountMusicSelections() {
   for (const key of musicSelectionRoots.keys()) unmountMusicSelection(key);
+}
+
+function unmountMusicLane(key) {
+  const entry = musicLaneRoots.get(key);
+  if (!entry) return;
+  entry.root.unmount();
+  musicLaneRoots.delete(key);
+}
+
+function unmountMusicLanes() {
+  for (const key of musicLaneRoots.keys()) unmountMusicLane(key);
+}
+
+function renderMusicLane(card) {
+  const key = card?.dataset.clipKey;
+  const host = card?.querySelector('.clip__music-lane-mount');
+  if (!key || !host) return;
+  let entry = musicLaneRoots.get(key);
+  if (entry && entry.host !== host) { unmountMusicLane(key); entry = null; }
+  if (entry) return;
+  entry = { host, root: createRoot(host) };
+  musicLaneRoots.set(key, entry);
+  flushSync(() => entry.root.render(createElement(MusicLane, {
+    domKey: key,
+    onPointerDown: handleLanePointerDown,
+    onPointerMove: handleLanePointerMove,
+    onPointerUp: handleLanePointerUp,
+    onKeyDown: handleLaneKey,
+    onResize: () => {
+      const pick = musicPicks.get(key);
+      if (pick && musicLane(card)?.clientWidth) syncLane(card, pick);
+    },
+    onStep: step => nudgeLane(card, step),
+    onDrop: () => {
+      const pick = musicPicks.get(key);
+      if (!pick || !laneReady(card)) return;
+      dropUnderPeak(card, pick);
+      applyFragment(card, pick, true);
+    },
+    onSolo: () => soloFragment(card),
+  })));
 }
 
 function renderMusicSelection(card) {
@@ -4720,14 +4762,6 @@ function handleLaneKey(e) {
   applyFragment(card, pick, true);
 }
 
-function handleLaneResize() {
-  document.querySelectorAll('.clip').forEach(card => {
-    const pick = musicPicks.get(card.dataset.clipKey);
-    const lane = musicLane(card);
-    if (pick && lane && lane.clientWidth) syncLane(card, pick);
-  });
-}
-
 /* Бегущие черты: на дорожке — где сейчас клип, на полоске — где сейчас трек.
    При примерке клип идёт с разгона до вступления музыки, поэтому черта на
    дорожке — время клипа; при «Слушать фрагмент» клип стоит, и черта идёт по
@@ -4766,10 +4800,6 @@ function runLaneHead() {
   musicPlay.raf = requestAnimationFrame(frame);
 }
 
-const PLAY_ICON = '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 1.5v11l9-5.5z" fill="currentColor"/></svg>';
-const STEP_LEFT_ICON = '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M9 2.5 4.5 7 9 11.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const STEP_RIGHT_ICON = '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-
 function musicControls(domKey, c, tr) {
   const peak = peakInClip(c);
   return `<div class="clip__style clip__music" data-clip-id="${esc(domKey)}"
@@ -4784,51 +4814,7 @@ function musicControls(domKey, c, tr) {
       <div class="clip__music-pick" hidden>
         <div class="clip__music-pick-header-mount"></div>
         <div class="clip__grid clip__music-set">
-          <div class="clip__knob clip__knob--wide clip__music-tl is-loading">
-            <span>${t(tr, 'js_music_segment', 'Фрагмент трека')}
-              <b data-music-out="start"></b></span>
-            <div class="clip__music-over" aria-hidden="true">
-              <canvas></canvas>
-              <i class="clip__music-overwin"></i>
-              <i class="clip__music-head" hidden></i>
-            </div>
-            <span id="musicclip-${esc(domKey)}">${t(tr, 'js_music_in_clip', 'Где звучит в клипе')}
-              <b data-music-out="offset"></b></span>
-            <div class="clip__music-lane" role="group" aria-labelledby="musicclip-${esc(domKey)}"
-                 data-state="loading">
-              <div class="clip__music-slip" role="slider" tabindex="0"
-                   aria-label="${esc(t(tr, 'js_music_slip', 'Положение трека под клипом'))}">
-                <canvas class="clip__music-ribbon" aria-hidden="true"></canvas>
-              </div>
-              <i class="clip__music-shade clip__music-shade--l" aria-hidden="true"></i>
-              <i class="clip__music-shade clip__music-shade--r" aria-hidden="true"></i>
-              <i class="clip__music-frame" aria-hidden="true"></i>
-              <div class="clip__music-region">
-                <i class="clip__music-grip clip__music-grip--l" role="slider" tabindex="0"
-                   aria-label="${esc(t(tr, 'js_music_in', 'Где музыка вступает'))}"></i>
-                <i class="clip__music-grip clip__music-grip--r" role="slider" tabindex="0"
-                   aria-label="${esc(t(tr, 'js_music_out', 'Где музыка уходит'))}"></i>
-              </div>
-              <i class="clip__music-peakmark" aria-hidden="true"></i>
-              <i class="clip__music-head" aria-hidden="true" hidden></i>
-            </div>
-            <div class="clip__music-tools">
-              <button type="button" class="clip__ghost clip__music-drop">
-                ${t(tr, 'js_music_drop', 'Дроп под пик')}</button>
-              <span class="clip__music-nudge">
-                <button type="button" class="clip__ghost clip__music-step" data-step="-0.1"
-                        aria-label="${esc(t(tr, 'js_music_nudge_l', 'Сдвинуть трек на 0,1 с влево'))}">${STEP_LEFT_ICON}</button>
-                <span aria-hidden="true">${t(tr, 'js_music_nudge', '0,1 с')}</span>
-                <button type="button" class="clip__ghost clip__music-step" data-step="0.1"
-                        aria-label="${esc(t(tr, 'js_music_nudge_r', 'Сдвинуть трек на 0,1 с вправо'))}">${STEP_RIGHT_ICON}</button>
-              </span>
-              <button type="button" class="clip__ghost clip__music-solo">${PLAY_ICON}
-                <span>${t(tr, 'js_music_solo', 'Слушать фрагмент')}</span></button>
-            </div>
-            <p class="clip__music-src" aria-live="polite"></p>
-            <p class="clip__music-lanehint">${t(tr, 'js_music_lane_hint',
-              'Тяните ленту трека под рамкой клипа: что в рамке, то и звучит. Щелчок по громкому месту ставит его под красную черту пика. Ручки по краям подрезают, где музыка вступает и уходит.')}</p>
-          </div>
+          <div class="clip__music-lane-mount"></div>
         </div>
         <div class="clip__music-pick-actions-mount"></div>
       </div>
@@ -5068,22 +5054,6 @@ function tryOnClip(card) {
   musicPlay.enterTimer = setTimeout(() => {
     if (musicPlay.mode === 'try' && musicPlay.card === card) audio.play().catch(stopMusic);
   }, player ? lead * 1000 : 0);
-}
-
-function handleMusicClick(e) {
-  const target = e.target;
-  const card = target.closest && target.closest('.clip');
-  if (!card || !target.closest('.clip__music')) return;
-  if (target.closest('.clip__music-solo')) { soloFragment(card); return; }
-  const step = target.closest('.clip__music-step');
-  if (step) { nudgeLane(card, Number(step.dataset.step)); return; }
-  if (target.closest('.clip__music-drop')) {
-    const pick = musicPicks.get(card.dataset.clipKey);
-    if (!pick || !laneReady(card)) return;
-    dropUnderPeak(card, pick);
-    applyFragment(card, pick, true);
-    return;
-  }
 }
 
 async function copyMusicName(card) {
@@ -6351,6 +6321,14 @@ function renderClips(clips, partial) {
       unmountMusicCatalog(key);
     }
   }
+  for (const [key, entry] of musicLaneRoots) {
+    const active = cards.find(card => card.key === entry.host.closest('.clip')?.dataset.clipKey);
+    const current = entry.host.closest('.clip');
+    if (!active || !current ||
+        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
+      unmountMusicLane(key);
+    }
+  }
   for (const [key, entry] of musicSelectionRoots) {
     const active = cards.find(card => card.key === entry.header.closest('.clip')?.dataset.clipKey);
     const current = entry.header.closest('.clip');
@@ -6403,6 +6381,7 @@ function renderClips(clips, partial) {
   fresh.forEach(card => {
     renderVersionStrip(card);
     renderExportControls(card);
+    renderMusicLane(card);
     renderTitlePanel(card);
     renderFramePanel(card);
     renderColorPanel(card);
@@ -8655,7 +8634,7 @@ clipClickHandlers = [handleCopyDescription,
                      handleBurnAllTitles,
                      handleMomentClick,
                      handleRevealTab, handleTileClick, handleStageClick,
-                     handleClipTabClick, handleMusicClick,
+                     handleClipTabClick,
                      handleClipManageClick,
                      handleTabClearClick,
                      handleClipVoteClick, handleCtaSync];
@@ -8685,23 +8664,6 @@ document.addEventListener('pointerleave', railHoverHandlers[2], true);
 document.addEventListener('focusout', railHoverHandlers[3], true);
 document.addEventListener('pointermove', railHoverHandlers[4]);
 
-if (lanePointerHandlers) {
-  document.removeEventListener('pointerdown', lanePointerHandlers[0]);
-  document.removeEventListener('pointermove', lanePointerHandlers[1]);
-  document.removeEventListener('pointerup', lanePointerHandlers[2]);
-  document.removeEventListener('pointercancel', lanePointerHandlers[2]);
-}
-lanePointerHandlers = [handleLanePointerDown, handleLanePointerMove, handleLanePointerUp];
-document.addEventListener('pointerdown', lanePointerHandlers[0]);
-document.addEventListener('pointermove', lanePointerHandlers[1]);
-document.addEventListener('pointerup', lanePointerHandlers[2]);
-document.addEventListener('pointercancel', lanePointerHandlers[2]);
-
-// Лента нарисована на холсте под ширину дорожки: окно изменилось — перерисовать.
-if (laneResizeHandler) window.removeEventListener('resize', laneResizeHandler);
-laneResizeHandler = handleLaneResize;
-window.addEventListener('resize', laneResizeHandler);
-
 if (clipInputHandlers) clipInputHandlers.forEach(h => document.removeEventListener('input', h));
 clipInputHandlers = [handleTitleInput,
                      handleCtaSync];
@@ -8713,7 +8675,7 @@ clipChangeHandlers.forEach(h => document.addEventListener('change', h));
 
 if (clipKeydownHandlers) clipKeydownHandlers.forEach(h => document.removeEventListener('keydown', h));
 clipKeydownHandlers = [handleTitleKeydown, handleStageKeydown,
-                       handleClipTabKey, handleLaneKey];
+                       handleClipTabKey];
 clipKeydownHandlers.forEach(h => document.addEventListener('keydown', h));
 
 if (clipTimeupdateHandler) document.removeEventListener('timeupdate', clipTimeupdateHandler, true);

@@ -604,6 +604,22 @@ test('music chart search and picks remain linked to the selected clip', { timeou
     await card.locator('.clip__music-pick:not([hidden])').waitFor();
     await card.locator('.clip__music-pick-name').waitFor();
     assert.equal(await card.locator('.clip__music-pick-name').textContent(), 'Mira — Chart 1');
+    await card.locator('.clip__music-lane[data-state="ready"]').waitFor();
+    const outGrip = card.locator('.clip__music-grip--r');
+    const outBefore = Number(await outGrip.getAttribute('aria-valuenow'));
+    await outGrip.focus();
+    await outGrip.press('ArrowLeft');
+    assert.equal(Number(await outGrip.getAttribute('aria-valuenow')), outBefore - 0.5,
+      'React lane keeps keyboard trimming active');
+    const gripBox = await outGrip.boundingBox();
+    assert.ok(gripBox, 'fragment grip is visible');
+    await page.mouse.move(gripBox.x + gripBox.width / 2, gripBox.y + gripBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(gripBox.x + gripBox.width / 2 - 24, gripBox.y + gripBox.height / 2,
+      { steps: 4 });
+    await page.mouse.up();
+    assert.ok(Number(await outGrip.getAttribute('aria-valuenow')) < outBefore - 0.5,
+      'React lane keeps pointer trimming active');
     assert.equal(await card.locator('.clip__music-tiktok').getAttribute('href'), tracks[0].tiktok);
     assert.equal(await card.locator('[data-music-burn]').isChecked(), true);
     await card.locator('[data-music-burn]').uncheck({ force: true });
