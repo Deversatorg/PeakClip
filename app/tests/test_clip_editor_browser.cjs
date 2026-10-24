@@ -71,6 +71,11 @@ test('legacy clip editor opens, wraps through clips, pauses on close, and reopen
       return video && video.paused;
     }, clipKey);
     await play();
+    const switchedClipKey = await page.locator('#clipStage .clip:not([hidden]) .clip__player')
+      .evaluate(video => video.closest('.clip').dataset.clipKey);
+    await page.locator('#clipStageNext').click();
+    await assertPaused(switchedClipKey);
+    await play();
     const escapeClipKey = await page.locator('#clipStage .clip:not([hidden]) .clip__player')
       .evaluate(video => video.closest('.clip').dataset.clipKey);
     await page.keyboard.press('Escape');

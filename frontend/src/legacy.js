@@ -37,6 +37,7 @@ import {
   parseSavedSubtitleState, subtitleStateFromVersion, changeSubtitleState,
 } from './features/clip-editor/subtitleModel';
 import { editorSession } from './features/clip-editor/editorSession';
+import { StageMedia } from './features/clip-editor/stageMedia';
 import { startFailure } from './features/run/startFailure';
 import {
   buildJobBody, methodAvailable as formMethodAvailable,
@@ -213,6 +214,7 @@ let jobStartedAt = 0;
    вещи, как только появляются заголовки групп. */
 let STAGE_KEYS = [];      // ключи карточек в порядке дека
 let STAGE_KEY = null;     // какая карточка сейчас на сцене
+const stageMedia = new StageMedia(() => stopMusic());
 /* Открытая вкладка инспектора одна на всё окно: настроили цвет у одного клипа
    и перелистнули — у следующего открыт тот же «Цвет». null — все свёрнуты,
    так окно и открывается. Живёт вне DOM, потому что карточка может
@@ -6575,6 +6577,14 @@ function renderClips(clips, partial) {
     // открытия вкладки: «Вшить в MP4» вшил бы её, и человек должен это видеть.
     syncFootagePick(card);
   });
+  // При позднем обновлении прогона выбранную карточку могли заменить целиком.
+  // Плеер старой карточки больше не должен играть за закрытым DOM-узлом.
+  const activeCard = stageCard(STAGE_KEY);
+  const activePlayer = activeCard && activeCard.querySelector('.clip__player');
+  if ($('clipStage')?.open && activePlayer && stageMedia.active !== activePlayer) {
+    stageMedia.activate(activePlayer);
+    applySubtitlePreview(activeCard);
+  }
 }
 
 /* ---------------- Сцена: одна карточка крупно ----------------
@@ -6652,7 +6662,7 @@ function openStage(key) {
   // Кадр карточки до этого момента не запрашивался: внутри закрытого окна она
   // на экране не появляется, и наблюдатель до неё не доходит.
   const player = card.querySelector('.clip__player');
-  if (player && player.preload === 'none') { player.preload = 'metadata'; player.load(); }
+  stageMedia.activate(player);
   // Кегль превью заголовка ведётся от измеренной ширины плеера, а измерить её
   // можно только после того, как карточка показана.
   applyTitlePreview(card);
@@ -6660,13 +6670,6 @@ function openStage(key) {
   applySubtitlePreview(card);
   const body = dialog.querySelector('.clips');
   if (body) body.scrollTop = 0;
-}
-
-function stopStagePlayer() {
-  stopMusic();
-  const card = stageCard(STAGE_KEY);
-  const player = card && card.querySelector('.clip__player');
-  if (player && !player.paused) player.pause();
 }
 
 /* Esc закрывает <dialog> сам, кнопка — через close(). Разбирать оба пути в
@@ -6680,7 +6683,7 @@ function closeStage() {
 }
 
 function releaseStage() {
-  stopStagePlayer();
+  stageMedia.close();
   hideSubtitles();
   unmountSubtitlePanel();
   // Меню «Скачать» живёт, пока окно открыто.
@@ -6701,7 +6704,6 @@ function stepStage(delta) {
   if (STAGE_KEYS.length < 2) return;
   const at = STAGE_KEYS.indexOf(STAGE_KEY);
   if (at < 0) return;
-  stopStagePlayer();
   const next = (at + delta + STAGE_KEYS.length) % STAGE_KEYS.length;
   openStage(STAGE_KEYS[next]);
 }
@@ -7051,7 +7053,6 @@ function requestClipDelete(serverKey, fromTile) {
       const card = stageCard(key);
       return card && card.dataset.serverKey !== serverKey;
     });
-    stopStagePlayer();
     if (next) openStage(next);
     else closeStage();
   }
