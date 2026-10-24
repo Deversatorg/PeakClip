@@ -631,17 +631,25 @@ test('footage selection controls persist layout and clear the preview', { timeou
     reply.clips[0].vertical_url = '/files/clip-editor-footage-job/vertical.mp4';
     reply.clips[0].vertical_mode = 'split';
     let ownDeleted = false;
+    let linked = false;
+    let uploaded = false;
     let footageLoads = 0;
     const state = await mockHome(page, site.base, {
       'POST /api/jobs': { status: 202, body: { job_id: 'clip-editor-footage-job' } },
       'GET /api/jobs/clip-editor-footage-job': { status: 200, body: reply },
       'GET /api/footage': () => (++footageLoads === 1 ? { status: 500, body: { detail: 'temporary outage' } }
-        : { status: 200, body: { upload_mb: 500, links: false,
+        : { status: 200, body: { upload_mb: 500, links: true,
         items: [{ id: 'preset-1', title: 'Rain Loop', category: 'games', kind: 'preset',
           media_type: 'video', duration: 18, ready: true, has_audio: true },
         ...ownDeleted ? [] : [{ id: 'own-1', title: 'My Loop', category: 'own', kind: 'own',
-          media_type: 'video', duration: 10, ready: true, has_audio: true }]] } }),
+          media_type: 'video', duration: 10, ready: true, has_audio: true }],
+        ...linked ? [{ id: 'linked-1', title: 'Linked Loop', category: 'own', kind: 'own',
+          media_type: 'video', duration: 10, ready: true, has_audio: true }] : [],
+        ...uploaded ? [{ id: 'uploaded-1', title: 'Uploaded Loop', category: 'own', kind: 'own',
+          media_type: 'video', duration: 10, ready: true, has_audio: true }] : []] } }),
       'DELETE /api/footage/own-1': () => { ownDeleted = true; return { status: 200, body: { ok: true } }; },
+      'POST /api/footage/link': () => { linked = true; return { status: 201, body: { id: 'linked-1' } }; },
+      'POST /api/footage/upload': () => { uploaded = true; return { status: 201, body: { id: 'uploaded-1' } }; },
     });
     const video = fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4'));
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4', body: video }));
@@ -652,6 +660,11 @@ test('footage selection controls persist layout and clear the preview', { timeou
         : video }));
     await page.route('**/api/footage/own-1/thumb', route => route.fulfill({ status: 200, contentType: 'image/png',
       body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64') }));
+    await page.route('**/api/footage/{linked-1,uploaded-1}/**', route => route.fulfill({ status: 200,
+      contentType: route.request().url().endsWith('/thumb') ? 'image/png' : 'video/mp4',
+      body: route.request().url().endsWith('/thumb')
+        ? Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')
+        : video }));
     await page.goto(site.base, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
@@ -696,6 +709,16 @@ test('footage selection controls persist layout and clear the preview', { timeou
     await page.waitForFunction(() => !document.querySelector('#clipStage .clip:not([hidden]) .clip__foot-del[data-foot-id="own-1"]'));
     assert.equal(state.seen.filter(request => request.path === '/api/footage/own-1' && request.method === 'DELETE').length, 1);
     assert.equal(await card.locator('.clip__foot-add').getAttribute('open'), '');
+    await card.locator('.clip__foot-url').fill('https://youtu.be/test-clip');
+    await card.locator('.clip__foot-linkbtn').click();
+    await card.locator('.clip__foot-tilebtn[data-foot-id="linked-1"]').waitFor();
+    await page.waitForFunction(() => document.querySelector('#clipStage .clip:not([hidden]) .clip__foot-pick-name')?.textContent === 'Linked Loop');
+    assert.equal(await card.locator('.clip__foot-url').inputValue(), '');
+    assert.equal(state.seen.filter(request => request.path === '/api/footage/link' && request.method === 'POST').length, 1);
+    await card.locator('.clip__foot-file').setInputFiles({ name: 'upload.mp4', mimeType: 'video/mp4', buffer: Buffer.from('video') });
+    await card.locator('.clip__foot-tilebtn[data-foot-id="uploaded-1"]').waitFor();
+    await page.waitForFunction(() => document.querySelector('#clipStage .clip:not([hidden]) .clip__foot-pick-name')?.textContent === 'Uploaded Loop');
+    assert.equal(state.seen.filter(request => request.path === '/api/footage/upload' && request.method === 'POST').length, 1);
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {

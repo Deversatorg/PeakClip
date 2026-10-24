@@ -1,0 +1,137 @@
+import { useEffect, useRef, useState } from 'react'
+import { useI18n } from '../../useI18n'
+
+const FILE_ACCEPT = 'video/mp4,video/quicktime,video/webm,video/x-matroska,image/jpeg,image/png,image/webp,.mp4,.mov,.webm,.mkv,.m4v,.jpg,.jpeg,.png,.webp'
+
+/** @param {{domKey: string, visible?: boolean, linksAllowed?: boolean, uploadMb?: number, expanded?: boolean, onExpandedChange?: (expanded: boolean) => void, status?: {text?: string, kind?: string} | null, onStatus?: (text: string, kind: string) => void, onAdded?: (item: any) => Promise<void> | void}} props */
+export default function FootageUpload({
+  domKey, visible = true, linksAllowed = false, uploadMb = 500, expanded = false,
+  onExpandedChange, status, onStatus, onAdded,
+}) {
+  const { t } = useI18n()
+  const [url, setUrl] = useState('')
+  const [linkLoading, setLinkLoading] = useState(false)
+  const alive = useRef(true)
+  const xhrRef = useRef(null)
+  const controllerRef = useRef(null)
+
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+      xhrRef.current?.abort()
+      controllerRef.current?.abort()
+    }
+  }, [])
+
+  const report = (text, kind) => {
+    if (alive.current) onStatus?.(text, kind)
+  }
+  const fail = detail => report(detail || t('js_foot_add_err', 'Не удалось добавить файл.'), 'error')
+
+  function upload(file, input) {
+    // Clear immediately so choosing the same file again still emits change.
+    if (input) input.value = ''
+    const limit = Number(uploadMb) || 500
+    if (file.size > limit * 1024 * 1024) {
+      report(t('js_foot_too_big', 'Файл больше {n} МБ.').replace('{n}', limit), 'error')
+      return
+    }
+
+    const xhr = new XMLHttpRequest()
+    xhrRef.current?.abort()
+    xhrRef.current = xhr
+    xhr.open('POST', '/api/footage/upload')
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream')
+    xhr.setRequestHeader('X-Footage-Name', encodeURIComponent(file.name))
+    xhr.upload.onprogress = event => {
+      if (!alive.current || xhrRef.current !== xhr || !event.lengthComputable) return
+      report(t('js_foot_uploading', 'Загружаю: {n}%').replace('{n}', Math.round(event.loaded / event.total * 100)), 'busy')
+    }
+    xhr.upload.onload = () => {
+      if (xhrRef.current === xhr) report(t('js_foot_processing', 'Готовлю рабочую копию…'), 'busy')
+    }
+    xhr.onload = async () => {
+      if (!alive.current || xhrRef.current !== xhr) return
+      xhrRef.current = null
+      let data = {}
+      try { data = JSON.parse(xhr.responseText) } catch { /* use the translated fallback */ }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        fail(typeof data.detail === 'string' ? data.detail : '')
+        return
+      }
+      try {
+        await onAdded?.(data)
+        if (alive.current) report(t('js_foot_added', 'Добавлено в библиотеку.'), 'success')
+      } catch (error) {
+        fail(error?.message || '')
+      }
+    }
+    xhr.onerror = () => {
+      if (xhrRef.current !== xhr) return
+      xhrRef.current = null
+      fail('')
+    }
+    xhr.onabort = () => { if (xhrRef.current === xhr) xhrRef.current = null }
+    report(t('js_foot_uploading', 'Загружаю: {n}%').replace('{n}', 0), 'busy')
+    xhr.send(file)
+  }
+
+  async function addLink(event) {
+    event.preventDefault()
+    const value = url.trim()
+    if (!value || linkLoading) return
+    const controller = new AbortController()
+    controllerRef.current?.abort()
+    controllerRef.current = controller
+    setLinkLoading(true)
+    report(t('js_foot_linking', 'Скачиваю и готовлю: обычно до минуты…'), 'busy')
+    try {
+      const response = await fetch('/api/footage/link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: value }),
+        signal: controller.signal,
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!alive.current || controller.signal.aborted) return
+      if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : '')
+      await onAdded?.(data)
+      if (alive.current) {
+        setUrl('')
+        report(t('js_foot_added', 'Добавлено в библиотеку.'), 'success')
+      }
+    } catch (error) {
+      if (alive.current && error?.name !== 'AbortError') {
+        report(error?.message || t('js_foot_add_err', 'Не удалось добавить видео.'), 'error')
+      }
+    } finally {
+      if (alive.current) setLinkLoading(false)
+    }
+  }
+
+  return <details className="disclosure clip__foot-add" hidden={!visible} open={expanded}
+    onToggle={event => onExpandedChange?.(event.currentTarget.open)}>
+    <summary>{t('js_foot_add', 'Добавить своё видео или фото')}</summary>
+    <div className="clip__foot-addbody">
+      <div className="clip__foot-addrow">
+        <input type="file" className="vh clip__foot-file" id={`footfile-${domKey}`} accept={FILE_ACCEPT}
+          onChange={event => { const file = event.currentTarget.files?.[0]; if (file) upload(file, event.currentTarget) }} />
+        <label className="clip__ghost clip__foot-filebtn" htmlFor={`footfile-${domKey}`}>
+          {t('js_foot_file', 'Выбрать файл')}</label>
+        <span className="clip__foot-filehint">
+          {t('js_foot_file_hint', 'Видео или фото (mp4, mov, webm, jpg, png, webp) до {n} МБ.').replace('{n}', uploadMb || 500)}
+        </span>
+      </div>
+      <form className="clip__foot-addrow clip__foot-linkrow" hidden={!linksAllowed} onSubmit={addLink}>
+        <label className="vh" htmlFor={`footurl-${domKey}`}>{t('js_foot_url', 'Ссылка на YouTube')}</label>
+        <input type="url" className="clip__music-q clip__foot-url" id={`footurl-${domKey}`} maxLength={500}
+          autoComplete="off" placeholder={t('js_foot_url', 'Ссылка на YouTube')} value={url}
+          onChange={event => setUrl(event.target.value)} />
+        <button type="submit" className="clip__ghost clip__foot-linkbtn" disabled={linkLoading}>
+          {t('js_foot_link', 'Добавить по ссылке')}</button>
+      </form>
+      <p className={`clip__foot-addstatus${status?.kind ? ` is-${status.kind}` : ''}`} aria-live="polite">{status?.text ?? ''}</p>
+    </div>
+  </details>
+}

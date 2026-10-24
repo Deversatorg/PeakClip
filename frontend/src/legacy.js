@@ -10,6 +10,7 @@ import MusicCatalog from './features/clip-editor/MusicCatalog.jsx';
 import { MusicPickHeader, MusicPickActions } from './features/clip-editor/MusicSelection.jsx';
 import FootageSelection from './features/clip-editor/FootageSelection.jsx';
 import { FootageCategoryChips, FootageGrid } from './features/clip-editor/FootageCatalog.jsx';
+import FootageUpload from './features/clip-editor/FootageUpload.jsx';
 import {
   loadTitleStyleMeta, defaultsFor, baseSizeFor, emScaleOf, previewVars,
   rememberStyle, recallStyle, pickStyle, listPresets, savePreset, deletePreset,
@@ -3649,6 +3650,7 @@ function unmountFootageCatalog(key) {
   const entry = footageCatalogRoots.get(key);
   if (!entry) return;
   entry.chipsRoot.unmount();
+  entry.uploadRoot.unmount();
   entry.gridRoot.unmount();
   footageCatalogRoots.delete(key);
 }
@@ -3660,36 +3662,46 @@ function unmountFootageCatalogs() {
 function renderFootageCatalog(card) {
   const key = card && card.dataset.clipKey;
   const chipsHost = card && card.querySelector('.clip__foot-chips-mount');
+  const uploadHost = card && card.querySelector('.clip__foot-upload-mount');
   const gridHost = card && card.querySelector('.clip__foot-grid-mount');
-  if (!key || !chipsHost || !gridHost || !card.isConnected) return;
+  if (!key || !chipsHost || !uploadHost || !gridHost || !card.isConnected) return;
   let entry = footageCatalogRoots.get(key);
-  if (entry && (entry.chipsHost !== chipsHost || entry.gridHost !== gridHost)) {
+  if (entry && (entry.chipsHost !== chipsHost || entry.uploadHost !== uploadHost || entry.gridHost !== gridHost)) {
     unmountFootageCatalog(key); entry = null;
   }
   if (!entry) {
-    entry = { chipsHost, gridHost, chipsRoot: createRoot(chipsHost), gridRoot: createRoot(gridHost),
-      category: 'all', items: [], loading: true, error: false, request: null, data: null };
+    entry = { chipsHost, uploadHost, gridHost, chipsRoot: createRoot(chipsHost),
+      uploadRoot: createRoot(uploadHost), gridRoot: createRoot(gridHost),
+      category: 'all', items: [], loading: true, error: false, request: null, data: null,
+      uploadOpen: false, uploadStatus: null };
     footageCatalogRoots.set(key, entry);
   }
   entry.chipsRoot.render(createElement(FootageCategoryChips, {
     items: entry.items, category: entry.category,
     onCategory: category => {
       entry.category = category;
-      syncFootageCatalogForm(card, entry);
       if (category === 'own' && entry.data && !entry.items.some(item => item.category === 'own')) {
-        card.querySelector('.clip__foot-add').open = true;
+        entry.uploadOpen = true;
       }
       if (entry.error) fillFootageGrid(card);
       else renderFootageCatalog(card);
     },
+  }));
+  entry.uploadRoot.render(createElement(FootageUpload, {
+    domKey: key, visible: entry.category === 'own' && !!entry.data,
+    linksAllowed: !!entry.data?.links, uploadMb: Number(entry.data?.upload_mb) || 500,
+    expanded: entry.uploadOpen,
+    onExpandedChange: open => { entry.uploadOpen = open; renderFootageCatalog(card); },
+    status: entry.uploadStatus,
+    onStatus: (text, kind) => setFootageAddStatus(card, text, kind),
+    onAdded: item => footageAdded(card, item),
   }));
   entry.gridRoot.render(createElement(FootageGrid, {
     items: entry.items, category: entry.category, loading: entry.loading,
     error: entry.error, pickedId: footageState(key).pick?.id || null,
     onShowOwn: () => {
       entry.category = 'own';
-      syncFootageCatalogForm(card, entry);
-      card.querySelector('.clip__foot-add').open = true;
+      entry.uploadOpen = true;
       renderFootageCatalog(card);
     },
     onPick: id => pickFootage(card, id),
@@ -5196,7 +5208,7 @@ function footageControls(domKey, c, tr, isVertical) {
         'У этого клипа нет вертикальной версии 9:16, а вставка ложится только на неё. Сделайте её во вкладке «Кадр 9:16».')}</p>
     </div>`;
   }
-  return `<div class="clip__style clip__footpanel" data-clip-id="${key}" data-vertical="1" data-cat="all">
+  return `<div class="clip__style clip__footpanel" data-clip-id="${key}" data-vertical="1">
       <div class="clip__panel-head">
         <p class="clip__panel-hint">${t(tr, 'js_foot_hint',
           'Второе видео или фото под клипом или над ним: держит взгляд, пока идёт речь. Попадёт в вертикальную версию после «Вшить в MP4».')}</p>
@@ -5206,26 +5218,7 @@ function footageControls(domKey, c, tr, isVertical) {
       <p class="clip__foot-state" aria-live="polite"></p>
 
       <div class="clip__foot-chips-mount"></div>
-      <details class="disclosure clip__foot-add" hidden>
-        <summary>${t(tr, 'js_foot_add', 'Добавить своё видео или фото')}</summary>
-        <div class="clip__foot-addbody">
-          <div class="clip__foot-addrow">
-            <input type="file" class="vh clip__foot-file" id="footfile-${key}"
-                   accept="video/mp4,video/quicktime,video/webm,video/x-matroska,image/jpeg,image/png,image/webp,.mp4,.mov,.webm,.mkv,.m4v,.jpg,.jpeg,.png,.webp">
-            <label class="clip__ghost clip__foot-filebtn" for="footfile-${key}">
-              ${t(tr, 'js_foot_file', 'Выбрать файл')}</label>
-            <span class="clip__foot-filehint"></span>
-          </div>
-          <div class="clip__foot-addrow clip__foot-linkrow" hidden>
-            <label class="vh" for="footurl-${key}">${t(tr, 'js_foot_url', 'Ссылка на YouTube')}</label>
-            <input type="url" class="clip__music-q clip__foot-url" id="footurl-${key}" maxlength="500"
-                   autocomplete="off" placeholder="${esc(t(tr, 'js_foot_url', 'Ссылка на YouTube'))}">
-            <button type="button" class="clip__ghost clip__foot-linkbtn">
-              ${t(tr, 'js_foot_link', 'Добавить по ссылке')}</button>
-          </div>
-          <p class="clip__foot-addstatus" aria-live="polite"></p>
-        </div>
-      </details>
+      <div class="clip__foot-upload-mount"></div>
       <div class="clip__foot-grid-mount"></div>
     </div>`;
 }
@@ -5243,19 +5236,6 @@ function footageThumb(id) { return `/api/footage/${encodeURIComponent(id)}/thumb
 /* Библиотека: чипы разделов и сетка обложек. Чипы — фильтр, а не вкладки:
    «Все» показывает всё сразу, и плитка «Своё видео» в конце ведёт туда, где
    лежит раскрывашка с загрузкой. */
-function syncFootageCatalogForm(card, entry) {
-  const panel = card.querySelector('.clip__footpanel');
-  if (!panel || !entry.data) return;
-  const tr = currentTr();
-  panel.dataset.cat = entry.category;
-  panel.dataset.uploadMb = String(entry.data.upload_mb || 500);
-  panel.querySelector('.clip__foot-add').hidden = entry.category !== 'own';
-  panel.querySelector('.clip__foot-linkrow').hidden = !entry.data.links;
-  panel.querySelector('.clip__foot-filehint').textContent = t(tr, 'js_foot_file_hint',
-    'Видео или фото (mp4, mov, webm, jpg, png, webp) до {n} МБ.')
-    .replace('{n}', panel.dataset.uploadMb);
-}
-
 async function fillFootageGrid(card) {
   const panel = card.querySelector('.clip__footpanel');
   if (!panel || panel.dataset.vertical !== '1') return;
@@ -5282,11 +5262,10 @@ async function fillFootageGrid(card) {
   entry.items = data.items || [];
   entry.loading = false;
   entry.error = false;
-  syncFootageCatalogForm(card, entry);
-  renderFootageCatalog(card);
   if (entry.category === 'own' && !entry.items.some(item => item.category === 'own')) {
-    panel.querySelector('.clip__foot-add').open = true;
+    entry.uploadOpen = true;
   }
+  renderFootageCatalog(card);
   syncFootagePick(card);
 }
 
@@ -5775,10 +5754,11 @@ async function pickFootage(card, id) {
 }
 
 function setFootageAddStatus(card, text, kind) {
-  const status = card.querySelector('.clip__foot-addstatus');
-  if (!status) return;
-  status.textContent = text;
-  status.className = 'clip__foot-addstatus' + (kind ? ' is-' + kind : '');
+  if (!card.isConnected) return;
+  const entry = footageCatalogRoots.get(card.dataset.clipKey);
+  if (!entry) return;
+  entry.uploadStatus = { text, kind };
+  renderFootageCatalog(card);
 }
 
 /* Новый свой ролик в библиотеке: показать раздел «Своё» и сразу поставить
@@ -5788,68 +5768,7 @@ async function footageAdded(card, item) {
   const entry = footageCatalogRoots.get(card.dataset.clipKey);
   if (entry) entry.category = 'own';
   await fillFootageGrid(card);
-  setFootageAddStatus(card, t(currentTr(), 'js_foot_added', 'Добавлено в библиотеку.'), 'success');
   if (item && item.id) pickFootage(card, item.id);
-}
-
-/* Загрузка файла. XMLHttpRequest, а не fetch: у fetch нет хода отправки, а
-   ролик на сотни мегабайт без процентов выглядит зависшим. Тело запроса и
-   есть файл, название едет заголовком (маршрут /api/footage/upload). */
-function uploadFootage(card, file) {
-  const panel = card.querySelector('.clip__footpanel');
-  const tr = currentTr();
-  const limit = Number(panel.dataset.uploadMb) || 500;
-  if (file.size > limit * 1024 * 1024) {
-    setFootageAddStatus(card, t(tr, 'js_foot_too_big', 'Файл больше {n} МБ.').replace('{n}', limit), 'error');
-    return;
-  }
-  const fail = detail => setFootageAddStatus(card, detail ||
-    t(tr, 'js_foot_add_err', 'Не удалось добавить файл.'), 'error');
-  const xhr = new XMLHttpRequest();
-  xhr.open('POST', '/api/footage/upload');
-  xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-  xhr.setRequestHeader('X-Footage-Name', encodeURIComponent(file.name));
-  xhr.upload.onprogress = ev => {
-    if (!ev.lengthComputable) return;
-    setFootageAddStatus(card, t(tr, 'js_foot_uploading', 'Загружаю: {n}%')
-      .replace('{n}', Math.round((ev.loaded / ev.total) * 100)), 'busy');
-  };
-  xhr.upload.onload = () => setFootageAddStatus(card,
-    t(tr, 'js_foot_processing', 'Готовлю рабочую копию…'), 'busy');
-  xhr.onload = () => {
-    let data = {};
-    try { data = JSON.parse(xhr.responseText); } catch { /* не JSON — общий текст ошибки */ }
-    if (xhr.status >= 200 && xhr.status < 300) footageAdded(card, data);
-    else fail(typeof data.detail === 'string' ? data.detail : '');
-  };
-  xhr.onerror = () => fail('');
-  setFootageAddStatus(card, t(tr, 'js_foot_uploading', 'Загружаю: {n}%').replace('{n}', 0), 'busy');
-  xhr.send(file);
-}
-
-async function addFootageLink(card) {
-  const field = card.querySelector('.clip__foot-url');
-  const button = card.querySelector('.clip__foot-linkbtn');
-  const url = field ? field.value.trim() : '';
-  if (!url || (button && button.disabled)) return;
-  const tr = currentTr();
-  if (button) button.disabled = true;
-  setFootageAddStatus(card, t(tr, 'js_foot_linking', 'Скачиваю и готовлю: обычно до минуты…'), 'busy');
-  try {
-    const res = await fetch('/api/footage/link', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : '');
-    field.value = '';
-    await footageAdded(card, data);
-  } catch (err) {
-    setFootageAddStatus(card, err.message || t(tr, 'js_foot_add_err', 'Не удалось добавить видео.'), 'error');
-  } finally {
-    if (button) button.disabled = false;
-  }
 }
 
 /* Подтверждение удаления живёт в React-плитке; здесь остаётся запрос и
@@ -5875,14 +5794,6 @@ async function deleteFootage(card, id) {
   return true;
 }
 
-function handleFootageClick(e) {
-  const target = e.target;
-  const card = target.closest && target.closest('.clip');
-  const panel = card && target.closest('.clip__footpanel');
-  if (!panel) return;
-  if (target.closest('.clip__foot-linkbtn')) addFootageLink(card);
-}
-
 function changeFootagePosition(card, position) {
   const pick = footageState(card.dataset.clipKey).pick;
   if (!pick) return;
@@ -5903,15 +5814,6 @@ function changeFootageValue(card, name, value) {
   pick[name] = value;
   commitFootage(card);
   syncFootagePick(card);
-}
-
-function handleFootageChange(e) {
-  const target = e.target;
-  if (!target.matches || !target.matches('.clip__foot-file')) return;
-  const card = target.closest('.clip');
-  const file = target.files && target.files[0];
-  target.value = '';   // тот же файл можно выбрать снова после ошибки
-  if (card && file) uploadFootage(card, file);
 }
 
 /* После прожига и возврата: что теперь вшито в файл. Плеер к этому моменту
@@ -9079,7 +8981,7 @@ clipClickHandlers = [handleCopyDescription,
                      handleMomentClick,
                      handleRevealTab, handleTileClick, handleStageClick,
                      handleClipTabClick, handleMusicClick,
-                     handleFootageClick, handleCompositeClick, handleClipManageClick,
+                     handleCompositeClick, handleClipManageClick,
                      handleTabClearClick, handleVersionClick,
                      handleDownloadMenuClick, handleClipVoteClick, handleCtaSync];
 clipClickHandlers.forEach(h => document.addEventListener('click', h));
@@ -9142,7 +9044,7 @@ clipInputHandlers = [handleTitleInput,
 clipInputHandlers.forEach(h => document.addEventListener('input', h));
 
 if (clipChangeHandlers) clipChangeHandlers.forEach(h => document.removeEventListener('change', h));
-clipChangeHandlers = [saveClipRating, handleClipVoteNote, handleFootageChange];
+clipChangeHandlers = [saveClipRating, handleClipVoteNote];
 clipChangeHandlers.forEach(h => document.addEventListener('change', h));
 
 if (clipKeydownHandlers) clipKeydownHandlers.forEach(h => document.removeEventListener('keydown', h));
