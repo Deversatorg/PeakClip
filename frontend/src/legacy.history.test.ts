@@ -66,6 +66,7 @@ beforeEach(() => {
     clipVersions: new Map(),
     colorGrades: new Map(),
     subtitleStates: new Map(),
+    subtitleNotes: new Map(),
     bakedDecor: new Map(),
     // Подпись — сам ключ: тест видит, какой именно баннер показан.
     tk: (key: string) => key,

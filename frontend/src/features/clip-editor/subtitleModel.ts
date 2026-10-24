@@ -2,6 +2,12 @@
 export const SUB_STYLE_IDS = ['tiktok_classic', 'minimal_pop', 'neon_drop', 'marker_box',
   'editorial_serif', 'podcast_clean', 'beast_mode', 'impact_caps', 'tiktok_box'] as const
 
+export const SUB_STYLE_LABEL_KEYS = {
+  tiktok_classic: 'opt_sub1_n', minimal_pop: 'opt_sub2_n', neon_drop: 'opt_sub3_n',
+  marker_box: 'opt_sub4_n', editorial_serif: 'opt_sub5_n', podcast_clean: 'opt_sub6_n',
+  beast_mode: 'opt_sub7_n', impact_caps: 'opt_sub8_n', tiktok_box: 'opt_sub9_n',
+} as const
+
 export const SUB_POSITIONS = [
   ['auto', 'js_subs_pos_auto', 'Авто'],
   ['bottom', 'js_subs_pos_bottom', 'Внизу'],

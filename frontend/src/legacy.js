@@ -1,5 +1,8 @@
 import { formatTitleForOverlay } from './titleOverlay.js';
+import { createElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import { hideSubtitles, showSubtitles, subtitlesOn } from './subtitleOverlay.js';
+import SubtitlePanel from './features/clip-editor/SubtitlePanel.jsx';
 import {
   loadTitleStyleMeta, defaultsFor, baseSizeFor, emScaleOf, previewVars,
   rememberStyle, recallStyle, pickStyle, listPresets, savePreset, deletePreset,
@@ -29,7 +32,7 @@ import { cancelJob, fetchJob, startJob as launchJob } from './shared/api/jobs';
 import { runStore } from './features/run/runStore';
 import { registerResultsPort } from './features/run/resultsPort';
 import {
-  SUB_STYLE_IDS, SUB_POSITIONS, SUB_FONT, SUB_LAST_KEY,
+  SUB_STYLE_IDS, SUB_POSITIONS, SUB_FONT, SUB_LAST_KEY, SUB_STYLE_LABEL_KEYS as SUB_KEY,
   normalizeSubState, burnedSubtitles, subtitlePreferenceKey,
   parseSavedSubtitleState, subtitleStateFromVersion, changeSubtitleState,
 } from './features/clip-editor/subtitleModel';
@@ -1859,6 +1862,8 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   closeStage();
   STAGE_KEYS = [];
   editorSession.replaceClips([]);
+  unmountSubtitlePanel();
+  subtitleNotes.clear();
   const clipsList = $('clipsList');
   if (clipsList) clipsList.innerHTML = '';
   const clipDeck = $('clipDeck');
@@ -2802,9 +2807,6 @@ const TEMPLATE_KEY = {
    быть: сам клип и есть версия 9:16. Без этой проверки успех показывался
    как «9:16 не вышло». */
 function isNativeVertical(c) { return c.vertical_mode === 'native'; }
-const SUB_KEY = { tiktok_classic:'opt_sub1_n', minimal_pop:'opt_sub2_n', neon_drop:'opt_sub3_n',
-                  marker_box:'opt_sub4_n', editorial_serif:'opt_sub5_n', podcast_clean:'opt_sub6_n',
-                  beast_mode:'opt_sub7_n', impact_caps:'opt_sub8_n', tiktok_box:'opt_sub9_n' };
 
 function t(tr, key, fallback) { return tr[key] !== undefined ? tr[key] : fallback; }
 
@@ -3239,7 +3241,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
           </header>
           ${clipTabs(domKey, tr, {
             title: titleStyleControls(domKey, styleId, tr, c.title_style, c.duration_s),
-            subs: c.words ? subtitleControls(domKey, tr) : (c.subtitle_warning || c.subtitle_error ? `
+            subs: c.words ? '<div class="clip__subs-mount"></div>' : (c.subtitle_warning || c.subtitle_error ? `
               <div class="clip__style is-off">
                 <p class="clip__panel-hint is-warn" style="color: #ffaa40; padding: 12px 16px;">
                   ⚠ ${esc(c.subtitle_warning || c.subtitle_error)}
@@ -3624,58 +3626,48 @@ function subtitleStateFor(domKey, c, runId) {
   return state;
 }
 
-function subtitleControls(domKey, tr) {
-  const st = subtitleStates.get(domKey) || normalizeSubState({});
-  const key = esc(domKey);
-  return `
-    <div class="clip__style clip__subs${st.enabled ? '' : ' is-off'}" data-clip-id="${key}">
-      <div class="clip__panel-head">
-        <p class="clip__panel-hint">${t(tr, 'js_subs_hint',
-          'Видны поверх клипа сразу. В файл ложатся по «Вшить в MP4» вместе с заголовком.')}</p>
-      </div>
-      <button type="button" class="clip__subs-on" aria-pressed="${st.enabled}">
-        <span class="clip__subs-switch" aria-hidden="true"></span>
-        <span>${t(tr, 'js_subs_toggle', 'Субтитры в кадре')}</span>
-      </button>
-      <fieldset class="clip__group clip__subs-group"${st.enabled ? '' : ' disabled'}>
-        <legend class="clip__group-name">${t(tr, 'js_subs_style', 'Стиль')}</legend>
-        <div class="clip__subs-styles">
-          ${SUB_STYLE_IDS.map(style => `<button type="button"
-              class="clip__subs-style clip__subs-style--${style}" data-sub-style="${style}"
-              aria-pressed="${st.style === style}">
-              <span class="clip__subs-sample" style="font-family:${SUB_FONT[style]}" aria-hidden="true">Ab</span>
-              <span class="clip__subs-name">${esc(subStyleName(tr, style))}</span>
-            </button>`).join('')}
-        </div>
-      </fieldset>
-      <fieldset class="clip__group clip__subs-group"${st.enabled ? '' : ' disabled'}>
-        <legend class="clip__group-name">${t(tr, 'js_subs_position', 'Положение')}</legend>
-        <div class="clip__subs-positions">
-          ${SUB_POSITIONS.map(([id, labelKey, label]) => `<button type="button"
-              class="clip__subs-pos" data-sub-pos="${id}" aria-pressed="${st.position === id}">
-              ${esc(t(tr, labelKey, label))}</button>`).join('')}
-        </div>
-      </fieldset>
-      <p class="clip__subs-note" hidden></p>
-    </div>`;
+/* Временный мост: карточка пока создаётся legacy, а выбранную панель
+   субтитров монтирует React. При переносе карточки root станет её потомком. */
+const subtitleNotes = new Map();
+let subtitlePanelHost = null;
+let subtitlePanelRoot = null;
+
+function unmountSubtitlePanel() {
+  if (subtitlePanelRoot) subtitlePanelRoot.unmount();
+  subtitlePanelRoot = null;
+  subtitlePanelHost = null;
+}
+
+function renderSubtitlePanel(card) {
+  const host = card && card.dataset.clipKey === STAGE_KEY && card.querySelector('.clip__subs-mount');
+  if (!host) { unmountSubtitlePanel(); return; }
+  if (host !== subtitlePanelHost) {
+    unmountSubtitlePanel();
+    subtitlePanelHost = host;
+    subtitlePanelRoot = createRoot(host);
+  }
+  const input = card.querySelector('.clip__title-input');
+  if (!input) return;
+  const state = subtitleStates.get(input.dataset.clipId) || normalizeSubState({});
+  subtitlePanelRoot.render(createElement(SubtitlePanel, {
+    state, note: subtitleNotes.get(card.dataset.clipKey) || '',
+    onChange: change => changeSubtitleSelection(card, change),
+  }));
+}
+
+function setSubtitleNote(card, text) {
+  const key = card.dataset.clipKey;
+  if (stageCard(key) !== card) return;
+  if (subtitleNotes.get(key) === text) return;
+  subtitleNotes.set(key, text);
+  if (key === STAGE_KEY) renderSubtitlePanel(card);
 }
 
 /* Ручки панели — по состоянию (после клика, переключения версии, у пары). */
 function syncSubtitlePanel(card) {
   const input = card && card.querySelector('.clip__title-input');
-  const panel = card && card.querySelector('.clip__subs');
-  if (!input || !panel) return;
-  const st = subtitleStates.get(input.dataset.clipId) || normalizeSubState({});
-  panel.classList.toggle('is-off', !st.enabled);
-  const toggle = panel.querySelector('.clip__subs-on');
-  if (toggle) toggle.setAttribute('aria-pressed', String(st.enabled));
-  panel.querySelectorAll('.clip__subs-group').forEach(group => { group.disabled = !st.enabled; });
-  panel.querySelectorAll('[data-sub-style]').forEach(btn => {
-    btn.setAttribute('aria-pressed', String(btn.dataset.subStyle === st.style));
-  });
-  panel.querySelectorAll('[data-sub-pos]').forEach(btn => {
-    btn.setAttribute('aria-pressed', String(btn.dataset.subPos === st.position));
-  });
+  if (!input) return;
+  if (card.dataset.clipKey === STAGE_KEY) renderSubtitlePanel(card);
   syncTabSummary(card, 'subs');
 }
 
@@ -3692,19 +3684,11 @@ function storeSubtitleState(card, state) {
   syncSubtitlePanel(card);
 }
 
-function handleSubtitleClick(e) {
-  const btn = e.target.closest && e.target.closest('.clip__subs-on, [data-sub-style], [data-sub-pos]');
-  if (!btn || btn.disabled) return;
-  const card = btn.closest('.clip');
+function changeSubtitleSelection(card, change) {
   const input = card && card.querySelector('.clip__title-input');
   if (!input) return;
-  e.preventDefault();
   const prev = subtitleStates.get(input.dataset.clipId) || normalizeSubState({});
-  const next = btn.classList.contains('clip__subs-on')
-    ? changeSubtitleState(prev, { kind: 'toggle' })
-    : btn.dataset.subStyle
-      ? changeSubtitleState(prev, { kind: 'style', value: btn.dataset.subStyle })
-      : changeSubtitleState(prev, { kind: 'position', value: btn.dataset.subPos });
+  const next = changeSubtitleState(prev, change);
   [card, ...twinCards(card)].forEach(one => {
     storeSubtitleState(one, next);
     one.dataset.touched = '1';
@@ -3763,13 +3747,8 @@ async function applySubtitlePreview(card) {
   if (!card || card.dataset.clipKey !== STAGE_KEY) return;
   const player = card.querySelector('.clip__player');
   const input = card.querySelector('.clip__title-input');
-  const note = card.querySelector('.clip__subs-note');
   const tr = currentTr();
-  const setNote = (text) => {
-    if (!note) return;
-    note.textContent = text || '';
-    note.hidden = !text;
-  };
+  const setNote = text => setSubtitleNote(card, text || '');
   if (!player || !input || !card.dataset.words) {
     hideSubtitles();
     return;
@@ -3819,6 +3798,7 @@ async function applySubtitlePreview(card) {
   const sig = JSON.stringify(params);
   if (player.dataset.subsSig === sig && subtitlesOn(player)) return;
   const result = await showSubtitles(player, params);
+  if (card.dataset.clipKey !== STAGE_KEY || stageCard(STAGE_KEY) !== card) return;
   if (result === 'shown') player.dataset.subsSig = sig;
   else delete player.dataset.subsSig;
   if (result === 'failed') {
@@ -6555,6 +6535,16 @@ function renderClips(clips, partial) {
     deck.classList.toggle('clipdeck--h', verticalCount * 2 <= clips.length);
   }
 
+  // React-панель должна размонтироваться до замены своей карточки, иначе
+  // reconcileClips удалит из DOM ещё живой React root.
+  if (subtitlePanelHost) {
+    const active = cards.find(entry => entry.key === STAGE_KEY);
+    const current = stageCard(STAGE_KEY);
+    if (!active || !current ||
+        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
+      unmountSubtitlePanel();
+    }
+  }
   const fresh = reconcileClips($('clipsList'), cards);
   if (deck) reconcileClips(deck, tiles);
   STAGE_KEYS = cards.map(entry => entry.key);
@@ -6622,6 +6612,7 @@ function syncStage() {
   // счётчик обязан догнать, иначе он врёт про «3 из 3».
   const tr = currentTr();
   const card = stageCard(STAGE_KEY);
+  renderSubtitlePanel(card);
   // Имя окна читалке: номер в шапке говорит «второй из десяти», а место в
   // топе и название клипа — что именно открыли.
   if (card) {
@@ -6691,6 +6682,7 @@ function closeStage() {
 function releaseStage() {
   stopStagePlayer();
   hideSubtitles();
+  unmountSubtitlePanel();
   // Меню «Скачать» живёт, пока окно открыто.
   document.querySelectorAll('#clipsList .clip__dl-menu').forEach(menu => closeDownloadMenu(menu.closest('.clip')));
   placeClipToasts();
@@ -6858,7 +6850,7 @@ function resultSnapshot(jobId, data) {
   if (!jobId || !data) return;
   if (CURRENT_JOB && CURRENT_JOB !== jobId) {
     titleStyles.clear(); titleOff.clear(); clipVersions.clear(); colorGrades.clear();
-    subtitleStates.clear(); bakedDecor.clear();
+    subtitleStates.clear(); subtitleNotes.clear(); bakedDecor.clear();
     RENDERED_CLIPS = 0;
   }
   CURRENT_JOB = jobId;
@@ -9536,7 +9528,7 @@ clipClickHandlers = [handleCopyDescription,
                      handleRevealTab, handleTileClick, handleStageClick,
                      handleFramingClick, handleClipTabClick, handleMusicClick,
                      handleFootageClick, handleCompositeClick, handleClipManageClick,
-                     handleTabClearClick, handleTitleReturnClick, handleVersionClick, handleSubtitleClick,
+                     handleTabClearClick, handleTitleReturnClick, handleVersionClick,
                      handleDownloadMenuClick, handleClipVoteClick, handleCtaSync];
 clipClickHandlers.forEach(h => document.addEventListener('click', h));
 
@@ -10103,7 +10095,7 @@ function setPageSource(src, syncForm) {
     // прогона держалось бы за его ключи и копилось бы от раза к разу.
     if (CURRENT_JOB !== jobId) {
       titleStyles.clear(); titleOff.clear(); clipVersions.clear(); colorGrades.clear();
-      subtitleStates.clear(); bakedDecor.clear();
+      subtitleStates.clear(); subtitleNotes.clear(); bakedDecor.clear();
     }
     CURRENT_JOB = jobId;
     CURRENT_RUN_ID = data.run_id || null;
