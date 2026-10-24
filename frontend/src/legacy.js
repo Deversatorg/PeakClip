@@ -52,6 +52,7 @@ import {
 import { editorSession } from './features/clip-editor/editorSession';
 import { StageMedia } from './features/clip-editor/stageMedia';
 import { FootagePreviewAdapter } from './shared/media/footagePreview';
+import { MusicPlaybackAdapter } from './shared/media/musicPlayback';
 import { startFailure } from './features/run/startFailure';
 import {
   buildJobBody, methodAvailable as formMethodAvailable,
@@ -4322,8 +4323,21 @@ const musicSearches = new Map();       // запрос -> Promise ответа
 let musicTrends = null;                // Promise ответа /api/music/trends
 const MUSIC_FIRST = 10;                // сколько треков чарта видно сразу
 const MUSIC_DEFAULTS = { volume: 0.6, clipVolume: 1 };
-const musicPlay = { audio: null, mode: null, trackId: null, card: null, player: null,
-                    clipVolume: 1, stopAt: 0, retried: false, full: false, raf: 0 };
+const musicPlay = new MusicPlaybackAdapter({
+  onStop: card => {
+    if (card) {
+      card.querySelectorAll('.clip__music-solo').forEach(btn => {
+        btn.classList.remove('is-active');
+        btn.setAttribute('aria-pressed', 'false');
+      });
+      card.querySelectorAll('.clip__music-head').forEach(head => { head.hidden = true; });
+    }
+    renderAllMusicSelections();
+    renderAllMusicCatalogs();
+  },
+  onFrame: syncLaneHead,
+  onPreviewError: retryMusicPreview,
+});
 /* Что этот сервер разрешает сверх подсказки: вшить трек в MP4
    (PEAKCLIP_MUSIC_BURN) и взять полный трек вместо превью
    (PEAKCLIP_MUSIC_FULL) — оба только для личного просмотра, звук без
@@ -4790,16 +4804,6 @@ function syncLaneHead() {
   if (trackAt !== null) overHead.style.left = pct(trackAt / f.trackLen);
 }
 
-function runLaneHead() {
-  cancelAnimationFrame(musicPlay.raf);
-  const frame = () => {
-    if (musicPlay.mode !== 'try' && musicPlay.mode !== 'solo') return;
-    syncLaneHead();
-    musicPlay.raf = requestAnimationFrame(frame);
-  };
-  musicPlay.raf = requestAnimationFrame(frame);
-}
-
 function musicControls(domKey, c, tr) {
   const peak = peakInClip(c);
   return `<div class="clip__style clip__music" data-clip-id="${esc(domKey)}"
@@ -4903,48 +4907,8 @@ function syncMusicPick(card) {
 /* Один плеер на всё окно: слушать один трек, пока примеряешь другой, — шум.
    Любая остановка клипа (пауза, конец, листание, закрытие окна) останавливает
    и трек и возвращает звук клипа — иначе музыка играла бы над пустым экраном. */
-function musicAudio() {
-  if (!musicPlay.audio) {
-    const audio = new Audio();
-    audio.preload = 'auto';
-    audio.addEventListener('ended', stopMusic);
-    audio.addEventListener('timeupdate', () => {
-      const fragment = musicPlay.mode === 'try' || musicPlay.mode === 'solo';
-      if (fragment && audio.currentTime >= musicPlay.stopAt) { stopMusic(); return; }
-      syncLaneHead();
-    });
-    audio.addEventListener('playing', syncLaneHead);
-    audio.addEventListener('error', retryMusicPreview);
-    musicPlay.audio = audio;
-  }
-  return musicPlay.audio;
-}
-
 function stopMusic() {
-  const { audio, player, card } = musicPlay;
-  clearTimeout(musicPlay.enterTimer);
-  if (audio) audio.pause();
-  if (player) {
-    player.volume = musicPlay.clipVolume;
-    player.removeEventListener('pause', stopMusic);
-    player.removeEventListener('ended', stopMusic);
-    player.removeEventListener('timeupdate', syncLaneHead);
-  }
-  cancelAnimationFrame(musicPlay.raf);
-  if (card) {
-    card.querySelectorAll('.clip__music-solo').forEach(btn => {
-      btn.classList.remove('is-active');
-      btn.setAttribute('aria-pressed', 'false');
-    });
-    card.querySelectorAll('.clip__music-head').forEach(head => { head.hidden = true; });
-  }
-  musicPlay.mode = null;
-  musicPlay.trackId = null;
-  musicPlay.player = null;
-  musicPlay.card = null;
-  musicPlay.full = false;
-  renderAllMusicSelections();
-  renderAllMusicCatalogs();
+  musicPlay.stop();
 }
 
 /* Подписанная ссылка на превью живёт около суток, а выбор хранится дольше.
@@ -4969,20 +4933,9 @@ async function retryMusicPreview() {
 }
 
 function listenTrack(card, trackId) {
-  const same = musicPlay.mode === 'listen' && musicPlay.trackId === trackId;
-  stopMusic();
   const track = musicTracks.get(trackId);
-  if (same || !track || !track.preview) return;
-  const audio = musicAudio();
-  musicPlay.mode = 'listen';
-  musicPlay.trackId = trackId;
-  musicPlay.card = card;
-  musicPlay.retried = false;
-  audio.src = track.preview;
-  audio.currentTime = 0;
-  audio.volume = 1;
+  musicPlay.listen({ card, trackId, url: track?.preview || '' });
   renderAllMusicCatalogs();
-  audio.play().catch(stopMusic);
 }
 
 /* Звук, от которого считан фрагмент: полный трек с нашего сервера или превью
@@ -4996,23 +4949,14 @@ function laneAudioUrl(card, pick) {
 
 /* Завести плеер на фрагмент выбранного трека. mode — 'try' или 'solo'. */
 function cueFragment(card, pick, mode, url, volume) {
-  const audio = musicAudio();
   const f = musicFragment(card, pick);
-  musicPlay.mode = mode;
-  musicPlay.trackId = pick.id;
-  musicPlay.card = card;
-  musicPlay.retried = false;
-  musicPlay.full = pick.source === 'full';
-  musicPlay.stopAt = f.start + f.length;
-  audio.src = url;
-  audio.currentTime = f.start;
-  audio.volume = volume;
+  const audio = musicPlay.cue({ card, trackId: pick.id, mode, url,
+    start: f.start, stopAt: f.start + f.length, volume, full: pick.source === 'full' });
   if (mode === 'try') renderMusicSelection(card);
   else {
     const btn = card.querySelector('.clip__music-solo');
     if (btn) { btn.classList.add('is-active'); btn.setAttribute('aria-pressed', 'true'); }
   }
-  runLaneHead();
   return { audio, f };
 }
 
@@ -5040,20 +4984,8 @@ function tryOnClip(card) {
   // Клип начинается за три секунды до вступления музыки: ждать полминуты,
   // пока дойдёт до места, незачем, а совсем без разгона вступление не слышно.
   const lead = Math.min(3, f.offset);
-  const player = card.querySelector('.clip__player');
-  if (player) {
-    musicPlay.player = player;
-    musicPlay.clipVolume = player.volume;
-    player.volume = Number(pick.clipVolume);
-    player.currentTime = f.offset - lead;
-    player.addEventListener('pause', stopMusic);
-    player.addEventListener('ended', stopMusic);
-    player.addEventListener('timeupdate', syncLaneHead);
-    player.play().catch(() => {});
-  }
-  musicPlay.enterTimer = setTimeout(() => {
-    if (musicPlay.mode === 'try' && musicPlay.card === card) audio.play().catch(stopMusic);
-  }, player ? lead * 1000 : 0);
+  musicPlay.tryOnPlayer({ card, player: card.querySelector('.clip__player'), audio,
+    startAt: f.offset - lead, lead, clipVolume: Number(pick.clipVolume) });
 }
 
 async function copyMusicName(card) {
@@ -5102,12 +5034,8 @@ function changeMusicVolume(card, name, value) {
   // при примерке, и при «Слушать фрагмент», звук клипа — только при примерке
   // (при прослушивании клип стоит).
   const playing = musicPlay.card === card ? musicPlay.mode : null;
-  if (name === 'volume' && musicPlay.audio && (playing === 'try' || playing === 'solo')) {
-    musicPlay.audio.volume = pick.volume;
-  }
-  if (name === 'clipVolume' && musicPlay.player && playing === 'try') {
-    musicPlay.player.volume = pick.clipVolume;
-  }
+  if (playing && name === 'volume') musicPlay.setMusicVolume(pick.volume);
+  if (playing && name === 'clipVolume') musicPlay.setClipVolume(pick.clipVolume);
 }
 
 /* ---------------- Вставка: залипательное видео под клипом ----------------

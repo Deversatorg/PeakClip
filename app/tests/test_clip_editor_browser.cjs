@@ -557,6 +557,19 @@ test('music chart search and picks remain linked to the selected clip', { timeou
   try {
     browser = await playwright.chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    await page.addInitScript(() => {
+      window.Audio = class PreviewAudio extends EventTarget {
+        constructor() {
+          super();
+          this.src = '';
+          this.currentTime = 0;
+          this.volume = 1;
+          this.paused = true;
+        }
+        play() { this.paused = false; this.dispatchEvent(new Event('playing')); return Promise.resolve(); }
+        pause() { this.paused = true; }
+      };
+    });
     const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
     const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'clip-editor-music-job')
       .replaceAll('<uuid:2>', 'clip-editor-music-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
@@ -600,6 +613,10 @@ test('music chart search and picks remain linked to the selected clip', { timeou
     assert.equal(await card.locator('.clip__track').count(), 10);
     await card.locator('.clip__music-all').click();
     assert.equal(await card.locator('.clip__track').count(), 11);
+    await card.locator('.clip__track[data-track-id="chart-1"] .clip__track-play').click();
+    await card.locator('.clip__track[data-track-id="chart-1"].is-playing').waitFor();
+    await card.locator('.clip__track[data-track-id="chart-1"] .clip__track-play').click();
+    await card.locator('.clip__track[data-track-id="chart-1"].is-playing').waitFor({ state: 'detached' });
     await card.locator('.clip__track[data-track-id="chart-1"] .clip__track-pick').click();
     await card.locator('.clip__music-pick:not([hidden])').waitFor();
     await card.locator('.clip__music-pick-name').waitFor();
@@ -620,9 +637,13 @@ test('music chart search and picks remain linked to the selected clip', { timeou
     await page.mouse.up();
     assert.ok(Number(await outGrip.getAttribute('aria-valuenow')) < outBefore - 0.5,
       'React lane keeps pointer trimming active');
+    await card.locator('.clip__music-solo').click();
+    assert.equal(await card.locator('.clip__music-solo').getAttribute('aria-pressed'), 'true');
+    await card.locator('.clip__music-solo').click();
+    assert.equal(await card.locator('.clip__music-solo').getAttribute('aria-pressed'), 'false');
     assert.equal(await card.locator('.clip__music-tiktok').getAttribute('href'), tracks[0].tiktok);
     assert.equal(await card.locator('[data-music-burn]').isChecked(), true);
-    await card.locator('[data-music-burn]').uncheck({ force: true });
+    await card.locator('.clip__music-burn').click();
     assert.equal(await card.locator('[data-music-burn]').isChecked(), false);
     assert.equal(await card.locator('.clip__track[data-track-id="chart-1"] .clip__track-pick').getAttribute('aria-pressed'), 'true');
     await card.locator('[data-music="volume"]').fill('0.4');
