@@ -2182,6 +2182,7 @@ pre#log{
    засыпают, но на экране только собранный кадр. Заголовок — над холстом,
    полоса управления — над всем. */
 .clip__composite, .clip__footage{position:absolute; inset:0; width:100%; height:100%; display:block}
+.clip__composite-mount{display:contents}
 .clip__footage{z-index:0; object-fit:cover; pointer-events:none}
 .clip__composite{z-index:1; cursor:pointer; background:#000}
 .clip__preview-box:not(.has-footage) .clip__composite,

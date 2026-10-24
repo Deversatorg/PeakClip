@@ -1,6 +1,7 @@
 import { formatTitleForOverlay } from './titleOverlay.js';
 import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
+import { flushSync } from 'react-dom';
 import { hideSubtitles, showSubtitles, subtitlesOn } from './subtitleOverlay.js';
 import SubtitlePanel from './features/clip-editor/SubtitlePanel.jsx';
 import TitlePanel from './features/clip-editor/TitlePanel.jsx';
@@ -11,6 +12,7 @@ import { MusicPickHeader, MusicPickActions } from './features/clip-editor/MusicS
 import FootageSelection from './features/clip-editor/FootageSelection.jsx';
 import { FootageCategoryChips, FootageGrid } from './features/clip-editor/FootageCatalog.jsx';
 import FootageUpload from './features/clip-editor/FootageUpload.jsx';
+import FootageComposite from './features/clip-editor/FootageComposite.jsx';
 import {
   loadTitleStyleMeta, defaultsFor, baseSizeFor, emScaleOf, previewVars,
   rememberStyle, recallStyle, pickStyle, listPresets, savePreset, deletePreset,
@@ -1879,6 +1881,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   unmountMusicSelections();
   unmountFootageSelections();
   unmountFootageCatalogs();
+  unmountFootageComposites();
   subtitleNotes.clear();
   const clipsList = $('clipsList');
   if (clipsList) clipsList.innerHTML = '';
@@ -3227,6 +3230,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
                    data-file-id="${esc(fileIdOf(c))}"
                    data-baked-grade="${bakedGrade}"
                    controls playsinline preload="${preload}" src="${main}"></video>
+            <div class="clip__composite-mount"></div>
             <div class="clip__title-overlay" data-style="${esc(styleId)}" aria-hidden="true">
               <span class="clip__title-overlay-text">${esc(titleDisplay)}</span>
             </div>
@@ -3645,6 +3649,46 @@ const musicSelectionRoots = new Map();
 const footageSelectionRoots = new Map();
 const footageSelectionStatuses = new Map();
 const footageCatalogRoots = new Map();
+const footageCompositeRoots = new Map();
+
+function unmountFootageComposite(key) {
+  const entry = footageCompositeRoots.get(key);
+  if (!entry) return;
+  footageComposites.delete(entry.card);
+  if (!footageComposites.size && footageRaf) {
+    cancelAnimationFrame(footageRaf);
+    footageRaf = 0;
+  }
+  if (entry.card._footThumb) entry.card._footThumb.onload = null;
+  delete entry.card._footThumb;
+  delete entry.card._footFrame;
+  entry.root.unmount();
+  footageCompositeRoots.delete(key);
+}
+
+function unmountFootageComposites() {
+  for (const key of footageCompositeRoots.keys()) unmountFootageComposite(key);
+}
+
+function renderFootageComposite(card) {
+  const key = card?.dataset.clipKey;
+  const box = card?.querySelector('.clip__preview-box');
+  const host = box?.querySelector('.clip__composite-mount');
+  const player = box?.querySelector('.clip__player');
+  if (!key || !host || !player || !card.isConnected || !card.classList.contains('clip--v')) return;
+  let entry = footageCompositeRoots.get(key);
+  if (entry && entry.host !== host) { unmountFootageComposite(key); entry = null; }
+  if (entry) return;
+  entry = { card, host, root: createRoot(host) };
+  footageCompositeRoots.set(key, entry);
+  // applyFootagePreview needs the video and canvas in the same call stack.
+  flushSync(() => entry.root.render(createElement(FootageComposite, {
+    player, formatTime: clock,
+    canHearFootage: activePlayer => !activePlayer.muted && !!(footageState(key).pick?.volume > 0),
+    onFrame: () => drawFootage(card),
+    onVideoError: event => handleFootageVideoError(card, event.currentTarget),
+  })));
+}
 
 function unmountFootageCatalog(key) {
   const entry = footageCatalogRoots.get(key);
@@ -4730,7 +4774,6 @@ function runLaneHead() {
 }
 
 const PLAY_ICON = '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 1.5v11l9-5.5z" fill="currentColor"/></svg>';
-const PAUSE_ICON = '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 1.5h3v11H3zM8 1.5h3v11H8z" fill="currentColor"/></svg>';
 const STEP_LEFT_ICON = '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M9 2.5 4.5 7 9 11.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const STEP_RIGHT_ICON = '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 2.5 9.5 7 5 11.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
@@ -5309,8 +5352,6 @@ function syncFootagePick(card) {
    одна полоса на весь кадр: пуск, время, перемотка, звук. */
 const footageComposites = new Set();   // карточки, у которых сейчас играет собранный кадр
 let footageRaf = 0;
-const VOLUME_ON_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6h3l4-3v10L5 10H2z" fill="currentColor"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.5a6 6 0 0 1 0 9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
-const VOLUME_OFF_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6h3l4-3v10L5 10H2z" fill="currentColor"/><path d="M11 6l4 4M15 6l-4 4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
 
 function compositeParts(card) {
   const box = card.querySelector('.clip__preview-box');
@@ -5319,61 +5360,18 @@ function compositeParts(card) {
     player: card.querySelector('.clip__player'),
     canvas: box && box.querySelector('.clip__composite'),
     video: box && box.querySelector('.clip__footage'),
-    bar: box && box.querySelector('.clip__compbar'),
   };
 }
 
-function compBarMarkup(tr) {
-  return `
-    <button type="button" class="clip__compbtn clip__compplay" aria-label="${esc(t(tr, 'js_foot_play', 'Смотреть'))}">${PLAY_ICON}</button>
-    <span class="clip__comptime">0:00 / 0:00</span>
-    <input type="range" class="clip__compseek" min="0" max="1000" step="1" value="0"
-           aria-label="${esc(t(tr, 'js_foot_seek', 'Перемотка'))}">
-    <button type="button" class="clip__compbtn clip__compmute" aria-pressed="false"
-            aria-label="${esc(t(tr, 'js_foot_mute', 'Без звука'))}">${VOLUME_ON_ICON}</button>`;
-}
-
-/* Холст, ролик под ним и полоса управления — один раз на карточку. */
-function ensureComposite(card) {
-  const { box } = compositeParts(card);
-  const key = card.dataset.clipKey;
-  let video = box.querySelector('.clip__footage');
-  if (!video) {
-    video = document.createElement('video');
-    video.className = 'clip__footage';
-    video.muted = true;
-    video.loop = true;
-    video.playsInline = true;
-    video.preload = 'auto';
-    video.tabIndex = -1;
-    video.setAttribute('aria-hidden', 'true');
-    // Выбор хранится дольше, чем живёт копия для предпросмотра на сервере:
-    // не загрузилась — один раз просим подготовить ролик заново.
-    video.addEventListener('error', () => {
-      const current = footageState(key).pick;
-      if (!current || !current.ready || video.dataset.retried === current.id) return;
-      video.dataset.retried = current.id;
-      video.dataset.src = '';
-      current.ready = false;
-      prepareFootage(card);
-    });
-    // Пока клип стоит, кадр перерисовывается по готовности ролика.
-    ['loadeddata', 'seeked'].forEach(name => video.addEventListener(name, () => drawFootage(card)));
-    box.insertBefore(video, box.querySelector('.clip__title-overlay'));
-  }
-  if (!box.querySelector('.clip__composite')) {
-    const canvas = document.createElement('canvas');
-    canvas.className = 'clip__composite';
-    canvas.setAttribute('aria-hidden', 'true');
-    box.insertBefore(canvas, box.querySelector('.clip__title-overlay'));
-    const bar = document.createElement('div');
-    bar.className = 'clip__compbar';
-    bar.innerHTML = compBarMarkup(currentTr());
-    box.append(bar);
-    if (typeof ResizeObserver !== 'undefined') {
-      new ResizeObserver(() => drawFootage(card)).observe(box);
-    }
-  }
+/* Выбор хранится дольше рабочей копии для предпросмотра: при ошибке один раз
+   попросить сервер подготовить её снова. Сам video и слушатель принадлежат React. */
+function handleFootageVideoError(card, video) {
+  const current = footageState(card.dataset.clipKey).pick;
+  if (!current || !current.ready || video.dataset.retried === current.id) return;
+  video.dataset.retried = current.id;
+  video.dataset.src = '';
+  current.ready = false;
+  prepareFootage(card);
 }
 
 /* Чистый мастер вертикали — тот же исходник, что берёт прожиг: без вшитого
@@ -5416,13 +5414,14 @@ function applyFootagePreview(card) {
     footageComposites.delete(card);
     const { video } = compositeParts(card);
     if (video) video.pause();
+    unmountFootageComposite(card.dataset.clipKey);
     player.controls = true;
     player.removeAttribute('tabindex');
     if (!player.dataset.liveBase) swapFootageBase(player, false);
     applySubtitlePreview(card);
     return;
   }
-  ensureComposite(card);
+  renderFootageComposite(card);
   const { video } = compositeParts(card);
   box.classList.add('has-footage');
   // Свои кнопки плеера закрыты холстом; управляет полоса на весь кадр.
@@ -5447,7 +5446,6 @@ function applyFootagePreview(card) {
   syncFootageClock(card);
   if (!player.paused && !player.ended) startFootageLoop(card);
   drawFootage(card);
-  syncCompBar(card);
   applySubtitlePreview(card);
 }
 
@@ -5522,37 +5520,6 @@ function footageFrame(card, video, id) {
   return thumb && thumb.complete && thumb.naturalWidth ? thumb : null;
 }
 
-function syncCompBar(card) {
-  const { player, bar, video } = compositeParts(card);
-  if (!bar || !player) return;
-  const tr = currentTr();
-  const playing = !player.paused && !player.ended;
-  const play = bar.querySelector('.clip__compplay');
-  if (play.dataset.state !== String(playing)) {
-    play.dataset.state = String(playing);
-    play.innerHTML = playing ? PAUSE_ICON : PLAY_ICON;
-    play.setAttribute('aria-label', playing ? t(tr, 'js_foot_pause', 'Пауза') : t(tr, 'js_foot_play', 'Смотреть'));
-  }
-  const duration = Number.isFinite(player.duration) ? player.duration : 0;
-  const now = player.currentTime || 0;
-  const time = `${clock(now)} / ${clock(duration)}`;
-  const label = bar.querySelector('.clip__comptime');
-  if (label.textContent !== time) label.textContent = time;
-  const seek = bar.querySelector('.clip__compseek');
-  if (document.activeElement !== seek) seek.value = String(duration ? Math.round((now / duration) * 1000) : 0);
-  seek.setAttribute('aria-valuetext', time);
-  const mute = bar.querySelector('.clip__compmute');
-  if (mute.dataset.state !== String(player.muted)) {
-    mute.dataset.state = String(player.muted);
-    mute.innerHTML = player.muted ? VOLUME_OFF_ICON : VOLUME_ON_ICON;
-    mute.setAttribute('aria-pressed', String(player.muted));
-  }
-  if (video) {
-    const pick = footageState(card.dataset.clipKey).pick;
-    video.muted = player.muted || !(pick && pick.volume > 0);
-  }
-}
-
 function footageLoop() {
   footageRaf = 0;
   footageComposites.forEach(card => {
@@ -5563,7 +5530,6 @@ function footageLoop() {
     }
     syncFootageClock(card);
     drawFootage(card);
-    syncCompBar(card);
   });
   if (footageComposites.size) footageRaf = requestAnimationFrame(footageLoop);
 }
@@ -5619,32 +5585,6 @@ function handleFootageMedia(e) {
   syncFootageClock(card);
   if (e.type === 'play') startFootageLoop(card);
   drawFootage(card);
-  syncCompBar(card);
-}
-
-/* Полоса управления и щелчок по кадру: пуск и пауза, перемотка, звук. */
-function handleCompositeClick(e) {
-  const box = e.target.closest && e.target.closest('.clip__preview-box.has-footage');
-  if (!box) return;
-  const player = box.querySelector('.clip__player');
-  if (e.target.closest('.clip__compmute')) {
-    player.muted = !player.muted;
-    syncCompBar(box.closest('.clip'));
-    return;
-  }
-  if (e.target.closest('.clip__compplay') || e.target.closest('.clip__composite')) {
-    if (player.paused || player.ended) player.play().catch(() => {});
-    else player.pause();
-  }
-}
-
-function handleCompositeInput(e) {
-  const seek = e.target;
-  if (!seek.matches || !seek.matches('.clip__compseek')) return;
-  const box = seek.closest('.clip__preview-box');
-  const player = box && box.querySelector('.clip__player');
-  if (!player || !Number.isFinite(player.duration)) return;
-  player.currentTime = (Number(seek.value) / 1000) * player.duration;
 }
 
 /* Наведение на обложку в библиотеке — короткий немой отрывок ролика вместо
@@ -6622,6 +6562,14 @@ function renderClips(clips, partial) {
     if (!active || !current ||
         (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
       unmountFootageCatalog(key);
+    }
+  }
+  for (const [key, entry] of footageCompositeRoots) {
+    const active = cards.find(card => card.key === entry.card.dataset.clipKey);
+    const current = entry.card;
+    if (!active ||
+        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
+      unmountFootageComposite(key);
     }
   }
   const fresh = reconcileClips($('clipsList'), cards);
@@ -8994,7 +8942,7 @@ clipClickHandlers = [handleCopyDescription,
                      handleMomentClick,
                      handleRevealTab, handleTileClick, handleStageClick,
                      handleClipTabClick, handleMusicClick,
-                     handleCompositeClick, handleClipManageClick,
+                     handleClipManageClick,
                      handleTabClearClick, handleVersionClick,
                      handleDownloadMenuClick, handleClipVoteClick, handleCtaSync];
 clipClickHandlers.forEach(h => document.addEventListener('click', h));
@@ -9053,7 +9001,7 @@ window.addEventListener('resize', laneResizeHandler);
 
 if (clipInputHandlers) clipInputHandlers.forEach(h => document.removeEventListener('input', h));
 clipInputHandlers = [handleTitleInput,
-                     handleCompositeInput, handleCtaSync];
+                     handleCtaSync];
 clipInputHandlers.forEach(h => document.addEventListener('input', h));
 
 if (clipChangeHandlers) clipChangeHandlers.forEach(h => document.removeEventListener('change', h));

@@ -685,6 +685,14 @@ test('footage selection controls persist layout and clear the preview', { timeou
     await card.locator('.clip__foot-tilebtn[data-foot-id="preset-1"]').click();
     await card.locator('.clip__foot-pick-name').waitFor();
     assert.equal(await card.locator('.clip__foot-pick-name').textContent(), 'Rain Loop');
+    assert.equal(await card.locator('.clip__composite').count(), 1);
+    await card.locator('.clip__compplay').click();
+    await page.waitForFunction(() => !document.querySelector('#clipStage .clip:not([hidden]) .clip__player')?.paused);
+    assert.equal(await card.locator('.clip__compplay').getAttribute('aria-label'), 'Пауза');
+    await card.locator('.clip__compmute').click();
+    assert.equal(await card.locator('.clip__player').evaluate(video => video.muted), true);
+    await card.locator('.clip__composite').click({ position: { x: 20, y: 20 } });
+    await page.waitForFunction(() => document.querySelector('#clipStage .clip:not([hidden]) .clip__player')?.paused);
     await card.locator('.clip__foot-posbtn[data-position="top"]').click();
     assert.equal(await card.locator('.clip__foot-posbtn[data-position="top"]').getAttribute('aria-pressed'), 'true');
     await card.locator('[data-foot="share"]').fill('0.5');
@@ -700,6 +708,7 @@ test('footage selection controls persist layout and clear the preview', { timeou
     await card.locator('.clip__foot-remove').click();
     assert.equal(await card.locator('.clip__foot-pick').isVisible(), false);
     assert.equal(await card.locator('.clip__preview-box').evaluate(box => box.classList.contains('has-footage')), false);
+    assert.equal(await card.locator('.clip__composite').count(), 0);
     await card.locator('.clip__foot-chip[data-cat="own"]').click();
     await card.locator('.clip__foot-tilebtn[data-foot-id="own-1"]').waitFor();
     const deleteButton = card.locator('.clip__foot-del[data-foot-id="own-1"]');
