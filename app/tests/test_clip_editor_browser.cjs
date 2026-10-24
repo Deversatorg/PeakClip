@@ -616,3 +616,71 @@ test('music chart search and picks remain linked to the selected clip', { timeou
     await site.close();
   }
 });
+
+test('footage selection controls persist layout and clear the preview', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'clip-editor-footage-job')
+      .replaceAll('<uuid:2>', 'clip-editor-footage-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    reply.clips[0].vertical_url = '/files/clip-editor-footage-job/vertical.mp4';
+    reply.clips[0].vertical_mode = 'split';
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': { status: 202, body: { job_id: 'clip-editor-footage-job' } },
+      'GET /api/jobs/clip-editor-footage-job': { status: 200, body: reply },
+      'GET /api/footage': { status: 200, body: { upload_mb: 500, links: false,
+        items: [{ id: 'preset-1', title: 'Rain Loop', category: 'games', kind: 'preset',
+          media_type: 'video', duration: 18, ready: true, has_audio: true }] } },
+    });
+    const video = fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4'));
+    await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4', body: video }));
+    await page.route('**/api/footage/preset-1/**', route => route.fulfill({ status: 200,
+      contentType: route.request().url().endsWith('/thumb') ? 'image/png' : 'video/mp4',
+      body: route.request().url().endsWith('/thumb')
+        ? Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')
+        : video }));
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 10_000 });
+    await page.locator('#clipDeck .cliptile').first().click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    const card = page.locator('#clipStage .clip:not([hidden])');
+    await card.locator('.clip__tab[data-tab="footage"]').click();
+    await card.locator('.clip__foot-tilebtn[data-foot-id="preset-1"]').click();
+    await card.locator('.clip__foot-pick-name').waitFor();
+    assert.equal(await card.locator('.clip__foot-pick-name').textContent(), 'Rain Loop');
+    await card.locator('.clip__foot-posbtn[data-position="top"]').click();
+    assert.equal(await card.locator('.clip__foot-posbtn[data-position="top"]').getAttribute('aria-pressed'), 'true');
+    await card.locator('[data-foot="share"]').fill('0.5');
+    assert.equal(await card.locator('[data-foot-out="share"]').textContent(), '50%');
+    const saved = await card.evaluate(element => localStorage.getItem(
+      `peakclip:footage:${element.dataset.runId}:${element.dataset.candidate}`));
+    assert.equal(JSON.parse(saved).pick.share, 0.5);
+    await page.locator('#clipStageNext').click();
+    await page.locator('#clipStagePrev').click();
+    assert.equal(await card.locator('[data-foot="share"]').inputValue(), '0.5');
+    assert.equal(await card.locator('.clip__foot-posbtn[data-position="top"]').getAttribute('aria-pressed'), 'true');
+    assert.equal(await card.locator('.clip__preview-box').evaluate(box => box.classList.contains('has-footage')), true);
+    await card.locator('.clip__foot-remove').click();
+    assert.equal(await card.locator('.clip__foot-pick').isVisible(), false);
+    assert.equal(await card.locator('.clip__preview-box').evaluate(box => box.classList.contains('has-footage')), false);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});

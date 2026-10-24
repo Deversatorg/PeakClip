@@ -8,6 +8,7 @@ import FramePanel from './features/clip-editor/FramePanel.jsx';
 import ColorPanel from './features/clip-editor/ColorPanel.jsx';
 import MusicCatalog from './features/clip-editor/MusicCatalog.jsx';
 import { MusicPickHeader, MusicPickActions } from './features/clip-editor/MusicSelection.jsx';
+import FootageSelection from './features/clip-editor/FootageSelection.jsx';
 import {
   loadTitleStyleMeta, defaultsFor, baseSizeFor, emScaleOf, previewVars,
   rememberStyle, recallStyle, pickStyle, listPresets, savePreset, deletePreset,
@@ -1874,6 +1875,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   unmountColorPanels();
   unmountMusicCatalogs();
   unmountMusicSelections();
+  unmountFootageSelections();
   subtitleNotes.clear();
   const clipsList = $('clipsList');
   if (clipsList) clipsList.innerHTML = '';
@@ -3637,6 +3639,40 @@ const framePanelUi = new Map();
 const colorPanelRoots = new Map();
 const musicCatalogRoots = new Map();
 const musicSelectionRoots = new Map();
+const footageSelectionRoots = new Map();
+const footageSelectionStatuses = new Map();
+
+function unmountFootageSelection(key) {
+  const entry = footageSelectionRoots.get(key);
+  if (!entry) return;
+  entry.root.unmount();
+  footageSelectionRoots.delete(key);
+  footageSelectionStatuses.delete(key);
+}
+
+function unmountFootageSelections() {
+  for (const key of footageSelectionRoots.keys()) unmountFootageSelection(key);
+  footageSelectionStatuses.clear();
+}
+
+function renderFootageSelection(card) {
+  const key = card && card.dataset.clipKey;
+  const host = card && card.querySelector('.clip__foot-pick-mount');
+  if (!key || !host || !card.isConnected) return;
+  let entry = footageSelectionRoots.get(key);
+  if (entry && entry.host !== host) { unmountFootageSelection(key); entry = null; }
+  if (!entry) {
+    entry = { host, root: createRoot(host) };
+    footageSelectionRoots.set(key, entry);
+  }
+  entry.root.render(createElement(FootageSelection, {
+    pick: footageState(key).pick,
+    status: footageSelectionStatuses.get(key) || null,
+    onPosition: position => changeFootagePosition(card, position),
+    onValue: (name, value) => changeFootageValue(card, name, value),
+    onRemove: () => removeFootagePick(card),
+  }));
+}
 
 function unmountMusicSelection(key) {
   const entry = musicSelectionRoots.get(key);
@@ -4756,8 +4792,6 @@ async function fillMusicList(card, showAll = false) {
     : t(tr, 'js_music_chart', 'Сейчас популярно');
   syncMusicPick(card);
 }
-function percent(value) { return `${Math.round(Number(value) * 100)}%`; }
-
 function syncMusicPick(card) {
   const box = card.querySelector('.clip__music-pick');
   const pick = musicPicks.get(card.dataset.clipKey);
@@ -5111,11 +5145,6 @@ function footageForBurn(card) {
 
 function footageControls(domKey, c, tr, isVertical) {
   const key = esc(domKey);
-  const knob = (name, labelKey, label, min, max, step) => `
-          <label class="clip__knob">
-            <span>${t(tr, labelKey, label)} <b data-foot-out="${name}"></b></span>
-            <input type="range" data-foot="${name}" min="${min}" max="${max}" step="${step}">
-          </label>`;
   if (!isVertical) {
     return `<div class="clip__style clip__footpanel" data-clip-id="${key}" data-vertical="0">
       <p class="clip__panel-empty">${t(tr, 'js_foot_no_vertical',
@@ -5128,35 +5157,7 @@ function footageControls(domKey, c, tr, isVertical) {
           'Второе видео или фото под клипом или над ним: держит взгляд, пока идёт речь. Попадёт в вертикальную версию после «Вшить в MP4».')}</p>
       </div>
 
-      <div class="clip__foot-pick" hidden>
-        <div class="clip__foot-pick-head">
-          <img class="clip__foot-pick-thumb" alt="" width="54" height="72">
-          <div class="clip__foot-pick-title">
-            <span class="clip__foot-pick-label">${t(tr, 'js_foot_pick', 'Вставка для этого клипа')}</span>
-            <b class="clip__foot-pick-name"></b>
-            <div class="clip__foot-pos" role="group" aria-label="${esc(t(tr, 'js_foot_position', 'Расположение'))}">
-              ${['bottom', 'top'].map(position => `<button type="button"
-                class="clip__foot-posbtn" data-position="${position}" aria-pressed="false">
-                <i class="clip__foot-posglyph clip__foot-posglyph--${position}" aria-hidden="true"></i>
-                ${footagePositionLabel(tr, position)}</button>`).join('')}
-            </div>
-          </div>
-        </div>
-        <div class="clip__grid clip__foot-set">
-          ${knob('share', 'js_foot_share', 'Доля кадра', 0.3, 0.6, 0.01)}
-          ${knob('scale', 'js_foot_scale', 'Масштаб вставки', 0.5, 2, 0.05)}
-          ${knob('focus', 'js_foot_focus', 'Кадр клипа', 0, 1, 0.01)}
-          ${knob('start', 'js_foot_start', 'Начало вставки', 0, 59, 0.5)}
-          ${knob('volume', 'js_foot_volume', 'Звук вставки', 0, 1, 0.05)}
-        </div>
-        <div class="clip__foot-pick-actions">
-          <button type="button" class="clip__ghost clip__foot-remove">
-            ${t(tr, 'js_foot_remove', 'Убрать вставку')}</button>
-          <p class="clip__foot-status" aria-live="polite"></p>
-        </div>
-        <p class="clip__foot-subnote">${t(tr, 'js_foot_nosubs',
-          'В предпросмотре кадр собран из чистого видео, без субтитров: при прожиге они лягут поверх готового кадра.')}</p>
-      </div>
+      <div class="clip__foot-pick-mount"></div>
       <p class="clip__foot-state" aria-live="polite"></p>
 
       <div class="clip__foot-chips" role="group" aria-label="${esc(t(tr, 'js_foot_cats', 'Раздел библиотеки'))}"></div>
@@ -5259,36 +5260,7 @@ function syncFootagePick(card) {
   const tr = currentTr();
   const state = footageState(card.dataset.clipKey);
   const pick = state.pick;
-  const box = panel.querySelector('.clip__foot-pick');
-  if (box) {
-    box.hidden = !pick;
-    if (pick) {
-      box.querySelector('.clip__foot-pick-name').textContent = pick.title;
-      const thumb = box.querySelector('.clip__foot-pick-thumb');
-      if (thumb.dataset.footId !== pick.id) { thumb.dataset.footId = pick.id; thumb.src = footageThumb(pick.id); }
-      box.querySelectorAll('.clip__foot-posbtn').forEach(btn => {
-        const on = btn.dataset.position === pick.position;
-        btn.classList.toggle('is-active', on);
-        btn.setAttribute('aria-pressed', String(on));
-      });
-      const isImage = pick.media_type === 'image';
-      const start = box.querySelector('[data-foot="start"]');
-      start.disabled = isImage;
-      start.max = String(Math.max(0, Math.floor((Number(pick.duration) || 60) - 1)));
-      const volume = box.querySelector('[data-foot="volume"]');
-      volume.disabled = pick.hasAudio === false || isImage;
-      box.querySelectorAll('[data-foot]').forEach(input => { input.value = String(pick[input.dataset.foot]); });
-      const out = name => box.querySelector(`[data-foot-out="${name}"]`);
-      out('share').textContent = percent(pick.share);
-      out('scale').textContent = percent(Number(pick.scale) || 1);
-      out('focus').textContent = pick.focus <= 0.02 ? t(tr, 'js_foot_focus_top', 'верх')
-        : pick.focus >= 0.98 ? t(tr, 'js_foot_focus_low', 'низ')
-        : Math.abs(pick.focus - 0.5) <= 0.02 ? t(tr, 'js_foot_focus_mid', 'центр') : percent(pick.focus);
-      out('start').textContent = isImage ? '—' : clock(pick.start);
-      out('volume').textContent = (pick.hasAudio === false || isImage) ? t(tr, 'js_foot_noaudio', 'нет звука')
-        : pick.volume > 0 ? percent(pick.volume) : t(tr, 'js_foot_muted', 'выкл');
-    }
-  }
+  renderFootageSelection(card);
   const note = panel.querySelector('.clip__foot-state');
   if (note) {
     note.textContent = pick && state.burned === footageLayoutKey(pick)
@@ -5707,10 +5679,9 @@ function handleFootageHover(e) {
 }
 
 function setFootageStatus(card, text, kind) {
-  const status = card.querySelector('.clip__foot-status');
-  if (!status) return;
-  status.textContent = text;
-  status.className = 'clip__foot-status' + (kind ? ' is-' + kind : '');
+  if (!card.isConnected) return;
+  footageSelectionStatuses.set(card.dataset.clipKey, { text, kind });
+  renderFootageSelection(card);
 }
 
 /* Рабочая копия и копия для предпросмотра. Свой ролик готов с загрузки,
@@ -5894,7 +5865,6 @@ async function handleFootageClick(e) {
   const card = target.closest && target.closest('.clip');
   const panel = card && target.closest('.clip__footpanel');
   if (!panel) return;
-  const state = footageState(card.dataset.clipKey);
   const chip = target.closest('.clip__foot-chip');
   if (chip) { panel.dataset.cat = chip.dataset.cat; fillFootageGrid(card); return; }
   if (target.closest('.clip__foot-plus')) {
@@ -5907,30 +5877,27 @@ async function handleFootageClick(e) {
   if (del) { deleteFootage(card, del); return; }
   const tile = target.closest('.clip__foot-tilebtn');
   if (tile) { pickFootage(card, tile.dataset.footId); return; }
-  const pos = target.closest('.clip__foot-posbtn');
-  if (pos && state.pick) {
-    state.pick.position = pos.dataset.position === 'top' ? 'top' : 'bottom';
-    commitFootage(card);
-    syncFootagePick(card);
-    return;
-  }
-  if (target.closest('.clip__foot-remove')) {
-    state.pick = null;
-    commitFootage(card);
-    syncFootagePick(card);
-    return;
-  }
   if (target.closest('.clip__foot-linkbtn')) addFootageLink(card);
 }
 
-function handleFootageInput(e) {
-  const target = e.target;
-  const name = target.dataset && target.dataset.foot;
-  const card = name && target.closest && target.closest('.clip');
-  if (!card || !target.closest('.clip__footpanel')) return;
+function changeFootagePosition(card, position) {
   const pick = footageState(card.dataset.clipKey).pick;
   if (!pick) return;
-  pick[name] = Number(target.value);
+  pick.position = position === 'top' ? 'top' : 'bottom';
+  commitFootage(card);
+  syncFootagePick(card);
+}
+
+function removeFootagePick(card) {
+  footageState(card.dataset.clipKey).pick = null;
+  commitFootage(card);
+  syncFootagePick(card);
+}
+
+function changeFootageValue(card, name, value) {
+  const pick = footageState(card.dataset.clipKey).pick;
+  if (!pick) return;
+  pick[name] = value;
   commitFootage(card);
   syncFootagePick(card);
 }
@@ -6723,6 +6690,14 @@ function renderClips(clips, partial) {
       unmountMusicSelection(key);
     }
   }
+  for (const [key, entry] of footageSelectionRoots) {
+    const active = cards.find(card => card.key === entry.host.closest('.clip')?.dataset.clipKey);
+    const current = entry.host.closest('.clip');
+    if (!active || !current ||
+        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
+      unmountFootageSelection(key);
+    }
+  }
   const fresh = reconcileClips($('clipsList'), cards);
   if (deck) reconcileClips(deck, tiles);
   STAGE_KEYS = cards.map(entry => entry.key);
@@ -6746,6 +6721,7 @@ function renderClips(clips, partial) {
     renderColorPanel(card);
     renderMusicCatalog(card);
     renderMusicSelection(card);
+    renderFootageSelection(card);
     if (card.dataset.clipKey === STAGE_KEY && STAGE_TAB === 'music') fillMusicList(card);
     applyTitlePreview(card);
     // Что вшито в файл — с первого появления карточки; пересобранная
@@ -9150,7 +9126,7 @@ window.addEventListener('resize', laneResizeHandler);
 
 if (clipInputHandlers) clipInputHandlers.forEach(h => document.removeEventListener('input', h));
 clipInputHandlers = [handleTitleInput,
-                     handleFootageInput, handleCompositeInput, handleCtaSync];
+                     handleCompositeInput, handleCtaSync];
 clipInputHandlers.forEach(h => document.addEventListener('input', h));
 
 if (clipChangeHandlers) clipChangeHandlers.forEach(h => document.removeEventListener('change', h));
