@@ -529,3 +529,82 @@ test('color controls update the preview and burn request, then reset to neutral'
     await site.close();
   }
 });
+
+test('music chart search and picks remain linked to the selected clip', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'clip-editor-music-job')
+      .replaceAll('<uuid:2>', 'clip-editor-music-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    const tracks = Array.from({ length: 11 }, (_, index) => ({
+      id: `chart-${index + 1}`, artist: 'Mira', title: `Chart ${index + 1}`,
+      position: index + 1, preview: `/files/clip-editor-music-job/audio-${index + 1}.mp3`,
+      tiktok: 'https://www.tiktok.com/music/example',
+    }));
+    const searchTrack = { id: 'search-1', artist: 'Noah', title: 'Night Drive', position: 1,
+      preview: '/files/clip-editor-music-job/search.mp3', tiktok: 'https://www.tiktok.com/music/search' };
+    const softTrack = { ...searchTrack, id: 'search-2', title: 'Soft Light' };
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': { status: 202, body: { job_id: 'clip-editor-music-job' } },
+      'GET /api/jobs/clip-editor-music-job': { status: 200, body: reply },
+      'GET /api/music/trends': { status: 200, body: { tracks, burn: false, full: false, stale: false } },
+      'GET /api/music/search': async (_request, url) => {
+        if (url.searchParams.get('q') === 'slow') await new Promise(resolve => setTimeout(resolve, 1500));
+        return { status: 200, body: { tracks: [url.searchParams.get('q') === 'soft' ? softTrack : searchTrack] } };
+      },
+      'GET /api/music/peaks/chart-1': { status: 200, body: { duration: 30, peaks: [0.2, 0.8] } },
+      'GET /api/music/peaks/search-1': { status: 200, body: { duration: 30, peaks: [0.1, 0.7] } },
+    });
+    await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
+      body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 10_000 });
+    await page.locator('#clipDeck .cliptile').first().click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    const card = page.locator('#clipStage .clip:not([hidden])');
+    await card.locator('.clip__tab[data-tab="music"]').click();
+    await card.locator('.clip__track').first().waitFor();
+    assert.equal(await card.locator('.clip__track').count(), 10);
+    await card.locator('.clip__music-all').click();
+    assert.equal(await card.locator('.clip__track').count(), 11);
+    await card.locator('.clip__track[data-track-id="chart-1"] .clip__track-pick').click();
+    await card.locator('.clip__music-pick:not([hidden])').waitFor();
+    assert.equal(await card.locator('.clip__track[data-track-id="chart-1"] .clip__track-pick').getAttribute('aria-pressed'), 'true');
+    await card.locator('[data-music="volume"]').fill('0.4');
+    await card.locator('.clip__music-q').fill('night');
+    await card.locator('.clip__track[data-track-id="search-1"]').waitFor();
+    assert.equal(await card.locator('.clip__track').count(), 1);
+    await card.locator('.clip__track[data-track-id="search-1"] .clip__track-pick').click();
+    assert.equal(await card.locator('[data-music="volume"]').inputValue(), '0.4');
+    assert.equal(await card.locator('.clip__track[data-track-id="search-1"] .clip__track-pick').getAttribute('aria-pressed'), 'true');
+    await card.locator('.clip__track[data-track-id="search-1"] .clip__track-pick').click();
+    assert.equal(await card.locator('.clip__music-pick').isVisible(), false);
+    const slowRequest = page.waitForRequest(request => request.url().includes('/api/music/search?q=slow'));
+    await card.locator('.clip__music-q').fill('slow');
+    await slowRequest;
+    await card.locator('.clip__music-q').fill('soft');
+    await card.locator('.clip__track[data-track-id="search-2"]').waitFor();
+    await page.waitForTimeout(1550);
+    assert.equal(await card.locator('.clip__track').count(), 1, 'older search result cannot replace a newer query');
+    assert.equal(await card.locator('.clip__track').first().getAttribute('data-track-id'), 'search-2');
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});

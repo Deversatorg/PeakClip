@@ -6,6 +6,7 @@ import SubtitlePanel from './features/clip-editor/SubtitlePanel.jsx';
 import TitlePanel from './features/clip-editor/TitlePanel.jsx';
 import FramePanel from './features/clip-editor/FramePanel.jsx';
 import ColorPanel from './features/clip-editor/ColorPanel.jsx';
+import MusicCatalog from './features/clip-editor/MusicCatalog.jsx';
 import {
   loadTitleStyleMeta, defaultsFor, baseSizeFor, emScaleOf, previewVars,
   rememberStyle, recallStyle, pickStyle, listPresets, savePreset, deletePreset,
@@ -1870,6 +1871,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   unmountTitlePanels();
   unmountFramePanels();
   unmountColorPanels();
+  unmountMusicCatalogs();
   subtitleNotes.clear();
   const clipsList = $('clipsList');
   if (clipsList) clipsList.innerHTML = '';
@@ -3631,6 +3633,70 @@ const titlePanelRoots = new Map();
 const framePanelRoots = new Map();
 const framePanelUi = new Map();
 const colorPanelRoots = new Map();
+const musicCatalogRoots = new Map();
+
+function unmountMusicCatalog(key) {
+  const entry = musicCatalogRoots.get(key);
+  if (!entry) return;
+  entry.root.unmount();
+  musicCatalogRoots.delete(key);
+  const ui = musicCatalogUi.get(key);
+  if (ui?.timer) clearTimeout(ui.timer);
+  musicCatalogUi.delete(key);
+}
+
+function unmountMusicCatalogs() {
+  for (const key of musicCatalogRoots.keys()) unmountMusicCatalog(key);
+}
+
+function renderMusicCatalog(card) {
+  const host = card && card.querySelector('.clip__music-catalog-mount');
+  const key = card && card.dataset.clipKey;
+  if (!host || !key) return;
+  let entry = musicCatalogRoots.get(key);
+  if (entry && entry.host !== host) { unmountMusicCatalog(key); entry = null; }
+  if (!entry) {
+    entry = { host, root: createRoot(host) };
+    musicCatalogRoots.set(key, entry);
+  }
+  let ui = musicCatalogUi.get(key);
+  if (!ui) {
+    ui = { query: '', tracks: [], loadedQuery: null, filled: false,
+      loading: true, error: null, heading: '', source: null, showAll: false, timer: null };
+    musicCatalogUi.set(key, ui);
+  }
+  const visible = ui.showAll || ui.query.trim().length >= 2
+    ? ui.tracks : ui.tracks.slice(0, MUSIC_FIRST);
+  entry.root.render(createElement(MusicCatalog, {
+    query: ui.query,
+    onQueryChange: query => {
+      ui.query = query;
+      ui.showAll = false;
+      renderMusicCatalog(card);
+      clearTimeout(ui.timer);
+      ui.timer = setTimeout(() => fillMusicList(card), 350);
+    },
+    tracks: visible,
+    pickedId: musicPicks.get(key)?.id || null,
+    playingId: musicPlay.mode === 'listen' ? musicPlay.trackId : null,
+    loading: ui.loading,
+    error: ui.error,
+    heading: ui.heading,
+    sourceInfo: { show: ui.filled, updatedAt: ui.query.trim().length >= 2 ? null : ui.source?.updatedAt,
+      stale: ui.query.trim().length >= 2 ? false : ui.source?.stale },
+    showMoreCount: ui.loading || ui.error ? 0 : Math.max(0, ui.tracks.length - visible.length),
+    onShowMore: () => fillMusicList(card, true),
+    onPick: trackId => pickMusicTrack(card, trackId),
+    onListen: trackId => listenTrack(card, trackId),
+  }));
+}
+
+function renderAllMusicCatalogs() {
+  for (const entry of musicCatalogRoots.values()) {
+    const card = entry.host.closest('.clip');
+    if (card) renderMusicCatalog(card);
+  }
+}
 
 function unmountColorPanel(key) {
   const entry = colorPanelRoots.get(key);
@@ -4020,6 +4086,7 @@ function selectClipTab(card, tab) {
    pick.source, длину этого звука — pick.duration. */
 const musicPicks = new Map();          // domKey -> {id, artist, title, tiktok, preview, volume, clipVolume,
                                        //            source, duration, start, length, offset, burn}
+const musicCatalogUi = new Map();      // clip key -> React search/list state
 const musicTracks = new Map();         // id -> трек из чарта или поиска
 const musicSearches = new Map();       // запрос -> Promise ответа
 let musicTrends = null;                // Promise ответа /api/music/trends
@@ -4055,7 +4122,6 @@ async function musicForBurn(card) {
            start: f.start, length: f.length, offset: f.offset,
            volume: Number(pick.volume), clip_volume: Number(pick.clipVolume) };
 }
-let musicSearchTimer = null;
 
 /* Ключ памяти — прогон и момент: тот же клип, открытый из истории или после
    перезагрузки, находит свой выбор. Собирается из данных клипа (clipCard ещё
@@ -4604,16 +4670,7 @@ function musicControls(domKey, c, tr) {
         </label>
       </div>
 
-      <label class="clip__music-search">
-        <span class="vh">${t(tr, 'js_music_search', 'Найти трек или исполнителя')}</span>
-        <input type="search" class="clip__music-q" maxlength="100" autocomplete="off"
-               placeholder="${esc(t(tr, 'js_music_search', 'Найти трек или исполнителя'))}">
-      </label>
-      <p class="clip__music-listhead" aria-live="polite"></p>
-      <ol class="clip__music-list">
-        <li class="clip__music-note">${t(tr, 'js_music_loading', 'Загружаю чарт…')}</li>
-      </ol>
-      <p class="clip__music-source"></p>
+      <div class="clip__music-catalog-mount"></div>
     </div>`;
 }
 
@@ -4639,77 +4696,42 @@ function searchMusic(query) {
   return musicSearches.get(key);
 }
 
-function musicTrackRow(track, picked, tr) {
-  const on = picked && picked.id === track.id;
-  const playing = musicPlay.mode === 'listen' && musicPlay.trackId === track.id;
-  const listen = t(tr, 'js_music_listen', 'Слушать');
-  return `<li class="clip__track${on ? ' is-picked' : ''}${playing ? ' is-playing' : ''}" data-track-id="${esc(track.id)}">
-      <button type="button" class="clip__track-play" data-track-id="${esc(track.id)}"
-              aria-label="${esc(`${listen}: ${track.artist} — ${track.title}`)}"
-              ${track.preview ? '' : `disabled title="${esc(t(tr, 'js_music_nopreview', 'без превью'))}"`}>
-        ${track.cover ? `<img class="clip__track-cover" src="${esc(track.cover)}" alt="" loading="lazy" width="40" height="40">`
-                      : '<span class="clip__track-cover"></span>'}
-        <span class="clip__track-playicon">${playing ? PAUSE_ICON : PLAY_ICON}</span>
-      </button>
-      <span class="clip__track-pos">${track.position || ''}</span>
-      <span class="clip__track-txt">
-        <b>${esc(track.title)}</b>
-        <small>${esc(track.artist)}</small>
-      </span>
-      <button type="button" class="clip__ghost clip__track-pick" data-track-id="${esc(track.id)}"
-              aria-pressed="${on}">
-        ${on ? t(tr, 'js_music_chosen', 'Выбран') : t(tr, 'js_music_choose', 'Выбрать')}</button>
-    </li>`;
-}
-
 async function fillMusicList(card, showAll = false) {
-  const list = card.querySelector('.clip__music-list');
-  if (!list) return;
-  const field = card.querySelector('.clip__music-q');
-  const query = field ? field.value.trim() : '';
+  const key = card.dataset.clipKey;
+  const ui = musicCatalogUi.get(key);
+  if (!ui) return;
+  const query = ui.query.trim();
   const searching = query.length >= 2;
-  if (list.dataset.filled === '1' && !showAll && list.dataset.query === query) { syncMusicPick(card); return; }
+  if (ui.filled && !showAll && ui.loadedQuery === query) { syncMusicPick(card); return; }
+  if (showAll) ui.showAll = true;
+  ui.loading = true;
+  ui.error = null;
+  renderMusicCatalog(card);
   const tr = currentTr();
   let data;
   try {
     data = searching ? await searchMusic(query) : await loadMusicTrends();
   } catch {
-    list.innerHTML = `<li class="clip__music-note is-error">${searching
-      ? t(tr, 'js_music_search_error', 'Поиск сейчас недоступен. Попробуйте позже.')
-      : t(tr, 'js_music_error', 'Чарт сейчас недоступен. Попробуйте позже.')}</li>`;
+    if (musicCatalogUi.get(key) !== ui || ui.query.trim() !== query) return;
+    ui.loading = false;
+    ui.error = searching ? 'search' : 'chart';
+    renderMusicCatalog(card);
     return;
   }
-  // Пока ответ шёл, запрос могли поменять — показывать старый ответ нельзя.
-  if ((field ? field.value.trim() : '') !== query) return;
-  const tracks = data.tracks || [];
-  tracks.forEach(track => musicTracks.set(track.id, track));
-  const picked = musicPicks.get(card.dataset.clipKey);
-  const visible = showAll || searching ? tracks : tracks.slice(0, MUSIC_FIRST);
-  list.innerHTML = tracks.length
-    ? visible.map(track => musicTrackRow(track, picked, tr)).join('') +
-      (visible.length < tracks.length
-        ? `<li class="clip__music-more"><button type="button" class="clip__panel-reset clip__music-all">${
-            t(tr, 'js_music_more', 'Показать ещё {n}').replace('{n}', tracks.length - visible.length)}</button></li>`
-        : '')
-    : `<li class="clip__music-note">${t(tr, 'js_music_nothing', 'Ничего не нашлось. Попробуйте другое название.')}</li>`;
-  list.dataset.filled = '1';
-  list.dataset.query = query;
-  const head = card.querySelector('.clip__music-listhead');
-  if (head) {
-    head.textContent = searching
-      ? t(tr, 'js_music_found', 'Найдено: {n}').replace('{n}', tracks.length)
-      : t(tr, 'js_music_chart', 'Сейчас популярно');
-  }
-  const source = card.querySelector('.clip__music-source');
-  if (source) {
-    const when = !searching && data.updatedAt ? new Date(data.updatedAt * 1000).toLocaleString() : '';
-    source.innerHTML = `${t(tr, 'js_music_source', 'По данным чарта')} <a href="https://www.deezer.com/"
-        target="_blank" rel="noopener noreferrer">Deezer</a>${when ? ' · ' + esc(when) : ''}${
-        !searching && data.stale ? ' · ' + t(tr, 'js_music_stale', 'данные могли устареть') : ''}`;
-  }
+  // An older search response must not overwrite the query currently in React.
+  if (musicCatalogUi.get(key) !== ui || ui.query.trim() !== query) return;
+  ui.tracks = data.tracks || [];
+  ui.tracks.forEach(track => musicTracks.set(track.id, track));
+  ui.loading = false;
+  ui.error = null;
+  ui.filled = true;
+  ui.loadedQuery = query;
+  ui.source = data;
+  ui.heading = searching
+    ? t(tr, 'js_music_found', 'Найдено: {n}').replace('{n}', ui.tracks.length)
+    : t(tr, 'js_music_chart', 'Сейчас популярно');
   syncMusicPick(card);
 }
-
 function percent(value) { return `${Math.round(Number(value) * 100)}%`; }
 
 function syncMusicPick(card) {
@@ -4743,15 +4765,7 @@ function syncMusicPick(card) {
       if (lane) { lane.dataset.track = ''; lane.shape = null; }
     }
   }
-  card.querySelectorAll('.clip__track').forEach(row => {
-    const on = !!pick && row.dataset.trackId === pick.id;
-    row.classList.toggle('is-picked', on);
-    const btn = row.querySelector('.clip__track-pick');
-    if (btn) {
-      btn.setAttribute('aria-pressed', String(on));
-      btn.textContent = on ? t(tr, 'js_music_chosen', 'Выбран') : t(tr, 'js_music_choose', 'Выбрать');
-    }
-  });
+  renderMusicCatalog(card);
   syncTabSummary(card, 'music');
 }
 
@@ -4785,11 +4799,6 @@ function stopMusic() {
     player.removeEventListener('ended', stopMusic);
     player.removeEventListener('timeupdate', syncLaneHead);
   }
-  document.querySelectorAll('.clip__track.is-playing').forEach(row => {
-    row.classList.remove('is-playing');
-    const icon = row.querySelector('.clip__track-playicon');
-    if (icon) icon.innerHTML = PLAY_ICON;
-  });
   cancelAnimationFrame(musicPlay.raf);
   if (card) {
     card.querySelectorAll('.clip__music-try, .clip__music-solo').forEach(btn => {
@@ -4803,6 +4812,7 @@ function stopMusic() {
   musicPlay.player = null;
   musicPlay.card = null;
   musicPlay.full = false;
+  renderAllMusicCatalogs();
 }
 
 /* Подписанная ссылка на превью живёт около суток, а выбор хранится дольше.
@@ -4839,11 +4849,7 @@ function listenTrack(card, trackId) {
   audio.src = track.preview;
   audio.currentTime = 0;
   audio.volume = 1;
-  card.querySelectorAll(`.clip__track[data-track-id="${CSS.escape(trackId)}"]`).forEach(row => {
-    row.classList.add('is-playing');
-    const icon = row.querySelector('.clip__track-playicon');
-    if (icon) icon.innerHTML = PAUSE_ICON;
-  });
+  renderAllMusicCatalogs();
   audio.play().catch(stopMusic);
 }
 
@@ -4919,7 +4925,6 @@ async function handleMusicClick(e) {
   const target = e.target;
   const card = target.closest && target.closest('.clip');
   if (!card || !target.closest('.clip__music')) return;
-  if (target.closest('.clip__music-all')) { fillMusicList(card, true); return; }
   if (target.closest('.clip__music-try')) { tryOnClip(card); return; }
   if (target.closest('.clip__music-solo')) { soloFragment(card); return; }
   const step = target.closest('.clip__music-step');
@@ -4931,8 +4936,6 @@ async function handleMusicClick(e) {
     applyFragment(card, pick, true);
     return;
   }
-  const play = target.closest('.clip__track-play');
-  if (play) { listenTrack(card, play.dataset.trackId); return; }
   const copy = target.closest('.clip__music-copy');
   if (copy) {
     const pick = musicPicks.get(card.dataset.clipKey);
@@ -4944,9 +4947,10 @@ async function handleMusicClick(e) {
     setTimeout(() => { copy.textContent = t(tr, 'js_music_copy', 'Скопировать название'); }, 1600);
     return;
   }
-  const pickBtn = target.closest('.clip__track-pick');
-  if (!pickBtn) return;
-  const track = musicTracks.get(pickBtn.dataset.trackId);
+}
+
+function pickMusicTrack(card, trackId) {
+  const track = musicTracks.get(trackId);
   if (!track) return;
   const current = musicPicks.get(card.dataset.clipKey);
   // Звучал фрагмент прежнего выбора — под другой трек он уже не тот.
@@ -4977,13 +4981,6 @@ function handleMusicInput(e) {
     pick.burn = target.checked;
     saveMusicPick(card, pick);
     syncDownloadCta(card);   // в файл теперь ляжет другой звук
-    return;
-  }
-  if (target.matches('.clip__music-q')) {
-    clearTimeout(musicSearchTimer);
-    // Ждём паузы в наборе: запрос на каждую букву — лишняя нагрузка на
-    // Deezer и мигающий список.
-    musicSearchTimer = setTimeout(() => fillMusicList(card), 350);
     return;
   }
   const name = target.dataset && target.dataset.music;
@@ -6708,6 +6705,14 @@ function renderClips(clips, partial) {
       unmountColorPanel(key);
     }
   }
+  for (const [key, entry] of musicCatalogRoots) {
+    const active = cards.find(card => card.key === entry.host.closest('.clip')?.dataset.clipKey);
+    const current = entry.host.closest('.clip');
+    if (!active || !current ||
+        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
+      unmountMusicCatalog(key);
+    }
+  }
   const fresh = reconcileClips($('clipsList'), cards);
   if (deck) reconcileClips(deck, tiles);
   STAGE_KEYS = cards.map(entry => entry.key);
@@ -6729,6 +6734,8 @@ function renderClips(clips, partial) {
     renderTitlePanel(card);
     renderFramePanel(card);
     renderColorPanel(card);
+    renderMusicCatalog(card);
+    if (card.dataset.clipKey === STAGE_KEY && STAGE_TAB === 'music') fillMusicList(card);
     applyTitlePreview(card);
     // Что вшито в файл — с первого появления карточки; пересобранная
     // карточка помнит прежнее (правки могли быть и не вшиты).
