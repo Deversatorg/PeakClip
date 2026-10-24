@@ -107,3 +107,31 @@ it('clears its source and removes media listeners and pending frame on disposal'
   expect(state.context.fillRect).toHaveBeenCalledTimes(drawCount)
   expect(cancelAnimationFrame).toHaveBeenCalled()
 })
+
+it('holds the last video frame while seeking and drops it when the footage changes', () => {
+  const state = setup(pick)
+  const frameDraw = vi.fn()
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    drawImage: frameDraw,
+  } as unknown as CanvasRenderingContext2D)
+  Object.defineProperties(state.video, {
+    readyState: { value: 2, configurable: true },
+    videoWidth: { value: 480, configurable: true },
+    videoHeight: { value: 640, configurable: true },
+    seeking: { value: false, configurable: true },
+  })
+  state.adapter.update()
+  expect(frameDraw).toHaveBeenCalledWith(state.video, 0, 0)
+  const cachedFrame = state.calls.find(args => args[0] instanceof HTMLCanvasElement)?.[0]
+  expect(cachedFrame).toBeInstanceOf(HTMLCanvasElement)
+
+  Object.defineProperty(state.video, 'seeking', { value: true, configurable: true })
+  state.adapter.draw()
+  expect(state.calls.at(-1)?.[0]).toBe(cachedFrame)
+
+  const beforeChange = state.calls.length
+  state.setPick({ ...pick, id: 'two' })
+  state.adapter.update()
+  expect(state.calls.slice(beforeChange).every(args => args[0] !== cachedFrame)).toBe(true)
+  state.adapter.dispose()
+})
