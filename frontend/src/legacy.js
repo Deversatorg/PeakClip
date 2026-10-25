@@ -54,6 +54,10 @@ import {
   normalizeSubState, burnedSubtitles,
 } from './features/clip-editor/subtitleModel';
 import { subtitleSelectionStore } from './features/clip-editor/subtitleSelectionStore';
+import {
+  activeDecorVersion, bakedDecorParts, DecorBaselineStore,
+  firstUnbakedDecorPart, NO_DECOR, sameDecor,
+} from './features/clip-editor/decorModel';
 import { editorSession } from './features/clip-editor/editorSession';
 import { registerStageCommands } from './features/clip-editor/stageCommands';
 import { StageMedia } from './features/clip-editor/stageMedia';
@@ -4165,7 +4169,8 @@ function syncLiveBase(card) {
   const live = !!unbakedDecor(card);
   card.classList.toggle('is-live', live);
   card.classList.toggle('is-baked', !live);
-  const fileClean = bakedDecor.get(input.dataset.clipId) === JSON.stringify(NO_DECOR);
+  const fileClean = bakedDecor.has(input.dataset.clipId)
+    && sameDecor(bakedDecor.get(input.dataset.clipId), NO_DECOR);
   const box = card.querySelector('.clip__preview-box');
   const footage = !!(box && box.classList.contains('has-footage'));
   if (live && !fileClean) {
@@ -4208,7 +4213,8 @@ async function applySubtitlePreview(card) {
   }
   // Чистый мастер не открылся (сеть, старый клип без мастера) — рисовать
   // поверх вшитого значило бы двоить буквы.
-  const fileClean = bakedDecor.get(input.dataset.clipId) === JSON.stringify(NO_DECOR);
+  const fileClean = bakedDecor.has(input.dataset.clipId)
+    && sameDecor(bakedDecor.get(input.dataset.clipId), NO_DECOR);
   if (!fileClean && !player.dataset.footBase) {
     hideSubtitles();
     setNote(t(tr, 'js_subs_note_burned',
@@ -5522,9 +5528,7 @@ function clearClipPicks(card) {
    помнит, какое оформление вшито в файл (строкой — по ней и сравнивает), и
    при расхождении «Скачать» сначала спрашивает: вшить и скачать, вернуться к
    правке или скачать как есть. */
-const bakedDecor = new Map();   // domKey -> строка оформления, вшитого в файл
-
-const NO_DECOR = { title: null, subs: null, color: null, music: null, footage: null };
+const bakedDecor = new DecorBaselineStore();
 
 /* Оформление, которое ушло бы в файл по «Вшить в MP4» сейчас. */
 function decorParts(card) {
@@ -5554,54 +5558,32 @@ function decorParts(card) {
 function bakedParts(card) {
   const input = card.querySelector('.clip__title-input');
   const entry = clipVersions.get(input.dataset.clipId);
-  const versions = (entry && entry.versions) || [];
-  const active = versions.find(v => entry.active && (v.version_id || v.id) === entry.active)
-    || versions.find(v => v.active) || null;
-  const burned = active ? active.subtitles || null : null;
-  // Клип со словами, в который ничего не вшито, — исходник после нарезки.
-  if (card.dataset.words && !burned) return NO_DECOR;
-  const now = decorParts(card);
-  // Субтитры старых клипов вшиты при нарезке, и вкладки у них нет — как в decorParts.
-  const subs = card.dataset.words && burned && burned !== 'off'
-    ? normalizeSubState({ enabled: true, ...burned }) : null;
-  return {
-    title: active && active.title_off ? null : now.title,
-    subs: subs ? { style: subs.style, position: subs.position } : null,
-    color: now.color,
-    music: active && active.music ? now.music : null,
-    footage: active && active.footage ? now.footage : null,
-  };
+  return bakedDecorParts({ current: decorParts(card), activeVersion: activeDecorVersion(entry),
+    words: !!card.dataset.words });
 }
 
 function markBaked(card) {
   const input = card && card.querySelector('.clip__title-input');
   if (!input) return;
-  bakedDecor.set(input.dataset.clipId, JSON.stringify(bakedParts(card)));
+  bakedDecor.set(input.dataset.clipId, bakedParts(card));
   syncDownloadCta(card);
 }
 
 /* Оформление карточки, если оно расходится с файлом, иначе null. */
 function unbakedDecor(card) {
   const input = card && card.querySelector('.clip__title-input');
-  if (!input || !bakedDecor.has(input.dataset.clipId)) return null;
-  const now = decorParts(card);
-  return JSON.stringify(now) === bakedDecor.get(input.dataset.clipId) ? null : now;
+  if (!input) return null;
+  return bakedDecor.getUnbaked(input.dataset.clipId, decorParts(card));
 }
 
 /* Вкладка, с которой начинать правку: первая, где окно расходится с файлом. */
 function firstUnbakedTab(card) {
   const input = card.querySelector('.clip__title-input');
   const now = decorParts(card);
-  let baked = NO_DECOR;
-  try {
-    baked = JSON.parse(bakedDecor.get(input.dataset.clipId)) || NO_DECOR;
-  } catch {
-    baked = NO_DECOR;
-  }
-  const has = tab => !!card.querySelector(`.clip__tab[data-tab="${tab}"]`);
-  const order = ['subs', 'title', 'color', 'music', 'footage'];
-  return order.find(part => has(part) && JSON.stringify(now[part]) !== JSON.stringify(baked[part]))
-    || (has('subs') ? 'subs' : 'title');
+  const baked = bakedDecor.get(input.dataset.clipId) || NO_DECOR;
+  const available = new Set(['subs', 'title', 'color', 'music', 'footage']
+    .filter(tab => card.querySelector(`.clip__tab[data-tab="${tab}"]`)));
+  return firstUnbakedDecorPart(now, baked, available);
 }
 
 function openDecorTab(card, tab) {
