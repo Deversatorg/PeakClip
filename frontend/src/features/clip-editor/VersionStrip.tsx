@@ -16,7 +16,7 @@ export interface ClipVersion {
 
 export interface VersionStripProps {
   domKey?: string
-  versions: ClipVersion[]
+  versions: readonly ClipVersion[]
   activeVersion?: string | number | null
   busy?: boolean
   status?: string | null

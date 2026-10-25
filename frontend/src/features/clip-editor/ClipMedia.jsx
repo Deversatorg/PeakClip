@@ -1,3 +1,5 @@
+import ConnectedVersionStrip from './ConnectedVersionStrip'
+
 /** @param {{
  *   domKey: string,
  *   isVertical: boolean,
@@ -7,6 +9,7 @@
  *   src: string,
  *   styleId: string,
  *   titleDisplay: string,
+ *   onVersionSwitch?: (versionId: string | number) => void,
  * }} props */
 export default function ClipMedia({
   domKey,
@@ -17,6 +20,7 @@ export default function ClipMedia({
   src,
   styleId,
   titleDisplay,
+  onVersionSwitch = () => {},
 }) {
   const orientation = isVertical ? 'v' : 'h'
 
@@ -36,6 +40,6 @@ export default function ClipMedia({
         <span className="clip__title-overlay-text">{titleDisplay}</span>
       </div>
     </div>
-    <div className="clip__vers-mount" />
+    <ConnectedVersionStrip domKey={domKey} onSwitch={onVersionSwitch} />
   </div>
 }

@@ -1,0 +1,85 @@
+// @vitest-environment node
+import { afterEach, expect, it, vi } from 'vitest'
+import * as versionStore from './features/clip-editor/versionStore'
+import { sliceLegacy } from './test/legacySlice'
+
+afterEach(() => versionStore.clearAll())
+
+interface Card {
+  dataset: { burning: string }
+  isConnected: boolean
+  querySelector: () => { dataset: { clipId: string; url: string }; value: string }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(yes => { resolve = yes })
+  return { promise, resolve }
+}
+
+function setup() {
+  const answer = deferred<Response>()
+  const fetch = vi.fn((_url: string, _init?: RequestInit) => answer.promise)
+  const apply = vi.fn()
+  const restoreTitle = vi.fn()
+  const restoreGrade = vi.fn()
+  const input = { dataset: { clipId: 'clip-a', url: '/files/original.mp4' }, value: 'Draft title' }
+  const card: Card = { dataset: { burning: '' }, isConnected: true, querySelector: () => input }
+  const scope = sliceLegacy<{ switchCardVersion: (card: Card, id: string, tr: object) => Promise<void> }>(
+    ['switchCardVersion'], {
+      versionStore, fetch, isValidClipUrl: () => true,
+      recoverClipUrl: () => '', t: (_tr: object, _key: string, fallback: string) => fallback,
+      twinCards: () => [], restoreVersionTitleStyle: restoreTitle,
+      restoreVersionColorGrade: restoreGrade, applyFramingResult: apply,
+    },
+  )
+  return { scope, card, answer, fetch, apply, restoreTitle, restoreGrade }
+}
+
+const response = (body: object, status = 200) => new Response(JSON.stringify(body), { status })
+
+it('posts one switch request, blocks concurrent switches and applies the server title', async () => {
+  const { scope, card, answer, fetch, apply, restoreTitle, restoreGrade } = setup()
+  const first = scope.switchCardVersion(card, 'v2', {})
+  await scope.switchCardVersion(card, 'v3', {})
+  expect(fetch).toHaveBeenCalledOnce()
+  expect(JSON.parse(fetch.mock.calls[0]![1]!.body as string)).toEqual({
+    clip_url: '/files/original.mp4', version_id: 'v2',
+  })
+  expect(versionStore.getSnapshot('clip-a')?.busy).toBe(true)
+
+  answer.resolve(response({ title: 'Saved title', title_style: { mode: 'intro' } }))
+  await first
+  expect(restoreTitle).toHaveBeenCalledOnce()
+  expect(restoreGrade).toHaveBeenCalledOnce()
+  expect(apply).toHaveBeenCalledWith(card, expect.anything(), 'Saved title', {})
+  expect(versionStore.getSnapshot('clip-a')).toMatchObject({ busy: false, error: null })
+})
+
+it('shows a failed switch and clears busy; ignores an answer after run reset', async () => {
+  const { scope, card, answer, apply } = setup()
+  const failed = scope.switchCardVersion(card, 'v2', {})
+  answer.resolve(response({ detail: 'missing version' }, 404))
+  await failed
+  expect(versionStore.getSnapshot('clip-a')?.error).toContain('missing version')
+  expect(versionStore.getSnapshot('clip-a')?.busy).toBe(false)
+
+  const next = setup()
+  const pending = next.scope.switchCardVersion(next.card, 'v3', {})
+  versionStore.clearAll()
+  next.answer.resolve(response({ title: 'Old run' }))
+  await pending
+  expect(next.apply).not.toHaveBeenCalled()
+  expect(apply).not.toHaveBeenCalled()
+  expect(versionStore.getSnapshot('clip-a')).toBeUndefined()
+})
+
+it('clears busy when the card disappears before the switch response', async () => {
+  const { scope, card, answer, apply } = setup()
+  const pending = scope.switchCardVersion(card, 'v2', {})
+  card.isConnected = false
+  answer.resolve(response({ title: 'Detached' }))
+  await pending
+  expect(apply).not.toHaveBeenCalled()
+  expect(versionStore.getSnapshot('clip-a')?.busy).toBe(false)
+})

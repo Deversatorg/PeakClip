@@ -63,9 +63,7 @@ beforeEach(() => {
     titleMetaReady: Promise.resolve(),
     titleStyles: new Map(),
     titleOff: new Map(),
-    clipVersions: new Map(),
-    // openRunForEditing clears the per-card version-strip UI when switching jobs.
-    versionStripUi: new Map(),
+    versionStore: { clearAll: () => {} },
     colorGrades: new Map(),
     musicPicks: new Map(),
     footageSelectionStore: { clearAll: () => {} },

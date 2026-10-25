@@ -1,6 +1,7 @@
-import { render } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { act, fireEvent, render } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import ClipMedia from './ClipMedia'
+import * as versionStore from './versionStore'
 
 const props = {
   domKey: 'clip-1',
@@ -14,6 +15,8 @@ const props = {
 }
 
 describe('ClipMedia', () => {
+  afterEach(() => versionStore.clearAll())
+
   it('renders the legacy media structure, orientation, and video attributes', () => {
     const { container } = render(<ClipMedia {...props} />)
     const media = container.querySelector('.clip__media')!
@@ -33,7 +36,8 @@ describe('ClipMedia', () => {
     expect(media.querySelector('.clip__title-overlay')).toHaveAttribute('data-style', 'bold')
     expect(media.querySelector('.clip__title-overlay')).toHaveAttribute('aria-hidden', 'true')
     expect(media.querySelector('.clip__title-overlay-text')).toHaveTextContent('A title')
-    expect(media.lastElementChild).toHaveClass('clip__vers-mount')
+    expect(media.lastElementChild).toHaveClass('clip__vers')
+    expect(media.lastElementChild).toHaveAttribute('hidden')
   })
 
   it('escapes title text and renders horizontal mode with no preload', () => {
@@ -54,6 +58,20 @@ describe('ClipMedia', () => {
 
     rerender(<ClipMedia {...props} />)
 
+    expect(container.querySelector('video')).toBe(video)
+  })
+
+  it('updates versions and switch status without replacing the video node', () => {
+    const onVersionSwitch = vi.fn()
+    const { container } = render(<ClipMedia {...props} onVersionSwitch={onVersionSwitch} />)
+    const video = container.querySelector('video')
+    act(() => versionStore.setVersions('clip-1', [
+      { version_id: 'v1', kind: 'original' }, { version_id: 'v2', kind: 'burn' },
+    ], 'v1'))
+    fireEvent.click(container.querySelector('.clip__ver[data-version-id="v2"]')!)
+    expect(onVersionSwitch).toHaveBeenCalledWith('v2')
+    act(() => versionStore.setUi('clip-1', { busy: true, status: 'Переключаю…' }))
+    expect(container.querySelector('.clip__vers-status')).toHaveClass('is-busy')
     expect(container.querySelector('video')).toBe(video)
   })
 })

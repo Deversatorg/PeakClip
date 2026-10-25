@@ -20,7 +20,7 @@ import { footageSelectionStore } from './features/clip-editor/footageSelectionSt
 import ConnectedFootageCatalog from './features/clip-editor/ConnectedFootageCatalog.jsx';
 import { FootageCatalogController } from './features/clip-editor/footageCatalogController';
 import FootageComposite from './features/clip-editor/FootageComposite.jsx';
-import VersionStrip from './features/clip-editor/VersionStrip';
+import * as versionStore from './features/clip-editor/versionStore';
 import ExportControls from './features/clip-editor/ExportControls';
 import ClipHeader from './features/clip-editor/ClipHeader.jsx';
 import ClipTabs from './features/clip-editor/ClipTabs.jsx';
@@ -167,11 +167,8 @@ const titleStyles = titleStyleStore;
    (syncAllStyles копирует его во все карточки) и запоминается для следующих
    прогонов (rememberStyle), а «убрать заголовок» — решение про один клип.
    В запрос прожига оно уходит режимом off (см. titleStyleForBurn). */
-/* История версий клипа: { versions, active }. Приходит с прогоном (сервер
-   читает манифест рядом с файлом, jobs/clip_versions) и после каждого прожига,
-   перекадрирования и переключения. Пара карточек одного момента — один клип,
-   у них общая история. */
-const clipVersions = new Map();
+/* История версий клипа приходит с прогоном и после прожига, перекадрирования
+   и переключения. Пара карточек одного момента подписана на один ключ. */
 // React subscribes per card. Paired cards receive the same grade through
 // syncTwinColor, without relying on a shared mutable object.
 const colorGrades = colorGradeStore;
@@ -1903,10 +1900,8 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   unmountFootageSelections();
   unmountFootageCatalogs();
   unmountFootageComposites();
-  unmountVersionStrips();
   unmountClipMedia();
   unmountExportControls();
-  versionStripUi.clear();
   subtitleNotes.clear();
   const clipsList = $('clipsList');
   if (clipsList) clipsList.innerHTML = '';
@@ -1928,8 +1923,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   titleStyles.clear();
   musicPicks.clear();
   footageSelectionStore.clearAll();
-  clipVersions.clear();
-  versionStripUi.clear();
+  versionStore.clearAll();
   colorGrades.clear();
   framingStore.clear();
   subtitleStates.clear();
@@ -3476,8 +3470,6 @@ const voteControllers = new Map(); // one request queue per job and server clip 
 const footageSelectionRoots = new Map();
 const footageCatalogRoots = new Map();
 const footageCompositeRoots = new Map();
-const versionStripRoots = new Map();
-const versionStripUi = new Map();
 const exportRoots = new Map();
 const exportUi = new Map();
 
@@ -3573,6 +3565,7 @@ function renderClipMedia(card, entry) {
     src: (vertical || wide) + '#t=0.1',
     styleId: c.title_profile || c.subtitle_style || 'tiktok_classic',
     titleDisplay: formatTitleForOverlay(c.title || c.clip || ''),
+    onVersionSwitch: id => switchCardVersion(card, id, currentTr()),
   })));
 }
 
@@ -4927,9 +4920,9 @@ function cleanSourceUrl(card, player) {
   } catch {
     // ссылка уже в обычном виде
   }
-  const history = clipVersions.get(input.dataset.clipId);
+  const history = versionStore.getSnapshot(input.dataset.clipId);
   return '/api/clips/source?' + new URLSearchParams({
-    clip, target: vertical ? 'vertical' : 'horizontal', v: (history && history.active) || '',
+    clip, target: vertical ? 'vertical' : 'horizontal', v: history?.activeVersion || '',
   }).toString();
 }
 
@@ -5371,8 +5364,9 @@ function decorParts(card) {
    карточка открылась: она открывается с тем, что записано в клип. */
 function bakedParts(card) {
   const input = card.querySelector('.clip__title-input');
-  const entry = clipVersions.get(input.dataset.clipId);
-  return bakedDecorParts({ current: decorParts(card), activeVersion: activeDecorVersion(entry),
+  const entry = versionStore.getSnapshot(input.dataset.clipId);
+  const version = entry && { versions: entry.versions, active: entry.activeVersion };
+  return bakedDecorParts({ current: decorParts(card), activeVersion: activeDecorVersion(version),
     words: !!card.dataset.words });
 }
 
@@ -5997,14 +5991,6 @@ function renderClips(clips, partial) {
       unmountColorPanel(key);
     }
   }
-  for (const [key, entry] of versionStripRoots) {
-    const active = cards.find(card => card.key === entry.host.closest('.clip')?.dataset.clipKey);
-    const current = entry.host.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountVersionStrip(key);
-    }
-  }
   for (const [key, entry] of exportRoots) {
     const active = cards.find(card => card.key === entry.card.dataset.clipKey);
     const current = entry.card;
@@ -6061,8 +6047,8 @@ function renderClips(clips, partial) {
       unmountFootageComposite(key);
     }
   }
-  // VersionStrip and FootageComposite are nested React roots inside ClipMedia.
-  // Release their roots before removing the media parent.
+  // FootageComposite is a nested React root inside ClipMedia.
+  // Release it before removing the media parent.
   for (const [key, mounted] of clipMediaRoots) {
     const active = cards.find(card => card.key === key);
     const current = mounted.host.closest('.clip');
@@ -6094,7 +6080,6 @@ function renderClips(clips, partial) {
   // показывала бы умолчания профиля вместо выбранного оформления. Уже стоящим
   // карточкам оно применено при их появлении — повторять нечего.
   fresh.forEach(card => {
-    renderVersionStrip(card);
     renderExportControls(card);
     renderMusicLane(card);
     renderTitlePanel(card);
@@ -6362,7 +6347,7 @@ function settleRun(data) {
 function resultSnapshot(jobId, data) {
   if (!jobId || !data) return;
   if (CURRENT_JOB && CURRENT_JOB !== jobId) {
-    titleStyles.clear(); clipVersions.clear(); versionStripUi.clear(); colorGrades.clear();
+    titleStyles.clear(); versionStore.clearAll(); colorGrades.clear();
     musicPicks.clear();
     footageSelectionStore.clearAll();
     framingStore.clear();
@@ -7227,51 +7212,12 @@ async function rerenderSingleFraming(card, tr) {
    вставка, кадр, заголовок (цвета вкладок внизу окна). Сервер помнит, что
    сделал каждый шаг (jobs/clip_versions.public): прожиг — музыку, вставку и
    заголовок (если его не убрали крестиком), перекадрирование — кадр. */
-/* Версии принадлежат React; legacy пока приносит ответ сервера и переключает MP4. */
+/* React draws the version strip inside ClipMedia; this seed runs before its
+   first render, so the initial server history is visible immediately. */
 function versionStrip(domKey, c) {
-  if (c && Array.isArray(c.versions) && !clipVersions.has(domKey)) {
-    clipVersions.set(domKey, { versions: c.versions, active: c.active_version || null });
+  if (c && Array.isArray(c.versions)) {
+    versionStore.ensure(domKey, c.versions, c.active_version || null);
   }
-  return '<div class="clip__vers-mount"></div>';
-}
-
-function unmountVersionStrip(key) {
-  const entry = versionStripRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  versionStripRoots.delete(key);
-}
-
-function unmountVersionStrips() {
-  for (const key of versionStripRoots.keys()) unmountVersionStrip(key);
-}
-
-function renderVersionStrip(card) {
-  const input = card?.querySelector('.clip__title-input');
-  const key = input?.dataset.clipId;
-  const host = card?.querySelector('.clip__vers-mount');
-  if (!key || !host || !card.isConnected) return;
-  let entry = versionStripRoots.get(key);
-  if (entry && entry.host !== host) { unmountVersionStrip(key); entry = null; }
-  if (!entry) {
-    entry = { host, root: createRoot(host) };
-    versionStripRoots.set(key, entry);
-  }
-  const state = clipVersions.get(key);
-  const ui = versionStripUi.get(key) || {};
-  entry.root.render(createElement(VersionStrip, {
-    domKey: key,
-    versions: state?.versions || [],
-    activeVersion: state?.active || null,
-    busy: !!ui.busy,
-    status: ui.error ? '' : (ui.status || ''),
-    error: ui.error ? ui.status : '',
-    onSwitch: id => switchCardVersion(card, id, currentTr()),
-  }));
-}
-
-function syncVersionStrip(card) {
-  renderVersionStrip(card);
 }
 
 function setClipVersions(card, versions, active) {
@@ -7279,8 +7225,7 @@ function setClipVersions(card, versions, active) {
   const input = card && card.querySelector('.clip__title-input');
   if (!input) return;
   const current = active || (versions.find(v => v.active) || {}).version_id || null;
-  clipVersions.set(input.dataset.clipId, { versions, active: current });
-  syncVersionStrip(card);
+  versionStore.setVersions(input.dataset.clipId, versions, current);
 }
 
 async function switchCardVersion(card, verId, tr) {
@@ -7288,20 +7233,22 @@ async function switchCardVersion(card, verId, tr) {
   if (!input) return;
   const key = input.dataset.clipId;
   // Пока идёт прожиг или другой запрос переключения, выбранный файл менять нельзя.
-  if (card.dataset.burning || versionStripUi.get(key)?.busy) return;
+  if (card.dataset.burning || versionStore.getSnapshot(key)?.busy) return;
 
   let clipUrl = input.dataset.url;
   if (!isValidClipUrl(clipUrl)) {
     clipUrl = recoverClipUrl(card);
   }
   if (!isValidClipUrl(clipUrl)) {
-    versionStripUi.set(key, { status: t(tr, 'js_clip_url_damaged', 'Ссылка на исходный клип утеряна. Пожалуйста, обновите список клипов (перезагрузите страницу).'), error: true });
-    syncVersionStrip(card);
+    versionStore.setUi(key, { busy: false, status: null,
+      error: t(tr, 'js_clip_url_damaged', 'Ссылка на исходный клип утеряна. Пожалуйста, обновите список клипов (перезагрузите страницу).') });
     return;
   }
 
-  versionStripUi.set(key, { busy: true, status: t(tr, 'js_ver_switching', 'Переключаю…') });
-  syncVersionStrip(card);
+  const epoch = versionStore.generation();
+  const currentRun = () => versionStore.generation() === epoch;
+  const currentCard = () => currentRun() && card.isConnected !== false;
+  versionStore.setUi(key, { busy: true, status: t(tr, 'js_ver_switching', 'Переключаю…'), error: null });
   let failure = '';
   try {
     const res = await fetch('/api/clips/switch-version', {
@@ -7313,6 +7260,7 @@ async function switchCardVersion(card, verId, tr) {
       })
     });
     const data = await res.json();
+    if (!currentCard()) return;
     if (!res.ok) throw new Error(data.detail ? String(data.detail) : `HTTP ${res.status}`);
 
     // Название — той версии, на которую переключились (сервер уже записал его
@@ -7329,8 +7277,7 @@ async function switchCardVersion(card, verId, tr) {
   } catch (err) {
     failure = `${t(tr, 'js_ver_switch_err', 'Не удалось переключить')}: ${err.message || String(err)}`;
   } finally {
-    versionStripUi.set(key, { status: failure, error: !!failure });
-    syncVersionStrip(card);
+    if (currentRun()) versionStore.setUi(key, { busy: false, status: failure ? null : '', error: failure || null });
   }
 }
 
@@ -8569,7 +8516,7 @@ function setPageSource(src, syncForm) {
     // Другой прогон — другие карточки: состояние ручек прошлого открытого
     // прогона держалось бы за его ключи и копилось бы от раза к разу.
     if (CURRENT_JOB !== jobId) {
-      titleStyles.clear(); clipVersions.clear(); versionStripUi.clear(); colorGrades.clear();
+      titleStyles.clear(); versionStore.clearAll(); colorGrades.clear();
       musicPicks.clear();
       footageSelectionStore.clearAll();
       framingStore.clear();
