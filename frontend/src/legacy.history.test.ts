@@ -68,6 +68,7 @@ beforeEach(() => {
     versionStripUi: new Map(),
     colorGrades: new Map(),
     musicPicks: new Map(),
+    footageSelectionStore: { clearAll: () => {} },
     framingStore: { clear: () => {} },
     subtitleStates: new Map(),
     subtitleNotes: new Map(),

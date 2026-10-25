@@ -7,13 +7,13 @@ import {
   type FootageBurn,
 } from './features/clip-editor/footageLayout'
 import type { FootagePick } from './shared/media/footage'
-import { readFootageState, type FootageState } from './shared/storage/footageStore'
+import { footageStoreKey, readFootageState } from './shared/storage/footageStore'
+import { FootageSelectionStore, type FootageSelectionSnapshot } from './features/clip-editor/footageSelectionStore'
 import { sliceLegacy } from './test/legacySlice'
 
-// Вкладка «Вставка» в legacy.js: то, что держит состояние страницы. footageState
-// остаётся там до этапа 4, а вместе с ним — обёртки, которые читают это
-// состояние, карточку клипа и перевод: footageForBurn, footageSummary,
-// restoreFootageState. Функции вырезаются из legacy.js и запускаются в vm
+// Вкладка «Вставка» в legacy.js: обёртки, которые читают состояние из
+// FootageSelectionStore, карточку клипа и перевод: footageForBurn,
+// footageSummary, restoreFootageState. Функции вырезаются из legacy.js и запускаются в vm
 // (test/legacySlice.ts); то, что legacy.js импортирует из shared/ и
 // features/clip-editor, подставляется настоящими функциями из модулей. Сами
 // вычисления проверены рядом с модулями: footage.test.ts, footageLayout.test.ts.
@@ -23,7 +23,7 @@ import { sliceLegacy } from './test/legacySlice'
 
 // Карточка клипа, как её читает legacy.js: ключ в data-clip-key и класс clip--v у вертикальной.
 interface Card {
-  dataset: { clipKey: string }
+  dataset: { clipKey: string; runId?: string; candidate?: string }
   classList: { contains(name: string): boolean }
 }
 
@@ -31,12 +31,12 @@ type Translations = Record<string, string>
 
 // Всё, что тест берёт у вырезанного legacy.js.
 interface Scope {
-  footageStates: Map<string, FootageState>
-  footageState(domKey: string): FootageState
+  footageState(domKey: string): FootageSelectionSnapshot
   footagePositionLabel(tr: Translations, position: string): string
   footageSummary(pick: FootagePick | null, tr: Translations): string
   footageForBurn(card: Card): FootageBurn | null
   restoreFootageState(domKey: string, runId: string, candidate: string): void
+  storeFootage(card: Card): void
 }
 
 const card = (key: string, vertical = true): Card => ({
@@ -56,9 +56,11 @@ const pick: FootagePick = {
 
 let stored: Map<string, string>
 let scope: Scope
+let selectionStore: FootageSelectionStore
 
 beforeEach(() => {
   stored = new Map()
+  selectionStore = new FootageSelectionStore()
   scope = sliceLegacy<Scope>(
     [
       'footageState',
@@ -66,21 +68,27 @@ beforeEach(() => {
       'footageSummary',
       'footageForBurn',
       'restoreFootageState',
+      'storeFootage',
     ],
     {
-      footageStates: new Map(),
+      footageSelectionStore: selectionStore,
       t: (tr: Translations | null, key: string, fallback: string) => (tr && tr[key]) || fallback,
-      localStorage: { getItem: (key: string) => (stored.has(key) ? stored.get(key) : null) },
+      localStorage: {
+        getItem: (key: string) => (stored.has(key) ? stored.get(key) : null),
+        setItem: (key: string, value: string) => stored.set(key, value),
+        removeItem: (key: string) => stored.delete(key),
+      },
       // Импорты legacy.js из модулей — под теми же именами.
       footageForBurnOf,
       footageSummaryOf,
       readFootageState,
+      footageStoreKey,
     },
   )
 })
 
 it('в прожиг уходит ролик и раскладка, без лишних полей', () => {
-  scope.footageState('a').pick = { ...pick, ready: true, duration: 60, kind: 'preset' }
+  selectionStore.setPick('a', { ...pick, ready: true, duration: 60, kind: 'preset' })
   expect({ ...scope.footageForBurn(card('a')) }).toStrictEqual({
     id: 'p_gta5_mega_ramp',
     position: 'bottom',
@@ -94,7 +102,7 @@ it('в прожиг уходит ролик и раскладка, без лиш
 
 it('без выбора и без вертикали вставки нет', () => {
   expect(scope.footageForBurn(card('empty'))).toBeNull()
-  scope.footageState('wide').pick = { ...pick }
+  selectionStore.setPick('wide', { ...pick })
   expect(scope.footageForBurn(card('wide', false)), 'горизонтальный клип').toBeNull()
 })
 
@@ -127,26 +135,26 @@ it('выбор и отметка «вшито» возвращаются пос�
 it('отметка «вшито» без масштаба не меняется, с масштабом — различается', () => {
   expect(footageLayoutKey({ ...pick, scale: 1 })).toBe(footageLayoutKey(pick))
   expect(footageLayoutKey({ ...pick, scale: 1.5 })).not.toBe(footageLayoutKey(pick))
-  scope.footageState('a').pick = { ...pick }
+  selectionStore.setPick('a', { ...pick })
   expect(scope.footageForBurn(card('a'))?.scale).toBe(1)
 })
 
 it('мусор в памяти браузера не ломает вкладку', () => {
   stored.set('peakclip:footage:run1:bad', '{не json')
   scope.restoreFootageState('k2', 'run1', 'bad')
-  expect({ ...scope.footageState('k2') }).toStrictEqual({ pick: null, burned: null })
+  expect(scope.footageState('k2')).toMatchObject({ pick: null, burned: null })
   stored.set('peakclip:footage:run1:odd', JSON.stringify({ pick: { title: 'без id' }, burned: 42 }))
   scope.restoreFootageState('k3', 'run1', 'odd')
-  expect({ ...scope.footageState('k3') }).toStrictEqual({ pick: null, burned: null })
+  expect(scope.footageState('k3')).toMatchObject({ pick: null, burned: null })
 })
 
 it('статичное фото во вставке сохраняет media_type в состоянии и уходит в прожиг', () => {
-  scope.footageState('photo_clip').pick = {
+  selectionStore.setPick('photo_clip', {
     ...pick,
     media_type: 'image',
     hasAudio: false,
     duration: 5,
-  }
+  })
   const forBurn = scope.footageForBurn(card('photo_clip'))
   expect(forBurn?.id).toBe(pick.id)
   expect(forBurn?.position).toBe('bottom')
@@ -158,4 +166,18 @@ it('статичное фото во вставке сохраняет media_typ
   )
   scope.restoreFootageState('k_photo', 'run1', 'photo')
   expect(scope.footageState('k_photo').pick?.media_type).toBe('image')
+})
+
+it('сохраняет только выбор и вшитую раскладку, без временного статуса', () => {
+  selectionStore.setState('card', { pick, burned: 'burn-key' })
+  selectionStore.setStatus('card', { text: 'Готовлю', kind: 'busy' })
+  const selected = card('card')
+  selected.dataset.runId = 'run1'
+  selected.dataset.candidate = 'cand1'
+  scope.storeFootage(selected)
+  expect(JSON.parse(stored.get('peakclip:footage:run1:cand1')!)).toEqual({ pick, burned: 'burn-key' })
+
+  selectionStore.setState('card', { pick: null, burned: null })
+  scope.storeFootage(selected)
+  expect(stored.has('peakclip:footage:run1:cand1')).toBe(false)
 })

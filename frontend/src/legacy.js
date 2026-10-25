@@ -15,8 +15,9 @@ import ConnectedMusicCatalog from './features/clip-editor/ConnectedMusicCatalog.
 import { MusicCatalogController } from './features/clip-editor/musicCatalogController';
 import { ConnectedMusicPickHeader, ConnectedMusicPickActions } from './features/clip-editor/ConnectedMusicSelection.jsx';
 import MusicLane from './features/clip-editor/MusicLane.jsx';
-import FootageSelection from './features/clip-editor/FootageSelection.jsx';
-import { FootageCategoryChips, FootageGrid } from './features/clip-editor/FootageCatalog.jsx';
+import { ConnectedFootageSelection, ConnectedFootageGrid } from './features/clip-editor/ConnectedFootageSelection.jsx';
+import { FootageCategoryChips } from './features/clip-editor/FootageCatalog.jsx';
+import { footageSelectionStore } from './features/clip-editor/footageSelectionStore';
 import FootageUpload from './features/clip-editor/FootageUpload.jsx';
 import FootageComposite from './features/clip-editor/FootageComposite.jsx';
 import VersionStrip from './features/clip-editor/VersionStrip';
@@ -1926,6 +1927,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   // очистки карта росла бы от запуска к запуску.
   titleStyles.clear();
   musicPicks.clear();
+  footageSelectionStore.clearAll();
   clipVersions.clear();
   versionStripUi.clear();
   colorGrades.clear();
@@ -3411,7 +3413,7 @@ function clearClipTab(card, id, btn) {
     saveMusicPick(card, null);
     syncMusicPick(card);
   } else if (id === 'footage') {
-    footageState(card.dataset.clipKey).pick = null;
+    footageSelectionStore.setPick(card.dataset.clipKey, null);
     commitFootage(card);
     syncFootagePick(card);
   }
@@ -3472,7 +3474,6 @@ const clipMediaRoots = new Map();
 const clipVoteRoots = new Map();
 const voteControllers = new Map(); // one request queue per job and server clip key
 const footageSelectionRoots = new Map();
-const footageSelectionStatuses = new Map();
 const footageCatalogRoots = new Map();
 const footageCompositeRoots = new Map();
 const versionStripRoots = new Map();
@@ -3776,9 +3777,10 @@ function renderFootageCatalog(card) {
     onStatus: (text, kind) => setFootageAddStatus(key, text, kind),
     onAdded: item => footageAdded(key, item),
   }));
-  entry.gridRoot.render(createElement(FootageGrid, {
+  entry.gridRoot.render(createElement(ConnectedFootageGrid, {
+    store: footageSelectionStore, domKey: key,
     items: entry.items, category: entry.category, loading: entry.loading,
-    error: entry.error, pickedId: footageState(key).pick?.id || null,
+    error: entry.error,
     onShowOwn: () => {
       entry.category = 'own';
       entry.uploadOpen = true;
@@ -3794,12 +3796,11 @@ function unmountFootageSelection(key) {
   if (!entry) return;
   entry.root.unmount();
   footageSelectionRoots.delete(key);
-  footageSelectionStatuses.delete(key);
+  footageSelectionStore.setStatus(key, null);
 }
 
 function unmountFootageSelections() {
   for (const key of footageSelectionRoots.keys()) unmountFootageSelection(key);
-  footageSelectionStatuses.clear();
 }
 
 function renderFootageSelection(card) {
@@ -3812,9 +3813,8 @@ function renderFootageSelection(card) {
     entry = { host, root: createRoot(host) };
     footageSelectionRoots.set(key, entry);
   }
-  entry.root.render(createElement(FootageSelection, {
-    pick: footageState(key).pick,
-    status: footageSelectionStatuses.get(key) || null,
+  entry.root.render(createElement(ConnectedFootageSelection, {
+    store: footageSelectionStore, domKey: key,
     onPosition: position => changeFootagePosition(card, position),
     onValue: (name, value) => changeFootageValue(card, name, value),
     onRemove: () => removeFootagePick(card),
@@ -4898,11 +4898,9 @@ function changeMusicVolume(card, name, value) {
    клипом. Когда такая вставка уже вшита в файл, предпросмотр выключен: плеер
    и так показывает её. Когда вшита другая, под предпросмотр берётся чистый
    мастер вертикали, иначе готовый сплит делился бы надвое ещё раз. */
-const footageStates = new Map();       // domKey -> {pick: {...}|null, burned: раскладка в файле|null}
 let footageCatalog = null;             // Promise ответа /api/footage
 function footageState(domKey) {
-  if (!footageStates.has(domKey)) footageStates.set(domKey, { pick: null, burned: null });
-  return footageStates.get(domKey);
+  return footageSelectionStore.ensure(domKey);
 }
 
 /* Выбор переживает перезагрузку и открытие клипа из истории, как трек во
@@ -4911,10 +4909,10 @@ function footageState(domKey) {
    разбирает shared/storage/footageStore.ts, здесь она ложится в состояние
    страницы. */
 function restoreFootageState(domKey, runId, candidate) {
-  if (footageStates.has(domKey)) return;
+  if (footageSelectionStore.has(domKey)) return;
   try {
     const saved = readFootageState(localStorage, runId, candidate, domKey);
-    if (saved) footageStates.set(domKey, saved);
+    if (saved) footageSelectionStore.setState(domKey, saved);
   } catch { /* приватный режим — просто без памяти */ }
 }
 
@@ -4923,7 +4921,8 @@ function storeFootage(card) {
   const state = footageState(key);
   const store = footageStoreKey(card.dataset.runId, card.dataset.candidate, key);
   try {
-    if (state.pick || state.burned) localStorage.setItem(store, JSON.stringify(state));
+    if (state.pick || state.burned) localStorage.setItem(store,
+      JSON.stringify({ pick: state.pick, burned: state.burned }));
     else localStorage.removeItem(store);
   } catch { /* приватный режим */ }
 }
@@ -5097,11 +5096,12 @@ function compositeParts(card) {
 /* Выбор хранится дольше рабочей копии для предпросмотра: при ошибке один раз
    попросить сервер подготовить её снова. Сам video и слушатель принадлежат React. */
 function handleFootageVideoError(card, video) {
-  const current = footageState(card.dataset.clipKey).pick;
+  const key = card.dataset.clipKey;
+  const current = footageState(key).pick;
   if (!current || !current.ready || video.dataset.retried === current.id) return;
   video.dataset.retried = current.id;
   video.dataset.src = '';
-  current.ready = false;
+  footageSelectionStore.updatePick(key, { ready: false });
   prepareFootage(card);
 }
 
@@ -5214,8 +5214,7 @@ function handleFootageHover(e) {
 
 function setFootageStatus(card, text, kind) {
   if (!card.isConnected) return;
-  footageSelectionStatuses.set(card.dataset.clipKey, { text, kind });
-  renderFootageSelection(card);
+  footageSelectionStore.setStatus(card.dataset.clipKey, text ? { text, kind } : null);
 }
 
 /* Рабочая копия и копия для предпросмотра. Свой ролик готов с загрузки,
@@ -5233,20 +5232,21 @@ async function prepareFootage(card) {
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail ? String(data.detail) : String(res.status));
     const current = footageState(key).pick;
-    if (!current || current.id !== id) return;   // пока ждали, выбрали другой ролик
-    current.ready = true;
-    current.duration = Number(data.duration) || current.duration || 60;
-    current.hasAudio = !!data.has_audio;
-    current.start = Math.min(Number(current.start) || 0, Math.max(0, current.duration - 1));
+    if (!card.isConnected || !current || current.id !== id) return;   // пока ждали, выбрали другой ролик
+    const duration = Number(data.duration) || current.duration || 60;
+    footageSelectionStore.updatePick(key, {
+      ready: true, duration, hasAudio: !!data.has_audio,
+      start: Math.min(Number(current.start) || 0, Math.max(0, duration - 1)),
+    });
     storeFootage(card);
     const catalog = await loadFootageCatalog().catch(() => null);
     const item = catalog && (catalog.items || []).find(entry => entry.id === id);
-    if (item) { item.ready = true; item.duration = current.duration; }
+    if (item) { item.ready = true; item.duration = duration; }
     setFootageStatus(card, '');
     syncFootagePick(card);
   } catch {
     const current = footageState(key).pick;
-    if (current && current.id === id) {
+    if (card.isConnected && current && current.id === id) {
       setFootageStatus(card, t(tr, 'js_foot_prepare_err',
         'Не удалось подготовить ролик. Выберите другой или повторите позже.'), 'error');
     }
@@ -5264,10 +5264,10 @@ async function pickFootage(card, id) {
   const keep = state.pick
     ? { position: state.pick.position, share: state.pick.share, focus: state.pick.focus,
         volume: state.pick.volume, scale: state.pick.scale } : {};
-  state.pick = { ...FOOTAGE_DEFAULTS, ...keep, id: item.id, title: item.title, kind: item.kind,
+  footageSelectionStore.setPick(card.dataset.clipKey, { ...FOOTAGE_DEFAULTS, ...keep, id: item.id, title: item.title, kind: item.kind,
                  media_type: item.media_type || 'video',
                  duration: Number(item.duration) || 60, ready: !!item.ready, start: 0,
-                 hasAudio: item.has_audio === false || item.media_type === 'image' ? false : undefined };
+                 hasAudio: item.has_audio === false || item.media_type === 'image' ? false : undefined });
   commitFootage(card);
   setFootageStatus(card, '');
   syncFootagePick(card);
@@ -5318,7 +5318,7 @@ async function deleteFootage(card, id) {
   document.querySelectorAll('.clip').forEach(other => {
     const state = footageState(other.dataset.clipKey);
     if (state.pick && state.pick.id === id) {
-      state.pick = null;
+      footageSelectionStore.setPick(other.dataset.clipKey, null);
       commitFootage(other);
       syncFootagePick(other);
     }
@@ -5329,23 +5329,23 @@ async function deleteFootage(card, id) {
 }
 
 function changeFootagePosition(card, position) {
-  const pick = footageState(card.dataset.clipKey).pick;
-  if (!pick) return;
-  pick.position = position === 'top' ? 'top' : 'bottom';
+  const key = card.dataset.clipKey;
+  if (!footageState(key).pick) return;
+  footageSelectionStore.updatePick(key, { position: position === 'top' ? 'top' : 'bottom' });
   commitFootage(card);
   syncFootagePick(card);
 }
 
 function removeFootagePick(card) {
-  footageState(card.dataset.clipKey).pick = null;
+  footageSelectionStore.setPick(card.dataset.clipKey, null);
   commitFootage(card);
   syncFootagePick(card);
 }
 
 function changeFootageValue(card, name, value) {
-  const pick = footageState(card.dataset.clipKey).pick;
-  if (!pick) return;
-  pick[name] = value;
+  const key = card.dataset.clipKey;
+  if (!footageState(key).pick) return;
+  footageSelectionStore.updatePick(key, { [name]: value });
   commitFootage(card);
   syncFootagePick(card);
 }
@@ -5355,9 +5355,11 @@ function changeFootageValue(card, name, value) {
 function settleFootage(card, data) {
   const player = card.querySelector('.clip__player');
   if (player) delete player.dataset.footBase;
-  const state = footageState(card.dataset.clipKey);
-  if (data.restored) state.burned = null;
-  else if ('footage' in data) state.burned = data.footage && state.pick ? footageLayoutKey(state.pick) : null;
+  const key = card.dataset.clipKey;
+  const state = footageState(key);
+  if (data.restored) footageSelectionStore.setBurned(key, null);
+  else if ('footage' in data) footageSelectionStore.setBurned(key,
+    data.footage && state.pick ? footageLayoutKey(state.pick) : null);
   storeFootage(card);
   syncFootagePick(card);
 }
@@ -5378,8 +5380,7 @@ function clearClipPicks(card) {
   }
   const foot = footageState(card.dataset.clipKey);
   if (foot.pick || foot.burned) {
-    foot.pick = null;
-    foot.burned = null;
+    footageSelectionStore.setState(card.dataset.clipKey, { pick: null, burned: null });
     commitFootage(card);
     syncFootagePick(card);
   }
@@ -6423,6 +6424,7 @@ function resultSnapshot(jobId, data) {
   if (CURRENT_JOB && CURRENT_JOB !== jobId) {
     titleStyles.clear(); clipVersions.clear(); versionStripUi.clear(); colorGrades.clear();
     musicPicks.clear();
+    footageSelectionStore.clearAll();
     framingStore.clear();
     subtitleStates.clear(); subtitleNotes.clear(); bakedDecor.clear();
     RENDERED_CLIPS = 0;
@@ -8629,6 +8631,7 @@ function setPageSource(src, syncForm) {
     if (CURRENT_JOB !== jobId) {
       titleStyles.clear(); clipVersions.clear(); versionStripUi.clear(); colorGrades.clear();
       musicPicks.clear();
+      footageSelectionStore.clearAll();
       framingStore.clear();
       subtitleStates.clear(); subtitleNotes.clear(); bakedDecor.clear();
       unmountClipVotes(); clearVoteControllers();
