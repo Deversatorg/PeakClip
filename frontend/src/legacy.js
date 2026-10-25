@@ -5,7 +5,8 @@ import { flushSync } from 'react-dom';
 import { hideSubtitles, showSubtitles, subtitlesOn } from './subtitleOverlay.js';
 import { SubtitlePreviewController } from './features/clip-editor/subtitlePreview';
 import ConnectedSubtitlePanel from './features/clip-editor/ConnectedSubtitlePanel.jsx';
-import TitlePanel from './features/clip-editor/TitlePanel.jsx';
+import ConnectedTitlePanel from './features/clip-editor/ConnectedTitlePanel.jsx';
+import { titleStyleStore } from './features/clip-editor/titleStyleStore';
 import ConnectedFramePanel from './features/clip-editor/ConnectedFramePanel.jsx';
 import * as framingStore from './features/clip-editor/framingStore';
 import ConnectedColorPanel from './features/clip-editor/ConnectedColorPanel.jsx';
@@ -158,13 +159,12 @@ import {
    а состояние ручек живёт по карточке — клипы одного прогона можно оформить
    по-разному. */
 let titleStyleMeta = null;
-const titleStyles = new Map();
+const titleStyles = titleStyleStore;
 /* Клипы, у которых заголовок убран из кадра крестиком на вкладке «Заголовок».
    Отдельно от titleStyles, и это не случайность: оформление общее на прогон
    (syncAllStyles копирует его во все карточки) и запоминается для следующих
    прогонов (rememberStyle), а «убрать заголовок» — решение про один клип.
    В запрос прожига оно уходит режимом off (см. titleStyleForBurn). */
-const titleOff = new Set();
 /* История версий клипа: { versions, active }. Приходит с прогоном (сервер
    читает манифест рядом с файлом, jobs/clip_versions) и после каждого прожига,
    перекадрирования и переключения. Пара карточек одного момента — один клип,
@@ -1924,7 +1924,6 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   // Ключи карточек теперь держатся за candidate_id прошлого прогона: без
   // очистки карта росла бы от запуска к запуску.
   titleStyles.clear();
-  titleOff.clear();
   clipVersions.clear();
   versionStripUi.clear();
   colorGrades.clear();
@@ -3282,7 +3281,7 @@ function tabSummary(domKey, id, tr) {
     const values = titleStyles.get(domKey);
     if (!values) return { value: '', style: '' };
     // Убранный заголовок — чистая кнопка: только значок и имя.
-    if (titleOff.has(domKey)) return { value: '', style: '' };
+    if (titleStyles.isOff(domKey)) return { value: '', style: '' };
     const stroke = Number(values.outline) > 0 ? '-webkit-text-stroke:1px #000;' : '';
     const plate = values.plate ? `background:${rgbaOf(values.plate_colour, values.plate_alpha)};` : '';
     return {
@@ -3362,7 +3361,7 @@ function syncTitleOff(card) {
   const input = card && card.querySelector('.clip__title-input');
   if (!input) return;
   const key = input.dataset.clipId;
-  const off = titleOff.has(key);
+  const off = titleStyles.isOff(key);
   const overlay = card.querySelector('.clip__title-overlay');
   if (overlay) overlay.classList.toggle('is-off', off);
   renderTitlePanel(card);
@@ -3381,7 +3380,7 @@ function clearClipTab(card, id, btn) {
     pair.forEach(one => {
       const field = one.querySelector('.clip__title-input');
       if (!field) return;
-      titleOff.add(field.dataset.clipId);
+      titleStyles.setOff(field.dataset.clipId, true);
       one.dataset.touched = '1';
       syncDownloadCta(one);
       syncTitleOff(one);
@@ -3424,7 +3423,7 @@ function returnTitle(card) {
   [card, ...twinCards(card)].forEach(one => {
     const field = one.querySelector('.clip__title-input');
     if (!field) return;
-    titleOff.delete(field.dataset.clipId);
+    titleStyles.setOff(field.dataset.clipId, false);
     one.dataset.touched = '1';
     syncDownloadCta(one);
     syncTitleOff(one);
@@ -3436,7 +3435,7 @@ function returnTitle(card) {
 /* Оформление для запроса прожига: убранный заголовок уходит режимом off. */
 function titleStyleForBurn(domKey) {
   const style = pickStyle(titleStyles.get(domKey));
-  if (!style || !titleOff.has(domKey)) return style;
+  if (!style || !titleStyles.isOff(domKey)) return style;
   return { ...style, mode: 'off' };
 }
 
@@ -4062,10 +4061,10 @@ function renderTitlePanel(card) {
     entry = { host, root: createRoot(host) };
     titlePanelRoots.set(key, entry);
   }
-  entry.root.render(createElement(TitlePanel, {
-    domKey: key, values: { ...values }, bounds: titleStyleMeta?.bounds || {},
+  entry.root.render(createElement(ConnectedTitlePanel, {
+    store: titleStyles, domKey: key, bounds: titleStyleMeta?.bounds || {},
     durationBounds: titleDurationBounds(host.dataset.clipSeconds),
-    off: titleOff.has(key), presets: listPresets(),
+    presets: listPresets(),
     onChange: change => changeTitleStyle(card, change),
     onReturn: () => returnTitle(card),
     onReset: () => resetTitleStyle(card),
@@ -5446,7 +5445,7 @@ function clearClipPicks(card) {
     syncColorControls(card);
     applyColorPreview(card);
   }
-  titleOff.add(input.dataset.clipId);
+  titleStyles.setOff(input.dataset.clipId, true);
   syncTitleOff(card);
 }
 
@@ -5470,7 +5469,7 @@ function decorParts(card) {
   const pick = musicPicks.get(card.dataset.clipKey);
   const title = input.value.trim();
   return {
-    title: title && !titleOff.has(key)
+    title: title && !titleStyles.isOff(key)
       ? { text: title, style: pickStyle(titleStyles.get(key)), profile: input.dataset.style || '' } : null,
     subs: sub && sub.enabled ? { style: sub.style, position: sub.position } : null,
     color: graded ? grade : null,
@@ -5984,14 +5983,14 @@ function renderClips(clips, partial) {
     mlClips.forEach((c, i) => {
       const key = 'ml-' + clipDomKey(c, i);
       // Оформление заголовка уходит в один и тот же файл, значит оно у пары
-      // общее: обе карточки получают один объект значений, и правка ручки в
-      // любой из них меняет обе. Связываем только на первом появлении карточки:
+      // общее: обе карточки получают одинаковые снимки, и правка ручки в
+      // любой из них обновляет обе. Связываем только на первом появлении карточки:
       // позже у неё уже есть состояние, и перезаписать его значит стереть
       // настройку, которую человек мог успеть сделать.
       if (chatRank.has(c.candidate_id) && !titleStyles.has(key)) {
-        const shared = titleStyleState('chat-' + clipDomKey(c, i),
-                                       c.title_profile || c.subtitle_style || 'tiktok_classic', c.title_style);
-        if (shared) titleStyles.set(key, shared);
+        const chatKey = 'chat-' + clipDomKey(c, i);
+        titleStyleState(chatKey, c.title_profile || c.subtitle_style || 'tiktok_classic', c.title_style);
+        titleStyles.copy(key, chatKey);
       }
       if (chatRank.has(c.candidate_id) && !colorGrades.has(key)) {
         const shared = colorGradeState('chat-' + clipDomKey(c, i), c.color_grade);
@@ -6477,7 +6476,7 @@ function settleRun(data) {
 function resultSnapshot(jobId, data) {
   if (!jobId || !data) return;
   if (CURRENT_JOB && CURRENT_JOB !== jobId) {
-    titleStyles.clear(); titleOff.clear(); clipVersions.clear(); versionStripUi.clear(); colorGrades.clear();
+    titleStyles.clear(); clipVersions.clear(); versionStripUi.clear(); colorGrades.clear();
     framingStore.clear();
     subtitleStates.clear(); subtitleNotes.clear(); bakedDecor.clear();
     RENDERED_CLIPS = 0;
@@ -7217,20 +7216,7 @@ function titleStyleState(domKey, styleId, initial = null) {
   if (!titleStyles.has(domKey)) {
     const base = defaultsFor(titleStyleMeta, styleId);
     if (!base) return null;
-    // Запомненное оформление применяется к новым карточкам: подбирать его
-    // заново на каждый клип — ровно та работа, ради которой ручки и сделаны.
-    if (typeof initial === 'string') {
-      try { initial = JSON.parse(initial); } catch { initial = null; }
-    }
-    const own = initial && typeof initial === 'object' ? { ...initial } : {};
-    // Клип уже прожгли без заголовка — сервер вернул режим off. В общее
-    // оформление он не попадает (иначе разошёлся бы по всем карточкам),
-    // а становится пометкой этого клипа.
-    if (own.mode === 'off') {
-      titleOff.add(domKey);
-      delete own.mode;
-    }
-    titleStyles.set(domKey, Object.assign(base, recallStyle() || {}, own));
+    titleStyles.ensure(domKey, base, recallStyle(), initial);
   }
   return titleStyles.get(domKey);
 }
@@ -7470,14 +7456,14 @@ function restoreVersionTitleStyle(card, style, tr) {
   const defaults = defaultsFor(titleStyleMeta, input.dataset.style || 'tiktok_classic') || {};
   const next = { ...defaults, ...pickStyle(style) };
   if (next.mode === 'off') {
-    titleOff.add(input.dataset.clipId);
+    titleStyles.setOff(input.dataset.clipId, true);
     next.mode = defaults.mode || 'intro';
   } else {
-    titleOff.delete(input.dataset.clipId);
+    titleStyles.setOff(input.dataset.clipId, false);
   }
-  Object.assign(values, next);
-  syncKnobControls(card, values);
-  syncKnobLabels(card, values, tr);
+  const restored = titleStyles.merge(input.dataset.clipId, next);
+  syncKnobControls(card, restored);
+  syncKnobLabels(card, restored, tr);
   syncTitleOff(card);
   applyTitlePreview(card);
 }
@@ -7566,7 +7552,7 @@ function applyTitlePreview(card, reveal = false) {
   if (reveal) overlay.classList.remove('is-hidden');
   // Убранный заголовок — отдельный класс: таймер воспроизведения снимает и
   // ставит is-hidden и вернул бы надпись на экран.
-  overlay.classList.toggle('is-off', titleOff.has(key));
+  overlay.classList.toggle('is-off', titleStyles.isOff(key));
 }
 
 function syncKnobLabels(card) {
@@ -7578,17 +7564,15 @@ function changeTitleStyle(card, change) {
   const input = card.querySelector('.clip__title-input');
   const values = input && titleStyles.get(input.dataset.clipId);
   if (!values) return;
-  if (change.kind === 'knob') values[change.name] = change.value;
-  else if (change.kind === 'position') values.position = change.value;
-  else if (change.kind === 'mode') values.mode = change.value;
-  else return;
+  const next = titleStyles.change(input.dataset.clipId, change);
+  if (!next) return;
   card.dataset.touched = '1';
   const tr = currentTr();
-  syncKnobLabels(card, values, tr);
+  syncKnobLabels(card, next, tr);
   applyTitlePreview(card, true);
-  syncAllStyles(card, values, tr);
+  syncAllStyles(card, next, tr);
   syncDownloadCta(card);
-  rememberStyle(values);
+  rememberStyle(next);
 }
 
 function syncKnobControls(card) { renderTitlePanel(card); }
@@ -7597,10 +7581,9 @@ function syncKnobControls(card) { renderTitlePanel(card); }
    переносится на все остальные. Подбирать одни и те же кегль, цвет и подложку
    на каждом клипе заново — ровно та работа, которую человек делать не хочет.
 
-   Значения копируются в собственный объект каждой карточки, а не связываются
-   общим: у карточек бывают разные профили субтитров, и «Вернуть как в
-   профиле» должно возвращать каждую к её собственному. Пары одного момента
-   по-прежнему делят объект (его связал renderClips) — им копия не мешает. */
+   Каждая карточка хранит собственный снимок: у карточек бывают разные
+   профили, и «Вернуть как в профиле» должно вернуть каждой её умолчания.
+   Пары одного момента получают одинаковые значения. */
 function syncAllStyles(card, values, tr) {
   const twins = new Set(twinCards(card));
   document.querySelectorAll('.clip').forEach(other => {
@@ -7609,13 +7592,12 @@ function syncAllStyles(card, values, tr) {
     const key = field && field.dataset.clipId;
     if (!key) return;
     if (twins.has(other)) {
-      // Обычно объект пары уже общий. Если по какой-то причине нет — сводим
-      // здесь, иначе контролы показывали бы одно, а в прожиг ушло бы другое.
+      // Обе карточки одного момента получают одинаковый снимок оформления.
       titleStyles.set(key, values);
     } else {
       const own = titleStyles.get(key);
       if (!own) return;
-      if (own !== values) Object.assign(own, values);
+      titleStyles.merge(key, values);
     }
     // Пометку «правлено» ставим только паре. Прочие карточки можно спокойно
     // пересобирать на пополнении списка: значения живут в titleStyles, и
@@ -7635,15 +7617,15 @@ function applyPresetValues(card, values) {
   const input = card.querySelector('.clip__title-input');
   const own = input && titleStyles.get(input.dataset.clipId);
   if (!own) return;
-  Object.assign(own, values);
+  const next = titleStyles.merge(input.dataset.clipId, values);
   const tr = currentTr();
   card.dataset.touched = '1';
   syncDownloadCta(card);
-  syncKnobControls(card, own);
-  syncKnobLabels(card, own, tr);
+  syncKnobControls(card, next);
+  syncKnobLabels(card, next, tr);
   applyTitlePreview(card, true);
-  syncAllStyles(card, own, tr);
-  rememberStyle(own);
+  syncAllStyles(card, next, tr);
+  rememberStyle(next);
 }
 
 function bakedGradeOf(player) {
@@ -7708,15 +7690,15 @@ function resetTitleStyle(card) {
   const values = input && titleStyles.get(input.dataset.clipId);
   const fresh = input && defaultsFor(titleStyleMeta, input.dataset.style || 'tiktok_classic');
   if (!values || !fresh) return;
-  Object.assign(values, fresh);
+  const next = titleStyles.merge(input.dataset.clipId, fresh);
   card.dataset.touched = '1';
   const tr = currentTr();
-  syncKnobControls(card, values);
-  syncKnobLabels(card, values, tr);
+  syncKnobControls(card, next);
+  syncKnobLabels(card, next, tr);
   applyTitlePreview(card, true);
-  syncAllStyles(card, values, tr);
+  syncAllStyles(card, next, tr);
   syncDownloadCta(card);
-  rememberStyle(values);
+  rememberStyle(next);
 }
 
 function handleTitleInput(e) {
@@ -8699,7 +8681,7 @@ function setPageSource(src, syncForm) {
     // Другой прогон — другие карточки: состояние ручек прошлого открытого
     // прогона держалось бы за его ключи и копилось бы от раза к разу.
     if (CURRENT_JOB !== jobId) {
-      titleStyles.clear(); titleOff.clear(); clipVersions.clear(); versionStripUi.clear(); colorGrades.clear();
+      titleStyles.clear(); clipVersions.clear(); versionStripUi.clear(); colorGrades.clear();
       framingStore.clear();
       subtitleStates.clear(); subtitleNotes.clear(); bakedDecor.clear();
       unmountClipVotes(); clearVoteControllers();
