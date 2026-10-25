@@ -70,6 +70,8 @@ beforeEach(() => {
     subtitleStates: new Map(),
     subtitleNotes: new Map(),
     bakedDecor: new Map(),
+    unmountClipVotes: () => {},
+    clearVoteControllers: () => {},
     // Подпись — сам ключ: тест видит, какой именно баннер показан.
     tk: (key: string) => key,
     showBanner: (text: string) => {

@@ -20,6 +20,8 @@ import ClipHeader from './features/clip-editor/ClipHeader.jsx';
 import ClipTabs from './features/clip-editor/ClipTabs.jsx';
 import ClipExtras from './features/clip-editor/ClipExtras.jsx';
 import ClipMedia from './features/clip-editor/ClipMedia.jsx';
+import ClipVote from './pages/profile/ClipVote.jsx';
+import { ClipVoteController } from './features/clip-editor/ClipVoteController';
 import {
   loadTitleStyleMeta, defaultsFor, baseSizeFor, emScaleOf, previewVars,
   rememberStyle, recallStyle, pickStyle, listPresets, savePreset, deletePreset,
@@ -29,10 +31,7 @@ import {
 } from './colorGrade.js';
 import { GRADES, GRADE_HINT, gradeLabel } from './clipGrades.js';
 // Шкала беты — своя, с лабораторной (clipGrades.js выше) не путать: у беты 0 — сломанный клип.
-import {
-  GRADES as VOTE_GRADES, NOTE_MAX, TEXT as VOTE_TEXT, asksWhy, downloadUrl,
-  gradeLabel as voteLabel, reasonsFor, sendRating,
-} from './clipRating.js';
+import { downloadUrl } from './clipRating.js';
 import {
   devHeaders, initQuotaForm, quotaBlock, quotaRefusal, refreshQuota,
 } from './quotaForm.js';
@@ -1886,6 +1885,8 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   unmountClipHeaders();
   unmountAllClipTabs();
   unmountClipExtras();
+  unmountClipVotes();
+  clearVoteControllers();
   unmountFootageSelections();
   unmountFootageCatalogs();
   unmountFootageComposites();
@@ -3145,7 +3146,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
   // сервиса. Лабораторная оценка версий ниже пишет в SQLite под общим
   // «local-user» и у сервиса с людьми не показывается вовсе: две шкалы на
   // одной карточке спрашивали бы об одном разными словами.
-  const vote = ('rating' in c) && clipServerKey(c) ? clipVote(c, domKey, tr) : '';
+  const vote = ('rating' in c) && clipServerKey(c) ? '<div class="clip__vote-mount"></div>' : '';
   // Оценка спрашивает ровно то же, что экран обучения, и теми же словами —
   // список ступеней у них общий (clipGrades.js). Раньше здесь стояли голые
   // «0 1 2 3» без легенды и жаргонный «Инвалид»: понять, чем 2 отличается от
@@ -3227,54 +3228,6 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
         </div>
       </div>
     </article>`;
-}
-
-/* Оценка клипа в бете. Разметка — та же, что у строки клипа в истории
-   (pages/profile/ClipVote.jsx), вид — общий .cvote в index.css. Прогон и ключ
-   — в атрибутах: карточка живёт дольше, чем CURRENT_JOB, и пара карточек
-   одного момента (два топа) находит друг друга по ним. Причины спрашиваются
-   у 0 (что сломано) и у 1 (что не так) — у каждой ступени свой ряд, заметка —
-   у всех. Ступень — число, и 0 у неё настоящее: «нет оценки» — это null. */
-function voteGrade(rating) {
-  return rating && Number.isInteger(rating.grade) ? rating.grade : null;
-}
-
-function clipVote(c, domKey, tr) {
-  const rating = c.rating || null;
-  const grade = voteGrade(rating);
-  const reasons = new Set((rating && rating.reasons) || []);
-  const qid = 'cvote-' + domKey;
-  const question = t(tr, ...VOTE_TEXT.question);
-  const note = t(tr, ...VOTE_TEXT.note);
-  const clearHint = esc(t(tr, ...VOTE_TEXT.clearHint));
-  const whyRows = VOTE_GRADES.filter(([value]) => asksWhy(value)).map(([value]) => {
-    const own = reasonsFor(value);
-    const why = t(tr, ...own.why);
-    return `<div class="cvote__why" role="group" aria-label="${esc(why)}" data-for="${value}"${
-        grade === value ? '' : ' hidden'}>
-        <span class="cvote__why-label" aria-hidden="true">${esc(why)}</span>
-        ${own.reasons.map(([reason, label, key]) => `<button type="button" class="cvote__tag"
-            data-reason="${reason}" aria-pressed="${reasons.has(reason)}">${esc(t(tr, key, label))}</button>`).join('')}
-      </div>`;
-  }).join('');
-  return `<section class="cvote" aria-labelledby="${qid}"
-      data-job="${esc(CURRENT_JOB || '')}" data-key="${esc(clipServerKey(c))}"
-      data-saved="${esc(JSON.stringify(rating))}">
-    <div class="cvote__row">
-      <span class="cvote__q" id="${qid}">${esc(question)}</span>
-      <div class="cvote__acts" role="group" aria-labelledby="${qid}">
-        ${VOTE_GRADES.map(([value, label, key]) => `<button type="button" class="cvote__btn"
-            data-grade="${value}" aria-pressed="${value === grade}"${
-              value === grade ? ` title="${clearHint}"` : ''}>${esc(voteLabel(value, t(tr, key, label)))}</button>`).join('')}
-      </div>
-    </div>
-    <div class="cvote__more"${grade === null ? ' hidden' : ''}>
-      ${whyRows}
-      <input type="text" class="cvote__note" maxlength="${NOTE_MAX}" autocomplete="off"
-             value="${esc((rating && rating.note) || '')}" placeholder="${esc(note)}" aria-label="${esc(note)}">
-    </div>
-    <p class="cvote__status" aria-live="polite"></p>
-  </section>`;
 }
 
 /* Вкладки инспектора. Три инструмента правки не нужны одновременно: цикл
@@ -3541,6 +3494,8 @@ const clipHeaderRoots = new Map();
 const clipTabsRoots = new Map();
 const clipExtrasRoots = new Map();
 const clipMediaRoots = new Map();
+const clipVoteRoots = new Map();
+const voteControllers = new Map(); // one request queue per job and server clip key
 const footageSelectionRoots = new Map();
 const footageSelectionStatuses = new Map();
 const footageCatalogRoots = new Map();
@@ -3642,6 +3597,51 @@ function renderClipMedia(card, entry) {
     src: (vertical || wide) + '#t=0.1',
     styleId: c.title_profile || c.subtitle_style || 'tiktok_classic',
     titleDisplay: formatTitleForOverlay(c.title || c.clip || ''),
+  })));
+}
+
+function unmountClipVote(key) {
+  const entry = clipVoteRoots.get(key);
+  if (!entry) return;
+  entry.root.unmount();
+  clipVoteRoots.delete(key);
+}
+
+function unmountClipVotes() {
+  for (const key of clipVoteRoots.keys()) unmountClipVote(key);
+}
+
+function clearVoteControllers() {
+  for (const controller of voteControllers.values()) controller.dispose();
+  voteControllers.clear();
+}
+
+function renderClipVote(card, entry) {
+  const key = card?.dataset.clipKey;
+  const host = card?.querySelector('.clip__vote-mount');
+  if (!key || !host || !entry) return;
+  let mounted = clipVoteRoots.get(key);
+  if (mounted && mounted.host !== host) { unmountClipVote(key); mounted = null; }
+  if (!mounted) {
+    mounted = { host, root: createRoot(host) };
+    clipVoteRoots.set(key, mounted);
+  }
+  const c = entry.clip;
+  const clipKey = clipServerKey(c);
+  // The rating route resolves the Job by ID, even though its URL names this
+  // segment run_id (app/jobs/clip_feedback.py:_run).
+  const jobId = CURRENT_JOB || '';
+  const id = JSON.stringify([jobId, clipKey]);
+  let controller = voteControllers.get(id);
+  if (!controller) {
+    controller = new ClipVoteController(c.rating || null, undefined, rating => {
+      LAST_CLIPS.forEach(clip => { if (clipServerKey(clip) === clipKey) clip.rating = rating; });
+    });
+    voteControllers.set(id, controller);
+  }
+  flushSync(() => mounted.root.render(createElement(ClipVote, {
+    runId: jobId, clipKey, rating: c.rating || null,
+    t: (...args) => t(currentTr(), ...args), controller, variant: 'card',
   })));
 }
 
@@ -6233,6 +6233,14 @@ function renderClips(clips, partial) {
       unmountClipExtra(key);
     }
   }
+  for (const [key, mounted] of clipVoteRoots) {
+    const active = cards.find(card => card.key === key);
+    const current = mounted.host.closest('.clip');
+    if (!active || !current ||
+        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
+      unmountClipVote(key);
+    }
+  }
   // React roots must be released before reconcileClips replaces their hosts.
   for (const [key, entry] of titlePanelRoots) {
     const active = cards.find(card => card.key === entry.host.closest('.clip')?.dataset.clipKey);
@@ -6342,6 +6350,7 @@ function renderClips(clips, partial) {
   cards.forEach(({ key }) => renderClipMedia(stageCard(key), cardEntries.get(key)));
   cards.forEach(({ key }) => renderClipTabs(stageCard(key)));
   cards.forEach(({ key }) => renderClipExtra(stageCard(key), cardEntries.get(key)));
+  cards.forEach(({ key }) => renderClipVote(stageCard(key), cardEntries.get(key)));
   // Порядок и состав могли измениться, а сцена держит ключ: пересобранная
   // карточка приходит скрытой, и показать её заново обязан именно этот вызов.
   syncStage();
@@ -7350,131 +7359,6 @@ async function saveClipRating(e) {
     group.forEach(input => { input.disabled = false; });
   }
 }
-
-/* Оценка беты в окне клипа (clipVote). Запрос — сразу на нажатие: оценка
-   ничего не стоит, и «Отменить» ей не нужно — повторное нажатие на выбранное
-   слово её снимает. В data-saved — то, что лежит на сервере: на отказе
-   карточка возвращается к нему, а не к тому, что успели нажать. */
-const VOTE_SAVED_MS = 4000;              // сколько висит «Оценка сохранена»
-const VOTE_STATUS_TIMERS = new WeakMap(); // строка статуса → её таймер
-
-function savedVote(box) {
-  try {
-    return JSON.parse(box.dataset.saved || 'null');
-  } catch {
-    return null;
-  }
-}
-
-function paintVote(box, rating) {
-  const grade = voteGrade(rating);
-  const reasons = new Set((rating && rating.reasons) || []);
-  const clearHint = t(currentTr(), ...VOTE_TEXT.clearHint);
-  box.querySelectorAll('.cvote__btn').forEach(btn => {
-    const on = grade !== null && Number(btn.dataset.grade) === grade;
-    btn.setAttribute('aria-pressed', String(on));
-    if (on) btn.title = clearHint; else btn.removeAttribute('title');
-  });
-  box.querySelectorAll('.cvote__tag').forEach(tag => {
-    tag.setAttribute('aria-pressed', String(reasons.has(tag.dataset.reason)));
-  });
-  const more = box.querySelector('.cvote__more');
-  if (more) more.hidden = grade === null;
-  // У каждой нижней ступени свой ряд причин; виден только ряд выбранной.
-  box.querySelectorAll('.cvote__why').forEach(why => {
-    why.hidden = grade === null || Number(why.dataset.for) !== grade;
-  });
-  // Набираемую заметку не трогаем: ответ на прошлое нажатие стёр бы её.
-  const note = box.querySelector('.cvote__note');
-  if (note && document.activeElement !== note) note.value = (rating && rating.note) || '';
-}
-
-async function saveVote(box, next) {
-  // Тот же момент может стоять в обоих топах — оценка у пары карточек общая.
-  const twins = Array.from(document.querySelectorAll('.clip .cvote')).filter(other =>
-    other.dataset.job === box.dataset.job && other.dataset.key === box.dataset.key);
-  const prev = savedVote(box);
-  // Отклик — сразу, там, куда нажали. Кнопки не выключаются: порядок держит
-  // очередь (queueVote), а выключенная кнопка съела бы клик по слову сразу
-  // после заметки — уход из поля отправляет её раньше, чем доходит клик.
-  twins.forEach(one => { paintVote(one, next); one.setAttribute('aria-busy', 'true'); });
-  const result = await sendRating(box.dataset.job || CURRENT_JOB, box.dataset.key, next);
-  twins.forEach(one => one.removeAttribute('aria-busy'));
-  const saved = result.ok ? result.rating : prev;
-  const tr = currentTr();
-  twins.forEach(one => {
-    one.dataset.saved = JSON.stringify(saved);
-    paintVote(one, saved);
-    const status = one.querySelector('.cvote__status');
-    if (!status) return;
-    clearTimeout(VOTE_STATUS_TIMERS.get(status));
-    status.classList.toggle('is-error', !result.ok);
-    status.textContent = result.ok
-      ? t(tr, ...(next ? VOTE_TEXT.saved : VOTE_TEXT.cleared))
-      : t(tr, ...(VOTE_TEXT[result.problem] || VOTE_TEXT.failed));
-    // «Сохранено» видно и по самой кнопке — строка уходит, отказ остаётся.
-    if (result.ok) {
-      VOTE_STATUS_TIMERS.set(status, setTimeout(() => { status.textContent = ''; }, VOTE_SAVED_MS));
-    }
-  });
-  // В данных прогона тоже: пересобранная карточка (пополнение списка, новое
-  // название) иначе нарисовала бы прежнюю оценку.
-  if (result.ok) LAST_CLIPS.forEach(c => { if (clipServerKey(c) === box.dataset.key) c.rating = saved; });
-}
-
-/* Запросы одного клипа — по очереди. Каждый несёт оценку целиком, и
-   заметка, ушедшая, пока сохранялось новое слово, вернула бы прежнее.
-   Следующее действие собирается из того, что сервер подтвердил последним. */
-const VOTE_QUEUE = new Map();   // «прогон:ключ» → цепочка запросов
-
-function queueVote(box, build) {
-  const id = `${box.dataset.job}:${box.dataset.key}`;
-  const run = (VOTE_QUEUE.get(id) || Promise.resolve()).then(() => {
-    const next = build(savedVote(box));
-    return next === undefined ? null : saveVote(box, next);
-  });
-  VOTE_QUEUE.set(id, run.catch(() => {}));
-}
-
-/* Только карточки окна (.clip): та же разметка стоит в строке клипа истории,
-   а initLegacy работает и там — строку ведёт React (ClipVote.jsx), и второй
-   обработчик слал бы второй запрос. */
-function handleClipVoteClick(e) {
-  const target = e.target && e.target.closest
-    && e.target.closest('.clip .cvote__btn, .clip .cvote__tag');
-  const box = target && target.closest('.cvote');
-  if (!box) return;
-  const note = box.querySelector('.cvote__note');
-  const typed = () => (note ? note.value.trim() : '');
-  if (target.classList.contains('cvote__btn')) {
-    const grade = Number(target.dataset.grade);
-    queueVote(box, prev => {
-      if (voteGrade(prev) === grade) return null;   // снять
-      // Причины у ступеней свои: при переходе остаются только подходящие
-      // новой (у 2 и 3 причин нет вовсе) — sendRating отсеивает остальные.
-      const reasons = asksWhy(grade) && prev ? prev.reasons || [] : [];
-      return { grade, reasons, note: typed() };
-    });
-    return;
-  }
-  const reason = target.dataset.reason;
-  queueVote(box, prev => {
-    if (!prev) return undefined;
-    const had = prev.reasons || [];
-    const reasons = had.includes(reason) ? had.filter(one => one !== reason) : [...had, reason];
-    return { grade: prev.grade, reasons, note: typed() };
-  });
-}
-
-/* Заметка уходит, когда её дописали: по Enter или уходу из поля (change). */
-function handleClipVoteNote(e) {
-  const note = e.target && e.target.closest && e.target.closest('.clip .cvote__note');
-  const box = note && note.closest('.cvote');
-  if (!box) return;
-  queueVote(box, prev => (prev && note.value.trim() !== (prev.note || '')
-    ? { ...prev, note: note.value.trim() } : undefined));
-}
-
 
 /* Ручки оформления заголовка.
 
@@ -8523,7 +8407,7 @@ clipClickHandlers = [handleBurnAllTitles,
                      handleMomentClick,
                      handleRevealTab, handleTileClick,
                      handleClipManageClick,
-                     handleClipVoteClick, handleCtaSync];
+                     handleCtaSync];
 clipClickHandlers.forEach(h => document.addEventListener('click', h));
 
 // React owns the dialog controls and native close event. The card and media
@@ -8552,7 +8436,7 @@ clipInputHandlers = [handleCtaSync];
 clipInputHandlers.forEach(h => document.addEventListener('input', h));
 
 if (clipChangeHandlers) clipChangeHandlers.forEach(h => document.removeEventListener('change', h));
-clipChangeHandlers = [saveClipRating, handleClipVoteNote];
+clipChangeHandlers = [saveClipRating];
 clipChangeHandlers.forEach(h => document.addEventListener('change', h));
 
 if (clipTimeupdateHandler) document.removeEventListener('timeupdate', clipTimeupdateHandler, true);
@@ -9034,6 +8918,7 @@ function setPageSource(src, syncForm) {
     if (CURRENT_JOB !== jobId) {
       titleStyles.clear(); titleOff.clear(); clipVersions.clear(); versionStripUi.clear(); colorGrades.clear();
       subtitleStates.clear(); subtitleNotes.clear(); bakedDecor.clear();
+      unmountClipVotes(); clearVoteControllers();
     }
     CURRENT_JOB = jobId;
     CURRENT_RUN_ID = data.run_id || null;

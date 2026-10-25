@@ -17,9 +17,15 @@ test('legacy clip editor opens, wraps through clips, pauses on close, and reopen
     const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'clip-editor-job')
       .replaceAll('<uuid:2>', 'clip-editor-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
     reply.clips[0].description = 'Описание <b>клипа</b> & ссылка';
+    const ratingRequests = [];
     const state = await mockHome(page, site.base, {
       'POST /api/jobs': { status: 202, body: { job_id: 'clip-editor-job' } },
       'GET /api/jobs/clip-editor-job': { status: 200, body: reply },
+      'PUT /api/runs/clip-editor-job/clips/uid-c1/rating': async request => {
+        const rating = request.postDataJSON();
+        ratingRequests.push(rating);
+        return { status: 200, body: { rating } };
+      },
     });
     // Keep the browser media element real and playable while all app APIs stay mocked.
     await page.route('**/files/**', route => route.fulfill({
@@ -73,6 +79,21 @@ test('legacy clip editor opens, wraps through clips, pauses on close, and reopen
     await firstTitle.focus();
     await page.keyboard.press('ArrowRight');
     assert.match(await count.textContent(), /1\s*(из|of)\s*3/, 'стрелка в поле правит текст, а не листает клипы');
+    const vote = page.locator('#clipStage .clip:not([hidden]) .cvote');
+    const firstRatingReply = page.waitForResponse(response => response.url().includes('/api/runs/clip-editor-job/clips/uid-c1/rating')
+      && response.request().method() === 'PUT');
+    await vote.locator('.cvote__btn[data-grade="0"]').click();
+    await page.waitForFunction(() => document.querySelector('#clipStage .clip:not([hidden]) .cvote__btn[data-grade="0"]')
+      ?.getAttribute('aria-pressed') === 'true');
+    await firstRatingReply;
+    assert.deepEqual(ratingRequests, [{ grade: 0, reasons: [], note: '' }]);
+    const reasonReply = page.waitForResponse(response => response.url().includes('/api/runs/clip-editor-job/clips/uid-c1/rating')
+      && response.request().method() === 'PUT');
+    await vote.locator('.cvote__tag[data-reason="no_audio"]').click();
+    await page.waitForFunction(() => document.querySelector('#clipStage .clip:not([hidden]) .cvote__tag[data-reason="no_audio"]')
+      ?.getAttribute('aria-pressed') === 'true');
+    await reasonReply;
+    assert.deepEqual(ratingRequests[1], { grade: 0, reasons: ['no_audio'], note: '' });
 
     const exportMore = page.locator('#clipStage .clip:not([hidden]) .clip__dl-more');
     await exportMore.click();
