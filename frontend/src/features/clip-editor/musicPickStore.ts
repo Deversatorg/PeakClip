@@ -1,5 +1,5 @@
-/** One music choice per clip. The map keeps the same pick objects while the
- * editor changes their fragment or volume, and can be shared with React. */
+/** One music choice per clip. Legacy may edit a pick before saving it again;
+ * React observes a separate immutable snapshot on each save. */
 export interface MusicPick {
   id: string
   artist: string
@@ -23,7 +23,60 @@ export interface MusicPickMemory {
 }
 
 export const MUSIC_DEFAULTS = { volume: 0.6, clipVolume: 1 }
-export const musicPicks = new Map<string, MusicPick>()
+
+export class MusicPickStore {
+  private readonly values = new Map<string, MusicPick>()
+  private readonly snapshots = new Map<string, Readonly<MusicPick>>()
+  private readonly listeners = new Map<string, Set<() => void>>()
+
+  get(key: string): MusicPick | undefined { return this.values.get(key) }
+  has(key: string): boolean { return this.values.has(key) }
+  getSnapshot = (key: string): Readonly<MusicPick> | null => this.snapshots.get(key) ?? null
+
+  set(key: string, pick: MusicPick): void {
+    this.values.set(key, pick)
+    this.snapshots.set(key, Object.freeze({ ...pick }))
+    this.notify(key)
+  }
+
+  delete(key: string): boolean {
+    const deleted = this.values.delete(key)
+    this.snapshots.delete(key)
+    if (deleted) this.notify(key)
+    return deleted
+  }
+
+  clear(): void {
+    const keys = new Set([...this.values.keys(), ...this.listeners.keys()])
+    this.values.clear()
+    this.snapshots.clear()
+    for (const key of keys) this.notify(key)
+  }
+
+  refreshPreview(trackId: string, preview: string): void {
+    for (const [key, pick] of this.values) {
+      if (pick.id !== trackId) continue
+      pick.preview = preview
+      this.set(key, pick)
+    }
+  }
+
+  subscribe = (key: string, listener: () => void): (() => void) => {
+    let group = this.listeners.get(key)
+    if (!group) this.listeners.set(key, group = new Set())
+    group.add(listener)
+    return () => {
+      group?.delete(listener)
+      if (group?.size === 0) this.listeners.delete(key)
+    }
+  }
+
+  private notify(key: string): void {
+    for (const listener of this.listeners.get(key) || []) listener()
+  }
+}
+
+export const musicPicks = new MusicPickStore()
 
 export function musicStoreKey(
   runId: string | null | undefined,

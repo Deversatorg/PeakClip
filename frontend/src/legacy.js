@@ -12,7 +12,7 @@ import * as framingStore from './features/clip-editor/framingStore';
 import ConnectedColorPanel from './features/clip-editor/ConnectedColorPanel.jsx';
 import { colorGradeStore } from './features/clip-editor/colorGradeStore';
 import MusicCatalog from './features/clip-editor/MusicCatalog.jsx';
-import { MusicPickHeader, MusicPickActions } from './features/clip-editor/MusicSelection.jsx';
+import { ConnectedMusicPickHeader, ConnectedMusicPickActions } from './features/clip-editor/ConnectedMusicSelection.jsx';
 import MusicLane from './features/clip-editor/MusicLane.jsx';
 import FootageSelection from './features/clip-editor/FootageSelection.jsx';
 import { FootageCategoryChips, FootageGrid } from './features/clip-editor/FootageCatalog.jsx';
@@ -1924,6 +1924,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   // Ключи карточек теперь держатся за candidate_id прошлого прогона: без
   // очистки карта росла бы от запуска к запуску.
   titleStyles.clear();
+  musicPicks.clear();
   clipVersions.clear();
   versionStripUi.clear();
   colorGrades.clear();
@@ -3886,12 +3887,12 @@ function renderMusicSelection(card) {
     entry = { header, actions, headerRoot: createRoot(header), actionsRoot: createRoot(actions) };
     musicSelectionRoots.set(key, entry);
   }
-  const pick = musicPicks.get(key) || null;
-  entry.headerRoot.render(createElement(MusicPickHeader, {
-    pick, onVolumeChange: (name, value) => changeMusicVolume(card, name, value),
+  entry.headerRoot.render(createElement(ConnectedMusicPickHeader, {
+    store: musicPicks, domKey: key,
+    onVolumeChange: (name, value) => changeMusicVolume(card, name, value),
   }));
-  entry.actionsRoot.render(createElement(MusicPickActions, {
-    pick, burnAllowed: musicBurnFlag === true,
+  entry.actionsRoot.render(createElement(ConnectedMusicPickActions, {
+    store: musicPicks, domKey: key, burnAllowed: musicBurnFlag === true,
     trying: musicPlay.mode === 'try' && musicPlay.card === card,
     onTry: () => tryOnClip(card), onCopy: () => copyMusicName(card),
     onBurnChange: checked => changeMusicBurn(card, checked),
@@ -4820,7 +4821,7 @@ async function retryMusicPreview() {
     const fresh = await fetchJson('/api/music/track/' + encodeURIComponent(trackId));
     if (!fresh.preview || musicPlay.trackId !== trackId) return;
     musicTracks.set(fresh.id, fresh);
-    musicPicks.forEach(pick => { if (pick.id === fresh.id) pick.preview = fresh.preview; });
+    musicPicks.refreshPreview(fresh.id, fresh.preview);
     const at = audio.currentTime || 0;
     audio.src = fresh.preview;
     audio.currentTime = at;
@@ -6477,6 +6478,7 @@ function resultSnapshot(jobId, data) {
   if (!jobId || !data) return;
   if (CURRENT_JOB && CURRENT_JOB !== jobId) {
     titleStyles.clear(); clipVersions.clear(); versionStripUi.clear(); colorGrades.clear();
+    musicPicks.clear();
     framingStore.clear();
     subtitleStates.clear(); subtitleNotes.clear(); bakedDecor.clear();
     RENDERED_CLIPS = 0;
@@ -8682,6 +8684,7 @@ function setPageSource(src, syncForm) {
     // прогона держалось бы за его ключи и копилось бы от раза к разу.
     if (CURRENT_JOB !== jobId) {
       titleStyles.clear(); clipVersions.clear(); versionStripUi.clear(); colorGrades.clear();
+      musicPicks.clear();
       framingStore.clear();
       subtitleStates.clear(); subtitleNotes.clear(); bakedDecor.clear();
       unmountClipVotes(); clearVoteControllers();

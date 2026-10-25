@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  musicPicks, musicStoreKey, persistMusicPick, restoreMusicPick, setMusicPick,
+  MusicPickStore, musicPicks, musicStoreKey, persistMusicPick, restoreMusicPick, setMusicPick,
   type MusicPick,
 } from './musicPickStore'
 
@@ -22,6 +22,24 @@ function memory() {
 afterEach(() => musicPicks.clear())
 
 describe('music choice across results and history', () => {
+  it('publishes immutable snapshots after mutable legacy edits and clears them on a new run', () => {
+    const store = new MusicPickStore()
+    const edited = { ...savedPick }
+    const listener = vi.fn()
+    store.subscribe('card-1', listener)
+    store.set('card-1', edited)
+    const first = store.getSnapshot('card-1')
+    edited.volume = 0.9
+    expect(first?.volume).toBe(0.45)
+    store.set('card-1', edited)
+    expect(store.getSnapshot('card-1')?.volume).toBe(0.9)
+    store.refreshPreview('track-1', 'https://music.test/new')
+    expect(store.getSnapshot('card-1')?.preview).toBe('https://music.test/new')
+    expect(listener).toHaveBeenCalledTimes(3)
+    store.clear()
+    expect(store.getSnapshot('card-1')).toBeNull()
+    expect(listener).toHaveBeenCalledTimes(4)
+  })
   it('restores an older saved choice with default volumes and the same clip key', () => {
     const storage = memory()
     const key = musicStoreKey('run-1', 'candidate-1', 'card-1')
