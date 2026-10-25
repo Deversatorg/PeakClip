@@ -501,12 +501,98 @@ test('manual framing controls keep crop state in the rerender request', { timeou
     assert.equal(await box.evaluate(el => el.style.left), before);
     const request = page.waitForRequest(req => req.method() === 'POST' && req.url().includes('/api/clips/rerender-framing'));
     await card.locator('.btn--rerender-framing').click();
-    const payload = (await request).postDataJSON();
+    const framingPost = await request;
+    assert.ok(framingPost.headers()['idempotency-key'], 'framing request carries a retry key');
+    const payload = framingPost.postDataJSON();
     assert.equal(payload.mode, 'manual');
     assert.ok(payload.manual_crop.width > 0.3164);
     assert.equal(payload.manual_crop.x, 0.3418);
     await card.locator('.clip__framing-status.is-refusal').waitFor();
     assert.match(await card.locator('.clip__framing-status').textContent(), /test refusal/);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
+test('stale framing response cannot update a clip after a new run starts', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const makeReply = jobId => {
+      const result = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', jobId)
+        .replaceAll('<uuid:2>', `${jobId}-run`).replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+      result.clips[0].versions = [
+        { id: 'v1', version_id: 'v1', n: 1, kind: 'original', active: true, title: 'Clip' },
+        { id: 'v2', version_id: 'v2', n: 2, kind: 'burn', active: false, title: 'Clip' },
+      ];
+      result.clips[0].active_version = 'v1';
+      return result;
+    };
+    const firstReply = makeReply('clip-editor-stale-frame-job-a');
+    const secondReply = makeReply('clip-editor-stale-frame-job-b');
+    let releaseOldFraming;
+    const oldFramingResponse = new Promise(resolve => { releaseOldFraming = resolve; });
+    let starts = 0;
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': () => ({ status: 202, body: { job_id: `clip-editor-stale-frame-job-${++starts === 1 ? 'a' : 'b'}` } }),
+      'GET /api/jobs/clip-editor-stale-frame-job-a': { status: 200, body: firstReply },
+      'GET /api/jobs/clip-editor-stale-frame-job-b': { status: 200, body: secondReply },
+      'POST /api/clips/rerender-framing': () => oldFramingResponse,
+    });
+    await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
+      body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 10_000 });
+    await page.locator('#clipDeck .cliptile').first().click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    const oldCard = page.locator('#clipStage .clip:not([hidden])');
+    await oldCard.locator('.clip__tab[data-tab="frame"]').click();
+    const framingRequest = page.waitForRequest(request => request.method() === 'POST'
+      && request.url().includes('/api/clips/rerender-framing'));
+    await oldCard.locator('.btn--rerender-framing').click();
+    const oldRequest = await framingRequest;
+    await page.locator('#clipStageClose').click();
+    await page.waitForFunction(() => !document.querySelector('#clipStage')?.open);
+
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 10_000 });
+    await page.locator('#clipDeck .cliptile').first().click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    const newCard = page.locator('#clipStage .clip:not([hidden])');
+    assert.equal(await oldCard.getAttribute('data-clip-key'), await newCard.getAttribute('data-clip-key'),
+      'the new run reuses the same clip key');
+    await newCard.locator('.clip__tab[data-tab="frame"]').click();
+    const player = newCard.locator('.clip__player');
+    const playerBefore = await player.getAttribute('src');
+    const versionBefore = await newCard.locator('.clip__ver.is-active').getAttribute('data-version-id');
+    const status = newCard.locator('.clip__framing-status');
+    const statusBefore = await status.textContent();
+
+    releaseOldFraming({ status: 200, body: { version_id: 'stale-v2', active_version: 'stale-v2',
+      versions: [{ id: 'stale-v2', version_id: 'stale-v2', n: 2, kind: 'framing', active: true }],
+      mode: 'manual', url: '/files/clip-editor-stale-frame-job-a/stale.mp4', title: 'Stale result' } });
+    await oldRequest.response();
+    assert.equal(await player.getAttribute('src'), playerBefore, 'old response leaves the new player unchanged');
+    assert.equal(await newCard.locator('.clip__ver.is-active').getAttribute('data-version-id'), versionBefore,
+      'old response leaves the active version unchanged');
+    assert.equal(await status.textContent(), statusBefore, 'old response leaves the new framing status unchanged');
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
@@ -571,7 +657,9 @@ test('color controls update the preview and burn request, then reset to neutral'
     assert.match(await card.locator('.clip__tab[data-tab="color"] .clip__tab-val').textContent(), /Яркость|Brightness/i);
     const request = page.waitForRequest(req => req.method() === 'POST' && req.url().includes('/api/clips/rerender-title'));
     await card.locator('.clip__title-input').press('Control+Enter');
-    assert.equal((await request).postDataJSON().color_grade.brightness, 0.2);
+    const titlePost = await request;
+    assert.ok(titlePost.headers()['idempotency-key'], 'title render carries a retry key');
+    assert.equal(titlePost.postDataJSON().color_grade.brightness, 0.2);
     await card.locator('.clip__color-reset').click();
     assert.equal(await brightness.inputValue(), '0');
     assert.equal(await card.locator('.clip__tab[data-tab="color"] .clip__tab-val').textContent(), '');

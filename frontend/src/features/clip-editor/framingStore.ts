@@ -45,6 +45,12 @@ export const DEFAULT_MANUAL_CROP: Readonly<ManualCrop> = Object.freeze({
 
 const snapshots = new Map<string, FramingSnapshot>()
 const listeners = new Map<string, Set<() => void>>()
+let generation = 0
+
+/** A request started before clear() must not commit into a later job. */
+export function getGeneration(): number {
+  return generation
+}
 
 function immutableSnapshot(state: FramingSnapshot): FramingSnapshot {
   return Object.freeze({
@@ -157,6 +163,7 @@ export function subscribe(key: string, listener: () => void): () => void {
 
 /** Clear card state and notify mounted subscribers; subscriptions remain live. */
 export function clear(): void {
+  generation++
   const keys = new Set([...snapshots.keys(), ...listeners.keys()])
   snapshots.clear()
   keys.forEach(notify)

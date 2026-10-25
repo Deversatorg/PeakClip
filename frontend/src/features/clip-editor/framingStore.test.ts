@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  center, clear, clearUi, ensure, get, getSnapshot, has, setCrop, setLocked, setMode,
+  center, clear, clearUi, ensure, get, getGeneration, getSnapshot, has, setCrop, setLocked, setMode,
   setUi, subscribe, update,
 } from './framingStore'
 
@@ -86,12 +86,15 @@ describe('framingStore', () => {
   })
 
   it('clear removes all snapshots and notifies current subscribers', () => {
+    const before = getGeneration()
     ensure('card-1')
     ensure('card-2')
     const listener = vi.fn()
     subscribe('card-1', listener)
 
     clear()
+
+    expect(getGeneration()).toBe(before + 1)
 
     expect(has('card-1')).toBe(false)
     expect(has('card-2')).toBe(false)

@@ -139,6 +139,8 @@ import {
 // window.isNonEmptyString и window.isValidClipUrl.
 import { isNonEmptyString, isValidClipUrl } from './shared/api/clipUrls';
 import { rerenderFraming } from './shared/api/framing';
+import { submitRenderRequest } from './shared/api/renderRequest';
+import { waitForRender as pollRender } from './shared/api/renderPolling';
 // Хранилище клипов страницы (CLIP_STORE) — чистые функции. storeClipData и
 // recoverClipUrl здесь остаются обёртками с прежними именами: первая берёт
 // прогон страницы, вторая разбирает карточку и спрашивает хранилище.
@@ -7436,6 +7438,10 @@ async function rerenderSingleFraming(card, tr) {
   if (!input) return;
   const domKey = input.dataset.clipId;
   const fState = framingState(domKey);
+  const jobId = CURRENT_JOB;
+  const generation = framingStore.getGeneration();
+  const current = () => CURRENT_JOB === jobId && framingStore.getGeneration() === generation
+    && card.isConnected && stageCard(card.dataset.clipKey) === card;
 
   let clipUrl = input.dataset.url;
   if (!isValidClipUrl(clipUrl)) {
@@ -7459,6 +7465,7 @@ async function rerenderSingleFraming(card, tr) {
 
   try {
     const data = await rerenderFraming(payload, waitForRender);
+    if (!current()) return;
 
     [card].concat(twinCards(card)).forEach(target => {
       applyFramingResult(target, data, input.value.trim(), tr);
@@ -7467,12 +7474,13 @@ async function rerenderSingleFraming(card, tr) {
     setFramePanelUi(card, { kind: 'success', text: t(tr, 'js_framing_done', '✓ Готово: версия {version} ({mode})')
       .replace('{version}', data.version_id).replace('{mode}', data.template || data.mode) });
   } catch (err) {
+    if (!current()) return;
     const isRefusal = err.errorType === 'refusal' || err.status === 400;
     setFramePanelUi(card, { kind: isRefusal ? 'refusal' : 'error', text: isRefusal
       ? err.message || String(err)
       : `${t(tr, 'js_framing_err', 'Ошибка')}: ${err.message || String(err)}` });
   } finally {
-    const ui = framingStore.get(domKey);
+    const ui = current() ? framingStore.get(domKey) : null;
     if (ui) setFramePanelUi(card, ui.status, false);
   }
 }
@@ -8081,55 +8089,9 @@ function applyBurnResult(card, data, newTitle, tr) {
   }
 }
 
-/* Дождаться перерисовки, поставленной в очередь (этап 4).
-
-   Опрос раз в секунду: прожиг идёт секунды, и чаще спрашивать незачем. Сеть
-   может моргнуть на одном опросе — это не повод объявлять прожиг проваленным,
-   поэтому несколько сбоев подряд прощаются. Ошибка клипа приходит строкой
-   итога с кодом, и burnErrorText переводит её так же, как прямой ответ.
-
-   Ответ 5xx (502 от прокси, пока перезапускается API) — такой же сбой связи:
-   раньше один такой ответ обрывал ожидание словами «сервер не смог
-   перекодировать видео», хотя перерисовка шла. И у ожидания есть предел:
-   без воркера перерисовок задача стоит в очереди вечно, и кнопка вечно
-   показывала «Вшиваю…». Предел — RENDER_QUEUED_MAX в очереди и
-   RENDER_WAIT_MAX всего (у сервера задача живёт до 30 минут, RENDER_TIMEOUT
-   в jobs/queue.py). */
-const RENDER_QUEUED_MAX = 15 * 60 * 1000;
-const RENDER_WAIT_MAX = 35 * 60 * 1000;
-
 async function waitForRender(renderId) {
-  const failure = (message, status, errorType) => Object.assign(new Error(message), { status, errorType });
-  const stuck = () => failure(t(currentTr(), 'js_render_stuck',
-    'перерисовка не началась: очередь не движется. Попробуйте позже.'), 503, 'stuck');
-  const started = Date.now();
-  let misses = 0;
-  for (;;) {
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    if (Date.now() - started > RENDER_WAIT_MAX) throw stuck();
-    let res;
-    try {
-      res = await fetch('/api/renders/' + encodeURIComponent(renderId));
-    } catch (err) {
-      if (++misses >= 5) throw err;
-      continue;
-    }
-    if (res.status >= 500 && ++misses < 5) continue;
-    misses = 0;
-    const state = await res.json().catch(() => ({}));
-    if (!res.ok) throw failure(state.detail ? String(state.detail) : `HTTP ${res.status}`, res.status, state.error_type);
-    if (state.status === 'queued' && Date.now() - started > RENDER_QUEUED_MAX) throw stuck();
-    if (state.status === 'done') {
-      const item = (state.results || [])[0];
-      if (!item) throw failure('render_empty', 500);
-      if (!item.ok) {
-        const errType = item.error_type || state.error_type || (item.status === 400 ? 'refusal' : 'error');
-        throw failure(item.refusal || item.error || 'render_failed', item.status || state.http_status || 500, errType);
-      }
-      return item;
-    }
-    if (state.status === 'error') throw failure(state.error || 'render_failed', 500, 'error');
-  }
+  return pollRender(renderId, { stuckMessage: t(currentTr(), 'js_render_stuck',
+    'перерисовка не началась: очередь не движется. Попробуйте позже.') });
 }
 
 async function burnSingleCard(card, tr) {
@@ -8184,20 +8146,10 @@ async function burnSingleCard(card, tr) {
   if (statusEl) statusEl.className = 'clip__title-status';
 
   try {
-    const res = await fetch('/api/clips/rerender-title', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    let data = await res.json();
-    if (!res.ok) {
-      const failure = new Error(data.detail ? String(data.detail) : `HTTP ${res.status}`);
-      failure.status = res.status;
-      throw failure;
-    }
-    // Сервис прожигает в очереди и сразу отвечает 202 с номером задачи;
-    // локальный инструмент — на месте и отвечает итогом.
-    if (res.status === 202 && data.render_id) data = await waitForRender(data.render_id);
+    // One transport gives both local 200 and service 202 the same result and
+    // keeps the request key when the server may already have accepted work.
+    const data = await submitRenderRequest('title', '/api/clips/rerender-title', payload,
+      { waitForRender: id => waitForRender(id) });
 
     [card].concat(twinCards(card)).forEach(target => applyBurnResult(target, data, newTitle, tr));
     stopTicker();
