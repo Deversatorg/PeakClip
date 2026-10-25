@@ -87,6 +87,9 @@ ASR можно не устанавливать: тогда приложение 
 
 ## Где что искать
 
+- AI-агенту и новому разработчику сначала: [docs/AI_HANDOFF.md](docs/AI_HANDOFF.md)
+- Ветки и рабочие деревья: [docs/BRANCHES.md](docs/BRANCHES.md); разработка и тесты: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)
+- Архитектура: [docs/architecture/](docs/architecture/) (бэкенд, пайплайн, фронтенд, ML)
 - Обычная разработка приложения: [app/README.md](app/README.md)
 - Интерфейс: [frontend/README.md](frontend/README.md)
 - ML, обучение и timing: [app/docs/ML_GUIDE.md](app/docs/ML_GUIDE.md)

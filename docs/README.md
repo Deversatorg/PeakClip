@@ -1,7 +1,19 @@
 # Документация Peakclip
 
-Для первого запуска начните с [корневого README](../README.md). Документы ниже
-нужны при работе с конкретной подсистемой.
+Для первого запуска начните с [корневого README](../README.md). AI-агенту —
+сначала [AI_HANDOFF.md](AI_HANDOFF.md). Документы ниже нужны при работе с
+конкретной подсистемой.
+
+## Обзор проекта (снимок 2026-10-25)
+
+- [AI_HANDOFF.md](AI_HANDOFF.md) — точка входа: суть проекта, ловушки, правила.
+- [BRANCHES.md](BRANCHES.md) — карта веток и рабочих деревьев.
+- [DEVELOPMENT.md](DEVELOPMENT.md) — запуск, тесты, коммиты, приёмка.
+- [architecture/backend-service.md](architecture/backend-service.md) — API, очередь, аккаунты, версии клипов.
+- [architecture/pipeline.md](architecture/pipeline.md) — медиа-пайплайн.
+- [architecture/frontend.md](architecture/frontend.md) — интерфейс и миграция `legacy.js`.
+- [architecture/ml.md](architecture/ml.md) — ML, разметка, обучение.
+- `audits/` — аудиты и ревью (2026-10-19…21), результаты прогонов.
 
 ## Актуальная разработка
 
