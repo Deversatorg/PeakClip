@@ -56,6 +56,8 @@ test('legacy clip editor opens, wraps through clips, pauses on close, and reopen
     assert.match(await page.locator('#clipStage .clip:not([hidden]) .clip__title-overlay-text').textContent(),
       /НАЗВАНИЕ ПОСЛЕ ПРАВКИ/);
     assert.equal(await tiles.first().locator('.cliptile__name').textContent(), 'Название после правки');
+    await page.keyboard.press('ArrowRight');
+    assert.match(await count.textContent(), /1\s*(из|of)\s*3/, 'стрелка в поле правит текст, а не листает клипы');
 
     const exportMore = page.locator('#clipStage .clip:not([hidden]) .clip__dl-more');
     await exportMore.click();
@@ -75,6 +77,11 @@ test('legacy clip editor opens, wraps through clips, pauses on close, and reopen
     assert.match(await count.textContent(), /1\s*(из|of)\s*3/);
     assert.equal(await firstTitle.inputValue(), 'Название после правки');
     await page.locator('#clipStageNext').click();
+    assert.match(await count.textContent(), /2\s*(из|of)\s*3/);
+    await page.locator('#clipStageClose').focus();
+    await page.keyboard.press('ArrowRight');
+    assert.match(await count.textContent(), /3\s*(из|of)\s*3/);
+    await page.keyboard.press('ArrowLeft');
     assert.match(await count.textContent(), /2\s*(из|of)\s*3/);
 
     const play = async () => {

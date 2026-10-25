@@ -52,6 +52,7 @@ import {
   parseSavedSubtitleState, subtitleStateFromVersion, changeSubtitleState,
 } from './features/clip-editor/subtitleModel';
 import { editorSession } from './features/clip-editor/editorSession';
+import { registerStageCommands } from './features/clip-editor/stageCommands';
 import { StageMedia } from './features/clip-editor/stageMedia';
 import { FootagePreviewAdapter } from './shared/media/footagePreview';
 import { MusicPlaybackAdapter } from './shared/media/musicPlayback';
@@ -172,12 +173,10 @@ let clipClickHandlers = null; // обработчики клика по карт
 let downloadClickHandler = null; // «Скачать»: один на документ, сколько бы раз ни звали initLegacy
 let clipInputHandlers = null;
 let footageHoverHandler = null; // короткий предпросмотр ролика при наведении в библиотеке
-let clipKeydownHandlers = null;
 let clipChangeHandlers = null;
 let railHoverHandlers = null;
 let clipTimeupdateHandler = null;
 let clipPauseHandler = null;
-let stageCloseHandler = null; // уборка после закрытия окна результатов
 let devModeHandler = null;    // слушатель peakclip:devmode из шапки, см. setDevMode
 let stagedAccountHandler = null; // смена человека — заново спросить про graded v3, см. loadStagedModel
 /* Слежение за прогоном переживает пересоздание initLegacy (план 2026-10-07).
@@ -6448,35 +6447,6 @@ function handleTileClick(e) {
   openStage(tile.dataset.clipKey);
 }
 
-function handleStageClick(e) {
-  if (e.target.closest('#clipStageClose')) { closeStage(); return; }
-  if (e.target.closest('#clipStagePrev')) { stepStage(-1); return; }
-  if (e.target.closest('#clipStageNext')) { stepStage(1); return; }
-  // Клик мимо окна: у <dialog> фон — это сам элемент, и попадание по нему
-  // отличается от попадания по содержимому только координатами.
-  const dialog = $('clipStage');
-  if (dialog && dialog.open && e.target === dialog) {
-    const box = dialog.getBoundingClientRect();
-    const outside = e.clientX < box.left || e.clientX > box.right ||
-                    e.clientY < box.top || e.clientY > box.bottom;
-    if (outside) closeStage();
-  }
-}
-
-/* Стрелки листают, но только когда фокус не в поле: у ползунка и у текстового
-   поля стрелки — это собственное управление, и отнимать их нельзя. */
-function handleStageKeydown(e) {
-  const dialog = $('clipStage');
-  if (!dialog || !dialog.open) return;
-  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-  if (!e.target || !e.target.closest) return;
-  // На вкладках инспектора стрелки переводят фокус между ними
-  // (ClipTabs), и перехватить их здесь значило бы открыть соседний клип.
-  if (e.target.closest('input, textarea, select, video, .clip__tab, [role="slider"], [contenteditable=""], [contenteditable=true]')) return;
-  e.preventDefault();
-  stepStage(e.key === 'ArrowLeft' ? -1 : 1);
-}
-
 /* Название правят в карточке, а ищут клип по плитке: разойтись им нельзя. */
 function syncTileTitle(card) {
   const tile = stageTile(card && card.dataset.clipKey);
@@ -8514,17 +8484,14 @@ if (clipClickHandlers) clipClickHandlers.forEach(h => document.removeEventListen
 clipClickHandlers = [handleCopyDescription,
                      handleBurnAllTitles,
                      handleMomentClick,
-                     handleRevealTab, handleTileClick, handleStageClick,
+                     handleRevealTab, handleTileClick,
                      handleClipManageClick,
                      handleClipVoteClick, handleCtaSync];
 clipClickHandlers.forEach(h => document.addEventListener('click', h));
 
-// Окно результатов. Уборка после закрытия висит на самом окне, а не на
-// document: Esc закрывает <dialog> мимо наших обработчиков, и событие close —
-// единственная точка, куда приходят оба пути закрытия.
-if (stageCloseHandler) $('clipStage').removeEventListener('close', stageCloseHandler);
-stageCloseHandler = releaseStage;
-$('clipStage').addEventListener('close', stageCloseHandler);
+// React owns the dialog controls and native close event. The card and media
+// operations stay here until the editor controller is migrated.
+registerStageCommands({ close: closeStage, step: stepStage, release: releaseStage });
 
 // Наведение и фокус читают строку подробностей полосы пиков. Делегирование на
 // document — маркеры пересобираются на каждое обновление моментов.
@@ -8550,10 +8517,6 @@ clipInputHandlers.forEach(h => document.addEventListener('input', h));
 if (clipChangeHandlers) clipChangeHandlers.forEach(h => document.removeEventListener('change', h));
 clipChangeHandlers = [saveClipRating, handleClipVoteNote];
 clipChangeHandlers.forEach(h => document.addEventListener('change', h));
-
-if (clipKeydownHandlers) clipKeydownHandlers.forEach(h => document.removeEventListener('keydown', h));
-clipKeydownHandlers = [handleStageKeydown];
-clipKeydownHandlers.forEach(h => document.addEventListener('keydown', h));
 
 if (clipTimeupdateHandler) document.removeEventListener('timeupdate', clipTimeupdateHandler, true);
 clipTimeupdateHandler = handlePlayerTimeUpdate;

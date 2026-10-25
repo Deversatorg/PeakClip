@@ -1,6 +1,7 @@
 
-import { useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { editorSession } from '../features/clip-editor/editorSession';
+import { stageCommands } from '../features/clip-editor/stageCommands';
 import { useI18n } from '../useI18n';
 
 /* Окно правки клипа. Одно на два места: главная (RunTool — сразу после
@@ -12,16 +13,39 @@ import { useI18n } from '../useI18n';
    то, откуда открыли, — всё это браузер делает сам. В окне входа тот же
    минимум пришлось писать руками (components/auth/AuthModal.jsx), и
    повторять это второй раз незачем. */
-export default function ClipStage({ session = editorSession }) {
+export default function ClipStage({ session = editorSession, commands = stageCommands }) {
   const { t } = useI18n();
+  const dialogRef = useRef(null);
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    return () => {
+      // Route changes can remove an open dialog without a native close event.
+      if (dialog?.open || session.getSnapshot().selectedKey !== null) commands.release();
+    };
+  }, [commands, session]);
   const { clipKeys, selectedKey } = useSyncExternalStore(
     session.subscribe, session.getSnapshot, session.getSnapshot);
   const index = selectedKey === null ? -1 : clipKeys.indexOf(selectedKey);
   const count = index < 0 ? '' : t('js_stage_count', '{i} из {n}')
     .replace('{i}', String(index + 1)).replace('{n}', String(clipKeys.length));
   const single = clipKeys.length < 2;
+  const handleBackdropClick = (event) => {
+    const dialog = event.currentTarget;
+    if (!dialog.open || event.target !== dialog) return;
+    const box = dialog.getBoundingClientRect();
+    if (event.clientX < box.left || event.clientX > box.right ||
+        event.clientY < box.top || event.clientY > box.bottom) commands.close();
+  };
+  const handleKeyDown = (event) => {
+    if (!event.currentTarget.open || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
+    if (!event.target?.closest || event.target.closest(
+      'input, textarea, select, video, .clip__tab, [role="slider"], [contenteditable=""], [contenteditable=true]')) return;
+    event.preventDefault();
+    commands.step(event.key === 'ArrowLeft' ? -1 : 1);
+  };
   return (
-    <dialog className="clipstage" id="clipStage">
+    <dialog ref={dialogRef} className="clipstage" id="clipStage" onClick={handleBackdropClick}
+            onKeyDown={handleKeyDown} onClose={() => commands.release()}>
       <div className="clipstage__bar">
         {/* Место клипа названо в паспорте карточки. Здесь только положение в
              прогоне: «2 из 10» отвечает на другой вопрос, сколько ещё осталось
@@ -53,6 +77,7 @@ export default function ClipStage({ session = editorSession }) {
             </svg>
           </button>
           <button type="button" className="clipstage__step" id="clipStagePrev" disabled={single}
+                  onClick={() => commands.step(-1)}
                   data-i18n-aria="js_stage_prev" aria-label="Предыдущий клип (←)">
             <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
               <path d="M12.5 3.5L6 10l6.5 6.5" fill="none" stroke="currentColor"
@@ -60,6 +85,7 @@ export default function ClipStage({ session = editorSession }) {
             </svg>
           </button>
           <button type="button" className="clipstage__step" id="clipStageNext" disabled={single}
+                  onClick={() => commands.step(1)}
                   data-i18n-aria="js_stage_next" aria-label="Следующий клип (→)">
             <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
               <path d="M7.5 3.5L14 10l-6.5 6.5" fill="none" stroke="currentColor"
@@ -67,6 +93,7 @@ export default function ClipStage({ session = editorSession }) {
             </svg>
           </button>
           <button type="button" className="clipstage__close" id="clipStageClose"
+                  onClick={() => commands.close()}
                   data-i18n-aria="js_stage_close" aria-label="Закрыть (Esc)">
             <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
               <path d="M4.5 4.5l11 11M15.5 4.5l-11 11" fill="none" stroke="currentColor"
