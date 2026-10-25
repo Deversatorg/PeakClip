@@ -19,6 +19,7 @@ import ExportControls from './features/clip-editor/ExportControls';
 import ClipHeader from './features/clip-editor/ClipHeader.jsx';
 import ClipTabs from './features/clip-editor/ClipTabs.jsx';
 import ClipExtras from './features/clip-editor/ClipExtras.jsx';
+import ClipMedia from './features/clip-editor/ClipMedia.jsx';
 import {
   loadTitleStyleMeta, defaultsFor, baseSizeFor, emScaleOf, previewVars,
   rememberStyle, recallStyle, pickStyle, listPresets, savePreset, deletePreset,
@@ -1889,6 +1890,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   unmountFootageCatalogs();
   unmountFootageComposites();
   unmountVersionStrips();
+  unmountClipMedia();
   unmountExportControls();
   versionStripUi.clear();
   subtitleNotes.clear();
@@ -3125,13 +3127,6 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
   const vert = mediaUrl(c.vertical_url);
   const native = isNativeVertical(c);
   const isVertical = !!vert || native;
-  // #t=0.1 просит браузер отмотать на кадр вглубь, иначе он рисует чёрный
-  // прямоугольник вместо первого кадра.
-  const main = (vert || wide) + '#t=0.1';
-
-  // Метаданные грузит только герой. Остальные подтягивают первый кадр,
-  // когда доедут до экрана (см. observeClipPlayers).
-  const preload = hero ? 'metadata' : 'none';
 
   // Подвал перечисляет всё, что прогон положил на диск, включая формат,
   // который не стал главным, — файл никуда не делся, просто не претендует
@@ -3171,10 +3166,6 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
             <div class="clip__rating-status" aria-live="polite"></div>
           </div>` : '';
 
-  const titleVal = c.title || c.clip || '';
-  // Та же раскладка, что уйдёт в кадр при прожиге: верхний регистр и, для
-  // длинного названия, две сбалансированные строки.
-  const titleDisplay = formatTitleForOverlay(titleVal);
   // Профиль заголовка независим от субтитров; у старых клипов его нет — тогда стиль субтитров.
   const styleId = c.title_profile || c.subtitle_style || 'tiktok_classic';
   const initialGrade = parseColorGrade(c.color_grade);
@@ -3182,7 +3173,6 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
   // с одного набора значений даже после уже выполненного прожига.
   titleStyleState(domKey, styleId, c.title_style);
   colorGradeState(domKey, initialGrade);
-  const bakedGrade = initialGrade ? esc(JSON.stringify(initialGrade)) : '';
 
   // В групповом режиме нумерация идёт 1…N и снова 1…N. Без названия источника
   // на самом медальоне номер читается как сквозной, а он свой в каждом топе.
@@ -3194,6 +3184,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
   restoreFootageState(domKey, effectiveRunId, c.candidate_id);
   framingState(domKey, c);
   if (c.words) subtitleStateFor(domKey, c, effectiveRunId);
+  versionStrip(domKey, c, tr);
   // Порядок колонки — порядок работы: что это за клип, как он называется,
   // чем его править (вкладки), что к нему приложено. Подвал держит всё, что
   // пишет файл: скачать, вшить в этот клип, вшить во все. Статус прожига стоит
@@ -3207,19 +3198,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
       data-event-sec="${Math.round(toSeconds(c.event_time))}"
       data-words="${c.words ? '1' : ''}">
       <div class="clip__body">
-        <div class="clip__media">
-          <div class="clip__preview-box clip__preview-box--${isVertical ? 'v' : 'h'}" data-clip-id="${esc(domKey)}">
-            <video class="clip__player clip__player--${isVertical ? 'v' : 'h'}"
-                   data-file-id="${esc(fileIdOf(c))}"
-                   data-baked-grade="${bakedGrade}"
-                   controls playsinline preload="${preload}" src="${main}"></video>
-            <div class="clip__composite-mount"></div>
-            <div class="clip__title-overlay" data-style="${esc(styleId)}" aria-hidden="true">
-              <span class="clip__title-overlay-text">${esc(titleDisplay)}</span>
-            </div>
-          </div>
-          ${versionStrip(domKey, c, tr)}
-        </div>
+        <div class="clip__media-mount"></div>
         <div class="clip__info">
           <div class="clip__head-mount"></div>
           ${clipTabs(domKey, tr, {
@@ -3561,6 +3540,7 @@ const musicLaneRoots = new Map();
 const clipHeaderRoots = new Map();
 const clipTabsRoots = new Map();
 const clipExtrasRoots = new Map();
+const clipMediaRoots = new Map();
 const footageSelectionRoots = new Map();
 const footageSelectionStatuses = new Map();
 const footageCatalogRoots = new Map();
@@ -3624,6 +3604,44 @@ function renderClipExtra(card, entry) {
       try { await navigator.clipboard.writeText(text); return true; }
       catch { return false; }
     },
+  })));
+}
+
+function unmountClipMediaCard(key) {
+  const entry = clipMediaRoots.get(key);
+  if (!entry) return;
+  entry.root.unmount();
+  clipMediaRoots.delete(key);
+}
+
+function unmountClipMedia() {
+  for (const key of clipMediaRoots.keys()) unmountClipMediaCard(key);
+}
+
+function renderClipMedia(card, entry) {
+  const key = card?.dataset.clipKey;
+  const host = card?.querySelector('.clip__media-mount');
+  if (!key || !host || !entry) return;
+  const mounted = clipMediaRoots.get(key);
+  if (mounted && mounted.host !== host) unmountClipMediaCard(key);
+  else if (mounted) return; // Keep the video element and its playback state.
+  const c = entry.clip;
+  const vertical = mediaUrl(c.vertical_url);
+  const wide = mediaUrl(c.url);
+  const grade = parseColorGrade(c.color_grade);
+  const hero = entry.opts.hero !== undefined ? entry.opts.hero : entry.rank === 0;
+  const root = createRoot(host);
+  clipMediaRoots.set(key, { host, root });
+  // #t=0.1 asks the browser for a frame past the black first frame.
+  flushSync(() => root.render(createElement(ClipMedia, {
+    domKey: key,
+    isVertical: !!vertical || isNativeVertical(c),
+    fileId: fileIdOf(c),
+    bakedGrade: grade ? JSON.stringify(grade) : '',
+    preload: hero ? 'metadata' : 'none',
+    src: (vertical || wide) + '#t=0.1',
+    styleId: c.title_profile || c.subtitle_style || 'tiktok_classic',
+    titleDisplay: formatTitleForOverlay(c.title || c.clip || ''),
   })));
 }
 
@@ -6304,6 +6322,16 @@ function renderClips(clips, partial) {
       unmountFootageComposite(key);
     }
   }
+  // VersionStrip and FootageComposite are nested React roots inside ClipMedia.
+  // Release their roots before removing the media parent.
+  for (const [key, mounted] of clipMediaRoots) {
+    const active = cards.find(card => card.key === key);
+    const current = mounted.host.closest('.clip');
+    if (!active || !current ||
+        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
+      unmountClipMediaCard(key);
+    }
+  }
   const fresh = reconcileClips($('clipsList'), cards);
   if (deck) reconcileClips(deck, tiles);
   STAGE_KEYS = cards.map(entry => entry.key);
@@ -6311,6 +6339,7 @@ function renderClips(clips, partial) {
   if (STAGE_KEY) editorSession.open(STAGE_KEY);
   syncRanks(entries);
   cards.forEach(({ key }) => renderClipHeader(stageCard(key), cardEntries.get(key), wantVertical));
+  cards.forEach(({ key }) => renderClipMedia(stageCard(key), cardEntries.get(key)));
   cards.forEach(({ key }) => renderClipTabs(stageCard(key)));
   cards.forEach(({ key }) => renderClipExtra(stageCard(key), cardEntries.get(key)));
   // Порядок и состав могли измениться, а сцена держит ключ: пересобранная

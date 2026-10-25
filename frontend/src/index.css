@@ -2152,6 +2152,7 @@ pre#log{
   gap:var(--s6); align-items:stretch;
   padding:var(--s5) var(--s5) 0;
 }
+.clip__media-mount{display:contents}
 .clip__media{align-self:start; position:sticky; top:var(--s5); padding-bottom:var(--s5); min-width:0}
 
 /* Горизонтальному клипу колонка «по содержимому» не подходит. Ширина

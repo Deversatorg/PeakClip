@@ -52,6 +52,10 @@ test('legacy clip editor opens, wraps through clips, pauses on close, and reopen
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
     const count = page.locator('#clipStageCount');
     assert.match(await count.textContent(), /1\s*(из|of)\s*3/);
+    const mediaBox = await page.locator('#clipStage .clip:not([hidden]) .clip__media').boundingBox();
+    const infoBox = await page.locator('#clipStage .clip:not([hidden]) .clip__info').boundingBox();
+    assert.ok(mediaBox && infoBox && mediaBox.width > 200 && mediaBox.x < infoBox.x,
+      'медиаблок остаётся видимой первой колонкой карточки');
     const firstTitle = page.locator('#clipStage .clip:not([hidden]) .clip__title-input');
     await firstTitle.fill('Название после правки');
     assert.match(await page.locator('#clipStage .clip:not([hidden]) .clip__title-overlay-text').textContent(),
