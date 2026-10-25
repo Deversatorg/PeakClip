@@ -5,7 +5,8 @@ import { flushSync } from 'react-dom';
 import { hideSubtitles, showSubtitles, subtitlesOn } from './subtitleOverlay.js';
 import SubtitlePanel from './features/clip-editor/SubtitlePanel.jsx';
 import TitlePanel from './features/clip-editor/TitlePanel.jsx';
-import FramePanel from './features/clip-editor/FramePanel.jsx';
+import ConnectedFramePanel from './features/clip-editor/ConnectedFramePanel.jsx';
+import * as framingStore from './features/clip-editor/framingStore';
 import ConnectedColorPanel from './features/clip-editor/ConnectedColorPanel.jsx';
 import { colorGradeStore } from './features/clip-editor/colorGradeStore';
 import MusicCatalog from './features/clip-editor/MusicCatalog.jsx';
@@ -137,6 +138,7 @@ import {
 // Ссылки на файлы клипа — чистые проверки; legacy.js отдаёт их же странице как
 // window.isNonEmptyString и window.isValidClipUrl.
 import { isNonEmptyString, isValidClipUrl } from './shared/api/clipUrls';
+import { rerenderFraming } from './shared/api/framing';
 // Хранилище клипов страницы (CLIP_STORE) — чистые функции. storeClipData и
 // recoverClipUrl здесь остаются обёртками с прежними именами: первая берёт
 // прогон страницы, вторая разбирает карточку и спрашивает хранилище.
@@ -169,7 +171,6 @@ const colorGrades = colorGradeStore;
    (subtitleOverlay.js — libass в браузере) и ложатся в файл прожигом. Пара
    карточек одного момента — один клип, состояние у них общее. */
 const subtitleStates = new Map();
-const framingStates = new Map();
 const CLIP_STORE = new Map();
 
 
@@ -1920,6 +1921,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   clipVersions.clear();
   versionStripUi.clear();
   colorGrades.clear();
+  framingStore.clear();
   subtitleStates.clear();
   bakedDecor.clear();
   RENDERED_CLIPS = 0;
@@ -3488,7 +3490,6 @@ let subtitlePanelHost = null;
 let subtitlePanelRoot = null;
 const titlePanelRoots = new Map();
 const framePanelRoots = new Map();
-const framePanelUi = new Map();
 const colorPanelRoots = new Map();
 const musicCatalogRoots = new Map();
 const musicSelectionRoots = new Map();
@@ -4034,7 +4035,7 @@ function unmountFramePanel(key) {
   if (!entry) return;
   entry.root.unmount();
   framePanelRoots.delete(key);
-  framePanelUi.delete(key);
+  if (framingStore.has(key)) framingStore.clearUi(key);
 }
 
 function unmountFramePanels() {
@@ -4052,35 +4053,12 @@ function renderFramePanel(card) {
     entry = { host, root: createRoot(host) };
     framePanelRoots.set(key, entry);
   }
-  const state = framingState(key);
-  const ui = framePanelUi.get(key) || { status: null, busy: false };
+  framingState(key);
   // The input already holds mediaUrl(c.url); encoding it again breaks signed file URLs.
   const cleanWideUrl = input.dataset.url.replace('.mp4', '.clean.mp4');
-  entry.root.render(createElement(FramePanel, {
-    domKey: key,
-    mode: state.mode || 'auto',
-    crop: { ...state.manual_crop },
-    locked: state.aspect_locked !== false,
-    cleanWideUrl,
-    status: ui.status,
-    busy: ui.busy,
-    onModeChange: mode => {
-      state.mode = mode;
-      renderFramePanel(card);
-      syncTabSummary(card, 'frame');
-    },
-    onCropChange: crop => {
-      state.manual_crop = crop;
-      renderFramePanel(card);
-    },
-    onLockChange: locked => {
-      state.aspect_locked = locked;
-      renderFramePanel(card);
-    },
-    onCenter: () => {
-      state.manual_crop = { x: 0.3418, y: 0, width: 0.3164, height: 1 };
-      renderFramePanel(card);
-    },
+  entry.root.render(createElement(ConnectedFramePanel, {
+    store: framingStore, domKey: key, cleanWideUrl,
+    onModeChange: () => syncTabSummary(card, 'frame'),
     onRerender: () => rerenderSingleFraming(card, currentTr()),
   }));
 }
@@ -4088,8 +4066,7 @@ function renderFramePanel(card) {
 function setFramePanelUi(card, status, busy = false) {
   const input = card && card.querySelector('.clip__title-input');
   if (!input) return;
-  framePanelUi.set(input.dataset.clipId, { status, busy });
-  renderFramePanel(card);
+  framingStore.setUi(input.dataset.clipId, status, busy);
 }
 
 function unmountTitlePanel(key) {
@@ -6635,6 +6612,7 @@ function resultSnapshot(jobId, data) {
   if (!jobId || !data) return;
   if (CURRENT_JOB && CURRENT_JOB !== jobId) {
     titleStyles.clear(); titleOff.clear(); clipVersions.clear(); versionStripUi.clear(); colorGrades.clear();
+    framingStore.clear();
     subtitleStates.clear(); subtitleNotes.clear(); bakedDecor.clear();
     RENDERED_CLIPS = 0;
   }
@@ -7438,17 +7416,7 @@ function colorGradeState(domKey, initial = null) {
    ========================================================================== */
 
 function framingState(domKey, c = null) {
-  if (!framingStates.has(domKey)) {
-    const defaultMode = (c && (c.vertical_used || c.vertical_template)) || 'auto';
-    framingStates.set(domKey, {
-      mode: defaultMode,
-      manual_crop: { x: 0.3418, y: 0.0, width: 0.3164, height: 1.0 },
-      aspect_locked: true,
-      versions: (c && c.versions) || [],
-      active_version: 'v1',
-    });
-  }
-  return framingStates.get(domKey);
+  return framingStore.ensure(domKey, c);
 }
 
 /* Названия режимов — одни на панель «Кадр 9:16» и на сводку на её кнопке. */
@@ -7490,21 +7458,7 @@ async function rerenderSingleFraming(card, tr) {
   setFramePanelUi(card, { kind: 'busy', text: t(tr, 'js_framing_processing', 'Рендер кадрирования в ffmpeg…') }, true);
 
   try {
-    const res = await fetch('/api/clips/rerender-framing', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    let data = await res.json();
-    if (!res.ok) {
-      const err = new Error(data.detail ? String(data.detail) : `HTTP ${res.status}`);
-      err.status = res.status;
-      err.errorType = res.status === 400 ? 'refusal' : 'error';
-      throw err;
-    }
-    if (res.status === 202 && data.render_id) {
-      data = await waitForRender(data.render_id);
-    }
+    const data = await rerenderFraming(payload, waitForRender);
 
     [card].concat(twinCards(card)).forEach(target => {
       applyFramingResult(target, data, input.value.trim(), tr);
@@ -7518,7 +7472,7 @@ async function rerenderSingleFraming(card, tr) {
       ? err.message || String(err)
       : `${t(tr, 'js_framing_err', 'Ошибка')}: ${err.message || String(err)}` });
   } finally {
-    const ui = framePanelUi.get(domKey);
+    const ui = framingStore.get(domKey);
     if (ui) setFramePanelUi(card, ui.status, false);
   }
 }
@@ -7674,9 +7628,12 @@ function applyFramingResult(card, data, title, tr) {
   if (!input) return;
   const domKey = input.dataset.clipId;
   const fState = framingState(domKey);
-
-  fState.active_version = data.version_id || data.active_version;
-  if (data.versions) fState.versions = data.versions;
+  const activeVer = data.version_id || data.active_version || fState.active_version;
+  framingStore.update(domKey, {
+    active_version: activeVer,
+    ...(data.versions ? { versions: data.versions } : {}),
+    badge: `${activeVer} (${data.template || data.mode || ''})`,
+  });
 
   // Если исходная ссылка в карточке была повреждена — восстанавливаем её до применения
   if (!isValidClipUrl(input.dataset.url)) {
@@ -7685,12 +7642,7 @@ function applyFramingResult(card, data, title, tr) {
 
   applyBurnResult(card, data, title, tr);
 
-  const activeVer = fState.active_version;
-
-  const badge = card.querySelector('[data-framing-badge]');
-  if (badge) {
-    badge.textContent = `${activeVer} (${data.template || data.mode || ''})`;
-  }
+  // The connected panel renders the version badge from framingStore.
 }
 
 /* Кегль превью ведётся от РЕАЛЬНОЙ ширины плеера: в кадре он тоже задан долей
@@ -8922,6 +8874,7 @@ function setPageSource(src, syncForm) {
     // прогона держалось бы за его ключи и копилось бы от раза к разу.
     if (CURRENT_JOB !== jobId) {
       titleStyles.clear(); titleOff.clear(); clipVersions.clear(); versionStripUi.clear(); colorGrades.clear();
+      framingStore.clear();
       subtitleStates.clear(); subtitleNotes.clear(); bakedDecor.clear();
       unmountClipVotes(); clearVoteControllers();
     }

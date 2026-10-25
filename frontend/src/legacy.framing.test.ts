@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { expect, it } from 'vitest'
 import { storedClipUrl, storeClipData as storeClipDataOf } from './features/clips/clipStore'
+import * as framingStore from './features/clip-editor/framingStore'
 import legacySource from './legacy.js?raw'
 import { isNonEmptyString, isValidClipUrl } from './shared/api/clipUrls'
 import { sliceLegacy } from './test/legacySlice'
@@ -74,7 +75,7 @@ interface Scope {
 }
 
 function createSandbox(): Scope {
-  const framingStates = new Map<string, FramingState>()
+  framingStore.clear()
   return sliceLegacy<Scope>(
     ['recoverClipUrl', 'storeClipData', 'applyBurnResult', 'applyFramingResult'],
     {
@@ -86,7 +87,7 @@ function createSandbox(): Scope {
       exportUi: new Map(),
       titleStyles: new Map(),
       colorGrades: new Map(),
-      framingStates,
+      framingStore,
       currentTr: () => ({}),
       t: (tr: Record<string, string> | undefined, key: string, def: string) => (tr && tr[key]) || def,
       esc: (s: unknown) => (s ? String(s).replace(/"/g, '&quot;') : ''),
@@ -120,14 +121,7 @@ function createSandbox(): Scope {
       burnTicker: () => () => undefined,
       pickStyle: () => 'tiktok_classic',
       pickColorGrade: () => null,
-      framingState: (key: string) => {
-        let state = framingStates.get(key)
-        if (!state) {
-          state = { mode: 'auto' }
-          framingStates.set(key, state)
-        }
-        return state
-      },
+      framingState: (key: string) => framingStore.ensure(key),
       twinCards: (card: Card) => card._twins || [],
       // Вынесенное из legacy.js, под теми именами, под которыми оно его импортирует.
       isNonEmptyString,

@@ -67,6 +67,7 @@ beforeEach(() => {
     // openRunForEditing clears the per-card version-strip UI when switching jobs.
     versionStripUi: new Map(),
     colorGrades: new Map(),
+    framingStore: { clear: () => {} },
     subtitleStates: new Map(),
     subtitleNotes: new Map(),
     bakedDecor: new Map(),

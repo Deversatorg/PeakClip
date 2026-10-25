@@ -7,6 +7,7 @@ const clamp = (value, min, max) => Math.max(min, Math.min(max, value))
 
 export default function FramePanel({
   domKey, mode, crop = DEFAULT_CROP, locked = true, cleanWideUrl = '', status = { text: '', kind: '' }, busy = false,
+  badge = '',
   onModeChange, onCropChange, onLockChange, onCenter, onRerender,
 }) {
   const { t } = useI18n()
@@ -109,7 +110,7 @@ export default function FramePanel({
     >
       <div className="clip__panel-head">
         <p className="clip__panel-hint">{t('js_framing_hint', 'Как вертикальная версия кадрирует исходник. Меняется после перерендера.')}</p>
-        <span className="clip__framing-current-badge dev-only" data-framing-badge="1">{mode}</span>
+        <span className="clip__framing-current-badge dev-only" data-framing-badge="1">{badge || mode}</span>
       </div>
       <div className="clip__framing-body">
         <div className="clip__framing-modes" role="group" aria-label={t('js_framing_title', 'Кадрирование 9:16')}>
