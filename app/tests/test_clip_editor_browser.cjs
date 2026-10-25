@@ -172,6 +172,8 @@ test('legacy clip editor subtitle panel updates once and retains its preference'
       .replaceAll('<uuid:2>', 'clip-editor-subs-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
     reply.clips[0].words = true;
     reply.clips[0].subtitle_lines = 4;
+    reply.clips[1].words = true;
+    reply.clips[1].subtitle_lines = 4;
     const state = await mockHome(page, site.base, {
       'POST /api/jobs': { status: 202, body: { job_id: 'clip-editor-subs-job' } },
       'GET /api/jobs/clip-editor-subs-job': { status: 200, body: reply },
@@ -221,6 +223,17 @@ test('legacy clip editor subtitle panel updates once and retains its preference'
     const preferenceKey = await card.evaluate(el => `peakclip:subs:${el.dataset.runId}:${el.dataset.candidate}`);
     const saved = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), preferenceKey);
     assert.deepEqual(saved, { enabled: true, style: 'marker_box', position: 'middle' });
+
+    await page.locator('#clipStageNext').click();
+    const nextCard = page.locator('#clipStage .clip:not([hidden])');
+    // The selected tab follows the user to the next clip; clicking it again closes it.
+    await nextCard.locator('.clip__panel[data-tab="subs"]').waitFor({ state: 'visible' });
+    assert.equal(await nextCard.locator('.clip__subs-style[data-sub-style="marker_box"]').getAttribute('aria-pressed'), 'false');
+    await nextCard.locator('.clip__subs-style[data-sub-style="neon_drop"]').click();
+    assert.equal(await nextCard.locator('.clip__subs-style[data-sub-style="neon_drop"]').getAttribute('aria-pressed'), 'true');
+    await page.locator('#clipStagePrev').click();
+    assert.equal(await card.locator('.clip__subs-style[data-sub-style="marker_box"]').getAttribute('aria-pressed'), 'true',
+      'switching clips keeps their subtitle choices independent');
 
     await page.locator('#clipStageClose').click();
     await page.waitForFunction(() => !document.querySelector('#clipStage')?.open);

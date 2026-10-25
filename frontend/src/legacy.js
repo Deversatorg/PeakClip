@@ -3,7 +3,7 @@ import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { hideSubtitles, showSubtitles, subtitlesOn } from './subtitleOverlay.js';
-import SubtitlePanel from './features/clip-editor/SubtitlePanel.jsx';
+import ConnectedSubtitlePanel from './features/clip-editor/ConnectedSubtitlePanel.jsx';
 import TitlePanel from './features/clip-editor/TitlePanel.jsx';
 import ConnectedFramePanel from './features/clip-editor/ConnectedFramePanel.jsx';
 import * as framingStore from './features/clip-editor/framingStore';
@@ -50,10 +50,10 @@ import { cancelJob, fetchJob, startJob as launchJob } from './shared/api/jobs';
 import { runStore } from './features/run/runStore';
 import { registerResultsPort } from './features/run/resultsPort';
 import {
-  SUB_STYLE_IDS, SUB_POSITIONS, SUB_FONT, SUB_LAST_KEY, SUB_STYLE_LABEL_KEYS as SUB_KEY,
-  normalizeSubState, burnedSubtitles, subtitlePreferenceKey,
-  parseSavedSubtitleState, subtitleStateFromVersion, changeSubtitleState,
+  SUB_POSITIONS, SUB_FONT, SUB_STYLE_LABEL_KEYS as SUB_KEY,
+  normalizeSubState, burnedSubtitles,
 } from './features/clip-editor/subtitleModel';
+import { subtitleSelectionStore } from './features/clip-editor/subtitleSelectionStore';
 import { editorSession } from './features/clip-editor/editorSession';
 import { registerStageCommands } from './features/clip-editor/stageCommands';
 import { StageMedia } from './features/clip-editor/stageMedia';
@@ -172,7 +172,7 @@ const colorGrades = colorGradeStore;
    Клип после нарезки чистый; субтитры видны предпросмотром поверх него
    (subtitleOverlay.js — libass в браузере) и ложатся в файл прожигом. Пара
    карточек одного момента — один клип, состояние у них общее. */
-const subtitleStates = new Map();
+const subtitleStates = subtitleSelectionStore;
 const CLIP_STORE = new Map();
 
 
@@ -3191,7 +3191,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
   restoreMusicPick(domKey, effectiveRunId, c.candidate_id);
   restoreFootageState(domKey, effectiveRunId, c.candidate_id);
   framingState(domKey, c);
-  if (c.words) subtitleStateFor(domKey, c, effectiveRunId);
+  if (c.words) subtitleStates.ensure(domKey, c, effectiveRunId);
   versionStrip(domKey, c, tr);
   // Порядок колонки — порядок работы: что это за клип, как он называется,
   // чем его править (вкладки), что к нему приложено. Подвал держит всё, что
@@ -3446,43 +3446,6 @@ function subStyleName(tr, style) {
 function subPositionName(tr, position) {
   const row = SUB_POSITIONS.find(([id]) => id === position) || SUB_POSITIONS[0];
   return t(tr, row[1], row[2]);
-}
-
-function lastSubStyle() {
-  try {
-    const saved = localStorage.getItem(SUB_LAST_KEY);
-    return SUB_STYLE_IDS.includes(saved) ? saved : 'tiktok_classic';
-  } catch {
-    return 'tiktok_classic';
-  }
-}
-
-function subtitleStorageKey(card) {
-  const runId = card && card.dataset.runId;
-  const candidate = card && card.dataset.candidate;
-  return subtitlePreferenceKey(runId, candidate);
-}
-
-/* Состояние вкладки при отрисовке карточки: сохранённое для этого клипа;
-   иначе — то, что вшито в активную версию; иначе субтитры включены стилем,
-   которым человек пользовался последним (решение 2026-10-07). */
-function subtitleStateFor(domKey, c, runId) {
-  if (subtitleStates.has(domKey)) return subtitleStates.get(domKey);
-  let state = null;
-  try {
-    const key = subtitlePreferenceKey(runId, c.candidate_id);
-    const saved = key ? localStorage.getItem(key) : null;
-    state = parseSavedSubtitleState(saved);
-  } catch {
-    state = null;
-  }
-  if (!state) {
-    const burned = burnedSubtitles(c.versions);
-    state = subtitleStateFromVersion(burned,
-      burned && burned !== 'off' ? 'tiktok_classic' : lastSubStyle());
-  }
-  subtitleStates.set(domKey, state);
-  return state;
 }
 
 /* Временный мост: карточка пока создаётся legacy, а выбранную панель
@@ -4131,9 +4094,9 @@ function renderSubtitlePanel(card) {
   }
   const input = card.querySelector('.clip__title-input');
   if (!input) return;
-  const state = subtitleStates.get(input.dataset.clipId) || normalizeSubState({});
-  subtitlePanelRoot.render(createElement(SubtitlePanel, {
-    state, note: subtitleNotes.get(card.dataset.clipKey) || '',
+  subtitlePanelRoot.render(createElement(ConnectedSubtitlePanel, {
+    store: subtitleStates, domKey: input.dataset.clipId,
+    note: subtitleNotes.get(card.dataset.clipKey) || '',
     onChange: change => changeSubtitleSelection(card, change),
   }));
 }
@@ -4157,31 +4120,21 @@ function syncSubtitlePanel(card) {
 function storeSubtitleState(card, state) {
   const input = card && card.querySelector('.clip__title-input');
   if (!input) return;
-  subtitleStates.set(input.dataset.clipId, state);
-  const key = subtitleStorageKey(card);
-  try {
-    if (key) localStorage.setItem(key, JSON.stringify(state));
-  } catch {
-    // Хранилище закрыто — выбор живёт до перезагрузки страницы.
-  }
+  subtitleStates.save(input.dataset.clipId, state, card.dataset.runId, card.dataset.candidate);
   syncSubtitlePanel(card);
 }
 
 function changeSubtitleSelection(card, change) {
   const input = card && card.querySelector('.clip__title-input');
   if (!input) return;
-  const prev = subtitleStates.get(input.dataset.clipId) || normalizeSubState({});
-  const next = changeSubtitleState(prev, change);
+  const next = subtitleStates.change(input.dataset.clipId, change,
+    card.dataset.runId, card.dataset.candidate);
   [card, ...twinCards(card)].forEach(one => {
-    storeSubtitleState(one, next);
+    if (one === card) syncSubtitlePanel(one);
+    else storeSubtitleState(one, next);
     one.dataset.touched = '1';
     syncDownloadCta(one);
   });
-  try {
-    localStorage.setItem(SUB_LAST_KEY, next.style);
-  } catch {
-    // не запомнится на следующий клип — не страшно
-  }
   applySubtitlePreview(card);
 }
 
@@ -8057,9 +8010,10 @@ function applyBurnResult(card, data, newTitle, tr) {
     // Версия, в которую вшиты субтитры (или явно без них), задаёт ручки
     // вкладки; исходник после нарезки (null) оставляет выбор как есть.
     const burned = burnedSubtitles(data.versions);
-    const prev = subtitleStates.get(field.dataset.clipId) || normalizeSubState({});
-    if (burned === 'off') storeSubtitleState(card, { ...prev, enabled: false });
-    else if (burned) storeSubtitleState(card, normalizeSubState({ enabled: true, ...burned }));
+    if (burned) {
+      subtitleStates.applyVersion(field.dataset.clipId, burned);
+      syncSubtitlePanel(card);
+    }
   }
   // Файл сменился — теперь в нём то, что сказала версия. Отметка снимает
   // и пересчитывает плеер с наложениями (syncDownloadCta).
