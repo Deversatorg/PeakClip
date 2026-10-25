@@ -80,6 +80,10 @@ function createSandbox(): Scope {
     {
       console,
       CLIP_STORE: new Map(),
+      // applyBurnResult reads this page-level export state after updating the
+      // clip. These tests exercise clip URLs and title propagation, so an empty
+      // map models a card without an open export panel.
+      exportUi: new Map(),
       titleStyles: new Map(),
       colorGrades: new Map(),
       framingStates,
@@ -106,6 +110,9 @@ function createSandbox(): Scope {
       settleFootage: () => undefined,
       // Полоса «Версии» под плеером (legacy.js: setClipVersions) — ссылкам не нужна.
       setClipVersions: () => undefined,
+      // Export controls are page UI; the state transition under test is the
+      // card's clip URL/title update.
+      renderExportControls: () => undefined,
       // Наложение субтитров в окне клипа (legacy.js: applySubtitlePreview) — ссылкам не нужно.
       applySubtitlePreview: () => undefined,
       // Отметка «что вшито в файл» для выбора перед скачиванием (legacy.js: markBaked).

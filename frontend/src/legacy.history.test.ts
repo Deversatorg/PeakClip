@@ -64,6 +64,8 @@ beforeEach(() => {
     titleStyles: new Map(),
     titleOff: new Map(),
     clipVersions: new Map(),
+    // openRunForEditing clears the per-card version-strip UI when switching jobs.
+    versionStripUi: new Map(),
     colorGrades: new Map(),
     subtitleStates: new Map(),
     subtitleNotes: new Map(),

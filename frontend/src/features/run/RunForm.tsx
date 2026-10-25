@@ -24,6 +24,17 @@ export default function RunForm() {
   const [youtubeDuration, setYoutubeDuration] = useState<number | null>(null)
   const onSourceInfo = useCallback((info: SourceInfo | null) => setYoutubeDuration(info?.duration ?? null), [])
   const controller = useRunController(state, youtubeDuration)
+  const hasJob = Boolean(controller.run.jobId)
+  useEffect(() => {
+    if (!hasJob) return
+    let mounted = true
+    // The clip/editor island is needed only once a run exists. The results
+    // port keeps resets and snapshots until this module registers its owner.
+    void import('../../legacy').then(({ initLegacy }) => {
+      if (mounted) initLegacy({ runForm: 'react' })
+    }).catch(error => console.warn('Clip editor init:', error))
+    return () => { mounted = false }
+  }, [hasJob])
   const onChange = useCallback((patch: Partial<RunFormState>) => {
     if (patch.url !== undefined || patch.platform !== undefined) setYoutubeDuration(null)
     setState(previous => {
