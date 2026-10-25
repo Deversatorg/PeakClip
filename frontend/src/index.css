@@ -3400,6 +3400,7 @@ pre#log{
   display:grid; gap:var(--s4);
   margin-top:var(--s5); padding:var(--s4) 0 var(--s5); border-top:1px solid var(--border);
 }
+.clip__extra-mount{display:contents}
 
 /* Готовое описание для публикации. Моноширинно и в рамке — это текст, который
    переносят в чужую форму как есть, и выглядеть он должен как значение. */

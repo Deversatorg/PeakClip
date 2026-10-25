@@ -18,6 +18,7 @@ import VersionStrip from './features/clip-editor/VersionStrip';
 import ExportControls from './features/clip-editor/ExportControls';
 import ClipHeader from './features/clip-editor/ClipHeader.jsx';
 import ClipTabs from './features/clip-editor/ClipTabs.jsx';
+import ClipExtras from './features/clip-editor/ClipExtras.jsx';
 import {
   loadTitleStyleMeta, defaultsFor, baseSizeFor, emScaleOf, previewVars,
   rememberStyle, recallStyle, pickStyle, listPresets, savePreset, deletePreset,
@@ -1883,6 +1884,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   unmountMusicLanes();
   unmountClipHeaders();
   unmountAllClipTabs();
+  unmountClipExtras();
   unmountFootageSelections();
   unmountFootageCatalogs();
   unmountFootageComposites();
@@ -3075,6 +3077,43 @@ function downloadName(title, url) {
   return ext ? `${base}.${ext[1]}` : base;
 }
 
+function clipExtrasModel(c, tr, isVertical, native, vert, wide) {
+  const rows = [];
+  if (c.boundary_source) rows.push({
+    label: t(tr, 'js_bounds', 'Границы'), value: String(c.boundary_source),
+  });
+  if (c.subtitle_lines > 0 && c.subtitle_style) rows.push({
+    label: t(tr, 'js_dl_subs', 'Субтитры'),
+    value: t(tr, SUB_KEY[c.subtitle_style] || '', c.subtitle_style),
+  });
+  if (isVertical && c.vertical_mode) {
+    const confidence = c.vertical_confidence
+      ? ` · ${t(tr, 'js_conf', 'уверенность')} ${(+c.vertical_confidence).toFixed(2)}` : '';
+    rows.push({ label: t(tr, 'js_verdict_crop', 'Кадрирование'),
+      value: t(tr, VERT_KEY[c.vertical_mode] || '', c.vertical_mode) + confidence });
+  }
+  if (isVertical && c.vertical_template) rows.push({
+    label: t(tr, 'js_template', 'Шаблон'),
+    value: t(tr, TEMPLATE_KEY[c.vertical_template] || '', c.vertical_template),
+  });
+  const files = [];
+  if (vert) files.push({ url: wide, label: native ? '9:16' : '16:9' });
+  if (c.subtitle_url) files.push({
+    url: mediaUrl(c.subtitle_url), label: t(tr, 'js_dl_subs', 'Субтитры'),
+  });
+  return {
+    description: c.description || '', rows, files,
+    labels: {
+      description: t(tr, 'js_desc_label', 'Описание для публикации'),
+      copy: t(tr, 'js_desc_copy', 'Скопировать'),
+      copied: t(tr, 'js_desc_copied', '✓ Скопировано'),
+      select: t(tr, 'js_desc_select', 'Выделено — нажмите Ctrl+C'),
+      details: t(tr, 'js_details', 'детали'),
+      moreFiles: t(tr, 'js_files_more', 'ещё файлы'),
+    },
+  };
+}
+
 function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
   // Раньше герой выводился из номера, а в групповом режиме номер считается
   // внутри своей группы — «сильнейший сигнал зрителей» доставался и первому
@@ -3094,36 +3133,6 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
   // когда доедут до экрана (см. observeClipPlayers).
   const preload = hero ? 'metadata' : 'none';
 
-  const rows = [];
-  if (c.boundary_source) {
-    rows.push([t(tr, 'js_bounds', 'Границы'), esc(c.boundary_source)]);
-  }
-  if (c.subtitle_lines > 0 && c.subtitle_style) {
-    rows.push([t(tr, 'js_dl_subs', 'Субтитры'),
-               esc(t(tr, SUB_KEY[c.subtitle_style] || '', c.subtitle_style))]);
-  }
-  if (isVertical && c.vertical_mode) {
-    const conf = c.vertical_confidence
-      ? ` · ${t(tr, 'js_conf', 'уверенность')} ${(+c.vertical_confidence).toFixed(2)}` : '';
-    rows.push([t(tr, 'js_verdict_crop', 'Кадрирование'),
-               esc(t(tr, VERT_KEY[c.vertical_mode] || '', c.vertical_mode)) + conf]);
-  }
-  if (isVertical && c.vertical_template) {
-    rows.push([t(tr, 'js_template', 'Шаблон'),
-               esc(t(tr, TEMPLATE_KEY[c.vertical_template] || '', c.vertical_template))]);
-  }
-  // Раскрывашка — нативный <details>, как и «оформление заголовка» ниже.
-  // Раньше здесь стояла кнопка с aria-expanded, переключавшая класс на <dl>:
-  // две соседние раскрывашки с одинаковым «+ / −» на экране вели себя
-  // по-разному и в клавиатуре, и в печати, и в коде.
-  const details = rows.length ? `
-        <details class="disclosure clip__details">
-          <summary>${t(tr, 'js_details', 'детали')}</summary>
-          <dl class="clip__details-list">
-            ${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}
-          </dl>
-        </details>` : '';
-
   // Подвал перечисляет всё, что прогон положил на диск, включая формат,
   // который не стал главным, — файл никуда не делся, просто не претендует
   // на плеер.
@@ -3133,12 +3142,7 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
   // отличаются. Теперь в подвале только то, чего кнопка не даёт.
   const mainUrl = vert || wide;
   const mainFmt = (vert || native) ? '9:16' : '16:9';
-  const files = [];
-  if (vert) files.push(`<a href="${wide}" download>${native ? '9:16' : '16:9'}</a>`);
-  if (c.subtitle_url) {
-    files.push(`<a href="${mediaUrl(c.subtitle_url)}" download>` +
-               `${t(tr, 'js_dl_subs', 'Субтитры')}</a>`);
-  }
+  const extras = clipExtrasModel(c, tr, isVertical, native, vert, wide);
 
   const versionId = c.clip_version && c.clip_version.version_id;
   // Оценка беты (clipRating.js) — у всех вошедших, когда сервер её
@@ -3232,17 +3236,8 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
             music: musicControls(domKey, c, tr),
             footage: footageControls(domKey, c, tr, isVertical),
           })}
-          ${c.description || details || files.length || rating ? `<div class="clip__extra">
-            ${c.description ? `<div class="clip__desc">
-              <span class="clip__desc-label">${t(tr, 'js_desc_label', 'Описание для публикации')}</span>
-              <span class="clip__desc-row">
-                <output class="clip__desc-text">${esc(c.description)}</output>
-                <button type="button" class="clip__desc-copy" data-text="${esc(c.description)}">
-                  ${t(tr, 'js_desc_copy', 'Скопировать')}</button>
-              </span>
-            </div>` : ''}${details}
-            ${files.length ? `<div class="clip__files dev-only">${
-              t(tr, 'js_files_more', 'ещё файлы')}: ${files.join('')}</div>` : ''}
+          ${extras.description || extras.rows.length || extras.files.length || rating ? `<div class="clip__extra">
+            <div class="clip__extra-mount"></div>
             ${rating}
           </div>` : ''}
           ${vote}
@@ -3565,6 +3560,7 @@ const musicSelectionRoots = new Map();
 const musicLaneRoots = new Map();
 const clipHeaderRoots = new Map();
 const clipTabsRoots = new Map();
+const clipExtrasRoots = new Map();
 const footageSelectionRoots = new Map();
 const footageSelectionStatuses = new Map();
 const footageCatalogRoots = new Map();
@@ -3594,6 +3590,41 @@ function unmountClipTabs(key) {
 
 function unmountAllClipTabs() {
   for (const key of clipTabsRoots.keys()) unmountClipTabs(key);
+}
+
+function unmountClipExtra(key) {
+  const entry = clipExtrasRoots.get(key);
+  if (!entry) return;
+  entry.root.unmount();
+  clipExtrasRoots.delete(key);
+}
+
+function unmountClipExtras() {
+  for (const key of clipExtrasRoots.keys()) unmountClipExtra(key);
+}
+
+function renderClipExtra(card, entry) {
+  const key = card?.dataset.clipKey;
+  const host = card?.querySelector('.clip__extra-mount');
+  if (!key || !host || !entry) return;
+  let mounted = clipExtrasRoots.get(key);
+  if (mounted && mounted.host !== host) { unmountClipExtra(key); mounted = null; }
+  if (!mounted) {
+    mounted = { host, root: createRoot(host) };
+    clipExtrasRoots.set(key, mounted);
+  }
+  const c = entry.clip;
+  const vert = mediaUrl(c.vertical_url);
+  const wide = mediaUrl(c.url);
+  const model = clipExtrasModel(c, currentTr(), !!vert || isNativeVertical(c),
+    isNativeVertical(c), vert, wide);
+  flushSync(() => mounted.root.render(createElement(ClipExtras, {
+    ...model,
+    onCopy: async text => {
+      try { await navigator.clipboard.writeText(text); return true; }
+      catch { return false; }
+    },
+  })));
 }
 
 function renderClipTabs(card) {
@@ -6176,6 +6207,14 @@ function renderClips(clips, partial) {
       unmountClipTabs(key);
     }
   }
+  for (const [key, mounted] of clipExtrasRoots) {
+    const active = cards.find(card => card.key === key);
+    const current = mounted.host.closest('.clip');
+    if (!active || !current ||
+        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
+      unmountClipExtra(key);
+    }
+  }
   // React roots must be released before reconcileClips replaces their hosts.
   for (const [key, entry] of titlePanelRoots) {
     const active = cards.find(card => card.key === entry.host.closest('.clip')?.dataset.clipKey);
@@ -6273,6 +6312,7 @@ function renderClips(clips, partial) {
   syncRanks(entries);
   cards.forEach(({ key }) => renderClipHeader(stageCard(key), cardEntries.get(key), wantVertical));
   cards.forEach(({ key }) => renderClipTabs(stageCard(key)));
+  cards.forEach(({ key }) => renderClipExtra(stageCard(key), cardEntries.get(key)));
   // Порядок и состав могли измениться, а сцена держит ключ: пересобранная
   // карточка приходит скрытой, и показать её заново обязан именно этот вызов.
   syncStage();
@@ -8171,37 +8211,6 @@ function applyBurnResult(card, data, newTitle, tr) {
   }
 }
 
-/* Копирование описания. Буфер обмена недоступен без https и в части
-   встроенных браузеров — тогда текст выделяется, и остаётся нажать Ctrl+C:
-   молча не сделать ничего было бы хуже. */
-async function handleCopyDescription(e) {
-  const btn = e.target.closest && e.target.closest('.clip__desc-copy');
-  if (!btn) return;
-  const tr = currentTr();
-  const text = btn.dataset.text || '';
-  const idle = btn.dataset.idleText || btn.textContent.trim();
-  btn.dataset.idleText = idle;
-  let copied = false;
-  try {
-    await navigator.clipboard.writeText(text);
-    copied = true;
-  } catch {
-    const out = btn.parentElement && btn.parentElement.querySelector('.clip__desc-text');
-    if (out) {
-      const range = document.createRange();
-      range.selectNodeContents(out);
-      const sel = window.getSelection();
-      sel.removeAllRanges();
-      sel.addRange(range);
-    }
-  }
-  btn.textContent = copied
-    ? t(tr, 'js_desc_copied', '✓ Скопировано')
-    : t(tr, 'js_desc_select', 'Выделено — нажмите Ctrl+C');
-  clearTimeout(btn._reset);
-  btn._reset = setTimeout(() => { btn.textContent = idle; }, 1800);
-}
-
 /* Дождаться перерисовки, поставленной в очередь (этап 4).
 
    Опрос раз в секунду: прожиг идёт секунды, и чаще спрашивать незачем. Сеть
@@ -8481,8 +8490,7 @@ async function burnAllCards(tr, fromCard) {
 // дольше: без снятия старых обработчиков «детали» переключались бы дважды
 // (то есть не открывались), а оценка уходила бы на сервер повторно.
 if (clipClickHandlers) clipClickHandlers.forEach(h => document.removeEventListener('click', h));
-clipClickHandlers = [handleCopyDescription,
-                     handleBurnAllTitles,
+clipClickHandlers = [handleBurnAllTitles,
                      handleMomentClick,
                      handleRevealTab, handleTileClick,
                      handleClipManageClick,

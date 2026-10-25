@@ -16,6 +16,7 @@ test('legacy clip editor opens, wraps through clips, pauses on close, and reopen
     const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
     const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'clip-editor-job')
       .replaceAll('<uuid:2>', 'clip-editor-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    reply.clips[0].description = 'Описание <b>клипа</b> & ссылка';
     const state = await mockHome(page, site.base, {
       'POST /api/jobs': { status: 202, body: { job_id: 'clip-editor-job' } },
       'GET /api/jobs/clip-editor-job': { status: 200, body: reply },
@@ -56,6 +57,16 @@ test('legacy clip editor opens, wraps through clips, pauses on close, and reopen
     assert.match(await page.locator('#clipStage .clip:not([hidden]) .clip__title-overlay-text').textContent(),
       /НАЗВАНИЕ ПОСЛЕ ПРАВКИ/);
     assert.equal(await tiles.first().locator('.cliptile__name').textContent(), 'Название после правки');
+    const description = page.locator('#clipStage .clip:not([hidden]) .clip__desc-text');
+    assert.equal(await description.textContent(), 'Описание <b>клипа</b> & ссылка');
+    assert.equal(await description.locator('b').count(), 0);
+    assert.equal(await page.locator('#clipStage .clip:not([hidden]) .clip__details-list dd').first().textContent(), 'chat');
+    await page.locator('#clipStage .clip:not([hidden]) .clip__desc-copy').click();
+    await page.waitForFunction(() => /Скопировано|Выделено/.test(
+      document.querySelector('#clipStage .clip:not([hidden]) .clip__desc-copy')?.textContent || ''));
+    assert.match(await page.locator('#clipStage .clip:not([hidden]) .clip__desc-copy').textContent(),
+      /Скопировано|Выделено/);
+    await firstTitle.focus();
     await page.keyboard.press('ArrowRight');
     assert.match(await count.textContent(), /1\s*(из|of)\s*3/, 'стрелка в поле правит текст, а не листает клипы');
 
