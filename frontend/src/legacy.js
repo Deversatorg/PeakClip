@@ -55,6 +55,10 @@ import { editorSession } from './features/clip-editor/editorSession';
 import { StageMedia } from './features/clip-editor/stageMedia';
 import { FootagePreviewAdapter } from './shared/media/footagePreview';
 import { MusicPlaybackAdapter } from './shared/media/musicPlayback';
+import {
+  MUSIC_DEFAULTS, musicPicks, restoreMusicPick as restoreStoredMusicPick,
+  setMusicPick, persistMusicPick,
+} from './features/clip-editor/musicPickStore';
 import { startFailure } from './features/run/startFailure';
 import {
   buildJobBody, methodAvailable as formMethodAvailable,
@@ -4305,14 +4309,11 @@ function selectClipTab(card, tab) {
    режут для себя (PEAKCLIP_MUSIC_FULL), — из всего трека: сервер находит его
    сам (music_full.py). От какого звука считана секунда начала, помнит
    pick.source, длину этого звука — pick.duration. */
-const musicPicks = new Map();          // domKey -> {id, artist, title, tiktok, preview, volume, clipVolume,
-                                       //            source, duration, start, length, offset, burn}
 const musicCatalogUi = new Map();      // clip key -> React search/list state
 const musicTracks = new Map();         // id -> трек из чарта или поиска
 const musicSearches = new Map();       // запрос -> Promise ответа
 let musicTrends = null;                // Promise ответа /api/music/trends
 const MUSIC_FIRST = 10;                // сколько треков чарта видно сразу
-const MUSIC_DEFAULTS = { volume: 0.6, clipVolume: 1 };
 const musicPlay = new MusicPlaybackAdapter({
   onStop: card => {
     if (card) {
@@ -4360,30 +4361,20 @@ async function musicForBurn(card) {
 /* Ключ памяти — прогон и момент: тот же клип, открытый из истории или после
    перезагрузки, находит свой выбор. Собирается из данных клипа (clipCard ещё
    не вставил карточку) и из атрибутов карточки — одинаково. */
-function musicStoreKey(runId, candidate, domKey) {
-  return `peakclip:music:${runId || ''}:${candidate || domKey}`;
-}
-
 /* Выбор переживает перезагрузку и открытие клипа из истории: он нужен ровно
    тогда, когда человек уже выложил клип и ищет звук в приложении. */
 function restoreMusicPick(domKey, runId, candidate) {
-  if (musicPicks.has(domKey)) return;
-  try {
-    const saved = JSON.parse(localStorage.getItem(musicStoreKey(runId, candidate, domKey)) || 'null');
-    if (saved && saved.artist && saved.title) musicPicks.set(domKey, { ...MUSIC_DEFAULTS, ...saved });
-  } catch { /* приватный режим — просто без памяти */ }
+  try { restoreStoredMusicPick(localStorage, domKey, runId, candidate); }
+  catch { /* приватный режим — просто без памяти */ }
 }
 
 function saveMusicPick(card, pick) {
   const key = card.dataset.clipKey;
-  const store = musicStoreKey(card.dataset.runId, card.dataset.candidate, key);
-  if (pick) musicPicks.set(key, pick); else musicPicks.delete(key);
+  setMusicPick(key, pick);
   // Звук, который уйдёт в прожиг, изменился — кнопка «Вшить и скачать» скажет об этом.
   syncDownloadCta(card);
-  try {
-    if (pick) localStorage.setItem(store, JSON.stringify(pick));
-    else localStorage.removeItem(store);
-  } catch { /* приватный режим */ }
+  try { persistMusicPick(localStorage, card.dataset.runId, card.dataset.candidate, key, pick); }
+  catch { /* приватный режим */ }
 }
 
 /* Где в клипе пик реакции: с него ставить дроп трека. Момент известен в

@@ -30,8 +30,8 @@ vi.mock('./ClearHistoryDialog', () => ({ default: () => null }))
 let ClipHistoryTab: typeof import('./ClipHistoryTab').default
 
 const runs = [
-  { runId: 'run-a', startedAt: '2026-01-01T00:00:00Z', clips: [{ key: 'clip-a', candidateId: 'clip-a' }] },
-  { runId: 'run-b', startedAt: '2026-01-02T00:00:00Z', clips: [{ key: 'clip-b', candidateId: 'clip-b' }] },
+  { runId: 'run-a', reranker: 'heuristic', startedAt: '2026-01-01T00:00:00Z', clips: [{ key: 'clip-a', candidateId: 'clip-a' }] },
+  { runId: 'run-b', reranker: 'heuristic', startedAt: '2026-01-02T00:00:00Z', clips: [{ key: 'clip-b', candidateId: 'clip-b' }] },
 ] as never[]
 
 function renderTab() {
