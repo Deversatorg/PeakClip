@@ -8100,6 +8100,8 @@ async function burnSingleCard(card, tr) {
   const statusEl = card.querySelector('.clip__title-status');
   const newTitle = input.value.trim();
   if (card.dataset.burning) return { ok: false, error: new Error('busy') };
+  const jobId = CURRENT_JOB;
+  const current = () => CURRENT_JOB === jobId && card.isConnected && stageCard(card.dataset.clipKey) === card;
 
   if (!newTitle) {
     if (statusEl) {
@@ -8139,6 +8141,8 @@ async function burnSingleCard(card, tr) {
     title_profile: input.dataset.style || null,
   };
 
+  if (!current()) return { ok: false, error: new Error('stale_card') };
+
   card.dataset.touched = '1';
   setDownloadBusy(card, true, tr);
   input.disabled = true;
@@ -8150,6 +8154,7 @@ async function burnSingleCard(card, tr) {
     // keeps the request key when the server may already have accepted work.
     const data = await submitRenderRequest('title', '/api/clips/rerender-title', payload,
       { waitForRender: id => waitForRender(id) });
+    if (!current()) return { ok: false, error: new Error('stale_card') };
 
     [card].concat(twinCards(card)).forEach(target => applyBurnResult(target, data, newTitle, tr));
     stopTicker();
@@ -8164,6 +8169,7 @@ async function burnSingleCard(card, tr) {
     return { ok: true, data };
   } catch (err) {
     stopTicker();
+    if (!current()) return { ok: false, error: err };
     if (statusEl) {
       statusEl.textContent = `${t(tr, 'js_burn_err', 'Ошибка вшивания')}: ${burnErrorText(err, tr)}`;
       statusEl.className = 'clip__title-status is-error';
@@ -8173,7 +8179,7 @@ async function burnSingleCard(card, tr) {
   } finally {
     stopTicker();
     input.disabled = false;
-    setDownloadBusy(card, false, tr);
+    if (current()) setDownloadBusy(card, false, tr);
   }
 }
 
@@ -8236,6 +8242,7 @@ async function handleBurnAllTitles(e) {
    запуск из меню клипа, — в строке статуса этого клипа. */
 async function burnAllCards(tr, fromCard) {
   if (isBatchBurning) return;
+  const jobId = CURRENT_JOB;
   const allBtns = Array.from(document.querySelectorAll('.btn--burn-all'));
   const cards = unbakedCards();
   const note = fromCard && fromCard.querySelector('.clip__title-status');
@@ -8271,6 +8278,7 @@ async function burnAllCards(tr, fromCard) {
   let doneCount = 0;
   let failedCount = 0;
   for (let i = 0; i < cards.length; i++) {
+    if (CURRENT_JOB !== jobId) break;
     allBtns.forEach(b => { b.textContent = progress(i + 1); });
     if (cards[i] !== fromCard) say(progress(i + 1));
     // Исключение одной карточки (кривая ссылка в decodeURI, испорченный
@@ -8290,6 +8298,7 @@ async function burnAllCards(tr, fromCard) {
 
   isBatchBurning = false;
   renderAllExportControls();
+  if (CURRENT_JOB !== jobId) return;
   const summary = failedCount === 0
     ? t(tr, 'js_burn_all_done', '✓ Вшито во все клипы') + ` (${doneCount})`
     : t(tr, 'js_burn_all_partial', 'Вшито {done} из {total}')

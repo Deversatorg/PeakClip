@@ -601,6 +601,83 @@ test('stale framing response cannot update a clip after a new run starts', { tim
   }
 });
 
+test('stale title render cannot update a clip after a new run starts', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const makeReply = jobId => {
+      const result = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', jobId)
+        .replaceAll('<uuid:2>', `${jobId}-run`).replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+      result.clips[0].versions = [
+        { id: 'v1', version_id: 'v1', n: 1, kind: 'original', active: true, title: 'Clip' },
+        { id: 'v2', version_id: 'v2', n: 2, kind: 'burn', active: false, title: 'Clip' },
+      ];
+      result.clips[0].active_version = 'v1';
+      return result;
+    };
+    let releaseOldRender;
+    const oldRenderResponse = new Promise(resolve => { releaseOldRender = resolve; });
+    let starts = 0;
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': () => ({ status: 202, body: { job_id: `clip-editor-stale-title-job-${++starts === 1 ? 'a' : 'b'}` } }),
+      'GET /api/jobs/clip-editor-stale-title-job-a': { status: 200, body: makeReply('clip-editor-stale-title-job-a') },
+      'GET /api/jobs/clip-editor-stale-title-job-b': { status: 200, body: makeReply('clip-editor-stale-title-job-b') },
+      'POST /api/clips/rerender-title': () => oldRenderResponse,
+    });
+    await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
+      body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 10_000 });
+    await page.locator('#clipDeck .cliptile').first().click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    const oldCard = page.locator('#clipStage .clip:not([hidden])');
+    await oldCard.locator('.clip__tab[data-tab="title"]').click();
+    const renderRequest = page.waitForRequest(request => request.method() === 'POST'
+      && request.url().includes('/api/clips/rerender-title'));
+    await oldCard.locator('.clip__title-input').press('Control+Enter');
+    const oldRequest = await renderRequest;
+    await page.locator('#clipStageClose').click();
+    await page.waitForFunction(() => !document.querySelector('#clipStage')?.open);
+
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 10_000 });
+    await page.locator('#clipDeck .cliptile').first().click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    const newCard = page.locator('#clipStage .clip:not([hidden])');
+    assert.equal(await oldCard.getAttribute('data-clip-key'), await newCard.getAttribute('data-clip-key'));
+    const player = newCard.locator('.clip__player');
+    const playerBefore = await player.getAttribute('src');
+    const versionBefore = await newCard.locator('.clip__ver.is-active').getAttribute('data-version-id');
+
+    releaseOldRender({ status: 200, body: { version_id: 'stale-v2', active_version: 'stale-v2',
+      versions: [{ id: 'stale-v2', version_id: 'stale-v2', n: 2, kind: 'burn', active: true }],
+      url: '/files/clip-editor-stale-title-job-a/stale.mp4', title: 'Stale result' } });
+    await oldRequest.response();
+    assert.equal(await player.getAttribute('src'), playerBefore, 'old title response leaves the new player unchanged');
+    assert.equal(await newCard.locator('.clip__ver.is-active').getAttribute('data-version-id'), versionBefore,
+      'old title response leaves the active version unchanged');
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
 test('color controls update the preview and burn request, then reset to neutral', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен'); return; }
