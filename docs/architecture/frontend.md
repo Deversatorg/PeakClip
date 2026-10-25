@@ -36,6 +36,10 @@
 - в `app/Dockerfile` стадия `node:22-slim` ставит зависимости и делает
   `npm run build`; в образ копируются `index.html`, `vite.config.js`,
   `public/`, `src/`, а результат `dist/` попадает в образ;
+- dev Compose монтирует `../frontend/dist` поверх `/app/dist`, поэтому для
+  запуска через `app/docker-compose.yml` нужен `npm ci && npm run build` на
+  хосте до первого `docker compose up`; иначе образ содержит UI, но монтирование
+  его скрывает;
 - по `frontend/README.md` собранный `dist/` раздаёт `app/app.py` на
   `http://localhost:8420`. Сам код раздачи в `app.py` не проверен;
 - `frontend/dist/` в git не хранится (`.gitignore`).

@@ -34,16 +34,21 @@ Peakclip/
 
 ## Самый простой запуск
 
-Нужны Docker Desktop и Git:
+Нужны Docker Desktop, Git и Node.js 22+ (dev-стек монтирует собранный
+`frontend/dist` с хоста поверх файлов интерфейса в образе):
 
 ```bash
 git clone https://github.com/AlexandrGarkaviy/Peakclip.git
-cd Peakclip/app
+cd Peakclip/frontend
+npm ci
+npm run build
+cd ../app
 docker compose up --build
 ```
 
-После запуска откройте <http://localhost:8420>. Интерфейс собирается внутри
-образа, Node.js на хосте не нужен. Результаты появятся в `app/output`, кэш — в
+После запуска откройте <http://localhost:8420>. Интерфейс также собирается внутри
+образа, но в dev-стеке его закрывает монтирование `frontend/dist` с хоста.
+Результаты появятся в `app/output`, кэш — в
 `app/cache`.
 
 Контейнер по умолчанию использует видеокарту NVIDIA — так же, как локальный
