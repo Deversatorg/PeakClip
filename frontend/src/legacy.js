@@ -15,10 +15,10 @@ import ConnectedMusicCatalog from './features/clip-editor/ConnectedMusicCatalog.
 import { MusicCatalogController } from './features/clip-editor/musicCatalogController';
 import { ConnectedMusicPickHeader, ConnectedMusicPickActions } from './features/clip-editor/ConnectedMusicSelection.jsx';
 import MusicLane from './features/clip-editor/MusicLane.jsx';
-import { ConnectedFootageSelection, ConnectedFootageGrid } from './features/clip-editor/ConnectedFootageSelection.jsx';
-import { FootageCategoryChips } from './features/clip-editor/FootageCatalog.jsx';
+import { ConnectedFootageSelection } from './features/clip-editor/ConnectedFootageSelection.jsx';
 import { footageSelectionStore } from './features/clip-editor/footageSelectionStore';
-import FootageUpload from './features/clip-editor/FootageUpload.jsx';
+import ConnectedFootageCatalog from './features/clip-editor/ConnectedFootageCatalog.jsx';
+import { FootageCatalogController } from './features/clip-editor/footageCatalogController';
 import FootageComposite from './features/clip-editor/FootageComposite.jsx';
 import VersionStrip from './features/clip-editor/VersionStrip';
 import ExportControls from './features/clip-editor/ExportControls';
@@ -3730,10 +3730,9 @@ function renderFootageComposite(card) {
 function unmountFootageCatalog(key) {
   const entry = footageCatalogRoots.get(key);
   if (!entry) return;
-  entry.chipsRoot.unmount();
-  entry.uploadRoot.unmount();
-  entry.gridRoot.unmount();
+  entry.root.unmount();
   footageCatalogRoots.delete(key);
+  footageCatalogController.dispose(key);
 }
 
 function unmountFootageCatalogs() {
@@ -3742,50 +3741,20 @@ function unmountFootageCatalogs() {
 
 function renderFootageCatalog(card) {
   const key = card && card.dataset.clipKey;
-  const chipsHost = card && card.querySelector('.clip__foot-chips-mount');
-  const uploadHost = card && card.querySelector('.clip__foot-upload-mount');
-  const gridHost = card && card.querySelector('.clip__foot-grid-mount');
-  if (!key || !chipsHost || !uploadHost || !gridHost || !card.isConnected) return;
+  const host = card && card.querySelector('.clip__foot-catalog-mount');
+  if (!key || !host || !card.isConnected) return;
   let entry = footageCatalogRoots.get(key);
-  if (entry && (entry.chipsHost !== chipsHost || entry.uploadHost !== uploadHost || entry.gridHost !== gridHost)) {
+  if (entry && entry.host !== host) {
     unmountFootageCatalog(key); entry = null;
   }
   if (!entry) {
-    entry = { chipsHost, uploadHost, gridHost, chipsRoot: createRoot(chipsHost),
-      uploadRoot: createRoot(uploadHost), gridRoot: createRoot(gridHost),
-      category: 'all', items: [], loading: true, error: false, request: null, data: null,
-      uploadOpen: false, uploadStatus: null };
+    entry = { host, root: createRoot(host) };
     footageCatalogRoots.set(key, entry);
   }
-  entry.chipsRoot.render(createElement(FootageCategoryChips, {
-    items: entry.items, category: entry.category,
-    onCategory: category => {
-      entry.category = category;
-      if (category === 'own' && entry.data && !entry.items.some(item => item.category === 'own')) {
-        entry.uploadOpen = true;
-      }
-      if (entry.error) fillFootageGrid(card);
-      else renderFootageCatalog(card);
-    },
-  }));
-  entry.uploadRoot.render(createElement(FootageUpload, {
-    domKey: key, visible: entry.category === 'own' && !!entry.data,
-    linksAllowed: !!entry.data?.links, uploadMb: Number(entry.data?.upload_mb) || 500,
-    expanded: entry.uploadOpen,
-    onExpandedChange: open => { entry.uploadOpen = open; renderFootageCatalog(card); },
-    status: entry.uploadStatus,
-    onStatus: (text, kind) => setFootageAddStatus(key, text, kind),
+  footageCatalogController.ensure(key);
+  entry.root.render(createElement(ConnectedFootageCatalog, {
+    controller: footageCatalogController, selectionStore: footageSelectionStore, domKey: key,
     onAdded: item => footageAdded(key, item),
-  }));
-  entry.gridRoot.render(createElement(ConnectedFootageGrid, {
-    store: footageSelectionStore, domKey: key,
-    items: entry.items, category: entry.category, loading: entry.loading,
-    error: entry.error,
-    onShowOwn: () => {
-      entry.category = 'own';
-      entry.uploadOpen = true;
-      renderFootageCatalog(card);
-    },
     onPick: id => pickFootage(card, id),
     onDelete: id => deleteFootage(card, id),
   }));
@@ -4898,7 +4867,13 @@ function changeMusicVolume(card, name, value) {
    клипом. Когда такая вставка уже вшита в файл, предпросмотр выключен: плеер
    и так показывает её. Когда вшита другая, под предпросмотр берётся чистый
    мастер вертикали, иначе готовый сплит делился бы надвое ещё раз. */
-let footageCatalog = null;             // Promise ответа /api/footage
+const footageCatalogController = new FootageCatalogController({
+  fetchCatalog: () => fetchJson('/api/footage'),
+  onLoaded: key => {
+    const card = footageCatalogRoots.get(key)?.host.closest('.clip');
+    if (card?.isConnected) syncFootagePick(card);
+  },
+});
 function footageState(domKey) {
   return footageSelectionStore.ensure(domKey);
 }
@@ -4993,18 +4968,12 @@ function footageControls(domKey, c, tr, isVertical) {
       <div class="clip__foot-pick-mount"></div>
       <p class="clip__foot-state" aria-live="polite"></p>
 
-      <div class="clip__foot-chips-mount"></div>
-      <div class="clip__foot-upload-mount"></div>
-      <div class="clip__foot-grid-mount"></div>
+      <div class="clip__foot-catalog-mount"></div>
     </div>`;
 }
 
 function loadFootageCatalog(fresh) {
-  if (fresh || !footageCatalog) {
-    footageCatalog = fetchJson('/api/footage')
-      .catch(err => { footageCatalog = null; throw err; });   // следующая попытка — заново
-  }
-  return footageCatalog;
+  return footageCatalogController.loadCatalog(fresh);
 }
 
 function footageThumb(id) { return `/api/footage/${encodeURIComponent(id)}/thumb`; }
@@ -5012,37 +4981,12 @@ function footageThumb(id) { return `/api/footage/${encodeURIComponent(id)}/thumb
 /* Библиотека: чипы разделов и сетка обложек. Чипы — фильтр, а не вкладки:
    «Все» показывает всё сразу, и плитка «Своё видео» в конце ведёт туда, где
    лежит раскрывашка с загрузкой. */
-async function fillFootageGrid(card) {
+function fillFootageGrid(card) {
   const panel = card.querySelector('.clip__footpanel');
   if (!panel || panel.dataset.vertical !== '1') return;
   renderFootageCatalog(card);
-  const entry = footageCatalogRoots.get(card.dataset.clipKey);
-  if (!entry) return;
-  const request = loadFootageCatalog();
-  entry.request = request;
-  entry.loading = !entry.items.length;
-  entry.error = false;
-  renderFootageCatalog(card);
-  let data;
-  try {
-    data = await request;
-  } catch {
-    if (entry.request !== request || !card.isConnected) return;
-    entry.loading = false;
-    entry.error = true;
-    renderFootageCatalog(card);
-    return;
-  }
-  if (entry.request !== request || !card.isConnected) return;
-  entry.data = data;
-  entry.items = data.items || [];
-  entry.loading = false;
-  entry.error = false;
-  if (entry.category === 'own' && !entry.items.some(item => item.category === 'own')) {
-    entry.uploadOpen = true;
-  }
-  renderFootageCatalog(card);
-  syncFootagePick(card);
+  if (!footageCatalogRoots.has(card.dataset.clipKey)) return;
+  return footageCatalogController.load(card.dataset.clipKey);
 }
 
 /* Блок выбранного ролика, отметки на плитках, сводка на кнопке вкладки и
@@ -5279,10 +5223,7 @@ function setFootageAddStatus(cardOrKey, text, kind) {
   const card = stageCard(key);
   if (!card) return;
   renderFootageCatalog(card);
-  const entry = footageCatalogRoots.get(key);
-  if (!entry) return;
-  entry.uploadStatus = { text, kind };
-  renderFootageCatalog(card);
+  if (footageCatalogRoots.has(key)) footageCatalogController.setUploadStatus(key, text ? { text, kind } : null);
 }
 
 /* Новый свой ролик в библиотеке: показать раздел «Своё» и сразу поставить
@@ -5294,8 +5235,7 @@ async function footageAdded(cardOrKey, item) {
   let card = stageCard(key);
   while (card) {
     renderFootageCatalog(card);
-    const entry = footageCatalogRoots.get(key);
-    if (entry) entry.category = 'own';
+    if (footageCatalogRoots.has(key)) footageCatalogController.setCategory(key, 'own');
     await fillFootageGrid(card);
     const current = stageCard(key);
     if (current === card) break;
@@ -6106,8 +6046,8 @@ function renderClips(clips, partial) {
     }
   }
   for (const [key, entry] of footageCatalogRoots) {
-    const active = cards.find(card => card.key === entry.chipsHost.closest('.clip')?.dataset.clipKey);
-    const current = entry.chipsHost.closest('.clip');
+    const active = cards.find(card => card.key === entry.host.closest('.clip')?.dataset.clipKey);
+    const current = entry.host.closest('.clip');
     if (!active || !current ||
         (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
       unmountFootageCatalog(key);
