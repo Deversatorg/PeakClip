@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { hideSubtitles, showSubtitles, subtitlesOn } from './subtitleOverlay.js';
+import { SubtitlePreviewController } from './features/clip-editor/subtitlePreview';
 import ConnectedSubtitlePanel from './features/clip-editor/ConnectedSubtitlePanel.jsx';
 import TitlePanel from './features/clip-editor/TitlePanel.jsx';
 import ConnectedFramePanel from './features/clip-editor/ConnectedFramePanel.jsx';
@@ -4162,93 +4163,21 @@ function subtitlesForBurn(card) {
 
    Если в файл ничего не вшито (исходник после нарезки), он сам и есть
    чистая основа — плеер не перезагружается. */
-function syncLiveBase(card) {
-  const player = card.querySelector('.clip__player');
-  const input = card.querySelector('.clip__title-input');
-  if (!player || !input || !card.dataset.words || !bakedDecor.has(input.dataset.clipId)) return;
-  const live = !!unbakedDecor(card);
-  card.classList.toggle('is-live', live);
-  card.classList.toggle('is-baked', !live);
-  const fileClean = bakedDecor.has(input.dataset.clipId)
-    && sameDecor(bakedDecor.get(input.dataset.clipId), NO_DECOR);
-  const box = card.querySelector('.clip__preview-box');
-  const footage = !!(box && box.classList.contains('has-footage'));
-  if (live && !fileClean) {
-    swapFootageBase(player, true);
-    if (player.dataset.footBase) player.dataset.liveBase = '1';
-  } else if (player.dataset.liveBase) {
-    delete player.dataset.liveBase;
-    // Превью вставки держит чистый мастер само — не отнимаем.
-    if (!footage) swapFootageBase(player, false);
-  }
-  applyColorPreview(card);
-}
+const subtitlePreview = new SubtitlePreviewController({
+  overlay: { show: showSubtitles, hide: hideSubtitles, isOn: subtitlesOn },
+  isCurrent: card => card.dataset.clipKey === STAGE_KEY && stageCard(STAGE_KEY) === card,
+  selection: key => subtitleStates.get(key) || normalizeSubState({}),
+  hasBaseline: key => bakedDecor.has(key),
+  isCleanFile: key => bakedDecor.has(key) && sameDecor(bakedDecor.get(key), NO_DECOR),
+  hasUnbaked: card => !!unbakedDecor(card),
+  swapBase: swapFootageBase,
+  applyColor: applyColorPreview,
+  setNote: setSubtitleNote,
+  translate: (key, fallback) => t(currentTr(), key, fallback),
+});
 
-async function applySubtitlePreview(card) {
-  if (!card || card.dataset.clipKey !== STAGE_KEY) return;
-  const player = card.querySelector('.clip__player');
-  const input = card.querySelector('.clip__title-input');
-  const tr = currentTr();
-  const setNote = text => setSubtitleNote(card, text || '');
-  if (!player || !input || !card.dataset.words) {
-    hideSubtitles();
-    return;
-  }
-  const st = subtitleStates.get(input.dataset.clipId) || normalizeSubState({});
-  syncLiveBase(card);
-  // Окно совпадает с файлом: субтитры (если они есть) видны в самом файле.
-  if (!card.classList.contains('is-live')) {
-    hideSubtitles();
-    setNote('');
-    return;
-  }
-  const box = card.querySelector('.clip__preview-box');
-  if (box && box.classList.contains('has-footage')) {
-    // Со вставкой субтитры ложатся на склеенный кадр; в превью вставки их
-    // пока нет — видно после прожига.
-    hideSubtitles();
-    setNote(st.enabled ? t(tr, 'js_subs_note_footage',
-      'Со вставкой субтитры видны после «Вшить в MP4».') : '');
-    return;
-  }
-  // Чистый мастер не открылся (сеть, старый клип без мастера) — рисовать
-  // поверх вшитого значило бы двоить буквы.
-  const fileClean = bakedDecor.has(input.dataset.clipId)
-    && sameDecor(bakedDecor.get(input.dataset.clipId), NO_DECOR);
-  if (!fileClean && !player.dataset.footBase) {
-    hideSubtitles();
-    setNote(t(tr, 'js_subs_note_burned',
-      'Не открылся исходник клипа, поэтому новый вид субтитров виден только после «Вшить и скачать».'));
-    return;
-  }
-  if (!st.enabled) {
-    hideSubtitles();
-    setNote('');
-    return;
-  }
-  setNote('');
-  let clip = input.dataset.url || '';
-  try {
-    clip = decodeURI(clip);
-  } catch {
-    // ссылка уже в обычном виде
-  }
-  const params = { clip, style: st.style, position: st.position,
-                   target: card.classList.contains('clip--v') ? 'vertical' : 'horizontal' };
-  // Пересчёт идёт на любую правку в окне (syncDownloadCta), а трек нужен
-  // новый только при смене стиля, положения или самого клипа.
-  const sig = JSON.stringify(params);
-  if (player.dataset.subsSig === sig && subtitlesOn(player)) return;
-  const result = await showSubtitles(player, params);
-  if (card.dataset.clipKey !== STAGE_KEY || stageCard(STAGE_KEY) !== card) return;
-  if (result === 'shown') player.dataset.subsSig = sig;
-  else delete player.dataset.subsSig;
-  if (result === 'failed') {
-    setNote(t(tr, 'js_subs_note_failed',
-      'Предпросмотр субтитров не загрузился. В файл они всё равно лягут по «Вшить в MP4».'));
-  } else if (result === 'empty') {
-    setNote(t(tr, 'js_subs_note_empty', 'В этом клипе не нашлось речи для субтитров.'));
-  }
+function applySubtitlePreview(card) {
+  return subtitlePreview.update(card);
 }
 
 function clipTabs(domKey, tr, panels) {
@@ -6410,7 +6339,7 @@ function closeStage() {
 
 function releaseStage() {
   stageMedia.close();
-  hideSubtitles();
+  subtitlePreview.close();
   unmountSubtitlePanel();
   // Меню «Скачать» живёт, пока окно открыто.
   document.querySelectorAll('#clipsList .clip__dl-menu').forEach(menu => closeDownloadMenu(menu.closest('.clip')));
