@@ -6,7 +6,8 @@ import { hideSubtitles, showSubtitles, subtitlesOn } from './subtitleOverlay.js'
 import SubtitlePanel from './features/clip-editor/SubtitlePanel.jsx';
 import TitlePanel from './features/clip-editor/TitlePanel.jsx';
 import FramePanel from './features/clip-editor/FramePanel.jsx';
-import ColorPanel from './features/clip-editor/ColorPanel.jsx';
+import ConnectedColorPanel from './features/clip-editor/ConnectedColorPanel.jsx';
+import { colorGradeStore } from './features/clip-editor/colorGradeStore';
 import MusicCatalog from './features/clip-editor/MusicCatalog.jsx';
 import { MusicPickHeader, MusicPickActions } from './features/clip-editor/MusicSelection.jsx';
 import MusicLane from './features/clip-editor/MusicLane.jsx';
@@ -160,7 +161,9 @@ const titleOff = new Set();
    перекадрирования и переключения. Пара карточек одного момента — один клип,
    у них общая история. */
 const clipVersions = new Map();
-const colorGrades = new Map();
+// React subscribes per card. Paired cards receive the same grade through
+// syncTwinColor, without relying on a shared mutable object.
+const colorGrades = colorGradeStore;
 /* Вкладка «Субтитры» (план 2026-10-07): { enabled, style, position } клипа.
    Клип после нарезки чистый; субтитры видны предпросмотром поверх него
    (subtitleOverlay.js — libass в браузере) и ложатся в файл прожигом. Пара
@@ -3387,12 +3390,12 @@ function clearClipTab(card, id, btn) {
     const values = colorGrades.get(input.dataset.clipId);
     const fresh = colorDefaults(titleStyleMeta);
     if (!values || !fresh) return;
-    Object.assign(values, fresh);
+    colorGrades.set(input.dataset.clipId, fresh);
     card.dataset.touched = '1';
     syncDownloadCta(card);
-    syncColorControls(card, values);
+    syncColorControls(card);
     applyColorPreview(card);
-    syncTwinColor(card, values);
+    syncTwinColor(card, colorGrades.get(input.dataset.clipId));
   } else if (id === 'music') {
     if (musicPlay.card === card) stopMusic();
     saveMusicPick(card, null);
@@ -4018,8 +4021,8 @@ function renderColorPanel(card) {
     entry = { host, root: createRoot(host) };
     colorPanelRoots.set(key, entry);
   }
-  entry.root.render(createElement(ColorPanel, {
-    domKey: key, values: { ...values },
+  entry.root.render(createElement(ConnectedColorPanel, {
+    store: colorGrades, domKey: key,
     bounds: titleStyleMeta?.color_grade?.bounds || {},
     onChange: (name, value) => changeColorGrade(card, name, value),
     onReset: () => resetColorGrade(card),
@@ -5572,8 +5575,8 @@ function clearClipPicks(card) {
   const grade = colorGrades.get(input.dataset.clipId);
   const neutral = colorDefaults(titleStyleMeta);
   if (grade && neutral) {
-    Object.assign(grade, neutral);
-    syncColorControls(card, grade);
+    colorGrades.set(input.dataset.clipId, neutral);
+    syncColorControls(card);
     applyColorPreview(card);
   }
   titleOff.add(input.dataset.clipId);
@@ -7661,7 +7664,8 @@ function restoreVersionColorGrade(card, data) {
   const values = input && colorGrades.get(input.dataset.clipId);
   const defaults = colorDefaults(titleStyleMeta);
   if (!values || !defaults) return;
-  Object.assign(values, defaults, parseColorGrade(data.color_grade) || {});
+  colorGrades.set(input.dataset.clipId,
+    Object.assign({}, defaults, parseColorGrade(data.color_grade) || {}));
   syncColorControls(card);
 }
 
@@ -7832,7 +7836,6 @@ function applyColorPreview(card) {
 }
 
 function syncColorLabels(card) {
-  renderColorPanel(card);
   syncTabSummary(card, 'color');
 }
 
@@ -7853,12 +7856,13 @@ function changeColorGrade(card, name, value) {
   const input = card && card.querySelector('.clip__title-input');
   const values = input && colorGrades.get(input.dataset.clipId);
   if (!card || !values) return;
-  values[name] = value;
+  colorGrades.change(input.dataset.clipId, name, value);
+  const next = colorGrades.get(input.dataset.clipId);
   card.dataset.touched = '1';
   syncDownloadCta(card);
-  syncColorLabels(card, values);
+  syncColorLabels(card);
   applyColorPreview(card);
-  syncTwinColor(card, values);
+  syncTwinColor(card, next);
 }
 
 function resetColorGrade(card) {
@@ -7866,12 +7870,13 @@ function resetColorGrade(card) {
   const values = input && colorGrades.get(input.dataset.clipId);
   const fresh = colorDefaults(titleStyleMeta);
   if (!card || !values || !fresh) return;
-  Object.assign(values, fresh);
+  colorGrades.reset(input.dataset.clipId, fresh);
+  const next = colorGrades.get(input.dataset.clipId);
   card.dataset.touched = '1';
   syncDownloadCta(card);
-  syncColorControls(card, values);
+  syncColorControls(card);
   applyColorPreview(card);
-  syncTwinColor(card, values);
+  syncTwinColor(card, next);
 }
 
 function resetTitleStyle(card) {

@@ -598,6 +598,59 @@ test('color controls update the preview and burn request, then reset to neutral'
   }
 });
 
+test('color edits stay in sync between the chat and ML cards for one clip', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'color-twin-job')
+      .replaceAll('<uuid:2>', 'color-twin-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    reply.clips = [{ ...reply.clips[0], ranking_mode: 'chat_ml_union', chat_rank: 1, ml_rank: 1 }];
+    const state = await mockHome(page, site.base, {
+      'GET /api/title-style': { status: 200, body: { profiles: {}, bounds: {},
+        color_grade: { defaults: { brightness: 0, contrast: 1, saturation: 1, gamma: 1 }, bounds: {} } } },
+      'POST /api/jobs': { status: 202, body: { job_id: 'color-twin-job' } },
+      'GET /api/jobs/color-twin-job': { status: 200, body: reply },
+    });
+    await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
+      body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length === 2);
+    await page.locator('#clipDeck .cliptile').first().click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    const chat = page.locator('#clipsList .clip[data-clip-key^="chat-"]');
+    const ml = page.locator('#clipsList .clip[data-clip-key^="ml-"]');
+    await chat.locator('.clip__tab[data-tab="color"]').click();
+    await chat.locator('[data-grade="brightness"]').fill('0.2');
+    await page.waitForFunction(() => document.querySelector('#clipsList .clip[data-clip-key^="ml-"] [data-grade="brightness"]')?.value === '0.2');
+    assert.equal(await ml.locator('[data-color-out="brightness"]').textContent(), '+0.20');
+    assert.match(await ml.locator('.clip__player').evaluate(video => video.style.filter), /brightness/);
+    assert.equal(await ml.getAttribute('data-touched'), '1');
+    await page.locator('#clipStageNext').click();
+    await ml.locator('.clip__color-reset').click();
+    await page.waitForFunction(() => document.querySelector('#clipsList .clip[data-clip-key^="chat-"] [data-grade="brightness"]')?.value === '0');
+    assert.equal(await chat.locator('.clip__tab[data-tab="color"] .clip__tab-val').textContent(), '');
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
 test('music chart search and picks remain linked to the selected clip', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен'); return; }
