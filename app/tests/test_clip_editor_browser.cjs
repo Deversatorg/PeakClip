@@ -468,10 +468,13 @@ test('manual framing controls keep crop state in the rerender request', { timeou
     const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
     const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'clip-editor-frame-job')
       .replaceAll('<uuid:2>', 'clip-editor-frame-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    let framingPosts = 0;
     const state = await mockHome(page, site.base, {
       'POST /api/jobs': { status: 202, body: { job_id: 'clip-editor-frame-job' } },
       'GET /api/jobs/clip-editor-frame-job': { status: 200, body: reply },
-      'POST /api/clips/rerender-framing': { status: 400, body: { detail: 'test refusal' } },
+      'POST /api/clips/rerender-framing': () => ++framingPosts === 1
+        ? { status: 400, body: { detail: 'test refusal' } }
+        : { status: 401, body: {} },
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
@@ -522,6 +525,9 @@ test('manual framing controls keep crop state in the rerender request', { timeou
     assert.equal(payload.manual_crop.x, 0.3418);
     await card.locator('.clip__framing-status.is-refusal').waitFor();
     assert.match(await card.locator('.clip__framing-status').textContent(), /test refusal/);
+    await card.locator('.btn--rerender-framing').click();
+    await page.locator('.auth--sheet [role="dialog"]').waitFor();
+    assert.equal(framingPosts, 2, 'second render reached the server before the sign-in prompt');
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
@@ -683,6 +689,69 @@ test('stale title render cannot update a clip after a new run starts', { timeout
     assert.equal(await player.getAttribute('src'), playerBefore, 'old title response leaves the new player unchanged');
     assert.equal(await newCard.locator('.clip__ver.is-active').getAttribute('data-version-id'), versionBefore,
       'old title response leaves the active version unchanged');
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
+test('title render settles on a replacement card and keeps duplicate requests blocked', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'replacement-title-job')
+      .replaceAll('<uuid:2>', 'replacement-title-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    reply.clips[0].versions = [{ id: 'v1', version_id: 'v1', n: 1, kind: 'original', active: true }];
+    reply.clips[0].active_version = 'v1';
+    let releaseRender, renderPosts = 0;
+    const renderResponse = new Promise(resolve => { releaseRender = resolve; });
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': { status: 202, body: { job_id: 'replacement-title-job' } },
+      'GET /api/jobs/replacement-title-job': { status: 200, body: reply },
+      'POST /api/clips/rerender-title': () => { renderPosts++; return renderResponse; },
+    });
+    await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
+      body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 10_000 });
+    await page.locator('#clipDeck .cliptile').first().click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    const card = page.locator('#clipStage .clip:not([hidden])');
+    await card.locator('.clip__tab[data-tab="title"]').click();
+    const request = page.waitForRequest(req => req.method() === 'POST' && req.url().includes('/api/clips/rerender-title'));
+    await card.locator('.clip__title-input').press('Control+Enter');
+    await request;
+    await page.evaluate(() => {
+      const old = document.querySelector('#clipsList .clip:not([hidden])');
+      old.replaceWith(old.cloneNode(true));
+    });
+    assert.equal(await card.locator('.clip__title-input').isDisabled(), true,
+      'the replacement inherits the in-flight lock');
+    await card.locator('.clip__title-input').dispatchEvent('keydown', { key: 'Enter', ctrlKey: true });
+    assert.equal(renderPosts, 1, 'the replacement cannot start a second render');
+    releaseRender({ status: 200, body: { version_id: 'v2', active_version: 'v2',
+      versions: [{ id: 'v2', version_id: 'v2', n: 2, kind: 'burn', active: true }],
+      url: '/files/replacement-title-job/rendered.mp4', title: 'Rendered title' } });
+    await page.waitForFunction(() => document.querySelector('#clipsList .clip:not([hidden]) .clip__player')
+      ?.getAttribute('src')?.includes('/files/replacement-title-job/rendered.mp4'));
+    assert.equal(await card.locator('.clip__title-input').isDisabled(), false);
+    assert.equal(await card.getAttribute('data-burning'), null);
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {

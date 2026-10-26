@@ -2,7 +2,7 @@ import { clearRenderAttempt, takeRenderAttempt } from '../storage/renderAttempt'
 
 export interface RenderRequestError extends Error {
   status: number
-  errorType: 'refusal' | 'admission-busy' | 'network' | 'invalid-response' | 'render-failed'
+  errorType: 'signin' | 'refusal' | 'admission-busy' | 'network' | 'invalid-response' | 'render-failed'
   detail: unknown
   body: unknown
 }
@@ -65,6 +65,11 @@ export async function submitRenderRequest<T = unknown>(
   } catch (error) {
     throw makeError(error instanceof Error ? error.message : 'Render request failed', 0, 'network', null)
   }
+
+  // A session may expire while ffmpeg is still working. A 401 can have an
+  // empty or HTML body; it is never a terminal render refusal. Keep the key
+  // so retrying after sign-in addresses the same attempted render.
+  if (response.status === 401) throw makeError('Sign in required', 401, 'signin', null)
 
   let data: unknown
   try { data = await response.json() } catch {

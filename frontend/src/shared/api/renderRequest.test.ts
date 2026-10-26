@@ -60,6 +60,21 @@ describe('submitRenderRequest', () => {
     expect(sessionStorage.length).toBe(1)
   })
 
+  it('keeps the same attempt and asks for sign-in on a bodyless 401', async () => {
+    const keys: string[] = []
+    const fetcher = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      keys.push(new Headers(init?.headers).get('Idempotency-Key') || '')
+      return new Response(null, { status: 401 })
+    })
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(submitRenderRequest('clip', url, payload,
+        { actor: 'a', fetchImpl: fetcher })).rejects.toMatchObject({ status: 401, errorType: 'signin' })
+    }
+    expect(keys[0]).toBeTruthy()
+    expect(keys[1]).toBe(keys[0])
+    expect(sessionStorage.length).toBe(1)
+  })
+
   it('clears definitive 400 and marks queue admission errors', async () => {
     const fetcher = vi.fn(async () => response(400, { detail: { code: 'render_queue_full', message: 'Queue full' } }))
     await expect(submitRenderRequest('clip', url, payload, { actor: 'a', fetchImpl: fetcher })).rejects.toMatchObject({ status: 400, errorType: 'admission-busy', message: 'Queue full' })

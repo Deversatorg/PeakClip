@@ -3442,6 +3442,9 @@ const footageSelectionRoots = new Map();
 const footageCatalogRoots = new Map();
 const footageCompositeRoots = new Map();
 const exportRoots = new Map();
+// A render belongs to a job and logical clip, not to the DOM node that started it.
+const pendingTitleBurns = new Set();
+const titleBurnKey = (jobId, clipKey) => `${jobId}\0${clipKey}`;
 
 function unmountClipHeader(key) {
   const entry = clipHeaderRoots.get(key);
@@ -5448,7 +5451,7 @@ async function burnAndDownload(card, tr) {
     return;
   }
   const res = await burnSingleCard(card, tr);
-  if (res.ok) downloadCard(card);
+  if (res.ok) downloadCard(stageCard(card.dataset.clipKey) || card);
 }
 
 function downloadCard(card) {
@@ -5860,6 +5863,11 @@ function renderClips(clips, partial) {
   // карточкам оно применено при их появлении — повторять нечего.
   fresh.forEach(card => {
     renderExportControls(card);
+    if (pendingTitleBurns.has(titleBurnKey(CURRENT_JOB, card.dataset.clipKey))) {
+      setDownloadBusy(card, true);
+      const input = card.querySelector('.clip__title-input');
+      if (input) input.disabled = true;
+    }
     renderMusicLane(card);
     renderTitlePanel(card);
     renderFramePanel(card);
@@ -6978,6 +6986,12 @@ async function rerenderSingleFraming(card, tr) {
       .replace('{version}', data.version_id).replace('{mode}', data.template || data.mode) });
   } catch (err) {
     if (!current()) return;
+    if (err.status === 401) {
+      askToSignIn();
+      setFramePanelUi(card, { kind: 'refusal', text: t(tr, 'auth_err_session_expired',
+        'Сессия закончилась — войдите заново') });
+      return;
+    }
     const isRefusal = err.errorType === 'refusal' || err.status === 400;
     setFramePanelUi(card, { kind: isRefusal ? 'refusal' : 'error', text: isRefusal
       ? err.message || String(err)
@@ -7443,6 +7457,7 @@ function burnErrorText(err, tr) {
   const status = err && err.status;
   // Ожидание упёрлось в предел (waitForRender): текст уже готов и переведён.
   if (err && err.errorType === 'stuck') return err.message;
+  if (status === 401) return t(tr, 'auth_err_session_expired', 'Сессия закончилась — войдите заново');
   if (!status) {
     return t(tr, 'js_burn_err_net',
              'не удалось связаться с сервером — проверьте, что он запущен.');
@@ -7560,9 +7575,12 @@ async function burnSingleCard(card, tr) {
   if (!input) return { ok: false, error: new Error('no_input') };
   const statusEl = card.querySelector('.clip__title-status');
   const newTitle = input.value.trim();
-  if (card.dataset.burning) return { ok: false, error: new Error('busy') };
   const jobId = CURRENT_JOB;
-  const current = () => CURRENT_JOB === jobId && card.isConnected && stageCard(card.dataset.clipKey) === card;
+  const clipKey = card.dataset.clipKey;
+  const pendingKey = titleBurnKey(jobId, clipKey);
+  if (card.dataset.burning || pendingTitleBurns.has(pendingKey)) return { ok: false, error: new Error('busy') };
+  const currentCard = () => CURRENT_JOB === jobId ? stageCard(clipKey) : null;
+  const current = () => !!currentCard();
 
   if (!newTitle) {
     if (statusEl) {
@@ -7605,6 +7623,7 @@ async function burnSingleCard(card, tr) {
   if (!current()) return { ok: false, error: new Error('stale_card') };
 
   card.dataset.touched = '1';
+  pendingTitleBurns.add(pendingKey);
   setDownloadBusy(card, true, tr);
   input.disabled = true;
   const stopTicker = burnTicker(statusEl, t(tr, 'js_burning', 'Вшиваю…'));
@@ -7617,30 +7636,41 @@ async function burnSingleCard(card, tr) {
       { waitForRender: id => waitForRender(id) });
     if (!current()) return { ok: false, error: new Error('stale_card') };
 
-    [card].concat(twinCards(card)).forEach(target => applyBurnResult(target, data, newTitle, tr));
+    const target = currentCard();
+    [target].concat(twinCards(target)).forEach(one => applyBurnResult(one, data, newTitle, tr));
     stopTicker();
-    if (statusEl) {
-      statusEl.textContent = data.music && data.footage
+    const liveStatus = target.querySelector('.clip__title-status');
+    if (liveStatus) {
+      liveStatus.textContent = data.music && data.footage
         ? t(tr, 'js_foot_burned_music', '✓ Вшито в видео с треком и вставкой')
         : data.footage ? t(tr, 'js_foot_burned', '✓ Вшито в видео вместе со вставкой')
         : data.music ? t(tr, 'js_music_burned', '✓ Вшито в видео вместе с треком')
         : t(tr, 'js_burned_ok', '✓ Вшито в видео');
-      statusEl.className = 'clip__title-status is-success';
+      liveStatus.className = 'clip__title-status is-success';
     }
     return { ok: true, data };
   } catch (err) {
     stopTicker();
     if (!current()) return { ok: false, error: err };
-    if (statusEl) {
-      statusEl.textContent = `${t(tr, 'js_burn_err', 'Ошибка вшивания')}: ${burnErrorText(err, tr)}`;
-      statusEl.className = 'clip__title-status is-error';
-      statusEl.title = err.message || String(err);
+    if (err.status === 401) askToSignIn();
+    const liveStatus = currentCard().querySelector('.clip__title-status');
+    if (liveStatus) {
+      liveStatus.textContent = `${t(tr, 'js_burn_err', 'Ошибка вшивания')}: ${burnErrorText(err, tr)}`;
+      liveStatus.className = 'clip__title-status is-error';
+      liveStatus.title = err.message || String(err);
     }
     return { ok: false, error: err };
   } finally {
     stopTicker();
     input.disabled = false;
-    if (current()) setDownloadBusy(card, false, tr);
+    pendingTitleBurns.delete(pendingKey);
+    const target = currentCard();
+    if (target) {
+      const liveInput = target.querySelector('.clip__title-input');
+      if (liveInput) liveInput.disabled = false;
+      setDownloadBusy(target, false, tr);
+    }
+    if (target !== card) delete card.dataset.burning;
   }
 }
 
