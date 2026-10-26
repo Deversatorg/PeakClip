@@ -270,6 +270,85 @@ for (const form of ['legacy', 'react']) {
   });
 }
 
+test('React-форма восстанавливает клипы родителя во время дорезки после перезагрузки', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ serviceWorkers: 'block' });
+    const fillIds = record => ({ status: record.response.status,
+      body: JSON.parse(JSON.stringify(record.response.body)
+        .replaceAll('<uuid:1>', 'extension-job')
+        .replaceAll('<uuid:2>', 'parent-job')
+        .replaceAll('<ts>', '2026-10-21T19:00:00Z')) });
+    const parent = fixture('GET /api/jobs/{job_id}', 'done_extending');
+    const state = await mockHome(page, site.base, {
+      'GET /api/jobs/active': fillIds(fixture('GET /api/jobs/active', 'extend')),
+      'GET /api/jobs/parent-job': { status: parent.response.status,
+        body: JSON.parse(JSON.stringify(parent.response.body)
+          .replaceAll('<uuid:1>', 'parent-job').replaceAll('<uuid:2>', 'parent-run')
+          .replaceAll('<ts>', '2026-10-21T19:00:00Z')) },
+    });
+    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => /клип c1/i.test(document.querySelector('#clipDeck')?.textContent || ''),
+      null, { timeout: 10_000 });
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    assert.equal(await page.locator('#startBtn').isDisabled(), true,
+      'the active extension still prevents a second run');
+    assert.ok(state.seen.some(request => request.path === '/api/jobs/parent-job'));
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
+test('поздний ответ родительского прогона не показывает клипы прежнего аккаунта', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ serviceWorkers: 'block' });
+    const authA = fixture('GET /api/auth/me', 'owner').response;
+    const authB = { ...authA, body: { ...authA.body, email: 'b@example.com' } };
+    const extend = fixture('GET /api/jobs/active', 'extend').response;
+    const parent = fixture('GET /api/jobs/{job_id}', 'done_extending').response;
+    let account = 'A', releaseParent;
+    const oldParent = new Promise(resolve => { releaseParent = resolve; });
+    const state = await mockHome(page, site.base, {
+      'GET /api/auth/me': () => account === 'A' ? authA : authB,
+      'GET /api/jobs/active': () => account === 'A'
+        ? { status: extend.status, body: JSON.parse(JSON.stringify(extend.body)
+          .replaceAll('<uuid:1>', 'extension-job').replaceAll('<uuid:2>', 'parent-job')
+          .replaceAll('<ts>', '2026-10-21T19:00:00Z')) }
+        : fixture('GET /api/jobs/active', 'none').response,
+      'GET /api/jobs/parent-job': () => oldParent,
+    });
+    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    const deadline = Date.now() + 10_000;
+    while (!state.seen.some(request => request.path === '/api/jobs/parent-job') && Date.now() < deadline)
+      await new Promise(resolve => setTimeout(resolve, 20));
+    assert.ok(state.seen.some(request => request.path === '/api/jobs/parent-job'));
+    account = 'B';
+    await page.evaluate(async () => { await (await import('/src/useAccount.js')).refreshAccount(); });
+    releaseParent({ status: parent.status,
+      body: JSON.parse(JSON.stringify(parent.body).replaceAll('<uuid:1>', 'parent-job')
+        .replaceAll('<uuid:2>', 'parent-run').replaceAll('<ts>', '2026-10-21T19:00:00Z')) });
+    await page.waitForFunction(() => !document.querySelector('#status-section'));
+    assert.equal(await page.locator('#clipDeck .cliptile').count(), 0);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
 test('React-форма находит принятое задание после потерянного сетевого ответа', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен'); return; }

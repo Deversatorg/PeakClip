@@ -92,7 +92,24 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
     }
     void runStore.recover().then(async recovered => {
       if (!mounted || runStore.getSnapshot().epoch !== epoch) return
-      if (recovered.kind === 'active') { restore(recovered.job, 'resumed'); return }
+      if (recovered.kind === 'active') {
+        if (recovered.job.kind === 'extend' && recovered.job.parent_id) {
+          // An extension is a separate active job. Its parent already owns the
+          // clips, so restore that finished run while the extension keeps the
+          // start button locked and the editor polls for newly added clips.
+          const parentId = recovered.job.parent_id
+          const parent = await fetchJob(parentId)
+          if (!mounted || runStore.getSnapshot().epoch !== epoch || parent.kind !== 'snapshot') return
+          resultsPort.reset({ platform: parent.data.job?.params?.platform,
+            burnSubs: parent.data.job?.params?.burn_subs, vertical: parent.data.job?.params?.vertical })
+          setLogs(parent.data.log_lines || [])
+          resultsPort.snapshot(parentId, parent.data)
+          resultsPort.settle(parentId, parent.data)
+          return
+        }
+        restore(recovered.job, 'resumed')
+        return
+      }
       if (recovered.kind !== 'finished') return
       const reply = await fetchJob(recovered.jobId)
       if (!mounted || runStore.getSnapshot().epoch !== epoch || reply.kind !== 'snapshot') return
