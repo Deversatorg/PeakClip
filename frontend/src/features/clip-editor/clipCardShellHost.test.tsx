@@ -1,3 +1,4 @@
+import { act, useEffect, useState } from 'react'
 import { expect, it } from 'vitest'
 import { createClipCardShellHost } from './clipCardShellHost'
 import { reconcileClips } from '../clips/reconcileClips'
@@ -44,5 +45,109 @@ it('reuses the mounted React card until its signature changes', () => {
   expect(second).not.toBe(first)
   expect(first.childElementCount).toBe(0)
   expect(second.querySelector('.clip__media-mount')).toBeTruthy()
+  host.disposeAll(list)
+})
+
+const islandModel = (tabs: unknown[] = []) => ({
+  domKey: 'clip-1', className: 'clip clip--v', serverKey: '', candidate: '',
+  runId: '', rank: 1, sourceName: '', eventSeconds: 0, words: false,
+  mainUrl: '/clip.mp4', mainFmt: '9:16', tabs, activeTab: null,
+  missingPanelText: '', hasExtras: false, rating: null, vote: false,
+  music: {}, footage: {},
+})
+
+function Counter({ label, log }: { label: string, log: string[] }) {
+  const [clicks, setClicks] = useState(0)
+  useEffect(() => {
+    log.push(`mount ${label}`)
+    return () => { log.push(`unmount ${label}`) }
+  }, [label, log])
+  return <button type="button" onClick={() => setClicks(n => n + 1)}>{label} {clicks}</button>
+}
+
+it('keeps panel state across updates and releases it with the card', () => {
+  const host = createClipCardShellHost()
+  const log: string[] = []
+  const card = host.make({ sig: 'v1', model: islandModel() })
+  const mount = card.querySelector('.clip__head-mount')!
+  const release = {
+    beforeRelease: () => log.push(`before: ${mount.textContent}`),
+    afterRelease: () => log.push(`after: ${mount.textContent || 'empty'}`),
+  }
+
+  host.mountIsland(card, 'header', mount, <Counter label="head" log={log} />, { sync: true, ...release })
+  act(() => (mount.querySelector('button') as HTMLButtonElement).click())
+  host.mountIsland(card, 'header', mount, <Counter label="head" log={log} />, { sync: true, ...release })
+  expect(mount.textContent).toBe('head 1')
+
+  host.dispose(card)
+  expect(log).toEqual(['mount head', 'before: head 1', 'unmount head', 'after: empty'])
+  expect(host.island(card, 'header')).toBeNull()
+  expect(host.mountIsland(card, 'header', mount, <Counter label="late" log={log} />)).toBeNull()
+})
+
+it('unmounts a nested panel before the panel that holds its host', () => {
+  const host = createClipCardShellHost()
+  const log: string[] = []
+  const card = host.make({ sig: 'v1', model: islandModel() })
+  const media = card.querySelector('.clip__media-mount')!
+  host.mountIsland(card, 'media', media, <div className="inner"><Counter label="media" log={log} /></div>,
+    { sync: true, afterRelease: () => log.push('released media') })
+  const inner = media.querySelector('.inner')!
+  host.mountIsland(card, 'overlay', inner, <Counter label="overlay" log={log} />,
+    { sync: true, beforeRelease: () => log.push(`overlay host attached: ${media.contains(inner)}`) })
+
+  host.unmountIsland(card, 'media')
+  expect(log).toEqual(['mount media', 'mount overlay', 'overlay host attached: true',
+    'unmount overlay', 'unmount media', 'released media'])
+  expect(host.island(card, 'overlay')).toBeNull()
+  expect(media.childElementCount).toBe(0)
+  host.dispose(card)
+})
+
+it('a replaced card takes its panels with it while a touched card keeps them', () => {
+  const host = createClipCardShellHost()
+  const log: string[] = []
+  const list = document.createElement('div')
+  const options = { make: host.make, dispose: host.dispose }
+  const entries = (sig: string) => [
+    { key: 'a', sig, model: { ...islandModel(), domKey: 'a' } },
+    { key: 'b', sig, model: { ...islandModel(), domKey: 'b' } },
+  ]
+  const [a, b] = reconcileClips(list, entries('v1'), options)
+  host.mountIsland(a!, 'header', a!.querySelector('.clip__head-mount'), <Counter label="a" log={log} />,
+    { sync: true, afterRelease: () => log.push('released a') })
+  host.mountIsland(b!, 'header', b!.querySelector('.clip__head-mount'), <Counter label="b" log={log} />,
+    { sync: true, afterRelease: () => log.push('released b') })
+  b!.dataset.touched = '1'
+
+  const fresh = reconcileClips(list, entries('v2'), options)
+  expect(fresh).toHaveLength(1)
+  expect(log).toEqual(['mount a', 'mount b', 'unmount a', 'released a'])
+  expect(host.island(fresh[0]!, 'header')).toBeNull()
+  expect(host.island(b!, 'header')?.host.textContent).toBe('b 0')
+
+  host.disposeAll(list)
+  expect(log.slice(-2)).toEqual(['unmount b', 'released b'])
+})
+
+it('moves a panel to a new host and unmounts one kind across a list', () => {
+  const host = createClipCardShellHost()
+  const log: string[] = []
+  const list = document.createElement('div')
+  const one = host.make({ sig: 'v1', model: { ...islandModel(), domKey: 'one' } })
+  const two = host.make({ sig: 'v1', model: { ...islandModel(), domKey: 'two' } })
+  list.append(one, two)
+  host.mountIsland(one, 'vote', one.querySelector('.clip__head-mount'), <Counter label="one" log={log} />, { sync: true })
+  host.mountIsland(one, 'vote', one.querySelector('.clip__tabs-mount'), <Counter label="one" log={log} />, { sync: true })
+  expect(one.querySelector('.clip__head-mount')!.textContent).toBe('')
+  expect(one.querySelector('.clip__tabs-mount')!.textContent).toBe('one 0')
+  host.mountIsland(two, 'vote', two.querySelector('.clip__head-mount'), <Counter label="two" log={log} />, { sync: true })
+  host.mountIsland(two, 'header', two.querySelector('.clip__tabs-mount'), <Counter label="keep" log={log} />, { sync: true })
+
+  host.unmountIslands(list, 'vote')
+  expect(log).toEqual(['mount one', 'unmount one', 'mount one', 'mount two', 'mount keep',
+    'unmount one', 'unmount two'])
+  expect(host.island(two, 'header')).not.toBeNull()
   host.disposeAll(list)
 })

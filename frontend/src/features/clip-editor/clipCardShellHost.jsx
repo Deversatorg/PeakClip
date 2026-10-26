@@ -1,13 +1,46 @@
-import { createElement } from 'react'
+import { createElement, Fragment, useSyncExternalStore } from 'react'
+import { createPortal, flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
-import { flushSync } from 'react-dom'
 import ClipCardShell from './ClipCardShell'
 
+/* Панели карточки, которые legacy.js ещё рисует по своим поводам. Это
+   порталы внутри корня карточки, а не отдельные корни: снятие карточки
+   снимает их вместе с ней, и порядок «сначала панели, потом карточка»
+   больше никому не нужно помнить. */
+function createIslandStore() {
+  const islands = new Map()
+  const listeners = new Set()
+  let snapshot = []
+  const publish = () => {
+    snapshot = Array.from(islands.values())
+    listeners.forEach(listener => listener())
+  }
+  return {
+    islands,
+    publish,
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    getSnapshot: () => snapshot,
+  }
+}
+
+function CardIslands({ store }) {
+  const islands = useSyncExternalStore(store.subscribe, store.getSnapshot)
+  return islands.map(island => createElement(Fragment, { key: island.name },
+    createPortal(island.element, island.host)))
+}
+
+function releaseAll(entries, phase) {
+  entries.forEach(island => island[phase]?.())
+}
+
 /** Mounts a React card body while the result list still owns article ordering.
- * Child panel roots must be released before dispose is called.
+ * Panels mounted with mountIsland live and die with the card.
  */
 export function createClipCardShellHost() {
-  const roots = new WeakMap()
+  const cards = new WeakMap()
 
   function make(entry) {
     const model = entry.model
@@ -23,23 +56,81 @@ export function createClipCardShellHost() {
     card.dataset.words = model.words ? '1' : ''
     card.dataset.clipSig = entry.sig
     const root = createRoot(card)
-    flushSync(() => root.render(createElement(ClipCardShell, model)))
-    roots.set(card, root)
+    const store = createIslandStore()
+    flushSync(() => root.render(createElement(Fragment, null,
+      createElement(ClipCardShell, model),
+      createElement(CardIslands, { store }))))
+    cards.set(card, { root, store })
     return card
   }
 
+  function commit(store, sync) {
+    if (sync) flushSync(store.publish)
+    else store.publish()
+  }
+
+  /** Mount or update one panel inside the card. A new host replaces the old
+   * island; beforeRelease runs while the panel is still mounted, afterRelease
+   * after it is gone. Returns the island record, or null for a released card.
+   */
+  function mountIsland(card, name, host, element, options = {}) {
+    const mounted = card && cards.get(card)
+    if (!mounted || !host) return null
+    let island = mounted.store.islands.get(name)
+    if (island && island.host !== host) {
+      unmountIsland(card, name)
+      island = null
+    }
+    if (!island) {
+      island = { name, host }
+      mounted.store.islands.set(name, island)
+    }
+    island.element = element
+    island.beforeRelease = options.beforeRelease
+    island.afterRelease = options.afterRelease
+    commit(mounted.store, options.sync)
+    return island
+  }
+
+  function island(card, name) {
+    return (card && cards.get(card)?.store.islands.get(name)) || null
+  }
+
+  function unmountIsland(card, name) {
+    const mounted = card && cards.get(card)
+    const target = mounted?.store.islands.get(name)
+    if (!target) return
+    // A panel may sit inside another panel's markup (the footage canvas lives
+    // in the player). The inner one goes first, while its host still exists.
+    const inner = Array.from(mounted.store.islands.values())
+      .filter(other => other !== target && target.host.contains(other.host))
+    inner.forEach(other => unmountIsland(card, other.name))
+    target.beforeRelease?.()
+    mounted.store.islands.delete(name)
+    flushSync(mounted.store.publish)
+    target.afterRelease?.()
+  }
+
+  function unmountIslands(list, name) {
+    list?.querySelectorAll('.clip').forEach(card => unmountIsland(card, name))
+  }
+
   function dispose(card) {
-    const root = roots.get(card)
-    if (!root) return
-    root.unmount()
-    roots.delete(card)
+    const mounted = cards.get(card)
+    if (!mounted) return
+    const islands = Array.from(mounted.store.islands.values())
+    releaseAll(islands, 'beforeRelease')
+    mounted.root.unmount()
+    mounted.store.islands.clear()
+    cards.delete(card)
+    releaseAll(islands, 'afterRelease')
   }
 
   function disposeAll(list) {
     list?.querySelectorAll('.clip').forEach(dispose)
   }
 
-  return { make, dispose, disposeAll }
+  return { make, dispose, disposeAll, mountIsland, island, unmountIsland, unmountIslands }
 }
 
 export const clipCardShellHost = createClipCardShellHost()

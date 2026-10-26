@@ -1,7 +1,5 @@
 import { formatTitleForOverlay } from './titleOverlay.js';
 import { createElement } from 'react';
-import { createRoot } from 'react-dom/client';
-import { flushSync } from 'react-dom';
 import { hideSubtitles, showSubtitles, subtitlesOn } from './subtitleOverlay.js';
 import { SubtitlePreviewController } from './features/clip-editor/subtitlePreview';
 import ConnectedSubtitlePanel from './features/clip-editor/ConnectedSubtitlePanel.jsx';
@@ -1890,24 +1888,10 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   closeStage();
   STAGE_KEYS = [];
   editorSession.replaceClips([]);
+  // Карточка снимает и свои панели; очереди оценок — уже без них.
   unmountSubtitlePanel();
-  unmountTitlePanels();
-  unmountFramePanels();
-  unmountColorPanels();
-  unmountMusicCatalogs();
-  unmountMusicSelections();
-  unmountMusicLanes();
-  unmountClipHeaders();
-  unmountAllClipTabs();
-  unmountClipExtras();
-  unmountClipVotes();
-  clearVoteControllers();
-  unmountFootageSelections();
-  unmountFootageCatalogs();
-  unmountFootageComposites();
-  unmountClipMedia();
-  unmountExportControls();
   clipCardShellHost.disposeAll($('clipsList'));
+  clearVoteControllers();
   subtitleNotes.clear();
   const clipsList = $('clipsList');
   if (clipsList) clipsList.innerHTML = '';
@@ -3421,115 +3405,60 @@ function subPositionName(tr, position) {
   return t(tr, row[1], row[2]);
 }
 
-/* Временный мост: карточка пока создаётся legacy, а выбранную панель
-   субтитров монтирует React. При переносе карточки root станет её потомком. */
+/* Временный мост: разметку карточки рисует React (ClipCardShell), а панели
+   в ней legacy.js по-прежнему перерисовывает по своим поводам. Каждая панель —
+   остров внутри корня карточки (clipCardShellHost.mountIsland): снятие или
+   замена карточки снимает и её панели, отдельной уборки перед reconcileClips
+   больше нет. Панель субтитров — одна, на открытой карточке. */
+const islands = clipCardShellHost;
 const subtitleNotes = new Map();
-let subtitlePanelHost = null;
-let subtitlePanelRoot = null;
-const titlePanelRoots = new Map();
-const framePanelRoots = new Map();
-const colorPanelRoots = new Map();
-const musicCatalogRoots = new Map();
-const musicSelectionRoots = new Map();
-const musicLaneRoots = new Map();
-const clipHeaderRoots = new Map();
-const clipTabsRoots = new Map();
-const clipExtrasRoots = new Map();
-const clipMediaRoots = new Map();
-const clipVoteRoots = new Map();
+let subtitlePanelCard = null;
 const voteControllers = new Map(); // one request queue per job and server clip key
-const footageSelectionRoots = new Map();
-const footageCatalogRoots = new Map();
-const footageCompositeRoots = new Map();
-const exportRoots = new Map();
 // A render belongs to a job and logical clip, not to the DOM node that started it.
 const pendingTitleBurns = new Set();
 const titleBurnKey = (jobId, clipKey) => `${jobId}\0${clipKey}`;
 
-function unmountClipHeader(key) {
-  const entry = clipHeaderRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  clipHeaderRoots.delete(key);
+/* Карточка списка, у которой смонтирован остров name. */
+function islandCard(key, name) {
+  const card = stageCard(key);
+  return card && islands.island(card, name) ? card : null;
 }
 
-function unmountClipHeaders() {
-  for (const key of clipHeaderRoots.keys()) unmountClipHeader(key);
-}
-
-function unmountClipTabs(key) {
-  const entry = clipTabsRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  clipTabsRoots.delete(key);
-}
-
-function unmountAllClipTabs() {
-  for (const key of clipTabsRoots.keys()) unmountClipTabs(key);
-}
-
-function unmountClipExtra(key) {
-  const entry = clipExtrasRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  clipExtrasRoots.delete(key);
-}
-
-function unmountClipExtras() {
-  for (const key of clipExtrasRoots.keys()) unmountClipExtra(key);
+function islandCards(name) {
+  return Array.from(document.querySelectorAll('#clipsList .clip'))
+    .filter(card => islands.island(card, name));
 }
 
 function renderClipExtra(card, entry) {
-  const key = card?.dataset.clipKey;
   const host = card?.querySelector('.clip__extra-mount');
-  if (!key || !host || !entry) return;
-  let mounted = clipExtrasRoots.get(key);
-  if (mounted && mounted.host !== host) { unmountClipExtra(key); mounted = null; }
-  if (!mounted) {
-    mounted = { host, root: createRoot(host) };
-    clipExtrasRoots.set(key, mounted);
-  }
+  if (!card?.dataset.clipKey || !host || !entry) return;
   const c = entry.clip;
   const vert = mediaUrl(c.vertical_url);
   const wide = mediaUrl(c.url);
   const model = clipExtrasModel(c, currentTr(), !!vert || isNativeVertical(c),
     isNativeVertical(c), vert, wide);
-  flushSync(() => mounted.root.render(createElement(ClipExtras, {
+  islands.mountIsland(card, 'extras', host, createElement(ClipExtras, {
     ...model,
     onCopy: async text => {
       try { await navigator.clipboard.writeText(text); return true; }
       catch { return false; }
     },
-  })));
-}
-
-function unmountClipMediaCard(key) {
-  const entry = clipMediaRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  clipMediaRoots.delete(key);
-}
-
-function unmountClipMedia() {
-  for (const key of clipMediaRoots.keys()) unmountClipMediaCard(key);
+  }), { sync: true });
 }
 
 function renderClipMedia(card, entry) {
   const key = card?.dataset.clipKey;
   const host = card?.querySelector('.clip__media-mount');
   if (!key || !host || !entry) return;
-  const mounted = clipMediaRoots.get(key);
-  if (mounted && mounted.host !== host) unmountClipMediaCard(key);
-  else if (mounted) return; // Keep the video element and its playback state.
+  // Keep the video element and its playback state.
+  if (islands.island(card, 'media')?.host === host) return;
   const c = entry.clip;
   const vertical = mediaUrl(c.vertical_url);
   const wide = mediaUrl(c.url);
   const grade = parseColorGrade(c.color_grade);
   const hero = entry.opts.hero !== undefined ? entry.opts.hero : entry.rank === 0;
-  const root = createRoot(host);
-  clipMediaRoots.set(key, { host, root });
   // #t=0.1 asks the browser for a frame past the black first frame.
-  flushSync(() => root.render(createElement(ClipMedia, {
+  islands.mountIsland(card, 'media', host, createElement(ClipMedia, {
     domKey: key,
     isVertical: !!vertical || isNativeVertical(c),
     fileId: fileIdOf(c),
@@ -3539,18 +3468,11 @@ function renderClipMedia(card, entry) {
     styleId: c.title_profile || c.subtitle_style || 'tiktok_classic',
     titleDisplay: formatTitleForOverlay(c.title || c.clip || ''),
     onVersionSwitch: id => switchCardVersion(card, id, currentTr()),
-  })));
-}
-
-function unmountClipVote(key) {
-  const entry = clipVoteRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  clipVoteRoots.delete(key);
+  }), { sync: true });
 }
 
 function unmountClipVotes() {
-  for (const key of clipVoteRoots.keys()) unmountClipVote(key);
+  islands.unmountIslands($('clipsList'), 'vote');
 }
 
 function clearVoteControllers() {
@@ -3559,15 +3481,8 @@ function clearVoteControllers() {
 }
 
 function renderClipVote(card, entry) {
-  const key = card?.dataset.clipKey;
   const host = card?.querySelector('.clip__vote-mount');
-  if (!key || !host || !entry) return;
-  let mounted = clipVoteRoots.get(key);
-  if (mounted && mounted.host !== host) { unmountClipVote(key); mounted = null; }
-  if (!mounted) {
-    mounted = { host, root: createRoot(host) };
-    clipVoteRoots.set(key, mounted);
-  }
+  if (!card?.dataset.clipKey || !host || !entry) return;
   const c = entry.clip;
   const clipKey = clipServerKey(c);
   // The rating route resolves the Job by ID, even though its URL names this
@@ -3581,22 +3496,16 @@ function renderClipVote(card, entry) {
     });
     voteControllers.set(id, controller);
   }
-  flushSync(() => mounted.root.render(createElement(ClipVote, {
+  islands.mountIsland(card, 'vote', host, createElement(ClipVote, {
     runId: jobId, clipKey, rating: c.rating || null,
     t: (...args) => t(currentTr(), ...args), controller, variant: 'card',
-  })));
+  }), { sync: true });
 }
 
 function renderClipTabs(card) {
   const key = card?.dataset.clipKey;
   const host = card?.querySelector('.clip__tabs-mount');
   if (!key || !host) return;
-  let entry = clipTabsRoots.get(key);
-  if (entry && entry.host !== host) { unmountClipTabs(key); entry = null; }
-  if (!entry) {
-    entry = { host, root: createRoot(host) };
-    clipTabsRoots.set(key, entry);
-  }
   const tr = currentTr();
   const tabs = CLIP_TABS.filter(([id]) => card.querySelector(`.clip__panel[data-tab="${id}"]`))
     .map(([id, labelKey, label]) => ({
@@ -3604,31 +3513,25 @@ function renderClipTabs(card) {
       clearLabel: TAB_CLEAR[id] ? t(tr, ...TAB_CLEAR[id]) : null,
     }));
   const active = card.querySelector('.clip__panel:not([hidden])')?.dataset.tab || null;
-  flushSync(() => entry.root.render(createElement(ClipTabs, {
+  islands.mountIsland(card, 'tabs', host, createElement(ClipTabs, {
     domKey: key, tabs, active,
     onSelect: id => {
       STAGE_TAB = STAGE_TAB === id ? null : id;
       selectClipTab(card, STAGE_TAB);
     },
     onClear: (id, button) => clearClipTab(card, id, button),
-  })));
+  }), { sync: true });
 }
 
 function renderClipHeader(card, entry, wantVertical) {
   const key = card?.dataset.clipKey;
   const host = card?.querySelector('.clip__head-mount');
   if (!key || !host || !entry) return;
-  let mounted = clipHeaderRoots.get(key);
-  if (mounted && mounted.host !== host) { unmountClipHeader(key); mounted = null; }
-  if (!mounted) {
-    mounted = { host, root: createRoot(host) };
-    clipHeaderRoots.set(key, mounted);
-  }
   const { clip, rank, opts } = entry;
   const input = card.querySelector('.clip__title-input');
   const wide = mediaUrl(clip.url);
   const vertical = mediaUrl(clip.vertical_url);
-  flushSync(() => mounted.root.render(createElement(ClipHeader, {
+  islands.mountIsland(card, 'header', host, createElement(ClipHeader, {
     domKey: key,
     rank: rank + 1,
     source: opts.source || null,
@@ -3650,19 +3553,7 @@ function renderClipHeader(card, entry, wantVertical) {
     styleId: input?.dataset.style ?? clip.title_profile ?? clip.subtitle_style ?? '',
     onTitleInput: handleTitleInput,
     onTitleKeyDown: handleTitleKeydown,
-  })));
-}
-
-function unmountFootageComposite(key) {
-  const entry = footageCompositeRoots.get(key);
-  if (!entry) return;
-  entry.adapter?.dispose();
-  entry.root.unmount();
-  footageCompositeRoots.delete(key);
-}
-
-function unmountFootageComposites() {
-  for (const key of footageCompositeRoots.keys()) unmountFootageComposite(key);
+  }), { sync: true });
 }
 
 function renderFootageComposite(card) {
@@ -3671,19 +3562,15 @@ function renderFootageComposite(card) {
   const host = box?.querySelector('.clip__composite-mount');
   const player = box?.querySelector('.clip__player');
   if (!key || !host || !player || !card.isConnected || !card.classList.contains('clip--v')) return;
-  let entry = footageCompositeRoots.get(key);
-  if (entry && entry.host !== host) { unmountFootageComposite(key); entry = null; }
-  if (entry) return;
-  entry = { card, host, root: createRoot(host), adapter: null };
-  footageCompositeRoots.set(key, entry);
+  if (islands.island(card, 'footageComposite')?.host === host) return;
   // applyFootagePreview needs the video and canvas in the same call stack.
-  flushSync(() => entry.root.render(createElement(FootageComposite, {
+  const island = islands.mountIsland(card, 'footageComposite', host, createElement(FootageComposite, {
     player, formatTime: clock,
     canHearFootage: activePlayer => !activePlayer.muted && !!(footageState(key).pick?.volume > 0),
-    onFrame: () => footageCompositeRoots.get(key)?.adapter?.draw(),
+    onFrame: () => islands.island(card, 'footageComposite')?.adapter?.draw(),
     onVideoError: event => handleFootageVideoError(card, event.currentTarget),
-  })));
-  entry.adapter = new FootagePreviewAdapter({
+  }), { sync: true, beforeRelease: () => island.adapter?.dispose() });
+  island.adapter = new FootagePreviewAdapter({
     box, player,
     canvas: box.querySelector('.clip__composite'),
     video: box.querySelector('.clip__footage'),
@@ -3693,102 +3580,37 @@ function renderFootageComposite(card) {
   });
 }
 
-function unmountFootageCatalog(key) {
-  const entry = footageCatalogRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  footageCatalogRoots.delete(key);
-  footageCatalogController.dispose(key);
-}
-
-function unmountFootageCatalogs() {
-  for (const key of footageCatalogRoots.keys()) unmountFootageCatalog(key);
-}
-
 function renderFootageCatalog(card) {
   const key = card && card.dataset.clipKey;
   const host = card && card.querySelector('.clip__foot-catalog-mount');
   if (!key || !host || !card.isConnected) return;
-  let entry = footageCatalogRoots.get(key);
-  if (entry && entry.host !== host) {
-    unmountFootageCatalog(key); entry = null;
-  }
-  if (!entry) {
-    entry = { host, root: createRoot(host) };
-    footageCatalogRoots.set(key, entry);
-  }
   footageCatalogController.ensure(key);
-  entry.root.render(createElement(ConnectedFootageCatalog, {
+  islands.mountIsland(card, 'footageCatalog', host, createElement(ConnectedFootageCatalog, {
     controller: footageCatalogController, selectionStore: footageSelectionStore, domKey: key,
     onAdded: item => footageAdded(key, item),
     onPick: id => pickFootage(card, id),
     onDelete: id => deleteFootage(card, id),
-  }));
-}
-
-function unmountFootageSelection(key) {
-  const entry = footageSelectionRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  footageSelectionRoots.delete(key);
-  footageSelectionStore.setStatus(key, null);
-}
-
-function unmountFootageSelections() {
-  for (const key of footageSelectionRoots.keys()) unmountFootageSelection(key);
+  }), { afterRelease: () => footageCatalogController.dispose(key) });
 }
 
 function renderFootageSelection(card) {
   const key = card && card.dataset.clipKey;
   const host = card && card.querySelector('.clip__foot-pick-mount');
   if (!key || !host || !card.isConnected) return;
-  let entry = footageSelectionRoots.get(key);
-  if (entry && entry.host !== host) { unmountFootageSelection(key); entry = null; }
-  if (!entry) {
-    entry = { host, root: createRoot(host) };
-    footageSelectionRoots.set(key, entry);
-  }
-  entry.root.render(createElement(ConnectedFootageSelection, {
+  islands.mountIsland(card, 'footageSelection', host, createElement(ConnectedFootageSelection, {
     store: footageSelectionStore, domKey: key,
     onPosition: position => changeFootagePosition(card, position),
     onValue: (name, value) => changeFootageValue(card, name, value),
     onRemove: () => removeFootagePick(card),
-  }));
-}
-
-function unmountMusicSelection(key) {
-  const entry = musicSelectionRoots.get(key);
-  if (!entry) return;
-  entry.headerRoot.unmount();
-  entry.actionsRoot.unmount();
-  musicSelectionRoots.delete(key);
-}
-
-function unmountMusicSelections() {
-  for (const key of musicSelectionRoots.keys()) unmountMusicSelection(key);
-}
-
-function unmountMusicLane(key) {
-  const entry = musicLaneRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  musicLaneRoots.delete(key);
-}
-
-function unmountMusicLanes() {
-  for (const key of musicLaneRoots.keys()) unmountMusicLane(key);
+  }), { afterRelease: () => footageSelectionStore.setStatus(key, null) });
 }
 
 function renderMusicLane(card) {
   const key = card?.dataset.clipKey;
   const host = card?.querySelector('.clip__music-lane-mount');
   if (!key || !host) return;
-  let entry = musicLaneRoots.get(key);
-  if (entry && entry.host !== host) { unmountMusicLane(key); entry = null; }
-  if (entry) return;
-  entry = { host, root: createRoot(host) };
-  musicLaneRoots.set(key, entry);
-  flushSync(() => entry.root.render(createElement(MusicLane, {
+  if (islands.island(card, 'musicLane')?.host === host) return;
+  islands.mountIsland(card, 'musicLane', host, createElement(MusicLane, {
     domKey: key,
     onPointerDown: handleLanePointerDown,
     onPointerMove: handleLanePointerMove,
@@ -3806,7 +3628,7 @@ function renderMusicLane(card) {
       applyFragment(card, pick, true);
     },
     onSolo: () => soloFragment(card),
-  })));
+  }), { sync: true });
 }
 
 function renderMusicSelection(card) {
@@ -3814,20 +3636,11 @@ function renderMusicSelection(card) {
   const header = card && card.querySelector('.clip__music-pick-header-mount');
   const actions = card && card.querySelector('.clip__music-pick-actions-mount');
   if (!key || !header || !actions) return;
-  let entry = musicSelectionRoots.get(key);
-  if (entry && (entry.header !== header || entry.actions !== actions)) {
-    unmountMusicSelection(key);
-    entry = null;
-  }
-  if (!entry) {
-    entry = { header, actions, headerRoot: createRoot(header), actionsRoot: createRoot(actions) };
-    musicSelectionRoots.set(key, entry);
-  }
-  entry.headerRoot.render(createElement(ConnectedMusicPickHeader, {
+  islands.mountIsland(card, 'musicPickHeader', header, createElement(ConnectedMusicPickHeader, {
     store: musicPicks, domKey: key,
     onVolumeChange: (name, value) => changeMusicVolume(card, name, value),
   }));
-  entry.actionsRoot.render(createElement(ConnectedMusicPickActions, {
+  islands.mountIsland(card, 'musicPickActions', actions, createElement(ConnectedMusicPickActions, {
     store: musicPicks, domKey: key, burnAllowed: musicBurnFlag === true,
     trying: musicPlay.mode === 'try' && musicPlay.card === card,
     onTry: () => tryOnClip(card), onCopy: () => copyMusicName(card),
@@ -3836,39 +3649,15 @@ function renderMusicSelection(card) {
 }
 
 function renderAllMusicSelections() {
-  for (const entry of musicSelectionRoots.values()) {
-    const card = entry.header.closest('.clip');
-    if (card) renderMusicSelection(card);
-  }
-}
-
-function unmountMusicCatalog(key) {
-  const entry = musicCatalogRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  musicCatalogRoots.delete(key);
-  const timer = musicCatalogTimers.get(key);
-  if (timer) clearTimeout(timer);
-  musicCatalogTimers.delete(key);
-  musicCatalog.dispose(key);
-}
-
-function unmountMusicCatalogs() {
-  for (const key of musicCatalogRoots.keys()) unmountMusicCatalog(key);
+  islandCards('musicPickHeader').forEach(renderMusicSelection);
 }
 
 function renderMusicCatalog(card) {
   const host = card && card.querySelector('.clip__music-catalog-mount');
   const key = card && card.dataset.clipKey;
   if (!host || !key) return;
-  let entry = musicCatalogRoots.get(key);
-  if (entry && entry.host !== host) { unmountMusicCatalog(key); entry = null; }
-  if (!entry) {
-    entry = { host, root: createRoot(host) };
-    musicCatalogRoots.set(key, entry);
-  }
   musicCatalog.ensure(key);
-  entry.root.render(createElement(ConnectedMusicCatalog, {
+  islands.mountIsland(card, 'musicCatalog', host, createElement(ConnectedMusicCatalog, {
     controller: musicCatalog, domKey: key,
     onQueryChange: query => {
       musicCatalog.setQuery(key, query);
@@ -3880,25 +3669,18 @@ function renderMusicCatalog(card) {
     onShowMore: () => fillMusicList(card, true),
     onPick: trackId => pickMusicTrack(card, trackId),
     onListen: trackId => listenTrack(card, trackId),
-  }));
+  }), {
+    afterRelease: () => {
+      const timer = musicCatalogTimers.get(key);
+      if (timer) clearTimeout(timer);
+      musicCatalogTimers.delete(key);
+      musicCatalog.dispose(key);
+    },
+  });
 }
 
 function renderAllMusicCatalogs() {
-  for (const entry of musicCatalogRoots.values()) {
-    const card = entry.host.closest('.clip');
-    if (card) renderMusicCatalog(card);
-  }
-}
-
-function unmountColorPanel(key) {
-  const entry = colorPanelRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  colorPanelRoots.delete(key);
-}
-
-function unmountColorPanels() {
-  for (const key of colorPanelRoots.keys()) unmountColorPanel(key);
+  islandCards('musicCatalog').forEach(renderMusicCatalog);
 }
 
 function renderColorPanel(card) {
@@ -3907,13 +3689,7 @@ function renderColorPanel(card) {
   const key = input && input.dataset.clipId;
   const values = key && colorGrades.get(key);
   if (!host || !values) return;
-  let entry = colorPanelRoots.get(key);
-  if (entry && entry.host !== host) { unmountColorPanel(key); entry = null; }
-  if (!entry) {
-    entry = { host, root: createRoot(host) };
-    colorPanelRoots.set(key, entry);
-  }
-  entry.root.render(createElement(ConnectedColorPanel, {
+  islands.mountIsland(card, 'color', host, createElement(ConnectedColorPanel, {
     store: colorGrades, domKey: key,
     bounds: titleStyleMeta?.color_grade?.bounds || {},
     onChange: (name, value) => changeColorGrade(card, name, value),
@@ -3921,37 +3697,19 @@ function renderColorPanel(card) {
   }));
 }
 
-function unmountFramePanel(key) {
-  const entry = framePanelRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  framePanelRoots.delete(key);
-  if (framingStore.has(key)) framingStore.clearUi(key);
-}
-
-function unmountFramePanels() {
-  for (const key of framePanelRoots.keys()) unmountFramePanel(key);
-}
-
 function renderFramePanel(card) {
   const host = card && card.querySelector('.clip__framing-mount');
   const input = card && card.querySelector('.clip__title-input');
   const key = input && input.dataset.clipId;
   if (!host || !key) return;
-  let entry = framePanelRoots.get(key);
-  if (entry && entry.host !== host) { unmountFramePanel(key); entry = null; }
-  if (!entry) {
-    entry = { host, root: createRoot(host) };
-    framePanelRoots.set(key, entry);
-  }
   framingState(key);
   // The input already holds mediaUrl(c.url); encoding it again breaks signed file URLs.
   const cleanWideUrl = input.dataset.url.replace('.mp4', '.clean.mp4');
-  entry.root.render(createElement(ConnectedFramePanel, {
+  islands.mountIsland(card, 'frame', host, createElement(ConnectedFramePanel, {
     store: framingStore, domKey: key, cleanWideUrl,
     onModeChange: () => syncTabSummary(card, 'frame'),
     onRerender: () => rerenderSingleFraming(card, currentTr()),
-  }));
+  }), { afterRelease: () => { if (framingStore.has(key)) framingStore.clearUi(key); } });
 }
 
 function setFramePanelUi(card, status, busy = false) {
@@ -3960,30 +3718,13 @@ function setFramePanelUi(card, status, busy = false) {
   framingStore.setUi(input.dataset.clipId, status, busy);
 }
 
-function unmountTitlePanel(key) {
-  const entry = titlePanelRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  titlePanelRoots.delete(key);
-}
-
-function unmountTitlePanels() {
-  for (const key of titlePanelRoots.keys()) unmountTitlePanel(key);
-}
-
 function renderTitlePanel(card) {
   const host = card && card.querySelector('.clip__title-mount');
   const input = card && card.querySelector('.clip__title-input');
   const key = input && input.dataset.clipId;
   const values = key && titleStyles.get(key);
   if (!host || !values) return;
-  let entry = titlePanelRoots.get(key);
-  if (entry && entry.host !== host) { unmountTitlePanel(key); entry = null; }
-  if (!entry) {
-    entry = { host, root: createRoot(host) };
-    titlePanelRoots.set(key, entry);
-  }
-  entry.root.render(createElement(ConnectedTitlePanel, {
+  islands.mountIsland(card, 'title', host, createElement(ConnectedTitlePanel, {
     store: titleStyles, domKey: key, bounds: titleStyleMeta?.bounds || {},
     durationBounds: titleDurationBounds(host.dataset.clipSeconds),
     presets: listPresets(),
@@ -4005,22 +3746,20 @@ function renderTitlePanel(card) {
 }
 
 function unmountSubtitlePanel() {
-  if (subtitlePanelRoot) subtitlePanelRoot.unmount();
-  subtitlePanelRoot = null;
-  subtitlePanelHost = null;
+  if (subtitlePanelCard) islands.unmountIsland(subtitlePanelCard, 'subtitles');
+  subtitlePanelCard = null;
 }
 
 function renderSubtitlePanel(card) {
   const host = card && card.dataset.clipKey === STAGE_KEY && card.querySelector('.clip__subs-mount');
   if (!host) { unmountSubtitlePanel(); return; }
-  if (host !== subtitlePanelHost) {
+  if (card !== subtitlePanelCard) {
     unmountSubtitlePanel();
-    subtitlePanelHost = host;
-    subtitlePanelRoot = createRoot(host);
+    subtitlePanelCard = card;
   }
   const input = card.querySelector('.clip__title-input');
   if (!input) return;
-  subtitlePanelRoot.render(createElement(ConnectedSubtitlePanel, {
+  islands.mountIsland(card, 'subtitles', host, createElement(ConnectedSubtitlePanel, {
     store: subtitleStates, domKey: input.dataset.clipId,
     note: subtitleNotes.get(card.dataset.clipKey) || '',
     onChange: change => changeSubtitleSelection(card, change),
@@ -4140,7 +3879,7 @@ const musicCatalog = new MusicCatalogController({
   search: query => fetchJson('/api/music/search?q=' + encodeURIComponent(query)),
   onTracks: tracks => tracks.forEach(track => musicTracks.set(track.id, track)),
   onSyncSelection: key => {
-    const card = musicCatalogRoots.get(key)?.host.closest('.clip');
+    const card = islandCard(key, 'musicCatalog');
     if (card) syncMusicPick(card);
   },
   onFlags: flags => { musicBurnFlag = flags.burn; musicFullFlag = flags.full; },
@@ -4798,8 +4537,8 @@ function changeMusicVolume(card, name, value) {
 const footageCatalogController = new FootageCatalogController({
   fetchCatalog: () => fetchJson('/api/footage'),
   onLoaded: key => {
-    const card = footageCatalogRoots.get(key)?.host.closest('.clip');
-    if (card?.isConnected) syncFootagePick(card);
+    const card = islandCard(key, 'footageCatalog');
+    if (card) syncFootagePick(card);
   },
 });
 function footageState(domKey) {
@@ -4892,7 +4631,7 @@ function fillFootageGrid(card) {
   const panel = card.querySelector('.clip__footpanel');
   if (!panel || panel.dataset.vertical !== '1') return;
   renderFootageCatalog(card);
-  if (!footageCatalogRoots.has(card.dataset.clipKey)) return;
+  if (!islands.island(card, 'footageCatalog')) return;
   return footageCatalogController.load(card.dataset.clipKey);
 }
 
@@ -4993,7 +4732,7 @@ function applyFootagePreview(card) {
   if (!show) {
     if (!box.classList.contains('has-footage')) return;
     box.classList.remove('has-footage');
-    unmountFootageComposite(card.dataset.clipKey);
+    islands.unmountIsland(card, 'footageComposite');
     player.controls = true;
     player.removeAttribute('tabindex');
     if (!player.dataset.liveBase) swapFootageBase(player, false);
@@ -5006,7 +4745,7 @@ function applyFootagePreview(card) {
   player.controls = false;
   player.tabIndex = -1;
   swapFootageBase(player, true);
-  footageCompositeRoots.get(card.dataset.clipKey)?.adapter?.update();
+  islands.island(card, 'footageComposite')?.adapter?.update();
   applySubtitlePreview(card);
 }
 
@@ -5130,7 +4869,7 @@ function setFootageAddStatus(cardOrKey, text, kind) {
   const card = stageCard(key);
   if (!card) return;
   renderFootageCatalog(card);
-  if (footageCatalogRoots.has(key)) footageCatalogController.setUploadStatus(key, text ? { text, kind } : null);
+  if (islands.island(card, 'footageCatalog')) footageCatalogController.setUploadStatus(key, text ? { text, kind } : null);
 }
 
 /* Новый свой ролик в библиотеке: показать раздел «Своё» и сразу поставить
@@ -5142,7 +4881,7 @@ async function footageAdded(cardOrKey, item) {
   let card = stageCard(key);
   while (card) {
     renderFootageCatalog(card);
-    if (footageCatalogRoots.has(key)) footageCatalogController.setCategory(key, 'own');
+    if (islands.island(card, 'footageCatalog')) footageCatalogController.setCategory(key, 'own');
     await fillFootageGrid(card);
     const current = stageCard(key);
     if (current === card) break;
@@ -5339,18 +5078,6 @@ function decorSummary(now, tr) {
    просто «Скачать». Под ней мелко — что именно ляжет в файл. Остальное
    (вшить без скачивания, вшить во все клипы, исходник без оформления) — в
    меню у стрелки: нужно редко, но должно быть под рукой. */
-function unmountExportControl(key) {
-  const entry = exportRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  exportRoots.delete(key);
-  exportUiStore.delete(key);
-}
-
-function unmountExportControls() {
-  for (const key of exportRoots.keys()) unmountExportControl(key);
-}
-
 function setExportMenu(card, open) {
   exportUiStore.setOpen(card.dataset.clipKey, open);
 }
@@ -5360,18 +5087,15 @@ function renderExportControls(card) {
   const host = card?.querySelector('.clip__export-mount');
   const input = card?.querySelector('.clip__title-input');
   if (!key || !host || !input || !card.isConnected) return;
-  let entry = exportRoots.get(key);
-  if (entry && entry.host !== host) { unmountExportControl(key); entry = null; }
-  if (!entry) {
-    entry = { card, host, root: createRoot(host) };
-    exportRoots.set(key, entry);
-  }
+  // Чужой узел снимается до ensure: его уборка стирает состояние кнопки.
+  const mounted = islands.island(card, 'export');
+  if (mounted && mounted.host !== host) islands.unmountIsland(card, 'export');
   if (!exportUiStore.getSnapshot(key)) exportUiStore.ensure(key, host.dataset.href || '', host.dataset.fmt || '');
   const tr = currentTr();
   const now = unbakedDecor(card);
   const decorNote = now
     ? t(tr, 'js_dl_into_file', 'В файл ляжет: {list}').replace('{list}', decorSummary(now, tr)) : '';
-  entry.root.render(createElement(ConnectedExportControls, {
+  islands.mountIsland(card, 'export', host, createElement(ConnectedExportControls, {
     store: exportUiStore, domKey: key,
     title: input.value.trim(),
     getOtherUnbakedCount: () => unbakedCards().length,
@@ -5381,7 +5105,7 @@ function renderExportControls(card) {
     onBurn: () => burnSingleCard(card, currentTr()),
     onBurnAll: () => burnAllCards(currentTr(), card),
     onSource: () => downloadSource(card, currentTr()),
-  }));
+  }), { afterRelease: () => exportUiStore.delete(key) });
 }
 
 function syncDownloadCta(card) {
@@ -5702,139 +5426,7 @@ function renderClips(clips, partial) {
     deck.classList.toggle('clipdeck--h', verticalCount * 2 <= clips.length);
   }
 
-  // React-панель должна размонтироваться до замены своей карточки, иначе
-  // reconcileClips удалит из DOM ещё живой React root.
-  if (subtitlePanelHost) {
-    const active = cards.find(entry => entry.key === STAGE_KEY);
-    const current = stageCard(STAGE_KEY);
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountSubtitlePanel();
-    }
-  }
-  for (const [key, mounted] of clipHeaderRoots) {
-    const active = cards.find(card => card.key === key);
-    const current = mounted.host.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountClipHeader(key);
-    }
-  }
-  for (const [key, mounted] of clipTabsRoots) {
-    const active = cards.find(card => card.key === key);
-    const current = mounted.host.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountClipTabs(key);
-    }
-  }
-  for (const [key, mounted] of clipExtrasRoots) {
-    const active = cards.find(card => card.key === key);
-    const current = mounted.host.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountClipExtra(key);
-    }
-  }
-  for (const [key, mounted] of clipVoteRoots) {
-    const active = cards.find(card => card.key === key);
-    const current = mounted.host.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountClipVote(key);
-    }
-  }
-  // React roots must be released before reconcileClips replaces their hosts.
-  for (const [key, entry] of titlePanelRoots) {
-    const active = cards.find(card => card.key === entry.host.closest('.clip')?.dataset.clipKey);
-    const current = entry.host.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountTitlePanel(key);
-    }
-  }
-  for (const [key, entry] of framePanelRoots) {
-    const active = cards.find(card => card.key === entry.host.closest('.clip')?.dataset.clipKey);
-    const current = entry.host.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountFramePanel(key);
-    }
-  }
-  for (const [key, entry] of colorPanelRoots) {
-    const active = cards.find(card => card.key === entry.host.closest('.clip')?.dataset.clipKey);
-    const current = entry.host.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountColorPanel(key);
-    }
-  }
-  for (const [key, entry] of exportRoots) {
-    const active = cards.find(card => card.key === entry.card.dataset.clipKey);
-    const current = entry.card;
-    if (!active ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountExportControl(key);
-    }
-  }
-  for (const [key, entry] of musicCatalogRoots) {
-    const active = cards.find(card => card.key === entry.host.closest('.clip')?.dataset.clipKey);
-    const current = entry.host.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountMusicCatalog(key);
-    }
-  }
-  for (const [key, entry] of musicLaneRoots) {
-    const active = cards.find(card => card.key === entry.host.closest('.clip')?.dataset.clipKey);
-    const current = entry.host.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountMusicLane(key);
-    }
-  }
-  for (const [key, entry] of musicSelectionRoots) {
-    const active = cards.find(card => card.key === entry.header.closest('.clip')?.dataset.clipKey);
-    const current = entry.header.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountMusicSelection(key);
-    }
-  }
-  for (const [key, entry] of footageSelectionRoots) {
-    const active = cards.find(card => card.key === entry.host.closest('.clip')?.dataset.clipKey);
-    const current = entry.host.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountFootageSelection(key);
-    }
-  }
-  for (const [key, entry] of footageCatalogRoots) {
-    const active = cards.find(card => card.key === entry.host.closest('.clip')?.dataset.clipKey);
-    const current = entry.host.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountFootageCatalog(key);
-    }
-  }
-  for (const [key, entry] of footageCompositeRoots) {
-    const active = cards.find(card => card.key === entry.card.dataset.clipKey);
-    const current = entry.card;
-    if (!active ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountFootageComposite(key);
-    }
-  }
-  // FootageComposite is a nested React root inside ClipMedia.
-  // Release it before removing the media parent.
-  for (const [key, mounted] of clipMediaRoots) {
-    const active = cards.find(card => card.key === key);
-    const current = mounted.host.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountClipMediaCard(key);
-    }
-  }
+  // Панели карточки — её острова: reconcileClips снимает их вместе с ней.
   const fresh = reconcileClips($('clipsList'), cards,
     { make: clipCardShellHost.make, dispose: clipCardShellHost.dispose });
   if (deck) reconcileClips(deck, tiles, {
