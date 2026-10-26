@@ -4677,36 +4677,43 @@ Object.assign(translations['ru'], {
   "js_versions": "Версии", "js_ver_original": "Исходник", "js_ver_frame": "кадр",
   "js_ver_music": "музыка", "js_ver_footage": "вставка", "js_ver_title_off": "без заголовка",
   "js_ver_burn": "прожиг", "js_ver_switching": "Переключаю…", "js_ver_switch_err": "Не удалось переключить",
+  "js_clip_result_unknown": "Не удалось проверить результат. Обновите страницу.",
 });
 Object.assign(translations['en'], {
   "js_versions": "Versions", "js_ver_original": "Original", "js_ver_frame": "frame",
   "js_ver_music": "music", "js_ver_footage": "insert", "js_ver_title_off": "no title",
   "js_ver_burn": "burned", "js_ver_switching": "Switching…", "js_ver_switch_err": "Couldn't switch",
+  "js_clip_result_unknown": "Could not verify the result. Refresh the page.",
 });
 Object.assign(translations['pl'], {
   "js_versions": "Wersje", "js_ver_original": "Oryginał", "js_ver_frame": "kadr",
   "js_ver_music": "muzyka", "js_ver_footage": "wstawka", "js_ver_title_off": "bez tytułu",
   "js_ver_burn": "wypalone", "js_ver_switching": "Przełączam…", "js_ver_switch_err": "Nie udało się przełączyć",
+  "js_clip_result_unknown": "Nie udało się sprawdzić wyniku. Odśwież stronę.",
 });
 Object.assign(translations['uk'], {
   "js_versions": "Версії", "js_ver_original": "Оригінал", "js_ver_frame": "кадр",
   "js_ver_music": "музика", "js_ver_footage": "вставка", "js_ver_title_off": "без заголовка",
   "js_ver_burn": "пропал", "js_ver_switching": "Перемикаю…", "js_ver_switch_err": "Не вдалося перемкнути",
+  "js_clip_result_unknown": "Не вдалося перевірити результат. Оновіть сторінку.",
 });
 Object.assign(translations['de'], {
   "js_versions": "Versionen", "js_ver_original": "Original", "js_ver_frame": "Bildausschnitt",
   "js_ver_music": "Musik", "js_ver_footage": "Einblendung", "js_ver_title_off": "ohne Titel",
   "js_ver_burn": "eingebrannt", "js_ver_switching": "Wechsle…", "js_ver_switch_err": "Wechsel fehlgeschlagen",
+  "js_clip_result_unknown": "Ergebnis konnte nicht geprüft werden. Bitte Seite neu laden.",
 });
 Object.assign(translations['es'], {
   "js_versions": "Versiones", "js_ver_original": "Original", "js_ver_frame": "encuadre",
   "js_ver_music": "música", "js_ver_footage": "inserto", "js_ver_title_off": "sin título",
   "js_ver_burn": "incrustado", "js_ver_switching": "Cambiando…", "js_ver_switch_err": "No se pudo cambiar",
+  "js_clip_result_unknown": "No se pudo verificar el resultado. Actualiza la página.",
 });
 Object.assign(translations['fr'], {
   "js_versions": "Versions", "js_ver_original": "Original", "js_ver_frame": "cadrage",
   "js_ver_music": "musique", "js_ver_footage": "insert", "js_ver_title_off": "sans titre",
   "js_ver_burn": "incrusté", "js_ver_switching": "Changement…", "js_ver_switch_err": "Échec du changement",
+  "js_clip_result_unknown": "Résultat non vérifié. Actualisez la page.",
 });
 
 /* Карточки версий: номер, время и что применено. */

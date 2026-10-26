@@ -6656,21 +6656,35 @@ async function switchCardVersion(card, verId, tr) {
   }
 
   const epoch = versionStore.generation();
+  const jobId = CURRENT_JOB;
   const currentRun = () => versionStore.generation() === epoch;
   const currentCard = () => currentRun() && card.isConnected !== false;
   versionStore.setUi(key, { busy: true, status: t(tr, 'js_ver_switching', 'Переключаю…'), error: null });
   let failure = '';
   try {
-    const res = await fetch('/api/clips/switch-version', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        clip_url: decodeURI(clipUrl),
-        version_id: verId
-      })
-    });
-    const data = await res.json();
+    let res = null;
+    try {
+      res = await fetch('/api/clips/switch-version', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clip_url: decodeURI(clipUrl),
+          version_id: verId
+        })
+      });
+    } catch { /* ответ потерян — ниже */ }
+    const data = res ? await res.json().catch(() => null) : null;
     if (!currentCard()) return;
+    // Ответа нет (обрыв, 5xx, нечитаемое тело): сервер мог успеть переключить.
+    // Сверяемся с прогоном и ничего не повторяем сами (P08).
+    if (!res || res.status >= 500 || !data) {
+      const recovered = await reconcileClipVersion(card, verId, jobId, currentCard, tr);
+      if (recovered.stale || recovered.authExpired || recovered.matched) return;
+      failure = recovered.checked
+        ? t(tr, 'js_ver_switch_err', 'Не удалось переключить') + (res ? `: HTTP ${res.status}` : '')
+        : t(tr, 'js_clip_result_unknown', 'Не удалось проверить результат. Обновите страницу.');
+      return;
+    }
     if (!res.ok) throw new Error(data.detail ? String(data.detail) : `HTTP ${res.status}`);
 
     // Название — той версии, на которую переключились (сервер уже записал его
@@ -6689,6 +6703,34 @@ async function switchCardVersion(card, verId, tr) {
   } finally {
     if (currentRun()) versionStore.setUi(key, { busy: false, status: failure ? null : '', error: failure || null });
   }
+}
+
+/* Ответ переключения потерян. Перечитываем прогон и показываем версию, которая
+   на сервере действительно активна: успех — только если это выбранная.
+   stale — пока ждали, сменились прогон, аккаунт или карточка; checked: false —
+   проверить не удалось. */
+async function reconcileClipVersion(card, expected, jobId, currentCard, tr) {
+  if (!jobId || !card.dataset.serverKey) return { checked: false };
+  const reply = await fetchJob(jobId, null, { timeoutMs: 8000 });
+  if (!currentCard() || CURRENT_JOB !== jobId) return { stale: true };
+  if (reply.kind === 'signin') { askToSignIn(); return { authExpired: true }; }
+  const clips = reply.kind === 'snapshot' && Array.isArray(reply.data.clips) ? reply.data.clips : [];
+  const clip = clips.find(item => clipServerKey(item) === card.dataset.serverKey);
+  if (!clip || !clip.active_version) return { checked: false };
+  const input = card.querySelector('.clip__title-input');
+  const shown = input && versionStore.getSnapshot(input.dataset.clipId)?.activeVersion;
+  if (clip.active_version !== shown) {
+    const active = (clip.versions || []).find(v => (v.version_id || v.id) === clip.active_version);
+    const data = { ...clip, version_id: clip.active_version, restored: active?.kind === 'original' };
+    const title = typeof clip.title === 'string' && clip.title.trim()
+      ? clip.title.trim() : (input ? input.value.trim() : '');
+    [card].concat(twinCards(card)).forEach(target => {
+      restoreVersionTitleStyle(target, clip.title_style, tr);
+      restoreVersionColorGrade(target, clip);
+      applyFramingResult(target, data, title, tr);
+    });
+  }
+  return { checked: true, matched: clip.active_version === expected };
 }
 
 /* The active version carries the title styling baked into its MP4. Restore

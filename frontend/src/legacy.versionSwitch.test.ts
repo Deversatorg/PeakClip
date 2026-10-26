@@ -27,7 +27,7 @@ function setup() {
   const card: Card = { dataset: { burning: '' }, isConnected: true, querySelector: () => input }
   const scope = sliceLegacy<{ switchCardVersion: (card: Card, id: string, tr: object) => Promise<void> }>(
     ['switchCardVersion'], {
-      versionStore, fetch, isValidClipUrl: () => true,
+      versionStore, fetch, isValidClipUrl: () => true, CURRENT_JOB: 'job-a',
       recoverClipUrl: () => '', t: (_tr: object, _key: string, fallback: string) => fallback,
       twinCards: () => [], restoreVersionTitleStyle: restoreTitle,
       restoreVersionColorGrade: restoreGrade, applyFramingResult: apply,

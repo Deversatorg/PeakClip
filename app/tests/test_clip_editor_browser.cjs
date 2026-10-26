@@ -1234,3 +1234,103 @@ for (const [next, title] of Object.entries(deletionCases)) {
   });
 }
 
+// P08: the switch reply was lost (network drop, 5xx). The server may have
+// switched anyway, so the page re-reads the run and shows the version that
+// is actually active. It never repeats the switch on its own.
+const lostSwitchCases = {
+  switched: 'shows the version the server switched to',
+  unchanged: 'reports the failure when the server kept the old version',
+  unknown: 'says the result is unknown when the run cannot be re-read',
+};
+for (const [outcome, title] of Object.entries(lostSwitchCases)) {
+  test(`lost version switch reply ${title}`, { timeout: 60_000 }, async t => {
+    const playwright = playwrightModule();
+    if (!playwright) { t.skip('Playwright не установлен'); return; }
+    const site = await startSite();
+    let browser;
+    try {
+      browser = await playwright.chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+      const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+      const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'lost-switch-job')
+        .replaceAll('<uuid:2>', 'lost-switch-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+      const baseStyle = { colour: '#FFFFFF', size: 1, outline: 4, shadow: 2, plate: false,
+        plate_colour: '#000000', plate_alpha: 0.55, plate_radius: 16, position: 'center',
+        duration: 2.5, mode: 'intro' };
+      const bakedStyle = { ...baseStyle, colour: '#FF0000', size: 1.4, position: 'top' };
+      const versions = [
+        { id: 'v1', version_id: 'v1', n: 1, kind: 'original', active: true, title: 'Клип c1', title_off: false },
+        { id: 'v2', version_id: 'v2', n: 2, kind: 'burn', active: false, title: 'Версия два', title_off: false },
+      ];
+      reply.clips[0].versions = versions;
+      reply.clips[0].active_version = 'v1';
+      // What the server holds after the lost reply.
+      const after = JSON.parse(JSON.stringify(reply));
+      if (outcome === 'switched') {
+        Object.assign(after.clips[0], {
+          versions: versions.map(version => ({ ...version, active: version.version_id === 'v2' })),
+          active_version: 'v2', title: 'Версия два', title_style: bakedStyle,
+          url: '/files/lost-switch-job/title-v2.mp4',
+        });
+      }
+      let switches = 0;
+      let jobReads = 0;
+      const state = await mockHome(page, site.base, {
+        'GET /api/title-style': { status: 200, body: { profiles: { tiktok_classic: baseStyle }, bounds: {},
+          base_size: { tiktok_classic: 108 } } },
+        'POST /api/jobs': { status: 202, body: { job_id: 'lost-switch-job' } },
+        'GET /api/jobs/lost-switch-job': () => {
+          jobReads += 1;
+          if (!switches) return { status: 200, body: reply };
+          return outcome === 'unknown' ? { status: 503, body: { detail: 'busy' } } : { status: 200, body: after };
+        },
+        'POST /api/clips/switch-version': () => { switches += 1; return { abort: 'failed' }; },
+      });
+      await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
+        body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
+      await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+      await homeReady(page, state);
+      await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+      await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+      await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+      for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+        await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+      }
+      await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+      await page.locator('#startBtn').click();
+      await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length >= 2, null, { timeout: 10_000 });
+      await page.locator('#clipDeck .cliptile').first().click();
+      await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+      const card = page.locator('#clipStage .clip:not([hidden])');
+      const readsBefore = jobReads;
+      await card.locator('.clip__ver[data-version-id="v2"]').click();
+      await page.waitForFunction(() => {
+        const status = document.querySelector('#clipStage .clip:not([hidden]) .clip__vers-status');
+        return status && !status.classList.contains('is-busy');
+      }, null, { timeout: 15_000 });
+      const status = card.locator('.clip__vers-status');
+      const active = () => card.locator('.clip__ver.is-active').getAttribute('data-version-id');
+
+      assert.equal(switches, 1, 'the switch is never repeated automatically');
+      assert.ok(jobReads > readsBefore, 'the run is re-read after the lost reply');
+      if (outcome === 'switched') {
+        assert.equal(await active(), 'v2');
+        assert.equal(await status.evaluate(node => node.classList.contains('is-error')), false);
+        assert.equal(await card.locator('.clip__title-input').inputValue(), 'Версия два');
+        await card.locator('.clip__tab[data-tab="title"]').click();
+        assert.equal(await card.locator('[data-knob="colour"]').inputValue(), '#ff0000');
+      } else {
+        assert.equal(await active(), 'v1');
+        assert.equal(await status.evaluate(node => node.classList.contains('is-error')), true);
+        assert.match(await status.textContent(), outcome === 'unknown'
+          ? /Не удалось проверить результат/ : /Не удалось переключить/);
+      }
+      assert.deepEqual(state.errors, []);
+      assert.deepEqual(state.unexpected, []);
+    } finally {
+      await browser?.close();
+      await site.close();
+    }
+  });
+}
+
