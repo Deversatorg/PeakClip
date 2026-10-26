@@ -1524,3 +1524,80 @@ test('free moments panel lists, adds, replaces and reports failures', { timeout:
   }
 });
 
+// Results header and deck around the tiles: the verdict facts, the chat/ML
+// group headings of a two-top run, and the empty-deck line after every clip
+// is deleted. Recorded on the innerHTML version before the React move.
+test('verdict, group headings and the empty deck line', { timeout: 90_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'verdict-job')
+      .replaceAll('<uuid:2>', 'verdict-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    // Synthetic two-top run: c1 is in both tops, c2 only in chat, c3 only in ML.
+    reply.ranking_groups = { mode: 'chat_ml_union' };
+    const ranks = { c1: [1, 2], c2: [2, null], c3: [null, 1] };
+    reply.clips.forEach(clip => Object.assign(clip, {
+      ranking_mode: 'chat_ml_union', chat_rank: ranks[clip.candidate_id][0], ml_rank: ranks[clip.candidate_id][1],
+      vertical_url: `/files/verdict-job/${clip.uid}_vertical.mp4`, vertical_mode: 'crop',
+      subtitle_lines: 3, subtitle_style: 'tiktok_classic', model_track: 'staged_v3', model_seen_vod: clip.uid === 'uid-c2',
+    }));
+    const deleted = fixture('DELETE /api/jobs/{job_id}/clips/{key}', 'ok').response;
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': { status: 202, body: { job_id: 'verdict-job' } },
+      'GET /api/jobs/verdict-job': { status: 200, body: reply },
+      ...Object.fromEntries(['uid-c1', 'uid-c2', 'uid-c3'].map(key => [`DELETE /api/jobs/verdict-job/clips/${key}`, deleted])),
+    });
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length === 4, null, { timeout: 10_000 });
+
+    const deck = await page.locator('#clipDeck > *').evaluateAll(nodes => nodes.map(node =>
+      node.classList.contains('clips__group')
+        ? ['group', node.querySelector('h3')?.textContent, node.querySelector('p')?.textContent]
+        : ['tile', node.dataset.clipKey?.replace(/-[^-]+$/, ''), node.dataset.serverKey]));
+    const verdict = await page.locator('#clipsVerdict > *').evaluateAll(nodes => nodes.map(node =>
+      [node.className, node.querySelector('.vfact__k')?.textContent ?? null, node.querySelector('b')?.textContent ?? null]));
+    if (process.env.DUMP_VERDICT) console.log(JSON.stringify({ deck, verdict }));
+    assert.deepEqual(deck, [
+      ['group', 'Топ-2 чата', 'Самые сильные пики реакции зрителей.'],
+      ['tile', 'chat', 'uid-c1'], ['tile', 'chat', 'uid-c2'],
+      ['group', 'Топ-2 ML', 'Модель пересортировала тот же пул моментов по их клиповому потенциалу.'],
+      ['tile', 'ml', 'uid-c3'], ['tile', 'ml', 'uid-c1'],
+    ]);
+    assert.deepEqual(verdict, [
+      ['vfact', 'Формат', '9:16'],
+      ['vfact', 'Кадрирование', 'Кроп 9:16'],
+      ['vfact', 'Субтитры', 'Классический'],
+      ['vfact', 'Язык', 'RU'],
+      ['vfact dev-only', 'Модель', 'graded v3'],
+      ['vfact vfact--warn dev-only', null, 'училась на этой записи'],
+    ]);
+    assert.equal(await page.locator('#clipsCount').textContent(), '3');
+
+    for (const key of ['uid-c1', 'uid-c2', 'uid-c3']) {
+      await page.locator(`#clipDeck .cliptile[data-server-key="${key}"] .cliptile__act--delete`).first().click({ force: true });
+    }
+    await page.waitForFunction(() => document.querySelector('#clipDeck .clipdeck__empty'), null, { timeout: 15_000 });
+    assert.equal(await page.locator('#clipDeck .clipdeck__empty').textContent(), 'Все клипы удалены');
+    assert.equal(await page.locator('#clipDeck .clips__group').count(), 0);
+    assert.equal(await page.locator('#clipsVerdict > *').count(), 0);
+    assert.equal(await page.locator('#clipsCount').textContent(), '0');
+    assert.deepEqual(state.errors, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});

@@ -60,3 +60,20 @@ it('draws an add placeholder from data and replaces it when the operation starts
   expect(queued.childElementCount).toBe(0)
   host.disposeAll(deck)
 })
+
+it('draws group headings and the empty-deck line as text and releases them on redraw', () => {
+  const host = createClipTileHost()
+  const deck = document.createElement('div')
+  const options = { make: host.make, dispose: host.dispose }
+  const first = reconcileClips(deck, [{ group: { title: 'Топ-2 <чата>', note: 'Сильные' } }], options)
+  expect(first).toEqual([])
+  const heading = deck.firstElementChild as HTMLElement
+  expect(heading.className).toBe('clips__group')
+  expect(heading.querySelector('h3')?.textContent).toBe('Топ-2 <чата>')
+  expect(heading.querySelector('p')?.textContent).toBe('Сильные')
+
+  reconcileClips(deck, [{ empty: 'Все клипы удалены' }], options)
+  expect(heading.childElementCount).toBe(0)
+  expect(deck.innerHTML).toBe('<p class="clipdeck__empty">Все клипы удалены</p>')
+  host.disposeAll(deck)
+})

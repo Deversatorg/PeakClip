@@ -26,7 +26,9 @@ import { clipCardShellHost } from './features/clip-editor/clipCardShellHost.jsx'
 import { clearMomentsPanel, renderMomentsPanel } from './features/clips/momentsHost.jsx';
 import { momentRows } from './features/clips/moments';
 import { fetchMoments } from './shared/api/moments';
-import { makeHtmlEntry, reconcileClips } from './features/clips/reconcileClips';
+import { renderVerdictFacts } from './features/clips/verdictHost.jsx';
+import { verdictFacts } from './features/clips/verdict';
+import { reconcileClips } from './features/clips/reconcileClips';
 import { clipTileHost } from './features/clips/clipTileHost.jsx';
 import ClipHeader from './features/clip-editor/ClipHeader.jsx';
 import ClipTabs from './features/clip-editor/ClipTabs.jsx';
@@ -2891,21 +2893,12 @@ function setClipsCount(n) {
 }
 
 function clearVerdict() {
-  if ($('clipsVerdict')) $('clipsVerdict').innerHTML = '';
+  if ($('clipsVerdict')) renderVerdictFacts($('clipsVerdict'), []);
   setClipsCount(null);
 }
 
 // Имена моделей умного отбора для итога прогона (поле model_track клипа).
 const MODEL_TRACK_NAMES = { active: 'действующая', staged_v3: 'graded v3' };
-
-/* Факт итога: подпись тише, значение — ярче. Строка фактов — моно, через
-   тонкие черты (.vfact в index.css), а не россыпь одинаковых плашек.
-   extra — дополнительный класс, например dev-only для служебного факта. */
-function verdictFact(label, value, warn = false, extra = '') {
-  return `<span class="vfact${warn ? ' vfact--warn' : ''}${extra ? ' ' + extra : ''}">` +
-         (label ? `<span class="vfact__k">${label}</span>` : '') +
-         (value ? `<b>${value}</b>` : '') + '</span>';
-}
 
 function renderVerdict(clips, tr, wantVertical) {
   const box = $('clipsVerdict');
@@ -2913,56 +2906,13 @@ function renderVerdict(clips, tr, wantVertical) {
   setClipsCount(clips.length);
   // Клипов не осталось (удалили все): про формат и субтитры сказать нечего,
   // а «9:16 не вышло» над пустой колодой было бы неправдой. Ноль — в числе.
-  if (!clips.length) {
-    box.innerHTML = '';
-    return;
-  }
-  const gotVertical = clips.some(c => c.vertical_url || isNativeVertical(c));
-  const withSubs = clips.filter(c => c.subtitle_lines > 0);
-  const chips = [];
-
-  chips.push(verdictFact(t(tr, 'js_verdict_fmt', 'Формат'), gotVertical ? '9:16' : '16:9'));
-
-  // Режим кадрирования — фактический, а не запрошенный: auto умеет
-  // откатиться на crop, и молчать об этом нечестно.
-  // При native кадрировать было нечего, и чип про кадрирование только сбивал бы.
-  const mode = (clips.find(c => c.vertical_mode && !isNativeVertical(c)) || {}).vertical_mode;
-  if (gotVertical && mode) {
-    chips.push(verdictFact(t(tr, 'js_verdict_crop', 'Кадрирование'),
-                           esc(t(tr, VERT_KEY[mode] || '', mode))));
-  }
-  if (wantVertical && !gotVertical) {
-    chips.push(verdictFact('', t(tr, 'js_vert_failed', '9:16 не вышло'), true));
-  }
-
-  const style = (withSubs.find(c => c.subtitle_style) || {}).subtitle_style;
-  const styleName = style ? esc(t(tr, SUB_KEY[style] || '', style)) : '';
-  chips.push(withSubs.length
-    ? verdictFact(t(tr, 'js_dl_subs', 'Субтитры'), styleName)
-    : verdictFact(t(tr, 'js_no_subs', 'Без субтитров'), ''));
-
-  // Язык речи определяется сам (выбора в форме нет) — чип показывает, что
-  // определилось, чтобы промах автоопределения было видно сразу.
-  const lang = (clips.find(c => c.language) || {}).language;
-  if (lang) {
-    chips.push(verdictFact(t(tr, 'js_verdict_lang', 'Язык'), esc(String(lang).toUpperCase())));
-  }
-
-  // Чьим порядком резал умный отбор — только в DEV: без этого прогоны
-  // действующей модели и graded v3 не различить. «Училась на этой записи» —
-  // её выбор здесь выглядит лучше, чем будет на новой.
-  const ranked = clips.find(c => c.model_track);
-  if (ranked) {
-    const track = ranked.model_track;
-    chips.push(verdictFact(t(tr, 'js_verdict_model', 'Модель'),
-                           esc(t(tr, 'js_model_track_' + track, MODEL_TRACK_NAMES[track] || track)),
-                           false, 'dev-only'));
-    if (clips.some(c => c.model_seen_vod)) {
-      chips.push(verdictFact('', t(tr, 'js_model_seen_vod', 'училась на этой записи'), true, 'dev-only'));
-    }
-  }
-
-  box.innerHTML = chips.join('');
+  renderVerdictFacts(box, verdictFacts(clips, !!wantVertical, {
+    say: (key, fallback) => t(tr, key, fallback),
+    isNativeVertical,
+    cropKey: mode => VERT_KEY[mode] || '',
+    styleKey: style => SUB_KEY[style] || '',
+    trackName: track => MODEL_TRACK_NAMES[track] || track,
+  }));
 }
 
 /* Ссылка на файл клипа, готовая для атрибута src или href.
@@ -5295,10 +5245,7 @@ const GROUP_TEXT = {
 
 function groupHead(tr, source, count) {
   const [titleKey, titleRu, noteKey, noteRu] = GROUP_TEXT[source];
-  return { html: `<div class="clips__group">
-        <h3>${esc(t(tr, titleKey, titleRu).replace('{n}', count))}</h3>
-        <p>${esc(t(tr, noteKey, noteRu))}</p>
-      </div>` };
+  return { group: { title: t(tr, titleKey, titleRu).replace('{n}', count), note: t(tr, noteKey, noteRu) } };
 }
 
 function renderClips(clips, partial) {
@@ -5325,7 +5272,7 @@ function renderClips(clips, partial) {
   // Сами карточки при этом видны сразу, ради чего всё и делалось.
   // Число готовых — другое дело: оно не итог, а счёт, и растёт на глазах.
   if (partial) {
-    if ($('clipsVerdict')) $('clipsVerdict').innerHTML = '';
+    if ($('clipsVerdict')) renderVerdictFacts($('clipsVerdict'), []);
     setClipsCount(clips.length);
   } else renderVerdict(clips, tr, wantVertical);
 
@@ -5417,8 +5364,7 @@ function renderClips(clips, partial) {
   // Удалили всё: пустая колода без слов выглядела бы поломкой.
   if (!cards.length && !placeholders.length && (LAST_CLIPS.length ||
       Array.from(GONE_CLIPS).some(k => k.startsWith(CURRENT_JOB + ':')))) {
-    tiles.push({ html: `<p class="clipdeck__empty">${
-      esc(t(tr, 'js_clips_all_deleted', 'Все клипы удалены'))}</p>` });
+    tiles.push({ empty: t(tr, 'js_clips_all_deleted', 'Все клипы удалены') });
   }
 
   // Ширина колонки зависит от пропорции кадров, а она в прогоне одна на всех.
@@ -5435,7 +5381,7 @@ function renderClips(clips, partial) {
   const fresh = reconcileClips($('clipsList'), cards,
     { make: clipCardShellHost.make, dispose: clipCardShellHost.dispose });
   if (deck) reconcileClips(deck, tiles, {
-    make: entry => entry.model || entry.pending ? clipTileHost.make(entry) : makeHtmlEntry(entry),
+    make: clipTileHost.make,
     dispose: clipTileHost.dispose,
   });
   STAGE_KEYS = cards.map(entry => entry.key);
