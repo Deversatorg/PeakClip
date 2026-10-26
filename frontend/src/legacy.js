@@ -28,6 +28,7 @@ import { momentRows } from './features/clips/moments';
 import { fetchMoments } from './shared/api/moments';
 import { renderVerdictFacts } from './features/clips/verdictHost.jsx';
 import { verdictFacts } from './features/clips/verdict';
+import { showToastIn } from './features/clips/toastHost.jsx';
 import { reconcileClips } from './features/clips/reconcileClips';
 import { clipTileHost } from './features/clips/clipTileHost.jsx';
 import ClipHeader from './features/clip-editor/ClipHeader.jsx';
@@ -5791,32 +5792,15 @@ function placeClipToasts() {
   if (box.parentElement !== host) host.appendChild(box);
 }
 
+/* Сообщение рисует React (features/clips/ClipToasts); возвращается ручка с
+   remove(): её держит отложенное удаление, чтобы снять «Отменить». Сообщение
+   без «Отменить» уходит само через 6 секунд. */
 function showClipToast(text, { undoKey = '', error = false } = {}) {
-  const tr = currentTr();
-  const toast = document.createElement('div');
-  toast.className = 'cliptoast' + (error ? ' cliptoast--error' : '');
-  const label = document.createElement('span');
-  label.className = 'cliptoast__text';
-  label.textContent = text;
-  toast.appendChild(label);
-  if (undoKey) {
-    const undo = document.createElement('button');
-    undo.type = 'button';
-    undo.className = 'cliptoast__undo';
-    undo.dataset.undoKey = undoKey;
-    undo.textContent = t(tr, 'js_undo', 'Отменить');
-    toast.appendChild(undo);
-    // Полоска убывает ровно за DELETE_DELAY: видно, сколько осталось передумать.
-    const timer = document.createElement('span');
-    timer.className = 'cliptoast__timer';
-    timer.setAttribute('aria-hidden', 'true');
-    timer.style.animationDuration = DELETE_DELAY + 'ms';
-    toast.appendChild(timer);
-  } else {
-    setTimeout(() => toast.remove(), 6000);
-  }
-  clipToastBox().appendChild(toast);
-  return toast;
+  return showToastIn(clipToastBox(), text, {
+    error, undoKey,
+    undoLabel: undoKey ? t(currentTr(), 'js_undo', 'Отменить') : '',
+    undoMs: DELETE_DELAY,
+  });
 }
 
 function deleteRefusalText(code) {

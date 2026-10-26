@@ -1601,3 +1601,81 @@ test('verdict, group headings and the empty deck line', { timeout: 90_000 }, asy
     await site.close();
   }
 });
+
+// Messages at the bottom: «Отменить» keeps the clip, the box follows the clip
+// window (a modal dialog would cover it otherwise), a refusal shows as an
+// error and hides itself. Recorded on the DOM-built messages before the React move.
+test('clip messages: undo, placement in the clip window and refusal', { timeout: 90_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'toast-job')
+      .replaceAll('<uuid:2>', 'toast-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    const refused = fixture('DELETE /api/jobs/{job_id}/clips/{key}', 'render_pending').response;
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': { status: 202, body: { job_id: 'toast-job' } },
+      'GET /api/jobs/toast-job': { status: 200, body: reply },
+      'DELETE /api/jobs/toast-job/clips/uid-c2': refused,
+    });
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelector('#clipDeck.clipdeck--manage .cliptile[data-server-key="uid-c1"]'),
+      null, { timeout: 10_000 });
+    const where = () => page.evaluate(() => {
+      const box = document.getElementById('clipToasts');
+      return box ? `${box.parentElement?.tagName.toLowerCase()}#${box.parentElement?.id || ''}` : null;
+    });
+    const toasts = () => page.locator('#clipToasts .cliptoast').evaluateAll(nodes => nodes.map(node => ({
+      cls: node.className, text: node.querySelector('.cliptoast__text')?.textContent,
+      undo: node.querySelector('.cliptoast__undo')?.textContent ?? null,
+      key: node.querySelector('.cliptoast__undo')?.dataset.undoKey ?? null,
+      timer: node.querySelector('.cliptoast__timer')?.style.animationDuration ?? null,
+    })));
+
+    await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"] .cliptile__act--delete').click({ force: true });
+    assert.deepEqual(await toasts(), [{ cls: 'cliptoast', text: 'Клип удалён', undo: 'Отменить',
+      key: 'toast-job:uid-c1', timer: '5000ms' }]);
+    assert.equal(await where(), 'body#');
+    assert.equal(await page.locator('#clipToasts').getAttribute('role'), 'status');
+    assert.equal(await page.locator('#clipToasts').getAttribute('aria-live'), 'polite');
+    await page.locator('#clipToasts .cliptoast__undo').click();
+    assert.deepEqual(await toasts(), []);
+    assert.equal(await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]').count(), 1);
+
+    await page.locator('#clipDeck .cliptile[data-server-key="uid-c2"]').click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    assert.equal(await where(), 'dialog#clipStage');
+    await page.locator('#clipStageDelete').click();
+    assert.equal((await toasts()).length, 1);
+    await page.keyboard.press('Escape');
+    // The dialog drops `open` first; its close event, which moves the box back, comes next task.
+    await page.waitForFunction(() => document.getElementById('clipToasts')?.parentElement === document.body,
+      null, { timeout: 2_000 });
+
+    await page.waitForFunction(() => document.querySelector('#clipToasts .cliptoast--error'), null, { timeout: 10_000 });
+    const error = await toasts();
+    assert.equal(error.length, 1);
+    assert.equal(error[0].cls, 'cliptoast cliptoast--error');
+    assert.equal(error[0].undo, null);
+    assert.match(error[0].text, /перерисовывается|Перерисовка|рендер/i);
+    assert.equal(await page.locator('#clipDeck .cliptile[data-server-key="uid-c2"]').count(), 1);
+    await page.waitForFunction(() => !document.querySelector('#clipToasts .cliptoast'), null, { timeout: 9_000 });
+    assert.deepEqual(state.errors, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
