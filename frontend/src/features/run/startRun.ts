@@ -2,6 +2,7 @@ import { fetchMe } from '../../shared/api/account'
 import { fetchActiveJob, LAUNCH_TIMEOUT_MS, startJob, type ActiveReply, type StartReply, type SubmitOptions } from '../../shared/api/jobs'
 import type { JobRequestBody } from '../../shared/api/jobTypes'
 import { ownerTag } from '../../shared/storage/runMark'
+import { clearJobAttempt } from '../../shared/storage/jobAttempt'
 import { buildJobBody, parseStartTime, validateForm, type FormIssue, type RunFormState } from './formModel'
 import { startFailure, type FailureDecision } from './startFailure'
 
@@ -83,8 +84,12 @@ export async function startRun(form: RunFormState, deps: LaunchDeps): Promise<La
     try { active = await (deps.recover || fetchActiveJob)() }
     catch { active = { kind: 'failed', reason: 'network', status: 0 } }
     if (!current()) return { kind: 'stale' }
-    if (active.kind === 'job') return { kind: 'existing', jobId: active.job.job_id }
-    if (reply === null || reply.kind === 'lost') return { kind: 'uncertain', reply }
+    if (active.kind === 'job') {
+      clearJobAttempt(actor)
+      return { kind: 'existing', jobId: active.job.job_id }
+    }
+    if (reply === null || reply.kind === 'lost' || reply.status === 409)
+      return { kind: 'uncertain', reply }
   }
   return { kind: 'refused', reply: reply!, decision: startFailure(reply!) }
 }
