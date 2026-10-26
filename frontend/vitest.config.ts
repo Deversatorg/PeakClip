@@ -14,6 +14,9 @@ export default mergeConfig(
       include: ['src/**/*.test.{ts,tsx}'],
       exclude: [...configDefaults.exclude, 'tests/**'],
       setupFiles: ['./src/test/setup.ts'],
+      // Browser-like suites create many jsdom instances; bounded workers keep
+      // timer assertions stable on small CI runners under parallel jobs.
+      maxWorkers: 2,
       // Заглушки не переживают тест: подменённый fetch или таймер одного теста
       // не должен попасть в следующий.
       restoreMocks: true,
