@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ActiveJob } from '../../shared/api/jobTypes'
 import type { ActiveReply, StartReply } from '../../shared/api/jobs'
 import { ownerTag } from '../../shared/storage/runMark'
+import { jobAttemptKey } from '../../shared/storage/jobAttempt'
 import { DEFAULT_FORM, type RunFormState } from './formModel'
 import { startRun, type LaunchDeps } from './startRun'
 
@@ -58,18 +59,30 @@ describe('React run start sequence', () => {
   })
 
   it('checks active job after a lost response or conflict without sending a second POST', async () => {
-    const recovery = deps({ submit: vi.fn().mockResolvedValue(lost),
-      recover: vi.fn().mockResolvedValue({ kind: 'job', job }) })
-    expect(await startRun(ready, recovery)).toEqual({ kind: 'existing', jobId: 'job-1' })
-    expect(recovery.submit).toHaveBeenCalledTimes(1)
-    expect(recovery.recover).toHaveBeenCalledTimes(1)
-    const unknown = deps({ submit: vi.fn().mockResolvedValue(lost) })
-    expect(await startRun(ready, unknown)).toEqual({ kind: 'uncertain', reply: lost })
-    expect(unknown.submit).toHaveBeenCalledTimes(1)
-    const conflict: StartReply = { kind: 'refused', status: 409, code: null, detail: null, retryAfter: null }
-    const concurrent = deps({ submit: vi.fn().mockResolvedValue(conflict),
-      recover: vi.fn().mockResolvedValue({ kind: 'job', job }) })
-    expect(await startRun(ready, concurrent)).toEqual({ kind: 'existing', jobId: 'job-1' })
+    const stored = new Map<string, string>()
+    vi.stubGlobal('sessionStorage', {
+      setItem: (key: string, value: string) => stored.set(key, value),
+      getItem: (key: string) => stored.get(key) ?? null,
+      removeItem: (key: string) => stored.delete(key),
+    })
+    try {
+      stored.set(jobAttemptKey('user@example.com'), 'pending attempt')
+      const recovery = deps({ submit: vi.fn().mockResolvedValue(lost),
+        recover: vi.fn().mockResolvedValue({ kind: 'job', job }) })
+      expect(await startRun(ready, recovery)).toEqual({ kind: 'existing', jobId: 'job-1' })
+      expect(stored.has(jobAttemptKey('user@example.com'))).toBe(false)
+      expect(recovery.submit).toHaveBeenCalledTimes(1)
+      expect(recovery.recover).toHaveBeenCalledTimes(1)
+      const unknown = deps({ submit: vi.fn().mockResolvedValue(lost) })
+      expect(await startRun(ready, unknown)).toEqual({ kind: 'uncertain', reply: lost })
+      expect(unknown.submit).toHaveBeenCalledTimes(1)
+      const conflict: StartReply = { kind: 'refused', status: 409, code: null, detail: null, retryAfter: null }
+      const concurrent = deps({ submit: vi.fn().mockResolvedValue(conflict),
+        recover: vi.fn().mockResolvedValue({ kind: 'job', job }) })
+      expect(await startRun(ready, concurrent)).toEqual({ kind: 'existing', jobId: 'job-1' })
+      const unexplained = deps({ submit: vi.fn().mockResolvedValue(conflict) })
+      expect(await startRun(ready, unexplained)).toEqual({ kind: 'uncertain', reply: conflict })
+    } finally { vi.unstubAllGlobals() }
   })
 
   it('discards a response after the owner epoch changes', async () => {

@@ -41,6 +41,15 @@ describe('StatusPanel', () => {
     expect(document.querySelector('pre')?.textContent).toBe('first line\nsecond line')
   })
 
+  it('shows the server failure and cancellation reason below the status', () => {
+    const snapshot = { status: 'error', error: 'Источник недоступен', progress: {},
+      log_lines: [], log_total: 0 } as unknown as RunState['snapshot']
+    const view = render(<StatusPanel state={run('error', { snapshot })} />)
+    expect(screen.getByRole('alert')).toHaveTextContent('Источник недоступен')
+    view.rerender(<StatusPanel state={run('cancelled')} />)
+    expect(screen.getByRole('status')).toHaveTextContent('Задача отменена')
+  })
+
   it('moves the bar gently toward the current step while the server works', () => {
     vi.useFakeTimers()
     try {

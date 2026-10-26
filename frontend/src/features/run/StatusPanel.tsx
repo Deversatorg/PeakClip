@@ -107,6 +107,12 @@ export function StatusPanel({ state, note, watchEvent, cancelling = false, onCan
         <span className="stage-pct">{Math.floor(percent)}%</span>
       </span>
     </div>
+    {state.status === 'error' && <p className="run-error" role="alert">
+      {t('err_failed', 'Ошибка выполнения: ')}{snapshot?.error || t('err_unknown', 'Неизвестная ошибка')}
+    </p>}
+    {state.status === 'cancelled' && <p className="run-note" role="status">
+      {t('msg_cancelled', 'Задача отменена')}
+    </p>}
       <div className="bar" role="progressbar" aria-label={t('panel_status', 'Прогресс')}
       aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.floor(percent)}>
       <div id="barFill" style={{ '--fill': String(percent / 100) } as React.CSSProperties} />
