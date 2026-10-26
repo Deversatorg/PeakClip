@@ -32,6 +32,7 @@ import { showToastIn } from './features/clips/toastHost.jsx';
 import { reconcileClips } from './features/clips/reconcileClips';
 import { clipTileHost } from './features/clips/clipTileHost.jsx';
 import ClipHeader from './features/clip-editor/ClipHeader.jsx';
+import { clipFileLinksStore } from './features/clip-editor/clipFileLinksStore';
 import ClipTabs from './features/clip-editor/ClipTabs.jsx';
 import ClipExtras from './features/clip-editor/ClipExtras.jsx';
 import ClipMedia from './features/clip-editor/ClipMedia.jsx';
@@ -1920,6 +1921,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   // Ключи карточек теперь держатся за candidate_id прошлого прогона: без
   // очистки карта росла бы от запуска к запуску.
   titleStyles.clear();
+  clipFileLinksStore.clearAll();
   musicPicks.clear();
   footageSelectionStore.clearAll();
   versionStore.clearAll();
@@ -2970,14 +2972,43 @@ function storeClipData(c, i, runId = '') {
   storeClipDataOf(CLIP_STORE, c, i, runId, typeof CURRENT_RUN_ID !== 'undefined' ? CURRENT_RUN_ID : '', mediaUrl);
 }
 
+function clipFileLinks(card) {
+  const input = card?.querySelector?.('.clip__title-input');
+  const key = card?.dataset?.clipKey || input?.dataset?.clipId;
+  if (!key) return null;
+  const existing = clipFileLinksStore.get(key);
+  if (existing) return existing;
+  return clipFileLinksStore.ensure(key, {
+    wideUrl: input?.dataset?.url || '',
+    originalUrl: input?.dataset?.origUrl || '',
+    verticalUrl: input?.dataset?.vurl || '',
+    subtitleUrl: input?.dataset?.sub || '',
+  });
+}
+
+function updateClipFileLinks(card, change) {
+  const input = card?.querySelector?.('.clip__title-input');
+  const key = card?.dataset?.clipKey || input?.dataset?.clipId;
+  const next = key && clipFileLinks(card) ? clipFileLinksStore.patch(key, change) : null;
+  // Temporary projection for old controls and source-reading tests. The store
+  // owns the active URLs; a remounted React header receives these values.
+  if (input && input.dataset) {
+    if (Object.hasOwn(change, 'wideUrl')) input.dataset.url = next?.wideUrl ?? change.wideUrl;
+    if (Object.hasOwn(change, 'originalUrl')) input.dataset.origUrl = next?.originalUrl ?? change.originalUrl;
+    if (Object.hasOwn(change, 'verticalUrl')) input.dataset.vurl = next?.verticalUrl ?? change.verticalUrl;
+    if (Object.hasOwn(change, 'subtitleUrl')) input.dataset.sub = next?.subtitleUrl ?? change.subtitleUrl;
+  }
+  return next;
+}
+
 function recoverClipUrl(card) {
   if (!card) return null;
   const input = card.querySelector ? card.querySelector('.clip__title-input') : null;
 
   // 1. Постоянный атрибут исходной ссылки на самой карточке
   if (input && isValidClipUrl(input.dataset.origUrl)) {
-    input.dataset.url = input.dataset.origUrl;
-    return input.dataset.url;
+    updateClipFileLinks(card, { wideUrl: input.dataset.origUrl });
+    return input.dataset.origUrl;
   }
 
   // 2. Парная карточка того же момента (twinCards)
@@ -2986,11 +3017,11 @@ function recoverClipUrl(card) {
     const twinInput = twin.querySelector ? twin.querySelector('.clip__title-input') : null;
     if (twinInput) {
       if (isValidClipUrl(twinInput.dataset.url)) {
-        if (input) input.dataset.url = twinInput.dataset.url;
+        if (input) updateClipFileLinks(card, { wideUrl: twinInput.dataset.url });
         return twinInput.dataset.url;
       }
       if (isValidClipUrl(twinInput.dataset.origUrl)) {
-        if (input) input.dataset.url = twinInput.dataset.origUrl;
+        if (input) updateClipFileLinks(card, { wideUrl: twinInput.dataset.origUrl });
         return twinInput.dataset.origUrl;
       }
     }
@@ -3004,7 +3035,7 @@ function recoverClipUrl(card) {
 
   const stored = storedClipUrl(CLIP_STORE, runId, candId, clipKey);
   if (stored !== null) {
-    if (input) input.dataset.url = stored;
+    if (input) updateClipFileLinks(card, { wideUrl: stored });
     return stored;
   }
 
@@ -3015,7 +3046,7 @@ function recoverClipUrl(card) {
       if (a.textContent && a.textContent.includes('16:9')) {
         const href = a.getAttribute('href') || a.href;
         if (isValidClipUrl(href) && !href.includes('_vertical')) {
-          if (input) input.dataset.url = href;
+          if (input) updateClipFileLinks(card, { wideUrl: href });
           return href;
         }
       }
@@ -3487,6 +3518,12 @@ function renderClipHeader(card, entry, wantVertical) {
   const input = card.querySelector('.clip__title-input');
   const wide = mediaUrl(clip.url);
   const vertical = mediaUrl(clip.vertical_url);
+  const links = clipFileLinksStore.ensure(key, {
+    wideUrl: input?.dataset.url ?? wide,
+    originalUrl: input?.dataset.origUrl ?? wide,
+    verticalUrl: input?.dataset.vurl ?? vertical,
+    subtitleUrl: input?.dataset.sub ?? mediaUrl(clip.subtitle_url),
+  });
   islands.mountIsland(card, 'header', host, createElement(ClipHeader, {
     domKey: key,
     rank: rank + 1,
@@ -3502,10 +3539,10 @@ function renderClipHeader(card, entry, wantVertical) {
     titleValue: input ? input.value : (clip.title || clip.clip || ''),
     candidateId: input?.dataset.candidateId ?? clip.candidate_id ?? '',
     runId: input?.dataset.runId ?? clip.run_id ?? CURRENT_RUN_ID ?? '',
-    wideUrl: input?.dataset.url ?? wide,
-    originalUrl: input?.dataset.origUrl ?? wide,
-    verticalUrl: input?.dataset.vurl ?? vertical,
-    subtitleUrl: input?.dataset.sub ?? mediaUrl(clip.subtitle_url),
+    wideUrl: links.wideUrl,
+    originalUrl: links.originalUrl,
+    verticalUrl: links.verticalUrl,
+    subtitleUrl: links.subtitleUrl,
     styleId: input?.dataset.style ?? clip.title_profile ?? clip.subtitle_style ?? '',
     onTitleInput: handleTitleInput,
     onTitleKeyDown: handleTitleKeydown,
@@ -3660,7 +3697,7 @@ function renderFramePanel(card) {
   if (!host || !key) return;
   framingState(key);
   // The input already holds mediaUrl(c.url); encoding it again breaks signed file URLs.
-  const cleanWideUrl = input.dataset.url.replace('.mp4', '.clean.mp4');
+  const cleanWideUrl = clipFileLinks(card).wideUrl.replace('.mp4', '.clean.mp4');
   islands.mountIsland(card, 'frame', host, createElement(ConnectedFramePanel, {
     store: framingStore, domKey: key, cleanWideUrl,
     onModeChange: () => syncTabSummary(card, 'frame'),
@@ -3786,6 +3823,7 @@ const subtitlePreview = new SubtitlePreviewController({
   hasBaseline: key => bakedDecor.has(key),
   isCleanFile: key => bakedDecor.has(key) && sameDecor(bakedDecor.get(key), NO_DECOR),
   hasUnbaked: card => !!unbakedDecor(card),
+  clipUrl: card => clipFileLinks(card)?.wideUrl || '',
   swapBase: swapFootageBase,
   applyColor: applyColorPreview,
   setNote: setSubtitleNote,
@@ -4542,8 +4580,9 @@ function cleanSourceUrl(card, player) {
   if (local) return local;
   const input = card && card.querySelector('.clip__title-input');
   if (!input) return '';
-  const vertical = card.classList.contains('clip--v') && isValidClipUrl(input.dataset.vurl);
-  let clip = vertical ? input.dataset.vurl : input.dataset.url;
+  const links = clipFileLinks(card);
+  const vertical = card.classList.contains('clip--v') && isValidClipUrl(links?.verticalUrl);
+  let clip = vertical ? links.verticalUrl : links?.wideUrl;
   if (!isValidClipUrl(clip)) return '';
   try {
     clip = decodeURI(clip);
@@ -5091,7 +5130,7 @@ function unbakedCards() {
   const seen = new Set();
   return Array.from(document.querySelectorAll('#clipsList .clip')).filter(card => {
     const input = card.querySelector('.clip__title-input');
-    const url = input && input.dataset.url;
+    const url = input && clipFileLinks(card)?.wideUrl;
     if (!url || seen.has(url)) return false;
     seen.add(url);
     return !!unbakedDecor(card);
@@ -5108,8 +5147,9 @@ function downloadSource(card, tr) {
   const input = card.querySelector('.clip__title-input');
   const btn = card.querySelector('.clip__download');
   if (!input || !btn) return;
-  const vertical = btn.dataset.fmt === '9:16' && isValidClipUrl(input.dataset.vurl);
-  const clip = vertical ? input.dataset.vurl : input.dataset.url;
+  const links = clipFileLinks(card);
+  const vertical = btn.dataset.fmt === '9:16' && isValidClipUrl(links?.verticalUrl);
+  const clip = vertical ? links.verticalUrl : links?.wideUrl;
   const url = '/api/clips/source?' + new URLSearchParams({
     clip: decodeURI(clip), target: vertical ? 'vertical' : 'horizontal' }).toString();
   const title = input.value.trim() || 'clip';
@@ -5679,6 +5719,7 @@ function resultSnapshot(jobId, data) {
   if (!jobId || !data) return;
   if (CURRENT_JOB && CURRENT_JOB !== jobId) {
     titleStyles.clear(); versionStore.clearAll(); exportUiStore.clearAll();
+    clipFileLinksStore.clearAll();
     exportUiStore.setBatchBusy(isBatchBurning); colorGrades.clear();
     musicPicks.clear();
     footageSelectionStore.clearAll();
@@ -6470,9 +6511,11 @@ async function rerenderSingleFraming(card, tr) {
   const current = () => CURRENT_JOB === jobId && framingStore.getGeneration() === generation
     && card.isConnected && stageCard(card.dataset.clipKey) === card;
 
-  let clipUrl = input.dataset.url;
+  let links = clipFileLinks(card);
+  let clipUrl = links?.wideUrl;
   if (!isValidClipUrl(clipUrl)) {
     clipUrl = recoverClipUrl(card);
+    links = clipFileLinks(card);
   }
   if (!isValidClipUrl(clipUrl)) {
     setFramePanelUi(card, { kind: 'error', text: t(tr, 'js_clip_url_damaged', 'Ссылка на исходный клип утеряна. Пожалуйста, обновите список клипов (перезагрузите страницу).') });
@@ -6481,8 +6524,8 @@ async function rerenderSingleFraming(card, tr) {
 
   const payload = {
     clip_url: decodeURI(clipUrl),
-    vertical_url: isValidClipUrl(input.dataset.vurl) ? decodeURI(input.dataset.vurl) : null,
-    subtitle_url: isValidClipUrl(input.dataset.sub) ? decodeURI(input.dataset.sub) : null,
+    vertical_url: isValidClipUrl(links?.verticalUrl) ? decodeURI(links.verticalUrl) : null,
+    subtitle_url: isValidClipUrl(links?.subtitleUrl) ? decodeURI(links.subtitleUrl) : null,
     mode: fState.mode || 'auto',
     manual_crop: fState.mode === 'manual' ? fState.manual_crop : null,
     color_grade: pickColorGrade(colorGrades.get(domKey))
@@ -6545,7 +6588,7 @@ async function switchCardVersion(card, verId, tr) {
   // Пока идёт прожиг или другой запрос переключения, выбранный файл менять нельзя.
   if (card.dataset.burning || versionStore.getSnapshot(key)?.busy) return;
 
-  let clipUrl = input.dataset.url;
+  let clipUrl = clipFileLinks(card)?.wideUrl;
   if (!isValidClipUrl(clipUrl)) {
     clipUrl = recoverClipUrl(card);
   }
@@ -6681,7 +6724,7 @@ function applyFramingResult(card, data, title, tr) {
   });
 
   // Если исходная ссылка в карточке была повреждена — восстанавливаем её до применения
-  if (!isValidClipUrl(input.dataset.url)) {
+  if (!isValidClipUrl(clipFileLinks(card)?.wideUrl)) {
     recoverClipUrl(card);
   }
 
@@ -7042,12 +7085,14 @@ function burnErrorText(err, tr) {
 function applyBurnResult(card, data, newTitle, tr) {
   const field = card.querySelector('.clip__title-input');
   if (card.dataset) card.dataset.settling = '1';
+  const links = updateClipFileLinks(card, {
+    ...(isNonEmptyString(data.url) ? { wideUrl: data.url } : {}),
+    ...(isNonEmptyString(data.vertical_url) ? { verticalUrl: data.vertical_url } : {}),
+    ...(isNonEmptyString(data.subtitle_url) ? { subtitleUrl: data.subtitle_url } : {}),
+  });
   if (field) {
-    if (isNonEmptyString(data.url)) field.dataset.url = data.url;
-    if (isNonEmptyString(data.vertical_url)) field.dataset.vurl = data.vertical_url;
-    if (isNonEmptyString(data.subtitle_url)) field.dataset.sub = data.subtitle_url;
     if (newTitle && typeof newTitle === 'string' && field.value.trim() !== newTitle) field.value = newTitle;
-    if (!isValidClipUrl(field.dataset.url)) recoverClipUrl(card);
+    if (!isValidClipUrl(links?.wideUrl)) recoverClipUrl(card);
     const overlayText = card.querySelector('.clip__title-overlay-text');
     if (overlayText) overlayText.textContent = formatTitleForOverlay(field.value.trim());
   }
@@ -7071,7 +7116,7 @@ function applyBurnResult(card, data, newTitle, tr) {
     if (files.vertical || files.horizontal) player.dataset.fileId = files.vertical || files.horizontal;
     const activeVideo = (isNonEmptyString(data.vertical_url) && data.vertical_url) ||
                         (isNonEmptyString(data.url) && data.url) ||
-                        (field && (field.dataset.vurl || field.dataset.url));
+                        (links && (links.verticalUrl || links.wideUrl));
     if (activeVideo) {
       // Новый файл — плеер на нём, а не на чистом мастере прежней версии.
       delete player.dataset.liveBase;
@@ -7101,9 +7146,10 @@ function applyBurnResult(card, data, newTitle, tr) {
   if (card.dataset) delete card.dataset.settling;
   markBaked(card);
 
+  const currentLinks = clipFileLinks(card);
   const activeCta = (isNonEmptyString(data.vertical_url) && data.vertical_url) ||
                     (isNonEmptyString(data.url) && data.url) ||
-                    (field && (field.dataset.vurl || field.dataset.url));
+                    (currentLinks && (currentLinks.verticalUrl || currentLinks.wideUrl));
   if (activeCta) exportUiStore.setLink(card.dataset.clipKey, activeCta);
   renderExportControls(card);
   card.querySelectorAll('.clip__files a').forEach(a => {
@@ -7148,9 +7194,11 @@ async function burnSingleCard(card, tr) {
     return { ok: false, error: new Error('empty_title') };
   }
 
-  let clipUrl = input.dataset.url;
+  let links = clipFileLinks(card);
+  let clipUrl = links?.wideUrl;
   if (!isValidClipUrl(clipUrl)) {
     clipUrl = recoverClipUrl(card);
+    links = clipFileLinks(card);
   }
   if (!isValidClipUrl(clipUrl)) {
     if (statusEl) {
@@ -7162,8 +7210,8 @@ async function burnSingleCard(card, tr) {
 
   const payload = {
     clip_url: decodeURI(clipUrl),
-    vertical_url: isValidClipUrl(input.dataset.vurl) ? decodeURI(input.dataset.vurl) : null,
-    subtitle_url: isValidClipUrl(input.dataset.sub) ? decodeURI(input.dataset.sub) : null,
+    vertical_url: isValidClipUrl(links?.verticalUrl) ? decodeURI(links.verticalUrl) : null,
+    subtitle_url: isValidClipUrl(links?.subtitleUrl) ? decodeURI(links.subtitleUrl) : null,
     new_title: newTitle,
     subtitle_style: input.dataset.style || 'tiktok_classic',
     title_style: titleStyleForBurn(input.dataset.clipId),
@@ -7888,6 +7936,7 @@ function setPageSource(src, syncForm) {
     // прогона держалось бы за его ключи и копилось бы от раза к разу.
     if (CURRENT_JOB !== jobId) {
       titleStyles.clear(); versionStore.clearAll(); exportUiStore.clearAll();
+      clipFileLinksStore.clearAll();
       exportUiStore.setBatchBusy(isBatchBurning); colorGrades.clear();
       musicPicks.clear();
       footageSelectionStore.clearAll();

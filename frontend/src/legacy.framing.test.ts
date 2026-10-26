@@ -3,6 +3,7 @@ import { expect, it } from 'vitest'
 import { storedClipUrl, storeClipData as storeClipDataOf } from './features/clips/clipStore'
 import * as framingStore from './features/clip-editor/framingStore'
 import { ExportUiStore } from './features/clip-editor/exportUiStore'
+import { clipFileLinksStore, type ClipFileLinks } from './features/clip-editor/clipFileLinksStore'
 import legacySource from './legacy.js?raw'
 import { isNonEmptyString, isValidClipUrl } from './shared/api/clipUrls'
 import { sliceLegacy } from './test/legacySlice'
@@ -70,6 +71,8 @@ interface Scope {
   framingState(key: string): FramingState
   twinCards(card: Card): Card[]
   recoverClipUrl(card: Card): string | null
+  clipFileLinks(card: Card): Readonly<ClipFileLinks> | null
+  updateClipFileLinks(card: Card, change: Partial<ClipFileLinks>): Readonly<ClipFileLinks> | null
   storeClipData(c: object | null, i: number, runId?: string): void
   applyBurnResult(card: Card, data: object, title: string, tr: object): void
   applyFramingResult(card: Card, data: object, title: string, tr: object): void
@@ -77,8 +80,9 @@ interface Scope {
 
 function createSandbox(): Scope {
   framingStore.clear()
+  clipFileLinksStore.clearAll()
   return sliceLegacy<Scope>(
-    ['recoverClipUrl', 'storeClipData', 'applyBurnResult', 'applyFramingResult'],
+    ['clipFileLinks', 'updateClipFileLinks', 'recoverClipUrl', 'storeClipData', 'applyBurnResult', 'applyFramingResult'],
     {
       console,
       CLIP_STORE: new Map(),
@@ -87,6 +91,7 @@ function createSandbox(): Scope {
       titleStyles: new Map(),
       colorGrades: new Map(),
       framingStore,
+      clipFileLinksStore,
       currentTr: () => ({}),
       t: (tr: Record<string, string> | undefined, key: string, def: string) => (tr && tr[key]) || def,
       esc: (s: unknown) => (s ? String(s).replace(/"/g, '&quot;') : ''),

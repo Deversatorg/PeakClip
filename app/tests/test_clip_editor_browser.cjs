@@ -316,6 +316,7 @@ test('switching clip versions restores baked subtitle controls and keeps live ed
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
     const card = page.locator('#clipStage .clip:not([hidden])');
     await card.locator('.clip__tab[data-tab="subs"]').click();
+    const originalClipUrl = await card.locator('.clip__title-input').getAttribute('data-orig-url');
     const style = card.locator('.clip__subs-style[data-sub-style="neon_drop"]');
     const position = card.locator('.clip__subs-pos[data-sub-pos="top"]');
     await card.locator('.clip__ver[data-version-id="v2"]').click();
@@ -324,6 +325,8 @@ test('switching clip versions restores baked subtitle controls and keeps live ed
     await page.waitForFunction(() => document.querySelector('#clipStage .clip:not([hidden])')?.classList.contains('is-baked'));
     assert.equal(await style.getAttribute('aria-pressed'), 'true', 'active version style is restored in React controls');
     assert.equal(await position.getAttribute('aria-pressed'), 'true', 'active version position is restored in React controls');
+    assert.equal(await card.locator('.clip__title-input').getAttribute('data-orig-url'), originalClipUrl,
+      'switching versions keeps the original clip link for recovery');
     assert.equal(await card.locator('.clip__download').evaluate(button => button.classList.contains('is-burn')),
       false, 'controls matching the active file do not ask for a redundant burn');
 
@@ -332,10 +335,18 @@ test('switching clip versions restores baked subtitle controls and keeps live ed
     assert.equal(await card.locator('.clip__download').evaluate(button => button.classList.contains('is-burn')),
       true, 'a changed live subtitle choice marks the file as needing a burn');
 
+      // The active file belongs to the editor store; legacy data attributes
+      // are only a projection and may be stale after a React remount.
+      await card.locator('.clip__title-input').evaluate(field => {
+        field.dataset.url = '/files/stale-card.mp4';
+        field.dataset.sub = '/files/stale-card.ass';
+      });
     const burnRequest = page.waitForRequest(request => request.method() === 'POST' &&
       request.url().includes('/api/clips/rerender-title'));
     await card.locator('.clip__title-input').press('Control+Enter');
     const burnPayload = (await burnRequest).postDataJSON();
+    assert.equal(burnPayload.clip_url, '/files/clip-editor-version-job/clip_1_0-01-00_Клип c1.mp4');
+    assert.equal(burnPayload.subtitle_url, '/files/clip-editor-version-job/clip_1_0-01-00_Клип c1.ass');
     assert.deepEqual(burnPayload.subtitles, { enabled: true, style: 'neon_drop', position: 'middle' });
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);

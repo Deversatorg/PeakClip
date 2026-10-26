@@ -64,6 +64,7 @@ beforeEach(() => {
     titleStyles: new Map(),
     titleOff: new Map(),
     versionStore: { clearAll: () => {} },
+    clipFileLinksStore: { clearAll: () => {} },
     exportUiStore: { clearAll: () => {}, setBatchBusy: () => {} },
     isBatchBurning: false,
     colorGrades: new Map(),

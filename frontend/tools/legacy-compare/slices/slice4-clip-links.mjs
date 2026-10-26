@@ -283,10 +283,21 @@ export default {
   id: 4,
   title: 'проверка и восстановление ссылок, хранилище клипа (shared/api/clipUrls, features/clips/clipStore)',
   base: '4fc53a9',
-  modules: ['shared/api/clipUrls.ts', 'features/clips/clipStore.ts'],
+  modules: ['shared/api/clipUrls.ts', 'features/clips/clipStore.ts', 'features/clip-editor/clipFileLinksStore.ts'],
   // Старому storeClipData нужен clipDomKey: на базовом коммите legacy.js уже импортирует его из clipRules.
   oldModules: ['features/clips/clipRules.ts'],
   functions: ['isNonEmptyString', 'isValidClipUrl', 'storeClipData', 'recoverClipUrl'],
+  helpers: ['clipFileLinks', 'updateClipFileLinks'],
+  knownDifferences: [{
+    id: 'clip-file-links-store-reads',
+    reason: 'Новый источник ссылок дополнительно читает ключ карточки и текущие атрибуты при заполнении хранилища.',
+    accepted: 'Для recoverClipUrl сверяются результат, исключение, итог карточки, обращения к CLIP_STORE и записи в dataset; внутренние чтения DOM исключены из журнала.',
+  }],
+  project(label, observed) {
+    if (label !== 'recoverClipUrl') return observed
+    return { ...observed, log: observed.log.filter(line =>
+      !String(line).startsWith('get ') && !String(line).includes('.querySelector .clip__title-input')) }
+  },
   cases: {
     isNonEmptyString: (r) => ({ args: [anyUrl(r)] }),
     isValidClipUrl: (r) => ({ args: [anyUrl(r)] }),
@@ -328,6 +339,12 @@ export default {
   },
   mutations: [
     {
+      id: 'clip-links-store-drops-recovered-url',
+      file: 'features/clip-editor/clipFileLinksStore.ts',
+      from: "wideUrl: change.wideUrl ?? previous?.wideUrl ?? '',",
+      to: "wideUrl: previous?.wideUrl ?? '',",
+    },
+    {
       id: 'urls-valid-forgets-null',
       file: 'shared/api/clipUrls.ts',
       from: " || d === 'null') return false",
@@ -348,7 +365,7 @@ export default {
     {
       id: 'legacy-recover-no-write-back',
       file: 'legacy.js',
-      from: '    if (input) input.dataset.url = stored;\n',
+      from: '    if (input) updateClipFileLinks(card, { wideUrl: stored });\n',
       to: '',
     },
     {

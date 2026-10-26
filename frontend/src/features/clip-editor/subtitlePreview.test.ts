@@ -30,6 +30,7 @@ function fixture() {
     hasBaseline: () => true,
     isCleanFile: () => clean,
     hasUnbaked: () => unbaked,
+    clipUrl: () => '%2Ffiles%2Fclip-a.mp4',
     swapBase,
     applyColor,
     setNote: (_card, note) => notes.push(note),
@@ -47,6 +48,7 @@ afterEach(() => { document.body.innerHTML = '' })
 describe('SubtitlePreviewController', () => {
   it('shows one canvas over a clean live source and reuses its track', async () => {
     const f = fixture()
+    f.card.querySelector<HTMLInputElement>('.clip__title-input')!.dataset.url = '/files/stale.mp4'
     await f.controller.update(f.card)
     expect(f.card).toHaveClass('is-live')
     expect(f.overlay.show).toHaveBeenCalledWith(f.player, {
