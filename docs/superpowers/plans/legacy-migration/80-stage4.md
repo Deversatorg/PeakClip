@@ -174,3 +174,31 @@ working, vertical, label}`), плитку рисует `PendingTile` через
 `clipRules.test.ts`, `clipTileHost.test.tsx` (подпись — текст, не разметка)
 и браузерный сценарий «add placeholders follow the extension state in the deck».
 
+### Панель «Свободные моменты» — React (перенос)
+
+Панель собиралась строками `innerHTML` (`momentRow`, `renderMomentList`,
+загрузка и ошибка в `loadMoments`) и сама звала `fetch`. Сначала сняты
+эталоны `GET /api/jobs/{job_id}/moments` (6 сценариев, `40-api-responses.md`
+5.7), затем:
+
+- запрос — `shared/api/moments.ts` (`fetchMoments`: `ok`, `signin` на 401,
+  `failed` со статусом), `moments.test.ts` на эталонах; обрыв сети теперь
+  пишет `console.error`, как остальные запросы через `tryFetch`;
+- строки — чистая `momentRows` (`features/clips/moments.ts`): время, доля
+  силы, факты, первые три сообщения чата; `moments.test.ts`;
+- разметка — `MomentsPanel` через `momentsHost` (корень на узле
+  `#clipMoments`, отрисовка синхронная: `pickMoment` читает разметку следом);
+  классы, тексты и порядок прежние, `replaceChoices` отдаёт данные.
+
+Нажатия по-прежнему ловит `handleClipManageClick`, `pickMoment` не менялся
+(его сверяет стенд, срез 5, — по-прежнему 0 расхождений). Строки теперь с
+ключом: при обновлении списка во время выбора момента выбранная цель в других
+строках и выключенные кнопки строки, которая ждёт ответа, не сбрасываются
+(раньше перерисовка строкой возвращала их в начальное состояние и позволяла
+второй клик).
+
+Проверено: браузерный сценарий «free moments panel lists, adds, replaces and
+reports failures» на эталонах — проходит и на старом `legacy.js`, и на новом
+(единственное отличие было в записи атрибута `style`, проверка переведена на
+`style.width`); `MomentsPanel.test.tsx` (текст чата — текст, а не разметка).
+

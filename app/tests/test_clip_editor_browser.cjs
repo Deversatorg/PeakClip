@@ -1438,3 +1438,89 @@ test('add placeholders follow the extension state in the deck', { timeout: 60_00
     await site.close();
   }
 });
+
+// «Свободные моменты» drawn by React from the captured /moments fixtures:
+// add and replace remove the row, a failure shows the error line, and a 401
+// closes the panel and asks to sign in.
+test('free moments panel lists, adds, replaces and reports failures', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'moments-job')
+      .replaceAll('<uuid:2>', 'moments-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    const ops = (route, opId) => JSON.parse(JSON.stringify(fixture(route, 'ok_candidate').response)
+      .replaceAll('<uuid:2>', 'moments-ext').replaceAll('<op-id:1>', opId));
+    let momentsAnswer = 'ok';
+    const bodies = [];
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': { status: 202, body: { job_id: 'moments-job' } },
+      'GET /api/jobs/moments-job': { status: 200, body: reply },
+      'GET /api/jobs/moments-job/moments': () => fixture('GET /api/jobs/{job_id}/moments', momentsAnswer).response,
+      'POST /api/jobs/moments-job/clips': request => {
+        bodies.push(['add', request.postDataJSON()]);
+        return ops('POST /api/jobs/{job_id}/clips', 'op-add');
+      },
+      'POST /api/jobs/moments-job/clips/uid-c2/replace': request => {
+        bodies.push(['replace', request.postDataJSON()]);
+        return ops('POST /api/jobs/{job_id}/clips/{key}/replace', 'op-rep');
+      },
+    });
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelector('#clipManageBar:not([hidden]) #clipPickBtn:not([hidden])'),
+      null, { timeout: 10_000 });
+
+    const ids = () => page.locator('#clipMoments .clipmoment').evaluateAll(rows => rows.map(row => row.dataset.candidateId));
+    await page.locator('#clipPickBtn').click();
+    await page.waitForFunction(() => document.querySelectorAll('#clipMoments .clipmoment').length === 5);
+    assert.equal(await page.locator('#clipPickBtn').getAttribute('aria-expanded'), 'true');
+    assert.deepEqual(await ids(), ['c4', 'c5', 'c6', 'c7', 'c8']);
+    assert.equal(await page.locator('#clipMoments .clipmoment').first().locator('.clipmoment__bar').evaluate(bar => bar.style.width), '100%');
+
+    await page.locator('#clipMoments .clipmoment[data-candidate-id="c5"] .clipmoment__add').click();
+    await page.waitForFunction(() => !document.querySelector('#clipMoments .clipmoment[data-candidate-id="c5"]'));
+    const c6 = page.locator('#clipMoments .clipmoment[data-candidate-id="c6"]');
+    await c6.locator('.clipmoment__replace').click();
+    assert.equal(bodies.filter(([kind]) => kind === 'replace').length, 0, 'replace without a target asks for one');
+    await c6.locator('.clipmoment__target').selectOption('uid-c2');
+    await c6.locator('.clipmoment__replace').click();
+    await page.waitForFunction(() => !document.querySelector('#clipMoments .clipmoment[data-candidate-id="c6"]'));
+    assert.deepEqual(bodies, [['add', { candidate_id: 'c5' }], ['replace', { candidate_id: 'c6' }]]);
+    assert.deepEqual(await ids(), ['c4', 'c7', 'c8']);
+
+    await page.locator('#clipMoments .clipmoments__close').click();
+    assert.equal(await page.locator('#clipMoments').isHidden(), true);
+    assert.equal(await page.locator('#clipMoments').innerHTML(), '');
+    momentsAnswer = 'comparison';
+    await page.locator('#clipPickBtn').click();
+    await page.waitForFunction(() => document.querySelector('#clipMoments .clipmoments__note--error'));
+
+    await page.locator('#clipPickBtn').click();
+    await page.evaluate(() => {
+      window.__needAccount = 0;
+      window.addEventListener('peakclip:need-account', () => { window.__needAccount += 1; });
+    });
+    momentsAnswer = 'unauthorized';
+    await page.locator('#clipPickBtn').click();
+    await page.waitForFunction(() => window.__needAccount === 1);
+    assert.equal(await page.locator('#clipMoments').isHidden(), true);
+    assert.deepEqual(state.errors, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+

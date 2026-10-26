@@ -23,6 +23,9 @@ import ConnectedExportControls from './features/clip-editor/ConnectedExportContr
 import { exportUiStore } from './features/clip-editor/exportUiStore';
 import { exportFilename } from './features/clip-editor/exportFilename';
 import { clipCardShellHost } from './features/clip-editor/clipCardShellHost.jsx';
+import { clearMomentsPanel, renderMomentsPanel } from './features/clips/momentsHost.jsx';
+import { momentRows } from './features/clips/moments';
+import { fetchMoments } from './shared/api/moments';
 import { makeHtmlEntry, reconcileClips } from './features/clips/reconcileClips';
 import { clipTileHost } from './features/clips/clipTileHost.jsx';
 import ClipHeader from './features/clip-editor/ClipHeader.jsx';
@@ -6255,7 +6258,7 @@ function closeMoments() {
   MOMENTS_TOKEN++;
   MOMENTS_LIST = null;
   const box = $('clipMoments');
-  if (box && !box.hidden) { box.hidden = true; box.innerHTML = ''; }
+  if (box && !box.hidden) { box.hidden = true; clearMomentsPanel(box); }
   const btn = $('clipPickBtn');
   if (btn) btn.setAttribute('aria-expanded', 'false');
 }
@@ -6277,72 +6280,25 @@ async function loadMoments() {
   const token = ++MOMENTS_TOKEN;
   const jobId = CURRENT_JOB;
   if (!MOMENTS_LIST) {
-    box.innerHTML = `<p class="clipmoments__note">${
-      esc(t(tr, 'js_moments_loading', 'Загружаю моменты…'))}</p>`;
+    renderMomentsPanel(box, { kind: 'loading', text: t(tr, 'js_moments_loading', 'Загружаю моменты…') });
   }
-  let data = null;
-  let status = 0;
-  try {
-    const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/moments`);
-    status = res.status;
-    if (res.ok) data = await res.json();
-  } catch {
-    data = null;
-  }
+  const reply = await fetchMoments(jobId);
   if (token !== MOMENTS_TOKEN || jobId !== CURRENT_JOB) return;
-  if (status === 401) { closeMoments(); askToSignIn(); return; }
-  if (!data) {
-    box.innerHTML = `<p class="clipmoments__note clipmoments__note--error">${
-      esc(t(tr, 'js_moments_err', 'Не удалось загрузить моменты. Попробуйте ещё раз.'))}</p>`;
+  if (reply.kind === 'signin') { closeMoments(); askToSignIn(); return; }
+  if (reply.kind === 'failed') {
+    renderMomentsPanel(box, { kind: 'error',
+      text: t(tr, 'js_moments_err', 'Не удалось загрузить моменты. Попробуйте ещё раз.') });
     return;
   }
-  renderMomentList(data.moments || []);
+  renderMomentList(reply.moments);
 }
 
 /* Клипы, вместо которых можно поставить момент: видимые и не занятые заменой. */
-function replaceChoices(tr) {
+function replaceChoices() {
   const busy = replacingTargets();
   return LAST_CLIPS.filter(c => !clipHidden(c))
     .map((c, i) => ({ key: clipServerKey(c), label: `${i + 1}. ${c.title || c.clip || ''}` }))
-    .filter(choice => choice.key && !busy.has(choice.key))
-    .map(choice => `<option value="${esc(choice.key)}">${esc(choice.label)}</option>`)
-    .join('');
-}
-
-function momentRow(m, tr, top, choices) {
-  const when = clock(m.event_seconds != null ? m.event_seconds : m.time);
-  const share = Math.round(Math.max(0, Math.min(1, (Number(m.strength) || 0) / top)) * 100);
-  const facts = [];
-  if (m.part_number != null) {
-    facts.push(t(tr, 'js_moment_part', 'Часть {n}').replace('{n}', m.part_number));
-  }
-  if (m.chapter_title) facts.push(m.chapter_title);
-  if (m.clip_start != null && m.clip_end != null) {
-    facts.push(`${Math.round(m.clip_end - m.clip_start)} ${t(tr, 'js_sec', 'с')}`);
-  }
-  if (m.widened) facts.push(t(tr, 'js_clip_weak', 'Момент слабее'));
-  const chat = (m.chat || []).slice(0, 3).map(line => `<li>${esc(line)}</li>`).join('');
-  const strength = t(tr, 'js_moment_strength', 'Сила: {n}%').replace('{n}', share);
-  const replace = choices ? `
-      <select class="clipmoment__target" aria-label="${esc(t(tr, 'js_moment_target', 'Какой клип заменить'))}">
-        <option value="">${esc(t(tr, 'js_moment_instead', 'Поставить вместо…'))}</option>
-        ${choices}
-      </select>
-      <button type="button" class="clipmoment__replace">${esc(t(tr, 'js_moment_replace', 'Заменить'))}</button>` : '';
-  return `<li class="clipmoment" data-candidate-id="${esc(m.candidate_id)}">
-      <div class="clipmoment__top">
-        <span class="clipmoment__time">${esc(when)}</span>
-        <span class="clipmoment__strength" role="img" aria-label="${esc(strength)}" title="${esc(strength)}">
-          <span class="clipmoment__bar" style="width:${share}%"></span>
-        </span>
-        ${facts.map(f => `<span class="clipmoment__fact">${esc(f)}</span>`).join('')}
-      </div>
-      ${chat ? `<ul class="clipmoment__chat">${chat}</ul>` : ''}
-      <div class="clipmoment__actions">
-        <button type="button" class="clipmoment__add">${esc(t(tr, 'js_moment_add', 'Добавить'))}</button>
-        ${replace}
-      </div>
-    </li>`;
+    .filter(choice => choice.key && !busy.has(choice.key));
 }
 
 function renderMomentList(list) {
@@ -6350,22 +6306,24 @@ function renderMomentList(list) {
   if (!box) return;
   MOMENTS_LIST = list;
   const tr = currentTr();
-  const head = `<div class="clipmoments__head">
-      <h3 class="clipmoments__title">${esc(t(tr, 'js_moments_title', 'Свободные моменты'))}</h3>
-      <button type="button" class="clipmoments__close"
-              aria-label="${esc(t(tr, 'js_moments_close', 'Закрыть'))}">×</button>
-    </div>`;
-  if (!list.length) {
-    box.innerHTML = head + `<p class="clipmoments__note">${esc(t(tr, 'js_moments_empty',
-      'Свободных моментов не осталось. «+ Ещё клип» поищет новые — они будут слабее.'))}</p>`;
-    return;
-  }
-  const top = Math.max(...list.map(m => Number(m.strength) || 0)) || 1;
-  const choices = replaceAllowed() ? replaceChoices(tr) : '';
-  box.innerHTML = head +
-    `<p class="clipmoments__note">${esc(t(tr, 'js_moments_note',
-      'Моменты прогона, которых нет в наборе, — от сильных к слабым. Клип режется около минуты.'))}</p>
-    <ol class="clipmoments__list">${list.map(m => momentRow(m, tr, top, choices)).join('')}</ol>`;
+  const say = (key, fallback) => t(tr, key, fallback);
+  renderMomentsPanel(box, {
+    kind: 'list',
+    rows: momentRows(list, { say, clock }),
+    choices: replaceAllowed() ? replaceChoices() : null,
+    labels: {
+      title: say('js_moments_title', 'Свободные моменты'),
+      close: say('js_moments_close', 'Закрыть'),
+      empty: say('js_moments_empty',
+        'Свободных моментов не осталось. «+ Ещё клип» поищет новые — они будут слабее.'),
+      note: say('js_moments_note',
+        'Моменты прогона, которых нет в наборе, — от сильных к слабым. Клип режется около минуты.'),
+      add: say('js_moment_add', 'Добавить'),
+      replace: say('js_moment_replace', 'Заменить'),
+      target: say('js_moment_target', 'Какой клип заменить'),
+      instead: say('js_moment_instead', 'Поставить вместо…'),
+    },
+  });
 }
 
 async function pickMoment(button, kind) {
