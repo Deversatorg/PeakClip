@@ -208,6 +208,33 @@ const build = (fn) => (r, env) => {
   }
 }
 
+/** Обратное esc из legacy.js: в старой разметке id и подпись экранированы. */
+const unesc = (/** @type {string} */ s) =>
+  s.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+
+/**
+ * Старая заготовка — HTML-строка, новая — данные для React-плитки. Строка
+ * разбирается в те же поля; всё, чего в ней нет или что не разобралось,
+ * остаётся как было и даст расхождение.
+ * @param {any} entry
+ */
+function pendingFromHtml(entry) {
+  if (!entry || typeof entry.html !== 'string') return entry
+  const html = entry.html
+  const key = /data-clip-key="([^"]*)"/.exec(html)
+  const name = /<span class="cliptile__name">([\s\S]*?)<\/span>/.exec(html)
+  if (!key || !name) return entry
+  return {
+    key: entry.key, sig: entry.sig,
+    pending: {
+      domKey: unesc(key[1]),
+      working: /cliptile--pending is-working"/.test(html),
+      vertical: /cliptile__frame--v"/.test(html),
+      label: unesc(name[1]),
+    },
+  }
+}
+
 /** Что страница отвечает заглушке errorText: «текст формы» по коду. */
 const FORM_TEXTS = new Map(/** @type {[string, unknown][]} */ ([['busy', 'Текст формы'], ['zero', 0], ['null', null], ['known text', 'Известный']]))
 
@@ -219,6 +246,20 @@ export default {
   modules: ['features/clips/clipRules.ts', 'shared/api/clipRefusals.ts'],
   functions: ['clipServerKey', 'clipHidden', 'manageAllowed', 'clipDomKey', 'extendAllowed', 'replaceAllowed',
     'extensionActive', 'extensionBusy', 'pendingTiles', 'deleteRefusalText', 'clipOpsRefusal'],
+  project(label, data, env) {
+    if (label !== 'pendingTiles') return data
+    return {
+      ...data,
+      // Экранирует теперь React, а не esc страницы: вызовы esc — не эффект.
+      log: data.log.filter((/** @type {any} */ entry) => !(Array.isArray(entry) && entry[0] === 'esc')),
+      result: env.side === 'old' && Array.isArray(data.result) ? data.result.map(pendingFromHtml) : data.result,
+    }
+  },
+  knownDifferences: [{
+    id: 'pending-tiles-as-data',
+    reason: 'заготовки добавления рисует React-плитка (PendingTile); модуль отдаёт данные, а не HTML-строку (замечание ревью этапа 2)',
+    accepted: 'старая строка разбирается в domKey, working, vertical и label с обратным экранированием; вызовы esc из журнала pendingTiles убираются на обеих сторонах; ключ, подпись, порядок и всё остальное сверяются как раньше',
+  }],
   helpers: ['runRules', 'openOps'],
   oldHelpers: ['openOps'],
   stubs(tools) {
@@ -273,6 +314,12 @@ export default {
       file: 'features/clips/clipRules.ts',
       from: '.length * 2 > clips.length',
       to: '.length * 2 >= clips.length',
+    },
+    {
+      id: 'rules-tiles-label-swapped',
+      file: 'features/clips/clipRules.ts',
+      from: 'label: read.label(working)',
+      to: 'label: read.label(!working)',
     },
     // --- clipRefusals.ts
     {

@@ -5432,7 +5432,7 @@ function renderClips(clips, partial) {
   const fresh = reconcileClips($('clipsList'), cards,
     { make: clipCardShellHost.make, dispose: clipCardShellHost.dispose });
   if (deck) reconcileClips(deck, tiles, {
-    make: entry => entry.model ? clipTileHost.make(entry) : makeHtmlEntry(entry),
+    make: entry => entry.model || entry.pending ? clipTileHost.make(entry) : makeHtmlEntry(entry),
     dispose: clipTileHost.dispose,
   });
   STAGE_KEYS = cards.map(entry => entry.key);
@@ -6071,7 +6071,6 @@ function pendingTiles(tr, clips) {
   return pendingTilesOf(clips, runRules(), {
     openOps,
     isNativeVertical,
-    esc,
     label: working => working ? t(tr, 'js_clip_cutting', 'Режу клип…')
                               : t(tr, 'js_clip_queued', 'Ждёт очереди…'),
   });

@@ -1384,3 +1384,57 @@ test('a double click on replace sends one request', { timeout: 60_000 }, async t
     await site.close();
   }
 });
+
+// «+ Ещё клип»: accepted additions show as React placeholders at the end of the
+// deck — queued first, then «Режу клип…» once the poll reports work started.
+test('add placeholders follow the extension state in the deck', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'add-job')
+      .replaceAll('<uuid:2>', 'add-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    const accepted = JSON.parse(JSON.stringify(fixture('POST /api/jobs/{job_id}/clips', 'ok').response)
+      .replaceAll('<uuid:2>', 'add-ext').replaceAll('<op-id:1>', 'op-1').replaceAll('<op-id:2>', 'op-2'));
+    let added = false;
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': { status: 202, body: { job_id: 'add-job' } },
+      'GET /api/jobs/add-job': () => ({ status: 200, body: added ? { ...reply, extension: {
+        id: 'add-ext', status: 'running', ops: accepted.body.ops.map((op, index) => ({
+          ...op, state: index === 0 ? 'working' : 'pending' })) } } : reply }),
+      'POST /api/jobs/add-job/clips': () => { added = true; return accepted; },
+    });
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelector('#clipManageBar:not([hidden]) #clipAddBtn'),
+      null, { timeout: 10_000 });
+    await page.locator('#clipAddBtn').click();
+
+    const placeholders = page.locator('#clipDeck .cliptile--pending');
+    await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile--pending').length === 2);
+    assert.deepEqual(await placeholders.evaluateAll(nodes => nodes.map(node => node.dataset.clipKey)), ['op-op-1', 'op-op-2']);
+    assert.equal(await placeholders.first().getAttribute('aria-busy'), 'true');
+    assert.equal(await placeholders.first().locator('.cliptile__name').textContent(), 'Ждёт очереди…');
+
+    await page.waitForFunction(() => document.querySelector('#clipDeck .cliptile--pending.is-working'), null, { timeout: 10_000 });
+    assert.equal(await page.locator('#clipDeck .cliptile--pending.is-working .cliptile__name').textContent(), 'Режу клип…');
+    assert.equal(await placeholders.nth(1).locator('.cliptile__name').textContent(), 'Ждёт очереди…');
+    assert.equal(await page.locator('#clipDeck .cliptile:last-child').getAttribute('data-clip-key'), 'op-op-2');
+    assert.deepEqual(state.errors, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});

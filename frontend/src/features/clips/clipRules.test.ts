@@ -29,13 +29,12 @@ const run = (over: Partial<RunFacts> = {}): RunFacts => ({
   ...over,
 })
 
-// Читатели страницы для заготовок: esc обрамляет текст скобками, чтобы было видно,
-// что через него прошли и id операции, и подпись.
+// Читатели страницы для заготовок. Модуль отдаёт данные, а не разметку:
+// экранирует React, поэтому id и подпись приходят как есть.
 const readers = (ops: ExtensionOp[], nativeVertical = false): PendingTileReaders => ({
   openOps: () => ops,
   isNativeVertical: () => nativeVertical,
   label: (working) => (working ? 'Режу' : 'Ждёт'),
-  esc: (text) => `[${String(text)}]`,
 })
 
 it('ключ клипа: uid, а у прогонов до него — имя файла', () => {
@@ -124,23 +123,20 @@ it('заготовки: по одной на добавление, ключ — 
   const tiles = pendingTiles([], run(), readers(ops))
   expect(tiles.map((tile) => tile.key)).toEqual(['op-a', 'op-b'])
   expect(tiles.map((tile) => tile.sig)).toEqual(['op|pending', 'op|working'])
-  expect(tiles[0]?.html).toContain('data-clip-key="op-[a]"')
-  expect(tiles[0]?.html).toContain('<span class="cliptile__name">[Ждёт]</span>')
-  expect(tiles[0]?.html).not.toContain('is-working')
-  expect(tiles[1]?.html).toContain('cliptile--pending is-working')
-  expect(tiles[1]?.html).toContain('<span class="cliptile__name">[Режу]</span>')
+  expect(tiles.map((tile) => tile.pending)).toEqual([
+    { domKey: 'op-a', working: false, vertical: false, label: 'Ждёт' },
+    { domKey: 'op-b', working: true, vertical: false, label: 'Режу' },
+  ])
 })
 
 it('заготовка вертикальная, когда вертикальных клипов в наборе больше половины', () => {
   const ops: ExtensionOp[] = [{ id: 'a', op: 'add', state: 'pending' }]
-  const html = (clips: ClipKeys[], nativeVertical = false) =>
-    pendingTiles(clips, run(), readers(ops, nativeVertical))[0]?.html
-  expect(html([])).toContain('cliptile__frame--h')
-  expect(html([{ vertical_url: '/v/1.mp4' }, { vertical_url: '/v/2.mp4' }])).toContain('cliptile__frame--v')
-  expect(html([{ vertical_url: '/v/1.mp4' }, {}]), 'ровно половина — не больше').toContain(
-    'cliptile__frame--h',
-  )
-  expect(html([{}, {}], true), 'снят вертикально, отдельного файла нет').toContain('cliptile__frame--v')
+  const vertical = (clips: ClipKeys[], nativeVertical = false) =>
+    pendingTiles(clips, run(), readers(ops, nativeVertical))[0]?.pending.vertical
+  expect(vertical([])).toBe(false)
+  expect(vertical([{ vertical_url: '/v/1.mp4' }, { vertical_url: '/v/2.mp4' }])).toBe(true)
+  expect(vertical([{ vertical_url: '/v/1.mp4' }, {}]), 'ровно половина — не больше').toBe(false)
+  expect(vertical([{}, {}], true), 'снят вертикально, отдельного файла нет').toBe(true)
 })
 
 it('заготовок нет, пока набор менять нельзя, и операции при этом не спрашиваются', () => {
