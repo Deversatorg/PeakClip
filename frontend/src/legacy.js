@@ -24,7 +24,8 @@ import * as versionStore from './features/clip-editor/versionStore';
 import ConnectedExportControls from './features/clip-editor/ConnectedExportControls.jsx';
 import { exportUiStore } from './features/clip-editor/exportUiStore';
 import { exportFilename } from './features/clip-editor/exportFilename';
-import ClipCardShell from './features/clip-editor/ClipCardShell.jsx';
+import { clipCardShellHost } from './features/clip-editor/clipCardShellHost.jsx';
+import { reconcileClips } from './features/clips/reconcileClips';
 import ClipHeader from './features/clip-editor/ClipHeader.jsx';
 import ClipTabs from './features/clip-editor/ClipTabs.jsx';
 import ClipExtras from './features/clip-editor/ClipExtras.jsx';
@@ -1905,7 +1906,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   unmountFootageComposites();
   unmountClipMedia();
   unmountExportControls();
-  unmountClipShells();
+  clipCardShellHost.disposeAll($('clipsList'));
   subtitleNotes.clear();
   const clipsList = $('clipsList');
   if (clipsList) clipsList.innerHTML = '';
@@ -3439,37 +3440,6 @@ const footageSelectionRoots = new Map();
 const footageCatalogRoots = new Map();
 const footageCompositeRoots = new Map();
 const exportRoots = new Map();
-const clipShellRoots = new WeakMap();
-
-function makeClipCardShell(entry) {
-  const model = entry.model;
-  const card = document.createElement('article');
-  card.className = model.className;
-  card.dataset.clipKey = model.domKey;
-  card.dataset.serverKey = model.serverKey;
-  card.dataset.candidate = model.candidate;
-  card.dataset.runId = model.runId;
-  card.dataset.rank = String(model.rank);
-  card.dataset.srcName = model.sourceName;
-  card.dataset.eventSec = String(model.eventSeconds);
-  card.dataset.words = model.words ? '1' : '';
-  card.dataset.clipSig = entry.sig;
-  const root = createRoot(card);
-  flushSync(() => root.render(createElement(ClipCardShell, model)));
-  clipShellRoots.set(card, root);
-  return card;
-}
-
-function unmountClipShell(card) {
-  const root = clipShellRoots.get(card);
-  if (!root) return;
-  root.unmount();
-  clipShellRoots.delete(card);
-}
-
-function unmountClipShells() {
-  document.querySelectorAll('#clipsList .clip').forEach(unmountClipShell);
-}
 
 function unmountClipHeader(key) {
   const entry = clipHeaderRoots.get(key);
@@ -5645,72 +5615,6 @@ function groupHead(tr, source, count) {
       </div>` };
 }
 
-/* Список собирается по частям: сервер публикует каждый клип, как только тот
-   дописан на диск, и renderClips вызывается заново на каждое пополнение.
-   Раньше на каждый вызов список перезаписывался через innerHTML — вместе с
-   ним обрывалось воспроизведение, пропадало набранное название и схлопывались
-   раскрытые блоки. Поэтому узлы не пересобираются, а сверяются по ключу:
-   существующая карточка остаётся тем же самым узлом.
-
-   Пересобрать её можно ровно в одном случае: прогон реально изменил данные
-   (подписи разошлись) И человек в ней ещё ничего не правил. Иначе правка
-   уехала бы вместе со старым DOM. */
-function reconcileClips(list, entries, options = {}) {
-  // Текстовые узлы от прежних innerHTML сбили бы расстановку по порядку.
-  Array.from(list.childNodes).forEach(n => { if (n.nodeType !== 1) n.remove(); });
-
-  // Подпись ставит сборщик, а не шаблон. Раньше её писала разметка карточки, и
-  // писала не ту: в data-clip-sig уходил один clipSignature, а сравнивался он
-  // с clipSignature + opts. Совпасть они не могли никогда, поэтому «пересобрать
-  // только если данные изменились» на деле пересобирало каждую нетронутую
-  // карточку на каждом пополнении списка — вместе с её плеером.
-  const makeHtml = (entry) => {
-    const holder = document.createElement('div');
-    holder.innerHTML = entry.html.trim();
-    const node = holder.firstElementChild;
-    if (node && entry.sig !== undefined) node.dataset.clipSig = entry.sig;
-    return node;
-  };
-  const make = options.make || makeHtml;
-  const dispose = options.dispose || (() => {});
-
-  const alive = new Map();
-  for (const node of Array.from(list.children)) {
-    const key = node.dataset.clipKey;
-    if (key && !alive.has(key)) alive.set(key, node);
-  }
-
-  const order = [];
-  const fresh = [];
-  for (const entry of entries) {
-    let node = entry.key ? alive.get(entry.key) : null;
-    if (node) {
-      alive.delete(entry.key);
-      if (node.dataset.clipSig !== entry.sig && node.dataset.touched !== '1') {
-        const next = make(entry);
-        if (next) { dispose(node); node.replaceWith(next); node = next; fresh.push(next); }
-      }
-    } else {
-      node = make(entry);
-      if (!node) continue;
-      if (entry.key) fresh.push(node);
-    }
-    order.push(node);
-  }
-
-  for (const node of Array.from(list.children)) {
-    if (order.indexOf(node) < 0) { dispose(node); node.remove(); }
-  }
-  // Узел, уже стоящий на своём месте, не трогаем: перенос играющего <video>
-  // по дереву стоит перезапуска буфера.
-  let ref = list.firstChild;
-  for (const node of order) {
-    if (ref === node) { ref = node.nextSibling; continue; }
-    list.insertBefore(node, ref);
-  }
-  return fresh;
-}
-
 function renderClips(clips, partial) {
   // Список с сервера запоминается целиком: «Отменить» возвращает клип из
   // него, а не просит сервер заново. Рисуются только клипы, которые сейчас не
@@ -5975,7 +5879,7 @@ function renderClips(clips, partial) {
     }
   }
   const fresh = reconcileClips($('clipsList'), cards,
-    { make: makeClipCardShell, dispose: unmountClipShell });
+    { make: clipCardShellHost.make, dispose: clipCardShellHost.dispose });
   if (deck) reconcileClips(deck, tiles);
   STAGE_KEYS = cards.map(entry => entry.key);
   editorSession.replaceClips(STAGE_KEYS);
