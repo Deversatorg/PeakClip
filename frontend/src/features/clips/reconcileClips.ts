@@ -9,6 +9,16 @@ export interface ClipReconcileOptions<E extends ClipReconcileEntry = ClipReconci
   dispose?: (node: HTMLElement) => void
 }
 
+export function makeHtmlEntry(entry: ClipReconcileEntry): HTMLElement | null {
+  if (typeof entry.html !== 'string') return null
+  const holder = document.createElement('div')
+  holder.innerHTML = entry.html.trim()
+  const node = holder.firstElementChild
+  if (!(node instanceof HTMLElement)) return null
+  if (entry.sig !== undefined) node.dataset.clipSig = entry.sig
+  return node
+}
+
 /**
  * Incremental results reuse keyed DOM nodes so a new clip does not restart
  * an already playing video or erase an in-progress edit. A changed signature
@@ -24,15 +34,7 @@ export function reconcileClips<E extends ClipReconcileEntry>(
     if (node.nodeType !== 1) node.remove()
   })
 
-  const make = options.make ?? ((entry: E): HTMLElement | null => {
-    if (typeof entry.html !== 'string') return null
-    const holder = document.createElement('div')
-    holder.innerHTML = entry.html.trim()
-    const node = holder.firstElementChild
-    if (!(node instanceof HTMLElement)) return null
-    if (entry.sig !== undefined) node.dataset.clipSig = entry.sig
-    return node
-  })
+  const make = options.make ?? makeHtmlEntry
   const dispose = options.dispose ?? (() => {})
 
   const alive = new Map<string, HTMLElement>()

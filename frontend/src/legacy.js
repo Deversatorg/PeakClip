@@ -25,7 +25,8 @@ import ConnectedExportControls from './features/clip-editor/ConnectedExportContr
 import { exportUiStore } from './features/clip-editor/exportUiStore';
 import { exportFilename } from './features/clip-editor/exportFilename';
 import { clipCardShellHost } from './features/clip-editor/clipCardShellHost.jsx';
-import { reconcileClips } from './features/clips/reconcileClips';
+import { makeHtmlEntry, reconcileClips } from './features/clips/reconcileClips';
+import { clipTileHost } from './features/clips/clipTileHost.jsx';
 import ClipHeader from './features/clip-editor/ClipHeader.jsx';
 import ClipTabs from './features/clip-editor/ClipTabs.jsx';
 import ClipExtras from './features/clip-editor/ClipExtras.jsx';
@@ -1911,6 +1912,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   const clipsList = $('clipsList');
   if (clipsList) clipsList.innerHTML = '';
   const clipDeck = $('clipDeck');
+  clipTileHost.disposeAll(clipDeck);
   if (clipDeck) clipDeck.innerHTML = '';
   if ($('clips-section')) hide('clips-section');
   if ($('plot-section')) hide('plot-section');
@@ -5480,97 +5482,49 @@ function handleCtaSync(e) {
    Кадр не проигрывается по наведению. Десяток автозапусков — это десяток
    скачиваний ради украшения, и на сенсорном экране наведения всё равно нет:
    первый кадр показывается всем одинаково, видео играет на сцене. */
-function clipTile(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
+function clipTileModel(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
   const hero = opts.hero !== undefined ? opts.hero : i === 0;
   const wide = mediaUrl(c.url);
   const vert = mediaUrl(c.vertical_url);
-  const native = isNativeVertical(c);
-  const isVertical = !!vert || native;
-  const main = (vert || wide) + '#t=0.1';
-  const missed = wantVertical && !isVertical;
-  const titleVal = c.title || c.clip || '';
-
-  const srcName = opts.source ? t(tr, 'js_rank_src_' + opts.source, RANK_SRC[opts.source]) : '';
-  const rankLabel = srcName
-    ? `${srcName}, ${t(tr, 'js_rank', 'Место')} ${i + 1}`
-    : `${t(tr, 'js_rank', 'Место')} ${i + 1}`;
-  // Кнопке нужно имя, которое читается в отрыве от плитки: в списке ссылок
-  // «Открыть» двадцать раз подряд не говорит ничего.
-  const openLabel = t(tr, 'js_tile_open', 'Открыть: {rank}')
-    .replace('{rank}', rankLabel) + (titleVal ? `. ${titleVal}` : '');
-  const deleteLabel = t(tr, 'js_clip_delete_n', 'Удалить: {rank}')
-    .replace('{rank}', rankLabel) + (titleVal ? `. ${titleVal}` : '');
-  const replaceLabel = t(tr, 'js_clip_replace_n', 'Заменить: {rank}')
-    .replace('{rank}', rankLabel) + (titleVal ? `. ${titleVal}` : '');
-
+  const vertical = !!vert || isNativeVertical(c);
+  const title = c.title || c.clip || '';
+  const sourceName = opts.source ? t(tr, 'js_rank_src_' + opts.source, RANK_SRC[opts.source]) : '';
+  const rank = i + 1;
+  const rankLabel = sourceName
+    ? `${sourceName}, ${t(tr, 'js_rank', 'Место')} ${rank}`
+    : `${t(tr, 'js_rank', 'Место')} ${rank}`;
+  const label = (key, fallback) => t(tr, key, fallback).replace('{rank}', rankLabel) +
+    (title ? `. ${title}` : '');
   const marks = [];
-  if (opts.twin) {
-    marks.push(`<span class="cliptile__mark">${t(tr, 'js_also_in_' + opts.twin.source,
-      opts.twin.source === 'ml' ? 'Также в топе ML' : 'Также в топе чата')}</span>`);
-  }
-  if (missed) {
-    marks.push(`<span class="cliptile__mark cliptile__mark--warn">${
-      t(tr, 'js_vert_failed', '9:16 не вышло')}</span>`);
-  }
-  // Дорезанный клип отличим от нарезанных прогоном: человек только что
-  // попросил его и ищет глазами. «Слабее» — момент нашёлся повторным поиском,
-  // когда сильные моменты прогона кончились: честнее сказать заранее.
-  if (c.added_by === 'extend') {
-    marks.push(`<span class="cliptile__mark cliptile__mark--new">${
-      t(tr, 'js_clip_new', 'Новый')}</span>`);
-  }
-  if (c.weak) {
-    marks.push(`<span class="cliptile__mark" title="${esc(t(tr, 'js_clip_weak_h',
-      'Сильные моменты прогона закончились — этот нашёлся повторным поиском'))}">${
-      t(tr, 'js_clip_weak', 'Момент слабее')}</span>`);
-  }
-
-  // Плитка — не кнопка, а группа: внутри кнопки нельзя держать другую кнопку,
-  // а у плитки их две — открыть клип и удалить его. Панель действий в разметке
-  // всегда, видна она только в колоде с классом clipdeck--manage (syncManage):
-  // окончание прогона не пересобирает плитки ради одной кнопки.
-  return `<div class="cliptile${hero ? ' cliptile--top' : ''}"
-      data-clip-key="${esc(domKey)}" data-server-key="${esc(clipServerKey(c))}"
-      data-rank="${i + 1}" data-src-name="${esc(srcName)}">
-      <button type="button" class="cliptile__open" aria-label="${esc(openLabel)}">
-        <span class="cliptile__frame cliptile__frame--${isVertical ? 'v' : 'h'}">
-          <video class="cliptile__still" preload="none" muted playsinline
-                 data-file-id="${esc(fileIdOf(c))}"
-                 tabindex="-1" src="${main}"></video>
-        </span>
-        <span class="cliptile__rank${hero ? ' cliptile__rank--top' : ''}" aria-hidden="true">${i + 1}</span>
-        <span class="cliptile__body">
-          <span class="cliptile__name">${esc(titleVal)}</span>
-          <span class="cliptile__meta" aria-hidden="true">
-            <span>${clock(c.event_time)}</span>
-            <span>${c.duration_s} ${t(tr, 'js_sec', 'с')}</span>
-            ${srcName ? `<span class="cliptile__src">${esc(srcName)}</span>` : ''}
-          </span>
-          ${marks.join('')}
-        </span>
-      </button>
-      <div class="cliptile__actions">
-        <button type="button" class="cliptile__act cliptile__act--replace"
-                aria-label="${esc(replaceLabel)}" title="${esc(t(tr, 'js_clip_replace', 'Заменить клип'))}">
-          ${SWAP_ICON}
-        </button>
-        <button type="button" class="cliptile__act cliptile__act--delete"
-                aria-label="${esc(deleteLabel)}" title="${esc(t(tr, 'js_clip_delete', 'Удалить клип'))}">
-          ${TRASH_ICON}
-        </button>
-      </div>
-    </div>`;
+  if (opts.twin) marks.push({ text: t(tr, 'js_also_in_' + opts.twin.source,
+    opts.twin.source === 'ml' ? 'Также в топе ML' : 'Также в топе чата') });
+  if (wantVertical && !vertical) marks.push({ kind: 'warn', text: t(tr, 'js_vert_failed', '9:16 не вышло') });
+  if (c.added_by === 'extend') marks.push({ kind: 'new', text: t(tr, 'js_clip_new', 'Новый') });
+  if (c.weak) marks.push({
+    text: t(tr, 'js_clip_weak', 'Момент слабее'),
+    title: t(tr, 'js_clip_weak_h', 'Сильные моменты прогона закончились — этот нашёлся повторным поиском'),
+  });
+  return {
+    domKey,
+    serverKey: clipServerKey(c) || '',
+    hero,
+    vertical,
+    mainUrl: (vert || wide) + '#t=0.1',
+    fileId: fileIdOf(c),
+    rank,
+    title,
+    eventTime: clock(c.event_time),
+    duration: String(c.duration_s),
+    secondsLabel: t(tr, 'js_sec', 'с'),
+    sourceName,
+    marks,
+    openLabel: label('js_tile_open', 'Открыть: {rank}'),
+    replaceLabel: label('js_clip_replace_n', 'Заменить: {rank}'),
+    deleteLabel: label('js_clip_delete_n', 'Удалить: {rank}'),
+    replaceTitle: t(tr, 'js_clip_replace', 'Заменить клип'),
+    deleteTitle: t(tr, 'js_clip_delete', 'Удалить клип'),
+  };
 }
-
-const SWAP_ICON = `<svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
-  <path d="M4 7.5h10.5M12 4.5l3 3-3 3M16 12.5H5.5M8 9.5l-3 3 3 3"
-        fill="none" stroke="currentColor" stroke-width="1.8"
-        stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-
-const TRASH_ICON = `<svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
-  <path d="M3.5 5.5h13M8 5.5V3.8h4v1.7M5.2 5.5l.9 11h7.8l.9-11M8.4 8.5v5.5M11.6 8.5v5.5"
-        fill="none" stroke="currentColor" stroke-width="1.8"
-        stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 /* Ниже сгиба может лежать десяток плееров. Первый кадр каждого стоит запроса
    к серверу, поэтому запрашивается он не раньше, чем плитка появится на
@@ -5722,7 +5676,7 @@ function renderClips(clips, partial) {
     const sig = clipSignature(clip) + '|' + JSON.stringify(opts) + '|' + rank;
     prepareClipEditorState(clip, key, tr);
     cards.push({ key, sig, model: clipCardModel(clip, rank, tr, key, opts) });
-    tiles.push({ key, sig, html: clipTile(clip, rank, tr, wantVertical, key, opts) });
+    tiles.push({ key, sig, model: clipTileModel(clip, rank, tr, wantVertical, key, opts) });
   }
   // Добавления, которые ещё режутся, — заготовки в конце колоды. Карточек на
   // сцене у них нет: открывать пока нечего.
@@ -5880,7 +5834,10 @@ function renderClips(clips, partial) {
   }
   const fresh = reconcileClips($('clipsList'), cards,
     { make: clipCardShellHost.make, dispose: clipCardShellHost.dispose });
-  if (deck) reconcileClips(deck, tiles);
+  if (deck) reconcileClips(deck, tiles, {
+    make: entry => entry.model ? clipTileHost.make(entry) : makeHtmlEntry(entry),
+    dispose: clipTileHost.dispose,
+  });
   STAGE_KEYS = cards.map(entry => entry.key);
   editorSession.replaceClips(STAGE_KEYS);
   if (STAGE_KEY) editorSession.open(STAGE_KEY);
