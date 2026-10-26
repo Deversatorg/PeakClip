@@ -91,7 +91,6 @@ function createSandbox(): Scope {
       t: (tr: Record<string, string> | undefined, key: string, def: string) => (tr && tr[key]) || def,
       esc: (s: unknown) => (s ? String(s).replace(/"/g, '&quot;') : ''),
       mediaUrl: (u: string) => u,
-      downloadName: (title: string) => (title || 'clip') + '.mp4',
       applyTitlePreview: () => undefined,
       applyColorPreview: () => undefined,
       syncTileTitle: (card: Card) => {

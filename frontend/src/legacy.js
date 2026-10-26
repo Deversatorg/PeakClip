@@ -23,6 +23,7 @@ import FootageComposite from './features/clip-editor/FootageComposite.jsx';
 import * as versionStore from './features/clip-editor/versionStore';
 import ConnectedExportControls from './features/clip-editor/ConnectedExportControls.jsx';
 import { exportUiStore } from './features/clip-editor/exportUiStore';
+import { exportFilename } from './features/clip-editor/exportFilename';
 import ClipHeader from './features/clip-editor/ClipHeader.jsx';
 import ClipTabs from './features/clip-editor/ClipTabs.jsx';
 import ClipExtras from './features/clip-editor/ClipExtras.jsx';
@@ -3083,15 +3084,6 @@ function recoverClipUrl(card) {
 
 const RANK_SRC = { chat: 'Чат', ml: 'ML' };
 
-/* Имя файла для сохранения. Раньше в download уходило голое название без
-   расширения, и браузер сохранял «Вынос базы» без .mp4. Расширение берётся из
-   самой ссылки — форматов у клипа может быть несколько. */
-function downloadName(title, url) {
-  const base = String(title || '').trim() || 'clip';
-  const ext = /\.([a-z0-9]{2,4})(?:[?#]|$)/i.exec(String(url || ''));
-  return ext ? `${base}.${ext[1]}` : base;
-}
-
 function clipExtrasModel(c, tr, isVertical, native, vert, wide) {
   const rows = [];
   if (c.boundary_source) rows.push({
@@ -5461,7 +5453,7 @@ function renderExportControls(card) {
     ? t(tr, 'js_dl_into_file', 'В файл ляжет: {list}').replace('{list}', decorSummary(now, tr)) : '';
   entry.root.render(createElement(ConnectedExportControls, {
     store: exportUiStore, domKey: key,
-    filenameForHref: href => downloadName(input.value.trim(), href),
+    title: input.value.trim(),
     getOtherUnbakedCount: () => unbakedCards().length,
     hasUnbaked: !!now,
     decorNote,
@@ -5523,7 +5515,7 @@ function downloadSource(card, tr) {
   const title = input.value.trim() || 'clip';
   const status = card.querySelector('.clip__title-status');
   // Расширение — по адресу самого клипа: у маршрута исходника его нет.
-  forceDownload(url, downloadName(`${title} — ${t(tr, 'js_dl_source_name', 'исходник')}`, clip))
+  forceDownload(url, exportFilename(`${title} — ${t(tr, 'js_dl_source_name', 'исходник')}`, clip))
     .then(ok => {
       if (ok || !status) return;
       status.textContent = t(tr, 'js_dl_source_err', 'Исходник не скачался. Обновите страницу и попробуйте ещё раз.');
@@ -8623,8 +8615,7 @@ downloadClickHandler = (event) => {
 document.addEventListener('click', downloadClickHandler);
 
 function startDownload(btn) {
-  // downloadName живёт внутри initLegacy, а этот код — снаружи: имя без
-  // атрибута download берём из адреса.
+  // Если кнопка не задаёт имя, берём его из адреса файла.
   const filename = btn.getAttribute('download')
     || decodeURIComponent(String(btn.href).split('?')[0].split('/').pop() || 'clip.mp4');
   btn.style.pointerEvents = 'none';
