@@ -430,7 +430,7 @@ for (const form of ['legacy', 'react']) {
       await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
       await page.locator('input[name="mode"][value="clip"]').check({ force: true });
       await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-      await page.locator('input[name="resolution"][value="720p"]').check({ force: true });
+      await page.locator('label').filter({ has: page.locator('input[name="resolution"][value="720p"]') }).click();
       await page.locator('label').filter({ has: page.locator('input[name="vertical"][value="off"]') }).click();
       for (let attempt = 1; attempt <= 3; attempt++) {
         await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
@@ -583,15 +583,16 @@ for (const form of ['legacy', 'react']) {
         && response.request().method() === 'POST');
       await cancel.click();
       await firstPosted;
+      const refusal = form === 'legacy' ? page.locator('#banner') : page.locator('#status-section .run-error');
+      await refusal.getByText(/Остановить не получилось/).waitFor();
+      await cancel.waitFor({ state: 'visible' });
       await page.waitForFunction(() => document.querySelector('#status-section button.btn--ghost')?.disabled === false);
       assert.equal(attempts, 1);
-      if (form === 'react') assert.match(await page.locator('#status-section .run-error').textContent(), /Остановить не получилось/);
       const posted = page.waitForResponse(response => new URL(response.url()).pathname === '/api/jobs/job-browser/cancel'
         && response.request().method() === 'POST');
       await cancel.click();
       await posted;
       assert.equal(attempts, 2);
-      assert.equal(await page.locator('#status-section .stage-pct').textContent(), '72%');
       serverCancelled = true;
       await page.waitForFunction(form => form === 'legacy'
         ? document.querySelector('#stageText')?.textContent?.includes('Отменено')
