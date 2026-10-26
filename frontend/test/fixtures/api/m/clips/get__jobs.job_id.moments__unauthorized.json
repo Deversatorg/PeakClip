@@ -1,0 +1,27 @@
+{
+  "meta": {
+    "id": "m.clips.get__jobs.job_id.moments__unauthorized",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/jobs/{job_id}/moments",
+    "scenario": "unauthorized",
+    "capturedAt": "2026-10-26",
+    "notes": "Гость."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/jobs/<uuid:1>/moments",
+    "query": {},
+    "headers": {},
+    "body": null
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Нужно войти"
+    }
+  }
+}

@@ -1,0 +1,101 @@
+{
+  "meta": {
+    "id": "m.clips.get__jobs.job_id.moments__ok",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/jobs/{job_id}/moments",
+    "scenario": "ok",
+    "capturedAt": "2026-10-26",
+    "notes": "Три клипа из восьми моментов: свободны c4–c8."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/jobs/<uuid:1>/moments",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "mode": "highlights",
+      "moments": [
+        {
+          "candidate_id": "c4",
+          "time": "0:20:00",
+          "event_seconds": 1210,
+          "clip_start": 1200.0,
+          "clip_end": 1230.0,
+          "strength": 96.0,
+          "z": null,
+          "replay_percentile": null,
+          "part_number": null,
+          "chapter_title": null,
+          "chat": [],
+          "widened": false
+        },
+        {
+          "candidate_id": "c5",
+          "time": "0:25:00",
+          "event_seconds": 1510,
+          "clip_start": 1500.0,
+          "clip_end": 1530.0,
+          "strength": 95.0,
+          "z": null,
+          "replay_percentile": null,
+          "part_number": null,
+          "chapter_title": null,
+          "chat": [],
+          "widened": false
+        },
+        {
+          "candidate_id": "c6",
+          "time": "0:30:00",
+          "event_seconds": 1810,
+          "clip_start": 1800.0,
+          "clip_end": 1830.0,
+          "strength": 94.0,
+          "z": null,
+          "replay_percentile": null,
+          "part_number": null,
+          "chapter_title": null,
+          "chat": [],
+          "widened": false
+        },
+        {
+          "candidate_id": "c7",
+          "time": "0:35:00",
+          "event_seconds": 2110,
+          "clip_start": 2100.0,
+          "clip_end": 2130.0,
+          "strength": 93.0,
+          "z": null,
+          "replay_percentile": null,
+          "part_number": null,
+          "chapter_title": null,
+          "chat": [],
+          "widened": false
+        },
+        {
+          "candidate_id": "c8",
+          "time": "0:40:00",
+          "event_seconds": 2410,
+          "clip_start": 2400.0,
+          "clip_end": 2430.0,
+          "strength": 92.0,
+          "z": null,
+          "replay_percentile": null,
+          "part_number": null,
+          "chapter_title": null,
+          "chat": [],
+          "widened": false
+        }
+      ]
+    }
+  }
+}

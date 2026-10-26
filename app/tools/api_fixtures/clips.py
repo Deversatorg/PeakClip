@@ -306,3 +306,53 @@ def replace_queue_unavailable(w):
 
 
 skipped(REPLACE, "local_mode", LOCAL_MODE)
+
+
+# --- GET /api/jobs/{job_id}/moments ------------------------------------------------------
+# Панель «Свободные моменты» (legacy.js: loadMoments): моменты пула, которых нет в
+# наборе и которые не режутся сейчас.
+
+MOMENTS = "GET /api/jobs/{job_id}/moments"
+
+
+def moments(w, run, who=None):
+    return (who or w.owner.client).get(f"/api/jobs/{run.id}/moments")
+
+
+@scenario(MOMENTS, "ok", 200, area=AREA,
+          notes="Три клипа из восьми моментов: свободны c4–c8.")
+def moments_ok(w):
+    return moments(w, w.run())
+
+
+@scenario(MOMENTS, "ok_busy", 200, area=AREA,
+          notes="Момент c4 уже режется (дорезка с candidate_id): его в списке нет. " + QUEUE_NOTE)
+def moments_ok_busy(w):
+    run = w.run()
+    accepted(add(w, run, candidate_id="c4"))
+    return moments(w, run)
+
+
+@scenario(MOMENTS, "single_clip", 200, area=AREA,
+          notes="Нарезка готового Twitch Clip: других моментов у записи нет, список пуст.")
+def moments_single_clip(w):
+    return moments(w, w.run(params={"mode": "clip"}))
+
+
+@scenario(MOMENTS, "not_found", 404, code="not_found", area=AREA, notes="Чужой прогон.")
+def moments_not_found(w):
+    return moments(w, w.run(), who=w.other.client)
+
+
+@scenario(MOMENTS, "unauthorized", 401, code="Нужно войти", area=AREA, notes="Гость.")
+def moments_unauthorized(w):
+    return moments(w, w.run(), who=w.guest)
+
+
+@scenario(MOMENTS, "comparison", 409, code="comparison", area=AREA,
+          notes="Слепое сравнение: набор клипов не меняется, моментов не показываем.")
+def moments_comparison(w):
+    return moments(w, w.run(result={"comparison": {"comparison_id": "x"}}))
+
+
+skipped(MOMENTS, "local_mode", LOCAL_MODE)

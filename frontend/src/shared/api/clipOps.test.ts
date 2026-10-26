@@ -73,11 +73,15 @@ class Counting extends Response {
 const quiet = () => vi.spyOn(console, 'error').mockImplementation(() => undefined)
 const noHeaders = () => ({})
 
+// Свободные моменты лежат рядом (тот же раздел клипов), их проверяет moments.test.ts.
+const MOMENTS = 'GET /api/jobs/{job_id}/moments'
+
 it('эталоны на месте: удаление 8, дорезка 17, замена 18', () => {
   expect(scenarios(DELETE).length).toBe(8)
   expect(scenarios(ADD).length).toBe(17)
   expect(scenarios(REPLACE).length).toBe(18)
-  expect(fixtures.length, 'в каталоге нет посторонних маршрутов').toBe(43)
+  expect(scenarios(MOMENTS).length).toBe(6)
+  expect(fixtures.length, 'в каталоге нет посторонних маршрутов').toBe(43 + 6)
 })
 
 // --- Удаление ---------------------------------------------------------------
