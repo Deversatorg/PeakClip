@@ -3121,6 +3121,20 @@ function clipExtrasModel(c, tr, isVertical, native, vert, wide) {
   };
 }
 
+function prepareClipEditorState(c, domKey, tr) {
+  // Initialize card state before rendering either the current HTML shell or
+  // its React replacement. Twin cards may already have copied shared values.
+  const styleId = c.title_profile || c.subtitle_style || 'tiktok_classic';
+  titleStyleState(domKey, styleId, c.title_style);
+  colorGradeState(domKey, parseColorGrade(c.color_grade));
+  const runId = c.run_id || CURRENT_RUN_ID || '';
+  restoreMusicPick(domKey, runId, c.candidate_id);
+  restoreFootageState(domKey, runId, c.candidate_id);
+  framingState(domKey, c);
+  if (c.words) subtitleStates.ensure(domKey, c, runId);
+  versionStrip(domKey, c, tr);
+}
+
 function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
   // Раньше герой выводился из номера, а в групповом режиме номер считается
   // внутри своей группы — «сильнейший сигнал зрителей» доставался и первому
@@ -3171,25 +3185,10 @@ function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
             <div class="clip__rating-status" aria-live="polite"></div>
           </div>` : '';
 
-  // Профиль заголовка независим от субтитров; у старых клипов его нет — тогда стиль субтитров.
-  const styleId = c.title_profile || c.subtitle_style || 'tiktok_classic';
-  const initialGrade = parseColorGrade(c.color_grade);
-  // Состояние создаётся до шаблона, чтобы ручки и data-baked-grade начинали
-  // с одного набора значений даже после уже выполненного прожига.
-  titleStyleState(domKey, styleId, c.title_style);
-  colorGradeState(domKey, initialGrade);
-
   // В групповом режиме нумерация идёт 1…N и снова 1…N. Без названия источника
   // на самом медальоне номер читается как сквозной, а он свой в каждом топе.
   const srcName = opts.source ? t(tr, 'js_rank_src_' + opts.source, RANK_SRC[opts.source]) : '';
   const effectiveRunId = c.run_id || CURRENT_RUN_ID || '';
-  // Выбранный для клипа трек — до сводки на кнопке «Музыка», которая его
-  // показывает.
-  restoreMusicPick(domKey, effectiveRunId, c.candidate_id);
-  restoreFootageState(domKey, effectiveRunId, c.candidate_id);
-  framingState(domKey, c);
-  if (c.words) subtitleStates.ensure(domKey, c, effectiveRunId);
-  versionStrip(domKey, c, tr);
   // Порядок колонки — порядок работы: что это за клип, как он называется,
   // чем его править (вкладки), что к нему приложено. Подвал держит всё, что
   // пишет файл: скачать, вшить в этот клип, вшить во все. Статус прожига стоит
@@ -5869,6 +5868,7 @@ function renderClips(clips, partial) {
     const { clip, rank, key, opts } = entry;
     cardEntries.set(key, entry);
     const sig = clipSignature(clip) + '|' + JSON.stringify(opts) + '|' + rank;
+    prepareClipEditorState(clip, key, tr);
     cards.push({ key, sig, html: clipCard(clip, rank, tr, wantVertical, key, opts) });
     tiles.push({ key, sig, html: clipTile(clip, rank, tr, wantVertical, key, opts) });
   }
