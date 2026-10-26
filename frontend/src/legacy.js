@@ -24,6 +24,7 @@ import * as versionStore from './features/clip-editor/versionStore';
 import ConnectedExportControls from './features/clip-editor/ConnectedExportControls.jsx';
 import { exportUiStore } from './features/clip-editor/exportUiStore';
 import { exportFilename } from './features/clip-editor/exportFilename';
+import ClipCardShell from './features/clip-editor/ClipCardShell.jsx';
 import ClipHeader from './features/clip-editor/ClipHeader.jsx';
 import ClipTabs from './features/clip-editor/ClipTabs.jsx';
 import ClipExtras from './features/clip-editor/ClipExtras.jsx';
@@ -1904,6 +1905,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   unmountFootageComposites();
   unmountClipMedia();
   unmountExportControls();
+  unmountClipShells();
   subtitleNotes.clear();
   const clipsList = $('clipsList');
   if (clipsList) clipsList.innerHTML = '';
@@ -3135,102 +3137,74 @@ function prepareClipEditorState(c, domKey, tr) {
   versionStrip(domKey, c, tr);
 }
 
-function clipCard(c, i, tr, wantVertical, domKey = String(i), opts = {}) {
-  // Раньше герой выводился из номера, а в групповом режиме номер считается
-  // внутри своей группы — «сильнейший сигнал зрителей» доставался и первому
-  // месту чата, и первому месту ML. Кто герой, теперь решает вызывающий.
+function clipCardModel(c, i, tr, domKey, opts = {}) {
   const hero = opts.hero !== undefined ? opts.hero : i === 0;
-  // Имена файлов несут кириллицу и пробелы — путь обязан быть закодирован
-  // и для плеера, и для ссылки на скачивание.
   const wide = mediaUrl(c.url);
   const vert = mediaUrl(c.vertical_url);
   const native = isNativeVertical(c);
-  const isVertical = !!vert || native;
-
-  // Подвал перечисляет всё, что прогон положил на диск, включая формат,
-  // который не стал главным, — файл никуда не делся, просто не претендует
-  // на плеер.
-  // Кнопка отдаёт заказанный формат и называет его. Раньше она называлась
-  // просто «Скачать», а первой ссылкой подвала шёл ровно тот же файл: два
-  // одинаковых способа получить одно и то же и ни одной подсказки, чем они
-  // отличаются. Теперь в подвале только то, чего кнопка не даёт.
-  const mainUrl = vert || wide;
-  const mainFmt = (vert || native) ? '9:16' : '16:9';
-  const extras = clipExtrasModel(c, tr, isVertical, native, vert, wide);
-
+  const vertical = !!vert || native;
+  const extras = clipExtrasModel(c, tr, vertical, native, vert, wide);
   const versionId = c.clip_version && c.clip_version.version_id;
-  // Оценка беты (clipRating.js) — у всех вошедших, когда сервер её
-  // принимает: поле rating (null — ещё не оценён) в клипе есть только у
-  // сервиса. Лабораторная оценка версий ниже пишет в SQLite под общим
-  // «local-user» и у сервиса с людьми не показывается вовсе: две шкалы на
-  // одной карточке спрашивали бы об одном разными словами.
-  const vote = ('rating' in c) && clipServerKey(c) ? '<div class="clip__vote-mount"></div>' : '';
-  // Оценка спрашивает ровно то же, что экран обучения, и теми же словами —
-  // список ступеней у них общий (clipGrades.js). Раньше здесь стояли голые
-  // «0 1 2 3» без легенды и жаргонный «Инвалид»: понять, чем 2 отличается от
-  // 3, можно было только у автора датасета.
-  const rateQ = t(tr, 'js_rate_q', 'Насколько хорош этот момент?');
-  const rating = versionId && !vote ? `
-          <div class="clip__rating dev-only" data-candidate="${esc(c.candidate_id)}"
-               data-version="${esc(versionId)}">
-            <p class="clip__rating-label">${rateQ}</p>
-            <div class="clip__rating-actions" role="radiogroup" aria-label="${esc(rateQ)}">
-              ${GRADES.map(([value, label, key]) => `<label class="clip__grade">
-                <input class="vh" type="radio" name="grade-${esc(domKey)}" value="${value}">
-                <span>${esc(gradeLabel(value, t(tr, key, label)))}</span>
-              </label>`).join('')}
-            </div>
-            <p class="clip__rating-hint">${t(tr, 'js_rate_hint', GRADE_HINT)}
-              ${t(tr, 'js_rate_optional', 'Необязательно: на этот прогон оценка не влияет, она учит ранжирование.')}</p>
-            <div class="clip__rating-status" aria-live="polite"></div>
-          </div>` : '';
-
-  // В групповом режиме нумерация идёт 1…N и снова 1…N. Без названия источника
-  // на самом медальоне номер читается как сквозной, а он свой в каждом топе.
-  const srcName = opts.source ? t(tr, 'js_rank_src_' + opts.source, RANK_SRC[opts.source]) : '';
-  const effectiveRunId = c.run_id || CURRENT_RUN_ID || '';
-  // Порядок колонки — порядок работы: что это за клип, как он называется,
-  // чем его править (вкладки), что к нему приложено. Подвал держит всё, что
-  // пишет файл: скачать, вшить в этот клип, вшить во все. Статус прожига стоит
-  // там же — предупреждение «файл будет заменён» появляется там, куда нажали.
-  // Раньше «Скачать» стояло под тремя раскрывашками и уезжало за край экрана.
-  return `<article class="clip clip--${isVertical ? 'v' : 'h'}${hero ? ' clip--hero' : ''}"
-      data-clip-key="${esc(domKey)}" data-server-key="${esc(clipServerKey(c))}"
-      data-candidate="${esc(c.candidate_id || '')}"
-      data-run-id="${esc(effectiveRunId)}"
-      data-rank="${i + 1}" data-src-name="${esc(srcName)}"
-      data-event-sec="${Math.round(toSeconds(c.event_time))}"
-      data-words="${c.words ? '1' : ''}">
-      <div class="clip__body">
-        <div class="clip__media-mount"></div>
-        <div class="clip__info">
-          <div class="clip__head-mount"></div>
-          ${clipTabs(domKey, tr, {
-            title: titleStyles.has(domKey)
-              ? `<div class="clip__title-mount" data-clip-seconds="${esc(c.duration_s ?? '')}"></div>` : '',
-            subs: c.words ? '<div class="clip__subs-mount"></div>' : (c.subtitle_warning || c.subtitle_error ? `
-              <div class="clip__style is-off">
-                <p class="clip__panel-hint is-warn" style="color: #ffaa40; padding: 12px 16px;">
-                  ⚠ ${esc(c.subtitle_warning || c.subtitle_error)}
-                </p>
-              </div>` : null),
-            color: colorGrades.has(domKey) ? `<div class="clip__color-mount"></div>` : '',
-            frame: `<div class="clip__framing-mount"></div>`,
-            music: musicControls(domKey, c, tr),
-            footage: footageControls(domKey, c, tr, isVertical),
-          })}
-          ${extras.description || extras.rows.length || extras.files.length || rating ? `<div class="clip__extra">
-            <div class="clip__extra-mount"></div>
-            ${rating}
-          </div>` : ''}
-          ${vote}
-          <footer class="clip__foot">
-            <div class="clip__title-status" aria-live="polite"></div>
-            <div class="clip__export-mount" data-href="${esc(mainUrl)}" data-fmt="${mainFmt}"></div>
-          </footer>
-        </div>
-      </div>
-    </article>`;
+  const vote = ('rating' in c) && !!clipServerKey(c);
+  const rateQuestion = t(tr, 'js_rate_q', 'Насколько хорош этот момент?');
+  const rating = versionId && !vote ? {
+    candidate: c.candidate_id || '',
+    version: versionId,
+    question: rateQuestion,
+    grades: GRADES.map(([value, label, key]) => ({ value, label: gradeLabel(value, t(tr, key, label)) })),
+    hint: t(tr, 'js_rate_hint', GRADE_HINT),
+    optional: t(tr, 'js_rate_optional', 'Необязательно: на этот прогон оценка не влияет, она учит ранжирование.'),
+  } : null;
+  const warning = c.subtitle_warning || c.subtitle_error;
+  const panelContent = {
+    title: titleStyles.has(domKey)
+      ? createElement('div', { className: 'clip__title-mount', 'data-clip-seconds': c.duration_s ?? '' }) : null,
+    subs: c.words
+      ? createElement('div', { className: 'clip__subs-mount' })
+      : warning ? createElement('div', { className: 'clip__style is-off' },
+        createElement('p', { className: 'clip__panel-hint is-warn', style: { color: '#ffaa40', padding: '12px 16px' } },
+          `⚠ ${warning}`)) : null,
+    color: colorGrades.has(domKey) ? createElement('div', { className: 'clip__color-mount' }) : null,
+    frame: createElement('div', { className: 'clip__framing-mount' }),
+  };
+  const tabs = CLIP_TABS.filter(([id]) => id !== 'subs' || panelContent.subs !== null)
+    .map(([id]) => ({ id, content: panelContent[id] || null }));
+  const peak = peakInClip(c);
+  const runId = c.run_id || CURRENT_RUN_ID || '';
+  return {
+    domKey,
+    className: `clip clip--${vertical ? 'v' : 'h'}${hero ? ' clip--hero' : ''}`,
+    serverKey: clipServerKey(c) || '',
+    candidate: c.candidate_id || '',
+    runId,
+    rank: i + 1,
+    sourceName: opts.source ? t(tr, 'js_rank_src_' + opts.source, RANK_SRC[opts.source]) : '',
+    eventSeconds: Math.round(toSeconds(c.event_time)),
+    words: !!c.words,
+    mainUrl: vert || wide,
+    mainFmt: (vert || native) ? '9:16' : '16:9',
+    tabs,
+    activeTab: tabs.some(tab => tab.id === STAGE_TAB) ? STAGE_TAB : null,
+    missingPanelText: t(tr, 'js_panel_unavailable', 'Настройки не загрузились. Обновите страницу.'),
+    hasExtras: !!(extras.description || extras.rows.length || extras.files.length || rating),
+    rating,
+    vote,
+    music: {
+      duration: Number(c.duration_s) || 0,
+      peak,
+      peakClock: peak === null ? '' : clock(peak),
+      hint: t(tr, 'js_music_hint',
+        'Трек добавляется в приложении TikTok или Reels: так клип не заглушат за авторские права. Здесь его можно выбрать и примерить.'),
+      peakLabel: t(tr, 'js_music_peak', 'пик реакции: поставьте на него дроп трека'),
+    },
+    footage: {
+      vertical,
+      hint: t(tr, 'js_foot_hint',
+        'Второе видео или фото под клипом или над ним: держит взгляд, пока идёт речь. Попадёт в вертикальную версию после «Вшить в MP4».'),
+      noVertical: t(tr, 'js_foot_no_vertical',
+        'У этого клипа нет вертикальной версии 9:16, а вставка ложится только на неё. Сделайте её во вкладке «Кадр 9:16».'),
+    },
+  };
 }
 
 /* Вкладки инспектора. Три инструмента правки не нужны одновременно: цикл
@@ -3465,6 +3439,37 @@ const footageSelectionRoots = new Map();
 const footageCatalogRoots = new Map();
 const footageCompositeRoots = new Map();
 const exportRoots = new Map();
+const clipShellRoots = new WeakMap();
+
+function makeClipCardShell(entry) {
+  const model = entry.model;
+  const card = document.createElement('article');
+  card.className = model.className;
+  card.dataset.clipKey = model.domKey;
+  card.dataset.serverKey = model.serverKey;
+  card.dataset.candidate = model.candidate;
+  card.dataset.runId = model.runId;
+  card.dataset.rank = String(model.rank);
+  card.dataset.srcName = model.sourceName;
+  card.dataset.eventSec = String(model.eventSeconds);
+  card.dataset.words = model.words ? '1' : '';
+  card.dataset.clipSig = entry.sig;
+  const root = createRoot(card);
+  flushSync(() => root.render(createElement(ClipCardShell, model)));
+  clipShellRoots.set(card, root);
+  return card;
+}
+
+function unmountClipShell(card) {
+  const root = clipShellRoots.get(card);
+  if (!root) return;
+  root.unmount();
+  clipShellRoots.delete(card);
+}
+
+function unmountClipShells() {
+  document.querySelectorAll('#clipsList .clip').forEach(unmountClipShell);
+}
 
 function unmountClipHeader(key) {
   const entry = clipHeaderRoots.get(key);
@@ -4121,21 +4126,6 @@ function applySubtitlePreview(card) {
   return subtitlePreview.update(card);
 }
 
-function clipTabs(domKey, tr, panels) {
-  // null вместо панели — вкладки у этого клипа нет (субтитры у клипов,
-  // нарезанных до их переноса в окно клипа).
-  const tabs = CLIP_TABS.filter(([id]) => panels[id] !== null);
-  const active = tabs.some(([id]) => id === STAGE_TAB) ? STAGE_TAB : null;
-  const key = esc(domKey);
-  const empty = `<p class="clip__panel-empty">${t(tr, 'js_panel_unavailable',
-    'Настройки не загрузились. Обновите страницу.')}</p>`;
-  return `
-    <div class="clip__tabs-mount"></div>
-    ${tabs.map(([id]) => `<div class="clip__panel" role="region" data-tab="${id}"
-        id="clippanel-${key}-${id}" aria-labelledby="cliptab-${key}-${id}"${
-        id === active ? '' : ' hidden'}>${panels[id] || empty}</div>`).join('')}`;
-}
-
 /* tab === null сворачивает все панели. */
 function selectClipTab(card, tab) {
   if (!card) return;
@@ -4653,29 +4643,6 @@ function syncLaneHead() {
   if (trackAt !== null) overHead.style.left = pct(trackAt / f.trackLen);
 }
 
-function musicControls(domKey, c, tr) {
-  const peak = peakInClip(c);
-  return `<div class="clip__style clip__music" data-clip-id="${esc(domKey)}"
-               data-duration="${Number(c.duration_s) || 0}" data-peak="${peak === null ? '' : peak}">
-      <div class="clip__panel-head">
-        <p class="clip__panel-hint">${t(tr, 'js_music_hint',
-          'Трек добавляется в приложении TikTok или Reels: так клип не заглушат за авторские права. Здесь его можно выбрать и примерить.')}</p>
-      </div>
-      ${peak === null ? '' : `<p class="clip__music-peak"><b>${clock(peak)}</b>
-        <span>${t(tr, 'js_music_peak', 'пик реакции: поставьте на него дроп трека')}</span></p>`}
-
-      <div class="clip__music-pick" hidden>
-        <div class="clip__music-pick-header-mount"></div>
-        <div class="clip__grid clip__music-set">
-          <div class="clip__music-lane-mount"></div>
-        </div>
-        <div class="clip__music-pick-actions-mount"></div>
-      </div>
-
-      <div class="clip__music-catalog-mount"></div>
-    </div>`;
-}
-
 function fetchJson(url) {
   return fetch(url).then(r => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))));
 }
@@ -4935,27 +4902,6 @@ function footageSummary(pick, tr) {
 function footageForBurn(card) {
   return footageForBurnOf(footageState(card.dataset.clipKey).pick,
                           () => card.classList.contains('clip--v'));
-}
-
-function footageControls(domKey, c, tr, isVertical) {
-  const key = esc(domKey);
-  if (!isVertical) {
-    return `<div class="clip__style clip__footpanel" data-clip-id="${key}" data-vertical="0">
-      <p class="clip__panel-empty">${t(tr, 'js_foot_no_vertical',
-        'У этого клипа нет вертикальной версии 9:16, а вставка ложится только на неё. Сделайте её во вкладке «Кадр 9:16».')}</p>
-    </div>`;
-  }
-  return `<div class="clip__style clip__footpanel" data-clip-id="${key}" data-vertical="1">
-      <div class="clip__panel-head">
-        <p class="clip__panel-hint">${t(tr, 'js_foot_hint',
-          'Второе видео или фото под клипом или над ним: держит взгляд, пока идёт речь. Попадёт в вертикальную версию после «Вшить в MP4».')}</p>
-      </div>
-
-      <div class="clip__foot-pick-mount"></div>
-      <p class="clip__foot-state" aria-live="polite"></p>
-
-      <div class="clip__foot-catalog-mount"></div>
-    </div>`;
 }
 
 function loadFootageCatalog(fresh) {
@@ -5709,7 +5655,7 @@ function groupHead(tr, source, count) {
    Пересобрать её можно ровно в одном случае: прогон реально изменил данные
    (подписи разошлись) И человек в ней ещё ничего не правил. Иначе правка
    уехала бы вместе со старым DOM. */
-function reconcileClips(list, entries) {
+function reconcileClips(list, entries, options = {}) {
   // Текстовые узлы от прежних innerHTML сбили бы расстановку по порядку.
   Array.from(list.childNodes).forEach(n => { if (n.nodeType !== 1) n.remove(); });
 
@@ -5718,13 +5664,15 @@ function reconcileClips(list, entries) {
   // с clipSignature + opts. Совпасть они не могли никогда, поэтому «пересобрать
   // только если данные изменились» на деле пересобирало каждую нетронутую
   // карточку на каждом пополнении списка — вместе с её плеером.
-  const make = (html, sig) => {
+  const makeHtml = (entry) => {
     const holder = document.createElement('div');
-    holder.innerHTML = html.trim();
+    holder.innerHTML = entry.html.trim();
     const node = holder.firstElementChild;
-    if (node && sig !== undefined) node.dataset.clipSig = sig;
+    if (node && entry.sig !== undefined) node.dataset.clipSig = entry.sig;
     return node;
   };
+  const make = options.make || makeHtml;
+  const dispose = options.dispose || (() => {});
 
   const alive = new Map();
   for (const node of Array.from(list.children)) {
@@ -5739,11 +5687,11 @@ function reconcileClips(list, entries) {
     if (node) {
       alive.delete(entry.key);
       if (node.dataset.clipSig !== entry.sig && node.dataset.touched !== '1') {
-        const next = make(entry.html, entry.sig);
-        if (next) { node.replaceWith(next); node = next; fresh.push(next); }
+        const next = make(entry);
+        if (next) { dispose(node); node.replaceWith(next); node = next; fresh.push(next); }
       }
     } else {
-      node = make(entry.html, entry.sig);
+      node = make(entry);
       if (!node) continue;
       if (entry.key) fresh.push(node);
     }
@@ -5751,7 +5699,7 @@ function reconcileClips(list, entries) {
   }
 
   for (const node of Array.from(list.children)) {
-    if (order.indexOf(node) < 0) node.remove();
+    if (order.indexOf(node) < 0) { dispose(node); node.remove(); }
   }
   // Узел, уже стоящий на своём месте, не трогаем: перенос играющего <video>
   // по дереву стоит перезапуска буфера.
@@ -5869,7 +5817,7 @@ function renderClips(clips, partial) {
     cardEntries.set(key, entry);
     const sig = clipSignature(clip) + '|' + JSON.stringify(opts) + '|' + rank;
     prepareClipEditorState(clip, key, tr);
-    cards.push({ key, sig, html: clipCard(clip, rank, tr, wantVertical, key, opts) });
+    cards.push({ key, sig, model: clipCardModel(clip, rank, tr, key, opts) });
     tiles.push({ key, sig, html: clipTile(clip, rank, tr, wantVertical, key, opts) });
   }
   // Добавления, которые ещё режутся, — заготовки в конце колоды. Карточек на
@@ -6026,7 +5974,8 @@ function renderClips(clips, partial) {
       unmountClipMediaCard(key);
     }
   }
-  const fresh = reconcileClips($('clipsList'), cards);
+  const fresh = reconcileClips($('clipsList'), cards,
+    { make: makeClipCardShell, dispose: unmountClipShell });
   if (deck) reconcileClips(deck, tiles);
   STAGE_KEYS = cards.map(entry => entry.key);
   editorSession.replaceClips(STAGE_KEYS);
