@@ -14,7 +14,7 @@ export class ClipFileLinksStore {
     return this.links.get(key)
   }
 
-  /** A later server list must not replace the version selected in the editor. */
+  /** A retained card keeps its selected version across later server lists. */
   ensure(key: string, seed: ClipFileLinks): Readonly<ClipFileLinks> {
     const existing = this.links.get(key)
     if (existing) return existing
@@ -31,6 +31,12 @@ export class ClipFileLinksStore {
     })
     this.links.set(key, next)
     return next
+  }
+
+  retain(keys: ReadonlySet<string>): void {
+    for (const key of this.links.keys()) {
+      if (!keys.has(key)) this.links.delete(key)
+    }
   }
 
   clearAll(): void { this.links.clear() }

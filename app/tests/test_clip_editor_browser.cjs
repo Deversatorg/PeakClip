@@ -1450,6 +1450,67 @@ test('add placeholders follow the extension state in the deck', { timeout: 60_00
   }
 });
 
+test('a replaced card reads the new file links after an extension update', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'links-job')
+      .replaceAll('<uuid:2>', 'links-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    reply.clips[0].vertical_url = null;
+    const updated = structuredClone(reply);
+    updated.clips[0].url = '/files/links-job/c1_v2.mp4';
+    updated.clips[0].subtitle_url = '/files/links-job/c1_v2.ass';
+    const accepted = JSON.parse(JSON.stringify(fixture('POST /api/jobs/{job_id}/clips', 'ok').response)
+      .replaceAll('<uuid:2>', 'links-ext').replaceAll('<op-id:1>', 'links-op-1').replaceAll('<op-id:2>', 'links-op-2'));
+    let added = false;
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': { status: 202, body: { job_id: 'links-job' } },
+      'GET /api/jobs/links-job': () => ({ status: 200, body: added ? {
+        ...updated, extension: { id: 'links-ext', status: 'done', ops: accepted.body.ops.map(op => ({
+          ...op, state: 'done',
+        })) },
+      } : reply }),
+      'POST /api/jobs/links-job/clips': () => { added = true; return accepted; },
+      'POST /api/clips/rerender-title': { status: 400, body: { detail: 'test refusal' } },
+    });
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelector('#clipManageBar:not([hidden]) #clipAddBtn'),
+      null, { timeout: 10_000 });
+    const card = page.locator('#clipsList .clip[data-server-key="uid-c1"]');
+    assert.notEqual(await card.locator('.clip__title-input').getAttribute('data-url'), updated.clips[0].url);
+    await page.locator('#clipAddBtn').click();
+    await page.waitForFunction(() => document.querySelector('#clipsList .clip[data-server-key="uid-c1"] .clip__player')
+      ?.getAttribute('src')?.includes('c1_v2.mp4'), null, { timeout: 15_000 });
+    assert.equal(await card.locator('.clip__title-input').getAttribute('data-url'), updated.clips[0].url);
+    assert.equal(await card.locator('.clip__title-input').getAttribute('data-orig-url'), updated.clips[0].url);
+    assert.equal(await card.locator('.clip__title-input').getAttribute('data-sub'), updated.clips[0].subtitle_url);
+    await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]').click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    const burnRequest = page.waitForRequest(request => request.method() === 'POST' &&
+      request.url().includes('/api/clips/rerender-title'));
+    await card.locator('.clip__title-input').press('Control+Enter');
+    assert.equal((await burnRequest).postDataJSON().clip_url, updated.clips[0].url);
+    assert.deepEqual(state.errors, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
 // «Свободные моменты» drawn by React from the captured /moments fixtures:
 // add and replace remove the row, a failure shows the error line, and a 401
 // closes the panel and asks to sign in.
@@ -1601,7 +1662,19 @@ test('verdict, group headings and the empty deck line', { timeout: 90_000 }, asy
     for (const key of ['uid-c1', 'uid-c2', 'uid-c3']) {
       await page.locator(`#clipDeck .cliptile[data-server-key="${key}"] .cliptile__act--delete`).first().click({ force: true });
     }
-    await page.waitForFunction(() => document.querySelector('#clipDeck .clipdeck__empty'), null, { timeout: 15_000 });
+    try {
+      await page.waitForFunction(() => document.querySelector('#clipDeck .clipdeck__empty'), null, { timeout: 15_000 });
+    } catch (error) {
+      const visible = await page.evaluate(() => ({
+        tiles: Array.from(document.querySelectorAll('#clipDeck .cliptile[data-server-key]'))
+          .map(tile => tile.dataset.serverKey),
+        groups: document.querySelectorAll('#clipDeck .clips__group').length,
+        toasts: Array.from(document.querySelectorAll('.cliptoast')).map(toast => toast.textContent),
+        count: document.querySelector('#clipsCount')?.textContent,
+      }));
+      throw new Error(`Empty deck did not appear: ${JSON.stringify({ visible,
+        deletes: state.seen.filter(request => request.method === 'DELETE'), errors: state.errors })}`, { cause: error });
+    }
     assert.equal(await page.locator('#clipDeck .clipdeck__empty').textContent(), 'Все клипы удалены');
     assert.equal(await page.locator('#clipDeck .clips__group').count(), 0);
     assert.equal(await page.locator('#clipsVerdict > *').count(), 0);

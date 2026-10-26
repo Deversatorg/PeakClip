@@ -3016,13 +3016,17 @@ function recoverClipUrl(card) {
   for (const twin of twins) {
     const twinInput = twin.querySelector ? twin.querySelector('.clip__title-input') : null;
     if (twinInput) {
-      if (isValidClipUrl(twinInput.dataset.url)) {
-        if (input) updateClipFileLinks(card, { wideUrl: twinInput.dataset.url });
-        return twinInput.dataset.url;
+      const twinLinks = clipFileLinks(twin);
+      const twinUrl = isValidClipUrl(twinLinks?.wideUrl) ? twinLinks.wideUrl : twinInput.dataset.url;
+      const twinOriginal = isValidClipUrl(twinLinks?.originalUrl)
+        ? twinLinks.originalUrl : twinInput.dataset.origUrl;
+      if (isValidClipUrl(twinUrl)) {
+        if (input) updateClipFileLinks(card, { wideUrl: twinUrl });
+        return twinUrl;
       }
-      if (isValidClipUrl(twinInput.dataset.origUrl)) {
-        if (input) updateClipFileLinks(card, { wideUrl: twinInput.dataset.origUrl });
-        return twinInput.dataset.origUrl;
+      if (isValidClipUrl(twinOriginal)) {
+        if (input) updateClipFileLinks(card, { wideUrl: twinOriginal });
+        return twinOriginal;
       }
     }
   }
@@ -3510,7 +3514,7 @@ function renderClipTabs(card) {
   }), { sync: true });
 }
 
-function renderClipHeader(card, entry, wantVertical) {
+function renderClipHeader(card, entry, wantVertical, fresh = false) {
   const key = card?.dataset.clipKey;
   const host = card?.querySelector('.clip__head-mount');
   if (!key || !host || !entry) return;
@@ -3518,11 +3522,19 @@ function renderClipHeader(card, entry, wantVertical) {
   const input = card.querySelector('.clip__title-input');
   const wide = mediaUrl(clip.url);
   const vertical = mediaUrl(clip.vertical_url);
-  const links = clipFileLinksStore.ensure(key, {
+  const serverLinks = {
+    wideUrl: wide,
+    originalUrl: wide,
+    verticalUrl: vertical,
+    subtitleUrl: mediaUrl(clip.subtitle_url),
+  };
+  // A new card represents a fresh server snapshot, even when it reuses the
+  // key of a removed or replaced card. An existing card keeps local edits.
+  const links = fresh ? clipFileLinksStore.patch(key, serverLinks) : clipFileLinksStore.ensure(key, {
     wideUrl: input?.dataset.url ?? wide,
     originalUrl: input?.dataset.origUrl ?? wide,
     verticalUrl: input?.dataset.vurl ?? vertical,
-    subtitleUrl: input?.dataset.sub ?? mediaUrl(clip.subtitle_url),
+    subtitleUrl: input?.dataset.sub ?? serverLinks.subtitleUrl,
   });
   islands.mountIsland(card, 'header', host, createElement(ClipHeader, {
     domKey: key,
@@ -5421,6 +5433,8 @@ function renderClips(clips, partial) {
   // Панели карточки — её острова: reconcileClips снимает их вместе с ней.
   const fresh = reconcileClips($('clipsList'), cards,
     { make: clipCardShellHost.make, dispose: clipCardShellHost.dispose });
+  const freshKeys = new Set(fresh.map(card => card.dataset.clipKey));
+  clipFileLinksStore.retain(new Set(cards.map(card => card.key)));
   if (deck) reconcileClips(deck, tiles, {
     make: clipTileHost.make,
     dispose: clipTileHost.dispose,
@@ -5429,7 +5443,7 @@ function renderClips(clips, partial) {
   editorSession.replaceClips(STAGE_KEYS);
   if (STAGE_KEY) editorSession.open(STAGE_KEY);
   syncRanks(entries);
-  cards.forEach(({ key }) => renderClipHeader(stageCard(key), cardEntries.get(key), wantVertical));
+  cards.forEach(({ key }) => renderClipHeader(stageCard(key), cardEntries.get(key), wantVertical, freshKeys.has(key)));
   cards.forEach(({ key }) => renderClipMedia(stageCard(key), cardEntries.get(key)));
   cards.forEach(({ key }) => renderClipTabs(stageCard(key)));
   cards.forEach(({ key }) => renderClipExtra(stageCard(key), cardEntries.get(key)));
