@@ -567,6 +567,17 @@ for (const form of ['legacy', 'react']) {
       cancelled.body.clips = running.body.clips;
       let attempts = 0;
       let serverCancelled = false;
+      // A recovery reset must not hide clips that were already shown.
+      await page.addInitScript(() => {
+        window.__cancelTrace = [];
+        document.addEventListener('DOMContentLoaded', () => {
+          new MutationObserver(records => records.forEach(record => {
+            if (record.target.id !== 'clips-section') return;
+            window.__cancelTrace.push({ className: record.target.className,
+              status: document.querySelector('#status-section [data-status]')?.getAttribute('data-status') });
+          })).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['class'] });
+        });
+      });
       const state = await mockHome(page, site.base, {
         'GET /api/jobs/active': materialize(fixture('GET /api/jobs/active', 'running')),
         'GET /api/jobs/job-browser': () => serverCancelled ? cancelled : running,
@@ -577,6 +588,13 @@ for (const form of ['legacy', 'react']) {
       await page.goto(`${site.base}/?runForm=${form}`, { waitUntil: 'domcontentloaded' });
       if (form === 'legacy') await homeReady(page, state);
       await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '72%');
+      // The status can paint before the legacy results island finishes rendering.
+      await page.waitForFunction(() => {
+        const section = document.querySelector('#clips-section');
+        return section && !section.classList.contains('hidden')
+          && /клип c1/i.test(document.querySelector('#clipsList')?.textContent || '');
+      }, null, { timeout: 10_000 });
+      await page.evaluate(() => { window.__cancelTrace = []; });
       const cancel = form === 'legacy' ? page.locator('#cancelBtn')
         : page.locator('#status-section').getByRole('button', { name: 'Остановить' });
       const firstPosted = page.waitForResponse(response => new URL(response.url()).pathname === '/api/jobs/job-browser/cancel'
@@ -593,11 +611,18 @@ for (const form of ['legacy', 'react']) {
       await cancel.click();
       await posted;
       assert.equal(attempts, 2);
+      if (form === 'react')
+        assert.equal(await page.locator('#status-section [data-status]').getAttribute('data-status'), 'running');
+      else assert.doesNotMatch(await page.locator('#stageText').textContent(), /Отменено/);
+      assert.equal(await page.locator('.topnav__link.is-live').count(), 1);
+      assert.ok(Number.parseInt(await page.locator('#status-section .stage-pct').textContent(), 10) >= 72);
       serverCancelled = true;
       await page.waitForFunction(form => form === 'legacy'
         ? document.querySelector('#stageText')?.textContent?.includes('Отменено')
         : document.querySelector('#status-section [data-status="cancelled"]'), form);
-      assert.equal(await page.locator('#clips-section').isVisible(), true);
+      await page.locator('#clips-section').waitFor({ state: 'visible', timeout: 10_000 });
+      const hidden = await page.evaluate(() => window.__cancelTrace.filter(change => change.className.includes('hidden')));
+      assert.deepEqual(hidden, [], `clip section must remain visible after cancellation: ${JSON.stringify(hidden)}`);
       assert.match(await page.locator('#clipsList').textContent(), /клип c1/i);
       assert.equal(await page.locator('.topnav__link.is-live').count(), 0);
       assert.deepEqual(state.errors, []);
