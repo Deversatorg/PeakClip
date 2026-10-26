@@ -203,6 +203,7 @@ beforeEach(() => {
       // Отпечаток вошедшего: в этих тестах человек не меняется.
       deleteOwner: 'owner',
       GONE_CLIPS: new Set(),
+      REPLACE_SENDING: new Set(),
       RANK_SRC: { chat: 'Чат', ml: 'ML' },
       $: (id: string) => (id === 'clipDeck' ? { classList: { toggle: () => undefined } } : null),
       currentTr: () => ({}),

@@ -1334,3 +1334,53 @@ for (const [outcome, title] of Object.entries(lostSwitchCases)) {
   });
 }
 
+// Two quick clicks on «Заменить» must send one replace: the guard used to
+// learn about the replacement only from the first answer, so the second click
+// went out too and came back as a 409 «Этот клип уже заменяется».
+test('a double click on replace sends one request', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'replace-job')
+      .replaceAll('<uuid:2>', 'replace-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    const accepted = JSON.parse(JSON.stringify(fixture('POST /api/jobs/{job_id}/clips/{key}/replace', 'ok').response)
+      .replaceAll('<uuid:2>', 'replace-ext').replaceAll('<op-id:1>', 'op-1'));
+    let answer;
+    const answered = new Promise(resolve => { answer = resolve; });
+    let replaces = 0;
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': { status: 202, body: { job_id: 'replace-job' } },
+      'GET /api/jobs/replace-job': { status: 200, body: reply },
+      'POST /api/jobs/replace-job/clips/uid-c1/replace': () => { replaces += 1; return answered; },
+    });
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelector('#clipDeck.clipdeck--replace .cliptile[data-server-key="uid-c1"]'),
+      null, { timeout: 10_000 });
+    const swap = page.locator('#clipDeck .cliptile[data-server-key="uid-c1"] .cliptile__act--replace');
+    await swap.click({ force: true });
+    await swap.click({ force: true });
+    await page.waitForTimeout(300);
+    answer(accepted);
+    await page.waitForFunction(() => document.querySelector('#clipDeck .cliptile--replacing[data-server-key="uid-c1"]'));
+    assert.equal(replaces, 1);
+    assert.equal(await page.locator('.cliptoast--error').count(), 0);
+    assert.deepEqual(state.errors, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});

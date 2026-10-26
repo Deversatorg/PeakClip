@@ -6160,10 +6160,23 @@ async function requestClipAdd(button) {
   }
 }
 
+/* Замена, ответа на которую ещё нет. replacingTargets узнаёт о ней только из
+   ответа, и второй быстрый клик ушёл бы вторым запросом (сервер ответил бы
+   409 «уже заменяется»). */
+const REPLACE_SENDING = new Set();
+
 async function requestClipReplace(serverKey, candidateId = null) {
   if (!serverKey || !replaceAllowed()) return null;
   if (replacingTargets().has(serverKey) || clipHidden({ uid: serverKey })) return null;
-  const data = await requestClipOps(clipReplacePath(serverKey), clipReplaceBody(candidateId));
+  const sending = CURRENT_JOB + ':' + serverKey;
+  if (REPLACE_SENDING.has(sending)) return null;
+  REPLACE_SENDING.add(sending);
+  let data;
+  try {
+    data = await requestClipOps(clipReplacePath(serverKey), clipReplaceBody(candidateId));
+  } finally {
+    REPLACE_SENDING.delete(sending);
+  }
   if (data) {
     const tr = currentTr();
     showClipToast(t(tr, 'js_ops_replacing', 'Режу замену — старый клип останется, пока новый не готов'));
