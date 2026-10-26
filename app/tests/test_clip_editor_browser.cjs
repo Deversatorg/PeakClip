@@ -1511,6 +1511,50 @@ test('a replaced card reads the new file links after an extension update', { tim
   }
 });
 
+test('history editor replaces a touched card when another job reuses its clip key', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const first = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'history-job-a')
+      .replaceAll('<uuid:2>', 'history-run-a').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    const second = structuredClone(first);
+    second.run_id = 'history-run-b';
+    second.clips[0].url = '/files/history-job-b/second.mp4';
+    second.clips[0].title = 'Second job title';
+    const state = await mockHome(page, site.base, {
+      'GET /api/runs': { status: 200, body: { runs: [], total: 0 } },
+      'GET /api/account/storage': { status: 200, body: { outputBytes: 0, cacheBytes: 0, freeBytes: 0 } },
+      'GET /api/jobs/history-job-a': { status: 200, body: first },
+      'GET /api/jobs/history-job-b': { status: 200, body: second },
+    });
+    await page.goto(`${site.base}/profile?tab=history`, { waitUntil: 'domcontentloaded' });
+    await page.locator('#clipsList').waitFor({ state: 'attached' });
+    await page.evaluate(async () => {
+      const { initLegacy } = await import('/src/legacy.js');
+      window.__historyEditor = initLegacy();
+      await window.__historyEditor.openRunForEditing('history-job-a', 'c1');
+    });
+    const card = page.locator('#clipsList .clip[data-server-key="uid-c1"]');
+    await card.locator('.clip__title-input').fill('Edited first job');
+    assert.equal(await card.getAttribute('data-touched'), '1');
+    await page.locator('#clipStageClose').click();
+    await page.evaluate(() => window.__historyEditor.openRunForEditing('history-job-b', 'c1'));
+    assert.equal(await card.locator('.clip__title-input').getAttribute('data-url'), second.clips[0].url);
+    assert.equal(await card.locator('.clip__title-input').inputValue(), second.clips[0].title);
+    assert.ok((await card.locator('.clip__player').getAttribute('src')).includes('second.mp4'));
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
 // «Свободные моменты» drawn by React from the captured /moments fixtures:
 // add and replace remove the row, a failure shows the error line, and a 401
 // closes the panel and asks to sign in.

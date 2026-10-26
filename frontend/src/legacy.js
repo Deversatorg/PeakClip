@@ -1878,6 +1878,23 @@ async function startJob() {
   watchRun(reply.jobId, null);
 }
 
+/* Ключ карточки ведётся от момента и может повториться в другом задании.
+   Перед очисткой состояния задания снимаем карточки, включая тронутые:
+   reconcileClips сохраняет их локальные правки внутри одного задания. */
+function discardJobCards() {
+  closeStage();
+  STAGE_KEYS = [];
+  editorSession.replaceClips([]);
+  unmountSubtitlePanel();
+  clipCardShellHost.disposeAll($('clipsList'));
+  clearVoteControllers();
+  const clipsList = $('clipsList');
+  if (clipsList) clipsList.innerHTML = '';
+  const clipDeck = $('clipDeck');
+  clipTileHost.disposeAll(clipDeck);
+  if (clipDeck) clipDeck.innerHTML = '';
+}
+
 /* Экран прогона в исходное состояние: новый запуск и возвращение к идущему
    прогону начинают с одного и того же чистого листа. Параметры — то, что
    страница ждёт от результата (вшитые субтитры, формат) и чем подписывает
@@ -1894,19 +1911,8 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   _peaksSource = platform || '';
   // Новый прогон — новые клипы: окно предыдущего закрывается до того, как из
   // него вынут карточку, иначе оно осталось бы висеть пустым.
-  closeStage();
-  STAGE_KEYS = [];
-  editorSession.replaceClips([]);
-  // Карточка снимает и свои панели; очереди оценок — уже без них.
-  unmountSubtitlePanel();
-  clipCardShellHost.disposeAll($('clipsList'));
-  clearVoteControllers();
+  discardJobCards();
   subtitleNotes.clear();
-  const clipsList = $('clipsList');
-  if (clipsList) clipsList.innerHTML = '';
-  const clipDeck = $('clipDeck');
-  clipTileHost.disposeAll(clipDeck);
-  if (clipDeck) clipDeck.innerHTML = '';
   if ($('clips-section')) hide('clips-section');
   if ($('plot-section')) hide('plot-section');
   if ($('tabPeaks')) hide('tabPeaks');
@@ -3460,10 +3466,6 @@ function renderClipMedia(card, entry) {
     titleDisplay: formatTitleForOverlay(c.title || c.clip || ''),
     onVersionSwitch: id => switchCardVersion(card, id, currentTr()),
   }), { sync: true });
-}
-
-function unmountClipVotes() {
-  islands.unmountIslands($('clipsList'), 'vote');
 }
 
 function clearVoteControllers() {
@@ -5729,6 +5731,7 @@ function settleRun(data) {
 function resultSnapshot(jobId, data) {
   if (!jobId || !data) return;
   if (CURRENT_JOB && CURRENT_JOB !== jobId) {
+    discardJobCards();
     titleStyles.clear(); versionStore.clearAll(); exportUiStore.clearAll();
     clipFileLinksStore.clearAll();
     exportUiStore.setBatchBusy(isBatchBurning); colorGrades.clear();
@@ -7946,6 +7949,7 @@ function setPageSource(src, syncForm) {
     // Другой прогон — другие карточки: состояние ручек прошлого открытого
     // прогона держалось бы за его ключи и копилось бы от раза к разу.
     if (CURRENT_JOB !== jobId) {
+      discardJobCards();
       titleStyles.clear(); versionStore.clearAll(); exportUiStore.clearAll();
       clipFileLinksStore.clearAll();
       exportUiStore.setBatchBusy(isBatchBurning); colorGrades.clear();
@@ -7953,7 +7957,6 @@ function setPageSource(src, syncForm) {
       footageSelectionStore.clearAll();
       framingStore.clear();
       subtitleStates.clear(); subtitleNotes.clear(); bakedDecor.clear();
-      unmountClipVotes(); clearVoteControllers();
     }
     CURRENT_JOB = jobId;
     CURRENT_RUN_ID = data.run_id || null;
