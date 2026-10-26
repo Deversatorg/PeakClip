@@ -64,6 +64,8 @@ beforeEach(() => {
     titleStyles: new Map(),
     titleOff: new Map(),
     versionStore: { clearAll: () => {} },
+    exportUiStore: { clearAll: () => {}, setBatchBusy: () => {} },
+    isBatchBurning: false,
     colorGrades: new Map(),
     musicPicks: new Map(),
     footageSelectionStore: { clearAll: () => {} },

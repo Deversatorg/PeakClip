@@ -21,7 +21,8 @@ import ConnectedFootageCatalog from './features/clip-editor/ConnectedFootageCata
 import { FootageCatalogController } from './features/clip-editor/footageCatalogController';
 import FootageComposite from './features/clip-editor/FootageComposite.jsx';
 import * as versionStore from './features/clip-editor/versionStore';
-import ExportControls from './features/clip-editor/ExportControls';
+import ConnectedExportControls from './features/clip-editor/ConnectedExportControls.jsx';
+import { exportUiStore } from './features/clip-editor/exportUiStore';
 import ClipHeader from './features/clip-editor/ClipHeader.jsx';
 import ClipTabs from './features/clip-editor/ClipTabs.jsx';
 import ClipExtras from './features/clip-editor/ClipExtras.jsx';
@@ -1924,6 +1925,8 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   musicPicks.clear();
   footageSelectionStore.clearAll();
   versionStore.clearAll();
+  exportUiStore.clearAll();
+  exportUiStore.setBatchBusy(isBatchBurning);
   colorGrades.clear();
   framingStore.clear();
   subtitleStates.clear();
@@ -3471,7 +3474,6 @@ const footageSelectionRoots = new Map();
 const footageCatalogRoots = new Map();
 const footageCompositeRoots = new Map();
 const exportRoots = new Map();
-const exportUi = new Map();
 
 function unmountClipHeader(key) {
   const entry = clipHeaderRoots.get(key);
@@ -5430,7 +5432,7 @@ function unmountExportControl(key) {
   if (!entry) return;
   entry.root.unmount();
   exportRoots.delete(key);
-  exportUi.delete(key);
+  exportUiStore.delete(key);
 }
 
 function unmountExportControls() {
@@ -5438,20 +5440,7 @@ function unmountExportControls() {
 }
 
 function setExportMenu(card, open) {
-  const key = card.dataset.clipKey;
-  if (open) {
-    for (const [otherKey, other] of exportRoots) {
-      const state = exportUi.get(otherKey);
-      if (otherKey !== key && state?.open) {
-        state.open = false;
-        renderExportControls(other.card);
-      }
-    }
-  }
-  const state = exportUi.get(key);
-  if (!state || state.open === open) return;
-  state.open = open;
-  renderExportControls(card);
+  exportUiStore.setOpen(card.dataset.clipKey, open);
 }
 
 function renderExportControls(card) {
@@ -5465,35 +5454,22 @@ function renderExportControls(card) {
     entry = { card, host, root: createRoot(host) };
     exportRoots.set(key, entry);
   }
-  let ui = exportUi.get(key);
-  if (!ui) {
-    ui = { href: host.dataset.href || '', fmt: host.dataset.fmt || '', open: false };
-    exportUi.set(key, ui);
-  }
+  if (!exportUiStore.getSnapshot(key)) exportUiStore.ensure(key, host.dataset.href || '', host.dataset.fmt || '');
   const tr = currentTr();
   const now = unbakedDecor(card);
   const decorNote = now
     ? t(tr, 'js_dl_into_file', 'В файл ляжет: {list}').replace('{list}', decorSummary(now, tr)) : '';
-  entry.root.render(createElement(ExportControls, {
-    href: ui.href,
-    filename: downloadName(input.value.trim(), ui.href),
-    fmt: ui.fmt,
+  entry.root.render(createElement(ConnectedExportControls, {
+    store: exportUiStore, domKey: key,
+    filenameForHref: href => downloadName(input.value.trim(), href),
+    getOtherUnbakedCount: () => unbakedCards().length,
     hasUnbaked: !!now,
     decorNote,
-    busy: !!card.dataset.burning,
-    batchBusy: isBatchBurning,
-    otherUnbakedCount: ui.open ? unbakedCards().length : 0,
-    open: ui.open,
-    onOpenChange: open => setExportMenu(card, open),
     onPrimary: () => burnAndDownload(card, currentTr()),
     onBurn: () => burnSingleCard(card, currentTr()),
     onBurnAll: () => burnAllCards(currentTr(), card),
     onSource: () => downloadSource(card, currentTr()),
   }));
-}
-
-function renderAllExportControls() {
-  for (const { card } of exportRoots.values()) renderExportControls(card);
 }
 
 function syncDownloadCta(card) {
@@ -5509,10 +5485,11 @@ function setDownloadBusy(card, busy) {
   if (busy) {
     card.dataset.burning = '1';
     closeDownloadMenu(card);
-    renderExportControls(card);
+    exportUiStore.setBusy(card.dataset.clipKey, true);
     return;
   }
   delete card.dataset.burning;
+  exportUiStore.setBusy(card.dataset.clipKey, false);
   syncDownloadCta(card);
 }
 
@@ -6347,7 +6324,8 @@ function settleRun(data) {
 function resultSnapshot(jobId, data) {
   if (!jobId || !data) return;
   if (CURRENT_JOB && CURRENT_JOB !== jobId) {
-    titleStyles.clear(); versionStore.clearAll(); colorGrades.clear();
+    titleStyles.clear(); versionStore.clearAll(); exportUiStore.clearAll();
+    exportUiStore.setBatchBusy(isBatchBurning); colorGrades.clear();
     musicPicks.clear();
     footageSelectionStore.clearAll();
     framingStore.clear();
@@ -7751,8 +7729,7 @@ function applyBurnResult(card, data, newTitle, tr) {
   const activeCta = (isNonEmptyString(data.vertical_url) && data.vertical_url) ||
                     (isNonEmptyString(data.url) && data.url) ||
                     (field && (field.dataset.vurl || field.dataset.url));
-  const exportState = exportUi.get(card.dataset.clipKey);
-  if (activeCta && exportState) exportState.href = activeCta;
+  if (activeCta) exportUiStore.setLink(card.dataset.clipKey, activeCta);
   renderExportControls(card);
   card.querySelectorAll('.clip__files a').forEach(a => {
     if (a.textContent.includes('9:16') && isNonEmptyString(data.vertical_url)) a.href = data.vertical_url;
@@ -7948,14 +7925,13 @@ async function burnAllCards(tr, fromCard) {
   }
 
   isBatchBurning = true;
-  for (const ui of exportUi.values()) ui.open = false;
+  exportUiStore.setBatchBusy(true);
   allBtns.forEach(b => {
     if (!b.dataset.idleText) b.dataset.idleText = b.textContent.trim();
     b.disabled = true;
     b.classList.add('is-burning');
     b.textContent = progress(0);
   });
-  renderAllExportControls();
 
   let doneCount = 0;
   let failedCount = 0;
@@ -7979,7 +7955,7 @@ async function burnAllCards(tr, fromCard) {
   }
 
   isBatchBurning = false;
-  renderAllExportControls();
+  exportUiStore.setBatchBusy(false);
   if (CURRENT_JOB !== jobId) return;
   const summary = failedCount === 0
     ? t(tr, 'js_burn_all_done', '✓ Вшито во все клипы') + ` (${doneCount})`
@@ -8516,7 +8492,8 @@ function setPageSource(src, syncForm) {
     // Другой прогон — другие карточки: состояние ручек прошлого открытого
     // прогона держалось бы за его ключи и копилось бы от раза к разу.
     if (CURRENT_JOB !== jobId) {
-      titleStyles.clear(); versionStore.clearAll(); colorGrades.clear();
+      titleStyles.clear(); versionStore.clearAll(); exportUiStore.clearAll();
+      exportUiStore.setBatchBusy(isBatchBurning); colorGrades.clear();
       musicPicks.clear();
       footageSelectionStore.clearAll();
       framingStore.clear();

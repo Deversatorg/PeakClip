@@ -2,6 +2,7 @@
 import { expect, it } from 'vitest'
 import { storedClipUrl, storeClipData as storeClipDataOf } from './features/clips/clipStore'
 import * as framingStore from './features/clip-editor/framingStore'
+import { ExportUiStore } from './features/clip-editor/exportUiStore'
 import legacySource from './legacy.js?raw'
 import { isNonEmptyString, isValidClipUrl } from './shared/api/clipUrls'
 import { sliceLegacy } from './test/legacySlice'
@@ -81,10 +82,8 @@ function createSandbox(): Scope {
     {
       console,
       CLIP_STORE: new Map(),
-      // applyBurnResult reads this page-level export state after updating the
-      // clip. These tests exercise clip URLs and title propagation, so an empty
-      // map models a card without an open export panel.
-      exportUi: new Map(),
+      // Export panel state is empty here; these tests exercise clip URLs and titles.
+      exportUiStore: new ExportUiStore(),
       titleStyles: new Map(),
       colorGrades: new Map(),
       framingStore,
