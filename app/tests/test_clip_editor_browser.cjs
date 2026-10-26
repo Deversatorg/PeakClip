@@ -1703,11 +1703,28 @@ test('verdict, group headings and the empty deck line', { timeout: 90_000 }, asy
     ]);
     assert.equal(await page.locator('#clipsCount').textContent(), '3');
 
+    // Each click must hide its tile before the next layout shift; advance the
+    // undo interval explicitly instead of waiting three real five-second timers.
+    await page.clock.install();
     for (const key of ['uid-c1', 'uid-c2', 'uid-c3']) {
-      await page.locator(`#clipDeck .cliptile[data-server-key="${key}"] .cliptile__act--delete`).first().click({ force: true });
+      const tile = page.locator(`#clipDeck .cliptile[data-server-key="${key}"]`).first();
+      await tile.hover();
+      await tile.locator('.cliptile__act--delete').click();
+      try {
+        await page.waitForFunction(key => !document.querySelector(`#clipDeck .cliptile[data-server-key="${key}"]`),
+          key, { timeout: 3_000 });
+      } catch (error) {
+        const visible = await page.locator('#clipDeck .cliptile[data-server-key]').evaluateAll(nodes =>
+          nodes.map(node => node.dataset.serverKey));
+        throw new Error(`Click did not hide ${key}: ${JSON.stringify({ visible,
+          deletes: state.seen.filter(request => request.method === 'DELETE'), errors: state.errors })}`, { cause: error });
+      }
     }
+    assert.equal(state.seen.filter(request => request.method === 'DELETE').length, 0,
+      'DELETE waits for the undo interval');
+    await page.clock.fastForward(5_001);
     try {
-      await page.waitForFunction(() => document.querySelector('#clipDeck .clipdeck__empty'), null, { timeout: 15_000 });
+      await page.waitForFunction(() => document.querySelector('#clipDeck .clipdeck__empty'));
     } catch (error) {
       const visible = await page.evaluate(() => ({
         tiles: Array.from(document.querySelectorAll('#clipDeck .cliptile[data-server-key]'))
