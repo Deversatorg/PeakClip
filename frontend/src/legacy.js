@@ -3530,7 +3530,8 @@ function renderClipHeader(card, entry, wantVertical, fresh = false) {
   };
   // A new card represents a fresh server snapshot, even when it reuses the
   // key of a removed or replaced card. An existing card keeps local edits.
-  const links = fresh ? clipFileLinksStore.patch(key, serverLinks) : clipFileLinksStore.ensure(key, {
+  if (fresh) clipFileLinksStore.patch(key, serverLinks);
+  else clipFileLinksStore.ensure(key, {
     wideUrl: input?.dataset.url ?? wide,
     originalUrl: input?.dataset.origUrl ?? wide,
     verticalUrl: input?.dataset.vurl ?? vertical,
@@ -3551,10 +3552,6 @@ function renderClipHeader(card, entry, wantVertical, fresh = false) {
     titleValue: input ? input.value : (clip.title || clip.clip || ''),
     candidateId: input?.dataset.candidateId ?? clip.candidate_id ?? '',
     runId: input?.dataset.runId ?? clip.run_id ?? CURRENT_RUN_ID ?? '',
-    wideUrl: links.wideUrl,
-    originalUrl: links.originalUrl,
-    verticalUrl: links.verticalUrl,
-    subtitleUrl: links.subtitleUrl,
     styleId: input?.dataset.style ?? clip.title_profile ?? clip.subtitle_style ?? '',
     onTitleInput: handleTitleInput,
     onTitleKeyDown: handleTitleKeydown,

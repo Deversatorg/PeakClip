@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { ClipFileLinksStore } from './clipFileLinksStore'
 
 const first = { wideUrl: '/files/one.mp4', originalUrl: '/files/one.mp4',
@@ -28,5 +28,29 @@ describe('ClipFileLinksStore', () => {
     expect(store.get('chat-a')).toBeUndefined()
     expect(store.ensure('chat-a', { ...first, wideUrl: '/files/new-account.mp4' }).wideUrl)
       .toBe('/files/new-account.mp4')
+  })
+
+  it('notifies only the subscribed clip and keeps unchanged snapshots stable', () => {
+    const store = new ClipFileLinksStore()
+    const onA = vi.fn()
+    const onB = vi.fn()
+    const stopA = store.subscribe('chat-a', onA)
+    store.subscribe('chat-b', onB)
+    const empty = store.getSnapshot('chat-a')
+    expect(empty).toBe(store.getSnapshot('chat-a'))
+    const firstSnapshot = store.ensure('chat-a', first)
+    expect(onA).toHaveBeenCalledTimes(1)
+    expect(onB).not.toHaveBeenCalled()
+    expect(store.patch('chat-a', { wideUrl: first.wideUrl })).toBe(firstSnapshot)
+    expect(onA).toHaveBeenCalledTimes(1)
+    store.patch('chat-a', { wideUrl: '/files/version-2.mp4' })
+    expect(onA).toHaveBeenCalledTimes(2)
+    store.retain(new Set(['chat-b']))
+    expect(store.getSnapshot('chat-a')).toBe(empty)
+    expect(onA).toHaveBeenCalledTimes(3)
+    stopA()
+    store.ensure('chat-a', first)
+    expect(onA).toHaveBeenCalledTimes(3)
+    expect(onB).not.toHaveBeenCalled()
   })
 })
