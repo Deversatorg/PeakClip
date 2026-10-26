@@ -200,6 +200,7 @@ let stagedAccountHandler = null; // смена человека — заново
    здесь лежит, как его остановить. */
 let runWatchStop = null;
 let runAccountHandler = null; // смена человека в шапке, см. конец initLegacy
+let deleteAccountHandler = null; // смена человека снимает его отложенные удаления, см. setDeleteOwner
 let resultsPortStop = null;
 
 export function initLegacy({ runForm = 'legacy' } = {}) {
@@ -258,6 +259,7 @@ let RUN_COMPARISON = false;   // слепое сравнение: оценка �
 let LAST_CLIPS = [];          // последний список клипов с сервера, как есть
 let LAST_PARTIAL = false;
 const PENDING_DELETES = new Map();  // «прогон:ключ» → {timer, toast}
+let deleteOwner;                    // отпечаток вошедшего (ownerTag); undefined — ещё не известен
 const GONE_CLIPS = new Set();       // «прогон:ключ» удалённых на сервере
 
 /* Дорезка и замена (план управления клипами, этап 6). Правду о том, что
@@ -5925,9 +5927,16 @@ function requestClipDelete(serverKey, fromTile) {
 async function commitClipDelete(pkey, jobId, serverKey) {
   const pending = PENDING_DELETES.get(pkey);
   if (!pending) return;   // успели отменить
+  const owner = deleteOwner;
   const reply = await deleteClip(jobId, serverKey);
   PENDING_DELETES.delete(pkey);
   pending.toast.remove();
+  // Пока шёл запрос, вошёл другой человек: отказ про чужой клип и окно входа
+  // ему ни к чему.
+  if (owner !== deleteOwner) {
+    if (reply.kind === 'gone') GONE_CLIPS.add(pkey);
+    return;
+  }
   const here = jobId === CURRENT_JOB;
 
   // Клипа на сервере больше нет — удалён сейчас или раньше, из другой вкладки:
@@ -5945,6 +5954,21 @@ async function commitClipDelete(pkey, jobId, serverKey) {
   if (here) renderClips(LAST_CLIPS, LAST_PARTIAL);
   if (reply.kind === 'signin') { askToSignIn(); return; }
   showClipToast(deleteRefusalText(await reply.readCode()), { error: true });
+}
+
+/* Удаление ждёт «Отменить» и принадлежит тому, кто нажал. Сменился человек —
+   запрос не уходит: с новой сессией сервер откажет, а отказ про чужой клип
+   увидел бы уже другой. Тот же человек после повторного входа — не смена. */
+function setDeleteOwner(owner) {
+  const changed = deleteOwner !== undefined && owner !== deleteOwner;
+  deleteOwner = owner;
+  if (!changed || !PENDING_DELETES.size) return;
+  for (const pending of PENDING_DELETES.values()) {
+    clearTimeout(pending.timer);
+    pending.toast.remove();
+  }
+  PENDING_DELETES.clear();
+  if (CURRENT_JOB) renderClips(LAST_CLIPS, LAST_PARTIAL);
 }
 
 function undoClipDelete(pkey) {
@@ -7872,6 +7896,11 @@ function setPageSource(src, syncForm) {
     if (owner) resumeRun();
   } : null;
   if (runAccountHandler) window.addEventListener('peakclip:account', runAccountHandler);
+
+  if (deleteAccountHandler) window.removeEventListener('peakclip:account', deleteAccountHandler);
+  deleteAccountHandler = event => setDeleteOwner(ownerTag(event && event.detail ? event.detail.account : null));
+  window.addEventListener('peakclip:account', deleteAccountHandler);
+  loadAccount().then(account => { if (deleteOwner === undefined) deleteOwner = ownerTag(account); });
 
   /* Правка клипа из истории. Окно то же, что сразу после нарезки: вкладка
      истории ставит у себя ClipStage и зовёт initLegacy — без формы запуска

@@ -1140,3 +1140,97 @@ test('footage selection controls persist layout and clear the preview', { timeou
     await site.close();
   }
 });
+
+// A deletion waits five seconds for «Отменить». It belongs to the person who
+// clicked it: after an account switch it must not reach the server with the
+// new session, nor show that person a refusal about someone else's clip.
+const deletionCases = {
+  other: 'an account switch is dropped',
+  same: 're-reading the same account still commits',
+  inflight: 'an account switch while DELETE is in flight stays silent',
+};
+for (const [next, title] of Object.entries(deletionCases)) {
+  test(`pending clip deletion after ${title}`, { timeout: 60_000 }, async t => {
+    const playwright = playwrightModule();
+    if (!playwright) { t.skip('Playwright не установлен'); return; }
+    const site = await startSite();
+    let browser;
+    try {
+      browser = await playwright.chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+      const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+      const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'delete-job')
+        .replaceAll('<uuid:2>', 'delete-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+      const authA = fixture('GET /api/auth/me', 'owner').response;
+      const authB = { ...authA, body: { ...authA.body, email: 'b@example.com' } };
+      const deleted = fixture('DELETE /api/jobs/{job_id}/clips/{key}', 'ok').response;
+      const refused = fixture('DELETE /api/jobs/{job_id}/clips/{key}', 'unauthorized').response;
+      let account = 'A', answerDelete;
+      const deleteSent = new Promise(resolve => { answerDelete = resolve; });
+      const state = await mockHome(page, site.base, {
+        'GET /api/auth/me': () => account === 'A' ? authA : authB,
+        'POST /api/jobs': { status: 202, body: { job_id: 'delete-job' } },
+        'GET /api/jobs/delete-job': { status: 200, body: reply },
+        'DELETE /api/jobs/delete-job/clips/uid-c1': next === 'inflight'
+          ? () => new Promise(resolve => answerDelete(resolve)) : deleted,
+      });
+      await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+      await homeReady(page, state);
+      await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+      await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+      await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+      for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+        await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+      }
+      await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+      await page.locator('#startBtn').click();
+      try {
+        await page.waitForFunction(() => document.querySelector('#clipDeck.clipdeck--manage .cliptile[data-server-key="uid-c1"]'),
+          null, { timeout: 10_000 });
+      } catch (error) {
+        throw new Error(`Deck is not manageable: ${JSON.stringify({ deck: await page.locator('#clipDeck')
+          .getAttribute('class').catch(() => null), tiles: await page.locator('#clipDeck .cliptile').count(),
+        seen: state.seen.map(r => r.method + ' ' + r.path), errors: state.errors, unexpected: state.unexpected })}`, { cause: error });
+      }
+
+      await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"] .cliptile__act--delete').click({ force: true });
+      await page.waitForFunction(() => document.querySelector('.cliptoast__undo'));
+      if (next === 'inflight') {
+        const answer = await deleteSent;
+        await page.evaluate(() => {
+          window.__needAccount = 0;
+          window.addEventListener('peakclip:need-account', () => { window.__needAccount += 1; });
+        });
+        account = 'B';
+        await page.evaluate(async () => { await (await import('/src/useAccount.js')).refreshAccount(); });
+        answer(refused);
+        await page.waitForTimeout(1_000);
+      } else {
+        if (next === 'other') account = 'B';
+        await page.evaluate(async () => { await (await import('/src/useAccount.js')).refreshAccount(); });
+        await page.waitForTimeout(6_500);
+      }
+
+      const deletes = state.seen.filter(request => request.method === 'DELETE').length;
+      if (next === 'other') {
+        assert.equal(deletes, 0, 'deletion of the previous account never reaches the server');
+        assert.equal(await page.locator('.cliptoast__undo').count(), 0);
+        assert.equal(await page.locator('.cliptoast--error').count(), 0);
+      } else if (next === 'inflight') {
+        assert.equal(deletes, 1);
+        assert.equal(await page.locator('.cliptoast--error').count(), 0, 'no refusal about the previous account clip');
+        assert.equal(await page.locator('.cliptoast__undo').count(), 0);
+        assert.equal(await page.evaluate(() => window.__needAccount), 0, 'no sign-in prompt for the new account');
+      } else {
+        assert.equal(deletes, 1);
+        assert.equal(await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]').count(), 0);
+      }
+      assert.deepEqual(state.errors, []);
+      assert.deepEqual(state.unexpected, []);
+    } finally {
+      await browser?.close();
+      await site.close();
+    }
+  });
+}
+

@@ -200,6 +200,8 @@ beforeEach(() => {
       LAST_CLIPS: [{ uid: 'u1', clip: 'clip_1.mp4' }, { clip: 'clip_2_старый.mp4' }],
       LAST_PARTIAL: false,
       PENDING_DELETES: new Map(),
+      // Отпечаток вошедшего: в этих тестах человек не меняется.
+      deleteOwner: 'owner',
       GONE_CLIPS: new Set(),
       RANK_SRC: { chat: 'Чат', ml: 'ML' },
       $: (id: string) => (id === 'clipDeck' ? { classList: { toggle: () => undefined } } : null),
