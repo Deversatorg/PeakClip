@@ -24,6 +24,7 @@ function setup(post: Reply, polls: Reply[]) {
   const twin = document.createElement('div')
   twin.dataset.clipKey = 'ml-c1'
   document.body.append(card, twin)
+  let activeCard = card
   let jobId = 'run-a'
   let generation = 1
   let status: FrameRenderStatus | null = null
@@ -45,7 +46,7 @@ function setup(post: Reply, polls: Reply[]) {
     card, jobId, generation,
     currentJob: () => jobId,
     currentGeneration: () => generation,
-    cardForKey: key => key === 'chat-c1' ? card : null,
+    cardForKey: key => key === 'chat-c1' ? activeCard : null,
     twinCards: () => [twin],
     payload: { clip_url: '/files/run-a/clip.mp4', mode: 'manual' },
     waitForRender: id => waitForRender(id, { stuckMessage: 'stuck', fetchImpl,
@@ -60,7 +61,8 @@ function setup(post: Reply, polls: Reply[]) {
     actor: 'owner',
   }
   return { options, fetchImpl, setUi, applyResult, askToSignIn,
-    changeJob: () => { jobId = 'run-b' }, changeGeneration: () => { generation += 1 }, card, twin }
+    changeJob: () => { jobId = 'run-b' }, changeGeneration: () => { generation += 1 },
+    replaceCard: () => { activeCard = document.createElement('div') }, card, twin }
 }
 
 afterEach(() => { document.body.replaceChildren() })
@@ -104,6 +106,21 @@ describe('runFrameRender with captured API responses', () => {
     h.options.fetchImpl = vi.fn<typeof fetch>(() => new Promise(resolve => { release = resolve }))
     const pending = runFrameRender(h.options)
     h.changeJob()
+    release(response(queuedPost))
+    await pending
+    expect(h.applyResult).not.toHaveBeenCalled()
+    expect(h.setUi).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['card replacement', (h: ReturnType<typeof setup>) => h.replaceCard()],
+    ['framing generation change', (h: ReturnType<typeof setup>) => h.changeGeneration()],
+  ])('ignores a late result after %s', async (_name, invalidate) => {
+    let release: (answer: Response) => void = () => undefined
+    const h = setup(queuedPost, [donePoll])
+    h.options.fetchImpl = vi.fn<typeof fetch>(() => new Promise(resolve => { release = resolve }))
+    const pending = runFrameRender(h.options)
+    invalidate(h)
     release(response(queuedPost))
     await pending
     expect(h.applyResult).not.toHaveBeenCalled()
