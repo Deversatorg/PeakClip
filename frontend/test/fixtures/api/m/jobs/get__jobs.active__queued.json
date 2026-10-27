@@ -1,0 +1,46 @@
+{
+  "meta": {
+    "id": "m.jobs.get__jobs.active__queued",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/jobs/active",
+    "scenario": "queued",
+    "capturedAt": "2026-10-20",
+    "notes": "Прогон ждёт воркера: started_at равно null. Состояние задано данными, как в test_queue.py и test_resume_run.py: строка в jobs, снимок прогресса и журнал в Redis; воркер не запускался. Хранилища (S3) в снятии нет: адреса клипов /files/..., без подписанных ссылок."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/jobs/active",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "job": {
+        "job_id": "<uuid:1>",
+        "kind": "run",
+        "parent_id": null,
+        "status": "queued",
+        "title": "Стрим",
+        "queued_at": "<ts>",
+        "started_at": null,
+        "finished_at": null,
+        "params": {
+          "url": "https://www.twitch.tv/videos/1",
+          "platform": "twitch",
+          "mode": "highlights",
+          "top": 3,
+          "burn_subs": false,
+          "vertical": "off"
+        }
+      }
+    }
+  }
+}

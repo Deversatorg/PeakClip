@@ -1,0 +1,54 @@
+{
+  "meta": {
+    "id": "m.clips.post__jobs.job_id.clips__ok",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/jobs/{job_id}/clips",
+    "scenario": "ok",
+    "capturedAt": "2026-10-20",
+    "notes": "Два клипа к трём имеющимся (потолок тарифа free — пять). Очередь подменена: дорезка остаётся в статусе queued, воркер не запускается."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/jobs/<uuid:1>/clips",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "count": 2
+    }
+  },
+  "response": {
+    "status": 202,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "extension_id": "<uuid:2>",
+      "ops": [
+        {
+          "id": "<op-id:1>",
+          "op": "add",
+          "target": null,
+          "candidate_id": null,
+          "chosen": false,
+          "state": "pending",
+          "error": "",
+          "result_uid": null
+        },
+        {
+          "id": "<op-id:2>",
+          "op": "add",
+          "target": null,
+          "candidate_id": null,
+          "chosen": false,
+          "state": "pending",
+          "error": "",
+          "result_uid": null
+        }
+      ]
+    }
+  }
+}

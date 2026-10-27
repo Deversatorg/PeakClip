@@ -23,6 +23,72 @@ import {
 } from './resendMail.js';
 import { submitJob } from './jobRequests.js';
 import { forceDownload } from './download.js';
+// Арифметика ленты музыки — чистые функции. Те, что читают карточку клипа
+// (trackDuration, clipDuration, clipPeak, musicFragment, slipBase, dropUnderPeak,
+// seatFragment), остаются здесь обёртками с прежними именами; чистые ядра
+// импортируются под теми же именами с суффиксом Of.
+import {
+  LANE_MARGIN, PREVIEW_SECONDS, clampTo, clockFine, laneAt, loudnessAt, slipTo, trimTo,
+  clipDuration as clipDurationOf,
+  clipPeak as clipPeakOf,
+  dropUnderPeak as dropUnderPeakOf,
+  musicFragment as musicFragmentOf,
+  seatFragment as seatFragmentOf,
+  slipBase as slipBaseOf,
+  trackDuration as trackDurationOf,
+} from './shared/media/musicLane';
+// Вставка под клипом — чистые функции: геометрия холста, часы ролика, ключи.
+// Те, что читают перевод или карточку клипа (footageSummary, footageForBurn),
+// остаются здесь обёртками с прежними именами, а чистые ядра импортируются с
+// суффиксом Of; restoreFootageState — обёртка над readFootageState.
+import {
+  FOOTAGE_DEFAULTS, footageBand, footageCatchUp, footageCleanUrl, footageClock, footageCover,
+  footageDrift, footageGeometry, footagePlacement,
+} from './shared/media/footage';
+import { footageStoreKey, readFootageState } from './shared/storage/footageStore';
+import {
+  footageLayoutKey,
+  footageForBurn as footageForBurnOf,
+  footageSummary as footageSummaryOf,
+} from './features/clip-editor/footageLayout';
+// Правила набора клипов — чистые функции: ключи клипов, что можно делать с
+// набором, заготовки дорезки. Те, что читают состояние страницы (clipHidden,
+// manageAllowed, extendAllowed, replaceAllowed, extensionBusy, pendingTiles),
+// остаются здесь обёртками с прежними именами; чистые ядра импортируются с
+// суффиксом Of. Что известно о прогоне, обёртки берут из runRules().
+import {
+  clipDomKey, clipServerKey, extensionActive,
+  clipHidden as clipHiddenOf,
+  extendAllowed as extendAllowedOf,
+  extensionBusy as extensionBusyOf,
+  manageAllowed as manageAllowedOf,
+  pendingTiles as pendingTilesOf,
+  replaceAllowed as replaceAllowedOf,
+} from './features/clips/clipRules';
+// Тексты отказов сервера на удаление и дорезку: таблицы кодов и порядок
+// проверок. deleteRefusalText и clipOpsRefusal здесь — обёртки: словарь
+// страницы и тексты форм берутся тут.
+import {
+  clipOpsRefusal as clipOpsRefusalOf,
+  deleteRefusalText as deleteRefusalTextOf,
+} from './shared/api/clipRefusals';
+// Запросы к клипам прогона — удаление, дорезка («+ Ещё клип») и замена: адрес,
+// метод, заголовки, тело, fetch и разбор ответа. Что страница делает с ответом
+// (таймер «Отменить», плитки, сообщения, опрос дорезки, окно входа), остаётся
+// здесь. Опрос дорезки и список моментов — другие запросы, их в модуле нет.
+import {
+  CLIP_ADD_PATH, clipReplaceBody, clipReplacePath, deleteClip, sendClipOps,
+} from './shared/api/clipOps';
+// Ссылки на файлы клипа — чистые проверки; legacy.js отдаёт их же странице как
+// window.isNonEmptyString и window.isValidClipUrl.
+import { isNonEmptyString, isValidClipUrl } from './shared/api/clipUrls';
+// Хранилище клипов страницы (CLIP_STORE) — чистые функции. storeClipData и
+// recoverClipUrl здесь остаются обёртками с прежними именами: первая берёт
+// прогон страницы, вторая разбирает карточку и спрашивает хранилище.
+import {
+  storedClipUrl,
+  storeClipData as storeClipDataOf,
+} from './features/clips/clipStore';
 
 /* Оформление заголовка: умолчания приходят с сервера один раз за страницу,
    а состояние ручек живёт по карточке — клипы одного прогона можно оформить
@@ -2951,18 +3017,6 @@ function renderVerdict(clips, tr, wantVertical) {
   box.innerHTML = chips.join('');
 }
 
-/* Ключ карточки в DOM. Порядковый номер для этого не годится: клипы приходят
-   по одному и отсортированы по силе всплеска, поэтому новый сильный момент
-   сдвигает все индексы — а на индексах висят id полей и записи в titleStyles.
-   Ключ ведётся от candidate_id: у момента он один на весь прогон. */
-function clipDomKey(c, fallback) {
-  const raw = c.candidate_id || c.clip || c.url || '';
-  if (!raw) return 'i' + fallback;
-  let h = 5381;
-  for (let i = 0; i < raw.length; i++) h = ((h << 5) + h + raw.charCodeAt(i)) | 0;
-  return 'k' + (h >>> 0).toString(36);
-}
-
 /* Ссылка на файл клипа, готовая для атрибута src или href.
 
    Бывает двух видов. Путь /files/... — локальный инструмент: имена файлов с
@@ -3012,48 +3066,9 @@ function twinCards(card) {
   return Array.from(document.querySelectorAll(sel)).filter(other => other !== card);
 }
 
-function isNonEmptyString(val) {
-  return typeof val === 'string' && val.trim().length > 0 && val !== 'undefined' && val !== 'null';
-}
-
-function isValidClipUrl(url) {
-  if (!isNonEmptyString(url)) return false;
-  try {
-    const d = decodeURI(url).trim();
-    if (d === '' || d === 'undefined' || d === 'null') return false;
-  } catch {}
-  return true;
-}
-
+// Обёртка над features/clips/clipStore: прогон страницы берётся здесь.
 function storeClipData(c, i, runId = '') {
-  if (!c) return;
-  const currentRun = typeof CURRENT_RUN_ID !== 'undefined' ? CURRENT_RUN_ID : '';
-  const effectiveRunId = c.run_id || runId || currentRun || '';
-  const wide = c.url ? mediaUrl(c.url) : '';
-  const vert = c.vertical_url ? mediaUrl(c.vertical_url) : '';
-  const candId = c.candidate_id || '';
-  const domKey = clipDomKey(c, i);
-  const clipName = c.clip || '';
-
-  const data = {
-    url: wide,
-    vertical_url: vert,
-    subtitle_url: c.subtitle_url ? mediaUrl(c.subtitle_url) : '',
-    candidate_id: candId,
-    clip: clipName,
-    run_id: effectiveRunId
-  };
-
-  // Поиск в кэше строго ограничиваем идентификатором прогона и клипа.
-  // Никаких сохранений по чистому имени файла, чтобы не вернуть чужую версию из другого прогона.
-  if (effectiveRunId) {
-    if (candId) CLIP_STORE.set(`run:${effectiveRunId}:cand:${candId}`, data);
-    if (domKey) CLIP_STORE.set(`run:${effectiveRunId}:key:${domKey}`, data);
-    if (clipName) CLIP_STORE.set(`run:${effectiveRunId}:clip:${clipName}`, data);
-  } else {
-    if (candId) CLIP_STORE.set('cand:' + candId, data);
-    if (domKey) CLIP_STORE.set('key:' + domKey, data);
-  }
+  storeClipDataOf(CLIP_STORE, c, i, runId, typeof CURRENT_RUN_ID !== 'undefined' ? CURRENT_RUN_ID : '', mediaUrl);
 }
 
 function recoverClipUrl(card) {
@@ -3088,36 +3103,10 @@ function recoverClipUrl(card) {
   const candId = (card.dataset && card.dataset.candidate) || (input && input.dataset && input.dataset.candidateId) || null;
   const clipKey = (card.dataset && card.dataset.clipKey) || (input && input.dataset && input.dataset.clipId) || null;
 
-  if (runId) {
-    if (candId && CLIP_STORE.has(`run:${runId}:cand:${candId}`)) {
-      const item = CLIP_STORE.get(`run:${runId}:cand:${candId}`);
-      if (isValidClipUrl(item.url)) {
-        if (input) input.dataset.url = item.url;
-        return item.url;
-      }
-    }
-    if (clipKey && CLIP_STORE.has(`run:${runId}:key:${clipKey}`)) {
-      const item = CLIP_STORE.get(`run:${runId}:key:${clipKey}`);
-      if (isValidClipUrl(item.url)) {
-        if (input) input.dataset.url = item.url;
-        return item.url;
-      }
-    }
-  } else {
-    if (candId && CLIP_STORE.has('cand:' + candId)) {
-      const item = CLIP_STORE.get('cand:' + candId);
-      if (isValidClipUrl(item.url)) {
-        if (input) input.dataset.url = item.url;
-        return item.url;
-      }
-    }
-    if (clipKey && CLIP_STORE.has('key:' + clipKey)) {
-      const item = CLIP_STORE.get('key:' + clipKey);
-      if (isValidClipUrl(item.url)) {
-        if (input) input.dataset.url = item.url;
-        return item.url;
-      }
-    }
+  const stored = storedClipUrl(CLIP_STORE, runId, candId, clipKey);
+  if (stored !== null) {
+    if (input) input.dataset.url = stored;
+    return stored;
   }
 
   // 4. Ссылки на 16:9 в DOM карточки (.clip__files a)
@@ -4045,7 +4034,6 @@ const musicTracks = new Map();         // id -> трек из чарта или 
 const musicSearches = new Map();       // запрос -> Promise ответа
 let musicTrends = null;                // Promise ответа /api/music/trends
 const MUSIC_FIRST = 10;                // сколько треков чарта видно сразу
-const PREVIEW_SECONDS = 30;            // превью Deezer — 30 секунд
 const MUSIC_DEFAULTS = { volume: 0.6, clipVolume: 1 };
 const musicPlay = { audio: null, mode: null, trackId: null, card: null, player: null,
                     clipVolume: 1, stopAt: 0, retried: false, full: false, raf: 0 };
@@ -4133,8 +4121,6 @@ function peakInClip(c) {
    Выбор хранится как раньше: start — секунда трека, length — длина, offset —
    секунда клипа, где музыка вступает. Положение ленты — их разность:
    p = offset − start, секунда клипа, на которую приходится начало трека. */
-const MIN_FRAGMENT = 3;                // короче трёх секунд трек не «читается»
-const LANE_MARGIN = 0.1;               // поля дорожки по бокам от рамки клипа; в index.css те же 10%
 const LANE_BAR = 3;                    // шаг столбика на ленте, пикселей
 const LANE_TAP = 4;                    // сдвиг меньше — это щелчок, а не перетаскивание
 const musicShapes = new Map();         // `${kind}:${id}` -> Promise {kind, id, duration, peaks, title, source}
@@ -4142,7 +4128,6 @@ let laneDrag = null;
 let lanePalette = null;
 
 function pct(part) { return `${Math.max(0, Math.min(1, part)) * 100}%`; }
-function clampTo(value, low, high) { return Math.min(Math.max(value, low), high); }
 
 function musicLane(card) { return card.querySelector('.clip__music-lane'); }
 
@@ -4151,87 +4136,49 @@ function laneReady(card) {
   return !!lane && lane.dataset.state === 'ready';
 }
 
-/* Секунды с десятыми: шаг подгонки — 0,1 с, и подпись должна его показывать. */
-function clockFine(value) {
-  const tenths = Math.max(0, Math.round((+value || 0) * 10));
-  const s = Math.floor((tenths % 600) / 10);
-  return `${Math.floor(tenths / 600)}:${String(s).padStart(2, '0')}.${tenths % 10}`;
-}
-
-/* Длина звука, от которого считан фрагмент. Лента загружена — говорит она;
-   иначе — длина, запомненная в выборе: прожиг с вкладки «Заголовок» не должен
-   обрезать секунду начала по тридцати секундам превью, пока «Музыку» у этого
-   клипа ещё не открывали. */
+/* Функции ниже читают карточку клипа — длину клипа и пик реакции из её
+   атрибутов, форму звука с дорожки — и отдают числа чистым функциям из
+   shared/media/musicLane.ts: вся арифметика выбора фрагмента лежит там. */
 function trackDuration(card, pick) {
   const lane = musicLane(card);
-  if (lane && lane.shape && pick && lane.shape.id === pick.id) return lane.shape.duration;
-  return Number(pick && pick.duration) || PREVIEW_SECONDS;
+  return trackDurationOf(lane && lane.shape, pick);
 }
 
 function clipDuration(card) {
   const box = card.querySelector('.clip__music');
-  return Number(box && box.dataset.duration) || PREVIEW_SECONDS;
+  return clipDurationOf(box && box.dataset.duration);
 }
 
 function clipPeak(card) {
-  const raw = card.querySelector('.clip__music').dataset.peak;
-  return raw === '' || raw === undefined ? null : Number(raw);
+  return clipPeakOf(card.querySelector('.clip__music').dataset.peak);
 }
 
-/* Место на дорожке для секунды клипа: доля ширины с учётом полей. */
-function laneAt(clipTime, clipLen) {
-  return LANE_MARGIN + (clipTime / clipLen) * (1 - 2 * LANE_MARGIN);
-}
-
-/* Выбор, приведённый к границам: фрагмент не длиннее трека и клипа и не
-   короче трёх секунд, начало внутри трека, место — внутри клипа. */
 function musicFragment(card, pick) {
-  const trackLen = trackDuration(card, pick);
-  const clipLen = clipDuration(card);
-  const maxLen = Math.max(0.5, Math.min(trackLen, clipLen));
-  const minLen = Math.min(MIN_FRAGMENT, maxLen);
-  const length = clampTo(Number(pick.length) || maxLen, minLen, maxLen);
-  const start = clampTo(Number(pick.start) || 0, 0, Math.max(0, trackLen - length));
-  const offset = clampTo(Number(pick.offset) || 0, 0, Math.max(0, clipLen - length));
-  const round = v => Math.round(v * 10) / 10;
-  return { start: round(start), length: round(length), offset: round(offset),
-           trackLen, clipLen, maxLen, minLen };
+  return musicFragmentOf(pick, { trackLen: trackDuration(card, pick), clipLen: clipDuration(card) });
 }
 
-/* С чего начинается жест: где музыка звучит в клипе (a…b), где лежит лента
-   (p) и какие края области «приклеены» к концам трека. Приклеенный край едет
-   вместе с лентой — так короткое превью целиком двигается по длинному клипу;
-   неприклеенный стоит в клипе, и под ним просто меняется кусок трека. */
 function slipBase(card, pick) {
-  const f = musicFragment(card, pick);
-  const a = f.offset, b = f.offset + f.length, near = 0.05;
-  return { a, b, p: f.offset - f.start, trackLen: f.trackLen, clipLen: f.clipLen, minLen: f.minLen,
-           glueL: f.start <= near && a > near,
-           glueR: f.start + f.length >= f.trackLen - near && b < f.clipLen - near };
+  return slipBaseOf(pick, { trackLen: trackDuration(card, pick), clipLen: clipDuration(card) });
 }
 
-/* Лента на новом месте p. Конец трека, заехавший в рамку, укорачивает
-   область — музыка кончается вместе с треком, и это видно; совсем увезти
-   ленту нельзя: в рамке остаётся не меньше minLen. */
-function slipTo(pick, base, p) {
-  const low = base.minLen + (base.glueL ? 0 : base.a) - base.trackLen;
-  const high = (base.glueR ? base.clipLen : base.b) - base.minLen;
-  p = clampTo(p, low, high);
-  const a = base.glueL ? Math.max(0, p) : Math.max(base.a, p);
-  const b = base.glueR ? Math.min(base.clipLen, p + base.trackLen) : Math.min(base.b, p + base.trackLen);
-  pick.offset = a;
-  pick.start = a - p;
-  pick.length = b - a;
+/* Всё, что нужно, чтобы искать дроп: форма звука на дорожке, длины и пик клипа.
+   Форма и пик — геттеры: ядро читает их само и в прежнем порядке (форма первой,
+   пик только если форма есть), как читали, пока функции лезли в карточку сами. */
+function dropTarget(card, pick) {
+  return {
+    get shape() { return musicLane(card).shape; },
+    trackLen: trackDuration(card, pick),
+    clipLen: clipDuration(card),
+    get peak() { return clipPeak(card); },
+  };
 }
 
-/* Подрезка: край области встаёт на секунду клипа at, лента под ним не едет. */
-function trimTo(pick, base, edge, at) {
-  let a = base.a, b = base.b;
-  if (edge === 'a') a = clampTo(at, Math.max(0, base.p), base.b - base.minLen);
-  else b = clampTo(at, base.a + base.minLen, Math.min(base.clipLen, base.p + base.trackLen));
-  pick.offset = a;
-  pick.start = a - base.p;
-  pick.length = b - a;
+function dropUnderPeak(card, pick) {
+  dropUnderPeakOf(pick, dropTarget(card, pick));
+}
+
+function seatFragment(card, pick) {
+  seatFragmentOf(pick, dropTarget(card, pick));
 }
 
 function loadShape(kind, trackId) {
@@ -4307,54 +4254,6 @@ async function loadLaneAudio(card, pick) {
   syncLane(card, current);
 }
 
-/* Дроп — место, где громкость резче всего выросла и удержалась: средняя за
-   две секунды после минус средняя за две секунды до. Секунда трека или null. */
-function findDrop(shape, from, to) {
-  const peaks = shape.peaks, n = peaks.length, per = n / shape.duration;
-  const span = Math.max(2, Math.round(2 * per));
-  const sums = [0];
-  peaks.forEach(v => sums.push(sums[sums.length - 1] + v));
-  let best = -Infinity, at = null;
-  const first = Math.max(span, Math.ceil(from * per));
-  const last = Math.min(n - span, Math.floor(to * per));
-  for (let i = first; i <= last; i++) {
-    const rise = sums[i + span] - 2 * sums[i] + sums[i - span];
-    if (rise > best) { best = rise; at = i / per; }
-  }
-  return at;
-}
-
-/* Поставить дроп трека под пик реакции (нет пика — на первую треть клипа).
-   Сначала ищем дроп там, откуда его можно довезти до пика, не укоротив
-   музыку: перед ним должно хватить трека до начала клипа, после — до конца. */
-function dropUnderPeak(card, pick) {
-  const shape = musicLane(card).shape;
-  if (!shape) return;
-  const base = slipBase(card, pick);
-  const peak = clipPeak(card);
-  const anchor = peak === null ? base.clipLen / 3 : peak;
-  const spare = base.trackLen - base.clipLen;
-  const from = spare >= 0 ? anchor : anchor + spare;
-  const to = spare >= 0 ? anchor + spare : anchor;
-  let at = findDrop(shape, Math.max(0, from), Math.min(base.trackLen, to));
-  if (at === null) at = findDrop(shape, 0, base.trackLen);
-  if (at !== null) slipTo(pick, base, anchor - at);
-}
-
-/* Новый выбор: музыка на весь клип (или весь трек, если он короче клипа) и
-   дроп под пиком. */
-function seatFragment(card, pick) {
-  pick.start = 0;
-  pick.offset = 0;
-  pick.length = undefined;
-  pick.length = musicFragment(card, pick).length;
-  dropUnderPeak(card, pick);
-  const f = musicFragment(card, pick);
-  pick.start = f.start;
-  pick.length = f.length;
-  pick.offset = f.offset;
-}
-
 function laneColors(lane) {
   if (!lanePalette) {
     const css = getComputedStyle(lane);
@@ -4375,23 +4274,6 @@ function fitCanvas(canvas) {
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   ctx.clearRect(0, 0, width, height);
   return { ctx, width, height };
-}
-
-/* Громкость на отрезке трека: самый громкий столбик отрезка. Если отрезок
-   уже одного столбика (короткий клип, лента растянута) — плавно между
-   соседними, иначе лента шла бы лесенкой. Формы нет — ровная полоса. */
-function loudnessAt(shape, from, to) {
-  if (!shape) return 0.18;
-  const peaks = shape.peaks, n = peaks.length;
-  const a = (from / shape.duration) * n, b = (to / shape.duration) * n;
-  if (b - a <= 1) {
-    const mid = clampTo((a + b) / 2 - 0.5, 0, n - 1);
-    const i = Math.floor(mid), next = Math.min(n - 1, i + 1);
-    return peaks[i] + (peaks[next] - peaks[i]) * (mid - i);
-  }
-  let top = 0;
-  for (let i = Math.max(0, Math.floor(a)); i < Math.min(n, Math.ceil(b)); i++) top = Math.max(top, peaks[i]);
-  return top;
 }
 
 /* Столбики трека на холсте. left — где на холсте начало трека, pps — пикселей
@@ -5151,7 +5033,6 @@ function handleMusicInput(e) {
    мастер вертикали, иначе готовый сплит делился бы надвое ещё раз. */
 const footageStates = new Map();       // domKey -> {pick: {...}|null, burned: раскладка в файле|null}
 let footageCatalog = null;             // Promise ответа /api/footage
-const FOOTAGE_DEFAULTS = { position: 'bottom', share: 0.45, focus: 0.5, start: 0, volume: 0, scale: 1, media_type: 'video' };
 const FOOTAGE_CATS = [
   ['all', 'js_foot_cat_all', 'Все'],
   ['games', 'js_foot_cat_games', 'Игры'],
@@ -5162,10 +5043,6 @@ const FOOTAGE_CATS = [
   ['own', 'js_foot_cat_own', 'Своё'],
 ];
 
-function footageStoreKey(runId, candidate, domKey) {
-  return `peakclip:footage:${runId || ''}:${candidate || domKey}`;
-}
-
 function footageState(domKey) {
   if (!footageStates.has(domKey)) footageStates.set(domKey, { pick: null, burned: null });
   return footageStates.get(domKey);
@@ -5173,17 +5050,14 @@ function footageState(domKey) {
 
 /* Выбор переживает перезагрузку и открытие клипа из истории, как трек во
    «Музыке». Вместе с ним хранится, что уже вшито в файл: без этого после
-   перезагрузки предпросмотр лёг бы поверх готового сплита. */
+   перезагрузки предпросмотр лёг бы поверх готового сплита. Запись читает и
+   разбирает shared/storage/footageStore.ts, здесь она ложится в состояние
+   страницы. */
 function restoreFootageState(domKey, runId, candidate) {
   if (footageStates.has(domKey)) return;
   try {
-    const saved = JSON.parse(localStorage.getItem(footageStoreKey(runId, candidate, domKey)) || 'null');
-    if (saved && typeof saved === 'object') {
-      footageStates.set(domKey, {
-        pick: saved.pick && saved.pick.id ? { ...FOOTAGE_DEFAULTS, ...saved.pick } : null,
-        burned: typeof saved.burned === 'string' ? saved.burned : null,
-      });
-    }
+    const saved = readFootageState(localStorage, runId, candidate, domKey);
+    if (saved) footageStates.set(domKey, saved);
   } catch { /* приватный режим — просто без памяти */ }
 }
 
@@ -5202,32 +5076,6 @@ function storeFootage(card) {
 function commitFootage(card) {
   storeFootage(card);
   syncDownloadCta(card);
-}
-
-/* Раскладка одной строкой: по ней видно, совпадает ли выбор с тем, что уже
-   вшито в файл. */
-function footageLayoutKey(pick) {
-  const scale = Number(pick.scale) || 1;
-  // Масштаб 100% в строку не пишется: отметки «вшито», сделанные до появления
-  // масштаба, остаются верными.
-  return [pick.id, pick.position, Number(pick.share).toFixed(2), Number(pick.focus).toFixed(2),
-          Number(pick.start).toFixed(1), Number(pick.volume).toFixed(2)]
-    .concat(Math.abs(scale - 1) > 0.001 ? [scale.toFixed(2)] : []).join('|');
-}
-
-/* Где должен быть ролик вставки, когда клип на секунде clipTime: ролик идёт
-   по кругу с секунды start. */
-function footageClock(start, clipTime, duration) {
-  const length = Math.max(0.1, Number(duration) || 60);
-  return (((Number(start) || 0) + (Number(clipTime) || 0)) % length + length) % length;
-}
-
-/* Чистый мастер вертикали лежит рядом с ней под именем *.clean.mp4. У ссылки
-   хранилища (подписанной) такого соседа не вывести — тогда пусто. */
-function footageCleanUrl(url) {
-  const path = String(url || '').split('#')[0].split('?')[0];
-  if (!path.startsWith('/files/') || !/\.mp4$/i.test(path) || /\.clean\.mp4$/i.test(path)) return '';
-  return path.replace(/\.mp4$/i, '.clean.mp4');
 }
 
 /* Чистый мастер того, что играет плеер карточки. Локально — сосед файла;
@@ -5258,20 +5106,18 @@ function footagePositionLabel(tr, position) {
   return position === 'top' ? t(tr, 'js_foot_top', 'Сверху') : t(tr, 'js_foot_bottom', 'Снизу');
 }
 
+/* Сводка на кнопке вкладки. Подпись положения (footagePositionLabel с переводом
+   страницы) уходит в ядро функцией: без вставки её не зовут. */
 function footageSummary(pick, tr) {
-  if (!pick) return '';   // без вставки кнопка вкладки чистая
-  return `${pick.title} · ${footagePositionLabel(tr, pick.position).toLowerCase()} ${Math.round(pick.share * 100)}%`;
+  return footageSummaryOf(pick, position => footagePositionLabel(tr, position));
 }
 
 /* Что уходит в прожиг: выбранный ролик и раскладка. null — кадр как есть.
-   Вставка ложится только на вертикальную версию. */
+   Вставка ложится только на вертикальную версию: класс карточки читается,
+   лишь когда выбор есть. */
 function footageForBurn(card) {
-  const pick = footageState(card.dataset.clipKey).pick;
-  if (!pick || !card.classList.contains('clip--v')) return null;
-  return { id: pick.id, position: pick.position === 'top' ? 'top' : 'bottom',
-           share: Number(pick.share), focus: Number(pick.focus),
-           start: Number(pick.start) || 0, volume: Number(pick.volume) || 0,
-           scale: Number(pick.scale) || 1 };
+  return footageForBurnOf(footageState(card.dataset.clipKey).pick,
+                          () => card.classList.contains('clip--v'));
 }
 
 function footageControls(domKey, c, tr, isVertical) {
@@ -5491,44 +5337,6 @@ const footageComposites = new Set();   // карточки, у которых с
 let footageRaf = 0;
 const VOLUME_ON_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6h3l4-3v10L5 10H2z" fill="currentColor"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.5a6 6 0 0 1 0 9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
 const VOLUME_OFF_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6h3l4-3v10L5 10H2z" fill="currentColor"/><path d="M11 6l4 4M15 6l-4 4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
-
-/* Раскладка холста W x H: где полоса клипа и где ролик. */
-function footageGeometry(width, height, pick) {
-  const footH = height * (Number(pick.share) || 0.45);
-  const clipH = height - footH;
-  const bottom = pick.position !== 'top';
-  return { clipY: bottom ? 0 : footH, clipH, footY: bottom ? clipH : 0, footH };
-}
-
-/* Какую часть кадра клипа (vw x vh) показать в полосе width x bandH: во всю
-   ширину, высота — сколько влезает, сдвиг по высоте — focus. Как crop в ffmpeg. */
-function footageBand(vw, vh, width, bandH, focus) {
-  const sh = Math.min(vh, (bandH * vw) / Math.max(1, width));
-  return { sx: 0, sy: (vh - sh) * Math.min(1, Math.max(0, Number(focus) || 0)), sw: vw, sh };
-}
-
-/* Ролик w x h «с заполнением» в окно width x height, обрезка по центру. Как
-   scale=…:force_original_aspect_ratio=increase,crop в ffmpeg. */
-function footageCover(w, h, width, height) {
-  const scale = Math.max(width / w, height / h);
-  const sw = width / scale, sh = height / scale;
-  return { sx: (w - sw) / 2, sy: (h - sh) / 2, sw, sh };
-}
-
-/* Ролик w x h в окне width x height с масштабом zoom, по центру.
-
-   zoom 1 — «с заполнением» (как без масштаба); больше 1 — крупнее, края
-   уходят за окно поровну. Меньше 1 — ролик мельче окна и виден целиком или
-   почти: по краям остаётся место, его заполняет размытая копия того же ролика
-   (fill), как размытые поля у вертикали. Где на холсте рисуется сам ролик —
-   dest; он может выходить за окно, лишнее срезает рамка окна. Та же
-   арифметика — в jobs/rerender.py (footage_graph). */
-function footagePlacement(w, h, width, height, zoom) {
-  const scale = Math.max(width / w, height / h) * (Number(zoom) || 1);
-  const dw = w * scale, dh = h * scale;
-  return { dx: (width - dw) / 2, dy: (height - dh) / 2, dw, dh,
-           fill: dw < width - 0.5 || dh < height - 0.5 };
-}
 
 function compositeParts(card) {
   const box = card.querySelector('.clip__preview-box');
@@ -5823,24 +5631,6 @@ function syncFootageClock(card) {
     video.playbackRate = footageCatchUp(drift);
   }
   if (video.paused) video.play().catch(() => {});
-}
-
-/* На сколько ролик должен уйти вперёд (минус — назад), с учётом круга: на
-   стыке 59,9 и 0,1 — это 0,2 с, а не минута. */
-function footageDrift(want, now, duration) {
-  let drift = want - now;
-  const length = Number(duration) || 0;
-  if (length > 0) {
-    if (drift > length / 2) drift -= length;
-    else if (drift < -length / 2) drift += length;
-  }
-  return drift;
-}
-
-/* Скорость ролика, чтобы догнать клип за пару секунд: не больше ±40%. */
-function footageCatchUp(drift) {
-  if (Math.abs(drift) < 0.04) return 1;
-  return Math.min(1.4, Math.max(0.6, 1 + drift * 0.8));
 }
 
 const FOOTAGE_MEDIA_EVENTS = ['play', 'pause', 'seeked', 'timeupdate', 'ended',
@@ -7135,24 +6925,27 @@ function unmarkTileBurned(card) {
    секунды не шлёт его вовсе — поэтому и закрытая до срока вкладка ничего не
    удаляет. */
 
-/* Ключ клипа на сервере: uid, у прогонов до него — имя файла (jobs/clip_files). */
-function clipServerKey(c) {
-  return (c && (c.uid || c.clip)) || '';
+/* Что страница знает о прогоне — это читают правила набора клипов
+   (features/clips/clipRules): что можно удалять, дорезать и заменять. */
+function runRules() {
+  return {
+    serviceMode: SERVICE_MODE,
+    settled: RUN_SETTLED,
+    comparison: RUN_COMPARISON,
+    job: CURRENT_JOB,
+    union: RUN_UNION,
+    single: RUN_SINGLE,
+    sequential: RUN_SEQUENTIAL,
+    deck: () => $('clipDeck'),
+  };
 }
 
 function clipHidden(c) {
-  const key = clipServerKey(c);
-  if (!key || !CURRENT_JOB) return false;
-  const pkey = CURRENT_JOB + ':' + key;
-  return PENDING_DELETES.has(pkey) || GONE_CLIPS.has(pkey);
+  return clipHiddenOf(c, CURRENT_JOB, PENDING_DELETES, GONE_CLIPS);
 }
 
-/* Удалять можно у сервиса, после конца прогона (итог прогона пишется
-   целиком и вернул бы удалённое), не в слепом сравнении и только на главной:
-   в окне из истории список прогона живёт в другом месте и не узнал бы об
-   удалении. */
 function manageAllowed() {
-  return SERVICE_MODE && RUN_SETTLED && !RUN_COMPARISON && !!CURRENT_JOB && !!$('clipDeck');
+  return manageAllowedOf(runRules());
 }
 
 function syncManage() {
@@ -7322,17 +7115,9 @@ function showClipToast(text, { undoKey = '', error = false } = {}) {
   return toast;
 }
 
-/* Причина отказа — по коду сервера (jobs/clip_manage.ClipManageError). */
 function deleteRefusalText(code) {
   const tr = currentTr();
-  const known = {
-    run_active: ['js_del_err_run_active', 'Дождитесь конца нарезки: пока она идёт, клипы удалять нельзя'],
-    comparison: ['js_del_err_comparison', 'В слепом сравнении клипы не удаляются'],
-    render_pending: ['js_del_err_render', 'Клип сейчас перерисовывается — удалите его, когда перерисовка закончится'],
-    clip_busy: ['js_del_err_busy', 'Клип сейчас заменяется — удалите его, когда замена закончится'],
-  };
-  const [key, text] = known[code] || ['js_del_err', 'Клип не удалён. Попробуйте ещё раз.'];
-  return t(tr, key, text);
+  return deleteRefusalTextOf(code, (key, text) => t(tr, key, text));
 }
 
 /* Плитка, на которую перевести фокус, когда удаляемая исчезнет: следующая,
@@ -7388,19 +7173,14 @@ function requestClipDelete(serverKey, fromTile) {
 async function commitClipDelete(pkey, jobId, serverKey) {
   const pending = PENDING_DELETES.get(pkey);
   if (!pending) return;   // успели отменить
-  let res = null;
-  try {
-    res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/clips/${encodeURIComponent(serverKey)}`,
-                      { method: 'DELETE' });
-  } catch (e) {
-    console.error('Clip delete failed', e);
-  }
+  const reply = await deleteClip(jobId, serverKey);
   PENDING_DELETES.delete(pkey);
   pending.toast.remove();
   const here = jobId === CURRENT_JOB;
 
-  // 404 — клипа на сервере уже нет (удалён из другой вкладки): цель достигнута.
-  if (res && (res.status === 204 || res.status === 404)) {
+  // Клипа на сервере больше нет — удалён сейчас или раньше, из другой вкладки:
+  // цель достигнута.
+  if (reply.kind === 'gone') {
     GONE_CLIPS.add(pkey);
     if (here) {
       LAST_CLIPS = LAST_CLIPS.filter(c => clipServerKey(c) !== serverKey);
@@ -7411,10 +7191,8 @@ async function commitClipDelete(pkey, jobId, serverKey) {
 
   // Не удалён — клип возвращается на место, а причина — в сообщении.
   if (here) renderClips(LAST_CLIPS, LAST_PARTIAL);
-  if (res && res.status === 401) { askToSignIn(); return; }
-  let code = '';
-  try { code = ((await res.json()).detail || {}).code || ''; } catch { code = ''; }
-  showClipToast(deleteRefusalText(code), { error: true });
+  if (reply.kind === 'signin') { askToSignIn(); return; }
+  showClipToast(deleteRefusalText(await reply.readCode()), { error: true });
 }
 
 function undoClipDelete(pkey) {
@@ -7442,19 +7220,12 @@ function tileOf(serverKey) {
    несделанные операции: заготовка добавления сменяется клипом, пометка
    «Заменяю…» снимается, когда новый клип встал на место старого. */
 
-/* Два топа — один пул в двух порядках: добавленный клип не вписать ни в
-   один из них. Поэтому там набор только уменьшается. */
 function extendAllowed() {
-  return manageAllowed() && !RUN_UNION && !RUN_SINGLE;
+  return extendAllowedOf(runRules());
 }
 
-/* «Подряд» — части записи по порядку, заменить часть другой нечем. */
 function replaceAllowed() {
-  return extendAllowed() && !RUN_SEQUENTIAL;
-}
-
-function extensionActive(ext) {
-  return !!ext && (ext.status === 'queued' || ext.status === 'running');
+  return replaceAllowedOf(runRules());
 }
 
 function openOps() {
@@ -7463,7 +7234,7 @@ function openOps() {
 }
 
 function extensionBusy() {
-  return extensionActive(EXTENSION) || openOps().length > 0;
+  return extensionBusyOf(EXTENSION, openOps);
 }
 
 function replacingTargets() {
@@ -7520,28 +7291,13 @@ function announceOps({ done, failed }) {
   }
 }
 
-/* Заготовки добавлений в конце колоды. Ключ — id операции: клип придёт с
-   другим ключом (uid), и заготовка уйдёт сама, когда операция станет done. */
 function pendingTiles(tr, clips) {
-  if (!manageAllowed()) return [];
-  const vertical = clips.filter(c => c.vertical_url || isNativeVertical(c)).length * 2 > clips.length;
-  return openOps().filter(op => op.op === 'add').map(op => {
-    const working = op.state === 'working';
-    const label = working ? t(tr, 'js_clip_cutting', 'Режу клип…')
-                          : t(tr, 'js_clip_queued', 'Ждёт очереди…');
-    return {
-      key: 'op-' + op.id,
-      sig: 'op|' + op.state,
-      html: `<div class="cliptile cliptile--pending${working ? ' is-working' : ''}"
-          data-clip-key="op-${esc(op.id)}" aria-busy="true">
-          <span class="cliptile__frame cliptile__frame--${vertical ? 'v' : 'h'}">
-            <span class="cliptile__spinner" aria-hidden="true"></span>
-          </span>
-          <span class="cliptile__body">
-            <span class="cliptile__name">${esc(label)}</span>
-          </span>
-        </div>`,
-    };
+  return pendingTilesOf(clips, runRules(), {
+    openOps,
+    isNativeVertical,
+    esc,
+    label: working => working ? t(tr, 'js_clip_cutting', 'Режу клип…')
+                              : t(tr, 'js_clip_queued', 'Ждёт очереди…'),
   });
 }
 
@@ -7576,38 +7332,13 @@ function syncOpsMarks() {
   });
 }
 
-/* Отказ сервера — словами: коды jobs/extend.request_ops и лимиты тарифа. */
 function clipOpsRefusal(status, detail) {
   const tr = currentTr();
-  const d = detail && typeof detail === 'object' ? detail : {};
-  if (d.code === 'plan_clips') {
-    return t(tr, 'js_ops_err_plan_clips', 'По тарифу в прогоне может быть до {n} клипов.')
-      .replace('{n}', d.allowed);
-  }
-  if (d.code === 'plan_clip_ops') {
-    return t(tr, 'js_ops_err_plan_ops', 'По тарифу в прогоне до {n} замен и добавлений — они закончились.')
-      .replace('{n}', d.allowed);
-  }
-  if (status === 402) return quotaRefusal(d);
-  if (status === 429) return t(tr, 'js_ops_err_rate', 'Слишком часто — попробуйте через несколько минут.');
-  if (typeof detail === 'string') {
-    const text = errorText(tk, detail);
-    if (text) return text;
-  }
-  const known = {
-    run_active: ['js_ops_err_run_active', 'Дождитесь конца нарезки — потом можно дорезать.'],
-    busy: ['js_ops_err_busy', 'Сейчас идёт другая нарезка — дорежем, когда она закончится.'],
-    comparison: ['js_ops_err_comparison', 'В слепом сравнении набор клипов не меняется.'],
-    union: ['js_ops_err_union', 'В режиме двух топов клипы можно только удалять.'],
-    sequential_replace: ['js_ops_err_sequential', 'В режиме «подряд» части не заменяются — дорежьте следующие.'],
-    single_clip: ['js_ops_err_single_clip', 'Это нарезка готового клипа: других моментов у неё нет.'],
-    clip_not_found: ['js_ops_err_not_found', 'Клип не найден — возможно, он уже удалён.'],
-    clip_busy: ['js_ops_err_clip_busy', 'Этот клип уже заменяется.'],
-    moment_unavailable: ['js_ops_err_moment', 'Этот момент уже занят — выберите другой.'],
-    queue: ['js_ops_err_queue', 'Очередь недоступна — попробуйте чуть позже.'],
-  };
-  const [key, text] = known[d.code] || ['js_ops_err', 'Не получилось — попробуйте ещё раз.'];
-  return t(tr, key, text);
+  return clipOpsRefusalOf(status, detail, {
+    say: (key, text) => t(tr, key, text),
+    quota: quotaRefusal,
+    serverText: code => errorText(tk, code),
+  });
 }
 
 /* Отправить операцию. Возвращает ответ 202 или null — отказ уже объяснён
@@ -7615,24 +7346,13 @@ function clipOpsRefusal(status, detail) {
 async function requestClipOps(path, body) {
   if (!extendAllowed()) return null;
   const jobId = CURRENT_JOB;
-  let res = null;
-  try {
-    res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}${path}`, {
-      method: 'POST',
-      // devHeaders — режим разработчика: сервер снимет лимиты, если разрешено.
-      headers: Object.assign({ 'Content-Type': 'application/json' }, devHeaders()),
-      body: JSON.stringify(body),
-    });
-  } catch (e) {
-    console.error('Clip operation request failed', e);
-  }
-  if (res && res.status === 401) { askToSignIn(); return null; }
-  let data = null;
-  try { data = res ? await res.json() : null; } catch { data = null; }
-  if (!res || res.status !== 202 || !data) {
-    showClipToast(clipOpsRefusal(res ? res.status : 0, data && data.detail), { error: true });
+  const reply = await sendClipOps(jobId, path, body, devHeaders);
+  if (reply.kind === 'signin') { askToSignIn(); return null; }
+  if (reply.kind === 'refused') {
+    showClipToast(clipOpsRefusal(reply.status, reply.detail), { error: true });
     return null;
   }
+  const data = reply.data;
   if (jobId !== CURRENT_JOB) return data;
 
   const now = Date.now();
@@ -7654,7 +7374,7 @@ async function requestClipAdd(button) {
   const count = Math.max(1, Math.min(20, parseInt(field ? field.value : '1', 10) || 1));
   if (button) button.disabled = true;
   try {
-    const data = await requestClipOps('/clips', { count });
+    const data = await requestClipOps(CLIP_ADD_PATH, { count });
     if (data) {
       const tr = currentTr();
       showClipToast(t(tr, 'js_ops_added', 'Режу — новые клипы появятся в конце колоды'));
@@ -7667,8 +7387,7 @@ async function requestClipAdd(button) {
 async function requestClipReplace(serverKey, candidateId = null) {
   if (!serverKey || !replaceAllowed()) return null;
   if (replacingTargets().has(serverKey) || clipHidden({ uid: serverKey })) return null;
-  const data = await requestClipOps('/clips/' + encodeURIComponent(serverKey) + '/replace',
-                                    candidateId ? { candidate_id: candidateId } : {});
+  const data = await requestClipOps(clipReplacePath(serverKey), clipReplaceBody(candidateId));
   if (data) {
     const tr = currentTr();
     showClipToast(t(tr, 'js_ops_replacing', 'Режу замену — старый клип останется, пока новый не готов'));
@@ -7876,7 +7595,7 @@ async function pickMoment(button, kind) {
   controls.forEach(el => { el.disabled = true; });
   const data = kind === 'replace'
     ? await requestClipReplace(target, candidate)
-    : await requestClipOps('/clips', { candidate_id: candidate });
+    : await requestClipOps(CLIP_ADD_PATH, { candidate_id: candidate });
   if (data && kind === 'add') {
     showClipToast(t(currentTr(), 'js_ops_added', 'Режу — новые клипы появятся в конце колоды'));
   }

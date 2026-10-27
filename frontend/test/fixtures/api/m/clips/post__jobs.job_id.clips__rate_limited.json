@@ -1,0 +1,32 @@
+{
+  "meta": {
+    "id": "m.clips.post__jobs.job_id.clips__rate_limited",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/jobs/{job_id}/clips",
+    "scenario": "rate_limited",
+    "capturedAt": "2026-10-20",
+    "notes": "Счётчик «clip-ops» человека исчерпан (settings.renders_per_hour в час): заполнен вызовами ratelimit.hit на тот же ключ."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/jobs/<uuid:1>/clips",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "count": 1
+    }
+  },
+  "response": {
+    "status": 429,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Слишком часто. Подождите немного и повторите."
+    }
+  }
+}

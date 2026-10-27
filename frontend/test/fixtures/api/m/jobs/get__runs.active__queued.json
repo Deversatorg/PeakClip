@@ -1,0 +1,53 @@
+{
+  "meta": {
+    "id": "m.jobs.get__runs.active__queued",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/runs/active",
+    "scenario": "queued",
+    "capturedAt": "2026-10-20",
+    "notes": "Прогон ждёт воркера: status queued, live.stage равно queued, клипов нет. Состояние задано данными, как в test_queue.py и test_resume_run.py: строка в jobs, снимок прогресса и журнал в Redis; воркер не запускался. Хранилища (S3) в снятии нет: адреса клипов /files/..., без подписанных ссылок."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/runs/active",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "run": {
+        "runId": "<uuid:1>",
+        "vodId": "1",
+        "platform": "twitch",
+        "title": "Стрим",
+        "sourceUrl": "https://www.twitch.tv/videos/1",
+        "startedAt": "<ts>",
+        "vodDurationSec": 1.0,
+        "status": "queued",
+        "reranker": "off",
+        "elapsedSec": 0,
+        "expiresAt": null,
+        "pinned": false,
+        "pinnedAt": null,
+        "clips": [],
+        "live": {
+          "stage": "queued",
+          "percent": 0,
+          "cutting": null,
+          "queued": true,
+          "stale": false,
+          "expected": 3,
+          "moments": 0
+        }
+      }
+    }
+  }
+}

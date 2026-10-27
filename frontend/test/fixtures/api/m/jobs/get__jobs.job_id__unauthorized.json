@@ -1,0 +1,27 @@
+{
+  "meta": {
+    "id": "m.jobs.get__jobs.job_id__unauthorized",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/jobs/{job_id}",
+    "scenario": "unauthorized",
+    "capturedAt": "2026-10-20",
+    "notes": "Гость (или сессия кончилась посреди прогона: legacy.js тогда просит войти и ждёт)."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/jobs/<uuid:1>",
+    "query": {},
+    "headers": {},
+    "body": null
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Нужно войти"
+    }
+  }
+}

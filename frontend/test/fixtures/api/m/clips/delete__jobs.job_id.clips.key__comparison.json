@@ -1,0 +1,32 @@
+{
+  "meta": {
+    "id": "m.clips.delete__jobs.job_id.clips.key__comparison",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "DELETE /api/jobs/{job_id}/clips/{key}",
+    "scenario": "comparison",
+    "capturedAt": "2026-10-20",
+    "notes": "Слепое сравнение: оценка идёт по всему показанному набору сразу."
+  },
+  "request": {
+    "method": "DELETE",
+    "path": "/api/jobs/<uuid:1>/clips/uid-c1",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": {
+        "code": "comparison",
+        "message": "В слепом сравнении клипы не удаляются: оценка идёт по всему набору"
+      }
+    }
+  }
+}

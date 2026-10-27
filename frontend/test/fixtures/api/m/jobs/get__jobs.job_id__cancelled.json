@@ -1,0 +1,65 @@
+{
+  "meta": {
+    "id": "m.jobs.get__jobs.job_id__cancelled",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/jobs/{job_id}",
+    "scenario": "cancelled",
+    "capturedAt": "2026-10-20",
+    "notes": "Задача, отменённая в очереди настоящим POST .../cancel: сразу cancelled, error с текстом отмены, finished_at. Состояние задано данными, как в test_queue.py и test_resume_run.py: строка в jobs, снимок прогресса и журнал в Redis; воркер не запускался. Хранилища (S3) в снятии нет: адреса клипов /files/..., без подписанных ссылок."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/jobs/<uuid:1>",
+    "query": {
+      "log_from": "0"
+    },
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "status": "cancelled",
+      "run_id": null,
+      "progress": {},
+      "log_lines": [],
+      "log_total": 0,
+      "clips": [],
+      "plot_url": null,
+      "error": "Задача отменена пользователем",
+      "run_status": null,
+      "degradation_reason": "",
+      "comparison": null,
+      "ranking_groups": null,
+      "candidates": {},
+      "feedback_submitted": false,
+      "extension": null,
+      "sequential": false,
+      "single_clip": false,
+      "job": {
+        "job_id": "<uuid:1>",
+        "kind": "run",
+        "parent_id": null,
+        "status": "cancelled",
+        "title": "Стрим",
+        "queued_at": "<ts>",
+        "started_at": null,
+        "finished_at": "<ts>",
+        "params": {
+          "url": "https://www.twitch.tv/videos/1",
+          "platform": "twitch",
+          "mode": "highlights",
+          "top": 3,
+          "burn_subs": false,
+          "vertical": "off"
+        }
+      }
+    }
+  }
+}

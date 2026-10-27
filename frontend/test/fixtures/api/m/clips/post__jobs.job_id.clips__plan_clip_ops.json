@@ -1,0 +1,37 @@
+{
+  "meta": {
+    "id": "m.clips.post__jobs.job_id.clips__plan_clip_ops",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/jobs/{job_id}/clips",
+    "scenario": "plan_clip_ops",
+    "capturedAt": "2026-10-20",
+    "notes": "В прогоне уже пять добавлений и замен (ops_used) — потолок тарифа free."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/jobs/<uuid:1>/clips",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "count": 1
+    }
+  },
+  "response": {
+    "status": 402,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": {
+        "code": "plan_clip_ops",
+        "requested": 6,
+        "allowed": 5,
+        "plan": "free"
+      }
+    }
+  }
+}

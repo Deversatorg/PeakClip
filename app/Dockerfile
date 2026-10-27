@@ -28,7 +28,9 @@ FROM node:22-slim AS frontend
 WORKDIR /frontend
 COPY --from=frontend-src package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
-COPY --from=frontend-src index.html vite.config.js ./
+# tsconfig.json — рядом с vite.config.js: приложение импортирует .ts, и сборка
+# образа должна видеть те же настройки, что локальная.
+COPY --from=frontend-src index.html vite.config.js tsconfig.json ./
 COPY --from=frontend-src public/ ./public/
 COPY --from=frontend-src src/ ./src/
 RUN npm run build

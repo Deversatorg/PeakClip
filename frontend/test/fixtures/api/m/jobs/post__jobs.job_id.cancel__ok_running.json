@@ -1,0 +1,30 @@
+{
+  "meta": {
+    "id": "m.jobs.post__jobs.job_id.cancel__ok_running",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/jobs/{job_id}/cancel",
+    "scenario": "ok_running",
+    "capturedAt": "2026-10-20",
+    "notes": "Идущий прогон: ответ тот же, что у очереди, но строка остаётся running (проверено при снятии) — в Redis выставлен флаг отмены, прогон закроет воркер; исход покажет опрос. Состояние задано данными, как в test_queue.py и test_resume_run.py: строка в jobs, снимок прогресса и журнал в Redis; воркер не запускался. Хранилища (S3) в снятии нет: адреса клипов /files/..., без подписанных ссылок."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/jobs/<uuid:1>/cancel",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "ok": true,
+      "status": "cancelled"
+    }
+  }
+}

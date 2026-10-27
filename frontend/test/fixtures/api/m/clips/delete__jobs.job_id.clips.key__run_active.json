@@ -1,0 +1,32 @@
+{
+  "meta": {
+    "id": "m.clips.delete__jobs.job_id.clips.key__run_active",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "DELETE /api/jobs/{job_id}/clips/{key}",
+    "scenario": "run_active",
+    "capturedAt": "2026-10-20",
+    "notes": "Прогон ещё идёт: его итог пишется целиком в конце, правка сейчас потерялась бы."
+  },
+  "request": {
+    "method": "DELETE",
+    "path": "/api/jobs/<uuid:1>/clips/uid-c1",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": {
+        "code": "run_active",
+        "message": "Дождитесь конца нарезки: пока она идёт, набор клипов меняется"
+      }
+    }
+  }
+}

@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:unit": "vitest run",
+    "compare:legacy": "node --disable-warning=ExperimentalWarning tools/legacy-compare/run.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

@@ -3103,7 +3103,7 @@ pre#log{
    в клип не попал. Кислотная область — где музыка звучит, ручки по её краям
    подрезают вступление и уход. Полоска сверху — весь трек с окном выбранного
    куска. Красный в палитре — «пик и реакция», белые черты — что звучит сейчас.
-   Ширина полей — 10%, как LANE_MARGIN в legacy.js. */
+   Ширина полей — 10%, как LANE_MARGIN в shared/media/musicLane.ts. */
 .clip__music-over, .clip__music-lane{
   position:relative; margin-top:6px; overflow:hidden;
   background:var(--ink-900); border:1px solid var(--border); border-radius:2px;

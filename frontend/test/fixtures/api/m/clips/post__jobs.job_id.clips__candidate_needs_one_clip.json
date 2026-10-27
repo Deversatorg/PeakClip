@@ -1,0 +1,33 @@
+{
+  "meta": {
+    "id": "m.clips.post__jobs.job_id.clips__candidate_needs_one_clip",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/jobs/{job_id}/clips",
+    "scenario": "candidate_needs_one_clip",
+    "capturedAt": "2026-10-20",
+    "notes": "count больше 1 вместе с candidate_id. detail — строка, не объект."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/jobs/<uuid:1>/clips",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "count": 2,
+      "candidate_id": "c4"
+    }
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Выбранный момент — это один клип"
+    }
+  }
+}

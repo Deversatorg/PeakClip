@@ -1,0 +1,459 @@
+{
+  "meta": {
+    "id": "m.jobs.get__jobs.job_id__done_extending",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/jobs/{job_id}",
+    "scenario": "done_extending",
+    "capturedAt": "2026-10-20",
+    "notes": "Законченный прогон, к которому принята дорезка двух клипов (настоящий POST .../clips): в `extension` активная дорезка с операциями. Очередь подменена: дорезка остаётся в статусе queued, воркер не запускается. Состояние задано данными, как в test_queue.py и test_resume_run.py: строка в jobs, снимок прогресса и журнал в Redis; воркер не запускался. Хранилища (S3) в снятии нет: адреса клипов /files/..., без подписанных ссылок."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/jobs/<uuid:1>",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "status": "done",
+      "run_id": "<uuid:2>",
+      "progress": {
+        "vod": {
+          "title": "Стрим",
+          "duration": 7200.0
+        },
+        "scan": {
+          "done": 5,
+          "phase": "refine",
+          "total": 5,
+          "messages": 52310
+        },
+        "label": "Готово",
+        "stage": "done",
+        "signal": {
+          "values": [
+            0.2667,
+            0.3333,
+            0.6,
+            0.4,
+            0.8,
+            0.5333,
+            0.2667,
+            1.0,
+            0.4,
+            0.3333,
+            0.2667,
+            0.2667
+          ],
+          "duration": 7200.0
+        },
+        "cutting": {
+          "step": "Готово",
+          "label": "Клип 3 из 3",
+          "total": 3,
+          "current": 3
+        },
+        "moments": [
+          {
+            "z": 7.2,
+            "at": 310.0,
+            "to": 330.0,
+            "from": 300.0,
+            "mode": null,
+            "span": 30,
+            "time": "0:05:00",
+            "index": 1,
+            "reactors": 48.0,
+            "percentile": 98.5,
+            "chapter_title": null
+          },
+          {
+            "z": 6.1,
+            "at": 610.0,
+            "to": 630.0,
+            "from": 600.0,
+            "mode": null,
+            "span": 30,
+            "time": "0:10:00",
+            "index": 2,
+            "reactors": 37.0,
+            "percentile": 97.5,
+            "chapter_title": null
+          },
+          {
+            "z": 5.4,
+            "at": 910.0,
+            "to": 930.0,
+            "from": 900.0,
+            "mode": null,
+            "span": 30,
+            "time": "0:15:00",
+            "index": 3,
+            "reactors": 29.0,
+            "percentile": 96.5,
+            "chapter_title": null
+          }
+        ],
+        "percent": 100,
+        "coverage": 100.0
+      },
+      "log_lines": [],
+      "log_total": 0,
+      "clips": [
+        {
+          "uid": "uid-c1",
+          "url": "/files/<uuid:1>/clip_1_0-01-00_Клип c1.mp4",
+          "clip": "clip_1_0-01-00_Клип c1.mp4",
+          "title": "Клип c1",
+          "words": false,
+          "language": "ru",
+          "subtitles": {
+            "style": "tiktok_classic",
+            "burned": false,
+            "position": "auto"
+          },
+          "duration_s": 30.0,
+          "event_time": "0:05:00",
+          "description": "",
+          "audio_filter": "clean",
+          "candidate_id": "c1",
+          "clip_version": {
+            "moment": {
+              "platform": "twitch",
+              "source_id": "1",
+              "candidate_id": "c1",
+              "event_seconds": 310.0,
+              "schema_version": "clip-contract-v1"
+            },
+            "settings": {
+              "use_asr": true,
+              "language": "ru",
+              "renderer": "cutter-v1",
+              "asr_model": "large-v3-turbo",
+              "resolution": "720p",
+              "audio_filter": "clean",
+              "max_duration": 45,
+              "vertical_mode": "",
+              "subtitle_style": "tiktok_classic",
+              "dynamic_duration": false
+            },
+            "version_id": "81187a9e338ba7deeed46654",
+            "verification": "unverified",
+            "render_window": {
+              "end": 330.0,
+              "start": 300.0
+            },
+            "schema_version": "clip-contract-v1",
+            "boundary_source": "chat",
+            "requested_window": {
+              "end": 330.0,
+              "start": 300.0
+            },
+            "measured_duration": null,
+            "parent_version_id": null
+          },
+          "subtitle_url": "/files/<uuid:1>/clip_1_0-01-00_Клип c1.ass",
+          "title_profile": "tiktok_classic",
+          "vertical_file": "",
+          "vertical_mode": "",
+          "subtitle_error": "",
+          "subtitle_lines": 0,
+          "subtitle_style": "tiktok_classic",
+          "boundary_source": "chat",
+          "vertical_reason": "",
+          "subtitle_warning": "",
+          "version_manifest": "clip-version-81187a9e338ba7deeed46654.json",
+          "vertical_template": "",
+          "vertical_confidence": 0.0,
+          "rating": null
+        },
+        {
+          "uid": "uid-c2",
+          "url": "/files/<uuid:1>/clip_2_0-02-00_Клип c2.mp4",
+          "clip": "clip_2_0-02-00_Клип c2.mp4",
+          "title": "Клип c2",
+          "words": false,
+          "language": "ru",
+          "subtitles": {
+            "style": "tiktok_classic",
+            "burned": false,
+            "position": "auto"
+          },
+          "duration_s": 30.0,
+          "event_time": "0:10:00",
+          "description": "",
+          "audio_filter": "clean",
+          "candidate_id": "c2",
+          "clip_version": {
+            "moment": {
+              "platform": "twitch",
+              "source_id": "1",
+              "candidate_id": "c2",
+              "event_seconds": 610.0,
+              "schema_version": "clip-contract-v1"
+            },
+            "settings": {
+              "use_asr": true,
+              "language": "ru",
+              "renderer": "cutter-v1",
+              "asr_model": "large-v3-turbo",
+              "resolution": "720p",
+              "audio_filter": "clean",
+              "max_duration": 45,
+              "vertical_mode": "",
+              "subtitle_style": "tiktok_classic",
+              "dynamic_duration": false
+            },
+            "version_id": "d15ee4141010456c37e90cf1",
+            "verification": "unverified",
+            "render_window": {
+              "end": 630.0,
+              "start": 600.0
+            },
+            "schema_version": "clip-contract-v1",
+            "boundary_source": "chat",
+            "requested_window": {
+              "end": 630.0,
+              "start": 600.0
+            },
+            "measured_duration": null,
+            "parent_version_id": null
+          },
+          "subtitle_url": "/files/<uuid:1>/clip_2_0-02-00_Клип c2.ass",
+          "title_profile": "tiktok_classic",
+          "vertical_file": "",
+          "vertical_mode": "",
+          "subtitle_error": "",
+          "subtitle_lines": 0,
+          "subtitle_style": "tiktok_classic",
+          "boundary_source": "chat",
+          "vertical_reason": "",
+          "subtitle_warning": "",
+          "version_manifest": "clip-version-d15ee4141010456c37e90cf1.json",
+          "vertical_template": "",
+          "vertical_confidence": 0.0,
+          "rating": null
+        },
+        {
+          "uid": "uid-c3",
+          "url": "/files/<uuid:1>/clip_3_0-03-00_Клип c3.mp4",
+          "clip": "clip_3_0-03-00_Клип c3.mp4",
+          "title": "Клип c3",
+          "words": false,
+          "language": "ru",
+          "subtitles": {
+            "style": "tiktok_classic",
+            "burned": false,
+            "position": "auto"
+          },
+          "duration_s": 30.0,
+          "event_time": "0:15:00",
+          "description": "",
+          "audio_filter": "clean",
+          "candidate_id": "c3",
+          "clip_version": {
+            "moment": {
+              "platform": "twitch",
+              "source_id": "1",
+              "candidate_id": "c3",
+              "event_seconds": 910.0,
+              "schema_version": "clip-contract-v1"
+            },
+            "settings": {
+              "use_asr": true,
+              "language": "ru",
+              "renderer": "cutter-v1",
+              "asr_model": "large-v3-turbo",
+              "resolution": "720p",
+              "audio_filter": "clean",
+              "max_duration": 45,
+              "vertical_mode": "",
+              "subtitle_style": "tiktok_classic",
+              "dynamic_duration": false
+            },
+            "version_id": "37387eaa5c50b06f077728a5",
+            "verification": "unverified",
+            "render_window": {
+              "end": 930.0,
+              "start": 900.0
+            },
+            "schema_version": "clip-contract-v1",
+            "boundary_source": "chat",
+            "requested_window": {
+              "end": 930.0,
+              "start": 900.0
+            },
+            "measured_duration": null,
+            "parent_version_id": null
+          },
+          "subtitle_url": "/files/<uuid:1>/clip_3_0-03-00_Клип c3.ass",
+          "title_profile": "tiktok_classic",
+          "vertical_file": "",
+          "vertical_mode": "",
+          "subtitle_error": "",
+          "subtitle_lines": 0,
+          "subtitle_style": "tiktok_classic",
+          "boundary_source": "chat",
+          "vertical_reason": "",
+          "subtitle_warning": "",
+          "version_manifest": "clip-version-37387eaa5c50b06f077728a5.json",
+          "vertical_template": "",
+          "vertical_confidence": 0.0,
+          "rating": null
+        }
+      ],
+      "plot_url": "/files/<uuid:1>/engagement_plot.png",
+      "error": "",
+      "run_status": "ok",
+      "degradation_reason": "",
+      "comparison": null,
+      "ranking_groups": null,
+      "candidates": {
+        "c1": {
+          "candidate_id": "c1",
+          "time": "0:05:00",
+          "event_seconds": 310.0,
+          "clip_start": 300.0,
+          "clip_end": 330.0,
+          "rank_score": 99.0,
+          "rank_percentile": 98.5,
+          "coverage": 0.62,
+          "reaction_share": 0.31
+        },
+        "c2": {
+          "candidate_id": "c2",
+          "time": "0:10:00",
+          "event_seconds": 610.0,
+          "clip_start": 600.0,
+          "clip_end": 630.0,
+          "rank_score": 98.0,
+          "rank_percentile": 97.5,
+          "coverage": 0.62,
+          "reaction_share": 0.31
+        },
+        "c3": {
+          "candidate_id": "c3",
+          "time": "0:15:00",
+          "event_seconds": 910.0,
+          "clip_start": 900.0,
+          "clip_end": 930.0,
+          "rank_score": 97.0,
+          "rank_percentile": 96.5,
+          "coverage": 0.62,
+          "reaction_share": 0.31
+        },
+        "c4": {
+          "candidate_id": "c4",
+          "time": "0:20:00",
+          "event_seconds": 1210.0,
+          "clip_start": 1200.0,
+          "clip_end": 1230.0,
+          "rank_score": 96.0,
+          "rank_percentile": 95.5,
+          "coverage": 0.62,
+          "reaction_share": 0.31
+        },
+        "c5": {
+          "candidate_id": "c5",
+          "time": "0:25:00",
+          "event_seconds": 1510.0,
+          "clip_start": 1500.0,
+          "clip_end": 1530.0,
+          "rank_score": 95.0,
+          "rank_percentile": 94.5,
+          "coverage": 0.62,
+          "reaction_share": 0.31
+        },
+        "c6": {
+          "candidate_id": "c6",
+          "time": "0:30:00",
+          "event_seconds": 1810.0,
+          "clip_start": 1800.0,
+          "clip_end": 1830.0,
+          "rank_score": 94.0,
+          "rank_percentile": 93.5,
+          "coverage": 0.62,
+          "reaction_share": 0.31
+        },
+        "c7": {
+          "candidate_id": "c7",
+          "time": "0:35:00",
+          "event_seconds": 2110.0,
+          "clip_start": 2100.0,
+          "clip_end": 2130.0,
+          "rank_score": 93.0,
+          "rank_percentile": 92.5,
+          "coverage": 0.62,
+          "reaction_share": 0.31
+        },
+        "c8": {
+          "candidate_id": "c8",
+          "time": "0:40:00",
+          "event_seconds": 2410.0,
+          "clip_start": 2400.0,
+          "clip_end": 2430.0,
+          "rank_score": 92.0,
+          "rank_percentile": 91.5,
+          "coverage": 0.62,
+          "reaction_share": 0.31
+        }
+      },
+      "feedback_submitted": false,
+      "extension": {
+        "id": "<uuid:3>",
+        "status": "queued",
+        "error": "",
+        "ops": [
+          {
+            "id": "<op-id:1>",
+            "op": "add",
+            "error": "",
+            "state": "pending",
+            "chosen": false,
+            "target": null,
+            "result_uid": null,
+            "candidate_id": null
+          },
+          {
+            "id": "<op-id:2>",
+            "op": "add",
+            "error": "",
+            "state": "pending",
+            "chosen": false,
+            "target": null,
+            "result_uid": null,
+            "candidate_id": null
+          }
+        ]
+      },
+      "sequential": false,
+      "single_clip": false,
+      "job": {
+        "job_id": "<uuid:1>",
+        "kind": "run",
+        "parent_id": null,
+        "status": "done",
+        "title": "Стрим",
+        "queued_at": "<ts>",
+        "started_at": "<ts>",
+        "finished_at": "<ts>",
+        "params": {
+          "url": "https://www.twitch.tv/videos/1",
+          "platform": "twitch",
+          "mode": "highlights",
+          "top": 3,
+          "burn_subs": false,
+          "vertical": "off"
+        }
+      }
+    }
+  }
+}
