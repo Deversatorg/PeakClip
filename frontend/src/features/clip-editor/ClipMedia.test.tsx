@@ -1,6 +1,7 @@
 import { act, fireEvent, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import ClipMedia from './ClipMedia'
+import { clipTitleStore } from './clipTitleStore'
 import * as versionStore from './versionStore'
 
 const props = {
@@ -11,13 +12,13 @@ const props = {
   preload: 'metadata' as const,
   src: '/media/clip.mp4',
   styleId: 'bold',
-  titleDisplay: 'A title',
 }
 
 describe('ClipMedia', () => {
-  afterEach(() => versionStore.clearAll())
+  afterEach(() => { versionStore.clearAll(); clipTitleStore.clearAll() })
 
   it('renders the legacy media structure, orientation, and video attributes', () => {
+    clipTitleStore.ensure('clip-1', 'A title')
     const { container } = render(<ClipMedia {...props} />)
     const media = container.querySelector('.clip__media')!
     const preview = media.querySelector('.clip__preview-box')!
@@ -35,20 +36,21 @@ describe('ClipMedia', () => {
     expect(media.querySelector('.clip__composite-mount')).toBeInTheDocument()
     expect(media.querySelector('.clip__title-overlay')).toHaveAttribute('data-style', 'bold')
     expect(media.querySelector('.clip__title-overlay')).toHaveAttribute('aria-hidden', 'true')
-    expect(media.querySelector('.clip__title-overlay-text')).toHaveTextContent('A title')
+    expect(media.querySelector('.clip__title-overlay-text')).toHaveTextContent('A TITLE')
     expect(media.lastElementChild).toHaveClass('clip__vers')
     expect(media.lastElementChild).toHaveAttribute('hidden')
   })
 
   it('escapes title text and renders horizontal mode with no preload', () => {
-    const { container } = render(<ClipMedia {...props} isVertical={false} preload="none" titleDisplay={'<img src=x onerror="bad"> & title'} />)
+    clipTitleStore.ensure('clip-1', '<img src=x onerror="bad"> & title')
+    const { container } = render(<ClipMedia {...props} isVertical={false} preload="none" />)
     const preview = container.querySelector('.clip__preview-box')!
     const video = container.querySelector('video')!
 
     expect(preview).toHaveClass('clip__preview-box--h')
     expect(video).toHaveClass('clip__player--h')
     expect(video).toHaveAttribute('preload', 'none')
-    expect(container.querySelector('.clip__title-overlay-text')).toHaveTextContent('<img src=x onerror="bad"> & title')
+    expect(container.querySelector('.clip__title-overlay-text')?.textContent).toContain('<IMG')
     expect(container.querySelector('.clip__title-overlay-text img')).toBeNull()
   })
 
@@ -72,6 +74,15 @@ describe('ClipMedia', () => {
     expect(onVersionSwitch).toHaveBeenCalledWith('v2')
     act(() => versionStore.setUi('clip-1', { busy: true, status: 'Переключаю…' }))
     expect(container.querySelector('.clip__vers-status')).toHaveClass('is-busy')
+    expect(container.querySelector('video')).toBe(video)
+  })
+
+  it('follows the title store without replacing the video', () => {
+    clipTitleStore.ensure('clip-1', 'Первое')
+    const { container } = render(<ClipMedia {...props} />)
+    const video = container.querySelector('video')
+    act(() => { clipTitleStore.set('clip-1', 'Второе название') })
+    expect(container.querySelector('.clip__title-overlay-text')).toHaveTextContent('ВТОРОЕ НАЗВАНИЕ')
     expect(container.querySelector('video')).toBe(video)
   })
 })

@@ -1,4 +1,3 @@
-import { formatTitleForOverlay } from './titleOverlay.js';
 import { createElement } from 'react';
 import { hideSubtitles, showSubtitles, subtitlesOn } from './subtitleOverlay.js';
 import { SubtitlePreviewController } from './features/clip-editor/subtitlePreview';
@@ -3482,7 +3481,6 @@ function renderClipMedia(card, entry) {
     preload: hero ? 'metadata' : 'none',
     src: (vertical || wide) + '#t=0.1',
     styleId: c.title_profile || c.subtitle_style || 'tiktok_classic',
-    titleDisplay: formatTitleForOverlay(c.title || c.clip || ''),
     onVersionSwitch: id => switchCardVersion(card, id, currentTr()),
   }), { sync: true });
 }
@@ -6979,13 +6977,9 @@ function handleTitleInput(e) {
   // Подтверждение выдавалось под конкретный текст. Текст изменился — значит
   // подтверждать нужно заново.
   syncDownloadCta(card);
-  const overlayText = card.querySelector('.clip__title-overlay-text');
+  // Текст наложения рисует ClipMedia из хранилища названий.
   const overlay = card.querySelector('.clip__title-overlay');
   const typed = clipTitle(card);
-  const val = typed.trim();
-  if (overlayText) {
-    overlayText.textContent = formatTitleForOverlay(val);
-  }
   if (overlay) {
     overlay.classList.remove('is-hidden');
   }
@@ -6997,8 +6991,6 @@ function handleTitleInput(e) {
     twin.dataset.touched = '1';
     setClipTitle(twin, typed);
     syncDownloadCta(twin);
-    const text = twin.querySelector('.clip__title-overlay-text');
-    if (text) text.textContent = formatTitleForOverlay(val);
     const layer = twin.querySelector('.clip__title-overlay');
     if (layer) layer.classList.remove('is-hidden');
     syncTileTitle(twin);
@@ -7130,8 +7122,6 @@ function applyBurnResult(card, data, newTitle, tr) {
   if (field) {
     if (newTitle && typeof newTitle === 'string' && clipTitle(card).trim() !== newTitle) setClipTitle(card, newTitle);
     if (!isValidClipUrl(links?.wideUrl)) recoverClipUrl(card);
-    const overlayText = card.querySelector('.clip__title-overlay-text');
-    if (overlayText) overlayText.textContent = formatTitleForOverlay(clipTitle(card).trim());
   }
   card.dataset.touched = '1';
   syncTileTitle(card);
