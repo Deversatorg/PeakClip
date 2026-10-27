@@ -3734,10 +3734,10 @@ function renderFramePanel(card) {
   const key = input && input.dataset.clipId;
   if (!host || !key) return;
   framingState(key);
-  // The input already holds mediaUrl(c.url); encoding it again breaks signed file URLs.
-  const cleanWideUrl = clipFileLinks(card).wideUrl.replace('.mp4', '.clean.mp4');
+  // The panel derives the clean master from the card's links and follows them.
+  clipFileLinks(card);
   islands.mountIsland(card, 'frame', host, createElement(ConnectedFramePanel, {
-    store: framingStore, domKey: key, cleanWideUrl,
+    store: framingStore, domKey: key,
     onModeChange: () => syncTabSummary(card, 'frame'),
     onRerender: () => rerenderSingleFraming(card, currentTr()),
   }), { afterRelease: () => { if (framingStore.has(key)) framingStore.clearUi(key); } });

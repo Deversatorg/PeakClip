@@ -547,6 +547,55 @@ test('manual framing controls keep crop state in the rerender request', { timeou
   }
 });
 
+test('manual crop editor reads the clean master of a storage-signed clip from the server', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'clip-editor-signed-frame-job')
+      .replaceAll('<uuid:2>', 'clip-editor-signed-frame-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    // В сервисе ссылка клипа — подписанный адрес хранилища, а чистого мастера
+    // в хранилище нет: соседа *.clean.mp4 к такой ссылке не приписать.
+    const signed = 'https://storage.example/b/runs/7/v1/clip.mp4?X-Amz-Signature=abc';
+    reply.clips[0].url = signed;
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': { status: 202, body: { job_id: 'clip-editor-signed-frame-job' } },
+      'GET /api/jobs/clip-editor-signed-frame-job': { status: 200, body: reply },
+      'GET /api/clips/source': { status: 404, body: { detail: { code: 'no_source' } } },
+    });
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 10_000 });
+    await page.locator('#clipDeck .cliptile').first().click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    const card = page.locator('#clipStage .clip:not([hidden])');
+    await card.locator('.clip__tab[data-tab="frame"]').click();
+    await card.locator('.clip__framing-mode-btn[data-mode="manual"]').click();
+    const source = new URL(await card.locator('.clip__crop-source').getAttribute('src'), site.base);
+    assert.equal(source.pathname, '/api/clips/source', 'crop editor asks the server for the clean master');
+    assert.equal(source.searchParams.get('clip'), signed);
+    assert.equal(source.searchParams.get('target'), 'horizontal');
+    assert.equal(source.hash, '#t=0.1');
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
 test('stale framing response cannot update a clip after a new run starts', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен'); return; }
