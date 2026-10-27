@@ -1,0 +1,45 @@
+{
+  "meta": {
+    "id": "m.renders.get__renders.render_id__done_refusal",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/renders/{render_id}",
+    "scenario": "done_refusal",
+    "capturedAt": "2026-10-27",
+    "notes": "После 202 удалён clean.mp4; настоящий RQ SimpleWorker получил отказ locate_and_validate."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/renders/<uuid:1>",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "status": "done",
+      "ok": false,
+      "http_status": 400,
+      "error_type": "error",
+      "error": "Чистый исходный клип не найден; перекадрирование недоступно (повторный кроп уже кадрированного вертикального видео запрещён)",
+      "refusal": "Чистый исходный клип не найден; перекадрирование недоступно (повторный кроп уже кадрированного вертикального видео запрещён)",
+      "results": [
+        {
+          "ok": false,
+          "status": 400,
+          "error_type": "error",
+          "error": "Чистый исходный клип не найден; перекадрирование недоступно (повторный кроп уже кадрированного вертикального видео запрещён)",
+          "refusal": "Чистый исходный клип не найден; перекадрирование недоступно (повторный кроп уже кадрированного вертикального видео запрещён)",
+          "mode": "manual",
+          "clip_url": "/files/<uuid:2>/clip_1_0-01-00_Клип c1.mp4"
+        }
+      ]
+    }
+  }
+}

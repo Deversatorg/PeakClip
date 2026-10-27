@@ -1,0 +1,29 @@
+{
+  "meta": {
+    "id": "m.renders.get__renders.render_id__redis_unavailable",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/renders/{render_id}",
+    "scenario": "redis_unavailable",
+    "capturedAt": "2026-10-27",
+    "notes": "Только на время GET bus.raw_client возвращает None; состояние Redis не меняется."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/renders/<uuid:1>",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Перерисовка не найдена"
+    }
+  }
+}

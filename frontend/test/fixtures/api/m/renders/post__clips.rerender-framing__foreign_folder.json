@@ -1,0 +1,39 @@
+{
+  "meta": {
+    "id": "m.renders.post__clips.rerender-framing__foreign_folder",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/clips/rerender-framing",
+    "scenario": "foreign_folder",
+    "capturedAt": "2026-10-27",
+    "notes": ""
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/clips/rerender-framing",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "clip_url": "/files/<uuid:1>/clip_1_0-01-00_Клип c1.mp4",
+      "mode": "manual",
+      "manual_crop": {
+        "x": 0.2,
+        "y": 0.1,
+        "width": 0.5,
+        "height": 0.8
+      }
+    }
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Файл клипа не найден"
+    }
+  }
+}

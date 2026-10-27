@@ -1,0 +1,52 @@
+{
+  "meta": {
+    "id": "m.renders.post__clips.rerender-framing__invalid_mode",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/clips/rerender-framing",
+    "scenario": "invalid_mode",
+    "capturedAt": "2026-10-27",
+    "notes": ""
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/clips/rerender-framing",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "clip_url": "/files/<uuid:1>/clip_1_0-01-00_Клип c1.mp4",
+      "mode": "not-a-mode",
+      "manual_crop": {
+        "x": 0.2,
+        "y": 0.1,
+        "width": 0.5,
+        "height": 0.8
+      }
+    }
+  },
+  "response": {
+    "status": 422,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": [
+        {
+          "type": "literal_error",
+          "loc": [
+            "body",
+            "mode"
+          ],
+          "msg": "Input should be 'auto', 'smart', 'asd', 'blur', 'layout', 'manual', 'crop', 'static' or 'speakers'",
+          "input": "not-a-mode",
+          "ctx": {
+            "expected": "'auto', 'smart', 'asd', 'blur', 'layout', 'manual', 'crop', 'static' or 'speakers'"
+          }
+        }
+      ]
+    }
+  }
+}
