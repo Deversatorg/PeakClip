@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { expect, it } from 'vitest'
 import { storedClipUrl, storeClipData as storeClipDataOf } from './features/clips/clipStore'
+import * as framingStore from './features/clip-editor/framingStore'
+import { ExportUiStore } from './features/clip-editor/exportUiStore'
 import legacySource from './legacy.js?raw'
 import { isNonEmptyString, isValidClipUrl } from './shared/api/clipUrls'
 import { sliceLegacy } from './test/legacySlice'
@@ -74,20 +76,21 @@ interface Scope {
 }
 
 function createSandbox(): Scope {
-  const framingStates = new Map<string, FramingState>()
+  framingStore.clear()
   return sliceLegacy<Scope>(
     ['recoverClipUrl', 'storeClipData', 'applyBurnResult', 'applyFramingResult'],
     {
       console,
       CLIP_STORE: new Map(),
+      // Export panel state is empty here; these tests exercise clip URLs and titles.
+      exportUiStore: new ExportUiStore(),
       titleStyles: new Map(),
       colorGrades: new Map(),
-      framingStates,
+      framingStore,
       currentTr: () => ({}),
       t: (tr: Record<string, string> | undefined, key: string, def: string) => (tr && tr[key]) || def,
       esc: (s: unknown) => (s ? String(s).replace(/"/g, '&quot;') : ''),
       mediaUrl: (u: string) => u,
-      downloadName: (title: string) => (title || 'clip') + '.mp4',
       applyTitlePreview: () => undefined,
       applyColorPreview: () => undefined,
       syncTileTitle: (card: Card) => {
@@ -106,6 +109,9 @@ function createSandbox(): Scope {
       settleFootage: () => undefined,
       // Полоса «Версии» под плеером (legacy.js: setClipVersions) — ссылкам не нужна.
       setClipVersions: () => undefined,
+      // Export controls are page UI; the state transition under test is the
+      // card's clip URL/title update.
+      renderExportControls: () => undefined,
       // Наложение субтитров в окне клипа (legacy.js: applySubtitlePreview) — ссылкам не нужно.
       applySubtitlePreview: () => undefined,
       // Отметка «что вшито в файл» для выбора перед скачиванием (legacy.js: markBaked).
@@ -113,14 +119,7 @@ function createSandbox(): Scope {
       burnTicker: () => () => undefined,
       pickStyle: () => 'tiktok_classic',
       pickColorGrade: () => null,
-      framingState: (key: string) => {
-        let state = framingStates.get(key)
-        if (!state) {
-          state = { mode: 'auto' }
-          framingStates.set(key, state)
-        }
-        return state
-      },
+      framingState: (key: string) => framingStore.ensure(key),
       twinCards: (card: Card) => card._twins || [],
       // Вынесенное из legacy.js, под теми именами, под которыми оно его импортирует.
       isNonEmptyString,

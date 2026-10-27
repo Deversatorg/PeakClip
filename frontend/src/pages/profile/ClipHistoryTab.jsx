@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { dayLabel, humanBytes, methodLabel } from './format';
 import ClipStage from '../../components/ClipStage';
-import { initLegacy } from '../../legacy';
 import Fold from './Fold';
 import HistoryRun from './HistoryRun';
 import HistoryEmpty from './HistoryEmpty';
@@ -113,24 +112,43 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
      поднимает только окно и его обработчики. После закрытия окна история
      перечитывается: новое название и вшитый файл должны быть видны сразу. */
   const editor = useRef(null);
+  const editorModule = useRef(null);
+  const editorLoad = useRef(null);
+  const editorRequest = useRef(0);
+  const mounted = useRef(true);
   const editedRef = useRef(onEdited);
   useEffect(() => { editedRef.current = onEdited; }, [onEdited]);
   useEffect(() => {
-    try {
-      editor.current = initLegacy();
-    } catch (e) {
-      console.warn('Clip editor init:', e);
-    }
+    mounted.current = true;
     const stage = document.getElementById('clipStage');
     const onClose = () => { if (editedRef.current) editedRef.current(); };
     if (stage) stage.addEventListener('close', onClose);
-    return () => { if (stage) stage.removeEventListener('close', onClose); };
+    return () => {
+      mounted.current = false;
+      editorRequest.current += 1;
+      if (stage) stage.removeEventListener('close', onClose);
+    };
   }, []);
 
   // intent: 'edit' — открыть на вкладке правки, 'burn' — вшить и скачать
   // (выбор у «Скачать» клипа, в который ничего не вшито).
-  function openEditor(runId, candidateId, intent = null) {
-    if (editor.current) editor.current.openRunForEditing(runId, candidateId, intent);
+  async function openEditor(runId, candidateId, intent = null) {
+    const request = ++editorRequest.current;
+    try {
+      if (!editorLoad.current) {
+        editorLoad.current = import('../../legacy').then((module) => {
+          editorModule.current = module;
+          return module;
+        });
+      }
+      const module = editorModule.current || await editorLoad.current;
+      if (!mounted.current || request !== editorRequest.current) return;
+      if (!editor.current) editor.current = module.initLegacy();
+      editor.current.openRunForEditing(runId, candidateId, intent);
+    } catch (e) {
+      console.warn('Clip editor init:', e);
+      editorLoad.current = null;
+    }
   }
 
   const methods = useMemo(

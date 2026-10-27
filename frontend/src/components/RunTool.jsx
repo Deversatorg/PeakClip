@@ -1,9 +1,9 @@
 import ClipStage from './ClipStage';
 
-export default function RunTool() {
+export default function RunTool({ ready = false }) {
   return (
     <>
-<section className="section section--line" id="run" aria-labelledby="run-title">
+<section className="section section--line" id="run" aria-labelledby="run-title" inert={!ready} aria-busy={!ready}>
   <div className="shell">
     <div className="section__head reveal">
       <div className="section__num">03</div>

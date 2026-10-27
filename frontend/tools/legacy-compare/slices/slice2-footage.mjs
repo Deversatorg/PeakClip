@@ -378,12 +378,26 @@ export default {
   sameConsts: ['FOOTAGE_DEFAULTS'],
   stubs(tools) {
     const realT = tools.realFunction('t')
-    return {
+    const world = {
       footageStates: new Map(),
       t: realT,
       realT,
       stubT: (/** @type {any} */ tr, /** @type {string} */ key, /** @type {unknown} */ fallback) => (tr && tr[key]) || fallback,
     }
+    // The React panel now owns footage state. Keep the comparison world's
+    // adapter backed by the same per-case Map used by the old implementation.
+    world.footageSelectionStore = {
+      has: (key) => world.footageStates.has(key),
+      ensure: (key) => {
+        if (!world.footageStates.has(key)) world.footageStates.set(key, { pick: null, burned: null })
+        return world.footageStates.get(key)
+      },
+      setState: (key, state) => {
+        world.footageStates.set(key, state)
+        return state
+      },
+    }
+    return world
   },
   cases: {
     footageStoreKey: plain((r, env) => [any(r, env), any(r, env), any(r, env)]),
@@ -471,13 +485,13 @@ export default {
     {
       id: 'L03-restore-sets-empty',
       file: 'legacy.js',
-      from: 'if (saved) footageStates.set(domKey, saved);',
-      to: 'footageStates.set(domKey, saved || { pick: null, burned: null });',
+      from: 'if (saved) footageSelectionStore.setState(domKey, saved);',
+      to: 'footageSelectionStore.setState(domKey, saved || { pick: null, burned: null });',
     },
     {
       id: 'L04-restore-no-early-return',
       file: 'legacy.js',
-      from: '  if (footageStates.has(domKey)) return;\n  try {\n    const saved = readFootageState',
+      from: '  if (footageSelectionStore.has(domKey)) return;\n  try {\n    const saved = readFootageState',
       to: '  try {\n    const saved = readFootageState',
     },
     {

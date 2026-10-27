@@ -50,9 +50,6 @@ export function subtitleTrack(params) {
   return tracks.get(query);
 }
 
-let current = null;   // { video, jassub, fonts: Set }
-let latest = 0;       // номер последнего вызова: ответ на старый отбрасывается
-
 async function repaint(entry) {
   const { video, jassub } = entry;
   if (!video.videoWidth) return;
@@ -69,75 +66,94 @@ async function repaint(entry) {
    { clip, style, target, position }. Ответ: 'shown', 'empty' (у клипа нет
    слов, которые можно показать), 'failed' (не загрузилось) или 'stale'
    (пока ждали, попросили другое). */
-export async function showSubtitles(video, params) {
-  const call = ++latest;
-  let lib;
-  let track;
-  try {
-    [lib, track] = await Promise.all([loadJassub(), subtitleTrack(params)]);
-  } catch {
-    if (call === latest) await hideSubtitles();
-    return 'failed';
+export function createSubtitleOverlay({ load = loadJassub, getTrack = subtitleTrack, render = repaint } = {}) {
+  let current = null;
+  let latest = 0;
+  // Renderer calls are stateful and often asynchronous. Keep every operation
+  // that can touch the renderer in one ordered lane.
+  let lane = Promise.resolve();
+  const enqueue = (operation) => {
+    const result = lane.then(operation, operation);
+    lane = result.catch(() => {});
+    return result;
+  };
+
+  async function drop(entry = current) {
+    if (!entry) return;
+    if (current === entry) current = null;
+    try { await entry.jassub.destroy(); } catch { /* Already destroyed. */ }
+    if (entry.jassub._canvas?.isConnected) entry.jassub._canvas.remove();
   }
-  if (call !== latest) return 'stale';
-  if (!track || !track.ass) {
-    await dropCurrent();
-    return track ? 'empty' : 'failed';
-  }
-  const fonts = (track.fonts || []).map((url) => new URL(url, location.href).href);
-  if (current && current.video !== video) await dropCurrent();
-  try {
-    if (!current) {
-      const jassub = new lib.JASSUB({
-        video,
-        subContent: track.ass,
-        workerUrl: lib.workerUrl,
-        wasmUrl: lib.wasmUrl,
-        modernWasmUrl: lib.modernWasmUrl,
-        fonts,
-        // Без этого библиотека ищет шрифты в системе через Local Font Access,
-        // и браузер спрашивает у человека разрешение. Нужные файлы и так
-        // переданы — те же, что у прожига.
-        queryFonts: false,
-      });
-      current = { video, jassub, fonts: new Set(fonts) };
-      await jassub.ready;
-    } else {
-      const missing = fonts.filter((url) => !current.fonts.has(url));
-      if (missing.length) {
-        await current.jassub.renderer.addFonts(missing);
-        missing.forEach((url) => current.fonts.add(url));
-      }
-      await current.jassub.renderer.setTrack(track.ass);
+
+  async function show(video, params) {
+    const call = ++latest;
+    let lib;
+    let track;
+    try { [lib, track] = await Promise.all([load(), getTrack(params)]); }
+    catch {
+      if (call === latest) await hide();
+      return 'failed';
     }
     if (call !== latest) return 'stale';
-    await repaint(current);
-    return 'shown';
-  } catch {
-    await dropCurrent();
-    return 'failed';
+
+    return enqueue(async () => {
+      if (call !== latest) return 'stale';
+      if (!track || !track.ass) {
+        await drop();
+        return call !== latest ? 'stale' : track ? 'empty' : 'failed';
+      }
+      const fonts = (track.fonts || []).map((url) => new URL(url, location.href).href);
+      let entry = current;
+      try {
+        if (entry && entry.video !== video) {
+          await drop(entry);
+          entry = null;
+        }
+        if (entry?.failed) {
+          await drop(entry);
+          entry = null;
+        }
+        if (call !== latest) return 'stale';
+        if (!entry) {
+          const jassub = new lib.JASSUB({
+            video, subContent: track.ass, workerUrl: lib.workerUrl,
+            wasmUrl: lib.wasmUrl, modernWasmUrl: lib.modernWasmUrl, fonts,
+            // Fonts are supplied explicitly; do not prompt for local font access.
+            queryFonts: false,
+          });
+          entry = { video, jassub, fonts: new Set(fonts) };
+          current = entry;
+          await jassub.ready;
+        } else {
+          const missing = fonts.filter((url) => !entry.fonts.has(url));
+          if (missing.length) {
+            await entry.jassub.renderer.addFonts(missing);
+            missing.forEach((url) => entry.fonts.add(url));
+          }
+          if (call !== latest) return 'stale';
+          await entry.jassub.renderer.setTrack(track.ass);
+        }
+        if (call !== latest) return 'stale';
+        await render(entry);
+        return call === latest ? 'shown' : 'stale';
+      } catch {
+        // A newer request may arrive while this renderer operation is pending.
+        // Retire this entry by identity and let that request replace it.
+        if (entry) entry.failed = true;
+        if (current === entry && call === latest) await drop(entry);
+        return call === latest ? 'failed' : 'stale';
+      }
+    });
   }
-}
 
-async function dropCurrent() {
-  const entry = current;
-  current = null;
-  if (!entry) return;
-  try {
-    await entry.jassub.destroy();
-  } catch {
-    // Уже разрушено (например, вместе с карточкой) — убирать нечего.
+  async function hide() {
+    latest += 1;
+    await enqueue(() => drop());
   }
-  if (entry.jassub._canvas && entry.jassub._canvas.isConnected) entry.jassub._canvas.remove();
+  return { show, hide, isOn: (video) => !!current && current.video === video };
 }
 
-/* Убрать субтитры. Ждавшие ответа вызовы ничего не покажут. */
-export async function hideSubtitles() {
-  latest += 1;
-  await dropCurrent();
-}
-
-/* Показаны ли сейчас субтитры поверх этого плеера. */
-export function subtitlesOn(video) {
-  return !!current && current.video === video;
-}
+const overlay = createSubtitleOverlay();
+export const showSubtitles = (...args) => overlay.show(...args);
+export const hideSubtitles = () => overlay.hide();
+export const subtitlesOn = (video) => overlay.isOn(video);

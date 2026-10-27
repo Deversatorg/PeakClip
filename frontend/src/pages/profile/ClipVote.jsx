@@ -1,58 +1,39 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  GRADES, NOTE_MAX, TEXT, asksWhy, gradeLabel, reasonsFor, sendRating,
+  GRADES, NOTE_MAX, TEXT, asksWhy, gradeLabel, reasonsFor,
 } from '../../clipRating.js';
+import { ClipVoteController } from '../../features/clip-editor/ClipVoteController';
 
-/* Оценка клипа в бете — в строке клипа истории.
-
-   Та же шкала 0–3, те же запросы и та же разметка, что в окне клипа
-   (clipVote в legacy.js, общий .cvote в index.css): спрашивают об одном, и
-   ответ ложится в одну таблицу. Запрос уходит сразу на нажатие, без
+/* Оценка клипа в истории и окне редактора использует одну шкалу и разметку.
+   Запрос уходит сразу на нажатие, без
    «Отменить»: повторное нажатие на выбранную цифру снимает оценку.
 
-   `saved` — то, что подтвердил сервер; на отказе строка возвращается к нему.
-   Запросы одного клипа идут по очереди: каждый несёт оценку целиком, и
-   заметка, ушедшая, пока сохранялось новое слово, вернула бы прежнее. */
+   Один контроллер хранит подтверждённую оценку и очередь запросов. Два
+   представления одного момента в топах получают один экземпляр; строка
+   истории создаёт свой на время жизни компонента. */
+export default function ClipVote(props) {
+  return <ClipVoteView key={`${props.runId}:${props.clipKey}`} {...props} />;
+}
 
-const SAVED_FOR_MS = 4000;   // сколько висит «Оценка сохранена»
-
-const same = (a, b) => JSON.stringify(a || null) === JSON.stringify(b || null);
-
-/* `onSaved(rating)` — сервер принял оценку (null — снял): история запоминает
-   её поверх своего ответа (historyView.applyMarks), иначе строка, собранная
-   заново при раскрытии нарезки, показала бы прежнюю. */
-export default function ClipVote({ runId, clipKey, rating = null, t, onSaved }) {
-  const [saved, setSaved] = useState(rating);
-  const [shown, setShown] = useState(rating);
-  const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState(null);   // {text, error}
-  const latest = useRef(rating);     // последнее подтверждённое — для очереди
-  const queue = useRef(Promise.resolve());
+function ClipVoteView({ runId, clipKey, rating = null, t, onSaved, controller, variant = 'line' }) {
+  const [localController] = useState(() => new ClipVoteController(rating));
+  const votes = controller || localController;
+  useEffect(() => { localController.setOnSaved(onSaved); }, [localController, onSaved]);
+  useEffect(() => () => localController.dispose(), [localController]);
+  useEffect(() => { votes.reconcile(rating); }, [votes, rating]);
+  const subscribe = useCallback(listener => votes.subscribe(listener), [votes]);
+  const { saved, shown, busy, status } = useSyncExternalStore(
+    subscribe, votes.getSnapshot, votes.getSnapshot);
   const noteRef = useRef(null);
-  const statusTimer = useRef(0);
   const qid = useId();
-
-  /* История перечитана, и оценка там другая — её поставили в окне клипа.
-     Сервер правдивее: берём его, если сами ничего не отправляем. Сравнение
-     по содержимому — каждый ответ истории приходит новыми объектами. */
-  const [server, setServer] = useState(rating);
-  if (!same(server, rating)) {
-    setServer(rating);
-    if (!busy && !same(rating, saved)) {
-      setSaved(rating);
-      setShown(rating);
-    }
-  }
 
   /* Заметка — неуправляемое поле: значение держит сам input. Иначе каждый
      ответ на нажатие кнопки сбивал бы набираемый текст. Подтверждённую
      заметку ставим, только пока человек в поле не пишет. */
   useLayoutEffect(() => {
-    latest.current = saved;
     const note = noteRef.current;
     if (note && document.activeElement !== note) note.value = (saved && saved.note) || '';
   }, [saved]);
-  useEffect(() => () => clearTimeout(statusTimer.current), []);
 
   // Ступень — число, и 0 у неё настоящее: «нет оценки» — это null.
   const grade = shown && Number.isInteger(shown.grade) ? shown.grade : null;
@@ -61,36 +42,16 @@ export default function ClipVote({ runId, clipKey, rating = null, t, onSaved }) 
   const typed = () => (noteRef.current ? noteRef.current.value.trim() : '');
 
   function act(build) {
-    queue.current = queue.current.then(async () => {
-      const prev = latest.current;
-      const next = build(prev);
-      if (next === undefined) return;
-      clearTimeout(statusTimer.current);
-      setShown(next);
-      setBusy(true);
-      setStatus(null);
-      const result = await sendRating(runId, clipKey, next);
-      const truth = result.ok ? result.rating : prev;
-      latest.current = truth;
-      setSaved(truth);
-      setShown(truth);
-      setBusy(false);
-      if (result.ok) {
-        if (onSaved) onSaved(truth);
-        setStatus({ text: t(...(next ? TEXT.saved : TEXT.cleared)) });
-        statusTimer.current = setTimeout(() => setStatus(null), SAVED_FOR_MS);
-      } else {
-        setStatus({ text: t(...(TEXT[result.problem] || TEXT.failed)), error: true });
-      }
-    }).catch(() => {});
+    void votes.act(runId, clipKey, build);
   }
 
   function pick(value) {
     act((prev) => {
       if (prev && prev.grade === value) return null;   // снять
       // Причины у ступеней свои: при переходе остаются только подходящие
-      // новой (у 2 и 3 причин нет вовсе) — sendRating отсеивает остальные.
-      const kept = asksWhy(value) && prev ? prev.reasons || [] : [];
+      // новой (у 2 и 3 причин нет вовсе).
+      const allowed = new Set(reasonsFor(value).reasons.map(([reason]) => reason));
+      const kept = (prev?.reasons || []).filter(reason => allowed.has(reason));
       return { grade: value, reasons: kept, note: typed() };
     });
   }
@@ -111,11 +72,15 @@ export default function ClipVote({ runId, clipKey, rating = null, t, onSaved }) 
 
   const why = own.why ? t(...own.why) : '';
   const notePh = t(...TEXT.note);
+  const statusText = status && (status.kind === 'error'
+    ? t(...(TEXT[status.problem] || TEXT.failed))
+    : t(...TEXT[status.kind]));
   // Кнопки на время запроса не выключаются: порядок держит очередь, а
   // выключенная кнопка съела бы клик по слову сразу после заметки — уход из
   // поля отправляет её раньше, чем доходит клик.
   return (
-    <section className="cvote cvote--line" aria-labelledby={qid} aria-busy={busy || undefined}>
+    <section className={'cvote' + (variant === 'line' ? ' cvote--line' : '')}
+             aria-labelledby={qid} aria-busy={busy || undefined}>
       <div className="cvote__row">
         <span className="cvote__q" id={qid}>{t(...TEXT.question)}</span>
         <div className="cvote__acts" role="group" aria-labelledby={qid}>
@@ -145,8 +110,8 @@ export default function ClipVote({ runId, clipKey, rating = null, t, onSaved }) 
                onBlur={commitNote}
                onKeyDown={(event) => { if (event.key === 'Enter') commitNote(); }} />
       </div>
-      <p className={'cvote__status' + (status && status.error ? ' is-error' : '')}
-         aria-live="polite">{status ? status.text : ''}</p>
+      <p className={'cvote__status' + (status?.kind === 'error' ? ' is-error' : '')}
+         aria-live="polite">{statusText || ''}</p>
     </section>
   );
 }

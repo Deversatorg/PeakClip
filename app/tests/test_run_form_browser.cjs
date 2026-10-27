@@ -26,6 +26,10 @@ for (const mode of ['legacy', 'react']) {
     try {
       browser = await playwright.chromium.launch({ headless: true });
       const page = await browser.newPage({ serviceWorkers: 'block' });
+      const editorLoads = [];
+      page.on('request', request => {
+        if (/\/src\/legacy\.js(?:\?|$)/.test(request.url())) editorLoads.push(request.url());
+      });
       const materialize = record => ({ status: record.response.status,
         body: JSON.parse(JSON.stringify(record.response.body).replaceAll('<uuid:1>', 'job-browser')
           .replaceAll('<uuid:2>', 'run-browser').replaceAll('<ts>', '2026-10-21T19:00:00Z')) });
@@ -42,6 +46,10 @@ for (const mode of ['legacy', 'react']) {
       });
       await page.goto(`${site.base}/?runForm=${mode}`, { waitUntil: 'domcontentloaded' });
       if (mode === 'legacy') await homeReady(page, state);
+      else {
+        await page.locator('#react-run-shell').waitFor();
+        assert.equal(editorLoads.length, 0, 'React-форма не должна грузить редактор до задания');
+      }
       await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
       await page.locator('input[name="mode"][value="clip"]').check({ force: true });
       await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
@@ -64,6 +72,7 @@ for (const mode of ['legacy', 'react']) {
             ? await page.locator('#status-section').textContent() : null })}`, { cause: error });
       }
       await page.waitForFunction(() => /клип c1/i.test(document.querySelector('#clipsList')?.textContent || ''));
+      if (mode === 'react') assert.equal(editorLoads.length, 1, 'редактор загружается при появлении задания');
       assert.equal(body.url, 'https://www.twitch.tv/example/clip/TestClip');
       assert.deepEqual(body, expectedLaunchBody(mode, {
         platform: 'twitch', mode: 'clip', url: 'https://www.twitch.tv/example/clip/TestClip',
@@ -135,7 +144,7 @@ test('переключатель React монтирует один каркас 
     assert.equal(await page.locator('#clipStage').count(), 1);
     assert.equal(await page.locator('#clipsList').count(), 1);
     assert.equal(await page.evaluate(() => typeof window.startJob), 'undefined');
-    assert.equal(await page.evaluate(() => typeof window.applyBurnResult), 'function');
+    assert.equal(await page.evaluate(() => typeof window.applyBurnResult), 'undefined');
     await page.locator('.lever__key[data-src="youtube"]').click();
     assert.equal(await page.locator('body').getAttribute('data-src'), 'youtube');
     const oldFormReads = state.seen.filter(r => ['/api/lore/status', '/api/youtube/info'].includes(r.path));
@@ -159,6 +168,7 @@ test('переключатель React монтирует один каркас 
     assert.deepEqual(state.unexpected, []);
     await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await page.locator('#form-section').waitFor();
+    await page.waitForFunction(() => typeof window.startJob === 'function');
     assert.equal(await page.locator('#react-run-shell').count(), 0);
     assert.equal(await page.locator('#clipStage').count(), 1);
     assert.equal(await page.evaluate(() => typeof window.startJob), 'function');
@@ -427,7 +437,13 @@ for (const form of ['legacy', 'react']) {
         const posted = page.waitForResponse(response => new URL(response.url()).pathname === '/api/jobs'
           && response.request().method() === 'POST');
         await page.locator('#startBtn').click();
-        await posted;
+        try { await posted; } catch (error) {
+          throw new Error(`launch request missing: ${JSON.stringify({ form, attempt, seen: state.seen,
+            errors: state.errors, unexpected: state.unexpected,
+            startError: await page.locator('#startError').textContent(),
+            ready: await page.locator('#run').getAttribute('aria-busy'),
+            startJob: await page.evaluate(() => typeof window.startJob) })}`, { cause: error });
+        }
         await page.waitForFunction(() => {
           const error = document.querySelector('#startError');
           return error?.textContent?.trim() && !error.classList.contains('hidden')
@@ -1002,6 +1018,7 @@ for (const mode of ['legacy', 'react']) {
       await page.waitForFunction(form => form === 'legacy'
         ? document.querySelector('#stagePct')?.textContent === '100%'
         : document.querySelector('#status-section .stage-name')?.getAttribute('data-status') === 'done', mode);
+      await page.locator('#clips-section').waitFor({ state: 'visible' });
       assert.equal(await page.locator('#clips-section').isVisible(), true);
       assert.equal(await page.evaluate(() => localStorage.getItem('peakclip:watchRun')), null);
       const firstReads = state.seen.filter(r => r.path === '/api/jobs/job-browser').length;
@@ -1111,6 +1128,7 @@ for (const form of ['legacy', 'react']) {
       await page.goto(`${site.base}/?runForm=${form}`, { waitUntil: 'domcontentloaded' });
       if (form === 'legacy') await homeReady(page, state);
       await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '100%');
+      await page.waitForFunction(() => document.querySelector('#banner')?.textContent?.includes('Часть клипов'));
       assert.match(await page.locator('#banner').textContent(), /Часть клипов/);
       assert.equal(await page.locator('.topnav__link.is-live').count(), 0);
       assert.deepEqual(state.errors, []);
