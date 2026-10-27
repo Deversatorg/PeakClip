@@ -1462,9 +1462,11 @@ test('a replaced card reads the new file links after an extension update', { tim
     const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'links-job')
       .replaceAll('<uuid:2>', 'links-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
     reply.clips[0].vertical_url = null;
+    reply.clips[0].title_profile = 'tiktok_classic';
     const updated = structuredClone(reply);
     updated.clips[0].url = '/files/links-job/c1_v2.mp4';
     updated.clips[0].subtitle_url = '/files/links-job/c1_v2.ass';
+    updated.clips[0].title_profile = 'editorial_serif';
     const accepted = JSON.parse(JSON.stringify(fixture('POST /api/jobs/{job_id}/clips', 'ok').response)
       .replaceAll('<uuid:2>', 'links-ext').replaceAll('<op-id:1>', 'links-op-1').replaceAll('<op-id:2>', 'links-op-2'));
     let added = false;
@@ -1498,12 +1500,15 @@ test('a replaced card reads the new file links after an extension update', { tim
     assert.equal(await card.locator('.clip__title-input').getAttribute('data-url'), updated.clips[0].url);
     assert.equal(await card.locator('.clip__title-input').getAttribute('data-orig-url'), updated.clips[0].url);
     assert.equal(await card.locator('.clip__title-input').getAttribute('data-sub'), updated.clips[0].subtitle_url);
+    assert.equal(await card.locator('.clip__title-input').getAttribute('data-style'), updated.clips[0].title_profile);
     await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]').click();
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
     const burnRequest = page.waitForRequest(request => request.method() === 'POST' &&
       request.url().includes('/api/clips/rerender-title'));
     await card.locator('.clip__title-input').press('Control+Enter');
-    assert.equal((await burnRequest).postDataJSON().clip_url, updated.clips[0].url);
+    const payload = (await burnRequest).postDataJSON();
+    assert.equal(payload.clip_url, updated.clips[0].url);
+    assert.equal(payload.title_profile, updated.clips[0].title_profile);
     assert.deepEqual(state.errors, []);
   } finally {
     await browser?.close();
@@ -2127,6 +2132,69 @@ test('title presets stay in sync across the chat/ml pair and all open panels', {
     await page.waitForFunction(() => Array.from(document.querySelectorAll('#clipsList .clip .clip__preset-list'))
       .every(list => list.querySelectorAll('.clip__preset-apply').length === 0));
     assert.deepEqual(await presetNames(), [[], [], [], []], 'удаление обновило каждую панель');
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
+// Record the profile field used by the existing input projection before moving it to a card store.
+test('title profile from the clip reaches the burn request', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'profile-job')
+      .replaceAll('<uuid:2>', 'profile-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    reply.clips[0].title_profile = 'editorial_serif';
+    reply.clips[0].subtitle_style = 'tiktok_classic';
+    const burns = [];
+    const state = await mockHome(page, site.base, {
+      'GET /api/title-style': { status: 200, body: { profiles: {
+        editorial_serif: { colour: '#123456', size: 1, outline: 4, shadow: 2, plate: false,
+          plate_colour: '#000000', plate_alpha: 0.55, plate_radius: 16, position: 'center',
+          duration: 2.5, mode: 'intro' },
+      }, bounds: {}, base_size: { editorial_serif: 108 } } },
+      'POST /api/jobs': { status: 202, body: { job_id: 'profile-job' } },
+      'GET /api/jobs/profile-job': { status: 200, body: reply },
+      'POST /api/clips/rerender-title': request => {
+        burns.push(request.postDataJSON());
+        return { status: 400, body: { detail: 'test refusal' } };
+      },
+    });
+    await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
+      body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length === 3, null, { timeout: 10_000 });
+    await page.locator('#clipDeck .cliptile').first().click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    const card = page.locator('#clipStage .clip:not([hidden])');
+    assert.equal(await card.locator('.clip__title-input').getAttribute('data-style'), 'editorial_serif');
+    const burnRequest = page.waitForRequest(request => request.method() === 'POST'
+      && request.url().includes('/api/clips/rerender-title'));
+    const burnResponse = page.waitForResponse(response => response.request().method() === 'POST'
+      && response.url().includes('/api/clips/rerender-title'));
+    await card.locator('.clip__title-input').press('Control+Enter');
+    const payload = (await burnRequest).postDataJSON();
+    await burnResponse;
+    assert.equal(payload.title_profile, 'editorial_serif');
+    assert.equal(payload.subtitle_style, 'editorial_serif');
+    assert.equal(burns.length, 1);
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
