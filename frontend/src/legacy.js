@@ -33,6 +33,7 @@ import { reconcileClips } from './features/clips/reconcileClips';
 import { clipTileHost } from './features/clips/clipTileHost.jsx';
 import ClipHeader from './features/clip-editor/ClipHeader.jsx';
 import { clipFileLinksStore } from './features/clip-editor/clipFileLinksStore';
+import { clipTitleStore } from './features/clip-editor/clipTitleStore';
 import ClipTabs from './features/clip-editor/ClipTabs.jsx';
 import ClipExtras from './features/clip-editor/ClipExtras.jsx';
 import ClipMedia from './features/clip-editor/ClipMedia.jsx';
@@ -1927,7 +1928,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   // Ключи карточек теперь держатся за candidate_id прошлого прогона: без
   // очистки карта росла бы от запуска к запуску.
   titleStyles.clear();
-  clipFileLinksStore.clearAll();
+  clipFileLinksStore.clearAll(); clipTitleStore.clearAll();
   musicPicks.clear();
   footageSelectionStore.clearAll();
   versionStore.clearAll();
@@ -2978,6 +2979,24 @@ function storeClipData(c, i, runId = '') {
   storeClipDataOf(CLIP_STORE, c, i, runId, typeof CURRENT_RUN_ID !== 'undefined' ? CURRENT_RUN_ID : '', mediaUrl);
 }
 
+/* Название клипа — то, что уйдёт в файл. Держит его clipTitleStore по ключу
+   карточки, поле в ClipHeader только рисует. Чтение поля — запас для карточки
+   без записи (вырезки legacy.js в тестах). */
+function clipTitle(card) {
+  const key = card?.dataset?.clipKey;
+  if (key && clipTitleStore.has(key)) return clipTitleStore.getSnapshot(key);
+  const input = card?.querySelector?.('.clip__title-input');
+  return input ? input.value : '';
+}
+
+function setClipTitle(card, text) {
+  const key = card?.dataset?.clipKey;
+  if (key) clipTitleStore.set(key, text);
+  // До перерисовки ClipHeader поле показывает то же самое.
+  const input = card?.querySelector?.('.clip__title-input');
+  if (input && input.value !== text) input.value = text;
+}
+
 function clipFileLinks(card) {
   const input = card?.querySelector?.('.clip__title-input');
   const key = card?.dataset?.clipKey || input?.dataset?.clipId;
@@ -3532,6 +3551,10 @@ function renderClipHeader(card, entry, wantVertical, fresh = false) {
   };
   // A new card represents a fresh server snapshot, even when it reuses the
   // key of a removed or replaced card. An existing card keeps local edits.
+  // Название — так же: новая карточка берёт его из списка, сохранённая — своё.
+  const serverTitle = clip.title || clip.clip || '';
+  if (fresh) clipTitleStore.set(key, serverTitle);
+  else clipTitleStore.ensure(key, input ? input.value : serverTitle);
   if (fresh) clipFileLinksStore.patch(key, serverLinks);
   else clipFileLinksStore.ensure(key, {
     wideUrl: input?.dataset.url ?? wide,
@@ -3551,7 +3574,6 @@ function renderClipHeader(card, entry, wantVertical, fresh = false) {
     missedVertical: wantVertical && !vertical && !isNativeVertical(clip),
     subtitleWarning: clip.subtitle_warning,
     subtitleError: clip.subtitle_error,
-    titleValue: input ? input.value : (clip.title || clip.clip || ''),
     candidateId: input?.dataset.candidateId ?? clip.candidate_id ?? '',
     runId: input?.dataset.runId ?? clip.run_id ?? CURRENT_RUN_ID ?? '',
     styleId: input?.dataset.style ?? clip.title_profile ?? clip.subtitle_style ?? '',
@@ -5005,7 +5027,7 @@ function decorParts(card) {
     .some(name => Math.abs(Number(grade[name] ?? NEUTRAL_GRADE[name]) - NEUTRAL_GRADE[name]) > 0.001);
   const sub = card.dataset.words ? subtitleStates.get(key) : null;
   const pick = musicPicks.get(card.dataset.clipKey);
-  const title = input.value.trim();
+  const title = clipTitle(card).trim();
   return {
     title: title && !titleStyles.isOff(key)
       ? { text: title, style: pickStyle(titleStyles.get(key)), profile: input.dataset.style || '' } : null,
@@ -5103,7 +5125,7 @@ function renderExportControls(card) {
     ? t(tr, 'js_dl_into_file', 'В файл ляжет: {list}').replace('{list}', decorSummary(now, tr)) : '';
   islands.mountIsland(card, 'export', host, createElement(ConnectedExportControls, {
     store: exportUiStore, domKey: key,
-    title: input.value.trim(),
+    title: clipTitle(card).trim(),
     getOtherUnbakedCount: () => unbakedCards().length,
     hasUnbaked: !!now,
     decorNote,
@@ -5163,7 +5185,7 @@ function downloadSource(card, tr) {
   const clip = vertical ? links.verticalUrl : links?.wideUrl;
   const url = '/api/clips/source?' + new URLSearchParams({
     clip: decodeURI(clip), target: vertical ? 'vertical' : 'horizontal' }).toString();
-  const title = input.value.trim() || 'clip';
+  const title = clipTitle(card).trim() || 'clip';
   const status = card.querySelector('.clip__title-status');
   // Расширение — по адресу самого клипа: у маршрута исходника его нет.
   forceDownload(url, exportFilename(`${title} — ${t(tr, 'js_dl_source_name', 'исходник')}`, clip))
@@ -5433,7 +5455,9 @@ function renderClips(clips, partial) {
   const fresh = reconcileClips($('clipsList'), cards,
     { make: clipCardShellHost.make, dispose: clipCardShellHost.dispose });
   const freshKeys = new Set(fresh.map(card => card.dataset.clipKey));
-  clipFileLinksStore.retain(new Set(cards.map(card => card.key)));
+  const liveKeys = new Set(cards.map(card => card.key));
+  clipFileLinksStore.retain(liveKeys);
+  clipTitleStore.retain(liveKeys);
   if (deck) reconcileClips(deck, tiles, {
     make: clipTileHost.make,
     dispose: clipTileHost.dispose,
@@ -5536,8 +5560,7 @@ function syncStage() {
   // топе и название клипа — что именно открыли.
   if (card) {
     const src = card.dataset.srcName ? card.dataset.srcName + ', ' : '';
-    const field = card.querySelector('.clip__title-input');
-    const name = field ? field.value.trim() : '';
+    const name = clipTitle(card).trim();
     dialog.setAttribute('aria-label',
       `${src}${t(tr, 'js_rank', 'Место')} ${card.dataset.rank || ''}${name ? '. ' + name : ''}`);
   } else {
@@ -5631,7 +5654,7 @@ function syncTileTitle(card) {
   const input = card && card.querySelector('.clip__title-input');
   if (!tile || !input) return;
   const name = tile.querySelector('.cliptile__name');
-  if (name) name.textContent = input.value.trim();
+  if (name) name.textContent = clipTitle(card).trim();
   // Плитка пересобирается по подписи серверных полей, а правка живёт только в
   // DOM: без этой метки следующее пополнение списка вернуло бы старое имя.
   tile.dataset.touched = '1';
@@ -5733,7 +5756,7 @@ function resultSnapshot(jobId, data) {
   if (CURRENT_JOB && CURRENT_JOB !== jobId) {
     discardJobCards();
     titleStyles.clear(); versionStore.clearAll(); exportUiStore.clearAll();
-    clipFileLinksStore.clearAll();
+    clipFileLinksStore.clearAll(); clipTitleStore.clearAll();
     exportUiStore.setBatchBusy(isBatchBurning); colorGrades.clear();
     musicPicks.clear();
     footageSelectionStore.clearAll();
@@ -6552,7 +6575,7 @@ async function rerenderSingleFraming(card, tr) {
     if (!current()) return;
 
     [card].concat(twinCards(card)).forEach(target => {
-      applyFramingResult(target, data, input.value.trim(), tr);
+      applyFramingResult(target, data, clipTitle(card).trim(), tr);
     });
 
     setFramePanelUi(card, { kind: 'success', text: t(tr, 'js_framing_done', '✓ Готово: версия {version} ({mode})')
@@ -6648,7 +6671,7 @@ async function switchCardVersion(card, verId, tr) {
     // в прогон), а не то, что набрано в поле: после «Исходника» поле
     // показывало вшитый в другую версию заголовок, а история — прежний.
     const versionTitle = typeof data.title === 'string' && data.title.trim()
-      ? data.title.trim() : input.value.trim();
+      ? data.title.trim() : clipTitle(card).trim();
     [card].concat(twinCards(card)).forEach(target => {
       restoreVersionTitleStyle(target, data.title_style, tr);
       restoreVersionColorGrade(target, data);
@@ -6680,7 +6703,7 @@ async function reconcileClipVersion(card, expected, jobId, currentCard, tr) {
     const active = (clip.versions || []).find(v => (v.version_id || v.id) === clip.active_version);
     const data = { ...clip, version_id: clip.active_version, restored: active?.kind === 'original' };
     const title = typeof clip.title === 'string' && clip.title.trim()
-      ? clip.title.trim() : (input ? input.value.trim() : '');
+      ? clip.title.trim() : clipTitle(card).trim();
     [card].concat(twinCards(card)).forEach(target => {
       restoreVersionTitleStyle(target, clip.title_style, tr);
       restoreVersionColorGrade(target, clip);
@@ -6958,7 +6981,8 @@ function handleTitleInput(e) {
   syncDownloadCta(card);
   const overlayText = card.querySelector('.clip__title-overlay-text');
   const overlay = card.querySelector('.clip__title-overlay');
-  const val = input.value.trim();
+  const typed = clipTitle(card);
+  const val = typed.trim();
   if (overlayText) {
     overlayText.textContent = formatTitleForOverlay(val);
   }
@@ -6971,8 +6995,7 @@ function handleTitleInput(e) {
   // прежний текст значит показать неправду и дать вшить не то.
   twinCards(card).forEach(twin => {
     twin.dataset.touched = '1';
-    const field = twin.querySelector('.clip__title-input');
-    if (field && field.value !== input.value) field.value = input.value;
+    setClipTitle(twin, typed);
     syncDownloadCta(twin);
     const text = twin.querySelector('.clip__title-overlay-text');
     if (text) text.textContent = formatTitleForOverlay(val);
@@ -7105,10 +7128,10 @@ function applyBurnResult(card, data, newTitle, tr) {
     ...(isNonEmptyString(data.subtitle_url) ? { subtitleUrl: data.subtitle_url } : {}),
   });
   if (field) {
-    if (newTitle && typeof newTitle === 'string' && field.value.trim() !== newTitle) field.value = newTitle;
+    if (newTitle && typeof newTitle === 'string' && clipTitle(card).trim() !== newTitle) setClipTitle(card, newTitle);
     if (!isValidClipUrl(links?.wideUrl)) recoverClipUrl(card);
     const overlayText = card.querySelector('.clip__title-overlay-text');
-    if (overlayText) overlayText.textContent = formatTitleForOverlay(field.value.trim());
+    if (overlayText) overlayText.textContent = formatTitleForOverlay(clipTitle(card).trim());
   }
   card.dataset.touched = '1';
   syncTileTitle(card);
@@ -7192,7 +7215,7 @@ async function burnSingleCard(card, tr) {
   const input = card.querySelector('.clip__title-input');
   if (!input) return { ok: false, error: new Error('no_input') };
   const statusEl = card.querySelector('.clip__title-status');
-  const newTitle = input.value.trim();
+  const newTitle = clipTitle(card).trim();
   const jobId = CURRENT_JOB;
   const clipKey = card.dataset.clipKey;
   const pendingKey = titleBurnKey(jobId, clipKey);
@@ -7951,7 +7974,7 @@ function setPageSource(src, syncForm) {
     if (CURRENT_JOB !== jobId) {
       discardJobCards();
       titleStyles.clear(); versionStore.clearAll(); exportUiStore.clearAll();
-      clipFileLinksStore.clearAll();
+      clipFileLinksStore.clearAll(); clipTitleStore.clearAll();
       exportUiStore.setBatchBusy(isBatchBurning); colorGrades.clear();
       musicPicks.clear();
       footageSelectionStore.clearAll();

@@ -4,6 +4,7 @@ import { storedClipUrl, storeClipData as storeClipDataOf } from './features/clip
 import * as framingStore from './features/clip-editor/framingStore'
 import { ExportUiStore } from './features/clip-editor/exportUiStore'
 import { clipFileLinksStore, type ClipFileLinks } from './features/clip-editor/clipFileLinksStore'
+import { clipTitleStore } from './features/clip-editor/clipTitleStore'
 import legacySource from './legacy.js?raw'
 import { isNonEmptyString, isValidClipUrl } from './shared/api/clipUrls'
 import { sliceLegacy } from './test/legacySlice'
@@ -71,6 +72,8 @@ interface Scope {
   framingState(key: string): FramingState
   twinCards(card: Card): Card[]
   recoverClipUrl(card: Card): string | null
+  clipTitle(card: Card): string
+  setClipTitle(card: Card, text: string): void
   clipFileLinks(card: Card): Readonly<ClipFileLinks> | null
   updateClipFileLinks(card: Card, change: Partial<ClipFileLinks>): Readonly<ClipFileLinks> | null
   storeClipData(c: object | null, i: number, runId?: string): void
@@ -81,8 +84,9 @@ interface Scope {
 function createSandbox(): Scope {
   framingStore.clear()
   clipFileLinksStore.clearAll()
+  clipTitleStore.clearAll()
   return sliceLegacy<Scope>(
-    ['clipFileLinks', 'updateClipFileLinks', 'recoverClipUrl', 'storeClipData', 'applyBurnResult', 'applyFramingResult'],
+    ['clipTitle', 'setClipTitle', 'clipFileLinks', 'updateClipFileLinks', 'recoverClipUrl', 'storeClipData', 'applyBurnResult', 'applyFramingResult'],
     {
       console,
       CLIP_STORE: new Map(),
@@ -92,6 +96,7 @@ function createSandbox(): Scope {
       colorGrades: new Map(),
       framingStore,
       clipFileLinksStore,
+      clipTitleStore,
       currentTr: () => ({}),
       t: (tr: Record<string, string> | undefined, key: string, def: string) => (tr && tr[key]) || def,
       esc: (s: unknown) => (s ? String(s).replace(/"/g, '&quot;') : ''),
@@ -341,6 +346,9 @@ it('последующая правка заголовка и карточка �
   const sb = createSandbox()
   const cardChat = createCard('cand_4', '/files/run/clip_4.mp4', '/files/run/clip_4_vertical.v2.mp4', 'Заголовок Чат')
   const cardMl = createCard('cand_4', '/files/run/clip_4.mp4', '/files/run/clip_4_vertical.v2.mp4', 'Заголовок ML')
+  // Как в колоде двух топов: момент один (candidate), ключи карточек разные.
+  cardChat.dataset.clipKey = cardChat.field.dataset.clipId = 'chat-cand_4'
+  cardMl.dataset.clipKey = cardMl.field.dataset.clipId = 'ml-cand_4'
 
   cardChat._twins = [cardMl]
   cardMl._twins = [cardChat]
@@ -365,7 +373,8 @@ it('последующая правка заголовка и карточка �
 
   // 2. Последующая правка названия: burnSingleCard завершается успешно и зовёт applyBurnResult
   const newTitle = 'Новое проверенное название'
-  cardChat.field.value = newTitle
+  // Набор в поле: ClipHeader пишет текст в хранилище названий (onChange).
+  sb.setClipTitle(cardChat, newTitle)
 
   const burnResult = {
     ok: true,

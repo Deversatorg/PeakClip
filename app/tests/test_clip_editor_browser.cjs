@@ -1824,3 +1824,81 @@ test('clip messages: undo, placement in the clip window and refusal', { timeout:
     await site.close();
   }
 });
+
+// The clip title is one text for both cards of a moment in a two-top run: typing
+// in one card updates the other card, both tiles and the overlay; the typed
+// title survives paging the clip window and goes into the burn request.
+// Recorded on the DOM-held title before the title moved to a store.
+test('clip title is shared by twin cards and goes into the burn request', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'title-job')
+      .replaceAll('<uuid:2>', 'title-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    reply.ranking_groups = { mode: 'chat_ml_union' };
+    const ranks = { c1: [1, 2], c2: [2, null], c3: [null, 1] };
+    reply.clips.forEach(clip => Object.assign(clip, {
+      ranking_mode: 'chat_ml_union', chat_rank: ranks[clip.candidate_id][0], ml_rank: ranks[clip.candidate_id][1],
+    }));
+    const burns = [];
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': { status: 202, body: { job_id: 'title-job' } },
+      'GET /api/jobs/title-job': { status: 200, body: reply },
+      'POST /api/clips/rerender-title': request => {
+        burns.push(request.postDataJSON());
+        return { status: 400, body: { detail: 'test refusal' } };
+      },
+    });
+    await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
+      body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length === 4, null, { timeout: 10_000 });
+
+    const twins = () => page.locator('#clipsList .clip[data-server-key="uid-c1"]').evaluateAll(cards => cards.map(card => ({
+      key: card.dataset.clipKey.replace(/-[^-]+$/, ''),
+      value: card.querySelector('.clip__title-input')?.value,
+      overlay: card.querySelector('.clip__title-overlay-text')?.textContent,
+    })));
+    const tileNames = () => page.locator('#clipDeck .cliptile[data-server-key="uid-c1"] .cliptile__name')
+      .evaluateAll(names => names.map(name => name.textContent));
+
+    await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]').first().click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    const card = page.locator('#clipStage .clip:not([hidden])');
+    await card.locator('.clip__title-input').fill('Общее имя');
+    assert.deepEqual(await twins(), [
+      { key: 'chat', value: 'Общее имя', overlay: 'ОБЩЕЕ ИМЯ' },
+      { key: 'ml', value: 'Общее имя', overlay: 'ОБЩЕЕ ИМЯ' },
+    ]);
+    assert.deepEqual(await tileNames(), ['Общее имя', 'Общее имя']);
+
+    await page.locator('#clipStageNext').click();
+    await page.locator('#clipStagePrev').click();
+    assert.equal(await card.locator('.clip__title-input').inputValue(), 'Общее имя');
+
+    const burnRequest = page.waitForRequest(request => request.method() === 'POST' &&
+      request.url().includes('/api/clips/rerender-title'));
+    await card.locator('.clip__title-input').press('Control+Enter');
+    assert.equal((await burnRequest).postDataJSON().new_title, 'Общее имя');
+    await page.waitForFunction(() => /test refusal/.test(document.querySelector('#clipStage .clip:not([hidden]) .clip__title-status')?.textContent || ''));
+    assert.equal(burns.length, 1);
+    assert.deepEqual(state.errors, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
