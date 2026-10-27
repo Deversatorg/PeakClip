@@ -111,8 +111,9 @@ TanStack Query (кэш и опрос, а не замена Redux) — с клю�
 
 ## Требования production (аудит 2026-10-19)
 
-Аудит совместимости с production лежит вне git, в основной папке:
-`C:\projects\PeakClip\docs\audits\2026-10-19-production-react-compatibility\`.
+Аудит совместимости с production — `docs/audits/2026-10-19-production-react-compatibility/`
+(в git с 27.10.2026: `README.md`, `HANDOFF.md`, `VERIFICATION.md`; логи и выгрузки
+остались вне репозитория).
 Там `README.md` — карта требований P/M/W, `HANDOFF.md` — выжимка для миграции,
 `VERIFICATION.md` — что подтверждено запуском. Обозначения: **M** — `main` на
 `a4610e3`, **P** — `production-v1.0` на `e3a9fa2`, **W** — незакоммиченная
