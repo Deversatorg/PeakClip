@@ -2057,3 +2057,80 @@ test('late title-style metadata updates an existing clip overlay', { timeout: 60
     await site.close();
   }
 });
+
+// Recorded before replacing the imperative refreshPresetLists fan-out.
+test('title presets stay in sync across the chat/ml pair and all open panels', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'presets-job')
+      .replaceAll('<uuid:2>', 'presets-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    reply.ranking_groups = { mode: 'chat_ml_union' };
+    const ranks = { c1: [1, 2], c2: [2, null], c3: [null, 1] };
+    reply.clips.forEach(clip => Object.assign(clip, {
+      ranking_mode: 'chat_ml_union', chat_rank: ranks[clip.candidate_id][0], ml_rank: ranks[clip.candidate_id][1],
+    }));
+    const state = await mockHome(page, site.base, {
+      'GET /api/title-style': { status: 200, body: { profiles: { tiktok_classic: {
+        colour: '#ffffff', size: 1, outline: 4, shadow: 2, plate: false,
+        plate_colour: '#000000', plate_alpha: 0.55, plate_radius: 16, position: 'center',
+        duration: 2.5, mode: 'intro',
+      } }, bounds: {}, base_size: { tiktok_classic: 108 } } },
+      'POST /api/jobs': { status: 202, body: { job_id: 'presets-job' } },
+      'GET /api/jobs/presets-job': { status: 200, body: reply },
+    });
+    await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
+      body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length === 4, null, { timeout: 10_000 });
+    await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]').first().click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    const card = page.locator('#clipStage .clip:not([hidden])');
+    await card.locator('.clip__tab[data-tab="title"]').click();
+    const presetNames = () => page.locator('#clipsList .clip .clip__preset-list')
+      .evaluateAll(lists => lists.map(list => Array.from(list.querySelectorAll('.clip__preset-apply'))
+        .map(button => button.textContent.trim())));
+    assert.deepEqual(await presetNames(), [[], [], [], []]);
+
+    await card.locator('[data-knob="colour"]').fill('#00ff00');
+    await card.locator('.clip__preset-name').fill('Общий зелёный');
+    await card.locator('.clip__preset-save-btn').click();
+    await page.waitForFunction(() => {
+      const lists = Array.from(document.querySelectorAll('#clipsList .clip .clip__preset-list'));
+      return lists.length === 4 && lists.every(list => list.querySelector('.clip__preset-apply')?.textContent.trim() === 'Общий зелёный');
+    });
+    assert.deepEqual(await presetNames(), Array.from({ length: 4 }, () => ['Общий зелёный']),
+      'пресет появился в каждой панели, включая обе карточки пары');
+
+    await card.locator('[data-knob="colour"]').fill('#0000ff');
+    await card.locator('.clip__preset-apply').click();
+    await page.waitForFunction(() => {
+      const layers = Array.from(document.querySelectorAll('#clipsList .clip[data-server-key="uid-c1"] .clip__title-overlay'));
+      return layers.length === 2 && layers.every(layer => layer.style.getPropertyValue('--title-ink') === '#00ff00');
+    });
+    assert.equal(await card.locator('[data-knob="colour"]').inputValue(), '#00ff00');
+    await card.locator('.clip__preset-del').click();
+    await page.waitForFunction(() => Array.from(document.querySelectorAll('#clipsList .clip .clip__preset-list'))
+      .every(list => list.querySelectorAll('.clip__preset-apply').length === 0));
+    assert.deepEqual(await presetNames(), [[], [], [], []], 'удаление обновило каждую панель');
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
