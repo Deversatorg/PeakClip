@@ -85,6 +85,8 @@ function sanitize(raw) {
    своего хранилища на сервере у заголовков пока нет. */
 const PRESETS_KEY = 'peakclip_title_presets';
 export const MAX_PRESETS = 20;
+const presetListeners = new Set();
+let presetSnapshot = null;
 
 export function listPresets() {
   try {
@@ -102,10 +104,22 @@ export function listPresets() {
   }
 }
 
+export function getPresetSnapshot() {
+  if (!presetSnapshot) presetSnapshot = listPresets();
+  return presetSnapshot;
+}
+
+export function subscribePresets(listener) {
+  presetListeners.add(listener);
+  return () => presetListeners.delete(listener);
+}
+
 function writePresets(list) {
   try {
     localStorage.setItem(PRESETS_KEY, JSON.stringify(list));
   } catch { /* приватный режим: пресет проживёт до перезагрузки страницы */ }
+  presetSnapshot = list;
+  presetListeners.forEach(listener => listener());
   return list;
 }
 

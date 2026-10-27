@@ -3752,7 +3752,6 @@ function renderTitlePanel(card) {
   islands.mountIsland(card, 'title', host, createElement(ConnectedTitlePanel, {
     store: titleStyles, domKey: key, bounds: titleStyleMeta?.bounds || {},
     durationBounds: titleDurationBounds(host.dataset.clipSeconds),
-    presets: listPresets(),
     onChange: change => changeTitleStyle(card, change),
     onReturn: () => returnTitle(card),
     onReset: () => resetTitleStyle(card),
@@ -3760,12 +3759,11 @@ function renderTitlePanel(card) {
       const preset = listPresets().find(p => p.id === id);
       if (preset) applyPresetValues(card, preset.values);
     },
-    onPresetDelete: id => { deletePreset(id); refreshPresetLists(); },
+    onPresetDelete: id => { deletePreset(id); },
     onPresetSave: name => {
       const valuesToSave = titleStyles.get(key);
       if (!valuesToSave) return;
       savePreset(name, valuesToSave);
-      refreshPresetLists();
     },
   }));
 }
@@ -6502,10 +6500,6 @@ function titleDurationBounds(clipSeconds) {
     ? Math.min(bounds.max, Math.ceil(length * 2) / 2)
     : Math.min(bounds.max, 8);
   return { min: bounds.min, max };
-}
-
-function refreshPresetLists() {
-  document.querySelectorAll('#clipsList .clip').forEach(renderTitlePanel);
 }
 
 /* Цветокор живёт отдельно по каждому файлу. В отличие от оформления
