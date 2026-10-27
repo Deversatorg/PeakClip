@@ -1933,7 +1933,17 @@ test('clip title is shared by twin cards and goes into the burn request', { time
     await page.clock.runFor(500);
     assert.equal(await overlay.evaluate(layer => layer.classList.contains('is-hidden')), true);
     await card.locator('.clip__title-input').fill('Общее имя');
-    assert.equal(await overlay.evaluate(layer => layer.classList.contains('is-hidden')), false);
+    // Карточка-пара, её наложение и плитки перерисовывает React по подписке на
+    // хранилища — ждём их, а не читаем в тот же миг после ввода.
+    await page.waitForFunction(() => {
+      const cards = Array.from(document.querySelectorAll('#clipsList .clip[data-server-key="uid-c1"]'));
+      const tiles = Array.from(document.querySelectorAll('#clipDeck .cliptile[data-server-key="uid-c1"] .cliptile__name'));
+      return cards.length === 2 && cards.every(node => node.querySelector('.clip__title-input')?.value === 'Общее имя'
+          && node.querySelector('.clip__title-overlay-text')?.textContent === 'ОБЩЕЕ ИМЯ')
+        && tiles.length === 2 && tiles.every(name => name.textContent === 'Общее имя');
+    }, null, { timeout: 5_000 });
+    await page.waitForFunction(() => !document.querySelector('#clipStage .clip:not([hidden]) .clip__title-overlay')
+      ?.classList.contains('is-hidden'), null, { timeout: 5_000 });
     assert.deepEqual(await twins(), [
       { key: 'chat', value: 'Общее имя', overlay: 'ОБЩЕЕ ИМЯ' },
       { key: 'ml', value: 'Общее имя', overlay: 'ОБЩЕЕ ИМЯ' },
