@@ -33,13 +33,14 @@ import { clipTileHost } from './features/clips/clipTileHost.jsx';
 import ClipHeader from './features/clip-editor/ClipHeader.jsx';
 import { clipFileLinksStore } from './features/clip-editor/clipFileLinksStore';
 import { clipTitleStore } from './features/clip-editor/clipTitleStore';
+import { titleOverlayViewStore } from './features/clip-editor/titleOverlayViewStore';
 import ClipTabs from './features/clip-editor/ClipTabs.jsx';
 import ClipExtras from './features/clip-editor/ClipExtras.jsx';
 import ClipMedia from './features/clip-editor/ClipMedia.jsx';
 import ClipVote from './pages/profile/ClipVote.jsx';
 import { ClipVoteController } from './features/clip-editor/ClipVoteController';
 import {
-  loadTitleStyleMeta, defaultsFor, baseSizeFor, emScaleOf, previewVars,
+  loadTitleStyleMeta, defaultsFor,
   rememberStyle, recallStyle, pickStyle, listPresets, savePreset, deletePreset,
 } from './titleStyle.js';
 import {
@@ -1926,7 +1927,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   clearVerdict();
   // Ключи карточек теперь держатся за candidate_id прошлого прогона: без
   // очистки карта росла бы от запуска к запуску.
-  titleStyles.clear();
+  titleStyles.clear(); titleOverlayViewStore.clearAll();
   clipFileLinksStore.clearAll(); clipTitleStore.clearAll();
   musicPicks.clear();
   footageSelectionStore.clearAll();
@@ -3328,10 +3329,6 @@ const TAB_CLEAR = {
 function syncTitleOff(card) {
   const input = card && card.querySelector('.clip__title-input');
   if (!input) return;
-  const key = input.dataset.clipId;
-  const off = titleStyles.isOff(key);
-  const overlay = card.querySelector('.clip__title-overlay');
-  if (overlay) overlay.classList.toggle('is-off', off);
   renderTitlePanel(card);
   syncTabSummary(card, 'title');
 }
@@ -3481,6 +3478,7 @@ function renderClipMedia(card, entry) {
     preload: hero ? 'metadata' : 'none',
     src: (vertical || wide) + '#t=0.1',
     styleId: c.title_profile || c.subtitle_style || 'tiktok_classic',
+    titleStyleMeta,
     onVersionSwitch: id => switchCardVersion(card, id, currentTr()),
   }), { sync: true });
 }
@@ -5456,6 +5454,8 @@ function renderClips(clips, partial) {
   const liveKeys = new Set(cards.map(card => card.key));
   clipFileLinksStore.retain(liveKeys);
   clipTitleStore.retain(liveKeys);
+  titleOverlayViewStore.retain(liveKeys);
+  fresh.forEach(card => titleOverlayViewStore.reset(card.dataset.clipKey));
   if (deck) reconcileClips(deck, tiles, {
     make: clipTileHost.make,
     dispose: clipTileHost.dispose,
@@ -5753,7 +5753,8 @@ function resultSnapshot(jobId, data) {
   if (!jobId || !data) return;
   if (CURRENT_JOB && CURRENT_JOB !== jobId) {
     discardJobCards();
-    titleStyles.clear(); versionStore.clearAll(); exportUiStore.clearAll();
+    titleStyles.clear(); titleOverlayViewStore.clearAll();
+    versionStore.clearAll(); exportUiStore.clearAll();
     clipFileLinksStore.clearAll(); clipTitleStore.clearAll();
     exportUiStore.setBatchBusy(isBatchBurning); colorGrades.clear();
     musicPicks.clear();
@@ -6798,26 +6799,16 @@ function watchFrameWidth(card) {
 
 function applyTitlePreview(card, reveal = false) {
   if (!card) return;
-  const domKey = card.querySelector('.clip__title-input');
-  const key = domKey && domKey.dataset.clipId;
-  const values = key && titleStyles.get(key);
-  const overlay = card.querySelector('.clip__title-overlay');
-  if (!values || !overlay) return;
-  const styleId = domKey.dataset.style || 'tiktok_classic';
-  const base = baseSizeFor(titleStyleMeta, styleId);
+  const key = card.dataset.clipKey;
+  if (!titleStyles.get(key) || !card.querySelector('.clip__title-overlay')) return;
   const width = frameWidthOf(card);
-  const vars = previewVars(values, base, width, 1080, emScaleOf(titleStyleMeta, styleId));
-  for (const [name, value] of Object.entries(vars)) overlay.style.setProperty(name, value);
-  overlay.dataset.position = values.position;
+  titleOverlayViewStore.setFrameWidth(key, width);
   const box = card.querySelector('.clip__preview-box');
   if (box && width) box.dataset.frameWidth = String(Math.round(width));
   watchFrameWidth(card);
   // Открывать заголовок имеет смысл только когда его правят: наблюдатель за
   // размером не должен возвращать его на экран посреди воспроизведения.
-  if (reveal) overlay.classList.remove('is-hidden');
-  // Убранный заголовок — отдельный класс: таймер воспроизведения снимает и
-  // ставит is-hidden и вернул бы надпись на экран.
-  overlay.classList.toggle('is-off', titleStyles.isOff(key));
+  if (reveal) titleOverlayViewStore.setHidden(key, false);
 }
 
 function syncKnobLabels(card) {
@@ -6978,11 +6969,8 @@ function handleTitleInput(e) {
   // подтверждать нужно заново.
   syncDownloadCta(card);
   // Текст наложения рисует ClipMedia из хранилища названий.
-  const overlay = card.querySelector('.clip__title-overlay');
   const typed = clipTitle(card);
-  if (overlay) {
-    overlay.classList.remove('is-hidden');
-  }
+  titleOverlayViewStore.setHidden(card.dataset.clipKey, false);
   syncTileTitle(card);
 
   // Название уходит в файл, а файл у пары один. Оставить во второй карточке
@@ -6991,8 +6979,7 @@ function handleTitleInput(e) {
     twin.dataset.touched = '1';
     setClipTitle(twin, typed);
     syncDownloadCta(twin);
-    const layer = twin.querySelector('.clip__title-overlay');
-    if (layer) layer.classList.remove('is-hidden');
+    titleOverlayViewStore.setHidden(twin.dataset.clipKey, false);
     syncTileTitle(twin);
   });
 }
@@ -7023,30 +7010,20 @@ function handleTitleKeydown(e) {
 
 function handlePlayerTimeUpdate(e) {
   if (!e.target || !e.target.matches || !e.target.matches('.clip__player')) return;
-  const box = e.target.closest('.clip__preview-box');
-  if (!box) return;
-  const overlay = box.querySelector('.clip__title-overlay');
-  if (!overlay) return;
-  const input = box.closest('.clip') && box.closest('.clip').querySelector('.clip__title-input');
+  const card = e.target.closest('.clip');
+  if (!card) return;
+  const input = card.querySelector('.clip__title-input');
   const values = input && titleStyles.get(input.dataset.clipId);
   const shownFor = values && values.mode === 'static'
     ? Number.POSITIVE_INFINITY
     : (values ? Number(values.duration) : 2.5);
-  if (e.target.currentTime > shownFor && !e.target.paused) {
-    overlay.classList.add('is-hidden');
-  } else {
-    overlay.classList.remove('is-hidden');
-  }
+  titleOverlayViewStore.setHidden(card.dataset.clipKey, e.target.currentTime > shownFor && !e.target.paused);
 }
 
 function handlePlayerPause(e) {
   if (!e.target || !e.target.matches || !e.target.matches('.clip__player')) return;
-  const box = e.target.closest('.clip__preview-box');
-  if (!box) return;
-  const overlay = box.querySelector('.clip__title-overlay');
-  if (overlay) {
-    overlay.classList.remove('is-hidden');
-  }
+  const card = e.target.closest('.clip');
+  if (card) titleOverlayViewStore.setHidden(card.dataset.clipKey, false);
 }
 
 /* Прожиг заменяет mp4 на диске (app.py: os.replace поверх исходного файла), и
@@ -7963,7 +7940,8 @@ function setPageSource(src, syncForm) {
     // прогона держалось бы за его ключи и копилось бы от раза к разу.
     if (CURRENT_JOB !== jobId) {
       discardJobCards();
-      titleStyles.clear(); versionStore.clearAll(); exportUiStore.clearAll();
+      titleStyles.clear(); titleOverlayViewStore.clearAll();
+      versionStore.clearAll(); exportUiStore.clearAll();
       clipFileLinksStore.clearAll(); clipTitleStore.clearAll();
       exportUiStore.setBatchBusy(isBatchBurning); colorGrades.clear();
       musicPicks.clear();

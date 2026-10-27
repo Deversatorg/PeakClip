@@ -2,6 +2,8 @@ import { act, fireEvent, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import ClipMedia from './ClipMedia'
 import { clipTitleStore } from './clipTitleStore'
+import { titleStyleStore } from './titleStyleStore'
+import { titleOverlayViewStore } from './titleOverlayViewStore'
 import * as versionStore from './versionStore'
 
 const props = {
@@ -15,7 +17,10 @@ const props = {
 }
 
 describe('ClipMedia', () => {
-  afterEach(() => { versionStore.clearAll(); clipTitleStore.clearAll() })
+  afterEach(() => {
+    versionStore.clearAll(); clipTitleStore.clearAll()
+    titleStyleStore.clear(); titleOverlayViewStore.clearAll()
+  })
 
   it('renders the legacy media structure, orientation, and video attributes', () => {
     clipTitleStore.ensure('clip-1', 'A title')
@@ -84,5 +89,32 @@ describe('ClipMedia', () => {
     act(() => { clipTitleStore.set('clip-1', 'Второе название') })
     expect(container.querySelector('.clip__title-overlay-text')).toHaveTextContent('ВТОРОЕ НАЗВАНИЕ')
     expect(container.querySelector('video')).toBe(video)
+  })
+
+  it('owns every overlay class and style across unrelated React renders', () => {
+    clipTitleStore.ensure('clip-1', 'Первое')
+    titleStyleStore.ensure('clip-1', { colour: '#00ff00', size: 1, outline: 4, shadow: 2,
+      plate: false, position: 'bottom', duration: 2.5, mode: 'intro' }, null)
+    const { container } = render(<ClipMedia {...props} titleStyleMeta={{
+      profiles: { bold: {} }, base_size: { bold: 108 }, em_scale: 0.64,
+    }} />)
+    const layer = container.querySelector<HTMLElement>('.clip__title-overlay')!
+    const video = container.querySelector('video')
+    expect(layer.dataset.position).toBe('bottom')
+    expect(layer.style.getPropertyValue('--title-ink')).toBe('#00ff00')
+    act(() => {
+      titleOverlayViewStore.setFrameWidth('clip-1', 300)
+      titleOverlayViewStore.setHidden('clip-1', true)
+      titleStyleStore.setOff('clip-1', true)
+    })
+    expect(layer).toHaveClass('is-hidden', 'is-off')
+    expect(layer.style.getPropertyValue('--title-size')).not.toBe('')
+    act(() => clipTitleStore.set('clip-1', 'Второе'))
+    expect(layer).toHaveClass('is-hidden', 'is-off')
+    expect(layer).toHaveTextContent('ВТОРОЕ')
+    expect(container.querySelector('video')).toBe(video)
+    act(() => titleOverlayViewStore.setHidden('clip-1', false))
+    expect(layer).not.toHaveClass('is-hidden')
+    expect(layer).toHaveClass('is-off')
   })
 })
