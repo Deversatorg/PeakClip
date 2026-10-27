@@ -1845,8 +1845,13 @@ test('clip title is shared by twin cards and goes into the burn request', { time
     reply.clips.forEach(clip => Object.assign(clip, {
       ranking_mode: 'chat_ml_union', chat_rank: ranks[clip.candidate_id][0], ml_rank: ranks[clip.candidate_id][1],
     }));
+    const titleProfile = { colour: '#ffffff', size: 1, outline: 4, shadow: 2, plate: false,
+      plate_colour: '#000000', plate_alpha: 0.55, plate_radius: 16, position: 'center',
+      duration: 2.5, mode: 'intro' };
     const burns = [];
     const state = await mockHome(page, site.base, {
+      'GET /api/title-style': { status: 200, body: { profiles: { tiktok_classic: titleProfile },
+        bounds: {}, base_size: { tiktok_classic: 108 } } },
       'POST /api/jobs': { status: 202, body: { job_id: 'title-job' } },
       'GET /api/jobs/title-job': { status: 200, body: reply },
       'POST /api/clips/rerender-title': request => {
@@ -1879,7 +1884,56 @@ test('clip title is shared by twin cards and goes into the burn request', { time
     await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]').first().click();
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
     const card = page.locator('#clipStage .clip:not([hidden])');
+    await card.locator('.clip__tab[data-tab="title"]').click();
+    await page.clock.install();
+    await card.locator('[data-knob="duration"]').fill('2.5');
+    await card.locator('[data-knob="colour"]').fill('#00ff00');
+    await card.locator('.clip__pos button[data-pos="bottom"]').click();
+    const twinLayers = () => page.locator('#clipsList .clip[data-server-key="uid-c1"] .clip__title-overlay')
+      .evaluateAll(layers => layers.map(layer => ({
+        colour: layer.style.getPropertyValue('--title-ink'),
+        position: layer.dataset.position,
+        off: layer.classList.contains('is-off'),
+      })));
+    assert.deepEqual(await twinLayers(), [
+      { colour: '#00ff00', position: 'bottom', off: false },
+      { colour: '#00ff00', position: 'bottom', off: false },
+    ]);
+    const overlay = card.locator('.clip__title-overlay');
+    assert.equal(await overlay.evaluate(layer => layer.classList.contains('is-hidden')), false);
+    await card.locator('.clip__player').evaluate(video => {
+      let time = 0;
+      let paused = false;
+      Object.defineProperty(video, 'currentTime', { configurable: true, get: () => time });
+      Object.defineProperty(video, 'paused', { configurable: true, get: () => paused });
+      window.__titleClock = {
+        pause: () => { paused = true; video.dispatchEvent(new Event('pause')) },
+        play: () => { paused = false },
+      };
+      setInterval(() => {
+        if (!paused) time += 0.5;
+        video.dispatchEvent(new Event('timeupdate'));
+      }, 500);
+    });
+    await page.clock.runFor(2000);
+    assert.equal(await overlay.evaluate(layer => layer.classList.contains('is-hidden')), false);
+    await page.clock.runFor(1000);
+    assert.equal(await overlay.evaluate(layer => layer.classList.contains('is-hidden')), true);
+    await page.evaluate(() => window.__titleClock.pause());
+    assert.equal(await overlay.evaluate(layer => layer.classList.contains('is-hidden')), false);
+    await card.locator('.clip__mode button[data-mode="static"]').click();
+    await page.evaluate(() => window.__titleClock.play());
+    await page.clock.runFor(3000);
+    assert.equal(await overlay.evaluate(layer => layer.classList.contains('is-hidden')), false);
+    await card.locator('[data-tab-clear="title"]').click();
+    assert.deepEqual((await twinLayers()).map(layer => layer.off), [true, true]);
+    await card.locator('[data-title-return]').click();
+    assert.deepEqual((await twinLayers()).map(layer => layer.off), [false, false]);
+    await card.locator('.clip__mode button[data-mode="intro"]').click();
+    await page.clock.runFor(500);
+    assert.equal(await overlay.evaluate(layer => layer.classList.contains('is-hidden')), true);
     await card.locator('.clip__title-input').fill('Общее имя');
+    assert.equal(await overlay.evaluate(layer => layer.classList.contains('is-hidden')), false);
     assert.deepEqual(await twins(), [
       { key: 'chat', value: 'Общее имя', overlay: 'ОБЩЕЕ ИМЯ' },
       { key: 'ml', value: 'Общее имя', overlay: 'ОБЩЕЕ ИМЯ' },
@@ -1893,7 +1947,10 @@ test('clip title is shared by twin cards and goes into the burn request', { time
     const burnRequest = page.waitForRequest(request => request.method() === 'POST' &&
       request.url().includes('/api/clips/rerender-title'));
     await card.locator('.clip__title-input').press('Control+Enter');
-    assert.equal((await burnRequest).postDataJSON().new_title, 'Общее имя');
+    const burnPayload = (await burnRequest).postDataJSON();
+    assert.equal(burnPayload.new_title, 'Общее имя');
+    assert.equal(burnPayload.title_style.colour, '#00ff00');
+    assert.equal(burnPayload.title_style.position, 'bottom');
     await page.waitForFunction(() => /test refusal/.test(document.querySelector('#clipStage .clip:not([hidden]) .clip__title-status')?.textContent || ''));
     assert.equal(burns.length, 1);
     assert.deepEqual(state.errors, []);
