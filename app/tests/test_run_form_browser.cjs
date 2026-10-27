@@ -933,11 +933,17 @@ for (const form of ['legacy', 'react']) {
           .replaceAll('<ts>', '2026-10-21T19:00:00Z')) });
       const active = materialize(fixture('GET /api/jobs/active', 'running'));
       const running = materialize(fixture('GET /api/jobs/{job_id}', 'running'));
+      const activeReads = [];
+      let loadIndex = -1;
       const state = await mockHome(page, site.base, {
-        'GET /api/jobs/active': active,
+        'GET /api/jobs/active': () => {
+          activeReads.push({ load: loadIndex, at: Date.now() });
+          return active;
+        },
         'GET /api/jobs/job-browser': running,
       });
       for (let load = 0; load < 2; load++) {
+        loadIndex = load;
         const beforeLoad = state.seen.length;
         await page.goto(`${site.base}/?runForm=${form}`, { waitUntil: 'domcontentloaded' });
         if (form === 'legacy') await homeReady(page, state);
@@ -951,8 +957,12 @@ for (const form of ['legacy', 'react']) {
         assert.ok(state.seen.slice(beforeLoad).some(r => r.path === '/api/jobs/job-browser' && r.query.log_from === '0'),
           'после каждой загрузки журнал читается с начала');
       }
-      const activeReads = state.seen.filter(r => r.path === '/api/jobs/active');
-      assert.ok(activeReads.length <= 2, `два экрана сделали лишний поиск: ${activeReads.length}`);
+      for (let load = 0; load < 2; load++) {
+        const reads = activeReads.filter(read => read.load === load);
+        assert.ok(reads.length > 0, `загрузка ${load + 1} не нашла активный прогон`);
+        assert.ok(reads.slice(1).every(read => read.at - reads[0].at >= 9_500),
+          `загрузка ${load + 1} сделала лишний поиск до планового перезапроса: ${reads.length}`);
+      }
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {
