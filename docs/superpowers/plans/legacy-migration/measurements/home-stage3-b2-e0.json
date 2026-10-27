@@ -1,0 +1,215 @@
+{
+  "label": "stage3-b2-e0",
+  "measuredAt": "2026-10-21T11:56:10.720Z",
+  "node": "v25.6.1",
+  "chromium": "151.0.7922.34",
+  "os": "win32 10.0.26200",
+  "viewport": "1365x900",
+  "method": "Vite preview; cold context; HTTP localhost, server compression (see assets.encoding), no throttling; API fixtures; external network blocked; ready = legacy entry + health UI and initial API requests; bytes = completed CDP transfers through ready + 1s (including headers), no API; not a production-network benchmark",
+  "runs": [
+    {
+      "readyMs": 644,
+      "domContentLoadedMs": 141,
+      "fcpMs": 516,
+      "scriptBytes": 344547,
+      "cssBytes": 48602,
+      "mediaBytes": 944804,
+      "totalBytes": 1381528,
+      "requests": 9,
+      "assets": [
+        {
+          "path": "/",
+          "type": "Document",
+          "bytes": 1030,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/assets/index-Dy0s5BXD.css",
+          "type": "Stylesheet",
+          "bytes": 48602,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/assets/index-CQLzoo-T.js",
+          "type": "Script",
+          "bytes": 234074,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/i18n.js",
+          "type": "Script",
+          "bytes": 110473,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/demo/hero-twitch.jpg",
+          "type": "Image",
+          "bytes": 42545,
+          "encoding": "identity"
+        },
+        {
+          "path": "/demo/hero-twitch.mp4",
+          "type": "Media",
+          "bytes": 472402,
+          "encoding": "identity"
+        },
+        {
+          "path": "/demo/hero-twitch.mp4",
+          "type": "Media",
+          "bytes": 472402,
+          "encoding": "identity"
+        },
+        {
+          "path": "/demo/hero-twitch.mp4",
+          "type": "Media",
+          "bytes": 0,
+          "encoding": "identity"
+        },
+        {
+          "path": "/demo/hero-twitch.mp4",
+          "type": "Media",
+          "bytes": 0,
+          "encoding": "identity"
+        }
+      ]
+    },
+    {
+      "readyMs": 553,
+      "domContentLoadedMs": 147.69999998807907,
+      "fcpMs": 452,
+      "scriptBytes": 344547,
+      "cssBytes": 48602,
+      "mediaBytes": 944804,
+      "totalBytes": 1381528,
+      "requests": 9,
+      "assets": [
+        {
+          "path": "/",
+          "type": "Document",
+          "bytes": 1030,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/assets/index-Dy0s5BXD.css",
+          "type": "Stylesheet",
+          "bytes": 48602,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/i18n.js",
+          "type": "Script",
+          "bytes": 110473,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/assets/index-CQLzoo-T.js",
+          "type": "Script",
+          "bytes": 234074,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/demo/hero-twitch.jpg",
+          "type": "Image",
+          "bytes": 42545,
+          "encoding": "identity"
+        },
+        {
+          "path": "/demo/hero-twitch.mp4",
+          "type": "Media",
+          "bytes": 472402,
+          "encoding": "identity"
+        },
+        {
+          "path": "/demo/hero-twitch.mp4",
+          "type": "Media",
+          "bytes": 472402,
+          "encoding": "identity"
+        },
+        {
+          "path": "/demo/hero-twitch.mp4",
+          "type": "Media",
+          "bytes": 0,
+          "encoding": "identity"
+        },
+        {
+          "path": "/demo/hero-twitch.mp4",
+          "type": "Media",
+          "bytes": 0,
+          "encoding": "identity"
+        }
+      ]
+    },
+    {
+      "readyMs": 614,
+      "domContentLoadedMs": 286.30000001192093,
+      "fcpMs": 580,
+      "scriptBytes": 344547,
+      "cssBytes": 48602,
+      "mediaBytes": 0,
+      "totalBytes": 436724,
+      "requests": 9,
+      "assets": [
+        {
+          "path": "/",
+          "type": "Document",
+          "bytes": 1030,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/i18n.js",
+          "type": "Script",
+          "bytes": 110473,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/assets/index-Dy0s5BXD.css",
+          "type": "Stylesheet",
+          "bytes": 48602,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/assets/index-CQLzoo-T.js",
+          "type": "Script",
+          "bytes": 234074,
+          "encoding": "gzip"
+        },
+        {
+          "path": "/demo/hero-twitch.jpg",
+          "type": "Image",
+          "bytes": 42545,
+          "encoding": "identity"
+        },
+        {
+          "path": "/demo/hero-twitch.mp4",
+          "type": "Media",
+          "bytes": 0,
+          "encoding": "identity"
+        },
+        {
+          "path": "/demo/hero-twitch.mp4",
+          "type": "Media",
+          "bytes": 0,
+          "encoding": "identity"
+        },
+        {
+          "path": "/demo/hero-twitch.mp4",
+          "type": "Media",
+          "bytes": 0,
+          "encoding": "identity"
+        },
+        {
+          "path": "/demo/hero-twitch.mp4",
+          "type": "Media",
+          "bytes": 0,
+          "encoding": "identity"
+        }
+      ]
+    }
+  ],
+  "median": {
+    "readyMs": 614,
+    "scriptBytes": 344547,
+    "cssBytes": 48602,
+    "totalBytes": 1381528
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "meta": {
+    "id": "p.system.get__health__pilot_ready",
+    "source": "p",
+    "sha": "e3a9fa2",
+    "route": "GET /api/health",
+    "scenario": "pilot_ready",
+    "capturedAt": "2026-10-23",
+    "notes": "Production health includes pilotPaused=false; model/tool availability reflects the capture image."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/health",
+    "query": {},
+    "headers": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "ok": true,
+      "asr": true,
+      "lab": true,
+      "auth": true,
+      "pilotPaused": false,
+      "google": false,
+      "faces": false,
+      "asd": true,
+      "local_ml": {
+        "available": true,
+        "reason": ""
+      },
+      "reranker": {
+        "reachable": false,
+        "model_available": false
+      }
+    }
+  }
+}

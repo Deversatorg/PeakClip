@@ -1,0 +1,42 @@
+{
+  "meta": {
+    "id": "p.jobs.get__jobs.active__queued",
+    "source": "p",
+    "sha": "e3a9fa2",
+    "route": "GET /api/jobs/active",
+    "scenario": "queued",
+    "capturedAt": "2026-10-23",
+    "notes": "The main form receives the full active job descriptor with params and start time."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/jobs/active",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "job": {
+        "job_id": "<uuid:1>",
+        "kind": "run",
+        "parent_id": null,
+        "status": "queued",
+        "title": "Стрим",
+        "queued_at": "<ts>",
+        "started_at": "<ts>",
+        "finished_at": null,
+        "params": {
+          "top": 0,
+          "vertical": "off"
+        }
+      }
+    }
+  }
+}

@@ -423,7 +423,7 @@ class LocalMlOutputTests(unittest.TestCase):
         # только служебный тумблер «Нарезать двумя способами».
         self.assertIn('name="method" defaultValue="local_ml_only"', html)
         self.assertIn('id="dualCut"', html)
-        self.assertIn("return 'local_ml'", html)
+        # Выбор local_ml из переключателя теперь проверяет formModel.test.ts.
         self.assertIn("chatClips.length", html)
         self.assertIn("mlClips.length", html)
         # Ключ карточки ведётся от candidate_id, а не от места в массиве:
@@ -437,9 +437,9 @@ class LocalMlOutputTests(unittest.TestCase):
         # Модель умного отбора выбирается в DEV и уходит полем model_track;
         # graded v3 доступна, только когда сервер ответил «можно».
         self.assertIn('name="mlModel" defaultValue="staged_v3"', html)
-        self.assertIn("model_track: modelTrackValue()", html)
-        self.assertIn("/api/model/status?track=staged_v3", html)
-        self.assertIn("answer.allowed === true", html)
+        # Допуск staged-модели и поле запроса проверяет поведенческий
+        # frontend/src/features/run/formModel.test.ts. Текст старого
+        # startJob больше не содержит сборку тела запроса.
         self.assertIn("js_model_seen_vod", html)
         self.assertEqual(webapp.JobRequest(url="https://twitch.tv/videos/123").model_track,
                          "active")

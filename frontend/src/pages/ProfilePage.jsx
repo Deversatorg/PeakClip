@@ -10,6 +10,7 @@ import SettingsTab from './profile/SettingsTab';
 import { accountStats, dayLabel, hours, initialOf } from './profile/format';
 import { humanMinutes, resetLabel } from '../quota';
 import { devHeaders } from '../quotaForm';
+import { cancelJob } from '../shared/api/jobs';
 import { openAuthInPlace } from '../components/auth/openAuth';
 import './ProfilePage.css';
 
@@ -149,13 +150,10 @@ export default function ProfilePage() {
   const stopRun = useCallback(async (run) => {
     // Отказ сервера — не остановка: карточка не должна навсегда застыть на
     // «Останавливаю», пока прогон идёт дальше. Кнопка остаётся под рукой.
-    try {
-      const response = await fetch('/api/jobs/' + encodeURIComponent(run.runId) + '/cancel',
-                                   { method: 'POST' });
-      if (!response.ok) return false;
-    } catch {
-      return false;
-    }
+    // Запрос и сбой сети — в shared/api/jobs; принятой считается только отмена
+    // с ответом 2xx (404 «задачи нет» здесь — отказ, как и раньше).
+    const reply = await cancelJob(run.runId);
+    if (reply.kind !== 'accepted') return false;
     setActiveRun((current) => (current && current.runId === run.runId
       ? { ...current, live: { ...current.live, stopping: true } } : current));
     return true;

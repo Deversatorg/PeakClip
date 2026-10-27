@@ -1,0 +1,32 @@
+{
+  "meta": {
+    "id": "m.system.get__twitch.info__unverified",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/twitch/info",
+    "scenario": "unverified",
+    "capturedAt": "2026-10-21",
+    "notes": "Метаданные площадки заменены фиксированным ответом или ошибкой; внешняя сеть не используется. Маршрут, авторизация и нормализация URL настоящие."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/twitch/info",
+    "query": {
+      "url": "https://www.twitch.tv/videos/2345678901"
+    },
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "title": "Тестовая запись",
+      "duration": 3600
+    }
+  }
+}

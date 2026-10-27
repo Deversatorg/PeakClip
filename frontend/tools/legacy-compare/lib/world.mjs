@@ -29,7 +29,7 @@ import { createLoader, cutConst, cutFunction, declares, parseImports } from './s
  * @returns {Promise<World>}
  */
 export async function buildSide(kind, slice, { reader }) {
-  const legacy = reader.read('legacy.js')
+  const legacy = (slice.sources ?? ['legacy.js']).map(file => reader.read(file)).join('\n')
   const cur = { log: /** @type {unknown[]} */ ([]) }
   const tools = {
     kind,
@@ -51,7 +51,9 @@ export async function buildSide(kind, slice, { reader }) {
   const available = new Map()
   const seen = new Set()
   for (const imp of parseImports(legacy)) {
-    const rel = `${path.posix.normalize(imp.from)}.ts`
+    // Модуль среза обычно .ts; старой стороне бывает нужен и .js (jobRequests.js до выноса).
+    const bare = path.posix.normalize(imp.from)
+    const rel = wanted.includes(bare) ? bare : `${bare}.ts`
     if (!wanted.includes(rel)) continue
     seen.add(rel)
     const { exports } = await loader.load(rel)
@@ -64,6 +66,15 @@ export async function buildSide(kind, slice, { reader }) {
   }
   for (const rel of wanted) {
     if (!seen.has(rel)) throw new Error(`legacy.js (${reader.label}) не импортирует ${rel}, а срез его ждёт`)
+  }
+
+  // Чистые константы может использовать только модуль, без прямого импорта
+  // в legacy.js. Для сверки берём их из экспортов того же модуля.
+  if (kind === 'new') {
+    for (const name of slice.sameConsts ?? []) {
+      if (!available.has(name)) throw new Error(`${reader.label}: модуль среза не экспортирует ${name}`)
+      sandbox[name] = available.get(name)
+    }
   }
 
   if (kind === 'old') {

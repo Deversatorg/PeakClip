@@ -11,7 +11,9 @@
     "test": "vitest run",
     "test:unit": "vitest run",
     "compare:legacy": "node --disable-warning=ExperimentalWarning tools/legacy-compare/run.mjs",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:browser": "node --test ../app/tests/test_run_form_browser.cjs",
+    "measure:home": "node tools/measure-home.cjs"
   },
   "dependencies": {
     "jassub": "^2.5.18",
@@ -29,6 +31,7 @@
     "@vitejs/plugin-react": "^6.1.1",
     "jsdom": "^29.1.1",
     "oxlint": "^1.81.0",
+    "playwright": "^1.62.1",
     "typescript": "~7.0.2",
     "vite": "^8.3.0",
     "vitest": "^4.1.12"

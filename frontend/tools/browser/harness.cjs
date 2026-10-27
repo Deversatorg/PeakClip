@@ -1,0 +1,112 @@
+// Общий стенд е0: настоящий Vite и Chromium, API из эталонов, внешняя сеть закрыта.
+const { spawn } = require('node:child_process');
+const { createServer } = require('node:net');
+const { once } = require('node:events');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const FRONTEND = path.resolve(__dirname, '../..');
+
+function playwrightModule() {
+  try { return require(process.env.PEAKCLIP_PLAYWRIGHT_PATH || path.join(FRONTEND, 'node_modules/playwright')); }
+  catch (error) {
+    if (process.env.PEAKCLIP_BROWSER_SMOKE_REQUIRED === '1') throw error;
+    return null;
+  }
+}
+
+async function startSite({ frontend = FRONTEND, preview = false } = {}) {
+  const probe = createServer();
+  probe.listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const port = probe.address().port;
+  await new Promise(resolve => probe.close(resolve));
+  const args = [path.join(FRONTEND, 'node_modules/vite/bin/vite.js'), ...(preview ? ['preview'] : []),
+    '--host', '127.0.0.1', '--port', String(port), '--strictPort'];
+  const child = spawn(process.execPath, args, { cwd: frontend, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const exited = once(child, 'exit');
+  let output = '';
+  child.stdout.on('data', b => { output = (output + b).slice(-5000); });
+  child.stderr.on('data', b => { output = (output + b).slice(-5000); });
+  const close = async () => { if (child.exitCode === null) child.kill(); await exited; };
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline) {
+      if (child.exitCode !== null) throw new Error(`Vite exited: ${output}`);
+      try { if ((await fetch(base)).ok) return { base, close }; } catch { /* starting */ }
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw new Error(`Vite not ready: ${output}`);
+  } catch (error) { await close(); throw error; }
+}
+
+function fixture(route, scenario, source = 'm') {
+  const root = path.join(FRONTEND, 'test/fixtures/api');
+  const index = JSON.parse(fs.readFileSync(path.join(root, 'index.json'), 'utf8'));
+  const record = index.records.find(r => r.source === source && r.route === route && r.scenario === scenario);
+  if (!record?.file) throw new Error(`Missing ${source} fixture ${route}: ${scenario}`);
+  return JSON.parse(fs.readFileSync(path.join(root, record.file), 'utf8'));
+}
+
+async function mockHome(page, base, handlers = {}) {
+  const seen = [];
+  const unexpected = [];
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('console', msg => { if (msg.text().startsWith('Legacy init:')) errors.push(msg.text()); });
+  await page.addInitScript(() => { localStorage.setItem('ui_lang', 'ru'); localStorage.setItem('peakclip_dev_mode', '0'); });
+  const routes = new Map([
+    ['/api/health', fixture('GET /api/health', 'guest')],
+    ['/api/auth/me', fixture('GET /api/auth/me', 'owner')],
+    ['/api/account/quota', fixture('GET /api/account/quota', 'owner')],
+    ['/api/jobs/active', fixture('GET /api/jobs/active', 'none')],
+    ...['youtube/info', 'twitch/info', 'twitch/clip-info', 'kick/info'].map(p => [`/api/${p}`, fixture(`GET /api/${p}`, 'ok')]),
+  ]);
+  await page.route('**/*', async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    // Внешние шрифты/виджеты тоже не посещаем. Все API обязаны быть объявлены.
+    if (url.origin !== base) return route.abort();
+    // В dev эти пути проксируются на backend; smoke не должен обращаться к живому стеку.
+    if (url.pathname.startsWith('/files/') || url.pathname.startsWith('/fonts/')) return route.abort();
+    if (!url.pathname.startsWith('/api/')) return route.continue();
+    seen.push({ path: url.pathname, method: request.method(), query: Object.fromEntries(url.searchParams) });
+    const custom = handlers[`${request.method()} ${url.pathname}`];
+    if (custom) {
+      const answer = typeof custom === 'function' ? await custom(request, url) : custom;
+      if (answer.abort) return route.abort(answer.abort);
+      return route.fulfill({ status: answer.status, contentType: 'application/json',
+        headers: answer.headers, body: JSON.stringify(answer.body) });
+    }
+    if (request.method() !== 'GET') { unexpected.push(request.method() + ' ' + url.pathname); return route.abort(); }
+    let answer = routes.get(url.pathname)?.response;
+    if (url.pathname === '/api/model/status') {
+      const track = url.searchParams.get('track') || 'active';
+      answer = fixture('GET /api/model/status', `${track}_owner_ready`).response;
+    }
+    // Эти необязательные подсистемы пока вне каталога снятых ответов.
+    // Явные синтетические ответы, не выдаваем их за эталоны сервера.
+    if (url.pathname === '/api/lore/status') answer = { status: 200, body: { post_count: 0, fact_count: 0 }, headers: {} };
+    if (url.pathname === '/api/title-style') answer = { status: 200, body: { profiles: {} }, headers: {} };
+    if (!answer) { unexpected.push(request.method() + ' ' + url.pathname); return route.abort(); }
+    return route.fulfill({ status: answer.status, contentType: 'application/json',
+      headers: answer.headers, body: JSON.stringify(answer.body) });
+  });
+  return { seen, unexpected, errors };
+}
+
+async function homeReady(page, state) {
+  await page.waitForFunction(() => typeof window.startJob === 'function'
+    && document.querySelector('#startBtn') && document.querySelector('#studio')
+    && document.querySelector('#ollamaStatus')?.textContent.includes('Ollama'));
+  // Шапка запрашивает active-job после определения аккаунта — позже health UI.
+  const required = ['/api/health', '/api/auth/me', '/api/account/quota', '/api/jobs/active'];
+  const deadline = Date.now() + 10_000;
+  while (!required.every(path => state.seen.some(r => r.path === path))) {
+    if (Date.now() >= deadline) throw new Error(`Home requests incomplete: ${JSON.stringify(state.seen)}; ${state.errors}`);
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+}
+
+module.exports = { FRONTEND, playwrightModule, startSite, fixture, mockHome, homeReady };

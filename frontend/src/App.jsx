@@ -9,6 +9,8 @@ import VerifyEmailPage from './pages/VerifyEmailPage';
 import ResetPasswordPage from './pages/ResetPasswordPage';
 import { useLab } from './useLab';
 import { useDevMode } from './useDevMode';
+import { HealthProvider } from './features/run/HealthProvider';
+import { PlatformProvider } from './features/run/PlatformProvider';
 
 /* /login и /signup показывают главную с открытым окном входа (его держит
    Layout). Отдельной страницы входа нет намеренно: она была заглушкой, которая
@@ -23,7 +25,7 @@ import { useDevMode } from './useDevMode';
 
    Кроме лаборатории на сервере нужен ещё режим разработчика: ссылки на эти
    страницы видны только в нём, и прямой адрес не должен быть обходным путём. */
-function App() {
+function AppRoutes() {
   const lab = useLab();
   const dev = useDevMode();
   const labPage = (page) => (lab === null ? null
@@ -49,6 +51,10 @@ function App() {
       </Routes>
     </BrowserRouter>
   );
+}
+
+function App() {
+  return <HealthProvider><PlatformProvider><AppRoutes /></PlatformProvider></HealthProvider>;
 }
 
 export default App;

@@ -42,7 +42,8 @@ import { canon, canonErr, caseSeed, decode, isMeaningful, makeRng } from './obse
 
 /**
  * @typedef {object} Slice
- * @property {number} id
+ * @property {number | string} id
+ * @property {string[]} [sources]             исходники обёрток (по умолчанию legacy.js)
  * @property {string} title
  * @property {string} base                    коммит перед срезом: от него берётся старый legacy.js
  * @property {string[]} modules               модули новой стороны (от frontend/src), которые legacy.js импортирует
@@ -55,7 +56,9 @@ import { canon, canonErr, caseSeed, decode, isMeaningful, makeRng } from './obse
  * @property {(tools: any) => Record<string, any>} [stubs]   заглушки и состояние песочницы (на каждую сторону свои)
  * @property {Record<string, (r: import('./observe.mjs').Rng, env: Env) => Made>} cases   по метке: построить случай
  * @property {(label: string, obs: Observation) => string[]} [tags]   какие ветки прошёл случай (для отчёта)
+ * @property {(label: string, data: {after: unknown, log: unknown[], result: unknown}, env: Env) => {after: unknown, log: unknown[], result: unknown}} [project]   наблюдаемые эффекты без внутренних чтений, когда срез меняет способ чтения входа
  * @property {(sides: { oldSide: import('./world.mjs').World, newSide: import('./world.mjs').World }) => string[]} [check]   дополнительные проверки; вернуть описания нарушений
+ * @property {{ id: string, reason: string, accepted: string }[]} [knownDifferences]   намеренные отличия новой стороны от старой: чем отличается, почему и как сверка это принимает (печатаются в отчёте; всё остальное сверяется как раньше)
  * @property {import('./source.mjs').Mutation[]} mutations
  * @property {boolean} [async]                         функции среза асинхронные: результат дожидается (await)
  * @property {(side: import('./world.mjs').World) => (() => void) | void} [hostScope]   перед каждым случаем подменить то, что читают модули в основном контуре (fetch, console); возвращает откат
@@ -110,13 +113,15 @@ async function observe(slice, side, oldSide, label, seed) {
     leave?.()
   }
   // Журнал снимается раньше остального: разбор значений может дёрнуть прокси.
-  const log = canon(cur.log)
+  const observed = { after: made.after ? made.after() : null, log: [...cur.log], result }
+  const projected = slice.project?.(label, observed, env) ?? observed
+  const log = canon(projected.log)
   return {
     threw,
     error: threw ? canonErr(error) : null,
-    result: threw ? null : canon(result),
+    result: threw ? null : canon(projected.result),
     args: made.watch === null ? null : canon(made.watch ?? made.args),
-    after: made.after ? canon(made.after()) : null,
+    after: made.after ? canon(projected.after) : null,
     log,
   }
 }
@@ -177,6 +182,13 @@ function describeMismatch(slice, oldSide, label, seed, index, a, b, opts) {
   for (const field of /** @type {(keyof Observation)[]} */ (['error', 'result', 'args', 'after', 'log'])) {
     if (JSON.stringify(a[field]) !== JSON.stringify(b[field])) {
       lines.push(`    ${field}: было ${show(a, field)}`, `    ${' '.repeat(field.length)}  стало ${show(b, field)}`)
+      if (field === 'log') {
+        const left = /** @type {any[]} */ (a.log[1])
+        const right = /** @type {any[]} */ (b.log[1])
+        const index = Array.from({ length: Math.max(left.length, right.length) })
+          .findIndex((_, i) => JSON.stringify(left[i]) !== JSON.stringify(right[i]))
+        if (index >= 0) lines.push(`    первый иной эффект [${index}]: было ${left[index] ? decode(left[index]) : '—'}; стало ${right[index] ? decode(right[index]) : '—'}`)
+      }
     }
   }
   return lines.join('\n')

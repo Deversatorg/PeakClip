@@ -21,7 +21,30 @@ import { errorText } from './components/auth/messages.js';
 import {
   RESEND_COOLDOWN, requestResend, resendButtonLabel, resendResultText,
 } from './resendMail.js';
-import { submitJob } from './jobRequests.js';
+// Запросы к заданиям — запуск, состояние, активное задание, отмена: адрес,
+// заголовки, разбор ответа в shared/api/jobs. Страница получает результат и
+// решает, что показать. startJob в файле своя (обёртка над формой), поэтому
+// модульная — под именем launchJob.
+import { cancelJob, fetchJob, startJob as launchJob } from './shared/api/jobs';
+import { runStore } from './features/run/runStore';
+import { registerResultsPort } from './features/run/resultsPort';
+import { startFailure } from './features/run/startFailure';
+import {
+  buildJobBody, methodAvailable as formMethodAvailable,
+  poolBounds as formPoolBounds, rerankerValue as formRerankerValue,
+  usesChatScan as formUsesChatScan, visibleParts,
+} from './features/run/formModel';
+import { isTerminalJob } from './features/run/jobStatus';
+import { ownerTag } from './shared/storage/runMark';
+import { healthStore } from './features/run/healthStore';
+import {
+  humanElapsed, barUpdate, creepValue, barFraction, barLabel,
+  stepState, stepClass, progressCells,
+} from './features/run/progress';
+import { fetchModelStatus } from './shared/api/modelStatus';
+import { fetchSourceInfoResponse } from './shared/api/sourceInfo';
+import { fetchMe } from './shared/api/account';
+import { readSourceCredit, writeSourceCredit } from './shared/storage/sourceCredit';
 import { forceDownload } from './download.js';
 // Арифметика ленты музыки — чистые функции. Те, что читают карточку клипа
 // (trackDuration, clipDuration, clipPeak, musicFragment, slipBase, dropUnderPeak,
@@ -142,24 +165,23 @@ let stagedAccountHandler = null; // смена человека — заново
    опроса прошлого вызова при этом продолжал бы тикать в старом замыкании —
    здесь лежит, как его остановить. */
 let runWatchStop = null;
-let runVisibilityHandler = null;
 let runAccountHandler = null; // смена человека в шапке, см. конец initLegacy
-const WATCH_KEY = 'peakclip:watchRun';
+let resultsPortStop = null;
 
-export function initLegacy() {
+export function initLegacy({ runForm = 'legacy' } = {}) {
   const translations = (typeof window !== 'undefined' && window.translations) ? window.translations : {};
   // initLegacy запускается на главной (форма запуска + окно клипа) и во
   // вкладке истории профиля, где есть только окно клипа (ClipStage). Всё, что
   // вешается на поля формы при запуске, делается только там, где форма есть:
   // иначе первый же $('url').addEventListener ронял бы всю правку в истории.
   const ON_FORM = !!document.getElementById('form-section');
+  // DOM presence keeps the result islands available in both form versions.
+  // Only the legacy form may initialize its own controls and run lifecycle.
+  const LEGACY_FORM = ON_FORM && runForm !== 'react';
   if (runWatchStop) { runWatchStop(); runWatchStop = null; }
   // Умолчания и границы ручек оформления заголовка. Если сервер не ответил,
   // карточки просто останутся без ручек — название и прожиг работают и так.
   const titleMetaReady = loadTitleStyleMeta().then(meta => { titleStyleMeta = meta; });
-  const STAGE_ORDER = ['resolving','scanning','scoring','refining','moments','cutting','done'];
-let poller = null;
-let pollFails = 0;       // подряд идущие неудачные опросы, см. pollJob
 let POLL_LOST = false;   // связь с прогоном пропала, см. showPollLost
 let lastLiveStage = null; // последний непровальный этап, для подсветки места сбоя
 let LAST_BURN = false;   // что просили в последнем запуске, для проверки результата
@@ -224,13 +246,6 @@ let EXT_SEEN = '';            // подпись последнего приме�
    стоять на 40% и десять секунд, и три минуты. Время отсчитывается от ответа
    сервера на создание задачи, а не от нажатия кнопки: до ответа задачи ещё
    нет, и мерить было бы нечего. */
-function humanElapsed(ms) {
-  const total = Math.max(0, Math.floor(ms / 1000));
-  const h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), sec = total % 60;
-  const mm = h ? String(m).padStart(2, '0') : String(m);
-  return (h ? h + ':' : '') + mm + ':' + String(sec).padStart(2, '0');
-}
-
 function tickJobClock() {
   $('stageTime').textContent = humanElapsed(Date.now() - jobStartedAt);
 }
@@ -266,53 +281,26 @@ function stopJobClock() {
    вначале, всё медленнее к краю, и до края не доходит — дальше её двигает
    только сервер. Назад не едет: число меньше нарисованного просто ждёт, пока
    догонит. Процент в шапке идёт вместе с полосой.
-   Диапазоны повторяют _STAGE_RANGES из app/src/progress.py. */
-const STAGE_SPAN = {
-  resolving: [0, 3], scanning: [3, 40], scoring: [40, 45], refining: [45, 55],
-  moments: [55, 58], cutting: [58, 100],
-};
-const CREEP_SHARE = 0.9;  // какую долю шага можно проползти без новостей
-const CREEP_LEAD = 6;     // но не дальше стольких процентов впереди сервера
-const CREEP_RATE = 0.05;  // доля оставшегося пути за секунду
+   Диапазоны и расчёты лежат в features/run/progress.ts. */
 let barShown = 0;         // что нарисовано
 let barTarget = 0;        // докуда можно доползти до следующего ответа
-
-/* Конец текущего шага: у сканирования — следующий кусок чата, у нарезки —
-   текущий клип, у остальных этапов — сам этап. Ожидание в очереди (idle) не
-   шаг: там ползти некуда. */
-function stepEnd(p) {
-  const span = STAGE_SPAN[p.stage];
-  if (!span) return 0;
-  const [lo, hi] = span;
-  const part = (done, total) => (total ? Math.min(hi, lo + (hi - lo) * done / total) : hi);
-  const scan = p.scan;
-  // scan остаётся в ответе и после сканирования — берём его, только пока
-  // идёт его же проход.
-  if (scan && ((p.stage === 'scanning' && scan.phase !== 'refine')
-               || (p.stage === 'refining' && scan.phase === 'refine'))) {
-    return part(scan.done + 1, scan.total);
-  }
-  if (p.stage === 'cutting' && p.cutting) return part(p.cutting.current, p.cutting.total);
-  return hi;
-}
 
 /* Значение уходит переменной, а не width: см. #barFill в index.css. */
 function drawBar(value) {
   barShown = value;
-  $('barFill').style.setProperty('--fill', value / 100);
-  $('stagePct').textContent = Math.floor(value) + '%';
+  $('barFill').style.setProperty('--fill', barFraction(value));
+  $('stagePct').textContent = barLabel(value);
 }
 
 function setBar(p) {
-  const real = p.percent || 0;
-  const end = stepEnd(p);
-  barTarget = end > real ? Math.min(real + (end - real) * CREEP_SHARE, real + CREEP_LEAD) : real;
-  if (real > barShown) drawBar(real);
+  const next = barUpdate(p, barShown);
+  barTarget = next.target;
+  if (next.advance !== null) drawBar(next.advance);
 }
 
 function creepBar() {
-  if (barTarget - barShown < 0.01) return;
-  drawBar(barShown + (barTarget - barShown) * CREEP_RATE);
+  const next = creepValue(barShown, barTarget);
+  if (next !== null) drawBar(next);
 }
 
 /* Новый прогон начинается с нуля сразу, без перехода: иначе 100% прошлого
@@ -408,7 +396,7 @@ function clearStartError() {
 
 // Scrolling the page over a focused number field would otherwise silently
 // change the value under the cursor.
-document.querySelectorAll('input[type=number]').forEach(el => {
+if (LEGACY_FORM) document.querySelectorAll('input[type=number]').forEach(el => {
   el.addEventListener('wheel', e => { if (document.activeElement === el) el.blur(); });
 });
 
@@ -441,25 +429,26 @@ function radioValue(name) {
   return el ? el.value : '';
 }
 
-/* Готовый Twitch Clip (mode=clip): один ролик по ссылке на клип, целиком.
-   Режим есть только у Twitch; на других площадках радио «clip» не видно,
-   но могло остаться отмеченным — поэтому платформа проверяется каждый раз. */
-function isClipMode() {
-  return radioValue('platform') === 'twitch' && radioValue('mode') === 'clip';
-}
-
-/* Режим в запросе: у YouTube свой выбор, у Twitch — моменты или клип,
-   у Kick — только моменты. */
-function jobMode() {
-  const platform = radioValue('platform');
-  if (platform === 'youtube') return radioValue('mode') === 'clip' ? 'highlights' : radioValue('mode');
-  return isClipMode() ? 'clip' : 'highlights';
+// Старые элементы формы — временный адаптер к чистой модели шага г1.
+function readFormState() {
+  return {
+    url: $('url').value.trim(), platform: radioValue('platform'), mode: radioValue('mode'),
+    method: radioValue('method') || 'off', dualCut: $('dualCut').checked,
+    mlModel: radioValue('mlModel') || 'active', top: +$('top').value,
+    candidateCount: +$('candidateCount').value, maxDuration: +$('maxDuration').value,
+    ignoreStart: +$('ignoreStart').value, ignoreEnd: +$('ignoreEnd').value,
+    delay: +$('delay').value, cutQuality: radioValue('cutQuality'),
+    vertical: radioValue('vertical'), resolution: radioValue('resolution'),
+    seqStart: +$('seqStart').value, seqStartText: $('seqStartText').value,
+    dynamicDuration: $('dynamicDuration').checked, sourceCredit: $('sourceCredit').checked,
+    audioLanguage: chosenAudioLanguage(),
+  };
 }
 
 /* Чат сканируется только при поиске моментов на Twitch и Kick: от него
    зависят «Точность нарезки», пропуск начала и конца и метод отбора. */
 function usesChatScan() {
-  return radioValue('platform') !== 'youtube' && !isClipMode();
+  return formUsesChatScan({ platform: radioValue('platform'), mode: radioValue('mode') });
 }
 function setRadio(name, value) {
   const el = document.querySelector(`input[name="${name}"][value="${value}"]`);
@@ -541,7 +530,6 @@ function renderStudio() {
    разработчика «Умный отбор» можно нарезать сразу двумя способами — это
    реранкер local_ml (топ чата ∪ топ модели, две группы в результатах). */
 const LOCAL_ML_MODES = ['local_ml', 'local_ml_only'];
-const DEV_ONLY_METHODS = ['heuristic', 'ollama'];
 const DEFAULT_POOL = 20;
 const DEV_MODE_KEY = 'peakclip_dev_mode';
 // Что случилось + почему + что теперь: выбор поменялся не по клику человека,
@@ -555,12 +543,8 @@ const METHOD_FALLBACK_NOTE = {
 };
 
 function rerankerValue() {
-  // На YouTube карточка метода скрыта: выбор, которого не видно, не должен
-  // менять прогон. Там и переставлять нечего — кандидатов ровно N.
-  if (radioValue('platform') === 'youtube') return 'off';
-  const method = radioValue('method') || 'off';
-  if (method === 'local_ml_only' && DEV_MODE && $('dualCut').checked) return 'local_ml';
-  return method;
+  return formRerankerValue({ platform: radioValue('platform'),
+    method: radioValue('method') || 'off', dualCut: $('dualCut').checked }, DEV_MODE);
 }
 
 /* Модель умного отбора — служебный выбор DEV: действующая или замороженная
@@ -577,8 +561,7 @@ async function loadStagedModel() {
   let answer = {};
   try {
     // Заголовок DEV обязателен: без него сервер ответит «нельзя» и админу.
-    const res = await fetch('/api/model/status?track=staged_v3', { headers: devHeaders() });
-    answer = res.ok ? await res.json() : {};
+    answer = await fetchModelStatus('staged_v3', devHeaders());
   } catch { answer = {}; }
   if (token !== stagedToken || !$('mlModelBox')) return;
   STAGED_MODEL = { available: answer.available === true, allowed: answer.allowed === true,
@@ -588,11 +571,6 @@ async function loadStagedModel() {
 
 function stagedModelOk() {
   return !!(STAGED_MODEL && STAGED_MODEL.available && STAGED_MODEL.allowed);
-}
-
-function modelTrackValue() {
-  if (!DEV_MODE || !LOCAL_ML_MODES.includes(rerankerValue()) || !stagedModelOk()) return 'active';
-  return radioValue('mlModel') === 'staged_v3' ? 'staged_v3' : 'active';
 }
 
 function syncModelTrack() {
@@ -622,9 +600,7 @@ function syncModelTrack() {
 // анализ медиа. 2–10× — тот же диапазон, что проверяет бэкенд; нижняя
 // граница 5 — минимум, который принимает /api/jobs.
 function poolBounds(reranker, top) {
-  return LOCAL_ML_MODES.includes(reranker)
-    ? [Math.max(5, 2 * top), 10 * top]
-    : [Math.max(5, top), 200];
+  return formPoolBounds(reranker, top);
 }
 // Тщательность умного отбора: из скольких всплесков на один клип выбирает
 // модель. Все ступени внутри 2–10×, которые принимает бэкенд.
@@ -662,9 +638,7 @@ function syncPool(reset) {
 }
 
 function methodAvailable(value) {
-  if (LOCAL_ML_MODES.includes(value)) return LOCAL_ML_OK !== false;
-  if (DEV_ONLY_METHODS.includes(value)) return DEV_MODE;
-  return true;
+  return formMethodAvailable(value, DEV_MODE, LOCAL_ML_OK);
 }
 
 function noteMethod(text) {
@@ -721,22 +695,22 @@ function storedDevMode() {
 // initLegacy запускается при каждом заходе на главную, а window живёт дольше:
 // старый слушатель снимаем, а на других страницах (формы нет) новый молчит.
 if (devModeHandler) window.removeEventListener('peakclip:devmode', devModeHandler);
-devModeHandler = e => {
+devModeHandler = LEGACY_FORM ? e => {
   if (document.getElementById('methodList')) setDevMode(!!(e.detail && e.detail.on));
-};
-window.addEventListener('peakclip:devmode', devModeHandler);
+} : null;
+if (devModeHandler) window.addEventListener('peakclip:devmode', devModeHandler);
 // Вошёл другой человек — к graded v3 его могут и не пускать (или наоборот).
 if (stagedAccountHandler) window.removeEventListener('peakclip:account', stagedAccountHandler);
-stagedAccountHandler = () => {
+stagedAccountHandler = LEGACY_FORM ? () => {
   if (document.getElementById('mlModelBox') && DEV_MODE) loadStagedModel();
-};
-window.addEventListener('peakclip:account', stagedAccountHandler);
+} : null;
+if (stagedAccountHandler) window.addEventListener('peakclip:account', stagedAccountHandler);
 
-document.querySelectorAll('input[name="method"]').forEach(radio => {
+if (LEGACY_FORM) document.querySelectorAll('input[name="method"]').forEach(radio => {
   radio.addEventListener('change', () => { noteMethod(''); syncMethod(true); });
 });
-if (ON_FORM) $('dualCut').addEventListener('change', () => syncMethod(true));
-document.querySelectorAll('input[name="mlDepth"]').forEach(radio => {
+if (LEGACY_FORM) $('dualCut').addEventListener('change', () => syncMethod(true));
+if (LEGACY_FORM) document.querySelectorAll('input[name="mlDepth"]').forEach(radio => {
   radio.addEventListener('change', () => syncMethod(true));
 });
 
@@ -778,7 +752,7 @@ function applyPreset(name) {
   renderStudio();
 }
 
-document.querySelectorAll('.stepper__btn').forEach(btn => {
+if (LEGACY_FORM) document.querySelectorAll('.stepper__btn').forEach(btn => {
   btn.addEventListener('click', () => {
     const el = $(btn.dataset.target);
     if (el.disabled) return;
@@ -787,12 +761,12 @@ document.querySelectorAll('.stepper__btn').forEach(btn => {
     renderStudio();
   });
 });
-if (ON_FORM) ['top', 'candidateCount', 'maxDuration', 'ignoreStart', 'ignoreEnd'].forEach(id => {
+if (LEGACY_FORM) ['top', 'candidateCount', 'maxDuration', 'ignoreStart', 'ignoreEnd'].forEach(id => {
   $(id).addEventListener('input', renderStudio);
   $(id).addEventListener('change', () => { clampField($(id)); renderStudio(); });
 });
-if (ON_FORM) $('delay').addEventListener('input', renderStudio);
-document.querySelectorAll('input[name=vertical], input[name=resolution], input[name=cutQuality]')
+if (LEGACY_FORM) $('delay').addEventListener('input', renderStudio);
+if (LEGACY_FORM) document.querySelectorAll('input[name=vertical], input[name=resolution], input[name=cutQuality]')
   .forEach(el => el.addEventListener('change', renderStudio));
 
 /* «Как будет выглядеть» раскрывается по шагу за реальный выбор, а не всё
@@ -805,7 +779,7 @@ document.querySelectorAll('input[name=vertical], input[name=resolution], input[n
    первый же клик — это настоящий выбор, а не переклик по уже стоящей галке.
    Если человек остановится на середине цепочки и нажмёт «Запустить», запуск
    не начнётся: см. LOOK_GROUPS ниже. */
-if (ON_FORM) $('resOpts').querySelectorAll('input[type=radio]').forEach(radio => {
+if (LEGACY_FORM) $('resOpts').querySelectorAll('input[type=radio]').forEach(radio => {
   radio.addEventListener('change', () => {
     // На YouTube «Точность нарезки» ни на что не влияет и вообще не
     // показывается (см. переключатель платформы) — выбор качества видео
@@ -814,7 +788,7 @@ if (ON_FORM) $('resOpts').querySelectorAll('input[type=radio]').forEach(radio =>
     $(nextId).classList.remove('hidden');
   });
 });
-if (ON_FORM) [['qualityOpts', 'formatGroup'], ['vertOpts', 'subsGroup']]
+if (LEGACY_FORM) [['qualityOpts', 'formatGroup'], ['vertOpts', 'subsGroup']]
   .forEach(([fromId, toId]) => {
     $(fromId).querySelectorAll('input[type=radio]').forEach(radio => {
       radio.addEventListener('change', () => $(toId).classList.remove('hidden'));
@@ -894,11 +868,11 @@ function refreshLooks() {
     clearStartError();
   }
 }
-LOOK_GROUPS.forEach(g => {
+if (LEGACY_FORM) LOOK_GROUPS.forEach(g => {
   document.querySelectorAll(`input[name="${g.radio}"]`)
     .forEach(el => el.addEventListener('change', refreshLooks));
 });
-document.querySelectorAll('input[name="platform"]')
+if (LEGACY_FORM) document.querySelectorAll('input[name="platform"]')
   .forEach(el => el.addEventListener('change', refreshLooks));
 
 window.updateDynamicI18n = function() {
@@ -909,7 +883,7 @@ window.updateDynamicI18n = function() {
      из эффекта React, дерево размонтировалось, человек видел чёрный экран.
      Полная перезагрузка при этом помогала — обработчик регистрирует этот же
      файл, и до загрузки главной его просто нет. */
-  if (!document.getElementById('top')) return;
+  if (!LEGACY_FORM || !document.getElementById('top')) return;
   renderStudio();
   updateResHint();
   renderDubOptions();   // названия языков — на языке интерфейса
@@ -929,10 +903,10 @@ function lockSubtitles() {
   renderStudio();
 }
 
-document.querySelectorAll('.preset')
+if (LEGACY_FORM) document.querySelectorAll('.preset')
   .forEach(b => b.addEventListener('click', () => applyPreset(b.dataset.preset)));
 
-if (ON_FORM) $('refreshLore').addEventListener('click', async () => {
+if (LEGACY_FORM) $('refreshLore').addEventListener('click', async () => {
   const button = $('refreshLore');
   button.disabled = true;
   $('loreStatus').textContent = 'Лор: обновляю публичные источники…';
@@ -947,17 +921,17 @@ if (ON_FORM) $('refreshLore').addEventListener('click', async () => {
 
 // Вставил ссылку и нажал Enter — самый частый способ запустить, а формы здесь
 // нет, поэтому вешаем руками. Ctrl+Enter работает из любого поля панели.
-if (ON_FORM) $('url').addEventListener('keydown', e => {
+if (LEGACY_FORM) $('url').addEventListener('keydown', e => {
   if (e.key === 'Enter' && !$('startBtn').disabled) { e.preventDefault(); startJob(); }
 });
-if (ON_FORM) $('form-section').addEventListener('keydown', e => {
+if (LEGACY_FORM) $('form-section').addEventListener('keydown', e => {
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !$('startBtn').disabled) {
     e.preventDefault();
     startJob();
   }
 });
 
-if (ON_FORM) setDevMode(storedDevMode());
+if (LEGACY_FORM) setDevMode(storedDevMode());
 
 // Landing sections fade in once as they scroll into view. A plain scroll
 // check (not IntersectionObserver) is deliberate: the fade must never be the
@@ -989,6 +963,7 @@ if (ON_FORM) setDevMode(storedDevMode());
 })();
 
 (function initFormLogic() {
+  if (!LEGACY_FORM) return;
   const modeRadios = document.querySelectorAll('input[name="mode"]');
   const seqTimelineBlock = document.getElementById('seqTimelineBlock');
   const dynTgl = document.getElementById('dynTgl');
@@ -1293,6 +1268,7 @@ function seqPointToSeconds(clientX) {
 }
 
 (function initSeqTimelineInteraction() {
+  if (!LEGACY_FORM) return;
   const track = $('seqTrack');
   const marker = $('seqMarker');
   if (!track || !marker) return;
@@ -1474,6 +1450,7 @@ function seqPausePlayer() {
 }
 
 (function initSeqUseHereButton() {
+  if (!LEGACY_FORM) return;
   const btn = $('seqUseHereBtn');
   if (!btn) return;
   btn.addEventListener('click', () => {
@@ -1482,17 +1459,18 @@ function seqPausePlayer() {
   });
 })();
 
-if (ON_FORM) $('dynamicDuration').addEventListener('change', () => {
+if (LEGACY_FORM) $('dynamicDuration').addEventListener('change', () => {
   $('dynTgl').classList.toggle('is-on', $('dynamicDuration').checked);
 });
 
 /* Подпись автора — привычка человека, а не свойство одной записи: кто
    подписывает клипы, делает это всегда. Поэтому выбор помнится между
    запусками, в отличие от параметров самого прогона. */
-const SOURCE_CREDIT_KEY = 'peakclip_source_credit';
-try { $('sourceCredit').checked = localStorage.getItem(SOURCE_CREDIT_KEY) === '1'; } catch { /* приватный режим */ }
-if (ON_FORM) $('sourceCredit').addEventListener('change', () => {
-  try { localStorage.setItem(SOURCE_CREDIT_KEY, $('sourceCredit').checked ? '1' : '0'); } catch { /* приватный режим */ }
+if (LEGACY_FORM) {
+  $('sourceCredit').checked = readSourceCredit();
+}
+if (LEGACY_FORM) $('sourceCredit').addEventListener('change', () => {
+  writeSourceCredit($('sourceCredit').checked);
 });
 
 function debounce(fn, ms) {
@@ -1510,8 +1488,8 @@ async function fetchYoutubeInfo(url) {
   setDubTracks([]);
   renderSeqTimeline();
   try {
-    const res = await fetch('/api/youtube/info?url=' + encodeURIComponent(url));
-    const data = await res.json();
+    const res = await fetchSourceInfoResponse('youtube', url, true);
+    const data = res.data;
     if (token !== seqFetchToken) return; // a newer request superseded this one
     if (!res.ok || !data.duration) {
       seqVideo = { url, id: null, duration: null, heatmap: null, _loading: false, _error: true };
@@ -1539,8 +1517,8 @@ function maybeFetchYoutubeInfo() {
   debouncedFetchYoutubeInfo(url);
 }
 
-if (ON_FORM) $('url').addEventListener('input', maybeFetchYoutubeInfo);
-if (ON_FORM) $('url').addEventListener('change', maybeFetchYoutubeInfo);
+if (LEGACY_FORM) $('url').addEventListener('input', maybeFetchYoutubeInfo);
+if (LEGACY_FORM) $('url').addEventListener('change', maybeFetchYoutubeInfo);
 
 /* Озвучка. У видео YouTube бывает несколько дорожек — свой дубляж автора или
    автодубляж; сервер отдаёт их в /api/youtube/info (оригинал первым, пусто,
@@ -1588,7 +1566,7 @@ function chosenAudioLanguage() {
   return $('audioLanguage').value || undefined;
 }
 
-if (ON_FORM) document.querySelectorAll('input[name="platform"]')
+if (LEGACY_FORM) document.querySelectorAll('input[name="platform"]')
   .forEach(el => el.addEventListener('change', renderDubOptions));
 
 /* Ссылка появилась в поле — вставкой, подсказкой браузера или вводом с
@@ -1602,9 +1580,9 @@ function flashUrlField() {
   void field.offsetWidth;   // перезапуск анимации, если вставляют подряд
   field.classList.add('is-flash');
 }
-let urlWasEmpty = ON_FORM && !$('url').value.trim();
-if (ON_FORM) $('url').addEventListener('paste', () => requestAnimationFrame(flashUrlField));
-if (ON_FORM) $('url').addEventListener('input', e => {
+let urlWasEmpty = LEGACY_FORM && !$('url').value.trim();
+if (LEGACY_FORM) $('url').addEventListener('paste', () => requestAnimationFrame(flashUrlField));
+if (LEGACY_FORM) $('url').addEventListener('input', e => {
   const empty = !$('url').value.trim();
   if (urlWasEmpty && !empty && e.inputType !== 'insertFromPaste') flashUrlField();
   urlWasEmpty = empty;
@@ -1613,15 +1591,15 @@ if (ON_FORM) $('url').addEventListener('input', e => {
   const err = $('startError');
   if (!empty && err && err.textContent === tk('err_no_url')) clearStartError();
 });
-if (ON_FORM) $('urlField').addEventListener('animationend', e => {
+if (LEGACY_FORM) $('urlField').addEventListener('animationend', e => {
   if (e.animationName === 'urlbox-sweep') $('urlField').classList.remove('is-flash');
 });
 
 // Surface a broken environment immediately instead of letting the user
 // paste a link and watch nothing happen.
-if (ON_FORM) (async function checkHealth() {
+if (LEGACY_FORM) (async function checkHealth() {
   try {
-    const data = await (await fetch('/api/health')).json();
+    const { data } = await healthStore.load();
     if (!data.ok) {
       // Список недостающих программ и команду пересборки сервер теперь
       // показывает только владельцу машины и администратору (8.4 плана):
@@ -1718,7 +1696,7 @@ function noteFacesUnavailable(status) {
 async function needsAccount() {
   if (await loadAccount()) return false;
   try {
-    return (await fetch('/api/auth/me')).status === 401;
+    return (await fetchMe(true)).status === 401;
   } catch {
     return false;   // сервер не ответил — пусть о нём скажет сам запуск
   }
@@ -1789,114 +1767,82 @@ async function startJob() {
     if (typed !== seqStartSeconds) setSeqStart(typed, { fromText: true });
   }
 
-  const clip = isClipMode();
-  const body = {
-    url,
-    // Готовый клип — один ролик; сервер всё равно приводит запрос к нему.
-    top: clip ? 1 : +$('top').value,
-    candidate_count: +$('candidateCount').value,
-    reranker,
-    // Чьим порядком режет умный отбор: graded v3 — только из DEV и только с
-    // разрешения сервера (modelTrackValue), иначе действующая модель.
-    model_track: modelTrackValue(),
-    comparison_mode: false,
-    max_duration: +$('maxDuration').value,
-    // «Пропустить начало/конец» — карточка «Где искать», и у YouTube она
-    // скрыта. Раньше скрытые 300 с всё равно уходили: у ролика молча
-    // выпадали первые пять минут из выбора пиков, а тариф их не считал. У
-    // YouTube своя защита от заставки (15 с, youtube_analyzer).
-    ignore_start: radioValue('platform') === 'youtube' ? 0 : +$('ignoreStart').value,
-    ignore_end: radioValue('platform') === 'youtube' ? 0 : +$('ignoreEnd').value,
-    delay_compensation: +$('delay').value,
-    // Субтитры вшиваются в окне клипа после нарезки (план 2026-10-07):
-    // нарезка их не вшивает, и в запросе этих полей больше нет.
-    use_asr: true,
-    refine: radioValue('cutQuality') === 'deep',
-    // Качество и формат обязательны (checkLooks выше), подставлять за
-    // человека нечего.
-    vertical: radioValue('vertical'),
-    resolution: radioValue('resolution'),
-    // Модель распознавания одна — large-v3-turbo; старую (small) сняли из формы.
-    asr_model: 'large-v3-turbo',
-    platform: radioValue('platform'),
-    mode: jobMode(),
-    seq_start: +$('seqStart').value,
-    dynamic_duration: $('dynamicDuration').checked,
-    source_credit: $('sourceCredit').checked,
-    audio_language: chosenAudioLanguage(),
-  };
+  const form = readFormState(); // setSeqStart мог обновить скрытое поле.
+  const body = buildJobBody(form, DEV_MODE, STAGED_MODEL);
   resetRunView({ platform: body.platform, burnSubs: body.burn_subs, vertical: body.vertical });
   $('status-section').scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'start' });
+  const launchEpoch = runStore.getSnapshot().epoch;
 
   // Обрыв сети и ответ не JSON (502 от прокси, пока перезапускается API) —
   // тоже ответ. Раньше они роняли startJob посреди дела: кнопка «Нарезать»
   // оставалась выключенной, экран прогона — пустым, и выйти из этого можно
   // было только перезагрузкой страницы.
-  let res = null;
-  let data = {};
+  // Запрос и разбор ответа — в shared/api/jobs, сюда приходит результат:
+  // принято, вход, отказ или «ответа нет». Бросить может только devHeaders —
+  // это, как и обрыв сети, тот же текст «нет связи».
+  let reply = null;
   try {
-    res = await submitJob('/api/jobs', body, {
+    reply = await launchJob(body, {
       // devHeaders — режим разработчика: сервер снимет лимиты, если разрешено.
       headers: devHeaders(),
     });
-    data = await res.json().catch(() => ({}));
   } catch {
-    res = null;
+    reply = null;
   }
-  if (!res || (res.ok && !data.job_id)) {
+  if (launchEpoch !== runStore.getSnapshot().epoch) {
+    hide('status-section');
+    $('startBtn').disabled = false;
+    await resumeRun();
+    return;
+  }
+  if (!reply || reply.kind === 'lost') {
     $('startBtn').disabled = false;
     hide('status-section');
-    showStartError(res ? tk('err_start') : tk('err_offline'));
+    // 2xx без номера прогона — «не удалось начать», обрыв сети — «нет связи».
+    const decision = reply ? startFailure(reply) : { key: 'err_offline' };
+    showStartError(tk(decision.key));
     return;
   }
 
-  if (!res.ok) {
+  if (reply.kind !== 'accepted') {
+    const decision = startFailure(reply);
     // Прогон у человека уже идёт (один активный на аккаунт) — показываем его,
     // а не отказ: раньше это был тупик, прогон шёл, а увидеть его было негде.
-    if (res.status === 409 && await resumeRun({ conflict: true })) return;
+    if (decision.action === 'resume' && await resumeRun({ conflict: true })) return;
     $('startBtn').disabled = false;
     hide('status-section');
     // 401 — сессия кончилась, пока страница была открыта: разговор тот же,
     // что с гостем.
-    if (res.status === 401) {
+    if (decision.action === 'signin') {
       askToSignIn();
       return;
     }
     // 402 — отказ тарифа: сервер прислал код и числа, слова собирает
     // интерфейс. Коды аккаунта (адрес не подтверждён) переводит та же таблица,
     // что и окно входа. Остальные ответы — готовая строка, как и раньше.
-    const detail = data.detail;
-    // Строкой показываем только строку: отказ проверки формы (422) — список
-    // полей, и в полосе раньше стояло «[object Object]».
-    showStartError(res.status === 402 ? quotaRefusal(detail)
-                   : (errorText(tk, detail)
-                      || (typeof detail === 'string' && detail) || tk('err_start')),
-                   // Адрес не подтверждён — рядом с отказом сразу кнопка
-                   // нового письма, а не отсылка искать её где-то ещё.
-                   { resend: detail === 'email_not_verified' });
+    const display = decision.action === 'show' ? decision
+      : { key: '', detail: typeof reply.detail === 'string' ? reply.detail : undefined,
+          resend: reply.detail === 'email_not_verified' };
+    const translated = display.quota ? quotaRefusal(reply.detail) : errorText(tk, reply.detail);
+    const text = display.retryAfter !== undefined
+      ? tk(display.key, display.fallback || undefined).replace('{seconds}', String(display.retryAfter))
+      : translated || display.detail || tk(display.key || 'err_start', display.fallback || undefined);
+    showStartError(text, { resend: display.resend === true });
     return;
   }
 
-  watchRun(data.job_id, null);
+  watchRun(reply.jobId, null);
 }
 
 /* Экран прогона в исходное состояние: новый запуск и возвращение к идущему
    прогону начинают с одного и того же чистого листа. Параметры — то, что
    страница ждёт от результата (вшитые субтитры, формат) и чем подписывает
    график (площадка). */
-function resetRunView({ platform, burnSubs, vertical }) {
+function resetResultsView({ platform, burnSubs, vertical } = {}) {
   LAST_BURN = !!burnSubs;
   LAST_VERTICAL = vertical || 'off';
-
-  $('startBtn').disabled = true;
-  show('status-section');
-  resetReveal();
-  hide('clips-section');
-  hide('plot-section');
-  $('momentsTrack').innerHTML = '';
-  $('momentsAxis').innerHTML = '';
-  $('momentsReadout').textContent = '';
-  $('momentsPlot').innerHTML = '';
+  CURRENT_JOB = null;
+  CURRENT_RUN_ID = null;
   _lastMoments = null;
   _pinnedMoment = null;
   _signal = null;
@@ -1906,8 +1852,20 @@ function resetRunView({ platform, burnSubs, vertical }) {
   // него вынут карточку, иначе оно осталось бы висеть пустым.
   closeStage();
   STAGE_KEYS = [];
-  $('clipsList').innerHTML = '';
-  $('clipDeck').innerHTML = '';
+  const clipsList = $('clipsList');
+  if (clipsList) clipsList.innerHTML = '';
+  const clipDeck = $('clipDeck');
+  if (clipDeck) clipDeck.innerHTML = '';
+  if ($('clips-section')) hide('clips-section');
+  if ($('plot-section')) hide('plot-section');
+  if ($('tabPeaks')) hide('tabPeaks');
+  if ($('panePeaks')) hide('panePeaks');
+  ['momentsTrack', 'momentsAxis', 'momentsPlot'].forEach(id => {
+    const node = $(id);
+    if (node) node.innerHTML = '';
+  });
+  if ($('momentsCount')) $('momentsCount').textContent = '';
+  if ($('momentsReadout')) $('momentsReadout').textContent = '';
   clearVerdict();
   // Ключи карточек теперь держатся за candidate_id прошлого прогона: без
   // очистки карта росла бы от запуска к запуску.
@@ -1932,6 +1890,21 @@ function resetRunView({ platform, burnSubs, vertical }) {
   OP_STATES.clear();
   closeMoments();
   syncManage();
+}
+
+/* Legacy result reset also clears the status screen. React uses only the
+   result half because its status panel has a different owner and markup. */
+function resetRunView({ platform, burnSubs, vertical }) {
+  resetResultsView({ platform, burnSubs, vertical });
+  const start = $('startBtn');
+  if (start) start.disabled = true;
+  if ($('status-section')) show('status-section');
+  resetReveal();
+  if ($('clips-section')) hide('clips-section');
+  if ($('plot-section')) hide('plot-section');
+  ['momentsTrack', 'momentsAxis', 'momentsPlot'].forEach(id => { const node = $(id); if (node) node.innerHTML = ''; });
+  const readout = $('momentsReadout');
+  if (readout) readout.textContent = '';
   $('log').textContent = '';
   $('stageText').textContent = tk('status_running');
   $('stageTime').textContent = '0:00';
@@ -1959,23 +1932,18 @@ function watchRun(jobId, startedAt) {
   startJobClock(startedAt);
   LOG_LINES = [];
   LOG_AT = 0;
-  pollFails = 0;
   stopRunWatch();
-  poller = setInterval(() => pollJob(jobId), 1200);
-  runWatchStop = stopRunWatch;
-  // Вкладка вернулась из фона — опрос сразу, а не через пропущенные такты.
-  if (runVisibilityHandler) document.removeEventListener('visibilitychange', runVisibilityHandler);
-  runVisibilityHandler = () => {
-    if (!document.hidden && poller && CURRENT_JOB === jobId) pollJob(jobId);
-  };
-  document.addEventListener('visibilitychange', runVisibilityHandler);
-  rememberRun(jobId);
-  announceRun(jobId, true);
+  runWatchStop = runStore.watch(jobId, startedAt, onWatchEvent);
+  watchOwner = runStore.getSnapshot().owner;
+  loadAccount().then(account => {
+    if (CURRENT_JOB === jobId) watchOwner = ownerTag(account);
+  });
   if (!startedAt) setRunNote('live');
 }
 
 function stopRunWatch() {
-  if (poller) { clearInterval(poller); poller = null; }
+  runStore.stopWatching();
+  runWatchStop = null;
 }
 
 /* Метка «за этим прогоном следила страница». По ней главная, открытая
@@ -1984,50 +1952,8 @@ function stopRunWatch() {
    чужой прогон не всплывёт (сервер и так ответил бы 404). */
 let watchOwner = null;
 
-/* Чей прогон — отпечаток адреса, а не сам адрес: держать почту в
-   localStorage ради сравнения «тот же человек или нет» незачем. */
-function ownerTag(account) {
-  const email = account && account.email;
-  if (!email) return null;
-  let hash = 5381;
-  for (const ch of email) hash = ((hash * 33) ^ ch.codePointAt(0)) >>> 0;
-  return hash.toString(36);
-}
-
-function rememberRun(jobId) {
-  loadAccount().then((account) => {
-    watchOwner = ownerTag(account);
-    try {
-      localStorage.setItem(WATCH_KEY, JSON.stringify({ job: jobId, owner: watchOwner }));
-    } catch { /* хранилище закрыто — итог просто не покажется повторно */ }
-  });
-}
-
 function forgetRun(jobId) {
-  try {
-    const saved = JSON.parse(localStorage.getItem(WATCH_KEY) || 'null');
-    if (!jobId || !saved || saved.job === jobId) localStorage.removeItem(WATCH_KEY);
-  } catch { /* нечего забывать */ }
-}
-
-function watchedRun() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(WATCH_KEY) || 'null');
-    if (!saved || !saved.job) return null;
-    if ((saved.owner || null) !== (watchOwner || null)) {
-      localStorage.removeItem(WATCH_KEY);
-      return null;
-    }
-    return saved.job;
-  } catch {
-    return null;
-  }
-}
-
-/* Шапка сайта держит точку «идёт нарезка» у пункта «История». Сама она
-   спрашивает сервер редко, а о начале и конце прогона узнаёт отсюда сразу. */
-function announceRun(jobId, active) {
-  window.dispatchEvent(new CustomEvent('peakclip:run', { detail: { jobId, active } }));
+  runStore.forget(jobId);
 }
 
 /* Строка под полосой. live — «можно закрыть вкладку»; resumed — то же плюс
@@ -2083,15 +2009,12 @@ function setRunNote(kind, startedAt) {
    закончился в отсутствие человека, и итог показывается один раз.
    Возвращает true, если прогон показан. */
 async function resumeRun({ conflict = false } = {}) {
-  if (!ON_FORM || !$('status-section')) return false;
-  if (poller && CURRENT_JOB && !conflict) return true;
-  watchOwner = ownerTag(await loadAccount());
-
-  let active = null;
-  try {
-    const res = await fetch('/api/jobs/active');
-    if (res.ok) active = (await res.json()).job || null;
-  } catch { /* сервер не ответил — возвращаться не к чему */ }
+  if (!LEGACY_FORM || !$('status-section')) return false;
+  if (runStore.getSnapshot().active && CURRENT_JOB && !conflict) return true;
+  const recovered = await runStore.recover({ fresh: conflict });
+  if (recovered.kind === 'stale') return false;
+  watchOwner = runStore.getSnapshot().owner;
+  const active = recovered.kind === 'active' ? recovered.job : null;
 
   if (active && active.kind === 'extend') {
     // Идёт дорезка готового прогона: он законченный, а ход дорезки покажет
@@ -2103,8 +2026,7 @@ async function resumeRun({ conflict = false } = {}) {
     return true;
   }
   if (conflict) return false;
-  const watched = watchedRun();
-  return watched ? showFinishedRun(watched) : false;
+  return recovered.kind === 'finished' ? showFinishedRun(recovered.jobId) : false;
 }
 
 function restoreRunView(job, note) {
@@ -2114,7 +2036,7 @@ function restoreRunView(job, note) {
   watchRun(job.job_id, started);
   setRunNote(note, started);
   // Сразу, а не через такт интервала: человек вернулся посмотреть, а не ждать.
-  pollJob(job.job_id);
+  void runStore.tick();
   if (note === 'conflict' || location.hash === '#run') {
     $('status-section').scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'start' });
   }
@@ -2124,25 +2046,24 @@ function restoreRunView(job, note) {
    показал бы последний опрос, — шаги, график, клипы или причина сбоя. */
 async function showFinishedRun(jobId, { quiet = false } = {}) {
   if (!jobId) return false;
-  let data;
-  try {
-    const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
-    if (!res.ok) {
-      if (res.status === 404 || res.status === 401) forgetRun(jobId);
-      return false;
-    }
-    data = await res.json();
-  } catch {
+  const { epoch, owner } = runStore.getSnapshot();
+  const reply = await fetchJob(jobId);
+  if (epoch !== runStore.getSnapshot().epoch || owner !== runStore.getSnapshot().owner) return false;
+  if (reply.kind === 'gone' || reply.kind === 'signin') {
+    forgetRun(jobId);
     return false;
   }
+  if (reply.kind !== 'snapshot') return false;
+  const data = reply.data;
   const job = data.job || {};
-  if (data.status === 'queued' || data.status === 'running') {
+  if (!isTerminalJob(data.status)) {
     restoreRunView({ ...job, job_id: jobId }, 'resumed');
     return true;
   }
   const params = job.params || {};
   resetRunView({ platform: params.platform, burnSubs: params.burn_subs, vertical: params.vertical });
   CURRENT_JOB = jobId;
+  runStore.adopt(jobId, data);
   LOG_LINES = [];
   LOG_AT = 0;
   const from = Date.parse(job.started_at || job.queued_at || '');
@@ -2158,24 +2079,7 @@ async function showFinishedRun(jobId, { quiet = false } = {}) {
 }
 
 function renderStats(p) {
-  const cells = [];
-  if (p.vod && p.vod.duration) {
-    const min = Math.round(p.vod.duration / 60);
-    cells.push([tk('js_stream_dur'), min + ' ' + tk('js_min')]);
-  }
-  if (p.scan) {
-    cells.push([p.scan.phase === 'refine' ? tk('js_refined') : tk('js_scanned'),
-                p.scan.done + ' / ' + p.scan.total]);
-    cells.push([tk('js_msgs'), p.scan.messages.toLocaleString(localStorage.getItem('ui_lang') || 'ru')]);
-  }
-  if (p.coverage !== null && p.coverage !== undefined) {
-    cells.push([tk('js_coverage'), p.coverage + '%']);
-  }
-  // Per-clip detail is only meaningful while cutting is actually happening.
-  if (p.cutting && p.stage !== 'done') {
-    cells.push([tk('js_clip'), p.cutting.current + ' / ' + p.cutting.total]);
-    if (p.cutting.step) cells.push([tk('js_step'), p.cutting.step]);
-  }
+  const cells = progressCells(p, tk, () => localStorage.getItem('ui_lang') || 'ru');
   $('stats').innerHTML = cells.map(([k, v]) =>
     `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
 }
@@ -2185,16 +2089,12 @@ function renderSteps(stage) {
   // без этого все чипы разом гасли и терялось единственное место, где видно,
   // на чём именно всё встало. Держим последний настоящий этап и подсвечиваем
   // его: под .is-failed он красный.
-  if (stage === 'error') stage = lastLiveStage;
-  else if (stage) lastLiveStage = stage;
-
-  const currentIdx = STAGE_ORDER.indexOf(stage === 'moments' ? 'refining' : stage);
+  const state = stepState(stage, lastLiveStage);
+  lastLiveStage = state.lastLive;
   document.querySelectorAll('#steps li').forEach(li => {
-    const idx = STAGE_ORDER.indexOf(li.dataset.stage);
+    const status = stepClass(state.stage, li.dataset.stage);
     li.classList.remove('active', 'done');
-    if (stage === 'done') { li.classList.add('done'); return; }
-    if (idx < currentIdx) li.classList.add('done');
-    else if (idx === currentIdx) li.classList.add('active');
+    if (status) li.classList.add(status);
   });
 }
 
@@ -6989,6 +6889,49 @@ function settleRun(data) {
   if (manageAllowed() && extensionBusy()) watchExtension();
 }
 
+/* The React run page owns progress, logs, quota and polling. This adapter only
+   mirrors job context into the legacy clip/editor islands and renders clips. */
+function resultSnapshot(jobId, data) {
+  if (!jobId || !data) return;
+  if (CURRENT_JOB && CURRENT_JOB !== jobId) {
+    titleStyles.clear(); titleOff.clear(); clipVersions.clear(); colorGrades.clear();
+    subtitleStates.clear(); bakedDecor.clear();
+    RENDERED_CLIPS = 0;
+  }
+  CURRENT_JOB = jobId;
+  if (data.run_id) CURRENT_RUN_ID = data.run_id;
+  const progress = data.progress || {};
+  if (progress.vod && progress.vod.duration) setVodDuration(progress.vod.duration);
+  if (progress.signal) setSignal(progress.signal);
+  if (progress.moments) renderMoments(progress.moments);
+  if (!Array.isArray(data.clips)) return;
+  const terminal = isTerminalJob(data.status);
+  if (!terminal && data.clips.length && data.clips.length !== RENDERED_CLIPS) {
+    RENDERED_CLIPS = data.clips.length;
+    renderClips(data.clips, true);
+  }
+}
+
+function resultSettle(jobId, data) {
+  if (!jobId || !data) return;
+  resultSnapshot(jobId, data);
+  CURRENT_JOB = jobId;
+  if (data.run_id) CURRENT_RUN_ID = data.run_id;
+  settleRun(data);
+  if (data.status === 'done') {
+    renderPlot(data.plot_url);
+    if (data.run_status === 'partial') showBanner(tk('msg_partial'));
+    else if (LAST_BURN && Array.isArray(data.clips) && data.clips.length &&
+      data.clips.every(c => !c.subtitle_lines)) showBanner(tk('msg_no_subs'));
+  }
+  if (Array.isArray(data.clips)) {
+    RENDERED_CLIPS = data.clips.length;
+    renderClips(data.clips, false);
+    if (data.status === 'done' && !data.clips.length && $('clipsList'))
+      $('clipsList').innerHTML = '<p class="muted">' + tk('msg_no_moments') + '</p>';
+  }
+}
+
 /* Место клипа после удаления соседа. Нетронутые узлы пересобирает
    reconcileClips (место входит в подпись), а тронутые — с правкой названия,
    оформлением, прожигом — пересобирать нельзя: правка уехала бы вместе со
@@ -7413,12 +7356,11 @@ async function pollExtension(jobId) {
   if (EXT_POLL_BUSY) return;
   EXT_POLL_BUSY = true;
   try {
-    const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}?log_from=${LOG_AT}`);
-    if (res.status === 401) { stopExtensionWatch(); askToSignIn(); return; }
-    if (res.status === 404) { stopExtensionWatch(); return; }
-    if (!res.ok) return;   // одиночный сбой — следующий опрос
-    const data = await res.json();
-    if (jobId === CURRENT_JOB) applyRunUpdate(data);
+    const reply = await fetchJob(jobId, LOG_AT);
+    if (reply.kind === 'signin') { stopExtensionWatch(); askToSignIn(); return; }
+    if (reply.kind === 'gone') { stopExtensionWatch(); return; }
+    if (reply.kind === 'failed') return;   // одиночный сбой — следующий опрос
+    if (jobId === CURRENT_JOB) applyRunUpdate(reply.data);
   } catch {
     // Сеть моргнула — следующий опрос.
   } finally {
@@ -9755,7 +9697,6 @@ function failStatus(title, detail) {
   } else {
     $('stageDetail').classList.add('hidden');
   }
-  if (poller) { clearInterval(poller); poller = null; }
   stopJobClock();
   $('startBtn').disabled = false;
 }
@@ -9763,7 +9704,6 @@ function failStatus(title, detail) {
 function clearStatusFailure() {
   $('status-section').classList.remove('is-failed');
   $('stageDetail').classList.add('hidden');
-  pollFails = 0;
   POLL_LOST = false;
 }
 
@@ -9785,6 +9725,8 @@ function showPollLost(detail) {
 }
 
 async function cancelCurrentJob() {
+  const jobId = CURRENT_JOB;
+  const epoch = runStore.getSnapshot().epoch;
   const btn = $('cancelBtn');
   if (btn) {
     btn.disabled = true;
@@ -9794,16 +9736,12 @@ async function cancelCurrentJob() {
   // уже нет, об этом тоже скажет опрос. Остальное — отмена не дошла, и
   // кнопка возвращается: раньше она оставалась навсегда выключенной на
   // «Останавливаю…», и остановить прогон было больше нечем.
-  let accepted = false;
-  try {
-    // Отмена адресная: раньше запрос гасил единственную задачу сервера, и
-    // любой вошедший человек мог оборвать чужой прогон.
-    const res = await fetch('/api/jobs/' + encodeURIComponent(CURRENT_JOB) + '/cancel',
-                            { method: 'POST' });
-    accepted = res.ok || res.status === 404;
-  } catch (e) {
-    console.error('Cancel request failed', e);
-  }
+  // Отмена адресная: раньше запрос гасил единственную задачу сервера, и
+  // любой вошедший человек мог оборвать чужой прогон. Запрос и его сбой
+  // (запись в консоль) — в shared/api/jobs; прогон «уже нет» (404) — тоже принято.
+  const reply = await cancelJob(jobId);
+  if (jobId !== CURRENT_JOB || epoch !== runStore.getSnapshot().epoch) return;
+  const accepted = reply.kind === 'accepted' || reply.kind === 'gone';
   if (!accepted && btn) {
     btn.disabled = false;
     btn.textContent = tk('btn_cancel', 'Остановить');
@@ -9811,76 +9749,41 @@ async function cancelCurrentJob() {
   }
 }
 
-let pollBusy = false;
-let hiddenPolls = 0;
-
-/* Опрос прогона. Два запроса в полёте одновременно (такт интервала и
-   возвращение вкладки из фона) прибавили бы одни и те же строки журнала
-   дважды — поэтому следующий ждёт, пока вернётся предыдущий. В фоне
-   спрашиваем раз в четыре такта: смотреть некому, а сервер общий. */
-async function pollJob(jobId) {
-  // Страницы прогона больше нет (ушли на другую страницу без перезагрузки) —
-  // следить некуда.
+/* Стор владеет интервалом, курсором журнала и отбрасывает запоздавшие ответы.
+   Здесь остаётся только реакция старого экрана на уже проверенное событие. */
+function onWatchEvent(event) {
+  const jobId = event.jobId;
+  if (CURRENT_JOB !== jobId) return;
   if (!$('status-section')) { stopRunWatch(); return; }
-  if (pollBusy) return;
-  if (document.hidden && (++hiddenPolls % 4)) return;
-  pollBusy = true;
-  try {
-    await pollJobOnce(jobId);
-  } finally {
-    pollBusy = false;
-  }
-}
-
-async function pollJobOnce(jobId) {
-  let data;
-  try {
-    const res = await fetch(`/api/jobs/${jobId}?log_from=${LOG_AT}`);
-    if (res.status === 404) {
-      // Сервер жив, но этой задачи не помнит: его перезапустили посреди работы.
-      stopRunWatch();
-      stopJobClock();
-      forgetRun(jobId);
-      announceRun(jobId, false);
-      setRunNote(null);
-      if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
-      failStatus(tk('err_title'), tk('err_restarted'));
-      return;
-    }
-    if (res.status === 401) {
-      // Сессия закончилась посреди прогона. Окно входа — один раз; после
-      // входа следующий же опрос пройдёт, и экран оживёт сам.
-      if (!POLL_LOST) askToSignIn();
-      showPollLost(tk('err_poll_signin',
-        'Сессия закончилась. Войдите снова — нарезка продолжается на сервере, и экран оживёт сам.'));
-      return;
-    }
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    data = await res.json();
-  } catch {
-    // Одиночный сбой сети не повод пугать: ждём трёх подряд.
-    pollFails++;
-    if (pollFails >= 3) {
-      showPollLost(tk('err_poll_offline',
-        'Нет связи с сервером. Нарезка продолжается там — переподключаюсь…'));
-    }
+  if (event.kind === 'gone') {
+    runStore.finish(jobId);
+    stopJobClock();
+    setRunNote(null);
+    if ($('cancelBtn')) $('cancelBtn').style.display = 'none';
+    failStatus(tk('err_title'), tk('err_restarted'));
     return;
   }
-  // Пока ответ шёл, страница могла переключиться на другой прогон.
-  if (CURRENT_JOB !== jobId) return;
+  if (event.kind === 'signin') {
+    if (event.first) askToSignIn();
+    showPollLost(tk('err_poll_signin',
+      'Сессия закончилась. Войдите снова — нарезка продолжается на сервере, и экран оживёт сам.'));
+    return;
+  }
+  if (event.kind === 'offline') {
+    showPollLost(tk('err_poll_offline',
+      'Нет связи с сервером. Нарезка продолжается там — переподключаюсь…'));
+    return;
+  }
   if (POLL_LOST) clearStatusFailure();
-  pollFails = 0;
-  applyJobState(jobId, data);
+  applyJobState(jobId, event.data);
 }
 
 /* Прогон закончился: опрос и часы встают, метка «следили» снимается — итог
    уже на экране, и при следующем заходе показывать его снова незачем. */
 function finishRunWatch(jobId) {
-  stopRunWatch();
-  if (runWatchStop === stopRunWatch) runWatchStop = null;
+  runStore.finish(jobId);
+  runWatchStop = null;
   if (jobClock) stopJobClock();
-  forgetRun(jobId);
-  announceRun(jobId, false);
   const note = $('runNote');
   if (note && note.dataset.kind !== 'finished') setRunNote(null);
 }
@@ -9966,7 +9869,7 @@ function applyJobState(jobId, data) {
   // Клипы показываются по мере готовности, а не после всей нарезки: сервер
   // публикует каждый сразу, как он дописан на диск (см. on_clip в app.py).
   // Перерисовка всего списка дешева — их единицы.
-  if (data.clips && data.clips.length && data.status === 'running') {
+  if (data.clips && data.clips.length && (data.status === 'running' || data.status === 'publishing')) {
     if (data.clips.length !== RENDERED_CLIPS) {
       RENDERED_CLIPS = data.clips.length;
       renderClips(data.clips, true);
@@ -10009,7 +9912,7 @@ function applyJobState(jobId, data) {
 }
 
 // Переключение интерфейса Платформы
-document.querySelectorAll('input[name="platform"]').forEach(radio => {
+if (LEGACY_FORM) document.querySelectorAll('input[name="platform"]').forEach(radio => {
   radio.addEventListener('change', function() {
     // Первый выбор платформы открывает всю остальную форму — до этого она
     // намеренно спрятана (см. #studio.no-platform), потому что половина
@@ -10048,18 +9951,19 @@ document.querySelectorAll('input[name="platform"]').forEach(radio => {
 function syncSourceForm() {
   const platform = radioValue('platform');
   if (!platform) return;
-  const isYoutube = platform === 'youtube';
-  const clip = isClipMode();
-  const scan = usesChatScan();
+  const parts = visibleParts({ platform, mode: radioValue('mode') });
+  const isYoutube = parts.sequential;
+  const clip = !parts.clipLength;
+  const scan = parts.where;
   const lblUrl = document.querySelector('label[for="url"]');
   const inputUrl = $('url');
   const hintUrl = document.querySelector('.urlbox .hint');
   const urlCue = $('urlCue') || document.querySelector('.urlbox__cue span');
 
   // Режимы есть у YouTube и Twitch; у Kick выбирать не из чего.
-  $('modeContainer').style.display = platform === 'kick' ? 'none' : 'block';
-  $('optModeSeq').classList.toggle('hidden', !isYoutube);
-  $('optModeClip').classList.toggle('hidden', platform !== 'twitch');
+  $('modeContainer').style.display = parts.mode ? 'block' : 'none';
+  $('optModeSeq').classList.toggle('hidden', !parts.sequential);
+  $('optModeClip').classList.toggle('hidden', !parts.clip);
 
   // Пропуск начала и конца и метод отбора — про скан чата. У готового клипа
   // нет и числа роликов с длиной: ролик один, и длину задал автор клипа.
@@ -10118,7 +10022,7 @@ function syncSourceForm() {
   }
 }
 
-document.querySelectorAll('input[name="mode"]').forEach(radio => {
+if (LEGACY_FORM) document.querySelectorAll('input[name="mode"]').forEach(radio => {
   radio.addEventListener('change', () => { if (radio.checked) syncSourceForm(); });
 });
 
@@ -10133,37 +10037,14 @@ document.querySelectorAll('input[name="mode"]').forEach(radio => {
    Обратный вызов из формы приходит с syncForm=false, иначе события
    ходили бы по кругу. */
 function setPageSource(src, syncForm) {
-  const same = document.body.dataset.src === src;
-  if (same && !syncForm) return;
-  document.body.dataset.src = src;
-
-  const creditHint = document.getElementById('sourceCreditHint');
-  if (creditHint) {
-    creditHint.setAttribute('data-i18n', src === 'youtube' ? 'tgl_credit_h_youtube' : src === 'kick' ? 'tgl_credit_h_kick' : 'tgl_credit_h');
-  }
-
-  document.querySelectorAll('.lever__key').forEach(k => {
-    k.setAttribute('aria-pressed', String(k.dataset.src === src));
-  });
-
-  // Сигнал у источников разный по форме: у чата это рваные всплески,
-  // у перемоток — плавная кривая удержания. Перерисовываем дорожку и
-  // прогоняем сцену с начала, чтобы переключение было видно на деле.
-  if (!same && typeof window.heroStageReset === 'function') window.heroStageReset();
-  window.dispatchEvent(new CustomEvent('peakclip:platform', { detail: { platform: src } }));
-
-  if (syncForm) {
-    const radio = document.querySelector('input[name="platform"][value="' + src + '"]');
-    if (radio && !radio.checked) {
-      radio.checked = true;
-      radio.dispatchEvent(new Event('change', { bubbles: true }));
-    }
+  // The PlatformProvider owns page source state. Keep this local wrapper only
+  // for legacy call sites until the remaining platform UI migrates to React.
+  if (typeof window.setPageSource === 'function' && window.setPageSource !== setPageSource) {
+    window.setPageSource(src, syncForm);
   }
 }
 
-document.querySelectorAll('.lever__key').forEach(key => {
-  key.addEventListener('click', () => setPageSource(key.dataset.src, true));
-});
+// Hero's React click handler owns the lever; legacy listens only to platform radios.
 
 /* ================= СТЕНА КАНДИДАТОВ =================
    Фон справа от вводного текста. Смысл ровно один: записи много,
@@ -10182,11 +10063,11 @@ document.querySelectorAll('.lever__key').forEach(key => {
 
   // Остаток и потолки тарифа в форме (этап 5). Без аккаунта — ничего не
   // меняет: /api/account/quota отвечает отказом, и форма остаётся прежней.
-  if (ON_FORM) initQuotaForm();
+  if (LEGACY_FORM) initQuotaForm();
   // Перезашли посреди прогона — тот же экран прогона, а не чистая форма
   // (план 2026-10-07). После initQuotaForm: остаток тарифа под кнопкой
   // нужен и здесь.
-  if (ON_FORM) resumeRun();
+  if (LEGACY_FORM) resumeRun();
 
   /* Человек вышел или вошёл другой. На общем компьютере экран прогона
      прежнего человека — его клипы с подписанными ссылками — оставался на
@@ -10194,14 +10075,16 @@ document.querySelectorAll('.lever__key').forEach(key => {
      а у вошедшего ищется его собственный идущий прогон. Тот же человек после
      истёкшей сессии — не смена: опрос просто продолжается. */
   if (runAccountHandler) window.removeEventListener('peakclip:account', runAccountHandler);
-  runAccountHandler = (event) => {
-    if (!ON_FORM || !$('status-section')) return;
-    const owner = ownerTag(event && event.detail ? event.detail.account : null);
+  runAccountHandler = LEGACY_FORM ? (event) => {
+    if (!LEGACY_FORM || !$('status-section')) return;
+    const account = event && event.detail ? event.detail.account : null;
+    const owner = ownerTag(account);
+    runStore.setOwner(account, true);
     if (!CURRENT_JOB || owner === watchOwner) return;
     stopRunWatch();
     stopExtensionWatch();
     if (jobClock) stopJobClock();
-    announceRun(CURRENT_JOB, false);
+    runStore.announce(CURRENT_JOB, false);
     resetRunView({});
     hide('status-section');
     $('startBtn').disabled = false;
@@ -10210,8 +10093,8 @@ document.querySelectorAll('.lever__key').forEach(key => {
     CURRENT_RUN_ID = null;
     watchOwner = owner;
     if (owner) resumeRun();
-  };
-  window.addEventListener('peakclip:account', runAccountHandler);
+  } : null;
+  if (runAccountHandler) window.addEventListener('peakclip:account', runAccountHandler);
 
   /* Правка клипа из истории. Окно то же, что сразу после нарезки: вкладка
      истории ставит у себя ClipStage и зовёт initLegacy — без формы запуска
@@ -10226,20 +10109,22 @@ document.querySelectorAll('.lever__key').forEach(key => {
   let editTicket = 0;
   async function openRunForEditing(jobId, candidateId, intent = null) {
     const ticket = ++editTicket;
+    const epoch = runStore.getSnapshot().epoch;
+    const current = () => ticket === editTicket && epoch === runStore.getSnapshot().epoch;
     let data;
     try {
-      const res = await fetch('/api/jobs/' + encodeURIComponent(jobId));
-      if (ticket !== editTicket) return;
-      if (res.status === 401) { askToSignIn(); return; }
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      data = await res.json();
+      const reply = await fetchJob(jobId);
+      if (!current()) return;
+      if (reply.kind === 'signin') { askToSignIn(); return; }
+      if (reply.kind !== 'snapshot') throw new Error('job state unavailable');
+      data = reply.data;
     } catch {
-      if (ticket !== editTicket) return;
+      if (!current()) return;
       showBanner(tk('err_edit_open',
         'Не удалось открыть клип для правки. Вернитесь в историю и попробуйте ещё раз.'));
       return;
     }
-    if (ticket !== editTicket) return;
+    if (!current()) return;
     const clips = data.clips || [];
     if (!clips.length) {
       showBanner(tk('err_edit_empty',
@@ -10250,7 +10135,7 @@ document.querySelectorAll('.lever__key').forEach(key => {
     // панель «Заголовок» вышла бы пустой. Сразу после нарезки они давно
     // пришли, а здесь страница только что открылась.
     await titleMetaReady;
-    if (ticket !== editTicket) return;
+    if (!current()) return;
     // Другой прогон — другие карточки: состояние ручек прошлого открытого
     // прогона держалось бы за его ключи и копилось бы от раза к разу.
     if (CURRENT_JOB !== jobId) {
@@ -10282,11 +10167,17 @@ document.querySelectorAll('.lever__key').forEach(key => {
   }
 
   if (typeof window !== 'undefined') {
-    window.startJob = startJob;
-    window.cancelCurrentJob = cancelCurrentJob;
-    window.setPageSource = setPageSource;
-    window.applyPreset = applyPreset;
-    window.renderStudio = renderStudio;
+    if (LEGACY_FORM) {
+      window.startJob = startJob;
+      window.cancelCurrentJob = cancelCurrentJob;
+      window.applyPreset = applyPreset;
+      window.renderStudio = renderStudio;
+    } else {
+      delete window.startJob;
+      delete window.cancelCurrentJob;
+      delete window.applyPreset;
+      delete window.renderStudio;
+    }
     window.applyBurnResult = applyBurnResult;
     window.applyFramingResult = applyFramingResult;
     window.recoverClipUrl = recoverClipUrl;
@@ -10298,6 +10189,13 @@ document.querySelectorAll('.lever__key').forEach(key => {
     window.switchCardVersion = switchCardVersion;
     window.burnSingleCard = burnSingleCard;
   }
+
+  if (resultsPortStop) resultsPortStop();
+  resultsPortStop = registerResultsPort({
+    reset: resetResultsView,
+    snapshot: resultSnapshot,
+    settle: resultSettle,
+  });
 
   // Вкладка истории открывает окно правки этим вызовом (ClipHistoryTab).
   return { openRunForEditing };

@@ -1,0 +1,33 @@
+{
+  "meta": {
+    "id": "m.system.get__twitch.clip-info__ok",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/twitch/clip-info",
+    "scenario": "ok",
+    "capturedAt": "2026-10-21",
+    "notes": "Метаданные площадки заменены фиксированным ответом или ошибкой; внешняя сеть не используется. Маршрут, авторизация и нормализация URL настоящие."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/twitch/clip-info",
+    "query": {
+      "url": "https://clips.twitch.tv/FixtureClipSlug"
+    },
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "title": "Тестовая запись",
+      "duration": 3600,
+      "channel": "fixture"
+    }
+  }
+}
