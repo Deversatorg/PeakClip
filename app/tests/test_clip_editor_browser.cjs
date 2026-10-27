@@ -1959,3 +1959,91 @@ test('clip title is shared by twin cards and goes into the burn request', { time
     await site.close();
   }
 });
+
+test('late title-style metadata updates an existing clip overlay', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  let releaseMeta;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'late-style-job')
+      .replaceAll('<uuid:2>', 'late-style-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    const running = { ...reply, status: 'running' };
+    const metaGate = new Promise(resolve => { releaseMeta = resolve; });
+    let finishRun = false;
+    const state = await mockHome(page, site.base, {
+      'GET /api/title-style': async () => {
+        await metaGate;
+        return { status: 200, body: {
+          profiles: { tiktok_classic: { colour: '#ffffff', size: 1, outline: 4, shadow: 2,
+            plate: false, plate_colour: '#000000', plate_alpha: 0.55, plate_radius: 16,
+            position: 'center', duration: 2.5, mode: 'intro' } },
+          base_size: { tiktok_classic: 200 }, em_scales: { tiktok_classic: 0.5 }, bounds: {},
+        } };
+      },
+      'POST /api/jobs': { status: 202, body: { job_id: 'late-style-job' } },
+      'GET /api/jobs/late-style-job': () => ({ status: 200, body: finishRun ? reply : running }),
+    });
+    await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
+      body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    const firstCard = page.locator('#clipsList .clip').first();
+    await firstCard.waitFor({ state: 'attached' });
+    await firstCard.evaluate(card => { window.__lateStyleCard = card; });
+    assert.equal(await firstCard.locator('.clip__title-overlay')
+      .evaluate(layer => layer.style.getPropertyValue('--title-size')), '');
+
+    const metaResponse = page.waitForResponse(response => response.url().endsWith('/api/title-style'));
+    releaseMeta();
+    await metaResponse;
+    // The response event precedes the app's promise callback. Finish the run
+    // only after the metadata has reached its store, so this tests a retained card.
+    await page.waitForFunction(async () => {
+      const { titleStyleMetaStore } = await import('/src/features/clip-editor/titleStyleMetaStore.ts');
+      return titleStyleMetaStore.getSnapshot()?.base_size?.tiktok_classic === 200;
+    });
+    const doneResponse = page.waitForResponse(async response =>
+      response.url().includes('/api/jobs/late-style-job') && (await response.json()).status === 'done');
+    finishRun = true;
+    await doneResponse;
+    await page.locator('#clipDeck .cliptile').first().click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    assert.equal(await firstCard.evaluate(card => card === window.__lateStyleCard), true,
+      'the same media node must survive the later server list');
+    try {
+      await page.waitForFunction(() => {
+        const card = document.querySelector('#clipsList .clip');
+        const layer = card?.querySelector('.clip__title-overlay');
+        const width = card?.querySelector('.clip__player')?.getBoundingClientRect().width;
+        return width > 1 && layer?.style.getPropertyValue('--title-line') === '2.000'
+          && layer.style.getPropertyValue('--title-size') === `${(100 * width / 1080).toFixed(2)}px`;
+      }, null, { timeout: 3_000 });
+    } catch (error) {
+      const view = await firstCard.evaluate(card => ({
+        width: card.querySelector('.clip__player')?.getBoundingClientRect().width,
+        line: card.querySelector('.clip__title-overlay')?.style.getPropertyValue('--title-line'),
+        size: card.querySelector('.clip__title-overlay')?.style.getPropertyValue('--title-size'),
+      }));
+      throw new Error(`Late title style did not reach the mounted layer: ${JSON.stringify(view)}`, { cause: error });
+    }
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    releaseMeta?.();
+    await browser?.close();
+    await site.close();
+  }
+});

@@ -34,6 +34,7 @@ import ClipHeader from './features/clip-editor/ClipHeader.jsx';
 import { clipFileLinksStore } from './features/clip-editor/clipFileLinksStore';
 import { clipTitleStore } from './features/clip-editor/clipTitleStore';
 import { titleOverlayViewStore } from './features/clip-editor/titleOverlayViewStore';
+import { titleStyleMetaStore } from './features/clip-editor/titleStyleMetaStore';
 import ClipTabs from './features/clip-editor/ClipTabs.jsx';
 import ClipExtras from './features/clip-editor/ClipExtras.jsx';
 import ClipMedia from './features/clip-editor/ClipMedia.jsx';
@@ -224,7 +225,10 @@ export function initLegacy({ runForm = 'legacy' } = {}) {
   if (runWatchStop) { runWatchStop(); runWatchStop = null; }
   // Умолчания и границы ручек оформления заголовка. Если сервер не ответил,
   // карточки просто останутся без ручек — название и прожиг работают и так.
-  const titleMetaReady = loadTitleStyleMeta().then(meta => { titleStyleMeta = meta; });
+  const titleMetaReady = loadTitleStyleMeta().then(meta => {
+    titleStyleMeta = meta;
+    titleStyleMetaStore.set(meta);
+  });
 let POLL_LOST = false;   // связь с прогоном пропала, см. showPollLost
 let lastLiveStage = null; // последний непровальный этап, для подсветки места сбоя
 let LAST_BURN = false;   // что просили в последнем запуске, для проверки результата
@@ -3478,7 +3482,6 @@ function renderClipMedia(card, entry) {
     preload: hero ? 'metadata' : 'none',
     src: (vertical || wide) + '#t=0.1',
     styleId: c.title_profile || c.subtitle_style || 'tiktok_classic',
-    titleStyleMeta,
     onVersionSwitch: id => switchCardVersion(card, id, currentTr()),
   }), { sync: true });
 }

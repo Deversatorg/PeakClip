@@ -3,6 +3,7 @@ import { formatTitleForOverlay } from '../../titleOverlay.js'
 import { baseSizeFor, emScaleOf, previewVars } from '../../titleStyle.js'
 import { clipTitleStore } from './clipTitleStore'
 import { titleStyleStore } from './titleStyleStore'
+import { titleStyleMetaStore } from './titleStyleMetaStore'
 import { titleOverlayViewStore } from './titleOverlayViewStore'
 import ConnectedVersionStrip from './ConnectedVersionStrip'
 
@@ -14,7 +15,6 @@ import ConnectedVersionStrip from './ConnectedVersionStrip'
  *   preload: 'metadata' | 'none',
  *   src: string,
  *   styleId: string,
- *   titleStyleMeta?: object | null,
  *   onVersionSwitch?: (versionId: string | number) => void,
  * }} props */
 export default function ClipMedia({
@@ -25,7 +25,6 @@ export default function ClipMedia({
   preload,
   src,
   styleId,
-  titleStyleMeta = null,
   onVersionSwitch = () => {},
 }) {
   const orientation = isVertical ? 'v' : 'h'
@@ -36,6 +35,8 @@ export default function ClipMedia({
   const subscribeStyle = useCallback(listener => titleStyleStore.subscribe(domKey, listener), [domKey])
   const readStyle = useCallback(() => titleStyleStore.getSnapshot(domKey), [domKey])
   const titleStyle = useSyncExternalStore(subscribeStyle, readStyle, readStyle)
+  const titleStyleMeta = useSyncExternalStore(titleStyleMetaStore.subscribe,
+    titleStyleMetaStore.getSnapshot, titleStyleMetaStore.getSnapshot)
   const subscribeView = useCallback(listener => titleOverlayViewStore.subscribe(domKey, listener), [domKey])
   const readView = useCallback(() => titleOverlayViewStore.getSnapshot(domKey), [domKey])
   const view = useSyncExternalStore(subscribeView, readView, readView)

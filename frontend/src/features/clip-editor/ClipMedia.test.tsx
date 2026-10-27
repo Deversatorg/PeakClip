@@ -4,6 +4,7 @@ import ClipMedia from './ClipMedia'
 import { clipTitleStore } from './clipTitleStore'
 import { titleStyleStore } from './titleStyleStore'
 import { titleOverlayViewStore } from './titleOverlayViewStore'
+import { titleStyleMetaStore } from './titleStyleMetaStore'
 import * as versionStore from './versionStore'
 
 const props = {
@@ -20,6 +21,7 @@ describe('ClipMedia', () => {
   afterEach(() => {
     versionStore.clearAll(); clipTitleStore.clearAll()
     titleStyleStore.clear(); titleOverlayViewStore.clearAll()
+    titleStyleMetaStore.set(null)
   })
 
   it('renders the legacy media structure, orientation, and video attributes', () => {
@@ -95,9 +97,10 @@ describe('ClipMedia', () => {
     clipTitleStore.ensure('clip-1', 'Первое')
     titleStyleStore.ensure('clip-1', { colour: '#00ff00', size: 1, outline: 4, shadow: 2,
       plate: false, position: 'bottom', duration: 2.5, mode: 'intro' }, null)
-    const { container } = render(<ClipMedia {...props} titleStyleMeta={{
+    titleStyleMetaStore.set({
       profiles: { bold: {} }, base_size: { bold: 108 }, em_scale: 0.64,
-    }} />)
+    })
+    const { container } = render(<ClipMedia {...props} />)
     const layer = container.querySelector<HTMLElement>('.clip__title-overlay')!
     const video = container.querySelector('video')
     expect(layer.dataset.position).toBe('bottom')
@@ -116,5 +119,23 @@ describe('ClipMedia', () => {
     act(() => titleOverlayViewStore.setHidden('clip-1', false))
     expect(layer).not.toHaveClass('is-hidden')
     expect(layer).toHaveClass('is-off')
+  })
+
+  it('recalculates a mounted overlay when style metadata arrives later', () => {
+    titleStyleStore.ensure('clip-1', { colour: '#ffffff', size: 1, outline: 4, shadow: 2,
+      plate: false, position: 'center', duration: 2.5, mode: 'intro' }, null)
+    titleOverlayViewStore.setFrameWidth('clip-1', 300)
+    const { container } = render(<ClipMedia {...props} />)
+    const layer = container.querySelector<HTMLElement>('.clip__title-overlay')!
+    const video = container.querySelector('video')
+    expect(layer.style.getPropertyValue('--title-line')).toBe('1.563')
+    expect(layer.style.getPropertyValue('--title-size')).toBe('19.20px')
+
+    act(() => titleStyleMetaStore.set({
+      base_size: { bold: 200 }, em_scales: { bold: 0.5 },
+    }))
+    expect(layer.style.getPropertyValue('--title-line')).toBe('2.000')
+    expect(layer.style.getPropertyValue('--title-size')).toBe('27.78px')
+    expect(container.querySelector('video')).toBe(video)
   })
 })
