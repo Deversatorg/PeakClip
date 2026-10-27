@@ -1,0 +1,32 @@
+{
+  "meta": {
+    "id": "m.clips.get__jobs.job_id.moments__not_found",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/jobs/{job_id}/moments",
+    "scenario": "not_found",
+    "capturedAt": "2026-10-26",
+    "notes": "Чужой прогон."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/jobs/<uuid:1>/moments",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": {
+        "code": "not_found",
+        "message": "Задача не найдена"
+      }
+    }
+  }
+}

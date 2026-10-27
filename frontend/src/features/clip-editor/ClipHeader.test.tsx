@@ -1,18 +1,24 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import ClipHeader from './ClipHeader'
+import { clipFileLinksStore } from './clipFileLinksStore'
+import { clipTitleStore } from './clipTitleStore'
 
 describe('ClipHeader', () => {
   afterEach(() => {
+    clipFileLinksStore.clearAll()
+    clipTitleStore.clearAll()
     delete (window as Window & { translations?: Record<string, Record<string, string>> }).translations
   })
 
   it('renders legacy metadata and tags using translations and source labels', () => {
     (window as Window & { translations?: Record<string, Record<string, string>> }).translations = { ru: { js_rank_src_chat: 'Чат', js_rank: 'Место', js_timecode: 'в исходнике', js_sec: 'с', js_lines: 'строк' } }
+    clipFileLinksStore.ensure('clip-1', { wideUrl: 'wide.mp4', originalUrl: 'original.mp4',
+      verticalUrl: 'vertical.mp4', subtitleUrl: 'sub.vtt' })
+    clipTitleStore.ensure('clip-1', 'Заголовок')
     const { container } = render(<ClipHeader domKey="clip-1" rank={2} source="chat" eventTime="01:23" durationSeconds={12}
       subtitleLines={3} hero twin={{ source: 'ml', rank: 1 }} missedVertical
-      titleValue="Заголовок" candidateId="candidate" runId="run" wideUrl="wide.mp4"
-      originalUrl="original.mp4" verticalUrl="vertical.mp4" subtitleUrl="sub.vtt" styleId="classic" />)
+      candidateId="candidate" runId="run" styleId="classic" />)
 
     expect(screen.getByLabelText('Чат, Место 2')).toHaveTextContent('#2')
     expect(container.querySelector('.clip__facts')).toHaveTextContent('01:23 в исходнике12 с3 строк')
@@ -31,20 +37,45 @@ describe('ClipHeader', () => {
     expect(input).toHaveAttribute('data-style', 'classic')
   })
 
-  it('keeps the title input uncontrolled and forwards title events', () => {
-    const onInput = vi.fn()
+  it('keeps the typed title in the store, shows store writes and forwards title events', () => {
+    clipTitleStore.ensure('clip-x', 'Initial')
+    const onInput = vi.fn(() => clipTitleStore.getSnapshot('clip-x'))
     const onKeyDown = vi.fn()
     const { rerender } = render(<ClipHeader domKey="clip-x" rank={1} eventTime="00:01" durationSeconds={8}
-      titleValue="Initial" onTitleInput={onInput} onTitleKeyDown={onKeyDown} />)
+      onTitleInput={onInput} onTitleKeyDown={onKeyDown} />)
     const input = screen.getByLabelText('Название') as HTMLInputElement
+    expect(input).toHaveValue('Initial')
     fireEvent.input(input, { target: { value: 'Edited' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     rerender(<ClipHeader domKey="clip-x" rank={1} eventTime="00:01" durationSeconds={8}
-      titleValue="Imperatively changed" onTitleInput={onInput} onTitleKeyDown={onKeyDown} />)
+      onTitleInput={onInput} onTitleKeyDown={onKeyDown} />)
 
     expect(input).toHaveValue('Edited')
+    expect(clipTitleStore.getSnapshot('clip-x')).toBe('Edited')
     expect(onInput).toHaveBeenCalledTimes(1)
+    // The handler runs after the store has the new text.
+    expect(onInput).toHaveReturnedWith('Edited')
+    act(() => { clipTitleStore.set('clip-x', 'From burn') })
+    expect(screen.getByLabelText('Название')).toBe(input)
+    expect(input).toHaveValue('From burn')
     expect(onKeyDown).toHaveBeenCalledTimes(1)
     expect(input).toHaveAttribute('placeholder', 'Название клипа...')
+  })
+
+  it('updates file attributes from the store without replacing a typed title', () => {
+    clipFileLinksStore.ensure('clip-live', { wideUrl: '/files/v1.mp4', originalUrl: '/files/original.mp4',
+      verticalUrl: '/files/v1-vertical.mp4', subtitleUrl: '/files/v1.ass' })
+    clipTitleStore.ensure('clip-live', 'Initial')
+    render(<ClipHeader domKey="clip-live" rank={1} eventTime="00:01" durationSeconds={8} />)
+    const input = screen.getByLabelText('Название') as HTMLInputElement
+    fireEvent.input(input, { target: { value: 'Edited' } })
+    act(() => { clipFileLinksStore.patch('clip-live', { wideUrl: '/files/v2.mp4',
+      verticalUrl: '/files/v2-vertical.mp4', subtitleUrl: '/files/v2.ass' }) })
+    expect(screen.getByLabelText('Название')).toBe(input)
+    expect(input).toHaveValue('Edited')
+    expect(input).toHaveAttribute('data-url', '/files/v2.mp4')
+    expect(input).toHaveAttribute('data-orig-url', '/files/original.mp4')
+    expect(input).toHaveAttribute('data-vurl', '/files/v2-vertical.mp4')
+    expect(input).toHaveAttribute('data-sub', '/files/v2.ass')
   })
 })

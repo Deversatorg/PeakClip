@@ -1,0 +1,32 @@
+{
+  "meta": {
+    "id": "m.clips.get__jobs.job_id.moments__comparison",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/jobs/{job_id}/moments",
+    "scenario": "comparison",
+    "capturedAt": "2026-10-26",
+    "notes": "Слепое сравнение: набор клипов не меняется, моментов не показываем."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/jobs/<uuid:1>/moments",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": {
+        "code": "comparison",
+        "message": "В слепом сравнении набор клипов не меняется"
+      }
+    }
+  }
+}

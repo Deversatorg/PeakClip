@@ -249,6 +249,11 @@ function common(r, env, family, job, key) {
     OP_STATES: new Map(r.chance(0.5) ? [['a', 'pending']] : []),
     EXT_SEEN: r.pick(['', 'sig']),
     MOMENTS_LIST: null,
+    // Появились после 36d452c: отпечаток вошедшего (удаление снимается только
+    // при смене человека, здесь он не меняется) и замены в пути (после вызова
+    // набор обязан снова быть пустым — сверяется снимком).
+    deleteOwner: 'owner',
+    REPLACE_SENDING: new Set(),
   })
   return answer
 }
@@ -259,6 +264,7 @@ const snapshot = (env) => () => {
   return {
     PENDING_DELETES: w.PENDING_DELETES, GONE_CLIPS: w.GONE_CLIPS, LAST_CLIPS: w.LAST_CLIPS, LAST_PARTIAL: w.LAST_PARTIAL,
     CURRENT_JOB: w.CURRENT_JOB, EXTENSION: w.EXTENSION, OP_STATES: w.OP_STATES, EXT_SEEN: w.EXT_SEEN, MOMENTS_LIST: w.MOMENTS_LIST,
+    REPLACE_SENDING: w.REPLACE_SENDING,
   }
 }
 

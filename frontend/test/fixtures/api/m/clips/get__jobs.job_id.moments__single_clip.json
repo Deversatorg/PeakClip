@@ -1,0 +1,30 @@
+{
+  "meta": {
+    "id": "m.clips.get__jobs.job_id.moments__single_clip",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/jobs/{job_id}/moments",
+    "scenario": "single_clip",
+    "capturedAt": "2026-10-26",
+    "notes": "Нарезка готового Twitch Clip: других моментов у записи нет, список пуст."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/jobs/<uuid:1>/moments",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "mode": "clip",
+      "moments": []
+    }
+  }
+}

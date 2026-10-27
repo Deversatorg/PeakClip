@@ -15,6 +15,7 @@ export interface SubtitlePreviewPorts {
   hasBaseline(key: string): boolean
   isCleanFile(key: string): boolean
   hasUnbaked(card: HTMLElement): boolean
+  clipUrl(card: HTMLElement): string
   swapBase(video: HTMLVideoElement, clean: boolean): void
   applyColor(card: HTMLElement): void
   setNote(card: HTMLElement, note: string): void
@@ -86,7 +87,7 @@ export class SubtitlePreviewController {
     }
 
     this.ports.setNote(card, '')
-    let clip = input.dataset.url || ''
+    let clip = this.ports.clipUrl(card)
     try { clip = decodeURI(clip) }
     catch { /* The URL may already be decoded. */ }
     const params = { clip, style: state.style, position: state.position,

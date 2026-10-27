@@ -12,14 +12,15 @@ describe('footage upload handoff', () => {
     const oldCard: Card = { dataset: { clipKey: 'same-clip' } }
     const newCard: Card = { dataset: { clipKey: 'same-clip' } }
     let current = oldCard
-    const roots = new Map<string, object>()
-    const render = vi.fn(() => { if (!roots.has('same-clip')) roots.set('same-clip', {}) })
+    const mounted = new Set<Card>()
+    const render = vi.fn((card: Card) => { mounted.add(card) })
+    const islands = { island: (card: Card, name: string) => name === 'footageCatalog' && mounted.has(card) ? {} : null }
     const controller = { setCategory: vi.fn(), setUploadStatus: vi.fn() }
     const fill = vi.fn(async (card: Card) => { if (card === oldCard) current = newCard })
     const pick = vi.fn()
     const scope = sliceLegacy<Scope>(['footageAdded', 'setFootageAddStatus'], {
       stageCard: () => current,
-      footageCatalogRoots: roots,
+      islands,
       footageCatalogController: controller,
       renderFootageCatalog: render,
       loadFootageCatalog: vi.fn(),

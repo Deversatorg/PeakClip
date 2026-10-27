@@ -430,7 +430,7 @@ for (const form of ['legacy', 'react']) {
       await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
       await page.locator('input[name="mode"][value="clip"]').check({ force: true });
       await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
-      await page.locator('input[name="resolution"][value="720p"]').check({ force: true });
+      await page.locator('label').filter({ has: page.locator('input[name="resolution"][value="720p"]') }).click();
       await page.locator('label').filter({ has: page.locator('input[name="vertical"][value="off"]') }).click();
       for (let attempt = 1; attempt <= 3; attempt++) {
         await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
@@ -567,6 +567,17 @@ for (const form of ['legacy', 'react']) {
       cancelled.body.clips = running.body.clips;
       let attempts = 0;
       let serverCancelled = false;
+      // A recovery reset must not hide clips that were already shown.
+      await page.addInitScript(() => {
+        window.__cancelTrace = [];
+        document.addEventListener('DOMContentLoaded', () => {
+          new MutationObserver(records => records.forEach(record => {
+            if (record.target.id !== 'clips-section') return;
+            window.__cancelTrace.push({ className: record.target.className,
+              status: document.querySelector('#status-section [data-status]')?.getAttribute('data-status') });
+          })).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['class'] });
+        });
+      });
       const state = await mockHome(page, site.base, {
         'GET /api/jobs/active': materialize(fixture('GET /api/jobs/active', 'running')),
         'GET /api/jobs/job-browser': () => serverCancelled ? cancelled : running,
@@ -577,26 +588,41 @@ for (const form of ['legacy', 'react']) {
       await page.goto(`${site.base}/?runForm=${form}`, { waitUntil: 'domcontentloaded' });
       if (form === 'legacy') await homeReady(page, state);
       await page.waitForFunction(() => document.querySelector('#status-section .stage-pct')?.textContent === '72%');
+      // The status can paint before the legacy results island finishes rendering.
+      await page.waitForFunction(() => {
+        const section = document.querySelector('#clips-section');
+        return section && !section.classList.contains('hidden')
+          && /клип c1/i.test(document.querySelector('#clipsList')?.textContent || '');
+      }, null, { timeout: 10_000 });
+      await page.evaluate(() => { window.__cancelTrace = []; });
       const cancel = form === 'legacy' ? page.locator('#cancelBtn')
         : page.locator('#status-section').getByRole('button', { name: 'Остановить' });
       const firstPosted = page.waitForResponse(response => new URL(response.url()).pathname === '/api/jobs/job-browser/cancel'
         && response.request().method() === 'POST');
       await cancel.click();
       await firstPosted;
+      const refusal = form === 'legacy' ? page.locator('#banner') : page.locator('#status-section .run-error');
+      await refusal.getByText(/Остановить не получилось/).waitFor();
+      await cancel.waitFor({ state: 'visible' });
       await page.waitForFunction(() => document.querySelector('#status-section button.btn--ghost')?.disabled === false);
       assert.equal(attempts, 1);
-      if (form === 'react') assert.match(await page.locator('#status-section .run-error').textContent(), /Остановить не получилось/);
       const posted = page.waitForResponse(response => new URL(response.url()).pathname === '/api/jobs/job-browser/cancel'
         && response.request().method() === 'POST');
       await cancel.click();
       await posted;
       assert.equal(attempts, 2);
-      assert.equal(await page.locator('#status-section .stage-pct').textContent(), '72%');
+      if (form === 'react')
+        assert.equal(await page.locator('#status-section [data-status]').getAttribute('data-status'), 'running');
+      else assert.doesNotMatch(await page.locator('#stageText').textContent(), /Отменено/);
+      assert.equal(await page.locator('.topnav__link.is-live').count(), 1);
+      assert.ok(Number.parseInt(await page.locator('#status-section .stage-pct').textContent(), 10) >= 72);
       serverCancelled = true;
       await page.waitForFunction(form => form === 'legacy'
         ? document.querySelector('#stageText')?.textContent?.includes('Отменено')
         : document.querySelector('#status-section [data-status="cancelled"]'), form);
-      assert.equal(await page.locator('#clips-section').isVisible(), true);
+      await page.locator('#clips-section').waitFor({ state: 'visible', timeout: 10_000 });
+      const hidden = await page.evaluate(() => window.__cancelTrace.filter(change => change.className.includes('hidden')));
+      assert.deepEqual(hidden, [], `clip section must remain visible after cancellation: ${JSON.stringify(hidden)}`);
       assert.match(await page.locator('#clipsList').textContent(), /клип c1/i);
       assert.equal(await page.locator('.topnav__link.is-live').count(), 0);
       assert.deepEqual(state.errors, []);
@@ -907,11 +933,17 @@ for (const form of ['legacy', 'react']) {
           .replaceAll('<ts>', '2026-10-21T19:00:00Z')) });
       const active = materialize(fixture('GET /api/jobs/active', 'running'));
       const running = materialize(fixture('GET /api/jobs/{job_id}', 'running'));
+      const activeReads = [];
+      let loadIndex = -1;
       const state = await mockHome(page, site.base, {
-        'GET /api/jobs/active': active,
+        'GET /api/jobs/active': () => {
+          activeReads.push({ load: loadIndex, at: Date.now() });
+          return active;
+        },
         'GET /api/jobs/job-browser': running,
       });
       for (let load = 0; load < 2; load++) {
+        loadIndex = load;
         const beforeLoad = state.seen.length;
         await page.goto(`${site.base}/?runForm=${form}`, { waitUntil: 'domcontentloaded' });
         if (form === 'legacy') await homeReady(page, state);
@@ -925,8 +957,12 @@ for (const form of ['legacy', 'react']) {
         assert.ok(state.seen.slice(beforeLoad).some(r => r.path === '/api/jobs/job-browser' && r.query.log_from === '0'),
           'после каждой загрузки журнал читается с начала');
       }
-      const activeReads = state.seen.filter(r => r.path === '/api/jobs/active');
-      assert.ok(activeReads.length <= 2, `два экрана сделали лишний поиск: ${activeReads.length}`);
+      for (let load = 0; load < 2; load++) {
+        const reads = activeReads.filter(read => read.load === load);
+        assert.ok(reads.length > 0, `загрузка ${load + 1} не нашла активный прогон`);
+        assert.ok(reads.slice(1).every(read => read.at - reads[0].at >= 9_500),
+          `загрузка ${load + 1} сделала лишний поиск до планового перезапроса: ${reads.length}`);
+      }
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
     } finally {

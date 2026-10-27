@@ -37,6 +37,18 @@ function loadJassub() {
    из памяти страницы, а не из сети. */
 const tracks = new Map();
 
+/* Дорожка — расшифровка речи из прогона конкретного человека. После смены
+   аккаунта тот же адрес снова проходит проверку доступа на сервере, а запрос,
+   ещё ждущий ответа, и показанные субтитры прошлой сессии снимаются. */
+export function clearSubtitleTracks() {
+  tracks.clear();
+  void hideSubtitles();
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('peakclip:account', clearSubtitleTracks);
+}
+
 export function subtitleTrack(params) {
   const query = new URLSearchParams(params).toString();
   if (!tracks.has(query)) {
@@ -44,8 +56,9 @@ export function subtitleTrack(params) {
       .then((response) => (response.ok ? response.json() : null))
       .catch(() => null);
     tracks.set(query, request);
-    // Сбой сети не должен застрять в кэше навсегда.
-    request.then((body) => { if (!body) tracks.delete(query); });
+    // Сбой сети не должен застрять в кэше навсегда. Запоздавший отказ
+    // старой сессии не стирает дорожку, уже запрошенную после смены аккаунта.
+    request.then((body) => { if (!body && tracks.get(query) === request) tracks.delete(query); });
   }
   return tracks.get(query);
 }

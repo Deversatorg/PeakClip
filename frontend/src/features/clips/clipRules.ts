@@ -59,10 +59,16 @@ export interface ExtensionOp {
 }
 
 /** Заготовка добавления в конце колоды. */
+/** Заготовка добавления в колоде: что рисует плитка «Режу клип…». */
 export interface PendingTile {
   key: string
   sig: string
-  html: string
+  pending: {
+    domKey: string
+    working: boolean
+    vertical: boolean
+    label: string
+  }
 }
 
 /** Что нужно заготовкам от страницы. */
@@ -73,8 +79,6 @@ export interface PendingTileReaders {
   isNativeVertical(clip: ClipKeys): boolean
   /** Подпись заготовки: режется сейчас или ждёт очереди. */
   label(working: boolean): string
-  /** Экранирование для разметки (esc в legacy.js). */
-  esc(text: unknown): string
 }
 
 /** Ключ клипа на сервере: uid, у прогонов до него — имя файла (jobs/clip_files). */
@@ -162,19 +166,10 @@ export function pendingTiles(
   const vertical = clips.filter((c) => c.vertical_url || read.isNativeVertical(c)).length * 2 > clips.length
   return read.openOps().filter((op) => op.op === 'add').map((op) => {
     const working = op.state === 'working'
-    const label = read.label(working)
     return {
       key: 'op-' + op.id,
       sig: 'op|' + op.state,
-      html: `<div class="cliptile cliptile--pending${working ? ' is-working' : ''}"
-          data-clip-key="op-${read.esc(op.id)}" aria-busy="true">
-          <span class="cliptile__frame cliptile__frame--${vertical ? 'v' : 'h'}">
-            <span class="cliptile__spinner" aria-hidden="true"></span>
-          </span>
-          <span class="cliptile__body">
-            <span class="cliptile__name">${read.esc(label)}</span>
-          </span>
-        </div>`,
+      pending: { domKey: 'op-' + op.id, working, vertical, label: read.label(working) },
     }
   })
 }

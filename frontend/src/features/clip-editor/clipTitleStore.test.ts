@@ -1,0 +1,27 @@
+import { expect, it, vi } from 'vitest'
+import { ClipTitleStore } from './clipTitleStore'
+
+it('notifies only the changed clip, keeps a typed title on ensure and drops removed cards', () => {
+  const store = new ClipTitleStore()
+  const onA = vi.fn()
+  const onB = vi.fn()
+  const stopA = store.subscribe('chat-a', onA)
+  store.subscribe('ml-a', onB)
+  expect(store.getSnapshot('chat-a')).toBe('')
+  expect(store.ensure('chat-a', 'С сервера')).toBe('С сервера')
+  store.set('chat-a', 'Набрано')
+  expect(store.ensure('chat-a', 'Новый список')).toBe('Набрано')
+  store.set('chat-a', 'Набрано')
+  expect(onA).toHaveBeenCalledTimes(2)
+  expect(onB).not.toHaveBeenCalled()
+  store.retain(new Set(['ml-a']))
+  expect(store.has('chat-a')).toBe(false)
+  expect(onA).toHaveBeenCalledTimes(3)
+  stopA()
+  store.set('chat-a', 'Снова')
+  expect(onA).toHaveBeenCalledTimes(3)
+  store.set('ml-a', 'Пара')
+  store.clearAll()
+  expect(onB).toHaveBeenCalledTimes(2)
+  expect(store.getSnapshot('ml-a')).toBe('')
+})

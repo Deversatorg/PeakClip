@@ -316,6 +316,7 @@ test('switching clip versions restores baked subtitle controls and keeps live ed
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
     const card = page.locator('#clipStage .clip:not([hidden])');
     await card.locator('.clip__tab[data-tab="subs"]').click();
+    const originalClipUrl = await card.locator('.clip__title-input').getAttribute('data-orig-url');
     const style = card.locator('.clip__subs-style[data-sub-style="neon_drop"]');
     const position = card.locator('.clip__subs-pos[data-sub-pos="top"]');
     await card.locator('.clip__ver[data-version-id="v2"]').click();
@@ -324,6 +325,8 @@ test('switching clip versions restores baked subtitle controls and keeps live ed
     await page.waitForFunction(() => document.querySelector('#clipStage .clip:not([hidden])')?.classList.contains('is-baked'));
     assert.equal(await style.getAttribute('aria-pressed'), 'true', 'active version style is restored in React controls');
     assert.equal(await position.getAttribute('aria-pressed'), 'true', 'active version position is restored in React controls');
+    assert.equal(await card.locator('.clip__title-input').getAttribute('data-orig-url'), originalClipUrl,
+      'switching versions keeps the original clip link for recovery');
     assert.equal(await card.locator('.clip__download').evaluate(button => button.classList.contains('is-burn')),
       false, 'controls matching the active file do not ask for a redundant burn');
 
@@ -332,10 +335,18 @@ test('switching clip versions restores baked subtitle controls and keeps live ed
     assert.equal(await card.locator('.clip__download').evaluate(button => button.classList.contains('is-burn')),
       true, 'a changed live subtitle choice marks the file as needing a burn');
 
+      // The active file belongs to the editor store; legacy data attributes
+      // are only a projection and may be stale after a React remount.
+      await card.locator('.clip__title-input').evaluate(field => {
+        field.dataset.url = '/files/stale-card.mp4';
+        field.dataset.sub = '/files/stale-card.ass';
+      });
     const burnRequest = page.waitForRequest(request => request.method() === 'POST' &&
       request.url().includes('/api/clips/rerender-title'));
     await card.locator('.clip__title-input').press('Control+Enter');
     const burnPayload = (await burnRequest).postDataJSON();
+    assert.equal(burnPayload.clip_url, '/files/clip-editor-version-job/clip_1_0-01-00_Клип c1.mp4');
+    assert.equal(burnPayload.subtitle_url, '/files/clip-editor-version-job/clip_1_0-01-00_Клип c1.ass');
     assert.deepEqual(burnPayload.subtitles, { enabled: true, style: 'neon_drop', position: 'middle' });
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
@@ -1136,6 +1147,912 @@ test('footage selection controls persist layout and clear the preview', { timeou
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
+// A deletion waits five seconds for «Отменить». It belongs to the person who
+// clicked it: after an account switch it must not reach the server with the
+// new session, nor show that person a refusal about someone else's clip.
+const deletionCases = {
+  other: 'an account switch is dropped',
+  same: 're-reading the same account still commits',
+  inflight: 'an account switch while DELETE is in flight stays silent',
+};
+for (const [next, title] of Object.entries(deletionCases)) {
+  test(`pending clip deletion after ${title}`, { timeout: 60_000 }, async t => {
+    const playwright = playwrightModule();
+    if (!playwright) { t.skip('Playwright не установлен'); return; }
+    const site = await startSite();
+    let browser;
+    try {
+      browser = await playwright.chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+      const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+      const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'delete-job')
+        .replaceAll('<uuid:2>', 'delete-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+      const authA = fixture('GET /api/auth/me', 'owner').response;
+      const authB = { ...authA, body: { ...authA.body, email: 'b@example.com' } };
+      const deleted = fixture('DELETE /api/jobs/{job_id}/clips/{key}', 'ok').response;
+      const refused = fixture('DELETE /api/jobs/{job_id}/clips/{key}', 'unauthorized').response;
+      let account = 'A', answerDelete;
+      const deleteSent = new Promise(resolve => { answerDelete = resolve; });
+      const state = await mockHome(page, site.base, {
+        'GET /api/auth/me': () => account === 'A' ? authA : authB,
+        'POST /api/jobs': { status: 202, body: { job_id: 'delete-job' } },
+        'GET /api/jobs/delete-job': { status: 200, body: reply },
+        'DELETE /api/jobs/delete-job/clips/uid-c1': next === 'inflight'
+          ? () => new Promise(resolve => answerDelete(resolve)) : deleted,
+      });
+      await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+      await homeReady(page, state);
+      await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+      await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+      await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+      for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+        await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+      }
+      await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+      await page.locator('#startBtn').click();
+      try {
+        await page.waitForFunction(() => document.querySelector('#clipDeck.clipdeck--manage .cliptile[data-server-key="uid-c1"]'),
+          null, { timeout: 10_000 });
+      } catch (error) {
+        throw new Error(`Deck is not manageable: ${JSON.stringify({ deck: await page.locator('#clipDeck')
+          .getAttribute('class').catch(() => null), tiles: await page.locator('#clipDeck .cliptile').count(),
+        seen: state.seen.map(r => r.method + ' ' + r.path), errors: state.errors, unexpected: state.unexpected })}`, { cause: error });
+      }
+
+      await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"] .cliptile__act--delete').click({ force: true });
+      await page.waitForFunction(() => document.querySelector('.cliptoast__undo'));
+      if (next === 'inflight') {
+        const answer = await deleteSent;
+        await page.evaluate(() => {
+          window.__needAccount = 0;
+          window.addEventListener('peakclip:need-account', () => { window.__needAccount += 1; });
+        });
+        account = 'B';
+        await page.evaluate(async () => { await (await import('/src/useAccount.js')).refreshAccount(); });
+        answer(refused);
+        await page.waitForTimeout(1_000);
+      } else {
+        if (next === 'other') account = 'B';
+        await page.evaluate(async () => { await (await import('/src/useAccount.js')).refreshAccount(); });
+        await page.waitForTimeout(6_500);
+      }
+
+      const deletes = state.seen.filter(request => request.method === 'DELETE').length;
+      if (next === 'other') {
+        assert.equal(deletes, 0, 'deletion of the previous account never reaches the server');
+        assert.equal(await page.locator('.cliptoast__undo').count(), 0);
+        assert.equal(await page.locator('.cliptoast--error').count(), 0);
+      } else if (next === 'inflight') {
+        assert.equal(deletes, 1);
+        assert.equal(await page.locator('.cliptoast--error').count(), 0, 'no refusal about the previous account clip');
+        assert.equal(await page.locator('.cliptoast__undo').count(), 0);
+        assert.equal(await page.evaluate(() => window.__needAccount), 0, 'no sign-in prompt for the new account');
+      } else {
+        assert.equal(deletes, 1);
+        assert.equal(await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]').count(), 0);
+      }
+      assert.deepEqual(state.errors, []);
+      assert.deepEqual(state.unexpected, []);
+    } finally {
+      await browser?.close();
+      await site.close();
+    }
+  });
+}
+
+// P08: the switch reply was lost (network drop, 5xx). The server may have
+// switched anyway, so the page re-reads the run and shows the version that
+// is actually active. It never repeats the switch on its own.
+const lostSwitchCases = {
+  switched: 'shows the version the server switched to',
+  unchanged: 'reports the failure when the server kept the old version',
+  unknown: 'says the result is unknown when the run cannot be re-read',
+};
+for (const [outcome, title] of Object.entries(lostSwitchCases)) {
+  test(`lost version switch reply ${title}`, { timeout: 60_000 }, async t => {
+    const playwright = playwrightModule();
+    if (!playwright) { t.skip('Playwright не установлен'); return; }
+    const site = await startSite();
+    let browser;
+    try {
+      browser = await playwright.chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+      const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+      const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'lost-switch-job')
+        .replaceAll('<uuid:2>', 'lost-switch-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+      const baseStyle = { colour: '#FFFFFF', size: 1, outline: 4, shadow: 2, plate: false,
+        plate_colour: '#000000', plate_alpha: 0.55, plate_radius: 16, position: 'center',
+        duration: 2.5, mode: 'intro' };
+      const bakedStyle = { ...baseStyle, colour: '#FF0000', size: 1.4, position: 'top' };
+      const versions = [
+        { id: 'v1', version_id: 'v1', n: 1, kind: 'original', active: true, title: 'Клип c1', title_off: false },
+        { id: 'v2', version_id: 'v2', n: 2, kind: 'burn', active: false, title: 'Версия два', title_off: false },
+      ];
+      reply.clips[0].versions = versions;
+      reply.clips[0].active_version = 'v1';
+      // What the server holds after the lost reply.
+      const after = JSON.parse(JSON.stringify(reply));
+      if (outcome === 'switched') {
+        Object.assign(after.clips[0], {
+          versions: versions.map(version => ({ ...version, active: version.version_id === 'v2' })),
+          active_version: 'v2', title: 'Версия два', title_style: bakedStyle,
+          url: '/files/lost-switch-job/title-v2.mp4',
+        });
+      }
+      let switches = 0;
+      let jobReads = 0;
+      const state = await mockHome(page, site.base, {
+        'GET /api/title-style': { status: 200, body: { profiles: { tiktok_classic: baseStyle }, bounds: {},
+          base_size: { tiktok_classic: 108 } } },
+        'POST /api/jobs': { status: 202, body: { job_id: 'lost-switch-job' } },
+        'GET /api/jobs/lost-switch-job': () => {
+          jobReads += 1;
+          if (!switches) return { status: 200, body: reply };
+          return outcome === 'unknown' ? { status: 503, body: { detail: 'busy' } } : { status: 200, body: after };
+        },
+        'POST /api/clips/switch-version': () => { switches += 1; return { abort: 'failed' }; },
+      });
+      await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
+        body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
+      await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+      await homeReady(page, state);
+      await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+      await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+      await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+      for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+        await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+      }
+      await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+      await page.locator('#startBtn').click();
+      await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length >= 2, null, { timeout: 10_000 });
+      await page.locator('#clipDeck .cliptile').first().click();
+      await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+      const card = page.locator('#clipStage .clip:not([hidden])');
+      const readsBefore = jobReads;
+      await card.locator('.clip__ver[data-version-id="v2"]').click();
+      await page.waitForFunction(() => {
+        const status = document.querySelector('#clipStage .clip:not([hidden]) .clip__vers-status');
+        return status && !status.classList.contains('is-busy');
+      }, null, { timeout: 15_000 });
+      const status = card.locator('.clip__vers-status');
+      const active = () => card.locator('.clip__ver.is-active').getAttribute('data-version-id');
+
+      assert.equal(switches, 1, 'the switch is never repeated automatically');
+      assert.ok(jobReads > readsBefore, 'the run is re-read after the lost reply');
+      if (outcome === 'switched') {
+        assert.equal(await active(), 'v2');
+        assert.equal(await status.evaluate(node => node.classList.contains('is-error')), false);
+        assert.equal(await card.locator('.clip__title-input').inputValue(), 'Версия два');
+        await card.locator('.clip__tab[data-tab="title"]').click();
+        assert.equal(await card.locator('[data-knob="colour"]').inputValue(), '#ff0000');
+      } else {
+        assert.equal(await active(), 'v1');
+        assert.equal(await status.evaluate(node => node.classList.contains('is-error')), true);
+        assert.match(await status.textContent(), outcome === 'unknown'
+          ? /Не удалось проверить результат/ : /Не удалось переключить/);
+      }
+      assert.deepEqual(state.errors, []);
+      assert.deepEqual(state.unexpected, []);
+    } finally {
+      await browser?.close();
+      await site.close();
+    }
+  });
+}
+
+// Two quick clicks on «Заменить» must send one replace: the guard used to
+// learn about the replacement only from the first answer, so the second click
+// went out too and came back as a 409 «Этот клип уже заменяется».
+test('a double click on replace sends one request', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'replace-job')
+      .replaceAll('<uuid:2>', 'replace-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    const accepted = JSON.parse(JSON.stringify(fixture('POST /api/jobs/{job_id}/clips/{key}/replace', 'ok').response)
+      .replaceAll('<uuid:2>', 'replace-ext').replaceAll('<op-id:1>', 'op-1'));
+    let answer;
+    const answered = new Promise(resolve => { answer = resolve; });
+    let replaces = 0;
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': { status: 202, body: { job_id: 'replace-job' } },
+      'GET /api/jobs/replace-job': { status: 200, body: reply },
+      'POST /api/jobs/replace-job/clips/uid-c1/replace': () => { replaces += 1; return answered; },
+    });
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelector('#clipDeck.clipdeck--replace .cliptile[data-server-key="uid-c1"]'),
+      null, { timeout: 10_000 });
+    const swap = page.locator('#clipDeck .cliptile[data-server-key="uid-c1"] .cliptile__act--replace');
+    await swap.click({ force: true });
+    await swap.click({ force: true });
+    await page.waitForTimeout(300);
+    answer(accepted);
+    await page.waitForFunction(() => document.querySelector('#clipDeck .cliptile--replacing[data-server-key="uid-c1"]'));
+    assert.equal(replaces, 1);
+    assert.equal(await page.locator('.cliptoast--error').count(), 0);
+    assert.deepEqual(state.errors, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
+// «+ Ещё клип»: accepted additions show as React placeholders at the end of the
+// deck — queued first, then «Режу клип…» once the poll reports work started.
+test('add placeholders follow the extension state in the deck', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'add-job')
+      .replaceAll('<uuid:2>', 'add-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    const accepted = JSON.parse(JSON.stringify(fixture('POST /api/jobs/{job_id}/clips', 'ok').response)
+      .replaceAll('<uuid:2>', 'add-ext').replaceAll('<op-id:1>', 'op-1').replaceAll('<op-id:2>', 'op-2'));
+    let added = false;
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': { status: 202, body: { job_id: 'add-job' } },
+      'GET /api/jobs/add-job': () => ({ status: 200, body: added ? { ...reply, extension: {
+        id: 'add-ext', status: 'running', ops: accepted.body.ops.map((op, index) => ({
+          ...op, state: index === 0 ? 'working' : 'pending' })) } } : reply }),
+      'POST /api/jobs/add-job/clips': () => { added = true; return accepted; },
+    });
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelector('#clipManageBar:not([hidden]) #clipAddBtn'),
+      null, { timeout: 10_000 });
+    await page.locator('#clipAddBtn').click();
+
+    const placeholders = page.locator('#clipDeck .cliptile--pending');
+    await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile--pending').length === 2);
+    assert.deepEqual(await placeholders.evaluateAll(nodes => nodes.map(node => node.dataset.clipKey)), ['op-op-1', 'op-op-2']);
+    assert.equal(await placeholders.first().getAttribute('aria-busy'), 'true');
+    assert.equal(await placeholders.first().locator('.cliptile__name').textContent(), 'Ждёт очереди…');
+
+    await page.waitForFunction(() => document.querySelector('#clipDeck .cliptile--pending.is-working'), null, { timeout: 10_000 });
+    assert.equal(await page.locator('#clipDeck .cliptile--pending.is-working .cliptile__name').textContent(), 'Режу клип…');
+    assert.equal(await placeholders.nth(1).locator('.cliptile__name').textContent(), 'Ждёт очереди…');
+    assert.equal(await page.locator('#clipDeck .cliptile:last-child').getAttribute('data-clip-key'), 'op-op-2');
+    assert.deepEqual(state.errors, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
+test('a replaced card reads the new file links after an extension update', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'links-job')
+      .replaceAll('<uuid:2>', 'links-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    reply.clips[0].vertical_url = null;
+    const updated = structuredClone(reply);
+    updated.clips[0].url = '/files/links-job/c1_v2.mp4';
+    updated.clips[0].subtitle_url = '/files/links-job/c1_v2.ass';
+    const accepted = JSON.parse(JSON.stringify(fixture('POST /api/jobs/{job_id}/clips', 'ok').response)
+      .replaceAll('<uuid:2>', 'links-ext').replaceAll('<op-id:1>', 'links-op-1').replaceAll('<op-id:2>', 'links-op-2'));
+    let added = false;
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': { status: 202, body: { job_id: 'links-job' } },
+      'GET /api/jobs/links-job': () => ({ status: 200, body: added ? {
+        ...updated, extension: { id: 'links-ext', status: 'done', ops: accepted.body.ops.map(op => ({
+          ...op, state: 'done',
+        })) },
+      } : reply }),
+      'POST /api/jobs/links-job/clips': () => { added = true; return accepted; },
+      'POST /api/clips/rerender-title': { status: 400, body: { detail: 'test refusal' } },
+    });
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelector('#clipManageBar:not([hidden]) #clipAddBtn'),
+      null, { timeout: 10_000 });
+    const card = page.locator('#clipsList .clip[data-server-key="uid-c1"]');
+    assert.notEqual(await card.locator('.clip__title-input').getAttribute('data-url'), updated.clips[0].url);
+    await page.locator('#clipAddBtn').click();
+    await page.waitForFunction(() => document.querySelector('#clipsList .clip[data-server-key="uid-c1"] .clip__player')
+      ?.getAttribute('src')?.includes('c1_v2.mp4'), null, { timeout: 15_000 });
+    assert.equal(await card.locator('.clip__title-input').getAttribute('data-url'), updated.clips[0].url);
+    assert.equal(await card.locator('.clip__title-input').getAttribute('data-orig-url'), updated.clips[0].url);
+    assert.equal(await card.locator('.clip__title-input').getAttribute('data-sub'), updated.clips[0].subtitle_url);
+    await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]').click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    const burnRequest = page.waitForRequest(request => request.method() === 'POST' &&
+      request.url().includes('/api/clips/rerender-title'));
+    await card.locator('.clip__title-input').press('Control+Enter');
+    assert.equal((await burnRequest).postDataJSON().clip_url, updated.clips[0].url);
+    assert.deepEqual(state.errors, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
+test('history editor replaces a touched card when another job reuses its clip key', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const first = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'history-job-a')
+      .replaceAll('<uuid:2>', 'history-run-a').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    const second = structuredClone(first);
+    second.run_id = 'history-run-b';
+    second.clips[0].url = '/files/history-job-b/second.mp4';
+    second.clips[0].title = 'Second job title';
+    const state = await mockHome(page, site.base, {
+      'GET /api/runs': { status: 200, body: { runs: [], total: 0 } },
+      'GET /api/account/storage': { status: 200, body: { outputBytes: 0, cacheBytes: 0, freeBytes: 0 } },
+      'GET /api/jobs/history-job-a': { status: 200, body: first },
+      'GET /api/jobs/history-job-b': { status: 200, body: second },
+    });
+    await page.goto(`${site.base}/profile?tab=history`, { waitUntil: 'domcontentloaded' });
+    await page.locator('#clipsList').waitFor({ state: 'attached' });
+    await page.evaluate(async () => {
+      const { initLegacy } = await import('/src/legacy.js');
+      window.__historyEditor = initLegacy();
+      await window.__historyEditor.openRunForEditing('history-job-a', 'c1');
+    });
+    const card = page.locator('#clipsList .clip[data-server-key="uid-c1"]');
+    await card.locator('.clip__title-input').fill('Edited first job');
+    assert.equal(await card.getAttribute('data-touched'), '1');
+    await page.locator('#clipStageClose').click();
+    await page.evaluate(() => window.__historyEditor.openRunForEditing('history-job-b', 'c1'));
+    assert.equal(await card.locator('.clip__title-input').getAttribute('data-url'), second.clips[0].url);
+    assert.equal(await card.locator('.clip__title-input').inputValue(), second.clips[0].title);
+    assert.ok((await card.locator('.clip__player').getAttribute('src')).includes('second.mp4'));
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
+// «Свободные моменты» drawn by React from the captured /moments fixtures:
+// add and replace remove the row, a failure shows the error line, and a 401
+// closes the panel and asks to sign in.
+test('free moments panel lists, adds, replaces and reports failures', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'moments-job')
+      .replaceAll('<uuid:2>', 'moments-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    const ops = (route, opId) => JSON.parse(JSON.stringify(fixture(route, 'ok_candidate').response)
+      .replaceAll('<uuid:2>', 'moments-ext').replaceAll('<op-id:1>', opId));
+    let momentsAnswer = 'ok';
+    const bodies = [];
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': { status: 202, body: { job_id: 'moments-job' } },
+      'GET /api/jobs/moments-job': { status: 200, body: reply },
+      'GET /api/jobs/moments-job/moments': () => fixture('GET /api/jobs/{job_id}/moments', momentsAnswer).response,
+      'POST /api/jobs/moments-job/clips': request => {
+        bodies.push(['add', request.postDataJSON()]);
+        return ops('POST /api/jobs/{job_id}/clips', 'op-add');
+      },
+      'POST /api/jobs/moments-job/clips/uid-c2/replace': request => {
+        bodies.push(['replace', request.postDataJSON()]);
+        return ops('POST /api/jobs/{job_id}/clips/{key}/replace', 'op-rep');
+      },
+    });
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelector('#clipManageBar:not([hidden]) #clipPickBtn:not([hidden])'),
+      null, { timeout: 10_000 });
+
+    const ids = () => page.locator('#clipMoments .clipmoment').evaluateAll(rows => rows.map(row => row.dataset.candidateId));
+    await page.locator('#clipPickBtn').click();
+    await page.waitForFunction(() => document.querySelectorAll('#clipMoments .clipmoment').length === 5);
+    assert.equal(await page.locator('#clipPickBtn').getAttribute('aria-expanded'), 'true');
+    assert.deepEqual(await ids(), ['c4', 'c5', 'c6', 'c7', 'c8']);
+    assert.equal(await page.locator('#clipMoments .clipmoment').first().locator('.clipmoment__bar').evaluate(bar => bar.style.width), '100%');
+
+    await page.locator('#clipMoments .clipmoment[data-candidate-id="c5"] .clipmoment__add').click();
+    await page.waitForFunction(() => !document.querySelector('#clipMoments .clipmoment[data-candidate-id="c5"]'));
+    const c6 = page.locator('#clipMoments .clipmoment[data-candidate-id="c6"]');
+    await c6.locator('.clipmoment__replace').click();
+    assert.equal(bodies.filter(([kind]) => kind === 'replace').length, 0, 'replace without a target asks for one');
+    await c6.locator('.clipmoment__target').selectOption('uid-c2');
+    await c6.locator('.clipmoment__replace').click();
+    await page.waitForFunction(() => !document.querySelector('#clipMoments .clipmoment[data-candidate-id="c6"]'));
+    assert.deepEqual(bodies, [['add', { candidate_id: 'c5' }], ['replace', { candidate_id: 'c6' }]]);
+    assert.deepEqual(await ids(), ['c4', 'c7', 'c8']);
+
+    await page.locator('#clipMoments .clipmoments__close').click();
+    assert.equal(await page.locator('#clipMoments').isHidden(), true);
+    assert.equal(await page.locator('#clipMoments').innerHTML(), '');
+    momentsAnswer = 'comparison';
+    await page.locator('#clipPickBtn').click();
+    await page.waitForFunction(() => document.querySelector('#clipMoments .clipmoments__note--error'));
+
+    await page.locator('#clipPickBtn').click();
+    await page.evaluate(() => {
+      window.__needAccount = 0;
+      window.addEventListener('peakclip:need-account', () => { window.__needAccount += 1; });
+    });
+    momentsAnswer = 'unauthorized';
+    await page.locator('#clipPickBtn').click();
+    await page.waitForFunction(() => window.__needAccount === 1);
+    assert.equal(await page.locator('#clipMoments').isHidden(), true);
+    assert.deepEqual(state.errors, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
+// Results header and deck around the tiles: the verdict facts, the chat/ML
+// group headings of a two-top run, and the empty-deck line after every clip
+// is deleted. Recorded on the innerHTML version before the React move.
+test('verdict, group headings and the empty deck line', { timeout: 90_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'verdict-job')
+      .replaceAll('<uuid:2>', 'verdict-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    // Synthetic two-top run: c1 is in both tops, c2 only in chat, c3 only in ML.
+    reply.ranking_groups = { mode: 'chat_ml_union' };
+    const ranks = { c1: [1, 2], c2: [2, null], c3: [null, 1] };
+    reply.clips.forEach(clip => Object.assign(clip, {
+      ranking_mode: 'chat_ml_union', chat_rank: ranks[clip.candidate_id][0], ml_rank: ranks[clip.candidate_id][1],
+      vertical_url: `/files/verdict-job/${clip.uid}_vertical.mp4`, vertical_mode: 'crop',
+      subtitle_lines: 3, subtitle_style: 'tiktok_classic', model_track: 'staged_v3', model_seen_vod: clip.uid === 'uid-c2',
+    }));
+    const deleted = fixture('DELETE /api/jobs/{job_id}/clips/{key}', 'ok').response;
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': { status: 202, body: { job_id: 'verdict-job' } },
+      'GET /api/jobs/verdict-job': { status: 200, body: reply },
+      ...Object.fromEntries(['uid-c1', 'uid-c2', 'uid-c3'].map(key => [`DELETE /api/jobs/verdict-job/clips/${key}`, deleted])),
+    });
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length === 4, null, { timeout: 10_000 });
+
+    const deck = await page.locator('#clipDeck > *').evaluateAll(nodes => nodes.map(node =>
+      node.classList.contains('clips__group')
+        ? ['group', node.querySelector('h3')?.textContent, node.querySelector('p')?.textContent]
+        : ['tile', node.dataset.clipKey?.replace(/-[^-]+$/, ''), node.dataset.serverKey]));
+    const verdict = await page.locator('#clipsVerdict > *').evaluateAll(nodes => nodes.map(node =>
+      [node.className, node.querySelector('.vfact__k')?.textContent ?? null, node.querySelector('b')?.textContent ?? null]));
+    if (process.env.DUMP_VERDICT) console.log(JSON.stringify({ deck, verdict }));
+    assert.deepEqual(deck, [
+      ['group', 'Топ-2 чата', 'Самые сильные пики реакции зрителей.'],
+      ['tile', 'chat', 'uid-c1'], ['tile', 'chat', 'uid-c2'],
+      ['group', 'Топ-2 ML', 'Модель пересортировала тот же пул моментов по их клиповому потенциалу.'],
+      ['tile', 'ml', 'uid-c3'], ['tile', 'ml', 'uid-c1'],
+    ]);
+    assert.deepEqual(verdict, [
+      ['vfact', 'Формат', '9:16'],
+      ['vfact', 'Кадрирование', 'Кроп 9:16'],
+      ['vfact', 'Субтитры', 'Классический'],
+      ['vfact', 'Язык', 'RU'],
+      ['vfact dev-only', 'Модель', 'graded v3'],
+      ['vfact vfact--warn dev-only', null, 'училась на этой записи'],
+    ]);
+    assert.equal(await page.locator('#clipsCount').textContent(), '3');
+
+    // Each click must hide its tile before the next layout shift; advance the
+    // undo interval explicitly instead of waiting three real five-second timers.
+    await page.clock.install();
+    for (const key of ['uid-c1', 'uid-c2', 'uid-c3']) {
+      const tile = page.locator(`#clipDeck .cliptile[data-server-key="${key}"]`).first();
+      await tile.hover();
+      await tile.locator('.cliptile__act--delete').click();
+      try {
+        await page.waitForFunction(key => !document.querySelector(`#clipDeck .cliptile[data-server-key="${key}"]`),
+          key, { timeout: 3_000 });
+      } catch (error) {
+        const visible = await page.locator('#clipDeck .cliptile[data-server-key]').evaluateAll(nodes =>
+          nodes.map(node => node.dataset.serverKey));
+        throw new Error(`Click did not hide ${key}: ${JSON.stringify({ visible,
+          deletes: state.seen.filter(request => request.method === 'DELETE'), errors: state.errors })}`, { cause: error });
+      }
+    }
+    assert.equal(state.seen.filter(request => request.method === 'DELETE').length, 0,
+      'DELETE waits for the undo interval');
+    await page.clock.fastForward(5_001);
+    try {
+      await page.waitForFunction(() => document.querySelector('#clipDeck .clipdeck__empty'));
+    } catch (error) {
+      const visible = await page.evaluate(() => ({
+        tiles: Array.from(document.querySelectorAll('#clipDeck .cliptile[data-server-key]'))
+          .map(tile => tile.dataset.serverKey),
+        groups: document.querySelectorAll('#clipDeck .clips__group').length,
+        toasts: Array.from(document.querySelectorAll('.cliptoast')).map(toast => toast.textContent),
+        count: document.querySelector('#clipsCount')?.textContent,
+      }));
+      throw new Error(`Empty deck did not appear: ${JSON.stringify({ visible,
+        deletes: state.seen.filter(request => request.method === 'DELETE'), errors: state.errors })}`, { cause: error });
+    }
+    assert.equal(await page.locator('#clipDeck .clipdeck__empty').textContent(), 'Все клипы удалены');
+    assert.equal(await page.locator('#clipDeck .clips__group').count(), 0);
+    assert.equal(await page.locator('#clipsVerdict > *').count(), 0);
+    assert.equal(await page.locator('#clipsCount').textContent(), '0');
+    assert.deepEqual(state.errors, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
+// Messages at the bottom: «Отменить» keeps the clip, the box follows the clip
+// window (a modal dialog would cover it otherwise), a refusal shows as an
+// error and hides itself. Recorded on the DOM-built messages before the React move.
+test('clip messages: undo, placement in the clip window and refusal', { timeout: 90_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'toast-job')
+      .replaceAll('<uuid:2>', 'toast-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    const refused = fixture('DELETE /api/jobs/{job_id}/clips/{key}', 'render_pending').response;
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': { status: 202, body: { job_id: 'toast-job' } },
+      'GET /api/jobs/toast-job': { status: 200, body: reply },
+      'DELETE /api/jobs/toast-job/clips/uid-c2': refused,
+    });
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelector('#clipDeck.clipdeck--manage .cliptile[data-server-key="uid-c1"]'),
+      null, { timeout: 10_000 });
+    const where = () => page.evaluate(() => {
+      const box = document.getElementById('clipToasts');
+      return box ? `${box.parentElement?.tagName.toLowerCase()}#${box.parentElement?.id || ''}` : null;
+    });
+    const toasts = () => page.locator('#clipToasts .cliptoast').evaluateAll(nodes => nodes.map(node => ({
+      cls: node.className, text: node.querySelector('.cliptoast__text')?.textContent,
+      undo: node.querySelector('.cliptoast__undo')?.textContent ?? null,
+      key: node.querySelector('.cliptoast__undo')?.dataset.undoKey ?? null,
+      timer: node.querySelector('.cliptoast__timer')?.style.animationDuration ?? null,
+    })));
+
+    await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"] .cliptile__act--delete').click({ force: true });
+    assert.deepEqual(await toasts(), [{ cls: 'cliptoast', text: 'Клип удалён', undo: 'Отменить',
+      key: 'toast-job:uid-c1', timer: '5000ms' }]);
+    assert.equal(await where(), 'body#');
+    assert.equal(await page.locator('#clipToasts').getAttribute('role'), 'status');
+    assert.equal(await page.locator('#clipToasts').getAttribute('aria-live'), 'polite');
+    await page.locator('#clipToasts .cliptoast__undo').click();
+    assert.deepEqual(await toasts(), []);
+    assert.equal(await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]').count(), 1);
+
+    await page.locator('#clipDeck .cliptile[data-server-key="uid-c2"]').click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    assert.equal(await where(), 'dialog#clipStage');
+    await page.locator('#clipStageDelete').click();
+    assert.equal((await toasts()).length, 1);
+    await page.keyboard.press('Escape');
+    // The dialog drops `open` first; its close event, which moves the box back, comes next task.
+    await page.waitForFunction(() => document.getElementById('clipToasts')?.parentElement === document.body,
+      null, { timeout: 2_000 });
+
+    await page.waitForFunction(() => document.querySelector('#clipToasts .cliptoast--error'), null, { timeout: 10_000 });
+    const error = await toasts();
+    assert.equal(error.length, 1);
+    assert.equal(error[0].cls, 'cliptoast cliptoast--error');
+    assert.equal(error[0].undo, null);
+    assert.match(error[0].text, /перерисовывается|Перерисовка|рендер/i);
+    assert.equal(await page.locator('#clipDeck .cliptile[data-server-key="uid-c2"]').count(), 1);
+    await page.waitForFunction(() => !document.querySelector('#clipToasts .cliptoast'), null, { timeout: 9_000 });
+    assert.deepEqual(state.errors, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
+// The clip title is one text for both cards of a moment in a two-top run: typing
+// in one card updates the other card, both tiles and the overlay; the typed
+// title survives paging the clip window and goes into the burn request.
+// Recorded on the DOM-held title before the title moved to a store.
+test('clip title is shared by twin cards and goes into the burn request', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'title-job')
+      .replaceAll('<uuid:2>', 'title-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    reply.ranking_groups = { mode: 'chat_ml_union' };
+    const ranks = { c1: [1, 2], c2: [2, null], c3: [null, 1] };
+    reply.clips.forEach(clip => Object.assign(clip, {
+      ranking_mode: 'chat_ml_union', chat_rank: ranks[clip.candidate_id][0], ml_rank: ranks[clip.candidate_id][1],
+    }));
+    const titleProfile = { colour: '#ffffff', size: 1, outline: 4, shadow: 2, plate: false,
+      plate_colour: '#000000', plate_alpha: 0.55, plate_radius: 16, position: 'center',
+      duration: 2.5, mode: 'intro' };
+    const burns = [];
+    const state = await mockHome(page, site.base, {
+      'GET /api/title-style': { status: 200, body: { profiles: { tiktok_classic: titleProfile },
+        bounds: {}, base_size: { tiktok_classic: 108 } } },
+      'POST /api/jobs': { status: 202, body: { job_id: 'title-job' } },
+      'GET /api/jobs/title-job': { status: 200, body: reply },
+      'POST /api/clips/rerender-title': request => {
+        burns.push(request.postDataJSON());
+        return { status: 400, body: { detail: 'test refusal' } };
+      },
+    });
+    await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
+      body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length === 4, null, { timeout: 10_000 });
+
+    const twins = () => page.locator('#clipsList .clip[data-server-key="uid-c1"]').evaluateAll(cards => cards.map(card => ({
+      key: card.dataset.clipKey.replace(/-[^-]+$/, ''),
+      value: card.querySelector('.clip__title-input')?.value,
+      overlay: card.querySelector('.clip__title-overlay-text')?.textContent,
+    })));
+    const tileNames = () => page.locator('#clipDeck .cliptile[data-server-key="uid-c1"] .cliptile__name')
+      .evaluateAll(names => names.map(name => name.textContent));
+
+    await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]').first().click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    const card = page.locator('#clipStage .clip:not([hidden])');
+    await card.locator('.clip__tab[data-tab="title"]').click();
+    await page.clock.install();
+    await card.locator('[data-knob="duration"]').fill('2.5');
+    await card.locator('[data-knob="colour"]').fill('#00ff00');
+    await card.locator('.clip__pos button[data-pos="bottom"]').click();
+    const twinLayers = () => page.locator('#clipsList .clip[data-server-key="uid-c1"] .clip__title-overlay')
+      .evaluateAll(layers => layers.map(layer => ({
+        colour: layer.style.getPropertyValue('--title-ink'),
+        position: layer.dataset.position,
+        off: layer.classList.contains('is-off'),
+      })));
+    assert.deepEqual(await twinLayers(), [
+      { colour: '#00ff00', position: 'bottom', off: false },
+      { colour: '#00ff00', position: 'bottom', off: false },
+    ]);
+    const overlay = card.locator('.clip__title-overlay');
+    assert.equal(await overlay.evaluate(layer => layer.classList.contains('is-hidden')), false);
+    await card.locator('.clip__player').evaluate(video => {
+      let time = 0;
+      let paused = false;
+      Object.defineProperty(video, 'currentTime', { configurable: true, get: () => time });
+      Object.defineProperty(video, 'paused', { configurable: true, get: () => paused });
+      window.__titleClock = {
+        pause: () => { paused = true; video.dispatchEvent(new Event('pause')) },
+        play: () => { paused = false },
+      };
+      setInterval(() => {
+        if (!paused) time += 0.5;
+        video.dispatchEvent(new Event('timeupdate'));
+      }, 500);
+    });
+    await page.clock.runFor(2000);
+    assert.equal(await overlay.evaluate(layer => layer.classList.contains('is-hidden')), false);
+    await page.clock.runFor(1000);
+    assert.equal(await overlay.evaluate(layer => layer.classList.contains('is-hidden')), true);
+    await page.evaluate(() => window.__titleClock.pause());
+    assert.equal(await overlay.evaluate(layer => layer.classList.contains('is-hidden')), false);
+    await card.locator('.clip__mode button[data-mode="static"]').click();
+    await page.evaluate(() => window.__titleClock.play());
+    await page.clock.runFor(3000);
+    assert.equal(await overlay.evaluate(layer => layer.classList.contains('is-hidden')), false);
+    await card.locator('[data-tab-clear="title"]').click();
+    assert.deepEqual((await twinLayers()).map(layer => layer.off), [true, true]);
+    await card.locator('[data-title-return]').click();
+    assert.deepEqual((await twinLayers()).map(layer => layer.off), [false, false]);
+    await card.locator('.clip__mode button[data-mode="intro"]').click();
+    await page.clock.runFor(500);
+    assert.equal(await overlay.evaluate(layer => layer.classList.contains('is-hidden')), true);
+    await card.locator('.clip__title-input').fill('Общее имя');
+    // Карточка-пара, её наложение и плитки перерисовывает React по подписке на
+    // хранилища — ждём их, а не читаем в тот же миг после ввода.
+    await page.waitForFunction(() => {
+      const cards = Array.from(document.querySelectorAll('#clipsList .clip[data-server-key="uid-c1"]'));
+      const tiles = Array.from(document.querySelectorAll('#clipDeck .cliptile[data-server-key="uid-c1"] .cliptile__name'));
+      return cards.length === 2 && cards.every(node => node.querySelector('.clip__title-input')?.value === 'Общее имя'
+          && node.querySelector('.clip__title-overlay-text')?.textContent === 'ОБЩЕЕ ИМЯ')
+        && tiles.length === 2 && tiles.every(name => name.textContent === 'Общее имя');
+    }, null, { timeout: 5_000 });
+    await page.waitForFunction(() => !document.querySelector('#clipStage .clip:not([hidden]) .clip__title-overlay')
+      ?.classList.contains('is-hidden'), null, { timeout: 5_000 });
+    assert.deepEqual(await twins(), [
+      { key: 'chat', value: 'Общее имя', overlay: 'ОБЩЕЕ ИМЯ' },
+      { key: 'ml', value: 'Общее имя', overlay: 'ОБЩЕЕ ИМЯ' },
+    ]);
+    assert.deepEqual(await tileNames(), ['Общее имя', 'Общее имя']);
+
+    await page.locator('#clipStageNext').click();
+    await page.locator('#clipStagePrev').click();
+    assert.equal(await card.locator('.clip__title-input').inputValue(), 'Общее имя');
+
+    const burnRequest = page.waitForRequest(request => request.method() === 'POST' &&
+      request.url().includes('/api/clips/rerender-title'));
+    await card.locator('.clip__title-input').press('Control+Enter');
+    const burnPayload = (await burnRequest).postDataJSON();
+    assert.equal(burnPayload.new_title, 'Общее имя');
+    assert.equal(burnPayload.title_style.colour, '#00ff00');
+    assert.equal(burnPayload.title_style.position, 'bottom');
+    await page.waitForFunction(() => /test refusal/.test(document.querySelector('#clipStage .clip:not([hidden]) .clip__title-status')?.textContent || ''));
+    assert.equal(burns.length, 1);
+    assert.deepEqual(state.errors, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
+test('late title-style metadata updates an existing clip overlay', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  let releaseMeta;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'late-style-job')
+      .replaceAll('<uuid:2>', 'late-style-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    const running = { ...reply, status: 'running' };
+    const metaGate = new Promise(resolve => { releaseMeta = resolve; });
+    let finishRun = false;
+    const state = await mockHome(page, site.base, {
+      'GET /api/title-style': async () => {
+        await metaGate;
+        return { status: 200, body: {
+          profiles: { tiktok_classic: { colour: '#ffffff', size: 1, outline: 4, shadow: 2,
+            plate: false, plate_colour: '#000000', plate_alpha: 0.55, plate_radius: 16,
+            position: 'center', duration: 2.5, mode: 'intro' } },
+          base_size: { tiktok_classic: 200 }, em_scales: { tiktok_classic: 0.5 }, bounds: {},
+        } };
+      },
+      'POST /api/jobs': { status: 202, body: { job_id: 'late-style-job' } },
+      'GET /api/jobs/late-style-job': () => ({ status: 200, body: finishRun ? reply : running }),
+    });
+    await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
+      body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    const firstCard = page.locator('#clipsList .clip').first();
+    await firstCard.waitFor({ state: 'attached' });
+    await firstCard.evaluate(card => { window.__lateStyleCard = card; });
+    assert.equal(await firstCard.locator('.clip__title-overlay')
+      .evaluate(layer => layer.style.getPropertyValue('--title-size')), '');
+
+    const metaResponse = page.waitForResponse(response => response.url().endsWith('/api/title-style'));
+    releaseMeta();
+    await metaResponse;
+    // The response event precedes the app's promise callback. Finish the run
+    // only after the metadata has reached its store, so this tests a retained card.
+    await page.waitForFunction(async () => {
+      const { titleStyleMetaStore } = await import('/src/features/clip-editor/titleStyleMetaStore.ts');
+      return titleStyleMetaStore.getSnapshot()?.base_size?.tiktok_classic === 200;
+    });
+    const doneResponse = page.waitForResponse(async response =>
+      response.url().includes('/api/jobs/late-style-job') && (await response.json()).status === 'done');
+    finishRun = true;
+    await doneResponse;
+    await page.locator('#clipDeck .cliptile').first().click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    assert.equal(await firstCard.evaluate(card => card === window.__lateStyleCard), true,
+      'the same media node must survive the later server list');
+    try {
+      await page.waitForFunction(() => {
+        const card = document.querySelector('#clipsList .clip');
+        const layer = card?.querySelector('.clip__title-overlay');
+        const width = card?.querySelector('.clip__player')?.getBoundingClientRect().width;
+        return width > 1 && layer?.style.getPropertyValue('--title-line') === '2.000'
+          && layer.style.getPropertyValue('--title-size') === `${(100 * width / 1080).toFixed(2)}px`;
+      }, null, { timeout: 3_000 });
+    } catch (error) {
+      const view = await firstCard.evaluate(card => ({
+        width: card.querySelector('.clip__player')?.getBoundingClientRect().width,
+        line: card.querySelector('.clip__title-overlay')?.style.getPropertyValue('--title-line'),
+        size: card.querySelector('.clip__title-overlay')?.style.getPropertyValue('--title-size'),
+      }));
+      throw new Error(`Late title style did not reach the mounted layer: ${JSON.stringify(view)}`, { cause: error });
+    }
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    releaseMeta?.();
     await browser?.close();
     await site.close();
   }

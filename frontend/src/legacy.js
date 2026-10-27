@@ -1,7 +1,4 @@
-import { formatTitleForOverlay } from './titleOverlay.js';
 import { createElement } from 'react';
-import { createRoot } from 'react-dom/client';
-import { flushSync } from 'react-dom';
 import { hideSubtitles, showSubtitles, subtitlesOn } from './subtitleOverlay.js';
 import { SubtitlePreviewController } from './features/clip-editor/subtitlePreview';
 import ConnectedSubtitlePanel from './features/clip-editor/ConnectedSubtitlePanel.jsx';
@@ -25,16 +22,26 @@ import ConnectedExportControls from './features/clip-editor/ConnectedExportContr
 import { exportUiStore } from './features/clip-editor/exportUiStore';
 import { exportFilename } from './features/clip-editor/exportFilename';
 import { clipCardShellHost } from './features/clip-editor/clipCardShellHost.jsx';
-import { makeHtmlEntry, reconcileClips } from './features/clips/reconcileClips';
+import { clearMomentsPanel, renderMomentsPanel } from './features/clips/momentsHost.jsx';
+import { momentRows } from './features/clips/moments';
+import { fetchMoments } from './shared/api/moments';
+import { renderVerdictFacts } from './features/clips/verdictHost.jsx';
+import { verdictFacts } from './features/clips/verdict';
+import { showToastIn } from './features/clips/toastHost.jsx';
+import { reconcileClips } from './features/clips/reconcileClips';
 import { clipTileHost } from './features/clips/clipTileHost.jsx';
 import ClipHeader from './features/clip-editor/ClipHeader.jsx';
+import { clipFileLinksStore } from './features/clip-editor/clipFileLinksStore';
+import { clipTitleStore } from './features/clip-editor/clipTitleStore';
+import { titleOverlayViewStore } from './features/clip-editor/titleOverlayViewStore';
+import { titleStyleMetaStore } from './features/clip-editor/titleStyleMetaStore';
 import ClipTabs from './features/clip-editor/ClipTabs.jsx';
 import ClipExtras from './features/clip-editor/ClipExtras.jsx';
 import ClipMedia from './features/clip-editor/ClipMedia.jsx';
 import ClipVote from './pages/profile/ClipVote.jsx';
 import { ClipVoteController } from './features/clip-editor/ClipVoteController';
 import {
-  loadTitleStyleMeta, defaultsFor, baseSizeFor, emScaleOf, previewVars,
+  loadTitleStyleMeta, defaultsFor,
   rememberStyle, recallStyle, pickStyle, listPresets, savePreset, deletePreset,
 } from './titleStyle.js';
 import {
@@ -202,6 +209,7 @@ let stagedAccountHandler = null; // смена человека — заново
    здесь лежит, как его остановить. */
 let runWatchStop = null;
 let runAccountHandler = null; // смена человека в шапке, см. конец initLegacy
+let deleteAccountHandler = null; // смена человека снимает его отложенные удаления, см. setDeleteOwner
 let resultsPortStop = null;
 
 export function initLegacy({ runForm = 'legacy' } = {}) {
@@ -217,7 +225,10 @@ export function initLegacy({ runForm = 'legacy' } = {}) {
   if (runWatchStop) { runWatchStop(); runWatchStop = null; }
   // Умолчания и границы ручек оформления заголовка. Если сервер не ответил,
   // карточки просто останутся без ручек — название и прожиг работают и так.
-  const titleMetaReady = loadTitleStyleMeta().then(meta => { titleStyleMeta = meta; });
+  const titleMetaReady = loadTitleStyleMeta().then(meta => {
+    titleStyleMeta = meta;
+    titleStyleMetaStore.set(meta);
+  });
 let POLL_LOST = false;   // связь с прогоном пропала, см. showPollLost
 let lastLiveStage = null; // последний непровальный этап, для подсветки места сбоя
 let LAST_BURN = false;   // что просили в последнем запуске, для проверки результата
@@ -260,6 +271,7 @@ let RUN_COMPARISON = false;   // слепое сравнение: оценка �
 let LAST_CLIPS = [];          // последний список клипов с сервера, как есть
 let LAST_PARTIAL = false;
 const PENDING_DELETES = new Map();  // «прогон:ключ» → {timer, toast}
+let deleteOwner;                    // отпечаток вошедшего (ownerTag); undefined — ещё не известен
 const GONE_CLIPS = new Set();       // «прогон:ключ» удалённых на сервере
 
 /* Дорезка и замена (план управления клипами, этап 6). Правду о том, что
@@ -1871,6 +1883,23 @@ async function startJob() {
   watchRun(reply.jobId, null);
 }
 
+/* Ключ карточки ведётся от момента и может повториться в другом задании.
+   Перед очисткой состояния задания снимаем карточки, включая тронутые:
+   reconcileClips сохраняет их локальные правки внутри одного задания. */
+function discardJobCards() {
+  closeStage();
+  STAGE_KEYS = [];
+  editorSession.replaceClips([]);
+  unmountSubtitlePanel();
+  clipCardShellHost.disposeAll($('clipsList'));
+  clearVoteControllers();
+  const clipsList = $('clipsList');
+  if (clipsList) clipsList.innerHTML = '';
+  const clipDeck = $('clipDeck');
+  clipTileHost.disposeAll(clipDeck);
+  if (clipDeck) clipDeck.innerHTML = '';
+}
+
 /* Экран прогона в исходное состояние: новый запуск и возвращение к идущему
    прогону начинают с одного и того же чистого листа. Параметры — то, что
    страница ждёт от результата (вшитые субтитры, формат) и чем подписывает
@@ -1887,33 +1916,8 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   _peaksSource = platform || '';
   // Новый прогон — новые клипы: окно предыдущего закрывается до того, как из
   // него вынут карточку, иначе оно осталось бы висеть пустым.
-  closeStage();
-  STAGE_KEYS = [];
-  editorSession.replaceClips([]);
-  unmountSubtitlePanel();
-  unmountTitlePanels();
-  unmountFramePanels();
-  unmountColorPanels();
-  unmountMusicCatalogs();
-  unmountMusicSelections();
-  unmountMusicLanes();
-  unmountClipHeaders();
-  unmountAllClipTabs();
-  unmountClipExtras();
-  unmountClipVotes();
-  clearVoteControllers();
-  unmountFootageSelections();
-  unmountFootageCatalogs();
-  unmountFootageComposites();
-  unmountClipMedia();
-  unmountExportControls();
-  clipCardShellHost.disposeAll($('clipsList'));
+  discardJobCards();
   subtitleNotes.clear();
-  const clipsList = $('clipsList');
-  if (clipsList) clipsList.innerHTML = '';
-  const clipDeck = $('clipDeck');
-  clipTileHost.disposeAll(clipDeck);
-  if (clipDeck) clipDeck.innerHTML = '';
   if ($('clips-section')) hide('clips-section');
   if ($('plot-section')) hide('plot-section');
   if ($('tabPeaks')) hide('tabPeaks');
@@ -1927,7 +1931,8 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   clearVerdict();
   // Ключи карточек теперь держатся за candidate_id прошлого прогона: без
   // очистки карта росла бы от запуска к запуску.
-  titleStyles.clear();
+  titleStyles.clear(); titleOverlayViewStore.clearAll();
+  clipFileLinksStore.clearAll(); clipTitleStore.clearAll();
   musicPicks.clear();
   footageSelectionStore.clearAll();
   versionStore.clearAll();
@@ -2902,21 +2907,12 @@ function setClipsCount(n) {
 }
 
 function clearVerdict() {
-  if ($('clipsVerdict')) $('clipsVerdict').innerHTML = '';
+  if ($('clipsVerdict')) renderVerdictFacts($('clipsVerdict'), []);
   setClipsCount(null);
 }
 
 // Имена моделей умного отбора для итога прогона (поле model_track клипа).
 const MODEL_TRACK_NAMES = { active: 'действующая', staged_v3: 'graded v3' };
-
-/* Факт итога: подпись тише, значение — ярче. Строка фактов — моно, через
-   тонкие черты (.vfact в index.css), а не россыпь одинаковых плашек.
-   extra — дополнительный класс, например dev-only для служебного факта. */
-function verdictFact(label, value, warn = false, extra = '') {
-  return `<span class="vfact${warn ? ' vfact--warn' : ''}${extra ? ' ' + extra : ''}">` +
-         (label ? `<span class="vfact__k">${label}</span>` : '') +
-         (value ? `<b>${value}</b>` : '') + '</span>';
-}
 
 function renderVerdict(clips, tr, wantVertical) {
   const box = $('clipsVerdict');
@@ -2924,56 +2920,13 @@ function renderVerdict(clips, tr, wantVertical) {
   setClipsCount(clips.length);
   // Клипов не осталось (удалили все): про формат и субтитры сказать нечего,
   // а «9:16 не вышло» над пустой колодой было бы неправдой. Ноль — в числе.
-  if (!clips.length) {
-    box.innerHTML = '';
-    return;
-  }
-  const gotVertical = clips.some(c => c.vertical_url || isNativeVertical(c));
-  const withSubs = clips.filter(c => c.subtitle_lines > 0);
-  const chips = [];
-
-  chips.push(verdictFact(t(tr, 'js_verdict_fmt', 'Формат'), gotVertical ? '9:16' : '16:9'));
-
-  // Режим кадрирования — фактический, а не запрошенный: auto умеет
-  // откатиться на crop, и молчать об этом нечестно.
-  // При native кадрировать было нечего, и чип про кадрирование только сбивал бы.
-  const mode = (clips.find(c => c.vertical_mode && !isNativeVertical(c)) || {}).vertical_mode;
-  if (gotVertical && mode) {
-    chips.push(verdictFact(t(tr, 'js_verdict_crop', 'Кадрирование'),
-                           esc(t(tr, VERT_KEY[mode] || '', mode))));
-  }
-  if (wantVertical && !gotVertical) {
-    chips.push(verdictFact('', t(tr, 'js_vert_failed', '9:16 не вышло'), true));
-  }
-
-  const style = (withSubs.find(c => c.subtitle_style) || {}).subtitle_style;
-  const styleName = style ? esc(t(tr, SUB_KEY[style] || '', style)) : '';
-  chips.push(withSubs.length
-    ? verdictFact(t(tr, 'js_dl_subs', 'Субтитры'), styleName)
-    : verdictFact(t(tr, 'js_no_subs', 'Без субтитров'), ''));
-
-  // Язык речи определяется сам (выбора в форме нет) — чип показывает, что
-  // определилось, чтобы промах автоопределения было видно сразу.
-  const lang = (clips.find(c => c.language) || {}).language;
-  if (lang) {
-    chips.push(verdictFact(t(tr, 'js_verdict_lang', 'Язык'), esc(String(lang).toUpperCase())));
-  }
-
-  // Чьим порядком резал умный отбор — только в DEV: без этого прогоны
-  // действующей модели и graded v3 не различить. «Училась на этой записи» —
-  // её выбор здесь выглядит лучше, чем будет на новой.
-  const ranked = clips.find(c => c.model_track);
-  if (ranked) {
-    const track = ranked.model_track;
-    chips.push(verdictFact(t(tr, 'js_verdict_model', 'Модель'),
-                           esc(t(tr, 'js_model_track_' + track, MODEL_TRACK_NAMES[track] || track)),
-                           false, 'dev-only'));
-    if (clips.some(c => c.model_seen_vod)) {
-      chips.push(verdictFact('', t(tr, 'js_model_seen_vod', 'училась на этой записи'), true, 'dev-only'));
-    }
-  }
-
-  box.innerHTML = chips.join('');
+  renderVerdictFacts(box, verdictFacts(clips, !!wantVertical, {
+    say: (key, fallback) => t(tr, key, fallback),
+    isNativeVertical,
+    cropKey: mode => VERT_KEY[mode] || '',
+    styleKey: style => SUB_KEY[style] || '',
+    trackName: track => MODEL_TRACK_NAMES[track] || track,
+  }));
 }
 
 /* Ссылка на файл клипа, готовая для атрибута src или href.
@@ -3030,14 +2983,61 @@ function storeClipData(c, i, runId = '') {
   storeClipDataOf(CLIP_STORE, c, i, runId, typeof CURRENT_RUN_ID !== 'undefined' ? CURRENT_RUN_ID : '', mediaUrl);
 }
 
+/* Название клипа — то, что уйдёт в файл. Держит его clipTitleStore по ключу
+   карточки, поле в ClipHeader только рисует. Чтение поля — запас для карточки
+   без записи (вырезки legacy.js в тестах). */
+function clipTitle(card) {
+  const key = card?.dataset?.clipKey;
+  if (key && clipTitleStore.has(key)) return clipTitleStore.getSnapshot(key);
+  const input = card?.querySelector?.('.clip__title-input');
+  return input ? input.value : '';
+}
+
+function setClipTitle(card, text) {
+  const key = card?.dataset?.clipKey;
+  if (key) clipTitleStore.set(key, text);
+  // До перерисовки ClipHeader поле показывает то же самое.
+  const input = card?.querySelector?.('.clip__title-input');
+  if (input && input.value !== text) input.value = text;
+}
+
+function clipFileLinks(card) {
+  const input = card?.querySelector?.('.clip__title-input');
+  const key = card?.dataset?.clipKey || input?.dataset?.clipId;
+  if (!key) return null;
+  const existing = clipFileLinksStore.get(key);
+  if (existing) return existing;
+  return clipFileLinksStore.ensure(key, {
+    wideUrl: input?.dataset?.url || '',
+    originalUrl: input?.dataset?.origUrl || '',
+    verticalUrl: input?.dataset?.vurl || '',
+    subtitleUrl: input?.dataset?.sub || '',
+  });
+}
+
+function updateClipFileLinks(card, change) {
+  const input = card?.querySelector?.('.clip__title-input');
+  const key = card?.dataset?.clipKey || input?.dataset?.clipId;
+  const next = key && clipFileLinks(card) ? clipFileLinksStore.patch(key, change) : null;
+  // Temporary projection for old controls and source-reading tests. The store
+  // owns the active URLs; a remounted React header receives these values.
+  if (input && input.dataset) {
+    if (Object.hasOwn(change, 'wideUrl')) input.dataset.url = next?.wideUrl ?? change.wideUrl;
+    if (Object.hasOwn(change, 'originalUrl')) input.dataset.origUrl = next?.originalUrl ?? change.originalUrl;
+    if (Object.hasOwn(change, 'verticalUrl')) input.dataset.vurl = next?.verticalUrl ?? change.verticalUrl;
+    if (Object.hasOwn(change, 'subtitleUrl')) input.dataset.sub = next?.subtitleUrl ?? change.subtitleUrl;
+  }
+  return next;
+}
+
 function recoverClipUrl(card) {
   if (!card) return null;
   const input = card.querySelector ? card.querySelector('.clip__title-input') : null;
 
   // 1. Постоянный атрибут исходной ссылки на самой карточке
   if (input && isValidClipUrl(input.dataset.origUrl)) {
-    input.dataset.url = input.dataset.origUrl;
-    return input.dataset.url;
+    updateClipFileLinks(card, { wideUrl: input.dataset.origUrl });
+    return input.dataset.origUrl;
   }
 
   // 2. Парная карточка того же момента (twinCards)
@@ -3045,13 +3045,17 @@ function recoverClipUrl(card) {
   for (const twin of twins) {
     const twinInput = twin.querySelector ? twin.querySelector('.clip__title-input') : null;
     if (twinInput) {
-      if (isValidClipUrl(twinInput.dataset.url)) {
-        if (input) input.dataset.url = twinInput.dataset.url;
-        return twinInput.dataset.url;
+      const twinLinks = clipFileLinks(twin);
+      const twinUrl = isValidClipUrl(twinLinks?.wideUrl) ? twinLinks.wideUrl : twinInput.dataset.url;
+      const twinOriginal = isValidClipUrl(twinLinks?.originalUrl)
+        ? twinLinks.originalUrl : twinInput.dataset.origUrl;
+      if (isValidClipUrl(twinUrl)) {
+        if (input) updateClipFileLinks(card, { wideUrl: twinUrl });
+        return twinUrl;
       }
-      if (isValidClipUrl(twinInput.dataset.origUrl)) {
-        if (input) input.dataset.url = twinInput.dataset.origUrl;
-        return twinInput.dataset.origUrl;
+      if (isValidClipUrl(twinOriginal)) {
+        if (input) updateClipFileLinks(card, { wideUrl: twinOriginal });
+        return twinOriginal;
       }
     }
   }
@@ -3064,7 +3068,7 @@ function recoverClipUrl(card) {
 
   const stored = storedClipUrl(CLIP_STORE, runId, candId, clipKey);
   if (stored !== null) {
-    if (input) input.dataset.url = stored;
+    if (input) updateClipFileLinks(card, { wideUrl: stored });
     return stored;
   }
 
@@ -3075,7 +3079,7 @@ function recoverClipUrl(card) {
       if (a.textContent && a.textContent.includes('16:9')) {
         const href = a.getAttribute('href') || a.href;
         if (isValidClipUrl(href) && !href.includes('_vertical')) {
-          if (input) input.dataset.url = href;
+          if (input) updateClipFileLinks(card, { wideUrl: href });
           return href;
         }
       }
@@ -3329,10 +3333,6 @@ const TAB_CLEAR = {
 function syncTitleOff(card) {
   const input = card && card.querySelector('.clip__title-input');
   if (!input) return;
-  const key = input.dataset.clipId;
-  const off = titleStyles.isOff(key);
-  const overlay = card.querySelector('.clip__title-overlay');
-  if (overlay) overlay.classList.toggle('is-off', off);
   renderTitlePanel(card);
   syncTabSummary(card, 'title');
 }
@@ -3421,115 +3421,60 @@ function subPositionName(tr, position) {
   return t(tr, row[1], row[2]);
 }
 
-/* Временный мост: карточка пока создаётся legacy, а выбранную панель
-   субтитров монтирует React. При переносе карточки root станет её потомком. */
+/* Временный мост: разметку карточки рисует React (ClipCardShell), а панели
+   в ней legacy.js по-прежнему перерисовывает по своим поводам. Каждая панель —
+   остров внутри корня карточки (clipCardShellHost.mountIsland): снятие или
+   замена карточки снимает и её панели, отдельной уборки перед reconcileClips
+   больше нет. Панель субтитров — одна, на открытой карточке. */
+const islands = clipCardShellHost;
 const subtitleNotes = new Map();
-let subtitlePanelHost = null;
-let subtitlePanelRoot = null;
-const titlePanelRoots = new Map();
-const framePanelRoots = new Map();
-const colorPanelRoots = new Map();
-const musicCatalogRoots = new Map();
-const musicSelectionRoots = new Map();
-const musicLaneRoots = new Map();
-const clipHeaderRoots = new Map();
-const clipTabsRoots = new Map();
-const clipExtrasRoots = new Map();
-const clipMediaRoots = new Map();
-const clipVoteRoots = new Map();
+let subtitlePanelCard = null;
 const voteControllers = new Map(); // one request queue per job and server clip key
-const footageSelectionRoots = new Map();
-const footageCatalogRoots = new Map();
-const footageCompositeRoots = new Map();
-const exportRoots = new Map();
 // A render belongs to a job and logical clip, not to the DOM node that started it.
 const pendingTitleBurns = new Set();
 const titleBurnKey = (jobId, clipKey) => `${jobId}\0${clipKey}`;
 
-function unmountClipHeader(key) {
-  const entry = clipHeaderRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  clipHeaderRoots.delete(key);
+/* Карточка списка, у которой смонтирован остров name. */
+function islandCard(key, name) {
+  const card = stageCard(key);
+  return card && islands.island(card, name) ? card : null;
 }
 
-function unmountClipHeaders() {
-  for (const key of clipHeaderRoots.keys()) unmountClipHeader(key);
-}
-
-function unmountClipTabs(key) {
-  const entry = clipTabsRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  clipTabsRoots.delete(key);
-}
-
-function unmountAllClipTabs() {
-  for (const key of clipTabsRoots.keys()) unmountClipTabs(key);
-}
-
-function unmountClipExtra(key) {
-  const entry = clipExtrasRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  clipExtrasRoots.delete(key);
-}
-
-function unmountClipExtras() {
-  for (const key of clipExtrasRoots.keys()) unmountClipExtra(key);
+function islandCards(name) {
+  return Array.from(document.querySelectorAll('#clipsList .clip'))
+    .filter(card => islands.island(card, name));
 }
 
 function renderClipExtra(card, entry) {
-  const key = card?.dataset.clipKey;
   const host = card?.querySelector('.clip__extra-mount');
-  if (!key || !host || !entry) return;
-  let mounted = clipExtrasRoots.get(key);
-  if (mounted && mounted.host !== host) { unmountClipExtra(key); mounted = null; }
-  if (!mounted) {
-    mounted = { host, root: createRoot(host) };
-    clipExtrasRoots.set(key, mounted);
-  }
+  if (!card?.dataset.clipKey || !host || !entry) return;
   const c = entry.clip;
   const vert = mediaUrl(c.vertical_url);
   const wide = mediaUrl(c.url);
   const model = clipExtrasModel(c, currentTr(), !!vert || isNativeVertical(c),
     isNativeVertical(c), vert, wide);
-  flushSync(() => mounted.root.render(createElement(ClipExtras, {
+  islands.mountIsland(card, 'extras', host, createElement(ClipExtras, {
     ...model,
     onCopy: async text => {
       try { await navigator.clipboard.writeText(text); return true; }
       catch { return false; }
     },
-  })));
-}
-
-function unmountClipMediaCard(key) {
-  const entry = clipMediaRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  clipMediaRoots.delete(key);
-}
-
-function unmountClipMedia() {
-  for (const key of clipMediaRoots.keys()) unmountClipMediaCard(key);
+  }), { sync: true });
 }
 
 function renderClipMedia(card, entry) {
   const key = card?.dataset.clipKey;
   const host = card?.querySelector('.clip__media-mount');
   if (!key || !host || !entry) return;
-  const mounted = clipMediaRoots.get(key);
-  if (mounted && mounted.host !== host) unmountClipMediaCard(key);
-  else if (mounted) return; // Keep the video element and its playback state.
+  // Keep the video element and its playback state.
+  if (islands.island(card, 'media')?.host === host) return;
   const c = entry.clip;
   const vertical = mediaUrl(c.vertical_url);
   const wide = mediaUrl(c.url);
   const grade = parseColorGrade(c.color_grade);
   const hero = entry.opts.hero !== undefined ? entry.opts.hero : entry.rank === 0;
-  const root = createRoot(host);
-  clipMediaRoots.set(key, { host, root });
   // #t=0.1 asks the browser for a frame past the black first frame.
-  flushSync(() => root.render(createElement(ClipMedia, {
+  islands.mountIsland(card, 'media', host, createElement(ClipMedia, {
     domKey: key,
     isVertical: !!vertical || isNativeVertical(c),
     fileId: fileIdOf(c),
@@ -3537,20 +3482,8 @@ function renderClipMedia(card, entry) {
     preload: hero ? 'metadata' : 'none',
     src: (vertical || wide) + '#t=0.1',
     styleId: c.title_profile || c.subtitle_style || 'tiktok_classic',
-    titleDisplay: formatTitleForOverlay(c.title || c.clip || ''),
     onVersionSwitch: id => switchCardVersion(card, id, currentTr()),
-  })));
-}
-
-function unmountClipVote(key) {
-  const entry = clipVoteRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  clipVoteRoots.delete(key);
-}
-
-function unmountClipVotes() {
-  for (const key of clipVoteRoots.keys()) unmountClipVote(key);
+  }), { sync: true });
 }
 
 function clearVoteControllers() {
@@ -3559,15 +3492,8 @@ function clearVoteControllers() {
 }
 
 function renderClipVote(card, entry) {
-  const key = card?.dataset.clipKey;
   const host = card?.querySelector('.clip__vote-mount');
-  if (!key || !host || !entry) return;
-  let mounted = clipVoteRoots.get(key);
-  if (mounted && mounted.host !== host) { unmountClipVote(key); mounted = null; }
-  if (!mounted) {
-    mounted = { host, root: createRoot(host) };
-    clipVoteRoots.set(key, mounted);
-  }
+  if (!card?.dataset.clipKey || !host || !entry) return;
   const c = entry.clip;
   const clipKey = clipServerKey(c);
   // The rating route resolves the Job by ID, even though its URL names this
@@ -3581,22 +3507,16 @@ function renderClipVote(card, entry) {
     });
     voteControllers.set(id, controller);
   }
-  flushSync(() => mounted.root.render(createElement(ClipVote, {
+  islands.mountIsland(card, 'vote', host, createElement(ClipVote, {
     runId: jobId, clipKey, rating: c.rating || null,
     t: (...args) => t(currentTr(), ...args), controller, variant: 'card',
-  })));
+  }), { sync: true });
 }
 
 function renderClipTabs(card) {
   const key = card?.dataset.clipKey;
   const host = card?.querySelector('.clip__tabs-mount');
   if (!key || !host) return;
-  let entry = clipTabsRoots.get(key);
-  if (entry && entry.host !== host) { unmountClipTabs(key); entry = null; }
-  if (!entry) {
-    entry = { host, root: createRoot(host) };
-    clipTabsRoots.set(key, entry);
-  }
   const tr = currentTr();
   const tabs = CLIP_TABS.filter(([id]) => card.querySelector(`.clip__panel[data-tab="${id}"]`))
     .map(([id, labelKey, label]) => ({
@@ -3604,31 +3524,44 @@ function renderClipTabs(card) {
       clearLabel: TAB_CLEAR[id] ? t(tr, ...TAB_CLEAR[id]) : null,
     }));
   const active = card.querySelector('.clip__panel:not([hidden])')?.dataset.tab || null;
-  flushSync(() => entry.root.render(createElement(ClipTabs, {
+  islands.mountIsland(card, 'tabs', host, createElement(ClipTabs, {
     domKey: key, tabs, active,
     onSelect: id => {
       STAGE_TAB = STAGE_TAB === id ? null : id;
       selectClipTab(card, STAGE_TAB);
     },
     onClear: (id, button) => clearClipTab(card, id, button),
-  })));
+  }), { sync: true });
 }
 
-function renderClipHeader(card, entry, wantVertical) {
+function renderClipHeader(card, entry, wantVertical, fresh = false) {
   const key = card?.dataset.clipKey;
   const host = card?.querySelector('.clip__head-mount');
   if (!key || !host || !entry) return;
-  let mounted = clipHeaderRoots.get(key);
-  if (mounted && mounted.host !== host) { unmountClipHeader(key); mounted = null; }
-  if (!mounted) {
-    mounted = { host, root: createRoot(host) };
-    clipHeaderRoots.set(key, mounted);
-  }
   const { clip, rank, opts } = entry;
   const input = card.querySelector('.clip__title-input');
   const wide = mediaUrl(clip.url);
   const vertical = mediaUrl(clip.vertical_url);
-  flushSync(() => mounted.root.render(createElement(ClipHeader, {
+  const serverLinks = {
+    wideUrl: wide,
+    originalUrl: wide,
+    verticalUrl: vertical,
+    subtitleUrl: mediaUrl(clip.subtitle_url),
+  };
+  // A new card represents a fresh server snapshot, even when it reuses the
+  // key of a removed or replaced card. An existing card keeps local edits.
+  // Название — так же: новая карточка берёт его из списка, сохранённая — своё.
+  const serverTitle = clip.title || clip.clip || '';
+  if (fresh) clipTitleStore.set(key, serverTitle);
+  else clipTitleStore.ensure(key, input ? input.value : serverTitle);
+  if (fresh) clipFileLinksStore.patch(key, serverLinks);
+  else clipFileLinksStore.ensure(key, {
+    wideUrl: input?.dataset.url ?? wide,
+    originalUrl: input?.dataset.origUrl ?? wide,
+    verticalUrl: input?.dataset.vurl ?? vertical,
+    subtitleUrl: input?.dataset.sub ?? serverLinks.subtitleUrl,
+  });
+  islands.mountIsland(card, 'header', host, createElement(ClipHeader, {
     domKey: key,
     rank: rank + 1,
     source: opts.source || null,
@@ -3640,29 +3573,12 @@ function renderClipHeader(card, entry, wantVertical) {
     missedVertical: wantVertical && !vertical && !isNativeVertical(clip),
     subtitleWarning: clip.subtitle_warning,
     subtitleError: clip.subtitle_error,
-    titleValue: input ? input.value : (clip.title || clip.clip || ''),
     candidateId: input?.dataset.candidateId ?? clip.candidate_id ?? '',
     runId: input?.dataset.runId ?? clip.run_id ?? CURRENT_RUN_ID ?? '',
-    wideUrl: input?.dataset.url ?? wide,
-    originalUrl: input?.dataset.origUrl ?? wide,
-    verticalUrl: input?.dataset.vurl ?? vertical,
-    subtitleUrl: input?.dataset.sub ?? mediaUrl(clip.subtitle_url),
     styleId: input?.dataset.style ?? clip.title_profile ?? clip.subtitle_style ?? '',
     onTitleInput: handleTitleInput,
     onTitleKeyDown: handleTitleKeydown,
-  })));
-}
-
-function unmountFootageComposite(key) {
-  const entry = footageCompositeRoots.get(key);
-  if (!entry) return;
-  entry.adapter?.dispose();
-  entry.root.unmount();
-  footageCompositeRoots.delete(key);
-}
-
-function unmountFootageComposites() {
-  for (const key of footageCompositeRoots.keys()) unmountFootageComposite(key);
+  }), { sync: true });
 }
 
 function renderFootageComposite(card) {
@@ -3671,19 +3587,15 @@ function renderFootageComposite(card) {
   const host = box?.querySelector('.clip__composite-mount');
   const player = box?.querySelector('.clip__player');
   if (!key || !host || !player || !card.isConnected || !card.classList.contains('clip--v')) return;
-  let entry = footageCompositeRoots.get(key);
-  if (entry && entry.host !== host) { unmountFootageComposite(key); entry = null; }
-  if (entry) return;
-  entry = { card, host, root: createRoot(host), adapter: null };
-  footageCompositeRoots.set(key, entry);
+  if (islands.island(card, 'footageComposite')?.host === host) return;
   // applyFootagePreview needs the video and canvas in the same call stack.
-  flushSync(() => entry.root.render(createElement(FootageComposite, {
+  const island = islands.mountIsland(card, 'footageComposite', host, createElement(FootageComposite, {
     player, formatTime: clock,
     canHearFootage: activePlayer => !activePlayer.muted && !!(footageState(key).pick?.volume > 0),
-    onFrame: () => footageCompositeRoots.get(key)?.adapter?.draw(),
+    onFrame: () => islands.island(card, 'footageComposite')?.adapter?.draw(),
     onVideoError: event => handleFootageVideoError(card, event.currentTarget),
-  })));
-  entry.adapter = new FootagePreviewAdapter({
+  }), { sync: true, beforeRelease: () => island.adapter?.dispose() });
+  island.adapter = new FootagePreviewAdapter({
     box, player,
     canvas: box.querySelector('.clip__composite'),
     video: box.querySelector('.clip__footage'),
@@ -3693,102 +3605,37 @@ function renderFootageComposite(card) {
   });
 }
 
-function unmountFootageCatalog(key) {
-  const entry = footageCatalogRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  footageCatalogRoots.delete(key);
-  footageCatalogController.dispose(key);
-}
-
-function unmountFootageCatalogs() {
-  for (const key of footageCatalogRoots.keys()) unmountFootageCatalog(key);
-}
-
 function renderFootageCatalog(card) {
   const key = card && card.dataset.clipKey;
   const host = card && card.querySelector('.clip__foot-catalog-mount');
   if (!key || !host || !card.isConnected) return;
-  let entry = footageCatalogRoots.get(key);
-  if (entry && entry.host !== host) {
-    unmountFootageCatalog(key); entry = null;
-  }
-  if (!entry) {
-    entry = { host, root: createRoot(host) };
-    footageCatalogRoots.set(key, entry);
-  }
   footageCatalogController.ensure(key);
-  entry.root.render(createElement(ConnectedFootageCatalog, {
+  islands.mountIsland(card, 'footageCatalog', host, createElement(ConnectedFootageCatalog, {
     controller: footageCatalogController, selectionStore: footageSelectionStore, domKey: key,
     onAdded: item => footageAdded(key, item),
     onPick: id => pickFootage(card, id),
     onDelete: id => deleteFootage(card, id),
-  }));
-}
-
-function unmountFootageSelection(key) {
-  const entry = footageSelectionRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  footageSelectionRoots.delete(key);
-  footageSelectionStore.setStatus(key, null);
-}
-
-function unmountFootageSelections() {
-  for (const key of footageSelectionRoots.keys()) unmountFootageSelection(key);
+  }), { afterRelease: () => footageCatalogController.dispose(key) });
 }
 
 function renderFootageSelection(card) {
   const key = card && card.dataset.clipKey;
   const host = card && card.querySelector('.clip__foot-pick-mount');
   if (!key || !host || !card.isConnected) return;
-  let entry = footageSelectionRoots.get(key);
-  if (entry && entry.host !== host) { unmountFootageSelection(key); entry = null; }
-  if (!entry) {
-    entry = { host, root: createRoot(host) };
-    footageSelectionRoots.set(key, entry);
-  }
-  entry.root.render(createElement(ConnectedFootageSelection, {
+  islands.mountIsland(card, 'footageSelection', host, createElement(ConnectedFootageSelection, {
     store: footageSelectionStore, domKey: key,
     onPosition: position => changeFootagePosition(card, position),
     onValue: (name, value) => changeFootageValue(card, name, value),
     onRemove: () => removeFootagePick(card),
-  }));
-}
-
-function unmountMusicSelection(key) {
-  const entry = musicSelectionRoots.get(key);
-  if (!entry) return;
-  entry.headerRoot.unmount();
-  entry.actionsRoot.unmount();
-  musicSelectionRoots.delete(key);
-}
-
-function unmountMusicSelections() {
-  for (const key of musicSelectionRoots.keys()) unmountMusicSelection(key);
-}
-
-function unmountMusicLane(key) {
-  const entry = musicLaneRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  musicLaneRoots.delete(key);
-}
-
-function unmountMusicLanes() {
-  for (const key of musicLaneRoots.keys()) unmountMusicLane(key);
+  }), { afterRelease: () => footageSelectionStore.setStatus(key, null) });
 }
 
 function renderMusicLane(card) {
   const key = card?.dataset.clipKey;
   const host = card?.querySelector('.clip__music-lane-mount');
   if (!key || !host) return;
-  let entry = musicLaneRoots.get(key);
-  if (entry && entry.host !== host) { unmountMusicLane(key); entry = null; }
-  if (entry) return;
-  entry = { host, root: createRoot(host) };
-  musicLaneRoots.set(key, entry);
-  flushSync(() => entry.root.render(createElement(MusicLane, {
+  if (islands.island(card, 'musicLane')?.host === host) return;
+  islands.mountIsland(card, 'musicLane', host, createElement(MusicLane, {
     domKey: key,
     onPointerDown: handleLanePointerDown,
     onPointerMove: handleLanePointerMove,
@@ -3806,7 +3653,7 @@ function renderMusicLane(card) {
       applyFragment(card, pick, true);
     },
     onSolo: () => soloFragment(card),
-  })));
+  }), { sync: true });
 }
 
 function renderMusicSelection(card) {
@@ -3814,20 +3661,11 @@ function renderMusicSelection(card) {
   const header = card && card.querySelector('.clip__music-pick-header-mount');
   const actions = card && card.querySelector('.clip__music-pick-actions-mount');
   if (!key || !header || !actions) return;
-  let entry = musicSelectionRoots.get(key);
-  if (entry && (entry.header !== header || entry.actions !== actions)) {
-    unmountMusicSelection(key);
-    entry = null;
-  }
-  if (!entry) {
-    entry = { header, actions, headerRoot: createRoot(header), actionsRoot: createRoot(actions) };
-    musicSelectionRoots.set(key, entry);
-  }
-  entry.headerRoot.render(createElement(ConnectedMusicPickHeader, {
+  islands.mountIsland(card, 'musicPickHeader', header, createElement(ConnectedMusicPickHeader, {
     store: musicPicks, domKey: key,
     onVolumeChange: (name, value) => changeMusicVolume(card, name, value),
   }));
-  entry.actionsRoot.render(createElement(ConnectedMusicPickActions, {
+  islands.mountIsland(card, 'musicPickActions', actions, createElement(ConnectedMusicPickActions, {
     store: musicPicks, domKey: key, burnAllowed: musicBurnFlag === true,
     trying: musicPlay.mode === 'try' && musicPlay.card === card,
     onTry: () => tryOnClip(card), onCopy: () => copyMusicName(card),
@@ -3836,39 +3674,15 @@ function renderMusicSelection(card) {
 }
 
 function renderAllMusicSelections() {
-  for (const entry of musicSelectionRoots.values()) {
-    const card = entry.header.closest('.clip');
-    if (card) renderMusicSelection(card);
-  }
-}
-
-function unmountMusicCatalog(key) {
-  const entry = musicCatalogRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  musicCatalogRoots.delete(key);
-  const timer = musicCatalogTimers.get(key);
-  if (timer) clearTimeout(timer);
-  musicCatalogTimers.delete(key);
-  musicCatalog.dispose(key);
-}
-
-function unmountMusicCatalogs() {
-  for (const key of musicCatalogRoots.keys()) unmountMusicCatalog(key);
+  islandCards('musicPickHeader').forEach(renderMusicSelection);
 }
 
 function renderMusicCatalog(card) {
   const host = card && card.querySelector('.clip__music-catalog-mount');
   const key = card && card.dataset.clipKey;
   if (!host || !key) return;
-  let entry = musicCatalogRoots.get(key);
-  if (entry && entry.host !== host) { unmountMusicCatalog(key); entry = null; }
-  if (!entry) {
-    entry = { host, root: createRoot(host) };
-    musicCatalogRoots.set(key, entry);
-  }
   musicCatalog.ensure(key);
-  entry.root.render(createElement(ConnectedMusicCatalog, {
+  islands.mountIsland(card, 'musicCatalog', host, createElement(ConnectedMusicCatalog, {
     controller: musicCatalog, domKey: key,
     onQueryChange: query => {
       musicCatalog.setQuery(key, query);
@@ -3880,25 +3694,18 @@ function renderMusicCatalog(card) {
     onShowMore: () => fillMusicList(card, true),
     onPick: trackId => pickMusicTrack(card, trackId),
     onListen: trackId => listenTrack(card, trackId),
-  }));
+  }), {
+    afterRelease: () => {
+      const timer = musicCatalogTimers.get(key);
+      if (timer) clearTimeout(timer);
+      musicCatalogTimers.delete(key);
+      musicCatalog.dispose(key);
+    },
+  });
 }
 
 function renderAllMusicCatalogs() {
-  for (const entry of musicCatalogRoots.values()) {
-    const card = entry.host.closest('.clip');
-    if (card) renderMusicCatalog(card);
-  }
-}
-
-function unmountColorPanel(key) {
-  const entry = colorPanelRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  colorPanelRoots.delete(key);
-}
-
-function unmountColorPanels() {
-  for (const key of colorPanelRoots.keys()) unmountColorPanel(key);
+  islandCards('musicCatalog').forEach(renderMusicCatalog);
 }
 
 function renderColorPanel(card) {
@@ -3907,13 +3714,7 @@ function renderColorPanel(card) {
   const key = input && input.dataset.clipId;
   const values = key && colorGrades.get(key);
   if (!host || !values) return;
-  let entry = colorPanelRoots.get(key);
-  if (entry && entry.host !== host) { unmountColorPanel(key); entry = null; }
-  if (!entry) {
-    entry = { host, root: createRoot(host) };
-    colorPanelRoots.set(key, entry);
-  }
-  entry.root.render(createElement(ConnectedColorPanel, {
+  islands.mountIsland(card, 'color', host, createElement(ConnectedColorPanel, {
     store: colorGrades, domKey: key,
     bounds: titleStyleMeta?.color_grade?.bounds || {},
     onChange: (name, value) => changeColorGrade(card, name, value),
@@ -3921,37 +3722,19 @@ function renderColorPanel(card) {
   }));
 }
 
-function unmountFramePanel(key) {
-  const entry = framePanelRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  framePanelRoots.delete(key);
-  if (framingStore.has(key)) framingStore.clearUi(key);
-}
-
-function unmountFramePanels() {
-  for (const key of framePanelRoots.keys()) unmountFramePanel(key);
-}
-
 function renderFramePanel(card) {
   const host = card && card.querySelector('.clip__framing-mount');
   const input = card && card.querySelector('.clip__title-input');
   const key = input && input.dataset.clipId;
   if (!host || !key) return;
-  let entry = framePanelRoots.get(key);
-  if (entry && entry.host !== host) { unmountFramePanel(key); entry = null; }
-  if (!entry) {
-    entry = { host, root: createRoot(host) };
-    framePanelRoots.set(key, entry);
-  }
   framingState(key);
   // The input already holds mediaUrl(c.url); encoding it again breaks signed file URLs.
-  const cleanWideUrl = input.dataset.url.replace('.mp4', '.clean.mp4');
-  entry.root.render(createElement(ConnectedFramePanel, {
+  const cleanWideUrl = clipFileLinks(card).wideUrl.replace('.mp4', '.clean.mp4');
+  islands.mountIsland(card, 'frame', host, createElement(ConnectedFramePanel, {
     store: framingStore, domKey: key, cleanWideUrl,
     onModeChange: () => syncTabSummary(card, 'frame'),
     onRerender: () => rerenderSingleFraming(card, currentTr()),
-  }));
+  }), { afterRelease: () => { if (framingStore.has(key)) framingStore.clearUi(key); } });
 }
 
 function setFramePanelUi(card, status, busy = false) {
@@ -3960,30 +3743,13 @@ function setFramePanelUi(card, status, busy = false) {
   framingStore.setUi(input.dataset.clipId, status, busy);
 }
 
-function unmountTitlePanel(key) {
-  const entry = titlePanelRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  titlePanelRoots.delete(key);
-}
-
-function unmountTitlePanels() {
-  for (const key of titlePanelRoots.keys()) unmountTitlePanel(key);
-}
-
 function renderTitlePanel(card) {
   const host = card && card.querySelector('.clip__title-mount');
   const input = card && card.querySelector('.clip__title-input');
   const key = input && input.dataset.clipId;
   const values = key && titleStyles.get(key);
   if (!host || !values) return;
-  let entry = titlePanelRoots.get(key);
-  if (entry && entry.host !== host) { unmountTitlePanel(key); entry = null; }
-  if (!entry) {
-    entry = { host, root: createRoot(host) };
-    titlePanelRoots.set(key, entry);
-  }
-  entry.root.render(createElement(ConnectedTitlePanel, {
+  islands.mountIsland(card, 'title', host, createElement(ConnectedTitlePanel, {
     store: titleStyles, domKey: key, bounds: titleStyleMeta?.bounds || {},
     durationBounds: titleDurationBounds(host.dataset.clipSeconds),
     presets: listPresets(),
@@ -4005,22 +3771,20 @@ function renderTitlePanel(card) {
 }
 
 function unmountSubtitlePanel() {
-  if (subtitlePanelRoot) subtitlePanelRoot.unmount();
-  subtitlePanelRoot = null;
-  subtitlePanelHost = null;
+  if (subtitlePanelCard) islands.unmountIsland(subtitlePanelCard, 'subtitles');
+  subtitlePanelCard = null;
 }
 
 function renderSubtitlePanel(card) {
   const host = card && card.dataset.clipKey === STAGE_KEY && card.querySelector('.clip__subs-mount');
   if (!host) { unmountSubtitlePanel(); return; }
-  if (host !== subtitlePanelHost) {
+  if (card !== subtitlePanelCard) {
     unmountSubtitlePanel();
-    subtitlePanelHost = host;
-    subtitlePanelRoot = createRoot(host);
+    subtitlePanelCard = card;
   }
   const input = card.querySelector('.clip__title-input');
   if (!input) return;
-  subtitlePanelRoot.render(createElement(ConnectedSubtitlePanel, {
+  islands.mountIsland(card, 'subtitles', host, createElement(ConnectedSubtitlePanel, {
     store: subtitleStates, domKey: input.dataset.clipId,
     note: subtitleNotes.get(card.dataset.clipKey) || '',
     onChange: change => changeSubtitleSelection(card, change),
@@ -4091,6 +3855,7 @@ const subtitlePreview = new SubtitlePreviewController({
   hasBaseline: key => bakedDecor.has(key),
   isCleanFile: key => bakedDecor.has(key) && sameDecor(bakedDecor.get(key), NO_DECOR),
   hasUnbaked: card => !!unbakedDecor(card),
+  clipUrl: card => clipFileLinks(card)?.wideUrl || '',
   swapBase: swapFootageBase,
   applyColor: applyColorPreview,
   setNote: setSubtitleNote,
@@ -4140,7 +3905,7 @@ const musicCatalog = new MusicCatalogController({
   search: query => fetchJson('/api/music/search?q=' + encodeURIComponent(query)),
   onTracks: tracks => tracks.forEach(track => musicTracks.set(track.id, track)),
   onSyncSelection: key => {
-    const card = musicCatalogRoots.get(key)?.host.closest('.clip');
+    const card = islandCard(key, 'musicCatalog');
     if (card) syncMusicPick(card);
   },
   onFlags: flags => { musicBurnFlag = flags.burn; musicFullFlag = flags.full; },
@@ -4798,8 +4563,8 @@ function changeMusicVolume(card, name, value) {
 const footageCatalogController = new FootageCatalogController({
   fetchCatalog: () => fetchJson('/api/footage'),
   onLoaded: key => {
-    const card = footageCatalogRoots.get(key)?.host.closest('.clip');
-    if (card?.isConnected) syncFootagePick(card);
+    const card = islandCard(key, 'footageCatalog');
+    if (card) syncFootagePick(card);
   },
 });
 function footageState(domKey) {
@@ -4847,8 +4612,9 @@ function cleanSourceUrl(card, player) {
   if (local) return local;
   const input = card && card.querySelector('.clip__title-input');
   if (!input) return '';
-  const vertical = card.classList.contains('clip--v') && isValidClipUrl(input.dataset.vurl);
-  let clip = vertical ? input.dataset.vurl : input.dataset.url;
+  const links = clipFileLinks(card);
+  const vertical = card.classList.contains('clip--v') && isValidClipUrl(links?.verticalUrl);
+  let clip = vertical ? links.verticalUrl : links?.wideUrl;
   if (!isValidClipUrl(clip)) return '';
   try {
     clip = decodeURI(clip);
@@ -4892,7 +4658,7 @@ function fillFootageGrid(card) {
   const panel = card.querySelector('.clip__footpanel');
   if (!panel || panel.dataset.vertical !== '1') return;
   renderFootageCatalog(card);
-  if (!footageCatalogRoots.has(card.dataset.clipKey)) return;
+  if (!islands.island(card, 'footageCatalog')) return;
   return footageCatalogController.load(card.dataset.clipKey);
 }
 
@@ -4993,7 +4759,7 @@ function applyFootagePreview(card) {
   if (!show) {
     if (!box.classList.contains('has-footage')) return;
     box.classList.remove('has-footage');
-    unmountFootageComposite(card.dataset.clipKey);
+    islands.unmountIsland(card, 'footageComposite');
     player.controls = true;
     player.removeAttribute('tabindex');
     if (!player.dataset.liveBase) swapFootageBase(player, false);
@@ -5006,7 +4772,7 @@ function applyFootagePreview(card) {
   player.controls = false;
   player.tabIndex = -1;
   swapFootageBase(player, true);
-  footageCompositeRoots.get(card.dataset.clipKey)?.adapter?.update();
+  islands.island(card, 'footageComposite')?.adapter?.update();
   applySubtitlePreview(card);
 }
 
@@ -5130,7 +4896,7 @@ function setFootageAddStatus(cardOrKey, text, kind) {
   const card = stageCard(key);
   if (!card) return;
   renderFootageCatalog(card);
-  if (footageCatalogRoots.has(key)) footageCatalogController.setUploadStatus(key, text ? { text, kind } : null);
+  if (islands.island(card, 'footageCatalog')) footageCatalogController.setUploadStatus(key, text ? { text, kind } : null);
 }
 
 /* Новый свой ролик в библиотеке: показать раздел «Своё» и сразу поставить
@@ -5142,7 +4908,7 @@ async function footageAdded(cardOrKey, item) {
   let card = stageCard(key);
   while (card) {
     renderFootageCatalog(card);
-    if (footageCatalogRoots.has(key)) footageCatalogController.setCategory(key, 'own');
+    if (islands.island(card, 'footageCatalog')) footageCatalogController.setCategory(key, 'own');
     await fillFootageGrid(card);
     const current = stageCard(key);
     if (current === card) break;
@@ -5260,7 +5026,7 @@ function decorParts(card) {
     .some(name => Math.abs(Number(grade[name] ?? NEUTRAL_GRADE[name]) - NEUTRAL_GRADE[name]) > 0.001);
   const sub = card.dataset.words ? subtitleStates.get(key) : null;
   const pick = musicPicks.get(card.dataset.clipKey);
-  const title = input.value.trim();
+  const title = clipTitle(card).trim();
   return {
     title: title && !titleStyles.isOff(key)
       ? { text: title, style: pickStyle(titleStyles.get(key)), profile: input.dataset.style || '' } : null,
@@ -5339,18 +5105,6 @@ function decorSummary(now, tr) {
    просто «Скачать». Под ней мелко — что именно ляжет в файл. Остальное
    (вшить без скачивания, вшить во все клипы, исходник без оформления) — в
    меню у стрелки: нужно редко, но должно быть под рукой. */
-function unmountExportControl(key) {
-  const entry = exportRoots.get(key);
-  if (!entry) return;
-  entry.root.unmount();
-  exportRoots.delete(key);
-  exportUiStore.delete(key);
-}
-
-function unmountExportControls() {
-  for (const key of exportRoots.keys()) unmountExportControl(key);
-}
-
 function setExportMenu(card, open) {
   exportUiStore.setOpen(card.dataset.clipKey, open);
 }
@@ -5360,20 +5114,17 @@ function renderExportControls(card) {
   const host = card?.querySelector('.clip__export-mount');
   const input = card?.querySelector('.clip__title-input');
   if (!key || !host || !input || !card.isConnected) return;
-  let entry = exportRoots.get(key);
-  if (entry && entry.host !== host) { unmountExportControl(key); entry = null; }
-  if (!entry) {
-    entry = { card, host, root: createRoot(host) };
-    exportRoots.set(key, entry);
-  }
+  // Чужой узел снимается до ensure: его уборка стирает состояние кнопки.
+  const mounted = islands.island(card, 'export');
+  if (mounted && mounted.host !== host) islands.unmountIsland(card, 'export');
   if (!exportUiStore.getSnapshot(key)) exportUiStore.ensure(key, host.dataset.href || '', host.dataset.fmt || '');
   const tr = currentTr();
   const now = unbakedDecor(card);
   const decorNote = now
     ? t(tr, 'js_dl_into_file', 'В файл ляжет: {list}').replace('{list}', decorSummary(now, tr)) : '';
-  entry.root.render(createElement(ConnectedExportControls, {
+  islands.mountIsland(card, 'export', host, createElement(ConnectedExportControls, {
     store: exportUiStore, domKey: key,
-    title: input.value.trim(),
+    title: clipTitle(card).trim(),
     getOtherUnbakedCount: () => unbakedCards().length,
     hasUnbaked: !!now,
     decorNote,
@@ -5381,7 +5132,7 @@ function renderExportControls(card) {
     onBurn: () => burnSingleCard(card, currentTr()),
     onBurnAll: () => burnAllCards(currentTr(), card),
     onSource: () => downloadSource(card, currentTr()),
-  }));
+  }), { afterRelease: () => exportUiStore.delete(key) });
 }
 
 function syncDownloadCta(card) {
@@ -5411,7 +5162,7 @@ function unbakedCards() {
   const seen = new Set();
   return Array.from(document.querySelectorAll('#clipsList .clip')).filter(card => {
     const input = card.querySelector('.clip__title-input');
-    const url = input && input.dataset.url;
+    const url = input && clipFileLinks(card)?.wideUrl;
     if (!url || seen.has(url)) return false;
     seen.add(url);
     return !!unbakedDecor(card);
@@ -5428,11 +5179,12 @@ function downloadSource(card, tr) {
   const input = card.querySelector('.clip__title-input');
   const btn = card.querySelector('.clip__download');
   if (!input || !btn) return;
-  const vertical = btn.dataset.fmt === '9:16' && isValidClipUrl(input.dataset.vurl);
-  const clip = vertical ? input.dataset.vurl : input.dataset.url;
+  const links = clipFileLinks(card);
+  const vertical = btn.dataset.fmt === '9:16' && isValidClipUrl(links?.verticalUrl);
+  const clip = vertical ? links.verticalUrl : links?.wideUrl;
   const url = '/api/clips/source?' + new URLSearchParams({
     clip: decodeURI(clip), target: vertical ? 'vertical' : 'horizontal' }).toString();
-  const title = input.value.trim() || 'clip';
+  const title = clipTitle(card).trim() || 'clip';
   const status = card.querySelector('.clip__title-status');
   // Расширение — по адресу самого клипа: у маршрута исходника его нет.
   forceDownload(url, exportFilename(`${title} — ${t(tr, 'js_dl_source_name', 'исходник')}`, clip))
@@ -5566,10 +5318,7 @@ const GROUP_TEXT = {
 
 function groupHead(tr, source, count) {
   const [titleKey, titleRu, noteKey, noteRu] = GROUP_TEXT[source];
-  return { html: `<div class="clips__group">
-        <h3>${esc(t(tr, titleKey, titleRu).replace('{n}', count))}</h3>
-        <p>${esc(t(tr, noteKey, noteRu))}</p>
-      </div>` };
+  return { group: { title: t(tr, titleKey, titleRu).replace('{n}', count), note: t(tr, noteKey, noteRu) } };
 }
 
 function renderClips(clips, partial) {
@@ -5596,7 +5345,7 @@ function renderClips(clips, partial) {
   // Сами карточки при этом видны сразу, ради чего всё и делалось.
   // Число готовых — другое дело: оно не итог, а счёт, и растёт на глазах.
   if (partial) {
-    if ($('clipsVerdict')) $('clipsVerdict').innerHTML = '';
+    if ($('clipsVerdict')) renderVerdictFacts($('clipsVerdict'), []);
     setClipsCount(clips.length);
   } else renderVerdict(clips, tr, wantVertical);
 
@@ -5688,8 +5437,7 @@ function renderClips(clips, partial) {
   // Удалили всё: пустая колода без слов выглядела бы поломкой.
   if (!cards.length && !placeholders.length && (LAST_CLIPS.length ||
       Array.from(GONE_CLIPS).some(k => k.startsWith(CURRENT_JOB + ':')))) {
-    tiles.push({ html: `<p class="clipdeck__empty">${
-      esc(t(tr, 'js_clips_all_deleted', 'Все клипы удалены'))}</p>` });
+    tiles.push({ empty: t(tr, 'js_clips_all_deleted', 'Все клипы удалены') });
   }
 
   // Ширина колонки зависит от пропорции кадров, а она в прогоне одна на всех.
@@ -5702,150 +5450,24 @@ function renderClips(clips, partial) {
     deck.classList.toggle('clipdeck--h', verticalCount * 2 <= clips.length);
   }
 
-  // React-панель должна размонтироваться до замены своей карточки, иначе
-  // reconcileClips удалит из DOM ещё живой React root.
-  if (subtitlePanelHost) {
-    const active = cards.find(entry => entry.key === STAGE_KEY);
-    const current = stageCard(STAGE_KEY);
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountSubtitlePanel();
-    }
-  }
-  for (const [key, mounted] of clipHeaderRoots) {
-    const active = cards.find(card => card.key === key);
-    const current = mounted.host.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountClipHeader(key);
-    }
-  }
-  for (const [key, mounted] of clipTabsRoots) {
-    const active = cards.find(card => card.key === key);
-    const current = mounted.host.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountClipTabs(key);
-    }
-  }
-  for (const [key, mounted] of clipExtrasRoots) {
-    const active = cards.find(card => card.key === key);
-    const current = mounted.host.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountClipExtra(key);
-    }
-  }
-  for (const [key, mounted] of clipVoteRoots) {
-    const active = cards.find(card => card.key === key);
-    const current = mounted.host.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountClipVote(key);
-    }
-  }
-  // React roots must be released before reconcileClips replaces their hosts.
-  for (const [key, entry] of titlePanelRoots) {
-    const active = cards.find(card => card.key === entry.host.closest('.clip')?.dataset.clipKey);
-    const current = entry.host.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountTitlePanel(key);
-    }
-  }
-  for (const [key, entry] of framePanelRoots) {
-    const active = cards.find(card => card.key === entry.host.closest('.clip')?.dataset.clipKey);
-    const current = entry.host.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountFramePanel(key);
-    }
-  }
-  for (const [key, entry] of colorPanelRoots) {
-    const active = cards.find(card => card.key === entry.host.closest('.clip')?.dataset.clipKey);
-    const current = entry.host.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountColorPanel(key);
-    }
-  }
-  for (const [key, entry] of exportRoots) {
-    const active = cards.find(card => card.key === entry.card.dataset.clipKey);
-    const current = entry.card;
-    if (!active ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountExportControl(key);
-    }
-  }
-  for (const [key, entry] of musicCatalogRoots) {
-    const active = cards.find(card => card.key === entry.host.closest('.clip')?.dataset.clipKey);
-    const current = entry.host.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountMusicCatalog(key);
-    }
-  }
-  for (const [key, entry] of musicLaneRoots) {
-    const active = cards.find(card => card.key === entry.host.closest('.clip')?.dataset.clipKey);
-    const current = entry.host.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountMusicLane(key);
-    }
-  }
-  for (const [key, entry] of musicSelectionRoots) {
-    const active = cards.find(card => card.key === entry.header.closest('.clip')?.dataset.clipKey);
-    const current = entry.header.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountMusicSelection(key);
-    }
-  }
-  for (const [key, entry] of footageSelectionRoots) {
-    const active = cards.find(card => card.key === entry.host.closest('.clip')?.dataset.clipKey);
-    const current = entry.host.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountFootageSelection(key);
-    }
-  }
-  for (const [key, entry] of footageCatalogRoots) {
-    const active = cards.find(card => card.key === entry.host.closest('.clip')?.dataset.clipKey);
-    const current = entry.host.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountFootageCatalog(key);
-    }
-  }
-  for (const [key, entry] of footageCompositeRoots) {
-    const active = cards.find(card => card.key === entry.card.dataset.clipKey);
-    const current = entry.card;
-    if (!active ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountFootageComposite(key);
-    }
-  }
-  // FootageComposite is a nested React root inside ClipMedia.
-  // Release it before removing the media parent.
-  for (const [key, mounted] of clipMediaRoots) {
-    const active = cards.find(card => card.key === key);
-    const current = mounted.host.closest('.clip');
-    if (!active || !current ||
-        (current.dataset.clipSig !== active.sig && current.dataset.touched !== '1')) {
-      unmountClipMediaCard(key);
-    }
-  }
+  // Панели карточки — её острова: reconcileClips снимает их вместе с ней.
   const fresh = reconcileClips($('clipsList'), cards,
     { make: clipCardShellHost.make, dispose: clipCardShellHost.dispose });
+  const freshKeys = new Set(fresh.map(card => card.dataset.clipKey));
+  const liveKeys = new Set(cards.map(card => card.key));
+  clipFileLinksStore.retain(liveKeys);
+  clipTitleStore.retain(liveKeys);
+  titleOverlayViewStore.retain(liveKeys);
+  fresh.forEach(card => titleOverlayViewStore.reset(card.dataset.clipKey));
   if (deck) reconcileClips(deck, tiles, {
-    make: entry => entry.model ? clipTileHost.make(entry) : makeHtmlEntry(entry),
+    make: clipTileHost.make,
     dispose: clipTileHost.dispose,
   });
   STAGE_KEYS = cards.map(entry => entry.key);
   editorSession.replaceClips(STAGE_KEYS);
   if (STAGE_KEY) editorSession.open(STAGE_KEY);
   syncRanks(entries);
-  cards.forEach(({ key }) => renderClipHeader(stageCard(key), cardEntries.get(key), wantVertical));
+  cards.forEach(({ key }) => renderClipHeader(stageCard(key), cardEntries.get(key), wantVertical, freshKeys.has(key)));
   cards.forEach(({ key }) => renderClipMedia(stageCard(key), cardEntries.get(key)));
   cards.forEach(({ key }) => renderClipTabs(stageCard(key)));
   cards.forEach(({ key }) => renderClipExtra(stageCard(key), cardEntries.get(key)));
@@ -5939,8 +5561,7 @@ function syncStage() {
   // топе и название клипа — что именно открыли.
   if (card) {
     const src = card.dataset.srcName ? card.dataset.srcName + ', ' : '';
-    const field = card.querySelector('.clip__title-input');
-    const name = field ? field.value.trim() : '';
+    const name = clipTitle(card).trim();
     dialog.setAttribute('aria-label',
       `${src}${t(tr, 'js_rank', 'Место')} ${card.dataset.rank || ''}${name ? '. ' + name : ''}`);
   } else {
@@ -6034,7 +5655,7 @@ function syncTileTitle(card) {
   const input = card && card.querySelector('.clip__title-input');
   if (!tile || !input) return;
   const name = tile.querySelector('.cliptile__name');
-  if (name) name.textContent = input.value.trim();
+  if (name) name.textContent = clipTitle(card).trim();
   // Плитка пересобирается по подписи серверных полей, а правка живёт только в
   // DOM: без этой метки следующее пополнение списка вернуло бы старое имя.
   tile.dataset.touched = '1';
@@ -6134,7 +5755,10 @@ function settleRun(data) {
 function resultSnapshot(jobId, data) {
   if (!jobId || !data) return;
   if (CURRENT_JOB && CURRENT_JOB !== jobId) {
-    titleStyles.clear(); versionStore.clearAll(); exportUiStore.clearAll();
+    discardJobCards();
+    titleStyles.clear(); titleOverlayViewStore.clearAll();
+    versionStore.clearAll(); exportUiStore.clearAll();
+    clipFileLinksStore.clearAll(); clipTitleStore.clearAll();
     exportUiStore.setBatchBusy(isBatchBurning); colorGrades.clear();
     musicPicks.clear();
     footageSelectionStore.clearAll();
@@ -6248,32 +5872,15 @@ function placeClipToasts() {
   if (box.parentElement !== host) host.appendChild(box);
 }
 
+/* Сообщение рисует React (features/clips/ClipToasts); возвращается ручка с
+   remove(): её держит отложенное удаление, чтобы снять «Отменить». Сообщение
+   без «Отменить» уходит само через 6 секунд. */
 function showClipToast(text, { undoKey = '', error = false } = {}) {
-  const tr = currentTr();
-  const toast = document.createElement('div');
-  toast.className = 'cliptoast' + (error ? ' cliptoast--error' : '');
-  const label = document.createElement('span');
-  label.className = 'cliptoast__text';
-  label.textContent = text;
-  toast.appendChild(label);
-  if (undoKey) {
-    const undo = document.createElement('button');
-    undo.type = 'button';
-    undo.className = 'cliptoast__undo';
-    undo.dataset.undoKey = undoKey;
-    undo.textContent = t(tr, 'js_undo', 'Отменить');
-    toast.appendChild(undo);
-    // Полоска убывает ровно за DELETE_DELAY: видно, сколько осталось передумать.
-    const timer = document.createElement('span');
-    timer.className = 'cliptoast__timer';
-    timer.setAttribute('aria-hidden', 'true');
-    timer.style.animationDuration = DELETE_DELAY + 'ms';
-    toast.appendChild(timer);
-  } else {
-    setTimeout(() => toast.remove(), 6000);
-  }
-  clipToastBox().appendChild(toast);
-  return toast;
+  return showToastIn(clipToastBox(), text, {
+    error, undoKey,
+    undoLabel: undoKey ? t(currentTr(), 'js_undo', 'Отменить') : '',
+    undoMs: DELETE_DELAY,
+  });
 }
 
 function deleteRefusalText(code) {
@@ -6333,9 +5940,16 @@ function requestClipDelete(serverKey, fromTile) {
 async function commitClipDelete(pkey, jobId, serverKey) {
   const pending = PENDING_DELETES.get(pkey);
   if (!pending) return;   // успели отменить
+  const owner = deleteOwner;
   const reply = await deleteClip(jobId, serverKey);
   PENDING_DELETES.delete(pkey);
   pending.toast.remove();
+  // Пока шёл запрос, вошёл другой человек: отказ про чужой клип и окно входа
+  // ему ни к чему.
+  if (owner !== deleteOwner) {
+    if (reply.kind === 'gone') GONE_CLIPS.add(pkey);
+    return;
+  }
   const here = jobId === CURRENT_JOB;
 
   // Клипа на сервере больше нет — удалён сейчас или раньше, из другой вкладки:
@@ -6353,6 +5967,21 @@ async function commitClipDelete(pkey, jobId, serverKey) {
   if (here) renderClips(LAST_CLIPS, LAST_PARTIAL);
   if (reply.kind === 'signin') { askToSignIn(); return; }
   showClipToast(deleteRefusalText(await reply.readCode()), { error: true });
+}
+
+/* Удаление ждёт «Отменить» и принадлежит тому, кто нажал. Сменился человек —
+   запрос не уходит: с новой сессией сервер откажет, а отказ про чужой клип
+   увидел бы уже другой. Тот же человек после повторного входа — не смена. */
+function setDeleteOwner(owner) {
+  const changed = deleteOwner !== undefined && owner !== deleteOwner;
+  deleteOwner = owner;
+  if (!changed || !PENDING_DELETES.size) return;
+  for (const pending of PENDING_DELETES.values()) {
+    clearTimeout(pending.timer);
+    pending.toast.remove();
+  }
+  PENDING_DELETES.clear();
+  if (CURRENT_JOB) renderClips(LAST_CLIPS, LAST_PARTIAL);
 }
 
 function undoClipDelete(pkey) {
@@ -6455,7 +6084,6 @@ function pendingTiles(tr, clips) {
   return pendingTilesOf(clips, runRules(), {
     openOps,
     isNativeVertical,
-    esc,
     label: working => working ? t(tr, 'js_clip_cutting', 'Режу клип…')
                               : t(tr, 'js_clip_queued', 'Ждёт очереди…'),
   });
@@ -6544,10 +6172,23 @@ async function requestClipAdd(button) {
   }
 }
 
+/* Замена, ответа на которую ещё нет. replacingTargets узнаёт о ней только из
+   ответа, и второй быстрый клик ушёл бы вторым запросом (сервер ответил бы
+   409 «уже заменяется»). */
+const REPLACE_SENDING = new Set();
+
 async function requestClipReplace(serverKey, candidateId = null) {
   if (!serverKey || !replaceAllowed()) return null;
   if (replacingTargets().has(serverKey) || clipHidden({ uid: serverKey })) return null;
-  const data = await requestClipOps(clipReplacePath(serverKey), clipReplaceBody(candidateId));
+  const sending = CURRENT_JOB + ':' + serverKey;
+  if (REPLACE_SENDING.has(sending)) return null;
+  REPLACE_SENDING.add(sending);
+  let data;
+  try {
+    data = await requestClipOps(clipReplacePath(serverKey), clipReplaceBody(candidateId));
+  } finally {
+    REPLACE_SENDING.delete(sending);
+  }
   if (data) {
     const tr = currentTr();
     showClipToast(t(tr, 'js_ops_replacing', 'Режу замену — старый клип останется, пока новый не готов'));
@@ -6627,7 +6268,7 @@ function closeMoments() {
   MOMENTS_TOKEN++;
   MOMENTS_LIST = null;
   const box = $('clipMoments');
-  if (box && !box.hidden) { box.hidden = true; box.innerHTML = ''; }
+  if (box && !box.hidden) { box.hidden = true; clearMomentsPanel(box); }
   const btn = $('clipPickBtn');
   if (btn) btn.setAttribute('aria-expanded', 'false');
 }
@@ -6649,72 +6290,25 @@ async function loadMoments() {
   const token = ++MOMENTS_TOKEN;
   const jobId = CURRENT_JOB;
   if (!MOMENTS_LIST) {
-    box.innerHTML = `<p class="clipmoments__note">${
-      esc(t(tr, 'js_moments_loading', 'Загружаю моменты…'))}</p>`;
+    renderMomentsPanel(box, { kind: 'loading', text: t(tr, 'js_moments_loading', 'Загружаю моменты…') });
   }
-  let data = null;
-  let status = 0;
-  try {
-    const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/moments`);
-    status = res.status;
-    if (res.ok) data = await res.json();
-  } catch {
-    data = null;
-  }
+  const reply = await fetchMoments(jobId);
   if (token !== MOMENTS_TOKEN || jobId !== CURRENT_JOB) return;
-  if (status === 401) { closeMoments(); askToSignIn(); return; }
-  if (!data) {
-    box.innerHTML = `<p class="clipmoments__note clipmoments__note--error">${
-      esc(t(tr, 'js_moments_err', 'Не удалось загрузить моменты. Попробуйте ещё раз.'))}</p>`;
+  if (reply.kind === 'signin') { closeMoments(); askToSignIn(); return; }
+  if (reply.kind === 'failed') {
+    renderMomentsPanel(box, { kind: 'error',
+      text: t(tr, 'js_moments_err', 'Не удалось загрузить моменты. Попробуйте ещё раз.') });
     return;
   }
-  renderMomentList(data.moments || []);
+  renderMomentList(reply.moments);
 }
 
 /* Клипы, вместо которых можно поставить момент: видимые и не занятые заменой. */
-function replaceChoices(tr) {
+function replaceChoices() {
   const busy = replacingTargets();
   return LAST_CLIPS.filter(c => !clipHidden(c))
     .map((c, i) => ({ key: clipServerKey(c), label: `${i + 1}. ${c.title || c.clip || ''}` }))
-    .filter(choice => choice.key && !busy.has(choice.key))
-    .map(choice => `<option value="${esc(choice.key)}">${esc(choice.label)}</option>`)
-    .join('');
-}
-
-function momentRow(m, tr, top, choices) {
-  const when = clock(m.event_seconds != null ? m.event_seconds : m.time);
-  const share = Math.round(Math.max(0, Math.min(1, (Number(m.strength) || 0) / top)) * 100);
-  const facts = [];
-  if (m.part_number != null) {
-    facts.push(t(tr, 'js_moment_part', 'Часть {n}').replace('{n}', m.part_number));
-  }
-  if (m.chapter_title) facts.push(m.chapter_title);
-  if (m.clip_start != null && m.clip_end != null) {
-    facts.push(`${Math.round(m.clip_end - m.clip_start)} ${t(tr, 'js_sec', 'с')}`);
-  }
-  if (m.widened) facts.push(t(tr, 'js_clip_weak', 'Момент слабее'));
-  const chat = (m.chat || []).slice(0, 3).map(line => `<li>${esc(line)}</li>`).join('');
-  const strength = t(tr, 'js_moment_strength', 'Сила: {n}%').replace('{n}', share);
-  const replace = choices ? `
-      <select class="clipmoment__target" aria-label="${esc(t(tr, 'js_moment_target', 'Какой клип заменить'))}">
-        <option value="">${esc(t(tr, 'js_moment_instead', 'Поставить вместо…'))}</option>
-        ${choices}
-      </select>
-      <button type="button" class="clipmoment__replace">${esc(t(tr, 'js_moment_replace', 'Заменить'))}</button>` : '';
-  return `<li class="clipmoment" data-candidate-id="${esc(m.candidate_id)}">
-      <div class="clipmoment__top">
-        <span class="clipmoment__time">${esc(when)}</span>
-        <span class="clipmoment__strength" role="img" aria-label="${esc(strength)}" title="${esc(strength)}">
-          <span class="clipmoment__bar" style="width:${share}%"></span>
-        </span>
-        ${facts.map(f => `<span class="clipmoment__fact">${esc(f)}</span>`).join('')}
-      </div>
-      ${chat ? `<ul class="clipmoment__chat">${chat}</ul>` : ''}
-      <div class="clipmoment__actions">
-        <button type="button" class="clipmoment__add">${esc(t(tr, 'js_moment_add', 'Добавить'))}</button>
-        ${replace}
-      </div>
-    </li>`;
+    .filter(choice => choice.key && !busy.has(choice.key));
 }
 
 function renderMomentList(list) {
@@ -6722,22 +6316,24 @@ function renderMomentList(list) {
   if (!box) return;
   MOMENTS_LIST = list;
   const tr = currentTr();
-  const head = `<div class="clipmoments__head">
-      <h3 class="clipmoments__title">${esc(t(tr, 'js_moments_title', 'Свободные моменты'))}</h3>
-      <button type="button" class="clipmoments__close"
-              aria-label="${esc(t(tr, 'js_moments_close', 'Закрыть'))}">×</button>
-    </div>`;
-  if (!list.length) {
-    box.innerHTML = head + `<p class="clipmoments__note">${esc(t(tr, 'js_moments_empty',
-      'Свободных моментов не осталось. «+ Ещё клип» поищет новые — они будут слабее.'))}</p>`;
-    return;
-  }
-  const top = Math.max(...list.map(m => Number(m.strength) || 0)) || 1;
-  const choices = replaceAllowed() ? replaceChoices(tr) : '';
-  box.innerHTML = head +
-    `<p class="clipmoments__note">${esc(t(tr, 'js_moments_note',
-      'Моменты прогона, которых нет в наборе, — от сильных к слабым. Клип режется около минуты.'))}</p>
-    <ol class="clipmoments__list">${list.map(m => momentRow(m, tr, top, choices)).join('')}</ol>`;
+  const say = (key, fallback) => t(tr, key, fallback);
+  renderMomentsPanel(box, {
+    kind: 'list',
+    rows: momentRows(list, { say, clock }),
+    choices: replaceAllowed() ? replaceChoices() : null,
+    labels: {
+      title: say('js_moments_title', 'Свободные моменты'),
+      close: say('js_moments_close', 'Закрыть'),
+      empty: say('js_moments_empty',
+        'Свободных моментов не осталось. «+ Ещё клип» поищет новые — они будут слабее.'),
+      note: say('js_moments_note',
+        'Моменты прогона, которых нет в наборе, — от сильных к слабым. Клип режется около минуты.'),
+      add: say('js_moment_add', 'Добавить'),
+      replace: say('js_moment_replace', 'Заменить'),
+      target: say('js_moment_target', 'Какой клип заменить'),
+      instead: say('js_moment_instead', 'Поставить вместо…'),
+    },
+  });
 }
 
 async function pickMoment(button, kind) {
@@ -6954,9 +6550,11 @@ async function rerenderSingleFraming(card, tr) {
   const current = () => CURRENT_JOB === jobId && framingStore.getGeneration() === generation
     && card.isConnected && stageCard(card.dataset.clipKey) === card;
 
-  let clipUrl = input.dataset.url;
+  let links = clipFileLinks(card);
+  let clipUrl = links?.wideUrl;
   if (!isValidClipUrl(clipUrl)) {
     clipUrl = recoverClipUrl(card);
+    links = clipFileLinks(card);
   }
   if (!isValidClipUrl(clipUrl)) {
     setFramePanelUi(card, { kind: 'error', text: t(tr, 'js_clip_url_damaged', 'Ссылка на исходный клип утеряна. Пожалуйста, обновите список клипов (перезагрузите страницу).') });
@@ -6965,8 +6563,8 @@ async function rerenderSingleFraming(card, tr) {
 
   const payload = {
     clip_url: decodeURI(clipUrl),
-    vertical_url: isValidClipUrl(input.dataset.vurl) ? decodeURI(input.dataset.vurl) : null,
-    subtitle_url: isValidClipUrl(input.dataset.sub) ? decodeURI(input.dataset.sub) : null,
+    vertical_url: isValidClipUrl(links?.verticalUrl) ? decodeURI(links.verticalUrl) : null,
+    subtitle_url: isValidClipUrl(links?.subtitleUrl) ? decodeURI(links.subtitleUrl) : null,
     mode: fState.mode || 'auto',
     manual_crop: fState.mode === 'manual' ? fState.manual_crop : null,
     color_grade: pickColorGrade(colorGrades.get(domKey))
@@ -6979,7 +6577,7 @@ async function rerenderSingleFraming(card, tr) {
     if (!current()) return;
 
     [card].concat(twinCards(card)).forEach(target => {
-      applyFramingResult(target, data, input.value.trim(), tr);
+      applyFramingResult(target, data, clipTitle(card).trim(), tr);
     });
 
     setFramePanelUi(card, { kind: 'success', text: t(tr, 'js_framing_done', '✓ Готово: версия {version} ({mode})')
@@ -7029,7 +6627,7 @@ async function switchCardVersion(card, verId, tr) {
   // Пока идёт прожиг или другой запрос переключения, выбранный файл менять нельзя.
   if (card.dataset.burning || versionStore.getSnapshot(key)?.busy) return;
 
-  let clipUrl = input.dataset.url;
+  let clipUrl = clipFileLinks(card)?.wideUrl;
   if (!isValidClipUrl(clipUrl)) {
     clipUrl = recoverClipUrl(card);
   }
@@ -7040,28 +6638,42 @@ async function switchCardVersion(card, verId, tr) {
   }
 
   const epoch = versionStore.generation();
+  const jobId = CURRENT_JOB;
   const currentRun = () => versionStore.generation() === epoch;
   const currentCard = () => currentRun() && card.isConnected !== false;
   versionStore.setUi(key, { busy: true, status: t(tr, 'js_ver_switching', 'Переключаю…'), error: null });
   let failure = '';
   try {
-    const res = await fetch('/api/clips/switch-version', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        clip_url: decodeURI(clipUrl),
-        version_id: verId
-      })
-    });
-    const data = await res.json();
+    let res = null;
+    try {
+      res = await fetch('/api/clips/switch-version', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clip_url: decodeURI(clipUrl),
+          version_id: verId
+        })
+      });
+    } catch { /* ответ потерян — ниже */ }
+    const data = res ? await res.json().catch(() => null) : null;
     if (!currentCard()) return;
+    // Ответа нет (обрыв, 5xx, нечитаемое тело): сервер мог успеть переключить.
+    // Сверяемся с прогоном и ничего не повторяем сами (P08).
+    if (!res || res.status >= 500 || !data) {
+      const recovered = await reconcileClipVersion(card, verId, jobId, currentCard, tr);
+      if (recovered.stale || recovered.authExpired || recovered.matched) return;
+      failure = recovered.checked
+        ? t(tr, 'js_ver_switch_err', 'Не удалось переключить') + (res ? `: HTTP ${res.status}` : '')
+        : t(tr, 'js_clip_result_unknown', 'Не удалось проверить результат. Обновите страницу.');
+      return;
+    }
     if (!res.ok) throw new Error(data.detail ? String(data.detail) : `HTTP ${res.status}`);
 
     // Название — той версии, на которую переключились (сервер уже записал его
     // в прогон), а не то, что набрано в поле: после «Исходника» поле
     // показывало вшитый в другую версию заголовок, а история — прежний.
     const versionTitle = typeof data.title === 'string' && data.title.trim()
-      ? data.title.trim() : input.value.trim();
+      ? data.title.trim() : clipTitle(card).trim();
     [card].concat(twinCards(card)).forEach(target => {
       restoreVersionTitleStyle(target, data.title_style, tr);
       restoreVersionColorGrade(target, data);
@@ -7073,6 +6685,34 @@ async function switchCardVersion(card, verId, tr) {
   } finally {
     if (currentRun()) versionStore.setUi(key, { busy: false, status: failure ? null : '', error: failure || null });
   }
+}
+
+/* Ответ переключения потерян. Перечитываем прогон и показываем версию, которая
+   на сервере действительно активна: успех — только если это выбранная.
+   stale — пока ждали, сменились прогон, аккаунт или карточка; checked: false —
+   проверить не удалось. */
+async function reconcileClipVersion(card, expected, jobId, currentCard, tr) {
+  if (!jobId || !card.dataset.serverKey) return { checked: false };
+  const reply = await fetchJob(jobId, null, { timeoutMs: 8000 });
+  if (!currentCard() || CURRENT_JOB !== jobId) return { stale: true };
+  if (reply.kind === 'signin') { askToSignIn(); return { authExpired: true }; }
+  const clips = reply.kind === 'snapshot' && Array.isArray(reply.data.clips) ? reply.data.clips : [];
+  const clip = clips.find(item => clipServerKey(item) === card.dataset.serverKey);
+  if (!clip || !clip.active_version) return { checked: false };
+  const input = card.querySelector('.clip__title-input');
+  const shown = input && versionStore.getSnapshot(input.dataset.clipId)?.activeVersion;
+  if (clip.active_version !== shown) {
+    const active = (clip.versions || []).find(v => (v.version_id || v.id) === clip.active_version);
+    const data = { ...clip, version_id: clip.active_version, restored: active?.kind === 'original' };
+    const title = typeof clip.title === 'string' && clip.title.trim()
+      ? clip.title.trim() : clipTitle(card).trim();
+    [card].concat(twinCards(card)).forEach(target => {
+      restoreVersionTitleStyle(target, clip.title_style, tr);
+      restoreVersionColorGrade(target, clip);
+      applyFramingResult(target, data, title, tr);
+    });
+  }
+  return { checked: true, matched: clip.active_version === expected };
 }
 
 /* The active version carries the title styling baked into its MP4. Restore
@@ -7123,7 +6763,7 @@ function applyFramingResult(card, data, title, tr) {
   });
 
   // Если исходная ссылка в карточке была повреждена — восстанавливаем её до применения
-  if (!isValidClipUrl(input.dataset.url)) {
+  if (!isValidClipUrl(clipFileLinks(card)?.wideUrl)) {
     recoverClipUrl(card);
   }
 
@@ -7162,26 +6802,16 @@ function watchFrameWidth(card) {
 
 function applyTitlePreview(card, reveal = false) {
   if (!card) return;
-  const domKey = card.querySelector('.clip__title-input');
-  const key = domKey && domKey.dataset.clipId;
-  const values = key && titleStyles.get(key);
-  const overlay = card.querySelector('.clip__title-overlay');
-  if (!values || !overlay) return;
-  const styleId = domKey.dataset.style || 'tiktok_classic';
-  const base = baseSizeFor(titleStyleMeta, styleId);
+  const key = card.dataset.clipKey;
+  if (!titleStyles.get(key) || !card.querySelector('.clip__title-overlay')) return;
   const width = frameWidthOf(card);
-  const vars = previewVars(values, base, width, 1080, emScaleOf(titleStyleMeta, styleId));
-  for (const [name, value] of Object.entries(vars)) overlay.style.setProperty(name, value);
-  overlay.dataset.position = values.position;
+  titleOverlayViewStore.setFrameWidth(key, width);
   const box = card.querySelector('.clip__preview-box');
   if (box && width) box.dataset.frameWidth = String(Math.round(width));
   watchFrameWidth(card);
   // Открывать заголовок имеет смысл только когда его правят: наблюдатель за
   // размером не должен возвращать его на экран посреди воспроизведения.
-  if (reveal) overlay.classList.remove('is-hidden');
-  // Убранный заголовок — отдельный класс: таймер воспроизведения снимает и
-  // ставит is-hidden и вернул бы надпись на экран.
-  overlay.classList.toggle('is-off', titleStyles.isOff(key));
+  if (reveal) titleOverlayViewStore.setHidden(key, false);
 }
 
 function syncKnobLabels(card) {
@@ -7341,28 +6971,18 @@ function handleTitleInput(e) {
   // Подтверждение выдавалось под конкретный текст. Текст изменился — значит
   // подтверждать нужно заново.
   syncDownloadCta(card);
-  const overlayText = card.querySelector('.clip__title-overlay-text');
-  const overlay = card.querySelector('.clip__title-overlay');
-  const val = input.value.trim();
-  if (overlayText) {
-    overlayText.textContent = formatTitleForOverlay(val);
-  }
-  if (overlay) {
-    overlay.classList.remove('is-hidden');
-  }
+  // Текст наложения рисует ClipMedia из хранилища названий.
+  const typed = clipTitle(card);
+  titleOverlayViewStore.setHidden(card.dataset.clipKey, false);
   syncTileTitle(card);
 
   // Название уходит в файл, а файл у пары один. Оставить во второй карточке
   // прежний текст значит показать неправду и дать вшить не то.
   twinCards(card).forEach(twin => {
     twin.dataset.touched = '1';
-    const field = twin.querySelector('.clip__title-input');
-    if (field && field.value !== input.value) field.value = input.value;
+    setClipTitle(twin, typed);
     syncDownloadCta(twin);
-    const text = twin.querySelector('.clip__title-overlay-text');
-    if (text) text.textContent = formatTitleForOverlay(val);
-    const layer = twin.querySelector('.clip__title-overlay');
-    if (layer) layer.classList.remove('is-hidden');
+    titleOverlayViewStore.setHidden(twin.dataset.clipKey, false);
     syncTileTitle(twin);
   });
 }
@@ -7393,30 +7013,20 @@ function handleTitleKeydown(e) {
 
 function handlePlayerTimeUpdate(e) {
   if (!e.target || !e.target.matches || !e.target.matches('.clip__player')) return;
-  const box = e.target.closest('.clip__preview-box');
-  if (!box) return;
-  const overlay = box.querySelector('.clip__title-overlay');
-  if (!overlay) return;
-  const input = box.closest('.clip') && box.closest('.clip').querySelector('.clip__title-input');
+  const card = e.target.closest('.clip');
+  if (!card) return;
+  const input = card.querySelector('.clip__title-input');
   const values = input && titleStyles.get(input.dataset.clipId);
   const shownFor = values && values.mode === 'static'
     ? Number.POSITIVE_INFINITY
     : (values ? Number(values.duration) : 2.5);
-  if (e.target.currentTime > shownFor && !e.target.paused) {
-    overlay.classList.add('is-hidden');
-  } else {
-    overlay.classList.remove('is-hidden');
-  }
+  titleOverlayViewStore.setHidden(card.dataset.clipKey, e.target.currentTime > shownFor && !e.target.paused);
 }
 
 function handlePlayerPause(e) {
   if (!e.target || !e.target.matches || !e.target.matches('.clip__player')) return;
-  const box = e.target.closest('.clip__preview-box');
-  if (!box) return;
-  const overlay = box.querySelector('.clip__title-overlay');
-  if (overlay) {
-    overlay.classList.remove('is-hidden');
-  }
+  const card = e.target.closest('.clip');
+  if (card) titleOverlayViewStore.setHidden(card.dataset.clipKey, false);
 }
 
 /* Прожиг заменяет mp4 на диске (app.py: os.replace поверх исходного файла), и
@@ -7484,14 +7094,14 @@ function burnErrorText(err, tr) {
 function applyBurnResult(card, data, newTitle, tr) {
   const field = card.querySelector('.clip__title-input');
   if (card.dataset) card.dataset.settling = '1';
+  const links = updateClipFileLinks(card, {
+    ...(isNonEmptyString(data.url) ? { wideUrl: data.url } : {}),
+    ...(isNonEmptyString(data.vertical_url) ? { verticalUrl: data.vertical_url } : {}),
+    ...(isNonEmptyString(data.subtitle_url) ? { subtitleUrl: data.subtitle_url } : {}),
+  });
   if (field) {
-    if (isNonEmptyString(data.url)) field.dataset.url = data.url;
-    if (isNonEmptyString(data.vertical_url)) field.dataset.vurl = data.vertical_url;
-    if (isNonEmptyString(data.subtitle_url)) field.dataset.sub = data.subtitle_url;
-    if (newTitle && typeof newTitle === 'string' && field.value.trim() !== newTitle) field.value = newTitle;
-    if (!isValidClipUrl(field.dataset.url)) recoverClipUrl(card);
-    const overlayText = card.querySelector('.clip__title-overlay-text');
-    if (overlayText) overlayText.textContent = formatTitleForOverlay(field.value.trim());
+    if (newTitle && typeof newTitle === 'string' && clipTitle(card).trim() !== newTitle) setClipTitle(card, newTitle);
+    if (!isValidClipUrl(links?.wideUrl)) recoverClipUrl(card);
   }
   card.dataset.touched = '1';
   syncTileTitle(card);
@@ -7513,7 +7123,7 @@ function applyBurnResult(card, data, newTitle, tr) {
     if (files.vertical || files.horizontal) player.dataset.fileId = files.vertical || files.horizontal;
     const activeVideo = (isNonEmptyString(data.vertical_url) && data.vertical_url) ||
                         (isNonEmptyString(data.url) && data.url) ||
-                        (field && (field.dataset.vurl || field.dataset.url));
+                        (links && (links.verticalUrl || links.wideUrl));
     if (activeVideo) {
       // Новый файл — плеер на нём, а не на чистом мастере прежней версии.
       delete player.dataset.liveBase;
@@ -7543,9 +7153,10 @@ function applyBurnResult(card, data, newTitle, tr) {
   if (card.dataset) delete card.dataset.settling;
   markBaked(card);
 
+  const currentLinks = clipFileLinks(card);
   const activeCta = (isNonEmptyString(data.vertical_url) && data.vertical_url) ||
                     (isNonEmptyString(data.url) && data.url) ||
-                    (field && (field.dataset.vurl || field.dataset.url));
+                    (currentLinks && (currentLinks.verticalUrl || currentLinks.wideUrl));
   if (activeCta) exportUiStore.setLink(card.dataset.clipKey, activeCta);
   renderExportControls(card);
   card.querySelectorAll('.clip__files a').forEach(a => {
@@ -7574,7 +7185,7 @@ async function burnSingleCard(card, tr) {
   const input = card.querySelector('.clip__title-input');
   if (!input) return { ok: false, error: new Error('no_input') };
   const statusEl = card.querySelector('.clip__title-status');
-  const newTitle = input.value.trim();
+  const newTitle = clipTitle(card).trim();
   const jobId = CURRENT_JOB;
   const clipKey = card.dataset.clipKey;
   const pendingKey = titleBurnKey(jobId, clipKey);
@@ -7590,9 +7201,11 @@ async function burnSingleCard(card, tr) {
     return { ok: false, error: new Error('empty_title') };
   }
 
-  let clipUrl = input.dataset.url;
+  let links = clipFileLinks(card);
+  let clipUrl = links?.wideUrl;
   if (!isValidClipUrl(clipUrl)) {
     clipUrl = recoverClipUrl(card);
+    links = clipFileLinks(card);
   }
   if (!isValidClipUrl(clipUrl)) {
     if (statusEl) {
@@ -7604,8 +7217,8 @@ async function burnSingleCard(card, tr) {
 
   const payload = {
     clip_url: decodeURI(clipUrl),
-    vertical_url: isValidClipUrl(input.dataset.vurl) ? decodeURI(input.dataset.vurl) : null,
-    subtitle_url: isValidClipUrl(input.dataset.sub) ? decodeURI(input.dataset.sub) : null,
+    vertical_url: isValidClipUrl(links?.verticalUrl) ? decodeURI(links.verticalUrl) : null,
+    subtitle_url: isValidClipUrl(links?.subtitleUrl) ? decodeURI(links.subtitleUrl) : null,
     new_title: newTitle,
     subtitle_style: input.dataset.style || 'tiktok_classic',
     title_style: titleStyleForBurn(input.dataset.clipId),
@@ -8281,6 +7894,11 @@ function setPageSource(src, syncForm) {
   } : null;
   if (runAccountHandler) window.addEventListener('peakclip:account', runAccountHandler);
 
+  if (deleteAccountHandler) window.removeEventListener('peakclip:account', deleteAccountHandler);
+  deleteAccountHandler = event => setDeleteOwner(ownerTag(event && event.detail ? event.detail.account : null));
+  window.addEventListener('peakclip:account', deleteAccountHandler);
+  loadAccount().then(account => { if (deleteOwner === undefined) deleteOwner = ownerTag(account); });
+
   /* Правка клипа из истории. Окно то же, что сразу после нарезки: вкладка
      истории ставит у себя ClipStage и зовёт initLegacy — без формы запуска
      (ON_FORM) остаются ровно окно и его обработчики. Сервер отдаёт
@@ -8324,13 +7942,15 @@ function setPageSource(src, syncForm) {
     // Другой прогон — другие карточки: состояние ручек прошлого открытого
     // прогона держалось бы за его ключи и копилось бы от раза к разу.
     if (CURRENT_JOB !== jobId) {
-      titleStyles.clear(); versionStore.clearAll(); exportUiStore.clearAll();
+      discardJobCards();
+      titleStyles.clear(); titleOverlayViewStore.clearAll();
+      versionStore.clearAll(); exportUiStore.clearAll();
+      clipFileLinksStore.clearAll(); clipTitleStore.clearAll();
       exportUiStore.setBatchBusy(isBatchBurning); colorGrades.clear();
       musicPicks.clear();
       footageSelectionStore.clearAll();
       framingStore.clear();
       subtitleStates.clear(); subtitleNotes.clear(); bakedDecor.clear();
-      unmountClipVotes(); clearVoteControllers();
     }
     CURRENT_JOB = jobId;
     CURRENT_RUN_ID = data.run_id || null;

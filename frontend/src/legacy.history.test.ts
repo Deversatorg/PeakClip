@@ -64,6 +64,9 @@ beforeEach(() => {
     titleStyles: new Map(),
     titleOff: new Map(),
     versionStore: { clearAll: () => {} },
+    clipFileLinksStore: { clearAll: () => {} },
+    clipTitleStore: { clearAll: () => {} },
+    titleOverlayViewStore: { clearAll: () => {} },
     exportUiStore: { clearAll: () => {}, setBatchBusy: () => {} },
     isBatchBurning: false,
     colorGrades: new Map(),
@@ -73,7 +76,7 @@ beforeEach(() => {
     subtitleStates: new Map(),
     subtitleNotes: new Map(),
     bakedDecor: new Map(),
-    unmountClipVotes: () => {},
+    discardJobCards: () => {},
     clearVoteControllers: () => {},
     // Подпись — сам ключ: тест видит, какой именно баннер показан.
     tk: (key: string) => key,

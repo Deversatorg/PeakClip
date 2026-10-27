@@ -1,4 +1,7 @@
+import { useCallback, useSyncExternalStore } from 'react'
 import { useI18n } from '../../useI18n'
+import { clipFileLinksStore } from './clipFileLinksStore'
+import { clipTitleStore } from './clipTitleStore'
 
 const RANK_SRC = { chat: 'Чат', ml: 'ML' }
 
@@ -7,18 +10,23 @@ const RANK_SRC = { chat: 'Чат', ml: 'ML' }
  *   durationSeconds: number, subtitleLines?: number, hero?: boolean,
  *   twin?: {source: string, rank: number} | null, missedVertical?: boolean,
  *   subtitleWarning?: string | null, subtitleError?: string | null,
- *   titleValue?: string, candidateId?: string, runId?: string, wideUrl?: string,
- *   originalUrl?: string, verticalUrl?: string, subtitleUrl?: string, styleId?: string,
- *   onTitleInput?: import('react').FormEventHandler<HTMLInputElement>,
+ *   candidateId?: string, runId?: string, styleId?: string,
+ *   onTitleInput?: import('react').ChangeEventHandler<HTMLInputElement>,
  *   onTitleKeyDown?: import('react').KeyboardEventHandler<HTMLInputElement>}} props
  */
 export default function ClipHeader({
   domKey, rank, source = null, eventTime, durationSeconds, subtitleLines = 0,
   hero = false, twin = null, missedVertical = false, subtitleWarning, subtitleError,
-  titleValue = '', candidateId = '', runId = '', wideUrl = '', originalUrl, verticalUrl = '',
-  subtitleUrl = '', styleId = '', onTitleInput, onTitleKeyDown,
+  candidateId = '', runId = '', styleId = '', onTitleInput, onTitleKeyDown,
 }) {
   const { t } = useI18n()
+  const subscribe = useCallback(listener => clipFileLinksStore.subscribe(domKey, listener), [domKey])
+  const snapshot = useCallback(() => clipFileLinksStore.getSnapshot(domKey), [domKey])
+  const links = useSyncExternalStore(subscribe, snapshot, snapshot)
+  // The title is the clip's text for the file; legacy.js reads it from the store.
+  const subscribeTitle = useCallback(listener => clipTitleStore.subscribe(domKey, listener), [domKey])
+  const readTitle = useCallback(() => clipTitleStore.getSnapshot(domKey), [domKey])
+  const title = useSyncExternalStore(subscribeTitle, readTitle, readTitle)
   const sourceLabel = source ? t(`js_rank_src_${source}`, RANK_SRC[source]) : ''
   const rankLabel = sourceLabel
     ? `${sourceLabel}, ${t('js_rank', 'Место')} ${rank}`
@@ -48,17 +56,20 @@ export default function ClipHeader({
       {t('js_title_label', 'Название')}
     </label>
     <input type="text" id={`cliptitle-${domKey}`} className="clip__title-input"
-      defaultValue={titleValue}
+      value={title}
       placeholder={t('js_edit_title_ph', 'Название клипа...')}
       data-clip-id={domKey}
       data-candidate-id={candidateId}
       data-run-id={runId}
-      data-url={wideUrl}
-      data-orig-url={originalUrl || wideUrl}
-      data-vurl={verticalUrl}
-      data-sub={subtitleUrl}
+      data-url={links.wideUrl}
+      data-orig-url={links.originalUrl || links.wideUrl}
+      data-vurl={links.verticalUrl}
+      data-sub={links.subtitleUrl}
       data-style={styleId}
-      onInput={onTitleInput}
+      onChange={event => {
+        clipTitleStore.set(domKey, event.target.value)
+        onTitleInput?.(event)
+      }}
       onKeyDown={onTitleKeyDown} />
   </header>
 }

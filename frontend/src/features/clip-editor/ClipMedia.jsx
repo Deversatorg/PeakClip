@@ -1,3 +1,10 @@
+import { useCallback, useSyncExternalStore } from 'react'
+import { formatTitleForOverlay } from '../../titleOverlay.js'
+import { baseSizeFor, emScaleOf, previewVars } from '../../titleStyle.js'
+import { clipTitleStore } from './clipTitleStore'
+import { titleStyleStore } from './titleStyleStore'
+import { titleStyleMetaStore } from './titleStyleMetaStore'
+import { titleOverlayViewStore } from './titleOverlayViewStore'
 import ConnectedVersionStrip from './ConnectedVersionStrip'
 
 /** @param {{
@@ -8,7 +15,6 @@ import ConnectedVersionStrip from './ConnectedVersionStrip'
  *   preload: 'metadata' | 'none',
  *   src: string,
  *   styleId: string,
- *   titleDisplay: string,
  *   onVersionSwitch?: (versionId: string | number) => void,
  * }} props */
 export default function ClipMedia({
@@ -19,10 +25,25 @@ export default function ClipMedia({
   preload,
   src,
   styleId,
-  titleDisplay,
   onVersionSwitch = () => {},
 }) {
   const orientation = isVertical ? 'v' : 'h'
+  // The overlay shows the same title that goes into the file (clipTitleStore).
+  const subscribeTitle = useCallback(listener => clipTitleStore.subscribe(domKey, listener), [domKey])
+  const readTitle = useCallback(() => clipTitleStore.getSnapshot(domKey), [domKey])
+  const title = useSyncExternalStore(subscribeTitle, readTitle, readTitle)
+  const subscribeStyle = useCallback(listener => titleStyleStore.subscribe(domKey, listener), [domKey])
+  const readStyle = useCallback(() => titleStyleStore.getSnapshot(domKey), [domKey])
+  const titleStyle = useSyncExternalStore(subscribeStyle, readStyle, readStyle)
+  const titleStyleMeta = useSyncExternalStore(titleStyleMetaStore.subscribe,
+    titleStyleMetaStore.getSnapshot, titleStyleMetaStore.getSnapshot)
+  const subscribeView = useCallback(listener => titleOverlayViewStore.subscribe(domKey, listener), [domKey])
+  const readView = useCallback(() => titleOverlayViewStore.getSnapshot(domKey), [domKey])
+  const view = useSyncExternalStore(subscribeView, readView, readView)
+  const overlayStyle = titleStyle.values
+    ? previewVars(titleStyle.values, baseSizeFor(titleStyleMeta, styleId), view.frameWidth,
+      1080, emScaleOf(titleStyleMeta, styleId))
+    : {}
 
   return <div className="clip__media">
     <div className={`clip__preview-box clip__preview-box--${orientation}`} data-clip-id={domKey}>
@@ -36,8 +57,11 @@ export default function ClipMedia({
         src={src}
       />
       <div className="clip__composite-mount" />
-      <div className="clip__title-overlay" data-style={styleId} aria-hidden="true">
-        <span className="clip__title-overlay-text">{titleDisplay}</span>
+      <div className={['clip__title-overlay', titleStyle.off && 'is-off', view.hidden && 'is-hidden']
+        .filter(Boolean).join(' ')}
+        data-style={styleId} data-position={titleStyle.values?.position}
+        style={overlayStyle} aria-hidden="true">
+        <span className="clip__title-overlay-text">{formatTitleForOverlay(title.trim())}</span>
       </div>
     </div>
     <ConnectedVersionStrip domKey={domKey} onSwitch={onVersionSwitch} />
