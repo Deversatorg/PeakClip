@@ -8,6 +8,8 @@ npm install
 npm run dev     # разработка: http://localhost:3000, /api и /files проксируются на :8420
 npm run build   # сборка в dist/ — её раздаёт app.py на http://localhost:8420
 npm run lint
+npm run typecheck   # tsc --noEmit: строго для .ts/.tsx, старый JS типами не проверяется
+npm test            # Vitest: src/**/*.test.ts и .tsx
 ```
 
 ## Устройство
@@ -21,6 +23,7 @@ npm run lint
 | `src/comparison.js` | слепое A/B-сравнение моделей |
 | `public/i18n.js` | переводы интерфейса (7 языков), `window.setLanguage` |
 | `public/demo/` | ролики первого экрана, см. README там |
+| `tsconfig.json`, `vitest.config.ts` | типы и тесты нового кода на TypeScript, см. `../docs/superpowers/plans/legacy-migration/50-tooling.md` |
 
 Логика страниц пока не переписана на идиоматический React: компоненты рисуют
 разметку, а `initLegacy()` / `initTraining()` / `initCompare()` после

@@ -1,0 +1,457 @@
+# Ответы API: каталог маршрутов M, расхождения с P, задание на эталоны (на a4610e3 и e3a9fa2)
+
+Дата: 2026-10-19. Часть этапа 1 плана (`00-plan.md`): «ответы API с эталонами». У маршрутов нет схем ответов (замеры в `00-plan.md`), поэтому типы ответов на границе API пишутся вручную; этот документ — их источник. Бэкенд не менялся. Скрипт `app/tools/capture_api_fixtures.py` и эталоны `frontend/test/fixtures/api/` в документ не входят: их делает отдельный исполнитель по нему (раздел 5).
+
+## 0. Исходные данные
+
+| Что | Значение |
+|---|---|
+| M | `main` на `a4610e3` (так в аудите и в `00-plan.md`). Код читался из worktree `.worktrees/userflow-bugs` (HEAD 2482e85). Сверка: `git diff --stat a4610e3 main -- app/api` и `git diff --stat a4610e3 HEAD -- app/api` пусты, то есть `app/api` одинаков на a4610e3, на вершине main (4f67ed3) и в этом worktree. |
+| P | `production-v1.0` на `e3a9fa2`. Читался только через `git show e3a9fa2:<путь>` и `git grep -n <шаблон> e3a9fa2`. |
+| W01 | Незакоммиченная публикация клипа в `.worktrees/production-pilot` (аудит, раздел 4). В коде M и P её нет. Здесь учтена одним правилом: `publishing` — активный статус (1.7); эталоны с ним снимаются после коммита автора. |
+| Аудит | `C:\projects\PeakClip\docs\audits\2026-10-19-production-react-compatibility\README.md`. Не правился и целиком не читался: смотрелись таблица обозначений и строки про маршруты, ключи идемпотентности и W01. `HANDOFF.md` и `VERIFICATION.md` не открывались. ID требований (P01, M01 и другие) приведены в разделе 2. |
+| Серия | Соседние документы: `00-plan.md`, карты 10–13, `20-bridges.md`, `30-source-tests.md`, `50-tooling.md`. |
+| Читатель | Исполнитель, который по этому документу напишет `app/tools/capture_api_fixtures.py` и снимет эталоны в `frontend/test/fixtures/api/`. |
+| Чего нет на диске | `app/tools/capture_api_fixtures.py` и `frontend/test/fixtures/api/` не существуют ни в одном worktree проекта (проверено 2026-10-19 поиском по `C:\projects\PeakClip` до глубины 8). Этот документ их не создаёт. |
+
+Как читать пометки:
+
+- Колонка «В P» в каталоге: `=` значит, что `return` и `raise` самого маршрута у P и M совпадают (внутренности хелперов сравнивались только для истории, сервиса задач и хранилища задач); иначе написано, чем P отличается; `нет` значит, что в P маршрута нет; `только P` значит, что маршрута нет в M.
+- `(?)` значит, что форма выведена из вызываемого хелпера или докстринга, а не из литерала в маршруте. Подтверждать эталоном.
+- Сравнение с `git show` делайте через `diff --strip-trailing-cr`: файлы worktree могут быть с CRLF.
+
+## 1. Общие правила API
+
+### 1.1 Роутеры
+
+| Роутер (файл в `app/api/routers/`) | Префикс | Доступ на весь роутер |
+|---|---|---|
+| `account.py` | `/api` | `current_user` |
+| `auth.py` | `/api/auth` | по маршруту |
+| `public.py` | полные пути: `/api/...`, `/files/...`, `/fonts/...` | по маршруту |
+| `lab.py` | полные пути: `/api/training`, `/api/model-comparison`, `/api/graded-v3`, `/api/data`, `/api/lore` | `require_admin`; при выключенной лаборатории (`health.lab` равно false) маршрутов нет и ответ 404 (?) |
+| `metrics.py` | `/metrics` | Если задан `settings.metrics_token`, нужен заголовок `Authorization: Bearer <токен>`; без токена маршрут открыт только при отсутствии базы. Иначе 404 `Not found`. Скрыт из OpenAPI. |
+| `spa.py` | `/{path:path}`, подключается последним | нет; в OpenAPI не входит |
+
+Состав: 93 маршрута (account 16, auth 13, public 45, lab 18, metrics 1). Без скрытого из схемы `/metrics` их 92, как в замерах `00-plan.md`. Общих с P по методу и пути 89, только M 4, только P 6.
+
+`lab.py`, `metrics.py`, `errors.py` и `state.py` у M и P идентичны (без учёта CR). `spa.py` и `schemas_auth.py` отличаются мелочами (раздел 2).
+
+### 1.2 Доступ (колонка «Доступ»)
+
+- `guest` — без сессии.
+- `user` — `current_user`: в сервисном режиме без cookie отвечает 401 `Нужно войти`.
+- `verified` — `verified_user`: то же и 403 `email_not_verified`, пока почта не подтверждена.
+- `admin` — `require_admin`: 401, 403 `Только для администратора`.
+
+### 1.3 Формат ошибок
+
+- Строка: `HTTPException(status, "<строка>")` отдаёт `{"detail": "<строка>"}`. Строка бывает кодом (`email_taken`, `idempotency_key_required`, `pilot_paused`) или русской фразой (`Нужно войти`, `Задача не найдена`). Тексты кодов подбирает интерфейс (`frontend/src/components/auth/messages.js`), поэтому код нельзя заменять фразой.
+- Объект: `{"detail": {"code": "...", "message": "..."}}` или `{"detail": {...}}`. Так отвечают `ClipManageError.payload()` (коды `not_found`, `run_active`, `comparison`, `union`, `single_clip`, `sequential_replace`, `local_mode`), `QuotaError.payload()` (402), `no_source`, `no_words`, а в P ещё `storage_exhausted` с полями `usedBytes` и `limitBytes`.
+- Ошибки рендера (`RerenderError`): `{"detail": "<текст>"}` со статусом из исключения. В M текст берётся из `exc.message`, в P — человекочитаемый из `failures.describe`.
+- 422 от pydantic: стандартное FastAPI `{"detail": [{"type", "loc", "msg", "input"}]}`. Своих обработчиков исключений в приложении нет.
+- 429: `{"detail": "Слишком часто. Подождите немного и повторите."}`. В P добавлен заголовок `Retry-After` (секунд окна).
+- Несуществующий маршрут любым методом под `/api/` — 404 `{"detail": "Not Found"}` (`spa.py`). Это важно для совместимости: POST или PUT на путь, где есть только GET, тоже даёт 404, а не 405.
+- Файловые ответы, редиректы 307 и картинки JSON не содержат.
+
+### 1.4 Сессия и режимы
+
+- Сессия — cookie `peakclip_session`. Её ставят `signup`, `login` и `google/callback`, снимают `logout` и смена или сброс пароля. CSRF-токенов нет.
+- Сервисный режим — когда задана база (`health.auth` равно true). Эталоны снимать только в нём: без аккаунтов `current_user` возвращает пустое значение, лимитов и идемпотентности нет.
+- Режим разработчика: заголовок `DEV_HEADER` (`jobs/quota.py`) со значением `1`, действует только для администратора или при `PEAKCLIP_DEV_UNLIMITED`; тогда `quota.unlimited` равно true.
+
+### 1.5 Идемпотентность
+
+Заголовки `Idempotency-Key` и `X-Idempotency-Key` равнозначны, максимум 128 символов.
+
+| Операция | M | в P |
+|---|---|---|
+| `POST /api/jobs` | Необязателен. Работает только при включённых аккаунтах. Ключ длиннее 128 молча игнорируется. Повтор отдаёт тот же `job_id` из Redis, окно 60 секунд. | Необязателен. Длиннее 128: 400 `invalid_idempotency_key`. Окно 24 часа в базе. Повтор: 202 `{job_id}` прежнего задания до проверок паузы, лимитов и квоты. Тот же ключ с другим телом: 409 `idempotency_conflict`. Задание, упавшее с `QueueUnavailable`, повтором не считается. |
+| `POST /api/clips/rerender-title`, `rerender-title-batch`, `rerender-framing` | Ключ не нужен и не учитывается. | В сервисном режиме обязателен. Нет ключа: 400 `idempotency_key_required`. Длиннее 128: 400 `invalid_idempotency_key`. Повтор с тем же ключом и телом: 202 `{render_id}` прежнего рендера. Другое тело: 409 `idempotency_conflict`. Хеш запроса включает вид (`title`, `title-batch`, `framing`). В локальном режиме ключ не требуется. |
+| `POST /api/jobs/{id}/clips`, `.../clips/{key}/replace` | Не учитывается. | Необязателен. Повтор отдаёт прежний исход; другое тело: 409 `idempotency_conflict`. |
+| `POST /api/clips/switch-version`, `POST /api/clips/restore-title` | Нет. | Ключ не требуется. Защита другая: раздел 1.6. |
+
+### 1.6 Допуск новой работы в P (в M нет)
+
+Проверки выполняются до постановки работы и дают отказы, которых у M нет:
+
+- `pilot_paused`: 503 с телом `{"detail": "pilot_paused"}`, пока `settings.pilot_paused` включён. История, скачивание и отмена остаются доступными.
+- Нехватка места на диске: 503 с кодом из `DiskCapacityError` и `Retry-After: 300`.
+- Лимит хранилища аккаунта: 402 `{"detail": {"code": "storage_exhausted", "usedBytes": n, "limitBytes": n}}`.
+- Лимиты частоты `spend(...)`: 429 есть и в M, но в P они расставлены шире (рендеры, версии, источники, кадр субтитров, отзыв о прогоне, подготовка вставок), и ответ несёт `Retry-After`.
+
+Где применяется `_require_pilot_open` в P: запуск задания (`POST /api/jobs`, внутри допуска), дорезка и замена клипов, `footage/{id}/prepare`, `footage/upload` и `footage/link` (последние два по строкам вызова, (?)), три рендера, `restore-title`, `switch-version`.
+
+### 1.7 Статусы задания
+
+- В базе (`app/models/job.py`, одинаково у M и P): `queued`, `running`, `done`, `error`, `cancelled`. Активные: `queued`, `running`. Завершённые: `done`, `error`, `cancelled`.
+- В `GET /api/runs` поле `status` строки истории: `error`, `cancelled` или значение из `KNOWN_RUN_STATUSES` (`ok`, `degraded`, `partial`, `empty`), иначе `ok`.
+- Резерв под W01: `publishing` — активный статус рядом с `queued` и `running`, не терминальный и не успех. Ни M, ни P его пока не отдают (в коде строки `publishing` нет). Интерфейс обязан: считать его активным (блокировка нового запуска, восстановление после перезагрузки, опрос, отмена по ответу сервера), не показывать 100% до прихода `done` (в W01 прогресс удерживается на 98–99%). Место под статус в типах резервируется сразу.
+- Эталоны со статусом `publishing` не придумываются: по `00-plan.md` они снимаются с настоящих ответов после коммита автора W01. До тех пор в манифесте (5.5) для них заведены записи `kind: "pending"` без файла.
+
+## 2. Расхождения P и M (сводка)
+
+По составу маршрутов: общих 89, только M 4 (`POST /api/clips/{id}/download`, `PUT` и `DELETE /api/runs/{run_id}/clips/{key}/rating`, `GET /api/twitch/clip-info`), только P 6 (`GET /api/clips/{id}/open`, `GET /api/account/active-job`, `PUT /api/runs/{run_id}/pilot-feedback`, `GET /api/auth/legal`, `GET /api/clips/subtitles/frame`, `GET` и `HEAD /api/jobs/{job_id}/clean/{filename}`).
+
+В колонке «Область» в скобках ID требований аудита. Последний столбец — что произойдёт, если клиент одной ветки попадёт на сервер другой.
+
+| № | Область | M | в P | Последствие |
+|---|---|---|---|---|
+| 1 | Скачивание клипа (M01) | `GET /api/clips/{id}/download` — 307 на подписанную ссылку (attachment) и запись сигнала `via=link`. `POST /api/clips/{id}/download` — 200 `{url}` и сигнал `via=button`. | `GET .../download` — 307 с `Cache-Control: no-store`, сигнала нет. POST нет. Есть новый `GET /api/clips/{id}/open` — 307 с `no-store`. | Клиент M на P: POST даёт 404 `Not Found`. Клиент P на M: `/open` даёт 404. Решения плана (`00-plan.md`, «Требования production»): не делать POST ради сигнала и затем GET ради файла (два события на одно действие); открытие плеера и миниатюры — не скачивание. По M01 сигнал скачивания остаётся и на GET-редиректе объединённого сервера. |
+| 2 | Рендер: `rerender-title`, `rerender-title-batch`, `rerender-framing` (P06) | Ключ идемпотентности не нужен. | В сервисном режиме обязателен `Idempotency-Key`; без него 400 `idempotency_key_required`. Повтор: 202 прежнего `render_id`. Новые 503: `render_already_queued`, `render_queue_full` (Retry-After 120), `render_queue_unavailable` (30; при блокировке ключа 10). Плюс допуск из 1.6. | Клиент M на P без адаптера получает 400. Клиент P на M: лишний заголовок игнорируется. |
+| 3 | `switch-version` и `restore-title` (P08) | Допуска и лимитов нет. | Ключ не требуется. Допуск из 1.6 и лимиты `clip-version` 12 в минуту и 120 в час (429). Ответ 402 `storage_exhausted`. Маршрут `restore-title` есть и в M, и в P; вызывает его только фронтенд P (`frontend/src/legacy.js`), во `frontend/src` M вызова нет. | Клиент M обычно не вызывает `restore-title`. Новые коды 402, 429 и 503 нужно обрабатывать в обоих маршрутах. |
+| 4 | Запуск задания, `submitJob` в P (P02) | Ключ необязателен, окно 60 с, Redis. | Ключ необязателен, окно 24 ч, база, 400 и 409, раздел 1.5. 503 `queue_unavailable` и `queue_full` кодами (в M русские фразы). | Клиент должен отправлять один и тот же ключ и тело при повторе. |
+| 5 | Активное задание (P04) | `GET /api/jobs/active` и `GET /api/runs/active`. | Те же и `GET /api/account/active-job` (только P). Форма `{job: Describe}` одинакова у `/api/jobs/active` и `/api/account/active-job`; `/api/runs/active` отдаёт `{run: Run}`. | Клиент P на M: 404 на `active-job`. |
+| 6 | Отзыв о прогоне (P15) | Нет. | `PUT /api/runs/{run_id}/pilot-feedback`; оценка 1–5 и заметка; в истории у run появляется `feedback`. | Не путать с оценкой клипа 0–3 из M (п. 12). Сохранить оба контракта. |
+| 7 | `GET /api/health` (P01) | Нет поля `pilotPaused`. | Есть `pilotPaused` (bool). `local_ml.reason` фильтруется `_public_model_reason`. | Отсутствие поля у M означает «не на паузе». При неизвестном health форму запуска не разблокировать (аудит P01). |
+| 8 | Пауза пилота (P01) | Нет. | 503 `pilot_paused` на новой работе (1.6). | |
+| 9 | Кадр субтитров (P10) | Нет. | `GET /api/clips/subtitles/frame` — только P (PNG). | Клиент P на M: 404. |
+| 10 | Чистый мастер | Нет. | `GET` и `HEAD /api/jobs/{job_id}/clean/{filename}` — только P (mp4). | Клиент P на M: 404. |
+| 11 | Юридические ссылки | Нет. | `GET /api/auth/legal` — только P. | Клиент P на M: 404. |
+| 12 | Оценка клипа 0–3 и Twitch Clip (M01, M02) | `PUT` и `DELETE /api/runs/{run_id}/clips/{key}/rating`; `rating` у клипа в истории; `clip_ratings` и `clip_events` в экспорте. `GET /api/twitch/clip-info`; `mode: "clip"` и `model_track` в `JobRequest`. | Нет ни одного. В `JobRequest` режим только `highlights` или `sequential`. | Клиент M на P: rating и `clip-info` дают 404; `mode: "clip"` даёт 422. |
+| 13 | Форма истории (`GET /api/runs`, `/api/runs/{id}`) | У клипа `rating`. | У run `feedback`, `sourceCredit`, `errorMessage`, `errorKind`; у клипа нет `rating`; статусы субтитров берутся у активной версии. | Поля, которых нет у ветки, читать как отсутствующие. |
+| 14 | `GET /api/account/storage` | `outputBytes`, `cacheBytes`, `freeBytes`, `retentionDays`. | Дополнительно `outputChargedBytes`, `outputLimitBytes`. | |
+| 15 | `GET /api/jobs/{id}` | Есть `single_clip`. | Нет `single_clip`; есть `error_code` (`queue_lost` или null); в `job` у завершённых run есть `retry_params`. | |
+| 16 | `youtube/info`, `twitch/info`, `kick/info` | Открыты всем; 502 с подробным текстом. | Нужен `verified`; лимиты `source-info`; 502 с общим текстом; у Kick свой 502. | Гость на P получает 401, неподтверждённый 403. |
+| 17 | Auth | `email/verify` — 204 без тела. `signup` без версии условий. | `email/verify` — 200 `{"email": ...}`. `signup` принимает `terms_version` и отвечает 400 `terms_outdated`; `rate_limited` в трёх местах. `forgot_password` с ранними выходами, `delete_account` через `_delete_account_locked`; набор кодов `change_password` и `delete_account` в P сверять эталоном. | |
+| 18 | Запросы | Стилей субтитров девять. `new_title` без предела. Пакет без предела. | Десятый стиль `hype_bounce`. `new_title` не длиннее 200. Пакет не больше 20. | Клиент P на M с `hype_bounce` получает 422. |
+| 19 | Вставки (`footage`) | `teaser` доступен `user`. `DELETE` не проверяет активные рендеры. | `teaser` требует `verified`. `GET /api/footage` дополнен `own_retention_days`. `prepare` под `pilot_paused` и лимитом `footage-prepare` (120 в час); `upload` и `link` под `pilot_paused`. `upload` — 408 при слишком долгой загрузке. `DELETE /api/footage/{id}` — 401, если аккаунт удалён, и 409 `footage_render_busy`, пока у аккаунта есть рендер в статусах `pending`, `queued`, `running`. Кэш-заголовки через `_footage_cache_headers`. | |
+| 20 | Ошибки клипов | `clips/source` и `clips/subtitles` отвечают текстом `exc.message`. | Через `_render_http_error`: человекочитаемый текст из `failures.describe`. `clips/source`: `inline` и `private, no-store`. | |
+| 21 | `GET /api/renders/{id}` | 404 `Перерисовка не найдена`. | Дополнительно 503 `render_queue_unavailable` (Retry-After 30). | |
+| 22 | Экспорт `GET /api/account/export` | `account`, `runs`, `usage`, `clip_ratings`, `clip_events`. | Нет `clip_ratings` и `clip_events`. Добавлены `accepted_terms_version`, `runs[].feedback`, `runs[].renders`, `presets`, `sessions`, `audit`, `invitations`; `params` и `error` очищены. | |
+| 23 | Служебные | `ready` без `diagnostics`; `model/status` отдаёт ответ целиком. | `ready` с `diagnostics`; `model/status` без админа: только `available` и `reason`. | |
+| 24 | `spa.py` | Документация FastAPI доступна. | В сервисном режиме `openapi.json`, `docs`, `redoc` дают 404. | Эти адреса не снимать. |
+| 25 | Версии и оценки версий (`/api/runs/{run_id}/candidates/{candidate_id}/versions...`) | Проверки доступа нет. | Вызывается `_check_version_access`. | Фронтенд M эти маршруты не вызывает. |
+
+## 3. Каталог маршрутов M
+
+Столбцы: маршрут, доступ, запрос, успех, ошибки, в P. Формы объектов (`Account`, `Run`, `Describe` и другие) описаны в разделе 4. Модели запросов лежат в `app/api/schemas.py` и `app/api/schemas_auth.py`.
+
+### 3.1 Вход и аккаунт (`/api/auth`)
+
+| Маршрут | Доступ | Запрос | Успех | Ошибки | В P |
+|---|---|---|---|---|---|
+| `POST /api/auth/signup` | guest | `SignupRequest`: `name` (до 40), `email`, `password`, `terms`, `invite_token` | 201 `Account`, cookie | 400 `terms_required`, `invite_required`, `invite_invalid`, `invite_used`, `invite_expired`, `invite_mismatch`; 409 `email_taken`; 429 `rate_limited` | Запрос с `terms_version` (до 64); добавлен 400 `terms_outdated` |
+| `POST /api/auth/login` | guest | `LoginRequest`: `email`, `password`, `remember` (по умолчанию true) | 200 `Account`, cookie | 401 `credentials_invalid`; 429 `rate_limited` | = |
+| `POST /api/auth/logout` | guest | нет | 204, cookie снята | нет | = |
+| `POST /api/auth/logout-all` | user | нет | 204 | 401 | = |
+| `GET /api/auth/me` | user | нет | 200 `Account` | 401 `Нужно войти` | = |
+| `POST /api/auth/email/verify` | guest | `{token}` | 204 | 400 `token_expired` | 200 `{email}` |
+| `POST /api/auth/email/resend` | user | нет | 200 `{delivery: "none", alreadyVerified: true}` или `{delivery}` | 429 `rate_limited`; 502 с кодом почты | = |
+| `POST /api/auth/password/forgot` | guest | `{email}` | 204 | 429 `rate_limited` | Ранние выходы (204), форма та же |
+| `POST /api/auth/password/reset` | guest | `{token, password}` | 204; все сессии отозваны, cookie снята, новая сессия не создаётся | 400 `token_expired` | = |
+| `POST /api/auth/password/change` | user | `{current_password, new_password}` | 204 | 401 `credentials_invalid` | Набор исключений в теле отличается, сверить эталоном |
+| `GET /api/auth/google/start` | guest | `next` | редирект на Google, ставит короткоживущую cookie состояния | при выключенном входе редирект обратно с `google_off` | = |
+| `GET /api/auth/google/callback` | guest | `code`, `state`, `error` | редирект, cookie сессии | редирект обратно с кодом ошибки: `google_off`, `google_denied`, `google_state`, `rate_limited`, `google_failed` и другие | = |
+| `POST /api/auth/account/delete` | user | `{password}` | 204 | 401 `confirm_mismatch`, `credentials_invalid` | Тело вынесено в `_delete_account_locked`, сверить эталоном |
+
+### 3.2 История, клипы в истории, аккаунт (`/api`, доступ `user`)
+
+| Маршрут | Запрос | Успех | Ошибки | В P |
+|---|---|---|---|---|
+| `GET /api/runs` | нет | 200 `{runs: [Run], total, active: Run или null}`; в списке завершённые, свежие сверху, до 50, закреплённые приходят всегда | 401 | Форма `Run` другая (раздел 2, п. 13) |
+| `GET /api/runs/active` | нет | 200 `{run: Run или null}`; у Run есть `status`, `live`, `expiresAt` | 401 | = |
+| `GET /api/runs/{run_id}` | нет | 200 `Run` | 404 `Прогон не найден` | Форма `Run` другая |
+| `POST /api/runs/clear` | нет | 200 `{deleted, skipped}` | 401 | = |
+| `DELETE /api/runs/{run_id}` | нет | 204 | `{code, message}` с кодом `not_found` (404) и другими из `ClipManageError` | = |
+| `PUT /api/runs/{run_id}/pin` | `{pinned: bool}` | 200 `{pinned: bool, ...}` (?) | как у `DELETE` | = |
+| `PUT /api/runs/{run_id}/clips/{key}/favorite` | `{favorite: bool}` | 200 `{favorite: bool}` | как у `DELETE` | = |
+| `PUT /api/runs/{run_id}/clips/{key}/rating` | `ClipRatingRequest`: `grade` 0–3 (строго число), `reasons` (до 9 значений из: `no_audio`, `bad_video`, `desync`, `wrong_moment`, `cut_start`, `cut_end`, `bad_frame`, `subtitles`, `title`), `note` до 1000 | 200 `{rating: ...}` (?) | как у `DELETE`; 422 | нет |
+| `DELETE /api/runs/{run_id}/clips/{key}/rating` | нет | 204 | как у `DELETE` | нет |
+| `GET /api/clips/{clip_id}/url` | нет | 200 `{url}` | 404 `Файл не найден` | = |
+| `GET /api/clips/{clip_id}/download` | нет | 307 на подписанную ссылку; пишет сигнал `via=link` | 404 `Файл не найден` | 307 с `Cache-Control: no-store`; сигнала нет |
+| `POST /api/clips/{clip_id}/download` | нет | 200 `{url}`; пишет сигнал `via=button` | 404 `Файл не найден` | нет (404 `Not Found`) |
+| `GET /api/renders/{render_id}` | нет | 200 `RenderState` | 404 `Перерисовка не найдена` | Добавлен 503 `render_queue_unavailable` |
+| `GET /api/account/storage` | нет | 200 `Storage` | 401 | Добавлены `outputChargedBytes`, `outputLimitBytes` |
+| `GET /api/account/export` | нет | 200 JSON-выгрузка (раздел 2, п. 22) | 401 | Другой состав |
+| `GET /api/account/quota` | нет | 200 `Quota` | 401 | = |
+
+### 3.3 Источники и запуск (`public.py`)
+
+| Маршрут | Доступ | Запрос | Успех | Ошибки | В P |
+|---|---|---|---|---|---|
+| `GET /api/youtube/info` | guest | `url` | 200 `{id, title, duration, heatmap, audio_tracks: []}` | 400 текст; 502 текст | `verified`, лимиты, 502 общим текстом |
+| `GET /api/twitch/info` | guest | `url` | 200 `{title, duration}` | 400; 502 | `verified`, лимиты, 502 общим текстом |
+| `GET /api/twitch/clip-info` | guest | `url` | 200 `{title, duration, channel}` | 400; 502 | нет |
+| `GET /api/kick/info` | guest | `url` | 200 `{title, duration}` | 400; 502 | `verified`, лимиты, свой 502 |
+| `POST /api/jobs` | verified | `JobRequest` (`url`, `top`, `candidate_count`, `reranker`, `model_track`, `mode`, `platform`, `vertical`, `resolution`, `subtitle_style` и другие, значения по умолчанию в `schemas.py`) | 202 `{job_id}` | 400 (площадка, режим, локальная ML, `candidate_count must be at least top`, текст `sources.normalize`); 402 `QuotaError.payload()`; 403 (staged-модель вне режима разработчика); 409 `Уже выполняется другой запуск...`; 503 (нет инструментов, ML, очередь) | Разделы 1.5 и 1.6; нет `model_track` и `mode: "clip"`; новые 400 `ollama_requires_lab`, `invalid_idempotency_key`; 409 `idempotency_conflict`; 503 `pilot_paused`, `queue_unavailable`, `queue_full`; 429 |
+| `GET /api/jobs/active` | guest | нет | 200 `{job: Describe или null}`; гость получает `{job: null}` | нет | = по форме; внутри `resume_active_for` |
+| `GET /api/jobs/{job_id}` | user | `log_from` (по умолчанию 0) | 200 `JobStatus` | 401 `Нужно войти`; 404 `Задача не найдена` | `error_code` и `job.retry_params` добавлены, `single_clip` убран |
+| `POST /api/jobs/{job_id}/cancel` | user | нет | 200 (ответ `store.cancel`, (?)) | 404 `Задача не найдена` | = |
+| `POST /api/jobs/{job_id}/feedback` | user | `FeedbackRequest` (слепое A/B: `overall_choice`, `ratings`) | 200 `{ok: true, comparison}` | 401, 404, 409, 400 с текстами | = |
+| `GET /api/jobs/{job_id}/moments` | user | нет | 200 список моментов (`store.moments_for`, (?)) | `{code, message}` из `ClipManageError` | = |
+| `POST /api/jobs/{job_id}/clips` | verified | `ClipAddRequest`: `count` 1–20, `candidate_id` | 202 `{extension_id, ops: [...]}` (?) | 501 `{code: "local_mode"}`; 404 `not_found`; 409 `run_active`, `comparison`, `union`, `single_clip`; 400; 402; 429 | Необязательный `Idempotency-Key`; допуск из 1.6 |
+| `POST /api/jobs/{job_id}/clips/{key}/replace` | verified | `ClipReplaceRequest`: `candidate_id` | 202 как выше | как выше; 409 `sequential_replace` | как выше |
+| `DELETE /api/jobs/{job_id}/clips/{key}` | user | нет | 204 | `{code, message}` из `ClipManageError` | = |
+| `GET /api/model/status` | guest | `track`: `active` или `staged_v3` | 200 статус ранкера | нет | Без админа только `{available, reason}` |
+| `GET /api/title-style` | guest | нет | 200 `TitleStyleDefaults` | нет | = |
+
+### 3.4 Клипы и редактор (`public.py`)
+
+Рендер-маршруты в P защищены `dependencies=[Depends(verified_user)]`; у M декоратор в этом сравнении не различался, доступ принят тем же (?).
+
+| Маршрут | Доступ | Запрос | Успех | Ошибки | В P |
+|---|---|---|---|---|---|
+| `GET /api/clips/source` | user | `clip`, `target`: `horizontal` или `vertical` | 200 mp4 (вложение) | 401 `Нужно войти`; 404 `{code: "no_source", message}`; `RerenderError` (`detail` — строка) | Отдаётся inline с `private, no-store`; тексты ошибок человекочитаемые |
+| `GET /api/clips/subtitles` | user | `clip`, `style`, `target`, `position`: `auto`, `bottom`, `middle`, `top` | 200 JSON слов с `ETag`, `Cache-Control: private, no-cache`; 304 по `If-None-Match` | 401; 422 `Неизвестный стиль субтитров`; 404 `{code: "no_words", message}` | Тексты ошибок человекочитаемые |
+| `POST /api/clips/rerender-title` | verified | `RerenderTitleRequest`: `clip_url`, `vertical_url`, `subtitle_url`, `new_title`, `subtitle_style`, `title_style`, `color_grade`, `music`, `footage`, `subtitles`, `title_profile` | Сервис: 202 `{render_id}`, дальше опрос `GET /api/renders/{id}`. Локально: 200 результат `rerender.burn` | `RerenderError` (`detail` — строка со статусом исключения); 401 | Разделы 1.5, 1.6 и п. 2 сводки; `new_title` до 200 |
+| `POST /api/clips/rerender-title-batch` | verified | `{items: [RerenderTitleRequest]}` | Сервис: 202 `{render_id}`. Локально: 200 `{ok: true, results: [...]}` | 402 квота (в P проверка числа клипов) | Ключ обязателен; элементов не больше 20 |
+| `POST /api/clips/rerender-framing` | verified | `RerenderFramingRequest`: `clip_url`, `vertical_url`, `subtitle_url`, `version_id`, `mode`, `manual_crop`, `color_grade` | Сервис: 202 `{render_id}`. Локально: 200 результат `render_framing` | `RerenderError` (`detail` — строка) | Ключ обязателен |
+| `POST /api/clips/restore-title` | verified | `RestoreTitleRequest`: `clip_url`, `vertical_url` | 200 `VersionResult` | `RerenderError` (`detail` — строка) | Ключ не нужен; допуск 1.6; 402 `storage_exhausted` |
+| `POST /api/clips/switch-version` | verified | словарь без схемы (`payload: dict`) | 200 `VersionResult` | `RerenderError` (`detail` — строка) | Ключ не нужен; допуск 1.6; 402 `storage_exhausted` |
+| `GET /api/runs/{run_id}/candidates/{candidate_id}/versions` | guest | нет | 200 `{versions: [...]}` | нет | `_check_version_access` |
+| `POST /api/runs/{run_id}/candidates/{candidate_id}/versions/{version_id}/ratings` | guest | `VersionRatingRequest` | 200 `{rating_id, version_id}` | 400 текст | `_check_version_access` |
+| `GET .../versions/{version_id}/ratings` | guest | нет | 200 `{ratings: [...]}` | нет | `_check_version_access` |
+
+### 3.5 Музыка, вставки, шрифты, файлы (`public.py`)
+
+| Маршрут | Доступ | Успех | Ошибки | В P |
+|---|---|---|---|---|
+| `GET /api/music/trends` | guest | 200 `{...trends, burn, full}` | 503 текст | = |
+| `GET /api/music/search?q=` | guest | 200 результаты поиска | 400; 503 | = |
+| `GET /api/music/peaks/{track_id}` | guest | 200 пики превью | 404; 503 | = |
+| `GET /api/music/full/{track_id}` | guest | 200 `{id, duration, peaks, source, title}` | 404 (в том числе `Полный трек на этом сервере выключен`); 503 | = |
+| `GET /api/music/audio/{track_id}` | guest | 200 аудио `audio/mp4`, `private, max-age=3600` | 404 `Трек не загружен` | = |
+| `GET /api/music/track/{track_id}` | guest | 200 свежая ссылка на превью | 404; 503 | = |
+| `GET /api/footage` | user | 200 `{items, presets, links, upload_mb, own_limit}` | 401 | + `own_retention_days` |
+| `GET /api/footage/{id}/thumb` | user | 200 jpeg, `private, max-age=3600` | 404 `Обложки нет` | Заголовки через `_footage_cache_headers` |
+| `GET /api/footage/{id}/preview` | user | 200 mp4, `private, max-age=3600` | 404 `Ролик не подготовлен` | Заголовки через `_footage_cache_headers` |
+| `GET /api/footage/{id}/teaser` | user | 200 mp4, `private, max-age=86400` | отказ вставок (`_footage_refusal`, (?)) | `verified` |
+| `POST /api/footage/{id}/prepare` | verified | 200 `{id, title, duration, has_audio}` | отказ вставок | 503 `pilot_paused`; лимит `footage-prepare` |
+| `POST /api/footage/upload` | verified | 200 элемент вставки (?) | 400 `Файл пустой`; слишком большой файл; отказ вставок | 408 при медленной загрузке; 503 `pilot_paused` (?) |
+| `POST /api/footage/link` | verified | 200 элемент вставки (?) | 404 `Вставка по ссылке на этом сервере выключена`; 400 | 503 `pilot_paused` (?) |
+| `DELETE /api/footage/{id}` | user | 200 `{ok: true}` | отказ вставок | 401; 409 `footage_render_busy` |
+| `GET /fonts/subtitle.ttf` | guest | 200 `font/ttf`, immutable | 404 | = |
+| `GET /fonts/subtitle/{face}.ttf` | guest | 200 `font/ttf`, immutable | 404 | = |
+| `GET` и `HEAD /files/{path}` | user | 200 файл | 404 `Файл не найден` | = |
+
+### 3.6 Служебные
+
+| Маршрут | Доступ | Успех | Ошибки | В P |
+|---|---|---|---|---|
+| `GET /api/live` | guest | 200 `{ok: true}` | нет | = |
+| `GET /api/ready` | guest | 200 `{ok, checks}`; при `ok` равном false статус ответа 503 | нет | + `diagnostics` |
+| `GET /api/health` | guest | 200 `Health` (расширенный состав видит администратор или режим разработчика) | нет | + `pilotPaused` |
+| `GET /metrics` | токен или режим без базы | 200 `text/plain` (Prometheus) | 404 `Not found` (раздел 1.1) | = |
+| `GET /api/<что угодно>` | guest | нет | 404 `{"detail": "Not Found"}` | = |
+| `POST`, `PUT`, `PATCH`, `DELETE` на неизвестный путь | guest | нет | 404 `{"detail": "Not Found"}` | = |
+| `GET` и `HEAD` не под `/api` | guest | файлы из `frontend/dist`; незнакомый путь — `index.html`; если интерфейс не собран — 503 HTML | нет | В сервисном режиме `docs`, `openapi.json`, `redoc` — 404 |
+
+### 3.7 Лаборатория (`lab.py`, доступ `admin`, у M и P идентична)
+
+| Маршрут | Успех | Ошибки |
+|---|---|---|
+| `POST /api/training/jobs` | 200 `{job_id}` | 400, 409, 503 |
+| `GET /api/training/jobs/{job_id}` | 200 `{status, error, log, current_index, total, progress, vods, dataset}` | 404 |
+| `POST /api/training/runs/{run_id}/labels` | 200 `{ok: true, ..., dataset}` | 400, 404 |
+| `GET /api/training/stats` | 200 статистика разметки | нет |
+| `POST /api/training/runs/{run_id}/annotations` | 200 `{ok: true, ..., dataset}` | 400, 404 |
+| `GET /api/graded-v3/validation` | 200 публичная сводка | нет |
+| `POST /api/graded-v3/validation/{comparison_id}/feedback` | 200 `{ok, submitted_comparison_id, gate, result}` | 404, 409 |
+| `POST /api/model-comparison/jobs` | 200 `{job_id}` | 400, 409, 503 |
+| `GET /api/model-comparison/jobs/{job_id}` | 200 `{status, error, log, progress, result}` | 404 |
+| `GET /api/model-comparison/runs/{run_id}` | 200 публичная форма запуска разметки | 404 |
+| `POST /api/model-comparison/runs/{run_id}/resume` | 200 `{job_id, already_running}` | 404, 409 |
+| `PUT /api/model-comparison/runs/{run_id}/draft` | 200 `{ok: true, ...}` | 400, 404 |
+| `POST /api/model-comparison/runs/{run_id}/submit` | 200 `{ok: true, result}` | 400, 404, 409 |
+| `POST /api/model-comparison/runs/{run_id}/missed-moments` | 200 `{ok: true, moment}` | 400, 404 |
+| `GET /api/data/status` | 200 `{cache_dir, database_path, model_registry_path, active_experiment_id, stats, alternate_cache, warning}` | нет |
+| `GET /api/model-comparison/validation-report` | 200 сводка | нет |
+| `GET /api/lore/status` | 200 статус | нет |
+| `POST /api/lore/refresh` | 200 результат обновления | нет |
+
+Лаборатория нужна интерфейсу только на страницах `/training` и `/compare`. Для эталонов достаточно по одному успешному ответу на маршрут и одного отказа (401 или 403 для не администратора, 404 при выключенной лаборатории).
+
+### 3.8 Только P (в M маршрута нет)
+
+| Маршрут | Доступ | Запрос | Успех | Ошибки |
+|---|---|---|---|---|
+| `GET /api/clips/{clip_id}/open` | user | нет | 307 на свежую подписанную ссылку, `Cache-Control: no-store` | 404 `Файл не найден` |
+| `GET /api/account/active-job` | user | нет | 200 `{job: Describe или null}` | 401 |
+| `PUT /api/runs/{run_id}/pilot-feedback` | verified | `{rating: 1–5 или null (строго число), note: строка, обрезается}`, лишние поля запрещены | 200 `{feedback: {rating, note, updatedAt}}`; создаёт или обновляет отзыв владельца для завершённого run | 404 `Прогон не найден` (чужой, неизвестный или не завершённый: допустимы `done`, `error`, `cancelled`); 429 |
+| `GET /api/auth/legal` | guest | нет | 200 `{published: false, termsVersion: null, termsUrl: null, privacyUrl: null}` или `{published: true, termsVersion, termsUrl, privacyUrl}` | нет |
+| `GET /api/clips/subtitles/frame` | verified | `clip`, `t` (секунда), `style`, `target`, `position` | 200 `image/png`, `Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff` | 422 `Неизвестный стиль субтитров`; 404 `{code: "no_words", message}`; 429 (лимиты `subtitle-frame` 12 в минуту и 120 в час) |
+| `GET` и `HEAD /api/jobs/{job_id}/clean/{filename}` | user | нет | 200 mp4, `private, no-store` | 404 `Файл не найден` на любую причину отказа |
+
+## 4. Формы ответов
+
+Поля даны по коду M; различия P отмечены. Типы условные.
+
+### 4.1 `Account` (`signup`, `login`, `me`)
+
+`{name, email, createdAt, fresh, role, plan, emailVerified, hasPassword, providers: [строка]}`. `fresh` равно true, пока почта не подтверждена. Формы у P и M одинаковы.
+
+### 4.2 `Run` (история)
+
+M: `{runId, vodId, platform, title, sourceUrl, startedAt, vodDurationSec, status, reranker, elapsedSec, expiresAt, pinned, pinnedAt, clips: [RunClip]}`.
+
+В P дополнительно: `sourceCredit` (строка), `errorMessage` и `errorKind` (непустые только при `status` равном `error`), `feedback` (`{rating, note, updatedAt}` или null; в списке, для одного run (?), в `active_run` нет).
+
+Для идущего прогона (`/api/runs/active`) добавлены `status` (`queued` или `running`), `live` и `expiresAt`:
+
+`live`: `{stage, percent, cutting: {current, total} или null, queued, stale, expected, moments}`. `stage` — `queued` либо стадия прогона (по умолчанию `resolving`).
+
+`status` строки истории: `error`, `cancelled`, а для остальных `ok`, `degraded`, `partial`, `empty` (раздел 1.7).
+
+### 4.3 `RunClip` (клип в истории)
+
+M: `{key, favorite, rating, candidateId, atSec, durationSec, title, vertical, subtitleStyle, resolution, burnSubs, subtitleWarning, subtitleError, words, bare, subtitlesBurned, thumb, url, verticalUrl, mainUrl, downloadUrl, clipIds}`.
+
+`rating` — оценка человека по клипу (число 0–3 с причинами, форма (?)); `words`, `bare`, `subtitlesBurned` — что вшито в клип. Ссылки `url`, `verticalUrl`, `mainUrl`, `downloadUrl`, `thumb` подписаны и временные.
+
+В P: нет `rating`; `subtitleWarning` и `subtitleError` берутся у активной версии клипа и очищены от путей.
+
+### 4.4 `Describe` (идущее задание)
+
+`/api/jobs/active`, `/api/account/active-job`: `{job: Describe или null}`.
+
+`Describe`: `{job_id, kind, parent_id, status, title, queued_at, started_at, finished_at, params}`. В локальном режиме `kind` всегда `run`, `parent_id` null. У P в `job` ответа `GET /api/jobs/{id}` у завершённых run есть ещё `retry_params`: `{url, platform, mode, top, candidate_count, reranker, max_duration, ignore_start, ignore_end, delay_compensation, refine, vertical, resolution, seq_start, dynamic_duration, source_credit, audio_language}` (только те, что были в параметрах).
+
+### 4.5 `JobStatus` (`GET /api/jobs/{id}`)
+
+```
+{
+  status,                    // раздел 1.7
+  run_id,                    // строка или null
+  progress,                  // объект: stage, percent, cutting {current, total}, vod, moments (?)
+  log_lines, log_total,      // строки журнала с позиции log_from; клиент возвращает log_total как log_from
+  clips: [ClipResult],       // запись клипа результата + версии (clip_versions.attach)
+  plot_url,
+  error,
+  run_status,                // статус результата пайплайна
+  degradation_reason,        // строка, по умолчанию ""
+  comparison, ranking_groups,
+  candidates: { <candidate_id>: {candidate_id, time, event_seconds, clip_start, clip_end,
+                                  rank_score, rank_percentile, coverage, reaction_share} },
+                             // после отправки отзыва добавляются rerank, lore, acoustic
+  feedback_submitted,        // bool
+  extension,                 // дорезка: активная или последняя, иначе null
+  sequential,                // bool
+  single_clip,               // bool; только M
+  job,                       // Describe; у P ещё retry_params у завершённых
+  error_code                 // только P: "queue_lost" или null
+}
+```
+
+`ClipResult` — запись клипа результата: `clip`, `title`, `event_time`, `duration_s`, `candidate_id`, `vertical_mode`, `subtitle_style`, `url`, `vertical_url`, `subtitle_url`, `thumb_url`, `files`, а также `versions` и `active_version` (форма (?)).
+
+### 4.6 `VersionResult` (`restore-title`, `switch-version`)
+
+`{ok: true, version_id, active_version, versions, title, title_style, color_grade, restored, music, footage, url, vertical_url, subtitle_url, files}`. `files` есть только когда включено облачное хранилище (иначе пути `/files/<job>/<name>?t=<время>`). Форма по `jobs/clip_versions.py` M, для P подтвердить эталоном (?).
+
+### 4.7 `RenderState` (`GET /api/renders/{id}`)
+
+- `{status: "queued", position}`
+- `{status: "running"}`
+- `{status: "done", ...результат}`; если внутренний код не `done`, добавляется `http_status`.
+- `{status: "error", error: "Перерисовка не завершилась. Попробуйте ещё раз."}`
+
+### 4.8 `Quota`, `Storage`
+
+`Quota`: `{unlimited, plan: {id, title, monthlyMinutes, maxVodMinutes, maxClips, maxHeight, retentionDays}, period, usedMinutes, reservedMinutes, remainingMinutes, resetsAt}`.
+
+`Storage`: M `{outputBytes, cacheBytes, freeBytes, retentionDays}`; P добавляет `outputChargedBytes`, `outputLimitBytes`.
+
+### 4.9 `Health`
+
+Для всех: `{ok, asr, lab, auth, google, faces, asd, local_ml: {available, reason}, reranker: {reachable, model_available}}`. P добавляет `pilotPaused`. Администратор или режим разработчика дополнительно получают `missing_tools`, `faces_status`, `asd_status`, `asd_problems`, полный `reranker`, полный `local_ml`, `context: {asr_available, twitch_clips, model_modes}`.
+
+### 4.10 `TitleStyleDefaults` (`GET /api/title-style`)
+
+`{profiles, bounds, positions, base_size, canvas: {width, height}, margin_v, margin_h, em_scale, em_scales, plate_pad: {x, y}, color_grade: {defaults, bounds}}`.
+
+### 4.11 Экспорт аккаунта
+
+M: `{account: {email, name, plan, created_at, email_verified_at, accepted_terms_at}, runs: [...], usage: [...], clip_ratings: [...], clip_events: [...]}`. Состав P: раздел 2, п. 22.
+
+## 5. Задание исполнителю: скрипт и эталоны
+
+Не сделано. Ниже контракт, по которому это делать.
+
+### 5.1 Что создать
+
+- `app/tools/capture_api_fixtures.py` — снимает ответы и пишет эталоны.
+- `frontend/test/fixtures/api/` — эталоны и `index.json` (манифест).
+- Тест, который сверяет каталог маршрутов из этого документа с манифестом: у каждого маршрута есть хотя бы один эталон или явная запись в списке исключений.
+
+### 5.2 Откуда снимать
+
+- M: приложение из `main` на `a4610e3` (или с вершины main: `app/api` одинаков).
+- P: чистое дерево коммита `e3a9fa2`. Готовый detached worktree на этом коммите есть (`C:\Users\legue\.codex\worktrees\production-compat-verification\PeakClip`, по `git worktree list`); его безопаснее только читать. Для запуска завести собственный `git worktree` на `e3a9fa2`. Рабочую папку `.worktrees/production-pilot` не использовать: там лежит незакоммиченная W01.
+- По `00-plan.md` эталоны снимаются с настоящих ответов. `synthetic` допускается только для того, что без внешнего сервиса не воспроизвести (музыка, площадки `youtube`, `twitch`, `kick`), и помечается в `meta`.
+- Подменённый API не доказывает совместимость с сервером P (`00-plan.md`): эталоны P нужны именно для сверки, а не для замены проверки на объединённом сервере.
+- Только сервисный режим (база, Redis, хранилище). Бэкенд не менять.
+
+### 5.3 Безопасность окружения (из правил проекта)
+
+- Никогда не направлять снятие на Redis DB 0 живого стека: `test_queue.py` заканчивается `flushdb()`, 2026-10-18 это уже стёрло регистрации воркеров. Для снятия брать Redis DB 15 (`PEAKCLIP_REDIS_URL=redis://redis:6379/15`).
+- Postgres: собственная база, которую скрипт создаёт и удаляет сам, как это делают тесты.
+- Почтовый бэкенд `PEAKCLIP_MAIL_BACKEND=log`, `PEAKCLIP_CORS_ORIGINS` задан, иначе приложение в тестовом режиме не стартует.
+- Запускать в образе `peakclip-app:dev` в сети `app_default` по той же схеме, что и тесты (см. память проекта `tests-in-docker`). Не менять основную папку `C:\projects\PeakClip\app`: её монтирует живой стек.
+
+### 5.4 Сценарии и данные
+
+Роли: гость, пользователь с неподтверждённой почтой, пользователь с подтверждённой почтой, администратор (лаборатория включена).
+
+Состояния данных: пустая история; история с завершёнными прогонами (закреплённый, с ошибкой, отменённый, частичный); идущий прогон `queued`; идущий прогон `running`; завершённый прогон с клипами и версиями; вставки в каталоге; режим разработчика (`quota.unlimited` равно true).
+
+Правило набора: на каждый маршрут из раздела 3 один эталон успеха (`ok`) и по эталону на каждый код ошибки из его строки, который воспроизводится без внешних сервисов.
+
+Обязательные сценарии, которые правилом выше легко пропустить:
+
+- `auth`: `signup` (`ok`, `terms_required`, `email_taken`, `rate_limited`), `login` (`ok`, `credentials_invalid`), `me` (`ok`, 401), `email/verify` (`ok`, `token_expired`).
+- Идемпотентность: в P `rerender-title`, `rerender-title-batch`, `rerender-framing` без ключа (400 `idempotency_key_required`), с ключом (202), повтор (202 тот же `render_id`), тот же ключ с другим телом (409 `idempotency_conflict`); `POST /api/jobs` с ключом, повтором и конфликтом; `switch-version` и `restore-title` без ключа (успех).
+- Допуск P: `pilot_paused` (503), `storage_exhausted` (402), `render_queue_full` (503), 429 с `Retry-After`.
+- Задание: `GET /api/jobs/{id}` в состояниях `queued`, `running` (с `log_from` больше нуля), `done` с клипами, `error`, `cancelled`, 401, 404; в P ещё `error_code: "queue_lost"`.
+- Скачивание: M — `GET .../download` (307) и `POST .../download` (`{url}`); P — `GET .../download` (307 с `no-store`), `GET .../open` (307), `POST .../download` (404 `Not Found`).
+- Клиентские пары (раздел 2, п. 1, 3, 9–12): запрос клиента одной ветки к серверу другой (404 `Not Found`).
+- `health`: гость, администратор (расширенный состав), в P с `pilotPaused` true и false.
+- `publishing` (раздел 1.7): `GET /api/jobs/{id}`, `GET /api/jobs/active`, `GET /api/account/active-job`, `GET /api/runs/active`. Сейчас только записи `pending` в манифесте; файлы снимаются после коммита автора W01.
+
+### 5.5 Формат эталона
+
+Имя файла: `<метод в нижнем регистре>__<путь без /api/, "/" заменён на ".", скобки убраны>__<сценарий>.json`, например `put__runs.run_id.pin__ok.json`. Каталог: `frontend/test/fixtures/api/<m|p|synthetic>/<область>/`, где область — `auth`, `runs`, `jobs`, `clips`, `account`, `footage`, `music`, `lab`, `system`.
+
+```
+{
+  "meta":     {"id", "source": "m|p|synthetic", "sha", "route": "GET /api/runs", "scenario", "capturedAt", "notes"},
+  "request":  {"method", "path", "query", "headers", "body"},
+  "response": {"status", "headers", "body"}
+}
+```
+
+- В заголовки попадают только: `content-type`, `cache-control`, `location`, `retry-after`, `etag`, `content-disposition`, `x-content-type-options`; `set-cookie` записывается только именем.
+- Тела бинарных и потоковых ответов (mp4, jpeg, png, шрифты, аудио) не пишутся: только заголовки, размер и sha256.
+- Нормализация, чтобы эталоны были стабильными: UUID заменять на `<uuid:1>`, `<uuid:2>` по порядку появления; время — на `<ts>`; подписанные ссылки — на `<signed-url>`; значение cookie, токены, e-mail и пароли — на `<redacted>`. Таблица замен сохраняется в `index.json`.
+- `index.json`: список записей `{id, file, method, path, scenario, status, source, kind: "json|binary|redirect|empty|pending", notes}`. Запись `pending` не имеет файла и нужна, чтобы тест из 5.1 видел ожидаемые эталоны (`publishing`).
+
+### 5.6 Приёмка
+
+- Каждый маршрут раздела 3 имеет эталон или записан в исключения с причиной.
+- Каждая строка раздела 2 подтверждена парой эталонов (M и P) либо помечена `synthetic` с причиной.
+- Все места с пометкой `(?)` в разделах 3 и 4 подтверждены или исправлены по снятым ответам; исправления вносятся обратно в этот документ.
+
+## 6. Что проверено, чего нет, уточнения
+
+### 6.1 Как проверялось
+
+- Список маршрутов M и P — разбор `@router` в шести файлах `app/api/routers/` с сопоставлением по методу и пути.
+- Формы M — `return` и `raise` каждого маршрута, докстринги и тела хелперов: `auth._account`, `jobs.history` (`_run`, `_live`, `_decor`, `runs_for`, `active_run`, `usage_for`), `jobs.quota.summary`, `jobs.service.describe`, `jobs.queue.render_status`, `jobs.history_manage`.
+- Различия P — тела P-only функций целиком; построчное сравнение `return`, `raise` и сигнатур всех маршрутов `account.py`, `auth.py`, `public.py`; сравнение `schemas.py`, `schemas_auth.py`, `deps.py`, `jobs/history.py`, `jobs/service.py`, `jobs/store.py` без учёта CR; поиск `Idempotency`, `pilot_paused`, `publishing`, `restore-title` по P.
+
+### 6.2 Не проверено
+
+- Тела ответов хелперов, не вошедших в 6.1: `store.cancel`, `store.moments_for`, `extend.request_ops` (элемент `ops`), `rerender.burn`, `rerender_framing.render_framing`, `footage.catalog` и `footage.add_own`, JSON слов у `clips/subtitles`, `comparison` и `ranking_groups` в `JobStatus`, `progress` в `JobStatus`, `/api/ready.checks`, содержимое `/api/clips/{id}/url`.
+- Все ответы, зависящие от данных (`Run.clips[*].rating`, `versions`): форма взята из кода, значения не видны.
+- Различия P во внутренностях `clip_versions.py`, `rerender.py`, `rerender_framing.py`, `queue.py` не сравнивались. Для P они подтверждаются эталонами.
+- Локальный режим (без базы) не описан: в нём другие значения статуса (`jobs/local.py`), нет аккаунтов и лимитов.
+- Дерево W01 не читалось; спецификация намерения по аудиту: `docs/superpowers/specs/2026-10-19-durable-clip-publication-design.md` в рабочей папке production.
+- Состав OpenAPI не запускался: число 92 сверено со счётом из 1.1, а не с `/openapi.json`.
+
+### 6.3 Уточнения, на которые легко ошибиться
+
+- `POST /api/clips/restore-title` существует и в M, и в P (маршрут один и тот же). Только в P его вызывает фронтенд (`legacy.js`). «Только P» относится к клиенту, не к серверу.
+- `Idempotency-Key` при запуске задания принимает и M (необязательный, окно 60 с); в P он необязательный и долговечный. Обязателен он только для трёх рендер-маршрутов (и только в сервисном режиме).
+- `pilotPaused` в `/api/health` есть только в P. `GET /api/clips/subtitles/frame` есть только в P.
+- Кроме перечисленного в аудите, найдены ещё различия: `GET /api/clips/{id}/open`, `GET /api/auth/legal`, `GET /api/jobs/{id}/clean/{filename}` (только P); `GET /api/twitch/clip-info`, оценки клипа 0–3, `mode: "clip"` и `model_track` (только M).
+- `409 footage_render_busy` относится к `DELETE /api/footage/{id}`, а не к подготовке вставки.
