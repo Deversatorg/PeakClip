@@ -3730,8 +3730,7 @@ function renderColorPanel(card) {
 
 function renderFramePanel(card) {
   const host = card && card.querySelector('.clip__framing-mount');
-  const input = card && card.querySelector('.clip__title-input');
-  const key = input && input.dataset.clipId;
+  const key = card?.dataset?.clipKey;
   if (!host || !key) return;
   framingState(key);
   // The panel derives the clean master from the card's links and follows them.
@@ -3744,9 +3743,9 @@ function renderFramePanel(card) {
 }
 
 function setFramePanelUi(card, status, busy = false) {
-  const input = card && card.querySelector('.clip__title-input');
-  if (!input) return;
-  framingStore.setUi(input.dataset.clipId, status, busy);
+  const key = card?.dataset?.clipKey;
+  if (!key) return;
+  framingStore.setUi(key, status, busy);
 }
 
 function renderTitlePanel(card) {
@@ -6542,9 +6541,8 @@ function framingModeLabels(tr) {
 }
 
 async function rerenderSingleFraming(card, tr) {
-  const input = card.querySelector('.clip__title-input');
-  if (!input) return;
-  const domKey = input.dataset.clipId;
+  const domKey = card.dataset.clipKey;
+  if (!domKey) return;
   const fState = framingState(domKey);
   const jobId = CURRENT_JOB;
   const generation = framingStore.getGeneration();
@@ -6752,9 +6750,8 @@ function restoreVersionColorGrade(card, data) {
 }
 
 function applyFramingResult(card, data, title, tr) {
-  const input = card.querySelector('.clip__title-input');
-  if (!input) return;
-  const domKey = input.dataset.clipId;
+  const domKey = card.dataset.clipKey;
+  if (!domKey) return;
   const fState = framingState(domKey);
   const activeVer = data.version_id || data.active_version || fState.active_version;
   framingStore.update(domKey, {
