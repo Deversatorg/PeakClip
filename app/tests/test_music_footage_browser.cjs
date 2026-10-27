@@ -1,0 +1,214 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { playwrightModule, startSite, fixture, mockHome, homeReady } = require('../../frontend/tools/browser/harness.cjs');
+
+// Baseline for step 6 (music and footage) before the lane and footage
+// orchestration leave legacy.js: what the card sends to the burn request.
+
+const VIDEO = fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4'));
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
+
+function jobReply(jobId, change = clip => clip) {
+  const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+  const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', jobId)
+    .replaceAll('<uuid:2>', `${jobId}-run`).replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+  reply.clips = reply.clips.map((clip, index) => index === 0 ? change(clip) : clip);
+  return reply;
+}
+
+/** Open the first clip of a finished job; `handlers` add or override API answers. */
+async function openClip(t, jobId, reply, handlers, setup) {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return null; }
+  const site = await startSite();
+  const browser = await playwright.chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+  const burns = [];
+  const state = await mockHome(page, site.base, {
+    'POST /api/jobs': { status: 202, body: { job_id: jobId } },
+    [`GET /api/jobs/${jobId}`]: { status: 200, body: reply },
+    'POST /api/clips/rerender-title': request => {
+      burns.push(request.postDataJSON());
+      return { status: 400, body: { detail: 'test refusal' } };
+    },
+    ...handlers,
+  });
+  await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4', body: VIDEO }));
+  if (setup) await setup(page);
+  await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+  await homeReady(page, state);
+  await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+  await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+  await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+  for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+    await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+  }
+  await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+  await page.locator('#startBtn').click();
+  await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 15_000 });
+  await page.locator('#clipDeck .cliptile').first().click();
+  await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+  const card = page.locator('#clipStage .clip:not([hidden])');
+  // Ctrl+Enter in the title field burns; the refusal keeps the card as it was.
+  const burn = async () => {
+    const before = burns.length;
+    const sent = page.waitForResponse(response => response.request().method() === 'POST'
+      && response.url().includes('/api/clips/rerender-title'));
+    await card.locator('.clip__title-input').press('Control+Enter');
+    await sent;
+    // The refusal re-enables the field; the next burn may start only after that.
+    await page.waitForFunction(() => !document.querySelector('#clipStage .clip:not([hidden]) .clip__title-input')?.disabled);
+    assert.equal(burns.length, before + 1, 'one burn request per Ctrl+Enter');
+    return burns[burns.length - 1];
+  };
+  const close = async () => { await browser.close(); await site.close(); };
+  return { page, card, state, burn, close };
+}
+
+function fakeAudio(page) {
+  return page.addInitScript(() => {
+    window.Audio = class PreviewAudio extends EventTarget {
+      constructor() { super(); this.src = ''; this.currentTime = 0; this.volume = 1; this.paused = true; }
+      play() { this.paused = false; this.dispatchEvent(new Event('playing')); return Promise.resolve(); }
+      pause() { this.paused = true; }
+    };
+  });
+}
+
+const TRACK = { id: 'chart-1', artist: 'Mira', title: 'Chart 1', position: 1,
+  preview: '/files/music-burn-job/audio-1.mp3', tiktok: 'https://www.tiktok.com/music/example' };
+
+function musicHandlers(burnAllowed) {
+  return {
+    'GET /api/music/trends': { status: 200, body: { tracks: [TRACK], burn: burnAllowed, full: false, stale: false } },
+    'GET /api/music/peaks/chart-1': { status: 200, body: { duration: 30, peaks: [0.2, 0.8, 0.4] } },
+  };
+}
+
+async function pickTrack(card) {
+  await card.locator('.clip__tab[data-tab="music"]').click();
+  await card.locator('.clip__track[data-track-id="chart-1"] .clip__track-pick').click();
+  await card.locator('.clip__music-lane[data-state="ready"]').waitFor();
+}
+
+test('the picked music fragment and its mix go into the burn request', { timeout: 90_000 }, async t => {
+  const opened = await openClip(t, 'music-burn-job', jobReply('music-burn-job'), musicHandlers(true), fakeAudio);
+  if (!opened) return;
+  const { page, card, state, burn, close } = opened;
+  try {
+    const none = await burn();
+    assert.equal(none.music, null, 'no track picked — the clip keeps its own sound');
+
+    await pickTrack(card);
+    const picked = await burn();
+    assert.equal(picked.music.track_id, 'chart-1');
+    assert.equal(picked.music.source, 'preview');
+    assert.ok(picked.music.length > 0 && Number.isFinite(picked.music.start) && Number.isFinite(picked.music.offset),
+      `fragment is set: ${JSON.stringify(picked.music)}`);
+
+    const grip = card.locator('.clip__music-grip--r');
+    await grip.focus();
+    await grip.press('ArrowLeft');
+    await card.locator('[data-music="volume"]').fill('0.4');
+    const trimmed = await burn();
+    assert.equal(Number((picked.music.length - trimmed.music.length).toFixed(3)), 0.5,
+      'keyboard trim shortens the burned fragment by the same half second');
+    assert.equal(trimmed.music.start, picked.music.start, 'trimming the end keeps the start');
+    assert.equal(trimmed.music.volume, 0.4);
+
+    const saved = await card.evaluate(element => localStorage.getItem(
+      `peakclip:music:${element.dataset.runId}:${element.dataset.candidate}`));
+    assert.equal(JSON.parse(saved).id, 'chart-1', 'the pick is remembered for this run and moment');
+
+    await card.locator('.clip__music-burn').click();
+    assert.equal((await burn()).music, null, 'unchecked «вшить» keeps the track out of the file');
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await close();
+  }
+});
+
+test('a server without music burning never sends the picked track', { timeout: 90_000 }, async t => {
+  const opened = await openClip(t, 'music-noburn-job', jobReply('music-noburn-job'), musicHandlers(false), fakeAudio);
+  if (!opened) return;
+  const { card, state, burn, close } = opened;
+  try {
+    await pickTrack(card);
+    assert.equal((await burn()).music, null, 'burn: false from the chart wins over the pick');
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await close();
+  }
+});
+
+const FOOTAGE_ITEMS = [
+  { id: 'preset-1', title: 'Rain Loop', category: 'games', kind: 'preset', media_type: 'video', duration: 18, ready: true, has_audio: true },
+  { id: 'raw-1', title: 'Raw Loop', category: 'games', kind: 'preset', media_type: 'video', duration: 40, ready: false, has_audio: true },
+  { id: 'own-1', title: 'My Loop', category: 'own', kind: 'own', media_type: 'video', duration: 10, ready: true, has_audio: true },
+];
+
+function footageRoutes(page) {
+  return page.route('**/api/footage/*/{thumb,preview,teaser}', route => route.fulfill({ status: 200,
+    contentType: route.request().url().endsWith('/thumb') ? 'image/png' : 'video/mp4',
+    body: route.request().url().endsWith('/thumb') ? PNG : VIDEO }));
+}
+
+test('footage layout goes into the burn request, prepares raw clips and clears after deletion', { timeout: 90_000 }, async t => {
+  const reply = jobReply('footage-burn-job', clip => ({ ...clip,
+    vertical_url: '/files/footage-burn-job/vertical.mp4', vertical_mode: 'split' }));
+  let deleted = false;
+  let releasePrepare;
+  const prepareGate = new Promise(resolve => { releasePrepare = resolve; });
+  const opened = await openClip(t, 'footage-burn-job', reply, {
+    'GET /api/footage': () => ({ status: 200, body: { upload_mb: 500, links: false,
+      items: FOOTAGE_ITEMS.filter(item => !(deleted && item.id === 'own-1')) } }),
+    'POST /api/footage/raw-1/prepare': async () => {
+      await prepareGate;
+      return { status: 200, body: { ok: true, duration: 40, has_audio: false } };
+    },
+    'DELETE /api/footage/own-1': () => { deleted = true; return { status: 200, body: { ok: true } }; },
+  }, footageRoutes);
+  if (!opened) return;
+  const { page, card, state, burn, close } = opened;
+  try {
+    await card.locator('.clip__tab[data-tab="footage"]').click();
+    await card.locator('.clip__foot-chip[data-cat="all"]').click();
+    await card.locator('.clip__foot-tilebtn[data-foot-id="preset-1"]').click();
+    await card.locator('.clip__foot-posbtn[data-position="top"]').click();
+    await card.locator('[data-foot="share"]').fill('0.5');
+    const laid = await burn();
+    assert.equal(laid.footage.id, 'preset-1');
+    assert.equal(laid.footage.position, 'top');
+    assert.equal(laid.footage.share, 0.5);
+
+    // A raw preset is prepared on the server first; the layout carries over.
+    await card.locator('.clip__foot-tilebtn[data-foot-id="raw-1"]').click();
+    await card.locator('.clip__foot-status.is-busy').waitFor();
+    assert.equal(state.seen.filter(request => request.path === '/api/footage/raw-1/prepare').length, 1);
+    releasePrepare();
+    await card.locator('.clip__foot-status.is-busy').waitFor({ state: 'detached' });
+    const prepared = await burn();
+    assert.equal(prepared.footage.id, 'raw-1');
+    assert.equal(prepared.footage.position, 'top', 'the new clip keeps the chosen layout');
+    assert.equal(prepared.footage.share, 0.5);
+
+    // Deleting the clip that is in the frame takes it out of the burn as well.
+    await card.locator('.clip__foot-chip[data-cat="own"]').click();
+    await card.locator('.clip__foot-tilebtn[data-foot-id="own-1"]').click();
+    await page.waitForFunction(() => document.querySelector('#clipStage .clip:not([hidden]) .clip__foot-pick-name')?.textContent === 'My Loop');
+    const deleteButton = card.locator('.clip__foot-del[data-foot-id="own-1"]');
+    await deleteButton.click();
+    await deleteButton.click();
+    await page.waitForFunction(() => !document.querySelector('#clipStage .clip:not([hidden]) .clip__foot-del[data-foot-id="own-1"]'));
+    assert.equal(await card.locator('.clip__foot-pick').isVisible(), false);
+    assert.equal((await burn()).footage, null, 'a deleted clip is not sent to the burn');
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await close();
+  }
+});
