@@ -18,9 +18,10 @@ def clip(w, *, account=None, video=False):
     name = next(name for name in os.listdir(run.folder)
                 if name.endswith(".mp4") and not name.endswith(".clean.mp4"))
     if video:
+        from config import FFMPEG
         clean = os.path.join(run.folder, name[:-4] + ".clean.mp4")
         subprocess.run([
-            "ffmpeg", "-loglevel", "error", "-y",
+            FFMPEG, "-loglevel", "error", "-y",
             "-f", "lavfi", "-i", "color=c=blue:s=1280x720:d=1:r=25",
             "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
             "-t", "1", "-c:v", "libx264", "-preset", "ultrafast",

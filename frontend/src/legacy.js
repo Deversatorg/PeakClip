@@ -159,7 +159,7 @@ import {
 // Ссылки на файлы клипа — чистые проверки; legacy.js отдаёт их же странице как
 // window.isNonEmptyString и window.isValidClipUrl.
 import { isNonEmptyString, isValidClipUrl } from './shared/api/clipUrls';
-import { rerenderFraming } from './shared/api/framing';
+import { runFrameRender } from './features/clip-editor/frameRender';
 import { submitRenderRequest } from './shared/api/renderRequest';
 import { waitForRender as pollRender } from './shared/api/renderPolling';
 // Хранилище клипов страницы (CLIP_STORE) — чистые функции. storeClipData и
@@ -6546,8 +6546,6 @@ async function rerenderSingleFraming(card, tr) {
   const fState = framingState(domKey);
   const jobId = CURRENT_JOB;
   const generation = framingStore.getGeneration();
-  const current = () => CURRENT_JOB === jobId && framingStore.getGeneration() === generation
-    && card.isConnected && stageCard(card.dataset.clipKey) === card;
 
   let links = clipFileLinks(card);
   let clipUrl = links?.wideUrl;
@@ -6569,34 +6567,23 @@ async function rerenderSingleFraming(card, tr) {
     color_grade: pickColorGrade(colorGrades.get(domKey))
   };
 
-  setFramePanelUi(card, { kind: 'busy', text: t(tr, 'js_framing_processing', 'Рендер кадрирования в ffmpeg…') }, true);
-
-  try {
-    const data = await rerenderFraming(payload, waitForRender);
-    if (!current()) return;
-
-    [card].concat(twinCards(card)).forEach(target => {
-      applyFramingResult(target, data, clipTitle(card).trim(), tr);
-    });
-
-    setFramePanelUi(card, { kind: 'success', text: t(tr, 'js_framing_done', '✓ Готово: версия {version} ({mode})')
-      .replace('{version}', data.version_id).replace('{mode}', data.template || data.mode) });
-  } catch (err) {
-    if (!current()) return;
-    if (err.status === 401) {
-      askToSignIn();
-      setFramePanelUi(card, { kind: 'refusal', text: t(tr, 'auth_err_session_expired',
-        'Сессия закончилась — войдите заново') });
-      return;
-    }
-    const isRefusal = err.errorType === 'refusal' || err.status === 400;
-    setFramePanelUi(card, { kind: isRefusal ? 'refusal' : 'error', text: isRefusal
-      ? err.message || String(err)
-      : `${t(tr, 'js_framing_err', 'Ошибка')}: ${err.message || String(err)}` });
-  } finally {
-    const ui = current() ? framingStore.get(domKey) : null;
-    if (ui) setFramePanelUi(card, ui.status, false);
-  }
+  await runFrameRender({
+    card, jobId, generation, payload, waitForRender,
+    currentJob: () => CURRENT_JOB,
+    currentGeneration: framingStore.getGeneration,
+    cardForKey: stageCard,
+    twinCards,
+    applyResult: (target, data) => applyFramingResult(target, data, clipTitle(card).trim(), tr),
+    setUi: (status, busy) => setFramePanelUi(card, status, busy),
+    currentStatus: () => framingStore.get(domKey)?.status || null,
+    askToSignIn,
+    messages: {
+      processing: t(tr, 'js_framing_processing', 'Рендер кадрирования в ffmpeg…'),
+      done: t(tr, 'js_framing_done', '✓ Готово: версия {version} ({mode})'),
+      sessionExpired: t(tr, 'auth_err_session_expired', 'Сессия закончилась — войдите заново'),
+      error: t(tr, 'js_framing_err', 'Ошибка'),
+    },
+  });
 }
 
 /* Что применено в версии — подписи с цветной меткой под номером: музыка,

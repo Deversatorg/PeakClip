@@ -1,0 +1,77 @@
+import { rerenderFraming } from '../../shared/api/framing'
+
+export interface FrameRenderResult {
+  version_id?: string
+  active_version?: string
+  mode?: string
+  template?: string
+  [key: string]: unknown
+}
+
+export interface FrameRenderStatus {
+  kind: string
+  text: string
+}
+
+export interface FrameRenderMessages {
+  processing: string
+  done: string
+  sessionExpired: string
+  error: string
+}
+
+export interface FrameRenderOptions {
+  card: HTMLElement
+  jobId: unknown
+  generation: number
+  currentJob: () => unknown
+  currentGeneration: () => number
+  cardForKey: (key: string) => Element | null
+  twinCards: (card: HTMLElement) => HTMLElement[]
+  payload: unknown
+  waitForRender: (renderId: string) => Promise<FrameRenderResult>
+  applyResult: (card: HTMLElement, result: FrameRenderResult) => void
+  setUi: (status: FrameRenderStatus, busy?: boolean) => void
+  currentStatus: () => FrameRenderStatus | null
+  askToSignIn: () => void
+  messages: FrameRenderMessages
+  fetchImpl?: typeof fetch
+  actor?: string | null
+}
+
+/** Own the request, poll, paired-card update and stale-response guard. */
+export async function runFrameRender(options: FrameRenderOptions): Promise<void> {
+  const { card, jobId, generation, messages } = options
+  const current = () => options.currentJob() === jobId
+    && options.currentGeneration() === generation
+    && card.isConnected && options.cardForKey(card.dataset.clipKey || '') === card
+
+  options.setUi({ kind: 'busy', text: messages.processing }, true)
+  try {
+    const data = await rerenderFraming<FrameRenderResult>(options.payload, options.waitForRender,
+      options.fetchImpl ?? fetch, options.actor)
+    if (!current()) return
+
+    for (const target of [card, ...options.twinCards(card)]) options.applyResult(target, data)
+    options.setUi({ kind: 'success', text: messages.done
+      .replace('{version}', String(data.version_id))
+      .replace('{mode}', String(data.template || data.mode)) })
+  } catch (error) {
+    if (!current()) return
+    const err = error as { status?: number; errorType?: string; message?: string }
+    if (err.status === 401) {
+      options.askToSignIn()
+      options.setUi({ kind: 'refusal', text: messages.sessionExpired })
+      return
+    }
+    const isRefusal = err.errorType === 'refusal' || err.status === 400
+    const detail = err.message || String(error)
+    options.setUi({ kind: isRefusal ? 'refusal' : 'error',
+      text: isRefusal ? detail : `${messages.error}: ${detail}` })
+  } finally {
+    if (current()) {
+      const status = options.currentStatus()
+      if (status) options.setUi(status, false)
+    }
+  }
+}
