@@ -66,6 +66,7 @@ beforeEach(() => {
     versionStore: { clearAll: () => {} },
     clipFileLinksStore: { clearAll: () => {} },
     clipTitleStore: { clearAll: () => {} },
+    clipTitleProfileStore: { clearAll: () => {} },
     titleOverlayViewStore: { clearAll: () => {} },
     exportUiStore: { clearAll: () => {}, setBatchBusy: () => {} },
     isBatchBurning: false,

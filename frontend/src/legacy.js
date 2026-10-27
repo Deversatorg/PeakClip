@@ -33,6 +33,7 @@ import { clipTileHost } from './features/clips/clipTileHost.jsx';
 import ClipHeader from './features/clip-editor/ClipHeader.jsx';
 import { clipFileLinksStore } from './features/clip-editor/clipFileLinksStore';
 import { clipTitleStore } from './features/clip-editor/clipTitleStore';
+import { clipTitleProfileStore } from './features/clip-editor/clipTitleProfileStore';
 import { titleOverlayViewStore } from './features/clip-editor/titleOverlayViewStore';
 import { titleStyleMetaStore } from './features/clip-editor/titleStyleMetaStore';
 import ClipTabs from './features/clip-editor/ClipTabs.jsx';
@@ -1932,7 +1933,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   // Ключи карточек теперь держатся за candidate_id прошлого прогона: без
   // очистки карта росла бы от запуска к запуску.
   titleStyles.clear(); titleOverlayViewStore.clearAll();
-  clipFileLinksStore.clearAll(); clipTitleStore.clearAll();
+  clipFileLinksStore.clearAll(); clipTitleStore.clearAll(); clipTitleProfileStore.clearAll();
   musicPicks.clear();
   footageSelectionStore.clearAll();
   versionStore.clearAll();
@@ -3001,6 +3002,10 @@ function setClipTitle(card, text) {
   if (input && input.value !== text) input.value = text;
 }
 
+function clipTitleProfile(card) {
+  return clipTitleProfileStore.getSnapshot(card?.dataset?.clipKey || '');
+}
+
 function clipFileLinks(card) {
   const input = card?.querySelector?.('.clip__title-input');
   const key = card?.dataset?.clipKey || input?.dataset?.clipId;
@@ -3481,7 +3486,6 @@ function renderClipMedia(card, entry) {
     bakedGrade: grade ? JSON.stringify(grade) : '',
     preload: hero ? 'metadata' : 'none',
     src: (vertical || wide) + '#t=0.1',
-    styleId: c.title_profile || c.subtitle_style || 'tiktok_classic',
     onVersionSwitch: id => switchCardVersion(card, id, currentTr()),
   }), { sync: true });
 }
@@ -3552,8 +3556,11 @@ function renderClipHeader(card, entry, wantVertical, fresh = false) {
   // key of a removed or replaced card. An existing card keeps local edits.
   // Название — так же: новая карточка берёт его из списка, сохранённая — своё.
   const serverTitle = clip.title || clip.clip || '';
+  const serverProfile = clip.title_profile ?? clip.subtitle_style ?? '';
   if (fresh) clipTitleStore.set(key, serverTitle);
   else clipTitleStore.ensure(key, input ? input.value : serverTitle);
+  if (fresh) clipTitleProfileStore.set(key, serverProfile);
+  else clipTitleProfileStore.ensure(key, serverProfile);
   if (fresh) clipFileLinksStore.patch(key, serverLinks);
   else clipFileLinksStore.ensure(key, {
     wideUrl: input?.dataset.url ?? wide,
@@ -3575,7 +3582,6 @@ function renderClipHeader(card, entry, wantVertical, fresh = false) {
     subtitleError: clip.subtitle_error,
     candidateId: input?.dataset.candidateId ?? clip.candidate_id ?? '',
     runId: input?.dataset.runId ?? clip.run_id ?? CURRENT_RUN_ID ?? '',
-    styleId: input?.dataset.style ?? clip.title_profile ?? clip.subtitle_style ?? '',
     onTitleInput: handleTitleInput,
     onTitleKeyDown: handleTitleKeydown,
   }), { sync: true });
@@ -5027,7 +5033,7 @@ function decorParts(card) {
   const title = clipTitle(card).trim();
   return {
     title: title && !titleStyles.isOff(key)
-      ? { text: title, style: pickStyle(titleStyles.get(key)), profile: input.dataset.style || '' } : null,
+      ? { text: title, style: pickStyle(titleStyles.get(key)), profile: clipTitleProfile(card) } : null,
     subs: sub && sub.enabled ? { style: sub.style, position: sub.position } : null,
     color: graded ? grade : null,
     // Как в musicForBurn: трек, который сервер не вшивает, в файл не попадёт.
@@ -5455,6 +5461,7 @@ function renderClips(clips, partial) {
   const liveKeys = new Set(cards.map(card => card.key));
   clipFileLinksStore.retain(liveKeys);
   clipTitleStore.retain(liveKeys);
+  clipTitleProfileStore.retain(liveKeys);
   titleOverlayViewStore.retain(liveKeys);
   fresh.forEach(card => titleOverlayViewStore.reset(card.dataset.clipKey));
   if (deck) reconcileClips(deck, tiles, {
@@ -5756,7 +5763,7 @@ function resultSnapshot(jobId, data) {
     discardJobCards();
     titleStyles.clear(); titleOverlayViewStore.clearAll();
     versionStore.clearAll(); exportUiStore.clearAll();
-    clipFileLinksStore.clearAll(); clipTitleStore.clearAll();
+    clipFileLinksStore.clearAll(); clipTitleStore.clearAll(); clipTitleProfileStore.clearAll();
     exportUiStore.setBatchBusy(isBatchBurning); colorGrades.clear();
     musicPicks.clear();
     footageSelectionStore.clearAll();
@@ -6716,7 +6723,7 @@ function restoreVersionTitleStyle(card, style, tr) {
   const input = card.querySelector('.clip__title-input');
   const values = input && titleStyles.get(input.dataset.clipId);
   if (!values) return;
-  const defaults = defaultsFor(titleStyleMeta, input.dataset.style || 'tiktok_classic') || {};
+  const defaults = defaultsFor(titleStyleMeta, clipTitleProfile(card) || 'tiktok_classic') || {};
   const next = { ...defaults, ...pickStyle(style) };
   if (next.mode === 'off') {
     titleStyles.setOff(input.dataset.clipId, true);
@@ -6941,7 +6948,7 @@ function resetColorGrade(card) {
 function resetTitleStyle(card) {
   const input = card.querySelector('.clip__title-input');
   const values = input && titleStyles.get(input.dataset.clipId);
-  const fresh = input && defaultsFor(titleStyleMeta, input.dataset.style || 'tiktok_classic');
+  const fresh = input && defaultsFor(titleStyleMeta, clipTitleProfile(card) || 'tiktok_classic');
   if (!values || !fresh) return;
   const next = titleStyles.merge(input.dataset.clipId, fresh);
   card.dataset.touched = '1';
@@ -7214,7 +7221,7 @@ async function burnSingleCard(card, tr) {
     vertical_url: isValidClipUrl(links?.verticalUrl) ? decodeURI(links.verticalUrl) : null,
     subtitle_url: isValidClipUrl(links?.subtitleUrl) ? decodeURI(links.subtitleUrl) : null,
     new_title: newTitle,
-    subtitle_style: input.dataset.style || 'tiktok_classic',
+    subtitle_style: clipTitleProfile(card) || 'tiktok_classic',
     title_style: titleStyleForBurn(input.dataset.clipId),
     color_grade: pickColorGrade(colorGrades.get(input.dataset.clipId)),
     // Трек из вкладки «Музыка» — если выбран и сервер разрешает вшивание.
@@ -7224,7 +7231,7 @@ async function burnSingleCard(card, tr) {
     // Субтитры из вкладки «Субтитры» (у клипов со словами) и профиль
     // заголовка — отдельно от них: заголовок от субтитров не зависит.
     subtitles: subtitlesForBurn(card),
-    title_profile: input.dataset.style || null,
+    title_profile: clipTitleProfile(card) || null,
   };
 
   if (!current()) return { ok: false, error: new Error('stale_card') };
@@ -7939,7 +7946,7 @@ function setPageSource(src, syncForm) {
       discardJobCards();
       titleStyles.clear(); titleOverlayViewStore.clearAll();
       versionStore.clearAll(); exportUiStore.clearAll();
-      clipFileLinksStore.clearAll(); clipTitleStore.clearAll();
+      clipFileLinksStore.clearAll(); clipTitleStore.clearAll(); clipTitleProfileStore.clearAll();
       exportUiStore.setBatchBusy(isBatchBurning); colorGrades.clear();
       musicPicks.clear();
       footageSelectionStore.clearAll();

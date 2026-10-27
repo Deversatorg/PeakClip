@@ -2,6 +2,7 @@ import { useCallback, useSyncExternalStore } from 'react'
 import { formatTitleForOverlay } from '../../titleOverlay.js'
 import { baseSizeFor, emScaleOf, previewVars } from '../../titleStyle.js'
 import { clipTitleStore } from './clipTitleStore'
+import { clipTitleProfileStore } from './clipTitleProfileStore'
 import { titleStyleStore } from './titleStyleStore'
 import { titleStyleMetaStore } from './titleStyleMetaStore'
 import { titleOverlayViewStore } from './titleOverlayViewStore'
@@ -14,7 +15,6 @@ import ConnectedVersionStrip from './ConnectedVersionStrip'
  *   bakedGrade: string,
  *   preload: 'metadata' | 'none',
  *   src: string,
- *   styleId: string,
  *   onVersionSwitch?: (versionId: string | number) => void,
  * }} props */
 export default function ClipMedia({
@@ -24,7 +24,6 @@ export default function ClipMedia({
   bakedGrade,
   preload,
   src,
-  styleId,
   onVersionSwitch = () => {},
 }) {
   const orientation = isVertical ? 'v' : 'h'
@@ -32,6 +31,10 @@ export default function ClipMedia({
   const subscribeTitle = useCallback(listener => clipTitleStore.subscribe(domKey, listener), [domKey])
   const readTitle = useCallback(() => clipTitleStore.getSnapshot(domKey), [domKey])
   const title = useSyncExternalStore(subscribeTitle, readTitle, readTitle)
+  const subscribeProfile = useCallback(listener => clipTitleProfileStore.subscribe(domKey, listener), [domKey])
+  const readProfile = useCallback(() => clipTitleProfileStore.getSnapshot(domKey), [domKey])
+  const storedProfile = useSyncExternalStore(subscribeProfile, readProfile, readProfile)
+  const styleId = storedProfile || 'tiktok_classic'
   const subscribeStyle = useCallback(listener => titleStyleStore.subscribe(domKey, listener), [domKey])
   const readStyle = useCallback(() => titleStyleStore.getSnapshot(domKey), [domKey])
   const titleStyle = useSyncExternalStore(subscribeStyle, readStyle, readStyle)
