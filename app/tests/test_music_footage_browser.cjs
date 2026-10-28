@@ -145,6 +145,56 @@ test('a server without music burning never sends the picked track', { timeout: 9
   }
 });
 
+/** Open a clip whose music pick is already in localStorage, with the catalog
+ * switched on or off at build time (VITE_MUSIC_TRENDS_ENABLED). */
+async function openWithRememberedPick(t, jobId, catalogOn) {
+  const reply = jobReply(jobId);
+  const memoryKey = `peakclip:music:${reply.run_id}:${reply.clips[0].candidate_id}`;
+  const saved = JSON.stringify({ id: 'chart-1', artist: 'Mira', title: 'Chart 1', source: 'preview',
+    start: 0, length: 10, offset: 0, volume: 0.6, clipVolume: 1 });
+  const previous = process.env.VITE_MUSIC_TRENDS_ENABLED;
+  process.env.VITE_MUSIC_TRENDS_ENABLED = catalogOn ? 'true' : 'false';
+  try {
+    return await openClip(t, jobId, reply, musicHandlers(true), async page => {
+      await fakeAudio(page);
+      await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [memoryKey, saved]);
+    });
+  } finally {
+    if (previous === undefined) delete process.env.VITE_MUSIC_TRENDS_ENABLED;
+    else process.env.VITE_MUSIC_TRENDS_ENABLED = previous;
+  }
+}
+
+test('a remembered music pick counts as unbaked while the catalog is on', { timeout: 90_000 }, async t => {
+  const opened = await openWithRememberedPick(t, 'music-memory-on-job', true);
+  if (!opened) return;
+  const { card, close } = opened;
+  try {
+    assert.equal(await card.locator('.clip__tab[data-tab="music"]').count(), 1);
+    assert.match(await card.locator('.clip__dl-note').textContent(), /музыка/,
+      'control: the remembered pick is restored and would go into the file');
+  } finally {
+    await close();
+  }
+});
+
+test('with the music catalog off a remembered pick is not shown, burned or counted as unbaked', { timeout: 90_000 }, async t => {
+  const opened = await openWithRememberedPick(t, 'music-memory-off-job', false);
+  if (!opened) return;
+  const { card, state, burn, close } = opened;
+  try {
+    assert.equal(await card.locator('.clip__tab[data-tab="music"]').count(), 0, 'no music tab without the catalog');
+    assert.doesNotMatch(await card.locator('.clip__dl-note').textContent(), /музыка/,
+      'the download button does not ask to burn a track nobody can see');
+    assert.equal((await burn()).music, null);
+    assert.deepEqual(state.seen.filter(request => request.path.startsWith('/api/music/')), [],
+      'the page never asks the music catalog');
+    assert.deepEqual(state.errors, []);
+  } finally {
+    await close();
+  }
+});
+
 const FOOTAGE_ITEMS = [
   { id: 'preset-1', title: 'Rain Loop', category: 'games', kind: 'preset', media_type: 'video', duration: 18, ready: true, has_audio: true },
   { id: 'raw-1', title: 'Raw Loop', category: 'games', kind: 'preset', media_type: 'video', duration: 40, ready: false, has_audio: true },

@@ -3162,7 +3162,9 @@ function prepareClipEditorState(c, domKey, tr) {
   titleStyleState(domKey, styleId, c.title_style);
   colorGradeState(domKey, parseColorGrade(c.color_grade));
   const runId = c.run_id || CURRENT_RUN_ID || '';
-  restoreMusicPick(domKey, runId, c.candidate_id);
+  // Без каталога выбранный раньше трек не поднимается: иначе он попал бы в
+  // decorParts, и «Скачать» вечно просило бы перепрожечь (ошибка P).
+  if (MUSIC_TRENDS_ENABLED) restoreMusicPick(domKey, runId, c.candidate_id);
   restoreFootageState(domKey, runId, c.candidate_id);
   framingState(domKey, c);
   if (c.words) subtitleStates.ensure(domKey, c, runId);
@@ -3248,6 +3250,10 @@ function clipCardModel(c, i, tr, domKey, opts = {}) {
    сворачивает её. Раз выбранной вкладки может не быть, это не шаблон tabs из
    WAI-ARIA (там одна вкладка выбрана всегда), а группа кнопок-раскрывашек с
    aria-expanded; стрелки только переводят фокус между ними. */
+/* Чарт, поиск и превью Deezer — только в локальном режиме (P13, из
+   production-v1.0). Публичная сборка ставит VITE_MUSIC_TRENDS_ENABLED=false:
+   вкладки нет, и сохранённый раньше выбор трека не поднимается. */
+const MUSIC_TRENDS_ENABLED = import.meta.env.VITE_MUSIC_TRENDS_ENABLED !== 'false';
 const CLIP_TABS = [
   ['title', 'js_tab_title', 'Заголовок'],
   // Есть только у клипов, нарезанных после переноса субтитров (у них есть
@@ -3255,7 +3261,7 @@ const CLIP_TABS = [
   ['subs', 'js_tab_subs', 'Субтитры'],
   ['color', 'js_tab_color', 'Цвет'],
   ['frame', 'js_tab_frame', 'Кадр 9:16'],
-  ['music', 'js_tab_music', 'Музыка'],
+  ...(MUSIC_TRENDS_ENABLED ? [['music', 'js_tab_music', 'Музыка']] : []),
   ['footage', 'js_tab_footage', 'Вставка'],
 ];
 
@@ -3970,6 +3976,7 @@ function musicFullAllowed() {
 /* Что уходит в прожиг вместе с заголовком: выбранный трек и как его свести.
    null — звук клипа остаётся как есть. */
 async function musicForBurn(card) {
+  if (!MUSIC_TRENDS_ENABLED) return null;
   const pick = musicPicks.get(card.dataset.clipKey);
   if (!pick || pick.burn === false || !(await musicBurnAllowed())) return null;
   const f = musicFragment(card, pick);
