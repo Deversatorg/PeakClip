@@ -14,6 +14,7 @@ import { ensureColorGrade, versionColorGrade } from './features/clip-editor/colo
 import {
   NEUTRAL_GRADE, changeCardColor, colorTabSummary, copyColorToTwins, resetCardColor,
 } from './features/clip-editor/colorGradeActions';
+import { deleteFootageItem, prepareFootageItem } from './shared/api/footageRequests';
 import ConnectedMusicCatalog from './features/clip-editor/ConnectedMusicCatalog.jsx';
 import { MusicCatalogController } from './features/clip-editor/musicCatalogController';
 import { ConnectedMusicPickHeader, ConnectedMusicPickActions } from './features/clip-editor/ConnectedMusicSelection.jsx';
@@ -4868,14 +4869,13 @@ async function prepareFootage(card) {
   const id = pick.id;
   setFootageStatus(card, t(tr, 'js_foot_preparing', 'Готовлю ролик: у 4K это до минуты…'), 'busy');
   try {
-    const res = await fetch(`/api/footage/${encodeURIComponent(id)}/prepare`, { method: 'POST' });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.detail ? String(data.detail) : String(res.status));
+    const reply = await prepareFootageItem(id);
+    if (reply.kind !== 'ready') throw new Error('prepare failed');
     const current = footageState(key).pick;
     if (!card.isConnected || !current || current.id !== id) return;   // пока ждали, выбрали другой ролик
-    const duration = Number(data.duration) || current.duration || 60;
+    const duration = Number(reply.duration) || current.duration || 60;
     footageSelectionStore.updatePick(key, {
-      ready: true, duration, hasAudio: !!data.has_audio,
+      ready: true, duration, hasAudio: reply.hasAudio,
       start: Math.min(Number(current.start) || 0, Math.max(0, duration - 1)),
     });
     storeFootage(card);
@@ -4945,8 +4945,7 @@ async function footageAdded(cardOrKey, item) {
    синхронизация всех карточек, где был выбран этот ролик. */
 async function deleteFootage(card, id) {
   const tr = currentTr();
-  const res = await fetch('/api/footage/' + encodeURIComponent(id), { method: 'DELETE' }).catch(() => null);
-  if (!res || !res.ok) {
+  if (!(await deleteFootageItem(id))) {
     setFootageAddStatus(card, t(tr, 'js_foot_delete_err', 'Не удалось удалить ролик. Попробуйте ещё раз.'), 'error');
     return false;
   }
