@@ -6,7 +6,7 @@ import { sliceLegacy } from './test/legacySlice'
 afterEach(() => versionStore.clearAll())
 
 interface Card {
-  dataset: { burning: string }
+  dataset: { burning: string; clipKey: string }
   isConnected: boolean
   querySelector: () => { dataset: { clipId: string; url: string }; value: string }
 }
@@ -24,7 +24,8 @@ function setup() {
   const restoreTitle = vi.fn()
   const restoreGrade = vi.fn()
   const input = { dataset: { clipId: 'clip-a', url: '/files/original.mp4' }, value: 'Draft title' }
-  const card: Card = { dataset: { burning: '' }, isConnected: true, querySelector: () => input }
+  // The card key and the title field id are the same domKey (clipCardShellHost).
+  const card: Card = { dataset: { burning: '', clipKey: 'clip-a' }, isConnected: true, querySelector: () => input }
   const scope = sliceLegacy<{ switchCardVersion: (card: Card, id: string, tr: object) => Promise<void> }>(
     ['switchCardVersion'], {
       versionStore, fetch, isValidClipUrl: () => true, CURRENT_JOB: 'job-a',

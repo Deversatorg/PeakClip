@@ -4407,7 +4407,7 @@ function cleanSourceUrl(card, player) {
   } catch {
     // ссылка уже в обычном виде
   }
-  const history = versionStore.getSnapshot(input.dataset.clipId);
+  const history = versionStore.getSnapshot(card.dataset.clipKey);
   return '/api/clips/source?' + new URLSearchParams({
     clip, target: vertical ? 'vertical' : 'horizontal', v: history?.activeVersion || '',
   }).toString();
@@ -4779,8 +4779,7 @@ function decorParts(card) {
    и вставку знает, есть ли они в ней; заголовок и цвет — такие, с какими
    карточка открылась: она открывается с тем, что записано в клип. */
 function bakedParts(card) {
-  const input = card.querySelector('.clip__title-input');
-  const entry = versionStore.getSnapshot(input.dataset.clipId);
+  const entry = versionStore.getSnapshot(card.dataset.clipKey);
   const version = entry && { versions: entry.versions, active: entry.activeVersion };
   return bakedDecorParts({ current: decorParts(card), activeVersion: activeDecorVersion(version),
     words: !!card.dataset.words });
@@ -6357,16 +6356,15 @@ function versionStrip(domKey, c) {
 
 function setClipVersions(card, versions, active) {
   if (!Array.isArray(versions)) return;
-  const input = card && card.querySelector('.clip__title-input');
-  if (!input) return;
+  const key = card?.dataset.clipKey;
+  if (!key) return;
   const current = active || (versions.find(v => v.active) || {}).version_id || null;
-  versionStore.setVersions(input.dataset.clipId, versions, current);
+  versionStore.setVersions(key, versions, current);
 }
 
 async function switchCardVersion(card, verId, tr) {
-  const input = card.querySelector('.clip__title-input');
-  if (!input) return;
-  const key = input.dataset.clipId;
+  const key = card.dataset.clipKey;
+  if (!key) return;
   // Пока идёт прожиг или другой запрос переключения, выбранный файл менять нельзя.
   if (card.dataset.burning || versionStore.getSnapshot(key)?.busy) return;
 
@@ -6444,8 +6442,7 @@ async function reconcileClipVersion(card, expected, jobId, currentCard, tr) {
   const clips = reply.kind === 'snapshot' && Array.isArray(reply.data.clips) ? reply.data.clips : [];
   const clip = clips.find(item => clipServerKey(item) === card.dataset.serverKey);
   if (!clip || !clip.active_version) return { checked: false };
-  const input = card.querySelector('.clip__title-input');
-  const shown = input && versionStore.getSnapshot(input.dataset.clipId)?.activeVersion;
+  const shown = versionStore.getSnapshot(card.dataset.clipKey)?.activeVersion;
   if (clip.active_version !== shown) {
     const active = (clip.versions || []).find(v => (v.version_id || v.id) === clip.active_version);
     const data = { ...clip, version_id: clip.active_version, restored: active?.kind === 'original' };
