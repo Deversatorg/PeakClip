@@ -5218,8 +5218,10 @@ function renderClips(clips, partial) {
     if (!entry) return;
     const chatHistory = entry.opts.source === 'ml' && entry.opts.twin?.source === 'chat'
       ? versionStore.getSnapshot('chat-' + key.slice(3)) : null;
-    versionStore.reset(key, chatHistory?.versions || (Array.isArray(entry.clip.versions) ? entry.clip.versions : []),
-      chatHistory?.activeVersion ?? entry.clip.active_version ?? null);
+    const seed = versionStore.freshVersionSeed(
+      Array.isArray(entry.clip.versions) ? entry.clip.versions : [],
+      entry.clip.active_version ?? null, chatHistory);
+    versionStore.reset(key, seed.versions, seed.activeVersion);
   });
   fresh.forEach(card => titleOverlayViewStore.reset(card.dataset.clipKey));
   if (deck) reconcileClips(deck, tiles, {

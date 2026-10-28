@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { clearAll, ensure, generation, getSnapshot, keyGeneration, reset, retain, setUi, setVersions, subscribe } from './versionStore'
+import { clearAll, ensure, freshVersionSeed, generation, getSnapshot, keyGeneration, reset, retain, setUi, setVersions, subscribe } from './versionStore'
 import type { ClipVersion } from './VersionStrip'
 
 afterEach(() => clearAll())
@@ -105,5 +105,18 @@ describe('versionStore', () => {
     expect(reset('clip-a', [{ version_id: 'v3', active: true }], 'v3').activeVersion).toBe('v3')
     expect(keyGeneration('clip-a')).toBe(oldEpoch + 1)
     expect(getSnapshot('clip-a')).not.toBe(old)
+  })
+
+  it('uses the server version for a fresh twin when its file differs from the chat selection', () => {
+    const chat = setVersions('chat-clip', [{ version_id: 'v2', active: true }], 'v2')
+    const serverVersions: ClipVersion[] = [
+      { version_id: 'v1', active: true }, { version_id: 'v2', active: false },
+    ]
+    expect(freshVersionSeed(serverVersions, 'v1', chat)).toEqual({
+      versions: serverVersions, activeVersion: 'v1',
+    })
+    expect(freshVersionSeed(serverVersions, 'v2', chat)).toEqual({
+      versions: chat.versions, activeVersion: 'v2',
+    })
   })
 })

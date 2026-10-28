@@ -73,6 +73,17 @@ export function reset(
     activeVersion === undefined ? activeFrom(versions) : activeVersion))
 }
 
+/** Share a twin's local selection only when the server says its new file uses that version. */
+export function freshVersionSeed(
+  versions: readonly ClipVersion[],
+  activeVersion: string | number | null,
+  twin?: VersionSnapshot | null,
+): Pick<VersionSnapshot, 'versions' | 'activeVersion'> {
+  return twin && twin.activeVersion === activeVersion
+    ? { versions: twin.versions, activeVersion: twin.activeVersion }
+    : { versions, activeVersion }
+}
+
 /** Stable external-store snapshot; an unknown key remains uninitialized. */
 export function getSnapshot(key: string): VersionSnapshot | undefined {
   return snapshots.get(key)
