@@ -3251,8 +3251,10 @@ function clipCardModel(c, i, tr, domKey, opts = {}) {
    WAI-ARIA (там одна вкладка выбрана всегда), а группа кнопок-раскрывашек с
    aria-expanded; стрелки только переводят фокус между ними. */
 /* Чарт, поиск и превью Deezer — только в локальном режиме (P13, из
-   production-v1.0). Публичная сборка ставит VITE_MUSIC_TRENDS_ENABLED=false:
-   вкладки нет, и сохранённый раньше выбор трека не поднимается. */
+   production-v1.0). Публичная сборка должна ставить
+   VITE_MUSIC_TRENDS_ENABLED=false и PEAKCLIP_MUSIC_TRENDS=false: вкладки нет,
+   сохранённый выбор не поднимается, серверные маршруты закрыты. В M оба флага
+   по умолчанию включены; настройки развёртывания придут при слиянии с P. */
 const MUSIC_TRENDS_ENABLED = import.meta.env.VITE_MUSIC_TRENDS_ENABLED !== 'false';
 const CLIP_TABS = [
   ['title', 'js_tab_title', 'Заголовок'],
