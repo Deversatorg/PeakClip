@@ -301,9 +301,10 @@ test('React-форма восстанавливает клипы родител�
           .replaceAll('<uuid:1>', 'parent-job').replaceAll('<uuid:2>', 'parent-run')
           .replaceAll('<ts>', '2026-10-21T19:00:00Z')) },
     });
+    const parentResponse = page.waitForResponse(response => response.url().includes('/api/jobs/parent-job'));
     await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => /клип c1/i.test(document.querySelector('#clipDeck')?.textContent || ''),
-      null, { timeout: 10_000 });
+    assert.equal((await parentResponse).status(), 200);
+    await page.locator('#clipDeck').getByText(/клип c1/i).first().waitFor();
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     assert.equal(await page.locator('#startBtn').isDisabled(), true,
       'the active extension still prevents a second run');
