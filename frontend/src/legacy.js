@@ -9,6 +9,7 @@ import * as framingStore from './features/clip-editor/framingStore';
 import ConnectedColorPanel from './features/clip-editor/ConnectedColorPanel.jsx';
 import { colorGradeStore } from './features/clip-editor/colorGradeStore';
 import { colorPreviewStore } from './features/clip-editor/colorPreviewStore';
+import { previewColorFilter } from './features/clip-editor/previewColorFilter';
 import { ensureColorGrade, versionColorGrade } from './features/clip-editor/colorGradeState';
 import ConnectedMusicCatalog from './features/clip-editor/ConnectedMusicCatalog.jsx';
 import { MusicCatalogController } from './features/clip-editor/musicCatalogController';
@@ -3623,7 +3624,7 @@ function renderFootageComposite(card) {
     canvas: box.querySelector('.clip__composite'),
     video: box.querySelector('.clip__footage'),
     getPick: () => footageState(key).pick,
-    getGradeFilter: () => footageGradeFilter(card, player),
+    getGradeFilter: () => previewColorFilter(colorGrades.get(key), colorPreviewStore.getSnapshot(key)) || 'none',
     thumbUrl: footageThumb,
   });
 }
@@ -4802,14 +4803,6 @@ function applyFootagePreview(card) {
   swapFootageBase(player, true);
   islands.island(card, 'footageComposite')?.adapter?.update();
   applySubtitlePreview(card);
-}
-
-/* Фильтр цветокора для полосы клипа: на чистом мастере — весь, на готовом
-   файле — только разница с тем, что уже вшито (как у превью без вставки). */
-function footageGradeFilter(card, player) {
-  const values = colorGrades.get(card.dataset.clipKey);
-  if (!values) return 'none';
-  return previewFilter(values, player.dataset.footBase ? null : bakedGradeOf(player)) || 'none';
 }
 
 /* Наведение на обложку в библиотеке — короткий немой отрывок ролика вместо
