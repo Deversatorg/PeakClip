@@ -1226,8 +1226,7 @@ test('color metadata arriving after a card leaves its preview and panel uninitia
   }
 });
 
-// The stale grade is an existing bug; the follow-up fix changes this expectation.
-test('a fresh card with the same key currently keeps its old color controls', { timeout: 60_000 }, async t => {
+test('a fresh card and a clip restored after undo take their color from the server', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен'); return; }
   const site = await startSite();
@@ -1246,7 +1245,10 @@ test('a fresh card with the same key currently keeps its old color controls', { 
       'POST /api/jobs': { status: 202, body: { job_id: 'fresh-color-job' } },
       'GET /api/jobs/fresh-color-job': () => ({ status: 200, body: { ...reply,
         status: serverGrade ? 'done' : 'running',
-        clips: reply.clips.map((clip, index) => index === 0 ? { ...clip, color_grade: serverGrade } : clip) } }),
+        clips: reply.clips.map((clip, index) => index < 2
+          ? { ...clip, color_grade: index === 0 ? serverGrade : serverGrade && {
+            brightness: 0.4, contrast: 1, saturation: 1, gamma: 1,
+          } } : clip) } }),
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
@@ -1269,6 +1271,13 @@ test('a fresh card with the same key currently keeps its old color controls', { 
     await card.locator('[data-grade="brightness"]').waitFor({ state: 'attached' });
     await card.evaluate(node => { window.__firstColorCard = node; });
     assert.equal(await card.locator('[data-grade="brightness"]').inputValue(), '0');
+    const touched = page.locator('#clipsList .clip').nth(1);
+    await touched.evaluate(node => { window.__touchedColorCard = node; });
+    await page.locator('#clipDeck .cliptile[data-server-key="uid-c2"]').click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    await touched.locator('.clip__tab[data-tab="color"]').click();
+    await touched.locator('[data-grade="brightness"]').fill('0.2');
+    await page.locator('#clipStageClose').click();
     const changedResponse = page.waitForResponse(async response => response.url().includes('/api/jobs/fresh-color-job')
       && (await response.json()).clips?.[0]?.color_grade?.brightness === 0.3);
     serverGrade = { brightness: 0.3, contrast: 1, saturation: 1, gamma: 1 };
@@ -1277,9 +1286,30 @@ test('a fresh card with the same key currently keeps its old color controls', { 
       const card = document.querySelector('#clipsList .clip');
       return card && card !== window.__firstColorCard && card.querySelector('.clip__player')?.dataset.bakedGrade;
     });
-    assert.equal(await card.locator('[data-grade="brightness"]').inputValue(), '0',
-      'the old store entry currently survives the fresh server card');
+    assert.equal(await card.locator('[data-grade="brightness"]').inputValue(), '0.3',
+      'the replacement takes the new server grade');
     assert.equal(JSON.parse(await card.locator('.clip__player').getAttribute('data-baked-grade')).brightness, 0.3);
+    assert.match(await card.locator('.clip__player').evaluate(video => video.style.filter),
+      /brightness\(1(?:\.000)?\)/, 'the preview no longer darkens a file with baked brightness');
+    assert.equal(await touched.evaluate(node => node === window.__touchedColorCard), true,
+      'a card with a local color edit keeps its DOM node');
+    assert.equal(await touched.locator('[data-grade="brightness"]').inputValue(), '0.2',
+      'a touched card keeps its local grade despite a newer server grade');
+    await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]').click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    if (!await card.locator('.clip__panel[data-tab="color"]').isVisible()) {
+      await card.locator('.clip__tab[data-tab="color"]').click();
+    }
+    await card.locator('[data-grade="brightness"]').fill('0.2');
+    await page.locator('#clipStageClose').click();
+    const tile = page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]');
+    await tile.hover();
+    await tile.locator('.cliptile__act--delete').click();
+    await page.waitForFunction(() => !document.querySelector('#clipDeck .cliptile[data-server-key="uid-c1"]'));
+    await page.locator('#clipToasts .cliptoast__undo').click();
+    await page.waitForFunction(() => document.querySelector('#clipsList .clip .clip__color [data-grade="brightness"]'));
+    assert.equal(await card.locator('[data-grade="brightness"]').inputValue(), '0.3',
+      'undo creates a new card with the server grade, not the deleted edit');
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {

@@ -5462,6 +5462,20 @@ function renderClips(clips, partial) {
   clipTitleStore.retain(liveKeys);
   clipTitleProfileStore.retain(liveKeys);
   titleOverlayViewStore.retain(liveKeys);
+  colorGrades.retain(liveKeys);
+  // A replaced, untouched card is a fresh server snapshot. A retained card
+  // keeps its local edit; the ML copy follows the chat card for the same file.
+  const colorBase = colorDefaults(titleStyleMeta);
+  if (colorBase) fresh.forEach(card => {
+    const key = card.dataset.clipKey;
+    const entry = cardEntries.get(key);
+    if (!entry) return;
+    const chatGrade = entry.opts.source === 'ml' && entry.opts.twin?.source === 'chat'
+      ? colorGrades.get('chat-' + key.slice(3)) : null;
+    colorGrades.set(key, chatGrade || {
+      ...colorBase, ...parseColorGrade(entry.clip.color_grade),
+    });
+  });
   fresh.forEach(card => titleOverlayViewStore.reset(card.dataset.clipKey));
   if (deck) reconcileClips(deck, tiles, {
     make: clipTileHost.make,

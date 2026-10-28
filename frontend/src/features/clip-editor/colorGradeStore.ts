@@ -61,6 +61,12 @@ export class ColorGradeStore {
     return deleted
   }
 
+  retain(keys: ReadonlySet<string>): void {
+    for (const key of this.values.keys()) {
+      if (!keys.has(key)) this.delete(key)
+    }
+  }
+
   clear(): void {
     const keys = new Set([...this.values.keys(), ...this.listeners.keys()])
     this.values.clear()
