@@ -8,6 +8,7 @@ import ConnectedFramePanel from './features/clip-editor/ConnectedFramePanel.jsx'
 import * as framingStore from './features/clip-editor/framingStore';
 import ConnectedColorPanel from './features/clip-editor/ConnectedColorPanel.jsx';
 import { colorGradeStore } from './features/clip-editor/colorGradeStore';
+import { ensureColorGrade, versionColorGrade } from './features/clip-editor/colorGradeState';
 import ConnectedMusicCatalog from './features/clip-editor/ConnectedMusicCatalog.jsx';
 import { MusicCatalogController } from './features/clip-editor/musicCatalogController';
 import { ConnectedMusicPickHeader, ConnectedMusicPickActions } from './features/clip-editor/ConnectedMusicSelection.jsx';
@@ -6535,12 +6536,7 @@ function titleDurationBounds(clipSeconds) {
    заголовка он не запоминается как глобальный пресет: случайно перенести
    экспозицию одного фрагмента на весь прогон было бы слишком легко. */
 function colorGradeState(domKey, initial = null) {
-  if (!colorGrades.has(domKey)) {
-    const base = colorDefaults(titleStyleMeta);
-    if (!base) return null;
-    colorGrades.set(domKey, Object.assign(base, parseColorGrade(initial) || {}));
-  }
-  return colorGrades.get(domKey);
+  return ensureColorGrade(colorGrades, domKey, titleStyleMeta, initial);
 }
 
 /* ==========================================================================
@@ -6754,8 +6750,7 @@ function restoreVersionColorGrade(card, data) {
   const values = input && colorGrades.get(input.dataset.clipId);
   const defaults = colorDefaults(titleStyleMeta);
   if (!values || !defaults) return;
-  colorGrades.set(input.dataset.clipId,
-    Object.assign({}, defaults, parseColorGrade(data.color_grade) || {}));
+  colorGrades.set(input.dataset.clipId, versionColorGrade(defaults, data.color_grade));
   syncColorControls(card);
 }
 
