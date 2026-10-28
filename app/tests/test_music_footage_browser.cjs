@@ -212,3 +212,89 @@ test('footage layout goes into the burn request, prepares raw clips and clears a
     await close();
   }
 });
+
+const UPLOADED = { id: 'own-new', title: 'New Loop', category: 'own', kind: 'own', media_type: 'video',
+  duration: 5, ready: true, has_audio: true };
+
+/** A held upload: the reply goes out only after `release()`. */
+function heldUpload() {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let uploaded = false;
+  const handlers = {
+    'GET /api/footage': () => ({ status: 200, body: { upload_mb: 500, links: false,
+      items: uploaded ? [...FOOTAGE_ITEMS, UPLOADED] : FOOTAGE_ITEMS } }),
+    'POST /api/footage/upload': async () => {
+      await gate;
+      uploaded = true;
+      return { status: 200, body: UPLOADED };
+    },
+  };
+  return { handlers, release: () => release() };
+}
+
+async function startUpload(page, card) {
+  await card.locator('.clip__tab[data-tab="footage"]').click();
+  // The upload form lives in the «own» section of the library.
+  await card.locator('.clip__foot-chip[data-cat="own"]').click();
+  await card.locator('.clip__foot-add > summary').click();
+  const sent = page.waitForRequest(request => request.url().endsWith('/api/footage/upload'));
+  await card.locator('.clip__foot-file').setInputFiles({ name: 'mine.mp4', mimeType: 'video/mp4', buffer: VIDEO });
+  await sent;
+  await card.locator('.clip__foot-addstatus.is-busy').waitFor();
+}
+
+test('a late upload reply after an account switch neither picks the clip nor reports success', { timeout: 90_000 }, async t => {
+  const held = heldUpload();
+  const opened = await openClip(t, 'footage-upload-account-job', jobReply('footage-upload-account-job', clip => ({ ...clip,
+    vertical_url: '/files/footage-upload-account-job/vertical.mp4', vertical_mode: 'split' })), held.handlers, footageRoutes);
+  if (!opened) return;
+  const { page, card, state, close } = opened;
+  try {
+    await startUpload(page, card);
+    // Switching the account resets the run view: the card itself goes away.
+    await page.evaluate(() => window.dispatchEvent(new Event('peakclip:account')));
+    const libraryLoads = () => state.seen.filter(request => request.method === 'GET' && request.path === '/api/footage').length;
+    const loadsBefore = libraryLoads();
+    const answered = page.waitForResponse(response => response.url().endsWith('/api/footage/upload'));
+    held.release();
+    await answered;
+    // Give the reply handler and any follow-up catalog load time to run.
+    await page.waitForTimeout(1_000);
+    assert.equal(libraryLoads(), loadsBefore, 'the old account’s reply does not reload the library');
+    assert.equal(await page.evaluate(() => [...document.querySelectorAll('.clip__foot-pick-name')]
+      .some(name => name.textContent === 'New Loop')), false, 'the old account’s upload is not put into any frame');
+    assert.equal(await page.evaluate(() => document.body.textContent.includes('Добавлено в библиотеку.')), false);
+    assert.deepEqual(state.errors, []);
+  } finally {
+    await close();
+  }
+});
+
+test('a late upload reply goes to the clip it was started from, not the one open now', { timeout: 90_000 }, async t => {
+  const held = heldUpload();
+  const reply = jobReply('footage-upload-card-job');
+  reply.clips = reply.clips.map(clip => ({ ...clip,
+    vertical_url: `/files/footage-upload-card-job/${clip.candidate_id || 'clip'}-vertical.mp4`, vertical_mode: 'split' }));
+  const opened = await openClip(t, 'footage-upload-card-job', reply, held.handlers, footageRoutes);
+  if (!opened) return;
+  const { page, card, state, close } = opened;
+  try {
+    assert.ok(reply.clips.length > 1, 'the job has a second clip to switch to');
+    const startedKey = await card.getAttribute('data-clip-key');
+    await startUpload(page, card);
+    await page.locator('#clipStageNext').click();
+    await page.waitForFunction(key => document.querySelector('#clipStage .clip:not([hidden])')?.dataset.clipKey !== key, startedKey);
+    const answered = page.waitForResponse(response => response.url().endsWith('/api/footage/upload'));
+    held.release();
+    await answered;
+    const started = page.locator(`#clipsList .clip[data-clip-key="${startedKey}"]`);
+    await page.waitForFunction(key => document.querySelector(`#clipsList .clip[data-clip-key="${key}"] .clip__foot-pick-name`)?.textContent === 'New Loop', startedKey);
+    assert.equal(await started.locator('.clip__foot-pick-name').textContent(), 'New Loop');
+    const nowOpen = page.locator('#clipStage .clip:not([hidden])');
+    assert.equal(await nowOpen.locator('.clip__foot-pick').isVisible(), false, 'the clip opened meanwhile keeps its frame');
+    assert.deepEqual(state.errors, []);
+  } finally {
+    await close();
+  }
+});
