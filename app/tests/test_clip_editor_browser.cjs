@@ -1593,9 +1593,10 @@ test('footage selection controls persist layout and clear the preview', { timeou
     await card.locator('.clip__player').evaluate(player => player.dispatchEvent(new Event('timeupdate')));
     await page.waitForFunction(() => window.__footageGradeFilter?.startsWith('brightness(1.300)'));
     await card.locator('.clip__tab[data-tab="color"]').click();
+    // The player is paused, so no media event or animation frame follows the
+    // knob: the canvas must redraw from the color change itself.
     await card.locator('[data-grade="brightness"]').fill('0.2');
-    await card.locator('.clip__player').evaluate(player => player.dispatchEvent(new Event('timeupdate')));
-    await page.waitForFunction(() => window.__footageGradeFilter?.startsWith('brightness(1.200)'));
+    await page.waitForFunction(() => window.__footageGradeFilter?.startsWith('brightness(1.200)'), null, { timeout: 3_000 });
     await card.locator('.clip__tab[data-tab="footage"]').click();
     await card.locator('.clip__foot-posbtn[data-position="top"]').click();
     assert.equal(await card.locator('.clip__foot-posbtn[data-position="top"]').getAttribute('aria-pressed'), 'true');
