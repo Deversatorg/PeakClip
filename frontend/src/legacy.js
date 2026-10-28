@@ -8,6 +8,7 @@ import ConnectedFramePanel from './features/clip-editor/ConnectedFramePanel.jsx'
 import * as framingStore from './features/clip-editor/framingStore';
 import ConnectedColorPanel from './features/clip-editor/ConnectedColorPanel.jsx';
 import { colorGradeStore } from './features/clip-editor/colorGradeStore';
+import { colorPreviewStore } from './features/clip-editor/colorPreviewStore';
 import { ensureColorGrade, versionColorGrade } from './features/clip-editor/colorGradeState';
 import ConnectedMusicCatalog from './features/clip-editor/ConnectedMusicCatalog.jsx';
 import { MusicCatalogController } from './features/clip-editor/musicCatalogController';
@@ -1950,7 +1951,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   versionStore.clearAll();
   exportUiStore.clearAll();
   exportUiStore.setBatchBusy(isBatchBurning);
-  colorGrades.clear();
+  colorGrades.clear(); colorPreviewStore.clearAll();
   framingStore.clear();
   subtitleStates.clear();
   bakedDecor.clear();
@@ -3489,6 +3490,7 @@ function renderClipMedia(card, entry) {
   const wide = mediaUrl(c.url);
   const grade = parseColorGrade(c.color_grade);
   const hero = entry.opts.hero !== undefined ? entry.opts.hero : entry.rank === 0;
+  colorPreviewStore.set(key, { bakedGrade: grade ? JSON.stringify(grade) : '', cleanBase: false });
   // #t=0.1 asks the browser for a frame past the black first frame.
   islands.mountIsland(card, 'media', host, createElement(ClipMedia, {
     domKey: key,
@@ -4744,6 +4746,7 @@ function swapFootageBase(player, clean) {
   if (!clean) {
     if (!base) return;
     delete player.dataset.footBase;
+    applyColorPreview(player.closest('.clip'));
     player.src = base.split('#')[0] + '#t=' + at;
     player.load();
     return;
@@ -4753,9 +4756,11 @@ function swapFootageBase(player, clean) {
   const cleanUrl = cleanSourceUrl(player.closest('.clip'), player);
   if (!cleanUrl) return;
   player.dataset.footBase = current;
+  applyColorPreview(player.closest('.clip'));
   player.addEventListener('error', () => {
     if (player.dataset.footBase !== current) return;
     delete player.dataset.footBase;
+    applyColorPreview(player.closest('.clip'));
     player.src = current;
     player.load();
   }, { once: true });
@@ -4979,7 +4984,10 @@ function changeFootageValue(card, name, value) {
    уже показывает новый файл, так что предпросмотр поверх него снимается. */
 function settleFootage(card, data) {
   const player = card.querySelector('.clip__player');
-  if (player) delete player.dataset.footBase;
+  if (player) {
+    delete player.dataset.footBase;
+    applyColorPreview(card);
+  }
   const key = card.dataset.clipKey;
   const state = footageState(key);
   if (data.restored) footageSelectionStore.setBurned(key, null);
@@ -5471,6 +5479,7 @@ function renderClips(clips, partial) {
   clipTitleProfileStore.retain(liveKeys);
   titleOverlayViewStore.retain(liveKeys);
   colorGrades.retain(liveKeys);
+  colorPreviewStore.retain(liveKeys);
   // A replaced, untouched card is a fresh server snapshot. A retained card
   // keeps its local edit; the ML copy follows the chat card for the same file.
   const colorBase = colorDefaults(titleStyleMeta);
@@ -5785,7 +5794,7 @@ function resultSnapshot(jobId, data) {
     titleStyles.clear(); titleOverlayViewStore.clearAll();
     versionStore.clearAll(); exportUiStore.clearAll();
     clipFileLinksStore.clearAll(); clipTitleStore.clearAll(); clipTitleProfileStore.clearAll();
-    exportUiStore.setBatchBusy(isBatchBurning); colorGrades.clear();
+    exportUiStore.setBatchBusy(isBatchBurning); colorGrades.clear(); colorPreviewStore.clearAll();
     musicPicks.clear();
     footageSelectionStore.clearAll();
     framingStore.clear();
@@ -6890,15 +6899,15 @@ function applyPresetValues(card, values) {
 }
 
 function bakedGradeOf(player) {
-  return parseColorGrade(player && player.dataset.bakedGrade);
+  const key = player?.closest('.clip')?.dataset.clipKey;
+  return parseColorGrade(key ? colorPreviewStore.getSnapshot(key).bakedGrade : player?.dataset.bakedGrade);
 }
 
 function applyColorPreview(card) {
   if (!card) return;
   const player = card.querySelector('.clip__player');
-  const values = colorGrades.get(card.dataset.clipKey);
-  if (!player || !values) return;
-  player.style.filter = previewFilter(values, player.dataset.footBase ? null : bakedGradeOf(player));
+  if (!player) return;
+  colorPreviewStore.setCleanBase(card.dataset.clipKey, !!player.dataset.footBase);
 }
 
 function syncColorLabels(card) {
@@ -7130,8 +7139,8 @@ function applyBurnResult(card, data, newTitle, tr) {
       player.src = activeVideo + '#t=' + Math.max(0.1, curTime);
       // Какая коррекция уже впечена в файл: превью показывает только разницу.
       // После возврата исходник мог быть без коррекции вовсе.
-      if (data.color_grade) player.dataset.bakedGrade = JSON.stringify(data.color_grade);
-      else if (data.restored) delete player.dataset.bakedGrade;
+      if (data.color_grade) colorPreviewStore.setBaked(card.dataset.clipKey, JSON.stringify(data.color_grade));
+      else if (data.restored) colorPreviewStore.setBaked(card.dataset.clipKey, null);
       player.load();
       applyColorPreview(card);
       if (!isPaused) player.play().catch(() => {});
@@ -7946,7 +7955,7 @@ function setPageSource(src, syncForm) {
       titleStyles.clear(); titleOverlayViewStore.clearAll();
       versionStore.clearAll(); exportUiStore.clearAll();
       clipFileLinksStore.clearAll(); clipTitleStore.clearAll(); clipTitleProfileStore.clearAll();
-      exportUiStore.setBatchBusy(isBatchBurning); colorGrades.clear();
+      exportUiStore.setBatchBusy(isBatchBurning); colorGrades.clear(); colorPreviewStore.clearAll();
       musicPicks.clear();
       footageSelectionStore.clearAll();
       framingStore.clear();

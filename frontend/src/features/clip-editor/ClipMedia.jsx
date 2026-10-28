@@ -6,6 +6,9 @@ import { clipTitleProfileStore } from './clipTitleProfileStore'
 import { titleStyleStore } from './titleStyleStore'
 import { titleStyleMetaStore } from './titleStyleMetaStore'
 import { titleOverlayViewStore } from './titleOverlayViewStore'
+import { colorGradeStore } from './colorGradeStore'
+import { colorPreviewStore } from './colorPreviewStore'
+import { parseColorGrade, previewFilter } from '../../colorGrade.js'
 import ConnectedVersionStrip from './ConnectedVersionStrip'
 
 /** @param {{
@@ -43,6 +46,15 @@ export default function ClipMedia({
   const subscribeView = useCallback(listener => titleOverlayViewStore.subscribe(domKey, listener), [domKey])
   const readView = useCallback(() => titleOverlayViewStore.getSnapshot(domKey), [domKey])
   const view = useSyncExternalStore(subscribeView, readView, readView)
+  const subscribeColor = useCallback(listener => colorGradeStore.subscribe(domKey, listener), [domKey])
+  const readColor = useCallback(() => colorGradeStore.getSnapshot(domKey), [domKey])
+  const color = useSyncExternalStore(subscribeColor, readColor, readColor)
+  const subscribePreview = useCallback(listener => colorPreviewStore.subscribe(domKey, listener), [domKey])
+  const readPreview = useCallback(() => colorPreviewStore.getSnapshot(domKey), [domKey])
+  const preview = useSyncExternalStore(subscribePreview, readPreview, readPreview)
+  const currentBaked = preview.bakedGrade === undefined ? bakedGrade : preview.bakedGrade
+  const filter = color ? previewFilter(color,
+    preview.cleanBase ? null : parseColorGrade(currentBaked)) : undefined
   const overlayStyle = titleStyle.values
     ? previewVars(titleStyle.values, baseSizeFor(titleStyleMeta, styleId), view.frameWidth,
       1080, emScaleOf(titleStyleMeta, styleId))
@@ -53,7 +65,8 @@ export default function ClipMedia({
       <video
         className={`clip__player clip__player--${orientation}`}
         data-file-id={fileId}
-        data-baked-grade={bakedGrade}
+        data-baked-grade={currentBaked === null ? undefined : currentBaked}
+        style={filter ? { filter } : undefined}
         controls
         playsInline
         preload={preload}
