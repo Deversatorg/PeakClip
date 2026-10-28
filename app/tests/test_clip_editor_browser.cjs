@@ -2316,11 +2316,12 @@ test('clip title is shared by twin cards and goes into the burn request', { time
     await card.locator('.clip__mode button[data-mode="intro"]').click();
     await page.clock.runFor(500);
     assert.equal(await overlay.evaluate(layer => layer.classList.contains('is-hidden')), true);
+    // Advance to a future browser time, then freeze it. A host-side Date can
+    // lag behind the clock after runFor and makes pauseAt reject a past time.
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 30_000)));
     await card.locator('.clip__title-input').fill('Общее имя');
-    // Check the intro immediately after typing, before waiting for the paired
-    // card and tiles; the running clock hides it again after 2.5 seconds.
-    await page.waitForFunction(() => !document.querySelector('#clipStage .clip:not([hidden]) .clip__title-overlay')
-      ?.classList.contains('is-hidden'), null, { timeout: 2_000 });
+    await page.locator('#clipStage .clip:not([hidden]) .clip__title-overlay:not(.is-hidden)')
+      .waitFor({ timeout: 5_000 });
     // Карточка-пара, её наложение и плитки перерисовывает React по подписке на
     // хранилища — ждём их, а не читаем в тот же миг после ввода.
     await page.waitForFunction(() => {
