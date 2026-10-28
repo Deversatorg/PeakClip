@@ -2016,10 +2016,19 @@ test('a replaced card reads the new file links after an extension update', { tim
       .replaceAll('<uuid:2>', 'links-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
     reply.clips[0].vertical_url = null;
     reply.clips[0].title_profile = 'tiktok_classic';
+    reply.clips[0].versions = [
+      { id: 'v1', version_id: 'v1', n: 1, kind: 'original', active: true },
+      { id: 'v2', version_id: 'v2', n: 2, kind: 'burn', active: false },
+    ];
+    reply.clips[0].active_version = 'v1';
     const updated = structuredClone(reply);
     updated.clips[0].url = '/files/links-job/c1_v2.mp4';
     updated.clips[0].subtitle_url = '/files/links-job/c1_v2.ass';
     updated.clips[0].title_profile = 'editorial_serif';
+    updated.clips[0].active_version = 'v2';
+    updated.clips[0].versions = updated.clips[0].versions.map(version => ({
+      ...version, active: version.version_id === 'v2',
+    }));
     const accepted = JSON.parse(JSON.stringify(fixture('POST /api/jobs/{job_id}/clips', 'ok').response)
       .replaceAll('<uuid:2>', 'links-ext').replaceAll('<op-id:1>', 'links-op-1').replaceAll('<op-id:2>', 'links-op-2'));
     let added = false;
@@ -2047,6 +2056,7 @@ test('a replaced card reads the new file links after an extension update', { tim
       null, { timeout: 10_000 });
     const card = page.locator('#clipsList .clip[data-server-key="uid-c1"]');
     assert.notEqual(await card.locator('.clip__title-input').getAttribute('data-url'), updated.clips[0].url);
+    assert.equal(await card.locator('.clip__ver.is-active').getAttribute('data-version-id'), 'v1');
     await page.locator('#clipAddBtn').click();
     await page.waitForFunction(() => document.querySelector('#clipsList .clip[data-server-key="uid-c1"] .clip__player')
       ?.getAttribute('src')?.includes('c1_v2.mp4'), null, { timeout: 15_000 });
@@ -2054,6 +2064,8 @@ test('a replaced card reads the new file links after an extension update', { tim
     assert.equal(await card.locator('.clip__title-input').getAttribute('data-orig-url'), updated.clips[0].url);
     assert.equal(await card.locator('.clip__title-input').getAttribute('data-sub'), updated.clips[0].subtitle_url);
     assert.equal(await card.locator('.clip__title-input').getAttribute('data-style'), updated.clips[0].title_profile);
+    assert.equal(await card.locator('.clip__ver.is-active').getAttribute('data-version-id'), 'v2',
+      'a fresh replacement uses the active version from its server snapshot');
     await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]').click();
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
     const burnRequest = page.waitForRequest(request => request.method() === 'POST' &&
@@ -2063,6 +2075,7 @@ test('a replaced card reads the new file links after an extension update', { tim
     assert.equal(payload.clip_url, updated.clips[0].url);
     assert.equal(payload.title_profile, updated.clips[0].title_profile);
     assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
   } finally {
     await browser?.close();
     await site.close();

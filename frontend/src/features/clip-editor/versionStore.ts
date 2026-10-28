@@ -13,6 +13,7 @@ export type VersionUiPatch = Partial<Pick<VersionSnapshot, 'busy' | 'status' | '
 const snapshots = new Map<string, VersionSnapshot>()
 const listeners = new Map<string, Set<() => void>>()
 let epoch = 0
+const keyEpochs = new Map<string, number>()
 
 function activeFrom(versions: readonly ClipVersion[]): string | number | null {
   const active = versions.find(version => version.active)
@@ -61,6 +62,17 @@ export function ensure(
     activeVersion === undefined ? activeFrom(versions) : activeVersion))
 }
 
+/** A new card uses the server's version history and starts without request feedback. */
+export function reset(
+  key: string,
+  versions: readonly ClipVersion[] = [],
+  activeVersion?: string | number | null,
+): VersionSnapshot {
+  if (snapshots.has(key)) keyEpochs.set(key, (keyEpochs.get(key) ?? 0) + 1)
+  return replace(key, createSnapshot(versions,
+    activeVersion === undefined ? activeFrom(versions) : activeVersion))
+}
+
 /** Stable external-store snapshot; an unknown key remains uninitialized. */
 export function getSnapshot(key: string): VersionSnapshot | undefined {
   return snapshots.get(key)
@@ -98,13 +110,25 @@ export function setUi(key: string, patch: VersionUiPatch): VersionSnapshot {
   ))
 }
 
+/** Forget disappeared cards and invalidate their in-flight switch responses. */
+export function retain(keys: ReadonlySet<string>): void {
+  for (const key of snapshots.keys()) {
+    if (keys.has(key)) continue
+    snapshots.delete(key)
+    keyEpochs.set(key, (keyEpochs.get(key) ?? 0) + 1)
+    listeners.get(key)?.forEach(listener => listener())
+  }
+}
+
 /** Drop all clip snapshots and notify mounted subscribers so they can refresh. */
 export function clearAll(): void {
   epoch += 1
   const keys = new Set([...snapshots.keys(), ...listeners.keys()])
   snapshots.clear()
+  keyEpochs.clear()
   keys.forEach(key => listeners.get(key)?.forEach(listener => listener()))
 }
 
 /** Invalidates responses started before a run change. */
 export function generation(): number { return epoch }
+export function keyGeneration(key: string): number { return keyEpochs.get(key) ?? 0 }

@@ -5198,6 +5198,7 @@ function renderClips(clips, partial) {
   colorGrades.retain(liveKeys);
   colorPreviewStore.retain(liveKeys);
   musicLaneStore.retain(liveKeys);
+  versionStore.retain(liveKeys);
   // A replaced, untouched card is a fresh server snapshot. A retained card
   // keeps its local edit; the ML copy follows the chat card for the same file.
   const colorBase = colorDefaults(titleStyleMeta);
@@ -5210,6 +5211,15 @@ function renderClips(clips, partial) {
     colorGrades.set(key, chatGrade || {
       ...colorBase, ...parseColorGrade(entry.clip.color_grade),
     });
+  });
+  fresh.forEach(card => {
+    const key = card.dataset.clipKey;
+    const entry = cardEntries.get(key);
+    if (!entry) return;
+    const chatHistory = entry.opts.source === 'ml' && entry.opts.twin?.source === 'chat'
+      ? versionStore.getSnapshot('chat-' + key.slice(3)) : null;
+    versionStore.reset(key, chatHistory?.versions || (Array.isArray(entry.clip.versions) ? entry.clip.versions : []),
+      chatHistory?.activeVersion ?? entry.clip.active_version ?? null);
   });
   fresh.forEach(card => titleOverlayViewStore.reset(card.dataset.clipKey));
   if (deck) reconcileClips(deck, tiles, {
@@ -6369,8 +6379,10 @@ async function switchCardVersion(card, verId, tr) {
   }
 
   const epoch = versionStore.generation();
+  const keyEpoch = versionStore.keyGeneration(key);
   const jobId = CURRENT_JOB;
-  const currentRun = () => versionStore.generation() === epoch;
+  const currentRun = () => versionStore.generation() === epoch
+    && versionStore.keyGeneration(key) === keyEpoch;
   const currentCard = () => currentRun() && card.isConnected !== false;
   versionStore.setUi(key, { busy: true, status: t(tr, 'js_ver_switching', 'Переключаю…'), error: null });
   let failure = '';

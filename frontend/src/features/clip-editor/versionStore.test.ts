@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { clearAll, ensure, generation, getSnapshot, setUi, setVersions, subscribe } from './versionStore'
+import { clearAll, ensure, generation, getSnapshot, keyGeneration, reset, retain, setUi, setVersions, subscribe } from './versionStore'
 import type { ClipVersion } from './VersionStrip'
 
 afterEach(() => clearAll())
@@ -72,5 +72,38 @@ describe('versionStore', () => {
     setUi('clip-a', { status: 'Ready' })
     expect(listener).toHaveBeenCalledTimes(2)
     expect(getSnapshot('clip-a')).toMatchObject({ status: 'Ready' })
+  })
+
+  it('forgets disappeared cards and seeds a fresh card from the server', () => {
+    ensure('removed', [{ version_id: 'v1', active: true }])
+    setVersions('removed', [{ version_id: 'v2', active: true }], 'v2')
+    setUi('removed', { busy: true, status: 'Switching' })
+    const kept = ensure('kept', [{ version_id: 'v4', active: true }])
+    const listener = vi.fn()
+    subscribe('removed', listener)
+    const oldEpoch = keyGeneration('removed')
+
+    retain(new Set(['kept']))
+    expect(getSnapshot('removed')).toBeUndefined()
+    expect(getSnapshot('kept')).toBe(kept)
+    expect(keyGeneration('removed')).toBe(oldEpoch + 1)
+    expect(listener).toHaveBeenCalledOnce()
+    retain(new Set(['kept']))
+    expect(keyGeneration('removed')).toBe(oldEpoch + 1)
+
+    expect(reset('removed', [{ version_id: 'v1', active: true }], 'v1')).toMatchObject({
+      activeVersion: 'v1', busy: false, status: null, error: null,
+    })
+    expect(listener).toHaveBeenCalledTimes(2)
+  })
+
+  it('refreshes a fresh replacement without overwriting a retained local choice', () => {
+    const old = ensure('clip-a', [{ version_id: 'v1', active: true }])
+    setVersions('clip-a', [{ version_id: 'v2', active: true }], 'v2')
+    expect(ensure('clip-a', [{ version_id: 'v3', active: true }]).activeVersion).toBe('v2')
+    const oldEpoch = keyGeneration('clip-a')
+    expect(reset('clip-a', [{ version_id: 'v3', active: true }], 'v3').activeVersion).toBe('v3')
+    expect(keyGeneration('clip-a')).toBe(oldEpoch + 1)
+    expect(getSnapshot('clip-a')).not.toBe(old)
   })
 })

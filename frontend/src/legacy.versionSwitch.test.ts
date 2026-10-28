@@ -84,3 +84,30 @@ it('clears busy when the card disappears before the switch response', async () =
   expect(apply).not.toHaveBeenCalled()
   expect(versionStore.getSnapshot('clip-a')?.busy).toBe(false)
 })
+
+it('ignores a switch response after retain removes the old card key', async () => {
+  const { scope, card, answer, apply } = setup()
+  versionStore.ensure('clip-a', [{ version_id: 'v1', active: true }], 'v1')
+  const pending = scope.switchCardVersion(card, 'v2', {})
+  const epoch = versionStore.generation()
+  versionStore.retain(new Set())
+  const replacement = versionStore.reset('clip-a', [{ version_id: 'v3', active: true }], 'v3')
+  card.isConnected = false
+  answer.resolve(response({ title: 'Old card' }))
+  await pending
+  expect(versionStore.generation()).toBe(epoch)
+  expect(versionStore.getSnapshot('clip-a')).toBe(replacement)
+  expect(apply).not.toHaveBeenCalled()
+})
+
+it('ignores a switch response after a fresh card replaces the same key', async () => {
+  const { scope, card, answer, apply } = setup()
+  versionStore.ensure('clip-a', [{ version_id: 'v1', active: true }], 'v1')
+  const pending = scope.switchCardVersion(card, 'v2', {})
+  const replacement = versionStore.reset('clip-a', [{ version_id: 'v3', active: true }], 'v3')
+  card.isConnected = false
+  answer.resolve(response({ title: 'Old card' }))
+  await pending
+  expect(versionStore.getSnapshot('clip-a')).toBe(replacement)
+  expect(apply).not.toHaveBeenCalled()
+})
