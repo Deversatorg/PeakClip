@@ -263,6 +263,40 @@ test('footage layout goes into the burn request, prepares raw clips and clears a
   }
 });
 
+test('a library tile plays its teaser on hover or focus and releases it on leave', { timeout: 90_000 }, async t => {
+  const opened = await openClip(t, 'footage-teaser-job', jobReply('footage-teaser-job', clip => ({ ...clip,
+    vertical_url: '/files/footage-teaser-job/vertical.mp4', vertical_mode: 'split' })), {
+    'GET /api/footage': { status: 200, body: { upload_mb: 500, links: false, items: FOOTAGE_ITEMS } },
+  }, footageRoutes);
+  if (!opened) return;
+  const { page, card, state, close } = opened;
+  const teaser = id => card.locator(`.clip__foot-tilebtn[data-foot-id="${id}"] .clip__foot-teaser`);
+  try {
+    await card.locator('.clip__tab[data-tab="footage"]').click();
+    await card.locator('.clip__foot-chip[data-cat="all"]').click();
+    const tile = card.locator('.clip__foot-tilebtn[data-foot-id="preset-1"]');
+    await tile.hover();
+    await teaser('preset-1').waitFor({ state: 'attached' });
+    assert.match(await teaser('preset-1').getAttribute('src'), /\/api\/footage\/preset-1\/teaser$/);
+    assert.equal(await teaser('preset-1').evaluate(video => video.muted && video.loop), true);
+    await card.locator('.clip__foot-chips').hover();
+    await teaser('preset-1').waitFor({ state: 'detached' });
+
+    await card.locator('.clip__foot-tilebtn[data-foot-id="raw-1"]').focus();
+    await teaser('raw-1').waitFor({ state: 'attached' });
+    await card.locator('.clip__foot-chip[data-cat="all"]').focus();
+    await teaser('raw-1').waitFor({ state: 'detached' });
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await tile.hover();
+    await page.waitForTimeout(500);
+    assert.equal(await teaser('preset-1').count(), 0, 'no motion when the system asks for less');
+    assert.deepEqual(state.errors, []);
+  } finally {
+    await close();
+  }
+});
+
 const UPLOADED = { id: 'own-new', title: 'New Loop', category: 'own', kind: 'own', media_type: 'video',
   duration: 5, ready: true, has_audio: true };
 
