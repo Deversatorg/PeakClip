@@ -205,7 +205,7 @@ export class RunStore {
     const epoch = this.state.epoch
     const recent = this.lastDiscovery
     const reply = this.discovery ? await this.discovery
-      : !fresh && recent && recent.epoch === epoch && Date.now() - recent.at < 2000
+      : !fresh && recent && recent.epoch === epoch && Date.now() - recent.at < RECHECK_MS
         ? recent.reply : await this.discover()
     if (epoch !== this.state.epoch) return { kind: 'stale' }
     if (reply.kind === 'job') return { kind: 'active', job: reply.job }

@@ -961,7 +961,7 @@ for (const form of ['legacy', 'react']) {
         const reads = activeReads.filter(read => read.load === load);
         assert.ok(reads.length > 0, `загрузка ${load + 1} не нашла активный прогон`);
         assert.ok(reads.slice(1).every(read => read.at - reads[0].at >= 9_500),
-          `загрузка ${load + 1} сделала лишний поиск до планового перезапроса: ${reads.length}`);
+          `загрузка ${load + 1} сделала лишний поиск до планового перезапроса: ${reads.length}, задержки ${reads.map(read => read.at - reads[0].at)}`);
       }
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.unexpected, []);
