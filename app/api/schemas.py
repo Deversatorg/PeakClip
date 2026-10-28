@@ -97,6 +97,12 @@ class ClipFavoriteRequest(BaseModel):
     favorite: bool
 
 
+class ClipDownloadRequest(BaseModel):
+    """Имя файла для подписанной ссылки скачивания; отсутствие сохраняет старый API."""
+    model_config = {"extra": "forbid"}
+    filename: str | None = Field(None, max_length=180)
+
+
 class ClipRatingRequest(BaseModel):
     """Оценка клипа в бете: 0–3 (0 — клип сломан), причины и заметка.
 

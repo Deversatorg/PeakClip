@@ -32,10 +32,16 @@ def _clip_rows(db, ids, user_id):
     return {str(row.id): row for row in db.execute(query).scalars()}
 
 
-def _url(row, disposition="inline"):
+def _url(row, disposition="inline", download_name=None):
     if row is None:
         return None
-    return blobs.signed_url(row.storage_key, download_name=os.path.basename(row.storage_key),
+    name = os.path.basename(row.storage_key)
+    if download_name:
+        # Имя задаёт владелец файла. Путь и управляющие символы в заголовок
+        # Content-Disposition не пропускаем; пустой результат вернёт имя ключа.
+        candidate = str(download_name).replace("\\", "/").rsplit("/", 1)[-1].strip()
+        name = "".join(ch for ch in candidate if ch.isprintable()) or name
+    return blobs.signed_url(row.storage_key, download_name=name,
                             disposition=disposition)
 
 
@@ -80,11 +86,11 @@ def sign(records, plot_id=None, user_id=None):
     return signed, _url(rows.get(plot_id)) if plot_id else None
 
 
-def clip_url(clip_id, user_id, disposition="inline"):
+def clip_url(clip_id, user_id, disposition="inline", download_name=None):
     """Свежая ссылка на один файл — когда прежняя протухла у открытой вкладки."""
     if not blobs.enabled():
         return None
     from db import session_factory
     with session_factory()() as db:
         row = _clip_rows(db, [clip_id], user_id).get(str(clip_id))
-        return _url(row, disposition=disposition)
+        return _url(row, disposition=disposition, download_name=download_name)
