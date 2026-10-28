@@ -3615,7 +3615,7 @@ function renderFootageComposite(card) {
   if (islands.island(card, 'footageComposite')?.host === host) return;
   // applyFootagePreview needs the video and canvas in the same call stack.
   const island = islands.mountIsland(card, 'footageComposite', host, createElement(FootageComposite, {
-    player, formatTime: clock,
+    domKey: key, player, formatTime: clock,
     canHearFootage: activePlayer => !activePlayer.muted && !!(footageState(key).pick?.volume > 0),
     onFrame: () => islands.island(card, 'footageComposite')?.adapter?.draw(),
     onVideoError: event => handleFootageVideoError(card, event.currentTarget),

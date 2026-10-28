@@ -2,6 +2,8 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import FootageComposite from './FootageComposite'
+import { colorGradeStore } from './colorGradeStore'
+import { colorPreviewStore } from './colorPreviewStore'
 
 const observers: ResizeObserverMock[] = []
 class ResizeObserverMock {
@@ -125,5 +127,23 @@ describe('FootageComposite', () => {
     expect(remove.mock.calls.filter(([name]) => name === 'timeupdate')).toHaveLength(2)
     expect(observers[1]!.disconnect).toHaveBeenCalledOnce()
     box.remove()
+  })
+
+  it('redraws the paused frame when its own card color or clean-master mode changes', () => {
+    const player = makePlayer()
+    const onFrame = vi.fn()
+    const { unmount } = render(<FootageComposite domKey="clip-a" player={player} formatTime={String}
+      canHearFootage={() => true} onFrame={onFrame} onVideoError={() => {}} />)
+    onFrame.mockClear()
+    colorGradeStore.set('clip-a', { brightness: 0.2, contrast: 1, saturation: 1, gamma: 1 })
+    expect(onFrame).toHaveBeenCalledOnce()
+    colorPreviewStore.setCleanBase('clip-a', true)
+    expect(onFrame).toHaveBeenCalledTimes(2)
+    colorGradeStore.set('clip-b', { brightness: 0.4, contrast: 1, saturation: 1, gamma: 1 })
+    expect(onFrame).toHaveBeenCalledTimes(2)
+    unmount()
+    colorGradeStore.change('clip-a', 'brightness', 0.3)
+    expect(onFrame).toHaveBeenCalledTimes(2)
+    colorGradeStore.clear(); colorPreviewStore.clearAll()
   })
 })

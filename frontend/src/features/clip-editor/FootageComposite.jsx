@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useI18n } from '../../useI18n'
+import { colorGradeStore } from './colorGradeStore'
+import { colorPreviewStore } from './colorPreviewStore'
 
 const VOLUME_ON_ICON = <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6h3l4-3v10L5 10H2z" fill="currentColor"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.5a6 6 0 0 1 0 9" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"/></svg>
 const VOLUME_OFF_ICON = <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6h3l4-3v10L5 10H2z" fill="currentColor"/><path d="M11 6l4 4M15 6l-4 4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"/></svg>
@@ -17,7 +19,8 @@ function readPlayer(player) {
   }
 }
 
-export default function FootageComposite({ player, formatTime, canHearFootage, onFrame, onVideoError }) {
+/** @param {{ domKey?: string, player: any, formatTime: any, canHearFootage: any, onFrame: any, onVideoError: any }} props */
+export default function FootageComposite({ domKey, player, formatTime, canHearFootage, onFrame, onVideoError }) {
   const { t } = useI18n()
   const videoRef = useRef(null)
   const playerRef = useRef(player)
@@ -64,6 +67,16 @@ export default function FootageComposite({ player, formatTime, canHearFootage, o
       }
     }
   }, [player, sync])
+
+  // The clip band is drawn with the card's color filter. A paused player sends
+  // no media events, so a knob change has to redraw the frame on its own.
+  useEffect(() => {
+    if (!domKey) return undefined
+    const redraw = () => callbacksRef.current.onFrame?.()
+    const stopGrade = colorGradeStore.subscribe(domKey, redraw)
+    const stopPreview = colorPreviewStore.subscribe(domKey, redraw)
+    return () => { stopGrade(); stopPreview() }
+  }, [domKey])
 
   const playing = !media.paused && !media.ended
   const time = `${formatTime(media.currentTime)} / ${formatTime(media.duration)}`
