@@ -2501,6 +2501,43 @@ test('late title-style metadata updates an existing clip overlay and controls', 
   }
 });
 
+test('title panel explains failed style metadata instead of going blank', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'missing-style-job')
+      .replaceAll('<uuid:2>', 'missing-style-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    const state = await mockHome(page, site.base, {
+      'GET /api/title-style': { status: 500, body: { detail: 'unavailable' } },
+      'POST /api/jobs': { status: 202, body: { job_id: 'missing-style-job' } },
+      'GET /api/jobs/missing-style-job': { status: 200, body: reply },
+    });
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.locator('#clipDeck .cliptile').first().click();
+    const card = page.locator('#clipStage .clip:not([hidden])');
+    await card.locator('.clip__tab[data-tab="title"]').click();
+    await card.locator('.clip__panel[data-tab="title"] .clip__panel-empty')
+      .getByText(/Настройки не загрузились|Settings.*load/i).waitFor({ timeout: 3_000 });
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
 // Recorded before replacing the imperative refreshPresetLists fan-out.
 test('title presets stay in sync across the chat/ml pair and all open panels', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
