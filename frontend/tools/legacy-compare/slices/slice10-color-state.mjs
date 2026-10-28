@@ -43,8 +43,8 @@ export default {
     restoreVersionColorGrade(r, env) {
       env.world.colorGrades.entries.clear()
       const key = r.pick(['clip-1', 'chat-clip-1', '', null])
-      const input = r.chance(0.85) ? { dataset: { clipId: key } } : null
-      const card = r.chance(0.9) ? { key, querySelector: () => input } : null
+      const input = { dataset: { clipId: key } }
+      const card = r.chance(0.9) ? { key, dataset: { clipKey: key }, querySelector: () => input } : null
       const data = r.chance(0.2) ? {} : { color_grade: r.pick(grades) }
       env.world.titleStyleMeta = metadata(r)
       if (r.chance(0.8)) env.world.colorGrades.entries.set(key, r.pick(grades))

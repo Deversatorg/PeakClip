@@ -31,7 +31,8 @@ export interface FrameRenderOptions {
   payload: unknown
   waitForRender: (renderId: string) => Promise<FrameRenderResult>
   applyResult: (card: HTMLElement, result: FrameRenderResult) => void
-  setUi: (status: FrameRenderStatus, busy?: boolean) => void
+  setUi: (status: FrameRenderStatus | null, busy?: boolean) => void
+  hasState: () => boolean
   currentStatus: () => FrameRenderStatus | null
   askToSignIn: () => void
   messages: FrameRenderMessages
@@ -69,9 +70,6 @@ export async function runFrameRender(options: FrameRenderOptions): Promise<void>
     options.setUi({ kind: isRefusal ? 'refusal' : 'error',
       text: isRefusal ? detail : `${messages.error}: ${detail}` })
   } finally {
-    if (current()) {
-      const status = options.currentStatus()
-      if (status) options.setUi(status, false)
-    }
+    if (current() && options.hasState()) options.setUi(options.currentStatus(), false)
   }
 }

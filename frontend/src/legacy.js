@@ -3379,15 +3379,16 @@ function clearClipTab(card, id, btn) {
     });
     applySubtitlePreview(card);
   } else if (id === 'color') {
-    const values = colorGrades.get(input.dataset.clipId);
+    const key = card.dataset.clipKey;
+    const values = colorGrades.get(key);
     const fresh = colorDefaults(titleStyleMeta);
     if (!values || !fresh) return;
-    colorGrades.set(input.dataset.clipId, fresh);
+    colorGrades.set(key, fresh);
     card.dataset.touched = '1';
     syncDownloadCta(card);
     syncColorControls(card);
     applyColorPreview(card);
-    syncTwinColor(card, colorGrades.get(input.dataset.clipId));
+    syncTwinColor(card, colorGrades.get(key));
   } else if (id === 'music') {
     if (musicPlay.card === card) stopMusic();
     saveMusicPick(card, null);
@@ -3726,8 +3727,7 @@ function renderAllMusicCatalogs() {
 
 function renderColorPanel(card) {
   const host = card && card.querySelector('.clip__color-mount');
-  const input = card && card.querySelector('.clip__title-input');
-  const key = input && input.dataset.clipId;
+  const key = card?.dataset.clipKey;
   const values = key && colorGrades.get(key);
   if (!host || !values) return;
   islands.mountIsland(card, 'color', host, createElement(ConnectedColorPanel, {
@@ -4792,8 +4792,7 @@ function applyFootagePreview(card) {
 /* Фильтр цветокора для полосы клипа: на чистом мастере — весь, на готовом
    файле — только разница с тем, что уже вшито (как у превью без вставки). */
 function footageGradeFilter(card, player) {
-  const input = card.querySelector('.clip__title-input');
-  const values = input && colorGrades.get(input.dataset.clipId);
+  const values = colorGrades.get(card.dataset.clipKey);
   if (!values) return 'none';
   return previewFilter(values, player.dataset.footBase ? null : bakedGradeOf(player)) || 'none';
 }
@@ -5010,10 +5009,10 @@ function clearClipPicks(card) {
     commitFootage(card);
     syncFootagePick(card);
   }
-  const grade = colorGrades.get(input.dataset.clipId);
+  const grade = colorGrades.get(card.dataset.clipKey);
   const neutral = colorDefaults(titleStyleMeta);
   if (grade && neutral) {
-    colorGrades.set(input.dataset.clipId, neutral);
+    colorGrades.set(card.dataset.clipKey, neutral);
     syncColorControls(card);
     applyColorPreview(card);
   }
@@ -5032,8 +5031,7 @@ const bakedDecor = new DecorBaselineStore();
 
 /* Оформление, которое ушло бы в файл по «Вшить в MP4» сейчас. */
 function decorParts(card) {
-  const input = card.querySelector('.clip__title-input');
-  const key = input.dataset.clipId;
+  const key = card.dataset.clipKey;
   const grade = pickColorGrade(colorGrades.get(key));
   const graded = !!grade && Object.keys(NEUTRAL_GRADE)
     .some(name => Math.abs(Number(grade[name] ?? NEUTRAL_GRADE[name]) - NEUTRAL_GRADE[name]) > 0.001);
@@ -6594,6 +6592,7 @@ async function rerenderSingleFraming(card, tr) {
     twinCards,
     applyResult: (target, data) => applyFramingResult(target, data, clipTitle(card).trim(), tr),
     setUi: (status, busy) => setFramePanelUi(card, status, busy),
+    hasState: () => framingStore.has(domKey),
     currentStatus: () => framingStore.get(domKey)?.status || null,
     askToSignIn,
     messages: {
@@ -6746,11 +6745,11 @@ function restoreVersionTitleStyle(card, style, tr) {
    Restore its grade before applyBurnResult snapshots what is baked. */
 function restoreVersionColorGrade(card, data) {
   if (!Object.hasOwn(data, 'color_grade')) return;
-  const input = card.querySelector('.clip__title-input');
-  const values = input && colorGrades.get(input.dataset.clipId);
+  const key = card.dataset.clipKey;
+  const values = colorGrades.get(key);
   const defaults = colorDefaults(titleStyleMeta);
   if (!values || !defaults) return;
-  colorGrades.set(input.dataset.clipId, versionColorGrade(defaults, data.color_grade));
+  colorGrades.set(key, versionColorGrade(defaults, data.color_grade));
   syncColorControls(card);
 }
 
@@ -6896,9 +6895,8 @@ function bakedGradeOf(player) {
 
 function applyColorPreview(card) {
   if (!card) return;
-  const input = card.querySelector('.clip__title-input');
   const player = card.querySelector('.clip__player');
-  const values = input && colorGrades.get(input.dataset.clipId);
+  const values = colorGrades.get(card.dataset.clipKey);
   if (!player || !values) return;
   player.style.filter = previewFilter(values, player.dataset.footBase ? null : bakedGradeOf(player));
 }
@@ -6912,8 +6910,7 @@ function syncColorControls(card) { syncColorLabels(card); }
 function syncTwinColor(card, values) {
   twinCards(card).forEach(twin => {
     twin.dataset.touched = '1';
-    const field = twin.querySelector('.clip__title-input');
-    if (field && field.dataset.clipId) colorGrades.set(field.dataset.clipId, values);
+    if (twin.dataset.clipKey) colorGrades.set(twin.dataset.clipKey, values);
     syncColorControls(twin, values);
     applyColorPreview(twin);
     syncDownloadCta(twin);
@@ -6921,11 +6918,11 @@ function syncTwinColor(card, values) {
 }
 
 function changeColorGrade(card, name, value) {
-  const input = card && card.querySelector('.clip__title-input');
-  const values = input && colorGrades.get(input.dataset.clipId);
+  const key = card?.dataset.clipKey;
+  const values = key && colorGrades.get(key);
   if (!card || !values) return;
-  colorGrades.change(input.dataset.clipId, name, value);
-  const next = colorGrades.get(input.dataset.clipId);
+  colorGrades.change(key, name, value);
+  const next = colorGrades.get(key);
   card.dataset.touched = '1';
   syncDownloadCta(card);
   syncColorLabels(card);
@@ -6934,12 +6931,12 @@ function changeColorGrade(card, name, value) {
 }
 
 function resetColorGrade(card) {
-  const input = card && card.querySelector('.clip__title-input');
-  const values = input && colorGrades.get(input.dataset.clipId);
+  const key = card?.dataset.clipKey;
+  const values = key && colorGrades.get(key);
   const fresh = colorDefaults(titleStyleMeta);
   if (!card || !values || !fresh) return;
-  colorGrades.reset(input.dataset.clipId, fresh);
-  const next = colorGrades.get(input.dataset.clipId);
+  colorGrades.reset(key, fresh);
+  const next = colorGrades.get(key);
   card.dataset.touched = '1';
   syncDownloadCta(card);
   syncColorControls(card);
@@ -7225,7 +7222,7 @@ async function burnSingleCard(card, tr) {
     new_title: newTitle,
     subtitle_style: clipTitleProfile(card) || 'tiktok_classic',
     title_style: titleStyleForBurn(input.dataset.clipId),
-    color_grade: pickColorGrade(colorGrades.get(input.dataset.clipId)),
+    color_grade: pickColorGrade(colorGrades.get(card.dataset.clipKey)),
     // Трек из вкладки «Музыка» — если выбран и сервер разрешает вшивание.
     music: await musicForBurn(card),
     // Ролик из вкладки «Вставка» — если выбран и у клипа есть вертикаль.
