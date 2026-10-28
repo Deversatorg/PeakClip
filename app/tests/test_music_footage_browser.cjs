@@ -131,6 +131,63 @@ test('the picked music fragment and its mix go into the burn request', { timeout
   }
 });
 
+test('mouse gestures change the burned music fragment', { timeout: 90_000 }, async t => {
+  const opened = await openClip(t, 'music-pointer-job',
+    jobReply('music-pointer-job', clip => ({ ...clip, duration_s: 9.12 })), musicHandlers(true), fakeAudio);
+  if (!opened) return;
+  const { page, card, burn, close } = opened;
+  try {
+    await pickTrack(card);
+    const first = (await burn()).music;
+    const lane = card.locator('.clip__music-lane');
+    // The title burn scrolls the card. Center the lane explicitly: a merely
+    // "visible" lane can sit underneath the sticky download button.
+    await lane.evaluate(element => element.scrollIntoView({ block: 'center', inline: 'center' }));
+    const rect = await lane.boundingBox();
+    const from = { x: rect.x + rect.width * 0.55, y: rect.y + rect.height / 2 };
+    assert.equal(await page.evaluate(({ x, y }) =>
+      !!document.elementFromPoint(x, y)?.closest('.clip__music-lane'), from), true,
+    'pointer starts on the lane, not on a sticky control');
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x - 50, from.y, { steps: 8 });
+    await page.mouse.up();
+    const slipped = (await burn()).music;
+    assert.ok(slipped.start > first.start, 'dragging the ribbon left selects a later part of the track');
+    assert.equal(slipped.length, first.length);
+
+    const grip = card.locator('.clip__music-grip--r');
+    await grip.evaluate(element => element.scrollIntoView({ block: 'center', inline: 'center' }));
+    const gripRect = await grip.boundingBox();
+    const gripFrom = { x: gripRect.x + gripRect.width / 2, y: gripRect.y + gripRect.height / 2 };
+    assert.equal(await page.evaluate(({ x, y }) =>
+      !!document.elementFromPoint(x, y)?.closest('.clip__music-grip--r'), gripFrom), true);
+    await page.mouse.move(gripFrom.x, gripFrom.y);
+    await page.mouse.down();
+    await page.mouse.move(gripFrom.x - 30, gripFrom.y, { steps: 8 });
+    await page.mouse.up();
+    const trimmed = (await burn()).music;
+    assert.ok(trimmed.length < slipped.length, 'dragging the right grip shortens the fragment');
+    assert.equal(trimmed.start, slipped.start);
+
+    const overview = card.locator('.clip__music-over');
+    await overview.evaluate(element => element.scrollIntoView({ block: 'center', inline: 'center' }));
+    const win = await card.locator('.clip__music-overwin').boundingBox();
+    const winFrom = { x: win.x + win.width / 2, y: win.y + win.height / 2 };
+    assert.equal(await page.evaluate(({ x, y }) =>
+      !!document.elementFromPoint(x, y)?.closest('.clip__music-over'), winFrom), true);
+    await page.mouse.move(winFrom.x, winFrom.y);
+    await page.mouse.down();
+    await page.mouse.move(winFrom.x + 25, winFrom.y, { steps: 8 });
+    await page.mouse.up();
+    const moved = (await burn()).music;
+    assert.ok(moved.start > trimmed.start, 'dragging the overview window selects a later part');
+    assert.equal(moved.length, trimmed.length);
+  } finally {
+    await close();
+  }
+});
+
 test('a server without music burning never sends the picked track', { timeout: 90_000 }, async t => {
   const opened = await openClip(t, 'music-noburn-job', jobReply('music-noburn-job'), musicHandlers(false), fakeAudio);
   if (!opened) return;
