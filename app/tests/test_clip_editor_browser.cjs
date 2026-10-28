@@ -2434,7 +2434,8 @@ test('late title-style metadata updates an existing clip overlay and controls', 
     const firstCard = page.locator('#clipsList .clip').first();
     await firstCard.waitFor({ state: 'attached' });
     await firstCard.evaluate(card => { window.__lateStyleCard = card; });
-    assert.equal(await firstCard.locator('.clip__title-mount').count(), 0,
+    await firstCard.locator('.clip__player').evaluate(player => { window.__lateStylePlayer = player; });
+    assert.equal(await firstCard.locator('.clip__panel[data-tab="title"] input[data-knob="colour"]').count(), 0,
       'the early card has no title controls before metadata');
     assert.equal(await firstCard.locator('.clip__title-overlay')
       .evaluate(layer => layer.style.getPropertyValue('--title-size')), '');
@@ -2458,6 +2459,8 @@ test('late title-style metadata updates an existing clip overlay and controls', 
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
     assert.equal(await firstCard.evaluate(card => card === window.__lateStyleCard), true,
       'the same media node must survive the later server list');
+    assert.equal(await firstCard.locator('.clip__player').evaluate(player => player === window.__lateStylePlayer), true,
+      'the playing video element must survive the late title controls');
     try {
       await page.waitForFunction(() => {
         const card = document.querySelector('#clipsList .clip');

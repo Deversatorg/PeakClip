@@ -230,11 +230,12 @@ export function initLegacy({ runForm = 'legacy' } = {}) {
   const titleMetaReady = loadTitleStyleMeta().then(meta => {
     titleStyleMeta = meta;
     titleStyleMetaStore.set(meta);
-    if (meta?.color_grade && LAST_CLIPS.length && $('clipsList')?.querySelector('.clip')) {
-      // Cards can arrive while metadata is still loading. Populate their color
+    if (meta && LAST_CLIPS.length && $('clipsList')?.querySelector('.clip')) {
+      // Cards can arrive while metadata is still loading. Populate editor
       // state and controls without replacing the video or losing local edits.
       renderClips(LAST_CLIPS, LAST_PARTIAL);
       document.querySelectorAll('#clipsList .clip').forEach(card => {
+        renderTitlePanel(card);
         renderColorPanel(card);
         applyColorPreview(card);
       });
@@ -3179,8 +3180,7 @@ function clipCardModel(c, i, tr, domKey, opts = {}) {
   } : null;
   const warning = c.subtitle_warning || c.subtitle_error;
   const panelContent = {
-    title: titleStyles.has(domKey)
-      ? createElement('div', { className: 'clip__title-mount', 'data-clip-seconds': c.duration_s ?? '' }) : null,
+    title: createElement('div', { className: 'clip__title-mount', 'data-clip-seconds': c.duration_s ?? '' }),
     subs: c.words
       ? createElement('div', { className: 'clip__subs-mount' })
       : warning ? createElement('div', { className: 'clip__style is-off' },
