@@ -71,6 +71,7 @@ beforeEach(() => {
     exportUiStore: { clearAll: () => {}, setBatchBusy: () => {} },
     isBatchBurning: false,
     colorGrades: new Map(),
+    colorPreviewStore: { clearAll: () => {} },
     musicPicks: new Map(),
     footageSelectionStore: { clearAll: () => {} },
     framingStore: { clear: () => {} },
