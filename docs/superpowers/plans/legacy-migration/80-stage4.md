@@ -467,3 +467,5 @@ ML-копия того же момента берёт цвет chat-карточ
 `colorGradeState.ts`. `legacy.js` читает DOM и вызывает эти функции через
 прежние обёртки. Срез 10 `compare:legacy` сверяет обе обёртки с кодом до
 переноса; `previewFilter` уже был в `colorGrade.js` и покрыт его тестами.
+Для проверки типов у `previewFilter` добавлен JSDoc. Это отличие текста
+`colorGrade.js` от `production-v1.0`, поведение функции не меняется.
