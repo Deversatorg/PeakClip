@@ -2391,7 +2391,7 @@ test('clip title is shared by twin cards and goes into the burn request', { time
   }
 });
 
-test('late title-style metadata updates an existing clip overlay', { timeout: 60_000 }, async t => {
+test('late title-style metadata updates an existing clip overlay and controls', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен'); return; }
   const site = await startSite();
@@ -2434,6 +2434,8 @@ test('late title-style metadata updates an existing clip overlay', { timeout: 60
     const firstCard = page.locator('#clipsList .clip').first();
     await firstCard.waitFor({ state: 'attached' });
     await firstCard.evaluate(card => { window.__lateStyleCard = card; });
+    assert.equal(await firstCard.locator('.clip__title-mount').count(), 0,
+      'the early card has no title controls before metadata');
     assert.equal(await firstCard.locator('.clip__title-overlay')
       .evaluate(layer => layer.style.getPropertyValue('--title-size')), '');
 
@@ -2446,6 +2448,8 @@ test('late title-style metadata updates an existing clip overlay', { timeout: 60
       const { titleStyleMetaStore } = await import('/src/features/clip-editor/titleStyleMetaStore.ts');
       return titleStyleMetaStore.getSnapshot()?.base_size?.tiktok_classic === 200;
     });
+    await firstCard.locator('.clip__panel[data-tab="title"] input[data-knob="colour"]')
+      .waitFor({ state: 'attached', timeout: 3_000 });
     const doneResponse = page.waitForResponse(async response =>
       response.url().includes('/api/jobs/late-style-job') && (await response.json()).status === 'done');
     finishRun = true;
