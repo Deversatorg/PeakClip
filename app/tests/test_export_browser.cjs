@@ -98,6 +98,30 @@ test('a refused file shows the status line instead of a storage error page', { t
   }
 });
 
+test('a failed download-link request keeps the editor open instead of following its inline media URL',
+  { timeout: 90_000 }, async t => {
+    const reply = jobReply('export-inline-job', clip => ({ ...clip,
+      url: 'https://storage.example/files/inline.mp4?sig=1', files: { horizontal: 'f-inline' } }));
+    const opened = await openClip(t, 'export-inline-job', reply, {
+      'POST /api/clips/f-inline/download': { status: 500, body: { detail: 'storage unavailable' } },
+    }, route => route.fulfill({ status: 200, contentType: 'video/mp4', body: VIDEO,
+      headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Range' } }));
+    if (!opened) return;
+    const { page, card, state, close } = opened;
+    try {
+      const before = page.url();
+      await card.locator('.clip__download').click();
+      await page.waitForTimeout(1000);
+      assert.equal(page.url(), before, 'the inline storage URL must not replace the editor');
+      assert.match(await card.locator('.clip__title-status.is-error').textContent(), /Файл не скачался/);
+      assert.equal(posts(state, '/api/clips/f-inline/download'), 1);
+      assert.deepEqual(state.errors, []);
+      assert.deepEqual(state.unexpected, []);
+    } finally {
+      await close();
+    }
+  });
+
 test('burn and download sends one render, then saves the burned file', { timeout: 90_000 }, async t => {
   const reply = jobReply('export-burn-job', clip => ({ ...clip,
     versions: [{ id: 'v1', version_id: 'v1', n: 1, kind: 'original', active: true }], active_version: 'v1' }));
