@@ -19,6 +19,7 @@ import ConnectedMusicCatalog from './features/clip-editor/ConnectedMusicCatalog.
 import { MusicCatalogController } from './features/clip-editor/musicCatalogController';
 import { ConnectedMusicPickHeader, ConnectedMusicPickActions } from './features/clip-editor/ConnectedMusicSelection.jsx';
 import MusicLane from './features/clip-editor/MusicLane.jsx';
+import { musicLaneStore } from './features/clip-editor/musicLaneStore';
 import { ConnectedFootageSelection } from './features/clip-editor/ConnectedFootageSelection.jsx';
 import { footageSelectionStore } from './features/clip-editor/footageSelectionStore';
 import ConnectedFootageCatalog from './features/clip-editor/ConnectedFootageCatalog.jsx';
@@ -1954,7 +1955,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   // очистки карта росла бы от запуска к запуску.
   titleStyles.clear(); titleOverlayViewStore.clearAll();
   clipFileLinksStore.clearAll(); clipTitleStore.clearAll(); clipTitleProfileStore.clearAll();
-  musicPicks.clear();
+  musicPicks.clear(); musicLaneStore.clear();
   footageSelectionStore.clearAll();
   versionStore.clearAll();
   exportUiStore.clearAll();
@@ -3664,22 +3665,9 @@ function renderMusicLane(card) {
   if (!key || !host) return;
   if (islands.island(card, 'musicLane')?.host === host) return;
   islands.mountIsland(card, 'musicLane', host, createElement(MusicLane, {
-    domKey: key,
-    onPointerDown: handleLanePointerDown,
-    onPointerMove: handleLanePointerMove,
-    onPointerUp: handleLanePointerUp,
-    onKeyDown: handleLaneKey,
-    onResize: () => {
-      const pick = musicPicks.get(key);
-      if (pick && musicLane(card)?.clientWidth) syncLane(card, pick);
-    },
-    onStep: step => nudgeLane(card, step),
-    onDrop: () => {
-      const pick = musicPicks.get(key);
-      if (!pick || !laneReady(card)) return;
-      dropUnderPeak(card, pick);
-      applyFragment(card, pick, true);
-    },
+    domKey: key, picks: musicPicks, lanes: musicLaneStore,
+    clipLen: clipDuration(card), peak: clipPeak(card),
+    onChange: (pick, commit) => applyFragment(card, pick, commit),
     onSolo: () => soloFragment(card),
   }), { sync: true });
 }
@@ -3945,11 +3933,7 @@ const musicCatalog = new MusicCatalogController({
 const musicPlay = new MusicPlaybackAdapter({
   onStop: card => {
     if (card) {
-      card.querySelectorAll('.clip__music-solo').forEach(btn => {
-        btn.classList.remove('is-active');
-        btn.setAttribute('aria-pressed', 'false');
-      });
-      card.querySelectorAll('.clip__music-head').forEach(head => { head.hidden = true; });
+      musicLaneStore.set(card.dataset.clipKey, { solo: false, clipAt: null, trackAt: null });
     }
     renderAllMusicSelections();
     renderAllMusicCatalogs();
@@ -4031,27 +4015,21 @@ function peakInClip(c) {
    Выбор хранится как раньше: start — секунда трека, length — длина, offset —
    секунда клипа, где музыка вступает. Положение ленты — их разность:
    p = offset − start, секунда клипа, на которую приходится начало трека. */
-const LANE_BAR = 3;                    // шаг столбика на ленте, пикселей
-const LANE_TAP = 4;                    // сдвиг меньше — это щелчок, а не перетаскивание
 const musicShapes = new Map();         // `${kind}:${id}` -> Promise {kind, id, duration, peaks, title, source}
-let laneDrag = null;
-let lanePalette = null;
-
-function pct(part) { return `${Math.max(0, Math.min(1, part)) * 100}%`; }
 
 function musicLane(card) { return card.querySelector('.clip__music-lane'); }
 
 function laneReady(card) {
-  const lane = musicLane(card);
-  return !!lane && lane.dataset.state === 'ready';
+  return !!musicLane(card) && musicLaneStore.getSnapshot(card.dataset.clipKey).state === 'ready';
 }
 
 /* Функции ниже читают карточку клипа — длину клипа и пик реакции из её
    атрибутов, форму звука с дорожки — и отдают числа чистым функциям из
    shared/media/musicLane.ts: вся арифметика выбора фрагмента лежит там. */
 function trackDuration(card, pick) {
-  const lane = musicLane(card);
-  return trackDurationOf(lane && lane.shape, pick);
+  const key = card?.dataset?.clipKey;
+  const lane = key ? null : musicLane(card);
+  return trackDurationOf(key ? musicLaneStore.getSnapshot(key).shape : lane && lane.shape, pick);
 }
 
 function clipDuration(card) {
@@ -4076,7 +4054,8 @@ function slipBase(card, pick) {
    пик только если форма есть), как читали, пока функции лезли в карточку сами. */
 function dropTarget(card, pick) {
   return {
-    get shape() { return musicLane(card).shape; },
+    get shape() { return card?.dataset?.clipKey
+      ? musicLaneStore.getSnapshot(card.dataset.clipKey).shape : musicLane(card).shape; },
     trackLen: trackDuration(card, pick),
     clipLen: clipDuration(card),
     get peak() { return clipPeak(card); },
@@ -4107,10 +4086,7 @@ function loadShape(kind, trackId) {
 const MUSIC_SOURCES = { youtube: 'YouTube', soundcloud: 'SoundCloud' };
 
 function setLaneState(card, state, text) {
-  const lane = musicLane(card);
-  lane.dataset.state = state;
-  card.querySelector('.clip__music-tl').classList.toggle('is-loading', state !== 'ready');
-  card.querySelector('.clip__music-src').textContent = text;
+  musicLaneStore.set(card.dataset.clipKey, { state, text });
 }
 
 /* Звук для ленты: полный трек, если сервер его даёт, иначе превью. Полный
@@ -4122,23 +4098,21 @@ function setLaneState(card, state, text) {
    (был выбран на превью, а пришёл полный трек, или наоборот), и у нового
    выбора: дроп под пик, музыка на весь клип. */
 async function loadLaneAudio(card, pick) {
-  const lane = musicLane(card);
-  if (!lane || lane.dataset.track === pick.id) return;
+  const key = card.dataset.clipKey;
+  if (!musicLane(card) || musicLaneStore.getSnapshot(key).track === pick.id) return;
   const tr = currentTr();
-  lane.dataset.track = pick.id;
-  lane.shape = null;
+  musicLaneStore.set(key, { track: pick.id, shape: null });
   const wantFull = await musicFullAllowed();
-  if (lane.dataset.track !== pick.id) return;
+  if (!card.isConnected || musicLaneStore.getSnapshot(key).track !== pick.id) return;
   setLaneState(card, 'loading', wantFull
     ? t(tr, 'js_music_full_loading', 'Загружаю полный трек: обычно это 5–15 секунд…') : '');
-  syncLane(card, pick);
   let shape = null;
   if (wantFull) shape = await loadShape('full', pick.id).catch(() => null);
   if (!shape) shape = await loadShape('preview', pick.id).catch(() => null);
   // Пока ждали, выбрали другой трек или сняли выбор.
   const current = musicPicks.get(card.dataset.clipKey);
-  if (lane.dataset.track !== pick.id || !current || current.id !== pick.id) return;
-  lane.shape = shape;
+  if (!card.isConnected || musicLaneStore.getSnapshot(key).track !== pick.id || !current || current.id !== pick.id) return;
+  musicLaneStore.set(key, { shape });
   const kind = shape ? shape.kind : 'preview';
   const duration = shape ? shape.duration : PREVIEW_SECONDS;
   if (current.source !== kind || current.start === undefined) {
@@ -4161,231 +4135,21 @@ async function loadLaneAudio(card, pick) {
       : t(tr, 'js_music_preview_only', 'Превью трека, 30 секунд.');
   }
   setLaneState(card, 'ready', note);
-  syncLane(card, current);
 }
 
-function laneColors(lane) {
-  if (!lanePalette) {
-    const css = getComputedStyle(lane);
-    lanePalette = { on: css.getPropertyValue('--acid').trim() || '#d8ff3e',
-                    off: css.getPropertyValue('--paper-700').trim() || '#82807a' };
-  }
-  return lanePalette;
-}
-
-/* Холст под размер элемента и плотность экрана; null — элемент не виден. */
-function fitCanvas(canvas) {
-  const width = canvas.clientWidth, height = canvas.clientHeight;
-  if (!width || !height) return null;
-  const ratio = window.devicePixelRatio || 1;
-  const w = Math.round(width * ratio), h = Math.round(height * ratio);
-  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-  const ctx = canvas.getContext('2d');
-  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-  ctx.clearRect(0, 0, width, height);
-  return { ctx, width, height };
-}
-
-/* Столбики трека на холсте. left — где на холсте начало трека, pps — пикселей
-   на секунду трека. Столбики привязаны к треку, а не к холсту: при сдвиге
-   лента едет, а не переливается на месте. Звучащая часть — кислотная. */
-function paintBars(canvas, shape, f, left, pps, inset) {
-  const fit = fitCanvas(canvas);
-  if (!fit) return;
-  const { ctx, width, height } = fit;
-  const colors = laneColors(canvas);
-  const step = LANE_BAR / pps;
-  for (let k = Math.max(0, Math.floor(-left / LANE_BAR)); k * step < f.trackLen; k++) {
-    const x = Math.round(left + k * LANE_BAR);
-    if (x > width) break;
-    const at = k * step, mid = at + step / 2;
-    const tall = Math.max(2, loudnessAt(shape, at, Math.min(f.trackLen, at + step)) * (height - inset));
-    const sounds = mid >= f.start && mid <= f.start + f.length;
-    ctx.globalAlpha = sounds ? 1 : 0.42;
-    ctx.fillStyle = sounds ? colors.on : colors.off;
-    ctx.fillRect(x, (height - tall) / 2, LANE_BAR - 1, tall);
-  }
-  ctx.globalAlpha = 1;
-}
-
-/* Дорожка, полоска и подписи из одного выбора. */
-function syncLane(card, pick) {
-  const lane = musicLane(card);
-  if (!lane) return;
-  const f = musicFragment(card, pick);
-  const shape = lane.shape && lane.shape.id === pick.id ? lane.shape : null;
-
-  const region = lane.querySelector('.clip__music-region');
-  region.style.left = pct(laneAt(f.offset, f.clipLen));
-  region.style.width = pct(laneAt(f.offset + f.length, f.clipLen) - laneAt(f.offset, f.clipLen));
-  const peak = clipPeak(card);
-  const mark = lane.querySelector('.clip__music-peakmark');
-  mark.hidden = peak === null;
-  if (peak !== null) mark.style.left = pct(laneAt(peak, f.clipLen));
-  const drop = card.querySelector('.clip__music-drop');
-  if (drop) drop.hidden = peak === null;
-
-  const width = lane.clientWidth;
-  if (width) {   // вкладка «Музыка» закрыта — рисовать не на чем, нарисуем при открытии
-    const pps = (width * (1 - 2 * LANE_MARGIN)) / f.clipLen;
-    paintBars(lane.querySelector('.clip__music-ribbon'), shape, f,
-              width * LANE_MARGIN + (f.offset - f.start) * pps, pps, 18);
-  }
-  const over = card.querySelector('.clip__music-over');
-  const win = over.querySelector('.clip__music-overwin');
-  win.style.left = pct(f.start / f.trackLen);
-  win.style.width = pct(f.length / f.trackLen);
-  if (over.clientWidth) paintBars(over.querySelector('canvas'), shape, f, 0, over.clientWidth / f.trackLen, 8);
-
-  const trackLabel = `${clockFine(f.start)}–${clockFine(f.start + f.length)}`;
-  const out = name => card.querySelector(`[data-music-out="${name}"]`);
-  if (out('start')) out('start').textContent = `${trackLabel} / ${clock(f.trackLen)}`;
-  if (out('offset')) out('offset').textContent = `${clockFine(f.offset)}–${clockFine(f.offset + f.length)}`;
-  const say = (el, min, max, now, text) => {
-    el.setAttribute('aria-valuemin', String(min));
-    el.setAttribute('aria-valuemax', String(Math.round(max * 10) / 10));
-    el.setAttribute('aria-valuenow', String(now));
-    el.setAttribute('aria-valuetext', text);
-  };
-  say(lane.querySelector('.clip__music-slip'), 0, f.trackLen - f.length, f.start, trackLabel);
-  say(lane.querySelector('.clip__music-grip--l'), 0, f.clipLen, f.offset, clockFine(f.offset));
-  say(lane.querySelector('.clip__music-grip--r'), 0, f.clipLen,
-      Math.round((f.offset + f.length) * 10) / 10, clockFine(f.offset + f.length));
-}
-
-/* Записать приведённый выбор. commit — отпустили, нажали клавишу или кнопку:
-   тогда выбор сохраняется, а идущее прослушивание перезапускается с новым
-   фрагментом. */
+/* React owns the lane view and gestures. This adapter preserves the order of
+   normalization, in-memory update, persistence and playback restart. */
 function applyFragment(card, pick, commit) {
   const f = musicFragment(card, pick);
   pick.start = f.start;
   pick.length = f.length;
   pick.offset = f.offset;
-  syncLane(card, pick);
-  if (!commit) return;
+  if (!commit) { setMusicPick(card.dataset.clipKey, pick); return; }
   saveMusicPick(card, pick);
   const playing = musicPlay.card === card ? musicPlay.mode : null;
   if (playing === 'try') { stopMusic(); tryOnClip(card); }
   if (playing === 'solo') { stopMusic(); soloFragment(card); }
 }
-
-/* Секунда клипа под курсором на дорожке. */
-function laneSecond(d, clientX) {
-  const inner = d.rect.width * (1 - 2 * LANE_MARGIN);
-  return ((clientX - d.rect.left - d.rect.width * LANE_MARGIN) / inner) * d.base.clipLen;
-}
-
-function handleLanePointerDown(e) {
-  const zone = e.target.closest && e.target.closest('.clip__music-lane, .clip__music-over');
-  if (!zone) return;
-  const card = zone.closest('.clip');
-  const pick = card && musicPicks.get(card.dataset.clipKey);
-  if (!pick || !laneReady(card)) return;
-  e.preventDefault();
-  const base = slipBase(card, pick);
-  const rect = zone.getBoundingClientRect();
-  const grip = e.target.closest('.clip__music-grip');
-  const onOverview = zone.classList.contains('clip__music-over');
-  let mode = 'slip';
-  if (onOverview) mode = 'over';
-  else if (grip) mode = grip.classList.contains('clip__music-grip--l') ? 'trimL' : 'trimR';
-  (grip || musicLane(card).querySelector('.clip__music-slip')).focus({ preventScroll: true });
-  let grab = 0;
-  if (onOverview) {
-    // Схватили окно — держим за ту же точку; щёлкнули мимо — окно встаёт
-    // серединой под курсор и дальше тянется за ним.
-    const start = base.a - base.p, length = base.b - base.a;
-    const at = ((e.clientX - rect.left) / rect.width) * base.trackLen;
-    grab = at >= start && at <= start + length ? at - start : length / 2;
-  }
-  laneDrag = { card, zone, rect, mode, base, grab, x0: e.clientX, moved: false };
-  zone.classList.add('is-dragging');
-  if (zone.setPointerCapture) zone.setPointerCapture(e.pointerId);
-  if (onOverview) moveLane(e.clientX);
-}
-
-function moveLane(clientX) {
-  const d = laneDrag;
-  const pick = musicPicks.get(d.card.dataset.clipKey);
-  if (!pick) return;
-  const b = d.base;
-  if (d.mode !== 'over' && !d.moved && Math.abs(clientX - d.x0) < LANE_TAP) return;
-  d.moved = true;
-  if (d.mode === 'over') {
-    // Окно едет по треку, место музыки в клипе стоит — и длина фрагмента тоже.
-    const at = ((clientX - d.rect.left) / d.rect.width) * b.trackLen;
-    const start = clampTo(at - d.grab, 0, Math.max(0, b.trackLen - (b.b - b.a)));
-    slipTo(pick, b, b.a - start);
-  } else if (d.mode === 'slip') {
-    const pps = (d.rect.width * (1 - 2 * LANE_MARGIN)) / b.clipLen;
-    slipTo(pick, b, b.p + (clientX - d.x0) / pps);
-  } else {
-    trimTo(pick, b, d.mode === 'trimL' ? 'a' : 'b', laneSecond(d, clientX));
-  }
-  applyFragment(d.card, pick, false);
-}
-
-function handleLanePointerMove(e) {
-  if (laneDrag) moveLane(e.clientX);
-}
-
-function handleLanePointerUp(e) {
-  if (!laneDrag) return;
-  const d = laneDrag;
-  laneDrag = null;
-  d.zone.classList.remove('is-dragging');
-  const pick = musicPicks.get(d.card.dataset.clipKey);
-  if (!pick) return;
-  if (!d.moved) {
-    // Щелчок по ленте: это место трека встаёт под черту пика. Мимо ленты, по
-    // ручке или без пика — ничего не меняется.
-    const peak = clipPeak(d.card);
-    const at = laneSecond(d, e.clientX);
-    const onTrack = at - d.base.p >= 0 && at - d.base.p <= d.base.trackLen;
-    if (d.mode !== 'slip' || e.type !== 'pointerup' || peak === null || !onTrack) return;
-    slipTo(pick, d.base, d.base.p + peak - at);
-  }
-  applyFragment(d.card, pick, true);
-}
-
-/* Сдвиг ленты на шаг — кнопками и клавишами: замена перетаскиванию для тех,
-   кому оно неудобно, и подгонка точнее, чем рукой. */
-function nudgeLane(card, step) {
-  const pick = musicPicks.get(card.dataset.clipKey);
-  if (!pick || !laneReady(card)) return;
-  const base = slipBase(card, pick);
-  slipTo(pick, base, base.p + step);
-  applyFragment(card, pick, true);
-}
-
-/* Клавиатура: на ленте стрелки двигают её в свою сторону, на ручке — край
-   области. Шаг полсекунды, с Alt — 0,1 с, с Shift — пять секунд. Home и End —
-   к началу и к концу трека (на ручке — край до упора). */
-function handleLaneKey(e) {
-  const target = e.target;
-  const grip = target && target.closest && target.closest('.clip__music-grip');
-  const slip = !grip && target && target.closest && target.closest('.clip__music-slip');
-  if (!grip && !slip) return;
-  const card = target.closest('.clip');
-  const pick = card && musicPicks.get(card.dataset.clipKey);
-  if (!pick || !laneReady(card)) return;
-  const dir = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[e.key];
-  const end = { Home: -1, End: 1 }[e.key];
-  if (!dir && !end) return;
-  e.preventDefault();
-  const base = slipBase(card, pick);
-  const step = (dir || 0) * (e.altKey ? 0.1 : e.shiftKey ? 5 : 0.5);
-  if (grip) {
-    const left = grip.classList.contains('clip__music-grip--l');
-    trimTo(pick, base, left ? 'a' : 'b', end ? end * Infinity : (left ? base.a : base.b) + step);
-  } else if (end) {
-    slipTo(pick, base, end < 0 ? base.a : base.b - base.trackLen);
-  } else {
-    slipTo(pick, base, base.p + step);
-  }
-  applyFragment(card, pick, true);
-}
-
 /* Бегущие черты: на дорожке — где сейчас клип, на полоске — где сейчас трек.
    При примерке клип идёт с разгона до вступления музыки, поэтому черта на
    дорожке — время клипа; при «Слушать фрагмент» клип стоит, и черта идёт по
@@ -4395,8 +4159,7 @@ function syncLaneHead() {
   const { audio, card, player, mode } = musicPlay;
   if (!card) return;
   const pick = musicPicks.get(card.dataset.clipKey);
-  const lane = musicLane(card);
-  if (!pick || !lane) return;
+  if (!pick) return;
   const f = musicFragment(card, pick);
   let clipAt = null, trackAt = null;
   if (mode === 'try' && player) {
@@ -4406,12 +4169,7 @@ function syncLaneHead() {
     trackAt = audio.currentTime;
     clipAt = f.offset - f.start + trackAt;
   }
-  const head = lane.querySelector('.clip__music-head');
-  head.hidden = clipAt === null;
-  if (clipAt !== null) head.style.left = pct(laneAt(clipAt, f.clipLen));
-  const overHead = card.querySelector('.clip__music-over .clip__music-head');
-  overHead.hidden = trackAt === null;
-  if (trackAt !== null) overHead.style.left = pct(trackAt / f.trackLen);
+  musicLaneStore.set(card.dataset.clipKey, { clipAt, trackAt });
 }
 
 function fetchJson(url) {
@@ -4427,12 +4185,10 @@ function syncMusicPick(card) {
   if (box) {
     box.hidden = !pick;
     if (pick) {
-      syncLane(card, pick);
       loadLaneAudio(card, pick);
     } else {
       // Выбор снят: тот же трек, выбранный снова, рассаживается заново.
-      const lane = musicLane(card);
-      if (lane) { lane.dataset.track = ''; lane.shape = null; }
+      musicLaneStore.reset(card.dataset.clipKey);
     }
   }
   renderMusicSelection(card);
@@ -4478,7 +4234,7 @@ function listenTrack(card, trackId) {
    Deezer. Пока лента грузится, играть нечего: секунды ещё не к чему привязать. */
 function laneAudioUrl(card, pick) {
   if (!laneReady(card)) return '';
-  const shape = musicLane(card).shape;
+  const shape = musicLaneStore.getSnapshot(card.dataset.clipKey).shape;
   if (shape && shape.kind === 'full') return '/api/music/audio/' + encodeURIComponent(pick.id);
   return (musicTracks.get(pick.id) || {}).preview || pick.preview || '';
 }
@@ -4490,8 +4246,7 @@ function cueFragment(card, pick, mode, url, volume) {
     start: f.start, stopAt: f.start + f.length, volume, full: pick.source === 'full' });
   if (mode === 'try') renderMusicSelection(card);
   else {
-    const btn = card.querySelector('.clip__music-solo');
-    if (btn) { btn.classList.add('is-active'); btn.setAttribute('aria-pressed', 'true'); }
+    musicLaneStore.set(card.dataset.clipKey, { solo: true });
   }
   return { audio, f };
 }
@@ -5442,6 +5197,7 @@ function renderClips(clips, partial) {
   titleOverlayViewStore.retain(liveKeys);
   colorGrades.retain(liveKeys);
   colorPreviewStore.retain(liveKeys);
+  musicLaneStore.retain(liveKeys);
   // A replaced, untouched card is a fresh server snapshot. A retained card
   // keeps its local edit; the ML copy follows the chat card for the same file.
   const colorBase = colorDefaults(titleStyleMeta);
@@ -5757,7 +5513,7 @@ function resultSnapshot(jobId, data) {
     versionStore.clearAll(); exportUiStore.clearAll();
     clipFileLinksStore.clearAll(); clipTitleStore.clearAll(); clipTitleProfileStore.clearAll();
     exportUiStore.setBatchBusy(isBatchBurning); colorGrades.clear(); colorPreviewStore.clearAll();
-    musicPicks.clear();
+    musicPicks.clear(); musicLaneStore.clear();
     footageSelectionStore.clearAll();
     framingStore.clear();
     subtitleStates.clear(); subtitleNotes.clear(); bakedDecor.clear();
@@ -7905,7 +7661,7 @@ function setPageSource(src, syncForm) {
       versionStore.clearAll(); exportUiStore.clearAll();
       clipFileLinksStore.clearAll(); clipTitleStore.clearAll(); clipTitleProfileStore.clearAll();
       exportUiStore.setBatchBusy(isBatchBurning); colorGrades.clear(); colorPreviewStore.clearAll();
-      musicPicks.clear();
+      musicPicks.clear(); musicLaneStore.clear();
       footageSelectionStore.clearAll();
       framingStore.clear();
       subtitleStates.clear(); subtitleNotes.clear(); bakedDecor.clear();

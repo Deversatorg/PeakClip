@@ -75,6 +75,7 @@ beforeEach(() => {
     colorGrades: new Map(),
     colorPreviewStore: { clearAll: () => {} },
     musicPicks: new Map(),
+    musicLaneStore: { clear: () => {} },
     footageSelectionStore: { clearAll: () => {} },
     framingStore: { clear: () => {} },
     subtitleStates: new Map(),

@@ -135,7 +135,7 @@ test('mouse gestures change the burned music fragment', { timeout: 90_000 }, asy
   const opened = await openClip(t, 'music-pointer-job',
     jobReply('music-pointer-job', clip => ({ ...clip, duration_s: 9.12 })), musicHandlers(true), fakeAudio);
   if (!opened) return;
-  const { page, card, burn, close } = opened;
+  const { page, card, state, burn, close } = opened;
   try {
     await pickTrack(card);
     const first = (await burn()).music;
@@ -183,6 +183,8 @@ test('mouse gestures change the burned music fragment', { timeout: 90_000 }, asy
     const moved = (await burn()).music;
     assert.ok(moved.start > trimmed.start, 'dragging the overview window selects a later part');
     assert.equal(moved.length, trimmed.length);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
   } finally {
     await close();
   }
