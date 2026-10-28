@@ -1557,6 +1557,19 @@ test('footage selection controls persist layout and clear the preview', { timeou
       }));
       throw new Error(`Clean-base color was not active: ${JSON.stringify(playerState)}`, { cause: error });
     }
+    await page.waitForFunction(() => document.querySelector('#clipStage .clip:not([hidden]) .clip__player')?.readyState >= 2);
+    await card.locator('.clip__composite').evaluate(canvas => {
+      const draw = CanvasRenderingContext2D.prototype.drawImage;
+      CanvasRenderingContext2D.prototype.drawImage = function (...args) {
+        if (this.canvas === canvas && args[0] === canvas.closest('.clip')?.querySelector('.clip__player')) {
+          window.__footageGradeFilter = this.filter;
+        }
+        return draw.apply(this, args);
+      };
+    });
+    await card.locator('.clip__player').evaluate(player => player.dispatchEvent(new Event('timeupdate')));
+    await page.waitForFunction(() => window.__footageGradeFilter?.startsWith('brightness(1.300)'));
+    const canvasFilterBeforeListChange = await page.evaluate(() => window.__footageGradeFilter);
     await page.locator('#clipStageClose').click();
     const neighboringTile = page.locator('#clipDeck .cliptile[data-server-key="uid-c2"]');
     await neighboringTile.hover();
@@ -1567,6 +1580,9 @@ test('footage selection controls persist layout and clear the preview', { timeou
     assert.equal(await card.locator('.clip__player').evaluate(player => player.style.filter.includes('brightness(1.3)')), true,
       'rebuilding the deck keeps the clean-master color mode');
     assert.notEqual(await card.locator('.clip__player').getAttribute('data-foot-base'), null);
+    await card.locator('.clip__player').evaluate(player => player.dispatchEvent(new Event('timeupdate')));
+    assert.equal(await page.evaluate(() => window.__footageGradeFilter), canvasFilterBeforeListChange,
+      'rebuilding the deck keeps the canvas clip band on the clean-master color');
     await card.locator('.clip__compplay').click();
     await page.waitForFunction(() => !document.querySelector('#clipStage .clip:not([hidden]) .clip__player')?.paused);
     assert.equal(await card.locator('.clip__compplay').getAttribute('aria-label'), 'Пауза');
@@ -1574,15 +1590,6 @@ test('footage selection controls persist layout and clear the preview', { timeou
     assert.equal(await card.locator('.clip__player').evaluate(video => video.muted), true);
     await card.locator('.clip__composite').click({ position: { x: 20, y: 20 } });
     await page.waitForFunction(() => document.querySelector('#clipStage .clip:not([hidden]) .clip__player')?.paused);
-    await card.locator('.clip__composite').evaluate(canvas => {
-      const draw = CanvasRenderingContext2D.prototype.drawImage;
-      CanvasRenderingContext2D.prototype.drawImage = function (...args) {
-        if (this.canvas === canvas && args[0] === canvas.closest('.clip')?.querySelector('.clip__player')) {
-          window.__footageGradeFilter = this.filter;
-        }
-        return draw.apply(this, args);
-      };
-    });
     await card.locator('.clip__player').evaluate(player => player.dispatchEvent(new Event('timeupdate')));
     await page.waitForFunction(() => window.__footageGradeFilter?.startsWith('brightness(1.300)'));
     await card.locator('.clip__tab[data-tab="color"]').click();

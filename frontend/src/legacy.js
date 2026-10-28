@@ -6902,11 +6902,6 @@ function applyPresetValues(card, values) {
   rememberStyle(next);
 }
 
-function bakedGradeOf(player) {
-  const key = player?.closest('.clip')?.dataset.clipKey;
-  return parseColorGrade(key ? colorPreviewStore.getSnapshot(key).bakedGrade : player?.dataset.bakedGrade);
-}
-
 function applyColorPreview(card) {
   if (!card) return;
   const player = card.querySelector('.clip__player');
