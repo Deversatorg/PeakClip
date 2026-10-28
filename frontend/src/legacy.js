@@ -7771,7 +7771,7 @@ async function freshDownloadUrl(btn, filename) {
   const player = card && card.querySelector('.clip__player');
   const fileId = player && player.dataset.fileId;
   if (!fileId) return null;   // локальный инструмент: ссылки не подписаны и не протухают
-  return downloadUrl(fileId, filename);
+  return (await downloadUrl(fileId, filename)) || false;
 }
 
 // Принудительное скачивание медиафайла вместо открытия в новой вкладке.
@@ -7799,6 +7799,7 @@ function startDownload(btn) {
 
   freshDownloadUrl(btn, filename)
     .then((fresh) => {
+      if (fresh === false) return false;
       if (fresh) btn.href = fresh;
       return forceDownload(fresh || btn.href, filename);
     })

@@ -104,6 +104,7 @@ test('a failed download-link request keeps the editor open instead of following 
       url: 'https://storage.example/files/inline.mp4?sig=1', files: { horizontal: 'f-inline' } }));
     const opened = await openClip(t, 'export-inline-job', reply, {
       'POST /api/clips/f-inline/download': { status: 500, body: { detail: 'storage unavailable' } },
+      'GET /api/clips/source': { status: 404, body: { detail: 'clean master unavailable' } },
     }, route => route.fulfill({ status: 200, contentType: 'video/mp4', body: VIDEO,
       headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Range' } }));
     if (!opened) return;

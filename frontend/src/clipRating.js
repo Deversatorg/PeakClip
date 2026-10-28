@@ -103,8 +103,8 @@ export async function sendRating(runId, key, rating) {
 }
 
 /* Свежая ссылка на скачивание файла клипа — и заодно сигнал беты «взял»
-   (POST /api/clips/{id}/download). null — ссылки нет: вызывающий качает тем,
-   что у него уже есть. */
+   (POST /api/clips/{id}/download). null означает отказ или отсутствие id:
+   при известном id вызывающий не должен переходить по старой inline-ссылке. */
 export async function downloadUrl(fileId, filename) {
   if (!fileId) return null;
   try {
