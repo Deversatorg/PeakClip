@@ -203,7 +203,6 @@ const CLIP_STORE = new Map();
 let clipClickHandlers = null; // обработчики клика по карточкам клипов, см. конец initLegacy
 let downloadClickHandler = null; // «Скачать»: один на документ, сколько бы раз ни звали initLegacy
 let clipInputHandlers = null;
-let footageHoverHandler = null; // короткий предпросмотр ролика при наведении в библиотеке
 let clipChangeHandlers = null;
 let railHoverHandlers = null;
 let clipTimeupdateHandler = null;
@@ -4809,50 +4808,6 @@ function applyFootagePreview(card) {
   applySubtitlePreview(card);
 }
 
-/* Наведение на обложку в библиотеке — короткий немой отрывок ролика вместо
-   кадра: что внутри, видно без выбора. Отрывок сервер делает один раз
-   (/api/footage/{id}/teaser), до его готовности остаётся обложка. Задержка —
-   чтобы проход курсора через сетку не запускал десяток загрузок. */
-let footageHoverTimer = 0;
-const reduceMotion = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-function startTeaser(button) {
-  const media = button.querySelector('.clip__foot-tilemedia');
-  if (!media || media.querySelector('.clip__foot-teaser') || reduceMotion()) return;
-  const video = document.createElement('video');
-  video.className = 'clip__foot-teaser';
-  video.muted = true;
-  video.loop = true;
-  video.playsInline = true;
-  video.setAttribute('aria-hidden', 'true');
-  video.addEventListener('playing', () => video.classList.add('is-on'));
-  video.src = `/api/footage/${encodeURIComponent(button.dataset.footId)}/teaser`;
-  media.append(video);
-  video.play().catch(() => {});
-}
-
-function stopTeaser(button) {
-  const video = button.querySelector('.clip__foot-teaser');
-  if (!video) return;
-  video.pause();
-  video.removeAttribute('src');
-  video.load();
-  video.remove();
-}
-
-function handleFootageHover(e) {
-  const button = e.target.closest && e.target.closest('.clip__foot-tilebtn[data-foot-id]');
-  if (!button || (e.pointerType && e.pointerType !== 'mouse')) return;
-  const related = e.relatedTarget;
-  if (related && button.contains(related)) return;   // переход между детьми плитки
-  clearTimeout(footageHoverTimer);
-  if (e.type === 'pointerover' || e.type === 'focusin') {
-    footageHoverTimer = setTimeout(() => startTeaser(button), 150);
-  } else {
-    stopTeaser(button);
-  }
-}
-
 function setFootageStatus(card, text, kind) {
   if (!card.isConnected) return;
   footageSelectionStore.setStatus(card.dataset.clipKey, text ? { text, kind } : null);
@@ -7476,13 +7431,6 @@ if (clipPauseHandler) document.removeEventListener('pause', clipPauseHandler, tr
 clipPauseHandler = handlePlayerPause;
 document.addEventListener('pause', clipPauseHandler, true);
 
-// Отрывок ролика при наведении на обложку во вкладке «Вставка».
-const FOOTAGE_HOVER_EVENTS = ['pointerover', 'pointerout', 'focusin', 'focusout'];
-if (footageHoverHandler) {
-  FOOTAGE_HOVER_EVENTS.forEach(name => document.removeEventListener(name, footageHoverHandler));
-}
-footageHoverHandler = handleFootageHover;
-FOOTAGE_HOVER_EVENTS.forEach(name => document.addEventListener(name, footageHoverHandler));
 function renderPlot(url) {
   if (!url) return;
   show('plot-section');

@@ -82,4 +82,42 @@ describe('FootageCatalog', () => {
     expect(container.querySelector('.clip__foot-plus')).toBeInTheDocument()
     expect(container.querySelector('.clip__foot-note')).not.toBeInTheDocument()
   })
+
+  it('shows a teaser after a short focus delay and releases the video on blur', () => {
+    vi.useFakeTimers()
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
+    const { container } = render(<FootageGrid items={items} category="games" />)
+    const tile = container.querySelector('.clip__foot-tilebtn[data-foot-id="preset/a"]') as HTMLElement
+    fireEvent.focus(tile)
+    act(() => vi.advanceTimersByTime(100))
+    expect(tile.querySelector('.clip__foot-teaser'), 'a pass over the grid does not start loads').toBeNull()
+    act(() => vi.advanceTimersByTime(60))
+    const video = tile.querySelector('video.clip__foot-teaser') as HTMLVideoElement
+    expect(video).toHaveAttribute('src', '/api/footage/preset%2Fa/teaser')
+    expect(video.muted && video.loop).toBe(true)
+    expect(play).toHaveBeenCalledOnce()
+    fireEvent.playing(video)
+    expect(video).toHaveClass('is-on')
+    fireEvent.blur(tile)
+    expect(tile.querySelector('.clip__foot-teaser')).toBeNull()
+    expect(pause).toHaveBeenCalled()
+    expect(load).toHaveBeenCalled()
+    expect(video.hasAttribute('src'), 'the download is released, not only the node').toBe(false)
+    vi.restoreAllMocks()
+  })
+
+  it('shows no teaser when the system asks for reduced motion', () => {
+    vi.useFakeTimers()
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('reduce') }))
+    const { container } = render(<FootageGrid items={items} category="games" />)
+    const tile = container.querySelector('.clip__foot-tilebtn[data-foot-id="preset/a"]') as HTMLElement
+    fireEvent.focus(tile)
+    act(() => vi.advanceTimersByTime(500))
+    expect(tile.querySelector('.clip__foot-teaser')).toBeNull()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
 })

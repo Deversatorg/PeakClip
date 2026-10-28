@@ -1,5 +1,33 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useI18n } from '../../useI18n'
+
+/* Наведение на обложку — короткий немой отрывок ролика вместо кадра: что
+   внутри, видно без выбора. Отрывок сервер делает один раз
+   (/api/footage/{id}/teaser), до его готовности остаётся обложка. Задержка —
+   чтобы проход курсора через сетку не запускал десяток загрузок. */
+const TEASER_DELAY_MS = 150
+
+const reduceMotion = () => typeof window !== 'undefined' && !!window.matchMedia
+  && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
+/** @param {{id: string}} props */
+function FootageTeaser({ id }) {
+  const ref = useRef(/** @type {HTMLVideoElement | null} */ (null))
+  const [on, setOn] = useState(false)
+  useEffect(() => {
+    const video = ref.current
+    if (!video) return undefined
+    video.play().catch(() => {})
+    return () => {
+      // Release the download and the decoder, not only the node.
+      video.pause()
+      video.removeAttribute('src')
+      video.load()
+    }
+  }, [])
+  return <video ref={ref} className={`clip__foot-teaser${on ? ' is-on' : ''}`} muted loop playsInline
+    aria-hidden="true" src={`/api/footage/${encodeURIComponent(id)}/teaser`} onPlaying={() => setOn(true)} />
+}
 
 const CATEGORIES = [
   ['all', 'js_foot_cat_all', 'Все'],
@@ -36,6 +64,21 @@ export function FootageGrid({
   const { t } = useI18n()
   const [armedId, setArmedId] = useState(null)
   const [deletingId, setDeletingId] = useState(null)
+  const [teaserId, setTeaserId] = useState(/** @type {string | null} */ (null))
+  const teaserTimer = useRef(0)
+
+  useEffect(() => () => window.clearTimeout(teaserTimer.current), [])
+
+  function wantTeaser(id) {
+    window.clearTimeout(teaserTimer.current)
+    if (reduceMotion()) return
+    teaserTimer.current = window.setTimeout(() => setTeaserId(id), TEASER_DELAY_MS)
+  }
+
+  function dropTeaser(id) {
+    window.clearTimeout(teaserTimer.current)
+    setTeaserId(current => (current === id ? null : current))
+  }
 
   useEffect(() => {
     if (!armedId) return undefined
@@ -79,8 +122,12 @@ export function FootageGrid({
           const remove = t('js_foot_delete', 'Удалить')
           return <li className={`clip__foot-tile${picked ? ' is-picked' : ''}`} data-foot-id={item.id} key={item.id}>
             <button type="button" className="clip__foot-tilebtn" data-foot-id={item.id}
-              aria-pressed={picked} onClick={() => onPick?.(item.id)}>
-              <span className="clip__foot-tilemedia"><img src={`/api/footage/${encodeURIComponent(item.id)}/thumb`} alt="" loading="lazy" /></span>
+              aria-pressed={picked} onClick={() => onPick?.(item.id)}
+              onPointerEnter={event => { if (event.pointerType === 'mouse') wantTeaser(item.id) }}
+              onPointerLeave={event => { if (event.pointerType === 'mouse') dropTeaser(item.id) }}
+              onFocus={() => wantTeaser(item.id)} onBlur={() => dropTeaser(item.id)}>
+              <span className="clip__foot-tilemedia"><img src={`/api/footage/${encodeURIComponent(item.id)}/thumb`} alt="" loading="lazy" />
+                {teaserId === item.id && <FootageTeaser id={item.id} />}</span>
               <span className="clip__foot-tilename">{item.title}</span>
             </button>
             {own && <button type="button" className={`clip__foot-del${armed ? ' is-armed' : ''}`}
