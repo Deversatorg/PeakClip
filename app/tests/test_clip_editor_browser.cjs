@@ -1479,6 +1479,8 @@ test('footage selection controls persist layout and clear the preview', { timeou
     let uploaded = false;
     let footageLoads = 0;
     const state = await mockHome(page, site.base, {
+      'GET /api/title-style': { status: 200, body: { profiles: {}, bounds: {},
+        color_grade: { defaults: { brightness: 0, contrast: 1, saturation: 1, gamma: 1 }, bounds: {} } } },
       'POST /api/jobs': { status: 202, body: { job_id: 'clip-editor-footage-job' } },
       'GET /api/jobs/clip-editor-footage-job': { status: 200, body: reply },
       'GET /api/footage': () => (++footageLoads === 1 ? { status: 500, body: { detail: 'temporary outage' } }
@@ -1537,6 +1539,22 @@ test('footage selection controls persist layout and clear the preview', { timeou
     assert.equal(await card.locator('.clip__player').evaluate(video => video.muted), true);
     await card.locator('.clip__composite').click({ position: { x: 20, y: 20 } });
     await page.waitForFunction(() => document.querySelector('#clipStage .clip:not([hidden]) .clip__player')?.paused);
+    await card.locator('.clip__composite').evaluate(canvas => {
+      const draw = CanvasRenderingContext2D.prototype.drawImage;
+      CanvasRenderingContext2D.prototype.drawImage = function (...args) {
+        if (this.canvas === canvas && args[0] === canvas.closest('.clip')?.querySelector('.clip__player')) {
+          window.__footageGradeFilter = this.filter;
+        }
+        return draw.apply(this, args);
+      };
+    });
+    await card.locator('.clip__player').evaluate(player => player.dispatchEvent(new Event('timeupdate')));
+    await page.waitForFunction(() => window.__footageGradeFilter?.startsWith('brightness(1.000)'));
+    await card.locator('.clip__tab[data-tab="color"]').click();
+    await card.locator('[data-grade="brightness"]').fill('0.2');
+    await card.locator('.clip__player').evaluate(player => player.dispatchEvent(new Event('timeupdate')));
+    await page.waitForFunction(() => window.__footageGradeFilter?.startsWith('brightness(1.200)'));
+    await card.locator('.clip__tab[data-tab="footage"]').click();
     await card.locator('.clip__foot-posbtn[data-position="top"]').click();
     assert.equal(await card.locator('.clip__foot-posbtn[data-position="top"]').getAttribute('aria-pressed'), 'true');
     await card.locator('[data-foot="share"]').fill('0.5');
