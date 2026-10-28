@@ -228,7 +228,9 @@ export function initLegacy({ runForm = 'legacy' } = {}) {
   if (runWatchStop) { runWatchStop(); runWatchStop = null; }
   // Умолчания и границы ручек оформления заголовка. Если сервер не ответил,
   // карточки просто останутся без ручек — название и прожиг работают и так.
+  let titleMetaSettled = false;
   const titleMetaReady = loadTitleStyleMeta().then(meta => {
+    titleMetaSettled = true;
     titleStyleMeta = meta;
     titleStyleMetaStore.set(meta);
     if (meta && LAST_CLIPS.length && $('clipsList')?.querySelector('.clip')) {
@@ -240,6 +242,8 @@ export function initLegacy({ runForm = 'legacy' } = {}) {
         renderColorPanel(card);
         applyColorPreview(card);
       });
+    } else if (!meta) {
+      document.querySelectorAll('#clipsList .clip').forEach(renderTitlePanel);
     }
   });
 let POLL_LOST = false;   // связь с прогоном пропала, см. showPollLost
@@ -3765,7 +3769,13 @@ function renderTitlePanel(card) {
   const input = card && card.querySelector('.clip__title-input');
   const key = input && input.dataset.clipId;
   const values = key && titleStyles.get(key);
-  if (!host || !values) return;
+  if (!host) return;
+  if (!values) {
+    if (titleMetaSettled) islands.mountIsland(card, 'title', host,
+      createElement('p', { className: 'clip__panel-empty' },
+        t(currentTr(), 'js_panel_unavailable', 'Настройки не загрузились. Обновите страницу.')));
+    return;
+  }
   islands.mountIsland(card, 'title', host, createElement(ConnectedTitlePanel, {
     store: titleStyles, domKey: key, bounds: titleStyleMeta?.bounds || {},
     durationBounds: titleDurationBounds(host.dataset.clipSeconds),
