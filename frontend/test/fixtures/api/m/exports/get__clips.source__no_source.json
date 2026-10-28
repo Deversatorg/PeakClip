@@ -1,0 +1,35 @@
+{
+  "meta": {
+    "id": "m.exports.get__clips.source__no_source",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/clips/source",
+    "scenario": "no_source",
+    "capturedAt": "2026-10-28",
+    "notes": ""
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/clips/source",
+    "query": {
+      "clip": "/files/<uuid:1>/clip_1_0-01-00_Клип c1.mp4",
+      "target": "vertical"
+    },
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": {
+        "code": "no_source",
+        "message": "Исходника у этого клипа нет"
+      }
+    }
+  }
+}

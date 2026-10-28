@@ -1,0 +1,27 @@
+{
+  "meta": {
+    "id": "m.exports.get__clips.clip_id.url__unauthorized",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/clips/{clip_id}/url",
+    "scenario": "unauthorized",
+    "capturedAt": "2026-10-28",
+    "notes": ""
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/clips/<uuid:1>/url",
+    "query": {},
+    "headers": {},
+    "body": null
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Нужно войти"
+    }
+  }
+}

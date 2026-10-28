@@ -1,0 +1,42 @@
+{
+  "meta": {
+    "id": "m.exports.post__clips.rerender-title-batch__invalid_body",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/clips/rerender-title-batch",
+    "scenario": "invalid_body",
+    "capturedAt": "2026-10-28",
+    "notes": ""
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/clips/rerender-title-batch",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "items": "wrong"
+    }
+  },
+  "response": {
+    "status": 422,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": [
+        {
+          "type": "list_type",
+          "loc": [
+            "body",
+            "items"
+          ],
+          "msg": "Input should be a valid list",
+          "input": "wrong"
+        }
+      ]
+    }
+  }
+}

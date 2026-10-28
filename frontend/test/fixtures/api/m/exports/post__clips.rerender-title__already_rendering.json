@@ -1,0 +1,33 @@
+{
+  "meta": {
+    "id": "m.exports.post__clips.rerender-title__already_rendering",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/clips/rerender-title",
+    "scenario": "already_rendering",
+    "capturedAt": "2026-10-28",
+    "notes": "Настоящая ожидающая задача RQ касается того же файла; второй POST видит её."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/clips/rerender-title",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "clip_url": "/files/<uuid:1>/clip_1_0-01-00_Клип c1.mp4",
+      "new_title": "Новое название"
+    }
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Клип уже перерисовывается — дождитесь конца и повторите"
+    }
+  }
+}

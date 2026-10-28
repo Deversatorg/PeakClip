@@ -1,0 +1,36 @@
+{
+  "meta": {
+    "id": "m.exports.get__clips.source__vertical",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/clips/source",
+    "scenario": "vertical",
+    "capturedAt": "2026-10-28",
+    "notes": "Чистый вертикальный мастер — заглушка мира; маршрут и заголовки настоящие."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/clips/source",
+    "query": {
+      "clip": "/files/<uuid:1>/clip_1_0-01-00_Клип c1.mp4",
+      "target": "vertical"
+    },
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "video/mp4",
+      "etag": "\"99c4974040b3f72bbe12330760448e51\"",
+      "content-disposition": "attachment; filename*=utf-8''clip_1_0-01-00_%D0%9A%D0%BB%D0%B8%D0%BF%20c1_vertical.source.mp4"
+    },
+    "body": null,
+    "bodyInfo": {
+      "size": 15,
+      "sha256": "602174b5cb03cf9f3f90138c93dea5da00c48804d8354072b5f9f594b9ccaf33"
+    }
+  }
+}

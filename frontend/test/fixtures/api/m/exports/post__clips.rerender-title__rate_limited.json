@@ -1,0 +1,33 @@
+{
+  "meta": {
+    "id": "m.exports.post__clips.rerender-title__rate_limited",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/clips/rerender-title",
+    "scenario": "rate_limited",
+    "capturedAt": "2026-10-28",
+    "notes": "Счётчик render заполнен настоящими ratelimit.hit в Redis DB 15."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/clips/rerender-title",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "clip_url": "/files/<uuid:1>/clip_1_0-01-00_Клип c1.mp4",
+      "new_title": "Новое название"
+    }
+  },
+  "response": {
+    "status": 429,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Слишком часто. Подождите немного и повторите."
+    }
+  }
+}

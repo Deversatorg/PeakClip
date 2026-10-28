@@ -1,0 +1,36 @@
+{
+  "meta": {
+    "id": "m.exports.get__clips.source__horizontal",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/clips/source",
+    "scenario": "horizontal",
+    "capturedAt": "2026-10-28",
+    "notes": "Файл .clean.mp4 — заглушка мира; маршрут и заголовки настоящие."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/clips/source",
+    "query": {
+      "clip": "/files/<uuid:1>/clip_1_0-01-00_Клип c1.mp4",
+      "target": "horizontal"
+    },
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "video/mp4",
+      "etag": "\"665a5ba1173c01267997eefaafb178e4\"",
+      "content-disposition": "attachment; filename*=utf-8''clip_1_0-01-00_%D0%9A%D0%BB%D0%B8%D0%BF%20c1.source.mp4"
+    },
+    "body": null,
+    "bodyInfo": {
+      "size": 1,
+      "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+    }
+  }
+}

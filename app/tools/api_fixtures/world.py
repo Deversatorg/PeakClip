@@ -188,6 +188,10 @@ class World:
             ratelimit._local_hits.pop(key, None)   # noqa: SLF001
             if client is not None:
                 client.delete(key)
+            key = f"clip-download-events:{account.user_id}"
+            ratelimit._local_hits.pop(key, None)   # noqa: SLF001
+            if client is not None:
+                client.delete(key)
 
     def close(self):
         self._queue.enqueue = self._real_enqueue

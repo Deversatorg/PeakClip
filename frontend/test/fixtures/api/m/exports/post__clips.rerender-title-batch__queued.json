@@ -1,0 +1,37 @@
+{
+  "meta": {
+    "id": "m.exports.post__clips.rerender-title-batch__queued",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/clips/rerender-title-batch",
+    "scenario": "queued",
+    "capturedAt": "2026-10-28",
+    "notes": "Настоящая задача RQ с одним клипом; удалена после ответа."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/clips/rerender-title-batch",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "items": [
+        {
+          "clip_url": "/files/<uuid:1>/clip_1_0-01-00_Клип c1.mp4",
+          "new_title": "Пачка"
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 202,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "render_id": "<uuid:2>"
+    }
+  }
+}
