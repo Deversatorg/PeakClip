@@ -123,6 +123,42 @@ test('a failed download-link request keeps the editor open instead of following 
     }
   });
 
+test('a network failure during the Range check still downloads the fresh attachment link',
+  { timeout: 90_000 }, async t => {
+    const reply = jobReply('export-range-job', clip => ({ ...clip, files: { horizontal: 'f-range' } }));
+    let failedChecks = 0;
+    const opened = await openClip(t, 'export-range-job', reply, {
+      'POST /api/clips/f-range/download': { status: 200, body: {
+        url: 'https://storage.example/files/export-range-job/attachment.mp4?token=1',
+      } },
+    }, route => {
+      const request = route.request();
+      if (request.url().includes('attachment.mp4') && request.resourceType() === 'fetch'
+        && request.headers().range === 'bytes=0-0') {
+        failedChecks++;
+        return route.abort('failed');
+      }
+      return route.fulfill({ status: 200, contentType: 'video/mp4', body: VIDEO,
+        headers: { 'Content-Disposition': 'attachment; filename="range-fallback.mp4"' } });
+    });
+    if (!opened) return;
+    const { page, card, state, close } = opened;
+    try {
+      const before = page.url();
+      const saved = page.waitForEvent('download', { timeout: 10_000 });
+      await card.locator('.clip__download').click();
+      const download = await saved;
+      assert.equal(download.suggestedFilename(), 'range-fallback.mp4');
+      assert.equal(page.url(), before, 'the editor remains open');
+      assert.equal(failedChecks, 1, 'the preflight failed once');
+      assert.equal(posts(state, '/api/clips/f-range/download'), 1);
+      assert.deepEqual(state.errors, []);
+      assert.deepEqual(state.unexpected, []);
+    } finally {
+      await close();
+    }
+  });
+
 test('burn and download sends one render, then saves the burned file', { timeout: 90_000 }, async t => {
   const reply = jobReply('export-burn-job', clip => ({ ...clip,
     versions: [{ id: 'v1', version_id: 'v1', n: 1, kind: 'original', active: true }], active_version: 'v1' }));
