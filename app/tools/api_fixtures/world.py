@@ -179,6 +179,15 @@ class World:
         self.folders.clear()
         self.enqueued.clear()
         self.queue_up = True
+        # Настоящие запросы дорезки бьют счётчик clip-ops: без этого он копится
+        # между сценариями и остаётся в Redis DB 15 после снятия.
+        from auth import ratelimit
+        client = ratelimit._client()   # noqa: SLF001
+        for account in self.accounts.values():
+            key = f"clip-ops:{account.user_id}"
+            ratelimit._local_hits.pop(key, None)   # noqa: SLF001
+            if client is not None:
+                client.delete(key)
 
     def close(self):
         self._queue.enqueue = self._real_enqueue

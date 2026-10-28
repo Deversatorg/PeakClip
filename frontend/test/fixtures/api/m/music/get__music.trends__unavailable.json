@@ -1,0 +1,27 @@
+{
+  "meta": {
+    "id": "m.music.get__music.trends__unavailable",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/music/trends",
+    "scenario": "unavailable",
+    "capturedAt": "2026-10-28",
+    "notes": "Deezer не ответил, а прошлого чарта нет. Подмена: music_trends._get_json отдаёт ответ в форме Deezer вместо сетевого запроса; разбор и фильтр ссылок — настоящие. Часы модуля (music_trends.time) стоят на 1800000000."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/music/trends",
+    "query": {},
+    "headers": {},
+    "body": null
+  },
+  "response": {
+    "status": 503,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Чарт сейчас недоступен: сеть недоступна"
+    }
+  }
+}

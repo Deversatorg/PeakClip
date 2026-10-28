@@ -1,0 +1,31 @@
+{
+  "meta": {
+    "id": "m.music.get__music.search__bad_query",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/music/search",
+    "scenario": "bad_query",
+    "capturedAt": "2026-10-28",
+    "notes": "Одна буква: отказ до запроса в Deezer."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/music/search",
+    "query": {
+      "q": "a"
+    },
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Запрос — от 2 до 100 символов"
+    }
+  }
+}

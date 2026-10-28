@@ -1,0 +1,45 @@
+{
+  "meta": {
+    "id": "m.music.get__music.search__ok",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/music/search",
+    "scenario": "ok",
+    "capturedAt": "2026-10-28",
+    "notes": "Подмена: music_trends._get_json отдаёт ответ в форме Deezer вместо сетевого запроса; разбор и фильтр ссылок — настоящие. Часы модуля (music_trends.time) стоят на 1800000000."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/music/search",
+    "query": {
+      "q": "night drive"
+    },
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "tracks": [
+        {
+          "id": "3135557",
+          "title": "Track 7",
+          "artist": "Artist 7",
+          "position": 7,
+          "duration": 187,
+          "explicit": false,
+          "cover": "https://e-cdns-images.dzcdn.net/images/cover/7/56x56.jpg",
+          "link": "https://www.deezer.com/track/3135557",
+          "preview": "https://cdnt-preview.dzcdn.net/api/1/1/7/preview.mp3",
+          "tiktok": "https://www.tiktok.com/search?q=Artist%207%20Track%207"
+        }
+      ],
+      "query": "night drive"
+    }
+  }
+}

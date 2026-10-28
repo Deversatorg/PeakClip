@@ -1,0 +1,33 @@
+{
+  "meta": {
+    "id": "m.footage.post__footage.upload__email_not_verified",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/footage/upload",
+    "scenario": "email_not_verified",
+    "capturedAt": "2026-10-28",
+    "notes": ""
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/footage/upload",
+    "query": {},
+    "headers": {
+      "content-type": "application/octet-stream",
+      "x-footage-name": "%D0%9C%D0%BE%D0%B9%20%D1%80%D0%BE%D0%BB%D0%B8%D0%BA.mp4",
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": {
+      "raw_size": 1
+    }
+  },
+  "response": {
+    "status": 403,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "email_not_verified"
+    }
+  }
+}

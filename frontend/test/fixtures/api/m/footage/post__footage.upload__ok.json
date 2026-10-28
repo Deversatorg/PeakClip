@@ -1,0 +1,40 @@
+{
+  "meta": {
+    "id": "m.footage.post__footage.upload__ok",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/footage/upload",
+    "scenario": "ok",
+    "capturedAt": "2026-10-28",
+    "notes": "Настоящий файл, ffprobe и ffmpeg подготовки. Подмена: footage.uuid отдаёт постоянный UUID — идентификатор ролика иначе случаен и попадает в путь запроса."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/footage/upload",
+    "query": {},
+    "headers": {
+      "content-type": "application/octet-stream",
+      "x-footage-name": "%D0%9C%D0%BE%D0%B9%20%D1%80%D0%BE%D0%BB%D0%B8%D0%BA.mp4",
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": {
+      "raw_size": 3383
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "id": "u_000000000000",
+      "kind": "own",
+      "title": "Мой ролик",
+      "category": "own",
+      "duration": 1.02,
+      "has_audio": true,
+      "media_type": "video",
+      "ready": true
+    }
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "meta": {
+    "id": "m.footage.post__footage.item_id.prepare__email_not_verified",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/footage/{item_id}/prepare",
+    "scenario": "email_not_verified",
+    "capturedAt": "2026-10-28",
+    "notes": ""
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/footage/u_000000000000/prepare",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 403,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "email_not_verified"
+    }
+  }
+}

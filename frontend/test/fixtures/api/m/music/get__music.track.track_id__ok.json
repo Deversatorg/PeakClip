@@ -1,0 +1,38 @@
+{
+  "meta": {
+    "id": "m.music.get__music.track.track_id__ok",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/music/track/{track_id}",
+    "scenario": "ok",
+    "capturedAt": "2026-10-28",
+    "notes": "Свежая ссылка на превью. Подмена: music_trends._get_json отдаёт ответ в форме Deezer вместо сетевого запроса; разбор и фильтр ссылок — настоящие. Часы модуля (music_trends.time) стоят на 1800000000."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/music/track/3135551",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "id": "3135551",
+      "title": "Track 1",
+      "artist": "Artist 1",
+      "position": 1,
+      "duration": 181,
+      "explicit": false,
+      "cover": "https://e-cdns-images.dzcdn.net/images/cover/1/56x56.jpg",
+      "link": "https://www.deezer.com/track/3135551",
+      "preview": "https://cdnt-preview.dzcdn.net/api/1/1/1/preview.mp3",
+      "tiktok": "https://www.tiktok.com/search?q=Artist%201%20Track%201"
+    }
+  }
+}

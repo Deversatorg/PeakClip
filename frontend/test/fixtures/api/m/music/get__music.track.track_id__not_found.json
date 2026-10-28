@@ -1,0 +1,29 @@
+{
+  "meta": {
+    "id": "m.music.get__music.track.track_id__not_found",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/music/track/{track_id}",
+    "scenario": "not_found",
+    "capturedAt": "2026-10-28",
+    "notes": "Номер не из цифр: отказ до запроса в Deezer."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/music/track/abc",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Нет такого трека"
+    }
+  }
+}

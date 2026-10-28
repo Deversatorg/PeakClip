@@ -1,0 +1,39 @@
+{
+  "meta": {
+    "id": "m.music.get__music.search__invalid_body",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/music/search",
+    "scenario": "invalid_body",
+    "capturedAt": "2026-10-28",
+    "notes": "Нет параметра q."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/music/search",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 422,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": [
+        {
+          "type": "missing",
+          "loc": [
+            "query",
+            "q"
+          ],
+          "msg": "Field required",
+          "input": null
+        }
+      ]
+    }
+  }
+}

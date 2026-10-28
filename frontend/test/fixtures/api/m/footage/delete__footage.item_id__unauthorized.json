@@ -1,0 +1,27 @@
+{
+  "meta": {
+    "id": "m.footage.delete__footage.item_id__unauthorized",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "DELETE /api/footage/{item_id}",
+    "scenario": "unauthorized",
+    "capturedAt": "2026-10-28",
+    "notes": "Гость."
+  },
+  "request": {
+    "method": "DELETE",
+    "path": "/api/footage/u_000000000000",
+    "query": {},
+    "headers": {},
+    "body": null
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Нужно войти"
+    }
+  }
+}

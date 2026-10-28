@@ -1,0 +1,29 @@
+{
+  "meta": {
+    "id": "m.footage.post__footage.item_id.prepare__not_found",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/footage/{item_id}/prepare",
+    "scenario": "not_found",
+    "capturedAt": "2026-10-28",
+    "notes": "Чужой ролик неотличим от несуществующего. Подмена: footage.uuid отдаёт постоянный UUID — идентификатор ролика иначе случаен и попадает в путь запроса."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/footage/u_000000000000/prepare",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Нет такого ролика"
+    }
+  }
+}
