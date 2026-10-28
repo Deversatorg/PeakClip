@@ -304,3 +304,19 @@ def named_download(w):
 def long_download_name(w):
     with stored_clip(w) as clip_id:
         return link(w, POST_DOWNLOAD, clip_id, filename="x" * 181)
+
+
+@scenario(POST_DOWNLOAD, "dot_name_falls_back", 200, area=AREA, sha="05c5fbd",
+          notes="Имя '..' не попадает в Content-Disposition; сервер берёт имя файла из ключа Clip. "
+                "Подмена только S3-подписи, как в own_named.")
+def dot_download_name(w):
+    from urllib.parse import parse_qs, quote, urlparse
+    with stored_clip(w) as clip_id:
+        answer = link(w, POST_DOWNLOAD, clip_id, filename="..")
+        if answer.status_code == 200:
+            signed = answer.json()["url"]
+            header = parse_qs(urlparse(signed).query)["response-content-disposition"][0]
+            expected = f"attachment; filename*=UTF-8''{quote('clip_1_0-01-00_Клип c1.mp4')}"
+            if header != expected:
+                raise RuntimeError(f"имя '..' не заменено именем ключа: {header}")
+        return answer
