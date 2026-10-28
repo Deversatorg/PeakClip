@@ -174,8 +174,9 @@ def start_clip_download(clip_id: str, payload: ClipDownloadRequest | None = Body
     скачивание не оставляло следа вовсе.
 
     POST — потому что запрос записывает сигнал. Ответ — адрес, а не
-    перенаправление, как у GET выше: страница тянет файл сама (download.js),
-    тем же путём, что и до сигнала, и при сбое открывает этот адрес напрямую.
+    перенаправление, как у GET выше: страница проверяет ссылку коротким
+    запросом, после чего браузер скачивает файл напрямую без blob в JS.
+    Необязательное filename задаёт имя в Content-Disposition подписанной ссылки.
     """
     url = links.clip_url(clip_id, user.id, disposition="attachment",
                          download_name=payload.filename if payload else None)

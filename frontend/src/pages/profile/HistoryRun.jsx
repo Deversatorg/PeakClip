@@ -269,8 +269,9 @@ function ClipLine({ run, clip, index, gone, t, lang, onEdit, onFavorite, onDelet
   const [dlFailed, setDlFailed] = useState(false);
   const download = async () => {
     setDlFailed(false);
-    const url = (await downloadUrl(fileId)) || dlUrl;
-    if (!(await forceDownload(url, `${clip.title || 'clip'}.mp4`))) setDlFailed(true);
+    const filename = `${clip.title || 'clip'}.mp4`;
+    const url = (await downloadUrl(fileId, filename)) || dlUrl;
+    if (!(await forceDownload(url, filename))) setDlFailed(true);
   };
   /* То же у превью: клик открывает клип свежей ссылкой (вкладка открывается
      сразу, чтобы её не съел блокировщик всплывающих окон, адрес — следом), а

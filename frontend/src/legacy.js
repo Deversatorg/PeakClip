@@ -7765,13 +7765,13 @@ document.addEventListener('error', refreshExpiredMedia, true);
    «Скачать» качает тот же файл, что играет плеер, — его id и спрашиваем.
    Спрашиваем POST /api/clips/{id}/download, а не /url: ссылка та же, но
    сервер заодно отмечает, что клип взяли (сигнал беты, clipRating.js). */
-async function freshDownloadUrl(btn) {
+async function freshDownloadUrl(btn, filename) {
   if (!btn.classList.contains('clip__download')) return null;
   const card = btn.closest('.clip');
   const player = card && card.querySelector('.clip__player');
   const fileId = player && player.dataset.fileId;
   if (!fileId) return null;   // локальный инструмент: ссылки не подписаны и не протухают
-  return downloadUrl(fileId);
+  return downloadUrl(fileId, filename);
 }
 
 // Принудительное скачивание медиафайла вместо открытия в новой вкладке.
@@ -7797,7 +7797,7 @@ function startDownload(btn) {
   btn.style.pointerEvents = 'none';
   btn.style.opacity = '0.7';
 
-  freshDownloadUrl(btn)
+  freshDownloadUrl(btn, filename)
     .then((fresh) => {
       if (fresh) btn.href = fresh;
       return forceDownload(fresh || btn.href, filename);

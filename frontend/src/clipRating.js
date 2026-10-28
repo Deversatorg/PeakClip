@@ -105,11 +105,14 @@ export async function sendRating(runId, key, rating) {
 /* Свежая ссылка на скачивание файла клипа — и заодно сигнал беты «взял»
    (POST /api/clips/{id}/download). null — ссылки нет: вызывающий качает тем,
    что у него уже есть. */
-export async function downloadUrl(fileId) {
+export async function downloadUrl(fileId, filename) {
   if (!fileId) return null;
   try {
     const response = await fetch(`/api/clips/${encodeURIComponent(fileId)}/download`,
-      { method: 'POST' });
+      { method: 'POST', ...(filename ? {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename }),
+      } : {}) });
     const data = response.ok ? await response.json() : null;
     return (data && data.url) || null;
   } catch {
