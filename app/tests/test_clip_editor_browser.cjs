@@ -971,8 +971,23 @@ test('color controls update the preview and burn request, then reset to neutral'
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
     const card = page.locator('#clipStage .clip:not([hidden])');
     await card.locator('.clip__tab[data-tab="color"]').click();
+    const player = card.locator('.clip__player');
+    await page.waitForFunction(() => document.querySelector('#clipStage .clip:not([hidden]) .clip__player')?.readyState >= 1);
+    await player.evaluate(async video => {
+      window.__colorPreviewPlayer = video;
+      video.muted = true;
+      await video.play();
+    });
+    await page.waitForFunction(() => document.querySelector('#clipStage .clip:not([hidden]) .clip__player')?.currentTime >= 0.4,
+      null, { timeout: 5_000 });
+    const beforeEditTime = await player.evaluate(video => { video.pause(); return video.currentTime; });
     const brightness = card.locator('[data-grade="brightness"]');
     await brightness.fill('0.2');
+    assert.equal(await player.evaluate(video => video === window.__colorPreviewPlayer), true,
+      'editing color keeps the same video element');
+    const playbackTime = await player.evaluate(video => video.currentTime);
+    assert.ok(Math.abs(playbackTime - beforeEditTime) < 0.1,
+      `editing color keeps the playback position: ${playbackTime}`);
     assert.equal(await card.locator('[data-color-out="brightness"]').textContent(), '+0.20');
     assert.match(await card.locator('.clip__player').evaluate(video => video.style.filter), /brightness/);
     assert.match(await card.locator('.clip__tab[data-tab="color"] .clip__tab-val').textContent(), /Яркость|Brightness/i);
