@@ -40,7 +40,9 @@ def _url(row, disposition="inline", download_name=None):
         # Имя задаёт владелец файла. Путь и управляющие символы в заголовок
         # Content-Disposition не пропускаем; пустой результат вернёт имя ключа.
         candidate = str(download_name).replace("\\", "/").rsplit("/", 1)[-1].strip()
-        name = "".join(ch for ch in candidate if ch.isprintable()) or name
+        safe = "".join(ch for ch in candidate if ch.isprintable())
+        if safe not in ("", ".", ".."):
+            name = safe
     return blobs.signed_url(row.storage_key, download_name=name,
                             disposition=disposition)
 
