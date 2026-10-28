@@ -132,6 +132,52 @@ test('burn and download sends one render, then saves the burned file', { timeout
   }
 });
 
+test('burn all sends one render per unburned clip and leaves untouched clips alone', { timeout: 90_000 }, async t => {
+  const reply = jobReply('export-batch-job');
+  reply.clips = reply.clips.map(clip => ({ ...clip,
+    versions: [{ id: 'v1', version_id: 'v1', n: 1, kind: 'original', active: true }], active_version: 'v1' }));
+  const burned = [];
+  const opened = await openClip(t, 'export-batch-job', reply, {
+    'POST /api/clips/rerender-title': request => {
+      const body = request.postDataJSON();
+      burned.push(body.clip_url);
+      return { status: 200, body: { version_id: 'v2', active_version: 'v2',
+        versions: [{ id: 'v1', version_id: 'v1', n: 1, kind: 'original', active: false },
+          { id: 'v2', version_id: 'v2', n: 2, kind: 'burn', active: true }],
+        url: String(body.clip_url).replace(/\.mp4$/, '-burned.mp4'), title: body.new_title } };
+    },
+  });
+  if (!opened) return;
+  const { page, card, state, close } = opened;
+  try {
+    assert.ok(reply.clips.length >= 3, 'two edited clips and at least one untouched');
+    const edited = [];
+    for (const title of ['First edit', 'Second edit']) {
+      const key = await card.getAttribute('data-clip-key');
+      await card.locator('.clip__title-input').fill(title);
+      await page.waitForFunction(k => document.querySelector(`#clipsList .clip[data-clip-key="${k}"] .clip__download`)
+        ?.classList.contains('is-burn'), key);
+      edited.push(key);
+      await page.locator('#clipStageNext').click();
+      await page.waitForFunction(k => document.querySelector('#clipStage .clip:not([hidden])')?.dataset.clipKey !== k, key);
+    }
+    await card.locator('.clip__dl-more').click();
+    await card.locator('.clip__dl-item[data-dl-act="burn-all"]').click();
+    await page.waitForFunction(() => /Вшито во все клипы/.test(document.querySelector('#clipStage .clip:not([hidden]) .clip__title-status')?.textContent || ''));
+    assert.equal(burned.length, 2, 'one render per clip with unburned edits, none for the untouched one');
+    assert.equal(new Set(burned).size, 2, 'each edited clip is burned once');
+    for (const key of edited) {
+      assert.equal(await page.locator(`#clipsList .clip[data-clip-key="${key}"] .clip__download`)
+        .evaluate(node => node.classList.contains('is-burn')), false, 'the burned clip now matches its file');
+    }
+    assert.match(await card.locator('.clip__title-status').textContent(), /\(2\)/);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await close();
+  }
+});
+
 test('the source item downloads the clean master named after the clip', { timeout: 90_000 }, async t => {
   const opened = await openClip(t, 'export-source-job', jobReply('export-source-job'));
   if (!opened) return;
