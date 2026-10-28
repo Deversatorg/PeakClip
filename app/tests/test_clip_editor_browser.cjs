@@ -1127,7 +1127,7 @@ test('color edits, version changes, and reset stay paired across chat and ML', {
         .every(control => control.value === '0.3'));
     for (const card of [chat, ml]) {
       assert.match(await card.locator('.clip__player').evaluate(video => video.style.filter), /brightness\(1(?:\.000)?\)/);
-      assert.equal(await card.locator('.clip__player').getAttribute('data-baked-grade') !== '', true);
+      assert.equal(JSON.parse(await card.locator('.clip__player').getAttribute('data-baked-grade')).brightness, 0.3);
     }
     await chat.locator('.clip__ver[data-version-id="v1"]').click();
     await page.waitForFunction(() => [...document.querySelectorAll('#clipsList .clip [data-grade="brightness"]')]
@@ -2317,6 +2317,10 @@ test('clip title is shared by twin cards and goes into the burn request', { time
     await page.clock.runFor(500);
     assert.equal(await overlay.evaluate(layer => layer.classList.contains('is-hidden')), true);
     await card.locator('.clip__title-input').fill('Общее имя');
+    // Check the intro immediately after typing, before waiting for the paired
+    // card and tiles; the running clock hides it again after 2.5 seconds.
+    await page.waitForFunction(() => !document.querySelector('#clipStage .clip:not([hidden]) .clip__title-overlay')
+      ?.classList.contains('is-hidden'), null, { timeout: 2_000 });
     // Карточка-пара, её наложение и плитки перерисовывает React по подписке на
     // хранилища — ждём их, а не читаем в тот же миг после ввода.
     await page.waitForFunction(() => {
@@ -2326,8 +2330,6 @@ test('clip title is shared by twin cards and goes into the burn request', { time
           && node.querySelector('.clip__title-overlay-text')?.textContent === 'ОБЩЕЕ ИМЯ')
         && tiles.length === 2 && tiles.every(name => name.textContent === 'Общее имя');
     }, null, { timeout: 5_000 });
-    await page.waitForFunction(() => !document.querySelector('#clipStage .clip:not([hidden]) .clip__title-overlay')
-      ?.classList.contains('is-hidden'), null, { timeout: 5_000 });
     assert.deepEqual(await twins(), [
       { key: 'chat', value: 'Общее имя', overlay: 'ОБЩЕЕ ИМЯ' },
       { key: 'ml', value: 'Общее имя', overlay: 'ОБЩЕЕ ИМЯ' },
