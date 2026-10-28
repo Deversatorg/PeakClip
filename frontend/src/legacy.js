@@ -15,6 +15,7 @@ import {
   NEUTRAL_GRADE, changeCardColor, colorTabSummary, copyColorToTwins, resetCardColor,
 } from './features/clip-editor/colorGradeActions';
 import { deleteFootageItem, prepareFootageItem } from './shared/api/footageRequests';
+import { switchClipVersion } from './shared/api/versionSwitch';
 import ConnectedMusicCatalog from './features/clip-editor/ConnectedMusicCatalog.jsx';
 import { MusicCatalogController } from './features/clip-editor/musicCatalogController';
 import { ConnectedMusicPickHeader, ConnectedMusicPickActions } from './features/clip-editor/ConnectedMusicSelection.jsx';
@@ -6387,30 +6388,20 @@ async function switchCardVersion(card, verId, tr) {
   versionStore.setUi(key, { busy: true, status: t(tr, 'js_ver_switching', 'Переключаю…'), error: null });
   let failure = '';
   try {
-    let res = null;
-    try {
-      res = await fetch('/api/clips/switch-version', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          clip_url: decodeURI(clipUrl),
-          version_id: verId
-        })
-      });
-    } catch { /* ответ потерян — ниже */ }
-    const data = res ? await res.json().catch(() => null) : null;
+    const reply = await switchClipVersion(clipUrl, verId);
     if (!currentCard()) return;
     // Ответа нет (обрыв, 5xx, нечитаемое тело): сервер мог успеть переключить.
     // Сверяемся с прогоном и ничего не повторяем сами (P08).
-    if (!res || res.status >= 500 || !data) {
+    if (reply.kind === 'lost') {
       const recovered = await reconcileClipVersion(card, verId, jobId, currentCard, tr);
       if (recovered.stale || recovered.authExpired || recovered.matched) return;
       failure = recovered.checked
-        ? t(tr, 'js_ver_switch_err', 'Не удалось переключить') + (res ? `: HTTP ${res.status}` : '')
+        ? t(tr, 'js_ver_switch_err', 'Не удалось переключить') + (reply.status !== null ? `: HTTP ${reply.status}` : '')
         : t(tr, 'js_clip_result_unknown', 'Не удалось проверить результат. Обновите страницу.');
       return;
     }
-    if (!res.ok) throw new Error(data.detail ? String(data.detail) : `HTTP ${res.status}`);
+    if (reply.kind === 'refused') throw new Error(reply.detail ? String(reply.detail) : `HTTP ${reply.status}`);
+    const data = reply.data;
 
     // Название — той версии, на которую переключились (сервер уже записал его
     // в прогон), а не то, что набрано в поле: после «Исходника» поле
