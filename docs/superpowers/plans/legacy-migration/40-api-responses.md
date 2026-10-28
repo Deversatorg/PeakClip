@@ -339,7 +339,7 @@ M: `{key, favorite, rating, candidateId, atSec, durationSec, title, vertical, su
 
 ### 4.6 `VersionResult` (`restore-title`, `switch-version`)
 
-`{ok: true, version_id, active_version, versions, title, title_style, color_grade, restored, music, footage, url, vertical_url, subtitle_url, files}`. `files` есть только когда включено облачное хранилище (иначе пути `/files/<job>/<name>?t=<время>`). Форма по `jobs/clip_versions.py` M, для P подтвердить эталоном (?).
+`{ok: true, version_id, active_version, versions, title, title_style, color_grade, restored, music, footage, url, vertical_url, subtitle_url}`. `restore-title` дополнительно возвращает `restorable: false`. `files` есть только когда включено облачное хранилище (в снятых ответах M его нет; пути `/files/<job>/<name>?t=<время>`). Состав `versions[]`: `id`, `version_id`, `n`, `kind`, `active`, `created_at`, `title`, `mode`, `music`, `footage`, `title_off`, `subtitles`. Форма снята настоящим `jobs/clip_versions.py` M; для P подтвердить отдельно.
 
 ### 4.7 `RenderState` (`GET /api/renders/{id}`)
 
@@ -544,6 +544,19 @@ Deezer. Разбор, фильтр ссылок (чужой адрес в чар
 эти счётчики от сценариев дорезки оставались в Redis DB 15 до часа. Повторное
 `--check`: 206 файлов, 0 расхождений, 0 лишних; Redis DB 15 после снятия тот
 же, что до.
+
+Дополнение версий (2026-10-28, шаг 7б этапа 4): 21 ответ двух маршрутов стороны
+M в `m/versions/`: `POST /api/clips/switch-version` — 12 сценариев (200
+переключение на v2, возврат на v1 и повторный выбор; 400, 401, 403, 404,
+409 и 422), `POST /api/clips/restore-title` — 9 сценариев (200 возврат на
+v1; 400, 401, 403, 404, 409 и 422). Теперь осталось 71 из 100 маршрутов.
+История v1/v2 создана настоящими `clip_versions.ensure/add` на файлах
+одноразового прогона; содержимое MP4 — заглушки мира, потому что оба маршрута
+меняют активную версию без ffmpeg. Сценарий `render_pending` подменяет только
+`queue.render_touches` на `True`, что указано в `meta.notes`. Ответ 200 у
+`restore-title` включает `restorable: false`; он не снимался ранее, хотя
+маршрут есть и в M. База эталонов `4f67ed3`: правки `app/` после неё не меняли
+эти два маршрута и `clip_versions.py`.
 
 Снятие — настоящие маршруты и отдельная временная база с Redis DB 15. Подмены внешних провайдеров и зависимостей указаны в `meta.notes`; URL, права, формирование ответа и отказы проверяет сервер. Эталоны M сохраняют базу `4f67ed3`: добавленный позднее флаг музыкального каталога по умолчанию включён и не меняет снятые ответы. Внешние площадки и GPU не использовались. Ответы P с 403/429/503 и `Retry-After` пока проверяются синтетически в `formRequests.test.ts`, не выдаются за снятые эталоны P.
 

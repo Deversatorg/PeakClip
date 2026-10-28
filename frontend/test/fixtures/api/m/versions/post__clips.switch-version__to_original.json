@@ -1,0 +1,77 @@
+{
+  "meta": {
+    "id": "m.versions.post__clips.switch-version__to_original",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/clips/switch-version",
+    "scenario": "to_original",
+    "capturedAt": "2026-10-28",
+    "notes": "Настоящее переключение с активной v2 на исходную v1 через clip_versions.activate."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/clips/switch-version",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "clip_url": "/files/<uuid:1>/clip_1_0-01-00_Клип c1.mp4",
+      "version_id": "v1"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "ok": true,
+      "version_id": "v1",
+      "active_version": "v1",
+      "versions": [
+        {
+          "id": "v1",
+          "version_id": "v1",
+          "n": 1,
+          "kind": "original",
+          "active": true,
+          "created_at": "<ts>",
+          "title": "Клип c1",
+          "mode": null,
+          "music": false,
+          "footage": false,
+          "title_off": false,
+          "subtitles": null
+        },
+        {
+          "id": "v2",
+          "version_id": "v2",
+          "n": 2,
+          "kind": "burn",
+          "active": false,
+          "created_at": "<ts>",
+          "title": "Клип c1",
+          "mode": null,
+          "music": false,
+          "footage": false,
+          "title_off": false,
+          "subtitles": {
+            "style": "marker_box",
+            "position": "middle"
+          }
+        }
+      ],
+      "title": "Клип c1",
+      "title_style": null,
+      "color_grade": null,
+      "restored": true,
+      "music": null,
+      "footage": null,
+      "url": "/files/<uuid:1>/clip_1_0-01-00_Клип c1.mp4?t=<ts>",
+      "vertical_url": null,
+      "subtitle_url": "/files/<uuid:1>/clip_1_0-01-00_Клип c1.ass?t=<ts>"
+    }
+  }
+}
