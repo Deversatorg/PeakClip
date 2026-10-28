@@ -1009,6 +1009,19 @@ test('color controls update the preview and burn request, then reset to neutral'
       'export points to the newly selected version');
     await brightness.fill('0.2');
     assert.equal(await card.locator('.clip__download').evaluate(button => button.classList.contains('is-burn')), true);
+    await page.waitForFunction(() => document.querySelector('#clipStage .clip:not([hidden]) .clip__player')
+      ?.style.filter.includes('brightness(0.923)'));
+    const filterBeforeListChange = await card.locator('.clip__player').evaluate(video => video.style.filter);
+    await page.locator('#clipStageClose').click();
+    const neighbor = page.locator('#clipDeck .cliptile[data-server-key="uid-c2"]');
+    await neighbor.hover();
+    await neighbor.locator('.cliptile__act--delete').click();
+    await page.locator('#clipToasts .cliptoast__undo').click();
+    await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]').click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    assert.equal(await card.locator('.clip__player').evaluate(video => video.style.filter), filterBeforeListChange,
+      'rebuilding the deck must preserve the active file’s baked color baseline');
+    assert.equal(JSON.parse(await card.locator('.clip__player').getAttribute('data-baked-grade')).brightness, 0.3);
     const primaryRequest = page.waitForRequest(req => req.method() === 'POST' && req.url().includes('/api/clips/rerender-title'));
     await card.locator('.clip__download').click();
     assert.equal((await primaryRequest).postDataJSON().color_grade.brightness, 0.2,
@@ -1474,6 +1487,7 @@ test('footage selection controls persist layout and clear the preview', { timeou
       .replaceAll('<uuid:2>', 'clip-editor-footage-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
     reply.clips[0].vertical_url = '/files/clip-editor-footage-job/vertical.mp4';
     reply.clips[0].vertical_mode = 'split';
+    reply.clips[0].color_grade = { brightness: 0.3, contrast: 1, saturation: 1, gamma: 1 };
     let ownDeleted = false;
     let linked = false;
     let uploaded = false;
@@ -1532,6 +1546,27 @@ test('footage selection controls persist layout and clear the preview', { timeou
     await card.locator('.clip__foot-pick-name').waitFor();
     assert.equal(await card.locator('.clip__foot-pick-name').textContent(), 'Rain Loop');
     assert.equal(await card.locator('.clip__composite').count(), 1);
+    try {
+      await page.waitForFunction(() => {
+        const player = document.querySelector('#clipStage .clip:not([hidden]) .clip__player');
+        return !!player?.dataset.footBase && player.style.filter.includes('brightness(1.3)');
+      }, null, { timeout: 3_000 });
+    } catch (error) {
+      const playerState = await card.locator('.clip__player').evaluate(player => ({
+        src: player.getAttribute('src'), footBase: player.dataset.footBase, filter: player.style.filter,
+      }));
+      throw new Error(`Clean-base color was not active: ${JSON.stringify(playerState)}`, { cause: error });
+    }
+    await page.locator('#clipStageClose').click();
+    const neighboringTile = page.locator('#clipDeck .cliptile[data-server-key="uid-c2"]');
+    await neighboringTile.hover();
+    await neighboringTile.locator('.cliptile__act--delete').click();
+    await page.locator('#clipToasts .cliptoast__undo').click();
+    await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]').click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    assert.equal(await card.locator('.clip__player').evaluate(player => player.style.filter.includes('brightness(1.3)')), true,
+      'rebuilding the deck keeps the clean-master color mode');
+    assert.notEqual(await card.locator('.clip__player').getAttribute('data-foot-base'), null);
     await card.locator('.clip__compplay').click();
     await page.waitForFunction(() => !document.querySelector('#clipStage .clip:not([hidden]) .clip__player')?.paused);
     assert.equal(await card.locator('.clip__compplay').getAttribute('aria-label'), 'Пауза');
@@ -1549,7 +1584,7 @@ test('footage selection controls persist layout and clear the preview', { timeou
       };
     });
     await card.locator('.clip__player').evaluate(player => player.dispatchEvent(new Event('timeupdate')));
-    await page.waitForFunction(() => window.__footageGradeFilter?.startsWith('brightness(1.000)'));
+    await page.waitForFunction(() => window.__footageGradeFilter?.startsWith('brightness(1.300)'));
     await card.locator('.clip__tab[data-tab="color"]').click();
     await card.locator('[data-grade="brightness"]').fill('0.2');
     await card.locator('.clip__player').evaluate(player => player.dispatchEvent(new Event('timeupdate')));

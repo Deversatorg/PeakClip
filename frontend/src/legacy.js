@@ -3488,7 +3488,8 @@ function renderClipMedia(card, entry) {
   const key = card?.dataset.clipKey;
   const host = card?.querySelector('.clip__media-mount');
   if (!key || !host || !entry) return;
-  // Keep the video element and its playback state.
+  // A retained media island owns its baked baseline and clean-master mode.
+  // Keep the video element and both values through unrelated list renders.
   if (islands.island(card, 'media')?.host === host) return;
   const c = entry.clip;
   const vertical = mediaUrl(c.vertical_url);
