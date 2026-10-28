@@ -31,6 +31,8 @@ interface Scope {
   CURRENT_RUN_ID: string | null
   STAGE_KEYS: string[]
   titleMetaReady: Promise<void>
+  colorGrades: Map<string, unknown>
+  colorPreviewStore: { clearAll(): void }
   openRunForEditing(jobId: string, candidateId: string | null, intent?: string | null): Promise<void>
 }
 
@@ -199,6 +201,20 @@ it('одно нажатие: прогон открывается, нужный �
   expect(rendered).toEqual([['c-A']])
   expect(opened).toEqual([keyOf('A')])
   expect(banners).toEqual([])
+})
+
+it('другой прогон сбрасывает цвет карточек, повторное открытие того же — нет', async () => {
+  let previewCleared = 0
+  scope.colorGrades = new Map([['clip-of-another-run', { brightness: 0.3 }]])
+  scope.colorPreviewStore = { clearAll: () => { previewCleared++ } }
+  serve(() => json(run('A')))
+  await scope.openRunForEditing('job-A', 'c-A')
+  expect(scope.colorGrades.size, 'цвет прошлого прогона не переходит в новый').toBe(0)
+  expect(previewCleared).toBe(1)
+  scope.colorGrades.set(keyOf('A'), { brightness: 0.2 })
+  await scope.openRunForEditing('job-A', 'c-A')
+  expect(scope.colorGrades.get(keyOf('A')), 'правка цвета в том же прогоне остаётся').toEqual({ brightness: 0.2 })
+  expect(previewCleared).toBe(1)
 })
 
 it('смена аккаунта во время ответа истории не показывает прежний клип', async () => {

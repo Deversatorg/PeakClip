@@ -11,6 +11,9 @@ import { colorGradeStore } from './features/clip-editor/colorGradeStore';
 import { colorPreviewStore } from './features/clip-editor/colorPreviewStore';
 import { previewColorFilter } from './features/clip-editor/previewColorFilter';
 import { ensureColorGrade, versionColorGrade } from './features/clip-editor/colorGradeState';
+import {
+  NEUTRAL_GRADE, changeCardColor, colorTabSummary, copyColorToTwins, resetCardColor,
+} from './features/clip-editor/colorGradeActions';
 import ConnectedMusicCatalog from './features/clip-editor/ConnectedMusicCatalog.jsx';
 import { MusicCatalogController } from './features/clip-editor/musicCatalogController';
 import { ConnectedMusicPickHeader, ConnectedMusicPickActions } from './features/clip-editor/ConnectedMusicSelection.jsx';
@@ -3261,7 +3264,6 @@ const CLIP_TABS = [
    которой видно «что меняю» (буквы заголовка, полоска цвета, рамка кадра) и
    «что стоит сейчас», объясняет себя сама — и остаётся честной, когда
    панель свёрнута. Обновляется из тех же мест, что и подписи ручек. */
-const NEUTRAL_GRADE = { brightness: 0, contrast: 1, saturation: 1, gamma: 1 };
 
 function rgbaOf(hex, alpha) {
   const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ''));
@@ -3297,19 +3299,12 @@ function tabSummary(domKey, id, tr) {
   if (id === 'color') {
     const values = colorGrades.get(domKey);
     if (!values) return { value: '', style: '' };
-    const names = {
+    return colorTabSummary(values, {
       brightness: t(tr, 'js_color_brightness', 'Яркость'),
       contrast: t(tr, 'js_color_contrast', 'Контраст'),
       saturation: t(tr, 'js_color_saturation', 'Насыщенность'),
       gamma: t(tr, 'js_color_gamma', 'Гамма / средние тона'),
-    };
-    const changed = Object.keys(NEUTRAL_GRADE)
-      .filter(name => Math.abs(Number(values[name]) - NEUTRAL_GRADE[name]) > 0.001);
-    return {
-      value: changed.map(name => names[name]).join(', '),
-      style: `filter:${previewFilter(values)}`,
-      on: changed.length > 0,
-    };
+    });
   }
   if (id === 'music') {
     const pick = musicPicks.get(domKey);
@@ -6915,41 +6910,40 @@ function syncColorLabels(card) {
 
 function syncColorControls(card) { syncColorLabels(card); }
 
+/* Запись цвета и порядок записей — в colorGradeActions. Здесь остаются
+   отметка «тронута» и то, что страница ещё рисует сама. */
+function colorCardEffects(syncCard) {
+  return {
+    keyOf: card => card.dataset.clipKey,
+    twins: twinCards,
+    touch: card => { card.dataset.touched = '1'; },
+    syncCard,
+    syncTwin: twin => {
+      syncColorControls(twin);
+      applyColorPreview(twin);
+      syncDownloadCta(twin);
+    },
+  };
+}
+
 function syncTwinColor(card, values) {
-  twinCards(card).forEach(twin => {
-    twin.dataset.touched = '1';
-    if (twin.dataset.clipKey) colorGrades.set(twin.dataset.clipKey, values);
-    syncColorControls(twin, values);
-    applyColorPreview(twin);
-    syncDownloadCta(twin);
-  });
+  copyColorToTwins(colorGrades, card, values, colorCardEffects());
 }
 
 function changeColorGrade(card, name, value) {
-  const key = card?.dataset.clipKey;
-  const values = key && colorGrades.get(key);
-  if (!card || !values) return;
-  colorGrades.change(key, name, value);
-  const next = colorGrades.get(key);
-  card.dataset.touched = '1';
-  syncDownloadCta(card);
-  syncColorLabels(card);
-  applyColorPreview(card);
-  syncTwinColor(card, next);
+  changeCardColor(colorGrades, card, name, value, colorCardEffects(own => {
+    syncDownloadCta(own);
+    syncColorLabels(own);
+    applyColorPreview(own);
+  }));
 }
 
 function resetColorGrade(card) {
-  const key = card?.dataset.clipKey;
-  const values = key && colorGrades.get(key);
-  const fresh = colorDefaults(titleStyleMeta);
-  if (!card || !values || !fresh) return;
-  colorGrades.reset(key, fresh);
-  const next = colorGrades.get(key);
-  card.dataset.touched = '1';
-  syncDownloadCta(card);
-  syncColorControls(card);
-  applyColorPreview(card);
-  syncTwinColor(card, next);
+  resetCardColor(colorGrades, card, () => colorDefaults(titleStyleMeta), colorCardEffects(own => {
+    syncDownloadCta(own);
+    syncColorControls(own);
+    applyColorPreview(own);
+  }));
 }
 
 function resetTitleStyle(card) {

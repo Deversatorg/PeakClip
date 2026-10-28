@@ -14,14 +14,15 @@ import slice7 from './slices/slice7-progress.mjs'
 import slice8 from './slices/slice8-run-form.mjs'
 import slice9 from './slices/slice9-subtitles.mjs'
 import slice10 from './slices/slice10-color-state.mjs'
+import slice11 from './slices/slice11-color-actions.mjs'
 
-const SLICES = [slice1, slice2, slice3, slice4, slice5, slice6, slice6b, slice7, slice8, slice9, slice10]
+const SLICES = [slice1, slice2, slice3, slice4, slice5, slice6, slice6b, slice7, slice8, slice9, slice10, slice11]
 const DEFAULT_RUNS = 2000
 const DEFAULT_SEED = 20261020
 
 const USAGE = `Сверка старого legacy.js с новым на случайных входах.
 
-  npm run compare:legacy -- [--slice 1|2|3|4|5|6|6b|7|8|9|10|all] [--runs N] [--seed S] [--base <sha>]
+  npm run compare:legacy -- [--slice 1|2|3|4|5|6|6b|7|8|9|10|11|all] [--runs N] [--seed S] [--base <sha>]
                             [--mutations] [--fn имя[,имя]] [--case N] [--strict-messages]
 
   --slice             какой срез сверять (по умолчанию all)
