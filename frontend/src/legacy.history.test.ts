@@ -71,7 +71,7 @@ beforeEach(() => {
     clipTitleProfileStore: { clearAll: () => {} },
     titleOverlayViewStore: { clearAll: () => {} },
     exportUiStore: { clearAll: () => {}, setBatchBusy: () => {} },
-    isBatchBurning: false,
+    exportActions: { isBatchBurning: false },
     colorGrades: new Map(),
     colorPreviewStore: { clearAll: () => {} },
     musicPicks: new Map(),
