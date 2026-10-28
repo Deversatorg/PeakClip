@@ -15,8 +15,11 @@ export async function forceDownload(url, filename = 'clip.mp4') {
     }
     await res.body?.cancel();
   } catch (err) {
-    console.warn('Download check failed:', err);
-    return false;
+    // The check itself failed (CORS without Range, network, the 5 s timeout),
+    // not the file: hand the link to the browser as before. Callers pass only
+    // a fresh attachment link or a same-origin file here, so this never
+    // navigates the editor to an inline video. A refusal above stays a refusal.
+    console.warn('Download check failed, letting the browser download:', err);
   } finally {
     clearTimeout(timer);
     controller.abort();

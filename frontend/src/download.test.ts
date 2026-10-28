@@ -34,4 +34,16 @@ describe('forceDownload', () => {
     expect(await forceDownload('https://storage.example/expired.mp4', 'clip.mp4')).toBe(false)
     expect(click).not.toHaveBeenCalled()
   })
+
+  it('still hands the link to the browser when the check itself fails', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let clicked: string | undefined
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clicked = this.href
+    })
+
+    expect(await forceDownload('https://storage.example/attachment.mp4', 'clip.mp4')).toBe(true)
+    expect(clicked).toBe('https://storage.example/attachment.mp4')
+  })
 })
