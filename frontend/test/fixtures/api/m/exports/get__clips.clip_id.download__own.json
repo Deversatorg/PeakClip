@@ -20,7 +20,7 @@
   "response": {
     "status": 307,
     "headers": {
-      "location": "<signed-url>"
+      "location": "https://fixture-storage.invalid/fixture-bucket/users/<uuid:2>/runs/<uuid:3>/clip_1_0-01-00_%D0%9A%D0%BB%D0%B8%D0%BF%20c1.mp4?response-content-disposition=attachment%3B%20filename%2A%3DUTF-8%27%27clip_1_0-01-00_%25D0%259A%25D0%25BB%25D0%25B8%25D0%25BF%2520c1.mp4"
     },
     "body": null
   }

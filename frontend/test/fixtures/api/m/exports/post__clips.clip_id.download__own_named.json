@@ -1,0 +1,32 @@
+{
+  "meta": {
+    "id": "m.exports.post__clips.clip_id.download__own_named",
+    "source": "m",
+    "sha": "312db5f",
+    "route": "POST /api/clips/{clip_id}/download",
+    "scenario": "own_named",
+    "capturedAt": "2026-10-28",
+    "notes": "Имя Мой клип.mp4 передано POST и дошло до response-content-disposition. Настоящая Clip и проверка владельца; подпись S3 подменена детерминированной ссылкой."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/clips/<uuid:1>/download",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "filename": "Мой клип.mp4"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "url": "https://fixture-storage.invalid/fixture-bucket/users/<uuid:2>/runs/<uuid:3>/clip_1_0-01-00_%D0%9A%D0%BB%D0%B8%D0%BF%20c1.mp4?response-content-disposition=attachment%3B%20filename%2A%3DUTF-8%27%27%25D0%259C%25D0%25BE%25D0%25B9%2520%25D0%25BA%25D0%25BB%25D0%25B8%25D0%25BF.mp4"
+    }
+  }
+}

@@ -239,18 +239,21 @@ def stored_clip(w, *, account=None):
 
     def sign(key, download_name=None, seconds=None, disposition="inline"):
         from urllib.parse import quote
+        header = f"{disposition}; filename*=UTF-8''{quote(download_name or os.path.basename(key))}"
         return ("https://fixture-storage.invalid/fixture-bucket/" + quote(key)
-                + "?X-Amz-Signature=fixture&disposition=" + disposition)
+                + "?response-content-disposition=" + quote(header, safe=""))
 
     with w.patched(settings, "storage_bucket", "fixture-bucket"), \
          w.patched(blobs, "signed_url", sign):
         yield clip_id
 
 
-def link(w, route, clip_id, *, who=None):
+def link(w, route, clip_id, *, who=None, filename=None):
     client = who or w.owner.client
     path = route.split(" ", 1)[1].replace("{clip_id}", clip_id)
-    return client.post(path) if route.startswith("POST ") else client.get(path)
+    if route.startswith("POST "):
+        return client.post(path, json={"filename": filename}) if filename is not None else client.post(path)
+    return client.get(path)
 
 
 for _route in (URL, GET_DOWNLOAD, POST_DOWNLOAD):
@@ -279,3 +282,25 @@ for _route in (URL, GET_DOWNLOAD, POST_DOWNLOAD):
         return own, guest, foreign, unknown
 
     register(_route)
+
+
+@scenario(POST_DOWNLOAD, "own_named", 200, area=AREA, sha="312db5f",
+          notes="Имя Мой клип.mp4 передано POST и дошло до response-content-disposition. "
+                "Настоящая Clip и проверка владельца; подпись S3 подменена детерминированной ссылкой.")
+def named_download(w):
+    from urllib.parse import parse_qs, quote, urlparse
+    with stored_clip(w) as clip_id:
+        answer = link(w, POST_DOWNLOAD, clip_id, filename="Мой клип.mp4")
+        if answer.status_code == 200:
+            signed = answer.json()["url"]
+            header = parse_qs(urlparse(signed).query)["response-content-disposition"][0]
+            if header != f"attachment; filename*=UTF-8''{quote('Мой клип.mp4')}":
+                raise RuntimeError(f"имя не дошло до Content-Disposition: {header}")
+        return answer
+
+
+@scenario(POST_DOWNLOAD, "filename_too_long", 422, area=AREA, sha="312db5f",
+          notes="Pydantic ограничивает имя для Content-Disposition 180 символами.")
+def long_download_name(w):
+    with stored_clip(w) as clip_id:
+        return link(w, POST_DOWNLOAD, clip_id, filename="x" * 181)
