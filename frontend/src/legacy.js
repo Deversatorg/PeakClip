@@ -229,6 +229,15 @@ export function initLegacy({ runForm = 'legacy' } = {}) {
   const titleMetaReady = loadTitleStyleMeta().then(meta => {
     titleStyleMeta = meta;
     titleStyleMetaStore.set(meta);
+    if (meta?.color_grade && LAST_CLIPS.length && $('clipsList')?.querySelector('.clip')) {
+      // Cards can arrive while metadata is still loading. Populate their color
+      // state and controls without replacing the video or losing local edits.
+      renderClips(LAST_CLIPS, LAST_PARTIAL);
+      document.querySelectorAll('#clipsList .clip').forEach(card => {
+        renderColorPanel(card);
+        applyColorPreview(card);
+      });
+    }
   });
 let POLL_LOST = false;   // связь с прогоном пропала, см. showPollLost
 let lastLiveStage = null; // последний непровальный этап, для подсветки места сбоя
@@ -3176,7 +3185,7 @@ function clipCardModel(c, i, tr, domKey, opts = {}) {
       : warning ? createElement('div', { className: 'clip__style is-off' },
         createElement('p', { className: 'clip__panel-hint is-warn', style: { color: '#ffaa40', padding: '12px 16px' } },
           `⚠ ${warning}`)) : null,
-    color: colorGrades.has(domKey) ? createElement('div', { className: 'clip__color-mount' }) : null,
+    color: createElement('div', { className: 'clip__color-mount' }),
     frame: createElement('div', { className: 'clip__framing-mount' }),
   };
   const tabs = CLIP_TABS.filter(([id]) => id !== 'subs' || panelContent.subs !== null)

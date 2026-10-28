@@ -1151,7 +1151,7 @@ test('color edits, version changes, and reset stay paired across chat and ML', {
 });
 
 // Records the current late-metadata behavior before the separate color fix.
-test('color metadata arriving after a card leaves its preview and panel uninitialized', { timeout: 60_000 }, async t => {
+test('color metadata arriving after a card initializes its panel and preview', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен'); return; }
   const site = await startSite();
@@ -1192,6 +1192,7 @@ test('color metadata arriving after a card leaves its preview and panel uninitia
     const card = page.locator('#clipsList .clip').first();
     await card.waitFor({ state: 'attached' });
     await card.evaluate(node => { window.__earlyColorCard = node; });
+    await card.locator('.clip__player').evaluate(node => { window.__earlyColorPlayer = node; });
     assert.equal(await card.locator('.clip__color').count(), 0, 'no color state before metadata');
     assert.equal(await card.locator('.clip__player').evaluate(video => video.style.filter), '');
     const metaResponse = page.waitForResponse(response => response.url().endsWith('/api/title-style'));
@@ -1201,6 +1202,11 @@ test('color metadata arriving after a card leaves its preview and panel uninitia
       const { titleStyleMetaStore } = await import('/src/features/clip-editor/titleStyleMetaStore.ts');
       return titleStyleMetaStore.getSnapshot()?.color_grade?.defaults?.brightness === 0;
     });
+    await card.locator('.clip__color').waitFor({ state: 'attached', timeout: 5000 });
+    assert.equal(await card.locator('.clip__player').evaluate(node => node === window.__earlyColorPlayer), true,
+      'late metadata keeps the playing video element');
+    assert.notEqual(await card.locator('.clip__player').evaluate(video => video.style.filter), '',
+      'late metadata initializes the preview before another job poll');
     const doneResponse = page.waitForResponse(async response =>
       response.url().includes('/api/jobs/late-color-job') && (await response.json()).status === 'done');
     finishRun = true;
@@ -1208,14 +1214,12 @@ test('color metadata arriving after a card leaves its preview and panel uninitia
     await page.locator('#clipDeck .cliptile').first().click();
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
     assert.equal(await card.evaluate(node => node === window.__earlyColorCard), true);
-    assert.equal(await card.locator('.clip__color').count(), 0, 'retained card does not mount late color controls');
-    assert.equal(await card.locator('.clip__player').evaluate(video => video.style.filter), '',
-      'retained player still has no preview filter');
+    assert.equal(await card.locator('.clip__color').count(), 1, 'retained card keeps its color controls');
     const request = page.waitForRequest(req => req.method() === 'POST' && req.url().includes('/api/clips/rerender-title'));
     await card.locator('.clip__title-input').press('Control+Enter');
     assert.deepEqual((await request).postDataJSON().color_grade,
       { brightness: 0, contrast: 1, saturation: 1, gamma: 1 },
-      'later render initializes the store even though panel and preview stay absent');
+      'later render uses the initialized color state');
     await card.locator('.clip__title-status.is-error').waitFor();
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
