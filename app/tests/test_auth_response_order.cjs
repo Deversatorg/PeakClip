@@ -61,7 +61,9 @@ test('overlapping logins and cross-tab changes preserve the current session', as
     let loginGates = { alpha: first, beta: second };
     let seenLogins = { alpha: sawFirst, beta: sawSecond };
     const sent = [];
+    const rememberValues = [];
     let session = null;
+    let failNextLogout = false;
 
     const apiRoute = async (route) => {
       const request = route.request();
@@ -83,14 +85,19 @@ test('overlapping logins and cross-tab changes preserve the current session', as
           termsUrl: 'https://pilot.example/terms', privacyUrl: 'https://pilot.example/privacy' });
       }
       if (pathname === '/api/auth/logout' && request.method() === 'POST') {
+        if (failNextLogout) {
+          failNextLogout = false;
+          return json({ detail: 'unavailable' }, 503);
+        }
         session = null;
         return route.fulfill({ status: 204, headers: {
           'set-cookie': 'peakclip_session=; Max-Age=0; Path=/; SameSite=Lax',
         } });
       }
       if (pathname === '/api/auth/login' && request.method() === 'POST') {
-        const email = request.postDataJSON().email;
+        const { email, remember } = request.postDataJSON();
         sent.push(email);
+        rememberValues.push(remember);
         const who = email === 'alpha@example.com' ? 'alpha' : 'beta';
         seenLogins[who].resolve();
         await loginGates[who].promise;
@@ -106,9 +113,10 @@ test('overlapping logins and cross-tab changes preserve the current session', as
 
     await page.goto(base);
     await page.locator('.acct__enter').click();
-    const login = async (email) => {
+    const login = async (email, remember = true) => {
       await page.locator('.auth__pane--login input[type="email"]').fill(email);
       await page.locator('.auth__pane--login input[type="password"]').fill('good pilot password');
+      if (!remember) await page.locator('.auth__pane--login input[type="checkbox"]').uncheck();
       await page.locator('.auth__pane--login .auth__submit').click();
     };
     await login('alpha@example.com');
@@ -144,6 +152,7 @@ test('overlapping logins and cross-tab changes preserve the current session', as
     await otherTab.locator('.acct__enter').click();
     await otherTab.locator('.auth__pane--login input[type="email"]').fill('alpha@example.com');
     await otherTab.locator('.auth__pane--login input[type="password"]').fill('good pilot password');
+    await otherTab.locator('.auth__pane--login input[type="checkbox"]').uncheck();
     await otherTab.locator('.auth__pane--login .auth__submit').click();
     await page.waitForFunction(() => document.querySelector('.acct__btn')?.getAttribute('aria-label')?.includes('Alpha'));
     const switchedCookies = await context.cookies(base);
@@ -176,6 +185,17 @@ test('overlapping logins and cross-tab changes preserve the current session', as
     await otherTab.waitForFunction(() => document.querySelector('.acct__btn')?.getAttribute('aria-label')?.includes('Beta'));
     const finalCookies = await context.cookies(base);
     assert.equal(finalCookies.find((item) => item.name === 'peakclip_session')?.value, 'Beta');
+    assert.deepEqual(rememberValues, [true, true, false, true, true],
+      'the login form must forward the selected remember preference');
+
+    failNextLogout = true;
+    await otherTab.locator('.acct__btn').click();
+    await otherTab.getByRole('menuitem', { name: /Выйти|Sign out|Wyloguj/i }).click();
+    await otherTab.getByRole('alert').waitFor();
+    assert.equal(await otherTab.locator('.acct__btn').count(), 1,
+      'failed logout must keep the current account visible');
+    await otherTab.getByRole('menuitem', { name: /Повторить выход|Retry sign out|Ponów/i }).click();
+    await otherTab.locator('.acct__enter').waitFor();
   } finally {
     await browser?.close();
     vite.kill();

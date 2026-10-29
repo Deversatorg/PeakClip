@@ -497,6 +497,7 @@ test('footage upload completion follows the current card after clip reconciliati
     await page.route('**/api/**', async (route) => {
       const request = route.request();
       const pathname = new URL(request.url()).pathname;
+      if (!pathname.startsWith('/api/')) return route.continue();
       const method = request.method();
       if (pathname === '/api/health') return json(route, { ok: true, auth: true, lab: false,
         google: false, pilotPaused: false, asr: true, model: { available: true }, cv: true });
@@ -628,6 +629,7 @@ test('expired session stops active-run polling and clears the signed-in UI', asy
       const json = (body, status = 200) => route.fulfill({
         status, contentType: 'application/json', body: JSON.stringify(body),
       });
+      if (!pathname.startsWith('/api/')) return route.continue();
       if (pathname === '/api/health') return json({ ok: true, auth: true, lab: false,
         google: false, pilotPaused: false, asr: true, model: { available: true }, cv: true });
       if (pathname === '/api/auth/me') {
@@ -813,6 +815,7 @@ test('profile history shows retry on load failure and signs out after a 401', as
       const json = (body, status = 200) => route.fulfill({
         status, contentType: 'application/json', body: JSON.stringify(body),
       });
+      if (!pathname.startsWith('/api/')) return route.continue();
       if (pathname === '/api/health') return json({ ok: true, auth: true, lab: false,
         google: false, pilotPaused: false, asr: true, model: { available: true }, cv: true });
       if (pathname === '/api/auth/me') {
@@ -955,6 +958,7 @@ test('profile does not show a previous account history response after account sw
       const request = route.request();
       const pathname = new URL(request.url()).pathname;
       const method = request.method();
+      if (!pathname.startsWith('/api/')) return route.continue();
       if (pathname === '/api/health') return json(route, { ok: true, auth: true, lab: false,
         google: false, pilotPaused: false, asr: true, model: { available: true }, cv: true });
       if (pathname === '/api/auth/legal') return json(route, { published: true,
@@ -1084,6 +1088,7 @@ test('profile ignores an older same-account history response', async (t) => {
     });
     await page.route('**/api/**', async (route) => {
       const pathname = new URL(route.request().url()).pathname;
+      if (!pathname.startsWith('/api/')) return route.continue();
       if (pathname === '/api/health') return json(route, { ok: true, auth: true, lab: false,
         google: false, pilotPaused: false, asr: true, model: { available: true }, cv: true });
       if (pathname === '/api/auth/me') return json(route, account);
@@ -1156,14 +1161,14 @@ test('profile ignores an older same-account history response', async (t) => {
     await page.getByRole('dialog').getByRole('button', { name: 'Удалить всё' }).click();
     await storageReloadRequestStarted;
     await page.getByRole('tab', { name: 'Настройки' }).click();
-    await page.getByRole('img', { name: /готовые клипы 0,5/ }).waitFor({ timeout: 10_000 });
+    await page.locator('.storage__legend li').getByText(/готовые клипы: 500 МБ/).waitFor({ timeout: 10_000 });
 
     releaseInitialStorage();
     releaseInitialQuota();
     await page.waitForTimeout(150);
     assert.equal(await page.locator('.prof__stats').getByText('2 ч').count(), 0,
       'a late profile quota response must not replace the latest devmode-triggered quota');
-    assert.equal(await page.getByRole('img', { name: /готовые клипы 0,5/ }).count(), 1,
+    assert.equal(await page.locator('.storage__legend li').getByText(/готовые клипы: 500 МБ/).count(), 1,
       'a late pre-clear storage response must not restore the old used-space total');
     assert.ok(runReads >= 3, 'the test should exercise history refresh and clear-history refresh requests');
     assert.equal(storageReads, 2, 'the test should overlap exactly two storage requests');

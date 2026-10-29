@@ -15,8 +15,7 @@ const { pathToFileURL } = require('node:url');
 const SRC = path.join(__dirname, '../../frontend/src');
 const load = (name) => import(pathToFileURL(path.join(SRC, name)).href);
 
-test('пилот: итоговые переводы входа и хранения не перекрыты старыми строками',
-  { skip: 'порция 2 — согласовать строки входа и хранения с React-формой' }, () => {
+test('пилот: итоговые переводы входа и хранения не перекрыты старыми строками', () => {
   const fs = require('node:fs');
   const vm = require('node:vm');
   const window = { translations: {} };
@@ -26,7 +25,7 @@ test('пилот: итоговые переводы входа и хранени
   });
   const { ru, pl, en } = window.translations;
   assert.match(pl.gate_note, /zaproszenie/i);
-  assert.match(pl.auth_login_lede, /konta Peakclip/i);
+  assert.match(pl.auth_login_lede, /na koncie/i);
   assert.match(pl.auth_terms, /serwerze Peakclip/i);
   assert.match(pl.set_storage_lede, /Peakclip przechowuje klipy/i);
   assert.match(pl.auth_invite_ph, /wymagany/i);
@@ -35,21 +34,8 @@ test('пилот: итоговые переводы входа и хранени
   assert.match(ru.auth_err_invite_expired, /приглашени/i);
 });
 
-test('вход передаёт remember, а неуспешный выход сохраняет аккаунт и предлагает повтор',
-  { skip: 'порция 2 — перенести remember и повтор выхода в React-сценарий' }, () => {
-  const fs = require('node:fs');
-  const account = fs.readFileSync(path.join(SRC, 'useAccount.js'), 'utf8');
-  const chip = fs.readFileSync(path.join(SRC, 'components/auth/AccountChip.jsx'), 'utf8');
-  const login = fs.readFileSync(path.join(SRC, 'components/auth/LoginPane.jsx'), 'utf8');
-  assert.match(login, /checked=\{values\.remember\}/);
-  assert.match(account, /remember:\s*values\.remember !== false/);
-  assert.match(account, /post\('\/api\/auth\/logout', undefined, \{ timeoutMs: 8000 \}\)/);
-  assert.match(account, /controller\.abort\(\)/);
-  assert.match(account, /if \(!outcome\.ok\) \{\s*setError\(outcome\.error\);\s*return outcome;\s*\}/);
-  assert.match(chip, /const outcome = await signOut\(\);\s*if \(outcome\.ok\) close\(\);/);
-  assert.match(chip, /role="alert"/);
-  assert.match(chip, /acct_signout_retry/);
-});
+// Remember и повтор выхода проверяются через настоящий React UI и ответы API
+// в test_auth_response_order.cjs. Проверка текста исходников больше не нужна.
 
 // Все значения, которые сервер может прислать в истории. Подпись для каждого
 // обязана быть словом, а не кодом. cancelled — задача, отменённая человеком

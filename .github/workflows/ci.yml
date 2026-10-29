@@ -214,3 +214,9 @@ jobs:
         env:
           PEAKCLIP_BROWSER_SMOKE_REQUIRED: "1"
           PEAKCLIP_PLAYWRIGHT_PATH: ${{ github.workspace }}/frontend/node_modules/playwright
+      # P03/P14: keep the profile history contracts while other scenarios in
+      # this P file still depend on the old launch form (portion 4).
+      - run: node --test --test-name-pattern='profile history shows retry|profile does not show a previous account|profile ignores an older same-account' app/tests/test_invited_pilot_browser.cjs
+        env:
+          PEAKCLIP_BROWSER_SMOKE_REQUIRED: "1"
+          PEAKCLIP_PLAYWRIGHT_PATH: ${{ github.workspace }}/frontend/node_modules/playwright
