@@ -696,7 +696,7 @@ test('framing render resolves queued success, refusal, error and expired session
       },
       'GET /api/renders/frame-fixture-render': () => {
         polls += 1;
-        const name = posts === 1 ? (polls === 1 ? 'queued' : 'done')
+        const name = posts === 1 ? (polls === 1 ? 'queued' : polls === 2 ? 'running' : 'done')
           : posts === 2 ? 'done_refusal' : 'error';
         return { status: pollFixture(name).status, body: prepared(name) };
       },
@@ -730,14 +730,25 @@ test('framing render resolves queued success, refusal, error and expired session
     await button.evaluate(element => element.click());
     assert.equal(posts, 1, 'busy button does not submit a second render');
     releaseFirst({ status: postFixture.status, body: { render_id: 'frame-fixture-render' } });
-    await page.clock.runFor(2_100);
+    await card.locator('.clip__framing-status').getByText(/Ожидает свободного GPU/).waitFor({ timeout: 3_000 });
+    const pollUntil = async count => {
+      for (let step = 0; polls < count && step < 4; step += 1) {
+        await page.clock.runFor(1_100);
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      assert.equal(polls, count, `poll ${count} should have arrived after advancing the clock`);
+    };
+    await pollUntil(1);
+    await pollUntil(2);
+    await card.locator('.clip__framing-status').getByText(/Рендер кадрирования/).waitFor();
+    await pollUntil(3);
     await card.locator('.clip__framing-status.is-success').waitFor();
     assert.match(await card.locator('.clip__framing-status').textContent(), /Готово: версия v2 \(manual\)/);
     await page.waitForFunction(() => [...document.querySelectorAll('#clipsList .clip[data-server-key="uid-c1"]')]
       .length === 2 && [...document.querySelectorAll('#clipsList .clip[data-server-key="uid-c1"]')]
       .every(clip => clip.querySelector('.clip__ver.is-active')?.getAttribute('data-version-id') === 'v2'
         && clip.querySelector('.clip__title-input')?.dataset.vurl?.includes('_vertical.mp4?t=123')));
-    assert.equal(polls, 2, 'queued followed by done');
+    assert.equal(polls, 3, 'queued followed by running and done');
 
     await button.click();
     await page.clock.runFor(1_100);

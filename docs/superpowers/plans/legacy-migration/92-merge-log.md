@@ -389,7 +389,7 @@ Additional decisions from the cross-check:
 | `app/tests/test_redis_aof_compaction.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
 | `app/tests/test_redis_recovery.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
 | `app/tests/test_render_error_redaction.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
-| `app/tests/test_render_polling.cjs` | A | зелёный | Совместимый Node-контракт, остаётся в CI до переноса в `shared/api/renderPolling.test.ts` (порция 3). |
+| `app/tests/test_render_polling.cjs` | A | заменён в порции 3 | Шесть P-сценариев перенесены в `shared/api/renderPolling.test.ts`; старый тест и `frontend/src/renderPolling.js` удалены. |
 | `app/tests/test_render_request_retry.cjs` | A | skip до порции 3 | старый прямой Node/DOM-контракт; перенос в React/Vitest и повторное включение |
 | `app/tests/test_render_update_cleanup.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
 | `app/tests/test_rerender_framing_api.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
@@ -434,11 +434,11 @@ Additional decisions from the cross-check:
 | `app/tests/test_account_ui.cjs` | 34 сценария проходят; два P-сценария старого входа/польских текстов помечены `skip` прямо в файле. | 2: вернуть оба после проверки React-формы и `AccountChip`; остальные продолжают работать в CI. |
 | `app/tests/test_job_request_retry.cjs` | Прямой Node-импорт старого моста и старое место логики запуска. | 4: `frontend/src/shared/api/jobs.test.ts`, `frontend/src/features/run/startRun.test.ts`, браузерный запуск после потерянного ответа. |
 | `app/tests/test_render_request_retry.cjs` | Старый модульный контракт рендера. | 3: `frontend/src/shared/api/renderRequest.test.ts` и браузерное повторение после 202/потерянного ответа. |
-| `app/tests/test_render_polling.cjs` | Сейчас проходит и остаётся в CI, но проверяет P `frontend/src/renderPolling.js`; после удаления этого дубля нужен перенос. | 3: `frontend/src/shared/api/renderPolling.test.ts` и браузерный сценарий позднего ответа. |
+| `app/tests/test_render_polling.cjs` | Проверял P `frontend/src/renderPolling.js`, тогда как React использует TypeScript-модуль. | 3: перенесён в `frontend/src/shared/api/renderPolling.test.ts`; старый Node-тест и JS-дубль удалены, `test_clip_editor_browser.cjs` проверяет переход queued → running → done. |
 | `app/tests/test_subtitle_composite_ui.cjs` | Извлекает функции из старого `legacy.js`. | 5: `frontend/src/features/clip-editor/subtitlePreview.test.ts`, `app/tests/test_clip_editor_browser.cjs`; добавить составной кадр и fallback. |
 | `app/tests/test_subtitle_fallback_ui.cjs` | Зовёт удалённый `showSubtitleFallback` из старого `legacy.js`. | 5: `frontend/src/features/clip-editor/subtitlePreview.test.ts` и браузерные случаи pause/seek/play с fallback. |
 
-Несовместимые Node-гейты CI сознательно отключены и не считаются пройденными. Девять совместимых P/M `.cjs` остаются обязательными (67 pass, 2 skip); полный M браузерный набор обязателен через `npm run test:browser`. Остальные P-тесты остаются в дереве, общий app Node-гейт включается по файлам после проверки в порциях 2–5. Серверные Python-тесты остаются обязательными.
+Несовместимые Node-гейты CI сознательно отключены и не считаются пройденными. После переноса опроса рендера восемь совместимых P/M `.cjs` остаются обязательными (62/62, без skip); его шесть контрактов теперь в Vitest. Полный M браузерный набор обязателен через `npm run test:browser`. Остальные P-тесты остаются в дереве, общий app Node-гейт включается по файлам после проверки в порциях 2–5. Серверные Python-тесты остаются обязательными.
 
 ## Проверки этой порции
 
@@ -492,9 +492,11 @@ Additional decisions from the cross-check:
 
 ## Порция 3: рендер (P06/P07/M04)
 
-Перенос ведём небольшими срезами. Первым обновлён `shared/api/renderPolling.ts`: P-контракт переходов статуса, временной недоступности Redis и потерянного результата принятого рендера. До изменения три новых Vitest-теста падали на этих случаях; после изменения модульные проверки зелёные. Старый `frontend/src/renderPolling.js` пока остаётся только ради P Node-теста; его удаление и замена CI-гейта — следующий срез.
+Перенос ведём небольшими срезами. Первым обновлён `shared/api/renderPolling.ts`: P-контракт переходов статуса, временной недоступности Redis и потерянного результата принятого рендера. До изменения три новых Vitest-теста падали на этих случаях; после изменения модульные проверки зелёные. Затем статусы подключены к карточке кадрирования и названию; браузерный сценарий кадра был красным до переноса и зелёным после. P `renderPolling.js` и его Node-тест удалены после переноса шести контрактов в Vitest.
 
 | P SHA | Поведение P | Где в M/React | Проверка |
 |---|---|---|---|
 | `bbb7a65` | После 503 `render_queue_unavailable` опрос ждёт 30 с, не теряет принятый рендер и после пяти отказов возвращает retryable busy. | `frontend/src/shared/api/renderPolling.ts` | `renderPolling.test.ts`: backoff, переход `unavailable → done`, пять 503. Красный на прежнем модуле. |
 | `a25cfdc` | 404 при опросе уже принятого рендера обозначает потерянный результат, который можно повторить тем же ключом. | `frontend/src/shared/api/renderPolling.ts` | `renderPolling.test.ts`: `render_result_unavailable`, `status=404`, `errorType=busy`, `renderTerminal=false`. Красный на прежнем модуле. |
+| `fcdbce7` | Принятый рендер показывает ожидание GPU, переход в ffmpeg и не объявляет работу раньше времени. | `frontend/src/features/clip-editor/frameRender.ts`, `frontend/src/legacy.js` (тонкий адаптер статуса для названия). | `app/tests/test_clip_editor_browser.cjs`: queued → running → done, красный на прежнем UI и зелёный после переноса; `frameRender.test.ts`. |
+| `5cbdf3e` | Временный отказ очереди объясняется человеку; поздний результат не подменяется общим HTTP 404. | `frontend/src/features/clip-editor/frameRender.ts`, `frontend/src/legacy.js:burnErrorText` | `frameRender.test.ts`: unavailable в текущей карточке и локализованный потерянный результат; `renderPolling.test.ts`. |

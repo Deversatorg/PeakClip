@@ -6300,6 +6300,9 @@ async function rerenderSingleFraming(card, tr) {
     askToSignIn,
     messages: {
       processing: t(tr, 'js_framing_processing', 'Рендер кадрирования в ffmpeg…'),
+      queued: t(tr, 'js_render_queued', 'Ожидает свободного GPU…'),
+      queueUnavailable: t(tr, 'js_render_queue_unavailable', 'Очередь обработки клипов временно недоступна. Повторите позже.'),
+      resultUnavailable: t(tr, 'js_render_result_unavailable', 'Не удалось найти результат перерисовки. Обновите страницу и проверьте, сохранился ли клип, прежде чем повторить запрос.'),
       done: t(tr, 'js_framing_done', '✓ Готово: версия {version} ({mode})'),
       sessionExpired: t(tr, 'auth_err_session_expired', 'Сессия закончилась — войдите заново'),
       error: t(tr, 'js_framing_err', 'Ошибка'),
@@ -6754,6 +6757,14 @@ function burnErrorText(err, tr) {
   const status = err && err.status;
   // Ожидание упёрлось в предел (waitForRender): текст уже готов и переведён.
   if (err && err.errorType === 'stuck') return err.message;
+  if (err && err.errorType === 'busy' && status === 404) {
+    return t(tr, 'js_render_result_unavailable',
+      'Не удалось найти результат перерисовки. Обновите страницу и проверьте, сохранился ли клип, прежде чем повторить запрос.');
+  }
+  if (err && err.errorType === 'busy' && status === 503) {
+    return t(tr, 'js_render_queue_unavailable',
+      'Очередь обработки клипов временно недоступна. Повторите позже.');
+  }
   if (status === 401) return t(tr, 'auth_err_session_expired', 'Сессия закончилась — войдите заново');
   if (!status) {
     return t(tr, 'js_burn_err_net',
@@ -6863,9 +6874,9 @@ function applyBurnResult(card, data, newTitle, tr) {
   }
 }
 
-async function waitForRender(renderId) {
+async function waitForRender(renderId, onStatus) {
   return pollRender(renderId, { stuckMessage: t(currentTr(), 'js_render_stuck',
-    'перерисовка не началась: очередь не движется. Попробуйте позже.') });
+    'перерисовка не началась: очередь не движется. Попробуйте позже.'), onStatus });
 }
 
 async function burnSingleCard(card, tr) {
@@ -6932,8 +6943,18 @@ async function burnSingleCard(card, tr) {
   try {
     // One transport gives both local 200 and service 202 the same result and
     // keeps the request key when the server may already have accepted work.
+    const showRenderStatus = state => {
+      if (!current()) return;
+      const liveStatus = currentCard().querySelector('.clip__title-status');
+      if (!liveStatus) return;
+      if (state === 'queued') liveStatus.textContent = t(tr, 'js_render_queued', 'Ожидает свободного GPU…');
+      else if (state === 'running') liveStatus.textContent = t(tr, 'js_burning', 'Вшиваю…');
+      else if (state === 'unavailable') liveStatus.textContent = t(tr, 'js_render_queue_unavailable',
+        'Очередь обработки клипов временно недоступна. Повторите позже.');
+    };
     const data = await submitRenderRequest('title', '/api/clips/rerender-title', payload,
-      { waitForRender: id => waitForRender(id) });
+      { onAccepted: () => { stopTicker(); showRenderStatus('queued'); },
+        waitForRender: id => waitForRender(id, showRenderStatus) });
     if (!current()) return { ok: false, error: new Error('stale_card') };
 
     const target = currentCard();
