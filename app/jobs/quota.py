@@ -10,9 +10,9 @@
     final     — прогон закончился, в строке то, что реально потрачено;
     released  — прогон упал по вине сервиса, минуты вернулись целиком.
 
-    unmetered — прогон в режиме разработчика: записан ради замеров (минуты,
-                клипы, время слота), но в остаток не входит и ничем не
-                ограничен.
+    unmetered — незавершённый прогон в режиме разработчика;
+    unmetered_final — окончательный расход прогона без лимита или дорезки.
+                Оба вида нужны для замеров, но в остаток не входят.
 
 Режим разработчика — переключатель DEV в шапке плюс разрешение сервера
 (unlimited ниже): переключатель виден любому посетителю, и сам по себе лимиты
@@ -132,7 +132,11 @@ def billable_minutes(duration_seconds, params):
     нулевой прогон бесплатным быть не должен.
     """
     params = params or {}
-    skipped = float(params.get("ignore_start") or 0) + float(params.get("ignore_end") or 0)
+    # В sequential режиме ignore_start/end не применяются: клипы задаются
+    # seq_start. Вычитать эти поля означало бы дарить минуты, которые клиент
+    # не пропускал и которые при определении лимита VOD всё равно учитываются.
+    skipped = 0 if params.get("mode") == "sequential" else (
+        float(params.get("ignore_start") or 0) + float(params.get("ignore_end") or 0))
     seconds = max(0.0, float(duration_seconds or 0) - skipped)
     return max(1, math.ceil(seconds / 60))
 
@@ -169,6 +173,8 @@ def summary(user, unlimited=False):
     """
     period = period_of()
     with _session() as db:
+        if reconcile_terminal_reservations(db, user.id, period):
+            db.commit()
         plan = plan_of(db, user)
         spent, reserved = _spent(db, user.id, period)
     remaining = max(0.0, plan.monthly_minutes - spent - reserved)
@@ -201,12 +207,22 @@ def check_start(user, req, unlimited=False):
         return
     period = period_of()
     with _session() as db:
+        if reconcile_terminal_reservations(db, user.id, period):
+            db.commit()
         plan = plan_of(db, user)
         spent, reserved = _spent(db, user.id, period)
     common = {"plan": plan.id, "resetsAt": resets_at(period).isoformat()}
 
-    if req.top > plan.max_clips:
-        raise QuotaError("plan_clips", requested=req.top, allowed=plan.max_clips, **common)
+    # A/B comparison and the dual local-ML mode cut the union of two top-N
+    # lists. Their worst case is 2*N outputs, even though the request says N.
+    # Charge admission against actual render capacity, not just the form value.
+    reranker = getattr(req, "reranker", "off")
+    doubled = reranker == "local_ml" or (
+        getattr(req, "comparison_mode", False) and reranker != "off")
+    requested_clips = req.top * (2 if doubled else 1)
+    if requested_clips > plan.max_clips:
+        raise QuotaError("plan_clips", requested=requested_clips,
+                         allowed=plan.max_clips, **common)
     height = HEIGHTS.get(req.resolution, 1080)
     if height > plan.max_height:
         raise QuotaError("plan_resolution", requested=req.resolution,
@@ -216,6 +232,16 @@ def check_start(user, req, unlimited=False):
         raise QuotaError("quota_exhausted", remainingMinutes=0,
                          monthlyMinutes=plan.monthly_minutes, **common)
 
+
+def check_clip_count(user, requested):
+    """Bound a batch edit by the account's output clip limit before RQ."""
+    with _session() as db:
+        plan = plan_of(db, user)
+    if requested > plan.max_clips:
+        period = period_of()
+        raise QuotaError("plan_clips", requested=requested,
+                         allowed=plan.max_clips, plan=plan.id,
+                         resetsAt=resets_at(period).isoformat())
 
 def check_clip_ops(user, *, live, adding, ops_used, new_ops, unlimited=False):
     """Лимиты дорезки и замены клипов (план управления клипами, решение
@@ -254,22 +280,40 @@ def record_unmetered(job_id, user_id, clips=0, seconds=0.0):
         else:
             db.add(UsageEvent(user_id=_uuid(user_id), job_id=_uuid(job_id), source_minutes=0.0,
                               clips=int(clips or 0), gpu_seconds=float(seconds or 0),
-                              period=period_of(), kind="unmetered"))
+                              period=period_of(), kind="unmetered_final"))
         db.commit()
 
 
-def reserve(job_id, user_id, duration_seconds, params):
+def reserve(job_id, user_id, duration_seconds, params, *, require_running=False):
     """Занять минуты под прогон. None — занято; иначе текст отказа.
 
     Зовётся воркером, когда длительность записи стала известна. Повторный
     вызов для того же прогона (воркер перезапустили посреди задачи) ничего не
     занимает второй раз: строка на прогон одна.
     """
-    from models import UsageEvent
+    from models import Job, UsageEvent, User
 
     needed = billable_minutes(duration_seconds, params)
     period = period_of()
     with _session() as db:
+        # Serialize the read/charge transaction for this account. The unique
+        # job index prevents double rows for one job, but cannot stop two
+        # different jobs from reading the same remaining balance.
+        user = db.execute(
+            select(User).where(User.id == _uuid(user_id)).with_for_update()
+        ).scalar_one_or_none()
+        if user is None or user.deleted_at is not None:
+            return "Аккаунт недоступен. Минуты не списаны."
+
+        if require_running:
+            # The sweeper changes the job to WorkerLost while holding this
+            # row. A resumed worker must not reserve again after that change.
+            job = db.execute(
+                select(Job).where(Job.id == _uuid(job_id)).with_for_update()
+            ).scalar_one_or_none()
+            if job is None or job.user_id != _uuid(user_id) or job.status != "running":
+                return "Прогон уже завершён. Минуты не списаны."
+
         existing = db.execute(
             select(UsageEvent).where(UsageEvent.job_id == _uuid(job_id))
         ).scalars().first()
@@ -285,8 +329,6 @@ def reserve(job_id, user_id, duration_seconds, params):
             db.commit()
             return None
 
-        from models import User
-        user = db.get(User, _uuid(user_id))
         plan = plan_of(db, user)
         spent, reserved = _spent(db, user_id, period)
         remaining = plan.monthly_minutes - spent - reserved
@@ -340,36 +382,67 @@ def settle(job_id, status, snapshot=None, clips=0, seconds=0.0):
     `seconds` — сколько прогон держал слот видеокарты; идёт в gpu_seconds для
     сверки цены с затратами, в остаток не входит.
     """
-    from models import UsageEvent
     with _session() as db:
-        row = db.execute(
-            select(UsageEvent).where(UsageEvent.job_id == _uuid(job_id))
-        ).scalars().first()
-        if row is None or row.kind not in ("reserved", "unmetered"):
-            return
-        if row.kind == "unmetered":
-            # Прогон разработчика ничего не списывает — строка только
-            # уточняется до фактических минут, клипов и времени слота.
-            if status == "cancelled":
-                row.source_minutes = round(row.source_minutes * scanned_fraction(snapshot), 1)
-        elif status == "done" and not clips:
-            # «Готово» без единого клипа — это не результат, а незамеченная
-            # авария. Пойманный случай: Twitch не ответил при скачивании куска
-            # записи, клип не вырезался, а пайплайн закончил прогон как «ok».
-            # Брать за это минуты — брать с человека за отвалившуюся площадку.
-            row.kind = "released"
-            row.source_minutes = 0.0
-        elif status == "done":
-            row.kind = "final"
-        elif status == "cancelled":
-            row.kind = "final"
-            row.source_minutes = round(row.source_minutes * scanned_fraction(snapshot), 1)
-        else:
-            row.kind = "released"
-            row.source_minutes = 0.0
-        row.clips = int(clips or 0)
-        row.gpu_seconds = float(seconds or 0)
+        settle_in_session(db, job_id, status, snapshot, clips, seconds)
         db.commit()
+
+
+def settle_in_session(db, job_id, status, snapshot=None, clips=0, seconds=0.0):
+    """Settle a usage row using a caller's transaction."""
+    from models import UsageEvent
+    row = db.execute(
+        select(UsageEvent).where(UsageEvent.job_id == _uuid(job_id)).with_for_update()
+    ).scalars().first()
+    if row is None or row.kind not in ("reserved", "unmetered"):
+        return False
+    if row.kind == "unmetered":
+        row.kind = "unmetered_final"
+        if status == "cancelled":
+            row.source_minutes = round(row.source_minutes * scanned_fraction(snapshot), 1)
+    elif status == "done" and not clips:
+        row.kind = "released"
+        row.source_minutes = 0.0
+    elif status == "done":
+        row.kind = "final"
+    elif status == "cancelled":
+        row.kind = "final"
+        row.source_minutes = round(row.source_minutes * scanned_fraction(snapshot), 1)
+    else:
+        row.kind = "released"
+        row.source_minutes = 0.0
+    row.clips = int(clips or 0)
+    row.gpu_seconds = float(seconds or 0)
+    return True
+
+
+def reconcile_terminal(db, job):
+    """Settle a stranded reservation from the terminal job record."""
+    result = job.result or {}
+    clips = len(result.get("clips") or [])
+    seconds = 0.0
+    if job.render_seconds is not None:
+        seconds = max(0.0, float(job.render_seconds))
+    elif job.started_at is not None and job.finished_at is not None:
+        seconds = max(0.0, (job.finished_at - job.started_at).total_seconds())
+    return settle_in_session(db, job.id, job.status, job.progress,
+                             clips=clips, seconds=seconds)
+
+
+def reconcile_terminal_reservations(db, user_id=None, period=None):
+    """Repair committed terminal jobs whose usage transaction failed."""
+    from models import Job, UsageEvent
+    query = select(Job).join(UsageEvent, UsageEvent.job_id == Job.id).where(
+        Job.kind == "run",
+        Job.status.in_(("done", "error", "cancelled")),
+        Job.finished_at.is_not(None),
+        UsageEvent.kind.in_(("reserved", "unmetered")),
+    )
+    if user_id is not None:
+        query = query.where(UsageEvent.user_id == _uuid(user_id))
+    if period is not None:
+        query = query.where(UsageEvent.period == period)
+    jobs = db.execute(query).scalars().all()
+    return sum(bool(reconcile_terminal(db, job)) for job in jobs)
 
 
 def release(db, job_id):

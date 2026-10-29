@@ -1,15 +1,16 @@
 """Все тесты одной командой.
 
-Тесты здесь — скрипты со своими проверками, а не набор функций для pytest:
+Python-тесты здесь — скрипты со своими проверками, а не набор функций для pytest:
 так они читаются как рассуждение, а не как список ассертов, и запускаются
 поодиночке во время работы над конкретным местом. Плата за это — «прогнать
 всё» превращалось в семнадцать команд, и приёмка вида «все тесты зелёные»
 на деле означала «те, что я вспомнил».
 
-    py tests/run_all.py              # всё
-    py tests/run_all.py framing asr  # только совпадающие по имени
+    py tests/run_all.py                     # Python и Node.js
+    py tests/run_all.py framing asr         # только совпадающие по имени
+    py tests/run_all.py --python-only       # контейнер без Node.js
 
-Каждый файл запускается отдельным процессом: тесты подменяют модульные
+Каждый файл запускается отдельным процессом: Python-тесты подменяют модульные
 глобалы (speech.get_speech_segments, cutter.subprocess.run и прочее), и общий
 процесс означал бы, что порядок запуска влияет на результат.
 
@@ -17,6 +18,7 @@
 упавшего печатается целиком: именно он и нужен, а искать его в двух тысячах
 строк чужого вывода не нужно никому.
 """
+import argparse
 import os
 import subprocess
 import sys
@@ -35,9 +37,10 @@ for _stream in (sys.stdout, sys.stderr):
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def discover(patterns=()):
+def discover(patterns=(), python_only=False):
     names = sorted(f for f in os.listdir(HERE)
-                   if f.startswith("test_") and f.endswith(".py"))
+                   if f.startswith("test_") and
+                   (f.endswith(".py") or (not python_only and f.endswith(".cjs"))))
     if not patterns:
         return names
     return [n for n in names if any(p.lower() in n.lower() for p in patterns)]
@@ -52,16 +55,25 @@ def run_one(name):
     # проверено, именно так и случилось на первом же искусственном падении.
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
-    result = subprocess.run(
-        [sys.executable, os.path.join(HERE, name)],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+    command = (["node", "--test", os.path.join(HERE, name)]
+               if name.endswith(".cjs") else [sys.executable, os.path.join(HERE, name)])
+    try:
+        result = subprocess.run(
+            command, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+    except FileNotFoundError as exc:
+        return False, time.time() - started, f"{exc}\nУстановите Node.js для .cjs тестов."
     return result.returncode == 0, time.time() - started, (result.stdout or "") + (result.stderr or "")
 
 
 def main():
-    names = discover(sys.argv[1:])
+    parser = argparse.ArgumentParser(description="Запустить Python и Node.js тесты Peakclip")
+    parser.add_argument("--python-only", action="store_true",
+                        help="только Python; контейнер CI проверяет Node.js отдельно")
+    parser.add_argument("patterns", nargs="*", help="части имён тестов")
+    options = parser.parse_args()
+    names = discover(options.patterns, python_only=options.python_only)
     if not names:
-        print(f"Ничего не найдено по {sys.argv[1:]}")
+        print(f"Ничего не найдено по {options.patterns}")
         return 1
 
     width = max(len(n) for n in names)

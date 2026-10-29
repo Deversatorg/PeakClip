@@ -14,7 +14,7 @@
 		# Чужой сайт не может вставить страницу в рамку и подсунуть клик.
 		X-Frame-Options DENY
 		# Адрес страницы не уходит на чужие сайты целиком.
-		Referrer-Policy strict-origin-when-cross-origin
+		Referrer-Policy no-referrer
 		# Камера, микрофон и геолокация сервису не нужны.
 		Permissions-Policy "camera=(), microphone=(), geolocation=()"
 		# Откуда странице можно брать код и данные (8.3 плана). Смысл не в
@@ -29,10 +29,12 @@
 		#
 		# media-src и connect-src включают хранилище: видео лежит в бакете и
 		# отдаётся по подписанной ссылке с его собственного адреса.
+		# Предпросмотр субтитров использует локальный JASSUB/WebAssembly.
+		# Разрешаем компиляцию WASM, не разрешая JavaScript eval.
 		# *.dzcdn.net в img-src и media-src — обложки и 30-секундные превью
 		# чарта Deezer во вкладке «Музыка» окна клипа (music_trends.py). Звук
 		# только слушается на странице, в клипы он не попадает.
-		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://*.dzcdn.net; media-src 'self' blob: https://*.dzcdn.net {$PEAKCLIP_STORAGE_PUBLIC_ENDPOINT:https://storage.localhost}; connect-src 'self' {$PEAKCLIP_STORAGE_PUBLIC_ENDPOINT:https://storage.localhost}; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://*.dzcdn.net; media-src 'self' blob: https://*.dzcdn.net {$PEAKCLIP_STORAGE_PUBLIC_ENDPOINT:https://storage.localhost}; connect-src 'self' {$PEAKCLIP_STORAGE_PUBLIC_ENDPOINT:https://storage.localhost}; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 		# Заголовок сервера ничего не должен рассказывать о версиях.
 		-Server
 		# HSTS («только https, запомни на год») — на этапе 10, вместе с
@@ -46,9 +48,10 @@
 	# приложения и займёт его память.
 	#
 	# Единственное исключение — загрузка своего ролика во вкладке «Вставка»
-	# (src/footage.py): там тело и есть файл. Потолок здесь грубый, гигабайт;
-	# точный (PEAKCLIP_FOOTAGE_UPLOAD_MB, 500 МБ) приложение проверяет само, по
-	# пришедшим байтам, и обрывает приём, не дожидаясь конца.
+	# (src/footage.py): там тело и есть файл. Прокси допускает немного больше
+	# пилотного лимита приложения (100 МиБ), чтобы точную границу проверяло
+	# приложение по фактически полученным байтам. Не оставлять здесь 1 ГБ:
+	# это позволило бы лишний трафик и длинные загрузки поверх лимита пилота.
 	@small {
 		not {
 			path /api/footage/upload
@@ -58,7 +61,7 @@
 		max_size 1MB
 	}
 	request_body /api/footage/upload {
-		max_size 1GB
+		max_size {$PEAKCLIP_FOOTAGE_PROXY_MAX:110MB}
 	}
 
 	# Три разбора пути, в этом порядке. Блоки handle исключают друг друга:
@@ -72,6 +75,12 @@
 		respond 404
 	}
 
+	# Readiness queries hit the database, Redis and storage. Operators inspect
+	# them inside the API container; public requests must not trigger probes.
+	handle /api/ready {
+		respond 404
+	}
+
 	# Grafana: дашборд и оповещения. Своим портом наружу она не смотрит —
 	# только сюда, под тем же сертификатом и со своим входом по паролю.
 	# Префикс не срезается: Grafana знает, что живёт в подпапке
@@ -80,14 +89,15 @@
 		reverse_proxy grafana:3000
 	}
 
-	# Вкладка «Вставка»: пока идёт загрузка, скачивание по ссылке или
-	# подготовка ролика в 4K, ответа приходится ждать минуты, а не секунды, и
-	# минутный таймаут ниже обрывал бы работу, которая на сервере продолжается.
+	# Вкладка «Вставка»: загрузка ограничена десятью минутами, а подготовка
+	# ffmpeg — ещё десятью; у ссылки скачивание и подготовка идут последовательно.
+	# Прокси ждёт итог дольше суммы этих стадий, но два общих слота ограничивают
+	# число таких долгих запросов к API.
 	handle /api/footage/* {
 		reverse_proxy api:8420 {
 			transport http {
-				read_timeout 10m
-				write_timeout 10m
+				read_timeout 25m
+				write_timeout 11m
 			}
 			lb_try_duration 60s
 			lb_try_interval 500ms

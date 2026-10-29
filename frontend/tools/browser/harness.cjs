@@ -89,6 +89,9 @@ async function mockHome(page, base, handlers = {}) {
     // Явные синтетические ответы, не выдаваем их за эталоны сервера.
     if (url.pathname === '/api/lore/status') answer = { status: 200, body: { post_count: 0, fact_count: 0 }, headers: {} };
     if (url.pathname === '/api/title-style') answer = { status: 200, body: { profiles: {} }, headers: {} };
+    // Production account banner has a compact response; the absence of a job
+    // is synthetic because the catalog only has its queued-job fixture.
+    if (url.pathname === '/api/account/active-job') answer = { status: 200, body: { job: null }, headers: {} };
     if (!answer) { unexpected.push(request.method() + ' ' + url.pathname); return route.abort(); }
     return route.fulfill({ status: answer.status, contentType: 'application/json',
       headers: answer.headers, body: JSON.stringify(answer.body) });

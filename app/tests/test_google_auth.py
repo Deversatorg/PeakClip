@@ -17,6 +17,8 @@ import subprocess
 import sys
 import time
 import uuid
+from contextlib import redirect_stdout
+from io import StringIO
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
@@ -53,10 +55,11 @@ except Exception as exc:
 
 CLIENT_ID = "test-client.apps.googleusercontent.com"
 os.environ["PEAKCLIP_DATABASE_URL"] = temp_url
+os.environ["PEAKCLIP_INVITES_REQUIRED"] = "false"  # существующий сценарий открытого сервиса
 os.environ["PEAKCLIP_LAB"] = "false"
 os.environ["PEAKCLIP_MAIL_BACKEND"] = "log"
 os.environ["PEAKCLIP_CORS_ORIGINS"] = "http://testserver"
-os.environ["PEAKCLIP_BASE_URL"] = "http://testserver"
+os.environ["PEAKCLIP_BASE_URL"] = "http://localhost:8420"
 os.environ["PEAKCLIP_GOOGLE_CLIENT_ID"] = CLIENT_ID
 os.environ["PEAKCLIP_GOOGLE_CLIENT_SECRET"] = "test-secret"
 
@@ -97,6 +100,7 @@ def run():
     from auth import google, mail
     from db import session_factory
     from models import OAuthAccount, User
+    from settings import settings
     from sqlalchemy import func, select
 
     mail._send_log = lambda *_args: None
@@ -111,6 +115,22 @@ def run():
         return SimpleNamespace(status_code=200, text="",
                                json=lambda: {"id_token": next_token["value"]})
 
+    google.requests.post = fake_post
+
+    # The provider may echo submitted values in an error response. Keep its
+    # body out of logs even when token exchange fails.
+    marker = "private-code-do-not-log"
+    google.requests.post = lambda *_args, **_kwargs: SimpleNamespace(
+        status_code=400, text=marker)
+    captured = StringIO()
+    with redirect_stdout(captured):
+        try:
+            google.exchange(marker, "verifier")
+            check(False, "отказ Google принят как успешный вход")
+        except google.GoogleError:
+            pass
+    check(marker not in captured.getvalue(),
+          "тело отказа Google с кодом попало в журнал")
     google.requests.post = fake_post
 
     def users_count():
@@ -137,7 +157,7 @@ def run():
         check(f"{target.scheme}://{target.netloc}{target.path}" == google.AUTHORIZE_URL,
               f"старт ведёт не в Google: {start.headers.get('location')}")
         check(query.get("code_challenge_method") == ["S256"], "нет PKCE в переходе")
-        check(query.get("redirect_uri") == ["http://testserver/api/auth/google/callback"],
+        check(query.get("redirect_uri") == ["http://localhost:8420/api/auth/google/callback"],
               f"адрес возврата: {query.get('redirect_uri')}")
         check(google.STASH_COOKIE in start.cookies, "нет куки с состоянием перехода")
 
@@ -167,6 +187,19 @@ def run():
         check(me.get("hasPassword") is False, "у аккаунта из Google нет пароля")
         check(me.get("providers") == ["google"], f"привязки: {me.get('providers')}")
         check(users_count() == before + 1, "должен появиться ровно один аккаунт")
+
+        # Google сам по себе не даёт право создать аккаунт в закрытом пилоте.
+        settings.invites_required = True
+        try:
+            denied = sign_in(client, id_token("g-uninvited", "uninvited@example.com"))
+            check(denied.headers.get("location") == "/login?auth_error=google_invite_required",
+                  f"Google обошёл инвайт: {denied.headers.get('location')}")
+            check(users_count() == before + 1, "отклонённый Google-вход создал аккаунт")
+            allowed = sign_in(client, id_token("g-100", "new.person@example.com"))
+            check(allowed.headers.get("location") == "/history",
+                  "существующий аккаунт должен входить через Google и в закрытом пилоте")
+        finally:
+            settings.invites_required = False
 
         # Повторный вход тем же Google-аккаунтом — тот же профиль.
         client.post("/api/auth/logout")

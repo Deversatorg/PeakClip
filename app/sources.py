@@ -124,6 +124,8 @@ def normalize(url: str, platform: str) -> str:
     try:
         port = parsed.port
     except ValueError:
+        # urllib.parse проверяет номер порта лениво: неверная строка или
+        # число > 65535 не должны превращать пользовательский ввод в HTTP 500.
         raise SourceError(hint(platform)) from None
     if port not in (None, 80, 443):
         raise SourceError(hint(platform))

@@ -14,6 +14,7 @@ email_not_verified, rate_limited, token_expired. Тексты и язык — д
     По той же причине. И раз ответы неразличимы на вид, они сделаны
     неразличимыми и по времени — см. auth/passwords.verify_password.
 """
+import hashlib
 import ipaddress
 from urllib.parse import quote
 
@@ -30,10 +31,12 @@ from api.schemas_auth import (
     ResetRequest, SignupRequest, TokenRequest,
 )
 from auth import google, mail, passwords, ratelimit, sessions, tokens
-from models import AuditLog, Invitation, OAuthAccount, User
+from models import AuditLog, Invitation, Job, OAuthAccount, PilotFeedback, RenderRequest, User
 from settings import settings
 
 router = APIRouter(prefix="/api/auth")
+_ACCOUNT_PROOF_LIMIT = 10
+_ACCOUNT_PROOF_WINDOW_SECONDS = 600
 
 
 def _client_ip(request: Request) -> str | None:
@@ -92,20 +95,50 @@ def _account(user: User, db=None) -> dict:
     }
 
 
+def _check_account_proof(user: User, supplied: str,
+                         *, invalid_code: str = "credentials_invalid",
+                         allow_email_proof: bool = False) -> None:
+    """Throttle authenticated password/email proofs shared by sensitive actions.
+
+    A stolen session must not turn password change or account deletion into an
+    unlimited online password oracle. Count attempts before verification so
+    concurrent guesses are bounded too; refund a successful proof so normal
+    account maintenance does not consume the failure budget.
+    """
+    key = f"account-proof:{user.id}"
+    allowed, backend = ratelimit.charge(
+        key, _ACCOUNT_PROOF_LIMIT, window_seconds=_ACCOUNT_PROOF_WINDOW_SECONDS)
+    if not allowed:
+        raise fail("rate_limited", 429)
+
+    if user.password_hash is None:
+        valid = allow_email_proof and supplied.strip().lower() == user.email
+    else:
+        valid = passwords.verify_password(user.password_hash, supplied)
+    if not valid:
+        raise fail(invalid_code, 401)
+
+    ratelimit.refund(key, backend)
+
 
 @router.post("/signup", status_code=201)
 def signup(payload: SignupRequest, request: Request, response: Response,
            background: BackgroundTasks, db=Depends(db_session)):
     if not payload.terms:
         raise fail("terms_required")
+    if settings.legal_published and payload.terms_version != settings.legal_terms_version:
+        raise fail("terms_outdated")
+    accepted_terms_version = (
+        settings.legal_terms_version if settings.legal_published else "local-preview")
 
     email = payload.email.strip().lower()
-    # Частота — и на адрес, и на IP: иначе регистрацией забивают базу.
-    if not ratelimit.hit(f"signup:ip:{_client_ip(request)}", 10):
-        raise fail("rate_limited", 429)
-
+    client_ip = _client_ip(request)
     invite = None
     if settings.invites_required:
+        # Bound token lookups without letting invalid guesses exhaust the
+        # smaller signup budget for everyone behind the same NAT.
+        if not ratelimit.hit(f"signup:invite-probe:ip:{client_ip}", 60):
+            raise fail("rate_limited", 429)
         raw_invite = (payload.invite_token or "").strip()
         if not raw_invite:
             raise fail("invite_required", 400)
@@ -123,11 +156,23 @@ def signup(payload: SignupRequest, request: Request, response: Response,
         if invite.email and invite.email.strip().lower() != email:
             raise fail("invite_mismatch", 400)
 
+    # Charge actual signups only after invite validation, before hashing the
+    # password or creating a user. Open signup keeps the same 10/min IP cap.
+    if not ratelimit.hit(f"signup:ip:{client_ip}", 10):
+        raise fail("rate_limited", 429)
+
+    # In the closed pilot, an unknown invite must not be able to throttle a
+    # legitimate recipient. Charge the address only after validating the code.
+    email_key = hashlib.sha256(email.encode("utf-8")).hexdigest()
+    if not ratelimit.hit(f"signup:email:{email_key}", 5, window_seconds=600):
+        raise fail("rate_limited", 429)
+
     user = User(
         email=email,
         password_hash=passwords.hash_password(payload.password),
         display_name=payload.name or email.split("@")[0],
         accepted_terms_at=sessions.now(),
+        accepted_terms_version=accepted_terms_version,
     )
     db.add(user)
     try:
@@ -179,14 +224,14 @@ def login(payload: LoginRequest, request: Request, response: Response,
         user.password_hash = passwords.hash_password(payload.password)
 
     token = sessions.create(db, user, request.headers.get("user-agent", ""),
-                            _client_ip(request))
+                            _client_ip(request), remember_me=payload.remember)
     db.commit()
 
     # Удачный вход обнуляет счётчики: перебирать уже нечего.
     ratelimit.reset(ip_key)
     ratelimit.reset(email_key)
 
-    sessions.set_cookie(response, token, remember=payload.remember)
+    sessions.set_cookie(response, token, remember_me=payload.remember)
     return _account(user, db)
 
 
@@ -213,7 +258,7 @@ def me(user: User = Depends(current_user), db=Depends(db_session)):
     return _account(user, db)
 
 
-@router.post("/email/verify", status_code=204)
+@router.post("/email/verify")
 def verify_email(payload: TokenRequest, db=Depends(db_session)):
     user = tokens.consume(db, payload.token, tokens.VERIFY)
     if user is None:
@@ -221,6 +266,7 @@ def verify_email(payload: TokenRequest, db=Depends(db_session)):
     if user.email_verified_at is None:
         user.email_verified_at = sessions.now()
     db.commit()
+    return {"email": user.email}
 
 
 @router.post("/email/resend")
@@ -244,7 +290,9 @@ def resend_verification(user: User = Depends(current_user),
         return {"delivery": "none", "alreadyVerified": True}
     if not ratelimit.hit(f"resend:{user.id}", 3, window_seconds=600):
         raise fail("rate_limited", 429)
-    token = tokens.issue(db, user, tokens.VERIFY)
+    # A failed resend must not invalidate a link the user already received.
+    # Verification links remain individually one-use and expire after 24 h.
+    token = tokens.issue(db, user, tokens.VERIFY, revoke_previous=False)
     db.commit()
     if not mail.send_verification(user.email, token):
         # Два разных разговора с человеком. `mail_unreachable` — до почтового
@@ -264,6 +312,15 @@ def forgot_password(payload: ForgotRequest, request: Request,
     email = payload.email.strip().lower()
     if not ratelimit.hit(f"forgot:ip:{_client_ip(request)}", 5):
         raise fail("rate_limited", 429)
+
+    # Limit each address across IPs. Keep the same 204 for registered and
+    # unknown addresses, and leave the previous reset link valid during the
+    # cooldown. The digest keeps email addresses out of Redis key names.
+    email_key = hashlib.sha256(email.encode("utf-8")).hexdigest()
+    if not ratelimit.hit(f"forgot:email:{email_key}:10m", 1, window_seconds=600):
+        return
+    if not ratelimit.hit(f"forgot:email:{email_key}:1h", 3, window_seconds=3600):
+        return
 
     user = db.execute(
         select(User).where(User.email == email, User.deleted_at.is_(None))
@@ -297,8 +354,7 @@ def reset_password(payload: ResetRequest, response: Response, db=Depends(db_sess
 def change_password(payload: ChangePasswordRequest, request: Request,
                     user: User = Depends(current_user), db=Depends(db_session)):
     user = db.merge(user)
-    if not passwords.verify_password(user.password_hash, payload.current_password):
-        raise fail("credentials_invalid", 401)
+    _check_account_proof(user, payload.current_password)
     user.password_hash = passwords.hash_password(payload.new_password)
     # Все устройства, кроме текущего: человек, меняющий пароль, остаётся
     # работать, остальные входят заново.
@@ -357,12 +413,21 @@ def _google_user(db, data: dict, ip: str | None) -> User:
     user = db.execute(select(User).where(
         User.email == email, User.deleted_at.is_(None))).scalar_one_or_none()
     if user is None:
+        # Google подтверждает адрес, но не факт приглашения. В закрытом пилоте
+        # сначала регистрируются по инвайту; затем Google можно привязать.
+        if settings.invites_required:
+            raise google.GoogleError("google_invite_required")
+        if settings.legal_published:
+            # Google sign-in has no legal-version acknowledgement parameter.
+            # Public deployments must not create an account through this path.
+            raise google.GoogleError("terms_required")
         name = str(data.get("name") or "").strip() or email.split("@")[0]
         user = User(email=email, password_hash=None, display_name=name[:80],
                     email_verified_at=sessions.now(),
-                    # Согласие — надписью под кнопкой Google в окне входа:
-                    # «продолжая, вы принимаете правила».
-                    accepted_terms_at=sessions.now())
+                    # Локальный preview без опубликованных документов; публичный
+                    # сервис выше блокирует создание через Google.
+                    accepted_terms_at=sessions.now(),
+                    accepted_terms_version="local-preview")
         db.add(user)
         db.flush()
         action = "account.create.google"
@@ -439,34 +504,82 @@ def google_callback(request: Request, code: str | None = None,
 def delete_account(payload: DeleteAccountRequest, request: Request,
                    response: Response, user: User = Depends(current_user),
                    db=Depends(db_session)):
-    """Удаление аккаунта: вход прекращается сразу, файлы убираются позже.
+    # Uploads, link downloads, preparation and teaser generation hold the
+    # same owner lease until their last filesystem write. If any is active,
+    # leave the account intact so deletion can be retried safely.
+    from api.footage_slots import owner_slot
 
-    Строка не стирается, а помечается `deleted_at`: у человека есть право
-    передумать в течение месяца, а у сервиса — обязанность довести уборку до
-    конца (клипы в хранилище, этап 8). Ни войти, ни восстановить сессию после
-    этого нельзя: пароль стёрт, все сессии отозваны.
+    with owner_slot(str(user.id)):
+        return _delete_account_locked(payload, request, response, user, db)
+
+
+def _delete_account_locked(payload: DeleteAccountRequest, request: Request,
+                           response: Response, user: User, db):
+    """Удаление аккаунта: вход прекращается сразу, очистка повторяется при сбое.
+
+    Строка помечается `deleted_at` как маркер для повторной уборки. Ни войти,
+    ни восстановить сессию после этого нельзя: пароль стёрт, сессии удалены.
 
     Адрес почты освобождается заменой на надгробие. Иначе получился бы тупик:
     уникальность адреса не дала бы зарегистрироваться заново, а вход отвечал
-    бы «не подошло», потому что удалённых он не ищет. Настоящий адрес остаётся
-    в журнале действий — по нему видно, чей это был аккаунт.
+    бы «не подошло», потому что удалённых он не ищет. Журнал действий остаётся
+    привязан к user_id, но email и IP удаляются из его записей.
     """
-    user = db.merge(user)
+    # Та же блокировка строки, что и при постановке новой задачи. Удаление
+    # не должно соревноваться с запросом, который ещё ставит её в очередь.
+    user = db.execute(select(User).where(User.id == user.id).with_for_update()).scalar_one()
+    active = db.execute(select(Job.id).where(
+        Job.user_id == user.id, Job.status.in_(("queued", "running", "publishing")))
+        .limit(1)).first()
+    if active:
+        raise fail("active_job", 409)
     if user.password_hash is None:
         # Аккаунт из входа через Google: пароля нет и не было. Подтверждение —
         # собственный адрес почты: его помнит владелец, а случайное нажатие
         # или чужая открытая вкладка его не наберут.
-        if payload.password.strip().lower() != user.email:
-            raise fail("confirm_mismatch", 401)
-    elif not passwords.verify_password(user.password_hash, payload.password):
-        raise fail("credentials_invalid", 401)
+        _check_account_proof(user, payload.password, invalid_code="confirm_mismatch",
+                             allow_email_proof=True)
+    else:
+        _check_account_proof(user, payload.password)
 
+    # A direct version switch/restore is not represented by a Job or RQ row.
+    # It holds this nonblocking advisory lock until its S3 writes finish.
+    from jobs.edit_lock import try_user_edit_lock
+    if not try_user_edit_lock(db, user.id):
+        raise fail("active_job", 409)
+
+    # Renders have no Job row: they live in RQ. Never remove a user's files
+    # while a queued or running render can still write another version.
+    from jobs import queue
+    from redis.exceptions import RedisError
+    try:
+        if queue.has_active_render(user.id):
+            raise fail("active_job", 409)
+    except (queue.RenderQueueUnavailable, RedisError) as exc:
+        raise HTTPException(503, "render_queue_unavailable",
+                            headers={"Retry-After": "30"}) from exc
+
+    # Keep the event history under the tombstone user ID, but remove direct
+    # identifiers from older rows and avoid writing them to the deletion event.
+    # Assignment is required for SQLAlchemy JSON columns to persist changes.
+    for entry in db.execute(
+            select(AuditLog).where(AuditLog.user_id == user.id)).scalars():
+        if isinstance(entry.meta, dict) and "email" in entry.meta:
+            entry.meta = {key: value for key, value in entry.meta.items()
+                          if key != "email"}
+        entry.ip = None
     db.add(AuditLog(user_id=user.id, action="account.delete",
-                    meta={"email": user.email}, ip=_client_ip(request)))
+                    meta={}, ip=None))
+
+    # Приглашение хранит адрес отдельно от строки пользователя. После
+    # надгробия его уже нельзя найти по email, поэтому убираем сейчас.
+    db.execute(delete(Invitation).where(Invitation.email == user.email))
 
     # Привязки к Google — сразу: иначе следующий вход тем же Google-аккаунтом
     # нашёл бы удалённый профиль вместо того, чтобы завести новый.
     db.execute(delete(OAuthAccount).where(OAuthAccount.user_id == user.id))
+    db.execute(delete(PilotFeedback).where(PilotFeedback.user_id == user.id))
+    db.execute(delete(RenderRequest).where(RenderRequest.user_id == user.id))
     user.deleted_at = sessions.now()
     user.email = f"deleted-{user.id}@deleted.invalid"
     user.password_hash = None
@@ -474,10 +587,8 @@ def delete_account(payload: DeleteAccountRequest, request: Request,
     sessions.revoke_all(db, user)
     db.commit()
 
-    # Файлы — сразу, а не когда до них дойдёт уборка по сроку: интерфейс
-    # обещает «готовые клипы удаляются вместе с аккаунтом». Сбой хранилища не
-    # отменяет удаление аккаунта — вход уже прекращён, — но остаётся в журнале,
-    # и объекты доберёт правило жизненного цикла бакета.
+    # Файлы чистим сразу. Сбой бакета не отменяет закрытие аккаунта: локальные
+    # файлы и данные в БД очищаются сейчас, а часовая уборка повторит бакет.
     from jobs.cleanup import remove_user_files
     try:
         remove_user_files(user.id)

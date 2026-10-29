@@ -32,6 +32,26 @@ export default function SettingsTab({ account, storage, onSignOut, t, lang = 'ru
     if (typeof window !== 'undefined' && window.setLanguage) window.setLanguage(lang);
   }
 
+  async function downloadAccountData() {
+    try {
+      const response = await fetch('/api/account/export');
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `peakclip-data-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setNotice(t('set_export_done', 'Выгрузка подготовлена. Проверьте загрузки браузера.'));
+    } catch {
+      setNotice(t('set_export_failed', 'Не удалось получить данные. Попробуйте ещё раз.'));
+    }
+  }
+
   return (
     <div className="setgroups">
       <section className="setgroup gcard sketchy">
@@ -80,6 +100,12 @@ export default function SettingsTab({ account, storage, onSignOut, t, lang = 'ru
             {t('acct_signout', 'Выйти')}
           </button>
         </div>
+        <div className="setgroup__row">
+          <span className="setgroup__label">{t('set_export_label', 'Ваши данные')}</span>
+          <button type="button" className="prof__chip" onClick={downloadAccountData}>
+            {t('set_export', 'Скачать JSON')}
+          </button>
+        </div>
       </section>
 
       <section className="setgroup gcard sketchy">
@@ -116,8 +142,17 @@ export default function SettingsTab({ account, storage, onSignOut, t, lang = 'ru
         <h3 className="setgroup__title">{t('set_danger', 'Удаление аккаунта')}</h3>
         <p className="setgroup__lede">
           {t('set_delete_lede',
-            'Вход прекратится сразу, адрес почты освободится. Готовые клипы удаляются вместе с аккаунтом; восстановить его будет нельзя.')}
+            'Вход прекратится сразу. Удаление клипов начнётся сразу и повторится при сбое хранилища; восстановить аккаунт будет нельзя.')}
         </p>
+        {storage.outputLimitBytes > 0 && (
+          <p className="setgroup__lede">
+            {t('set_output_limit', 'Лимит готовых файлов пилота: {used} из {limit} ГБ.')
+              .replace('{used}', gigabytes(storage.outputChargedBytes ?? storage.outputBytes))
+              .replace('{limit}', gigabytes(storage.outputLimitBytes))}
+            {(storage.outputChargedBytes ?? 0) > storage.outputBytes && ' '
+              + t('set_output_pending', 'Удалённые файлы учитываются до завершения очистки.')}
+          </p>
+        )}
         <div className="setgroup__acts">
           <button type="button" className="prof__chip prof__chip--danger"
                   onClick={() => openPrompt('delete')}>

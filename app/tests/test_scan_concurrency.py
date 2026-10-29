@@ -15,9 +15,11 @@ ADAPTIVE_SCAN_CONCURRENCY).
     py tests/test_scan_concurrency.py
 """
 import os
+import queue
 import sys
 import threading
 import time
+from concurrent.futures import ALL_COMPLETED, wait as futures_wait
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
@@ -150,6 +152,83 @@ finally:
 
 check("выключенная адаптация держит фиксированный пул: пик == workers",
       tracker4.peak, 4)
+
+
+print()
+print("смешанные готовые ответы сохраняют порядок завершения при abort_after")
+completion_order = [None, None, [], None, None, None, [], None, None, None, [], None, None]
+completion_turn = [0]
+completion_condition = threading.Condition()
+all_started = threading.Barrier(len(completion_order))
+real_queue = analyzer.Queue
+
+def ordered_mixed_fetch(_video_id, offset):
+    rank = int(offset)
+    all_started.wait(timeout=5)
+    with completion_condition:
+        while rank != completion_turn[0]:
+            completion_condition.wait()
+        completion_turn[0] += 1
+        completion_condition.notify_all()
+    return ([{"t": float(offset), "uid": "u1", "text": "kekw"}]
+            if completion_order[rank] == [] else completion_order[rank])
+
+class HoldUntilFullQueue(queue.Queue):
+    """Make the coordinator drain one batch after every worker has published."""
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.expected = len(completion_order)
+        self.published = 0
+        self.publish_turn = threading.Condition()
+        self.all_published = threading.Event()
+
+    def put(self, item, *args, **kwargs):
+        # Force the producer's FIFO order, not just the order in which fetch()
+        # returns before thread scheduling can preempt its wrapper.
+        with self.publish_turn:
+            if not self.publish_turn.wait_for(
+                    lambda: int(item[0]) == self.published, timeout=5):
+                raise RuntimeError("mixed completion fixture lost a publisher")
+            super().put(item, *args, **kwargs)
+            self.published += 1
+            if self.published == self.expected:
+                self.all_published.set()
+            self.publish_turn.notify_all()
+
+    def get(self, *args, **kwargs):
+        if not self.all_published.wait(timeout=5):
+            raise RuntimeError("mixed completion fixture did not publish all outcomes")
+        return super().get(*args, **kwargs)
+
+analyzer._fetch_page = ordered_mixed_fetch
+analyzer.Queue = HoldUntilFullQueue
+real_wait = getattr(analyzer, "wait", None)
+
+def worst_order_wait(pending, timeout=None, return_when=None):
+    # The old wait()-based consumer must fail this test deterministically:
+    # all responses are ready, but its unordered batch yields failures first.
+    finished, unfinished = futures_wait(pending, timeout=5, return_when=ALL_COMPLETED)
+    if unfinished:
+        raise RuntimeError("mixed completion fixture left futures running")
+    return sorted(finished, key=lambda future: future.result() is not None), set()
+
+analyzer.wait = worst_order_wait
+try:
+    mixed_grid = list(range(len(completion_order)))
+    mixed_messages, _mixed_intervals, mixed_attempted = analyzer._scan_offsets(
+        "vod123", mixed_grid, workers=len(mixed_grid), abort_after=4)
+finally:
+    analyzer._fetch_page = real_fetch_page
+    analyzer.Queue = real_queue
+    if real_wait is None:
+        del analyzer.wait
+    else:
+        analyzer.wait = real_wait
+
+check("success между группами отказов предотвращает ложную остановку",
+      mixed_attempted, {2, 6, 10})
+check("последний успешный офсет тоже обработан",
+      len(mixed_messages), 3)
 
 
 print()

@@ -265,7 +265,7 @@ with tempfile.TemporaryDirectory() as tmp:
                f"(got {set(re.findall(r'an[0-9]+.pos[(][^)]*[)]', body))})")
 
 print("second set: every profile ships its own font files")
-for sid in ("marker_box", "editorial_serif",
+for sid in ("marker_box", "hype_bounce", "editorial_serif",
             "podcast_clean", "beast_mode", "impact_caps", "tiktok_box"):
     faces = s.font_faces(s.STYLES[sid])
     check_true(f"{sid}: font found in the project folder",
@@ -318,6 +318,14 @@ check_true("spaces are widened, words are not",
            all("\\fsp0" in t and "\\fsp22}" in t for t in plates if t.count("{") > 2))
 anchors = {re.search(r"\\pos\([^)]*\)", l).group(0) for l in rows if not l.startswith("Dialogue: 1,")}
 check("text, backing and plate share one anchor", len(anchors), 1)
+
+print("existing hype style remains renderable after adding new styles")
+n, body, rows = layered("hype_bounce")
+check("three depth passes plus the face", len(rows), n * 4)
+faces_ = [text_of(l) for l in rows if l.startswith("Dialogue: 3,")]
+check_true("hype words still pop vertically", faces_ and
+           all("\\fscx" not in t for t in faces_) and
+           all("\\fscy40" in t for t in faces_))
 
 print("editorial: the beat word fills while it is spoken")
 n, body, rows = layered("editorial_serif")

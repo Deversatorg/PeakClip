@@ -13,13 +13,50 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import wave
 
 from config import FFMPEG, FFPROBE, yt_dlp_cmd
+import progress
 
 TIMING_VERSION = "accurate-window-v1"
 AUDIO_TOLERANCE = 0.025
 VIDEO_TOLERANCE = 0.150
+EXACT_MEDIA_TIMEOUT = 180
+
+
+class _MediaBudget:
+    """One deadline shared by resolution, fallback, decoding and probing."""
+    # Metadata is small. Checking each received byte prevents a slow HTTP
+    # trickle from holding a large iter_content chunk beyond this deadline.
+    response_chunk_size = 1
+    def __init__(self, timeout):
+        timeout = float(timeout)
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("Media timeout must be finite and positive")
+        self.deadline = time.monotonic() + timeout
+
+    def check_time(self):
+        progress.check_cancelled()
+        if time.monotonic() >= self.deadline:
+            raise TimeoutError("Exact media operation timed out")
+
+    def add_bytes(self, count):
+        self.check_time()
+
+    def wrap(self, runner):
+        def run(command, **kwargs):
+            self.check_time()
+            remaining = self.deadline - time.monotonic()
+            kwargs["timeout"] = min(kwargs.get("timeout", remaining), remaining)
+            try:
+                result = runner(command, **kwargs)
+            except subprocess.TimeoutExpired:
+                # TimeoutExpired includes the command, often a signed media URL.
+                raise TimeoutError("Exact media operation timed out") from None
+            self.check_time()
+            return result
+        return run
 
 
 def checked_bounds(start, end):
@@ -45,10 +82,10 @@ def measure_media(path, kind, runner=None):
             return {"duration": handle.getnframes() / 16000, "kind": kind}
     if kind != "video":
         raise ValueError("Unknown media kind")
-    result = (runner or subprocess.run)(
+    result = (runner or progress.run_cancellable)(
         [FFPROBE, "-v", "error", "-show_entries",
          "format=duration:stream=codec_type,width,height", "-of", "json", str(path)],
-        check=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        check=True, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
     )
     payload = json.loads(result.stdout)
     streams = payload.get("streams", [])
@@ -104,7 +141,7 @@ def verified_timing(path, start, end, kind=None):
 
 
 def cut_exact_media(source, start, end, destination, *, kind="audio", source_start=0,
-                    height=720, runner=None):
+                    height=720, runner=None, timeout=EXACT_MEDIA_TIMEOUT, _budget=None):
     """Transcode a local file or resolved VOD URL; source_start locates a saved context."""
     start, end = checked_bounds(start, end)
     source_start = float(source_start)
@@ -112,7 +149,8 @@ def cut_exact_media(source, start, end, destination, *, kind="audio", source_sta
         raise ValueError("Requested window precedes source context")
     if kind not in {"audio", "video"}:
         raise ValueError("Unknown media kind")
-    runner = runner or subprocess.run
+    budget = _budget or _MediaBudget(timeout)
+    runner = budget.wrap(runner or progress.run_cancellable)
     destination = os.path.abspath(destination)
     os.makedirs(os.path.dirname(destination), exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="exact-media-", dir=os.path.dirname(destination)) as tmp:
@@ -137,17 +175,20 @@ def cut_exact_media(source, start, end, destination, *, kind="audio", source_sta
             # Never bubble up a command containing a temporary signed URL.
             raise ValueError(f"FFmpeg extraction failed (exit {exc.returncode})") from None
         record = timing_record(staged, start, end, kind, runner)
+        budget.check_time()
         os.replace(staged, destination)
         save_timing(destination, record)
         return record
 
 
-def download_exact_media(url, start, end, destination, *, kind="audio", height=720, runner=None):
+def download_exact_media(url, start, end, destination, *, kind="audio", height=720, runner=None,
+                         timeout=EXACT_MEDIA_TIMEOUT):
     """Resolve a single playable stream, without downloading or printing signed URLs."""
     checked_bounds(start, end)
     if kind not in {"audio", "video"}:
         raise ValueError("Unknown media kind")
-    runner = runner or subprocess.run
+    budget = _MediaBudget(timeout)
+    runner = budget.wrap(runner or progress.run_cancellable)
     selection = "bestaudio/best" if kind == "audio" else f"best[height<={int(height)}]/best"
     try:
         resolved = runner(yt_dlp_cmd("--no-playlist", "--get-url", "-f", selection, "--", url),
@@ -157,13 +198,13 @@ def download_exact_media(url, start, end, destination, *, kind="audio", height=7
         if source_platform(url) != "kick":
             raise ValueError(f"Media URL resolution failed (exit {exc.returncode})") from None
         from kick_vod import KickSourceError, metadata
-        source = metadata(url, use_cache=False).get("source")
+        source = metadata(url, use_cache=False, budget=budget).get("source")
         if not source:
             raise KickSourceError("Kick не отдал видеопоток для анализа моментов") from None
         return cut_exact_media(source, start, end, destination,
-                               kind=kind, height=height, runner=runner)
+                               kind=kind, height=height, runner=runner, _budget=budget)
     streams = [line.strip() for line in resolved.stdout.splitlines() if line.strip()]
     if len(streams) != 1 or not streams[0].startswith(("https://", "http://")):
         raise ValueError("Expected one HTTP media stream; refusing ambiguous extraction")
     return cut_exact_media(streams[0], start, end, destination,
-                           kind=kind, height=height, runner=runner)
+                           kind=kind, height=height, runner=runner, _budget=budget)

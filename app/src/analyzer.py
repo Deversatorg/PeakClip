@@ -6,15 +6,19 @@ import math
 import os
 import random
 import re
+import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from queue import Empty, Queue
 
 import matplotlib.pyplot as plt
 import pandas as pd
 import progress
 import requests
+from candidate_cache_store import vod_lease
+from chat_transport import ChatSession
 from config import CACHE_DIR
 from utils import get_output_dir, get_vod_info
 
@@ -103,21 +107,27 @@ query VideoCommentsByOffsetOrCursor($videoID: ID!, $contentOffsetSeconds: Int) {
 
 _SKIPPED = object()   # worker result meaning "not attempted" (scan is stopping)
 _thread_local = threading.local()
+# Inactivity limits supplement the killable transport's wall-clock deadline.
+_CHAT_REQUEST_TIMEOUT = (5, 5)  # connect / read inactivity, in seconds
 
 
 def _session():
-    """One pooled Session per worker thread (connection reuse, thread-safe)."""
+    """One isolated, pooled HTTP session per worker thread."""
     s = getattr(_thread_local, "session", None)
-    if s is None:
-        s = requests.Session()
-        s.mount("https://", requests.adapters.HTTPAdapter(pool_maxsize=16))
+    if s is None or s._proc.poll() is not None:
+        if s is not None:
+            s.close()
+        s = ChatSession(getattr(_thread_local, "should_stop", progress.is_cancelled))
         _thread_local.session = s
+        sessions = getattr(_thread_local, "sessions", None)
+        if sessions is not None:
+            sessions.append(s)
     return s
 
 
 def _fetch_page(video_id, offset, retries=4):
     """One page of chat starting at `offset` seconds. Returns a list of
-    {'t', 'uid', 'text'} dicts, or None if it could not be fetched.
+    {'t', 'uid', 'text'} dicts, None on failure, or _SKIPPED on cancellation.
 
     Retries transient failures with exponential backoff + jitter. GraphQL
     errors are retried too: Twitch answers rate limiting and integrity checks
@@ -125,12 +135,25 @@ def _fetch_page(video_id, offset, retries=4):
     """
     payload = {"query": _GQL_QUERY,
                "variables": {"videoID": video_id, "contentOffsetSeconds": int(offset)}}
+    # A scan's stop event survives progress.reset() when the next job starts.
+    should_stop = getattr(_thread_local, "should_stop", progress.is_cancelled)
 
     for attempt in range(retries):
+        if should_stop():
+            return _SKIPPED
         if attempt:
-            time.sleep(min(8.0, 0.5 * 2 ** attempt) + random.uniform(0, 0.3))
+            deadline = time.monotonic() + min(8.0, 0.5 * 2 ** attempt) + random.uniform(0, 0.3)
+            while time.monotonic() < deadline:
+                if should_stop():
+                    return _SKIPPED
+                time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+        if should_stop():
+            return _SKIPPED
         try:
-            r = _session().post(_GQL_URL, headers=_GQL_HEADERS, json=payload, timeout=30)
+            r = _session().post(_GQL_URL, headers=_GQL_HEADERS, json=payload,
+                                timeout=_CHAT_REQUEST_TIMEOUT)
+            if should_stop():
+                return _SKIPPED
             if r.status_code != 200:
                 continue
             jd = r.json()
@@ -265,9 +288,39 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
     consecutive_failures = 0
     lock = threading.Lock()
     stop = threading.Event()
+    sessions = []
+    completed_results = Queue()
 
     def should_stop():
         return stop.is_set() or progress.is_cancelled()
+
+    def fetch(offset):
+        _thread_local.should_stop = should_stop
+        _thread_local.sessions = sessions
+        try:
+            return _fetch_page(video_id, offset)
+        finally:
+            del _thread_local.should_stop
+            del _thread_local.sessions
+
+    def completed(count):
+        # `wait()` and `as_completed()` expose completed futures as a set. If
+        # several finish between coordinator polls, iterating that set invents
+        # an order and can turn interleaved successes/failures into a false
+        # run of consecutive failures. Workers publish each outcome to this
+        # FIFO as they finish instead.
+        pending = count
+        while pending:
+            progress.check_cancelled()
+            try:
+                result = completed_results.get(timeout=0.1)
+            except Empty:
+                continue
+            pending -= 1
+            yield result
+
+    def publish(offset, rows=None, error=None):
+        completed_results.put((offset, rows, error))
 
     if ADAPTIVE_SCAN_CONCURRENCY:
         max_pool_size = max(workers, workers * SCAN_MAX_WORKERS_MULTIPLE)
@@ -277,14 +330,21 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
             # Checked before AND inside acquire() because cancelling a future
             # does nothing once the pool has already started running it.
             if should_stop():
+                publish(offset, _SKIPPED)
                 return _SKIPPED
             if not limiter.acquire(should_stop):
-                return _SKIPPED
+                rows = _SKIPPED
+                publish(offset, rows)
+                return rows
             try:
-                rows = _fetch_page(video_id, offset)
-            except BaseException:
+                rows = fetch(offset)
+            except BaseException as exc:
+                publish(offset, error=exc)
                 limiter.release(success=False)
                 raise
+            # Publish before releasing the limiter: the FIFO order reflects
+            # request completion, even if a newly admitted worker runs at once.
+            publish(offset, rows)
             limiter.release(success=(rows is not None))
             return rows
     else:
@@ -292,21 +352,28 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
 
         def worker(offset):
             if should_stop():
-                return _SKIPPED
-            return _fetch_page(video_id, offset)
+                rows = _SKIPPED
+            else:
+                try:
+                    rows = fetch(offset)
+                except BaseException as exc:
+                    publish(offset, error=exc)
+                    raise
+            publish(offset, rows)
+            return rows
 
     try:
-        with ThreadPoolExecutor(max_workers=max_pool_size) as pool:
-            futures = {pool.submit(worker, o): o for o in grid}
-            for future in as_completed(futures):
+        pool = ThreadPoolExecutor(max_workers=max_pool_size)
+        try:
+            for offset in grid:
+                pool.submit(worker, offset)
+            for offset, rows, error in completed(len(grid)):
                 if progress.is_cancelled():
                     stop.set()
-                    for f in futures:
-                        f.cancel()
                     raise InterruptedError("Chat scan cancelled by user")
 
-                offset = futures[future]
-                rows = future.result()
+                if error is not None:
+                    raise error
 
                 if rows is _SKIPPED:
                     continue  # never attempted -> a later resume will retry it
@@ -323,8 +390,6 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
                             print(f"  {abort_after} failures in a row — Twitch is refusing "
                                   f"requests; stopping (progress is kept).")
                             stop.set()
-                            for f in futures:
-                                f.cancel()
                             break
                         continue
 
@@ -350,6 +415,13 @@ def _scan_offsets(video_id, grid, workers=5, messages=None, intervals=None,
                           f"| {len(messages)} unique messages")
                     if save:
                         save()  # checkpoint, so an interrupt doesn't lose the scan
+        finally:
+            # Stop the isolated HTTP processes and join every scan worker before
+            # releasing the job. No DNS/read work survives into the next scan.
+            stop.set()
+            pool.shutdown(wait=True, cancel_futures=True)
+            for session in sessions:
+                session.close()
     finally:
         if save:
             save()
@@ -393,9 +465,10 @@ class ChatCache:
     were already tried so an interrupted scan resumes.
     """
 
-    def __init__(self, video_id):
+    def __init__(self, video_id, *, merge_existing=True):
         self.video_id = video_id
         self.path = os.path.join(CACHE_DIR, f"chat_{video_id}.json")
+        self.merge_existing = merge_existing
         self.messages = {}
         self.intervals = []
         self.attempted = set()
@@ -437,21 +510,39 @@ class ChatCache:
             print(f"Ignoring unreadable cache file {os.path.basename(path)}")
 
     def save(self):
+        tmp = None
         try:
-            tmp = self.path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"cache_version": 2,
-                           "messages": list(self.messages.values()),
-                           "intervals": self.intervals,
-                           "attempted": sorted(self.attempted)}, f)
-            os.replace(tmp, self.path)   # atomic: never leave a half-written cache
+            # Two workers may scan the same VOD from stale snapshots. Lock the
+            # read/merge/write transaction, not the network scan, so neither
+            # checkpoint replaces the other's successful samples.
+            with vod_lease(CACHE_DIR, f"chat:{self.video_id}"):
+                if self.merge_existing and os.path.isfile(self.path):
+                    self._read(self.path)
+                self.intervals = list(dict.fromkeys(map(tuple, self.intervals)))
+                with tempfile.NamedTemporaryFile(
+                        "w", encoding="utf-8", dir=CACHE_DIR,
+                        prefix=f"chat_{self.video_id}.", suffix=".tmp",
+                        delete=False) as f:
+                    tmp = f.name
+                    json.dump({"cache_version": 2,
+                               "messages": list(self.messages.values()),
+                               "intervals": self.intervals,
+                               "attempted": sorted(self.attempted)}, f)
+                os.replace(tmp, self.path)   # same-filesystem atomic replace
+                tmp = None
         except OSError:
             pass
+        finally:
+            if tmp is not None:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
 
 
 def load_or_fetch_chat(video_id, duration, stride, ignore_start, use_cache=True, workers=5):
     """Scan a VOD's chat, reusing and extending the on-disk cache."""
-    cache = ChatCache(video_id)
+    cache = ChatCache(video_id, merge_existing=use_cache)
     if use_cache:
         cache.load()
 
@@ -981,6 +1072,7 @@ def analyze_twitch_vod(url, window_seconds=15, top_k=5, ignore_start=300, reacti
         print("Could not read the VOD duration; cannot scan the full stream.")
         return
     progress.set_vod(title, duration)
+    progress.check_cancelled()
 
     if stride is None:
         stride = window_seconds

@@ -6,6 +6,7 @@ import subprocess
 import time
 from datetime import datetime
 
+import progress
 from config import OUTPUT_DIR, BASE_DIR, yt_dlp_cmd
 
 
@@ -170,7 +171,7 @@ def _vod_meta(url, need_author=False):
     # бывает, но разбор с конца не ломается, даже если она там окажется.
     fields = "%(title)s\t%(duration)s\t%(uploader_id)s\t%(channel)s\t%(uploader)s"
     try:
-        proc = subprocess.run(
+        proc = progress.run_cancellable(
             yt_dlp_cmd("--no-playlist", "--print", fields, "--skip-download",
              "--no-warnings", url),
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
@@ -189,6 +190,8 @@ def _vod_meta(url, need_author=False):
                       "name": clean(uploader)}
             answered = True
             break
+    except InterruptedError:
+        raise
     except Exception:
         pass
 

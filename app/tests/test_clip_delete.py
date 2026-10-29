@@ -82,6 +82,45 @@ def check(name, got, expected):
         failures.append(name)
 
 
+# --- fail closed when render status cannot be read -------------------------
+from settings import settings
+
+
+class BrokenQueue:
+    connection = object()
+
+    def get_job_ids(self):
+        raise RuntimeError("Redis read failed")
+
+
+saved_render_queue = queue.render_queue
+queue.render_queue = lambda: BrokenQueue()
+try:
+    try:
+        queue.render_touches("run-id", None, "user-id")
+    except queue.RenderQueueUnavailable:
+        check("ошибка чтения очереди не считается отсутствием задач", True, True)
+    else:
+        check("ошибка чтения очереди не считается отсутствием задач", False, True)
+finally:
+    queue.render_queue = saved_render_queue
+
+saved_render_queue = queue.render_queue
+saved_redis_url = settings.redis_url
+queue.render_queue = lambda: None
+settings.redis_url = "redis://configured-but-unavailable"
+try:
+    try:
+        queue.render_touches("run-id", None, "user-id")
+    except queue.RenderQueueUnavailable:
+        check("отсутствующий Redis клиент в сервисном режиме закрывает удаление", True, True)
+    else:
+        check("отсутствующий Redis клиент в сервисном режиме закрывает удаление", False, True)
+finally:
+    queue.render_queue = saved_render_queue
+    settings.redis_url = saved_redis_url
+
+
 # --- без базы --------------------------------------------------------------
 print("какие перерисовки касаются клипа")
 JOB = "11111111-2222-3333-4444-555555555555"
@@ -139,6 +178,23 @@ def run_service():
 
     blobs.ensure_bucket()
 
+    # S3 Multi-Object Delete can report a failed key inside a successful HTTP
+    # response. It must keep the durable cleanup task pending for a retry.
+    original_client = blobs.client
+    class PartialDelete:
+        def delete_objects(self, **_kwargs):
+            return {"Errors": [{"Key": "a", "Code": "AccessDenied"}]}
+    blobs.client = lambda: PartialDelete()
+    try:
+        try:
+            blobs.delete_keys(["a"])
+        except RuntimeError as exc:
+            check("частичный отказ S3 обнаружен", "AccessDenied" in str(exc), True)
+        else:
+            check("частичный отказ S3 обнаружен", False, True)
+    finally:
+        blobs.client = original_client
+
     def make_user(email):
         with session_factory()() as db:
             user = User(email=email, password_hash=passwords.hash_password("dlinnyiparol"),
@@ -193,6 +249,12 @@ def run_service():
                 {"id": "v2", "n": 2, "files": {"horizontal": f"{one}.v2.mp4",
                                                "vertical": f"{one}_vertical.v2.mp4"},
                  "blob": version_ids}]}, fh)
+        # The per-clip advisory lock is intentionally persistent so other
+        # processes never lock a different inode; deletion must include it.
+        with open(os.path.join(folder, f"{one}.render-update.lock"), "wb"):
+            pass
+        with open(os.path.join(folder, f"{one}.render-update.json"), "w", encoding="utf-8") as fh:
+            json.dump({"previous_active": "v1"}, fh)
         records["one"]["files"] = {**records["one"]["files"], **version_ids}
         with open(os.path.join(folder, "clips.csv"), "w", encoding="utf-8-sig", newline="") as fh:
             writer = csv.DictWriter(fh, fieldnames=["clip", "vertical_file", "title"])
@@ -262,6 +324,16 @@ def run_service():
                 queue.render_touches = saved
             check("клип перерисовывается — 409 render_pending",
                   (answer.status_code, answer.json()["detail"]["code"]), (409, "render_pending"))
+            def render_status_unavailable(*args):
+                raise queue.RenderQueueUnavailable()
+            queue.render_touches = render_status_unavailable
+            try:
+                answer = mine.delete(url + "uid-one")
+            finally:
+                queue.render_touches = saved
+            check("ошибка проверки очереди закрывает удаление — 503",
+                  (answer.status_code, answer.json()["detail"]["code"]),
+                  (503, "render_queue_unavailable"))
             check("после отказов на месте и клипы, и файлы",
                   (len(mine.get(f"/api/jobs/{job_id}").json()["clips"]),
                    all(exists(key) for key in keys_by_tag["one"])), (2, True))
@@ -299,7 +371,45 @@ def run_service():
             print()
             print("удаление клипа старого прогона по имени файла")
             legacy = urllib.parse.quote(records["ten"]["clip"], safe="")
-            check("ответ 204", mine.delete(url + legacy).status_code, 204)
+            original_delete_keys = blobs.delete_keys
+            def failed_delete(_keys):
+                raise ConnectionError("storage unavailable")
+            blobs.delete_keys = failed_delete
+            try:
+                check("ответ 204 при временном сбое бакета",
+                      mine.delete(url + legacy).status_code, 204)
+            finally:
+                blobs.delete_keys = original_delete_keys
+            from models import DeletionTask
+            with session_factory()() as db:
+                task = db.execute(select(DeletionTask).where(
+                    DeletionTask.job_id == job_id)).scalar_one_or_none()
+                check("ключи удалённого клипа сохранены для повтора", task is not None, True)
+                check("байты клипа заняты до очистки", (task.payload.get("bytes") or 0) > 0,
+                      True)
+            usage = mine.get("/api/account/storage").json()
+            check("очередь удаления остаётся в квоте",
+                  usage["outputChargedBytes"] > usage["outputBytes"], True)
+            check("объекты ещё ждут повтора",
+                  all(exists(key) for key in keys_by_tag["ten"]), True)
+            from jobs import rerender
+            from types import SimpleNamespace
+            try:
+                rerender.locate({"clip_url": f"/files/{job_id}/{records['ten']['clip']}",
+                                 "new_title": "Поздний прожиг"},
+                                SimpleNamespace(id=owner_id))
+            except rerender.RerenderError as exc:
+                check("удалённый клип не перерисовывается до очистки",
+                      exc.status, 404)
+            else:
+                check("удалённый клип не перерисовывается до очистки", False, True)
+            from jobs.deletion_tasks import retry_pending
+            check("уборка завершает очистку", retry_pending()["completed"], 1)
+            usage = mine.get("/api/account/storage").json()
+            check("квота освобождена после удаления объекта",
+                  usage["outputChargedBytes"], usage["outputBytes"])
+            check("объекты удалены после повтора",
+                  [key for key in keys_by_tag["ten"] if exists(key)], [])
             check("набор пуст", mine.get(f"/api/jobs/{job_id}").json()["clips"], [])
             runs = mine.get("/api/runs").json()["runs"]
             check("история показывает прогон без клипов", [len(run["clips"]) for run in runs], [0])

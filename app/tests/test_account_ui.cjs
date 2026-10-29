@@ -15,6 +15,40 @@ const { pathToFileURL } = require('node:url');
 const SRC = path.join(__dirname, '../../frontend/src');
 const load = (name) => import(pathToFileURL(path.join(SRC, name)).href);
 
+test('пилот: итоговые переводы входа и хранения не перекрыты старыми строками', () => {
+  const fs = require('node:fs');
+  const vm = require('node:vm');
+  const window = { translations: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(SRC, '../public/i18n.js'), 'utf8'), {
+    window,
+    document: { addEventListener() {} },
+  });
+  const { ru, pl, en } = window.translations;
+  assert.match(pl.gate_note, /zaproszenie/i);
+  assert.match(pl.auth_login_lede, /konta Peakclip/i);
+  assert.match(pl.auth_terms, /serwerze Peakclip/i);
+  assert.match(pl.set_storage_lede, /Peakclip przechowuje klipy/i);
+  assert.match(pl.auth_invite_ph, /wymagany/i);
+  assert.match(en.auth_invite_ph, /required/i);
+  assert.match(ru.auth_err_invite_invalid, /код приглашения/i);
+  assert.match(ru.auth_err_invite_expired, /приглашени/i);
+});
+
+test('вход передаёт remember, а неуспешный выход сохраняет аккаунт и предлагает повтор', () => {
+  const fs = require('node:fs');
+  const account = fs.readFileSync(path.join(SRC, 'useAccount.js'), 'utf8');
+  const chip = fs.readFileSync(path.join(SRC, 'components/auth/AccountChip.jsx'), 'utf8');
+  const login = fs.readFileSync(path.join(SRC, 'components/auth/LoginPane.jsx'), 'utf8');
+  assert.match(login, /checked=\{values\.remember\}/);
+  assert.match(account, /remember:\s*values\.remember !== false/);
+  assert.match(account, /post\('\/api\/auth\/logout', undefined, \{ timeoutMs: 8000 \}\)/);
+  assert.match(account, /controller\.abort\(\)/);
+  assert.match(account, /if \(!outcome\.ok\) \{\s*setError\(outcome\.error\);\s*return outcome;\s*\}/);
+  assert.match(chip, /const outcome = await signOut\(\);\s*if \(outcome\.ok\) close\(\);/);
+  assert.match(chip, /role="alert"/);
+  assert.match(chip, /acct_signout_retry/);
+});
+
 // Все значения, которые сервер может прислать в истории. Подпись для каждого
 // обязана быть словом, а не кодом. cancelled — задача, отменённая человеком
 // (этап 3): история показывает её честно, а не сбоем.
@@ -182,6 +216,32 @@ test('длительности пишутся одинаково во всех �
 
   assert.equal(duration(42), '42 с', 'короткий клип показывается секундами');
   assert.equal(duration(95), '1:35');
+});
+
+test('счётчик клипов в истории склоняется по выбранному языку', () => {
+  const { clipCountLabel } = format;
+  const russian = {
+    prof_count_clips_one: 'клип', prof_count_clips_few: 'клипа',
+    prof_count_clips_many: 'клипов', prof_count_clips_other: 'клипов',
+  };
+  const polish = {
+    prof_count_clips_one: 'klip', prof_count_clips_few: 'klipy',
+    prof_count_clips_many: 'klipów', prof_count_clips_other: 'klipu',
+  };
+  const translate = (words) => (key, fallback) => words[key] ?? fallback;
+  for (const [count, expected] of [[1, '1 клип'], [2, '2 клипа'], [5, '5 клипов'],
+                                    [11, '11 клипов'], [21, '21 клип']]) {
+    assert.equal(clipCountLabel(count, translate(russian), 'ru'), expected);
+  }
+  assert.equal(clipCountLabel(2, translate(polish), 'pl'), '2 klipy');
+  assert.equal(clipCountLabel(5, translate(polish), 'pl'), '5 klipów');
+  const dict = require('node:fs').readFileSync(
+    path.join(SRC, '../public/i18n.js'), 'utf8');
+  for (const form of ['one', 'few', 'many', 'other']) {
+    const key = `prof_count_clips_${form}`;
+    assert.equal(dict.split(`"${key}":`).length - 1, 3,
+      `${key} должен быть в русском, английском и польском словарях`);
+  }
 });
 
 test('прогоны группируются по дням, свежие сверху', () => {
@@ -464,11 +524,7 @@ test('история: у каждого текста действий есть r
   const dict = fs.readFileSync(path.join(SRC, '../public/i18n.js'), 'utf8');
   const keys = new Set([...code.matchAll(/(?:t\(|\[)'((?:prof|js)_[a-z_]+)'/g)].map((m) => m[1]));
   assert.ok(keys.size >= 40, `ключей нашлось ${keys.size}`);
-  // Подписи строки клипа, у которых перевода не было и до плана 2026-10-05:
-  // экран показывает их русский запасной текст. Не часть этой работы.
-  const older = new Set(['prof_clip_download', 'prof_clip_open_vert', 'prof_clip_open_wide']);
   for (const key of keys) {
-    if (older.has(key)) continue;
     const count = dict.split(`"${key}":`).length - 1;
     assert.ok(count >= 2, `ключа ${key} нет в словаре (ru и en): найдено ${count}`);
   }

@@ -2186,11 +2186,17 @@ pre#log{
 .clip__composite-mount{display:contents}
 .clip__footage{z-index:0; object-fit:cover; pointer-events:none}
 .clip__composite{z-index:1; cursor:pointer; background:#000}
+/* JASSUB рисует поверх составного кадра, а заголовок и управление выше. */
+.clip__subtitle-composite{position:absolute; inset:0; width:100%; height:100%;
+                          z-index:2; pointer-events:none}
+.clip__subtitle-fallback{position:absolute; inset:0; z-index:2; width:100%; height:100%;
+                         display:block; pointer-events:none}
+.clip__subtitle-fallback[hidden]{display:none}
 .clip__preview-box:not(.has-footage) .clip__composite,
 .clip__preview-box:not(.has-footage) .clip__footage,
 .clip__preview-box:not(.has-footage) .clip__compbar{display:none}
 .clip__compbar{
-  position:absolute; left:0; right:0; bottom:0; z-index:3;
+  position:absolute; left:0; right:0; bottom:0; z-index:4;
   display:flex; align-items:center; gap:6px; padding:22px 6px 6px;
   background:linear-gradient(rgba(8,8,10,0), rgba(8,8,10,.82)); color:var(--paper-100);
 }
@@ -2353,6 +2359,12 @@ pre#log{
   font-weight:400 900;
   font-display:swap;
 }
+@font-face{
+  font-family:"Peakclip Sub Hype";
+  src:url("/fonts/subtitle/hype_bounce.ttf") format("truetype");
+  font-weight:400 900;
+  font-display:swap;
+}
 
 @font-face{
   font-family:"Peakclip Sub Editorial";
@@ -2398,7 +2410,7 @@ pre#log{
   position:absolute; top:50%; left:50%; transform:translate(-50%, -50%);
   /* Ширина текстовой колонки в кадре: холст 1080 минус поля 60 с каждой
      стороны (subs.TITLE_MARGIN_H) = 88.9%. */
-  width:88.9%; pointer-events:none; z-index:2; text-align:center;
+  width:88.9%; pointer-events:none; z-index:3; text-align:center;
   transition:opacity 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
 
   /* --- зеркало subtitles.TITLE_LOOKS ---------------------------------------
@@ -2439,6 +2451,13 @@ pre#log{
   --title-shadow:0.070em;
   --title-shadow-ink:#7B5CFF;
   --title-font:"Peakclip Sub Marker";
+}
+.clip__title-overlay[data-style="hype_bounce"]{
+  --title-ink:#FFD60A;
+  --title-stroke:0.088em;
+  --title-shadow:0.066em;
+  --title-shadow-ink:#0B0B10;
+  --title-font:"Peakclip Sub Hype";
 }
 
 .clip__title-overlay[data-style="editorial_serif"]{
@@ -2705,6 +2724,7 @@ pre#log{
 .clip__subs-style--minimal_pop .clip__subs-sample{color:var(--acid)}
 .clip__subs-style--neon_drop .clip__subs-sample{color:var(--acid); text-shadow:0 0 8px rgba(216,255,62,.7)}
 .clip__subs-style--marker_box .clip__subs-sample{padding:0 5px; background:#6f5cff; border-radius:3px}
+.clip__subs-style--hype_bounce .clip__subs-sample{color:#24d9d0; text-shadow:2px 2px 0 #000}
 .clip__subs-style--editorial_serif .clip__subs-sample{font-style:italic; font-weight:700; color:#f3ead7}
 /* «Подкаст» — строчные; «Бист» — зелёный курсив с тенью; «Импакт» — узкий жёлтый капс; «ТикТок» — красное на белой плашке */
 .clip__subs-style--podcast_clean .clip__subs-sample{font-weight:800; text-transform:lowercase}
@@ -4144,6 +4164,13 @@ input[type=range].slider:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rg
   line-height:1.4;
 }
 .seqtl__hint.is-error{color:var(--flare)}
+.seqtl__retry{
+  margin-top:6px; padding:5px 9px; border:1px solid var(--acid);
+  color:var(--acid); background:transparent; font:600 .7rem var(--font-mono);
+  cursor:pointer;
+}
+.seqtl__retry:disabled{opacity:.45; cursor:not-allowed}
+.seqtl__retry[hidden]{display:none}
 .seqtl__detail{margin-top:10px}
 .seqtl__detail-label{
   font-family:var(--font-mono); font-size:.64rem; color:var(--text-dim);

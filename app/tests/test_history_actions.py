@@ -107,7 +107,7 @@ def run_service():
     from config import OUTPUT_DIR
     from db import session_factory
     from jobs import history
-    from models import Clip, Job, UsageEvent, User
+    from models import Clip, DeletionTask, Job, UsageEvent, User
 
     blobs.ensure_bucket()
 
@@ -254,7 +254,19 @@ def run_service():
                 queue.render_touches = saved
             check("идёт перерисовка — 409 render_pending",
                   (answer.status_code, answer.json()["detail"]["code"]), (409, "render_pending"))
+            def render_status_unavailable(*args):
+                raise queue.RenderQueueUnavailable()
+            queue.render_touches = render_status_unavailable
+            try:
+                answer = mine.delete(gone)
+            finally:
+                queue.render_touches = saved
+            check("ошибка проверки очереди закрывает удаление истории — 503",
+                  (answer.status_code, answer.json()["detail"]["code"]),
+                  (503, "render_queue_unavailable"))
             with session_factory()() as db:
+                check("нарезка остаётся после ошибки проверки очереди",
+                      db.get(Job, old) is not None, True)
                 db.get(Job, child).status = "queued"
                 db.commit()
             answer = mine.delete(gone)
@@ -311,6 +323,126 @@ def run_service():
             check("история пуста", (answer["runs"], answer["total"]), ([], 0))
             check("пустая история очищается без ошибок", mine.post("/api/runs/clear").json(),
                   {"deleted": 0, "skipped": 0})
+
+            print()
+            print("сбой бакета при удалении нарезки повторяется")
+            retry_run = make_run(owner_id, "Повтор", clips=("retry",))
+            original_delete = blobs.delete_prefix
+            def unavailable(_prefix):
+                raise ConnectionError("storage unavailable")
+            blobs.delete_prefix = unavailable
+            try:
+                check("запись исчезла из истории при сбое бакета",
+                      mine.delete(f"/api/runs/{retry_run}").status_code, 204)
+            finally:
+                blobs.delete_prefix = original_delete
+            with session_factory()() as db:
+                task = db.execute(select(DeletionTask).where(
+                    DeletionTask.job_id == retry_run)).scalar_one_or_none()
+                check("намерение очистки сохранено после коммита", task is not None, True)
+                check("байты нарезки заняты до очистки", task.payload.get("bytes"), 5)
+                check("удалённая нарезка не вернулась",
+                      db.get(Job, retry_run), None)
+            check("объект пережил сбой для повтора", objects(owner_id, retry_run), 1)
+            from obs import metrics
+            check("неоконченная очистка видна оператору",
+                  "peakclip_deletions_pending 1" in metrics.render(), True)
+            from jobs.deletion_tasks import retry_pending
+            check("уборка повторила удаление", retry_pending()["completed"], 1)
+            check("объект удалён после повтора", objects(owner_id, retry_run), 0)
+            with session_factory()() as db:
+                check("намерение убрано после успешной очистки",
+                      db.execute(select(DeletionTask).where(
+                          DeletionTask.job_id == retry_run)).scalar_one_or_none(), None)
+            check("метрика снова нулевая",
+                  "peakclip_deletions_pending 0" in metrics.render(), True)
+
+            print()
+            print("сбой диска при удалении нарезки повторяется")
+            retry_folder_run = make_run(owner_id, "Повтор диска", clips=("disk",))
+            import jobs.cleanup as cleaner
+            original_remove = cleaner.remove_run_folder
+            def locked_folder(_job_id):
+                raise OSError("folder is busy")
+            cleaner.remove_run_folder = locked_folder
+            try:
+                check("история удалена при занятой папке",
+                      mine.delete(f"/api/runs/{retry_folder_run}").status_code, 204)
+            finally:
+                cleaner.remove_run_folder = original_remove
+            check("объект уже убран", objects(owner_id, retry_folder_run), 0)
+            check("папка осталась для повтора",
+                  os.path.isdir(os.path.join(OUTPUT_DIR, str(retry_folder_run))), True)
+            check("уборка повторила удаление папки", retry_pending()["completed"], 1)
+            check("папка удалена",
+                  os.path.isdir(os.path.join(OUTPUT_DIR, str(retry_folder_run))), False)
+
+            print()
+            print("прямое переключение версии и удаление")
+            edit_run = make_run(owner_id, "Версия", clips=("version",))
+            from concurrent.futures import ThreadPoolExecutor
+            from threading import Event
+            from jobs import clip_versions
+            entered_edit, release_edit = Event(), Event()
+            original_switch = clip_versions._switch_now
+            def paused_switch(*_args):
+                entered_edit.set()
+                release_edit.wait(timeout=5)
+                return {"ok": True}
+            clip_versions._switch_now = paused_switch
+            try:
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    version = pool.submit(clip_versions.switch,
+                                          {"clip_url": f"/files/{edit_run}/clip_1.mp4",
+                                           "version_id": "v1"},
+                                          SimpleNamespace(id=owner_id))
+                    check("переключение удерживает блокировку",
+                          entered_edit.wait(timeout=5), True)
+                    refused = mine.delete(f"/api/runs/{edit_run}")
+                    check("удаление ждёт конца переключения",
+                          (refused.status_code, refused.json()["detail"]["code"]),
+                          (409, "version_active"))
+                    clip_refused = mine.delete(
+                        f"/api/jobs/{edit_run}/clips/version")
+                    check("удаление клипа тоже ждёт конца переключения",
+                          (clip_refused.status_code,
+                           clip_refused.json()["detail"]["code"]),
+                          (409, "version_active"))
+                    try:
+                        queue.enqueue_render([{"new_title": "test"}], owner_id)
+                    except queue.RenderQueueUserBusy:
+                        check("новый GPU-прожиг не входит в прямую правку", True, True)
+                    else:
+                        check("новый GPU-прожиг не входит в прямую правку", False, True)
+                    release_edit.set()
+                    check("переключение завершилось", version.result(timeout=10), {"ok": True})
+                edit_account_id = make_user("edit-account@example.com")
+                edit_account_run = make_run(edit_account_id, "Версия другого аккаунта",
+                                            clips=("version",))
+                entered_edit.clear()
+                release_edit.clear()
+                with TestClient(webapp.app) as edit_account:
+                    edit_account.post("/api/auth/login", json={
+                        "email": "edit-account@example.com", "password": "dlinnyiparol"})
+                    with ThreadPoolExecutor(max_workers=1) as pool:
+                        version = pool.submit(clip_versions.switch,
+                                              {"clip_url": f"/files/{edit_account_run}/clip_1.mp4",
+                                               "version_id": "v1"},
+                                              SimpleNamespace(id=edit_account_id))
+                        check("переключение другого аккаунта началось",
+                              entered_edit.wait(timeout=5), True)
+                        account_refused = edit_account.post(
+                            "/api/auth/account/delete", json={"password": "dlinnyiparol"})
+                        check("аккаунт нельзя удалить во время переключения",
+                              account_refused.status_code, 409)
+                        release_edit.set()
+                        check("второе переключение завершилось",
+                              version.result(timeout=10), {"ok": True})
+            finally:
+                release_edit.set()
+                clip_versions._switch_now = original_switch
+            check("после переключения удалить можно",
+                  mine.delete(f"/api/runs/{edit_run}").status_code, 204)
     finally:
         for folder in folders:
             shutil.rmtree(folder, ignore_errors=True)

@@ -122,6 +122,9 @@ export function quotaErrorText(detail, t = fallbackT, lang = 'ru') {
     case 'quota_exhausted':
       return t('quota_empty', 'Минуты на этот месяц закончились. Остаток обновится {date}.')
         .replace('{date}', date);
+    case 'storage_exhausted':
+      return t('quota_storage_empty',
+        'Лимит хранения готовых клипов исчерпан. Удалите старые нарезки или дождитесь их очистки.');
     default:
       return t('quota_err_generic', 'Тариф не покрывает этот запуск.');
   }

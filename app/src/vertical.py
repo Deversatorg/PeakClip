@@ -25,6 +25,7 @@ import asd
 import encoder
 import framing
 import numpy as np
+import progress
 import timings
 import webcam
 from config import FFMPEG, FFPROBE
@@ -332,8 +333,9 @@ def vertical_path(clip_path, mode=None):
 def _run_ffmpeg(cmd, what, cwd=None):
     """Run ffmpeg quietly, and on failure raise with the part of the error
     that actually says what went wrong (ffmpeg's last lines, not its banner)."""
-    result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
-                            encoding="utf-8", errors="replace")
+    result = progress.run_cancellable(
+        cmd, cwd=cwd, capture_output=True, text=True,
+        encoding="utf-8", errors="replace")
     if result.returncode != 0:
         tail = (result.stderr or "").strip().splitlines()[-3:]
         raise RuntimeError(f"{what} failed:\n  " + "\n  ".join(tail))

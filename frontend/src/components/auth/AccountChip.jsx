@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useI18n } from '../../useI18n';
 import { useAccount } from '../../useAccount';
+import { errorText } from './messages';
 import { useAuthEnabled } from '../../useLab';
 import { initialOf } from '../../pages/profile/format';
 import { humanMinutes, resetLabel } from '../../quota';
@@ -52,7 +53,7 @@ function quotaState(quota) {
 
 export default function AccountChip({ onOpenAuth }) {
   const { t, lang } = useI18n();
-  const { account, ready, signOut } = useAccount();
+  const { account, ready, signOut, pending: signingOut, error: signOutError } = useAccount();
   const authEnabled = useAuthEnabled();
   const { open, close, boxRef, buttonProps, menuProps } = usePopover();
   const [quota, setQuota] = useState(null);
@@ -180,10 +181,23 @@ export default function AccountChip({ onOpenAuth }) {
             type="button"
             className="pop__item pop__item--out"
             role="menuitem"
-            onClick={() => { close(); signOut(); }}
+            disabled={signingOut}
+            onClick={async () => {
+              const outcome = await signOut();
+              if (outcome.ok) close();
+            }}
           >
-            {t('acct_signout', 'Выйти')}
+            {signingOut
+              ? t('acct_signout_pending', 'Выходим…')
+              : signOutError
+                ? t('acct_signout_retry', 'Повторить выход')
+                : t('acct_signout', 'Выйти')}
           </button>
+          {signOutError && (
+            <p className="acct__signout-error" role="alert">
+              {errorText(t, signOutError)}
+            </p>
+          )}
         </div>
       )}
     </div>

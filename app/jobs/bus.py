@@ -12,6 +12,7 @@
 библиотеке, и тень на него — источник очень странных ошибок импорта.
 """
 import json
+import time
 
 from settings import settings
 
@@ -19,10 +20,15 @@ from settings import settings
 # хвост, а платить за бесконечную ленту в памяти незачем.
 LOG_LIMIT = 2000
 TTL_SECONDS = 24 * 3600
+# A separate witness for a running worker when Postgres cannot accept its
+# heartbeat. The supervisor refreshes this every second; a dead worker's key
+# expires well before the DB stale threshold.
+WORKER_LEASE_SECONDS = 120
 
 _client = None
 _raw_client = None
-_broken = False
+_retry_at = 0.0
+_RETRY_SECONDS = 5
 
 
 def _key(job_id, suffix):
@@ -35,8 +41,8 @@ def client():
     None — рабочее состояние для локального инструмента без очереди: тогда
     прогресс и журнал живут в памяти процесса, как и раньше (см. memory.py).
     """
-    global _client, _broken
-    if _broken or not settings.redis_url:
+    global _client, _retry_at
+    if not settings.redis_url or time.monotonic() < _retry_at:
         return None
     if _client is None:
         try:
@@ -46,10 +52,11 @@ def client():
                                            socket_timeout=2,
                                            socket_connect_timeout=2)
             _client.ping()
+            _retry_at = 0.0
         except Exception as exc:
             print(f"Очередь: Redis недоступен ({exc})", flush=True)
             _client = None
-            _broken = True
+            _retry_at = time.monotonic() + _RETRY_SECONDS
     return _client
 
 
@@ -79,8 +86,8 @@ def available() -> bool:
 
 def reset():
     """Забыть клиентов — для тестов, меняющих адрес на ходу."""
-    global _client, _raw_client, _broken
-    _client, _raw_client, _broken = None, None, False
+    global _client, _raw_client, _retry_at
+    _client, _raw_client, _retry_at = None, None, 0.0
 
 
 # --- прогресс -------------------------------------------------------------
@@ -158,8 +165,7 @@ def request_cancel(job_id):
     if connection is None:
         return False
     try:
-        connection.set(_key(job_id, "cancel"), "1", ex=TTL_SECONDS)
-        return True
+        return bool(connection.set(_key(job_id, "cancel"), "1", ex=TTL_SECONDS))
     except Exception as exc:
         print(f"Очередь: отмена не записана ({exc})", flush=True)
         return False
@@ -179,15 +185,43 @@ def is_cancelled(job_id) -> bool:
 
 
 def clear(job_id):
-    """Убрать всё про задачу. Зовётся, когда задача снята до запуска."""
+    """Убрать всё про задачу; вернуть False, если Redis не подтвердил очистку."""
     connection = client()
     if connection is None:
-        return
+        return False
     try:
         connection.delete(_key(job_id, "progress"), _key(job_id, "log"),
                           _key(job_id, "log_total"), _key(job_id, "cancel"))
+        return True
     except Exception:
-        pass
+        return False
+
+
+def touch_worker(job_id) -> bool:
+    """Refresh an ephemeral worker lease independently of Postgres."""
+    connection = client()
+    if connection is None:
+        return False
+    try:
+        return bool(connection.set(_key(job_id, "worker_alive"), "1",
+                                   ex=WORKER_LEASE_SECONDS))
+    except Exception:
+        return False
+
+
+def worker_alive(job_id) -> bool | None:
+    """True/False for a readable Redis; None when configured Redis is down."""
+    if not settings.redis_url:
+        # Local mode has no worker lease by design. Keep DB-only stale-job
+        # recovery working there; an outage of configured Redis is different.
+        return False
+    connection = client()
+    if connection is None:
+        return None
+    try:
+        return bool(connection.exists(_key(job_id, "worker_alive")))
+    except Exception:
+        return None
 
 
 # --- что умеет воркер -------------------------------------------------------

@@ -6,15 +6,21 @@ import json
 import math
 import os
 import re
-import subprocess
+import threading
 import wave
+from contextlib import contextmanager
 
 import numpy as np
+import progress
 import speech
 from config import CACHE_DIR, FFMPEG
+from candidate_cache_store import vod_lease
 from media_timing import download_exact_media, timing_record, save_timing, verified_timing
 
 MEDIA_CACHE_VERSION = "candidate-media-v3-exact"
+# Old transcript files could contain false silence after an ASR runtime error.
+# Invalidate only transcripts so verified audio stays reusable.
+TRANSCRIPT_CACHE_SCHEMA = 3
 DEFAULT_MAX_DURATION = 40
 BOUNDARY_VERSION = "context-boundaries-v1"
 
@@ -36,6 +42,14 @@ def _safe_media_error(exc):
             re.fullmatch(pattern, detail) for pattern in _SAFE_MEDIA_ERRORS):
         return detail
     return type(exc).__name__
+
+
+def _cache_component(value, name):
+    """IDs become directory names; reject separators and traversal on every OS."""
+    value = str(value)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value):
+        raise ValueError(f"Invalid {name} for candidate cache")
+    return value
 
 
 def bounded_transcript(segments, duration):
@@ -304,16 +318,44 @@ class CandidateMediaCache:
     def __init__(self, url, vod_id, model_size="base", language=None,
                  downloader=None, transcriber=None, cache_root=None):
         self.url = url
-        self.vod_id = str(vod_id)
+        self.vod_id = _cache_component(vod_id, "vod_id")
         self.model_size = model_size
         self.language = language
         self.root = cache_root or os.path.join(CACHE_DIR, "candidates", self.vod_id)
+        self._lease_state = threading.local()
         self.downloader = downloader or self._download_audio
         self.uses_default_transcriber = transcriber is None
         self.transcriber = transcriber or self._transcribe
 
+    @contextmanager
+    def lease(self):
+        """Protect this VOD's cache throughout a read/write batch."""
+        depth = getattr(self._lease_state, "depth", 0)
+        if depth:
+            self._lease_state.depth = depth + 1
+            try:
+                yield
+            finally:
+                self._lease_state.depth -= 1
+            return
+        with vod_lease(os.path.dirname(self.root), self.vod_id):
+            self._lease_state.depth = 1
+            try:
+                os.makedirs(self.root, exist_ok=True)
+                os.utime(self.root, None)  # cache hits count as recent use
+                yield
+            finally:
+                try:
+                    os.utime(self.root, None)  # detect writes after a cleaner scan
+                except OSError:
+                    pass
+                self._lease_state.depth = 0
+
     def _paths(self, candidate_id, start, end):
-        folder = os.path.join(self.root, candidate_id)
+        folder = os.path.join(self.root, _cache_component(candidate_id, "candidate_id"))
+        root = os.path.realpath(self.root)
+        if os.path.commonpath((root, os.path.realpath(folder))) != root:
+            raise ValueError("Candidate cache path leaves its root")
         digest = hashlib.sha1(
             f"{MEDIA_CACHE_VERSION}:{start:.3f}:{end:.3f}:{self.model_size}:"
             f"{self.language or 'auto'}".encode()
@@ -325,7 +367,8 @@ class CandidateMediaCache:
         )
 
     def _download_audio(self, start, end, wav_path):
-        return download_exact_media(self.url, start, end, wav_path, kind="audio")
+        return download_exact_media(self.url, start, end, wav_path, kind="audio",
+                                    runner=progress.run_cancellable)
 
     def _transcribe(self, wav_path):
         # Язык один на запись: первый уверенный ответ голосования (~1.6 с на
@@ -334,7 +377,8 @@ class CandidateMediaCache:
         # пользователя), иначе кэш промахивался бы до и после закрепления.
         language = self.language or getattr(self, "_pinned_language", None)
         segments, detected, confidence = speech.get_speech_segments(
-            wav_path, self.model_size, language, with_confidence=True)
+            wav_path, self.model_size, language, with_confidence=True,
+            raise_on_error=True)
         if language is None and detected and confidence >= speech.LANGUAGE_PIN_MIN:
             self._pinned_language = detected
         return segments
@@ -342,12 +386,17 @@ class CandidateMediaCache:
     @staticmethod
     def _audio_from_media(media_path, wav_path, duration=None):
         duration_args = ["-t", f"{duration:.6f}"] if duration is not None else []
-        subprocess.run(
+        progress.run_cancellable(
             [FFMPEG, "-y", "-i", media_path, *duration_args, "-vn", "-ac", "1", "-ar", "16000", wav_path],
             check=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=180,
         )
 
     def enrich(self, candidate, media_path=None, bounds=None, max_duration=DEFAULT_MAX_DURATION):
+        with self.lease():
+            return self._enrich_locked(candidate, media_path, bounds, max_duration)
+
+    def _enrich_locked(self, candidate, media_path, bounds, max_duration):
         enriched = dict(candidate)
         cid = candidate["candidate_id"]
         start, end = bounds or analysis_bounds(candidate, max_duration=max_duration)
@@ -357,23 +406,33 @@ class CandidateMediaCache:
             "start": start, "end": end, "version": MEDIA_CACHE_VERSION,
         }
 
+        audio_stage = "cache_verify"
         try:
             media_timing = verified_timing(wav_path, start, end, "audio")
             if media_timing is None:
+                audio_stage = "preview_verify" if media_path else "download"
                 if media_path and verified_timing(media_path, start, end):
+                    audio_stage = "preview_extract"
                     self._audio_from_media(media_path, wav_path, end-start)
                 else:
+                    audio_stage = "download"
                     self.downloader(start, end, wav_path)
                 # Also verify injected downloaders and decoded preview audio.
+                audio_stage = "output_verify"
                 media_timing = timing_record(wav_path, start, end, "audio")
+                audio_stage = "receipt_save"
                 save_timing(wav_path, media_timing)
             enriched["audio_cache"] = wav_path
             enriched["media_timing"] = media_timing
+        except InterruptedError:
+            raise
         except Exception as exc:
             # Downloader exceptions may contain temporary signed media URLs.
-            print(f"Audio unavailable for {cid}: {_safe_media_error(exc)}")
+            print(f"Audio unavailable for {cid} at {start:.3f}-{end:.3f} "
+                  f"({audio_stage}): {_safe_media_error(exc)}")
             enriched.update(transcript=[], transcript_text="", acoustic={}, media_status="audio_error",
-                            media_error_type=type(exc).__name__)
+                            media_error_type=type(exc).__name__,
+                            media_error_stage=audio_stage)
             return attach_timing_diagnostic(enriched, max_duration=max_duration)
 
         transcript = None
@@ -383,6 +442,7 @@ class CandidateMediaCache:
                 with open(transcript_path, encoding="utf-8") as handle:
                     payload = json.load(handle)
                     if (isinstance(payload, dict)
+                            and payload.get("schema_version") == TRANSCRIPT_CACHE_SCHEMA
                             and payload.get("media_cache_version") == MEDIA_CACHE_VERSION
                             and payload.get("audio_sha256") == media_timing["sha256"]
                             and payload.get("analysis_window") == {"start": start, "end": end}
@@ -400,7 +460,7 @@ class CandidateMediaCache:
                     transcript = bounded_transcript(transcript, media_timing["duration"])
                     with open(transcript_path, "w", encoding="utf-8") as handle:
                         json.dump({
-                            "schema_version": 2,
+                            "schema_version": TRANSCRIPT_CACHE_SCHEMA,
                             "media_cache_version": MEDIA_CACHE_VERSION,
                             "model_size": self.model_size,
                             "language": self.language,
@@ -408,9 +468,12 @@ class CandidateMediaCache:
                             "audio_sha256": media_timing["sha256"],
                             "segments": transcript,
                         }, handle, ensure_ascii=False, indent=2)
+                except InterruptedError:
+                    raise
                 except Exception as exc:
                     print(f"Transcript unavailable for {cid}: {exc}")
-                    transcript_error = type(exc).__name__
+                    transcript_error = getattr(
+                        exc, "original_error_type", type(exc).__name__)
                     transcript = []
 
         transcript = bounded_transcript(transcript or [], media_timing["duration"])
@@ -423,6 +486,8 @@ class CandidateMediaCache:
             enriched["acoustic"] = acoustic_features(
                 wav_path, transcript, float(candidate["event_seconds"]) - start
             )
+        except InterruptedError:
+            raise
         except Exception as exc:
             print(f"Acoustic analysis unavailable for {cid}: {exc}")
             enriched["acoustic"] = {}
@@ -479,11 +544,15 @@ class CandidateMediaCache:
 
     def enrich_all(self, candidates, media_paths=None, max_duration=DEFAULT_MAX_DURATION):
         media_paths = media_paths or {}
-        return [
-            self.enrich(
-                candidate,
-                media_path=media_paths.get(candidate["candidate_id"]),
-                max_duration=max_duration,
-            )
-            for candidate in candidates
-        ]
+        with self.lease():
+            enriched = []
+            for candidate in candidates:
+                progress.check_cancelled()
+                enriched.append(self._enrich_locked(
+                    candidate,
+                    media_path=media_paths.get(candidate["candidate_id"]),
+                    bounds=None,
+                    max_duration=max_duration,
+                ))
+                progress.check_cancelled()
+            return enriched

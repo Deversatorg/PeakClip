@@ -8,16 +8,20 @@ Redis. Веб-процесс здесь только записывает и ч�
 Выбирает между ними store.py — по наличию адреса базы.
 """
 import uuid
+from datetime import timedelta
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
+import blobs
 from jobs import bus, clip_feedback, clip_files, links, queue
 from jobs.sweeper import sweep_stale
+from obs import failures
 from settings import settings
 
-ACTIVE = ("queued", "running")
+ACTIVE = ("queued", "running", "publishing")
+IDEMPOTENCY_WINDOW = timedelta(hours=24)
 
 
 def _session():
@@ -25,16 +29,14 @@ def _session():
     return session_factory()()
 
 
-def _job_or_none(db, job_id, user, lock=False):
-    """Задача этого человека. Чужая и несуществующая неразличимы намеренно.
-
-    `lock` — взять строку под блокировку до конца транзакции: см. cancel."""
+def _job_or_none(db, job_id, user, *, for_update=False):
+    """Задача этого человека; при необходимости блокирует строку до commit."""
     from models import Job
     try:
         key = uuid.UUID(str(job_id))
     except (ValueError, AttributeError, TypeError):
         return None
-    job = db.get(Job, key, with_for_update=lock)
+    job = db.get(Job, key, with_for_update=for_update)
     if job is None:
         return None
     if user is not None and str(job.user_id) != str(user.id):
@@ -42,22 +44,46 @@ def _job_or_none(db, job_id, user, lock=False):
     return job
 
 
-def create(req, user, unmetered=False):
+def _idempotency_row(db, user_id, key_hash):
+    from models import Job
+    return db.execute(select(Job).where(
+        Job.user_id == user_id, Job.idempotency_key_hash == key_hash
+    )).scalar_one_or_none()
+
+
+def _idempotency_result(job, request_hash, moment):
+    if (job is None or job.idempotency_expires_at is None
+            or job.idempotency_expires_at <= moment):
+        return None
+    if job.idempotency_request_hash != request_hash:
+        raise HTTPException(409, "idempotency_conflict")
+    # Enqueue failed before the worker accepted the job. The browser retains
+    # the key on 503, so replay must try a new launch after Redis recovers.
+    if job.status == "error" and job.error_kind == "QueueUnavailable":
+        return None
+    return str(job.id)
+
+
+def idempotent_job(user, key_hash, request_hash):
+    """Return an already accepted launch before pause/rate/quota admission."""
+    from auth.sessions import now
+    with _session() as db:
+        return _idempotency_result(
+            _idempotency_row(db, user.id, key_hash), request_hash, now())
+
+
+def create(req, user, unmetered=False, *, idempotency=None, admit=None):
     """Строка в базе плюс задача в очереди. Возвращает идентификатор.
 
     `unmetered` — лимиты сняты режимом разработчика. Флаг едет к воркеру в
     параметрах прогона, но полем JobRequest не является: его ставит сервер
     после проверки прав, а не присылает браузер.
     """
-    from models import Job
+    from models import Job, User
 
     params = req.model_dump(mode="json")
     if unmetered:
         params["unmetered"] = True
-
-    if not queue.available():
-        raise HTTPException(503, "Очередь недоступна: не настроен PEAKCLIP_REDIS_URL "
-                                 "или Redis не отвечает")
 
     with _session() as db:
         # Перед постановкой — уборка призраков: прогон умершего воркера иначе
@@ -65,11 +91,44 @@ def create(req, user, unmetered=False):
         # ничего не запустит.
         sweep_stale(db)
 
+        # Один замок на короткую транзакцию постановки. Без него два API-процесса
+        # могут одновременно увидеть свободное последнее место и переполнить
+        # очередь. Воркеры и чтение состояния этот замок не задерживает.
+        db.execute(text("SELECT pg_advisory_xact_lock(806049271)"))
+        owner = db.execute(
+            select(User).where(User.id == user.id).with_for_update()
+        ).scalar_one_or_none()
+        if owner is None or owner.deleted_at is not None:
+            raise HTTPException(401, "Нужно войти")
+
+        moment = None
+        if idempotency is not None:
+            from auth.sessions import now
+            key_hash, request_hash = idempotency
+            moment = now()
+            prior = _idempotency_row(db, user.id, key_hash)
+            replay = _idempotency_result(prior, request_hash, moment)
+            if replay is not None:
+                return replay
+            if prior is not None:
+                # A key may be reused after 24 hours. Release its unique claim
+                # while retaining the original job in the 90-day history.
+                prior.idempotency_key_hash = None
+                prior.idempotency_request_hash = None
+                prior.idempotency_expires_at = None
+                db.flush()
+
+        if not queue.available():
+            raise HTTPException(503, "queue_unavailable")
+
         # Ограничение ёмкости очереди: не накапливаем хвост задач при загруженном воркере
         queued_count = db.scalar(select(func.count()).select_from(Job).where(Job.status == "queued")) or 0
         if queued_count >= settings.queue_max_waiting:
-            raise HTTPException(503, "Очередь заполнена. Попробуйте позже.",
+            raise HTTPException(503, "queue_full",
                                 headers={"Retry-After": "30"})
+
+        if admit is not None:
+            admit()
 
         from utils import get_cached_vod_title
         cached_title = get_cached_vod_title(req.url)
@@ -82,6 +141,9 @@ def create(req, user, unmetered=False):
             vod_id=_vod_id(req.url),
             title=cached_title or "",
             params=params,
+            idempotency_key_hash=idempotency[0] if idempotency else None,
+            idempotency_request_hash=idempotency[1] if idempotency else None,
+            idempotency_expires_at=moment + IDEMPOTENCY_WINDOW if idempotency else None,
         )
         db.add(job)
         try:
@@ -94,17 +156,30 @@ def create(req, user, unmetered=False):
                                      "Дождитесь его завершения.") from None
         job_id = str(job.id)
 
-    if not queue.enqueue(job_id):
+    try:
+        enqueued = queue.enqueue(job_id)
+    except Exception as exc:  # noqa: BLE001 — Redis may fail after DB commit
+        # The command might have reached Redis even if its reply was lost.
+        # Reconcile against the DB below instead of leaving a queued ghost.
+        print(f"queue_enqueue_failed error_kind={type(exc).__name__}", flush=True)
+        enqueued = False
+    if not enqueued:
         with _session() as db:
-            job = db.get(type(job), uuid.UUID(job_id))
-            if job is not None:
+            job = db.execute(select(Job).where(Job.id == uuid.UUID(job_id))
+                             .with_for_update()).scalar_one_or_none()
+            if job is not None and job.status == "queued":
+                from auth.sessions import now
                 job.status = "error"
                 job.error = "Очередь недоступна: задача не поставлена"
                 # Причиной в метриках: это поломка самого сервиса, а не
                 # прогона, и разбирается она отдельно от падений пайплайна.
                 job.error_kind = "QueueUnavailable"
+                job.finished_at = now()
                 db.commit()
-        raise HTTPException(503, "Очередь недоступна: задача не поставлена")
+            elif job is not None:
+                # A worker already picked it up before the Redis reply failed.
+                return job_id
+        raise HTTPException(503, "queue_unavailable")
     return job_id
 
 
@@ -141,7 +216,7 @@ def describe(job):
     }
 
 
-def active_for(user):
+def resume_active_for(user):
     """Идущий или ждущий очереди прогон человека — или None.
 
     Уборка призраков — перед поиском, как и перед постановкой: прогон
@@ -167,10 +242,15 @@ def view(job_id, user, log_from=0):
         if job is None:
             return None
         meta = describe(job)
+        if job.kind == "run" and job.status in ("done", "error", "cancelled"):
+            from jobs.store import retry_params
+            meta["retry_params"] = retry_params(job.params)
         result = dict(job.result or {})
-        clips = result.pop("clips", [])
+        clips = [dict(clip) for clip in result.pop("clips", [])]
+        folder = str(job.id)
         status = job.status
         error = job.error
+        error_kind = job.error_kind
         submitted = job.feedback_submitted
         stored_progress = job.progress
         extension = latest_extension(db, job.id) if job.kind == "run" else None
@@ -179,20 +259,30 @@ def view(job_id, user, log_from=0):
         ratings = clip_feedback.ratings_for(db, job.user_id, [job.id]).get(job.id, {})
 
     lines, total = bus.read_log(job_id, log_from)
+    # Redis may still contain lines written before worker-side redaction (or
+    # by another producer). Enforce the public boundary when reading too.
+    lines = [failures.strip_paths(line) for line in lines]
     # Снимок из Redis — пока прогон идёт; после завершения он там ещё сутки, но
     # итоговый снимок лежит в базе и переживает их.
-    live = bus.read_progress(job_id)
+    # The GPU worker's Redis snapshot may still say "finished" while the
+    # independent publisher is transferring files. The DB snapshot is the
+    # authoritative state for this handoff.
+    live = None if status == "publishing" else bus.read_progress(job_id)
+    from jobs.rerender import restore_available
+    for clip in clips:
+        clip["restorable"] = restore_available(folder, clip)
     # Ссылки на файлы подписываются при чтении: сохранённая ссылка протухла бы
     # через 15 минут у человека на глазах.
     clips, signed_plot = links.sign(clips, result.get("plot_id"),
-                                    user.id if user is not None else None)
+                                    user.id if user is not None else None, job.id)
     clips = [{**clip, "rating": ratings.get(clip_files.clip_key(clip))} for clip in clips]
     return {
         "status": status,
-        "error": error,
+        "error": failures.strip_paths(error) if error else error,
+        "error_kind": error_kind,
         "clips": clips,
         "result": result,
-        "plot_url": signed_plot or result.get("plot_url"),
+        "plot_url": signed_plot if blobs.enabled() else result.get("plot_url"),
         "feedback_submitted": bool(submitted),
         "progress": live or stored_progress or {},
         "log_lines": lines,
@@ -232,8 +322,14 @@ def latest_extension(db, job_id):
     ).scalar_one_or_none()
     if row is None:
         return None
-    return {"id": str(row.id), "status": row.status, "error": row.error,
-            "ops": list((row.params or {}).get("ops") or [])}
+    # Old rows may predate write-side sanitization. The parent job endpoint
+    # returns this payload directly, so clean both levels at the read boundary.
+    ops = [dict(op, error=failures.strip_paths(op["error"]))
+           if isinstance(op, dict) and op.get("error") else op
+           for op in (row.params or {}).get("ops") or []]
+    return {"id": str(row.id), "status": row.status,
+            "error": failures.strip_paths(row.error) if row.error else row.error,
+            "ops": ops}
 
 
 def owns_folder(folder, user):
@@ -246,21 +342,29 @@ def owns_folder(folder, user):
     if user is None:
         return False
     with _session() as db:
+        from models import User
+        owner = db.get(User, user.id)
+        if owner is None or owner.deleted_at is not None:
+            return False
         return _job_or_none(db, folder, user) is not None
 
 
 def cancel(job_id, user):
     with _session() as db:
-        # Под блокировкой, как и взятие задачи воркером (runner.run_job): без
-        # неё отмена и воркер в одну секунду оба читали «queued». Отмена
-        # писала cancelled и стирала флаг отмены, воркер поверх писал running —
-        # и отменённый прогон шёл дальше. Теперь кто-то из двоих ждёт другого:
-        # либо воркер увидит cancelled, либо отмена — running и мягкий путь.
-        job = _job_or_none(db, job_id, user, lock=True)
+        # Worker pickup locks the same row until it commits "running". Wait
+        # here so a concurrent cancel cannot act on stale "queued" and then
+        # clear the Redis cancel flag from a worker that has already started.
+        job = _job_or_none(db, job_id, user, for_update=True)
         if job is None:
             return None
         if job.status not in ACTIVE:
             return {"ok": False, "status": job.status}
+        if job.status == "publishing":
+            handoff = dict(job.publication_data or {})
+            handoff["cancel_requested"] = True
+            job.publication_data = handoff
+            db.commit()
+            return {"ok": True, "status": "publishing"}
         was_queued = job.status == "queued"
         if was_queued:
             # До воркера задача не дошла: закрываем сразу, ждать некого.
@@ -271,7 +375,10 @@ def cancel(job_id, user):
             db.commit()
 
     # Мягкая отмена: флаг видит пайплайн и выходит сам, прибрав за собой.
-    bus.request_cancel(job_id)
+    recorded = bus.request_cancel(job_id)
+    if not was_queued and not recorded:
+        raise HTTPException(503, "cancel_unavailable",
+                            headers={"Retry-After": "5"})
     if was_queued:
         queue.stop(job_id)
         bus.clear(job_id)
@@ -289,7 +396,27 @@ def force_stop(job_id, user):
         job = _job_or_none(db, job_id, user)
         if job is None:
             return None
+        if job.status == "publishing":
+            return cancel(job_id, user)
     return {"ok": queue.stop(job_id)}
+
+
+def _apply_clip_update(job, filename, new_title, files=None):
+    """Update one clip in the locked Job row without committing the session."""
+    payload = dict(job.result or {})
+    clips = [dict(clip) for clip in payload.get("clips", [])]
+    touched = False
+    for clip in clips:
+        if clip.get("clip") == filename or clip.get("vertical_file") == filename:
+            if new_title is not None:
+                clip["title"] = new_title
+            if files:
+                clip["files"] = {**(clip.get("files") or {}), **files}
+            touched = True
+    if touched:
+        payload["clips"] = clips
+        job.result = payload
+    return touched
 
 
 def rename_clip(folder, filename, new_title, user, files=None):
@@ -309,21 +436,12 @@ def rename_clip(folder, filename, new_title, user, files=None):
     from jobs.clip_manage import locked_job
     with _session() as db:
         job = locked_job(db, folder, user)
-        if job is None:
-            return
-        payload = dict(job.result or {})
-        clips = [dict(clip) for clip in payload.get("clips", [])]
-        touched = False
-        for clip in clips:
-            if clip.get("clip") == filename or clip.get("vertical_file") == filename:
-                clip["title"] = new_title
-                if files:
-                    clip["files"] = {**(clip.get("files") or {}), **files}
-                touched = True
+        if job is None or job.retention_state != "live":
+            return False
+        touched = _apply_clip_update(job, filename, new_title, files)
         if touched:
-            payload["clips"] = clips
-            job.result = payload
             db.commit()
+        return touched
 
 
 def mark_feedback(job_id, user):
@@ -391,3 +509,40 @@ def recent(user, limit=20):
             "status": row.status,
             "clips": (row.result or {}).get("clips", []),
         } for row in rows]
+
+
+def active_for(user):
+    """Small owner-scoped status for a returning user's persistent job."""
+    from models import Job
+    with _session() as db:
+        row = db.execute(
+            select(Job).where(Job.user_id == user.id, Job.status.in_(ACTIVE))
+            .order_by(Job.queued_at.desc()).limit(1)
+        ).scalar_one_or_none()
+        if row is None:
+            return None
+        job_id = str(row.id)
+        status = row.status
+        platform = row.platform
+        title = row.title
+        queued_at = row.queued_at.isoformat()
+        stored_progress = row.progress or {}
+
+    progress = bus.read_progress(job_id) or stored_progress
+    if not isinstance(progress, dict):
+        progress = {}
+    try:
+        percent = max(0, min(100, int(progress.get("percent") or 0)))
+    except (TypeError, ValueError):
+        percent = 0
+    vod = progress.get("vod") or {}
+    if not isinstance(vod, dict):
+        vod = {}
+    return {
+        "jobId": job_id,
+        "status": status,
+        "platform": platform,
+        "title": title or vod.get("title") or "",
+        "queuedAt": queued_at,
+        "percent": percent,
+    }

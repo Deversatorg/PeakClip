@@ -19,9 +19,11 @@ gauge, а не counter: counter обязан только расти, а окн�
 Наружу это не смотрит: порт API не опубликован, а Caddy на `/metrics`
 отвечает 404 (см. Caddyfile).
 """
+import re
 import time
 
 WINDOW_HOURS = 24
+_DB_DUMP_KEY = re.compile(r"backups/db/peakclip-\d{8}T\d{6}Z\.dump\Z")
 
 
 def render() -> str:
@@ -105,7 +107,7 @@ def _jobs(out):
         # Сейчас в работе — по этому числу видно, занята ли карта.
         for status, kind, count in db.execute(sql(
                 "SELECT status, kind, count(*) FROM jobs "
-                "WHERE status IN ('queued','running') GROUP BY status, kind")):
+                "WHERE status IN ('queued','running','publishing') GROUP BY status, kind")):
             out.gauge("peakclip_jobs_active", count,
                       "Прогоны, которые ещё не закончились", status=status, kind=kind)
 
@@ -169,6 +171,26 @@ def _jobs(out):
         out.gauge("peakclip_queue_wait_seconds", round(float((row and row[0]) or 0), 1),
                   "Сколько ждёт самый старый прогон в очереди")
 
+        row = db.execute(sql(
+            "SELECT count(*), extract(epoch from now() - min(render_finished_at)) "
+            "FROM jobs WHERE status = 'publishing'")).first()
+        out.gauge("peakclip_publication_jobs", (row and row[0]) or 0,
+                  "Прогоны, ожидающие подтверждения файлов в хранилище")
+        out.gauge("peakclip_publication_oldest_seconds",
+                  round(float((row and row[1]) or 0), 1),
+                  "Возраст самого старого незавершённого сохранения файлов")
+
+        # Если quota.settle не записал итог после завершения job, резерв
+        # продолжает отнимать минуты у пользователя. Пять минут даём на
+        # завершение транзакций, затем это уже задача для оператора.
+        row = db.execute(sql(
+            "SELECT count(*) FROM usage_events u JOIN jobs j ON j.id = u.job_id "
+            "WHERE u.kind = 'reserved' AND j.status IN ('done','error','cancelled') "
+            "AND j.finished_at < now() - interval '5 minutes'"
+        )).first()
+        out.gauge("peakclip_quota_unsettled", (row and row[0]) or 0,
+                  "Завершённые задания с неосвобождённым резервом минут")
+
 
 # --- очередь и воркеры --------------------------------------------------------
 
@@ -221,10 +243,18 @@ def _storage(out):
     with session_factory()() as db:
         row = db.execute(sql(
             "SELECT coalesce(sum(bytes),0), count(*) FROM clips")).first()
+        deletions = db.execute(sql(
+            "SELECT count(*), coalesce(extract(epoch from now() - min(created_at)),0) "
+            "FROM deletion_tasks")).first()
     out.gauge("peakclip_storage_bytes", (row and row[0]) or 0,
               "Занято готовыми клипами")
     out.gauge("peakclip_storage_objects", (row and row[1]) or 0,
               "Объектов в хранилище")
+    out.gauge("peakclip_deletions_pending", (deletions and deletions[0]) or 0,
+              "Удаления файлов, ожидающие повтора")
+    out.gauge("peakclip_deletion_oldest_seconds", round(float(
+        (deletions and deletions[1]) or 0)),
+        "Возраст самого старого незавершённого удаления")
 
 
 def _backups(out):
@@ -240,11 +270,23 @@ def _backups(out):
         return
     try:
         answer = blobs.client().list_objects_v2(
-            Bucket=settings.storage_bucket, Prefix="backups/", MaxKeys=1000)
+            Bucket=settings.storage_bucket, Prefix="backups/db/peakclip-", MaxKeys=1000)
     except Exception:  # noqa: BLE001
+        # An unreadable bucket is not an empty metric: the backup alert uses
+        # backup_present=0 to wake operators, while this gauge tells them why.
+        out.gauge("peakclip_backup_readable", 0, "Удалось ли проверить бакет дампов")
+        out.gauge("peakclip_backup_present", 0, "Есть ли хоть один дамп базы")
         return
+    if answer.get("IsTruncated"):
+        # We cannot identify the newest dump from an incomplete S3 listing.
+        out.gauge("peakclip_backup_readable", 0, "Удалось ли проверить бакет дампов")
+        out.gauge("peakclip_backup_present", 0, "Есть ли хоть один дамп базы")
+        return
+    out.gauge("peakclip_backup_readable", 1, "Удалось ли проверить бакет дампов")
     newest = None
     for item in answer.get("Contents", []):
+        if not _DB_DUMP_KEY.fullmatch(item.get("Key", "")):
+            continue
         stamp = item.get("LastModified")
         if stamp and (newest is None or stamp > newest):
             newest = stamp

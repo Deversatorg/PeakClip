@@ -102,6 +102,7 @@ BLACK = "&H00000000"
 # файла Google Fonts (fontTools instancer, wght=800). Вариативный libass
 # открыл бы в начертании по умолчанию, то есть Regular.
 UNBOUNDED_FONTS = (("Unbounded-ExtraBold.ttf", "Unbounded ExtraBold"),) + HEAVY_FONTS
+RUSSO_FONTS = (("RussoOne-Regular.ttf", "Russo One"),) + HEAVY_FONTS
 LORA_FONTS = (("Lora-Bold.ttf", "Lora"),) + HEAVY_FONTS
 # Курсив — отдельный файл того же семейства: \i1 в тексте libass разрешает в
 # него, если файл лежит рядом в fontsdir. Без файла курсив был бы наклонённым
@@ -125,6 +126,9 @@ TIKTOK_FONTS = (("TikTokSans-Bold.ttf", "TikTok Sans Bold"),) + HEAVY_FONTS
 INK = "&H00100B0B"           # #0B0B10 — чернила интерфейса, мягче чистого чёрного
 VIOLET = "&H00FF5C7B"        # #7B5CFF — плашка; белый на ней 4.4:1, для кегля 90+ с запасом
 VIOLET_DEEP = "&H004D0F1B"   # #1B0F4D — жёсткая тень под плашкой
+SUN = "&H000AD6FF"           # #FFD60A
+CORAL = "&H006D4DFF"         # #FF4D6D
+AQUA = "&H00D6E62E"          # #2EE6D6
 PAPER = "&H00E7F1F6"         # #F6F1E7 — тёплая бумага вместо чистого белого
 APRICOT = "&H005CB3FF"       # #FFB35C
 BEAST_GREEN = "&H005AFF39"   # #39FF5A — ключевое слово MrBeast
@@ -244,6 +248,27 @@ STYLES = {
         ShadeBorder=6,
         ShadeBlur=16,
         ShadeAlpha="&H58&",
+    ),
+
+    # Сохраняем прежний стиль для уже созданных клипов и сохранённых настроек.
+    "hype_bounce": dict(
+        _BASE_STYLE,
+        Name="HypeBounce",
+        Fonts=RUSSO_FONTS,
+        Fontsize=84,
+        OutlineColour=INK,
+        Outline=7,
+        HighlightColour=SUN,
+        HighlightCycle=(SUN, CORAL, AQUA),
+        HighlightScale=100,
+        Uppercase=True,
+        Layers="hype",
+        ExtrudeColour=INK,
+        ExtrudeSteps=3,
+        ExtrudeStep=(3, 4),
+        Tilt=3,
+        Pop=(40, 118, 90, 170),
+        PopFadeMs=60,
     ),
 
     # Редакция: засечки, обычный регистр, тёплая палитра. Ещё не сказанные слова
@@ -414,6 +439,12 @@ TITLE_LOOKS = {
         "Outline": 5,
         "Shadow": 7,
         "ShadowColour": VIOLET,
+    },
+    "hype_bounce": {
+        "Colour": SUN,
+        "Outline": 8,
+        "Shadow": 6,
+        "ShadowColour": INK,
     },
     # Бумага с мягкой тенью: заголовок не должен кричать громче субтитров.
     "editorial_serif": {
@@ -1065,6 +1096,35 @@ def _layered_passes(style, chunk, target, chunk_no, anchor, k):
                                      head(), seal=True, gap=gap)),
             (3, name, _compose(words, text, target, head(), gap=gap)),
         ]
+
+    if kind == "hype":
+        cycle = style.get("HighlightCycle") or (style["HighlightColour"],)
+        accent = _override_colour(cycle[chunk_no % len(cycle)])
+        tilt = style["Tilt"] if chunk_no % 2 == 0 else -style["Tilt"]
+        lean = f"\\frz{_num(tilt)}"
+        start, over, mid_ms, end_ms = style["Pop"]
+        pop = (f"\\alpha&HFF&\\t(0,{style['PopFadeMs']},\\alpha&H00&)"
+               f"\\fscy{start}\\t(0,{mid_ms},\\fscy{over})\\t({mid_ms},{end_ms},\\fscy100)")
+
+        def letters(fill, edge, hot_fill=None):
+            def tags(j):
+                if j > target:
+                    return f"\\alpha&HFF&\\bord{bord}\\shad0\\blur0\\fscy100"
+                colour = hot_fill if (j == target and hot_fill) else fill
+                body = f"\\c{colour}\\3c{edge}\\bord{bord}\\shad0\\blur0"
+                return body + (pop if j == target else "\\alpha&H00&\\fscy100")
+            return tags
+
+        depth = _override_colour(style["ExtrudeColour"])
+        step_x, step_y = style["ExtrudeStep"]
+        steps = style["ExtrudeSteps"]
+        passes = []
+        for layer, n in enumerate(range(steps, 0, -1)):
+            passes.append((layer, name, _compose(words, letters(depth, depth), target,
+                                                  head(step_x * n, step_y * n, lean))))
+        passes.append((steps, name, _compose(words, letters(primary, outline, accent),
+                                             target, head(extra=lean))))
+        return passes
 
     if kind == "beast":
         cycle = style.get("HighlightCycle") or (style["HighlightColour"],)

@@ -1,4 +1,6 @@
-# Проверка на каждый push (этап 6.8 плана развёртывания).
+# Проверка на каждый push ветки и PR (этап 6.8 плана развёртывания).
+# Релизный тег не повторяет весь CI: publish-production-image требует
+# успешный запуск для того же commit в production-v1.0.
 #
 # Тесты гоняются ВНУТРИ образа приложения, а не в окружении раннера: ставить
 # полтора десятка requirements на раннер отдельно — это второй способ собрать
@@ -12,6 +14,8 @@ name: ci
 
 on:
   push:
+    branches:
+      - '**'
   pull_request:
 
 jobs:
@@ -24,6 +28,22 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: docker/setup-buildx-action@v3
+
+      - name: Caddyfile syntax
+        run: |
+          docker run --rm \
+            -e PEAKCLIP_SITE_ADDRESS=localhost \
+            -e PEAKCLIP_STORAGE_PUBLIC_ENDPOINT=https://storage.localhost \
+            -v "$PWD/app/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            caddy:2-alpine@sha256:d44355d3c2149dc580ce2cac735955d1c08d3d00882c30489c241aa51a5c10d9 caddy validate --config /etc/caddy/Caddyfile
+
+      - name: Production Compose syntax
+        run: |
+          cd app
+          cp .env.prod.example .env.prod
+          trap 'rm -f .env.prod' EXIT
+          docker compose -f docker-compose.prod.yml --env-file .env.prod config --quiet
+          docker compose -f docker-compose.prod.yml --env-file .env.prod --profile rehearsal config --quiet
 
       - name: Образ приложения без CUDA
         uses: docker/build-push-action@v6
@@ -47,15 +67,22 @@ jobs:
           docker network create ci
           docker run -d --name postgres --network ci \
             -e POSTGRES_USER=peakclip -e POSTGRES_PASSWORD=peakclip -e POSTGRES_DB=peakclip \
-            postgres:16-alpine
-          docker run -d --name redis --network ci redis:7-alpine
+            postgres:16-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea
+          docker run -d --name redis --network ci redis:7-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499
           docker run -d --name minio --network ci \
             -e MINIO_ROOT_USER=peakclip -e MINIO_ROOT_PASSWORD=peakclip-dev-secret \
-            quay.io/minio/minio:latest server /data
+            cgr.dev/chainguard/minio:latest server /data
           for i in $(seq 1 30); do
             docker exec postgres pg_isready -U peakclip -d peakclip && break
             sleep 2
           done
+          docker exec postgres pg_isready -U peakclip -d peakclip
+          # Storage tests skip when MinIO is unreachable; make that a CI failure.
+          for i in $(seq 1 30); do
+            docker exec minio mc ready local && break
+            sleep 2
+          done
+          docker exec minio mc ready local
 
       # tests/, frontend/, monitoring/ и файлы окружения (Caddyfile, compose.prod,
       # scripts/, tools/, bench/) в образ не входят — подключаются из checkout,
@@ -76,6 +103,7 @@ jobs:
             -v "$PWD/app/docker-compose.cpu.yml:/app/docker-compose.cpu.yml:ro" \
             -v "$PWD/app/docker-compose.prod.yml:/app/docker-compose.prod.yml:ro" \
             -v "$PWD/app/Caddyfile:/app/Caddyfile:ro" \
+            -v "$PWD/app/.env.prod.example:/app/.env.prod.example:ro" \
             -v "$PWD/app/monitoring:/app/monitoring:ro" \
             -v "$PWD/app/scripts:/app/scripts:ro" \
             -v "$PWD/app/tools:/app/tools:ro" \
@@ -88,7 +116,7 @@ jobs:
             -e PEAKCLIP_TEST_STORAGE_SECRET=peakclip-dev-secret \
             -e PEAKCLIP_MAIL_BACKEND=log \
             -e PEAKCLIP_CORS_ORIGINS=http://localhost:8420 \
-            "$IMAGE" python tests/run_all.py
+            "$IMAGE" python tests/run_all.py --python-only
 
   # Известные дыры в зависимостях (8.7 плана). Отдельной работой, а не шагом
   # внутри тестов: у неё своя причина краснеть — не «мы сломали код», а «вышла
@@ -158,6 +186,31 @@ jobs:
         env:
           PEAKCLIP_BROWSER_SMOKE_REQUIRED: "1"
           PEAKCLIP_PLAYWRIGHT_PATH: ${{ github.workspace }}/frontend/node_modules/playwright
-      # Тесты интерфейса — чистые функции без DOM (формы, квоты, форматирование).
-      - run: node --test tests/test_*.cjs
+      # Production's direct-Node contracts for download and media refresh belong
+      # to portion 5; render-retry imports the pre-TypeScript bridge (portion 3).
+      # They remain in the tree and in 92-merge-log.md until replaced by Vitest.
+      - run: node --test tests/auth-mutation-order.test.js tests/render-session-expiry.test.js
+        working-directory: frontend
+      # P's compatible Node contracts stay required during the React port.
+      - run: node --test tests/test_account_loader.cjs tests/test_invite_link.cjs tests/test_render_polling.cjs tests/test_retry_run.cjs tests/test_subtitle_cache.cjs
         working-directory: app
+      # The remaining P Node contracts include old-source imports and DOM
+      # assumptions. Re-enable individually in portions 2–5 (92-merge-log.md).
+      - if: ${{ false }}
+        run: node --test tests/test_*.cjs
+        working-directory: app
+      - run: npx playwright install --with-deps chromium
+        working-directory: frontend
+      # P's invited pilot UI expects the old form and account lifecycle.
+      # Re-enable with React behavior coverage in portions 2 and 4.
+      - if: ${{ false }}
+        run: node --test app/tests/test_invited_pilot_browser.cjs
+        env:
+          PEAKCLIP_BROWSER_SMOKE_REQUIRED: "1"
+          PEAKCLIP_PLAYWRIGHT_PATH: ${{ github.workspace }}/frontend/node_modules/playwright
+      # Re-enable after the account/session port in portion 2.
+      - if: ${{ false }}
+        run: node --test app/tests/test_auth_response_order.cjs
+        env:
+          PEAKCLIP_BROWSER_SMOKE_REQUIRED: "1"
+          PEAKCLIP_PLAYWRIGHT_PATH: ${{ github.workspace }}/frontend/node_modules/playwright

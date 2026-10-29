@@ -6,6 +6,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from types import SimpleNamespace
 from unittest import mock
 import wave
 
@@ -13,6 +16,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import media_timing as timing
+import progress
+import speech
 from candidate_media import CandidateMediaCache, bounded_transcript, _safe_media_error
 from boundary_experiment import context_bounds, propose_bounds
 
@@ -27,6 +32,28 @@ def wav(path, duration, samples=None):
 
 
 class TimingTests(unittest.TestCase):
+    def test_candidate_cache_rejects_path_components(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for vod_id in ("../outside", "..", "a/b", r"a\b"):
+                with self.subTest(vod_id=vod_id), self.assertRaises(ValueError):
+                    CandidateMediaCache("https://example.test", vod_id)
+            cache = CandidateMediaCache("https://example.test", "safe-vod",
+                                        cache_root=folder)
+            for candidate_id in ("../outside", "..", "a/b", r"a\b"):
+                with self.subTest(candidate_id=candidate_id), self.assertRaises(ValueError):
+                    cache._paths(candidate_id, 10, 50)
+            folder_path, _, _ = cache._paths("safe_candidate-1", 10, 50)
+            self.assertEqual(Path(folder_path).parent, Path(folder))
+            with tempfile.TemporaryDirectory() as external:
+                link = Path(folder) / "linked"
+                try:
+                    link.symlink_to(external, target_is_directory=True)
+                except OSError:
+                    pass  # Windows without developer-mode symlink permission
+                else:
+                    with self.assertRaises(ValueError):
+                        cache._paths("linked", 10, 50)
+
     def test_audio_error_diagnostic_never_exposes_signed_urls(self):
         self.assertEqual(_safe_media_error(ValueError(
             "Media duration mismatch: requested 26.000s, got 25.000s")),
@@ -82,7 +109,38 @@ class TimingTests(unittest.TestCase):
                 downloader=lambda start, end, path: wav(path, end-start+10), transcriber=transcriber)
             result = cache.enrich({"candidate_id": "x", "event_seconds": 20}, bounds=(10, 50))
             self.assertEqual(result["media_status"], "audio_error")
+            self.assertEqual(result["media_error_stage"], "output_verify")
             transcriber.assert_not_called()
+
+    def test_audio_failure_reports_stage_without_private_error_text(self):
+        with tempfile.TemporaryDirectory() as folder:
+            secret = "https://media.test/video?token=secret"
+            downloader = mock.Mock(side_effect=ValueError(
+                f"stream error at {secret} in /private/media.wav"))
+            cache = CandidateMediaCache("https://example.test", "123", cache_root=folder,
+                                        downloader=downloader, transcriber=mock.Mock())
+            output = StringIO()
+            with redirect_stdout(output):
+                result = cache.enrich({"candidate_id": "x", "event_seconds": 20},
+                                      bounds=(10, 50))
+            self.assertEqual(result["media_error_stage"], "download")
+            self.assertIn("download", output.getvalue())
+            self.assertIn("10.000-50.000", output.getvalue())
+            self.assertNotIn("secret", output.getvalue() + repr(result))
+            self.assertNotIn("/private/media.wav", output.getvalue() + repr(result))
+
+            preview = Path(folder) / "preview.wav"
+            wav(preview, 40)
+            timing.save_timing(preview, timing.timing_record(preview, 10, 50, "audio"))
+            output = StringIO()
+            with mock.patch.object(CandidateMediaCache, "_audio_from_media",
+                                   side_effect=OSError("/private/preview.wav")), \
+                    redirect_stdout(output):
+                result = cache.enrich({"candidate_id": "y", "event_seconds": 20},
+                                      media_path=str(preview), bounds=(10, 50))
+            self.assertEqual(result["media_error_stage"], "preview_extract")
+            self.assertIn("preview_extract", output.getvalue())
+            self.assertNotIn("/private/preview.wav", output.getvalue() + repr(result))
 
     def test_transcription_failure_is_not_no_speech(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -91,6 +149,105 @@ class TimingTests(unittest.TestCase):
                 transcriber=mock.Mock(side_effect=RuntimeError("ASR failed")))
             result = cache.enrich({"candidate_id": "x", "event_seconds": 20}, bounds=(10, 50))
             self.assertEqual(result["media_status"], "asr_error")
+
+    def test_old_false_silence_cache_retries_asr_without_redownloading_audio(self):
+        with tempfile.TemporaryDirectory() as folder:
+            downloader = mock.Mock(side_effect=lambda start, end, path: wav(path, end-start))
+            transcriber = mock.Mock(return_value=[
+                {"start": 0.0, "end": 1.0, "text": "speech", "words": []}])
+            cache = CandidateMediaCache("https://example.test", "123", cache_root=folder,
+                                        downloader=downloader, transcriber=transcriber)
+            candidate = {"candidate_id": "x", "event_seconds": 20}
+            first = cache.enrich(candidate, bounds=(10, 50))
+            self.assertEqual(first["media_status"], "ok")
+            _, _, transcript_path = cache._paths("x", 10, 50)
+            with open(transcript_path, encoding="utf-8") as handle:
+                stale = json.load(handle)
+            stale.update(schema_version=2, segments=[])
+            with open(transcript_path, "w", encoding="utf-8") as handle:
+                json.dump(stale, handle)
+
+            second = cache.enrich(candidate, bounds=(10, 50))
+            self.assertEqual(second["media_status"], "ok")
+            self.assertEqual(downloader.call_count, 1)
+            self.assertEqual(transcriber.call_count, 2)
+
+    def test_default_asr_runtime_failure_is_not_no_speech(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cache = CandidateMediaCache(
+                "https://example.test", "123", cache_root=folder,
+                downloader=lambda start, end, path: wav(path, end-start),
+            )
+            with mock.patch.object(speech, "is_available", return_value=True), \
+                 mock.patch.object(speech, "_extract_audio", side_effect=lambda _src, dst, *a, **kw: dst), \
+                 mock.patch.object(speech, "_get_model", side_effect=RuntimeError("ASR inference failed")):
+                result = cache.enrich(
+                    {"candidate_id": "x", "event_seconds": 20}, bounds=(10, 50))
+            self.assertEqual(result["media_status"], "asr_error")
+
+    def test_default_asr_empty_result_remains_no_speech(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cache = CandidateMediaCache(
+                "https://example.test", "123", cache_root=folder,
+                downloader=lambda start, end, path: wav(path, end-start),
+            )
+            model = mock.Mock()
+            model.transcribe.return_value = (iter(()), SimpleNamespace(language="en"))
+
+            def extract(_source, path, *_args, **_kwargs):
+                wav(path, 40)
+                return path
+
+            with mock.patch.object(speech, "is_available", return_value=True), \
+                 mock.patch.object(speech, "_extract_audio", side_effect=extract), \
+                 mock.patch.object(speech, "_get_model", return_value=model), \
+                 mock.patch.object(speech, "_get_batched", return_value=None), \
+                 mock.patch.object(speech, "_load_audio", return_value=None):
+                result = cache.enrich(
+                    {"candidate_id": "x", "event_seconds": 20}, bounds=(10, 50))
+            self.assertEqual(result["media_status"], "no_speech")
+
+    def test_candidate_media_propagates_cancelled_download_and_transcription(self):
+        with tempfile.TemporaryDirectory() as folder:
+            candidate = {"candidate_id": "x", "event_seconds": 20}
+            cancelled_download = CandidateMediaCache(
+                "https://example.test", "123", cache_root=folder,
+                downloader=mock.Mock(side_effect=InterruptedError("cancelled")),
+                transcriber=mock.Mock(),
+            )
+            with self.assertRaises(InterruptedError):
+                cancelled_download.enrich(candidate, bounds=(10, 50))
+
+            cancelled_transcription = CandidateMediaCache(
+                "https://example.test", "123", cache_root=folder,
+                downloader=lambda start, end, path: wav(path, end-start),
+                transcriber=mock.Mock(side_effect=InterruptedError("cancelled")),
+            )
+            with self.assertRaises(InterruptedError):
+                cancelled_transcription.enrich(candidate, bounds=(10, 50))
+
+    def test_candidate_media_stops_batch_after_cancel(self):
+        calls = []
+
+        def downloader(start, end, path):
+            calls.append(path)
+            wav(path, end-start)
+            progress.request_cancel()
+
+        with tempfile.TemporaryDirectory() as folder:
+            cache = CandidateMediaCache(
+                "https://example.test", "123", cache_root=folder,
+                downloader=downloader, transcriber=lambda path: [],
+            )
+            try:
+                with self.assertRaises(InterruptedError):
+                    cache.enrich_all([
+                        {"candidate_id": "first", "event_seconds": 20},
+                        {"candidate_id": "second", "event_seconds": 40},
+                    ])
+                self.assertEqual(len(calls), 1)
+            finally:
+                progress.reset()
 
     def test_signed_url_is_not_exposed_on_extraction_failure(self):
         with tempfile.TemporaryDirectory() as folder:

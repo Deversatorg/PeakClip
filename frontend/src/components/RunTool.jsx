@@ -237,6 +237,8 @@ export default function RunTool({ ready = false }) {
                     <span className="seqtl__cursortime" id="seqCursorTime" aria-hidden="true">00:00:00</span>
                   </div>
                   <p className="seqtl__hint" id="seqHint" data-i18n="hint_seq_timeline_empty">Вставь ссылку на YouTube-видео выше — появится шкала для выбора точки старта.</p>
+                  <button className="seqtl__retry" id="seqRetry" type="button" hidden
+                          data-i18n="btn_seq_retry">Повторить проверку</button>
 
                   {/* На длинном видео (часы) N клипов по несколько десятков
                        секунд — доли процента шкалы, физически неразличимы на
@@ -410,7 +412,7 @@ export default function RunTool({ ready = false }) {
                     ML
                   </span>
                   <span className="mopt__hint" id="methodMlHint" data-i18n="mopt_ml_hint">Модель, обученная на оценках людей, пересматривает больше громких всплесков, чем нужно клипов, и оставляет самые смотрибельные. Насколько тщательно — выберите ниже.</span>
-                  <span className="mopt__why hidden" id="methodMlWhy" data-i18n="mopt_ml_why">Сейчас недоступно: в этой установке нет обученной модели.<code className="dev-only" id="methodMlReason"></code></span>
+                  <span className="mopt__why hidden" id="methodMlWhy"><span data-i18n="mopt_ml_why">Сейчас недоступно: в этой установке нет обученной модели.</span><code className="dev-only" id="methodMlReason"></code></span>
                 </span>
               </label>
 
@@ -737,7 +739,7 @@ export default function RunTool({ ready = false }) {
 
       <div className="run-actions hidden" id="runActions">
         <button className="btn" id="startBtn" onClick={() => window.startJob && window.startJob()} data-i18n="btn_start">Запустить</button>
-        <span className="muted" data-i18n="note_start">Первый прогон длинного VOD или видео — около минуты, повтор из кэша — секунды.</span>
+        <span className="muted" data-i18n="note_start">Время зависит от записи и загрузки сервера. После запуска покажем статус очереди и ход обработки.</span>
         {/* Остаток минут и цена этой записи — до нажатия (этап 5, quotaForm.js).
             Скрыта у гостя и у локального инструмента: там считать нечего. */}
         <p className="quota-line" id="quotaLine" hidden aria-live="polite"></p>
@@ -791,6 +793,7 @@ export default function RunTool({ ready = false }) {
         <li data-stage="scoring"><span data-i18n="step_score">Анализ активности</span></li>
         <li data-stage="refining"><span data-i18n="step_refine">Уточнение</span></li>
         <li data-stage="cutting"><span data-i18n="step_cut">Нарезка</span></li>
+        <li data-stage="publishing"><span data-i18n="status_publishing">Публикация клипов</span></li>
         <li data-stage="done"><span data-i18n="step_done">Готово</span></li>
       </ul>
 

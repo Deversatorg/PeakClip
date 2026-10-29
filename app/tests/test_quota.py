@@ -12,8 +12,11 @@
 import os
 import subprocess
 import sys
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from threading import Barrier
 from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -43,9 +46,12 @@ os.environ.update({
     "PEAKCLIP_LAB": "false",
     "PEAKCLIP_MAIL_BACKEND": "log",
     "PEAKCLIP_CORS_ORIGINS": "http://testserver",
-    # Хранилище и очередь здесь не нужны: проверяется счёт, а не файлы.
+    # Этот тест проверяет квоты, а не часовой/минутный лимитер API.
+    "PEAKCLIP_JOB_STARTS_PER_HOUR": "100",
+    "PEAKCLIP_JOB_STARTS_PER_MINUTE": "100",
+    # Хранилище и очередь здесь подменены; Redis нужен для лимитов HTTP-запросов.
     "PEAKCLIP_STORAGE_BUCKET": "",
-    "PEAKCLIP_REDIS_URL": "",
+    "PEAKCLIP_REDIS_URL": os.environ.get("PEAKCLIP_REDIS_URL", ""),
 })
 
 failures = []
@@ -70,16 +76,29 @@ def run():
     from fastapi.testclient import TestClient
 
     import app as webapp
+    from api.routers import public
     from auth import passwords
     from auth.sessions import now
     from db import session_factory
     from jobs import queue, quota, sweeper, uploads
-    from models import Job, UsageEvent, User
+    from models import Job, Plan, UsageEvent, User
     from sqlalchemy import select
 
     # Пайплайн не запускаем: очередь принимает задачу и молчит.
     queue.enqueue = lambda job_id: True
     queue.available = lambda: True
+    public.missing_tools = lambda: []  # This test never runs a media pipeline.
+
+    # Этот набор проверяет арифметику старого общего тарифа 300/180/5/1080.
+    # Пилотные 120/60/3/720 проверяет test_invited_pilot_flow.py. Явная
+    # фикстура не зависит от того, какой план дала последняя миграция.
+    with session_factory()() as db:
+        free = db.get(Plan, "free")
+        free.monthly_minutes = 300
+        free.max_vod_minutes = 180
+        free.max_clips = 5
+        free.max_height = 1080
+        db.commit()
 
     def make_user(email, plan="free"):
         with session_factory()() as db:
@@ -109,6 +128,32 @@ def run():
         with session_factory()() as db:
             return db.execute(select(UsageEvent).where(UsageEvent.job_id == job_id)).scalars().first()
 
+    # Reserve is also a database-level accounting boundary. A future caller
+    # must not be able to overbook an account by racing two distinct jobs.
+    concurrent_user_id = make_user("concurrent@example.com")
+    concurrent_jobs = [make_job(concurrent_user_id) for _ in range(2)]
+    real_spent = quota._spent
+
+    def slow_spent(db, user_id, period):
+        result = real_spent(db, user_id, period)
+        time.sleep(0.2)
+        return result
+
+    start_together = Barrier(2)
+
+    def reserve_together(job_id):
+        start_together.wait(timeout=5)
+        return quota.reserve(job_id, concurrent_user_id, 180 * 60, {})
+
+    from unittest.mock import patch
+    with patch.object(quota, "_spent", side_effect=slow_spent):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            reservations = list(pool.map(reserve_together, concurrent_jobs))
+    concurrent_summary = summary(concurrent_user_id)
+    check(sum(result is None for result in reservations) == 1
+          and concurrent_summary["reservedMinutes"] == 180,
+          f"concurrent reservations overbooked quota: {reservations}, {concurrent_summary}")
+
     free_id = make_user("free@example.com")
     pro_id = make_user("pro@example.com", plan="pro")
 
@@ -121,6 +166,8 @@ def run():
     check(quota.billable_minutes(61, {}) == 2, "доли минуты округляются вверх")
     check(quota.billable_minutes(10, {"ignore_start": 600}) == 1,
           "прогон не бывает бесплатным: меньше минуты — это минута")
+    check(quota.billable_minutes(HOUR, {"mode": "sequential", "ignore_start": 300}) == 60,
+          "sequential не должен получать скидку за неиспользуемый ignore_start")
 
     start = summary(free_id)
     check(start["remainingMinutes"] == 300 and start["plan"]["id"] == "free",
@@ -134,10 +181,31 @@ def run():
                 "resolution": "720p"}
 
         answer = client.post("/api/jobs", json={**base, "top": 6})
-        check(answer.status_code == 402, f"6 клипов на бесплатном: {answer.status_code}")
+        if not check(answer.status_code == 402,
+                     f"6 клипов на бесплатном: {answer.status_code} {answer.text}"):
+            return
         detail = answer.json().get("detail", {})
-        check(detail.get("code") == "plan_clips" and detail.get("allowed") == 5,
+        check(isinstance(detail, dict) and detail.get("code") == "plan_clips"
+              and detail.get("allowed") == 5,
               f"отказ по клипам без чисел: {detail}")
+
+        # These modes render the union of two top-N lists. Billing only top
+        # would let a user request six output clips under a five-clip plan.
+        with session_factory()() as db:
+            free_user = db.get(User, free_id)
+            for reranker, comparison in (("local_ml", False), ("heuristic", True)):
+                request = SimpleNamespace(top=3, resolution="720p",
+                                          reranker=reranker, comparison_mode=comparison)
+                try:
+                    quota.check_start(free_user, request)
+                    check(False, f"{reranker}: двойной рендер обошёл предел клипов")
+                except quota.QuotaError as exc:
+                    check(exc.code == "plan_clips" and exc.details.get("requested") == 6,
+                          f"{reranker}: отказ должен показывать шесть итоговых клипов")
+            quota.check_start(free_user, SimpleNamespace(
+                top=2, resolution="720p", reranker="local_ml", comparison_mode=False))
+            quota.check_start(free_user, SimpleNamespace(
+                top=5, resolution="720p", reranker="off", comparison_mode=True))
 
         # Бесплатный тариф пока берёт любое качество (миграция 9d3f6b1a4c27).
         with session_factory()() as db:
@@ -245,6 +313,47 @@ def run():
         sweeper.sweep_stale(db)
     check(row(ghost).kind == "released", "сборщик не вернул минуты умершего прогона")
 
+    # A transient settlement failure happens after the worker has durably
+    # recorded terminal job state. The next sweep must reconstruct the charge.
+    reconcile_user_id = make_user("reconcile@example.com")
+    reconcile_job = make_job(reconcile_user_id, status="running")
+    quota.reserve(reconcile_job, reconcile_user_id, HOUR, {})
+    with session_factory()() as db:
+        job = db.get(Job, reconcile_job)
+        job.status = "done"
+        job.started_at = now() - timedelta(seconds=12)
+        job.finished_at = now()
+        job.progress = {"stage": "done"}
+        job.result = {"clips": [{"id": 1}, {"id": 2}]}
+        db.commit()
+    from unittest.mock import patch
+    import progress
+    from jobs import runner
+    with patch.object(quota, "settle", side_effect=RuntimeError("temporary database error")), \
+         patch.object(progress, "snapshot", return_value={"stage": "done"}):
+        runner._settle(reconcile_job, "done", {"clips": [{}, {}]}, 12)
+    check(row(reconcile_job).kind == "reserved",
+          "one-shot settlement failure leaves a durable reservation to reconcile")
+    with session_factory()() as db:
+        sweeper.sweep_stale(db)
+    reconciled = row(reconcile_job)
+    check(reconciled.kind == "final" and reconciled.source_minutes == 60
+          and reconciled.clips == 2 and reconciled.gpu_seconds >= 11,
+          f"sweeper settles terminal job from saved result: {reconciled.kind}")
+
+    # A quota read must repair the same failure before showing a stale limit.
+    read_user_id = make_user("reconcile-read@example.com")
+    read_job = make_job(read_user_id, status="running")
+    quota.reserve(read_job, read_user_id, HOUR, {})
+    with session_factory()() as db:
+        job = db.get(Job, read_job)
+        job.status = "error"
+        job.finished_at = now()
+        db.commit()
+    read_summary = summary(read_user_id)
+    check(row(read_job).kind == "released" and read_summary["reservedMinutes"] == 0,
+          f"quota read must release stranded minutes before responding: {read_summary}")
+
     # Итог без резерва (отказ тарифа случился раньше) ничего не записывает.
     quota.settle(long_job, "error", {})
     check(row(long_job) is None, "итог без резерва завёл строку расхода")
@@ -346,13 +455,43 @@ def run():
     got = row(dev_job)
     # 355, а не 360: по умолчанию формы пропускаются первые 5 минут записи
     # (ignore_start=300), и они не считаются и здесь.
-    check(got.kind == "unmetered" and got.source_minutes == 355 and got.clips == 20,
+    check(got.kind == "unmetered_final" and got.source_minutes == 355 and got.clips == 20,
           f"прогон в DEV обязан записываться для замеров: {got.kind} {got.source_minutes}")
     check(summary(free_id)["usedMinutes"] == before,
           "прогон в DEV съел остаток тарифа")
     with session_factory()() as db:
         db.get(Job, dev_job).status = "done"
         db.commit()
+
+    # An unmetered run can also lose its final usage transaction. Repair it
+    # once; retrying reconciliation must not multiply the cancellation fraction.
+    unmetered_job = make_job(free_id, status="running")
+    check(quota.reserve(unmetered_job, free_id, HOUR, {"unmetered": True}) is None,
+          "DEV reservation for the interrupted run")
+    initial_minutes = row(unmetered_job).source_minutes
+    with session_factory()() as db:
+        job = db.get(Job, unmetered_job)
+        job.status = "cancelled"
+        job.started_at = now() - timedelta(seconds=20)
+        job.finished_at = now()
+        job.progress = {"stage": "scanning", "scan": {"done": 1, "total": 2}}
+        db.commit()
+    with session_factory()() as db:
+        check(quota.reconcile_terminal_reservations(db, free_id) == 1,
+              "cancelled DEV run was not reconciled")
+        db.commit()
+    settled = row(unmetered_job)
+    check(settled.kind == "unmetered_final"
+          and settled.source_minutes == round(initial_minutes * 0.5, 1),
+          f"DEV cancellation accounting after recovery: {settled.kind} {settled.source_minutes}")
+    with session_factory()() as db:
+        check(quota.reconcile_terminal_reservations(db, free_id) == 0,
+              "already settled DEV run was reconciled again")
+        db.commit()
+    check(row(unmetered_job).source_minutes == settled.source_minutes,
+          "second reconciliation changed cancelled DEV minutes")
+    check(summary(free_id)["usedMinutes"] == before,
+          "recovered DEV run consumed the regular plan")
 
     # --- граница месяца ---------------------------------------------------
     # Прошлый месяц в остаток текущего не входит.
@@ -381,14 +520,46 @@ def run():
     # --- шлагбаум воркера останавливает прогон -----------------------------
     import progress
     from jobs.runner import _QuotaGate
-    refused_job = make_job(free_id)
+    refused_job = make_job(free_id, status="running")
     progress.reset()
     gate = _QuotaGate(str(refused_job), free_id, {})
     progress.bind(vod_gate=gate)
     try:
         progress.set_vod("Стрим", 2 * HOUR)
-        check(gate.refused and progress.is_cancelled(),
+        check(gate.failure_kind == "QuotaRefused" and "Нужно" in gate.refused
+              and progress.is_cancelled(),
               "отказ тарифа обязан останавливать прогон тем же путём, что и отмена")
+    finally:
+        progress.bind(None, None)
+        progress.reset()
+    with session_factory()() as db:
+        db.get(Job, refused_job).status = "error"
+        db.commit()
+
+    unknown_job = make_job(free_id)
+    progress.reset()
+    gate = _QuotaGate(str(unknown_job), free_id, {})
+    progress.bind(vod_gate=gate)
+    try:
+        progress.set_vod("Неизвестная запись", None)
+        check(gate.failure_kind == "UnknownDuration" and progress.is_cancelled(),
+              "неизвестная длительность не должна проходить мимо резерва")
+    finally:
+        progress.bind(None, None)
+        progress.reset()
+
+    # Сбой базы в момент резерва не должен запускать бесплатную обработку.
+    from unittest.mock import patch
+    failed_job = make_job(free_id)
+    progress.reset()
+    gate = _QuotaGate(str(failed_job), free_id, {})
+    progress.bind(vod_gate=gate)
+    try:
+        with patch.object(quota, "reserve", side_effect=RuntimeError("database unavailable")):
+            progress.set_vod("Стрим", HOUR)
+        check(gate.refused and gate.failure_kind == "QuotaUnavailable"
+              and progress.is_cancelled(),
+              "сбой резерва обязан закрывать шлагбаум до нарезки")
     finally:
         progress.bind(None, None)
         progress.reset()

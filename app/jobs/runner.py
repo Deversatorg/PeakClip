@@ -13,6 +13,7 @@
 один: это машина разработчика.
 """
 import os
+import math
 import threading
 import sys
 import time
@@ -29,6 +30,7 @@ import progress  # noqa: E402
 import timings  # noqa: E402
 from api.schemas import JobRequest  # noqa: E402
 from config import OUTPUT_DIR  # noqa: E402
+from disk_capacity import require_free_disk  # noqa: E402
 import blobs  # noqa: E402
 from jobs import bus, uploads  # noqa: E402
 from obs import failures, journal  # noqa: E402
@@ -43,6 +45,27 @@ CANCEL_CACHE = 0.5
 # Как часто воркер отмечается живым. По этой метке сборщик отличает идущий
 # прогон от брошенного (см. sweep_stale).
 HEARTBEAT_INTERVAL = 30
+# Check ownership of the run more often than the DB heartbeat is written.
+# A worker can resume after the cleaner has declared it lost.
+STATUS_POLL_INTERVAL = 5
+# A completed pipeline must have time to persist its result after a brief DB
+# outage. RQ's one-hour job timeout remains the outer limit.
+FINISH_RETRY_SECONDS = 600
+
+
+class IncompleteUpload(Exception):
+    """Pipeline finished, but one or more clips are unavailable in storage."""
+
+    def __init__(self, result, failed, details, budget_exhausted=False):
+        message = ("Лимит хранения готовых клипов исчерпан. Удалите старые нарезки "
+                   "или дождитесь их очистки; уже доступные клипы показаны ниже."
+                   if budget_exhausted else
+                   f"Не удалось сохранить {failed} клип(ов). Попробуйте позже; "
+                   "уже доступные клипы показаны ниже.")
+        super().__init__(message)
+        self.result = result
+        self.failed = failed
+        self.details = details
 
 
 class _Publisher:
@@ -91,18 +114,36 @@ class _QuotaGate:
         self.user_id = user_id
         self.params = params
         self.refused = ""
+        self.failure_kind = "QuotaRefused"
+        self.failure_detail = ""
         self.checked = False
 
     def __call__(self, _title, duration):
         # Длительность приходит один раз, но пайплайн вправе переспросить.
-        if self.checked or not duration:
+        if self.checked:
             return
         self.checked = True
+        try:
+            length = float(duration)
+        except (TypeError, ValueError, OverflowError):
+            length = 0
+        if not math.isfinite(length) or length <= 0:
+            self.failure_kind = "UnknownDuration"
+            self.refused = ("Не удалось определить длительность записи. "
+                            "Попробуйте другую ссылку или позже; минуты не списаны.")
+            progress.request_cancel()
+            return
         from jobs import quota
         try:
-            refusal = quota.reserve(self.job_id, self.user_id, duration, self.params)
-        except Exception as exc:  # noqa: BLE001 — сбой учёта не должен ронять нарезку
-            print(f"Квота: резерв не записан ({exc})", flush=True)
+            refusal = quota.reserve(self.job_id, self.user_id, length, self.params,
+                                    require_running=True)
+        except Exception as exc:  # noqa: BLE001 — при сбое учёта нарезку останавливаем
+            self.failure_kind = "QuotaUnavailable"
+            self.refused = ("Не удалось проверить остаток минут. Попробуйте позже; "
+                            "минуты не списаны.")
+            self.failure_detail = failures.describe(exc)["detail"]
+            journal.exception("quota_reserve_failed", exc)
+            progress.request_cancel()
             return
         if refusal:
             self.refused = refusal
@@ -141,7 +182,10 @@ class _LogStream:
         while "\n" in self.buffer:
             line, self.buffer = self.buffer.split("\n", 1)
             if line.strip():
-                bus.append_log(self.job_id, line)
+                # Pipeline prints may include raw ffprobe/ffmpeg exceptions.
+                # Keep full diagnostics on the worker, but redact the copy
+                # returned to the job owner by /api/jobs/{job_id}.
+                bus.append_log(self.job_id, failures.strip_paths(line))
                 if self.structured:
                     journal.line(line)
         return len(chunk)
@@ -151,7 +195,7 @@ class _LogStream:
 
     def close(self):
         if self.buffer.strip():
-            bus.append_log(self.job_id, self.buffer)
+            bus.append_log(self.job_id, failures.strip_paths(self.buffer))
             if self.structured:
                 journal.line(self.buffer)
         self.buffer = ""
@@ -179,14 +223,14 @@ def run_job(job_id: str):
     stream = _LogStream(job_id, real_stdout)
 
     with session_factory()() as db:
-        # Под блокировкой строки: отмена из очереди (service.cancel) берёт её
-        # так же, иначе обе стороны видели бы «queued» и перетирали друг друга.
+        # Serialize pickup with API reconciliation after an uncertain Redis
+        # enqueue. A late RQ delivery must not revive a failed/cancelled job.
         job = db.get(Job, job_id, with_for_update=True)
         if job is None:
             print(f"Задача {job_id} не найдена в базе — пропускаю", flush=True)
             return
-        if job.status == "cancelled":
-            # Сняли, пока она стояла в очереди.
+        if job.status != "queued":
+            # Cancelled or failed before pickup, or already picked up once.
             return
         params = dict(job.params or {})
         url = job.source_url
@@ -214,27 +258,62 @@ def run_job(job_id: str):
     started = time.monotonic()
 
     beating = threading.Event()
+    bus.touch_worker(job_id)
     heartbeat = threading.Thread(target=_supervisor, args=(job_id, beating), daemon=True)
     heartbeat.start()
 
-    output_dir = job_output_dir(job_id)
     result, status = None, "done"
     # Ошибка живёт тремя частями: `human` уходит на страницу, `kind` и
     # `detail` остаются в базе для разбора (obs/failures.py).
     failure = {"kind": "", "human": "", "detail": ""}
     sys.stdout = stream
     try:
+        # A queued job may start long after API admission, when another job
+        # has consumed the remaining disk. Fail before downloading media.
+        require_free_disk()
+        output_dir = job_output_dir(job_id)
         result = _run_pipeline(url, params, job_id, output_dir)
+        if not result.get("clips"):
+            # Pipeline вправе вернуть пустой результат без исключения: нет
+            # кандидатов либо ни один найденный момент не удалось вырезать.
+            # Для сервиса это не успешное задание, даже если локальный pipeline
+            # закончил свою работу штатно.
+            progress.fail()
+            status = "error"
+            if result.get("status") == "empty":
+                failure = {
+                    "kind": "NoMoments",
+                    "human": ("Не удалось найти моменты для нарезки: запись могла быть "
+                              "недоступна или подходящих моментов нет. Минуты не списаны."),
+                    "detail": "Pipeline returned status=empty and no clips",
+                }
+            else:
+                failure = {
+                    "kind": "NoClipsProduced",
+                    "human": ("Моменты найдены, но ни один клип не удалось создать. "
+                              "Попробуйте ещё раз; минуты не списаны."),
+                    "detail": f"Pipeline returned status={result.get('status')} and no clips",
+                }
+            journal.event("job_empty_result", pipeline_status=result.get("status"))
     except InterruptedError:
         if gate.refused:
             # Остановил тариф, а не человек: это ошибка с причиной, и минуты
             # за неё не списываются (резерва и не было).
             progress.fail()
             status = "error"
-            failure = {"kind": "QuotaRefused", "human": gate.refused, "detail": ""}
+            failure = {"kind": gate.failure_kind, "human": gate.refused,
+                       "detail": gate.failure_detail}
         else:
             status = "cancelled"
             failure = {"kind": "", "human": "Задача отменена пользователем", "detail": ""}
+    except IncompleteUpload as exc:
+        progress.fail()
+        status = "error"
+        result = exc.result
+        failure = {"kind": "IncompleteUpload", "human": str(exc),
+                   "detail": "\n".join(exc.details)}
+        sys.stdout = real_stdout
+        journal.event("job_storage_failed", failed_clips=exc.failed)
     except Exception as exc:  # noqa: BLE001 — граница задачи
         progress.fail()
         status = "error"
@@ -245,17 +324,49 @@ def run_job(job_id: str):
         sys.stdout = real_stdout
         journal.exception("job_failed", exc, error_kind=failure["kind"])
     finally:
-        beating.set()
         sys.stdout = real_stdout
         stream.close()
         progress.bind(None, None)
 
-    _finish(job_id, status, failure, result, params)
-    _settle(job_id, status, result, time.monotonic() - started)
-    journal.event("job_finished", status=status, error_kind=failure["kind"],
-                  clips=len((result or {}).get("clips") or []),
-                  seconds=round(time.monotonic() - started, 1))
-    journal.clear()
+    try:
+        render_seconds = time.monotonic() - started
+        if not _finish_with_retry(job_id, status, failure, result, params, render_seconds):
+            journal.event("job_late_finish_ignored", requested_status=status)
+            return
+        # The publisher settles atomically with its terminal transition.
+        with session_factory()() as db:
+            saved = db.get(Job, job_id)
+            publishing = saved is not None and saved.status == "publishing"
+        if not publishing:
+            _settle(job_id, status, result, render_seconds)
+        journal.event("job_finished", status=status, error_kind=failure["kind"],
+                      clips=len((result or {}).get("clips") or []),
+                      seconds=round(time.monotonic() - started, 1))
+    except Exception as exc:
+        journal.exception("job_result_persist_failed", exc)
+        raise
+    finally:
+        beating.set()
+        journal.clear()
+
+
+def _finish_with_retry(job_id, status, failure, result, params, render_seconds=None):
+    """Keep the worker lease alive while a transient DB outage blocks finish."""
+    from sqlalchemy.exc import OperationalError, TimeoutError as SQLTimeoutError
+
+    deadline = time.monotonic() + FINISH_RETRY_SECONDS
+    delay = 1.0
+    while True:
+        try:
+            return _finish(job_id, status, failure, result, params, render_seconds)
+        except (OperationalError, SQLTimeoutError) as exc:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            bus.touch_worker(job_id)
+            journal.event("job_result_persist_retry", error_kind=type(exc).__name__)
+            time.sleep(min(delay, remaining))
+            delay = min(delay * 2, 10.0)
 
 
 def _settle(job_id, status, result, seconds):
@@ -286,24 +397,31 @@ def _supervisor(job_id, stop):
     from models import Job
 
     ticks = 0
+    cancel_requested = False
     while not stop.wait(1):
         ticks += 1
-        try:
-            if bus.is_cancelled(job_id):
-                progress.request_cancel()
-                return
-        except Exception:
-            pass
+        # Keep a Redis witness even through a prolonged Postgres outage. A
+        # newly recovered cleaner must not close a still-running pipeline.
+        bus.touch_worker(job_id)
+        if not cancel_requested:
+            try:
+                if bus.is_cancelled(job_id):
+                    progress.request_cancel()
+                    cancel_requested = True
+            except Exception:
+                pass
 
-        if ticks % HEARTBEAT_INTERVAL:
+        if ticks % STATUS_POLL_INTERVAL:
             continue
         try:
             with session_factory()() as db:
                 job = db.get(Job, job_id)
                 if job is None or job.status != "running":
+                    progress.request_cancel()
                     return
-                job.heartbeat_at = progress_now()
-                db.commit()
+                if ticks % HEARTBEAT_INTERVAL == 0:
+                    job.heartbeat_at = progress_now()
+                    db.commit()
         except Exception as exc:
             print(f"Стук воркера не записан ({exc})", flush=True)
 
@@ -329,26 +447,31 @@ def _run_pipeline(url, params, job_id, output_dir):
     source_kind = "twitch_clip" if request.mode == "clip" else request.platform
     request = request.model_copy(
         update={"url": sources.normalize(request.url, source_kind)})
+    remote = blobs.enabled()
     published = []
+    staging_errors = []
     # Какие файлы клипа уже в хранилище: {имя горизонтального файла: {вид: id}}.
     # Нужно, чтобы итоговый список, собранный заново после прогона, не заливал
     # те же файлы второй раз.
     stored = {}
+    budget_exhausted = False
+    upload_errors = []
     # Постоянный идентификатор клипа в прогоне: по нему клип удаляют (а позже —
     # заменяют). Один на файл, поэтому одинаковый в частичном списке и в
     # итоговом, который собирается заново. У прогонов до 2026-10-04 его нет —
     # там ключом служит имя файла (jobs/clip_files.clip_key).
     uids = {}
-    # Заливка идёт фоном, пока кодируется следующий клип: на критическом пути
-    # она стоила ~2.5 с на клип. Поток один, так что карточки появляются в
-    # своём порядке.
-    upload_pool = ThreadPoolExecutor(max_workers=1)
+    # The local-file mode keeps its existing asynchronous partial-card path.
+    # Remote publication is owned by the separate CPU service and needs no
+    # upload thread in the GPU process.
+    upload_pool = None if remote else ThreadPoolExecutor(max_workers=1)
 
     def with_files(record, track=True):
+        nonlocal budget_exhausted
         entry = _attach_urls(dict(record), output_dir)
         if record.get("clip"):
             entry["uid"] = uids.setdefault(record["clip"], uuid.uuid4().hex)
-        if blobs.enabled():
+        if remote:
             name = record.get("clip")
             if name and name not in stored:
                 try:
@@ -357,19 +480,36 @@ def _run_pipeline(url, params, job_id, output_dir):
                     with timings.track("upload") if track else nullcontext():
                         stored[name] = uploads.store_clip(job_id, record, output_dir)
                 except Exception as exc:  # noqa: BLE001 — показ не должен ронять нарезку
+                    from jobs.output_budget import OutputBudgetExceeded
+                    if isinstance(exc, OutputBudgetExceeded):
+                        budget_exhausted = True
                     print(f"  клип не залит в хранилище ({exc})")
-                    stored[name] = {}
+                    # Не кешировать провал: в конце пайплайна повторим попытку.
+                    upload_errors.append(f"{name}: {type(exc).__name__}: {exc}")
             entry["files"] = stored.get(name, {})
         return entry
 
     def publish(record):
+        if remote:
+            from jobs.publication import stage_clip
+            try:
+                stage_clip(job_id, record, output_dir)
+            except Exception as exc:
+                # Some cutters swallow callback exceptions and omit the clip.
+                # Remember the failed durable handoff so render cannot succeed.
+                staging_errors.append(exc)
+                raise
+            return
         # Клип появляется на странице сразу, как только залит: прогон идёт
         # минуты, и всё это время смотреть было бы не на что. Ссылка на
         # хранилище должна появиться вместе с карточкой, поэтому карточка
         # ждёт своей заливки — а следующий клип её уже не ждёт.
         def upload_and_show():
             try:
-                published.append(with_files(record, track=False))
+                entry = with_files(record, track=False)
+                if remote and not _stored_clip_ready(record, entry):
+                    return
+                published.append(entry)
                 _save_partial(job_id, published)
             except Exception as exc:  # noqa: BLE001 — показ не должен ронять нарезку
                 print(f"  (не удалось показать клип сразу: {exc})")
@@ -408,18 +548,50 @@ def _run_pipeline(url, params, job_id, output_dir):
             on_clip=publish,
         )
     finally:
-        # Уже готовые клипы доезжают в хранилище и при упавшем прогоне — как
-        # было, когда заливка шла прямо в цикле.
-        with timings.track("upload"):
-            upload_pool.shutdown(wait=True)
+        if upload_pool is not None:
+            with timings.track("upload"):
+                upload_pool.shutdown(wait=True)
+    if remote:
+        if staging_errors:
+            raise staging_errors[0]
+        # No network work on the GPU process. The final list and callback
+        # reconciliation are committed together in _finish.
+        return result
     # Итоговый список собирается заново: он источник истины, а опубликованные
     # по ходу записи могли отстать — обработчик мог не сработать, а порядок
     # обязан совпадать с clips.csv.
-    result["clips"] = [with_files(clip) for clip in result["clips"]]
-    if blobs.enabled():
-        with timings.track("upload"):
-            result["plot_id"] = uploads.store_plot(job_id, output_dir)
+    ready, missing = [], 0
+    for clip in result["clips"]:
+        entry = with_files(clip)
+        if remote and not _stored_clip_ready(clip, entry):
+            missing += 1
+            upload_errors.append(f"{clip.get('clip')}: required file missing from storage")
+        else:
+            ready.append(entry)
+    result["clips"] = ready
+    if remote:
+        try:
+            with timings.track("upload"):
+                result["plot_id"] = uploads.store_plot(job_id, output_dir)
+        except Exception as exc:  # noqa: BLE001 — график не должен скрыть готовые клипы
+            print(f"  график не залит в хранилище ({exc})")
+            upload_errors.append(f"plot: {type(exc).__name__}: {exc}")
+    if missing:
+        raise IncompleteUpload(result, missing, upload_errors,
+                               budget_exhausted=budget_exhausted)
     return result
+
+
+def _stored_clip_ready(record, entry):
+    """Не публиковать ссылку /files, которую сервис с бакетом отдаёт как 404."""
+    files = entry.get("files") or {}
+    if not files.get("horizontal"):
+        return False
+    if record.get("vertical_file") and not files.get("vertical"):
+        return False
+    if entry.get("subtitle_url") and not files.get("subtitle"):
+        return False
+    return True
 
 
 def _save_partial(job_id, clips):
@@ -427,8 +599,8 @@ def _save_partial(job_id, clips):
     from db import session_factory
     from models import Job
     with session_factory()() as db:
-        job = db.get(Job, job_id)
-        if job is None:
+        job = db.get(Job, job_id, with_for_update=True)
+        if job is None or job.status != "running":
             return
         payload = dict(job.result or {})
         payload["clips"] = clips
@@ -437,16 +609,27 @@ def _save_partial(job_id, clips):
         db.commit()
 
 
-def _finish(job_id, status, failure, result, params=None):
-    """Записать итог. Отдельной функцией: её зовут из finally."""
+def _finish(job_id, status, failure, result, params=None, render_seconds=None):
+    """Записать итог только живого прогона; вернуть False для позднего воркера."""
     from db import session_factory
     from models import Job
     import timings
 
     with session_factory()() as db:
-        job = db.get(Job, job_id)
+        # Serialize with the sweeper's conditional UPDATE. A worker that
+        # resumes after WorkerLost must not replace the error with free success.
+        job = db.get(Job, job_id, with_for_update=True)
         if job is None:
-            return
+            return False
+        if job.status == "publishing" and blobs.enabled():
+            data = job.publication_data or {}
+            return data.get("status") == status and data.get("failure") == failure
+        if job.status != "running":
+            # A lost commit reply can make a retry observe our own durable
+            # result. The single pickup fence rules out a second worker.
+            return (job.finished_at is not None and job.status == status
+                    and (job.error_kind or "") == (failure.get("kind") or "")[:64])
+        prior_result = job.result
         job.status = status
         job.error = failure.get("human", "")
         job.error_kind = (failure.get("kind") or "")[:64]
@@ -485,7 +668,16 @@ def _finish(job_id, status, failure, result, params=None):
                             break
                 if cand_title and cand_title != "Unknown Title":
                     job.title = cand_title
+        job.render_seconds = render_seconds
+        if blobs.enabled():
+            from jobs.publication import handoff_in_session
+            if handoff_in_session(db, job, status, failure, result, job.progress,
+                                  render_seconds, params):
+                # Only the CPU publisher can expose confirmed Clip references.
+                job.result = prior_result
+                job.error = job.error_kind = job.error_detail = ""
         db.commit()
+        return True
 
 
 def _facts(result, params=None):

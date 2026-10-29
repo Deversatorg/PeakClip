@@ -117,20 +117,38 @@ check("volumedetect по разу на каждый из двух клипов",
 check("silencedetect по разу на каждый из двух клипов", got['silences'], 2)
 
 print()
-print("-vn: обе команды просят у ffmpeg только звук")
-saved_run = cutter.subprocess.run
+print("-vn и отмена: обе команды читают только звук через ограниченный запуск")
+saved_run = cutter.progress.run_cancellable
 seen = []
 try:
-    cutter.subprocess.run = lambda cmd, *a, **kw: (seen.append(list(cmd)), _Result())[1]
+    cutter.progress.run_cancellable = lambda cmd, *a, **kw: (
+        seen.append((list(cmd), kw)), _Result())[1]
     cutter.get_mean_volume("buffer.mp4")
     cutter.get_silences("buffer.mp4")
 finally:
-    cutter.subprocess.run = saved_run
+    cutter.progress.run_cancellable = saved_run
 
-check("volumedetect с -vn", "-vn" in seen[0], True)
-check("silencedetect с -vn", "-vn" in seen[1], True)
+check("volumedetect с -vn", "-vn" in seen[0][0], True)
+check("silencedetect с -vn", "-vn" in seen[1][0], True)
 check("-vn стоит после входного файла, то есть относится к выходу",
-      all(cmd.index("-vn") > cmd.index("-i") for cmd in seen), True)
+      all(cmd.index("-vn") > cmd.index("-i") for cmd, _ in seen), True)
+check("оба прохода ограничены по времени",
+      all(kwargs.get("timeout") == cutter.SILENCE_PROBE_TIMEOUT for _, kwargs in seen), True)
+
+def cancelled(*args, **kwargs):
+    raise InterruptedError("cancelled")
+
+try:
+    cutter.progress.run_cancellable = cancelled
+    for name, probe in (("volume", cutter.get_mean_volume),
+                        ("silences", cutter.get_silences)):
+        try:
+            probe("buffer.mp4")
+            check(f"{name} передаёт отмену", False, True)
+        except InterruptedError:
+            check(f"{name} передаёт отмену", True, True)
+finally:
+    cutter.progress.run_cancellable = saved_run
 
 print()
 if failures:

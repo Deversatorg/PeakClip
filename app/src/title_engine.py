@@ -323,7 +323,7 @@ def _strip_prompt_echo(text):
     return text
 
 
-def _best_of(candidates, used_titles, language=None):
+def _best_of(candidates, used_titles, language=None, max_len=60):
     """Pick the best usable title out of several raw candidates.
 
     Prefers one with no problems at all, then one with only soft problems,
@@ -336,6 +336,8 @@ def _best_of(candidates, used_titles, language=None):
     scored = []
     for t in candidates:
         hard, soft = _title_problems(t, language)
+        if len(_TITLE_TRIM.sub("", t)) > max_len:
+            hard.append(f"длиннее {max_len} символов")
         dup = _is_too_similar(t, used_titles)
         scored.append((t, hard, soft, dup))
 
@@ -606,7 +608,8 @@ def _ollama_generate_one(host, model, user_prompt, timeout, system=_SYS_INSTRUCT
     return res_data.get("response", "").strip().strip('"\'')
 
 
-def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=None):
+def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=None,
+                       max_len=60):
     """Call whichever LLM backend is configured. Returns a title string or
     None. Every failure prints why instead of failing silently — that used
     to be a bare `except: pass` at each step, so a broken key or a bad
@@ -643,7 +646,7 @@ def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=Non
             print(f"Заголовки: попытка {i + 1}/{_CANDIDATE_ATTEMPTS} у Ollama вернула пустой ответ.")
 
     if candidates:
-        best, notes = _best_of(candidates, used_titles, language)
+        best, notes = _best_of(candidates, used_titles, language, max_len=max_len)
         if best:
             return best
         print("Заголовки: все варианты от Ollama забракованы — " + "; ".join(notes) + ".")
@@ -671,7 +674,8 @@ def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=Non
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 res_data = json.loads(resp.read().decode("utf-8"))
             title = res_data["choices"][0]["message"]["content"].strip().strip('"\'')
-            best, notes = _best_of([title], used_titles, language) if title else (None, ["пустой ответ"])
+            best, notes = (_best_of([title], used_titles, language, max_len=max_len)
+                           if title else (None, ["пустой ответ"]))
             if best:
                 return best
             print("Заголовки: локальный LLM-сервер дал брак — " + "; ".join(notes) + ".")
@@ -723,7 +727,8 @@ def call_llm_title_api(prompt_data, api_key=None, provider="hybrid", timeout=Non
                 res_data = json.loads(resp.read().decode("utf-8"))
             title = res_data["candidates"][0]["content"]["parts"][0]["text"].strip().strip('"\'')
 
-        best, notes = _best_of([title], used_titles, language) if title else (None, ["пустой ответ"])
+        best, notes = (_best_of([title], used_titles, language, max_len=max_len)
+                       if title else (None, ["пустой ответ"]))
         if best:
             return best
         print("Заголовки: облачный API дал брак — " + "; ".join(notes) + ".")
@@ -757,8 +762,11 @@ def generate_clip_title(segments, punchline_time, chat_messages=None, vod_title=
         "used_titles": used,
         "language": language,
     }
-    ai_title = call_llm_title_api(prompt_data, api_key=api_key, provider=provider)
+    ai_title = call_llm_title_api(prompt_data, api_key=api_key, provider=provider,
+                                  max_len=max_len)
     if not ai_title or len(ai_title.strip()) <= 3:
         return None
-    clean = _TITLE_TRIM.sub("", ai_title)[:max_len]
-    return clean or None
+    clean = _TITLE_TRIM.sub("", ai_title)
+    # The full phrase was validated by the provider selector. A character cut
+    # would reintroduce broken words and dangling clauses after that check.
+    return clean if clean and len(clean) <= max_len else None

@@ -2,17 +2,18 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, ForeignKey, Index, String, Text, text
+from sqlalchemy import Boolean, Float, ForeignKey, Index, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from db import Base
 from models.common import JSON_COLUMN, UUID_PK, now_column, ts_column, uuid_pk
 
-# queued — принята и стоит в очереди, running — воркер взял,
+# queued — принята и стоит в очереди, running — GPU воркер взял,
+# publishing — рендер завершён, но файлы ещё доставляются в хранилище;
 # done/error/cancelled — закончилась. Проверка значений появится вместе с
 # очередью (этап 3): пока писать сюда некому, и ограничение защищало бы пустую
 # таблицу от несуществующего кода.
-STATUSES = ("queued", "running", "done", "error", "cancelled")
+STATUSES = ("queued", "running", "publishing", "done", "error", "cancelled")
 
 # run — прогон; extend — дорезка: новые клипы к готовому прогону и замена
 # клипов в нём (план управления клипами, 2026-10-04). Дорезка — та же задача
@@ -28,6 +29,12 @@ class Job(Base):
         UUID_PK, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
 
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="queued")
+    # Expiry workers claim a run before deleting its files. The token and lease
+    # make that claim recoverable if the cleaner exits mid-operation.
+    retention_state: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="live", server_default=text("'live'"))
+    retention_claim_token: Mapped[uuid.UUID | None] = mapped_column(UUID_PK)
+    retention_claim_until: Mapped[datetime | None] = ts_column()
     # server_default — как у error_kind: колонка добавлена к таблице, где уже
     # лежат прогоны, и модель обязана говорить то же, что миграция.
     kind: Mapped[str] = mapped_column(String(16), nullable=False, default="run",
@@ -47,6 +54,12 @@ class Job(Base):
     # писать миграцию на каждую новую ручку формы, а их всё ещё прибавляется;
     # проверяет содержимое всё равно pydantic.
     params: Mapped[dict] = mapped_column(JSON_COLUMN, nullable=False, default=dict)
+    # One accepted launch and its idempotency key commit together. Keeping the
+    # hashes on the Job makes a lost API reply recoverable even if Redis loses
+    # its state. Expired keys are cleared without deleting job history.
+    idempotency_key_hash: Mapped[str | None] = mapped_column(String(64))
+    idempotency_request_hash: Mapped[str | None] = mapped_column(String(64))
+    idempotency_expires_at: Mapped[datetime | None] = ts_column()
     progress: Mapped[dict | None] = mapped_column(JSON_COLUMN)
     # Что вернул пайплайн: список клипов со ссылками, найденные моменты,
     # слепое сравнение, причина деградации. Раньше всё это лежало в словаре в
@@ -104,6 +117,13 @@ class Job(Base):
     # Стук воркера. Без него убитый воркер оставит вечно «идущие» прогоны,
     # которые никто не закроет.
     heartbeat_at: Mapped[datetime | None] = ts_column()
+    # The GPU slot ends before asynchronous S3 publication. Keep its actual
+    # duration for quota recovery; finished_at may be much later.
+    render_finished_at: Mapped[datetime | None] = ts_column()
+    render_seconds: Mapped[float | None] = mapped_column(Float)
+    # Private handoff: final pipeline payload and intended terminal outcome.
+    # It is never returned to an API client before publication completes.
+    publication_data: Mapped[dict | None] = mapped_column(JSON_COLUMN)
 
     clips: Mapped[list["Clip"]] = relationship(  # noqa: F821
         back_populates="job", cascade="all, delete-orphan")
@@ -115,7 +135,9 @@ class Job(Base):
         # этот индекс: два запроса в одну секунду проверку обойдут, а
         # уникальность — нет. Обработчик превращает нарушение в понятный 409.
         Index("uq_jobs_one_active_per_user", "user_id", unique=True,
-              postgresql_where="status IN ('queued', 'running')"),
+              postgresql_where="status IN ('queued', 'running', 'publishing')"),
+        Index("uq_jobs_user_idempotency_key", "user_id", "idempotency_key_hash",
+              unique=True, postgresql_where="idempotency_key_hash IS NOT NULL"),
         # Очередь и сборщик зависших ходят по статусу.
         Index("ix_jobs_status", "status"),
         # Дорезки прогона: активная — чтобы дописывать в неё операции,

@@ -16,23 +16,27 @@ from settings import settings
 _local_hits: dict[str, list[float]] = {}
 _local_lock = threading.Lock()
 _redis = None
-_redis_broken = False
+_redis_retry_at = 0.0
+_RETRY_SECONDS = 5
 
 
 def _client():
     """Клиент Redis или None. Создаётся при первом обращении, не на импорте."""
-    global _redis, _redis_broken
-    if _redis_broken or not settings.redis_url:
+    global _redis, _redis_retry_at
+    if not settings.redis_url or time.monotonic() < _redis_retry_at:
         return None
     if _redis is None:
         try:
             import redis
             _redis = redis.Redis.from_url(settings.redis_url, socket_timeout=1,
                                           socket_connect_timeout=1)
+            _redis.ping()
+            _redis_retry_at = 0.0
         except Exception as exc:
             print(f"Лимитер: Redis недоступен ({exc}), считаю в памяти процесса",
                   flush=True)
-            _redis_broken = True
+            _redis = None
+            _redis_retry_at = time.monotonic() + _RETRY_SECONDS
             return None
     return _redis
 
@@ -43,6 +47,13 @@ def hit(key: str, limit: int, window_seconds: int = 60) -> bool:
     Упавший Redis не должен закрывать вход всем: при ошибке считаем в памяти,
     а не отказываем. Лимитер — защита от перебора, а не от работы.
     """
+    allowed, _backend = charge(key, limit, window_seconds)
+    return allowed
+
+
+def charge(key: str, limit: int, window_seconds: int = 60) -> tuple[bool, str]:
+    """Count an attempt and identify where it was stored for a possible refund."""
+    global _redis, _redis_retry_at
     client = _client()
     if client is not None:
         try:
@@ -59,10 +70,12 @@ def hit(key: str, limit: int, window_seconds: int = 60) -> bool:
             pipeline.incr(key)
             pipeline.expire(key, window_seconds, nx=True)
             count = pipeline.execute()[0]
-            return count <= limit
+            return count <= limit, "redis"
         except Exception as exc:
             print(f"Лимитер: ошибка Redis ({exc}), считаю в памяти процесса",
                   flush=True)
+            _redis = None
+            _redis_retry_at = time.monotonic() + _RETRY_SECONDS
 
     now = time.monotonic()
     with _local_lock:
@@ -74,7 +87,32 @@ def hit(key: str, limit: int, window_seconds: int = 60) -> bool:
             for stale_key, stamps in list(_local_hits.items()):
                 if not stamps or now - stamps[-1] > window_seconds:
                     _local_hits.pop(stale_key, None)
-        return len(hits) <= limit
+        return len(hits) <= limit, "local"
+
+
+def refund(key: str, backend: str) -> None:
+    """Undo one rejected expensive action without resetting earlier attempts."""
+    if backend == "redis":
+        client = _client()
+        if client is not None:
+            try:
+                # An expired key must stay expired: DECR alone creates -1
+                # without a TTL and could corrupt later rate decisions.
+                client.eval(
+                    "if redis.call('EXISTS', KEYS[1]) == 1 and "
+                    "tonumber(redis.call('GET', KEYS[1])) > 0 then "
+                    "return redis.call('DECR', KEYS[1]) end return 0", 1, key)
+                return
+            except Exception as exc:
+                print(f"Лимитер: не удалось вернуть попытку ({type(exc).__name__})",
+                      flush=True)
+        return
+    with _local_lock:
+        hits = _local_hits.get(key)
+        if hits:
+            hits.pop()
+            if not hits:
+                _local_hits.pop(key, None)
 
 
 def reset(key: str) -> None:

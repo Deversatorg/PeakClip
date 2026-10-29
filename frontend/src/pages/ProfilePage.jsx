@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useI18n } from '../useI18n';
-import { useAccount } from '../useAccount';
+import { refreshAccount, useAccount } from '../useAccount';
 import { useAuthEnabled } from '../useLab';
 import ClipHistoryTab from './profile/ClipHistoryTab';
 import HistoryGuest from './profile/HistoryGuest';
@@ -30,14 +30,24 @@ const TABS = [
 ];
 
 export default function ProfilePage() {
+  const accountState = useAccount();
+  // A late response for the previous session must never populate the next
+  // account's history, quota, or storage in this long-lived route.
+  const accountKey = accountState.account?.email ?? 'guest';
+  return <ProfilePageContent key={accountKey} accountState={accountState} />;
+}
+
+function ProfilePageContent({ accountState }) {
   const { t, lang } = useI18n();
   const { account, ready, pending, error, signOut, changePassword, deleteAccount,
-          clearError } = useAccount();
+          clearError } = accountState;
   const [params, setParams] = useSearchParams();
   const authEnabled = useAuthEnabled();
   /* История прогонов и занятое место — с сервера (этап 4). Форму ответа
      задал бывший мок профиля, поэтому вкладки при подключении не менялись. */
   const [runs, setRuns] = useState([]);
+  const [runsLoaded, setRunsLoaded] = useState(false);
+  const [runsError, setRunsError] = useState(false);
   const [runsTotal, setRunsTotal] = useState(null);
   // Идущий прогон (план 2026-10-07): сервер отдаёт его рядом с историей, а
   // не в ней. Карточка «режется» стоит первой в своём дне.
@@ -55,24 +65,37 @@ export default function ProfilePage() {
   // История перечитывается и после окна правки (ClipHistoryTab): новое
   // название и вшитый файл должны появиться в списке без перезагрузки.
   const aliveRef = useRef(true);
-  const loadRuns = useCallback(() => {
-    fetch('/api/runs')
-      // Отказ (500, истёкшая сессия) — не «нарезок нет»: раньше он затирал
-      // список пустым, и человек видел пустую историю и нули в сводке, как
-      // будто всё пропало. Показанное остаётся до удачного ответа.
-      .then((response) => (response.ok ? response.json() : null))
-      .then((data) => {
-        if (!aliveRef.current || !data) return;
-        setRuns(Array.isArray(data.runs) ? data.runs : []);
-        setRunsTotal(Number.isFinite(data.total) ? data.total : null);
-        setActiveRun(data.active || null);
-      })
-      .catch(() => {});
+  const runsRequestRef = useRef(0);
+  const storageRequestRef = useRef(0);
+  const quotaRequestRef = useRef(0);
+  const loadRuns = useCallback(async () => {
+    const request = ++runsRequestRef.current;
+    try {
+      const response = await fetch('/api/runs');
+      if (response.status === 401) {
+        if (!aliveRef.current || request !== runsRequestRef.current) return;
+        await refreshAccount();
+        return;
+      }
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      if (!aliveRef.current || request !== runsRequestRef.current) return;
+      setRuns(Array.isArray(data.runs) ? data.runs : []);
+      setRunsTotal(Number.isFinite(data.total) ? data.total : null);
+      setActiveRun(data.active || null);
+      setRunsLoaded(true);
+      setRunsError(false);
+    } catch {
+      if (aliveRef.current && request === runsRequestRef.current) setRunsError(true);
+    }
   }, []);
   const loadStorage = useCallback(() => {
+    const request = ++storageRequestRef.current;
     fetch('/api/account/storage')
       .then((response) => (response.ok ? response.json() : null))
-      .then((data) => { if (aliveRef.current && data) setStorage(data); })
+      .then((data) => {
+        if (aliveRef.current && request === storageRequestRef.current && data) setStorage(data);
+      })
       .catch(() => {});
   }, []);
   // После удаления в истории меняется и список, и занятое место (план
@@ -89,18 +112,25 @@ export default function ProfilePage() {
     if (!account) return undefined;
     let alive = true;
     loadRuns();
+    window.addEventListener('peakclip:job-finished', loadRuns);
     loadStorage();
     // Остаток минут (этап 5): узнавать о лимите в момент отказа поздно.
-    const loadQuota = () => fetch('/api/account/quota', { headers: devHeaders() })
-      .then((response) => (response.ok ? response.json() : null))
-      .then((data) => { if (alive) setQuota(data); })
-      .catch(() => {});
+    const loadQuota = () => {
+      const request = ++quotaRequestRef.current;
+      return fetch('/api/account/quota', { headers: devHeaders() })
+        .then((response) => (response.ok ? response.json() : null))
+        .then((data) => {
+          if (alive && request === quotaRequestRef.current) setQuota(data);
+        })
+        .catch(() => {});
+    };
     loadQuota();
     // DEV переключили прямо на профиле — сняты ли лимиты, решает сервер заново.
     window.addEventListener('peakclip:devmode', loadQuota);
     return () => {
       alive = false;
       window.removeEventListener('peakclip:devmode', loadQuota);
+      window.removeEventListener('peakclip:job-finished', loadRuns);
     };
   }, [account, loadRuns, loadStorage]);
   const railRef = useRef(null);
@@ -123,6 +153,10 @@ export default function ProfilePage() {
       if (!document.hidden) {
         try {
           const response = await fetch('/api/runs/active');
+          if (response.status === 401) {
+            await refreshAccount();
+            return;
+          }
           const data = response.ok ? await response.json() : null;
           if (!alive) return;
           if (data) {
@@ -153,11 +187,14 @@ export default function ProfilePage() {
     // Запрос и сбой сети — в shared/api/jobs; принятой считается только отмена
     // с ответом 2xx (404 «задачи нет» здесь — отказ, как и раньше).
     const reply = await cancelJob(run.runId);
-    if (reply.kind !== 'accepted') return false;
+    if (reply.kind !== 'accepted') {
+      loadRuns();
+      return false;
+    }
     setActiveRun((current) => (current && current.runId === run.runId
       ? { ...current, live: { ...current.live, stopping: true } } : current));
     return true;
-  }, []);
+  }, [loadRuns]);
 
   function select(id) {
     if (id === 'history') setParams({});
@@ -318,9 +355,24 @@ export default function ProfilePage() {
         tabIndex={-1}
       >
         {active === 'history' ? (
-          <ClipHistoryTab runs={runs} total={runsTotal} storage={storage} t={t} lang={lang}
-                          active={activeRun} onStopRun={stopRun}
-                          onEdited={loadRuns} onChanged={reloadAfterChange} />
+          <>
+            {runsError ? (
+              <div role="alert" className="prof__load-error">
+                <p>{t('prof_history_load_error', 'Не удалось загрузить историю. Проверьте подключение и попробуйте ещё раз.')}</p>
+                <button type="button" className="btn" onClick={loadRuns}>
+                  {t('prof_history_retry', 'Попробовать снова')}
+                </button>
+              </div>
+            ) : null}
+            {!runsLoaded && !runsError ? (
+              <p role="status" className="lede">{t('prof_loading', 'Загружаю профиль…')}</p>
+            ) : null}
+            {runsLoaded ? (
+              <ClipHistoryTab runs={runs} total={runsTotal} storage={storage} t={t} lang={lang}
+                              active={activeRun} onStopRun={stopRun}
+                              onEdited={loadRuns} onChanged={reloadAfterChange} />
+            ) : null}
+          </>
         ) : null}
         {active === 'presets' ? <PresetsTab presets={presets} t={t} lang={lang} /> : null}
         {active === 'settings' ? (

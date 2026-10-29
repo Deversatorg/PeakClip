@@ -9,15 +9,24 @@ autogenerate не как ошибка, а как «таблицу надо уд�
 from models.audit import AuditLog
 from models.clip import Clip
 from models.clip_feedback import ClipEvent, ClipRating
+from models.deletion import DeletionTask
+from models.extension_request import ExtensionRequest
 from models.invitation import Invitation
 from models.job import Job
 from models.plan import Plan
+from models.pilot_feedback import PilotFeedback
 from models.preset import Preset
+from models.publication_item import PublicationItem
+from models.run_edit_claim import RunEditClaim
+from models.render_request import RenderRequest
 from models.session import EmailToken, Session
 from models.usage import UsageEvent
+from models.upload_intent import UploadIntent
 from models.user import OAuthAccount, User
 
 __all__ = [
-    "AuditLog", "Clip", "ClipEvent", "ClipRating", "EmailToken", "Invitation", "Job",
-    "OAuthAccount", "Plan", "Preset", "Session", "UsageEvent", "User",
+    "AuditLog", "Clip", "ClipEvent", "ClipRating", "DeletionTask", "EmailToken",
+    "ExtensionRequest", "Invitation", "Job", "OAuthAccount", "Plan", "Preset",
+    "PilotFeedback", "PublicationItem", "RenderRequest", "RunEditClaim", "Session",
+    "UsageEvent", "UploadIntent", "User",
 ]

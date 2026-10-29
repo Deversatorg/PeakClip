@@ -552,7 +552,10 @@ sessions(id, user_id, token_hash, user_agent, ip, created_at, last_seen_at, expi
       Утёкший дамп базы не должен давать вход: хеша достаточно для сверки, но
       не для предъявления.
 - [x] Куки `peakclip_session`: `HttpOnly`, `Secure`, `SameSite=Lax`,
-      `Max-Age` 30 дней, `Path=/`.
+      `Path=/`. Для «запомнить меня» срок браузерной куки — 365 дней,
+      а серверная сессия истекает после 30 дней бездействия и продлевается
+      при активности. Обычные ответы больше не перевыдают куку: старый ответ
+      не может вернуть браузер к предыдущему аккаунту после нового входа.
 - [x] Продление скользящее, но запись в базу — не чаще раза в сутки: иначе
       каждый опрос прогресса (раз в 1.2 с) станет записью в БД.
 - [x] Выход гасит куки **и** помечает строку `revoked_at`. Без второго выход на
@@ -1341,7 +1344,7 @@ redis, minio), прогон трёхчасового стрима 2859763958 в 
       независимо друг от друга:
 
       ```bash
-      docker compose -f docker-compose.prod.yml exec worker ffmpeg -hide_banner -encoders | grep nvenc
+      docker compose -p peakclip-prod -f docker-compose.prod.yml exec worker ffmpeg -hide_banner -encoders | grep nvenc
       ```
 
 - [ ] Диск: под `/var/lib/docker` и тома — с запасом. Образ с библиотеками CUDA

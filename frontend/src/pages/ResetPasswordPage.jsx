@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useI18n } from '../useI18n';
 import { errorText, responseErrorCode } from '../components/auth/messages';
 import { PASSWORD_MIN } from '../components/auth/validation';
@@ -14,17 +14,20 @@ const PAGE_STYLE = { paddingTop: 'var(--s7)', paddingBottom: 'var(--s8)' };
    Сброс выбивает все сессии, включая ту, из которой его делают: если пароль
    уводили, у того, кто увёл, доступ обязан кончиться сейчас. Поэтому после
    успеха здесь не «вы вошли», а «войдите с новым паролем». */
-export default function ResetPasswordPage() {
+export default function ResetPasswordPage({ complete = false }) {
   const { t } = useI18n();
   const [params] = useSearchParams();
+  const navigate = useNavigate();
   const [password, setPassword] = useState('');
   const [state, setState] = useState('form');
   const [error, setError] = useState(null);
+  const token = params.get('token') || '';
 
   const short = password.length > 0 && password.length < PASSWORD_MIN;
 
   async function submit(event) {
     event.preventDefault();
+    if (!token) { setError('token_expired'); return; }
     if (password.length < PASSWORD_MIN) { setError('password_short'); return; }
     setState('sending');
     setError(null);
@@ -32,13 +35,15 @@ export default function ResetPasswordPage() {
       const response = await fetch('/api/auth/password/reset', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: params.get('token') || '', password }),
+        body: JSON.stringify({ token, password }),
       });
       if (response.ok) {
         // Сервер погасил все сессии, включая эту, — шапка не должна дальше
         // показывать вошедшего человека с профилем, который уже не откроется.
         refreshAccount();
         setState('done');
+        // Одноразовый токен не должен оставаться в адресе и истории браузера.
+        navigate('/reset-password/complete', { replace: true });
         return;
       }
       const body = await response.json().catch(() => null);
@@ -51,7 +56,7 @@ export default function ResetPasswordPage() {
     setState('form');
   }
 
-  if (state === 'done') {
+  if (complete) {
     return (
       <div className="shell auth-page" style={PAGE_STYLE}>
         <h1>{t('auth_reset_title', 'Новый пароль')}</h1>

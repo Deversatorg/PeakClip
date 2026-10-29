@@ -64,7 +64,13 @@ async def _lifespan(_app):
     yield
 
 
-app = FastAPI(title="Peakclip", lifespan=_lifespan)
+# The interactive API schema exposes the pilot's internal routes. Keep it for
+# the local tool, but do not publish it with the account-backed service.
+app = FastAPI(
+    title="Peakclip",
+    lifespan=_lifespan,
+    openapi_url=None if settings.database_url else "/openapi.json",
+)
 
 app.add_middleware(
     CORSMiddleware,
@@ -134,20 +140,18 @@ if _MISSING:
 # Аккаунты существуют ровно тогда, когда настроена база. Без неё приложение
 # остаётся локальным инструментом на одного человека — тем, чем было: маршруты
 # открыты, входить некому и незачем. Об этом надо сказать вслух, иначе сервис,
-# случайно поднятый без PEAKCLIP_DATABASE_URL, окажется открытым наружу, и
-# понять это будет неоткуда.
+# случайно поднятый без PEAKCLIP_DATABASE_URL, окажется открытым наружу.
+_problems = settings.service_problems()
+if _problems:
+    print("=" * 60)
+    print("Сервис не поднят: небезопасная конфигурация.")
+    for _problem in _problems:
+        print(f"  - {_problem}")
+    print("=" * 60)
+    raise SystemExit(1)
+
 if settings.database_url:
-    # Сервис с аккаунтами обязан быть настроен явно. Отказ на старте
-    # неприятен, но он честнее открытой наружу двери, о которой никто не
-    # узнает: список причин — в settings.service_problems.
-    _problems = settings.service_problems()
-    if _problems:
-        print("=" * 60)
-        print("Сервис не поднят: настройки небезопасны для работы с аккаунтами.")
-        for _problem in _problems:
-            print(f"  - {_problem}")
-        print("=" * 60)
-        raise SystemExit(1)
+    # Сервис с аккаунтами проверен до подключения маршрутов.
     for _warning in settings.service_warnings():
         print(f"ВНИМАНИЕ: {_warning}")
 

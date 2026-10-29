@@ -46,24 +46,19 @@ x-gpu: &gpu
 
 # Сколько журнала хранить (7.2 плана требует 30 дней).
 #
-# Docker считает не дни, а мегабайты, и это честнее подогнать, чем обойти:
-# пять файлов по 50 МБ — это 250 МБ на службу. При нынешнем потоке прогонов
-# такого объёма хватает заметно дольше месяца, а при всплеске он ограничивает
-# рост диска — чего ограничение по дням как раз не делает. Верхняя граница
-# важнее точного срока: бесконечный журнал забивает диск, а диск здесь и так
-# кончается первым.
+# Журналы прод-контейнеров идут в journald на хосте. До открытия пилота
+# администратор выделенной машины должен задать MaxRetentionSec=30day,
+# MaxFileSec=1day и предел размера: Compose сам не задаёт срок по дням.
+# Это требование относится ко всему journal хоста; см. docs/DEPLOY.md.
 x-logging: &logging
-  driver: json-file
-  options:
-    max-size: "50m"
-    max-file: "5"
+  driver: ${PEAKCLIP_LOG_DRIVER:-journald}
 
-# Один образ на всё: API, воркеры, уборщик и накат схемы. Собирает его служба
-# api, остальные берут готовый по имени — так в стеке не бывает двух разных
-# сборок одного кода.
+# Один образ на всё: API, воркеры, уборщик и накат схемы. Для репетиции его
+# собирает api; на сервере можно выбрать опубликованный образ по digest через
+# PEAKCLIP_IMAGE и включить PEAKCLIP_PULL_POLICY=always.
 x-image: &image
-  image: peakclip-app:${PEAKCLIP_TAG:-prod}
-  pull_policy: never
+  image: ${PEAKCLIP_IMAGE:-peakclip-app:${PEAKCLIP_TAG:-prod}}
+  pull_policy: ${PEAKCLIP_PULL_POLICY:-never}
 
 # Тома данных, общие для процессов, которые работают с одними файлами:
 #   output — рабочие копии прогонов (воркер режет, перерисовка прожигает,
@@ -80,7 +75,11 @@ x-app-env: &app-env
   environment:
     PYTHONUNBUFFERED: "1"
     PEAKCLIP_RELOAD: "false"
+    PEAKCLIP_PROD_STACK: "true"
     PEAKCLIP_LAB: "false"
+    PEAKCLIP_MUSIC_TRENDS: "false"
+    PEAKCLIP_INVITES_REQUIRED: "true"
+    PEAKCLIP_SITE_ADDRESS: ${PEAKCLIP_SITE_ADDRESS:-localhost}
     # Журнал — объектами по строке на запись (7.2 плана). Только так история
     # прогона собирается из журналов API и воркера: у записей общий job_id.
     PEAKCLIP_LOG_FORMAT: "json"
@@ -89,8 +88,12 @@ x-app-env: &app-env
 
 services:
   caddy:
-    image: caddy:2-alpine
+    image: caddy:2-alpine@sha256:d44355d3c2149dc580ce2cac735955d1c08d3d00882c30489c241aa51a5c10d9
+    networks:
+      default:
+        ipv4_address: 172.31.240.18
     restart: unless-stopped
+    logging: *logging
     ports:
       - "80:80"
       - "443:443"
@@ -100,6 +103,7 @@ services:
       # Адрес хранилища нужен политике содержимого: видео играет со своего
       # домена, и без него браузер его заблокирует (8.3 плана).
       PEAKCLIP_STORAGE_PUBLIC_ENDPOINT: ${PEAKCLIP_STORAGE_PUBLIC_ENDPOINT:-https://storage.localhost}
+      PEAKCLIP_FOOTAGE_PROXY_MAX: ${PEAKCLIP_FOOTAGE_PROXY_MAX:-110MB}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -110,11 +114,15 @@ services:
 
   api:
     <<: [*image, *app-env]
+    networks:
+      default:
+        ipv4_address: 172.31.240.10
     build:
       context: .
       additional_contexts:
         frontend-src: ../frontend
       args:
+        VITE_MUSIC_TRENDS_ENABLED: "false"
         WITH_ASR: "true"
         WITH_CV: "true"
         WITH_GPU: "true"
@@ -123,10 +131,10 @@ services:
     # Три процесса: API больше не считает, а только ходит в базу и Redis.
     # Заголовки прокси — от Caddy: без них в журналах и в счётчике попыток
     # входа был бы адрес Caddy, и ограничение частоты стало бы общим на всех.
-    # Звёздочка в forwarded-allow-ips безопасна ровно потому, что порт API
-    # наружу не опубликован: достучаться до него может только Caddy.
+    # Доверять X-Forwarded-* только Caddy. Порт API не опубликован наружу,
+    # но другие контейнеры в сети стека тоже могут послать запрос напрямую.
     command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8420",
-              "--workers", "3", "--proxy-headers", "--forwarded-allow-ips", "*",
+              "--workers", "3", "--proxy-headers", "--forwarded-allow-ips", "172.31.240.18",
               "--timeout-graceful-shutdown", "30"]
     logging: *logging
     volumes: *data
@@ -147,9 +155,17 @@ services:
 
   worker:
     <<: [*image, *app-env]
+    # RQ forks jobs, and yt-dlp may fork FFmpeg. Reap an orphaned child if a
+    # job is killed during cancellation or at its hard timeout.
+    init: true
+    networks:
+      default:
+        ipv4_address: 172.31.240.19
     deploy: *gpu
     restart: unless-stopped
-    command: ["python", "worker.py", "gpu"]
+    # Пилот на одной карте: обе очереди выполняет один процесс. После
+    # завершения текущего прогона короткая правка клипа идёт первой.
+    command: ["python", "worker.py", "render", "gpu"]
     logging: *logging
     volumes: *data
     # По сигналу остановки RQ дорабатывает текущую задачу и не берёт новую.
@@ -164,6 +180,12 @@ services:
 
   render-worker:
     <<: [*image, *app-env]
+    init: true
+    networks:
+      default:
+        ipv4_address: 172.31.240.20
+    # Включать только после замера RAM/VRAM/NVENC при параллельном анализе.
+    profiles: ["parallel-render"]
     deploy: *gpu
     restart: unless-stopped
     command: ["python", "worker.py", "render"]
@@ -177,12 +199,67 @@ services:
       redis:
         condition: service_healthy
 
+  publisher:
+    <<: [*image, *app-env]
+    init: true
+    networks:
+      default:
+        ipv4_address: 172.31.240.24
+    restart: unless-stopped
+    # S3 I/O and local thumbnails use CPU, not the scarce GPU. The shared
+    # output volume is the durable spool between render and publication.
+    command: ["python", "publication_worker.py"]
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+          cpus: "2"
+    logging: *logging
+    volumes: *data
+    stop_grace_period: 2m
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+
   cleaner:
     <<: [*image, *app-env]
+    networks:
+      default:
+        ipv4_address: 172.31.240.21
     restart: unless-stopped
-    # Раз в час: уборка по сроку хранения и отвоз свежих дампов базы в
-    # хранилище (их снимает служба backup; у уборщика есть доступ к бакету).
-    command: ["sh", "-c", "while true; do python cli.py cleanup-expired; python cli.py sync-backups; sleep 3600; done"]
+    logging: *logging
+    # Heartbeat — каждую минуту; кэш кандидатов — каждые 10 минут;
+    # файлы и дампы — каждый шестидесятый проход, AOF Redis — раз в сутки
+    # с повтором каждые 10 минут при временном отказе Redis.
+    # cleanup-expired тоже запускает sweep, поэтому в первый проход отдельно
+    # вызывать его не нужно.
+    command:
+      - sh
+      - -c
+      - |
+        n=0
+        aof_due=1
+        while true; do
+          if [ "$$((n % 60))" -eq 0 ]; then
+            python cli.py cleanup-expired
+            python cli.py sync-backups
+          else
+            python cli.py sweep-stale
+          fi
+          if [ "$$((n % 10))" -eq 0 ]; then
+            python cli.py prune-candidate-cache
+          fi
+          if [ "$$n" -eq 0 ]; then
+            aof_due=1
+          fi
+          if [ "$$aof_due" -eq 1 ] && [ "$$((n % 10))" -eq 0 ]; then
+            if python cli.py compact-redis-aof; then aof_due=0; fi
+          fi
+          n=$$(( (n + 1) % 1440 ))
+          sleep 60
+        done
     volumes:
       - peakclip_output:/app/output
       - peakclip_cache:/app/cache
@@ -198,15 +275,25 @@ services:
   # схему, а не каждый контейнер на старте (6.5 плана).
   migrate:
     <<: [*image, *app-env]
+    networks:
+      default:
+        ipv4_address: 172.31.240.22
     restart: "no"
-    command: ["alembic", "upgrade", "head"]
+    logging: *logging
+    # Fail before API/Caddy/Grafana start if public .env.prod still contains
+    # sample credentials. Localhost rehearsal keeps the documented defaults.
+    command: ["sh", "-ec", "python prod_secrets.py && alembic upgrade head"]
     depends_on:
       postgres:
         condition: service_healthy
 
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea
+    networks:
+      default:
+        ipv4_address: 172.31.240.11
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_USER: peakclip
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?задайте POSTGRES_PASSWORD в .env.prod}
@@ -224,8 +311,12 @@ services:
   # нет, и такой дамп не восстанавливается. Проверка восстановления — руками
   # раз в месяц: exec backup sh /scripts/restore-check.sh
   backup:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea
+    networks:
+      default:
+        ipv4_address: 172.31.240.23
     restart: unless-stopped
+    logging: *logging
     environment:
       PGPASSWORD: ${POSTGRES_PASSWORD:?задайте POSTGRES_PASSWORD в .env.prod}
     entrypoint: ["sh", "/scripts/backup.sh"]
@@ -237,12 +328,19 @@ services:
         condition: service_completed_successfully
 
   redis:
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499
+    networks:
+      default:
+        ipv4_address: 172.31.240.12
     restart: unless-stopped
-    # Очередь и счётчики попыток входа. Сохранение на диск выключено
-    # намеренно: итог прогона живёт в базе, а в Redis — то, на что смотрят,
-    # пока ждут.
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    logging: *logging
+    # Ожидающие RQ-задания существуют только здесь. AOF и отдельный том
+    # сохраняют их при пересоздании контейнера; fsync раз в секунду ограничивает
+    # окно потери при внезапном отключении питания.
+    command: ["redis-server", "--save", "", "--appendonly", "yes",
+              "--appendfsync", "everysec"]
+    volumes:
+      - redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -256,7 +354,10 @@ services:
   # только внутри сети стека, Grafana выходит через Caddy по /grafana.
 
   prometheus:
-    image: prom/prometheus:v3.1.0
+    image: prom/prometheus:v3.1.0@sha256:6559acbd5d770b15bb3c954629ce190ac3cbbdb2b7f1c30f0385c4e05104e218
+    networks:
+      default:
+        ipv4_address: 172.31.240.14
     restart: unless-stopped
     # Ключ к /metrics кладётся файлом при старте: Prometheus не умеет
     # подставлять переменные окружения в свою настройку, а держать ключ
@@ -281,7 +382,10 @@ services:
         condition: service_healthy
 
   grafana:
-    image: grafana/grafana:11.4.0
+    image: grafana/grafana:11.4.0@sha256:d8ea37798ccc41061a62ab080f2676dda6bf7815558499f901bdb0f533a456fb
+    networks:
+      default:
+        ipv4_address: 172.31.240.13
     restart: unless-stopped
     environment:
       # Вход один и с паролем: дашборд показывает обороты сервиса.
@@ -295,9 +399,8 @@ services:
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
       GF_NEWS_NEWS_FEED_ENABLED: "false"
-      # Почта для оповещений. Пока ключа Resend нет, отправка выключена:
-      # оповещения считаются и видны красным, но письма не уходят (см.
-      # docs/PRE_DEPLOY_CHECKLIST.md).
+      # Почта для оповещений. Пока PEAKCLIP_ALERT_SMTP=false, оповещения
+      # считаются и видны красным, но письма не уходят (см. чек-лист).
       #
       # Почтовый сервер — тот же, что у приложения (PEAKCLIP_SMTP_*): одна
       # почта на письма людям и на оповещения. Пока SMTP не задан, остаётся
@@ -332,7 +435,10 @@ services:
   # Диск и память машины: буферы скачивания съедают диск первыми, и знать об
   # этом надо заранее, а не когда место кончилось и упали все прогоны сразу.
   node-exporter:
-    image: prom/node-exporter:v1.8.2
+    image: prom/node-exporter:v1.8.2@sha256:4032c6d5bfd752342c3e631c2f1de93ba6b86c41db6b167b9a35372c139e7706
+    networks:
+      default:
+        ipv4_address: 172.31.240.15
     restart: unless-stopped
     command:
       - --path.rootfs=/host
@@ -358,7 +464,10 @@ services:
   #   docker compose -f docker-compose.prod.yml --profile gpu-metrics up -d
   gpu-exporter:
     profiles: ["gpu-metrics"]
-    image: utkuozdemir/nvidia_gpu_exporter:1.2.1
+    image: utkuozdemir/nvidia_gpu_exporter:1.2.1@sha256:50e9be96ce3f67a75d7fd3834f2372d295c3dfcf044a36c9235e19ea7f008e58
+    networks:
+      default:
+        ipv4_address: 172.31.240.16
     restart: unless-stopped
     deploy: *gpu
     logging: *logging
@@ -368,7 +477,11 @@ services:
   minio:
     profiles: ["rehearsal"]
     image: cgr.dev/chainguard/minio:latest
+    networks:
+      default:
+        ipv4_address: 172.31.240.17
     restart: unless-stopped
+    logging: *logging
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
       MINIO_ROOT_USER: ${PEAKCLIP_STORAGE_ACCESS_KEY:-peakclip}
@@ -390,12 +503,16 @@ networks:
   # туда, куда его перенаправят, — поэтому «не ходить во внутренние сети»
   # решается не в коде, а на сетевом уровне.
   default:
+    # The host egress guard below is IPv4-only. Keep IPv6 unavailable on this
+    # bridge until equivalent IPv6 destination filtering is deployed.
+    enable_ipv6: false
     ipam:
       config:
         - subnet: 172.31.240.0/24
 
 volumes:
   postgres_data:
+  redis_data:
   prometheus_data:
   grafana_data:
   peakclip_backups:

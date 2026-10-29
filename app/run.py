@@ -57,7 +57,7 @@ def main():
                         help="Stride used when refining candidate regions (default 5s)")
     parser.add_argument("--subtitle-style",
                         choices=["tiktok_classic", "minimal_pop", "neon_drop",
-                                 "marker_box", "editorial_serif",
+                                 "marker_box", "hype_bounce", "editorial_serif",
                                  "podcast_clean", "beast_mode", "impact_caps", "tiktok_box"],
                         default="tiktok_classic",
                         help="Caption look for burned-in subtitles "

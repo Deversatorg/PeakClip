@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 
 from api.helpers import _IMMUTABLE, _REVALIDATE
 from config import BASE_DIR
+from settings import settings
 
 router = APIRouter()
 
@@ -53,6 +54,8 @@ def unknown_write(path: str):
 def frontend(path: str):
     """Файлы собранного интерфейса; любой другой путь — маршрут React (/training, /compare...)."""
     if path == "api" or path.startswith("api/"):
+        raise HTTPException(404, "Not Found")
+    if settings.database_url and path in {"openapi.json", "docs", "redoc"}:
         raise HTTPException(404, "Not Found")
     if not _DIST_DIR:
         return HTMLResponse(_NO_FRONTEND, status_code=503)

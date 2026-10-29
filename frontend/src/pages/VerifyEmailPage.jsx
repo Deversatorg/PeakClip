@@ -53,7 +53,7 @@ async function failureCode(response) {
 // Цвет состояния: квадрат над заголовком и выделенное слово. Те же цвета,
 // что у картинки справа, — экран читается одним цветом.
 const TONE = {
-  checking: 'data', done: 'accent', already: 'accent', failed: 'signal', offline: 'signal',
+  checking: 'data', done: 'accent', currentVerified: 'accent', failed: 'signal', offline: 'signal',
 };
 
 export default function VerifyEmailPage() {
@@ -87,16 +87,18 @@ export default function VerifyEmailPage() {
     })
       .then(async (response) => {
         if (response.ok) {
+          const body = await response.json().catch(() => null);
+          const verifiedEmail = typeof body?.email === 'string' ? body.email.trim() : '';
           // Состояние аккаунта в браузере ещё считает адрес неподтверждённым:
           // подтвердил-то сервер. Без этого человек вернулся бы на главную и
           // снова увидел просьбу подтвердить почту — до перезагрузки страницы.
           await refreshAccount();
-          settle({ state: 'done', error: null });
+          settle({ state: 'done', error: null, verifiedEmail });
           return;
         }
         const code = await failureCode(response);
-        // Свежий аккаунт нужен и здесь: по нему видно, что адрес уже
-        // подтверждён и отказ — просто повторно открытая ссылка.
+        // Обновить состояние вошедшего аккаунта перед выбором подсказки или
+        // повторной отправки. Просроченный токен не сообщает, чей он был.
         if (code === 'token_expired') await refreshAccount();
         settle({ state: 'failed', error: code });
       })
@@ -111,10 +113,16 @@ export default function VerifyEmailPage() {
   }
 
   const offline = result.state === 'failed' && result.error === 'server_unreachable';
-  const already = result.state === 'failed' && !offline
-    && ready && Boolean(account) && account.emailVerified === true;
-  const view = already ? 'already' : (offline ? 'offline' : result.state);
-  const email = account && account.email;
+  const currentAccountVerified = Boolean(ready && account && account.emailVerified === true);
+  const currentVerified = result.state === 'failed' && result.error === 'token_expired'
+    && currentAccountVerified;
+  const view = offline ? 'offline' : (currentVerified ? 'currentVerified' : result.state);
+  const verifiedEmail = result.state === 'done' ? result.verifiedEmail : '';
+  const accountMatchesVerification = Boolean(verifiedEmail && account
+    && account.email?.trim().toLowerCase() === verifiedEmail.toLowerCase()
+    && account.emailVerified === true);
+  const canLaunchFromCurrentAccount = accountMatchesVerification || currentVerified;
+  const email = verifiedEmail || (account && account.email);
 
   // Ключи выписаны прямыми вызовами t('…'), а не таблицей: так их находит
   // тест словаря (test_account_ui.cjs) и не даёт уехать без перевода.
@@ -129,7 +137,7 @@ export default function VerifyEmailPage() {
   const howLink = (
     <Link className="vmail__link" to="/#how">{t('nav_how', 'Как работает')}</Link>
   );
-  const nextStep = account
+  const nextStep = canLaunchFromCurrentAccount
     ? <Link className="btn" to="/#run">{t('auth_verify_cta', 'Нарезать клип')}</Link>
     : <Link className="btn" to="/login">{t('acct_enter', 'Войти')}</Link>;
 
@@ -138,15 +146,18 @@ export default function VerifyEmailPage() {
     lede = t('auth_verify_checking_lede', 'Сверяю ссылку из письма с аккаунтом. Это пара секунд.');
   } else if (view === 'done') {
     title = [t('auth_verify_done_a', 'Адрес'), t('auth_verify_done_b', 'подтверждён')];
-    lede = account
+    lede = accountMatchesVerification
       ? t('auth_verify_done_lede',
         'Нарезка открыта. Вставьте ссылку на стрим Twitch или видео YouTube, и Peakclip найдёт в нём лучшие моменты.')
-      : t('auth_verify_done_guest', 'Осталось войти в аккаунт, и можно нарезать клипы.');
+      : (account
+        ? t('auth_verify_other_account', 'Этот адрес подтверждён. Войдите в аккаунт с этим адресом, чтобы продолжить.')
+        : t('auth_verify_done_guest', 'Осталось войти в аккаунт, и можно нарезать клипы.'));
     if (ready) actions = <>{nextStep}{howLink}</>;
-  } else if (view === 'already') {
+  } else if (view === 'currentVerified') {
     title = [t('auth_verify_again_a', 'Адрес уже'), t('auth_verify_done_b', 'подтверждён')];
-    lede = t('auth_verify_again_lede',
-      'Ссылка из письма больше не действует, но ваш адрес уже подтверждён, так что можно нарезать клипы.');
+    lede = t('auth_verify_expired_current',
+      'Ссылка устарела или уже использована. Адрес вошедшего в аккаунт {email} подтверждён — можно продолжить.')
+      .replace('{email}', account.email);
     actions = <>{nextStep}{howLink}</>;
   } else if (view === 'offline') {
     title = [t('auth_verify_offline_a', 'Не удалось'), t('auth_verify_offline_b', 'проверить')];
@@ -185,7 +196,8 @@ export default function VerifyEmailPage() {
     }
   }
 
-  const stage = view === 'already' ? 'done' : (view === 'offline' ? 'failed' : view);
+  const stage = view === 'offline' ? 'failed'
+    : (view === 'currentVerified' ? 'done' : view);
 
   return (
     <section className="shell vmail" data-tone={TONE[view]} aria-busy={view === 'checking'}>

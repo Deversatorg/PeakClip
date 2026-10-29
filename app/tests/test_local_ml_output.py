@@ -75,6 +75,25 @@ def _run_with_mocks(tmp, source, ranked, *, enriched=None, model=None, spy=None,
 
 
 class LocalMlOutputTests(unittest.TestCase):
+    def test_cancelled_pipeline_run_is_not_recorded_as_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PeakclipStore(os.path.join(tmp, "test.sqlite3"))
+            output = os.path.join(tmp, "output")
+            os.makedirs(output)
+            with ExitStack() as stack:
+                stack.enter_context(mock.patch.object(pipeline, "missing_tools", return_value=[]))
+                stack.enter_context(mock.patch.object(pipeline, "PeakclipStore", return_value=store))
+                stack.enter_context(mock.patch.object(pipeline, "acquire_run_lock", return_value="lock"))
+                stack.enter_context(mock.patch.object(pipeline, "release_run_lock"))
+                stack.enter_context(mock.patch.object(
+                    pipeline, "analyze_twitch_vod", side_effect=InterruptedError("cancelled")))
+                started = stack.enter_context(mock.patch.object(
+                    store, "start_run", wraps=store.start_run))
+                with self.assertRaises(InterruptedError):
+                    pipeline.run_pipeline("https://twitch.tv/videos/123", output_dir=output)
+            run_id = started.call_args.args[0]
+            self.assertEqual(store.run(run_id)["status"], "cancelled")
+
     def test_kick_uses_only_chat_compatible_twitch_model(self):
         model = mock.Mock()
         with mock.patch.object(local_ml_output, "LocalCandidateRanker", return_value=model):
@@ -129,6 +148,52 @@ class LocalMlOutputTests(unittest.TestCase):
         self.assertEqual(calls, {"candidate-01": 1, "candidate-02": 2, "candidate-03": 1})
         self.assertEqual(len(pool), 3)
         self.assertEqual(len(ranked), 3)
+
+    def test_transient_asr_failure_is_retried_and_real_silence_is_kept(self):
+        source = candidates(3)
+        model = mock.Mock()
+        model.rerank.side_effect = lambda rows: list(rows)
+        calls = {}
+
+        def enrich(candidate, **_kwargs):
+            cid = candidate["candidate_id"]
+            calls[cid] = calls.get(cid, 0) + 1
+            if cid == "candidate-02" and calls[cid] == 1:
+                return dict(candidate, media_status="asr_error", media_error_type="RuntimeError")
+            status = "no_speech" if cid == "candidate-03" else "ok"
+            return dict(candidate, media_status=status, acoustic={"speech_ratio": 0.0})
+
+        with mock.patch.object(local_ml_output, "CandidateMediaCache") as media:
+            media.return_value.enrich.side_effect = enrich
+            pool, ranked = local_ml_output.rank_pool(
+                "url", "123", source, model,
+                {"feature_set": "media"}, output_count=2)
+
+        self.assertEqual(calls, {"candidate-01": 1, "candidate-02": 2, "candidate-03": 1})
+        self.assertEqual([row["media_status"] for row in pool], ["ok", "ok", "no_speech"])
+        self.assertEqual(len(ranked), 3)
+
+    def test_persistent_asr_failure_is_skipped(self):
+        source = candidates(3)
+        model = mock.Mock()
+        model.rerank.side_effect = lambda rows: list(rows)
+
+        def enrich(candidate, **_kwargs):
+            if candidate["candidate_id"] == "candidate-02":
+                return dict(candidate, media_status="asr_error", media_error_type="RuntimeError")
+            return dict(candidate, media_status="ok", acoustic={"speech_ratio": 0.5})
+
+        with mock.patch.object(local_ml_output, "CandidateMediaCache") as media:
+            media.return_value.enrich.side_effect = enrich
+            pool, ranked = local_ml_output.rank_pool(
+                "url", "123", source, model,
+                {"feature_set": "media"}, output_count=2)
+
+        self.assertEqual(media.return_value.enrich.call_count, 4)
+        self.assertEqual([row["candidate_id"] for row in pool],
+                         ["candidate-01", "candidate-03"])
+        self.assertEqual([row["candidate_id"] for row in ranked],
+                         ["candidate-01", "candidate-03"])
 
     def test_persistent_audio_failure_skips_only_bad_candidate(self):
         source = candidates(3)
@@ -382,10 +447,15 @@ class LocalMlOutputTests(unittest.TestCase):
         dev = {"X-Peakclip-Dev": "1"}
         created = []
         ready = mock.Mock(return_value=(mock.Mock(), {"available": True}))
+        def accept(req, *_args, **kwargs):
+            # Durable admission now runs inside store.create under the owner lock.
+            kwargs["admit"]()
+            created.append(req)
+            return "job-1"
         with mock.patch.object(local_ml_output, "ready_model", ready), \
                 mock.patch.object(public, "missing_tools", return_value=[]), \
                 mock.patch.object(jobs_store, "create",
-                                  side_effect=lambda req, *_a, **_k: created.append(req) or "job-1"):
+                                  side_effect=accept):
             with TestClient(webapp.app) as client:
                 answer = client.post("/api/jobs", json=body)
                 self.assertEqual(answer.status_code, 403, answer.text)

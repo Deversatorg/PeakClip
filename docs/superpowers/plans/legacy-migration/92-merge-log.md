@@ -1,0 +1,457 @@
+# Production integration: portion 1
+
+Base: `fa6aedd` (M). Production tip: `1a66b8c` (P plus W01). The CI source adjustment `fcf23cf` was merged first. This portion joins histories and schemas; later portions adapt production behavior to the React form and editor. The original conflict set contained 44 paths.
+
+## Conflict decisions
+
+| # | Path | Resolution and reason |
+|---:|---|---|
+| 1 | `.github/workflows/ci.yml` | Keep M TypeScript, Vitest and required form browser gate; add P Node frontend test gate. Both suites protect different code. |
+| 2 | `app/api/routers/account.py` | Combine M clip ratings/events and named download with P owner-scoped open route, expiring links and account exports. |
+| 3 | `app/api/routers/auth.py` | P remember preference is persisted with the session; M form still supplies the same boolean. |
+| 4 | `app/api/routers/public.py` | Combine P durable job/render admission, source preview limits and storage checks with M clip mode, model status and Twitch preview. Keep P generic public errors and hide ownerless laboratory SQLite routes from every service account. |
+| 5 | `app/api/schemas_auth.py` | Keep M explanatory comment; schema shape is shared. |
+| 6 | `app/auth/sessions.py` | P session cookie and renewal rules implement the remember preference. |
+| 7 | `app/jobs/clip_manage.py` | M records clip deletion event before P durable deletion task is scheduled. |
+| 8 | `app/jobs/clip_versions.py` | M RQ render-touch guard plus P durable begin/commit/abort render update. |
+| 9 | `app/jobs/extend.py` | P locked extension request prevents duplicate extension on retry. |
+| 10 | `app/jobs/history.py` | Keep M ratings on clips and P feedback/subtitle status in history responses. |
+| 11 | `app/jobs/links.py` | P refuses links after clip expiry and caps signature lifetime; M named attachment remains available. |
+| 12 | `app/jobs/rerender.py` | P redacted failure details replace raw exception text. |
+| 13 | `app/jobs/rerender_framing.py` | P preserves previous render details for recovery. |
+| 14 | `app/jobs/runner.py` | Keep M source normalization (including Twitch Clip) and P remote blob mode. |
+| 15 | `app/jobs/service.py` | P row locking on cancellation; M signing and ratings on output clips. |
+| 16 | `app/models/__init__.py` | Export both M feedback models and all P durable-operation models. |
+| 17 | `app/settings.py` | Keep M music gate comment; P settings and defaults auto-merge outside conflict. |
+| 18 | `app/src/asd.py` | Keep M cancellation comment; executable code is shared. |
+| 19 | `app/src/pipeline.py` | Keep M cancellation note and P guarded finish-run publication. |
+| 20 | `app/src/speech.py` | P cancellation checkpoint with M explanation. |
+| 21 | `app/tests/test_auth.py` | P broader remember/cookie race and reset-token concurrency tests; M reset-link email-verification assertion retained. |
+| 22 | `app/tests/test_clip_manage_ui.cjs` | Deleted in M; P DOM-source assertions must become behavior tests in portion 5. |
+| 23 | `app/tests/test_footage_ui.cjs` | Deleted in M after Vitest replacement; P additions move to browser/Vitest coverage in portion 5. |
+| 24 | `app/tests/test_migrations.py` | Keep P migration column checks; update expected count to 20 application tables plus `alembic_version`, and add the two-head merge revision. |
+| 25 | `app/tests/test_music_pilot_gate.py` | M version includes P disabled-catalog checks and an enabled-catalog guard. |
+| 26 | `app/tests/test_prefetch.py` | P wording and order-independent timing assertion; same threshold as M. |
+| 27 | `app/tests/test_queue.py` | P durable admission, outage and race tests; retain queue-size baseline for the M batch assertion. M duplicate render test is covered by P keyed render retry checks. |
+| 28 | `frontend/package-lock.json` | M lock keeps TypeScript/Vitest dependencies; P introduced no additional package dependency. |
+| 29 | `frontend/package.json` | M commands remain, P Node frontend tests gain `test:legacy-node`. |
+| 30 | `frontend/public/i18n.js` | Union keys per locale, preferring M text on duplicate keys; preserve P-only auth, limits, storage and render messages. |
+| 31 | `frontend/src/components/auth/LoginPane.jsx` | M in-place password reset remains functional; P alternate recovery layout deferred to portion 2. |
+| 32 | `frontend/src/components/auth/messages.js` | Union P invite error with M response-code mappings. |
+| 33 | `frontend/src/download.js` | M transport is the base; P source-file retry/expiry behavior goes to portion 5. |
+| 34 | `frontend/src/jobRequests.js` | M TypeScript bridge is the base; P retry contract goes to portion 4. |
+| 35 | `frontend/src/legacy.js` | Exact M `fa6aedd` bytes: P DOM changes belong in the new React modules or are obsolete when the old form is removed. |
+| 36 | `frontend/src/pages/LandingPage.jsx` | M lazy legacy editor/form boot remains for this merge; React default switch occurs in portion 4. |
+| 37 | `frontend/src/pages/ProfilePage.jsx` | P per-request ordering and account refresh on 401 with M shared cancel-job transport. |
+| 38 | `frontend/src/pages/ResetPasswordPage.jsx` | M single-main markup and error mapping; P token removal via completion-route navigation after successful reset. |
+| 39 | `frontend/src/pages/profile/ClipHistoryTab.jsx` | M rating/editor lifecycle plus P owner-scoped media routes and pilot feedback. |
+| 40 | `frontend/src/pages/profile/SettingsTab.jsx` | M working history link and retention copy; P placeholder cache/output buttons omitted, since history already deletes clips. |
+| 41 | `frontend/src/quotaForm.js` | Exact M version. P's old-form response-order guard is deferred to portion 4 for React; the automatic merge also discarded every successful quota response and broke compare slice 6b. |
+| 42 | `frontend/src/subtitleOverlay.js` | M overlay adapter remains; P subtitle fallback moves to portion 5. |
+| 43 | `frontend/src/useAccount.js` | P account loader, auth mutation queue and session synchronization; M error-code parser and password-reset API retained. |
+| 44 | `frontend/src/useRunActive.js` | M TypeScript bridge remains; P active-run recovery moves to portion 4. |
+
+## Deferred production client behavior
+
+| Portion | P commit(s) | Target and obligation |
+|---:|---|---|
+| 2 | `976d025`, `451057b`, `52235c8`, `6c5fca6`, `205d5cb`, `25dbace`, `df80f68`, `892d02b`, `8316c03`, `8d18bdc` | Finish account/session isolation in React and editor. Port old-form auth/profile expectations to behavior tests. |
+| 2 | `5573855`, `dfb4c62`, `bb128ca`, `53c895e`, `8a532c7`, `f5bb802`, `bc38c5a`, `d2fc1cf`, `5c0c1b4` | Reconcile login reset, invite and legal messages/forms with P15/P16. |
+| 3 | `fcdbce7`, `5cbdf3e`, `f700f85`, `65ca18b`, `9bc7dbb`, `bbb7a65`, `d90dcd7`, `a25cfdc`, `e45a07b`, `5947092`, `bfcecb3`, `7a8ce33`, `815003f`, `d488226`, `5373747` | P06/P07: keyed render retry, lost-result recovery, polling refusals and timeout in shared API/editor modules; remove P `renderPolling.js`. |
+| 4 | `444bb24`, `815f495`, `309272a`, `2e51e0d`, `2226e9f`, `d287925`, `feaa8bb`, `dc9e16c`, `f52b3c1`, `ccb026e`, `22ed99d`, `9e1e06a`, `8c9fe95`, `68e62f2`, `6f23843`, `efba0a3`, `b11930e`, `09461f8` | P02/P04/P05: React launch, recovery, retry and cancellation; add W01 `publishing`, then make React the default form. |
+| 4 | `e929ede`, `ade7c18`, `542d7c5`, `058f3c1`, `b0fdca5`, `bf038c2`, `381503e`, `b732e9c`, `bbb5a6a`, `386975c`, `a06f9d8` | P01/P05: health pause, source preview and limits in React form. No old-form port. |
+| 5 | `b757ea1`, `37301d4`, `fc22d09`, `cf3d94a`, `8dad416`, `fee811e`, `20e58ec`, `6478259`, `61dc0bf` | P08 version reconciliation and restore-title in editor. |
+| 5 | `286ea85`, `086a6c8`, `9d3f9e4`, `af5f2b5`, `2ef04bf` | P09/P10 subtitle live/composite/frame fallback into React media adapter. |
+| 5 | `e736932`, `b82a1f3`, `b4c442b`, `5e1a19d`, `f7d4842`, `83c7006` | P11 footage retry/capacity in `FootageUpload.jsx` and `shared/api/footageRequests.ts`. |
+| 5 | `b82a5d3`, `1fa66e6`, `3ef4da0`, `12f8a22`, `55ecc73` | P12 owner-scoped media links and download fallback in export/history adapters. |
+| 5 | `f59b7ee`, `aaa21bc` | Replace P tests that inspect removed legacy DOM/source with browser and Vitest behavior tests. |
+| 6 | `a0d81c7`, `0ca01de`, `b862d77`, `63bbe84`, `2812f49`, `efe62f7`, `0618ff1`, `68de93d`, `23442be` | Final text and translation review across React UI. |
+
+## Validation boundary
+
+The merge commit does not claim P01–P12 client behavior is complete. The React form remains opt-in in this portion. W01 server publication is present; its `publishing` client state is portion 4. Staging with a copy of M data is required before moving the integration branch to main.
+
+Additional decisions from the cross-check:
+
+- The 50 P commits that touched `frontend/src/legacy.js` are individually classified in the commit ledger below. In particular, `f4d7a76` is already implemented by M `a154548` in `frontend/src/legacy.js`; the merged production Dockerfile/Compose set both music flags to false. `b414d15`'s one-shot media refresh retry is not yet in the M download adapter and belongs to portion 5.
+- `00bfa5f` adds `quota_storage_empty` in `frontend/src/quota.js`, `d46975b` has the `disk_space_low` mapping in `frontend/src/features/run/startFailure.ts`, and `26a8e73` supplies `canRetryPlatform` in `frontend/src/retryRun.js`. Portion 4 still verifies the corresponding React-form flows, so these are not marked complete solely because the symbols exist.
+- For ownerless laboratory SQLite version paths the merged service returns 404 even to an admin. This is the safer P access rule (rather than M `require_admin` from `dc069db`); `app/tests/test_clip_version_access.py` was updated to assert it.
+- The P `hist_failure_*` keys were missing from Russian already in P; six Russian messages were added here so the history does not fall back to English. Portion 6 still reviews wording across all locales. The duplicate Polish `auth_err_invalid_input` override was removed so M text wins as specified.
+- `ActiveJobNotice` polls compact `GET /api/account/active-job`, while `useRunActive` polls `GET /api/jobs/active`. The browser harness now gives the first endpoint an explicit synthetic `{job:null}`; portion 4 must remove the duplicate polling or define one shared owner of the active-job state.
+
+## Полная сверка коммитов P
+
+Источник: `git log --first-parent --no-merges 73e1a64..1a66b8c`. Все 238 собственных коммитов P, включая W01, перечислены один раз. «В слиянии» означает, что изменение присутствует в итоговом дереве/истории; строки с порцией помечают ещё не перенесённое в React поведение. Это не эквивалентность клиентского поведения без приёмки.
+
+| P SHA | Группа | Суть | Статус | Действие |
+|---|---|---|---|---|
+| `dc348c8` | G01 | Clarify pilot CI verification gate | в слиянии | сохранить |
+| `fcdbce7` | G10 | Serialize pilot GPU queues and show render wait | сервер в слиянии; клиент порция 3 | сверить поведение P с React и тестами в порции 3 |
+| `c6befa8` | G06 | Track unsettled quotas and clean deleted user footage | в слиянии | сохранить |
+| `22ed99d` | G11 | Handle partial storage upload failures in pilot jobs | сервер в слиянии; клиент порция 4 | сверить поведение P с React и тестами в порции 4 |
+| `9e1e06a` | G11 | Report empty pilot jobs as errors | в слиянии | сохранить |
+| `76e678e` | G01 | Draft university GPU pilot resource request | в слиянии | сохранить |
+| `3855fe6` | G02 | Verify five invited accounts against pilot queue capacity | в слиянии | сохранить |
+| `017b3d7` | G06 | Fail closed when pilot quota cannot be reserved | в слиянии | сохранить |
+| `b757ea1` | G14 | Hide legacy clip versions in multi-user service | в слиянии | сохранить |
+| `b0fdca5` | G13 | Bound VOD metadata previews for pilot accounts | в слиянии | сохранить |
+| `bf038c2` | G13 | Cap concurrent source previews and allow retry | сервер в слиянии; клиент порция 4 | сверить поведение P с React и тестами в порции 4 |
+| `dc9e16c` | G11 | Restore active pilot jobs after tab return | сервер в слиянии; клиент порция 4 | сверить поведение P с React и тестами в порции 4 |
+| `5573855` | G19 | Harden pilot account deletion and verify invite workflow | React-файлы объединены; порция 2 | проверить переходы аккаунта и тексты |
+| `55ecc73` | G07 | Bound pilot footage retention and clean abandoned uploads | сервер в слиянии; клиент порция 5 | сверить поведение P с React и тестами в порции 5 |
+| `37301d4` | G14 | Restore clip rollback control after reopening a job | сервер в слиянии; клиент порция 5 | сверить поведение P с React и тестами в порции 5 |
+| `310aff0` | G01 | Document clip restore verification for pilot | в слиянии | сохранить |
+| `5928b51` | G04 | Reject unsafe public pilot configuration | в слиянии | сохранить |
+| `d059676` | G04 | Fail closed on unsafe public pilot switches | в слиянии | сохранить |
+| `e442333` | G03 | Fix MinIO image and readiness gate in CI | CI объединён; старые Node-гейты отложены | включить после порций 2–5 |
+| `1842f71` | G02 | Isolate invited pilot rate limit test from suite | в слиянии | сохранить |
+| `adf3b29` | G02 | Assert prefetch overlap without thread start order | в слиянии | сохранить |
+| `52f3111` | G01 | Record green pilot CI and remaining gates | в слиянии | сохранить |
+| `6ae68bb` | G07 | Harden pilot backups and account deletion privacy | в слиянии | сохранить |
+| `17216b4` | G20 | Add private feedback for invited pilot runs | в слиянии | сохранить |
+| `234034b` | G02 | Update migration contract for pilot feedback table | в слиянии | сохранить |
+| `dfb4c62` | G19 | Require versioned pilot terms before public signup | React-файлы объединены; порция 2 | проверить переходы аккаунта и тексты |
+| `613a6e4` | G01 | Clarify NVENC requirements for university GPU request | в слиянии | сохранить |
+| `4bfad40` | G01 | Document pilot storage and mail provider options | в слиянии | сохранить |
+| `a0d81c7` | G21 | Translate framing rerender status messages | клиент порция 6 | сверить поведение P с React и тестами в порции 6 |
+| `23442be` | G21 | Show source credit in clip history | тексты в слиянии; порция 6 | вычитать переводы с React-разметкой |
+| `b107455` | G01 | Record isolated pilot browser rehearsal | в слиянии | сохранить |
+| `0ca01de` | G21 | Fix clip count grammar in pilot history | тексты в слиянии; порция 6 | вычитать переводы с React-разметкой |
+| `409e6a9` | G01 | Document pilot storage budget scenarios | в слиянии | сохранить |
+| `e84b6f5` | G01 | Track storage budget gate for pilot | в слиянии | сохранить |
+| `e929ede` | G12 | Add operator pause for pilot workloads | сервер в слиянии; клиент порция 4 | сверить поведение P с React и тестами в порции 4 |
+| `e736932` | G09 | Bound pilot footage uploads and preparation | сервер в слиянии; клиент порция 5 | сверить поведение P с React и тестами в порции 5 |
+| `444695d` | G02 | Update footage proxy gate for pilot limits | в слиянии | сохранить |
+| `a73353f` | G03 | Mount pilot environment template in CI tests | CI объединён; старые Node-гейты отложены | включить после порций 2–5 |
+| `53c895e` | G19 | Limit password reset mail per address across IPs | в слиянии | сохранить |
+| `1bff76b` | G04 | Hide API schema routes in account-backed service | в слиянии | сохранить |
+| `bb128ca` | G19 | Complete password recovery UI for invited users | React-файлы объединены; порция 2 | проверить переходы аккаунта и тексты |
+| `5183182` | G01 | Document pilot security review and remaining deployment gates | в слиянии | сохранить |
+| `6f23843` | G11 | Harden pilot cancellation, quota recovery, and egress rules | в слиянии | сохранить |
+| `68de93d` | G21 | Verify invited pilot journey and clarify queue timing | тексты в слиянии; порция 6 | вычитать переводы с React-разметкой |
+| `ed2664a` | G07 | Clean up expired runs without uploaded clips | в слиянии | сохранить |
+| `60dcff2` | G01 | Document pilot disk and candidate cache monitoring | в слиянии | сохранить |
+| `2226e9f` | G11 | Recover stale jobs without a new request | в слиянии | сохранить |
+| `8c33c14` | G01 | Clarify pilot audit status and backup cadence | в слиянии | сохранить |
+| `53f32d1` | G07 | Bound pilot candidate media cache safely | в слиянии | сохранить |
+| `d46975b` | G08 | Stop new pilot media work when disk reserve is low | сервер/сообщение в слиянии; React порция 4 | проверить `quota_storage_empty`, `disk_space_low`, retry платформы |
+| `eab73d2` | G08 | Include disk admission module in production image | в слиянии | сохранить |
+| `9791787` | G04 | Require TLS for pilot SMTP and document mail options | в слиянии | сохранить |
+| `bc38c5a` | G19 | Prune expired pilot auth records and old invitations | в слиянии | сохранить |
+| `62bf0bd` | G05 | Alert on unreadable backup storage and avoid OAuth body logs | в слиянии | сохранить |
+| `ba02c6d` | G08 | Report disk admission state in readiness | в слиянии | сохранить |
+| `7a8ce33` | G10 | Reconcile queue state after Redis enqueue failure | в слиянии | сохранить |
+| `5b529f2` | G06 | Honor idempotent retries before pilot rate limits | в слиянии | сохранить |
+| `444bb24` | G11 | Recover launch UI after lost HTTP reply | клиент порция 4 | сверить поведение P с React и тестами в порции 4 |
+| `22e9699` | G01 | Record browser check for disconnected pilot API | в слиянии | сохранить |
+| `5e5b922` | G01 | Record accepted-job reply-loss browser rehearsal | в слиянии | сохранить |
+| `815f495` | G11 | Bound pilot job launch requests and polling | клиент порция 4 | сверить поведение P с React и тестами в порции 4 |
+| `309272a` | G11 | Keep launch timeout active through JSON reads | клиент порция 4 | сверить поведение P с React и тестами в порции 4 |
+| `7a95f46` | G07 | Expire pilot candidate cache after 14 days | в слиянии | сохранить |
+| `02e6984` | G07 | Retain pilot job history for 90 days | в слиянии | сохранить |
+| `266825a` | G07 | Expire pilot security audit records after 90 days | в слиянии | сохранить |
+| `0e6e5f4` | G07 | Expire closed usage and deleted account markers | в слиянии | сохранить |
+| `cfb389b` | G03 | Prepare 30-day host log retention for pilot | в слиянии | сохранить |
+| `f4d7a76` | G16 | Disable Deezer music catalog in public pilot | клиент уже в M `a154548`; сервер и конфиг в слиянии | P13: проверить prod-флаги в staging |
+| `de3645e` | G01 | Update pilot readiness with current release gates | в слиянии | сохранить |
+| `b82a5d3` | G17 | Keep pilot clip links usable after signatures expire | сервер в слиянии; клиент порция 5 | сверить поведение P с React и тестами в порции 5 |
+| `5cbdf3e` | G10 | Bound pilot render queue and explain busy state | сервер в слиянии; клиент порция 3 | сверить поведение P с React и тестами в порции 3 |
+| `f700f85` | G10 | Preserve render allowance when queue rejects work | в слиянии | сохранить |
+| `65ca18b` | G10 | Reserve render queue space for each pilot user | сервер в слиянии; клиент порция 3 | сверить поведение P с React и тестами в порции 3 |
+| `9bc7dbb` | G10 | Fail closed on Redis outage and recover connections | сервер в слиянии; клиент порция 3 | сверить поведение P с React и тестами в порции 3 |
+| `bbb7a65` | G10 | Keep render polling resilient to Redis outages | сервер в слиянии; клиент порция 3 | сверить поведение P с React и тестами в порции 3 |
+| `b541ca5` | G03 | Pin pilot infrastructure images by digest | CI объединён; старые Node-гейты отложены | включить после порций 2–5 |
+| `d90dcd7` | G10 | Persist Redis queue and release lost queued jobs | сервер в слиянии; клиент порция 3 | сверить поведение P с React и тестами в порции 3 |
+| `a25cfdc` | G10 | Explain missing accepted render results in pilot UI | клиент порция 3 | сверить поведение P с React и тестами в порции 3 |
+| `2064194` | G07 | Block account deletion during queued clip edits | в слиянии | сохранить |
+| `a52052f` | G02 | Test render admission against account deletion race | в слиянии | сохранить |
+| `7fa3d99` | G06 | Count dual render outputs against pilot clip quota | в слиянии | сохранить |
+| `e45a07b` | G10 | Bound queued title render batches by plan | в слиянии | сохранить |
+| `5947092` | G10 | Bound title renders and document merged pilot gates | сервер в слиянии; клиент порция 3 | сверить поведение P с React и тестами в порции 3 |
+| `fc22d09` | G14 | Preserve restore availability in clip version responses | в слиянии | сохранить |
+| `6877fde` | G02 | Cover queue admission and lost Redis replies for clip extensions | в слиянии | сохранить |
+| `2ba6878` | G07 | Retry explicit clip and run file deletion durably | в слиянии | сохранить |
+| `028574f` | G07 | Serialize clip deletion with render admission and confine file paths | в слиянии | сохранить |
+| `2413cef` | G07 | Coordinate direct version edits with deletion and render admission | в слиянии | сохранить |
+| `906c3ef` | G13 | Choose complete fallback titles from long ASR segments | в слиянии | сохранить |
+| `31d7bb5` | G03 | Include frontend checks in local test runner | CI объединён; старые Node-гейты отложены | включить после порций 2–5 |
+| `90c6b64` | G03 | Validate production Compose in CI | CI объединён; старые Node-гейты отложены | включить после порций 2–5 |
+| `431c347` | G01 | Tailor university GPU request for WSB Merito Wroclaw | в слиянии | сохранить |
+| `1d4315c` | G01 | Document current invited-user browser rehearsal | в слиянии | сохранить |
+| `3643ec5` | G01 | Refresh pilot readiness status after CI and browser check | в слиянии | сохранить |
+| `6165b41` | G06 | Refund rejected clip edit attempts in pilot rate limit | в слиянии | сохранить |
+| `4ef6bad` | G01 | Record current-schema backup restore rehearsal | в слиянии | сохранить |
+| `b862d77` | G21 | Fix clip count grammar in history filter | тексты в слиянии; порция 6 | вычитать переводы с React-разметкой |
+| `47f79ce` | G07 | Add read-only pilot storage reconciliation | в слиянии | сохранить |
+| `a3deae1` | G01 | Clarify storage audit during active uploads | в слиянии | сохранить |
+| `7fdbfe9` | G07 | Require public clip storage for pilot | в слиянии | сохранить |
+| `0609cbb` | G07 | Reject internal storage links on public pilot | в слиянии | сохранить |
+| `00bfa5f` | G06 | feat(pilot): enforce per-account output storage budget | сервер/сообщение в слиянии; React порция 4 | проверить `quota_storage_empty`, `disk_space_low`, retry платформы |
+| `a8ebb58` | G01 | docs(pilot): prepare university server specifications | в слиянии | сохранить |
+| `63bbe84` | G21 | fix(i18n): complete Polish pilot messages | тексты в слиянии; порция 6 | вычитать переводы с React-разметкой |
+| `811a616` | G01 | docs(pilot): reflect Polish account translation coverage | в слиянии | сохранить |
+| `cf3d94a` | G14 | fix(pilot): restore active runs and original clip version | в слиянии | сохранить |
+| `2812f49` | G21 | fix(i18n): preserve pilot terms in resolved translations | тексты в слиянии; порция 6 | вычитать переводы с React-разметкой |
+| `8a532c7` | G19 | fix(auth): lock one-time email tokens during consumption | в слиянии | сохранить |
+| `efe62f7` | G21 | fix(pilot): remove unsupported license and local-processing claims | тексты в слиянии; порция 6 | вычитать переводы с React-разметкой |
+| `286ea85` | G15 | fix(pilot): serve clean clip masters for live preview | сервер в слиянии; клиент порция 5 | сверить поведение P с React и тестами в порции 5 |
+| `5f3308f` | G03 | fix(security): restrict pilot container egress by service | в слиянии | сохранить |
+| `381503e` | G13 | fix(sources): reject malformed URL ports cleanly | в слиянии | сохранить |
+| `086a6c8` | G15 | fix(ui): preview subtitles over footage composite | клиент порция 5 | сверить поведение P с React и тестами в порции 5 |
+| `9d3f9e4` | G15 | feat(subtitles): add bounded static preview fallback | сервер в слиянии; клиент порция 5 | сверить поведение P с React и тестами в порции 5 |
+| `6755f77` | G01 | docs(pilot): record JASSUB source and WASM provenance evidence | в слиянии | сохранить |
+| `0618ff1` | G21 | Add JASSUB third-party notices for pilot | тексты в слиянии; порция 6 | вычитать переводы с React-разметкой |
+| `b82a1f3` | G09 | Serialize footage operations per pilot account | в слиянии | сохранить |
+| `b4c442b` | G09 | Prevent footage writes after account deletion | в слиянии | сохранить |
+| `49c3eef` | G02 | Test account deletion during active footage upload | в слиянии | сохранить |
+| `cb0ac5b` | G13 | Propagate cancellation during candidate media enrichment | в слиянии | сохранить |
+| `e13a01b` | G13 | Preserve cancellation through ASR and background transcription | в слиянии | сохранить |
+| `fa23504` | G01 | Document exact JASSUB attribution gate | в слиянии | сохранить |
+| `af620bf` | G07 | Count only database dumps in backup alert | в слиянии | сохранить |
+| `f5bb802` | G19 | Harden verification resend and remote backup checks | в слиянии | сохранить |
+| `efba0a3` | G11 | Protect active jobs through database heartbeat outages | в слиянии | сохранить |
+| `b11930e` | G11 | Keep stale job recovery in Redis-free local mode | в слиянии | сохранить |
+| `d2fc1cf` | G19 | Harden pilot signup cancellation and Redis maintenance | в слиянии | сохранить |
+| `68e62f2` | G11 | Handle unavailable cancellation in pilot UI and API | сервер в слиянии; клиент порция 4 | сверить поведение P с React и тестами в порции 4 |
+| `f52b3c1` | G11 | Restore failed pilot runs from history | сервер в слиянии; клиент порция 4 | сверить поведение P с React и тестами в порции 4 |
+| `2e51e0d` | G11 | Persist pilot launch idempotency with jobs | в слиянии | сохранить |
+| `2ca329a` | G06 | Guard pilot quota and cleanup against worker races | в слиянии | сохранить |
+| `12f8a22` | G07 | Fence run retention against active clip edits | сервер в слиянии; клиент порция 5 | сверить поведение P с React и тестами в порции 5 |
+| `bfcecb3` | G10 | Make clip render requests recoverable and idempotent | сервер в слиянии; клиент порция 3 | сверить поведение P с React и тестами в порции 3 |
+| `61dc0bf` | G14 | Harden pilot media errors and clip version recovery | в слиянии | сохранить |
+| `8dad416` | G14 | Publish clip versions and run results atomically | в слиянии | сохранить |
+| `d287925` | G11 | Recover pilot jobs from output and polling failures | сервер в слиянии; клиент порция 4 | сверить поведение P с React и тестами в порции 4 |
+| `feaa8bb` | G11 | Preserve pilot results and sessions through transient outages | сервер в слиянии; клиент порция 4 | сверить поведение P с React и тестами в порции 4 |
+| `df80f68` | G18 | Renew pilot session cookies with database expiry | в слиянии | сохранить |
+| `6c5fca6` | G18 | Recover profile history after session and network errors | React-файлы объединены; порция 2 | проверить переходы аккаунта и тексты |
+| `af6456b` | G13 | Bound pilot photo preparation and refresh migration checklist | в слиянии | сохранить |
+| `52235c8` | G18 | Isolate pilot profile state and verify storage writes in readiness | React-файлы объединены; порция 2 | проверить переходы аккаунта и тексты |
+| `451057b` | G18 | Isolate pilot run UI across account changes | клиент порция 2 | сверить поведение P с React и тестами в порции 2 |
+| `976d025` | G18 | Protect pilot sessions and account transitions | сервер в слиянии; клиент порция 2 | сверить поведение P с React и тестами в порции 2 |
+| `25dbace` | G18 | Harden pilot recovery and storage retention checks | React-файлы объединены; порция 2 | проверить переходы аккаунта и тексты |
+| `815003f` | G10 | fix(pilot): make retries durable and preserve storage policy | сервер в слиянии; клиент порция 3 | сверить поведение P с React и тестами в порции 3 |
+| `09461f8` | G11 | fix(db): align extension receipt migration with model | в слиянии | сохранить |
+| `9d9b932` | G01 | docs(pilot): mark completed predeploy code work | в слиянии | сохранить |
+| `f59b7ee` | G02 | test: follow current invited clip rerender UI | в слиянии | сохранить |
+| `65d0e90` | G01 | docs(pilot): check off latest main integration | в слиянии | сохранить |
+| `e830d82` | G05 | fix(pilot): keep subtitle burn diagnostics private | в слиянии | сохранить |
+| `fb2183b` | G07 | fix(pilot): deny expired clip files before cleanup | в слиянии | сохранить |
+| `af5f2b5` | G15 | fix(pilot): clear subtitle cache on account change | клиент порция 5 | сверить поведение P с React и тестами в порции 5 |
+| `9493568` | G07 | fix(pilot): cap signed URL lifetime at clip retention | в слиянии | сохранить |
+| `fc37073` | G02 | test(pilot): publish retained clip in render queue fixture | в слиянии | сохранить |
+| `f12757c` | G01 | docs(pilot): record verified retention and subtitle fixes | в слиянии | сохранить |
+| `362bd73` | G05 | fix(pilot): redact private paths from user job logs | в слиянии | сохранить |
+| `78c41d4` | G05 | fix(pilot): redact signed media URLs from user diagnostics | в слиянии | сохранить |
+| `d4119cf` | G01 | docs(pilot): clarify CI checklist status | в слиянии | сохранить |
+| `db76964` | G05 | fix(pilot): redact stored diagnostics at account read boundaries | в слиянии | сохранить |
+| `6cba66e` | G03 | build(pilot): prepare gated GPU image release from production | CI объединён; старые Node-гейты отложены | включить после порций 2–5 |
+| `47a4c61` | G07 | fix(pilot): retain deletion markers and gate teaser work | в слиянии | сохранить |
+| `2ef04bf` | G15 | fix(pilot): require verification for subtitle frame rendering | в слиянии | сохранить |
+| `0e1f126` | G05 | fix(pilot): redact render failures across status paths | в слиянии | сохранить |
+| `c287407` | G05 | fix(pilot): redact account exports and retain queue failure clocks | в слиянии | сохранить |
+| `94af857` | G02 | docs(pilot): clarify checklist progress and verify translations | в слиянии | сохранить |
+| `3c97ab3` | G05 | fix(pilot): redact legacy extension errors at read boundaries | в слиянии | сохранить |
+| `1d3ce53` | G05 | fix(pilot): redact historical subtitle diagnostics on reads | в слиянии | сохранить |
+| `1fa66e6` | G17 | fix(pilot): guard media access and invited retries | сервер в слиянии; клиент порция 5 | сверить поведение P с React и тестами в порции 5 |
+| `b732e9c` | G13 | fix(pilot): guard source previews and cancel process trees | сервер в слиянии; клиент порция 4 | сверить поведение P с React и тестами в порции 4 |
+| `205d5cb` | G18 | fix(pilot): ignore stale same-account history responses | React-файлы объединены; порция 2 | проверить переходы аккаунта и тексты |
+| `5ff73a6` | G02 | test(kick): use writable temp dirs in container | в слиянии | сохранить |
+| `5b85c97` | G07 | fix(pilot): reconcile interrupted storage uploads | в слиянии | сохранить |
+| `c5ce01a` | G07 | fix(pilot): prune discarded clip versions safely | в слиянии | сохранить |
+| `34d0d38` | G01 | docs(pilot): track signed clip URL revocation check | в слиянии | сохранить |
+| `1889485` | G13 | fix(pilot): bound teaser encoding and isolate auth test limits | в слиянии | сохранить |
+| `35586d5` | G03 | docs(pilot): align production Compose project name | в слиянии | сохранить |
+| `5a15168` | G13 | fix(pilot): merge concurrent Twitch chat cache checkpoints | в слиянии | сохранить |
+| `1f5b1a5` | G01 | docs(pilot): record full local backend verification | в слиянии | сохранить |
+| `5e1a19d` | G09 | fix(pilot): fence footage deletion and storage recovery | сервер в слиянии; клиент порция 5 | сверить поведение P с React и тестами в порции 5 |
+| `3000902` | G07 | fix(pilot): protect retained clips and account proof | в слиянии | сохранить |
+| `0f4cc41` | G01 | docs(pilot): make checklist completion split explicit | в слиянии | сохранить |
+| `d3f484c` | G01 | docs(pilot): record verified suite and network stage risk | в слиянии | сохранить |
+| `3ef4da0` | G13 | fix(pilot): bound media stages and recover download flow | сервер в слиянии; клиент порция 5 | сверить поведение P с React и тестами в порции 5 |
+| `26a8e73` | G13 | fix(pilot): bound Twitch chat and verify recovery paths | сервер/сообщение в слиянии; React порция 4 | проверить `quota_storage_empty`, `disk_space_low`, retry платформы |
+| `af0e831` | G01 | docs(pilot): record verified CI for recovery fixes | в слиянии | сохранить |
+| `034aae3` | G07 | fix(pilot): fence storage cleanup and paused clip work | в слиянии | сохранить |
+| `d71056f` | G01 | docs(pilot): link latest passing predeploy CI | в слиянии | сохранить |
+| `058f3c1` | G12 | fix(pilot): prevent stale session refresh and recover paused flows | сервер в слиянии; клиент порция 4 | сверить поведение P с React и тестами в порции 4 |
+| `1853e31` | G01 | docs(pilot): record passing session and chat CI | в слиянии | сохранить |
+| `ade7c18` | G12 | fix(pilot): resume start after health recovery | клиент порция 4 | сверить поведение P с React и тестами в порции 4 |
+| `542d7c5` | G12 | fix(pilot): keep launch blocked through health outages | клиент порция 4 | сверить поведение P с React и тестами в порции 4 |
+| `898858a` | G01 | docs(pilot): record passing health recovery CI | в слиянии | сохранить |
+| `d0dd622` | G13 | fix(pilot): reject overlong generated clip titles | в слиянии | сохранить |
+| `f5a3484` | G01 | docs(pilot): record passing title CI | в слиянии | сохранить |
+| `b414d15` | G13 | fix(pilot): release vertical jobs and retry media links | клиент порция 5 | вернуть право повторного refresh media URL |
+| `029fa37` | G13 | Bound media subprocesses and protect profile refreshes | сервер в слиянии; клиент порция 4 | сверить поведение P с React и тестами в порции 4 |
+| `386975c` | G13 | Bound Light-ASD media reads and preserve cancellation | в слиянии | сохранить |
+| `a06f9d8` | G13 | Bound title probe encoding and preserve cancellation | в слиянии | сохранить |
+| `0b9006f` | G01 | Record passing pilot CI and current checklist | в слиянии | сохранить |
+| `bbb5a6a` | G13 | Bound YouTube metadata and caption downloads | в слиянии | сохранить |
+| `a267ac4` | G03 | Protect invite signup limits and pin monitoring images | в слиянии | сохранить |
+| `83c7006` | G09 | fix(pilot): recover own uploads and expired editor sessions | сервер в слиянии; клиент порция 5 | сверить поведение P с React и тестами в порции 5 |
+| `5871272` | G01 | docs(pilot): record verified upload and editor CI | в слиянии | сохранить |
+| `513c9ea` | G04 | fix(pilot): reject sample production secrets and bound subtitle previews | в слиянии | сохранить |
+| `db20c4a` | G01 | docs(pilot): record passing secret and subtitle CI | в слиянии | сохранить |
+| `96ffad0` | G07 | fix(pilot): cancel abandoned uploads and retry Redis purges | в слиянии | сохранить |
+| `a32b3ff` | G02 | test(pilot): honor tombstone retention in Redis purge scenario | в слиянии | сохранить |
+| `43c207f` | G02 | test(pilot): verify Redis purge under retention policy | в слиянии | сохранить |
+| `5c0c1b4` | G19 | fix(pilot): bind email verification UI and rerender links to owners and expiry | React-файлы объединены; порция 2 | проверить переходы аккаунта и тексты |
+| `4608280` | G01 | docs(pilot): track link footage cancellation before enabling | в слиянии | сохранить |
+| `f7d4842` | G09 | fix(pilot): keep cancelled workers alive and isolate footage cache | в слиянии | сохранить |
+| `892d02b` | G18 | fix(pilot): serialize account session changes across auth forms | React-файлы объединены; порция 2 | проверить переходы аккаунта и тексты |
+| `8316c03` | G18 | fix(pilot): sync browser sessions across tabs and clarify checklist | React-файлы объединены; порция 2 | проверить переходы аккаунта и тексты |
+| `c706654` | G04 | fix(pilot): bound public health probes and hide readiness | в слиянии | сохранить |
+| `8d18bdc` | G18 | fix(pilot): keep expired clips and cross-tab sessions consistent | React-файлы объединены; порция 2 | проверить переходы аккаунта и тексты |
+| `9e02a43` | G01 | docs(pilot): record startup guard verification and latest CI failure | в слиянии | сохранить |
+| `1e177e1` | G01 | docs(pilot): make checklist progress easier to find | в слиянии | сохранить |
+| `ccb026e` | G11 | fix(pilot): translate queue refusal on job launch | сервер в слиянии; клиент порция 4 | сверить поведение P с React и тестами в порции 4 |
+| `163fca2` | G04 | fix(security): redact missing model paths from public errors | в слиянии | сохранить |
+| `d488226` | G10 | fix(pilot): recover failed queued renders on replay | в слиянии | сохранить |
+| `84f40ad` | G01 | docs(pilot): record render recovery CI runner failure | в слиянии | сохранить |
+| `5373747` | G10 | fix(pilot): settle terminal render claims on polling | в слиянии | сохранить |
+| `182118f` | G04 | fix(security): redact Ollama request failures in candidate data | в слиянии | сохранить |
+| `5681ff6` | G01 | docs(pilot): clarify recent checklist progress | в слиянии | сохранить |
+| `8c9fe95` | G11 | fix(pilot): serialize cancellation with worker pickup | в слиянии | сохранить |
+| `fee811e` | G14 | fix(pilot): bound clip version changes and clarify progress | сервер в слиянии; клиент порция 5 | сверить поведение P с React и тестами в порции 5 |
+| `b7896bf` | G01 | docs(pilot): record latest CI runner failure | в слиянии | сохранить |
+| `d366add` | G06 | fix(pilot): settle recovered unmetered runs once | в слиянии | сохранить |
+| `bcc76f5` | G01 | docs(pilot): record quota fix CI result | в слиянии | сохранить |
+| `d156743` | G01 | docs(pilot): record VOD retry evidence and CI annotations | в слиянии | сохранить |
+| `59b0298` | G02 | test(pilot): verify concurrent invited queue admission | в слиянии | сохранить |
+| `aaa21bc` | G02 | test(pilot): cover retention edit and partial upload cleanup | в слиянии | сохранить |
+| `20e58ec` | G14 | fix(pilot): reconcile clip versions after lost responses | клиент порция 5 | сверить поведение P с React и тестами в порции 5 |
+| `28f9cf5` | G01 | docs(pilot): record latest runner failure | в слиянии | сохранить |
+| `6478259` | G14 | fix(pilot): handle expired session during clip reconciliation | клиент порция 5 | сверить поведение P с React и тестами в порции 5 |
+| `bc10e07` | G07 | fix(pilot): prevent failed storage cleanup from starving new tasks | в слиянии | сохранить |
+| `e3a9fa2` | G01 | docs(pilot): gate launch on durable clip publication | в слиянии | сохранить |
+| `1a66b8c` | W01 | feat(pilot): publish clips durably outside the GPU worker | в слиянии | W01: проверить миграцию и публикацию на staging |
+
+## Реестр тестов P
+
+Источник: `git diff --name-status cc3618d 1a66b8c -- app/tests frontend/tests`. Здесь перечислены все изменённые и добавленные тесты P. Python-прогон выполнен в Docker на отдельной базе `peakclip_integration` и Redis DB 15; после устранения единственного падения auth повторён адресно. Node-гейты с несовместимыми старыми контрактами явно приостановлены в CI, не считаются пройденными.
+
+| Тест | P изменение | Итог | Причина/замена |
+|---|---|---|---|
+| `app/tests/run_all.py` | M | в слиянии | Python runner; полный прогон 135/136, затем auth fix 1/1 |
+| `app/tests/test_account_loader.cjs` | A | зелёный | Совместимый Node-контракт, остаётся в CI; новая проверка React в порции 2. |
+| `app/tests/test_account_ui.cjs` | M | skip до порции 2 | старый прямой Node/DOM-контракт; перенос в React/Vitest и повторное включение |
+| `app/tests/test_asd_process_lifecycle.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_asr_cancellation.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_auth.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_auth_artifact_cleanup.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_auth_response_order.cjs` | A | skip до порции 2 | старый прямой Node/DOM-контракт; перенос в React/Vitest и повторное включение |
+| `app/tests/test_backup_copy.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_branch_integration.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_burn_subs_pipeline.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_cancel_encoding.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_candidate_cache_prune.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_chat_cache_concurrency.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_chat_transport.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_cleanup_no_clips.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_cleanup_retry_fairness.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_clip_delete.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_clip_manage_ui.cjs` | M | удалён в M | замена: `app/tests/test_clip_editor_browser.cjs` и Vitest редактора; P-добавки порция 5 |
+| `app/tests/test_clip_version_crash_recovery.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_context_reranker.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_deletion_storage_target.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_disk_capacity.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_durable_publication.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_exact_media_deadline.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_extend.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_footage.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_footage_slots.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_footage_teaser_capacity.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_footage_ui.cjs` | M | удалён в M | замена: `frontend/src/features/clip-editor/footage*.test.ts`, `app/tests/test_music_footage_browser.cjs`; P-добавки порция 5 |
+| `app/tests/test_footage_upload_retry.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_frame_sample_cancellation.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_framing_sequential_queue_flow.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_google_auth.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_history_actions.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_history_contract.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_invite_link.cjs` | A | зелёный | Совместимый Node-контракт, остаётся в CI. |
+| `app/tests/test_invited_pilot_browser.cjs` | A | skip до порции 2 | старый прямой Node/DOM-контракт; перенос в React/Vitest и повторное включение |
+| `app/tests/test_invited_pilot_flow.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_job_request_retry.cjs` | A | skip до порции 4 | старый прямой Node/DOM-контракт; перенос в React/Vitest и повторное включение |
+| `app/tests/test_kick_limits.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_kick_source.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_lazy_silences.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_local_ml_output.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_media_timing.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_migrations.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_music_pilot_gate.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_observability.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_ollama_health_cache.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_pilot_feedback.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_pilot_settings.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_prefetch.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_prod_secrets.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_publication_postgres.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_queue.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_quota.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_redis_aof_compaction.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_redis_recovery.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_render_error_redaction.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_render_polling.cjs` | A | зелёный | Совместимый Node-контракт, остаётся в CI до переноса в `shared/api/renderPolling.test.ts` (порция 3). |
+| `app/tests/test_render_request_retry.cjs` | A | skip до порции 3 | старый прямой Node/DOM-контракт; перенос в React/Vitest и повторное включение |
+| `app/tests/test_render_update_cleanup.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_rerender_framing_api.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_rerender_timeout.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_rerender_title_api.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_restore_check.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_retry_run.cjs` | A | зелёный | Совместимый Node-контракт, остаётся в CI; React-сценарий в порции 4. |
+| `app/tests/test_scan_concurrency.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_security.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_source_preview.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_storage.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_storage_lifecycle.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_storage_readiness.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_subtitle_cache.cjs` | A | зелёный | Совместимый Node-контракт, остаётся в CI; адаптер субтитров в порции 5. |
+| `app/tests/test_subtitle_composite_ui.cjs` | A | skip до порции 5 | старый прямой Node/DOM-контракт; перенос в React/Vitest и повторное включение |
+| `app/tests/test_subtitle_fallback_ui.cjs` | A | skip до порции 5 | старый прямой Node/DOM-контракт; перенос в React/Vitest и повторное включение |
+| `app/tests/test_subtitles.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_subtitles_post_render.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_title_engine.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_title_probe_lifecycle.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_twitch_cancellation.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_upload_failure.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_user_job_log.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_version_strip.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_vertical_cancellation.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_worker_cancel_lease.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_youtube_analyzer.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `app/tests/test_youtube_subprocess_cancellation.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
+| `frontend/tests/auth-mutation-order.test.js` | A | зелёный | 4/4 общих Node-проверки, остаются в CI |
+| `frontend/tests/download.test.js` | A | skip до порции 5 | старый прямой Node/DOM-контракт; перенос в React/Vitest и повторное включение |
+| `frontend/tests/expired-media-refresh.test.js` | A | skip до порции 5 | старый прямой Node/DOM-контракт; перенос в React/Vitest и повторное включение |
+| `frontend/tests/render-retry.test.js` | A | skip до порции 3 | старый прямой Node/DOM-контракт; перенос в React/Vitest и повторное включение |
+| `frontend/tests/render-session-expiry.test.js` | A | зелёный | 4/4 общих Node-проверки, остаются в CI |
+
+### Старые Node-контракты и путь замены
+
+| P test | Причина на интеграционной ветке | Порция и поведенческая замена |
+|---|---|---|
+| `frontend/tests/render-retry.test.js` | Прямой Node-импорт JS-моста `jobRequests.js` не загружает TypeScript-модуль. | 3: `frontend/src/shared/api/renderRequest.test.ts`, `frontend/src/shared/api/jobs.test.ts` и браузерная проверка повторного рендера. |
+| `frontend/tests/download.test.js` | Старое событие `peakclip:need-account` не является контрактом нового экспортного адаптера. | 5: `frontend/src/download.test.ts`, `app/tests/test_export_browser.cjs`; добавить 401 и отказ подписанной ссылки. |
+| `frontend/tests/expired-media-refresh.test.js` | P тестирует старую однократную защиту обновления URL, которой нет в M. | 5: `frontend/src/shared/api/clipUrls.test.ts` и браузерное обновление истёкшей ссылки после временного отказа. |
+| `app/tests/test_account_ui.cjs` | Проверки привязаны к DOM и тексту старой формы. | 2/4: `app/tests/test_run_form_browser.cjs` и компонентные тесты `RunForm`/`ProfilePage` с теми же отказами. |
+| `app/tests/test_job_request_retry.cjs` | Прямой Node-импорт старого моста и старое место логики запуска. | 4: `frontend/src/shared/api/jobs.test.ts`, `frontend/src/features/run/startRun.test.ts`, браузерный запуск после потерянного ответа. |
+| `app/tests/test_render_request_retry.cjs` | Старый модульный контракт рендера. | 3: `frontend/src/shared/api/renderRequest.test.ts` и браузерное повторение после 202/потерянного ответа. |
+| `app/tests/test_render_polling.cjs` | Сейчас проходит и остаётся в CI, но проверяет P `frontend/src/renderPolling.js`; после удаления этого дубля нужен перенос. | 3: `frontend/src/shared/api/renderPolling.test.ts` и браузерный сценарий позднего ответа. |
+| `app/tests/test_subtitle_composite_ui.cjs` | Извлекает функции из старого `legacy.js`. | 5: `frontend/src/features/clip-editor/subtitlePreview.test.ts`, `app/tests/test_clip_editor_browser.cjs`; добавить составной кадр и fallback. |
+| `app/tests/test_subtitle_fallback_ui.cjs` | Зовёт удалённый `showSubtitleFallback` из старого `legacy.js`. | 5: `frontend/src/features/clip-editor/subtitlePreview.test.ts` и браузерные случаи pause/seek/play с fallback. |
+
+Несовместимые Node-гейты CI сознательно отключены и не считаются пройденными. Пять совместимых P `.cjs` остаются обязательными (15/15); остальные остаются в дереве, общий app Node-гейт включается по файлам после проверки в порциях 2–5. Серверные Python-тесты и M браузерный набор остаются обязательными.
+
+## Проверки этой порции
+
+| Проверка | Результат | Уточнение |
+|---|---:|---|
+| Alembic `upgrade head` | 1 голова, 21 таблица | Отдельная БД `peakclip_integration`; общая `peakclip` не менялась. |
+| Python `tests/run_all.py --python-only` | 135/136 | Docker, Redis DB 15; единственный сбой — повторно использованный email в возвращённом M тесте сброса пароля. После уникального email тест `test_auth.py` повторён 1/1; полный набор после этой правки не запускался. |
+| Typecheck / lint / build | 0 ошибок / 0 ошибок / успешно | У lint остались предупреждения; сборка сообщает о чанке >500 КБ. |
+| Vitest | 863/863 | 121 файл. |
+| compare:legacy `--slice all --mutations` | 162013/0, 95/95 | После возврата `quotaForm.js` к M. |
+| M `npm run test:browser` | 93/93 | API харнес явно отвечает `{job:null}` для нового баннера. |
+| P frontend `npm run test:legacy-node` | 4/7 | Три несовместимых контракта названы выше; четыре совместимых проверки включены в CI отдельно. |
+| P app `node --test tests/test_*.cjs` | 159/193; 16 fail; 18 skip | До шести русских переводов: соответствующий тест затем прошёл 1/1. Оставшиеся 15 падений относятся к старому account/job/render/subtitle коду. Совместимый набор пяти файлов — 15/15 и включён в CI. |
+| Production Compose `config --quiet` | успешно | Временная `.env.prod` скопирована из примера и удалена после проверки. |
+
+Неразрешённые клиентские сценарии остаются задачами порций 2–6; эта merge-ревизия не является релизной. Перед `main` требуется staging с копией реальных данных M и проверка W01 публикации, переключения формы и доступа к файлам.

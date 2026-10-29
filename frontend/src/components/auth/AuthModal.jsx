@@ -1,9 +1,10 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useI18n } from '../../useI18n';
 import { useAccount } from '../../useAccount';
 import { useGoogleAuth } from '../../useLab';
 import { isValid, validate } from './validation';
 import { errorText } from './messages';
+import { readInviteLink } from './inviteLink';
 import LoginPane from './LoginPane';
 import SignupPane from './SignupPane';
 import FrameTrace from './FrameTrace';
@@ -72,6 +73,11 @@ export default function AuthModal({ mode, onModeChange, onClose }) {
   const { t } = useI18n();
   const { pending, error, signIn, signUp, clearError } = useAccount();
   const google = useGoogleAuth();
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [redirectError, setRedirectError] = useState(readRedirectError);
   const shownError = error || redirectError;
   useEffect(dropRedirectError, []);
@@ -79,6 +85,23 @@ export default function AuthModal({ mode, onModeChange, onClose }) {
   const [values, setValues] = useState(EMPTY_VALUES);
   const [touched, setTouched] = useState({ login: {}, signup: {} });
   const [submitted, setSubmitted] = useState({ login: false, signup: false });
+  const [legal, setLegal] = useState({ status: 'loading' });
+
+  const loadLegal = useCallback(async () => {
+    try {
+      const response = await fetch('/api/auth/legal', { cache: 'no-store' });
+      if (!response.ok) throw new Error('legal_unavailable');
+      const data = await response.json();
+      if (typeof data?.published !== 'boolean'
+          || (data.published && (!data.termsVersion || !data.termsUrl || !data.privacyUrl))) {
+        throw new Error('legal_unavailable');
+      }
+      setLegal({ ...data, status: 'ready' });
+    } catch {
+      setLegal({ status: 'error' });
+    }
+  }, []);
+  useEffect(() => { loadLegal(); }, [loadLegal]);
 
   const windowRef = useRef(null);
   const loginRef = useRef(null);
@@ -134,27 +157,36 @@ export default function AuthModal({ mode, onModeChange, onClose }) {
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    try {
-      const params = new URLSearchParams(window.location.search);
-      const invite = params.get('invite');
-      const email = params.get('email');
-      if (invite || email) {
-        setValues((prev) => ({
-          ...prev,
-          signup: {
-            ...prev.signup,
-            ...(invite ? { inviteToken: invite } : {}),
-            ...(email ? { email } : {}),
-          },
-        }));
-        if (invite && mode !== 'signup') {
-          onModeChange('signup');
+    const consumeInvite = () => {
+      try {
+        const link = readInviteLink(window.location.href);
+        if (link) {
+          const { invite, email, cleanUrl } = link;
+          window.history.replaceState(window.history.state, '', cleanUrl);
+          setValues((prev) => ({
+            ...prev,
+            signup: {
+              ...prev.signup,
+              ...(invite ? { inviteToken: invite } : {}),
+              ...(email ? { email } : {}),
+            },
+          }));
+          if (invite && mode !== 'signup') onModeChange('signup');
         }
+      } catch {
+        // Ignore URL parsing errors
       }
-    } catch {
-      // Ignore URL parsing errors
-    }
-  }, []);
+    };
+    consumeInvite();
+    // Ссылка на другой инвайт может открыться в той же вкладке. При смене
+    // только fragment браузер не размонтирует форму.
+    window.addEventListener('hashchange', consumeInvite);
+    window.addEventListener('popstate', consumeInvite);
+    return () => {
+      window.removeEventListener('hashchange', consumeInvite);
+      window.removeEventListener('popstate', consumeInvite);
+    };
+  }, [mode, onModeChange]);
 
   // Первое поле активной дорожки — и при открытии, и после переключения: иначе
   // человек, пришедший с клавиатуры, оказывался бы в начале документа.
@@ -193,6 +225,7 @@ export default function AuthModal({ mode, onModeChange, onClose }) {
 
   function submit(event) {
     event.preventDefault();
+    if (mode === 'signup' && legal.status !== 'ready') return;
     setSubmitted((all) => ({ ...all, [mode]: true }));
     if (!isValid(errors)) {
       // Фокус на первое непринятое поле: список ошибок под полями бесполезен,
@@ -205,8 +238,17 @@ export default function AuthModal({ mode, onModeChange, onClose }) {
       return;
     }
     const send = mode === 'signup' ? signUp : signIn;
-    send(values[mode]).then((outcome) => {
+    const submittedValues = mode === 'signup'
+      ? { ...values.signup, termsVersion: legal.published ? legal.termsVersion : null }
+      : values.login;
+    send(submittedValues).then((outcome) => {
+      if (!mounted.current || outcome.stale) return;
       if (outcome.ok) onClose();
+      else if (outcome.error === 'terms_outdated') {
+        setValues((all) => ({ ...all, signup: { ...all.signup, terms: false } }));
+        setLegal({ status: 'loading' });
+        loadLegal();
+      }
     });
   }
 
@@ -271,11 +313,9 @@ export default function AuthModal({ mode, onModeChange, onClose }) {
           </p>
         ) : null}
 
-        {/* Google — над формами, одна кнопка на обе дорожки: для него нет
-            разницы между входом и регистрацией, неизвестный аккаунт просто
-            заводится. Это обычная ссылка, а не запрос из скрипта: вход — это
-            переход на страницу Google и обратно. */}
-        {google ? (
+        {/* В пилоте Google оставлен только на входе: новый аккаунт создаётся
+            по приглашению и после принятия опубликованных условий. */}
+        {google && mode === 'login' ? (
           <div className="auth__alt">
             <a className="auth__google" href={googleStartUrl()}>
               <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
@@ -287,7 +327,7 @@ export default function AuthModal({ mode, onModeChange, onClose }) {
               <span>{t('auth_google', 'Продолжить с Google')}</span>
             </a>
             <p className="auth__alt-note">
-              {t('auth_google_note', 'Продолжая, вы принимаете правила сервиса.')}
+              {t('auth_google_pilot_note', 'Первый вход в пилот — по приглашению и через регистрацию. Google доступен для существующего аккаунта.')}
             </p>
             <p className="auth__or" aria-hidden="true"><span>{t('auth_or', 'или')}</span></p>
           </div>
@@ -307,6 +347,7 @@ export default function AuthModal({ mode, onModeChange, onClose }) {
               <SignupPane
                 {...paneProps}
                 values={values.signup}
+                legal={legal}
                 titleId={titleIds.signup}
                 onSwitch={() => switchMode('login')}
               />
