@@ -59,7 +59,7 @@ export default function ClipHeader({
     <label className="clip__title-label" htmlFor={`cliptitle-${domKey}`}>
       {t('js_title_label', 'Название')}
     </label>
-    <input type="text" id={`cliptitle-${domKey}`} className="clip__title-input"
+    <input type="text" id={`cliptitle-${domKey}`} className="clip__title-input" maxLength={200}
       value={title}
       placeholder={t('js_edit_title_ph', 'Название клипа...')}
       data-clip-id={domKey}

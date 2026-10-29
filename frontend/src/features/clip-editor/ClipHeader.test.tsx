@@ -30,6 +30,7 @@ describe('ClipHeader', () => {
     const input = screen.getByLabelText('Название') as HTMLInputElement
     expect(input).toHaveValue('Заголовок')
     expect(input).toHaveAttribute('id', 'cliptitle-clip-1')
+    expect(input).toHaveAttribute('maxlength', '200')
     expect(input).toHaveAttribute('data-clip-id', 'clip-1')
     expect(input).toHaveAttribute('data-candidate-id', 'candidate')
     expect(input).toHaveAttribute('data-run-id', 'run')
