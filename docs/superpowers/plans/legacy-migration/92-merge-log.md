@@ -489,3 +489,12 @@ Additional decisions from the cross-check:
 | Явный frontend Node-набор CI | 4/4 |
 
 Серверный код в порции 2 не менялся: серверные тесты `test_auth.py`, `test_storage_readiness.py` и `test_backup_copy.py` уже включены в Python-набор порции 1. Эта порция усилила клиентский CI и журнал, не создавая параллельного механизма к `accountEpoch` и `editTicket`.
+
+## Порция 3: рендер (P06/P07/M04)
+
+Перенос ведём небольшими срезами. Первым обновлён `shared/api/renderPolling.ts`: P-контракт переходов статуса, временной недоступности Redis и потерянного результата принятого рендера. До изменения три новых Vitest-теста падали на этих случаях; после изменения модульные проверки зелёные. Старый `frontend/src/renderPolling.js` пока остаётся только ради P Node-теста; его удаление и замена CI-гейта — следующий срез.
+
+| P SHA | Поведение P | Где в M/React | Проверка |
+|---|---|---|---|
+| `bbb7a65` | После 503 `render_queue_unavailable` опрос ждёт 30 с, не теряет принятый рендер и после пяти отказов возвращает retryable busy. | `frontend/src/shared/api/renderPolling.ts` | `renderPolling.test.ts`: backoff, переход `unavailable → done`, пять 503. Красный на прежнем модуле. |
+| `a25cfdc` | 404 при опросе уже принятого рендера обозначает потерянный результат, который можно повторить тем же ключом. | `frontend/src/shared/api/renderPolling.ts` | `renderPolling.test.ts`: `render_result_unavailable`, `status=404`, `errorType=busy`, `renderTerminal=false`. Красный на прежнем модуле. |

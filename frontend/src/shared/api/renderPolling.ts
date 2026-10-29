@@ -7,6 +7,7 @@ export interface RenderPollingError extends Error {
 export interface RenderPollingOptions {
   /** Localized message shown when the queue or overall wait has stalled. */
   stuckMessage: string
+  onStatus?: (status: string) => void
   fetchImpl?: typeof fetch
   delay?: (ms: number) => Promise<void>
   now?: () => number
@@ -28,6 +29,12 @@ export async function waitForRender<T = unknown>(renderId: string, options: Rend
   const now = options.now ?? Date.now
   const started = now()
   let misses = 0
+  let lastStatus = ''
+  const report = (status: string): void => {
+    if (status === lastStatus) return
+    lastStatus = status
+    options.onStatus?.(status)
+  }
 
   for (;;) {
     await delay(POLL_INTERVAL_MS)
@@ -46,9 +53,6 @@ export async function waitForRender<T = unknown>(renderId: string, options: Rend
       continue
     }
 
-    if (response.status >= 500 && ++misses < MAX_MISSES) continue
-    misses = 0
-
     let state: Record<string, unknown>
     try {
       const body: unknown = await response.json()
@@ -57,10 +61,22 @@ export async function waitForRender<T = unknown>(renderId: string, options: Rend
       state = {}
     }
 
+    if (response.status === 503 && state.detail === 'render_queue_unavailable') {
+      report('unavailable')
+      if (++misses >= MAX_MISSES) throw failure('render_queue_unavailable', 503, 'busy')
+      await delay(30_000)
+      continue
+    }
+    if (response.status >= 500 && ++misses < MAX_MISSES) continue
+    misses = 0
+
+    if (response.status === 404) throw failure('render_result_unavailable', 404, 'busy')
+
     if (!response.ok) {
       throw failure(state.detail ? String(state.detail) : `HTTP ${response.status}`, response.status,
         typeof state.error_type === 'string' ? state.error_type : undefined)
     }
+    if (typeof state.status === 'string') report(state.status)
     if (state.status === 'queued' && now() - started > QUEUED_MAX_MS) {
       throw failure(options.stuckMessage, 503, 'stuck')
     }
