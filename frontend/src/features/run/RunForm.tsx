@@ -9,6 +9,7 @@ import ParamsCard from './ParamsCard'
 import SourceCard from './SourceCard'
 import { usePlatform } from './usePlatform'
 import { useRunController } from './useRunController'
+import { useRetryRestore } from './useRetryRestore'
 import RunActions from './RunActions'
 import { StatusPanel } from './StatusPanel'
 import { PeaksIsland } from './PeaksIsland'
@@ -18,12 +19,22 @@ import type { SourceInfo } from '../../shared/api/sourceInfo'
 export default function RunForm() {
   const { t } = useI18n()
   const devMode = useDevMode()
-  const { platform } = usePlatform()
+  const { platform, setPlatform } = usePlatform()
   const previousPlatform = useRef(platform)
   const [state, setState] = useState<RunFormState>(() => ({ ...DEFAULT_FORM, sourceCredit: readSourceCredit() }))
   const [youtubeDuration, setYoutubeDuration] = useState<number | null>(null)
   const onSourceInfo = useCallback((info: SourceInfo | null) => setYoutubeDuration(info?.duration ?? null), [])
   const controller = useRunController(state, youtubeDuration)
+  const stateRef = useRef(state)
+  useEffect(() => { stateRef.current = state }, [state])
+  const applyRetry = useCallback((form: RunFormState) => {
+    // The platform effect below would clear the restored dubbing track.
+    if (form.platform) previousPlatform.current = form.platform
+    if (form.platform) setPlatform(form.platform)
+    setYoutubeDuration(null)
+    setState(form)
+  }, [setPlatform])
+  const retryNote = useRetryRestore(controller.run.epoch, () => stateRef.current, devMode, applyRetry)
   const hasJob = Boolean(controller.run.jobId)
   useEffect(() => {
     if (!hasJob) return
@@ -82,6 +93,11 @@ export default function RunForm() {
         {state.platform && <RunActions ready={controller.ready} sending={controller.sending}
           platform={state.platform} quotaHint={controller.quotaHint} error={controller.error}
           resend={controller.resend} onLaunch={controller.launch} />}
+        {retryNote && !controller.run.jobId && !controller.sending && (retryNote.kind === 'ready'
+          ? <p className="run-note" id="retryNote" role="status">
+            {t('hist_retry_ready', 'Настройки восстановлены. Проверьте их и нажмите «Запустить».')}</p>
+          : <p className="run-error" id="retryNote" role="alert">
+            {t('hist_retry_unavailable', 'Не удалось восстановить настройки. Откройте историю и попробуйте ещё раз.')}</p>)}
       </div>
       {(controller.run.jobId || controller.sending || controller.watchEvent?.kind === 'gone') &&
         <StatusPanel key={controller.run.jobId || 'pending'} state={controller.run} note={controller.note}
