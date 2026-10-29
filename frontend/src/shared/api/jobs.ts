@@ -24,6 +24,10 @@ import type { ActiveJob, JobRequestBody, JobStatus } from './jobTypes'
 /** Срок запуска в режиме P (P02): на заголовки и на чтение тела вместе. */
 export const LAUNCH_TIMEOUT_MS = 30_000
 
+/** Срок чтения состояния и активного задания в новой форме (P02, 815f495/309272a):
+ * зависший GET не занимает опрос навсегда. Охватывает и чтение тела. */
+export const READ_TIMEOUT_MS = 8_000
+
 /** Параметры любого запроса модуля. */
 export interface RequestOptions {
   /**

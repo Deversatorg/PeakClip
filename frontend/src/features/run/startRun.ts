@@ -1,5 +1,5 @@
 import { fetchMe } from '../../shared/api/account'
-import { fetchActiveJob, LAUNCH_TIMEOUT_MS, startJob, type ActiveReply, type StartReply, type SubmitOptions } from '../../shared/api/jobs'
+import { fetchActiveJob, LAUNCH_TIMEOUT_MS, READ_TIMEOUT_MS, startJob, type ActiveReply, type StartReply, type SubmitOptions } from '../../shared/api/jobs'
 import type { JobRequestBody } from '../../shared/api/jobTypes'
 import { ownerTag } from '../../shared/storage/runMark'
 import { clearJobAttempt } from '../../shared/storage/jobAttempt'
@@ -81,7 +81,7 @@ export async function startRun(form: RunFormState, deps: LaunchDeps): Promise<La
 
   if (reply === null || reply.kind === 'lost' || reply.status === 409) {
     let active: ActiveReply
-    try { active = await (deps.recover || fetchActiveJob)() }
+    try { active = await (deps.recover || (() => fetchActiveJob({ timeoutMs: READ_TIMEOUT_MS })))() }
     catch { active = { kind: 'failed', reason: 'network', status: 0 } }
     if (!current()) return { kind: 'stale' }
     if (active.kind === 'job') {

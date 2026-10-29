@@ -1,4 +1,4 @@
-import { fetchActiveJob, fetchJob, type ActiveReply, type StateReply } from '../../shared/api/jobs'
+import { fetchActiveJob, fetchJob, READ_TIMEOUT_MS, type ActiveReply, type StateReply } from '../../shared/api/jobs'
 import type { ActiveJob, JobStatus } from '../../shared/api/jobTypes'
 import { loadAccount } from '../../useAccount'
 import { forgetRun, ownerTag, rememberRun, watchedRun } from '../../shared/storage/runMark'
@@ -35,9 +35,9 @@ interface StoreDeps {
   page: () => Document | null
 }
 
-const browserDeps: StoreDeps = {
-  active: signal => fetchActiveJob({ signal }),
-  job: (id, from, signal) => fetchJob(id, from, { signal }),
+export const browserDeps: StoreDeps = {
+  active: signal => fetchActiveJob({ signal, timeoutMs: READ_TIMEOUT_MS }),
+  job: (id, from, signal) => fetchJob(id, from, { signal, timeoutMs: READ_TIMEOUT_MS }),
   account: loadAccount,
   hidden: () => typeof document !== 'undefined' && document.hidden,
   storage: () => { try { return typeof localStorage === 'undefined' ? null : localStorage } catch { return null } },

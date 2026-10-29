@@ -2,7 +2,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { ActiveReply, StateReply } from '../../shared/api/jobs'
 import type { ActiveJob, JobStatus } from '../../shared/api/jobTypes'
 import { rememberRun, WATCH_KEY } from '../../shared/storage/runMark'
-import { RunStore } from './runStore'
+import { READ_TIMEOUT_MS } from '../../shared/api/jobs'
+import { browserDeps, RunStore } from './runStore'
 
 const deferred = <T>() => {
   let resolve!: (value: T) => void
@@ -237,4 +238,23 @@ it('позднее определение аккаунта не возвраща
   response.resolve(account)
   await Promise.resolve()
   expect(storage.getItem(WATCH_KEY)).toBeNull()
+})
+
+it.each(['job', 'active'] as const)('P02: зависший GET (%s) кончается сроком, и опрос может идти дальше', async which => {
+  vi.useFakeTimers()
+  const seen: AbortSignal[] = []
+  vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit) => new Promise((_, reject) => {
+    const signal = init?.signal as AbortSignal
+    seen.push(signal)
+    signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+  })))
+  try {
+    const outer = new AbortController()
+    const reply = which === 'job' ? browserDeps.job('job-1', 0, outer.signal) : browserDeps.active(outer.signal)
+    await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS - 1)
+    expect(seen[0]?.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(2)
+    await expect(reply).resolves.toEqual({ kind: 'failed', reason: 'timeout', status: 0 })
+    expect(READ_TIMEOUT_MS).toBe(8_000)
+  } finally { vi.unstubAllGlobals() }
 })
