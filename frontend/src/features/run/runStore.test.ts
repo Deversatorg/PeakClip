@@ -258,3 +258,33 @@ it.each(['job', 'active'] as const)('P02: зависший GET (%s) кончае
     expect(READ_TIMEOUT_MS).toBe(8_000)
   } finally { vi.unstubAllGlobals() }
 })
+
+it('баннер: конец прогона виден по «идущего нет», но не по отказу 401', async () => {
+  const replies: ActiveReply[] = [{ kind: 'job', job: { ...job, title: 'Стрим' } as ActiveJob },
+    { kind: 'none' }]
+  const store = makeStore({ active: async () => replies.shift() ?? { kind: 'none' } })
+  cleanup.push(store.subscribe(() => undefined))
+  await store.discover()
+  expect(store.getSnapshot()).toMatchObject({ active: true, jobId: 'job-1', title: 'Стрим', ended: null })
+  await store.discover()
+  expect(store.getSnapshot()).toMatchObject({ active: false, jobId: null, title: null, ended: 'job-1' })
+
+  const refused = makeStore({ active: async () => replies.length ? replies.shift()!
+    : { kind: 'failed', reason: 'status', status: 401 } })
+  replies.push({ kind: 'job', job: job as ActiveJob })
+  cleanup.push(refused.subscribe(() => undefined))
+  await refused.discover()
+  await refused.discover()
+  expect(refused.getSnapshot()).toMatchObject({ active: false, ended: null })
+})
+
+it('баннер: конец наблюдаемого прогона и новая эпоха аккаунта', async () => {
+  const store = makeStore({ job: async () => ({ kind: 'snapshot', data: { status: 'done', log_total: 0,
+    progress: { percent: 100 }, log_lines: [], job: { title: 'Клипы' } } as unknown as JobStatus }) })
+  cleanup.push(store.subscribe(() => undefined))
+  cleanup.push(store.watch('job-2', null, () => undefined))
+  await store.tick()
+  expect(store.getSnapshot()).toMatchObject({ active: false, status: 'done', ended: 'job-2', title: 'Клипы' })
+  store.setOwner({ email: 'b@example.com' })
+  expect(store.getSnapshot()).toMatchObject({ ended: null, title: null, jobId: null })
+})
