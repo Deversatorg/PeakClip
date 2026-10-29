@@ -56,7 +56,8 @@ function setup(post: Reply, polls: Reply[]) {
     hasState: () => true,
     currentStatus: () => status,
     askToSignIn,
-    messages: { processing: 'Rendering', queued: 'Queued', queueUnavailable: 'Queue unavailable',
+    messages: { processing: 'Rendering', queued: 'Queued', queueFull: 'Queue full',
+      alreadyQueued: 'Already queued', queueUnavailable: 'Queue unavailable',
       resultUnavailable: 'Result unavailable', done: 'Done {version} ({mode})',
       sessionExpired: 'Session expired', error: 'Error' },
     fetchImpl,
@@ -90,6 +91,16 @@ describe('runFrameRender with captured API responses', () => {
     await runFrameRender(lost.options)
     expect(lost.setUi).toHaveBeenLastCalledWith({ kind: 'error',
       text: 'Error: Result unavailable' }, false)
+  })
+
+  it.each([
+    ['render_queue_full', 'Queue full'],
+    ['render_already_queued', 'Already queued'],
+    ['render_queue_unavailable', 'Queue unavailable'],
+  ])('explains rejected render admission: %s', async (code, message) => {
+    const h = setup({ response: { status: 503, body: { detail: code } } }, [])
+    await runFrameRender(h.options)
+    expect(h.setUi).toHaveBeenLastCalledWith({ kind: 'error', text: `Error: ${message}` }, false)
   })
 
   it('shows the real 400 done response as a refusal despite error_type=error', async () => {

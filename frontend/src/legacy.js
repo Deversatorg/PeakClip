@@ -6301,6 +6301,8 @@ async function rerenderSingleFraming(card, tr) {
     messages: {
       processing: t(tr, 'js_framing_processing', 'Рендер кадрирования в ffmpeg…'),
       queued: t(tr, 'js_render_queued', 'Ожидает свободного GPU…'),
+      queueFull: t(tr, 'js_render_queue_full', 'Очередь обработки клипов заполнена. Повторите через несколько минут.'),
+      alreadyQueued: t(tr, 'js_render_already_queued', 'У вас уже ожидает перерисовка клипа. Дождитесь её начала и повторите.'),
       queueUnavailable: t(tr, 'js_render_queue_unavailable', 'Очередь обработки клипов временно недоступна. Повторите позже.'),
       resultUnavailable: t(tr, 'js_render_result_unavailable', 'Не удалось найти результат перерисовки. Обновите страницу и проверьте, сохранился ли клип, прежде чем повторить запрос.'),
       done: t(tr, 'js_framing_done', '✓ Готово: версия {version} ({mode})'),
@@ -6761,7 +6763,11 @@ function burnErrorText(err, tr) {
     return t(tr, 'js_render_result_unavailable',
       'Не удалось найти результат перерисовки. Обновите страницу и проверьте, сохранился ли клип, прежде чем повторить запрос.');
   }
-  if (err && err.errorType === 'busy' && status === 503) {
+  if (err && status === 503 && (err.errorType === 'busy' || err.errorType === 'admission-busy')) {
+    if (err.message === 'render_queue_full') return t(tr, 'js_render_queue_full',
+      'Очередь обработки клипов заполнена. Повторите через несколько минут.');
+    if (err.message === 'render_already_queued') return t(tr, 'js_render_already_queued',
+      'У вас уже ожидает перерисовка клипа. Дождитесь её начала и повторите.');
     return t(tr, 'js_render_queue_unavailable',
       'Очередь обработки клипов временно недоступна. Повторите позже.');
   }

@@ -16,6 +16,8 @@ export interface FrameRenderStatus {
 export interface FrameRenderMessages {
   processing: string
   queued: string
+  queueFull: string
+  alreadyQueued: string
   queueUnavailable: string
   resultUnavailable: string
   done: string
@@ -78,9 +80,13 @@ export async function runFrameRender(options: FrameRenderOptions): Promise<void>
       return
     }
     const isRefusal = err.errorType === 'refusal' || err.status === 400
+    const admission = err.status === 503 && err.errorType === 'admission-busy'
     const detail = err.status === 404 && err.errorType === 'busy' ? messages.resultUnavailable
       : err.status === 503 && err.errorType === 'busy' ? messages.queueUnavailable
-        : err.message || String(error)
+        : admission && err.message === 'render_queue_full' ? messages.queueFull
+          : admission && err.message === 'render_already_queued' ? messages.alreadyQueued
+            : admission && err.message === 'render_queue_unavailable' ? messages.queueUnavailable
+              : err.message || String(error)
     options.setUi({ kind: isRefusal ? 'refusal' : 'error',
       text: isRefusal ? detail : `${messages.error}: ${detail}` })
   } finally {
