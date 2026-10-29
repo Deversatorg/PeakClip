@@ -510,3 +510,14 @@ Additional decisions from the cross-check:
 | `d90dcd7` | Потерянная в Redis задача освобождает минуты и показывает человеку понятную причину через `error_code=queue_lost`. | Сервер в слиянии: `app/jobs/sweeper.py`, `app/api/routers/public.py:917`; клиент `frontend/src/features/run/StatusPanel.tsx` и тонкий адаптер `frontend/src/legacy.js`. | `app/tests/test_queue.py:1480-1507` проверяет сервер и повтор; `StatusPanel.test.tsx` был красным на `QueueLost`, после переноса показывает перевод. |
 | `65ca18b` | Своя ожидающая перерисовка получает отдельный отказ `render_already_queued`, отличимый от общей заполненной очереди. | Сервер в слиянии: `app/jobs/queue.py:221`, `app/api/routers/public.py:1553`; клиент `frameRender.ts`, `legacy.js` использует уже включённый ключ `js_render_already_queued`. | `app/tests/test_queue.py:974`; `frameRender.test.ts` был красным на кодовом тексте ответа, после переноса показывает отдельный перевод. |
 | `9bc7dbb` | При сбое Redis приём рендера закрыт с `render_queue_unavailable`; UI объясняет временный отказ. | Сервер в слиянии: `app/api/routers/public.py:1561`, `app/jobs/queue.py:248`; клиент `frameRender.ts`, `legacy.js` использует уже включённый ключ `js_render_queue_unavailable`. | `app/tests/test_redis_recovery.py`, `test_queue.py:879`; `frameRender.test.ts` покрывает отказ при приёме, отдельно от сбоя при опросе. |
+
+`815003f` пока частично перенесён: сервер сохраняет receipt операции дорезки в
+`app/jobs/extend.py:131-140` и читает `Idempotency-Key` в
+`app/api/routers/public.py:629`; это проверяет `app/tests/test_extend.py:450-504`.
+Клиентский `frontend/src/shared/api/clipOps.ts:113-139` пока отправляет POST без
+ключа и `frontend/src/legacy.js:5863-5884` повторно добавляет уже увиденные
+операции. Нужны сохраняемый на время потерянного ответа ключ, replay с тем же
+телом после перезагрузки, удаление ключа после принятого 202/401/окончательного
+4xx и дедупликация `ops` по id. Клиентская правка сброса пароля из этого же P SHA
+относится к порции 5 (G19), а не к рендеру. Не считать строку `815003f` в
+верхнем реестре закрытой до обеих порций.
