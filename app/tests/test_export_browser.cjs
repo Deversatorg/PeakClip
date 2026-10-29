@@ -260,3 +260,26 @@ test('the source item downloads the clean master named after the clip', { timeou
     await close();
   }
 });
+
+test('a plain download link reaches the shared document handler', { timeout: 90_000 }, async t => {
+  const opened = await openClip(t, 'export-document-job', jobReply('export-document-job'));
+  if (!opened) return;
+  const { page, state, close } = opened;
+  try {
+    await page.evaluate(() => {
+      const link = document.createElement('a');
+      link.id = 'export-document-link';
+      link.href = '/files/export-document-job/direct.mp4';
+      link.download = 'direct.mp4';
+      link.textContent = 'Download direct clip';
+      document.body.appendChild(link);
+    });
+    const saved = page.waitForEvent('download', { timeout: 8_000 });
+    await page.locator('#export-document-link').click();
+    assert.equal((await saved).suggestedFilename(), 'direct.mp4');
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await close();
+  }
+});
