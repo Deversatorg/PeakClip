@@ -66,6 +66,9 @@ test('overlapping logins and cross-tab changes preserve the current session', as
     const apiRoute = async (route) => {
       const request = route.request();
       const pathname = new URL(request.url()).pathname;
+      // The broad Playwright glob also matches Vite source paths such as
+      // /src/shared/api/jobs.ts. Those are application modules, not API calls.
+      if (!pathname.startsWith('/api/')) return route.continue();
       const json = (body, status = 200) => route.fulfill({
         status, contentType: 'application/json', body: JSON.stringify(body),
       });

@@ -337,7 +337,7 @@ Additional decisions from the cross-check:
 | `app/tests/test_asr_cancellation.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
 | `app/tests/test_auth.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
 | `app/tests/test_auth_artifact_cleanup.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
-| `app/tests/test_auth_response_order.cjs` | A | skip до порции 2 | старый прямой Node/DOM-контракт; перенос в React/Vitest и повторное включение |
+| `app/tests/test_auth_response_order.cjs` | A | зелёный | После ограничения Playwright-перехвата путями `/api/`: настоящий React, 1/1; снова обязателен в CI. |
 | `app/tests/test_backup_copy.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
 | `app/tests/test_branch_integration.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
 | `app/tests/test_burn_subs_pipeline.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
@@ -455,3 +455,12 @@ Additional decisions from the cross-check:
 | Production Compose `config --quiet` | успешно | Временная `.env.prod` скопирована из примера и удалена после проверки. |
 
 Неразрешённые клиентские сценарии остаются задачами порций 2–6; эта merge-ревизия не является релизной. Перед `main` требуется staging с копией реальных данных M и проверка W01 публикации, переключения формы и доступа к файлам.
+
+## Порция 2: аккаунт и сессии (P03/P14)
+
+Здесь клиентские изменения P сверяются с уже объединённым React-кодом. Старую форму `legacy.js` не изменяем; её уход запланирован на порцию 4. Первые два контракта ниже подтверждены браузерным сценарием P после исправления его перехвата Vite-модулей.
+
+| P SHA | Поведение P | Где в M/React | Проверка |
+|---|---|---|---|
+| `892d02b` | Изменения сессии из двух форм выполняются последовательно; старый ответ не выигрывает. | `frontend/src/authMutationQueue.js:1`, `frontend/src/useAccount.js:175-198` | `frontend/tests/auth-mutation-order.test.js` 2/2; `app/tests/test_auth_response_order.cjs` 1/1. |
+| `8316c03` | Вкладки замечают смену cookie через `storage` и повторную проверку при фокусе. | `frontend/src/useAccount.js:23-67` | `app/tests/test_auth_response_order.cjs` 1/1, снова включён в CI. |
