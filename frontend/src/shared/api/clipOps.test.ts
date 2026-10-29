@@ -193,7 +193,7 @@ function expectRequest(f: Fixture): void {
   expect(only().url).toBe(addressOf(f))
   expect(only().init).toEqual({
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': expect.any(String) },
     body: JSON.stringify(f.request.body),
   })
 }
@@ -229,8 +229,9 @@ it('дорезка: заголовки режима разработчика и�
   serve(() => new Response('{"extension_id":"e1","ops":[]}', { status: 202 }))
   const dev = vi.fn(() => ({ 'X-Peakclip-Dev': '1' }))
   await sendClipOps(JOB, CLIP_ADD_PATH, { count: 1 }, dev)
-  expect(only().init.headers).toEqual({ 'Content-Type': 'application/json', 'X-Peakclip-Dev': '1' })
-  expect(Object.keys(only().init.headers as object)).toEqual(['Content-Type', 'X-Peakclip-Dev'])
+  expect(only().init.headers).toEqual({ 'Content-Type': 'application/json',
+    'Idempotency-Key': expect.any(String), 'X-Peakclip-Dev': '1' })
+  expect(Object.keys(only().init.headers as object)).toEqual(['Content-Type', 'Idempotency-Key', 'X-Peakclip-Dev'])
   expect(dev).toHaveBeenCalledTimes(1)
 })
 
@@ -308,4 +309,48 @@ it('отказ по тарифу доходит до текста с число�
   if (reply.kind !== 'refused') throw new Error(`Ждали refused, пришло ${reply.kind}`)
   const texts: RefusalTexts = { say: (_key, fallback) => fallback, quota: () => 'тариф', serverText: () => '' }
   expect(clipOpsRefusal(reply.status, reply.detail, texts)).toMatch(/до 5 клипов/)
+})
+
+it('потерянный ответ сохраняет ключ и тело операции для повтора, подтверждение освобождает ключ', async () => {
+  const values = new Map<string, string>()
+  vi.stubGlobal('sessionStorage', {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+    removeItem: (key: string) => values.delete(key),
+  })
+  const error = quiet()
+  serve(() => Promise.reject(new Error('reply lost')))
+  expect(await sendClipOps(JOB, CLIP_ADD_PATH, { count: 2 }, noHeaders)).toMatchObject({ kind: 'refused', status: 0 })
+  const first = only()
+  const key = new Headers(first.init.headers).get('Idempotency-Key')
+  expect(key).toBeTruthy()
+  expect(values.size).toBe(1)
+
+  serve(() => new Response('{"extension_id":"e1","ops":[]}', { status: 202 }))
+  expect(await sendClipOps(JOB, CLIP_ADD_PATH, { count: 2 }, noHeaders)).toMatchObject({ kind: 'accepted' })
+  expect(new Headers(only().init.headers).get('Idempotency-Key')).toBe(key)
+  expect(only().init.body).toBe(first.init.body)
+  expect(values.size).toBe(0)
+
+  serve(() => new Response('{"extension_id":"e2","ops":[]}', { status: 202 }))
+  await sendClipOps(JOB, CLIP_ADD_PATH, { count: 2 }, noHeaders)
+  expect(new Headers(only().init.headers).get('Idempotency-Key')).not.toBe(key)
+  error.mockRestore()
+})
+
+it.each([
+  [401, '{"detail":"Нужно войти"}', false],
+  [409, '{"detail":{"code":"busy"}}', false],
+  [503, '{"detail":"render_queue_unavailable"}', true],
+  [202, 'null', true],
+] as const)('ключ после ответа %i сохраняется только при неопределённом исходе', async (status, body, keep) => {
+  const values = new Map<string, string>()
+  vi.stubGlobal('sessionStorage', {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+    removeItem: (key: string) => values.delete(key),
+  })
+  serve(() => new Response(body, { status }))
+  await sendClipOps(JOB, CLIP_ADD_PATH, { count: 3 }, noHeaders)
+  expect(values.size).toBe(keep ? 1 : 0)
 })

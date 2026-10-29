@@ -5873,12 +5873,15 @@ async function requestClipOps(path, body) {
   if (jobId !== CURRENT_JOB) return data;
 
   const now = Date.now();
-  const fresh = (data.ops || []).map(op => Object.assign({}, op, { local: now }));
+  const currentOps = (EXTENSION && EXTENSION.ops) || [];
+  const seen = new Set(currentOps.map(op => op?.id));
+  const fresh = (data.ops || []).filter(op => !seen.has(op?.id))
+    .map(op => Object.assign({}, op, { local: now }));
   fresh.forEach(op => OP_STATES.set(op.id, op.state));
   EXTENSION = {
     id: data.extension_id,
     status: extensionActive(EXTENSION) ? EXTENSION.status : 'queued',
-    ops: ((EXTENSION && EXTENSION.ops) || []).concat(fresh),
+    ops: currentOps.concat(fresh),
   };
   EXT_SEEN = '';
   renderClips(LAST_CLIPS, LAST_PARTIAL);

@@ -13,6 +13,7 @@
 
 import type { RefusalDetail } from './clipRefusals'
 import { readJson, tryFetch } from './http'
+import { clearClipOpsAttempt, takeClipOpsAttempt, type ClipOpsAttempt } from '../storage/clipOpsAttempt'
 
 /** Операция дорезки, как её присылает сервер (40-api-responses.md, 4.12). */
 export interface ClipOp {
@@ -116,18 +117,30 @@ export async function sendClipOps(
   body: unknown,
   devHeaders: () => Record<string, string>,
 ): Promise<ClipOpsReply> {
+  let attempt: ClipOpsAttempt | null = null
   const res = await tryFetch('Clip operation request failed', () =>
-    fetch(`/api/jobs/${encodeURIComponent(jobId)}${path}`, {
+    {
+      const url = `/api/jobs/${encodeURIComponent(jobId)}${path}`
+      const extraHeaders = devHeaders()
+      const bodyText = JSON.stringify(body)
+      attempt = takeClipOpsAttempt(jobId, path, bodyText)
+      return fetch(url, {
       method: 'POST',
       // devHeaders — режим разработчика: сервер снимет лимиты, если разрешено.
-      headers: Object.assign({ 'Content-Type': 'application/json' }, devHeaders()),
-      body: JSON.stringify(body),
-    }),
+      headers: Object.assign({ 'Content-Type': 'application/json', 'Idempotency-Key': attempt.key }, extraHeaders),
+      body: bodyText,
+      })
+    },
   )
-  if (res && res.status === 401) return { kind: 'signin' }
+  if (res && res.status === 401) {
+    clearClipOpsAttempt(attempt)
+    return { kind: 'signin' }
+  }
   const data = (await readJson(res)) as ClipOpsAnswer | null
   if (!res || res.status !== 202 || !data) {
+    if (res && res.status < 500 && data) clearClipOpsAttempt(attempt)
     return { kind: 'refused', status: res ? res.status : 0, detail: data && data.detail }
   }
+  clearClipOpsAttempt(attempt)
   return { kind: 'accepted', data: data as ClipOpsAccepted }
 }

@@ -29,6 +29,7 @@ describe('rerenderFraming', () => {
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', 'Idempotency-Key': expect.any(String) },
       body: JSON.stringify(payload),
+      signal: expect.any(AbortSignal),
     })
     expect(waitForRender).not.toHaveBeenCalled()
   })

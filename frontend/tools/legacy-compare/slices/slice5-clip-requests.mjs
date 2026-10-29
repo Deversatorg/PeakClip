@@ -255,6 +255,8 @@ function common(r, env, family, job, key) {
     deleteOwner: 'owner',
     REPLACE_SENDING: new Set(),
   })
+  cur.initialOps = Array.isArray(world.EXTENSION?.ops) ? [...world.EXTENSION.ops] : []
+  cur.initialOpStates = new Map(world.OP_STATES)
   return answer
 }
 
@@ -388,6 +390,40 @@ export default {
     }
   },
   cases,
+  knownDifferences: [{
+    id: 'durable-clip-ops-replay',
+    reason: 'P 815003f added Idempotency-Key and preserved already observed operations on replay.',
+    accepted: 'The projection checks that every new POST has a nonempty key; on the old side it removes only replayed ops already present before the call and restores their prior state. All other request and UI effects are compared. Replay deduplication is covered by legacy.clips.test.ts.',
+  }],
+  project(_label, observed, env) {
+    const log = observed.log.map(entry => {
+      if (entry[0] !== 'fetch' || entry[2]?.method !== 'POST') return entry
+      const headers = { ...entry[2].headers }
+      if (env.side === 'new' && typeof headers['Idempotency-Key'] !== 'string') {
+        throw new Error('POST операции не содержит Idempotency-Key')
+      }
+      delete headers['Idempotency-Key']
+      return [entry[0], entry[1], { ...entry[2], headers }]
+    })
+    let after = observed.after
+    if (env.side === 'old' && Array.isArray(after?.EXTENSION?.ops)) {
+      const initial = env.cur.initialOps
+      const seen = new Set(initial.map(op => op?.id))
+      const added = after.EXTENSION.ops.slice(initial.length)
+      const repeated = added.filter(op => seen.has(op?.id))
+      if (repeated.length) {
+        const states = new Map(after.OP_STATES)
+        for (const op of repeated) {
+          if (env.cur.initialOpStates.has(op?.id)) states.set(op?.id, env.cur.initialOpStates.get(op?.id))
+          else states.delete(op?.id)
+        }
+        after = { ...after, EXTENSION: { ...after.EXTENSION,
+          ops: [...after.EXTENSION.ops.slice(0, initial.length), ...added.filter(op => !seen.has(op?.id))] },
+        OP_STATES: states }
+      }
+    }
+    return { ...observed, after, log }
+  },
   tags: (_label, obs) => {
     const seen = new Set()
     for (const entry of obs.log[1]) {
@@ -413,8 +449,8 @@ export default {
     {
       id: 'ops-body-before-401',
       file: 'shared/api/clipOps.ts',
-      from: "  if (res && res.status === 401) return { kind: 'signin' }\n  const data = (await readJson(res)) as ClipOpsAnswer | null\n",
-      to: "  const data = (await readJson(res)) as ClipOpsAnswer | null\n  if (res && res.status === 401) return { kind: 'signin' }\n",
+      from: "  if (res && res.status === 401) {\n    clearClipOpsAttempt(attempt)\n    return { kind: 'signin' }\n  }\n  const data = (await readJson(res)) as ClipOpsAnswer | null\n",
+      to: "  const data = (await readJson(res)) as ClipOpsAnswer | null\n  if (res && res.status === 401) {\n    clearClipOpsAttempt(attempt)\n    return { kind: 'signin' }\n  }\n",
     },
     {
       id: 'ops-delete-reads-reason-early',

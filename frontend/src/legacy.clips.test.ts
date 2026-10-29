@@ -107,6 +107,8 @@ interface Scope {
   STAGE_KEY: string | null
   STAGE_KEYS: string[]
   LAST_CLIPS: Clip[]
+  EXTENSION: Extension | null
+  OP_STATES: Map<string, string>
   PENDING_DELETES: Map<string, unknown>
   GONE_CLIPS: Set<string>
   $: (id: string) => unknown
@@ -452,6 +454,17 @@ it('«+ Ещё клип»: запрос, заготовки в конце и о�
   expect(at(intervals, 0).ms).toBe(2000)
 })
 
+it('повтор принятой операции не дублирует заготовку и не откатывает её состояние', async () => {
+  fetchAnswer = accepted([op('a', 'add', 'pending')])
+  await scope.requestClipOps('/clips', { count: 1 })
+  scope.EXTENSION = { id: 'e1', status: 'running', ops: [op('a', 'add', 'working')] }
+  scope.OP_STATES.set('a', 'working')
+  fetchAnswer = accepted([op('a', 'add', 'pending')])
+  await scope.requestClipOps('/clips', { count: 1 })
+  expect(scope.EXTENSION?.ops).toHaveLength(1)
+  expect(scope.OP_STATES.get('a')).toBe('working')
+})
+
 it('«Заменить»: пометка на клипе, повторное нажатие не шлёт второй запрос', async () => {
   fetchAnswer = accepted([op('r', 'replace', 'pending', { target: 'u1' })])
   await scope.requestClipReplace('u1')
@@ -642,5 +655,6 @@ it('дорезка: заголовок режима разработчика у�
   scope.devHeaders = () => ({ 'X-Peakclip-Dev': '1' })
   fetchAnswer = accepted([op('a', 'add', 'pending')])
   await scope.requestClipOps('/clips', { count: 1 })
-  expect(at(fetches, 0).init.headers).toEqual({ 'Content-Type': 'application/json', 'X-Peakclip-Dev': '1' })
+  expect(at(fetches, 0).init.headers).toEqual({ 'Content-Type': 'application/json',
+    'Idempotency-Key': expect.any(String), 'X-Peakclip-Dev': '1' })
 })

@@ -229,7 +229,7 @@ Additional decisions from the cross-check:
 | `451057b` | G18 | Isolate pilot run UI across account changes | клиент порция 2 | сверить поведение P с React и тестами в порции 2 |
 | `976d025` | G18 | Protect pilot sessions and account transitions | сервер в слиянии; клиент порция 2 | сверить поведение P с React и тестами в порции 2 |
 | `25dbace` | G18 | Harden pilot recovery and storage retention checks | React-файлы объединены; порция 2 | проверить переходы аккаунта и тексты |
-| `815003f` | G10 | fix(pilot): make retries durable and preserve storage policy | сервер в слиянии; клиент порция 3 | сверить поведение P с React и тестами в порции 3 |
+| `815003f` | G10 | fix(pilot): make retries durable and preserve storage policy | сервер в слиянии; клиент дорезки порция 3; сброс пароля порция 5 | клиентскую часть сброса пароля проверить в порции 5 |
 | `09461f8` | G11 | fix(db): align extension receipt migration with model | в слиянии | сохранить |
 | `9d9b932` | G01 | docs(pilot): mark completed predeploy code work | в слиянии | сохранить |
 | `f59b7ee` | G02 | test: follow current invited clip rerender UI | в слиянии | сохранить |
@@ -511,13 +511,4 @@ Additional decisions from the cross-check:
 | `65ca18b` | Своя ожидающая перерисовка получает отдельный отказ `render_already_queued`, отличимый от общей заполненной очереди. | Сервер в слиянии: `app/jobs/queue.py:221`, `app/api/routers/public.py:1553`; клиент `frameRender.ts`, `legacy.js` использует уже включённый ключ `js_render_already_queued`. | `app/tests/test_queue.py:974`; `frameRender.test.ts` был красным на кодовом тексте ответа, после переноса показывает отдельный перевод. |
 | `9bc7dbb` | При сбое Redis приём рендера закрыт с `render_queue_unavailable`; UI объясняет временный отказ. | Сервер в слиянии: `app/api/routers/public.py:1561`, `app/jobs/queue.py:248`; клиент `frameRender.ts`, `legacy.js` использует уже включённый ключ `js_render_queue_unavailable`. | `app/tests/test_redis_recovery.py`, `test_queue.py:879`; `frameRender.test.ts` покрывает отказ при приёме, отдельно от сбоя при опросе. |
 
-`815003f` пока частично перенесён: сервер сохраняет receipt операции дорезки в
-`app/jobs/extend.py:131-140` и читает `Idempotency-Key` в
-`app/api/routers/public.py:629`; это проверяет `app/tests/test_extend.py:450-504`.
-Клиентский `frontend/src/shared/api/clipOps.ts:113-139` пока отправляет POST без
-ключа и `frontend/src/legacy.js:5863-5884` повторно добавляет уже увиденные
-операции. Нужны сохраняемый на время потерянного ответа ключ, replay с тем же
-телом после перезагрузки, удаление ключа после принятого 202/401/окончательного
-4xx и дедупликация `ops` по id. Клиентская правка сброса пароля из этого же P SHA
-относится к порции 5 (G19), а не к рендеру. Не считать строку `815003f` в
-верхнем реестре закрытой до обеих порций.
+| `815003f` | Сервер сохраняет receipt дорезки и повторяет его по ключу; при потерянном ответе клиент повторяет ровно те же путь и тело с тем же ключом, не дублируя уже увиденные `ops`. | Сервер `app/jobs/extend.py:131-140`, `app/api/routers/public.py:629` уже в слиянии; клиент `frontend/src/shared/storage/clipOpsAttempt.ts`, `frontend/src/shared/api/clipOps.ts`, тонкий адаптер `frontend/src/legacy.js:5863`. Сброс пароля из этого же SHA — порция 5 (G19). | `app/tests/test_extend.py:450-504`; `clipOps.test.ts` был красным без ключа и проверяет replay после потери ответа, очистку после 401/4xx/202 и сохранение после 5xx; `legacy.clips.test.ts` был красным на дубле операции и откате её состояния. |
