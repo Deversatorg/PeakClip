@@ -262,7 +262,16 @@ test('the source item downloads the clean master named after the clip', { timeou
 });
 
 test('a plain download link reaches the shared document handler', { timeout: 90_000 }, async t => {
-  const opened = await openClip(t, 'export-document-job', jobReply('export-document-job'));
+  let rangeChecks = 0;
+  const opened = await openClip(t, 'export-document-job', jobReply('export-document-job'), {}, route => {
+    if (route.request().url().includes('/direct.mp4')) {
+      if (route.request().resourceType() === 'fetch'
+        && route.request().headers().range === 'bytes=0-0') rangeChecks++;
+      return route.fulfill({ status: 200, contentType: 'video/mp4', body: VIDEO,
+        headers: { 'Content-Disposition': 'attachment; filename="direct.mp4"' } });
+    }
+    return route.fulfill({ status: 200, contentType: 'video/mp4', body: VIDEO });
+  });
   if (!opened) return;
   const { page, state, close } = opened;
   try {
@@ -275,8 +284,9 @@ test('a plain download link reaches the shared document handler', { timeout: 90_
       document.body.appendChild(link);
     });
     const saved = page.waitForEvent('download', { timeout: 8_000 });
-    await page.locator('#export-document-link').click();
+    await page.evaluate(() => document.querySelector('#export-document-link').click());
     assert.equal((await saved).suggestedFilename(), 'direct.mp4');
+    assert.equal(rangeChecks, 1, 'the shared handler checks the file before downloading');
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {

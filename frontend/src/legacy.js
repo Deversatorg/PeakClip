@@ -7605,6 +7605,20 @@ function setPageSource(src, syncForm) {
     settle: resultSettle,
   });
 
+  // initLegacy runs on every visit to the home page and history. Replace the
+  // previous handler so one click never starts several downloads.
+  if (downloadClickHandler) document.removeEventListener('click', downloadClickHandler);
+  downloadClickHandler = (event) => {
+    const btn = event.target.closest('.clip__download, a[download]');
+    if (!btn || !btn.href) return;
+    if (btn.href.startsWith('blob:') || btn.href.startsWith('data:')) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    exportActions.startDownload(btn);
+  };
+  document.addEventListener('click', downloadClickHandler);
+
   // Вкладка истории открывает окно правки этим вызовом (ClipHistoryTab).
   return { openRunForEditing };
 }
@@ -7637,20 +7651,4 @@ function refreshExpiredMedia(event) {
 }
 // Ошибки медиа не всплывают, поэтому слушаем на погружении.
 document.addEventListener('error', refreshExpiredMedia, true);
-
-// Принудительное скачивание медиафайла вместо открытия в новой вкладке.
-// initLegacy зовут при каждом заходе на главную и в историю, а document
-// живёт дольше: без снятия прежнего обработчика один клик качал файл столько
-// раз, сколько раз открывали страницу.
-if (downloadClickHandler) document.removeEventListener('click', downloadClickHandler);
-downloadClickHandler = (event) => {
-  const btn = event.target.closest('.clip__download, a[download]');
-  if (!btn || !btn.href) return;
-  if (btn.href.startsWith('blob:') || btn.href.startsWith('data:')) return;
-
-  event.preventDefault();
-  event.stopPropagation();
-  exportActions.startDownload(btn);
-};
-document.addEventListener('click', downloadClickHandler);
 
