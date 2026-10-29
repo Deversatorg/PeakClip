@@ -5,9 +5,61 @@ const url = '/api/renders/clip'
 const payload = { clip_id: 'one' }
 const response = (status: number, body: unknown) => new Response(JSON.stringify(body), { status })
 
-afterEach(() => { sessionStorage.clear(); vi.restoreAllMocks() })
+afterEach(() => { sessionStorage.clear(); vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('submitRenderRequest', () => {
+  it('aborts a stalled POST and retries with the same key', async () => {
+    vi.useFakeTimers()
+    const keys: string[] = []
+    const fetcher = vi.fn((_url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      keys.push(new Headers(init?.headers).get('Idempotency-Key') || '')
+      if (keys.length === 1) return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+      })
+      return Promise.resolve(response(200, { ok: true }))
+    }) as typeof fetch
+    const pending = submitRenderRequest('title', url, payload,
+      { actor: 'a', fetchImpl: fetcher, timeoutMs: 50 })
+    const failed = expect(pending).rejects.toMatchObject({ status: 0, errorType: 'network' })
+    await vi.advanceTimersByTimeAsync(51)
+    await failed
+    await expect(submitRenderRequest('title', url, payload,
+      { actor: 'a', fetchImpl: fetcher, timeoutMs: 50 })).resolves.toEqual({ ok: true })
+    expect(keys[0]).toBeTruthy()
+    expect(keys[1]).toBe(keys[0])
+  })
+
+  it('bounds the account lookup before submitting an anonymous attempt', async () => {
+    vi.useFakeTimers()
+    const calls: string[] = []
+    const fetcher = vi.fn((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      calls.push(String(input))
+      if (input === '/api/auth/me') return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+      })
+      return Promise.resolve(response(200, { ok: true }))
+    }) as typeof fetch
+    const pending = submitRenderRequest('title', url, payload, { fetchImpl: fetcher })
+    await vi.advanceTimersByTimeAsync(8_001)
+    await expect(pending).resolves.toEqual({ ok: true })
+    expect(calls).toEqual(['/api/auth/me', url])
+  })
+
+  it('keeps the key if reading an accepted response stalls past the deadline', async () => {
+    vi.useFakeTimers()
+    const fetcher = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => ({
+      status: 202,
+      json: () => new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+      }),
+    } as Response)) as typeof fetch
+    const pending = submitRenderRequest('title', url, payload,
+      { actor: 'a', fetchImpl: fetcher, timeoutMs: 50 })
+    const failed = expect(pending).rejects.toMatchObject({ status: 0, errorType: 'network' })
+    await vi.advanceTimersByTimeAsync(51)
+    await failed
+    expect(sessionStorage.length).toBe(1)
+  })
   it('reuses an idempotency key after network failure and clears it after 200', async () => {
     const keys: string[] = []
     const fetcher = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {

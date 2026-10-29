@@ -11,6 +11,8 @@ export interface RenderRequestOptions<T = unknown> {
   /** Set to null for anonymous requests. Omit to resolve the current account. */
   actor?: string | null
   fetchImpl?: typeof fetch
+  /** Covers the POST and reading its response. */
+  timeoutMs?: number
   onAccepted?: (data: T) => void | Promise<void>
   waitForRender?: (renderId: string, data: unknown) => Promise<T>
 }
@@ -30,14 +32,18 @@ function detailCode(detail: unknown): string | undefined {
 }
 
 async function identifyActor(fetchImpl: typeof fetch): Promise<string | null> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 8_000)
   try {
-    const response = await fetchImpl('/api/auth/me', { credentials: 'same-origin' })
+    const response = await fetchImpl('/api/auth/me', { credentials: 'same-origin', signal: controller.signal })
     if (!response.ok) return null
     const data = await response.json() as { id?: unknown; user_id?: unknown; email?: unknown }
     const identity = data.id ?? data.user_id ?? data.email
     return identity == null ? null : String(identity)
   } catch {
     return null
+  } finally {
+    clearTimeout(timer)
   }
 }
 
@@ -54,26 +60,32 @@ export async function submitRenderRequest<T = unknown>(
     : await identifyActor(fetchImpl)
   const body = JSON.stringify(payload)
   const attempt = takeRenderAttempt(operation, actor, url, body)
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 30_000)
   let response: Response
-  try {
-    response = await fetchImpl(url, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': attempt.key },
-      body,
-    })
-  } catch (error) {
-    throw makeError(error instanceof Error ? error.message : 'Render request failed', 0, 'network', null)
-  }
-
-  // A session may expire while ffmpeg is still working. A 401 can have an
-  // empty or HTML body; it is never a terminal render refusal. Keep the key
-  // so retrying after sign-in addresses the same attempted render.
-  if (response.status === 401) throw makeError('Sign in required', 401, 'signin', null)
-
   let data: unknown
-  try { data = await response.json() } catch {
-    throw makeError('Render server returned an invalid response', response.status, 'invalid-response', null)
+  try {
+    try {
+      response = await fetchImpl(url, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': attempt.key },
+        body,
+        signal: controller.signal,
+      })
+    } catch (error) {
+      throw makeError(error instanceof Error ? error.message : 'Render request failed', 0, 'network', null)
+    }
+
+    // A 401 can have an empty or HTML body; it is never a terminal refusal.
+    if (response.status === 401) throw makeError('Sign in required', 401, 'signin', null)
+
+    try { data = await response.json() } catch {
+      if (controller.signal.aborted) throw makeError('Render response timed out', 0, 'network', null)
+      throw makeError('Render server returned an invalid response', response.status, 'invalid-response', null)
+    }
+  } finally {
+    clearTimeout(timer)
   }
   const detail = getDetail(data)
   const code = detailCode(detail)
