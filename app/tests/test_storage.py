@@ -151,6 +151,137 @@ def run():
     files = uploads.store_clip(job_id, record, folder)
     check(set(files) == {"horizontal", "vertical", "subtitle", "thumb"},
           f"залиты не все файлы клипа: {sorted(files)}")
+    original_put = blobs.put_file
+    retry_puts = []
+    blobs.put_file = lambda *args, **kwargs: retry_puts.append(args[0])
+    try:
+        retried_files = uploads.store_clip(job_id, record, folder)
+    finally:
+        blobs.put_file = original_put
+    check(retried_files == files and not retry_puts,
+          "повтор уже зафиксированного клипа должен вернуть те же ID без PUT")
+
+    source_path = os.path.join(folder, vertical_name)
+    source_isfile = os.path.isfile
+    try:
+        with patch.object(uploads.os.path, "isfile",
+                          side_effect=lambda path: False if path == source_path
+                          else source_isfile(path)):
+            uploads.store_clip(job_id, record, folder)
+    except RuntimeError as exc:
+        check(str(exc) == "output_source_missing",
+              f"повтор без исходного клипа получил неверный отказ: {exc}")
+    else:
+        check(False, "повтор без локального исходника принял существующую запись")
+
+    retry_clip_name = "clip_retry_0-01-00_Проверка.mp4"
+    shutil.copy2(os.path.join(folder, clip_name), os.path.join(folder, retry_clip_name))
+    retry_record = {**record, "clip": retry_clip_name, "vertical_file": None}
+    from sqlalchemy.orm import Session
+    original_commit = Session.commit
+    commit_calls = 0
+
+    def commit_then_lose_reply(db):
+        nonlocal commit_calls
+        commit_calls += 1
+        original_commit(db)
+        if commit_calls == 2:
+            raise RuntimeError("publication reply lost")
+
+    with patch.object(Session, "commit", commit_then_lose_reply):
+        try:
+            uploads.store_clip(job_id, retry_record, folder)
+        except RuntimeError as exc:
+            check(str(exc) == "publication reply lost",
+                  f"неожиданная ошибка после фиксации клипа: {exc}")
+        else:
+            check(False, "сбойный ответ после фиксации клипа не смоделирован")
+    committed_ids = {}
+    retry_puts = []
+    blobs.put_file = lambda *args, **kwargs: retry_puts.append(args[0])
+    try:
+        retry_ids = uploads.store_clip(job_id, retry_record, folder)
+    finally:
+        blobs.put_file = original_put
+    with session_factory()() as db:
+        from sqlalchemy import select
+        for row in db.scalars(select(Clip).where(Clip.job_id == job_id)):
+            if os.path.basename(row.storage_key).startswith(
+                    os.path.splitext(retry_clip_name)[0]):
+                committed_ids[row.kind] = str(row.id)
+    check(retry_ids == committed_ids and not retry_puts,
+          "после потерянного commit-ответа повтор должен вернуть зафиксированные ID без PUT")
+    with session_factory()() as db:
+        retry_rows = [row for row in db.scalars(select(Clip).where(Clip.job_id == job_id))
+                      if os.path.basename(row.storage_key).startswith(
+                          os.path.splitext(retry_clip_name)[0])]
+        retry_keys = [row.storage_key for row in retry_rows]
+        for row in retry_rows:
+            db.delete(row)
+        db.commit()
+    blobs.delete_keys(retry_keys)
+
+    try:
+        uploads.store_clip(job_id, {**record, "title": "Другой заголовок"}, folder)
+    except RuntimeError as exc:
+        check(str(exc) == "output_key_already_recorded",
+              f"несовпадающая запись клипа отклонена неясно: {exc}")
+    else:
+        check(False, "повтор с несовпадающими метаданными клипа принят")
+
+    from models import DeletionTask, UploadIntent
+    horizontal_key = blobs.key_for(owner_id, job_id, clip_name)
+    with session_factory()() as db:
+        db.add(UploadIntent(batch_id=uuid.uuid4(), user_id=owner_id, job_id=job_id,
+                            bucket=bucket, target_id=blobs.target_id(),
+                            storage_key=horizontal_key,
+                            bytes=os.path.getsize(os.path.join(folder, clip_name))))
+        db.commit()
+    try:
+        uploads.store_clip(job_id, record, folder)
+    except RuntimeError as exc:
+        check(str(exc) == "output_key_upload_in_progress",
+              f"повтор с активным upload intent получил неверный отказ: {exc}")
+    else:
+        check(False, "повтор обошёл активный upload intent")
+    with session_factory()() as db:
+        db.query(UploadIntent).filter(UploadIntent.storage_key == horizontal_key).delete()
+        deletion = DeletionTask(kind="objects", user_id=owner_id, job_id=job_id,
+                                payload={"keys": [horizontal_key]})
+        db.add(deletion)
+        db.commit()
+        deletion_id = deletion.id
+    try:
+        uploads.store_clip(job_id, record, folder)
+    except RuntimeError as exc:
+        check(str(exc) == "output_key_pending_cleanup",
+              f"повтор с ожидающим удалением получил неверный отказ: {exc}")
+    else:
+        check(False, "повтор обошёл задачу удаления объекта")
+    with session_factory()() as db:
+        db.query(DeletionTask).filter(DeletionTask.id == deletion_id).delete()
+        db.commit()
+
+    plot_path = os.path.join(folder, "engagement_plot.png")
+    with open(plot_path, "wb") as fh:
+        fh.write(b"plot")
+    plot_id = uploads.store_plot(job_id, folder)
+    plot_puts = []
+    blobs.put_file = lambda *args, **kwargs: plot_puts.append(args[0])
+    try:
+        retried_plot_id = uploads.store_plot(job_id, folder)
+    finally:
+        blobs.put_file = original_put
+    check(retried_plot_id == plot_id and not plot_puts,
+          "повтор уже зафиксированного графика должен вернуть тот же ID без PUT")
+    with session_factory()() as db:
+        plot = db.get(Clip, uuid.UUID(plot_id))
+        plot_key = plot.storage_key if plot is not None else None
+        if plot is not None:
+            db.delete(plot)
+        db.commit()
+    if plot_key:
+        blobs.delete_keys([plot_key])
     with session_factory()() as db:
         rows = db.execute(select(Clip).where(Clip.job_id == job_id)).scalars().all()
         check(len(rows) == 4, f"строк clips: {len(rows)}, ожидалось 4")

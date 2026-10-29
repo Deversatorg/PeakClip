@@ -143,6 +143,10 @@ test('invited pilot can verify, launch a source, see a result, and rerender it',
           reservedMinutes: 0, resetsAt: '2026-11-01T00:00:00Z' });
       }
       if (pathname === '/api/account/active-job' && method === 'GET') {
+        if (state.statusReads >= 6 && state.statusReads < 10) {
+          return json({ job: { jobId, status: 'publishing', percent: 98,
+            queuedAt: '2026-10-12T10:00:00Z' } });
+        }
         return json({ job: null });
       }
       if (pathname === '/api/jobs/active' && method === 'GET') return json({ job: null });
@@ -178,6 +182,10 @@ test('invited pilot can verify, launch a source, see a result, and rerender it',
           return json({ status: 'running', progress: { stage: 'cutting', percent: 75 },
             log_lines: [], log_total: 1, clips: [], run_id: jobId });
         }
+        if (state.statusReads <= 9) {
+          return json({ status: 'publishing', progress: { stage: 'cutting', percent: 100 },
+            log_lines: [], log_total: 1, clips: [clip], run_id: jobId });
+        }
         return json({ status: 'done', progress: { stage: 'done', percent: 100 },
           log_lines: [], log_total: 1, clips: [clip], run_id: jobId,
           plot_url: null, error: null, error_code: null, result: { status: 'ok' } });
@@ -203,6 +211,10 @@ test('invited pilot can verify, launch a source, see a result, and rerender it',
 
     const pageErrors = [];
     page.on('pageerror', (error) => pageErrors.push(error.message));
+    await page.addInitScript(() => {
+      window.__jobFinishedCount = 0;
+      window.addEventListener('peakclip:job-finished', () => { window.__jobFinishedCount += 1; });
+    });
 
     await page.goto(`${base}/signup#invite=smoke-invite&email=pilot%40example.com`);
     const dialog = page.getByRole('dialog');
@@ -272,6 +284,32 @@ test('invited pilot can verify, launch a source, see a result, and rerender it',
       return !section?.classList.contains('is-offline')
         && document.querySelector('#stagePct')?.textContent === '75%';
     }, null, { timeout: 10_000 });
+
+    await page.waitForFunction(() => document.querySelector('#stageText')?.textContent
+      === 'Публикую готовые клипы…', null, { timeout: 10_000 });
+    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '99%',
+      null, { timeout: 10_000 });
+    assert.equal(await page.locator('#stagePct').textContent(), '99%',
+      'publication should stay below 100% until terminal success');
+    assert.equal(await page.locator('#cancelBtn').isVisible(), true,
+      'cancellation should remain available while publishing');
+    assert.equal(await page.evaluate(() => window.__jobFinishedCount), 0,
+      'publication must not announce a finished run');
+    await page.locator('#clipDeck .cliptile').first().waitFor({ timeout: 10_000 });
+
+    // A reload during publication must resume polling from the server-owned
+    // active job and reach the actual terminal response.
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector('#stageText')?.textContent
+      === 'Публикую готовые клипы…', null, { timeout: 10_000 });
+    assert.equal(await page.locator('#cancelBtn').isVisible(), true,
+      'resumed publication should retain its cancel control');
+    assert.equal(await page.evaluate(() => window.__jobFinishedCount), 0,
+      'resuming publication must not announce completion early');
+    await page.waitForFunction(() => document.querySelector('#stageText')?.textContent === 'Готово',
+      null, { timeout: 10_000 });
+    assert.equal(await page.evaluate(() => window.__jobFinishedCount), 1,
+      'the run should announce completion after the terminal response');
 
     const tile = page.locator('#clipDeck .cliptile').first();
     await tile.waitFor({ timeout: 10_000 });

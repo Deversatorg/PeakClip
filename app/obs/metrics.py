@@ -107,7 +107,7 @@ def _jobs(out):
         # Сейчас в работе — по этому числу видно, занята ли карта.
         for status, kind, count in db.execute(sql(
                 "SELECT status, kind, count(*) FROM jobs "
-                "WHERE status IN ('queued','running') GROUP BY status, kind")):
+                "WHERE status IN ('queued','running','publishing') GROUP BY status, kind")):
             out.gauge("peakclip_jobs_active", count,
                       "Прогоны, которые ещё не закончились", status=status, kind=kind)
 
@@ -170,6 +170,15 @@ def _jobs(out):
             "WHERE status = 'queued'")).first()
         out.gauge("peakclip_queue_wait_seconds", round(float((row and row[0]) or 0), 1),
                   "Сколько ждёт самый старый прогон в очереди")
+
+        row = db.execute(sql(
+            "SELECT count(*), extract(epoch from now() - min(render_finished_at)) "
+            "FROM jobs WHERE status = 'publishing'")).first()
+        out.gauge("peakclip_publication_jobs", (row and row[0]) or 0,
+                  "Прогоны, ожидающие подтверждения файлов в хранилище")
+        out.gauge("peakclip_publication_oldest_seconds",
+                  round(float((row and row[1]) or 0), 1),
+                  "Возраст самого старого незавершённого сохранения файлов")
 
         # Если quota.settle не записал итог после завершения job, резерв
         # продолжает отнимать минуты у пользователя. Пять минут даём на

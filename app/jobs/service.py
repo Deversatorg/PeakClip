@@ -20,7 +20,7 @@ from jobs.sweeper import sweep_stale
 from obs import failures
 from settings import settings
 
-ACTIVE = ("queued", "running")
+ACTIVE = ("queued", "running", "publishing")
 IDEMPOTENCY_WINDOW = timedelta(hours=24)
 
 
@@ -262,7 +262,10 @@ def view(job_id, user, log_from=0):
     lines = [failures.strip_paths(line) for line in lines]
     # Снимок из Redis — пока прогон идёт; после завершения он там ещё сутки, но
     # итоговый снимок лежит в базе и переживает их.
-    live = bus.read_progress(job_id)
+    # The GPU worker's Redis snapshot may still say "finished" while the
+    # independent publisher is transferring files. The DB snapshot is the
+    # authoritative state for this handoff.
+    live = None if status == "publishing" else bus.read_progress(job_id)
     from jobs.rerender import restore_available
     for clip in clips:
         clip["restorable"] = restore_available(folder, clip)
@@ -346,6 +349,12 @@ def cancel(job_id, user):
             return None
         if job.status not in ACTIVE:
             return {"ok": False, "status": job.status}
+        if job.status == "publishing":
+            handoff = dict(job.publication_data or {})
+            handoff["cancel_requested"] = True
+            job.publication_data = handoff
+            db.commit()
+            return {"ok": True, "status": "publishing"}
         was_queued = job.status == "queued"
         if was_queued:
             # До воркера задача не дошла: закрываем сразу, ждать некого.
@@ -377,6 +386,8 @@ def force_stop(job_id, user):
         job = _job_or_none(db, job_id, user)
         if job is None:
             return None
+        if job.status == "publishing":
+            return cancel(job_id, user)
     return {"ok": queue.stop(job_id)}
 
 

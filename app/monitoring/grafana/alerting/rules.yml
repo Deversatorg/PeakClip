@@ -93,6 +93,43 @@ groups:
               conditions:
                 - evaluator: { type: gt, params: [900] }
 
+      # A healthy GPU can finish while object storage or the CPU publisher is
+      # stuck. Warn before the 30-minute publication deadline is reached.
+      - uid: peakclip-publication-wait
+        title: Клип долго сохраняется в хранилище
+        condition: THRESHOLD
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Публикация готового прогона длится больше 10 минут"
+          description: "Проверить службы publisher и MinIO/S3, затем журналы публикации и свободный том output. GPU worker уже должен обрабатывать следующую задачу."
+        noDataState: OK
+        execErrState: Error
+        data:
+          - refId: QUERY
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: peakclip-prometheus
+            model:
+              refId: QUERY
+              instant: true
+              expr: peakclip_publication_oldest_seconds
+          - refId: REDUCE
+            datasourceUid: __expr__
+            model:
+              refId: REDUCE
+              type: reduce
+              reducer: last
+              expression: QUERY
+          - refId: THRESHOLD
+            datasourceUid: __expr__
+            model:
+              refId: THRESHOLD
+              type: threshold
+              expression: REDUCE
+              conditions:
+                - evaluator: { type: gt, params: [600] }
+
       # 3. Доля падений за час выше 20% (7.6). Знаменатель прижат снизу, иначе
       # один упавший прогон в тихую ночь — это «100% падений».
       - uid: peakclip-failure-ratio

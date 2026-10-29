@@ -18,7 +18,7 @@ from sqlalchemy import select
 
 from jobs import clip_files
 
-ACTIVE = ("queued", "running")
+ACTIVE = ("queued", "running", "publishing")
 
 
 class ClipManageError(Exception):

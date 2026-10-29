@@ -80,7 +80,7 @@ def _put(db, job, path, name, kind, *, expected_bytes=None, uploaded=None, **fie
     return clip
 
 
-def _lock_upload(db, job):
+def _lock_upload(db, job, *, publisher=False):
     """Fence account/run deletion while a publication holds its transaction."""
     from sqlalchemy import select
     from models import Job, User
@@ -88,28 +88,37 @@ def _lock_upload(db, job):
     owner = db.get(User, job.user_id, with_for_update=True)
     if owner is None or owner.deleted_at is not None:
         raise RuntimeError("account_deleted")
-    # Hold the parent row lock through PUT and Clip commit. Expiry takes the
-    # same lock before it marks the run deleting; no object can appear after
-    # its prefix deletion, even if this worker was already preparing a file.
-    parent = db.execute(select(Job).where(Job.id == job.id).with_for_update()
-                        .execution_options(populate_existing=True)).scalar_one_or_none()
+    # Normal edits hold the parent row through PUT to fence retention. The
+    # independent publisher instead holds the owner row only: the GPU must
+    # be able to commit running -> publishing without waiting for slow S3.
+    # Publication is never made terminal while an item is in flight, and
+    # retention/manual deletion only claim terminal jobs. Account deletion
+    # takes this same owner lock before it checks for active jobs.
+    statement = select(Job).where(Job.id == job.id)
+    if not publisher:
+        statement = statement.with_for_update()
+    parent = db.execute(statement.execution_options(populate_existing=True)).scalar_one_or_none()
     if parent is None or parent.retention_state != "live":
         raise RuntimeError("run_expired")
+    if publisher and parent.status not in ("running", "publishing"):
+        raise RuntimeError("publication_not_active")
+    if publisher and (parent.publication_data or {}).get("cancel_requested"):
+        raise RuntimeError("publication_cancelled")
     return parent
 
 
-def _prepare_upload(db, job, paths):
+def _prepare_upload(db, job, paths, *, publisher=False):
     """Fence expiry and check the complete batch before reserving its bytes."""
     from jobs import output_budget
 
-    _lock_upload(db, job)
+    _lock_upload(db, job, publisher=publisher)
     sizes = {path: os.path.getsize(path) for path in paths if path and os.path.isfile(path)}
     output_budget.require_room(db, job.user_id, sum(sizes[path] for path in paths
                                                      if path in sizes))
     return sizes
 
 
-def _reserve_upload(db, job, specs):
+def _reserve_upload(db, job, specs, *, publisher=False):
     """Commit every prospective S3 key before the first PUT.
 
     A separate publication transaction may then die at any instruction. The
@@ -119,7 +128,8 @@ def _reserve_upload(db, job, specs):
     from models import Clip, DeletionTask, UploadIntent
 
     specs = [spec for spec in specs if spec["path"] and os.path.isfile(spec["path"])]
-    sizes = _prepare_upload(db, job, [spec["path"] for spec in specs])
+    sizes = _prepare_upload(db, job, [spec["path"] for spec in specs],
+                            publisher=publisher)
     if not specs:
         return None, []
     batch_id = uuid.uuid4()
@@ -145,12 +155,12 @@ def _reserve_upload(db, job, specs):
     return batch_id, planned
 
 
-def _claim_upload(db, job, batch_id, planned):
+def _claim_upload(db, job, batch_id, planned, *, publisher=False):
     """Exclude the cleaner and validate the durable reservation before PUT."""
     from sqlalchemy import select
     from models import UploadIntent
 
-    _lock_upload(db, job)
+    _lock_upload(db, job, publisher=publisher)
     if batch_id is None:
         if planned:
             raise RuntimeError("upload_intent_missing")
@@ -165,6 +175,57 @@ def _claim_upload(db, job, batch_id, planned):
                                   for row in rows)):
         raise RuntimeError("upload_intent_missing")
     return rows
+
+
+def _reuse_committed_upload(db, job, specs, *, publisher=False):
+    """Return IDs for an already committed, matching publication.
+
+    The S3 writes and Clip rows are published as one batch. If the caller lost
+    the reply after commit, a retry must recognize those rows instead of trying
+    to PUT the same keys again. Partial or inconsistent rows are ambiguous and
+    fail closed.
+    """
+    from sqlalchemy import select
+    from models import Clip, DeletionTask, UploadIntent
+
+    _lock_upload(db, job, publisher=publisher)
+    specs = [spec for spec in specs if spec.get("name")]
+    if not specs:
+        return None
+    keys = {blobs.key_for(job.user_id, job.id, spec["name"]): spec
+            for spec in specs}
+    rows = list(db.scalars(select(Clip).where(
+        Clip.storage_key.in_(keys)).with_for_update()))
+    if not rows:
+        return None
+    by_key = {row.storage_key: row for row in rows}
+    if set(by_key) != set(keys):
+        raise RuntimeError("output_key_already_recorded")
+
+    if any(not os.path.isfile(spec["path"]) for spec in keys.values()):
+        raise RuntimeError("output_source_missing")
+
+    intents = set(db.scalars(select(UploadIntent.storage_key).where(
+        UploadIntent.storage_key.in_(keys))))
+    if intents:
+        raise RuntimeError("output_key_upload_in_progress")
+    pending_deletes = [payload for payload in db.scalars(select(DeletionTask.payload).where(
+        DeletionTask.user_id == job.user_id))]
+    if any(key in (payload or {}).get("keys", [])
+           for payload in pending_deletes for key in keys):
+        raise RuntimeError("output_key_pending_cleanup")
+
+    ids = {}
+    for key, spec in keys.items():
+        row = by_key[key]
+        fields = spec.get("fields") or {}
+        if (row.job_id != job.id or row.user_id != job.user_id
+                or row.kind != spec["kind"]
+                or row.bytes != os.path.getsize(spec["path"])
+                or any(getattr(row, name) != value for name, value in fields.items())):
+            raise RuntimeError("output_key_already_recorded")
+        ids[row.kind] = str(row.id)
+    return ids
 
 
 def _recover_failed_batch(batch_id):
@@ -204,7 +265,7 @@ def thumbnail(output_dir, clip_file, duration):
     return name if os.path.isfile(target) else None
 
 
-def store_clip(job_id, record, output_dir, expires_at=None):
+def store_clip(job_id, record, output_dir, expires_at=None, *, publisher=False):
     """Все файлы одного клипа. Возвращает {вид: id} для записи клипа.
 
     `expires_at` — срок хранения, если он должен совпасть с чужим: клип,
@@ -234,20 +295,29 @@ def store_clip(job_id, record, output_dir, expires_at=None):
               "fields": common}
              for kind, name in (("horizontal", clip_file),
                                 ("vertical", record.get("vertical_file")),
-                                ("subtitle", subtitle), ("words", words),
+                                ("subtitle", subtitle),
+                                ("words", words if os.path.isfile(
+                                    os.path.join(output_dir, words)) else None),
                                 ("thumb", thumb)) if name]
+    with session_factory()() as db:
+        job = db.get(Job, job_id)
+        if job is None:
+            return {}
+        existing = _reuse_committed_upload(db, job, specs, publisher=publisher)
+        if existing is not None:
+            return existing
     batch_id = None
     try:
         with session_factory()() as db:
             job = db.get(Job, job_id)
             if job is None:
                 return {}
-            batch_id, planned = _reserve_upload(db, job, specs)
+            batch_id, planned = _reserve_upload(db, job, specs, publisher=publisher)
         with session_factory()() as db:
             job = db.get(Job, job_id)
             if job is None:
                 raise RuntimeError("run_expired")
-            intents = _claim_upload(db, job, batch_id, planned)
+            intents = _claim_upload(db, job, batch_id, planned, publisher=publisher)
             uploaded = []
             ids = {}
             for item in planned:
@@ -264,10 +334,22 @@ def store_clip(job_id, record, output_dir, expires_at=None):
     return ids
 
 
-def store_plot(job_id, output_dir):
+def store_plot(job_id, output_dir, *, publisher=False):
     """График активности прогона. Один на прогон."""
     from db import session_factory
     from models import Job
+
+    specs = [{
+        "kind": "plot", "name": "engagement_plot.png",
+        "path": os.path.join(output_dir, "engagement_plot.png"), "fields": {},
+    }]
+    with session_factory()() as db:
+        job = db.get(Job, job_id)
+        if job is None:
+            return None
+        existing = _reuse_committed_upload(db, job, specs, publisher=publisher)
+        if existing is not None:
+            return existing.get("plot")
 
     batch_id = None
     try:
@@ -275,15 +357,12 @@ def store_plot(job_id, output_dir):
             job = db.get(Job, job_id)
             if job is None:
                 return None
-            batch_id, planned = _reserve_upload(db, job, [{
-                "kind": "plot", "name": "engagement_plot.png",
-                "path": os.path.join(output_dir, "engagement_plot.png"), "fields": {},
-            }])
+            batch_id, planned = _reserve_upload(db, job, specs, publisher=publisher)
         with session_factory()() as db:
             job = db.get(Job, job_id)
             if job is None:
                 raise RuntimeError("run_expired")
-            intents = _claim_upload(db, job, batch_id, planned)
+            intents = _claim_upload(db, job, batch_id, planned, publisher=publisher)
             uploaded = []
             plot_id = None
             for item in planned:

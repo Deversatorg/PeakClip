@@ -24,6 +24,7 @@ alias pc='docker compose -p peakclip-prod -f docker-compose.prod.yml --env-file 
 | `caddy` | HTTPS, сжатие, заголовки безопасности, вход в API | 80, 443 |
 | `api` | веб-процесс, 3 рабочих процесса uvicorn | нет |
 | `worker` | прогоны и перерисовка (`render`, затем `gpu`) без параллельной нагрузки на одну карту | нет |
+| `publisher` | отправляет готовые файлы в S3 и завершает прогоны после подтверждения объектов; CPU, без доступа к GPU | нет |
 | `render-worker` | отдельная перерисовка после замера ресурсов; профиль `parallel-render` | нет |
 | `cleaner` | каждую минуту проверяет потерянные прогоны; раз в час убирает истёкшие файлы, сессии, токены и старые приглашения, отвозит дампы в хранилище | нет |
 | `backup` | раз в сутки: дамп базы, 14 последних | нет |
@@ -154,6 +155,7 @@ pc run --rm --no-deps migrate python prod_secrets.py
 curl -s https://ваш-домен/api/live     # процесс жив
 pc exec api python -c "import requests; r=requests.get('http://127.0.0.1:8420/api/ready', timeout=10); print(r.status_code, r.text)"  # база, очередь, хранилище, воркеры с GPU
 pc exec worker ffmpeg -hide_banner -encoders | grep nvenc
+pc ps publisher  # публикация клипов должна работать отдельно от GPU worker
 pc ps -q api | xargs docker inspect --format '{{.HostConfig.LogConfig.Type}}'  # journald
 pc exec redis redis-cli CONFIG GET appendonly   # yes
 pc exec redis redis-cli INFO persistence         # aof_enabled:1, aof_last_bgrewrite_status:ok
@@ -175,6 +177,16 @@ sudo journalctl CONTAINER_ID_FULL="$(pc ps -q api)" --since '1 day ago' --no-pag
 мгновенного снимка, поэтому один результат не доказывает потерю файла.
 Версии объектов, операции и трафик смотреть у поставщика. Для пилота это часть
 ежедневной проверки бюджета хранения.
+
+После рендера прогон переходит в `publishing`: GPU worker уже свободен, а
+`publisher` читает долговечные записи из PostgreSQL и отправляет файлы из общего
+тома `output`. Готовыми в UI считаются только клипы с подтверждёнными строками
+хранилища. До статуса `done` или `error` файлы в `output` не удалять и не
+отключать том. При недоступном S3 проверить `pc ps publisher`,
+`pc logs publisher --since 2h` и число заданий в `publishing`; повтор происходит
+автоматически, а спустя 30 минут незавершённая публикация получает явную ошибку.
+В пилотной приёмке остановить `publisher` после PUT, запустить снова и проверить
+отсутствие дублей, видимость готовых клипов и окончательное освобождение минут.
 
 `/api/ready` доступен оператору внутри контейнера API; Caddy отвечает 404 на
 внешний запрос, чтобы посторонний не запускал проверки базы, Redis и бакета.
@@ -343,7 +355,7 @@ pc exec worker df -h /app/cache
 pc exec worker du -sh /app/output /app/cache
 pc exec worker du -h --max-depth=1 /app/cache/candidates  # после первого анализа медиа
 pc exec cleaner python cli.py prune-candidate-cache   # ручной проход с теми же защитами
-pc exec -T postgres psql -U peakclip -d peakclip -t -A -c "SELECT count(*) FROM jobs WHERE status IN ('queued','running');"
+pc exec -T postgres psql -U peakclip -d peakclip -t -A -c "SELECT count(*) FROM jobs WHERE status IN ('queued','running','publishing');"
 pc logs cleaner --since 2h
 ```
 
@@ -380,6 +392,10 @@ PEAKCLIP_TAG=2026-09-20 pc up -d
 Откат — запуск с прежним digest (`PEAKCLIP_IMAGE=<прежний> pc up -d --no-build`)
 или локальным тегом (`PEAKCLIP_TAG=<прежний> pc up -d`). Откат
 миграции — только если она обратима без потери данных; иначе чинить вперёд.
+Перед откатом на образ без `publisher` приостановить новые задачи и дождаться
+нуля для `queued`, `running` и `publishing`: прежний код не завершит уже
+переданные публикации. Не откатывать миграцию с `publication_items`, пока есть
+незавершённые записи публикации или файлы, ожидающие сверки.
 
 ## Бэкапы
 

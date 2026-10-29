@@ -404,7 +404,9 @@ def reconcile_terminal(db, job):
     result = job.result or {}
     clips = len(result.get("clips") or [])
     seconds = 0.0
-    if job.started_at is not None and job.finished_at is not None:
+    if job.render_seconds is not None:
+        seconds = max(0.0, float(job.render_seconds))
+    elif job.started_at is not None and job.finished_at is not None:
         seconds = max(0.0, (job.finished_at - job.started_at).total_seconds())
     return settle_in_session(db, job.id, job.status, job.progress,
                              clips=clips, seconds=seconds)

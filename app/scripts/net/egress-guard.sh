@@ -77,6 +77,9 @@ PERMITS="
 172.31.240.21:172.31.240.17:9000
 172.31.240.22:172.31.240.11:5432
 172.31.240.23:172.31.240.11:5432
+172.31.240.24:172.31.240.11:5432
+172.31.240.24:172.31.240.12:6379
+172.31.240.24:172.31.240.17:9000
 "
 # Remove broad exceptions installed by previous releases before adding the
 # source-specific rules. Otherwise they would still allow every container.

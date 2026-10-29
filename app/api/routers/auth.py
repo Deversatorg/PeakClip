@@ -524,7 +524,7 @@ def _delete_account_locked(payload: DeleteAccountRequest, request: Request,
     # не должно соревноваться с запросом, который ещё ставит её в очередь.
     user = db.execute(select(User).where(User.id == user.id).with_for_update()).scalar_one()
     active = db.execute(select(Job.id).where(
-        Job.user_id == user.id, Job.status.in_(("queued", "running")))
+        Job.user_id == user.id, Job.status.in_(("queued", "running", "publishing")))
         .limit(1)).first()
     if active:
         raise fail("active_job", 409)

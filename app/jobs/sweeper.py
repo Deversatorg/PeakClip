@@ -98,13 +98,29 @@ def sweep_stale(db) -> int:
         missing = [job_id for job_id in missing if bus.worker_alive(job_id) is False]
     # The DB heartbeat can refresh during the Redis checks. Claim only rows
     # still stale at UPDATE; concurrent sweepers cannot release twice.
-    stale_ids = list(db.scalars(
-        update(Job)
-        .where(Job.id.in_(missing), Job.status == "running", Job.heartbeat_at < edge)
-        .values(status="error", error=MESSAGE, error_kind="WorkerLost",
-                finished_at=finished_at)
-        .returning(Job.id)
-    )) if missing else []
+    stale_ids = []
+    publishing_ids = []
+    if missing:
+        from jobs.publication import recover_worker_lost
+
+        # The publication manifest must be inspected under the same Job lock
+        # that fences a late GPU finish. A lost renderer with staged clips is
+        # handed to the CPU publisher; a run with no staged work closes now.
+        for job_id in missing:
+            job = db.scalar(select(Job).where(
+                Job.id == job_id, Job.status == "running", Job.heartbeat_at < edge)
+                .with_for_update(skip_locked=True))
+            if job is None:
+                continue
+            if recover_worker_lost(db, job, {
+                    "kind": "WorkerLost", "human": MESSAGE, "detail": ""}):
+                publishing_ids.append(job_id)
+            else:
+                job.status = "error"
+                job.error = MESSAGE
+                job.error_kind = "WorkerLost"
+                job.finished_at = finished_at
+                stale_ids.append(job_id)
     lost_queue_ids = _lost_queued_ids(db, edge)
     lost_ids = []
     if lost_queue_ids:
@@ -136,6 +152,6 @@ def sweep_stale(db) -> int:
     # durable status/progress/result on the next sweep.
     repaired = quota.reconcile_terminal_reservations(db)
 
-    if stale_ids or lost_ids or repaired:
+    if stale_ids or publishing_ids or lost_ids or repaired:
         db.commit()
-    return len(stale_ids) + len(lost_ids)
+    return len(stale_ids) + len(publishing_ids) + len(lost_ids)

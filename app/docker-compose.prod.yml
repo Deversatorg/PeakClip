@@ -199,6 +199,30 @@ services:
       redis:
         condition: service_healthy
 
+  publisher:
+    <<: [*image, *app-env]
+    init: true
+    networks:
+      default:
+        ipv4_address: 172.31.240.24
+    restart: unless-stopped
+    # S3 I/O and local thumbnails use CPU, not the scarce GPU. The shared
+    # output volume is the durable spool between render and publication.
+    command: ["python", "publication_worker.py"]
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+          cpus: "2"
+    logging: *logging
+    volumes: *data
+    stop_grace_period: 2m
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+
   cleaner:
     <<: [*image, *app-env]
     networks:

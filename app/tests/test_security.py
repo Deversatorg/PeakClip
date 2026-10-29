@@ -155,6 +155,7 @@ expected_ips = {
     "caddy": "172.31.240.18", "worker": "172.31.240.19",
     "render-worker": "172.31.240.20", "cleaner": "172.31.240.21",
     "migrate": "172.31.240.22", "backup": "172.31.240.23",
+    "publisher": "172.31.240.24",
 }
 service_section = compose.split("\nservices:\n", 1)[1].split("\nnetworks:\n", 1)[0]
 service_blocks = re.split(r"(?m)^  ([a-z][a-z-]*):\s*$", service_section)
@@ -183,7 +184,8 @@ for entry in permits:
           and ipaddress.ip_address(address) in ipaddress.ip_network(subnet)
           and port.isdigit(),
           f"исключение {entry!r} не привязано к двум статическим IP стека")
-    check(not (source in {"172.31.240.10", "172.31.240.19", "172.31.240.20"}
+    check(not (source in {"172.31.240.10", "172.31.240.19", "172.31.240.20",
+                              "172.31.240.24"}
                and address in {"172.31.240.10", "172.31.240.13", "172.31.240.14",
                                "172.31.240.15", "172.31.240.16"}),
           f"загрузчик из API/воркера может попасть на внутренний HTTP-порт: {entry!r}")

@@ -108,8 +108,12 @@ def _make_client(endpoint):
         region_name=settings.storage_region or None,
         # Адресация путём, а не поддоменом: MinIO и локальные адреса
         # поддоменов не знают, а R2 и S3 понимают оба способа.
+        # A stalled provider must release the publisher's owner lock within a
+        # bounded attempt so cancellation and account deletion can proceed.
+        # The durable publication queue performs the longer-lived retries.
         config=Config(signature_version="s3v4", s3={"addressing_style": "path"},
-                      retries={"max_attempts": 3, "mode": "standard"}),
+                      connect_timeout=5, read_timeout=30,
+                      retries={"total_max_attempts": 2, "mode": "standard"}),
     )
 
 

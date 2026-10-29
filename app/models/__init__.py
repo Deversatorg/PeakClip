@@ -15,6 +15,7 @@ from models.job import Job
 from models.plan import Plan
 from models.pilot_feedback import PilotFeedback
 from models.preset import Preset
+from models.publication_item import PublicationItem
 from models.run_edit_claim import RunEditClaim
 from models.render_request import RenderRequest
 from models.session import EmailToken, Session
@@ -24,5 +25,5 @@ from models.user import OAuthAccount, User
 
 __all__ = [
     "AuditLog", "Clip", "DeletionTask", "EmailToken", "ExtensionRequest", "Invitation", "Job", "OAuthAccount", "Plan", "Preset",
-    "PilotFeedback", "RenderRequest", "RunEditClaim", "Session", "UsageEvent", "UploadIntent", "User",
+    "PilotFeedback", "PublicationItem", "RenderRequest", "RunEditClaim", "Session", "UsageEvent", "UploadIntent", "User",
 ]

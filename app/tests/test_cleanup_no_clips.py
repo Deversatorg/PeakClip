@@ -476,11 +476,8 @@ try:
             race_id, race_owner_id = race.id, race_owner.id
         assert quota.reserve(race_id, race_owner_id, 3600, {}) is None
 
-        from sqlalchemy.sql.dml import Update
-
         with session_factory()() as db:
-            execute = db.execute
-            scalars = db.scalars
+            scalar = db.scalar
             refreshed = [False]
 
             def refresh_heartbeat():
@@ -490,19 +487,16 @@ try:
                     other.commit()
                 refreshed[0] = True
 
-            def intercept_execute(statement, *args, **kwargs):
-                result = execute(statement, *args, **kwargs)
-                if not refreshed[0]:
+            def intercept_scalar(statement, *args, **kwargs):
+                # The sweeper now claims a stale Job with SELECT FOR UPDATE.
+                # Refresh between the candidate read and that claim, before
+                # the lock is acquired; a refresh after it would self-block.
+                if (not refreshed[0]
+                        and getattr(statement, "_for_update_arg", None) is not None):
                     refresh_heartbeat()
-                return result
+                return scalar(statement, *args, **kwargs)
 
-            def intercept_scalars(statement, *args, **kwargs):
-                if not refreshed[0] and isinstance(statement, Update):
-                    refresh_heartbeat()
-                return scalars(statement, *args, **kwargs)
-
-            db.execute = intercept_execute
-            db.scalars = intercept_scalars
+            db.scalar = intercept_scalar
             sweeper.sweep_stale(db)
             assert refreshed[0]
         with session_factory()() as db:

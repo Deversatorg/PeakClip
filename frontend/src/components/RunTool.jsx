@@ -753,6 +753,7 @@ export default function RunTool() {
         <li data-stage="scoring"><span data-i18n="step_score">Анализ активности</span></li>
         <li data-stage="refining"><span data-i18n="step_refine">Уточнение</span></li>
         <li data-stage="cutting"><span data-i18n="step_cut">Нарезка</span></li>
+        <li data-stage="publishing"><span data-i18n="status_publishing">Публикация клипов</span></li>
         <li data-stage="done"><span data-i18n="step_done">Готово</span></li>
       </ul>
 

@@ -88,7 +88,7 @@ export function initLegacy() {
   // Умолчания и границы ручек оформления заголовка. Если сервер не ответил,
   // карточки просто останутся без ручек — название и прожиг работают и так.
   const titleMetaReady = loadTitleStyleMeta().then(meta => { titleStyleMeta = meta; });
-  const STAGE_ORDER = ['resolving','scanning','scoring','refining','moments','cutting','done'];
+  const STAGE_ORDER = ['resolving','scanning','scoring','refining','moments','cutting','publishing','done'];
 let poller = null;
 let pollRequestInFlight = false;
 let pollFails = 0;       // подряд идущие неудачные опросы, см. pollJob
@@ -206,7 +206,7 @@ function stopJobClock() {
    Диапазоны повторяют _STAGE_RANGES из app/src/progress.py. */
 const STAGE_SPAN = {
   resolving: [0, 3], scanning: [3, 40], scoring: [40, 45], refining: [45, 55],
-  moments: [55, 58], cutting: [58, 100],
+  moments: [55, 58], cutting: [58, 98], publishing: [98, 99],
 };
 const CREEP_SHARE = 0.9;  // какую долю шага можно проползти без новостей
 const CREEP_LEAD = 6;     // но не дальше стольких процентов впереди сервера
@@ -2219,7 +2219,7 @@ async function showFinishedRun(jobId, { quiet = false } = {}) {
   }
   if (disposed || epoch !== accountEpoch) return false;
   const job = data.job || {};
-  if (data.status === 'queued' || data.status === 'running') {
+  if (data.status === 'queued' || data.status === 'running' || data.status === 'publishing') {
     restoreRunView({ ...job, job_id: jobId }, 'resumed');
     return true;
   }
@@ -2269,7 +2269,10 @@ async function resumeActiveJob() {
     clearStatusFailure();
     $('startBtn').disabled = true;
     $('stageText').textContent = job.status === 'queued'
-      ? tk('active_job_queued', 'Задача в очереди') : tk('status_running');
+      ? tk('active_job_queued', 'Задача в очереди')
+      : job.status === 'publishing'
+        ? tk('status_publishing', 'Публикую готовые клипы…')
+        : tk('status_running');
     $('stagePct').textContent = job.percent + '%';
     $('barFill').style.width = job.percent + '%';
     const cancel = $('cancelBtn');
@@ -10494,7 +10497,7 @@ async function pollJob(jobId) {
     pollRequestInFlight = false;
   }
   applyJobState(jobId, data);
-  return data.status === 'queued' || data.status === 'running';
+  return data.status === 'queued' || data.status === 'running' || data.status === 'publishing';
 }
 
 /* Keep polling through a temporary status outage. The run itself lives on the
@@ -10548,13 +10551,22 @@ function applyJobState(jobId, data) {
     'refining': 'step_refine',
     'moments': 'panel_moments',
     'cutting': 'step_cut',
+    'publishing': 'status_publishing',
     'done': 'step_done',
     'error': 'err_title',
     'cancelled': 'status_cancelled'
   };
   let translatedStage = data.status === 'queued'
     ? t(tr, 'status_queued', 'В очереди…')
-    : (tr[stageMap[p.stage]] || p.label || '—');
+    : data.status === 'publishing'
+      ? t(tr, 'status_publishing', 'Публикую готовые клипы…')
+      : (tr[stageMap[p.stage]] || p.label || '—');
+  // Publication is an active final stage. Hold the bar below 100% until the
+  // server confirms its terminal state, even if cutting already reported 100%.
+  if (data.status === 'publishing') {
+    p.stage = 'publishing';
+    p.percent = Math.min(99, Math.max(98, Number(p.percent) || 0));
+  }
   
   // Try to translate the step label inside cutting
   if (p.cutting) {
@@ -10607,7 +10619,8 @@ function applyJobState(jobId, data) {
   // Клипы показываются по мере готовности, а не после всей нарезки: сервер
   // публикует каждый сразу, как он дописан на диск (см. on_clip в app.py).
   // Перерисовка всего списка дешева — их единицы.
-  if (data.clips && data.clips.length && data.status === 'running') {
+  if (data.clips && data.clips.length
+      && (data.status === 'running' || data.status === 'publishing')) {
     if (data.clips.length !== RENDERED_CLIPS) {
       RENDERED_CLIPS = data.clips.length;
       renderClips(data.clips, true);

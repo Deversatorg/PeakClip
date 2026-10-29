@@ -329,10 +329,16 @@ def run_job(job_id: str):
         progress.bind(None, None)
 
     try:
-        if not _finish_with_retry(job_id, status, failure, result, params):
+        render_seconds = time.monotonic() - started
+        if not _finish_with_retry(job_id, status, failure, result, params, render_seconds):
             journal.event("job_late_finish_ignored", requested_status=status)
             return
-        _settle(job_id, status, result, time.monotonic() - started)
+        # The publisher settles atomically with its terminal transition.
+        with session_factory()() as db:
+            saved = db.get(Job, job_id)
+            publishing = saved is not None and saved.status == "publishing"
+        if not publishing:
+            _settle(job_id, status, result, render_seconds)
         journal.event("job_finished", status=status, error_kind=failure["kind"],
                       clips=len((result or {}).get("clips") or []),
                       seconds=round(time.monotonic() - started, 1))
@@ -344,7 +350,7 @@ def run_job(job_id: str):
         journal.clear()
 
 
-def _finish_with_retry(job_id, status, failure, result, params):
+def _finish_with_retry(job_id, status, failure, result, params, render_seconds=None):
     """Keep the worker lease alive while a transient DB outage blocks finish."""
     from sqlalchemy.exc import OperationalError, TimeoutError as SQLTimeoutError
 
@@ -352,7 +358,7 @@ def _finish_with_retry(job_id, status, failure, result, params):
     delay = 1.0
     while True:
         try:
-            return _finish(job_id, status, failure, result, params)
+            return _finish(job_id, status, failure, result, params, render_seconds)
         except (OperationalError, SQLTimeoutError) as exc:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -440,7 +446,9 @@ def _run_pipeline(url, params, job_id, output_dir):
     import sources
     request = request.model_copy(
         update={"url": sources.normalize(request.url, request.platform)})
+    remote = blobs.enabled()
     published = []
+    staging_errors = []
     # Какие файлы клипа уже в хранилище: {имя горизонтального файла: {вид: id}}.
     # Нужно, чтобы итоговый список, собранный заново после прогона, не заливал
     # те же файлы второй раз.
@@ -452,17 +460,17 @@ def _run_pipeline(url, params, job_id, output_dir):
     # итоговом, который собирается заново. У прогонов до 2026-10-04 его нет —
     # там ключом служит имя файла (jobs/clip_files.clip_key).
     uids = {}
-    # Заливка идёт фоном, пока кодируется следующий клип: на критическом пути
-    # она стоила ~2.5 с на клип. Поток один, так что карточки появляются в
-    # своём порядке.
-    upload_pool = ThreadPoolExecutor(max_workers=1)
+    # The local-file mode keeps its existing asynchronous partial-card path.
+    # Remote publication is owned by the separate CPU service and needs no
+    # upload thread in the GPU process.
+    upload_pool = None if remote else ThreadPoolExecutor(max_workers=1)
 
     def with_files(record, track=True):
         nonlocal budget_exhausted
         entry = _attach_urls(dict(record), output_dir)
         if record.get("clip"):
             entry["uid"] = uids.setdefault(record["clip"], uuid.uuid4().hex)
-        if blobs.enabled():
+        if remote:
             name = record.get("clip")
             if name and name not in stored:
                 try:
@@ -481,6 +489,16 @@ def _run_pipeline(url, params, job_id, output_dir):
         return entry
 
     def publish(record):
+        if remote:
+            from jobs.publication import stage_clip
+            try:
+                stage_clip(job_id, record, output_dir)
+            except Exception as exc:
+                # Some cutters swallow callback exceptions and omit the clip.
+                # Remember the failed durable handoff so render cannot succeed.
+                staging_errors.append(exc)
+                raise
+            return
         # Клип появляется на странице сразу, как только залит: прогон идёт
         # минуты, и всё это время смотреть было бы не на что. Ссылка на
         # хранилище должна появиться вместе с карточкой, поэтому карточка
@@ -488,7 +506,7 @@ def _run_pipeline(url, params, job_id, output_dir):
         def upload_and_show():
             try:
                 entry = with_files(record, track=False)
-                if blobs.enabled() and not _stored_clip_ready(record, entry):
+                if remote and not _stored_clip_ready(record, entry):
                     return
                 published.append(entry)
                 _save_partial(job_id, published)
@@ -528,23 +546,28 @@ def _run_pipeline(url, params, job_id, output_dir):
             on_clip=publish,
         )
     finally:
-        # Уже готовые клипы доезжают в хранилище и при упавшем прогоне — как
-        # было, когда заливка шла прямо в цикле.
-        with timings.track("upload"):
-            upload_pool.shutdown(wait=True)
+        if upload_pool is not None:
+            with timings.track("upload"):
+                upload_pool.shutdown(wait=True)
+    if remote:
+        if staging_errors:
+            raise staging_errors[0]
+        # No network work on the GPU process. The final list and callback
+        # reconciliation are committed together in _finish.
+        return result
     # Итоговый список собирается заново: он источник истины, а опубликованные
     # по ходу записи могли отстать — обработчик мог не сработать, а порядок
     # обязан совпадать с clips.csv.
     ready, missing = [], 0
     for clip in result["clips"]:
         entry = with_files(clip)
-        if blobs.enabled() and not _stored_clip_ready(clip, entry):
+        if remote and not _stored_clip_ready(clip, entry):
             missing += 1
             upload_errors.append(f"{clip.get('clip')}: required file missing from storage")
         else:
             ready.append(entry)
     result["clips"] = ready
-    if blobs.enabled():
+    if remote:
         try:
             with timings.track("upload"):
                 result["plot_id"] = uploads.store_plot(job_id, output_dir)
@@ -584,7 +607,7 @@ def _save_partial(job_id, clips):
         db.commit()
 
 
-def _finish(job_id, status, failure, result, params=None):
+def _finish(job_id, status, failure, result, params=None, render_seconds=None):
     """Записать итог только живого прогона; вернуть False для позднего воркера."""
     from db import session_factory
     from models import Job
@@ -596,11 +619,15 @@ def _finish(job_id, status, failure, result, params=None):
         job = db.get(Job, job_id, with_for_update=True)
         if job is None:
             return False
+        if job.status == "publishing" and blobs.enabled():
+            data = job.publication_data or {}
+            return data.get("status") == status and data.get("failure") == failure
         if job.status != "running":
             # A lost commit reply can make a retry observe our own durable
             # result. The single pickup fence rules out a second worker.
             return (job.finished_at is not None and job.status == status
                     and (job.error_kind or "") == (failure.get("kind") or "")[:64])
+        prior_result = job.result
         job.status = status
         job.error = failure.get("human", "")
         job.error_kind = (failure.get("kind") or "")[:64]
@@ -639,6 +666,14 @@ def _finish(job_id, status, failure, result, params=None):
                             break
                 if cand_title and cand_title != "Unknown Title":
                     job.title = cand_title
+        job.render_seconds = render_seconds
+        if blobs.enabled():
+            from jobs.publication import handoff_in_session
+            if handoff_in_session(db, job, status, failure, result, job.progress,
+                                  render_seconds, params):
+                # Only the CPU publisher can expose confirmed Clip references.
+                job.result = prior_result
+                job.error = job.error_kind = job.error_detail = ""
         db.commit()
         return True
 

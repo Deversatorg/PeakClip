@@ -19,7 +19,7 @@ FINISHED = ("done", "error", "cancelled")
 # Идущий прогон показывается отдельно от истории — полем `active` (план
 # 2026-10-07): в счётчики, очистку и закрепление он не входит, а клипы его
 # появляются в карточке по мере нарезки.
-ACTIVE = ("queued", "running")
+ACTIVE = ("queued", "running", "publishing")
 # Статус прогона глазами человека. Пайплайн различает хороший результат,
 # результат без переранжирования и частичный; задача — только «сделано / нет».
 KNOWN_RUN_STATUSES = ("ok", "degraded", "partial", "empty")
@@ -341,7 +341,8 @@ def active_run(user):
             select(func.min(Clip.expires_at)).where(Clip.job_id == job.id)
         ).scalar()
 
-    progress = bus.read_progress(str(job.id)) or {}
+    progress = (job.progress or {}) if job.status == "publishing" else (
+        bus.read_progress(str(job.id)) or {})
     signed, _plot = links.sign(clips, None, user.id)
     run = _run(job, signed, progress=progress)
     run["status"] = job.status
