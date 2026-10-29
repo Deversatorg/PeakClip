@@ -69,7 +69,7 @@ Base: `fa6aedd` (M). Production tip: `1a66b8c` (P plus W01). The CI source adjus
 
 ## Validation boundary
 
-The merge commit does not claim P01–P12 client behavior is complete. The React form remains opt-in in this portion. W01 server publication is present; its `publishing` client state is portion 4. Staging with a copy of M data is required before moving the integration branch to main.
+The merge commit does not claim P01–P12 client behavior is complete. The React form remains opt-in in this portion. W01 server publication is present, but the default form does not understand `publishing` (stage order, progress 98–99%, status text and active-state guard); its client state is portion 4. Do not deploy this branch even to staging before portion 4. After that, staging with a copy of M data is required before moving the integration branch to main.
 
 Additional decisions from the cross-check:
 
@@ -322,7 +322,7 @@ Additional decisions from the cross-check:
 | `6478259` | G14 | fix(pilot): handle expired session during clip reconciliation | клиент порция 5 | сверить поведение P с React и тестами в порции 5 |
 | `bc10e07` | G07 | fix(pilot): prevent failed storage cleanup from starving new tasks | в слиянии | сохранить |
 | `e3a9fa2` | G01 | docs(pilot): gate launch on durable clip publication | в слиянии | сохранить |
-| `1a66b8c` | W01 | feat(pilot): publish clips durably outside the GPU worker | в слиянии | W01: проверить миграцию и публикацию на staging |
+| `1a66b8c` | W01 | feat(pilot): publish clips durably outside the GPU worker | сервер в слиянии; клиент порция 4 | Перенести `publishing` в React-форму, затем проверить миграцию и публикацию на staging. |
 
 ## Реестр тестов P
 
@@ -332,7 +332,7 @@ Additional decisions from the cross-check:
 |---|---|---|---|
 | `app/tests/run_all.py` | M | в слиянии | Python runner; полный прогон 135/136, затем auth fix 1/1 |
 | `app/tests/test_account_loader.cjs` | A | зелёный | Совместимый Node-контракт, остаётся в CI; новая проверка React в порции 2. |
-| `app/tests/test_account_ui.cjs` | M | skip до порции 2 | старый прямой Node/DOM-контракт; перенос в React/Vitest и повторное включение |
+| `app/tests/test_account_ui.cjs` | M | 34/36, 2 skip до порции 2 | Зелёные сценарии остаются в CI; вход/remember и польские тексты ждут React-переноса. |
 | `app/tests/test_asd_process_lifecycle.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
 | `app/tests/test_asr_cancellation.py` | A | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
 | `app/tests/test_auth.py` | M | зелёный после исправления auth | Python: 135/136 в полном наборе; единственный auth-тест затем 1/1 |
@@ -431,14 +431,14 @@ Additional decisions from the cross-check:
 | `frontend/tests/render-retry.test.js` | Прямой Node-импорт JS-моста `jobRequests.js` не загружает TypeScript-модуль. | 3: `frontend/src/shared/api/renderRequest.test.ts`, `frontend/src/shared/api/jobs.test.ts` и браузерная проверка повторного рендера. |
 | `frontend/tests/download.test.js` | Старое событие `peakclip:need-account` не является контрактом нового экспортного адаптера. | 5: `frontend/src/download.test.ts`, `app/tests/test_export_browser.cjs`; добавить 401 и отказ подписанной ссылки. |
 | `frontend/tests/expired-media-refresh.test.js` | P тестирует старую однократную защиту обновления URL, которой нет в M. | 5: `frontend/src/shared/api/clipUrls.test.ts` и браузерное обновление истёкшей ссылки после временного отказа. |
-| `app/tests/test_account_ui.cjs` | Проверки привязаны к DOM и тексту старой формы. | 2/4: `app/tests/test_run_form_browser.cjs` и компонентные тесты `RunForm`/`ProfilePage` с теми же отказами. |
+| `app/tests/test_account_ui.cjs` | 34 сценария проходят; два P-сценария старого входа/польских текстов помечены `skip` прямо в файле. | 2: вернуть оба после проверки React-формы и `AccountChip`; остальные продолжают работать в CI. |
 | `app/tests/test_job_request_retry.cjs` | Прямой Node-импорт старого моста и старое место логики запуска. | 4: `frontend/src/shared/api/jobs.test.ts`, `frontend/src/features/run/startRun.test.ts`, браузерный запуск после потерянного ответа. |
 | `app/tests/test_render_request_retry.cjs` | Старый модульный контракт рендера. | 3: `frontend/src/shared/api/renderRequest.test.ts` и браузерное повторение после 202/потерянного ответа. |
 | `app/tests/test_render_polling.cjs` | Сейчас проходит и остаётся в CI, но проверяет P `frontend/src/renderPolling.js`; после удаления этого дубля нужен перенос. | 3: `frontend/src/shared/api/renderPolling.test.ts` и браузерный сценарий позднего ответа. |
 | `app/tests/test_subtitle_composite_ui.cjs` | Извлекает функции из старого `legacy.js`. | 5: `frontend/src/features/clip-editor/subtitlePreview.test.ts`, `app/tests/test_clip_editor_browser.cjs`; добавить составной кадр и fallback. |
 | `app/tests/test_subtitle_fallback_ui.cjs` | Зовёт удалённый `showSubtitleFallback` из старого `legacy.js`. | 5: `frontend/src/features/clip-editor/subtitlePreview.test.ts` и браузерные случаи pause/seek/play с fallback. |
 
-Несовместимые Node-гейты CI сознательно отключены и не считаются пройденными. Пять совместимых P `.cjs` остаются обязательными (15/15); остальные остаются в дереве, общий app Node-гейт включается по файлам после проверки в порциях 2–5. Серверные Python-тесты и M браузерный набор остаются обязательными.
+Несовместимые Node-гейты CI сознательно отключены и не считаются пройденными. Девять совместимых P/M `.cjs` остаются обязательными (67 pass, 2 skip); полный M браузерный набор обязателен через `npm run test:browser`. Остальные P-тесты остаются в дереве, общий app Node-гейт включается по файлам после проверки в порциях 2–5. Серверные Python-тесты остаются обязательными.
 
 ## Проверки этой порции
 
@@ -451,7 +451,7 @@ Additional decisions from the cross-check:
 | compare:legacy `--slice all --mutations` | 162013/0, 95/95 | После возврата `quotaForm.js` к M. |
 | M `npm run test:browser` | 93/93 | API харнес явно отвечает `{job:null}` для нового баннера. |
 | P frontend `npm run test:legacy-node` | 4/7 | Три несовместимых контракта названы выше; четыре совместимых проверки включены в CI отдельно. |
-| P app `node --test tests/test_*.cjs` | 159/193; 16 fail; 18 skip | До шести русских переводов: соответствующий тест затем прошёл 1/1. Оставшиеся 15 падений относятся к старому account/job/render/subtitle коду. Совместимый набор пяти файлов — 15/15 и включён в CI. |
+| P app `node --test tests/test_*.cjs` | 159/193; 16 fail; 18 skip | До шести русских переводов: соответствующий тест затем прошёл 1/1. Оставшиеся 15 падений относятся к старому account/job/render/subtitle коду. Явный CI-набор девяти файлов после двух адресных skip — 67 pass, 2 skip. |
 | Production Compose `config --quiet` | успешно | Временная `.env.prod` скопирована из примера и удалена после проверки. |
 
 Неразрешённые клиентские сценарии остаются задачами порций 2–6; эта merge-ревизия не является релизной. Перед `main` требуется staging с копией реальных данных M и проверка W01 публикации, переключения формы и доступа к файлам.

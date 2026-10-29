@@ -159,7 +159,7 @@ jobs:
 
   frontend:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -181,8 +181,9 @@ jobs:
       - name: Chromium для браузерного сценария формы
         run: npx playwright install --with-deps chromium
         working-directory: frontend
-      - name: Главная с API из эталонов (обязательно)
-        run: node --test app/tests/test_run_form_browser.cjs
+      - name: Браузерные сценарии формы и редактора с API из эталонов
+        run: npm run test:browser
+        working-directory: frontend
         env:
           PEAKCLIP_BROWSER_SMOKE_REQUIRED: "1"
           PEAKCLIP_PLAYWRIGHT_PATH: ${{ github.workspace }}/frontend/node_modules/playwright
@@ -192,7 +193,7 @@ jobs:
       - run: node --test tests/auth-mutation-order.test.js tests/render-session-expiry.test.js
         working-directory: frontend
       # P's compatible Node contracts stay required during the React port.
-      - run: node --test tests/test_account_loader.cjs tests/test_invite_link.cjs tests/test_render_polling.cjs tests/test_retry_run.cjs tests/test_subtitle_cache.cjs
+      - run: node --test tests/test_account_loader.cjs tests/test_account_ui.cjs tests/test_color_grade_ui.cjs tests/test_invite_link.cjs tests/test_render_polling.cjs tests/test_retry_run.cjs tests/test_subtitle_cache.cjs tests/test_title_overlay.cjs tests/test_training_preview.cjs
         working-directory: app
       # The remaining P Node contracts include old-source imports and DOM
       # assumptions. Re-enable individually in portions 2–5 (92-merge-log.md).
