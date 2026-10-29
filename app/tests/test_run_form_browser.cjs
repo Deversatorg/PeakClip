@@ -837,6 +837,43 @@ test('React-форма держит publishing активным и показы�
   }
 });
 
+test('P 22ed99d: React-форма показывает уже сохранённые клипы упавшего прогона', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ serviceWorkers: 'block' });
+    const materialize = record => ({ status: record.response.status,
+      body: JSON.parse(JSON.stringify(record.response.body).replaceAll('<uuid:1>', 'job-browser')
+        .replaceAll('<uuid:2>', 'run-browser').replaceAll('<ts>', '2026-10-21T19:00:00Z')) });
+    const active = materialize(fixture('GET /api/jobs/active', 'running'));
+    const failed = materialize(fixture('GET /api/jobs/{job_id}', 'done'));
+    const saved = failed.body.clips.length;
+    assert.ok(saved > 0, 'эталон готового прогона содержит клипы');
+    // Хранилище отказало после части клипов: прогон упал, сохранённое осталось.
+    failed.body.status = 'error';
+    failed.body.job.status = 'error';
+    failed.body.error = 'Хранилище не приняло часть файлов';
+    const state = await mockHome(page, site.base, {
+      'GET /api/jobs/active': active,
+      'GET /api/jobs/job-browser': failed,
+    });
+    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    await page.locator('#status-section [data-status="error"]').waitFor();
+    assert.match(await page.locator('#status-section .run-error[role="alert"]').textContent(),
+      /Хранилище не приняло часть файлов/);
+    await page.locator('#clips-section').waitFor({ state: 'visible', timeout: 10_000 });
+    await page.waitForFunction(count => document.querySelectorAll('#clipDeck .cliptile').length === count, saved);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
 test('переключение legacy → React → legacy сохраняет активный прогон', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен'); return; }
