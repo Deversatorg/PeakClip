@@ -4,10 +4,10 @@ import serverRanges from '../../../test/fixtures/progress-ranges.json'
 import { jobPhase, shouldWatchJob, canCancelJob, isTerminalJob } from './jobStatus'
 import {
   STAGE_SPAN, PUBLICATION_STAGE_SPAN, barUpdate, creepValue, humanElapsed,
-  progressCells, stepClass, stepEnd, stepState,
+  progressCells, publicationProgress, stepClass, stepEnd, stepState,
 } from './progress'
 
-it('использует диапазоны сервера M; W01 подготовлен, но не включён', () => {
+it('использует диапазоны сервера M; W01 — отдельной таблицей новой формы', () => {
   for (const [stage, span] of Object.entries(STAGE_SPAN)) {
     expect(span, stage).toEqual((serverRanges as Record<string, number[]>)[stage])
   }
@@ -95,4 +95,19 @@ it.each([
   expect(shouldWatchJob(status)).toBe(watch)
   expect(isTerminalJob(status)).toBe(terminal)
   expect(canCancelJob(status)).toBe(phase === 'active')
+})
+
+it('W01: новая форма ползёт к 98% на нарезке, старая — к 100%', () => {
+  const last = { stage: 'cutting', percent: 97, cutting: { current: 4, total: 4 } }
+  expect(stepEnd(last, PUBLICATION_STAGE_SPAN)).toBe(98)
+  expect(barUpdate(last, 97, PUBLICATION_STAGE_SPAN).target).toBeCloseTo(97.9)
+  expect(barUpdate(last, 97).target).toBeCloseTo(99.7)
+})
+
+it('W01: публикация держит 98–99%, другие статусы не трогает', () => {
+  expect(publicationProgress('publishing', { stage: 'cutting', percent: 100 })).toEqual({ stage: 'publishing', percent: 99 })
+  expect(publicationProgress('publishing', { stage: 'cutting', percent: 60 })).toEqual({ stage: 'publishing', percent: 98 })
+  expect(publicationProgress('publishing', {})).toEqual({ stage: 'publishing', percent: 98 })
+  const running = { stage: 'cutting', percent: 100 }
+  expect(publicationProgress('running', running)).toBe(running)
 })

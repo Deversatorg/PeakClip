@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useI18n } from '../../useI18n'
-import { barUpdate, creepValue, humanElapsed, progressCells, stepClass, stepState, STAGE_ORDER } from './progress'
+import { barUpdate, creepValue, humanElapsed, progressCells, publicationProgress, stepClass, stepState,
+  PUBLICATION_STAGE_SPAN, STAGE_ORDER } from './progress'
 import { canCancelJob } from './jobStatus'
 import type { RunState } from './runStore'
 import type { WatchEvent } from './jobWatch'
@@ -35,6 +36,13 @@ const stepKeys: Record<string, string> = {
 }
 const statusSteps = [...STAGE_ORDER.slice(0, -1), 'publishing', 'done']
 
+/** W01: во время публикации все шаги до неё пройдены, итог ещё впереди. Общая
+ * STAGE_ORDER старой формы публикации не знает, поэтому шаг решается здесь. */
+function publishingStep(status: string | null, step: string): 'active' | 'done' | null | undefined {
+  if (status !== 'publishing') return step === 'publishing' ? null : undefined
+  return step === 'publishing' ? 'active' : step === 'done' ? null : 'done'
+}
+
 function noteTime(value: string | null, locale: string): string {
   if (!value) return ''
   const date = new Date(value)
@@ -53,9 +61,10 @@ export function StatusPanel({ state, note, watchEvent, cancelling = false, onCan
     return () => window.clearInterval(timer)
   }, [state.active])
   const snapshot = state.snapshot
-  const progress = snapshot?.progress ?? {}
-  const realPercent = Math.min(100, Math.max(0, state.percent ?? progress.percent ?? 0))
-  const target = barUpdate(progress, Math.max(shownPercent, realPercent)).target
+  const progress = publicationProgress(state.status, snapshot?.progress ?? {})
+  const reported = state.status === 'publishing' ? progress.percent : state.percent ?? progress.percent
+  const realPercent = Math.min(100, Math.max(0, reported ?? 0))
+  const target = barUpdate(progress, Math.max(shownPercent, realPercent), PUBLICATION_STAGE_SPAN).target
   useEffect(() => {
     if (!state.active || target <= realPercent) return
     const timer = window.setInterval(() => setShownPercent(previous => {
@@ -124,8 +133,8 @@ export function StatusPanel({ state, note, watchEvent, cancelling = false, onCan
     {note && <p className="run-note" data-kind={note}>{noteParts[0]}<a className="run-note__link" href="/profile?tab=history">{t('run_note_history', lang === 'ru' ? 'истории' : 'history')}</a>{noteParts.slice(1).join(t('run_note_history', lang === 'ru' ? 'истории' : 'history'))}</p>}
 
     <ul className="steps" id="steps">
-      {statusSteps.map(step => <li key={step} data-stage={step} className={(step === 'publishing'
-        ? (state.status === 'publishing' ? 'active' : undefined) : stepClass(displayStage, step)) || undefined}>
+      {statusSteps.map(step => <li key={step} data-stage={step} className={publishingStep(state.status, step)
+        ?? stepClass(displayStage, step) ?? undefined}>
         <span>{t(stepKeys[step] || step, step)}</span>
       </li>)}
     </ul>

@@ -14,11 +14,21 @@ export const STAGE_SPAN: Record<string, readonly [number, number]> = {
   resolving: [0, 3], scanning: [3, 40], scoring: [40, 45], refining: [45, 55],
   moments: [55, 58], cutting: [58, 100],
 }
-/** Заготовка W01: в старом интерфейсе не используется до эталонов публикации. */
-export const PUBLICATION_STAGE_SPAN = { ...STAGE_SPAN, cutting: [58, 98], publishing: [98, 99] } as const
+/** W01: нарезка кончается на 98%, публикация держит 98–99% до окончательного статуса.
+ * Новая форма; старая читает STAGE_SPAN и не меняется. */
+export const PUBLICATION_STAGE_SPAN: Record<string, readonly [number, number]> = {
+  ...STAGE_SPAN, cutting: [58, 98], publishing: [98, 99],
+}
 export const CREEP_SHARE = 0.9
 export const CREEP_LEAD = 6
 export const CREEP_RATE = 0.05
+
+/** Что видит человек во время публикации (W01): этап publishing и 98–99%, пока
+ * сервер не сообщил окончательный статус, даже если нарезка уже прислала 100%. */
+export function publicationProgress<T extends ProgressSnapshot>(status: string | null | undefined, p: T): T {
+  if (status !== 'publishing') return p
+  return { ...p, stage: 'publishing', percent: Math.min(99, Math.max(98, Number(p.percent) || 0)) }
+}
 
 export function humanElapsed(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000))
@@ -29,8 +39,8 @@ export function humanElapsed(ms: number): string {
 
 /** Конец текущего шага: следующий кусок чата, текущий клип или весь этап.
  * Ожидание в очереди не считается шагом. */
-export function stepEnd(p: ProgressSnapshot): number {
-  const span = STAGE_SPAN[p.stage as string]
+export function stepEnd(p: ProgressSnapshot, spans: Record<string, readonly [number, number]> = STAGE_SPAN): number {
+  const span = spans[p.stage as string]
   if (!span) return 0
   const [lo, hi] = span
   const part = (done: number, total: number) => (total ? Math.min(hi, lo + (hi - lo) * done / total) : hi)
@@ -43,9 +53,10 @@ export function stepEnd(p: ProgressSnapshot): number {
   return hi
 }
 
-export function barUpdate(p: ProgressSnapshot, shown: number): { target: number; advance: number | null } {
+export function barUpdate(p: ProgressSnapshot, shown: number,
+  spans: Record<string, readonly [number, number]> = STAGE_SPAN): { target: number; advance: number | null } {
   const real = p.percent || 0
-  const end = stepEnd(p)
+  const end = stepEnd(p, spans)
   return {
     target: end > real ? Math.min(real + (end - real) * CREEP_SHARE, real + CREEP_LEAD) : real,
     advance: real > shown ? real : null,
