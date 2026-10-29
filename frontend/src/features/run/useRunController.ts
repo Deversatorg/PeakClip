@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { cancelJob, fetchJob } from '../../shared/api/jobs'
 import type { ActiveJob } from '../../shared/api/jobTypes'
 import { errorText } from '../../components/auth/messages'
@@ -10,6 +10,8 @@ import { canStart, type RunFormState } from './formModel'
 import { resultsPort } from './resultsPort'
 import { startRun, type LaunchResult } from './startRun'
 import { useHealth } from './useHealth'
+import { HealthContext } from './healthContext'
+import { healthNotice } from './healthNotice'
 import { useQuota } from './useQuota'
 import { useRunStore } from './useRunStore'
 import type { WatchEvent } from './jobWatch'
@@ -22,6 +24,7 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
   const { t } = useI18n()
   const devMode = useDevMode()
   const health = useHealth()
+  const healthStore = useContext(HealthContext)
   const run = useRunStore()
   const quota = useQuota({ platform: form.platform || 'twitch', mode: form.mode, url: form.url,
     ignoreStart: form.ignoreStart, ignoreEnd: form.ignoreEnd,
@@ -151,6 +154,9 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
       setError(t('js_run_uncertain', 'Сервер мог принять задание. Проверяем активный прогон; повторите позже, если он не появился.'))
     else if (result.kind === 'refused') {
       const decision = result.decision
+      // P e929ede: пауза, объявленная при запуске, закрывает форму до проверки здоровья.
+      if (result.reply.kind === 'refused' && result.reply.code === 'pilot_paused')
+        void healthStore.refresh().catch(() => {})
       if (decision.action !== 'show') return
       setResend(decision.resend === true)
       const text = decision.quota ? quota.quotaRefusal(result.reply.kind === 'refused' ? result.reply.detail : null)
@@ -159,7 +165,7 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
         ? t(decision.key, decision.fallback).replace('{seconds}', String(decision.retryAfter))
         : text || decision.detail || t(decision.key || 'err_start', decision.fallback))
     }
-  }, [t, quota])
+  }, [t, quota, healthStore])
 
   const launch = useCallback(async () => {
     if (sendingRef.current || !ready) return
@@ -204,6 +210,7 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
   }, [cancelling, t])
 
   return { run, ready, sending, cancelling, error, resend, note, watchEvent, logs, cancelError,
+    healthNote: healthNotice(health, t),
     quotaHint: quota.hint?.text || null, launch, cancel, setStaged,
   }
 }

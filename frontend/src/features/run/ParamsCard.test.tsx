@@ -72,7 +72,7 @@ describe('ParamsCard', () => {
 
   it('explains unavailable face tracking and speech recognition from health', async () => {
     const store = new HealthStore(async () => ({ ok: true, status: 200,
-      data: { ok: true, faces: false, faces_status: { opencv: true, model: false }, asr: false } }), null)
+      data: { ok: true, pilotPaused: false, faces: false, faces_status: { opencv: true, model: false }, asr: false } }), null)
     await store.load()
     render(<HealthContext.Provider value={store}><Harness /></HealthContext.Provider>)
     expect(document.getElementById('facesWarn')).toHaveTextContent('YuNet')

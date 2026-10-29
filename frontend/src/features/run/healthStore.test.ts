@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { HealthStore, type RawHealth } from './healthStore'
 
-const ready: RawHealth = { ok: true, status: 200, data: { ok: true, auth: true } }
+const ready: RawHealth = { ok: true, status: 200, data: { ok: true, auth: true, pilotPaused: false } }
 
 afterEach(() => vi.useRealTimers())
 
@@ -23,10 +23,14 @@ describe('HealthStore', () => {
 
   it('keeps the form closed on invalid and paused replies', async () => {
     const request = vi.fn().mockResolvedValueOnce({ ok: true, status: 200, data: {} })
+      .mockResolvedValueOnce({ ok: true, status: 200, data: { ok: true } })
       .mockResolvedValueOnce({ ok: true, status: 200, data: { ok: true, pilotPaused: true } })
     const store = new HealthStore(request, null)
     await store.load()
     expect(store.getSnapshot().status).toBe('unconfirmed')
+    // P 542d7c5: без pilotPaused запуск не подтверждён, но флаги (вход, лаборатория) читаются.
+    await store.refresh()
+    expect(store.getSnapshot()).toEqual({ status: 'unconfirmed', data: { ok: true, pilotPaused: false } })
     await store.refresh()
     expect(store.getSnapshot().status).toBe('paused')
   })
@@ -50,7 +54,7 @@ describe('HealthStore', () => {
     const original = Object.getOwnPropertyDescriptor(page, 'hidden')
     Object.defineProperty(page, 'hidden', { configurable: true, get: () => hidden })
     try {
-      const request = vi.fn().mockResolvedValueOnce({ ok: true, status: 200, data: { ok: false } })
+      const request = vi.fn().mockResolvedValueOnce({ ok: true, status: 200, data: { ok: false, pilotPaused: false } })
         .mockResolvedValue(ready)
       const store = new HealthStore(request, page)
       const unsubscribe = store.subscribe(() => {})

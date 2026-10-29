@@ -488,16 +488,22 @@ test('React-форма восстанавливает запуск после с
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.waitForFunction(() => document.querySelector('#startBtn')?.disabled === true);
     assert.equal(healthReads, 1);
+    // P 542d7c5: причина закрытой кнопки видна и рядом с ней, и над формой.
+    await page.locator('#healthBanner').filter({ hasText: 'Сервис сейчас не может нарезать клипы' }).waitFor();
+    assert.match(await page.locator('#startError').textContent(), /Сервис сейчас не может нарезать клипы/);
     const paused = page.waitForResponse(response => new URL(response.url()).pathname === '/api/health');
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await paused;
     assert.equal(healthReads, 2);
     assert.equal(await page.locator('#startBtn').isDisabled(), true);
+    await page.locator('#healthBanner').filter({ hasText: 'приостановлены' }).waitFor();
     const recovered = page.waitForResponse(response => new URL(response.url()).pathname === '/api/health');
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await recovered;
     await page.waitForFunction(() => document.querySelector('#startBtn')?.disabled === false);
     assert.equal(healthReads, 3);
+    assert.equal(await page.locator('#healthBanner').count(), 0);
+    assert.equal(await page.locator('#startError').count(), 0);
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
@@ -543,6 +549,10 @@ test('React-форма объясняет production-отказы запуска
       assert.equal(posts, attempt);
       assert.match(await page.locator('#startError').textContent(), messages[attempt - 1]);
     }
+    // P e929ede: пауза из ответа на запуск перепроверяет health, а не ждёт 30 с.
+    const lastPost = state.seen.map(r => r.path + ' ' + r.method).lastIndexOf('/api/jobs POST');
+    assert.ok(state.seen.slice(lastPost + 1).some(r => r.path === '/api/health'),
+      'pilot_paused refusal should re-read /api/health');
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {

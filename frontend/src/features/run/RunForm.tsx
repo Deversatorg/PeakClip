@@ -74,6 +74,7 @@ export default function RunForm() {
           </h2></div>
       </div>
       <div id="banner" className="banner hidden" role="alert" />
+      {controller.healthNote && <div className="banner" id="healthBanner" role="alert">{controller.healthNote}</div>}
       <div className="panel" id="react-run-shell" onKeyDown={event => {
         if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
           event.preventDefault()
@@ -91,7 +92,7 @@ export default function RunForm() {
             onStagedModelChange={controller.setStaged} />}
         </div>}
         {state.platform && <RunActions ready={controller.ready} sending={controller.sending}
-          platform={state.platform} quotaHint={controller.quotaHint} error={controller.error}
+          platform={state.platform} quotaHint={controller.quotaHint} error={controller.error || controller.healthNote}
           resend={controller.resend} onLaunch={controller.launch} />}
         {retryNote && !controller.run.jobId && !controller.sending && (retryNote.kind === 'ready'
           ? <p className="run-note" id="retryNote" role="status">

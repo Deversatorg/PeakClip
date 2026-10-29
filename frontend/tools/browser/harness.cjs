@@ -49,6 +49,10 @@ function fixture(route, scenario, source = 'm') {
   return JSON.parse(fs.readFileSync(path.join(root, record.file), 'utf8'));
 }
 
+function withPilotReady(record) {
+  return { ...record, response: { ...record.response, body: { ...record.response.body, pilotPaused: false } } };
+}
+
 async function mockHome(page, base, handlers = {}) {
   const seen = [];
   const unexpected = [];
@@ -57,7 +61,9 @@ async function mockHome(page, base, handlers = {}) {
   page.on('console', msg => { if (msg.text().startsWith('Legacy init:')) errors.push(msg.text()); });
   await page.addInitScript(() => { localStorage.setItem('ui_lang', 'ru'); localStorage.setItem('peakclip_dev_mode', '0'); });
   const routes = new Map([
-    ['/api/health', fixture('GET /api/health', 'guest')],
+    // Слитый сервер — production: health всегда сообщает pilotPaused (P 542d7c5),
+    // новая форма без него запуск не открывает. Снятый ответ M этого поля не знает.
+    ['/api/health', withPilotReady(fixture('GET /api/health', 'guest'))],
     ['/api/auth/me', fixture('GET /api/auth/me', 'owner')],
     ['/api/account/quota', fixture('GET /api/account/quota', 'owner')],
     ['/api/jobs/active', fixture('GET /api/jobs/active', 'none')],

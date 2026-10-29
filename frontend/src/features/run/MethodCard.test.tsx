@@ -7,7 +7,7 @@ import { DEFAULT_FORM, reduceForm, type RunFormState } from './formModel'
 import MethodCard from './MethodCard'
 
 const ready = (localMlAvailable: boolean) => new HealthStore(async () => ({
-  ok: true, status: 200, data: { ok: true, local_ml: { available: localMlAvailable } },
+  ok: true, status: 200, data: { ok: true, pilotPaused: false, local_ml: { available: localMlAvailable } },
 }), document)
 
 function Controlled({ initial = DEFAULT_FORM }: { initial?: RunFormState }) {

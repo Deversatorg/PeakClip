@@ -1,7 +1,9 @@
 import { fetchHealthResponse, type Health } from '../../shared/api/health'
 
 export type HealthState =
-  | { status: 'unknown' | 'unconfirmed'; data: null }
+  | { status: 'unknown'; data: null }
+  /** data есть, если ответ пришёл, но без pilotPaused: флаги (auth, lab) читаются, запуск закрыт. */
+  | { status: 'unconfirmed'; data: Health | null }
   | { status: 'ready' | 'paused' | 'unavailable'; data: Health }
 
 export interface RawHealth { ok: boolean; status: number; data: unknown }
@@ -79,6 +81,9 @@ export class HealthStore {
     if (typeof data.ok !== 'boolean' ||
       (data.pilotPaused !== undefined && typeof data.pilotPaused !== 'boolean')) return UNCONFIRMED
     const health = { ...data, ok: data.ok, pilotPaused: data.pilotPaused ?? false } as Health
+    // P 542d7c5: сервер production всегда сообщает паузу. Ответ без неё (старый
+    // сервер, прокси) не подтверждает, что запускать можно, но флаги остаются.
+    if (data.pilotPaused === undefined) return { status: 'unconfirmed', data: health }
     return { status: !health.ok ? 'unavailable' : health.pilotPaused ? 'paused' : 'ready', data: health }
   }
 
