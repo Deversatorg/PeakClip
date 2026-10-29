@@ -474,3 +474,18 @@ Additional decisions from the cross-check:
 | `8d18bdc` | Истёкший файл не получает кнопку из одного clip ID; входы из разных вкладок сериализуются. | `frontend/src/pages/profile/ClipHistoryTab.jsx:17-19,119-130`; `frontend/src/authMutationQueue.js`; `frontend/src/useAccount.js:45-67`. | Браузерные `profile history shows retry...` и `test_auth_response_order.cjs` в CI. |
 
 Три профильных P-сценария включены выборочно: остальная часть `test_invited_pilot_browser.cjs` ещё ожидает старую форму запуска и относится к порции 4. Две прежние пометки `skip` в `test_account_ui.cjs` сняты: локализация выполняется как проверка переводов, а `remember` и повтор выхода проверяются через настоящий React UI и ответы API в `test_auth_response_order.cjs`.
+
+Проверка чувствительности: если убрать `runsRequestRef`-guard у успешного ответа `loadRuns`, сценарий `profile ignores an older same-account history response` падает на появлении старой записи. Если насильно отправлять `remember: true`, `test_auth_response_order.cjs` падает на ожидаемом `false`. Обе временные поломки удалены, исходники восстановлены.
+
+| Проверка порции 2 | Результат |
+|---|---:|
+| Typecheck, lint, build | 0 ошибок, 0 ошибок, успешно |
+| Vitest | 863/863 |
+| compare:legacy `--slice all --mutations` | 162013/0, 95/95 |
+| M `npm run test:browser` | 93/93 |
+| P `test_auth_response_order.cjs` | 1/1 |
+| P профильные сценарии `test_invited_pilot_browser.cjs` | 3/3 |
+| Явный app Node-набор CI | 68/68, 0 skip |
+| Явный frontend Node-набор CI | 4/4 |
+
+Серверный код в порции 2 не менялся: серверные тесты `test_auth.py`, `test_storage_readiness.py` и `test_backup_copy.py` уже включены в Python-набор порции 1. Эта порция усилила клиентский CI и журнал, не создавая параллельного механизма к `accountEpoch` и `editTicket`.
