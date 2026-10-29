@@ -108,7 +108,9 @@ export function StatusPanel({ state, note, watchEvent, cancelling = false, onCan
       </span>
     </div>
     {state.status === 'error' && <p className="run-error" role="alert">
-      {t('err_failed', 'Ошибка выполнения: ')}{snapshot?.error || t('err_unknown', 'Неизвестная ошибка')}
+      {t('err_failed', 'Ошибка выполнения: ')}{snapshot?.error_code === 'queue_lost'
+        ? t('err_queue_lost', 'Очередь потеряла ожидавшую задачу. Минуты записи не списаны. Запустите её снова.')
+        : snapshot?.error || t('err_unknown', 'Неизвестная ошибка')}
     </p>}
     {state.status === 'cancelled' && <p className="run-note" role="status">
       {t('msg_cancelled', 'Задача отменена')}

@@ -50,6 +50,14 @@ describe('StatusPanel', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Задача отменена')
   })
 
+  it('explains a lost queued job using the server error code', () => {
+    const snapshot = { status: 'error', error: 'QueueLost', error_code: 'queue_lost', progress: {},
+      log_lines: [], log_total: 0 } as unknown as RunState['snapshot']
+    render(<StatusPanel state={run('error', { snapshot })} />)
+    expect(screen.getByRole('alert')).toHaveTextContent('Очередь потеряла ожидавшую задачу')
+    expect(screen.getByRole('alert')).toHaveTextContent('Минуты записи не списаны')
+  })
+
   it('moves the bar gently toward the current step while the server works', () => {
     vi.useFakeTimers()
     try {

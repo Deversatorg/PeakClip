@@ -7302,7 +7302,9 @@ function applyJobState(jobId, data) {
     settleRun(data);
 
     if (data.status === 'error') {
-      failStatus(tk('err_title'), tk('err_failed') + (data.error || tk('err_unknown')));
+      const explanation = data.error_code === 'queue_lost'
+        ? tk('err_queue_lost') : (data.error || tk('err_unknown'));
+      failStatus(tk('err_title'), tk('err_failed') + explanation);
       return;
     }
     renderPlot(data.plot_url);
