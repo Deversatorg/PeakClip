@@ -30,9 +30,9 @@ afterEach(() => {
 })
 
 describe('resolveRunFormVersion', () => {
-  it('uses legacy by default', () => {
-    expect(DEFAULT_RUN_FORM).toBe('legacy')
-    expect(resolveRunFormVersion()).toBe('legacy')
+  it('uses React by default', () => {
+    expect(DEFAULT_RUN_FORM).toBe('react')
+    expect(resolveRunFormVersion()).toBe('react')
   })
 
   it.each(['react', 'legacy'] as const)('query %s selects and persists the version', version => {

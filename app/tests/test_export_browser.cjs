@@ -32,7 +32,7 @@ async function openClip(t, jobId, reply, handlers = {}, files = route => route.f
     ...handlers,
   });
   await page.route('**/files/**', files);
-  await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
   await homeReady(page, state);
   await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
   await page.locator('input[name="mode"][value="clip"]').check({ force: true });

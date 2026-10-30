@@ -32,7 +32,7 @@ test('legacy clip editor opens, wraps through clips, pauses on close, and reopen
       status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')),
     }));
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -184,7 +184,7 @@ test('legacy clip editor subtitle panel updates once and retains its preference'
       status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')),
     }));
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -287,7 +287,7 @@ test('undoing deletion restores the server version instead of a removed card sel
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -363,7 +363,7 @@ test('switching clip versions restores baked subtitle controls and keeps live ed
       status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')),
     }));
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -458,7 +458,7 @@ test('switching clip versions restores the baked title style before further edit
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -553,7 +553,7 @@ test('manual framing controls keep crop state in the rerender request', { timeou
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -631,7 +631,7 @@ test('manual crop editor reads the clean master of a storage-signed clip from th
       'GET /api/jobs/clip-editor-signed-frame-job': { status: 200, body: reply },
       'GET /api/clips/source': { status: 404, body: { detail: { code: 'no_source' } } },
     });
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -703,7 +703,7 @@ test('framing render resolves queued success, refusal, error and expired session
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -805,7 +805,7 @@ test('stale framing response cannot update a clip after a new run starts', { tim
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -887,7 +887,7 @@ test('stale title render cannot update a clip after a new run starts', { timeout
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -956,7 +956,7 @@ test('title render settles on a replacement card and keeps duplicate requests bl
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -1031,7 +1031,7 @@ test('color controls update the preview and burn request, then reset to neutral'
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -1130,7 +1130,7 @@ test('color edits stay in sync between the chat and ML cards for one clip', { ti
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -1201,7 +1201,7 @@ test('color edits, version changes, and reset stay paired across chat and ML', {
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -1282,7 +1282,7 @@ test('color metadata arriving after a card initializes its panel and preview', {
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -1359,7 +1359,7 @@ test('a fresh card and a clip restored after undo take their color from the serv
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.waitForFunction(async () => {
       const { titleStyleMetaStore } = await import('/src/features/clip-editor/titleStyleMetaStore.ts');
@@ -1470,7 +1470,7 @@ test('music chart search and picks remain linked to the selected clip', { timeou
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -1600,7 +1600,7 @@ test('footage selection controls persist layout and clear the preview', { timeou
       body: route.request().url().endsWith('/thumb')
         ? Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')
         : video }));
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -1749,7 +1749,7 @@ for (const [next, title] of Object.entries(deletionCases)) {
         'DELETE /api/jobs/delete-job/clips/uid-c1': next === 'inflight'
           ? () => new Promise(resolve => answerDelete(resolve)) : deleted,
       });
-      await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
       await homeReady(page, state);
       await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
       await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -1863,7 +1863,7 @@ for (const [outcome, title] of Object.entries(lostSwitchCases)) {
       });
       await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
         body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-      await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
       await homeReady(page, state);
       await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
       await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -1933,7 +1933,7 @@ test('a double click on replace sends one request', { timeout: 60_000 }, async t
       'GET /api/jobs/replace-job': { status: 200, body: reply },
       'POST /api/jobs/replace-job/clips/uid-c1/replace': () => { replaces += 1; return answered; },
     });
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -1983,7 +1983,7 @@ test('add placeholders follow the extension state in the deck', { timeout: 60_00
           ...op, state: index === 0 ? 'working' : 'pending' })) } } : reply }),
       'POST /api/jobs/add-job/clips': () => { added = true; return accepted; },
     });
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -2053,7 +2053,7 @@ test('a replaced card reads the new file links after an extension update', { tim
       'POST /api/jobs/links-job/clips': () => { added = true; return accepted; },
       'POST /api/clips/rerender-title': { status: 400, body: { detail: 'test refusal' } },
     });
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -2168,7 +2168,7 @@ test('free moments panel lists, adds, replaces and reports failures', { timeout:
         return ops('POST /api/jobs/{job_id}/clips/{key}/replace', 'op-rep');
       },
     });
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -2250,7 +2250,7 @@ test('verdict, group headings and the empty deck line', { timeout: 90_000 }, asy
       'GET /api/jobs/verdict-job': { status: 200, body: reply },
       ...Object.fromEntries(['uid-c1', 'uid-c2', 'uid-c3'].map(key => [`DELETE /api/jobs/verdict-job/clips/${key}`, deleted])),
     });
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -2349,7 +2349,7 @@ test('clip messages: undo, placement in the clip window and refusal', { timeout:
       'GET /api/jobs/toast-job': { status: 200, body: reply },
       'DELETE /api/jobs/toast-job/clips/uid-c2': refused,
     });
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -2443,7 +2443,7 @@ test('clip title is shared by twin cards and goes into the burn request', { time
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -2585,7 +2585,7 @@ test('late title-style metadata updates an existing clip overlay and controls', 
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -2666,7 +2666,7 @@ test('title panel explains failed style metadata instead of going blank', { time
       'POST /api/jobs': { status: 202, body: { job_id: 'missing-style-job' } },
       'GET /api/jobs/missing-style-job': { status: 200, body: reply },
     });
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -2715,7 +2715,7 @@ test('title presets stay in sync across the chat/ml pair and all open panels', {
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });
@@ -2794,7 +2794,7 @@ test('title profile from the clip reaches the burn request', { timeout: 60_000 }
     });
     await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
       body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.locator('input[name="mode"][value="clip"]').check({ force: true });

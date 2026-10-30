@@ -89,7 +89,7 @@ for (const mode of ['legacy', 'react']) {
   });
 }
 
-test('некорректный сохранённый флаг не включает React-форму, default возвращает старую', { timeout: 60_000 }, async t => {
+test('React-форма по умолчанию; старая только явным флагом, default возвращает React', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен'); return; }
   const site = await startSite();
@@ -108,19 +108,19 @@ test('некорректный сохранённый флаг не включа
       }
     });
     const state = await mockHome(page, site.base);
+    // Порция 4 (решение владельца 2026-10-29): без флага — React, испорченный флаг ничего не меняет.
     await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.locator('#react-run-shell').waitFor();
+    assert.equal(await page.locator('#form-section').count(), 0);
+    assert.equal(runFormLoads.length, 1, 'форма по умолчанию — React');
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     assert.equal(await page.locator('#react-run-shell').count(), 0);
-    assert.equal(await page.evaluate(() => typeof window.startJob), 'function');
-    assert.equal(runFormLoads.length, 0, 'legacy не должен загружать модуль React-формы');
-    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
-    await page.locator('#react-run-shell').waitFor();
-    assert.equal(runFormLoads.length, 1, 'React-форма загружается по запросу');
-    assert.equal(await page.evaluate(() => localStorage.getItem('peakclip:run-form')), 'react');
+    assert.equal(await page.evaluate(() => localStorage.getItem('peakclip:run-form')), 'legacy');
     await page.goto(`${site.base}/?runForm=default`, { waitUntil: 'domcontentloaded' });
-    await page.locator('#form-section').waitFor();
+    await page.locator('#react-run-shell').waitFor();
     assert.equal(await page.evaluate(() => localStorage.getItem('peakclip:run-form')), null);
-    assert.equal(await page.locator('#react-run-shell').count(), 0);
+    assert.equal(await page.locator('#form-section').count(), 0);
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
@@ -949,7 +949,7 @@ test('главная и предпросмотр источника работа
     browser = await playwright.chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
     const state = await mockHome(page, site.base);
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('label').filter({ has: page.locator('input[name="platform"][value="youtube"]') }).click();
     const url = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
@@ -1041,7 +1041,7 @@ test('запуск из формы посылает согласованное �
       'POST /api/jobs': request => { body = request.postDataJSON(); return materialize(acceptedFixture); },
       'GET /api/jobs/job-browser': () => replies[Math.min(reads++, replies.length - 1)],
     });
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('label').filter({ has: page.locator('input[name="platform"][value="twitch"]') }).click();
     await page.locator('#url').fill(acceptedFixture.request.body.url);
@@ -1172,7 +1172,7 @@ test('publishing сохраняет наблюдение и блокировку
       'GET /api/jobs/job-browser': () => phase === 'publishing' ? publishing : done,
     });
     for (let load = 0; load < 2; load++) {
-      await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
       await homeReady(page, state);
       await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '72%');
       assert.equal(await page.locator('#startBtn').isDisabled(), true);

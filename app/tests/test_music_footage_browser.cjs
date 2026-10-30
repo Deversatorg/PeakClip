@@ -37,7 +37,7 @@ async function openClip(t, jobId, reply, handlers, setup) {
   });
   await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4', body: VIDEO }));
   if (setup) await setup(page);
-  await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
   await homeReady(page, state);
   await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
   await page.locator('input[name="mode"][value="clip"]').check({ force: true });

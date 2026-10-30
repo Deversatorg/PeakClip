@@ -1,6 +1,9 @@
 export type RunFormVersion = 'react' | 'legacy'
 
-export const DEFAULT_RUN_FORM: RunFormVersion = 'legacy'
+/** Порция 4 интеграции production (решение владельца 2026-10-29): форма по
+ * умолчанию — React. Старая открывается только явным ?runForm=legacy и уйдёт
+ * вместе с legacy.js; в неё P-поведение не переносится. */
+export const DEFAULT_RUN_FORM: RunFormVersion = 'react'
 
 const STORAGE_KEY = 'peakclip:run-form'
 
