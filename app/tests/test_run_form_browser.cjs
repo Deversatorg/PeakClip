@@ -874,6 +874,58 @@ test('P 22ed99d: React-форма показывает уже сохранённ
   }
 });
 
+test('P f52b3c1: «Повторить» из истории заполняет форму по умолчанию и запускает те же настройки', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ serviceWorkers: 'block' });
+    const materialize = record => ({ status: record.response.status,
+      body: JSON.parse(JSON.stringify(record.response.body).replaceAll('<uuid:1>', 'job-browser')
+        .replaceAll('<uuid:2>', 'run-browser').replaceAll('<ts>', '2026-10-21T19:00:00Z')) });
+    const failed = materialize(fixture('GET /api/jobs/{job_id}', 'done'));
+    failed.body.status = 'error';
+    failed.body.job.status = 'error';
+    // Платформа, режим, старт и озвучка отличаются от формы по умолчанию: эффект
+    // смены платформы не должен стереть восстановленную озвучку.
+    failed.body.job.retry_params = { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', platform: 'youtube',
+      mode: 'sequential', top: 3, max_duration: 30, vertical: 'off', resolution: '720p', refine: false,
+      seq_start: 3723, audio_language: 'en', dynamic_duration: true };
+    let body = null;
+    const state = await mockHome(page, site.base, {
+      'GET /api/jobs/run-old': failed,
+      'POST /api/jobs': request => { body = request.postDataJSON(); return materialize(fixture('POST /api/jobs', 'ok')); },
+      'GET /api/jobs/job-browser': materialize(fixture('GET /api/jobs/{job_id}', 'queued')),
+    });
+    await page.goto(`${site.base}/?retryRun=run-old#run`, { waitUntil: 'domcontentloaded' });
+    await page.locator('#retryNote').filter({ hasText: 'Настройки восстановлены' }).waitFor();
+    assert.equal(await page.locator('#url').inputValue(), failed.body.job.retry_params.url);
+    assert.equal(await page.locator('input[name="platform"][value="youtube"]').isChecked(), true);
+    // Общая платформа страницы (оформление, герой) следует за формой.
+    assert.equal(await page.evaluate(() => document.body.dataset.src), 'youtube');
+    assert.equal(await page.locator('input[name="mode"][value="sequential"]').isChecked(), true);
+    assert.equal(await page.locator('#seqStartText').inputValue(), '01:02:03');
+    assert.equal(new URL(page.url()).search, '', 'retryRun убран из адреса');
+    assert.equal(state.seen.filter(r => r.path === '/api/jobs' && r.method === 'POST').length, 0, 'ничего не отправлено');
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelector('#status-section'));
+    assert.ok(body, 'запуск отправлен');
+    assert.deepEqual({ url: body.url, platform: body.platform, mode: body.mode, top: body.top,
+      max_duration: body.max_duration, vertical: body.vertical, resolution: body.resolution, refine: body.refine,
+      seq_start: body.seq_start, audio_language: body.audio_language, dynamic_duration: body.dynamic_duration },
+    { url: failed.body.job.retry_params.url, platform: 'youtube', mode: 'sequential', top: 3, max_duration: 30,
+      vertical: 'off', resolution: '720p', refine: false, seq_start: 3723, audio_language: 'en', dynamic_duration: true });
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
 test('переключение legacy → React → legacy сохраняет активный прогон', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен'); return; }
