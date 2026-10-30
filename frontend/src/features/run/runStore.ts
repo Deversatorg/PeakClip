@@ -1,6 +1,6 @@
 import { fetchActiveJob, fetchJob, READ_TIMEOUT_MS, type ActiveReply, type StateReply } from '../../shared/api/jobs'
 import type { ActiveJob, JobStatus } from '../../shared/api/jobTypes'
-import { loadAccount } from '../../useAccount'
+import { loadAccount, refreshAccount } from '../../useAccount'
 import { forgetRun, ownerTag, rememberRun, watchedRun } from '../../shared/storage/runMark'
 import { JobWatch, type WatchEvent } from './jobWatch'
 import { isTerminalJob } from './jobStatus'
@@ -33,6 +33,9 @@ interface StoreDeps {
   active: (signal: AbortSignal) => Promise<ActiveReply>
   job: (jobId: string, logFrom: number, signal: AbortSignal) => Promise<StateReply>
   account: () => Promise<{ email?: string | null } | null>
+  /** 401 от опроса или поиска: перечитать аккаунт (P feaa8bb). Ответ без
+   * аккаунта начнёт новую эпоху — опрос встанет, панель и баннер сбросятся. */
+  signedOut: () => void
   hidden: () => boolean
   storage: () => Storage | null
   events: () => Window | null
@@ -43,6 +46,7 @@ export const browserDeps: StoreDeps = {
   active: signal => fetchActiveJob({ signal, timeoutMs: READ_TIMEOUT_MS }),
   job: (id, from, signal) => fetchJob(id, from, { signal, timeoutMs: READ_TIMEOUT_MS }),
   account: loadAccount,
+  signedOut: () => { void refreshAccount() },
   hidden: () => typeof document !== 'undefined' && document.hidden,
   storage: () => { try { return typeof localStorage === 'undefined' ? null : localStorage } catch { return null } },
   events: () => typeof window === 'undefined' ? null : window,
@@ -184,6 +188,7 @@ export class RunStore {
       const reply = await this.deps.active(controller.signal)
       if (controller.signal.aborted || epoch !== this.state.epoch) return { kind: 'failed', reason: 'network', status: 0 }
       this.lastDiscovery = { epoch, at: Date.now(), reply }
+      if (reply.kind === 'failed' && reply.status === 401) this.deps.signedOut()
       if (!this.watcher.id) {
         if (reply.kind === 'job') this.publish({ active: true, jobId: reply.job.job_id,
           status: reply.job.status || null, startedAt: reply.job.started_at || reply.job.queued_at || null,
@@ -285,6 +290,7 @@ export class RunStore {
         startedAt: this.state.startedAt || event.data.job?.started_at || event.data.job?.queued_at || null,
         title: this.state.title || event.data.job?.title || null })
     } else if (event.kind === 'offline') this.publish({ failures: event.failures })
+    else if (event.kind === 'signin' && event.first) this.deps.signedOut()
     this.legacyListener?.(event)
     if ((event.kind === 'snapshot' && isTerminalJob(event.data.status)) || event.kind === 'gone') {
       if (this.state.jobId === event.jobId) this.finish(event.jobId, event.kind === 'snapshot' ? event.data.status : null)

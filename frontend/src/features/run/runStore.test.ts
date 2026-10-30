@@ -42,11 +42,13 @@ function makeStore(options: {
   active?: (signal: AbortSignal) => Promise<ActiveReply>
   job?: (id: string, from: number, signal: AbortSignal) => Promise<StateReply>
   account?: () => Promise<typeof account | null>
+  signedOut?: () => void
 } = {}) {
   const store = new RunStore({
     active: options.active ?? (async () => ({ kind: 'none' })),
     job: options.job ?? (async () => state('running')),
     account: options.account ?? (async () => account),
+    signedOut: options.signedOut ?? (() => undefined),
     hidden: () => false,
     storage: () => storage,
     events: () => window,
@@ -287,4 +289,22 @@ it('баннер: конец наблюдаемого прогона и нова
   expect(store.getSnapshot()).toMatchObject({ active: false, status: 'done', ended: 'job-2', title: 'Клипы' })
   store.setOwner({ email: 'b@example.com' })
   expect(store.getSnapshot()).toMatchObject({ ended: null, title: null, jobId: null })
+})
+
+it('P feaa8bb: 401 опроса или поиска просит перечитать аккаунт один раз за опрос', async () => {
+  const signedOut = vi.fn()
+  const store = makeStore({ signedOut, job: async () => ({ kind: 'signin' }),
+    active: async () => ({ kind: 'failed', reason: 'status', status: 401 }) })
+  cleanup.push(store.subscribe(() => undefined))
+  await store.discover()
+  expect(signedOut).toHaveBeenCalledTimes(1)
+  cleanup.push(store.watch('job-1', null, () => undefined))
+  await store.tick()
+  await store.tick()
+  expect(signedOut).toHaveBeenCalledTimes(2)
+  // Пустой аккаунт после перечитывания — новая эпоха: опрос встаёт.
+  store.setOwner(null, true)
+  expect(store.getSnapshot()).toMatchObject({ active: false, jobId: null })
+  await store.tick()
+  expect(signedOut).toHaveBeenCalledTimes(2)
 })
