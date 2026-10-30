@@ -731,10 +731,15 @@ test('framing render resolves queued success, refusal, error and expired session
     assert.equal(posts, 1, 'busy button does not submit a second render');
     releaseFirst({ status: postFixture.status, body: { render_id: 'frame-fixture-render' } });
     await card.locator('.clip__framing-status').getByText(/Ожидает свободного GPU/).waitFor({ timeout: 3_000 });
+    // Advance the fake clock only after the poll it started has reached the
+    // route: one real tick was not always enough, and a second advance then
+    // let the next poll through as well (flaky 'actual: 2').
     const pollUntil = async count => {
       for (let step = 0; polls < count && step < 4; step += 1) {
+        const before = polls;
         await page.clock.runFor(1_100);
-        await new Promise(resolve => setTimeout(resolve, 0));
+        for (let wait = 0; polls === before && wait < 20; wait += 1)
+          await new Promise(resolve => setTimeout(resolve, 50));
       }
       assert.equal(polls, count, `poll ${count} should have arrived after advancing the clock`);
     };
