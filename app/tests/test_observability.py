@@ -18,6 +18,8 @@ import logging
 import os
 import re
 import sys
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.dirname(HERE)
@@ -49,6 +51,14 @@ check("Traceback" in case["detail"] or "RuntimeError" in case["detail"],
 
 windows = fail_mod.describe(OSError(r"cannot open D:\vibe-programming\Peakclip\app\cache\x.wav"))
 check("D:\\vibe" not in windows["human"], f"путь Windows дошёл до человека: {windows['human']}")
+
+signed = fail_mod.describe(RuntimeError(
+    "Media request https://usher.ttvnw.net/hls/demo.m3u8?sig=SECRET-SIGNATURE failed: HTTP 403"))
+check("SECRET-SIGNATURE" not in signed["human"],
+      f"подписанная ссылка дошла до человека: {signed['human']}")
+check("HTTP 403" in signed["human"], "причина отказа потерялась целиком")
+check("SECRET-SIGNATURE" in signed["detail"],
+      "операторский стек должен сохранять детали для расследования")
 
 # Известные исключения объясняются словами: «CalledProcessError» человеку не
 # говорит ничего, а сама команда с путями ему тем более не нужна.
@@ -143,6 +153,85 @@ for name in set(declared):
     check(re.search(rf"^# TYPE {name} (gauge|counter)$", text, re.M) is not None,
           f"у {name} нет типа")
 
+# A storage outage must produce an alertable value. Previously the metric
+# vanished, while Grafana's noDataState=OK silently cleared the backup alert.
+with patch("blobs.enabled", return_value=True), \
+     patch("blobs.client", side_effect=RuntimeError("bucket unreachable")):
+    writer = metrics._Writer()
+    metrics._backups(writer)
+    backup_text = writer.text()
+    check("peakclip_backup_readable 0" in backup_text,
+          "недоступный бакет не отмечен в метриках")
+    check("peakclip_backup_present 0" in backup_text,
+          "недоступный бакет не включил правило отсутствия дампа")
+
+class EmptyBucket:
+    def list_objects_v2(self, **_kwargs):
+        return {"Contents": []}
+
+with patch("blobs.enabled", return_value=True), \
+     patch("blobs.client", return_value=EmptyBucket()):
+    writer = metrics._Writer()
+    metrics._backups(writer)
+    backup_text = writer.text()
+    check("peakclip_backup_readable 1" in backup_text,
+          "доступный пустой бакет назван недоступным")
+    check("peakclip_backup_present 0" in backup_text,
+          "пустой бакет не включил правило отсутствия дампа")
+
+
+class OtherBackupObjects:
+    def __init__(self, include_dump):
+        self.include_dump = include_dump
+        self.prefix = None
+
+    def list_objects_v2(self, **kwargs):
+        self.prefix = kwargs.get("Prefix")
+        fresh = datetime.now(timezone.utc)
+        objects = [{"Key": "backups/db/notes.txt", "LastModified": fresh},
+                   {"Key": "backups/manual/snapshot.zip", "LastModified": fresh}]
+        if self.include_dump:
+            objects.append({"Key": "backups/db/peakclip-20261008T000000Z.dump",
+                            "LastModified": fresh - timedelta(days=2)})
+        return {"Contents": objects}
+
+
+for include_dump in (False, True):
+    bucket = OtherBackupObjects(include_dump)
+    with patch("blobs.enabled", return_value=True), \
+         patch("blobs.client", return_value=bucket):
+        writer = metrics._Writer()
+        metrics._backups(writer)
+        backup_text = writer.text()
+    check(bucket.prefix == "backups/db/peakclip-",
+          "метрика бэкапа должна читать префикс дампов БД")
+    if include_dump:
+        age = re.search(r"^peakclip_backup_age_seconds ([\d.]+)$", backup_text, re.M)
+        check("peakclip_backup_present 1" in backup_text and age
+              and float(age.group(1)) > 86400,
+              "свежий посторонний объект не должен скрывать старый дамп")
+    else:
+        check("peakclip_backup_present 0" in backup_text,
+              "посторонние файлы не должны считаться дампом БД")
+
+
+class TruncatedDumpListing:
+    def list_objects_v2(self, **_kwargs):
+        return {"IsTruncated": True, "Contents": [{
+            "Key": "backups/db/peakclip-20261008T000000Z.dump",
+            "LastModified": datetime.now(timezone.utc),
+        }]}
+
+
+with patch("blobs.enabled", return_value=True), \
+     patch("blobs.client", return_value=TruncatedDumpListing()):
+    writer = metrics._Writer()
+    metrics._backups(writer)
+    backup_text = writer.text()
+    check("peakclip_backup_readable 0" in backup_text
+          and "peakclip_backup_present 0" in backup_text,
+          "неполный список S3 не должен выдавать ложное подтверждение бэкапа")
+
 
 # --- метрики на настоящей базе ----------------------------------------------
 
@@ -154,7 +243,7 @@ if database:
     from sqlalchemy import text as sql
 
     from db import session_factory
-    from models import Job, User
+    from models import Job, UsageEvent, User
 
     with session_factory()() as db:
         user = User(email=f"obs-{uuid_mod.uuid4().hex[:8]}@example.com",
@@ -170,7 +259,10 @@ if database:
                   timings={"stages": {"encode": [12.5, 2]}, "elapsed": 100.0})
         db.add(job)
         db.flush()
-        db.execute(sql("UPDATE jobs SET finished_at = now() WHERE id = :id"),
+        db.add(UsageEvent(user_id=user.id, job_id=job.id, period="2099-01",
+                          source_minutes=10, kind="reserved"))
+        db.execute(sql("UPDATE jobs SET finished_at = now() - interval '10 minutes' "
+                       "WHERE id = :id"),
                    {"id": job.id})
         db.commit()
         job_id, user_id = job.id, user.id
@@ -185,7 +277,12 @@ if database:
     check('peakclip_stage_seconds_avg{stage="encode"}' in text,
           "стадия прогона не попала в метрики")
     check("peakclip_runs_degraded_window" in text, "деградация не посчитана")
+    unsettled = re.search(r"peakclip_quota_unsettled (\d+)", text)
+    check(unsettled and int(unsettled.group(1)) >= 1,
+          "завершённый прогон с резервом минут не обнаружен")
     check("peakclip_storage_bytes" in text, "нет занятого места")
+    check("peakclip_deletions_pending" in text,
+          "нет счётчика неоконченных удалений")
 
     # Ключ: сервису без ключа метрики отдавать нельзя, иначе посторонний
     # узнаёт обороты и состав установки.

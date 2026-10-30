@@ -9,6 +9,7 @@ import AuthModal from './auth/AuthModal';
 import { OPEN_AUTH_EVENT } from './auth/openAuth';
 import SignInPrompt from './auth/SignInPrompt';
 import VerifyEmailNotice from './auth/VerifyEmailNotice';
+import ActiveJobNotice from './ActiveJobNotice';
 import { useAuthEnabled, useLab } from '../useLab';
 import { useSectionSpy } from '../useSectionSpy';
 import { useI18n } from '../useI18n';
@@ -37,9 +38,9 @@ export default function Layout() {
   const authMode = authEnabled === false ? null : (openedMode || routeMode);
   // «Чтобы нарезать, войдите»: его зовёт форма запуска (legacy.js) событием,
   // потому что сама она живёт вне React.
-  const [gateOpen, setGateOpen] = useState(false);
+  const [gateReason, setGateReason] = useState(null);
   useEffect(() => {
-    const open = () => setGateOpen(true);
+    const open = (event) => setGateReason(event?.detail?.reason === 'download' ? 'download' : 'launch');
     window.addEventListener('peakclip:need-account', open);
     return () => window.removeEventListener('peakclip:need-account', open);
   }, []);
@@ -156,6 +157,7 @@ export default function Layout() {
       {/* Под шапкой, а не в ней: у плашки есть кнопка и текст с адресом, и в
           строке шапки на телефоне им места нет. */}
       <VerifyEmailNotice />
+      <ActiveJobNotice />
 
       <main id="page-top">
         <Outlet />
@@ -163,10 +165,11 @@ export default function Layout() {
 
       <Footer />
 
-      {gateOpen && !authMode ? (
+      {gateReason && !authMode ? (
         <SignInPrompt
-          onClose={() => setGateOpen(false)}
-          onChoose={(mode) => { setGateOpen(false); setOpenedMode(mode); }}
+          reason={gateReason}
+          onClose={() => setGateReason(null)}
+          onChoose={(mode) => { setGateReason(null); setOpenedMode(mode); }}
         />
       ) : null}
 

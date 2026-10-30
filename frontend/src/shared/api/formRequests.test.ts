@@ -82,6 +82,10 @@ describe('границы транспорта и контракты будуще
       ? { kind: 'unverified', status }
       : { kind: status === 429 ? 'limited' : 'busy', status, retryAfter: status === 429 ? 60 : 10 })
   })
+  it('P b732e9c: 403 «почта не подтверждена» передаёт свой код', async () => {
+    serve(() => Response.json({ detail: 'email_not_verified' }, { status: 403 }))
+    expect(await fetchSourceInfo('youtube', 'x')).toEqual({ kind: 'unverified', status: 403, detail: 'email_not_verified' })
+  })
   it.each([[null, 60], ['0', 0], [' 12 ', 12], ['99999999', 3600], ['-1', 60], ['1.5', 60], ['Wed, 21 Oct 2026 07:28:00 GMT', 60]])('Retry-After %s', (raw, expected) => {
     expect(sourceRetryAfter(raw as string | null, 60)).toBe(expected)
   })

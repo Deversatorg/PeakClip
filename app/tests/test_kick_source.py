@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 import tempfile
+from contextlib import nullcontext
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from threading import Barrier
@@ -166,10 +167,13 @@ def check_api_and_retry():
 
     request = JobRequest(url=URL, platform="kick")
     assert request.platform == "kick"
-    with patch.object(kick_vod, "metadata", return_value={"title": "VOD", "duration": 120}):
-        assert public.kick_info(URL) == {"title": "VOD", "duration": 120}
+    with patch.object(kick_vod, "metadata", return_value={"title": "VOD", "duration": 120}), \
+         patch.object(public, "spend"), \
+         patch.object(public, "source_preview_slot", return_value=nullcontext()):
+        assert public.kick_info(URL, SimpleNamespace(headers={}), user=None) == {"title": "VOD", "duration": 120}
     try:
-        public.kick_info("https://kick.com/test_channel")
+        with patch.object(public, "spend"):
+            public.kick_info("https://kick.com/test_channel", SimpleNamespace(headers={}), user=None)
     except HTTPException as exc:
         assert exc.status_code == 400 and "завершённую" in exc.detail
     else:
@@ -256,7 +260,7 @@ def check_peaks_and_widen(tmp):
 
 if __name__ == "__main__":
     check_urls()
-    with tempfile.TemporaryDirectory(dir=os.path.dirname(__file__)) as directory:
+    with tempfile.TemporaryDirectory() as directory:
         check_metadata(directory)
         check_chat(directory)
         check_concurrent_cache_writes(directory)

@@ -3,9 +3,14 @@ import type { SubtitleState } from './subtitleModel'
 export type SubtitlePreviewResult = 'shown' | 'empty' | 'failed' | 'stale'
 
 export interface SubtitlePreviewOverlay {
-  show(video: HTMLVideoElement, params: Record<string, string>): Promise<SubtitlePreviewResult>
+  /** createCanvas: со вставкой JASSUB рисует на своём слое поверх составного кадра (P 086a6c8). */
+  show(video: HTMLVideoElement, params: Record<string, string>,
+    createCanvas?: (() => HTMLCanvasElement) | null): Promise<SubtitlePreviewResult>
   hide(): void | Promise<void>
   isOn(video: HTMLVideoElement): boolean
+  /** Статичный кадр с субтитрами от сервера, если JASSUB не запустился (P 9d3f9e4). */
+  fallback?(video: HTMLVideoElement, params: Record<string, string>, box: HTMLElement,
+    onError: (failed: boolean) => void): Promise<'shown' | 'failed'>
 }
 
 export interface SubtitlePreviewPorts {
@@ -66,17 +71,16 @@ export class SubtitlePreviewController {
       void this.ports.overlay.hide()
       this.ports.setNote(card, note)
     }
-    if (!card.classList.contains('is-live')) {
+    // Со вставкой виден чистый составной кадр, а не файл с вшитыми субтитрами:
+    // даже совпадающий стиль рисуется поверх него (P 086a6c8).
+    const box = card.querySelector<HTMLElement>('.clip__preview-box')
+    const footagePreview = !!box && box.classList.contains('has-footage')
+    if (!card.classList.contains('is-live') && !footagePreview) {
       hideWithNote('')
       return
     }
-    if (card.querySelector('.clip__preview-box.has-footage')) {
-      hideWithNote(state.enabled ? this.ports.translate('js_subs_note_footage',
-        'Со вставкой субтитры видны после «Вшить в MP4».') : '')
-      return
-    }
     // A failed clean-master load must never put a second subtitle canvas over a baked MP4.
-    if (!fileClean && !player.dataset.footBase) {
+    if (!footagePreview && !fileClean && !player.dataset.footBase) {
       hideWithNote(this.ports.translate('js_subs_note_burned',
         'Не открылся исходник клипа, поэтому новый вид субтитров виден только после «Вшить и скачать».'))
       return
@@ -92,15 +96,32 @@ export class SubtitlePreviewController {
     catch { /* The URL may already be decoded. */ }
     const params = { clip, style: state.style, position: state.position,
       target: card.classList.contains('clip--v') ? 'vertical' : 'horizontal' }
-    const signature = JSON.stringify(params)
+    const signature = JSON.stringify({ ...params, footage: footagePreview })
     if (player.dataset.subsSig === signature && this.ports.overlay.isOn(player)) return
 
-    const result = await this.ports.overlay.show(player, params)
+    const createCanvas = footagePreview && box ? () => {
+      const canvas = document.createElement('canvas')
+      canvas.className = 'clip__subtitle-composite'
+      canvas.setAttribute('aria-hidden', 'true')
+      box.insertBefore(canvas, box.querySelector('.clip__title-overlay'))
+      return canvas
+    } : null
+    const result = await this.ports.overlay.show(player, params, createCanvas)
     if (call !== this.sequence || !this.ports.isCurrent(card)) return
     if (result === 'shown') player.dataset.subsSig = signature
     else delete player.dataset.subsSig
-    if (result === 'failed') this.ports.setNote(card, this.ports.translate('js_subs_note_failed',
-      'Предпросмотр субтитров не загрузился. В файл они всё равно лягут по «Вшить в MP4».'))
+    const failedNote = () => this.ports.translate('js_subs_note_failed',
+      'Предпросмотр субтитров не загрузился. В файл они всё равно лягут по «Вшить в MP4».')
+    if (result === 'failed' && this.ports.overlay.fallback && box?.isConnected) {
+      // JASSUB не запустился: сервер нарисует кадр на паузе.
+      const shown = await this.ports.overlay.fallback(player, params, box, failed => {
+        if (call === this.sequence && this.ports.isCurrent(card)) this.ports.setNote(card, failed ? failedNote()
+          : this.ports.translate('js_subs_note_static',
+            'Статичный предпросмотр: остановите видео на нужном кадре, чтобы увидеть субтитры.'))
+      })
+      if (call !== this.sequence || !this.ports.isCurrent(card)) return
+      if (shown === 'failed') this.ports.setNote(card, failedNote())
+    } else if (result === 'failed') this.ports.setNote(card, failedNote())
     else if (result === 'empty') this.ports.setNote(card, this.ports.translate('js_subs_note_empty',
       'В этом клипе не нашлось речи для субтитров.'))
   }

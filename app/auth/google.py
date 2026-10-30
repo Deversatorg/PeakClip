@@ -138,10 +138,10 @@ def exchange(code: str, verifier: str) -> dict:
         print(f"Google: обмен кода не удался ({exc})", flush=True)
         raise GoogleError("google_failed") from exc
     if response.status_code != 200:
-        # Тело ответа Google — в журнал: там причина (неверный секрет, адрес
-        # возврата не совпал с указанным в консоли). Человеку она ничего не даст.
-        print(f"Google: обмен кода отклонён ({response.status_code}): "
-              f"{response.text[:300]}", flush=True)
+        # Provider text is external input and can echo a code or identifier.
+        # The status is enough to locate a failed exchange without retaining it.
+        print(f"Google: обмен кода отклонён (HTTP {response.status_code})",
+              flush=True)
         raise GoogleError("google_failed")
     try:
         id_token = response.json()["id_token"]

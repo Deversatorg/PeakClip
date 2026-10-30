@@ -26,12 +26,27 @@ from types import SimpleNamespace
 
 import cutter
 import encoder
+import progress
 import subtitles as subs
 import vertical
 from api.helpers import _ass_canvas, _drop_lines, _measure_title_box, _put_event, _put_style
 from config import FFMPEG, FFPROBE, OUTPUT_DIR
+from disk_capacity import DiskCapacityError, require_free_disk
 from jobs import clip_versions
+from jobs.output_budget import OutputBudgetExceeded
+from obs import failures
 from settings import settings
+
+
+# A single encode must leave room for the rest of the render job before RQ's
+# 30-minute hard deadline. This also bounds synchronous/local rerenders.
+RENDER_ENCODE_TIMEOUT = 900
+
+
+def _run_render_ffmpeg(cmd, **kwargs):
+    """Run one rerender encode with cancellation and a hard per-encode limit."""
+    kwargs["timeout"] = RENDER_ENCODE_TIMEOUT
+    return progress.run_cancellable(cmd, **kwargs)
 
 
 class RerenderError(Exception):
@@ -44,8 +59,30 @@ class RerenderError(Exception):
         self.error_type = error_type
 
 
+def require_render_disk():
+    """Recheck disk in the render worker after waiting in the queue."""
+    try:
+        require_free_disk()
+    except DiskCapacityError as exc:
+        raise RerenderError(503, str(exc), error_type="capacity") from exc
+
+
 def _service():
     return bool(settings.database_url)
+
+
+def render_owner(user_id):
+    """Recheck the account when RQ starts work, after any queue wait."""
+    if not _service():
+        return None
+    from db import session_factory
+    from models import User
+    key = uuid.UUID(str(user_id))
+    with session_factory()() as db:
+        owner = db.get(User, key)
+        if owner is None or owner.deleted_at is not None:
+            raise RerenderError(404, "Аккаунт удалён")
+    return SimpleNamespace(id=key)
 
 
 def relative_clip_path(url):
@@ -74,13 +111,6 @@ def relative_clip_path(url):
     return path.lstrip("/")
 
 
-def _inside_output(path):
-    root = os.path.abspath(OUTPUT_DIR)
-    # Сравнение с разделителем, а не по префиксу строки: иначе соседняя папка
-    # `output-что-нибудь` прошла бы проверку как «внутри output».
-    return os.path.abspath(path).startswith(root + os.sep)
-
-
 def locate(item, user):
     """Проверить запрос и найти файл клипа. Дёшево: без ffmpeg и без хранилища.
 
@@ -98,16 +128,57 @@ def _find_clip(clip_url, user):
     if not clip_url or str(clip_url).strip() in ("", "undefined", "null"):
         raise RerenderError(400, "Не указан адрес клипа (clip_url)")
     rel_sub = relative_clip_path(clip_url)
-    # Чужой клип перерисовывать нельзя: без этой проверки любой вошедший
-    # человек, зная адрес, прожигал бы свой заголовок в чужое видео.
+    from jobs.file_access import output_file
+    expected = rel_sub.split("/", 1)[0] if _service() else None
+    target_file = output_file(rel_sub, expected_folder=expected)
+    if target_file is None or not os.path.isfile(target_file):
+        raise RerenderError(404, "Файл клипа не найден")
     if _service():
-        from jobs.service import owns_folder
-        if not owns_folder(rel_sub.split("/", 1)[0], user):
+        # A deleted clip can remain on disk while the durable cleanup task
+        # waits for S3. Ownership of the run alone is insufficient here.
+        from db import session_factory
+        from jobs import clip_files
+        from auth.sessions import now
+        from models import Clip, DeletionTask, Job, User
+        from sqlalchemy import select
+        try:
+            job_id = uuid.UUID(expected)
+        except ValueError:
+            raise RerenderError(404, "Файл клипа не найден") from None
+        with session_factory()() as db:
+            owner = db.get(User, user.id) if user is not None else None
+            job = db.get(Job, job_id)
+            if (owner is None or owner.deleted_at is not None or job is None
+                    or job.user_id != user.id or job.kind != "run"
+                    or job.retention_state != "live"):
+                raise RerenderError(404, "Файл клипа не найден")
+            if db.execute(select(DeletionTask.id).where(
+                    DeletionTask.job_id == job_id).limit(1)).first():
+                raise RerenderError(404, "Файл клипа не найден")
+            folder = os.path.dirname(target_file)
+            if not target_file.lower().endswith(".mp4"):
+                raise RerenderError(404, "Файл клипа не найден")
+            # A file may still be on disk between expiry and the hourly cleanup.
+            # Require the active media row to be live before serving its clean
+            # master, captions, or a new render from this clip family.
+            for record in (job.result or {}).get("clips") or []:
+                if not isinstance(record, dict) or target_file not in clip_files.clip_files(folder, record):
+                    continue
+                base = clip_files.base_of(record)
+                kind = ("vertical" if os.path.basename(target_file).startswith(base + "_vertical")
+                        else "horizontal")
+                filename = record.get("vertical_file" if kind == "vertical" else "clip")
+                try:
+                    file_id = uuid.UUID(str((record.get("files") or {}).get(kind)))
+                except (ValueError, TypeError, AttributeError):
+                    continue
+                row = db.get(Clip, file_id)
+                if (row is not None and row.user_id == user.id and row.job_id == job_id
+                        and row.kind == kind and row.expires_at is not None
+                        and row.expires_at > now() and filename
+                        and os.path.basename(row.storage_key) == filename):
+                    return target_file
             raise RerenderError(404, "Файл клипа не найден")
-
-    target_file = os.path.normpath(os.path.join(OUTPUT_DIR, *rel_sub.split("/")))
-    if not _inside_output(target_file) or not os.path.isfile(target_file):
-        raise RerenderError(404, f"Файл клипа не найден: {os.path.basename(target_file)}")
     return target_file
 
 
@@ -348,8 +419,9 @@ def subtitle_choice(raw):
     return {"style": style, "position": position}
 
 
-def burn(item, user):
+def _burn(item, user):
     """Перерисовать заголовок одного клипа. Возвращает итог для интерфейса."""
+    require_render_disk()
     target_file = locate(item, user)
     new_title = item["new_title"].strip()
 
@@ -360,18 +432,20 @@ def burn(item, user):
     ass_path = os.path.join(folder, f"{clean_base}.ass")
     if not os.path.exists(ass_path) and item.get("subtitle_url"):
         sub_rel = relative_clip_path(item["subtitle_url"])
-        cand_ass = os.path.normpath(os.path.join(OUTPUT_DIR, *sub_rel.split("/")))
-        if _inside_output(cand_ass) and os.path.exists(cand_ass):
+        from jobs.file_access import output_file
+        cand_ass = output_file(sub_rel, expected_folder=os.path.basename(folder))
+        if cand_ass and os.path.exists(cand_ass):
             ass_path = cand_ass
 
     targets = [target_file]
     if item.get("vertical_url"):
         v_rel = relative_clip_path(item["vertical_url"])
-        v_file = os.path.normpath(os.path.join(OUTPUT_DIR, *v_rel.split("/")))
+        from jobs.file_access import output_file
+        v_file = output_file(v_rel, expected_folder=os.path.basename(folder))
         # Вертикаль обязана лежать в той же папке прогона, что и горизонталь:
         # владелец проверен по папке горизонтали, и чужая вертикаль в запросе
         # иначе прошла бы мимо этой проверки.
-        if (_inside_output(v_file) and os.path.dirname(v_file) == folder
+        if (v_file and os.path.dirname(v_file) == folder
                 and os.path.isfile(v_file)):
             targets.append(v_file)
 
@@ -383,10 +457,10 @@ def burn(item, user):
                                  "а у этого клипа её нет")
     music = _fetch_music(item, folder)
 
-    # История заводится ДО того, как тронут .ass и видео: при первом прожиге
-    # она снимает исходник, и после этого прежнее состояние уже не потерять.
+    # Capture the original version under the per-clip lock before touching
+    # ASS, CSV or video aliases. A second edit cannot migrate history at once.
     try:
-        history = clip_versions.ensure(folder, clean_base)
+        history = clip_versions.begin_render_update(folder, clean_base)
     except Exception:
         _drop_music(music)
         raise
@@ -668,8 +742,8 @@ def burn(item, user):
         try:
             # cwd=folder: filter_expr ссылается на файлы короткими именами рядом
             # с ними, иначе двоеточие диска в пути ломает разбор фильтра.
-            subprocess.run(cmd, cwd=folder, stdout=subprocess.PIPE,
-                           stderr=subprocess.PIPE, check=True)
+            _run_render_ffmpeg(cmd, cwd=folder, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, check=True)
             os.replace(temp_out, tf)
             print(f"Re-burned title into {os.path.basename(tf)} "
                   f"(from {'clean master' if src_video == clean_master else 'orig backup'}, "
@@ -737,7 +811,7 @@ def burn(item, user):
         # «Версии» подписывает версию, а вкладка восстанавливает ручки.
         "subtitles": (sub_choice or "off") if composed else None,
         "title_profile": title_profile if composed else None,
-    })
+    }, prune=False)
     versions, active = clip_versions.public(history)
 
     result = {
@@ -765,8 +839,17 @@ def burn(item, user):
                  "vertical": targets[1] if len(targets) > 1 else None,
                  "subtitle": ass_path if os.path.isfile(ass_path) else None}
         job_id = os.path.basename(folder)
-        files, urls = uploads.store_version(job_id, paths, new_title)
-        clip_versions.set_blob(folder, clean_base, entry["id"], files)
+        try:
+            files, urls = clip_versions.upload_with_rollback(
+                lambda: uploads.store_version(
+                    job_id, paths, new_title,
+                    publish_filename=os.path.basename(target_file),
+                    publish_user_id=user.id,
+                    before_commit=lambda ids: clip_versions.set_blob(
+                        folder, clean_base, entry["id"], ids)),
+                folder, clean_base, entry["id"], was_active)
+        except OutputBudgetExceeded as exc:
+            raise RerenderError(402, str(exc), error_type="storage") from exc
         result.update({"url": urls.get("horizontal"), "vertical_url": urls.get("vertical"),
                        "subtitle_url": urls.get("subtitle"), "files": files})
     else:
@@ -779,9 +862,42 @@ def burn(item, user):
     # или в памяти процесса (локальный инструмент). Имя папки результата — это
     # идентификатор задачи, поэтому искать прогон не нужно.
     from jobs import store
-    store.rename_clip(os.path.basename(folder), os.path.basename(target_file),
-                      new_title, user, files=files)
+    published = (True if files is not None else
+                 store.rename_clip(os.path.basename(folder), os.path.basename(target_file),
+                                   new_title, user, files=files))
+    if _service() and user is not None and not published:
+        raise RuntimeError("Clip result disappeared before render publication")
+    clip_versions.finish_add(folder, clean_base)
+    clip_versions.finish_render_update(folder, clean_base)
+    result["versions"], result["active_version"] = clip_versions.public(
+        clip_versions.load(folder, clean_base))
     return result
+
+
+def burn(item, user):
+    """Burn one clip and release its crash-recovery lock on every exit."""
+    try:
+        return _burn(item, user)
+    except Exception:
+        clip_versions.abort_current_render_update()
+        raise
+    finally:
+        clip_versions.release_current_render_update()
+
+
+def restore_available(job_id, clip):
+    """Whether the original version can be selected for this clip."""
+    filename = clip.get("clip") or clip.get("vertical_file")
+    if not isinstance(filename, str) or os.path.basename(filename) != filename:
+        return False
+    folder = os.path.join(OUTPUT_DIR, str(job_id))
+    clean_base = clip_versions.clean_base_of(filename)
+    history = clip_versions.load(folder, clean_base)
+    if history:
+        return (history.get("active") != "v1"
+                and clip_versions.entry_of(history, "v1") is not None)
+    # Older runs may still have the original pre-version restore snapshot.
+    return os.path.isfile(os.path.join(folder, clean_base + ".restore.json"))
 
 
 def restore(item, user):
@@ -791,16 +907,9 @@ def restore(item, user):
     исходник — первая версия истории (см. clip_versions), и возврат к нему —
     обычное переключение версии. Маршрут остался ради уже открытых вкладок.
     """
-    target = _find_clip(item.get("clip_url") or "", user)
-    folder = os.path.dirname(target)
-    cb = clip_versions.clean_base_of(target)
-    data = clip_versions.ensure(folder, cb)
-    if data.get("active") == "v1":
-        raise RerenderError(409, "Заголовок этого клипа не перерисовывали — возвращать нечего")
     res = clip_versions.switch({**item, "version_id": "v1"}, user)
     res["restorable"] = False
     return res
-
 
 def _update_csv(folder, target_base, new_title, title_style=None, color_values=None):
     csv_path = os.path.join(folder, "clips.csv")
@@ -824,10 +933,7 @@ def _update_csv(folder, target_base, new_title, title_style=None, color_values=N
                         r["title_style"] = json.dumps(title_style, ensure_ascii=False)
                     if color_values is not None:
                         r["color_grade"] = json.dumps(color_values, ensure_ascii=False)
-            with open(csv_path, "w", encoding="utf-8-sig", newline="") as f:
-                writer = csv.DictWriter(f, fieldnames=fields)
-                writer.writeheader()
-                writer.writerows(rows)
+            clip_versions.write_csv_rows(csv_path, fields, rows)
     except Exception as e:
         print(f"Warning: could not update clips.csv: {e}")
 
@@ -837,25 +943,43 @@ def attempt(item, user):
     try:
         return burn(item, user)
     except RerenderError as exc:
-        error, status = exc.message, exc.status
+        error, status, error_type = failures.describe(exc)["human"], exc.status, exc.error_type
     except Exception as exc:  # noqa: BLE001 — один клип не должен ронять остальные
-        # Текст исключения — в журнал, а не в ответ: в нём пути на сервере и
-        # вывод ffmpeg (как и у аварии всей задачи, queue.render_status).
-        # Интерфейс по статусу 500 и так говорит «не смог перекодировать».
-        import traceback
-        print(f"Перерисовка клипа упала: {exc}\n{traceback.format_exc()}", flush=True)
-        error, status = "Перерисовка не удалась. Попробуйте ещё раз.", 500
+        error, status, error_type = failures.describe(exc)["human"], 500, "error"
     return {"ok": False, "status": status, "error": error,
+            "error_type": error_type,
             "clip_url": item.get("clip_url"), "title": item.get("new_title")}
 
 
-def run_batch(items, user_id):
+def run_batch(items, user_id, render_id=None):
     """Задача очереди `render`: вся пачка одной задачей.
 
     Одна задача на пакет, а не по задаче на клип: кнопка «вшить все» иначе
     ставила бы в очередь двадцать задач разом и отодвигала всех остальных.
     """
-    # Маршрутам и хранилищу от человека нужен только идентификатор, поэтому
-    # строку пользователя из базы ради этого не читаем.
-    user = SimpleNamespace(id=uuid.UUID(str(user_id)))
-    return {"results": [attempt(item, user) for item in items]}
+    from jobs import render_requests, run_edit_claims
+
+    # Redis AOF may still contain two-argument jobs from the previous release.
+    # They have no durable claim and must not write after this migration.
+    if render_id is None:
+        from rq import get_current_job
+        if get_current_job() is not None:
+            raise RuntimeError("render_admission_not_committed")
+    if render_id is not None and not render_requests.begin(render_id):
+        # A duplicate RQ delivery must never encode over the first worker.
+        return {}
+    try:
+        if render_id is not None:
+            run_edit_claims.await_claims(render_id, items, user_id)
+        user = render_owner(user_id)
+        result = {"results": [attempt(item, user) for item in items]}
+        if render_id is not None:
+            render_requests.finish(render_id, result)
+        return result
+    except Exception:
+        if render_id is not None:
+            render_requests.fail(render_id)
+        raise
+    finally:
+        if render_id is not None:
+            run_edit_claims.release(render_id)

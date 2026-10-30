@@ -22,21 +22,25 @@ parent_id = прогон) в той же очереди видеокарты, ч
 должна держать запись прогона, которую в это время читает страница.
 """
 import hashlib
+import json
 import os
 import sys
 import threading
 import time
 import uuid
+from datetime import timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import IntegrityError
 
 from config import OUTPUT_DIR
-from jobs import clip_files
+from settings import settings
+from jobs import clip_files, output_budget
 from jobs.clip_manage import (ACTIVE, ClipManageError, active_extension, drop_record,
                               find_clip, locked_job, open_ops, purge)
 
 CANCELLED = "Дорезка отменена"
+IDEMPOTENCY_WINDOW = timedelta(hours=24)
 
 
 def _session():
@@ -53,9 +57,95 @@ def _new_op(op, target=None, candidate_id=None):
             "state": "pending", "error": "", "result_uid": None}
 
 
+def idempotency_for(job_id, specs, key):
+    """Hash a client key and the canonical operation request."""
+    if not isinstance(key, str) or not key or len(key) > 128:
+        raise ClipManageError(400, "invalid_idempotency_key", "Некорректный ключ запроса")
+    key_hash = hashlib.sha256(key.encode("utf-8")).hexdigest()
+    request_bytes = json.dumps(
+        {"job_id": str(job_id), "ops": specs}, sort_keys=True,
+        separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return key_hash, hashlib.sha256(request_bytes).hexdigest()
+
+
+def _existing_request(db, user_id, idempotency, moment):
+    from models import ExtensionRequest
+
+    if idempotency is None:
+        return None
+    key_hash, request_hash = idempotency
+    row = db.execute(select(ExtensionRequest).where(
+        ExtensionRequest.user_id == uuid.UUID(str(user_id)),
+        ExtensionRequest.key_hash == key_hash).with_for_update()).scalar_one_or_none()
+    if row is None:
+        return None
+    if row.key_expires_at <= moment:
+        db.delete(row)
+        db.flush()
+        return None
+    if row.request_hash != request_hash:
+        raise ClipManageError(409, "idempotency_conflict",
+                              "Ключ запроса уже использован с другими параметрами")
+    if row.status_code != 202:
+        # A confirmed queue refusal means no operation was accepted. Release
+        # this key so an explicit retry can enqueue a fresh extension; the
+        # surrounding admission lock serializes competing retries.
+        db.delete(row)
+        db.flush()
+        return None
+    return {**dict(row.response), "_idempotent_replay": True}
+
+
+def cleanup_requests(moment):
+    """Prune expired idempotency receipts from the scheduled cleaner."""
+    from models import ExtensionRequest
+
+    with _session() as db:
+        removed = db.execute(delete(ExtensionRequest).where(
+            ExtensionRequest.key_expires_at <= moment)).rowcount or 0
+        db.commit()
+    return removed
+
+
+def lookup_request(user_id, idempotency):
+    """Read-only replay lookup before admission checks and rate charging."""
+    if idempotency is None:
+        return None
+    from auth.sessions import now
+    from models import ExtensionRequest
+
+    with _session() as db:
+        row = db.execute(select(ExtensionRequest).where(
+            ExtensionRequest.user_id == uuid.UUID(str(user_id)),
+            ExtensionRequest.key_hash == idempotency[0])).scalar_one_or_none()
+        if row is None or row.key_expires_at <= now():
+            return None
+        if row.request_hash != idempotency[1]:
+            raise ClipManageError(409, "idempotency_conflict",
+                                  "Ключ запроса уже использован с другими параметрами")
+        if row.status_code != 202:
+            return None
+        return {**dict(row.response), "_idempotent_replay": True}
+
+
+def _save_request(db, user_id, extension_id, idempotency, response):
+    if idempotency is None:
+        return
+    from auth.sessions import now
+    from models import ExtensionRequest
+
+    key_hash, request_hash = idempotency
+    created = now()
+    db.add(ExtensionRequest(
+        user_id=uuid.UUID(str(user_id)), extension_id=uuid.UUID(str(extension_id)),
+        key_hash=key_hash, request_hash=request_hash, status_code=202,
+        response=response, created_at=created,
+        key_expires_at=created + IDEMPOTENCY_WINDOW))
+
+
 # --- приём операций (API) --------------------------------------------------------
 
-def request_ops(job_id, user, specs, unlimited=False):
+def request_ops(job_id, user, specs, unlimited=False, idempotency=None):
     """Принять операции дорезки. `specs` — [{"op", "target", "candidate_id"}].
 
     Возвращает {"extension_id", "ops": [принятые операции]}. Поднимает
@@ -64,15 +154,25 @@ def request_ops(job_id, user, specs, unlimited=False):
     from jobs import moment_pool, quota, queue
     from jobs.sweeper import sweep_stale
     from models import Job
+    from auth.sessions import now
 
     # Призрак умершего воркера держал бы место единственной активной задачи.
     with _session() as db:
         sweep_stale(db)
 
     with _session() as db:
+        # Share the same admission lock as service.create, so a new extension
+        # cannot overfill the GPU queue between the count and its DB commit.
+        db.execute(text("SELECT pg_advisory_xact_lock(806049271)"))
+        replay = _existing_request(db, user.id, idempotency, now())
+        if replay is not None:
+            db.commit()
+            return replay
         parent = locked_job(db, job_id, user)
         if parent is None or parent.kind != "run":
             raise ClipManageError(404, "not_found", "Задача не найдена")
+        if parent.retention_state != "live":
+            raise ClipManageError(409, "run_expired", "Срок хранения файлов прогона истёк")
         if parent.status in ACTIVE:
             raise ClipManageError(409, "run_active",
                                   "Дождитесь конца нарезки: пока она идёт, набор клипов меняется")
@@ -132,8 +232,15 @@ def request_ops(job_id, user, specs, unlimited=False):
             ext_params = dict(extension.params or {})
             ext_params["ops"] = list(ext_params.get("ops") or []) + new
             extension.params = ext_params
+            response = {"extension_id": str(extension.id), "ops": new}
+            _save_request(db, user.id, extension.id, idempotency, response)
             db.commit()
-            return {"extension_id": str(extension.id), "ops": new}
+            return response
+
+        queued_count = db.scalar(select(func.count()).select_from(Job).where(
+            Job.status == "queued")) or 0
+        if queued_count >= settings.queue_max_waiting:
+            raise ClipManageError(503, "queue_full", "Очередь заполнена. Попробуйте позже.")
 
         extension = Job(user_id=parent.user_id, kind="extend", parent_id=parent.id,
                         status="queued", platform=parent.platform, source_url=parent.source_url,
@@ -141,6 +248,9 @@ def request_ops(job_id, user, specs, unlimited=False):
                         params={"ops": new, "unmetered": bool(unlimited)})
         db.add(extension)
         try:
+            db.flush()
+            response = {"extension_id": str(extension.id), "ops": new}
+            _save_request(db, user.id, extension.id, idempotency, response)
             db.commit()
         except IntegrityError:
             db.rollback()
@@ -150,19 +260,39 @@ def request_ops(job_id, user, specs, unlimited=False):
                                                "потом дорежем") from None
         extension_id = str(extension.id)
 
-    if not queue.enqueue(extension_id, func=queue.EXTEND_FUNC):
+    try:
+        enqueued = queue.enqueue(extension_id, func=queue.EXTEND_FUNC)
+    except Exception as exc:  # Redis may accept a job but lose the reply.
+        print(f"extend_enqueue_failed error_kind={type(exc).__name__}", flush=True)
+        enqueued = False
+    if not enqueued:
         with _session() as db:
-            row = db.get(Job, uuid.UUID(extension_id))
-            if row is not None:
+            row = _locked_extension(db, extension_id)
+            if row is not None and row.status == "queued":
+                from auth.sessions import now
                 row.status = "error"
                 row.error = "Очередь недоступна: дорезка не поставлена"
                 row.error_kind = "QueueUnavailable"
+                row.finished_at = now()
                 ops = [dict(op, state="failed", error=row.error)
                        for op in (row.params or {}).get("ops") or []]
                 row.params = {**(row.params or {}), "ops": ops}
                 db.commit()
+            elif row is not None and row.status == "running":
+                return {"extension_id": extension_id, "ops": new}
+            if row is not None and idempotency is not None:
+                from models import ExtensionRequest
+                receipt = db.execute(select(ExtensionRequest).where(
+                    ExtensionRequest.user_id == user.id,
+                    ExtensionRequest.key_hash == idempotency[0])
+                    .with_for_update()).scalar_one_or_none()
+                if receipt is not None:
+                    receipt.status_code = 503
+                    receipt.response = {"detail": {"code": "queue",
+                        "message": "Очередь недоступна: дорезка не поставлена"}}
+                    db.commit()
         raise ClipManageError(503, "queue", "Очередь недоступна: дорезка не поставлена")
-    return {"extension_id": extension_id, "ops": new}
+    return response
 
 
 # --- воркер ----------------------------------------------------------------------
@@ -186,7 +316,7 @@ def _claim(extension_id):
     from auth.sessions import now
     with _session() as db:
         extension = _locked_extension(db, extension_id)
-        if extension is None:
+        if extension is None or extension.status != "running":
             return None
         ops = (extension.params or {}).get("ops") or []
         op = next((dict(o) for o in ops if o.get("state") == "pending"), None)
@@ -263,6 +393,8 @@ def _choose(extension_id, parent_id, op):
         extension = _locked_extension(db, extension_id)
         if parent is None or extension is None:
             raise ClipManageError(404, "not_found", "Прогон удалён")
+        if parent.retention_state != "live":
+            raise ClipManageError(409, "run_expired", "Срок хранения файлов прогона истёк")
         result, params = dict(parent.result or {}), dict(parent.params or {})
         check_target(result)
         try:
@@ -368,12 +500,12 @@ def _merge(extension_id, parent_id, op, moment, entry):
             raise ClipManageError(404, "not_found", "Прогон удалён")
         payload = dict(parent.result or {})
         payload["clips"] = [dict(c) for c in payload.get("clips") or []]
-        keys, old = [], None
+        deletion_id, old = None, None
         if op.get("op") == "replace":
             old = find_clip(payload["clips"], op.get("target"))
         if old is not None:
             at = payload["clips"].index(old)
-            keys = drop_record(db, parent, payload, old)
+            deletion_id = drop_record(db, parent, payload, old)
             payload["clips"].insert(at, entry)
         else:
             # Заменяемый клип успели удалить, пока резалась замена: человек
@@ -385,7 +517,7 @@ def _merge(extension_id, parent_id, op, moment, entry):
                 candidate_id=moment["candidate_id"], error="")
         db.commit()
     if old is not None:
-        purge(keys, parent_id, old)
+        purge(deletion_id)
 
 
 def _run_op(extension_id, parent_id, op):
@@ -434,9 +566,8 @@ def run_extend(extension_id: str):
 
     extension_id = str(extension_id)
     with _session() as db:
-        # Под блокировкой — та же гонка с отменой, что у прогона (runner.run_job).
-        extension = db.get(Job, uuid.UUID(extension_id), with_for_update=True)
-        if extension is None or extension.status == "cancelled":
+        extension = _locked_extension(db, extension_id)
+        if extension is None or extension.status != "queued":
             return
         parent_id, user_id = extension.parent_id, extension.user_id
         extension.status = "running"
@@ -471,6 +602,8 @@ def run_extend(extension_id: str):
             except ClipManageError as exc:
                 print(f"Операция не выполнена: {exc.message}", flush=True)
                 _settle_op(extension_id, op["id"], state="failed", error=exc.message)
+            except output_budget.OutputBudgetExceeded as exc:
+                _settle_op(extension_id, op["id"], state="failed", error=str(exc))
             except Exception as exc:  # noqa: BLE001 — одна операция не роняет остальные
                 sys.stdout = real_stdout
                 journal.exception("extend_op_failed", exc)

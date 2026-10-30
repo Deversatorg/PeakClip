@@ -89,7 +89,7 @@ for (const mode of ['legacy', 'react']) {
   });
 }
 
-test('некорректный сохранённый флаг не включает React-форму, default возвращает старую', { timeout: 60_000 }, async t => {
+test('React-форма по умолчанию; старая только явным флагом, default возвращает React', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен'); return; }
   const site = await startSite();
@@ -108,19 +108,19 @@ test('некорректный сохранённый флаг не включа
       }
     });
     const state = await mockHome(page, site.base);
+    // Порция 4 (решение владельца 2026-10-29): без флага — React, испорченный флаг ничего не меняет.
     await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.locator('#react-run-shell').waitFor();
+    assert.equal(await page.locator('#form-section').count(), 0);
+    assert.equal(runFormLoads.length, 1, 'форма по умолчанию — React');
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     assert.equal(await page.locator('#react-run-shell').count(), 0);
-    assert.equal(await page.evaluate(() => typeof window.startJob), 'function');
-    assert.equal(runFormLoads.length, 0, 'legacy не должен загружать модуль React-формы');
-    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
-    await page.locator('#react-run-shell').waitFor();
-    assert.equal(runFormLoads.length, 1, 'React-форма загружается по запросу');
-    assert.equal(await page.evaluate(() => localStorage.getItem('peakclip:run-form')), 'react');
+    assert.equal(await page.evaluate(() => localStorage.getItem('peakclip:run-form')), 'legacy');
     await page.goto(`${site.base}/?runForm=default`, { waitUntil: 'domcontentloaded' });
-    await page.locator('#form-section').waitFor();
+    await page.locator('#react-run-shell').waitFor();
     assert.equal(await page.evaluate(() => localStorage.getItem('peakclip:run-form')), null);
-    assert.equal(await page.locator('#react-run-shell').count(), 0);
+    assert.equal(await page.locator('#form-section').count(), 0);
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
@@ -488,16 +488,22 @@ test('React-форма восстанавливает запуск после с
     await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
     await page.waitForFunction(() => document.querySelector('#startBtn')?.disabled === true);
     assert.equal(healthReads, 1);
+    // P 542d7c5: причина закрытой кнопки видна и рядом с ней, и над формой.
+    await page.locator('#healthBanner').filter({ hasText: 'Сервис сейчас не может нарезать клипы' }).waitFor();
+    assert.match(await page.locator('#startError').textContent(), /Сервис сейчас не может нарезать клипы/);
     const paused = page.waitForResponse(response => new URL(response.url()).pathname === '/api/health');
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await paused;
     assert.equal(healthReads, 2);
     assert.equal(await page.locator('#startBtn').isDisabled(), true);
+    await page.locator('#healthBanner').filter({ hasText: 'приостановлены' }).waitFor();
     const recovered = page.waitForResponse(response => new URL(response.url()).pathname === '/api/health');
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await recovered;
     await page.waitForFunction(() => document.querySelector('#startBtn')?.disabled === false);
     assert.equal(healthReads, 3);
+    assert.equal(await page.locator('#healthBanner').count(), 0);
+    assert.equal(await page.locator('#startError').count(), 0);
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
@@ -521,7 +527,7 @@ test('React-форма объясняет production-отказы запуска
       fixture('POST /api/jobs', 'storage_exhausted', 'p').response,
       fixture('POST /api/jobs', 'pilot_paused', 'p').response,
     ];
-    const messages = [/60/, /очередь/i, /места для обработки/i,
+    const messages = [/60/, /очередь/i, /мало свободного места/i,
       /места для новых клипов/i, /приостановлен/i];
     let posts = 0;
     const state = await mockHome(page, site.base, {
@@ -543,6 +549,10 @@ test('React-форма объясняет production-отказы запуска
       assert.equal(posts, attempt);
       assert.match(await page.locator('#startError').textContent(), messages[attempt - 1]);
     }
+    // P e929ede: пауза из ответа на запуск перепроверяет health, а не ждёт 30 с.
+    const lastPost = state.seen.map(r => r.path + ' ' + r.method).lastIndexOf('/api/jobs POST');
+    assert.ok(state.seen.slice(lastPost + 1).some(r => r.path === '/api/health'),
+      'pilot_paused refusal should re-read /api/health');
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
@@ -827,6 +837,131 @@ test('React-форма держит publishing активным и показы�
   }
 });
 
+test('P 22ed99d: React-форма показывает уже сохранённые клипы упавшего прогона', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ serviceWorkers: 'block' });
+    const materialize = record => ({ status: record.response.status,
+      body: JSON.parse(JSON.stringify(record.response.body).replaceAll('<uuid:1>', 'job-browser')
+        .replaceAll('<uuid:2>', 'run-browser').replaceAll('<ts>', '2026-10-21T19:00:00Z')) });
+    const active = materialize(fixture('GET /api/jobs/active', 'running'));
+    const failed = materialize(fixture('GET /api/jobs/{job_id}', 'done'));
+    const saved = failed.body.clips.length;
+    assert.ok(saved > 0, 'эталон готового прогона содержит клипы');
+    // Хранилище отказало после части клипов: прогон упал, сохранённое осталось.
+    failed.body.status = 'error';
+    failed.body.job.status = 'error';
+    failed.body.error = 'Хранилище не приняло часть файлов';
+    const state = await mockHome(page, site.base, {
+      'GET /api/jobs/active': active,
+      'GET /api/jobs/job-browser': failed,
+    });
+    await page.goto(`${site.base}/?runForm=react`, { waitUntil: 'domcontentloaded' });
+    await page.locator('#status-section [data-status="error"]').waitFor();
+    assert.match(await page.locator('#status-section .run-error[role="alert"]').textContent(),
+      /Хранилище не приняло часть файлов/);
+    await page.locator('#clips-section').waitFor({ state: 'visible', timeout: 10_000 });
+    await page.waitForFunction(count => document.querySelectorAll('#clipDeck .cliptile').length === count, saved);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
+test('P f52b3c1: «Повторить» из истории заполняет форму по умолчанию и запускает те же настройки', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ serviceWorkers: 'block' });
+    const materialize = record => ({ status: record.response.status,
+      body: JSON.parse(JSON.stringify(record.response.body).replaceAll('<uuid:1>', 'job-browser')
+        .replaceAll('<uuid:2>', 'run-browser').replaceAll('<ts>', '2026-10-21T19:00:00Z')) });
+    const failed = materialize(fixture('GET /api/jobs/{job_id}', 'done'));
+    failed.body.status = 'error';
+    failed.body.job.status = 'error';
+    // Платформа, режим, старт и озвучка отличаются от формы по умолчанию: эффект
+    // смены платформы не должен стереть восстановленную озвучку.
+    failed.body.job.retry_params = { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', platform: 'youtube',
+      mode: 'sequential', top: 3, max_duration: 30, vertical: 'off', resolution: '720p', refine: false,
+      seq_start: 3723, audio_language: 'en', dynamic_duration: true };
+    let body = null;
+    const state = await mockHome(page, site.base, {
+      'GET /api/jobs/run-old': failed,
+      'POST /api/jobs': request => { body = request.postDataJSON(); return materialize(fixture('POST /api/jobs', 'ok')); },
+      'GET /api/jobs/job-browser': materialize(fixture('GET /api/jobs/{job_id}', 'queued')),
+    });
+    await page.goto(`${site.base}/?retryRun=run-old#run`, { waitUntil: 'domcontentloaded' });
+    await page.locator('#retryNote').filter({ hasText: 'Настройки восстановлены' }).waitFor();
+    assert.equal(await page.locator('#url').inputValue(), failed.body.job.retry_params.url);
+    assert.equal(await page.locator('input[name="platform"][value="youtube"]').isChecked(), true);
+    // Общая платформа страницы (оформление, герой) следует за формой.
+    assert.equal(await page.evaluate(() => document.body.dataset.src), 'youtube');
+    assert.equal(await page.locator('input[name="mode"][value="sequential"]').isChecked(), true);
+    assert.equal(await page.locator('#seqStartText').inputValue(), '01:02:03');
+    assert.equal(new URL(page.url()).search, '', 'retryRun убран из адреса');
+    assert.equal(state.seen.filter(r => r.path === '/api/jobs' && r.method === 'POST').length, 0, 'ничего не отправлено');
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelector('#status-section'));
+    assert.ok(body, 'запуск отправлен');
+    assert.deepEqual({ url: body.url, platform: body.platform, mode: body.mode, top: body.top,
+      max_duration: body.max_duration, vertical: body.vertical, resolution: body.resolution, refine: body.refine,
+      seq_start: body.seq_start, audio_language: body.audio_language, dynamic_duration: body.dynamic_duration },
+    { url: failed.body.job.retry_params.url, platform: 'youtube', mode: 'sequential', top: 3, max_duration: 30,
+      vertical: 'off', resolution: '720p', refine: false, seq_start: 3723, audio_language: 'en', dynamic_duration: true });
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
+test('React-форма держит потолки тарифа в полях: клипы и качество', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ serviceWorkers: 'block' });
+    const owner = fixture('GET /api/account/quota', 'owner').response;
+    let limited = false;
+    const plan = { ...owner.body.plan, maxClips: 3, maxHeight: 720 };
+    const state = await mockHome(page, site.base, {
+      'GET /api/account/quota': () => limited
+        ? { status: 200, body: { ...owner.body, unlimited: false, plan } } : owner,
+    });
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="resolution"][value="1080p"]').check({ force: true });
+    assert.equal(await page.locator('#top').inputValue(), '5');
+    // Тариф пришёл после выбора (например, вход): поля следуют ему сразу.
+    limited = true;
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('peakclip:account',
+      { detail: { account: { email: 'owner@example.com' } } })));
+    await page.waitForFunction(() => document.querySelector('#top')?.max === '3');
+    await page.waitForFunction(() => document.querySelector('#top')?.value === '3', null, { timeout: 5_000 });
+    assert.equal(await page.locator('#top').inputValue(), '3');
+    assert.equal(await page.locator('input[name="resolution"][value="1080p"]').isDisabled(), true);
+    assert.equal(await page.locator('input[name="resolution"][value="720p"]').isChecked(), true);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
 test('переключение legacy → React → legacy сохраняет активный прогон', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен'); return; }
@@ -902,7 +1037,7 @@ test('главная и предпросмотр источника работа
     browser = await playwright.chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
     const state = await mockHome(page, site.base);
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('label').filter({ has: page.locator('input[name="platform"][value="youtube"]') }).click();
     const url = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
@@ -994,7 +1129,7 @@ test('запуск из формы посылает согласованное �
       'POST /api/jobs': request => { body = request.postDataJSON(); return materialize(acceptedFixture); },
       'GET /api/jobs/job-browser': () => replies[Math.min(reads++, replies.length - 1)],
     });
-    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
     await homeReady(page, state);
     await page.locator('label').filter({ has: page.locator('input[name="platform"][value="twitch"]') }).click();
     await page.locator('#url').fill(acceptedFixture.request.body.url);
@@ -1125,7 +1260,7 @@ test('publishing сохраняет наблюдение и блокировку
       'GET /api/jobs/job-browser': () => phase === 'publishing' ? publishing : done,
     });
     for (let load = 0; load < 2; load++) {
-      await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${site.base}/?runForm=legacy`, { waitUntil: 'domcontentloaded' });
       await homeReady(page, state);
       await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '72%');
       assert.equal(await page.locator('#startBtn').isDisabled(), true);

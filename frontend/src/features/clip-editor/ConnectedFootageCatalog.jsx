@@ -18,6 +18,7 @@ export default function ConnectedFootageCatalog({ controller, selectionStore, do
       }} />
     <FootageUpload domKey={domKey} visible={state.category === 'own' && !!state.data}
       linksAllowed={!!state.data?.links} uploadMb={Number(state.data?.upload_mb) || 500}
+      ownLimit={Number(state.data?.own_limit) || 30} ownRetentionDays={Number(state.data?.own_retention_days) || 10}
       expanded={state.uploadOpen} status={state.uploadStatus}
       onExpandedChange={open => controller.setUploadOpen(domKey, open)}
       onStatus={(text, kind) => controller.setUploadStatus(domKey, text ? { text, kind } : null)}

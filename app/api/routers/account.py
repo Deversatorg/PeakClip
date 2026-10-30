@@ -5,14 +5,37 @@
 Роутер подключается вместе с аккаунтами (см. app.py).
 """
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
+import uuid
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from api.deps import current_user, spend
+from api.deps import current_user, db_session, spend, verified_user
 from api.schemas import ClipDownloadRequest, ClipFavoriteRequest, ClipRatingRequest, RunPinRequest
-from jobs import history, links
+from jobs import history, links, service
+from obs import failures
 from settings import settings
 
 router = APIRouter(prefix="/api", dependencies=[Depends(current_user)])
+
+
+class PilotFeedbackRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    rating: int | None = Field(default=None, ge=1, le=5, strict=True)
+    note: str = Field(default="")
+
+    @field_validator("note")
+    @classmethod
+    def trim_note(cls, value):
+        value = value.strip()
+        if len(value) > 2000:
+            raise ValueError("note must be at most 2000 characters")
+        return value
+
+    @model_validator(mode="after")
+    def require_content(self):
+        if self.rating is None and not self.note:
+            raise ValueError("rating or note is required")
+        return self
 
 
 @router.get("/runs")
@@ -49,6 +72,47 @@ def get_run(run_id: str, user=Depends(current_user)):
         raise HTTPException(404, "Прогон не найден")
     return run
 
+
+@router.put("/runs/{run_id}/pilot-feedback")
+def put_pilot_feedback(run_id: str, payload: PilotFeedbackRequest,
+                       request: Request, user=Depends(verified_user),
+                       db=Depends(db_session)):
+    """Create or edit the signed-in user's feedback for one finished run."""
+    from sqlalchemy import select
+    from models import Job, PilotFeedback
+
+    spend(request, user, "pilot-feedback", 20)
+    try:
+        key = uuid.UUID(run_id)
+    except ValueError:
+        raise HTTPException(404, "Прогон не найден") from None
+    job = db.execute(select(Job).where(
+        Job.id == key, Job.user_id == user.id,
+        Job.status.in_(("done", "error", "cancelled")),
+    ).with_for_update()).scalar_one_or_none()
+    if job is None:
+        raise HTTPException(404, "Прогон не найден")
+    row = db.execute(select(PilotFeedback).where(
+        PilotFeedback.job_id == job.id,
+        PilotFeedback.user_id == user.id,
+    ).with_for_update()).scalar_one_or_none()
+    if row is None:
+        row = PilotFeedback(job_id=job.id, user_id=user.id,
+                            rating=payload.rating, note=payload.note)
+        db.add(row)
+    else:
+        row.rating = payload.rating
+        row.note = payload.note
+    db.commit()
+    db.refresh(row)
+    return {"feedback": {"rating": row.rating, "note": row.note,
+                          "updatedAt": row.updated_at.isoformat()}}
+
+
+@router.get("/account/active-job")
+def active_job(user=Depends(current_user)):
+    """Find a queued/running job after the browser tab was closed."""
+    return {"job": service.active_for(user)}
 
 # Действия в истории (план 2026-10-05): jobs/history_manage.py. Отказы —
 # {code, message}, как у удаления клипа: по коду страница выбирает текст.
@@ -160,7 +224,16 @@ def download_clip(clip_id: str, user=Depends(current_user)):
         raise HTTPException(404, "Файл не найден")
     from jobs import clip_feedback
     clip_feedback.note_download(clip_id, user, via="link")
-    return RedirectResponse(url, status_code=307)
+    return RedirectResponse(url, status_code=307, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/clips/{clip_id}/open")
+def open_clip(clip_id: str, user=Depends(current_user)):
+    """Свежая ссылка при каждом открытии клипа или миниатюры из истории."""
+    url = links.clip_url(clip_id, user.id)
+    if url is None:
+        raise HTTPException(404, "Файл не найден")
+    return RedirectResponse(url, status_code=307, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/clips/{clip_id}/download")
@@ -195,7 +268,12 @@ def render_status(render_id: str, user=Depends(current_user)):
     со свежими подписанными ссылками на новую версию.
     """
     from jobs import queue
-    state = queue.render_status(render_id, user.id)
+    from redis.exceptions import RedisError
+    try:
+        state = queue.render_status(render_id, user.id)
+    except (queue.RenderQueueUnavailable, RedisError) as exc:
+        raise HTTPException(503, "render_queue_unavailable",
+                            headers={"Retry-After": "30"}) from exc
     if state is None:
         raise HTTPException(404, "Перерисовка не найдена")
     return state
@@ -210,9 +288,9 @@ def storage_usage(user=Depends(current_user)):
 def export_account(user=Depends(current_user)):
     """Забрать свои данные одним файлом (8.6 плана).
 
-    Отдаётся то, что сервис о человеке хранит: профиль, прогоны с клипами,
-    расход по месяцам, оценки клипов и что он с клипами делал (скачал,
-    удалил). Файлы сюда не кладутся — они тяжёлые и лежат по
+    Отдаётся профиль, прогоны с клипами, расход, отзывы о прогоне,
+    оценки клипов и действия с ними, настройки, устройства входа и журнал
+    действий. Файлы сюда не кладутся — они тяжёлые и лежат по
     подписанным ссылкам, которые живут пятнадцать минут; в выгрузке вместо
     них список с названиями, размерами и сроком хранения.
 
@@ -224,12 +302,16 @@ def export_account(user=Depends(current_user)):
     from sqlalchemy import select
 
     from db import session_factory
-    from models import Clip, ClipEvent, ClipRating, Job, UsageEvent
+    from models import (AuditLog, Clip, ClipEvent, ClipRating, Invitation, Job,
+                        PilotFeedback, Preset, RenderRequest, Session, UsageEvent)
 
     with session_factory()() as db:
         jobs = db.execute(
             select(Job).where(Job.user_id == user.id).order_by(Job.queued_at.desc())
         ).scalars().all()
+        feedback_by_job = {row.job_id: row for row in db.execute(
+            select(PilotFeedback).where(PilotFeedback.user_id == user.id)
+        ).scalars().all()}
         clips = db.execute(
             select(Clip).where(Clip.user_id == user.id)
         ).scalars().all()
@@ -243,6 +325,15 @@ def export_account(user=Depends(current_user)):
         ).scalars().all()
         clip_events = db.execute(
             select(ClipEvent).where(ClipEvent.user_id == user.id).order_by(ClipEvent.id)
+        ).scalars().all()
+        presets = db.execute(select(Preset).where(Preset.user_id == user.id)).scalars().all()
+        sessions = db.execute(select(Session).where(Session.user_id == user.id)).scalars().all()
+        audit = db.execute(select(AuditLog).where(AuditLog.user_id == user.id)
+                           .order_by(AuditLog.created_at.desc())).scalars().all()
+        invitations = db.execute(select(Invitation).where(Invitation.email == user.email)
+                                 .order_by(Invitation.created_at.desc())).scalars().all()
+        renders = db.execute(select(RenderRequest).where(
+            RenderRequest.user_id == user.id).order_by(RenderRequest.created_at.desc())
         ).scalars().all()
 
         by_job = {}
@@ -264,6 +355,7 @@ def export_account(user=Depends(current_user)):
                 "created_at": _stamp(user.created_at),
                 "email_verified_at": _stamp(user.email_verified_at),
                 "accepted_terms_at": _stamp(user.accepted_terms_at),
+                "accepted_terms_version": user.accepted_terms_version,
             },
             # Все задачи, включая дорезки клипов: выгрузка — это всё, что на
             # человека заведено, а не только то, что показывает история.
@@ -275,14 +367,24 @@ def export_account(user=Depends(current_user)):
                 "platform": job.platform,
                 "title": job.title,
                 "source_url": job.source_url,
-                "params": job.params,
+                "params": _export_job_params(job.params),
                 "queued_at": _stamp(job.queued_at),
                 "finished_at": _stamp(job.finished_at),
                 # Ни стека падения, ни внутренних сведений о прогоне: это наша
                 # кухня, а не данные человека (8.4).
-                "error": job.error,
+                "error": failures.strip_paths(job.error) if job.error else job.error,
+                "feedback": _export_feedback(feedback_by_job.get(job.id)),
                 "clips": by_job.get(str(job.id), []),
             } for job in jobs],
+            "renders": [{
+                "id": str(render.id),
+                "kind": render.kind,
+                "status": render.status,
+                "params": _export_render_data(render.args.get("payload")),
+                "result": _export_render_data(render.result),
+                "created_at": _stamp(render.created_at),
+                "finished_at": _stamp(render.finished_at),
+            } for render in renders],
             "usage": [{
                 "period": event.period,
                 "kind": event.kind,
@@ -308,7 +410,77 @@ def export_account(user=Depends(current_user)):
                 "kind": event.kind,
                 "created_at": _stamp(event.created_at),
             } for event in clip_events],
+            "presets": [{
+                "id": str(preset.id),
+                "name": preset.name,
+                "params": preset.params,
+                "is_default": preset.is_default,
+                "used_count": preset.used_count,
+                "created_at": _stamp(preset.created_at),
+                "updated_at": _stamp(preset.updated_at),
+            } for preset in presets],
+            "sessions": [{
+                "user_agent": session.user_agent,
+                "ip": str(session.ip) if session.ip is not None else None,
+                "created_at": _stamp(session.created_at),
+                "last_seen_at": _stamp(session.last_seen_at),
+                "expires_at": _stamp(session.expires_at),
+                "revoked_at": _stamp(session.revoked_at),
+            } for session in sessions],
+            "audit": [{
+                "action": entry.action,
+                "meta": entry.meta,
+                "ip": str(entry.ip) if entry.ip is not None else None,
+                "created_at": _stamp(entry.created_at),
+            } for entry in audit],
+            "invitations": [{
+                "created_at": _stamp(invite.created_at),
+                "expires_at": _stamp(invite.expires_at),
+                "used_at": _stamp(invite.used_at),
+                "revoked_at": _stamp(invite.revoked_at),
+            } for invite in invitations],
         }
+
+
+_RENDER_MEDIA_FIELDS = frozenset({
+    "url", "clip_url", "vertical_url", "subtitle_url", "version_url",
+    "files", "storage_key", "path",
+})
+
+
+def _export_job_params(value):
+    """Keep launch choices while cleaning historical extension diagnostics."""
+    if isinstance(value, list):
+        return [_export_job_params(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            key: (failures.strip_paths(item)
+                  if key in ("error", "refusal") and isinstance(item, str)
+                  else _export_job_params(item))
+            for key, item in value.items()
+        }
+    return value
+
+
+def _export_render_data(value):
+    """Export edit decisions without expiring media links or internal paths."""
+    if isinstance(value, list):
+        return [_export_render_data(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            key: (failures.describe(RuntimeError(item))["human"]
+                  if key in ("error", "refusal") and isinstance(item, str)
+                  else _export_render_data(item))
+            for key, item in value.items() if key not in _RENDER_MEDIA_FIELDS
+        }
+    return value
+
+
+def _export_feedback(row):
+    if row is None:
+        return None
+    return {"rating": row.rating, "note": row.note,
+            "updated_at": _stamp(row.updated_at)}
 
 
 def _stamp(value):

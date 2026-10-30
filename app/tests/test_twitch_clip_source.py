@@ -392,21 +392,26 @@ def check_api():
     from api.schemas import JobRequest
 
     info = {"title": "Превью на кастинг", "duration": 25.0, "channel": "bethycs"}
-    with mock.patch.object(twitch_clip, "metadata", return_value=info):
-        assert public.twitch_clip_info(SHARE) == info
+    # The production route now receives Request and the verified user from
+    # FastAPI; this direct function test supplies them and isolates rate limits.
+    with mock.patch.object(public, "spend"), \
+         mock.patch.object(twitch_clip, "metadata", return_value=info):
+        assert public.twitch_clip_info(SHARE, None, None) == info
     for address in ("https://www.twitch.tv/videos/123", "https://www.twitch.tv/bethycs"):
         try:
-            public.twitch_clip_info(address)
+            with mock.patch.object(public, "spend"):
+                public.twitch_clip_info(address, None, None)
         except HTTPException as exc:
             assert exc.status_code == 400
         else:
             raise AssertionError(address)
     with mock.patch.object(twitch_clip, "metadata",
-                           side_effect=twitch_clip.TwitchClipError("Клип не найден")):
+                           side_effect=twitch_clip.TwitchClipError("Клип не найден")), \
+         mock.patch.object(public, "spend"):
         try:
-            public.twitch_clip_info(SHARE)
+            public.twitch_clip_info(SHARE, None, None)
         except HTTPException as exc:
-            assert exc.status_code == 502 and "не найден" in exc.detail
+            assert exc.status_code == 502 and "Клип не найден" not in exc.detail
         else:
             raise AssertionError("Missing clip was accepted")
 

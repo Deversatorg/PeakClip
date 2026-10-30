@@ -2,7 +2,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { ActiveReply, StateReply } from '../../shared/api/jobs'
 import type { ActiveJob, JobStatus } from '../../shared/api/jobTypes'
 import { rememberRun, WATCH_KEY } from '../../shared/storage/runMark'
-import { RunStore } from './runStore'
+import { READ_TIMEOUT_MS } from '../../shared/api/jobs'
+import { browserDeps, RunStore } from './runStore'
 
 const deferred = <T>() => {
   let resolve!: (value: T) => void
@@ -41,11 +42,13 @@ function makeStore(options: {
   active?: (signal: AbortSignal) => Promise<ActiveReply>
   job?: (id: string, from: number, signal: AbortSignal) => Promise<StateReply>
   account?: () => Promise<typeof account | null>
+  signedOut?: () => void
 } = {}) {
   const store = new RunStore({
     active: options.active ?? (async () => ({ kind: 'none' })),
     job: options.job ?? (async () => state('running')),
     account: options.account ?? (async () => account),
+    signedOut: options.signedOut ?? (() => undefined),
     hidden: () => false,
     storage: () => storage,
     events: () => window,
@@ -237,4 +240,71 @@ it('позднее определение аккаунта не возвраща
   response.resolve(account)
   await Promise.resolve()
   expect(storage.getItem(WATCH_KEY)).toBeNull()
+})
+
+it.each(['job', 'active'] as const)('P02: зависший GET (%s) кончается сроком, и опрос может идти дальше', async which => {
+  vi.useFakeTimers()
+  const seen: AbortSignal[] = []
+  vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit) => new Promise((_, reject) => {
+    const signal = init?.signal as AbortSignal
+    seen.push(signal)
+    signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+  })))
+  try {
+    const outer = new AbortController()
+    const reply = which === 'job' ? browserDeps.job('job-1', 0, outer.signal) : browserDeps.active(outer.signal)
+    await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS - 1)
+    expect(seen[0]?.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(2)
+    await expect(reply).resolves.toEqual({ kind: 'failed', reason: 'timeout', status: 0 })
+    expect(READ_TIMEOUT_MS).toBe(8_000)
+  } finally { vi.unstubAllGlobals() }
+})
+
+it('баннер: конец прогона виден по «идущего нет», но не по отказу 401', async () => {
+  const replies: ActiveReply[] = [{ kind: 'job', job: { ...job, title: 'Стрим' } as ActiveJob },
+    { kind: 'none' }]
+  const store = makeStore({ active: async () => replies.shift() ?? { kind: 'none' } })
+  cleanup.push(store.subscribe(() => undefined))
+  await store.discover()
+  expect(store.getSnapshot()).toMatchObject({ active: true, jobId: 'job-1', title: 'Стрим', ended: null })
+  await store.discover()
+  expect(store.getSnapshot()).toMatchObject({ active: false, jobId: null, title: null, ended: 'job-1' })
+
+  const refused = makeStore({ active: async () => replies.length ? replies.shift()!
+    : { kind: 'failed', reason: 'status', status: 401 } })
+  replies.push({ kind: 'job', job: job as ActiveJob })
+  cleanup.push(refused.subscribe(() => undefined))
+  await refused.discover()
+  await refused.discover()
+  expect(refused.getSnapshot()).toMatchObject({ active: false, ended: null })
+})
+
+it('баннер: конец наблюдаемого прогона и новая эпоха аккаунта', async () => {
+  const store = makeStore({ job: async () => ({ kind: 'snapshot', data: { status: 'done', log_total: 0,
+    progress: { percent: 100 }, log_lines: [], job: { title: 'Клипы' } } as unknown as JobStatus }) })
+  cleanup.push(store.subscribe(() => undefined))
+  cleanup.push(store.watch('job-2', null, () => undefined))
+  await store.tick()
+  expect(store.getSnapshot()).toMatchObject({ active: false, status: 'done', ended: 'job-2', title: 'Клипы' })
+  store.setOwner({ email: 'b@example.com' })
+  expect(store.getSnapshot()).toMatchObject({ ended: null, title: null, jobId: null })
+})
+
+it('P feaa8bb: 401 опроса или поиска просит перечитать аккаунт один раз за опрос', async () => {
+  const signedOut = vi.fn()
+  const store = makeStore({ signedOut, job: async () => ({ kind: 'signin' }),
+    active: async () => ({ kind: 'failed', reason: 'status', status: 401 }) })
+  cleanup.push(store.subscribe(() => undefined))
+  await store.discover()
+  expect(signedOut).toHaveBeenCalledTimes(1)
+  cleanup.push(store.watch('job-1', null, () => undefined))
+  await store.tick()
+  await store.tick()
+  expect(signedOut).toHaveBeenCalledTimes(2)
+  // Пустой аккаунт после перечитывания — новая эпоха: опрос встаёт.
+  store.setOwner(null, true)
+  expect(store.getSnapshot()).toMatchObject({ active: false, jobId: null })
+  await store.tick()
+  expect(signedOut).toHaveBeenCalledTimes(2)
 })

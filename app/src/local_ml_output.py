@@ -56,22 +56,24 @@ def rank_pool(url, vod_id, candidates, model, status, output_count=1):
         # (small ASR, denoise, captions, resolution) are intentionally separate.
         media = CandidateMediaCache(url, vod_id, model_size='base', language=None)
         enriched = []
-        for index, candidate in enumerate(pool, 1):
-            progress.check_cancelled()
-            print(f'ML features {index}/{len(pool)}: {candidate["time"]}')
-            item = media.enrich(candidate, max_duration=40)
-            if item.get('media_status') == 'audio_error':
-                # One short-lived source/FFmpeg failure must not discard the
-                # rest of an already analysed VOD. Re-resolve the media URL.
-                print(f'ML audio retry for {candidate["candidate_id"]}')
+        with media.lease():
+            for index, candidate in enumerate(pool, 1):
                 progress.check_cancelled()
+                print(f'ML features {index}/{len(pool)}: {candidate["time"]}')
                 item = media.enrich(candidate, max_duration=40)
-            if item.get('media_status') not in {'ok', 'no_speech'}:
-                print(f'ML candidate skipped {candidate["candidate_id"]}: '
-                      f'{item.get("media_status", "unknown")} '
-                      f'({item.get("media_error_type", "unknown")})')
-                continue
-            enriched.append(item)
+                if item.get('media_status') in {'audio_error', 'asr_error'}:
+                    # Retry transient source/FFmpeg/ASR runtime failures once
+                    # while the batch lease is held. Persistent errors are
+                    # skipped below rather than presented as genuine silence.
+                    print(f'ML media retry for {candidate["candidate_id"]}')
+                    progress.check_cancelled()
+                    item = media.enrich(candidate, max_duration=40)
+                if item.get('media_status') not in {'ok', 'no_speech'}:
+                    print(f'ML candidate skipped {candidate["candidate_id"]}: '
+                          f'{item.get("media_status", "unknown")} '
+                          f'({item.get("media_error_type", "unknown")})')
+                    continue
+                enriched.append(item)
         if len(enriched) < output_count:
             raise ValueError(f'Недостаточно кандидатов с проверенными признаками МЛ: '
                              f'{len(enriched)} из {output_count} требуемых')

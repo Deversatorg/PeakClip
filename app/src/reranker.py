@@ -305,9 +305,11 @@ class OllamaReranker(CandidateReranker):
                         candidate,
                     )
                     break
-                except requests.RequestException as exc:
+                except requests.RequestException:
                     had_network_error = True
-                    error = str(exc)
+                    # requests may include the configured endpoint URL (and
+                    # credentials in its query) in its exception message.
+                    error = "ollama_request_failed"
                 except (ValueError, KeyError, TypeError) as exc:
                     error = str(exc)
             if editorial is None:

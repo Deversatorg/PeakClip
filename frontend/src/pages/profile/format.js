@@ -74,6 +74,19 @@ export function timeLabel(iso, lang = 'ru') {
   return date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
 }
 
+function pluralCountLabel(count, key, t, lang, fallback) {
+  const form = new Intl.PluralRules(lang).select(count);
+  return `${count} ${t(`${key}_${form}`, fallback)}`;
+}
+
+export function runCountLabel(count, t, lang = 'ru') {
+  return pluralCountLabel(count, 'prof_count_runs', t, lang, 'прогонов');
+}
+
+export function clipCountLabel(count, t, lang = 'ru') {
+  return pluralCountLabel(count, 'prof_count_clips', t, lang, 'клипов');
+}
+
 /* Названия методов отбора — те же слова, что в форме запуска: человек не должен
    догадываться, что «local_ml» в истории и «Чат + ML» в форме одно и то же. */
 export const METHOD_LABEL = {

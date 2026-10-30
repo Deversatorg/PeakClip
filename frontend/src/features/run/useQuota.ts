@@ -126,8 +126,10 @@ export function useQuota(input: QuotaInput) {
     : { start: Number(ignoreStart) || 0, end: Number(ignoreEnd) || 0 },
   [platform, mode, urlValue, ignoreStart, ignoreEnd])
   const hint = useMemo(() => quotaHint(quota, duration, ignore, t, lang), [quota, duration, ignore, t, lang])
-  const limits = quota && !quota.unlimited
-    ? { maxClips: quota.plan.maxClips, maxHeight: quota.plan.maxHeight }
+  // Ответ без тарифа (пустой, неполный) — форма без потолков, а не падение страницы.
+  const plan = quota && !quota.unlimited ? quota.plan : null
+  const limits = plan && Number.isFinite(plan.maxClips) && Number.isFinite(plan.maxHeight)
+    ? { maxClips: plan.maxClips, maxHeight: plan.maxHeight }
     : emptyLimits
 
   return {

@@ -2,6 +2,7 @@ import os
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 # Ensure app/src is on sys.path
@@ -11,6 +12,7 @@ if SRC_DIR not in sys.path:
 
 from utils import extract_vod_id
 from youtube_analyzer import (
+    fetch_youtube_metadata,
     get_sequential_moments,
     _extract_chapter_moments,
     _extract_uniform_moments,
@@ -19,6 +21,24 @@ from youtube_analyzer import (
 
 
 class TestYouTubeAnalyzer(unittest.TestCase):
+    @patch("youtube_analyzer.subprocess.run")
+    def test_metadata_fetch_has_network_deadline(self, mock_run):
+        mock_run.return_value = SimpleNamespace(
+            stdout='{"id":"dQw4w9WgXcQ","duration":120}')
+        fetched = fetch_youtube_metadata("https://youtu.be/dQw4w9WgXcQ",
+                                         use_cache=False)
+        self.assertEqual(fetched["duration"], 120)
+        self.assertEqual(mock_run.call_args.kwargs.get("timeout"), 120)
+
+    @patch("youtube_analyzer.fetch_youtube_metadata")
+    def test_heatmap_without_duration_stops_before_candidates(self, mock_fetch):
+        mock_fetch.return_value = {
+            "title": "No duration", "duration": None,
+            "heatmap": [{"start_time": 0, "end_time": 10, "value": 1}],
+        }
+        with self.assertRaisesRegex(RuntimeError, "длительность"):
+            get_heatmap_moments("https://youtube.com/watch?v=abcdefghijk")
+
     def test_extract_vod_id_youtube_formats(self):
         cases = [
             ("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "dQw4w9WgXcQ"),

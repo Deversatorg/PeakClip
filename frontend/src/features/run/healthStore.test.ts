@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { HealthStore, type RawHealth } from './healthStore'
 
-const ready: RawHealth = { ok: true, status: 200, data: { ok: true, auth: true } }
+const ready: RawHealth = { ok: true, status: 200, data: { ok: true, auth: true, pilotPaused: false } }
 
 afterEach(() => vi.useRealTimers())
 
@@ -23,12 +23,39 @@ describe('HealthStore', () => {
 
   it('keeps the form closed on invalid and paused replies', async () => {
     const request = vi.fn().mockResolvedValueOnce({ ok: true, status: 200, data: {} })
+      .mockResolvedValueOnce({ ok: true, status: 200, data: { ok: true } })
       .mockResolvedValueOnce({ ok: true, status: 200, data: { ok: true, pilotPaused: true } })
     const store = new HealthStore(request, null)
     await store.load()
     expect(store.getSnapshot().status).toBe('unconfirmed')
+    // P 542d7c5: без pilotPaused запуск не подтверждён, но флаги (вход, лаборатория) читаются.
+    await store.refresh()
+    expect(store.getSnapshot()).toEqual({ status: 'unconfirmed', data: { ok: true, pilotPaused: false } })
     await store.refresh()
     expect(store.getSnapshot().status).toBe('paused')
+  })
+
+  it('an unconfirmed reply keeps the last confirmed pause or failure', async () => {
+    const request = vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, data: { ok: true, pilotPaused: true } })
+      .mockResolvedValueOnce({ ok: true, status: 200, data: { ok: 'yes' } })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ ok: true, status: 200, data: { ok: false, pilotPaused: false } })
+      .mockResolvedValueOnce({ ok: false, status: 502, data: null })
+      .mockResolvedValueOnce(ready)
+    const store = new HealthStore(request, null)
+    await store.load()
+    expect(store.getSnapshot().status).toBe('paused')
+    await store.refresh()
+    expect(store.getSnapshot().status).toBe('paused')
+    await store.refresh().catch(() => {})
+    expect(store.getSnapshot().status).toBe('paused')
+    await store.refresh()
+    expect(store.getSnapshot().status).toBe('unavailable')
+    await store.refresh()
+    expect(store.getSnapshot().status).toBe('unavailable')
+    await store.refresh()
+    expect(store.getSnapshot().status).toBe('ready')
   })
 
   it('retries a failure after 30 seconds and removes its timer on unsubscribe', async () => {
@@ -50,7 +77,7 @@ describe('HealthStore', () => {
     const original = Object.getOwnPropertyDescriptor(page, 'hidden')
     Object.defineProperty(page, 'hidden', { configurable: true, get: () => hidden })
     try {
-      const request = vi.fn().mockResolvedValueOnce({ ok: true, status: 200, data: { ok: false } })
+      const request = vi.fn().mockResolvedValueOnce({ ok: true, status: 200, data: { ok: false, pilotPaused: false } })
         .mockResolvedValue(ready)
       const store = new HealthStore(request, page)
       const unsubscribe = store.subscribe(() => {})

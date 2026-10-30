@@ -6,17 +6,16 @@
   избранное — у клипа: звезда и фильтр «Избранное». Разные объекты и разный
   смысл — порядок против отбора, — поэтому одно не дублирует другое;
 - удаление убирает и запись, и файлы: видео, субтитры, превью и версии в
-  хранилище и на диске. Место освобождается сразу;
+  хранилище и на диске. Обычно место освобождается сразу, а при отказе
+  хранилища удаление доводит до конца часовая уборка;
 - «Очистить всю историю» удаляет всё, включая закреплённое и избранное.
 
 Удаление, как и у клипа (jobs/clip_manage), — навсегда. «Отменить» живёт на
 странице: запрос уходит через 5 секунд после нажатия. Очистка всей истории
 спрашивает подтверждение окном.
 
-Порядок — как у уборки (jobs/cleanup.py): сначала база, потом хранилище и
-диск. Сбой хранилища после коммита оставит объекты без строк — их подберёт
-правило жизненного цикла бакета. Обратный порядок оставил бы в истории
-нарезку со ссылками в пустоту.
+Удаление создаёт в той же транзакции долговечную задачу очистки. После
+коммита стираются объекты и папки; часовая уборка повторит сбой.
 
 Минуты тарифа удаление не возвращает: у usage_events ключ на прогон
 ondelete=SET NULL, расход за месяц остаётся каким был.
@@ -24,7 +23,7 @@ ondelete=SET NULL, расход за месяц остаётся каким бы
 from sqlalchemy import select
 
 import blobs
-from jobs.clip_manage import ClipManageError, active_extension, find_clip, locked_job
+from jobs.clip_manage import ClipManageError, active_extension, find_clip, lock_owner, locked_job
 from jobs.history import ACTIVE, FINISHED
 
 
@@ -94,11 +93,22 @@ def _busy(db, job):
     перерисовка пишет новые версии клипов туда же. Удалённая под ними
     нарезка получила бы файлы, которые никто никогда не уберёт.
     """
-    from jobs import queue
+    from jobs import queue, run_edit_claims
+    if job.retention_state == "deleting":
+        return ClipManageError(409, "run_expired",
+                               "Файлы прогона удаляются — попробуйте позже")
     if active_extension(db, job.id) is not None:
         return ClipManageError(409, "extension_active",
                                "По нарезке ещё режутся клипы — дождитесь конца")
-    if queue.render_touches(job.id, None, job.user_id):
+    if run_edit_claims.held(db, job.id):
+        return ClipManageError(409, "render_pending",
+                               "Клип нарезки сейчас перерисовывается — дождитесь конца")
+    try:
+        touches = queue.render_touches(job.id, None, job.user_id)
+    except queue.RenderQueueUnavailable:
+        return ClipManageError(503, "render_queue_unavailable",
+                               "Не удалось проверить очередь перерисовок — попробуйте позже")
+    if touches:
         return ClipManageError(409, "render_pending",
                                "Клип нарезки сейчас перерисовывается — дождитесь конца")
     return None
@@ -111,35 +121,30 @@ def delete_run(job_id, user):
     законченные дорезки. Возвращает {"removed_objects", "removed_folder"}.
     """
     with _session() as db:
+        from jobs.edit_lock import try_user_edit_lock
+        if not try_user_edit_lock(db, user.id):
+            raise ClipManageError(409, "version_active",
+                                  "Клип сейчас переключает версию — попробуйте позже")
+        lock_owner(db, user)
         job = _run(db, job_id, user)
         refusal = _busy(db, job)
         if refusal is not None:
             raise refusal
-        from models import Job
+        from models import Clip, Job
         children = list(db.execute(select(Job.id).where(Job.parent_id == job.id)).scalars())
-        key, owner = job.id, job.user_id
+        bytes_pending = sum(db.scalars(select(Clip.bytes).where(Clip.job_id == job.id)))
+        from jobs.deletion_tasks import schedule_run
+        task_id = schedule_run(db, job, children, bytes_pending=bytes_pending)
         db.delete(job)
         db.commit()
-    return _purge(key, owner, children)
+    return _purge(task_id)
 
 
-def _purge(job_id, user_id, children=()):
-    """Файлы нарезки в хранилище и на диске. После коммита."""
-    from jobs.cleanup import remove_run_folder
+def _purge(task_id):
+    """Try the committed cleanup now; the hourly cleaner retries failures."""
+    from jobs.deletion_tasks import process_one
 
-    removed_objects = 0
-    if blobs.enabled():
-        try:
-            # Одним префиксом: там и клипы, и версии (v<N>/), и дорезки —
-            # дорезка кладёт файлы в прогон, а не к себе.
-            removed_objects = blobs.delete_prefix(f"users/{user_id}/runs/{job_id}/")
-        except Exception as exc:  # noqa: BLE001 — нарезка из истории уже убрана
-            print(f"Хранилище: файлы удалённой нарезки {job_id} не стёрты ({exc}); "
-                  f"их уберёт правило бакета", flush=True)
-    removed_folder = remove_run_folder(job_id)
-    for child in children:
-        remove_run_folder(child)
-    return {"removed_objects": removed_objects, "removed_folder": removed_folder}
+    return process_one(task_id) or {"removed_objects": 0, "removed_folder": False}
 
 
 def clear_all(user):

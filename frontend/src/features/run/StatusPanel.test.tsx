@@ -7,7 +7,7 @@ import { StatusPanel } from './StatusPanel'
 function run(status: string, patch: Partial<RunState> = {}): RunState {
   return {
     active: true, jobId: 'job-1', status, percent: 0, snapshot: null,
-    startedAt: null, owner: null, epoch: 1, logFrom: 0, failures: 0,
+    startedAt: null, owner: null, epoch: 1, logFrom: 0, failures: 0, title: null, ended: null,
     ...patch,
   }
 }
@@ -50,6 +50,14 @@ describe('StatusPanel', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Задача отменена')
   })
 
+  it('explains a lost queued job using the server error code', () => {
+    const snapshot = { status: 'error', error: 'QueueLost', error_code: 'queue_lost', progress: {},
+      log_lines: [], log_total: 0 } as unknown as RunState['snapshot']
+    render(<StatusPanel state={run('error', { snapshot })} />)
+    expect(screen.getByRole('alert')).toHaveTextContent('Очередь потеряла ожидавшую задачу')
+    expect(screen.getByRole('alert')).toHaveTextContent('Минуты записи не списаны')
+  })
+
   it('moves the bar gently toward the current step while the server works', () => {
     vi.useFakeTimers()
     try {
@@ -61,6 +69,21 @@ describe('StatusPanel', () => {
       const fill = Number((document.querySelector('#barFill') as HTMLElement).style.getPropertyValue('--fill'))
       expect(fill).toBeGreaterThan(0.1)
       expect(fill).toBeLessThan(0.16)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('W01: the last clip creeps toward 98%, leaving the rest to publication', () => {
+    vi.useFakeTimers()
+    try {
+      const snapshot = { status: 'running', progress: { stage: 'cutting', percent: 97,
+        cutting: { current: 4, total: 4 } }, log_lines: [], log_total: 0 } as unknown as RunState['snapshot']
+      render(<StatusPanel state={run('running', { percent: 97, snapshot })} />)
+      act(() => vi.advanceTimersByTime(300_000))
+      const fill = Number((document.querySelector('#barFill') as HTMLElement).style.getPropertyValue('--fill'))
+      expect(fill).toBeGreaterThan(0.975)
+      expect(fill).toBeLessThan(0.98)
     } finally {
       vi.useRealTimers()
     }
@@ -100,5 +123,20 @@ describe('StatusPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Отправить письмо ещё раз' }))
     expect(cancel).toHaveBeenCalledOnce()
     expect(resend).toHaveBeenCalledOnce()
+  })
+
+  it('W01: publication holds the bar at 98–99% and marks the publishing step', () => {
+    const snapshot = { status: 'publishing', progress: { stage: 'cutting', percent: 100 },
+      log_lines: [], log_total: 0 } as unknown as RunState['snapshot']
+    render(<StatusPanel state={run('publishing', { percent: 100, snapshot })} />)
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '99')
+    expect(document.querySelector('[data-stage="publishing"]')).toHaveClass('active')
+    expect(document.querySelector('[data-stage="cutting"]')).toHaveClass('done')
+    expect(document.querySelector('[data-stage="done"]')).not.toHaveClass('done')
+  })
+
+  it('W01: a restored publishing job without progress starts at 98%', () => {
+    render(<StatusPanel state={run('publishing', { percent: null })} />)
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '98')
   })
 })

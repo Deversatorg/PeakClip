@@ -18,6 +18,13 @@ import sys
 import time
 from datetime import datetime, timezone
 import uuid
+
+# Этот тест создаёт пользователя в указанной БД и запускает настоящий ffmpeg
+# и RQ worker. Общий run_all.py не должен делать это на базе разработчика.
+if os.environ.get("PEAKCLIP_RUN_FRAMING_E2E") != "1":
+    print("пропущен: реальный framing E2E запускается с PEAKCLIP_RUN_FRAMING_E2E=1")
+    sys.exit(0)
+
 from fastapi.testclient import TestClient
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -89,6 +96,10 @@ def create_or_get_test_user():
         token = sessions.create(db, user)
         db.commit()
         return user, token
+
+
+def render_headers():
+    return {"Idempotency-Key": f"test-render-{uuid.uuid4().hex}"}
 
 
 def simulate_apply_framing_result(card, result):
@@ -268,7 +279,7 @@ def test_sequential_queue_flow():
                 "subtitle_url": card["field"]["dataset"]["sub"],
                 "mode": "manual",
                 "manual_crop": {"x": 0.2, "y": 0.0, "width": 0.5, "height": 1.0}
-            })
+            }, headers=render_headers())
             assert res1.status_code == 202, f"Expected 202 from queue, got {res1.status_code}: {res1.text}"
             render_id_1 = res1.json()["render_id"]
             print(f"Render 1 enqueued: render_id={render_id_1}, waiting for worker...")
@@ -302,7 +313,7 @@ def test_sequential_queue_flow():
                 "vertical_url": card["field"]["dataset"]["vurl"],
                 "subtitle_url": card["field"]["dataset"]["sub"],
                 "mode": "blur"
-            })
+            }, headers=render_headers())
             assert res2.status_code == 202, f"Expected 202 from queue, got {res2.status_code}: {res2.text}"
             render_id_2 = res2.json()["render_id"]
             print(f"Render 2 enqueued: render_id={render_id_2}, waiting for worker...")
@@ -365,7 +376,7 @@ def test_sequential_queue_flow():
                 "subtitle_url": card["field"]["dataset"]["sub"],
                 "mode": "manual",
                 "manual_crop": {"x": 0.4, "y": 0.0, "width": 0.5, "height": 1.0}
-            })
+            }, headers=render_headers())
             assert res3.status_code == 202, f"Expected 202 from queue, got {res3.status_code}: {res3.text}"
             render_id_3 = res3.json()["render_id"]
             print(f"Render 3 enqueued: render_id={render_id_3}, waiting for worker...")

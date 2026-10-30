@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { dayLabel, humanBytes, methodLabel } from './format';
+import { clipCountLabel, dayLabel, humanBytes, methodLabel } from './format';
 import ClipStage from '../../components/ClipStage';
 import Fold from './Fold';
 import HistoryRun from './HistoryRun';
@@ -11,6 +11,12 @@ import {
   ALL, applyMarks, arrangeHistory, clipRef, countFavorites, countText, emptyKind, withActive,
 } from './historyView.js';
 import { useHistoryActions } from './useHistoryActions';
+import PilotFeedback from './PilotFeedback';
+
+// The API omits signed URLs as soon as a file expires, before hourly cleanup
+// removes its ID. An ID alone must not resurrect controls that lead to 404.
+const clipRoute = (fileId, action, fallback) => fileId && fallback
+  ? `/api/clips/${encodeURIComponent(fileId)}/${action}` : fallback;
 
 /* История клипов.
 
@@ -106,6 +112,25 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
     seenLive.current = activeId;
     setOpenRuns((prev) => new Set(prev).add(activeId));
   }, [activeId]);
+
+  // Serve files through the account-scoped clip endpoints when IDs are
+  // available; retain legacy URLs only for older history records.
+  const routedRuns = useMemo(() => shownRuns.map((run) => ({
+    ...run,
+    clips: run.clips.map((clip) => {
+      const ids = clip.clipIds || {};
+      const verticalPrimary = !!(clip.verticalUrl && clip.vertical && clip.vertical !== 'off');
+      const primaryId = verticalPrimary ? ids.vertical : (ids.horizontal || ids.vertical);
+      return {
+        ...clip,
+        url: clipRoute(ids.horizontal, 'open', clip.url),
+        verticalUrl: clipRoute(ids.vertical, 'open', clip.verticalUrl),
+        mainUrl: clipRoute(primaryId, 'open', clip.mainUrl || clip.verticalUrl || clip.url),
+        downloadUrl: clipRoute(primaryId, 'download', clip.downloadUrl || clip.mainUrl || clip.verticalUrl || clip.url),
+        thumb: clipRoute(ids.thumb, 'open', clip.thumb),
+      };
+    }),
+  })), [shownRuns]);
 
   /* Правка клипа — в том же окне, что сразу после нарезки, но здесь, на
      месте: ClipStage стоит на странице всегда, а initLegacy без формы запуска
@@ -254,7 +279,13 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
     latest.current = {
       onPin, onDeleteRun, onDeleteClip, onFavorite,
       onRated: actions.rememberRating,
-      onStop: (run) => (onStopRun ? onStopRun(run) : null),
+      onStop: async (run) => {
+        if (!onStopRun) return;
+        if (!await onStopRun(run)) {
+          actions.toast(t('js_cancel_retry',
+            'Не удалось остановить. Проверьте статус и попробуйте ещё раз.'), { error: true });
+        }
+      },
       onEdit: (target, clip, intent) => openEditor(target.runId, clip.candidateId, intent),
     };
   });
@@ -270,22 +301,24 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
 
   function renderRun(run) {
     return (
-      <HistoryRun
-        key={run.runId}
-        run={run}
-        open={favoritesOnly ? !favClosed.has(run.runId) : openRuns.has(run.runId)}
-        goneClips={goneClips}
-        t={t}
-        lang={lang}
-        onToggle={toggleRun}
-        onPin={card.onPin}
-        onDelete={card.onDelete}
-        onEdit={card.onEdit}
-        onFavorite={card.onFavorite}
-        onRated={card.onRated}
-        onDeleteClip={card.onDeleteClip}
-        onStop={card.onStop}
-      />
+      <div key={run.runId}>
+        <HistoryRun
+          run={routedRuns.find((item) => item.runId === run.runId) || run}
+          open={favoritesOnly ? !favClosed.has(run.runId) : openRuns.has(run.runId)}
+          goneClips={goneClips}
+          t={t}
+          lang={lang}
+          onToggle={toggleRun}
+          onPin={card.onPin}
+          onDelete={card.onDelete}
+          onEdit={card.onEdit}
+          onFavorite={card.onFavorite}
+          onRated={card.onRated}
+          onDeleteClip={card.onDeleteClip}
+          onStop={card.onStop}
+        />
+        <PilotFeedback runId={run.runId} initialFeedback={run.feedback} t={t} />
+      </div>
     );
   }
 
@@ -343,7 +376,7 @@ export default function ClipHistoryTab({ runs: serverRuns, total, storage, t, la
               </button>
 
               <p className="prof__count" aria-live="polite">
-                {view.clips} {t('prof_count_clips', 'клипов')}
+                {clipCountLabel(view.clips, t, lang)}
               </p>
             </div>
           </Fold>

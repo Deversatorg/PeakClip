@@ -5,7 +5,11 @@ import { useDevMode } from '../../useDevMode'
 import { useHealth } from './useHealth'
 import { ModeSelector } from './SourceCard'
 
-type Props = { state: RunFormState; onChange: (patch: Partial<RunFormState>) => void }
+/** Потолки тарифа (quotaForm.js applyLimits): без тарифа — 20 клипов и 1080p. */
+export interface PlanLimits { maxClips: number; maxHeight: number }
+const NO_LIMITS: PlanLimits = { maxClips: 20, maxHeight: 1080 }
+
+type Props = { state: RunFormState; onChange: (patch: Partial<RunFormState>) => void; limits?: PlanLimits }
 
 const PRESETS: Record<string, Partial<RunFormState>> = {
   best: { top: 1, maxDuration: 45, ignoreStart: 300, ignoreEnd: 0, delay: 15, vertical: 'blur', cutQuality: 'deep' },
@@ -28,7 +32,7 @@ const stepLabels = {
   ignoreEnd: ['aria_skip_less_end', 'aria_skip_more_end', 'Пропустить меньше с конца', 'Пропустить больше с конца'],
 } as const
 
-export default function ParamsCard({ state, onChange }: Props) {
+export default function ParamsCard({ state, onChange, limits = NO_LIMITS }: Props) {
   const { t } = useI18n()
   const devMode = useDevMode()
   const health = useHealth()
@@ -97,7 +101,7 @@ export default function ParamsCard({ state, onChange }: Props) {
       <ModeSelector state={state} onChange={onChange} />
       {!clip && <h3 className="gcard__t" id="whatTitle">{t('hdr_what', 'Сколько и какой длины')}</h3>}
       <div className="params">
-        {!clip && stepper('top', 'lbl_clips', 'Клипов за прогон', 1, 20, 1)}
+        {!clip && stepper('top', 'lbl_clips', 'Клипов за прогон', 1, limits.maxClips, 1)}
         {!clip && stepper('maxDuration', 'lbl_max_dur', 'Максимум на клип', 5, 180, 5)}
       </div>
       {!clip && <p className="metric metric--sum" id="totalMetric">{t('js_total_up_to', 'Итого до ')}{seconds(clipCount * state.maxDuration)}{t('js_ready_video', ' готового видео')}</p>}
@@ -142,16 +146,18 @@ export default function ParamsCard({ state, onChange }: Props) {
       <h3 className="gcard__t">{t('hdr_looks', 'Как это будет выглядеть')}</h3>
       <p className="gcard__label" id="resLabel">{t('lbl_resolution', 'Качество видео')}</p>
       <div className="segs" id="resOpts" role="radiogroup" aria-labelledby="resLabel">
-        {(['480p', '720p', '1080p'] as const).map((value, i) => <label className={`seg seg--${['fast', 'rec', 'pro'][i]}`} key={value}>
+        {(['480p', '720p', '1080p'] as const).map((value, i) => { const locked = parseInt(value, 10) > limits.maxHeight
+          return <label className={`seg seg--${['fast', 'rec', 'pro'][i]}${locked ? ' is-locked' : ''}`} key={value}>
           <input type="radio" name="resolution" value={value} className="vh" checked={state.resolution === value}
-            onChange={() => selectLook('resolution', value)} />
+            disabled={locked} onChange={() => selectLook('resolution', value)} />
           <span className="seg__box sketchy"><span className="seg__name">{value}</span>
             <span className="seg__meta">{t(['badge_res_480', 'badge_res_720', 'badge_res_1080'][i], ['Быстро', 'Оптимально', 'Исходник'][i])}</span>
             <span className="seg__more"><span className="seg__more-in"><span className="seg__more-txt">
               {t(['hint_res_480', 'hint_res_720', 'hint_res_1080'][i], ['Быстрый рендер и небольшой файл.', 'Оптимально для вертикальных площадок.', 'Исходное качество записи.'][i])}
             </span></span></span>
+            {locked && <span className="seg__lock">{t('quota_res_locked', 'в платном тарифе')}</span>}
           </span>
-        </label>)}
+        </label> })}
       </div>
 
       {scan && <div id="qualityGroup" className={presetExpanded || revealed && chosen('resolution') ? '' : 'hidden'}>

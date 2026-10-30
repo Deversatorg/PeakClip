@@ -162,6 +162,34 @@ best, notes = te._best_of(["Скромники", "領袖 текст"], [])
 check_true("all-hard-reject list returns nothing usable", best is None)
 check("two candidates, two explanations", len(notes), 2)
 
+long_title = "The streamer unexpectedly revealed the entire mystery behind the missing treasure"
+short_title = "The mystery is solved"
+best, notes = te._best_of([long_title, short_title], [], language="en", max_len=27)
+check("choose a complete short answer over a title that would be cut", best, short_title)
+saved_gen = te._ollama_generate_one
+try:
+    answers = iter([long_title, short_title])
+    te._ollama_generate_one = lambda *_args, **_kwargs: next(answers)
+    title = te.call_llm_title_api({"language": "en", "used_titles": []}, max_len=27)
+    check("provider selection respects the caller's title limit", title, short_title)
+finally:
+    te._ollama_generate_one = saved_gen
+saved_call = te.call_llm_title_api
+try:
+    te.call_llm_title_api = lambda *_args, **_kwargs: long_title
+    title = te.generate_clip_title(
+        [{"start": 0, "end": 2, "text": "I found the missing key!"}],
+        punchline_time=1.0, max_len=27, llm_available=True, language="en")
+    check("never ship an overlong model answer cut in the middle", title, None)
+    import speech
+    title = speech.pick_title(
+        [{"start": 0, "end": 2, "text": "I found the missing key!"}],
+        punchline_time=1.0, max_len=27, llm_available=True, language="en")
+    check("an overlong model answer uses a complete fallback phrase", title,
+          "I found the missing key")
+finally:
+    te.call_llm_title_api = saved_call
+
 print()
 print("таймаут генерации выводится из замера, а не назначен")
 # Прежде здесь стояло жёсткое «6 секунд», и на живом прогоне заголовки начинали
@@ -258,6 +286,30 @@ segs = [
 ]
 fb_title = speech.pick_title(segs, punchline_time=6.0, used_titles=["Сломал стол"], llm_available=False)
 check("picks next best candidate when primary is in used_titles", fb_title, "Уронил микрофон на пол")
+
+# 5. Batch ASR often puts several sentences in one long segment. The old
+# fallback cut the full segment at 60 characters, leaving a dangling title.
+segs = [{"start": 0.0, "end": 30.0,
+         "text": "I come back that night. We eat. I get on the roof of the"}]
+fb_title = speech.pick_title(segs, punchline_time=10.0, llm_available=False)
+check("long ASR segment yields a complete sentence", fb_title, "I come back that night")
+
+# 6. A real punchline within a batch segment should beat earlier narration.
+segs = [{"start": 0.0, "end": 30.0,
+         "text": "I kept talking for ten minutes. The roof collapsed! Then I ran away"}]
+fb_title = speech.pick_title(segs, punchline_time=16.0, llm_available=False)
+check("sentence near punchline wins", fb_title, "The roof collapsed")
+
+# 7. When the ASR has no sentence punctuation, truncation still must not end
+# on a dangling English connector.
+segs = [{"start": 0.0, "end": 30.0,
+         "text": "I get on the roof of the building and then something happens"}]
+fb_title = speech.pick_title(segs, punchline_time=10.0, max_len=27,
+                             llm_available=False)
+check("English truncation drops hanging connector", fb_title, "I get on the roof")
+fb_title = speech.pick_title(segs, punchline_time=10.0, max_len=27,
+                             used_titles=["I get on the roof"], llm_available=False)
+check("truncated title does not repeat a used title", fb_title, None)
 
 print()
 print("название на языке видео (2026-10-04)")

@@ -73,11 +73,11 @@ $env:MPLBACKEND = 'Agg'
 $env:PYTHONIOENCODING = 'utf-8'
 $env:PEAKCLIP_CACHE_DIR = "$PWD/.test-cache/verification"
 .\.venv\Scripts\python.exe app/tests/run_all.py
-node --test app/tests/test_training_preview.cjs
 Remove-Item Env:PEAKCLIP_CACHE_DIR
 ```
 
-The script runner executes both main's script tests and ML's unittest files.
+The script runner executes Python and Node.js tests, including both main's
+script tests and ML's unittest files.
 The integration regression suite checks ASR response unpacking, persistent cache
 selection, candidate identity, YouTube option forwarding, and HTTP pages/assets.
 Tests use synthetic data and mocks: they are not a new VOD/model-quality benchmark.

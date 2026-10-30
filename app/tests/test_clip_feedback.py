@@ -24,6 +24,7 @@ import subprocess
 import sys
 import urllib.request
 import uuid
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -282,8 +283,11 @@ def run_service():
                                     ("vertical", f"clip_{n}_{title}_vertical.mp4")):
                     key = blobs.key_for(user_id, job.id, name)
                     blobs.client().put_object(Bucket=bucket, Key=key, Body=b"video")
+                    # Как пишет публикация: у клипа есть срок хранения. Слитый
+                    # сервер (production) не подписывает ссылку на клип без него.
                     row = Clip(job_id=job.id, user_id=user_id, kind=kind_, storage_key=key,
-                               bytes=5, title=title, candidate_id=f"cand-{uid}")
+                               bytes=5, title=title, candidate_id=f"cand-{uid}",
+                               expires_at=datetime.now(timezone.utc) + timedelta(days=7))
                     db.add(row)
                     db.flush()
                     files[kind_] = str(row.id)

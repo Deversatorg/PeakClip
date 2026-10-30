@@ -8,7 +8,13 @@ interface elements. The CLI simply ignores it.
 One job runs at a time, so a single module-level state guarded by a lock is
 enough — no need for per-job plumbing through every function signature.
 """
+import os
+import signal
+import subprocess
 import threading
+import time
+
+_ORIGINAL_SUBPROCESS_RUN = subprocess.run
 
 _lock = threading.Lock()
 
@@ -94,10 +100,46 @@ def request_cancel():
 
 
 def _terminate(proc):
+    """Stop a process and, on POSIX, every child in its private process group."""
     try:
-        proc.terminate()
+        if os.name == "posix" and getattr(proc, "pid", None):
+            os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+            # The direct child may exit while one of its descendants keeps
+            # running. Give the whole group a short grace period, then reap it.
+            try:
+                os.killpg(proc.pid, 0)
+            except ProcessLookupError:
+                return
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=2)
+        else:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except (subprocess.TimeoutExpired, AttributeError):
+                kill = getattr(proc, "kill", None)
+                if kill is not None:
+                    kill()
+                    proc.wait(timeout=2)
     except Exception:
         pass
+
+
+def _process_is_running(proc):
+    poll = getattr(proc, "poll", None)
+    if poll is not None:
+        return poll() is None
+    return getattr(proc, "returncode", None) is None
+
+
+def cleanup_cancellable(proc):
+    """Stop a still-running process tree after an interrupted wait."""
+    if _process_is_running(proc):
+        _terminate(proc)
 
 
 def is_cancelled():
@@ -144,6 +186,68 @@ def add_active_process(proc):
 def remove_active_process(proc):
     with _lock:
         _active_procs.discard(proc)
+
+
+def start_cancellable(cmd, **kwargs):
+    """Start and register a command; POSIX descendants share a private group."""
+    check_cancelled()
+    if os.name == "posix":
+        # _terminate uses proc.pid as a process-group id; never allow a caller
+        # to place this child in the worker's own group.
+        kwargs["start_new_session"] = True
+    proc = subprocess.Popen(cmd, **kwargs)
+    add_active_process(proc)
+    return proc
+
+
+def run_cancellable(cmd, **kwargs):
+    """Run a captured subprocess that request_cancel can stop promptly."""
+    # Keep module-level subprocess.run doubles used by existing tests usable.
+    if subprocess.run is not _ORIGINAL_SUBPROCESS_RUN:
+        return subprocess.run(cmd, **kwargs)
+    check = kwargs.pop("check", False)
+    timeout = kwargs.pop("timeout", None)
+    capture_output = kwargs.pop("capture_output", False)
+    if capture_output:
+        if kwargs.get("stdout") is not None or kwargs.get("stderr") is not None:
+            raise ValueError("stdout and stderr arguments may not be used with capture_output")
+        kwargs["stdout"] = subprocess.PIPE
+        kwargs["stderr"] = subprocess.PIPE
+    proc = start_cancellable(cmd, **kwargs)
+    try:
+        if timeout is None and _cancel_checker is None:
+            stdout, stderr = proc.communicate()
+        else:
+            deadline = None if timeout is None else time.monotonic() + timeout
+            while True:
+                check_cancelled()
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                try:
+                    stdout, stderr = proc.communicate(
+                        timeout=0.25 if remaining is None else min(0.25, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        check_cancelled()
+                        raise subprocess.TimeoutExpired(cmd, timeout) from None
+        result = subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+    finally:
+        # An exception from communicate (including RQ's timeout exception)
+        # must not leave the subprocess tree behind.
+        cleanup_cancellable(proc)
+        remove_active_process(proc)
+        for stream in (getattr(proc, "stdin", None), getattr(proc, "stdout", None),
+                       getattr(proc, "stderr", None)):
+            if stream is not None:
+                stream.close()
+    if is_cancelled():
+        raise InterruptedError("Job was cancelled by user")
+    if check and result.returncode:
+        raise subprocess.CalledProcessError(result.returncode, cmd,
+                                            output=result.stdout, stderr=result.stderr)
+    return result
 
 
 def _blank():

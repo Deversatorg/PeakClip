@@ -35,6 +35,7 @@ SETUP_LEAD = 6         # lead-in before the chat reaction starts (chat reacts AF
                        # the punchline, so the setup sits just before the spike)
 DEFAULT_NOISE_DB = -30  # fallback silence threshold if loudness can't be measured
 MIN_SILENCE = 0.35     # min pause length (s) counted as a cut point
+SILENCE_PROBE_TIMEOUT = 120  # audio-only probe of a bounded clip buffer
 
 # How far a sequential clip may run past max_duration when dynamic_duration is
 # on, to land on the end of the sentence instead of cutting mid-word. Matches
@@ -93,7 +94,9 @@ def get_mean_volume(video_path):
     """Return the mean volume (dB) of the clip, or None. Used to adapt the
     silence threshold so pauses are found even under loud music/background."""
     cmd = [FFMPEG, "-i", video_path, "-vn", "-af", "volumedetect", "-f", "null", "-"]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = progress.run_cancellable(cmd, capture_output=True, text=True,
+                                      encoding="utf-8", errors="replace",
+                                      timeout=SILENCE_PROBE_TIMEOUT)
     match = re.search(r"mean_volume:\s*(-?\d+\.?\d*) dB", result.stderr)
     return float(match.group(1)) if match else None
 
@@ -107,7 +110,9 @@ def get_silences(video_path, noise_db=DEFAULT_NOISE_DB, min_dur=MIN_SILENCE):
         "-f", "null", "-"
     ]
 
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = progress.run_cancellable(cmd, capture_output=True, text=True,
+                                      encoding="utf-8", errors="replace",
+                                      timeout=SILENCE_PROBE_TIMEOUT)
 
     silences = []
     start_time = None
@@ -267,8 +272,9 @@ def _burn_clip_subtitles(clean_path, target_path, words, style_id, duration,
             [{"words": words}], 0.0, duration,
             style_id=style_id, canvas=canvas, position_y=position_y
         )
-    except Exception as e:
-        return False, f"build_ass failed: {e}"
+    except Exception:
+        # The error is copied into job history and the user-visible run log.
+        return False, "Не удалось подготовить субтитры"
     if not ass_text or not count:
         return False, "нет линий субтитров для прожига"
 
@@ -276,8 +282,8 @@ def _burn_clip_subtitles(clean_path, target_path, words, style_id, duration,
     try:
         with open(ass_path, "w", encoding="utf-8") as f:
             f.write(ass_text)
-    except OSError as e:
-        return False, f"failed to write temp ass: {e}"
+    except OSError:
+        return False, "Не удалось создать временный файл субтитров"
 
     cleanup = [ass_path]
     try:
@@ -295,19 +301,15 @@ def _burn_clip_subtitles(clean_path, target_path, words, style_id, duration,
             *(meta_args or []),
             tmp_target
         ]
-        res = subprocess.run(cmd, cwd=output_dir, capture_output=True, text=True)
+        res = _run_quiet(cmd, cwd=output_dir)
         if res.returncode == 0 and os.path.isfile(tmp_target) and os.path.getsize(tmp_target) > 0:
-            if os.path.lexists(target_path):
-                try:
-                    os.remove(target_path)
-                except OSError:
-                    pass
             os.replace(tmp_target, target_path)
             return True, None
-        err = (res.stderr or "").strip().splitlines()[-1:] if res.stderr else ["ffmpeg error"]
-        return False, f"ffmpeg error: {' '.join(err)}"
-    except Exception as e:
-        return False, str(e)
+        return False, "Не удалось вшить субтитры (FFmpeg)"
+    except InterruptedError:
+        raise
+    except Exception:
+        return False, "Не удалось вшить субтитры"
     finally:
         _cleanup_burn_assets(cleanup)
 
@@ -436,8 +438,8 @@ def _run_quiet(cmd, cwd=None):
     # Cyrillic and emoji. Windows would otherwise decode that output as
     # cp1252, blow up in subprocess' reader thread and leave us with no
     # stderr to report when a pass actually fails.
-    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace")
+    return progress.run_cancellable(cmd, cwd=cwd, capture_output=True, text=True,
+                                    encoding="utf-8", errors="replace")
 
 
 def _render_wide(buffer_file, clean_path, burned_path, clip_start, clip_end, output_dir,
@@ -513,7 +515,7 @@ def remove_buffer_leftovers(buffer_file):
 #
 # Ни одно из имён не может принадлежать клипу: клипы называются clip_N_...
 _WORK_PREFIXES = ("buffer_", "_wide_", "_burn_subs", "_sendcmd_", "_burn_font", "_fonts",
-                  "_meta_", "_ytinfo")
+                  "_meta_", "_ytinfo", "_tmp_burn_")
 _WORK_SUFFIXES = ("_asr.wav",)
 
 
@@ -843,9 +845,9 @@ def _download_once(url, buffer_file, buffer_start_sec, buffer_end_sec, resolutio
                            audio_language=audio_language)
     # stderr перехватывается, чтобы узнать причину отказа: блокировку YouTube
     # нельзя пережидать клип за клипом, её надо назвать человеку.
-    proc_dl = subprocess.Popen(cmd_dl, stderr=subprocess.PIPE, text=True,
-                               encoding="utf-8", errors="replace")
-    progress.add_active_process(proc_dl)
+    proc_dl = progress.start_cancellable(
+        cmd_dl, stderr=subprocess.PIPE, text=True,
+        encoding="utf-8", errors="replace")
     try:
         _, err = proc_dl.communicate()
         ret_dl = proc_dl.returncode
@@ -860,6 +862,7 @@ def _download_once(url, buffer_file, buffer_start_sec, buffer_end_sec, resolutio
                 raise SourceBlocked(blocked)
             raise subprocess.CalledProcessError(ret_dl, cmd_dl, stderr=tail)
     finally:
+        progress.cleanup_cancellable(proc_dl)
         progress.remove_active_process(proc_dl)
 
 
@@ -1050,6 +1053,8 @@ class _AsrAhead:
         pending_key, future = pending
         try:
             result = future.result()
+        except InterruptedError:
+            raise
         except Exception as e:
             print(f"  Background speech recognition failed ({e}); recognising again.")
             return None
@@ -1424,9 +1429,8 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                 # сохраняются в words.json — ниже, когда известны геометрия
                 # обеих версий и якорь раскладки «вебка + экран».
                 #
-                # .ass при нарезке больше не пишется: он хранит то, что вшито в
-                # вертикаль (его же берёт перекадрирование), а у чистого клипа
-                # не вшито ничего.
+                # Слова и .ass сохраняются для последующего редактирования;
+                # burn_subs отдельно оформляет копии чистых мастеров.
                 speech_known = bool(subtitles) and (from_captions or asr_on)
                 clip_word_list = (subs.clip_words(segments, clip_start, clip_end)
                                   if speech_known else [])
@@ -1518,6 +1522,8 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                                 f"{key}={value:.2f}s"
                                 for key, value in report["timing_breakdown"].items())
                             print(f"  Framing timing: {timing_text}")
+                except InterruptedError:
+                    raise
                 except Exception as e:
                     print(f"  Vertical rendering failed: {e}")
                     report = None
@@ -1533,10 +1539,14 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                                      output_args=meta_args)
                     else:
                         with timings.track("encode"):
-                            subprocess.run(_build_trim_cmd(buffer_file, clean_output_file,
-                                                           clip_start, clip_end,
-                                                           output_args=meta_args), check=True)
-                # Слова клипа — геометрия обеих версий и слова с таймингами.
+                            progress.run_cancellable(
+                                _build_trim_cmd(buffer_file, clean_output_file,
+                                                clip_start, clip_end,
+                                                output_args=meta_args), check=True)
+                # A native vertical source uses the wide clean master. Establish
+                # this before recording geometry for subtitle layout.
+                if report is not None and vertical_used == vertical.NATIVE_MODE:
+                    link_or_copy(clean_output_file, clean_v_file)
                 canvases = {}
                 if speech_known:
                     for target, path in (("horizontal", clean_output_file),
@@ -1570,7 +1580,6 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
                         vertical_file = os.path.basename(vert_out)
                         vertical_conf = report["confidence"]
                     elif vertical_used == vertical.NATIVE_MODE:
-                        link_or_copy(clean_output_file, clean_v_file)
                         vertical_file = os.path.basename(vert_out)
                         print("  Source is already vertical; the clip itself is the 9:16 version.")
                     else:
@@ -1739,8 +1748,13 @@ def create_clips(url, timestamps, max_duration=45, output_dir=None, re_encode=Tr
         with open(index_path, "w", encoding="utf-8-sig", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=list(clip_records[0].keys()))
             writer.writeheader()
-            writer.writerows({**record, 'clip_version': json.dumps(
-                record['clip_version'], ensure_ascii=False, allow_nan=False)} for record in clip_records)
+            writer.writerows({
+                **record,
+                'clip_version': json.dumps(record['clip_version'], ensure_ascii=False,
+                                           allow_nan=False),
+                'subtitles': json.dumps(record['subtitles'], ensure_ascii=False,
+                                        allow_nan=False),
+            } for record in clip_records)
         print(f"\nClip index saved to {index_path}")
 
     if not clip_records and first_error is not None:

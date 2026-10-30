@@ -16,6 +16,7 @@ import subprocess
 import sys
 import uuid
 from datetime import timedelta
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.dirname(HERE)
@@ -67,7 +68,8 @@ def run():
         env=dict(os.environ, PYTHONIOENCODING="utf-8"),
         capture_output=True, text=True, encoding="utf-8", errors="replace")
     if migrate.returncode != 0:
-        check("схема накатилась", migrate.stderr[-500:], "")
+        check("схема накатилась", migrate.returncode, 0)
+        print((migrate.stderr or migrate.stdout)[-1000:])
         return
 
     from fastapi.testclient import TestClient
@@ -77,12 +79,18 @@ def run():
     import cutter
     from auth import passwords
     from auth.sessions import now
+    from auth import ratelimit
     from config import OUTPUT_DIR
     from db import session_factory
     from jobs import extend, moment_pool, queue, service, sweeper
-    from models import Job, UsageEvent, User
+    from models import Job, Plan, UsageEvent, User
+    from settings import settings
 
     with session_factory()() as db:
+        # The invited pilot migrates free to three clips. Exercise the richer
+        # add/replace matrix under an explicit five-clip test plan instead of
+        # silently depending on the pre-pilot free default.
+        db.get(Plan, "free").max_clips = 5
         user = User(email="owner@example.com", password_hash=passwords.hash_password("dlinnyiparol"),
                     display_name="owner", email_verified_at=now(), accepted_terms_at=now())
         db.add(user)
@@ -164,6 +172,8 @@ def run():
         client.post("/api/auth/login", json={"email": "owner@example.com", "password": "dlinnyiparol"})
 
         print("отказы до постановки")
+        rate_key = f"clip-ops:{user_id}"
+        ratelimit.reset(rate_key)
         parent, folder = make_run(["c1", "c2", "c3"], pool)
         url = f"/api/jobs/{parent}/clips"
 
@@ -172,14 +182,17 @@ def run():
             detail = body.get("detail")
             return answer.status_code, (detail.get("code") if isinstance(detail, dict) else detail)
 
-        check("больше клипов, чем даёт тариф (3 + 3 > 5) — 402",
-              code(client.post(url, json={"count": 3})), (402, "plan_clips"))
-        check("занятый момент вручную — 409",
-              code(client.post(url, json={"candidate_id": "c1"})), (409, "moment_unavailable"))
-        check("выбранный момент — это один клип — 400",
-              client.post(url, json={"count": 2, "candidate_id": "c4"}).status_code, 400)
-        check("заменить несуществующий клип — 404",
-              code(client.post(f"{url}/nope/replace", json={})), (404, "clip_not_found"))
+        with patch.object(ratelimit, "_client", return_value=None):
+            check("больше клипов, чем даёт тариф (3 + 3 > 5) — 402",
+                  code(client.post(url, json={"count": 3})), (402, "plan_clips"))
+            check("занятый момент вручную — 409",
+                  code(client.post(url, json={"candidate_id": "c1"})), (409, "moment_unavailable"))
+            check("выбранный момент — это один клип — 400",
+                  client.post(url, json={"count": 2, "candidate_id": "c4"}).status_code, 400)
+            check("заменить несуществующий клип — 404",
+                  code(client.post(f"{url}/nope/replace", json={})), (404, "clip_not_found"))
+        check("rejected clip operations refund their hourly rate-limit charge",
+              len(ratelimit._local_hits.get(rate_key, [])), 0)
 
         other, _ = make_run(["c1"], pool)
         with session_factory()() as db:
@@ -205,8 +218,34 @@ def run():
         check("ничего не поставлено в очередь", enqueued, [])
 
         print()
+        print("общая ёмкость GPU-очереди")
+        with session_factory()() as db:
+            waiting_owner = User(email="waiting@example.com",
+                                 password_hash=passwords.hash_password("dlinnyiparol"),
+                                 display_name="waiting", email_verified_at=now(),
+                                 accepted_terms_at=now())
+            db.add(waiting_owner)
+            db.flush()
+            waiting = Job(user_id=waiting_owner.id, kind="run", status="queued",
+                          platform="twitch", source_url="https://www.twitch.tv/videos/2")
+            db.add(waiting)
+            db.commit()
+            waiting_id = waiting.id
+        with patch.object(settings, "queue_max_waiting", 1):
+            check("дорезка не обходит общий предел ожидания",
+                  code(client.post(url, json={"count": 1})), (503, "queue_full"))
+        check("отказ не создал дорезку", extension_of(parent), None)
+        with session_factory()() as db:
+            db.delete(db.get(Job, waiting_id))
+            db.commit()
+
+        print()
         print("постановка и приписывание к ждущей дорезке")
-        answer = client.post(url, json={"count": 2})
+        ratelimit.reset(rate_key)
+        with patch.object(ratelimit, "_client", return_value=None):
+            answer = client.post(url, json={"count": 2})
+        check("accepted clip operation consumes one hourly rate-limit slot",
+              len(ratelimit._local_hits.get(rate_key, [])), 1)
         check("202 и две операции", (answer.status_code, len(answer.json()["ops"])), (202, 2))
         extension_id = answer.json()["extension_id"]
         check("в очередь поставлена дорезка", enqueued, [(extension_id, queue.EXTEND_FUNC)])
@@ -290,7 +329,7 @@ def run():
             usage = db.execute(select(UsageEvent)
                                .where(UsageEvent.job_id == uuid.UUID(extension_id))).scalar_one()
         check("учёт: минут ноль, без счёта, клипов 3",
-              (usage.kind, usage.source_minutes, usage.clips), ("unmetered", 0.0, 3))
+              (usage.kind, usage.source_minutes, usage.clips), ("unmetered_final", 0.0, 3))
 
         print()
         print("лимит операций на прогон")
@@ -351,6 +390,129 @@ def run():
         ext = extension_of(fourth)
         check("умерший воркер: дорезка — ошибка, операция — «не удалось»",
               (ext[1], ext[2][0]["state"]), ("error", "failed"))
+
+        print()
+        print("ответ Redis потерян при постановке")
+        fifth, _ = make_run(["c1"], pool)
+        original_enqueue = queue.enqueue
+        try:
+            queue.enqueue = lambda *_args, **_kwargs: (_ for _ in ()).throw(
+                ConnectionError("Redis reply lost"))
+            check("API возвращает временный отказ",
+                  code(client.post(f"/api/jobs/{fifth}/clips", json={"count": 1},
+                                   headers={"Idempotency-Key": "queue-refusal-retry"})),
+                  (503, "queue"))
+        finally:
+            queue.enqueue = original_enqueue
+        failed = extension_of(fifth)
+        check("запись и операция закрыты после неясного ответа",
+              (failed[1], failed[2][0]["state"]), ("error", "failed"))
+        with session_factory()() as db:
+            failed_row = db.get(Job, uuid.UUID(failed[0]))
+            check("отклонённая дорезка имеет срок завершения для очистки",
+                  failed_row.finished_at is not None, True)
+            # Older extension rows may contain diagnostic text written before
+            # public error redaction. The parent job view must sanitize both
+            # the summary and each operation when reading them back.
+            failed_row.error = "Ошибка /app/output/private/clip.mp4"
+            failed_row.params = {**failed_row.params, "ops": [
+                {**op, "error": "media https://cdn.example/clip.mp4?token=secret"}
+                for op in failed_row.params["ops"]]}
+            db.commit()
+        legacy_view = client.get(f"/api/jobs/{fifth}").json()["extension"]
+        check("старый путь дорезки скрыт в ответе",
+              "/app/output/private/clip.mp4" in legacy_view["error"], False)
+        check("старая подписанная ссылка операции скрыта в ответе",
+              "https://cdn.example/clip.mp4?token=secret" in legacy_view["ops"][0]["error"], False)
+        exported_runs = client.get("/api/account/export").json()["runs"]
+        exported_extension = next(row for row in exported_runs if row["id"] == failed[0])
+        check("выгрузка аккаунта очищает ошибку операции дорезки",
+              "https://cdn.example/clip.mp4?token=secret" in
+              exported_extension["params"]["ops"][0]["error"], False)
+        with session_factory()() as db:
+            parent_row = db.get(Job, fifth)
+            clips = [dict(clip) for clip in parent_row.result["clips"]]
+            clips[0]["subtitle_error"] = "ffmpeg /app/output/private/burn.ass failed"
+            clips[0]["subtitles"] = {
+                "error": "media https://cdn.example/burn.ass?token=secret"}
+            parent_row.result = {**parent_row.result, "clips": clips}
+            db.commit()
+        legacy_clip = client.get(f"/api/jobs/{fifth}").json()["clips"][0]
+        check("старый путь ошибки субтитров скрыт в ответе задания",
+              "/app/output/private/burn.ass" in legacy_clip["subtitle_error"], False)
+        check("старая ссылка ошибки субтитров скрыта в ответе задания",
+              "https://cdn.example/burn.ass?token=secret" in
+              legacy_clip["subtitles"]["error"], False)
+        extend.run_extend(failed[0])
+        check("поздняя копия в RQ не запускает отклонённую дорезку",
+              extension_of(fifth)[1], "error")
+        retried = client.post(f"/api/jobs/{fifth}/clips", json={"count": 1},
+                              headers={"Idempotency-Key": "queue-refusal-retry"})
+        check("ошибка очереди допускает retry с тем же ключом",
+              retried.status_code, 202)
+        if retried.status_code == 202:
+            extend.run_extend(retried.json()["extension_id"])
+
+        print()
+        print("потерянный ответ API: durable replay и конфликт ключа")
+        sixth, _ = make_run(["c1"], pool)
+        replay_url = f"/api/jobs/{sixth}/clips"
+        replay_key = "clip-add-replay-test"
+        ratelimit.reset(rate_key)
+        with patch.object(ratelimit, "_client", return_value=None):
+            first = client.post(replay_url, json={"count": 1},
+                                headers={"Idempotency-Key": replay_key})
+            repeated = client.post(replay_url, json={"count": 1},
+                                   headers={"Idempotency-Key": replay_key})
+            conflict = client.post(replay_url, json={"count": 2},
+                                   headers={"Idempotency-Key": replay_key})
+        check("повтор возвращает исходный 202 и те же ops",
+              (repeated.status_code, repeated.json()), (first.status_code, first.json()))
+        check("потерянный ответ не добавил вторую op",
+              len(extension_of(sixth)[2]), 1)
+        check("replay возвращает затраченный лимит частоты",
+              len(ratelimit._local_hits.get(rate_key, [])), 1)
+        check("тот же ключ с другим телом безопасно конфликтует",
+              code(conflict), (409, "idempotency_conflict"))
+        with session_factory()() as db:
+            from models import ExtensionRequest
+            key_hash = extend.idempotency_for(sixth, [{"op": "add"}], replay_key)[0]
+            request_row = db.query(ExtensionRequest).filter_by(key_hash=key_hash).one()
+            request_row.created_at = now() - timedelta(hours=25)
+            request_row.key_expires_at = now() - timedelta(seconds=1)
+            db.commit()
+        with patch.object(ratelimit, "_client", return_value=None):
+            expired_key_retry = client.post(replay_url, json={"count": 1},
+                                            headers={"Idempotency-Key": replay_key})
+        check("после окна 24ч тот же ключ допускает новую операцию",
+              (expired_key_retry.status_code, len(extension_of(sixth)[2])), (202, 2))
+        if expired_key_retry.status_code == 202:
+            extend.run_extend(expired_key_retry.json()["extension_id"])
+
+        seventh, _ = make_run(["c1"], pool)
+        durable_url = f"/api/jobs/{seventh}/clips"
+        durable_headers = {"Idempotency-Key": "replay-after-extension-finished"}
+        queued_before_durable = len(enqueued)
+        accepted_after_finish = client.post(durable_url, json={"count": 1},
+                                            headers=durable_headers)
+        extend.run_extend(accepted_after_finish.json()["extension_id"])
+        replay_after_finish = client.post(durable_url, json={"count": 1},
+                                          headers=durable_headers)
+        check("receipt переживает завершение extension",
+              (replay_after_finish.status_code, replay_after_finish.json()),
+              (accepted_after_finish.status_code, accepted_after_finish.json()))
+        check("после завершения replay не создаёт новый extension",
+              len(enqueued), queued_before_durable + 1)
+        with session_factory()() as db:
+            key_hash = extend.idempotency_for(sixth, [{"op": "add"}], replay_key)[0]
+            receipt = db.query(ExtensionRequest).filter_by(key_hash=key_hash).one()
+            receipt.key_expires_at = now() - timedelta(seconds=1)
+            db.commit()
+        removed = extend.cleanup_requests(now())
+        with session_factory()() as db:
+            check("scheduled cleaner удаляет истёкший receipt",
+                  db.query(ExtensionRequest).filter_by(key_hash=key_hash).count(), 0)
+        check("cleanup возвращает число удалённых ключей", removed, 1)
 
     for path in folders:
         shutil.rmtree(path, ignore_errors=True)

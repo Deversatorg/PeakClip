@@ -89,8 +89,8 @@ export default function How() {
       </article>
       <article className="factcard reveal">
         <div className="factcard__bar"></div>
-        <h3 data-i18n="how_fact3_h">Всё считается локально</h3>
-        <p data-i18n="how_fact3_p">Скан, распознавание речи и рендер идут на вашей машине — в браузере, в Docker или из командной строки. Ни видео, ни чат, ни ссылка никуда не выгружаются.</p>
+        <h3 data-i18n="how_fact3_h">Обработка зависит от установки</h3>
+        <p data-i18n="how_fact3_p">В бесплатном пилоте для приглашённых обработка идёт на сервере PeakClip. При самостоятельной установке видео обрабатывается на вашем компьютере.</p>
       </article>
     </div>
   </div>

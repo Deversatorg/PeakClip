@@ -1,6 +1,6 @@
-import { fetchActiveJob, fetchJob, type ActiveReply, type StateReply } from '../../shared/api/jobs'
+import { fetchActiveJob, fetchJob, READ_TIMEOUT_MS, type ActiveReply, type StateReply } from '../../shared/api/jobs'
 import type { ActiveJob, JobStatus } from '../../shared/api/jobTypes'
-import { loadAccount } from '../../useAccount'
+import { loadAccount, refreshAccount } from '../../useAccount'
 import { forgetRun, ownerTag, rememberRun, watchedRun } from '../../shared/storage/runMark'
 import { JobWatch, type WatchEvent } from './jobWatch'
 import { isTerminalJob } from './jobStatus'
@@ -18,6 +18,10 @@ export interface RunState {
   epoch: number
   logFrom: number
   failures: number
+  /** Название из описания задания (для баннера), пока сервер его прислал. */
+  title: string | null
+  /** Прогон этого владельца, конец которого стор увидел в этой вкладке. */
+  ended: string | null
 }
 
 export type Recovery =
@@ -29,16 +33,20 @@ interface StoreDeps {
   active: (signal: AbortSignal) => Promise<ActiveReply>
   job: (jobId: string, logFrom: number, signal: AbortSignal) => Promise<StateReply>
   account: () => Promise<{ email?: string | null } | null>
+  /** 401 от опроса или поиска: перечитать аккаунт (P feaa8bb). Ответ без
+   * аккаунта начнёт новую эпоху — опрос встанет, панель и баннер сбросятся. */
+  signedOut: () => void
   hidden: () => boolean
   storage: () => Storage | null
   events: () => Window | null
   page: () => Document | null
 }
 
-const browserDeps: StoreDeps = {
-  active: signal => fetchActiveJob({ signal }),
-  job: (id, from, signal) => fetchJob(id, from, { signal }),
+export const browserDeps: StoreDeps = {
+  active: signal => fetchActiveJob({ signal, timeoutMs: READ_TIMEOUT_MS }),
+  job: (id, from, signal) => fetchJob(id, from, { signal, timeoutMs: READ_TIMEOUT_MS }),
   account: loadAccount,
+  signedOut: () => { void refreshAccount() },
   hidden: () => typeof document !== 'undefined' && document.hidden,
   storage: () => { try { return typeof localStorage === 'undefined' ? null : localStorage } catch { return null } },
   events: () => typeof window === 'undefined' ? null : window,
@@ -47,7 +55,7 @@ const browserDeps: StoreDeps = {
 
 export const emptyRunState: RunState = {
   active: false, jobId: null, status: null, percent: null, snapshot: null,
-  startedAt: null, owner: null, epoch: 0, logFrom: 0, failures: 0,
+  startedAt: null, owner: null, epoch: 0, logFrom: 0, failures: 0, title: null, ended: null,
 }
 
 /** Единственный источник задания для главной и шапки. UI подписывается, но не опрашивает сам. */
@@ -180,12 +188,16 @@ export class RunStore {
       const reply = await this.deps.active(controller.signal)
       if (controller.signal.aborted || epoch !== this.state.epoch) return { kind: 'failed', reason: 'network', status: 0 }
       this.lastDiscovery = { epoch, at: Date.now(), reply }
+      if (reply.kind === 'failed' && reply.status === 401) this.deps.signedOut()
       if (!this.watcher.id) {
         if (reply.kind === 'job') this.publish({ active: true, jobId: reply.job.job_id,
-          status: reply.job.status || null, startedAt: reply.job.started_at || reply.job.queued_at || null })
+          status: reply.job.status || null, startedAt: reply.job.started_at || reply.job.queued_at || null,
+          title: reply.job.title || (reply.job.job_id === this.state.jobId ? this.state.title : null), ended: null })
         else if ((reply.kind === 'none' || (reply.kind === 'failed' && reply.reason === 'status')) &&
           !(this.state.snapshot && this.state.status && isTerminalJob(this.state.status))) {
-          this.publish({ active: false, jobId: null, status: null, percent: null, snapshot: null })
+          // Только «идущего нет» означает конец прогона; отказ (например, 401) — нет.
+          const ended = reply.kind === 'none' && this.state.active && this.state.jobId ? this.state.jobId : this.state.ended
+          this.publish({ active: false, jobId: null, status: null, percent: null, snapshot: null, title: null, ended })
         }
         this.scheduleDiscovery()
       }
@@ -219,7 +231,7 @@ export class RunStore {
     this.discoveryController?.abort()
     this.legacyListener = listener
     this.publish({ active: true, jobId, status: 'queued', percent: null, snapshot: null,
-      startedAt, logFrom: 0, failures: 0 })
+      startedAt, logFrom: 0, failures: 0, title: jobId === this.state.jobId ? this.state.title : null, ended: null })
     this.attach()
     this.watcher.start(jobId, this.state.epoch)
     this.scheduleDiscovery()
@@ -250,7 +262,7 @@ export class RunStore {
     this.stopWatching()
     const storage = this.deps.storage()
     if (storage) forgetRun(storage, jobId)
-    this.publish({ active: false, status: finalStatus })
+    this.publish({ active: false, status: finalStatus, ended: jobId })
     this.announce(jobId, false)
   }
 
@@ -275,8 +287,10 @@ export class RunStore {
       this.publish({ active: !isTerminalJob(event.data.status), jobId: event.jobId,
         status: event.data.status, percent: event.data.progress?.percent ?? null,
         snapshot: event.data, logFrom: event.data.log_total ?? this.watcher.cursor, failures: 0,
-        startedAt: this.state.startedAt || event.data.job?.started_at || event.data.job?.queued_at || null })
+        startedAt: this.state.startedAt || event.data.job?.started_at || event.data.job?.queued_at || null,
+        title: this.state.title || event.data.job?.title || null })
     } else if (event.kind === 'offline') this.publish({ failures: event.failures })
+    else if (event.kind === 'signin' && event.first) this.deps.signedOut()
     this.legacyListener?.(event)
     if ((event.kind === 'snapshot' && isTerminalJob(event.data.status)) || event.kind === 'gone') {
       if (this.state.jobId === event.jobId) this.finish(event.jobId, event.kind === 'snapshot' ? event.data.status : null)

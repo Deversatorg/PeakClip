@@ -31,6 +31,11 @@ class Session(Base):
     # прогресса раз в 1.2 с превратится в запись в базу с той же частотой.
     last_seen_at: Mapped[datetime] = now_column()
     expires_at: Mapped[datetime] = ts_column(nullable=False)
+    # Browser persistence is a client-side choice. The existing configured
+    # server-side idle expiry remains the limit for both kinds of session; keep
+    # this policy here so sliding renewals do not make session cookies durable.
+    # Existing rows default to True to preserve remembered browser sessions.
+    remember_me: Mapped[bool] = mapped_column(nullable=False, default=True, server_default="true")
     # Выход гасит куки И помечает строку. Без второго выход на украденном
     # устройстве не даёт ничего.
     revoked_at: Mapped[datetime | None] = ts_column()

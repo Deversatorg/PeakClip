@@ -15,11 +15,14 @@
     py tests/test_subtitles_post_render.py
 """
 import json
+from io import BytesIO
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import uuid
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.dirname(HERE)
@@ -293,6 +296,53 @@ try:
         tag = answer.headers.get("etag")
         again = client.get(url + "&style=neon_drop&target=vertical", headers={"if-none-match": tag})
         check("повтор того же стиля — 304", again.status_code, 304)
+
+        # Expensive preview reads must stop before touching the clip once the
+        # per-user/IP request budget is exhausted.
+        from fastapi import HTTPException
+        with mock.patch("api.routers.public.spend",
+                        side_effect=HTTPException(429, "rate_limited")) as spend, \
+             mock.patch("api.routers.public.rerender._find_clip") as find_clip:
+            limited = client.get(url + "&style=neon_drop&target=vertical")
+            check("предпросмотр субтитров ограничен по частоте", limited.status_code, 429)
+            check("лимит применяется до чтения клипа", find_clip.called, False)
+            check("лимит предпросмотра — 60 запросов в минуту",
+                  spend.call_args.args[2:], ("subtitle-preview:minute", 60))
+        frame_url = url.replace("/api/clips/subtitles?", "/api/clips/subtitles/frame?")
+        frame = client.get(frame_url + "&t=0.75&style=neon_drop&target=vertical")
+        check("запасной кадр: PNG без кеширования",
+              (frame.status_code, frame.headers.get("content-type"),
+               frame.headers.get("cache-control")),
+              (200, "image/png", "private, no-store"))
+        if frame.status_code == 200:
+            from PIL import Image
+            with Image.open(BytesIO(frame.content)) as image:
+                alpha = image.convert("RGBA").getchannel("A")
+                check("запасной кадр: прозрачный фон и видимый текст",
+                      (image.size, alpha.getextrema()[0] == 0,
+                       alpha.getextrema()[1] > 0),
+                      ((720, 1280), True, True))
+        wide_frame = client.get(frame_url + "&t=0.75&target=horizontal")
+        if wide_frame.status_code == 200:
+            with Image.open(BytesIO(wide_frame.content)) as image:
+                check("запасной кадр: горизонтальный холст", image.size, (1280, 720))
+        else:
+            check("запасной кадр: горизонтальный ответ", wide_frame.status_code, 200)
+        check("кадр за пределами клипа — 422",
+              client.get(frame_url + "&t=5").status_code, 422)
+        check("NaN не попадает в ffmpeg",
+              client.get(frame_url + "&t=NaN").status_code, 422)
+        with mock.patch("api.routers.public.rerender._find_clip",
+                        side_effect=rerender.RerenderError(404, "Файл клипа не найден")):
+            with mock.patch("api.routers.public.subtitle_frame.render") as render_frame:
+                check("чужой клип: кадр не рендерится",
+                      client.get(frame_url + "&t=0.75").status_code, 404)
+                check("чужой клип: ffmpeg не запущен", render_frame.called, False)
+        with mock.patch("api.subtitle_frame.subprocess.run",
+                        side_effect=subprocess.TimeoutExpired("ffmpeg", 8)):
+            slow = client.get(frame_url + "&t=0.75")
+            check("зависший ffmpeg: управляемый отказ",
+                  (slow.status_code, slow.headers.get("retry-after")), (503, "5"))
         check("неизвестный стиль — 422", client.get(url + "&style=nope").status_code, 422)
         check("нет клипа — 404",
               client.get(f"/api/clips/subtitles?clip=/files/{job}/missing.mp4").status_code, 404)
@@ -303,6 +353,10 @@ try:
                 fh.write(data)
         src = client.get(f"/api/clips/source?clip=/files/{job}/{base}_vertical.mp4&target=vertical")
         check("исходник 9:16 — чистый мастер вертикали", (src.status_code, src.content), (200, b"clean-v"))
+        check("исходник для плеера открывается inline",
+              src.headers.get("content-disposition", "").startswith("inline;"), True)
+        check("исходник владельца не кэшируется общим прокси",
+              src.headers.get("cache-control"), "private, no-store")
         src = client.get(f"/api/clips/source?clip=/files/{job}/{base}.mp4&target=horizontal")
         check("исходник 16:9 — чистый мастер горизонтали", (src.status_code, src.content), (200, b"clean-h"))
         os.remove(os.path.join(folder, f"{base}.clean.mp4"))
@@ -323,6 +377,25 @@ try:
               (gone.status_code, gone.json()["detail"]["code"]), (404, "no_words"))
 finally:
     shutil.rmtree(folder, ignore_errors=True)
+
+print()
+print("ограничение запасного рендера")
+from contextlib import ExitStack  # noqa: E402
+from fastapi import HTTPException  # noqa: E402
+from api import subtitle_frame  # noqa: E402
+
+with ExitStack() as slots:
+    slots.enter_context(subtitle_frame.slot())
+    slots.enter_context(subtitle_frame.slot())
+    try:
+        with subtitle_frame.slot():
+            pass
+    except HTTPException as exc:
+        check("третий одновременный кадр отклонён", exc.status_code, 503)
+    else:
+        check("третий одновременный кадр отклонён", 200, 503)
+with subtitle_frame.slot():
+    check("слоты освобождены после завершения", True, True)
 
 print()
 if failures:

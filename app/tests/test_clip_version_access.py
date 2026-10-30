@@ -1,14 +1,13 @@
-"""Лабораторные версии клипа в режиме сервиса: только администратор (2026-10-18).
+"""Лабораторные версии клипа скрыты в режиме сервиса.
 
 Маршруты /api/runs/{run}/candidates/{cand}/versions[/{version}/ratings] читают
 и пишут лабораторную SQLite: рецепты версий и оценки 0–3 под общим
 reviewer_id="local-user". В режиме сервиса им хватало входа: любой вошедший,
 зная run_id чужого прогона, читал рецепты его версий и дописывал оценки. Теперь
-туда пускают только администратора — почему не владельца, сказано в
-public._check_version_access. Локальный режим (без базы) проверяет
+маршруты скрыты даже от администратора: у SQLite нет владельца. Локальный режим (без базы) проверяет
 test_clip_store.py.
 
-Без базы — что каждый маршрут версий стоит под require_admin. Со своей базой
+Без базы — что каждый маршрут версий требует входа. Со своей базой
 Postgres, как test_clip_feedback.py, — запросы трёх человек: владельца прогона,
 постороннего и администратора. Хранилище не нужно: маршруты его не трогают.
 Часть с базой пропускается без PEAKCLIP_DATABASE_URL.
@@ -53,7 +52,7 @@ if SOURCE_URL:
 
 from fastapi.routing import APIRoute  # noqa: E402
 
-from api.deps import require_admin  # noqa: E402
+from api.deps import current_user  # noqa: E402
 from api.routers import public  # noqa: E402
 
 failures = []
@@ -68,15 +67,14 @@ def check(name, got, expected):
 
 
 # --- без базы ----------------------------------------------------------------
-print("маршруты версий под require_admin")
-# Новый маршрут версий с одним current_user вернул бы дыру — поэтому проверяются
-# все маршруты с /versions в пути, а не три известных по имени.
+print("маршруты версий требуют входа")
+# Проверяются все маршруты с /versions в пути, а не три известных по имени.
 guards = {f"{','.join(sorted(route.methods))} {route.path}":
-          any(dep.call is require_admin for dep in route.dependant.dependencies)
+          any(dep.call is current_user for dep in route.dependant.dependencies)
           for route in public.router.routes
           if isinstance(route, APIRoute) and "/versions" in route.path}
 check("маршрутов версий три", len(guards), 3)
-check("у каждого — require_admin", guards, dict.fromkeys(guards, True))
+check("у каждого — current_user", guards, dict.fromkeys(guards, True))
 
 
 # --- с базой -----------------------------------------------------------------
@@ -162,7 +160,7 @@ def run_service():
             print()
             print("посторонний на чужом прогоне")
             refusal = answer(other.get(versions))
-            check("рецепты версий — 403", refusal[0], 403)
+            check("рецепты версий — 404", refusal[0], 404)
             check("оценка — тот же отказ",
                   answer(other.post(ratings, json={"relevance": 0})), refusal)
             check("история оценок — тот же отказ", answer(other.get(ratings)), refusal)
@@ -177,16 +175,13 @@ def run_service():
             check("отказы ничего не записали", lab.clip_rating_history(run_id, "c1", version_id), [])
 
             print()
-            print("администратор — лаборатория как была")
-            got = admin.get(versions)
-            check("рецепты версий",
-                  (got.status_code, [item["version_id"] for item in got.json().get("versions", [])]),
-                  (200, [version_id]))
-            check("оценка — 200", admin.post(ratings, json={"relevance": 2}).status_code, 200)
-            check("в истории она одна, под лабораторным local-user",
-                  [(row["reviewer_id"], row["relevance"])
-                   for row in admin.get(ratings).json()["ratings"]], [("local-user", 2)])
+            print("администратор — тоже без доступа к общей SQLite")
+            check("рецепты версий скрыты", answer(admin.get(versions)), refusal)
+            check("запись оценки скрыта",
+                  answer(admin.post(ratings, json={"relevance": 2})), refusal)
+            check("история оценок скрыта", answer(admin.get(ratings)), refusal)
             check("несуществующий прогон — 404", admin.get(ghost).status_code, 404)
+            check("отказ не записал оценку", lab.clip_rating_history(run_id, "c1", version_id), [])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

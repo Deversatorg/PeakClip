@@ -70,6 +70,8 @@ export function clipOpsRefusal(
     sequential_replace: ['js_ops_err_sequential', 'В режиме «подряд» части не заменяются — дорежьте следующие.'],
     single_clip: ['js_ops_err_single_clip', 'Это нарезка готового клипа: других моментов у неё нет.'],
     clip_not_found: ['js_ops_err_not_found', 'Клип не найден — возможно, он уже удалён.'],
+    // P 12f8a22: файлы прогона уже удаляются по сроку хранения.
+    run_expired: ['js_ops_err_expired', 'Срок хранения файлов прогона истёк.'],
     clip_busy: ['js_ops_err_clip_busy', 'Этот клип уже заменяется.'],
     moment_unavailable: ['js_ops_err_moment', 'Этот момент уже занят — выберите другой.'],
     queue: ['js_ops_err_queue', 'Очередь недоступна — попробуйте чуть позже.'],

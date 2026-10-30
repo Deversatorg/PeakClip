@@ -120,4 +120,20 @@ describe('React run start sequence', () => {
         expect.objectContaining({ timeoutMs: 18_000 }))
     } finally { vi.useRealTimers() }
   })
+
+  it('P02: a hanging active-job check after a lost reply ends in 8 s as uncertain', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit) => new Promise((_, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+    })))
+    try {
+      const launch = deps({ submit: vi.fn().mockResolvedValue(lost), recover: undefined })
+      let settled = false
+      const result = startRun(ready, launch).finally(() => { settled = true })
+      await vi.advanceTimersByTimeAsync(7_999)
+      expect(settled).toBe(false)
+      await vi.advanceTimersByTimeAsync(2)
+      expect(await result).toEqual({ kind: 'uncertain', reply: lost })
+    } finally { vi.unstubAllGlobals(); vi.useRealTimers() }
+  })
 })

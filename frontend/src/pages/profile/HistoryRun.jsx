@@ -146,41 +146,60 @@ function LiveClock({ since }) {
    сам. */
 function StopButton({ run, stopping, t, onStop }) {
   const [armed, setArmed] = useState(false);
+  const [requesting, setRequesting] = useState(false);
+  const [failed, setFailed] = useState(false);
   const timer = useRef(null);
   useEffect(() => () => clearTimeout(timer.current), []);
   const title = run.title || '';
-  if (stopping) {
+  if (stopping || requesting) {
     return (
-      <button type="button" className="hbtn hbtn--danger hbtn--wide" disabled>
+      <button type="button" className="hbtn hbtn--danger hbtn--wide" disabled aria-busy={requesting}>
         <span className="hbtn__label">{t('status_cancelling', 'Останавливаю...')}</span>
       </button>
     );
   }
   return (
-    <button
-      type="button"
-      className={'hbtn hbtn--danger hbtn--wide' + (armed ? ' is-armed' : '')}
-      aria-label={(armed ? t('hist_live_stop_sure', 'Точно остановить?')
-        : t('btn_cancel', 'Остановить')) + (title ? ': ' + title : '')}
-      title={t('hist_live_stop_hint', 'Остановить нарезку. Уже готовые клипы останутся')}
-      onClick={() => {
-        clearTimeout(timer.current);
-        if (!armed) {
-          setArmed(true);
-          timer.current = setTimeout(() => setArmed(false), 4000);
-          return;
-        }
-        setArmed(false);
-        onStop(run);
-      }}
-    >
-      <svg className="hicon" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
-        <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
-      </svg>
-      <span className="hbtn__label">
-        {armed ? t('hist_live_stop_sure', 'Точно остановить?') : t('btn_cancel', 'Остановить')}
-      </span>
-    </button>
+    <>
+      <button
+        type="button"
+        className={'hbtn hbtn--danger hbtn--wide' + (armed ? ' is-armed' : '')}
+        aria-label={(armed ? t('hist_live_stop_sure', 'Точно остановить?')
+          : t('btn_cancel', 'Остановить')) + (title ? ': ' + title : '')}
+        title={t('hist_live_stop_hint', 'Остановить нарезку. Уже готовые клипы останутся')}
+        onClick={async () => {
+          clearTimeout(timer.current);
+          if (!armed) {
+            setArmed(true);
+            timer.current = setTimeout(() => setArmed(false), 4000);
+            return;
+          }
+          setArmed(false);
+          setFailed(false);
+          setRequesting(true);
+          let accepted = false;
+          try {
+            accepted = await onStop(run);
+          } catch {
+            accepted = false;
+          } finally {
+            setRequesting(false);
+          }
+          if (!accepted) setFailed(true);
+        }}
+      >
+        <svg className="hicon" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
+        </svg>
+        <span className="hbtn__label">
+          {armed ? t('hist_live_stop_sure', 'Точно остановить?') : t('btn_cancel', 'Остановить')}
+        </span>
+      </button>
+      {failed ? (
+        <p className="prof__runerror" role="alert">
+          {t('err_offline', 'Сервер недоступен. Проверьте соединение.')}
+        </p>
+      ) : null}
+    </>
   );
 }
 
@@ -503,6 +522,24 @@ const CLIP_FORMS = { one: '{n} клип', few: '{n} клипа', many: '{n} кл
 // Сколько кадров на плёнке свёрнутой нарезки; остальное — плиткой «+N».
 const STRIP = 4;
 
+const FAILURE_KEYS = {
+  NoMoments: 'hist_failure_no_moments',
+  NoClipsProduced: 'hist_failure_no_clips',
+  IncompleteUpload: 'hist_failure_upload',
+  QuotaRefused: 'hist_failure_quota',
+  UnknownDuration: 'hist_failure_duration',
+  QueueUnavailable: 'hist_failure_service',
+  QuotaUnavailable: 'hist_failure_service',
+  WorkerLost: 'hist_failure_service',
+  DiskCapacityError: 'hist_failure_service',
+};
+
+function failureText(run, t, lang) {
+  if (lang === 'ru' && run.errorMessage) return run.errorMessage;
+  return t(FAILURE_KEYS[run.errorKind] || 'hist_error_generic',
+    'The run failed. Please try again.');
+}
+
 function HistoryRun({
   run, open, goneClips, t, lang, onToggle, onPin, onDelete, onEdit, onFavorite, onDeleteClip,
   onRated, onStop,
@@ -618,6 +655,11 @@ function HistoryRun({
               {new Date(run.expiresAt).toLocaleDateString(lang === 'pl' ? 'pl-PL' : (lang === 'en' ? 'en-US' : 'ru-RU'))}</>) : null}
           </p>
         )}
+        {!isLive && run.status === 'error' ? (
+          <p className="prof__runerror">
+            {failureText(run, t, lang)}
+          </p>
+        ) : null}
 
         {/* Ход прогона: этап теми же словами, что шаги на главной, «клип 3
             из 5» на нарезке и полоса. Полоса — та же величина, что процент
@@ -716,7 +758,13 @@ function HistoryRun({
               )}
             </div>
           ) : (
-          <div className="hbar" role="group" aria-label={t('prof_run_actions', 'Действия с нарезкой')}>
+            <>
+              {['error', 'cancelled', 'empty'].includes(run.status) ? (
+                <Link className="hbtn hbtn--open prof__retry" to={`/?retryRun=${encodeURIComponent(run.runId)}#run`}>
+                  {t('hist_retry_run', 'Повторить с этими настройками')}
+                </Link>
+              ) : null}
+              <div className="hbar" role="group" aria-label={t('prof_run_actions', 'Действия с нарезкой')}>
             <button
               type="button"
               className="hbtn hbtn--pin"
@@ -746,7 +794,8 @@ function HistoryRun({
             >
               <TrashIcon />
             </button>
-          </div>
+              </div>
+            </>
           )}
         </div>
         </div>
@@ -793,7 +842,7 @@ function HistoryRun({
    нарезок при каждом пересчёте, хотя у большинства ничего не поменялось;
    сравнение по полям и по самим клипам (их объекты переиспользуются)
    отсекает такие пустые перерисовки. */
-const RUN_FIELDS = ['runId', 'title', 'sourceUrl', 'platform', 'status', 'reranker', 'startedAt',
+const RUN_FIELDS = ['runId', 'title', 'sourceUrl', 'platform', 'status', 'errorMessage', 'errorKind', 'reranker', 'startedAt',
   'vodDurationSec', 'elapsedSec', 'expiresAt', 'pinned', 'pinnedAt', 'gone', 'liveClips', 'live'];
 
 function sameCard(prev, next) {

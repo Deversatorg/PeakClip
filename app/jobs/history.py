@@ -5,9 +5,12 @@
 Имена в camelCase — по той же причине. Мок удалён; за совпадением формы с тем,
 что показывает профиль, следит tests/test_history_contract.py.
 """
+import os
+
 from sqlalchemy import func, select
 
 from jobs import clip_feedback, clip_files, clip_versions, links
+from obs import failures
 
 # Прогон в истории — только законченный. Идущий или стоящий в очереди ещё не
 # дал ни клипов, ни длительности, а место для него — на главной, где виден
@@ -16,7 +19,7 @@ FINISHED = ("done", "error", "cancelled")
 # Идущий прогон показывается отдельно от истории — полем `active` (план
 # 2026-10-07): в счётчики, очистку и закрепление он не входит, а клипы его
 # появляются в карточке по мере нарезки.
-ACTIVE = ("queued", "running")
+ACTIVE = ("queued", "running", "publishing")
 # Статус прогона глазами человека. Пайплайн различает хороший результат,
 # результат без переранжирования и частичный; задача — только «сделано / нет».
 KNOWN_RUN_STATUSES = ("ok", "degraded", "partial", "empty")
@@ -99,9 +102,32 @@ def _decor(clip, job_id):
     return {"words": True, "bare": burned is None, "subtitlesBurned": burned}
 
 
+def _subtitle_status(clip, job_id):
+    """Show notices for the active clip version, not an older failed burn."""
+    source = clip.get("subtitles")
+    source = source if isinstance(source, dict) else {}
+    warning = clip.get("subtitle_warning") or source.get("warning") or None
+    error = clip.get("subtitle_error") or source.get("error") or None
+    name = clip.get("clip") or clip.get("vertical_file")
+    if name:
+        from config import OUTPUT_DIR
+        details = clip_versions.active_details(
+            os.path.join(OUTPUT_DIR, os.path.basename(str(job_id))),
+            clip_versions.clean_base_of(name),
+        )
+        if any(key in details for key in ("subtitles", "subtitle_warning", "subtitle_error")):
+            active = details.get("subtitles")
+            active = active if isinstance(active, dict) else {}
+            warning = details.get("subtitle_warning") or active.get("warning") or None
+            error = details.get("subtitle_error") or active.get("error") or None
+    # Active version details may come from an older clip index, independently
+    # of the sanitized clip record returned by links.sign().
+    return {"subtitleWarning": failures.strip_paths(warning) if warning else warning,
+            "subtitleError": failures.strip_paths(error) if error else error}
+
+
 def _run(job, clips, progress=None, ratings=None):
-    """Строка истории. `ratings` — оценки человека по ключам клипов этого
-    прогона (jobs/clip_feedback.ratings_for)."""
+    """Строка истории с оценками клипов по их ключам."""
     params = job.params or {}
     ratings = ratings or {}
     # У идущего прогона снимок в базе пишется только в конце (runner._finish),
@@ -118,6 +144,14 @@ def _run(job, clips, progress=None, ratings=None):
     if duration <= 0:
         duration = max([_seconds(clip.get("event_time")) + float(clip.get("duration_s") or 0)
                         for clip in clips] or [1.0])
+    # Пайплайн записывает одну и ту же подпись автора в каждый готовый клип.
+    # В частичном результате первый клип может её не содержать.
+    source_credit = ""
+    for clip in clips:
+        source_credit = (clip.get("description") or "").strip()
+        if source_credit:
+            break
+
     # Отметки человека (план 2026-10-05). getattr — у задачи до миграции и у
     # заглушек в тестах контракта этих полей нет.
     pinned_at = getattr(job, "pinned_at", None)
@@ -128,9 +162,14 @@ def _run(job, clips, progress=None, ratings=None):
         "platform": job.platform,
         "title": _resolve_title(job, clips, vod),
         "sourceUrl": getattr(job, "source_url", ""),
+        "sourceCredit": source_credit,
         "startedAt": (job.started_at or job.queued_at).isoformat(),
         "vodDurationSec": duration,
         "status": _run_status(job),
+        # Worker stores only its short, sanitized human message here; the
+        # diagnostic traceback remains in error_detail and never enters history.
+        "errorMessage": failures.strip_paths(getattr(job, "error", None) or "") if job.status == "error" else "",
+        "errorKind": (getattr(job, "error_kind", None) or "") if job.status == "error" else "",
         "reranker": params.get("reranker", "off"),
         "elapsedSec": elapsed,
         "expiresAt": None,
@@ -151,8 +190,7 @@ def _run(job, clips, progress=None, ratings=None):
             "subtitleStyle": clip.get("subtitle_style") or params.get("subtitle_style", ""),
             "resolution": params.get("resolution", "1080p"),
             "burnSubs": bool(params.get("burn_subs")),
-            "subtitleWarning": clip.get("subtitle_warning") or (clip.get("subtitles") or {}).get("warning") or None,
-            "subtitleError": clip.get("subtitle_error") or (clip.get("subtitles") or {}).get("error") or None,
+            **_subtitle_status(clip, job.id),
             **_decor(clip, job.id),
             "thumb": clip.get("thumb_url"),
             "url": clip.get("url"),
@@ -197,7 +235,7 @@ def runs_for(user, limit=50, job_id=None):
 
     Закреплённые приходят всегда, даже если старше `limit` свежих.
     """
-    from models import Clip, Job
+    from models import Clip, Job, PilotFeedback
 
     query = _finished_runs(user)
     expiry_query = select(Clip.job_id, func.min(Clip.expires_at)).where(Clip.user_id == user.id)
@@ -216,6 +254,12 @@ def runs_for(user, limit=50, job_id=None):
             ).scalars() if job.id not in seen]
         expiry = dict(db.execute(expiry_query.group_by(Clip.job_id)).all())
         ratings = clip_feedback.ratings_for(db, user.id, [job.id for job in jobs])
+        feedback = {row.job_id: row for row in db.execute(
+            select(PilotFeedback).where(
+                PilotFeedback.user_id == user.id,
+                PilotFeedback.job_id.in_([job.id for job in jobs]))
+        ).scalars().all()} if jobs else {}
+        # Строки отвязываются от сессии: ссылки подписываются уже после неё.
         updated = False
         snapshot = []
         for job in jobs:
@@ -226,7 +270,7 @@ def runs_for(user, limit=50, job_id=None):
             if (not job.title or job.title.startswith(("http://", "https://"))) and resolved_title and not resolved_title.startswith(("http://", "https://")):
                 job.title = resolved_title
                 updated = True
-            snapshot.append((job, clips_list))
+            snapshot.append((job, clips_list, feedback.get(job.id)))
         if updated:
             try:
                 db.commit()
@@ -234,15 +278,21 @@ def runs_for(user, limit=50, job_id=None):
                 db.rollback()
 
     runs = []
-    for job, clips in snapshot:
+    for job, clips, submitted_feedback in snapshot:
         signed, _plot = links.sign(clips, None, user.id)
         run = _run(job, signed, ratings=ratings.get(job.id))
         moment = expiry.get(job.id)
         run["expiresAt"] = moment.isoformat() if moment else None
+        run["feedback"] = _feedback(submitted_feedback)
         runs.append(run)
     return runs
 
 
+def _feedback(row):
+    if row is None:
+        return None
+    return {"rating": row.rating, "note": row.note,
+            "updatedAt": row.updated_at.isoformat() if row.updated_at else None}
 def _live(job, progress):
     """Ход идущего прогона — для карточки «режется» в истории.
 
@@ -298,7 +348,8 @@ def active_run(user):
         # Оценку, как и звезду, ставят и по ходу нарезки.
         ratings = clip_feedback.ratings_for(db, user.id, [job.id]).get(job.id)
 
-    progress = bus.read_progress(str(job.id)) or {}
+    progress = (job.progress or {}) if job.status == "publishing" else (
+        bus.read_progress(str(job.id)) or {})
     signed, _plot = links.sign(clips, None, user.id)
     run = _run(job, signed, progress=progress, ratings=ratings)
     run["status"] = job.status
@@ -324,7 +375,7 @@ def usage_for(user):
     Считается по таблице, а не обходом бакета: обход — это запросы к хранилищу
     на каждый показ вкладки, а размеры и так записаны при заливке.
     """
-    from jobs import quota
+    from jobs import output_budget, quota
     from models import Clip
 
     with _session() as db:
@@ -332,7 +383,9 @@ def usage_for(user):
             select(func.coalesce(func.sum(Clip.bytes), 0))
             .where(Clip.user_id == user.id)
         ).scalar_one()
+        charged = output_budget.charged_bytes(db, user.id)
         # Срок — по тарифу человека: у платного он дольше (этап 5).
         days = quota.retention_days(db, user.id)
-    return {"outputBytes": int(total), "cacheBytes": 0, "freeBytes": 0,
-            "retentionDays": days}
+    return {"outputBytes": int(total), "outputChargedBytes": charged,
+            "outputLimitBytes": output_budget.limit_bytes(),
+            "cacheBytes": 0, "freeBytes": 0, "retentionDays": days}

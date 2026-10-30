@@ -10,6 +10,8 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
+import uuid
 from types import SimpleNamespace
 from unittest import mock
 
@@ -86,6 +88,7 @@ with open(os.path.join(library, "06_gta_mega_ramp", "gta5_mega_ramp_thumb.jpg"),
 make_video(os.path.join(library, "06_gta_mega_ramp", "gta5 Sky-Race.mp4"), "640x360", 2, audio=False)
 make_video(os.path.join(library, "01_soap_cutting", "soap_cubes.mp4"), "360x640", 2)
 make_video(os.path.join(library, "99_new_things", "something.mp4"), "360x640", 2)
+make_image(os.path.join(library, "99_new_things", "blue_photo.png"))
 for junk in ("temp_half.mp4", "broken.mp4.part", "notes.txt"):
     with open(os.path.join(library, "06_gta_mega_ramp", junk), "wb") as handle:
         handle.write(b"x")
@@ -99,7 +102,9 @@ with open(os.path.join(library, "manifest.json"), "w", encoding="utf-8") as hand
 
 items = {item["id"]: item for item in footage.catalog("local", True)}
 check("ролики из манифеста и из папок, без недокачанного и без чужих путей", sorted(items),
-      ["p_gta5_mega_ramp", "p_gta5_sky_race", "p_soap_cubes", "p_something"])
+      ["p_blue_photo", "p_gta5_mega_ramp", "p_gta5_sky_race", "p_soap_cubes", "p_something"])
+check("фото из папки видно без манифеста, обложка не отдельный пресет",
+      items["p_blue_photo"]["media_type"], "image")
 check("название — без английского дубля в скобках", items["p_gta5_mega_ramp"]["title"], "GTA V Мега рампа")
 check("ролик не из манифеста назван по файлу", items["p_gta5_sky_race"]["title"], "Gta5 sky-race")
 check("папка библиотеки — раздел интерфейса",
@@ -116,12 +121,28 @@ for bad in ("../x", "p_", "u_../../etc", "x_name", ""):
     refused(f"идентификатор {bad!r} отклонён", lambda bad=bad: footage.ensure(bad, "local", True), 404)
 
 print("размеры копий")
+def fake_image_probe(width, height):
+    payload = {"streams": [{"codec_type": "video", "codec_name": "png",
+                            "width": width, "height": height}],
+               "format": {"format_name": "image2", "duration": "0"}}
+    with mock.patch.object(footage.subprocess, "run", return_value=SimpleNamespace(
+            stdout=json.dumps(payload))):
+        return footage._probe("image.png")
+
+
+for image_size in ((16384, 1), (8192, 1), (8192, 8192), ("broken", 100)):
+    refused(f"небезопасный размер изображения {image_size} отклонён",
+            lambda size=image_size: fake_image_probe(*size), 400)
+check("8K 16:9 остаётся допустимым", fake_image_probe(7680, 4320)["media_type"], "image")
 check("4K 16:9 уменьшается до полосы 1152 по высоте", footage.work_size(3840, 2160), (2048, 1152))
 check("вертикаль 4K уменьшается до ширины 1080", footage.work_size(1216, 2160), (1080, 1918))
 check("маленький ролик не увеличивается", footage.work_size(480, 854), (480, 854))
 check("1080p 16:9 не увеличивается до полосы", footage.work_size(1920, 1080), (1920, 1080))
 check("копия для предпросмотра — короткая сторона 360",
       (footage.preview_size(3840, 2160), footage.preview_size(1080, 1920)), ((640, 360), (360, 640)))
+check("очень широкую вставку ограничиваем и в рабочей копии, и в превью",
+      (footage.work_size(8192, 1024), footage.preview_size(8192, 1024)),
+      ((4096, 512), (1280, 160)))
 
 print("подготовка пресета")
 ready = footage.ensure("p_gta5_mega_ramp", "local", True)
@@ -189,7 +210,10 @@ check("обложка фото сделана", os.path.basename(footage.thumb_p
 img_ready = footage.ensure(img_item["id"], alice, False)
 check("у фото есть рабочая копия mp4", os.path.isfile(img_ready["work"]), True)
 check("у фото есть превью mp4", os.path.isfile(img_ready["preview"]), True)
-check("отрывок фото отдаётся", os.path.isfile(footage.teaser_path(img_item["id"], alice, False)), True)
+photo_teaser = footage.teaser_path(img_item["id"], alice, False)
+check("отрывок фото отдаётся", os.path.isfile(photo_teaser), True)
+check("отрывок фото не обрывается раньше шести секунд",
+      abs(probe(photo_teaser)["duration"] - footage.TEASER_SECONDS) < 0.25, True)
 
 print("отрывок для наведения")
 teaser = footage.teaser_path("p_soap_cubes", "local", True)
@@ -335,10 +359,57 @@ caddy = open(os.path.join(BASE, "Caddyfile"), encoding="utf-8").read()
 check("общий потолок тела запроса не тронут и не касается загрузки ролика",
       "request_body @small" in caddy and "not {\n\t\t\tpath /api/footage/upload" in caddy, True)
 check("загрузка ролика проходит выше мегабайта", "request_body /api/footage/upload" in caddy, True)
-check("для вставки свои таймауты: минутный оборвал бы подготовку",
-      "handle /api/footage/*" in caddy and "read_timeout 10m" in caddy, True)
-check("схема запроса позволяет загрузить ролик, а лимит приложения ниже потолка Caddy",
-      settings.footage_upload_mb < 1000, True)
+check("для вставки свои таймауты на последовательные стадии",
+      "handle /api/footage/*" in caddy and "read_timeout 25m" in caddy
+      and "write_timeout 11m" in caddy, True)
+pilot_env = open(os.path.join(BASE, ".env.prod.example"), encoding="utf-8").read()
+check("пилотный лимит загрузки ниже потолка Caddy",
+      "PEAKCLIP_FOOTAGE_UPLOAD_MB=100" in pilot_env
+      and "PEAKCLIP_FOOTAGE_PROXY_MAX=110MB" in pilot_env
+      and "max_size {$PEAKCLIP_FOOTAGE_PROXY_MAX:110MB}" in caddy, True)
+
+print("удаление собственного footage вместе с аккаунтом")
+owner = str(uuid.uuid4())
+other = str(uuid.uuid4())
+own_dir = os.path.join(footage.STORE_DIR, "users", owner)
+other_dir = os.path.join(footage.STORE_DIR, "users", other)
+os.makedirs(own_dir)
+os.makedirs(other_dir)
+with open(os.path.join(own_dir, "clip.mp4"), "wb") as handle:
+    handle.write(b"user footage")
+footage.remove_owner(owner)
+check("папка удалённого аккаунта очищена", os.path.exists(own_dir), False)
+check("папка другого пользователя сохранена", os.path.isdir(other_dir), True)
+refused("путь вместо UUID не удаляет соседние файлы",
+        lambda: footage.remove_owner("../../local"), 400)
+
+print("уборка старых собственных роликов и прерванных загрузок")
+old = os.path.join(own_dir, "abcdef123456")
+fresh = os.path.join(other_dir, "abcdef123456")
+for folder, created in ((old, time.time() - 11 * 86400), (fresh, time.time())):
+    os.makedirs(folder)
+    with open(os.path.join(folder, "meta.json"), "w", encoding="utf-8") as handle:
+        json.dump({"title": "own", "created": created}, handle)
+    with open(os.path.join(folder, "work.mp4"), "wb") as handle:
+        handle.write(b"prepared")
+stale_upload = footage.new_upload_path()
+fresh_upload = footage.new_upload_path()
+for path in (stale_upload, fresh_upload):
+    with open(path, "wb") as handle:
+        handle.write(b"upload")
+os.utime(stale_upload, (time.time() - 2 * 86400,) * 2)
+stale_stage = os.path.join(own_dir, "abcdef123456.tmpabcdef")
+os.makedirs(stale_stage)
+os.utime(stale_stage, (time.time() - 2 * 86400,) * 2)
+unrelated = os.path.join(own_dir, "notes")
+os.makedirs(unrelated)
+os.utime(unrelated, (time.time() - 20 * 86400,) * 2)
+summary = footage.cleanup_expired()
+check("старый ролик и два временных остатка удалены",
+      (summary["own"], summary["temporary"], summary["errors"]), (1, 2, 0))
+check("свежий ролик другого владельца сохранён", os.path.isdir(fresh), True)
+check("свежая загрузка сохранена", os.path.isfile(fresh_upload), True)
+check("посторонняя папка не тронута", os.path.isdir(unrelated), True)
 
 if failures:
     print(f"\n{len(failures)} проверок не прошли: {', '.join(failures)}")

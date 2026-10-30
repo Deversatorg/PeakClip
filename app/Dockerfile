@@ -33,6 +33,8 @@ RUN npm ci --no-audit --no-fund
 COPY --from=frontend-src index.html vite.config.js tsconfig.json ./
 COPY --from=frontend-src public/ ./public/
 COPY --from=frontend-src src/ ./src/
+ARG VITE_MUSIC_TRENDS_ENABLED=true
+ENV VITE_MUSIC_TRENDS_ENABLED=${VITE_MUSIC_TRENDS_ENABLED}
 RUN npm run build
 
 
@@ -135,7 +137,7 @@ RUN if [ "$WITH_ASD" = "true" ] && [ "$WITH_CV" = "true" ]; then \
 COPY requirements-db.txt requirements-auth.txt requirements-queue.txt requirements-storage.txt ./
 RUN pip install --no-cache-dir -r requirements-db.txt -r requirements-auth.txt -r requirements-queue.txt -r requirements-storage.txt
 
-COPY app.py settings.py db.py sources.py cli.py worker.py run.py export_training.py train_ranker.py enrich_dataset.py ./
+COPY app.py settings.py prod_secrets.py db.py sources.py disk_capacity.py cli.py worker.py publication_worker.py run.py export_training.py train_ranker.py enrich_dataset.py ./
 COPY api/ ./api/
 COPY auth/ ./auth/
 COPY blobs/ ./blobs/

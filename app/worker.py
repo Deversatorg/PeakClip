@@ -2,7 +2,7 @@
 
     py worker.py                 # обе очереди — на машине разработчика
     py worker.py render          # только перерисовка
-    docker compose up worker render-worker    # в стеке
+    docker compose up worker                  # в пилотном прод-стеке
 
 Почему не голая команда `rq worker`: на Windows её нет. RQ по умолчанию
 ветвит процесс на каждую задачу (os.fork), а на Windows этого нет вовсе, и
@@ -85,8 +85,10 @@ def main():
 
     # Очереди — из командной строки, по порядку важности. Без аргументов
     # воркер берёт обе, перерисовку первой: на машине с одним воркером она
-    # иначе не шла бы вовсе. В стеке у перерисовки свой воркер
-    # (`python worker.py render`), чтобы не ждать за часовым прогоном.
+    # иначе не шла бы вовсе. Пилотный прод-стек явно передаёт `render gpu`,
+    # чтобы правки готовых клипов не ждали следующего полного анализа;
+    # GPU-операции при этом не совпадают по времени.
+    # Отдельный render-worker включается только после замера параллельности.
     names = sys.argv[1:] or [queue.RENDER_QUEUE, queue.QUEUE_NAME]
     known = {queue.RENDER_QUEUE, queue.QUEUE_NAME}
     unknown = [name for name in names if name not in known]

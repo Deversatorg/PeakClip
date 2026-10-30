@@ -169,12 +169,11 @@ check_true("скачивание клипа 2 стартует сразу пос
            "не дожидаясь обработки клипа 1",
            gap < PROCESSING_DELAY / 2,
            f"(зазор {gap*1000:.0f}мс, порог {PROCESSING_DELAY*500:.0f}мс)")
-# Буферы качаются пулом в PREFETCH_DEPTH потоков, то есть параллельно, и
-# порядок старта 2-го и 3-го не определён: прежняя проверка start3 >= start2
-# падала примерно в каждом пятом прогоне. Смысл в другом — 3-й тоже взят
-# заранее, а не после обработки клипов 1 и 2.
-check_true("и клипа 3 — так же", start3 - end1 < PROCESSING_DELAY / 2,
-           f"(старт {start3 - t0:.3f}s, зазор {(start3 - end1) * 1000:.0f}мс)")
+# Two background workers may start submitted tasks in either order. What matters
+# is that both downloads begin before the current clip finishes processing.
+check_true("скачивание клипа 3 тоже не ждёт обработки клипа 1",
+           start3 - end1 < PROCESSING_DELAY / 2,
+           f"(зазор {(start3 - end1)*1000:.0f}мс, порог {PROCESSING_DELAY*500:.0f}мс)")
 
 print()
 print("prefetch: «подряд» тоже качается заранее, а не после обработки прошлого клипа")

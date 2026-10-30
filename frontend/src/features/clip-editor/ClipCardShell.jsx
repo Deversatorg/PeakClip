@@ -1,7 +1,7 @@
 /** Render the stable DOM hosts owned by the legacy clip editor. */
 export default function ClipCardShell({
   domKey, mainUrl, mainFmt, tabs, activeTab, hasExtras, rating, vote,
-  music, footage, missingPanelText,
+  music, footage, missingPanelText, restore = /** @type {{ visible: boolean, label: string } | null} */ (null),
 }) {
   return <>
     <div className="clip__body">
@@ -52,6 +52,9 @@ export default function ClipCardShell({
         <footer className="clip__foot">
           <div className="clip__title-status" aria-live="polite" />
           <div className="clip__export-mount" data-href={mainUrl} data-fmt={mainFmt} />
+          {/* legacy.js показывает и прячет её по версиям клипа (syncRestore). */}
+          {restore ? <button type="button" className={`btn btn--sm btn--ghost clip__restore${restore.visible ? '' : ' hidden'}`}
+            data-clip-id={domKey}>{restore.label}</button> : null}
         </footer>
       </div>
     </div>

@@ -39,9 +39,8 @@ except ImportError as exc:  # pragma: no cover — окружение без req
     sys.exit(0)
 
 failures = []
-# Таблиц после наката вместе с alembic_version: одиннадцать схемы, две беты
-# (clip_ratings, clip_events) и сама alembic_version.
-TABLES = 14
+# Twenty application tables from both branches plus alembic_version.
+TABLES = 21
 
 
 def check(condition, message):
@@ -91,6 +90,41 @@ try:
     after_upgrade = table_count(temp_url.render_as_string(hide_password=False))
     check(after_upgrade == TABLES,
           f"после наката таблиц {after_upgrade}, ожидалось {TABLES}")
+    probe = create_engine(temp_url)
+    with probe.connect() as connection:
+        user_columns = {row[0]: row[1] for row in connection.execute(text(
+            "SELECT column_name, is_nullable FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = 'users'"))}
+    probe.dispose()
+    check(user_columns.get("accepted_terms_version") == "YES",
+          "legal acceptance migration must add a nullable users version column")
+
+    probe = create_engine(temp_url)
+    with probe.connect() as connection:
+        job_columns = {row[0]: (row[1], row[2]) for row in connection.execute(text(
+            "SELECT column_name, is_nullable, column_default FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = 'jobs'"))}
+        edit_claim_columns = {row[0]: row[1] for row in connection.execute(text(
+            "SELECT column_name, is_nullable FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = 'run_edit_claims'"))}
+        render_columns = {row[0]: row[1] for row in connection.execute(text(
+            "SELECT column_name, is_nullable FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = 'render_requests'"))}
+    probe.dispose()
+    check(job_columns.get("retention_state", (None, None))[0] == "NO" and
+          "live" in str(job_columns.get("retention_state", (None, None))[1]),
+          "run retention state must be non-null and default to live")
+    check(job_columns.get("retention_claim_token", (None,))[0] == "YES" and
+          job_columns.get("retention_claim_until", (None,))[0] == "YES",
+          "run retention claim fields must be nullable")
+    check(edit_claim_columns == {"run_id": "NO", "render_id": "NO",
+                                 "kind": "NO", "created_at": "NO"},
+          f"run edit claim columns: {edit_claim_columns}")
+    check(render_columns.get("id") == "NO" and
+          render_columns.get("user_id") == "NO" and
+          render_columns.get("status") == "NO" and
+          render_columns.get("result") == "YES",
+          f"render request columns: {render_columns}")
 
     down = alembic(["downgrade", "base"], temp_url.render_as_string(hide_password=False))
     check(down.returncode == 0, f"downgrade base упал:\n{down.stdout}\n{down.stderr}")
@@ -110,8 +144,31 @@ try:
     probe = create_engine(temp_url)
     with probe.connect() as connection:
         plans = dict(connection.execute(text("SELECT id, monthly_minutes FROM plans")).all())
+        free = connection.execute(text("""
+            SELECT monthly_minutes, max_vod_minutes, max_clips,
+                   max_height, retention_days FROM plans WHERE id = 'free'
+        """)).one()
     probe.dispose()
-    check(plans == {"free": 300, "pro": 3000}, f"стартовые тарифы: {plans}")
+    check(plans == {"free": 120, "pro": 3000}, f"стартовые тарифы: {plans}")
+    check(tuple(free) == (120, 60, 3, 720, 7), f"пределы пилота: {tuple(free)}")
+
+    # Ручную настройку пилота миграция не должна перезаписывать при откате и
+    # повторном накате (проверка безопасного обновления действующей базы).
+    probe = create_engine(temp_url)
+    with probe.begin() as connection:
+        connection.execute(text("UPDATE plans SET monthly_minutes = 130 WHERE id = 'free'"))
+    probe.dispose()
+    one_down = alembic(["downgrade", "e71f83a21b40"],
+                       temp_url.render_as_string(hide_password=False))
+    check(one_down.returncode == 0, f"откат пилотных миграций упал: {one_down.stderr}")
+    one_up = alembic(["upgrade", "head"], temp_url.render_as_string(hide_password=False))
+    check(one_up.returncode == 0, f"повтор пилотной миграции упал: {one_up.stderr}")
+    probe = create_engine(temp_url)
+    with probe.connect() as connection:
+        custom_limit = connection.execute(text(
+            "SELECT monthly_minutes FROM plans WHERE id = 'free'")).scalar()
+    probe.dispose()
+    check(custom_limit == 130, f"миграция перезаписала ручной предел: {custom_limit}")
 
     # Схема в базе совпадает с моделями: autogenerate на свежей базе обязан
     # находить пустоту. Иначе модель поменяли, а миграцию не написали — и
@@ -121,13 +178,23 @@ try:
           "модели разошлись со схемой — нужна новая ревизия "
           f"(alembic revision --autogenerate):\n{empty.stdout}\n{empty.stderr}")
 
+    # The P and M branches share an ancestor. A downgrade from the merge head
+    # to an M-only revision would also unwind P, so verify the M-only rollback
+    # on its own branch and then reapply the full merged head.
+    url = temp_url.render_as_string(hide_password=False)
+    step = alembic(["downgrade", "base"], url)
+    check(step.returncode == 0, f"подготовка ветки M упала:\n{step.stdout}\n{step.stderr}")
+    step = alembic(["upgrade", "f3c1a7e9b2d4"], url)
+    check(step.returncode == 0, f"накат ветки M упал:\n{step.stdout}\n{step.stderr}")
+    beta_tables = table_count(url)
+    check(beta_tables == 14, f"ветка M должна содержать 14 таблиц, получено {beta_tables}")
+
     # Оценки беты (d41f7a2c9e63): шаг назад убирает ровно две её таблицы и
     # ничего больше, шаг вперёд возвращает их.
-    url = temp_url.render_as_string(hide_password=False)
     step = alembic(["downgrade", "c5e9a1f3b7d2"], url)
     check(step.returncode == 0, f"откат оценок беты упал:\n{step.stdout}\n{step.stderr}")
-    check(table_count(url) == TABLES - 2, "откат оценок беты убрал не две таблицы")
-    step = alembic(["upgrade", "head"], url)
+    check(table_count(url) == beta_tables - 2, "откат оценок беты убрал не две таблицы")
+    step = alembic(["upgrade", "f3c1a7e9b2d4"], url)
     check(step.returncode == 0, f"повторный накат оценок беты упал:\n{step.stdout}\n{step.stderr}")
 
     # Снимок момента (b7e2c4f19a85): шаг назад убирает только колонки moment,
@@ -145,9 +212,9 @@ try:
     check(moment_columns() == ["clip_events", "clip_ratings"], "нет колонок снимка момента")
     step = alembic(["downgrade", "d41f7a2c9e63"], url)
     check(step.returncode == 0, f"откат снимка момента упал:\n{step.stdout}\n{step.stderr}")
-    check(moment_columns() == [] and table_count(url) == TABLES,
+    check(moment_columns() == [] and table_count(url) == beta_tables,
           "откат снимка момента убрал не только колонки")
-    step = alembic(["upgrade", "head"], url)
+    step = alembic(["upgrade", "f3c1a7e9b2d4"], url)
     check(step.returncode == 0 and moment_columns() == ["clip_events", "clip_ratings"],
           f"повторный накат снимка момента не вернул колонки:\n{step.stdout}\n{step.stderr}")
 
@@ -184,7 +251,7 @@ try:
         for key, verdict in (("w1", "take"), ("w2", "meh"), ("w3", "miss")):
             connection.execute(text(worded), {"id": uuid.uuid4(), "user": user_id,
                                               "job": job_id, "key": key, "verdict": verdict})
-    step = alembic(["upgrade", "head"], url)
+    step = alembic(["upgrade", "f3c1a7e9b2d4"], url)
     check(step.returncode == 0, f"накат шкалы 0–3 упал:\n{step.stdout}\n{step.stderr}")
     check(ratings_by("grade") == {"w1": 2, "w2": 1, "w3": 1},
           f"слова перенеслись не теми цифрами: {ratings_by('grade')}")
@@ -195,7 +262,7 @@ try:
     check(step.returncode == 0 and ratings_by("verdict") == {"w1": "take", "w2": "meh",
                                                               "w3": "miss"},
           f"обратный шаг свёл цифры не к тем словам:\n{step.stderr}")
-    step = alembic(["upgrade", "head"], url)
+    step = alembic(["upgrade", "f3c1a7e9b2d4"], url)
     check(step.returncode == 0, f"повторный накат шкалы 0–3 упал:\n{step.stdout}\n{step.stderr}")
     with probe.begin() as connection:
         connection.execute(text("DELETE FROM clip_ratings"))
@@ -218,6 +285,9 @@ try:
                   "VALUES (:user, :job, '', '', 'like', '{}')", user=user_id, job=job_id),
           "база приняла сигнал незнакомого вида")
     probe.dispose()
+    step = alembic(["upgrade", "head"], url)
+    check(step.returncode == 0 and table_count(url) == TABLES,
+          f"возврат к объединённой схеме упал:\n{step.stdout}\n{step.stderr}")
 finally:
     try:
         with admin.connect() as connection:

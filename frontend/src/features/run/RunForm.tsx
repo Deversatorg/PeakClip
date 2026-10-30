@@ -9,6 +9,7 @@ import ParamsCard from './ParamsCard'
 import SourceCard from './SourceCard'
 import { usePlatform } from './usePlatform'
 import { useRunController } from './useRunController'
+import { useRetryRestore } from './useRetryRestore'
 import RunActions from './RunActions'
 import { StatusPanel } from './StatusPanel'
 import { PeaksIsland } from './PeaksIsland'
@@ -18,12 +19,22 @@ import type { SourceInfo } from '../../shared/api/sourceInfo'
 export default function RunForm() {
   const { t } = useI18n()
   const devMode = useDevMode()
-  const { platform } = usePlatform()
+  const { platform, setPlatform } = usePlatform()
   const previousPlatform = useRef(platform)
   const [state, setState] = useState<RunFormState>(() => ({ ...DEFAULT_FORM, sourceCredit: readSourceCredit() }))
   const [youtubeDuration, setYoutubeDuration] = useState<number | null>(null)
   const onSourceInfo = useCallback((info: SourceInfo | null) => setYoutubeDuration(info?.duration ?? null), [])
   const controller = useRunController(state, youtubeDuration)
+  const stateRef = useRef(state)
+  useEffect(() => { stateRef.current = state }, [state])
+  const applyRetry = useCallback((form: RunFormState) => {
+    // The platform effect below would clear the restored dubbing track.
+    if (form.platform) previousPlatform.current = form.platform
+    if (form.platform) setPlatform(form.platform)
+    setYoutubeDuration(null)
+    setState(form)
+  }, [setPlatform])
+  const retryNote = useRetryRestore(controller.run.epoch, () => stateRef.current, devMode, applyRetry)
   const hasJob = Boolean(controller.run.jobId)
   useEffect(() => {
     if (!hasJob) return
@@ -46,6 +57,17 @@ export default function RunForm() {
       return next
     })
   }, [devMode])
+  const { maxClips, maxHeight } = controller.limits
+  useEffect(() => {
+    // Потолки тарифа — прямо в полях (quotaForm.js applyLimits): лишние клипы
+    // срезаются, качество выше тарифа меняется на лучшее доступное.
+    // The plan arrives from the server; the form follows it once per change.
+    // oxlint-disable-next-line react/set-state-in-effect
+    if (state.top > maxClips) onChange({ top: maxClips })
+    // oxlint-disable-next-line react/set-state-in-effect
+    if (state.resolution && parseInt(state.resolution, 10) > maxHeight)
+      onChange({ resolution: (['1080p', '720p', '480p'] as const).find(value => parseInt(value, 10) <= maxHeight) ?? '' })
+  }, [maxClips, maxHeight, state.top, state.resolution, onChange])
   useEffect(() => writeSourceCredit(state.sourceCredit), [state.sourceCredit])
   useEffect(() => {
     if (previousPlatform.current === platform) return
@@ -63,6 +85,7 @@ export default function RunForm() {
           </h2></div>
       </div>
       <div id="banner" className="banner hidden" role="alert" />
+      {controller.healthNote && <div className="banner" id="healthBanner" role="alert">{controller.healthNote}</div>}
       <div className="panel" id="react-run-shell" onKeyDown={event => {
         if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
           event.preventDefault()
@@ -75,13 +98,18 @@ export default function RunForm() {
         </div>
         <SourceCard state={state} onChange={onChange} onSubmit={controller.launch} onSourceInfo={onSourceInfo} />
         {state.platform && <div className="studio__row" id="studioRow">
-          <ParamsCard state={state} onChange={onChange} />
+          <ParamsCard state={state} onChange={onChange} limits={controller.limits} />
           {usesChatScan(state) && <MethodCard state={state} onChange={onChange}
             onStagedModelChange={controller.setStaged} />}
         </div>}
         {state.platform && <RunActions ready={controller.ready} sending={controller.sending}
-          platform={state.platform} quotaHint={controller.quotaHint} error={controller.error}
+          platform={state.platform} quotaHint={controller.quotaHint} error={controller.error || controller.healthNote}
           resend={controller.resend} onLaunch={controller.launch} />}
+        {retryNote && !controller.run.jobId && !controller.sending && (retryNote.kind === 'ready'
+          ? <p className="run-note" id="retryNote" role="status">
+            {t('hist_retry_ready', 'Настройки восстановлены. Проверьте их и нажмите «Запустить».')}</p>
+          : <p className="run-error" id="retryNote" role="alert">
+            {t('hist_retry_unavailable', 'Не удалось восстановить настройки. Откройте историю и попробуйте ещё раз.')}</p>)}
       </div>
       {(controller.run.jobId || controller.sending || controller.watchEvent?.kind === 'gone') &&
         <StatusPanel key={controller.run.jobId || 'pending'} state={controller.run} note={controller.note}

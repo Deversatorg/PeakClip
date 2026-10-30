@@ -49,14 +49,16 @@ function setup(post: Reply, polls: Reply[]) {
     cardForKey: key => key === 'chat-c1' ? activeCard : null,
     twinCards: () => [twin],
     payload: { clip_url: '/files/run-a/clip.mp4', mode: 'manual' },
-    waitForRender: id => waitForRender(id, { stuckMessage: 'stuck', fetchImpl,
+    waitForRender: (id, onStatus) => waitForRender(id, { stuckMessage: 'stuck', fetchImpl, onStatus,
       delay: async () => undefined, now: () => 0 }),
     applyResult,
     setUi,
     hasState: () => true,
     currentStatus: () => status,
     askToSignIn,
-    messages: { processing: 'Rendering', done: 'Done {version} ({mode})',
+    messages: { processing: 'Rendering', queued: 'Queued', queueFull: 'Queue full',
+      alreadyQueued: 'Already queued', queueUnavailable: 'Queue unavailable',
+      resultUnavailable: 'Result unavailable', done: 'Done {version} ({mode})',
       sessionExpired: 'Session expired', error: 'Error' },
     fetchImpl,
     actor: 'owner',
@@ -73,9 +75,32 @@ describe('runFrameRender with captured API responses', () => {
     const h = setup(queuedPost, [queuedPoll, donePoll])
     await runFrameRender(h.options)
     expect(h.fetchImpl).toHaveBeenCalledTimes(3)
+    expect(h.setUi).toHaveBeenCalledWith({ kind: 'busy', text: 'Queued' }, true)
     expect(h.applyResult).toHaveBeenCalledTimes(2)
     expect(h.applyResult.mock.calls.map(([card]) => card)).toEqual([h.card, h.twin])
     expect(h.setUi).toHaveBeenLastCalledWith({ kind: 'success', text: 'Done v2 (manual)' }, false)
+  })
+
+  it('shows temporary queue outage and a lost accepted result in the current card', async () => {
+    const unavailable = { response: { status: 503, body: { detail: 'render_queue_unavailable' } } }
+    const recovered = setup(queuedPost, [unavailable, donePoll])
+    await runFrameRender(recovered.options)
+    expect(recovered.setUi).toHaveBeenCalledWith({ kind: 'busy', text: 'Queue unavailable' }, true)
+
+    const lost = setup(queuedPost, [{ response: { status: 404, body: { detail: 'missing' } } }])
+    await runFrameRender(lost.options)
+    expect(lost.setUi).toHaveBeenLastCalledWith({ kind: 'error',
+      text: 'Error: Result unavailable' }, false)
+  })
+
+  it.each([
+    ['render_queue_full', 'Queue full'],
+    ['render_already_queued', 'Already queued'],
+    ['render_queue_unavailable', 'Queue unavailable'],
+  ])('explains rejected render admission: %s', async (code, message) => {
+    const h = setup({ response: { status: 503, body: { detail: code } } }, [])
+    await runFrameRender(h.options)
+    expect(h.setUi).toHaveBeenLastCalledWith({ kind: 'error', text: `Error: ${message}` }, false)
   })
 
   it('shows the real 400 done response as a refusal despite error_type=error', async () => {

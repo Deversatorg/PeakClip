@@ -15,7 +15,9 @@ lab выключен, адрес базы пуст. Локальная разр�
 это перезапуск.
 """
 import os
+from ipaddress import ip_address
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -61,6 +63,12 @@ class Settings(BaseSettings):
     # которой не пользуется.
     database_url: str = ""
 
+    # Public legal documents are configured explicitly for a pilot. Drafts are
+    # never bundled or synthesized here: empty values mean unpublished.
+    legal_terms_version: str = ""
+    legal_terms_url: str = ""
+    legal_privacy_url: str = ""
+
     # --- аккаунты ---------------------------------------------------------
 
     # Сколько живёт сессия без входа заново.
@@ -75,6 +83,9 @@ class Settings(BaseSettings):
     # Адрес сервиса: из него собираются ссылки в письмах и берётся решение
     # про Secure выше.
     base_url: str = "http://localhost:8420"
+    # Публичный адрес Caddy из .env.prod. Если он отличается от base_url,
+    # письма и проверки безопасности могут считать публичный сервис локальным.
+    site_address: str = ""
 
     # Куда уходят письма. `log` печатает письмо в журнал целиком — этого
     # достаточно, чтобы пройти весь путь подтверждения и сброса пароля без
@@ -136,10 +147,40 @@ class Settings(BaseSettings):
     # Защита от клик-спама (минутный лимит) и общий потолок ожидающих задач.
     job_starts_per_minute: int = 5
     queue_max_waiting: int = 10
+    render_queue_max_waiting: int = Field(default=3, ge=1)
+    render_queue_max_per_user: int = Field(default=1, ge=1)
 
     # Закрытая бета: требовать ли действующий инвайт-код при регистрации.
-    invites_required: bool = False
+    invites_required: bool = True
     invite_default_hours: int = 72
+    # Keep closed-pilot invitation records briefly for support, then remove
+    # invitee email addresses once the invite is no longer usable.
+    invite_record_grace_days: int = Field(default=30, ge=0)
+    # Emergency operator switch for a closed pilot. Recreate the API container
+    # after changing .env.prod; existing worker jobs continue to completion.
+    pilot_paused: bool = False
+    # Zero keeps the shared research cache untouched. The pilot template sets
+    # a byte budget for cache/candidates; the cleaner evicts idle VODs above it.
+    candidate_cache_max_gib: float = Field(default=0, ge=0)
+    # Per-account budget for completed output and versions. Zero keeps local
+    # research unrestricted; public pilots must set a nonzero limit.
+    output_max_gib: float = Field(default=0, ge=0)
+    # Absolute lifetime of stored audio/transcript files, even when a VOD is
+    # reused. Zero is for local research; public pilots must choose a period.
+    candidate_cache_max_age_days: int = Field(default=0, ge=0)
+    # Terminal job metadata is retained for support, then removed after media
+    # cleanup. Zero disables the policy for local research databases.
+    history_retention_days: int = Field(default=0, ge=0)
+    # Security audit rows contain IPs and sometimes email in metadata.
+    # Public pilots must bound their lifetime; zero serves local research.
+    audit_retention_days: int = Field(default=0, ge=0)
+    # Keep closed usage ledger rows for support, but never expire a live reserve.
+    usage_retention_days: int = Field(default=0, ge=0)
+    # Deleted users remain as scrubbed retry markers until file cleanup succeeds.
+    deleted_account_retention_days: int = Field(default=0, ge=0)
+    # Reserve on each volume that accepts new media work. Zero disables the
+    # guard for local development; the pilot template sets a host-sized value.
+    min_free_disk_gib: float = Field(default=0, ge=0)
 
     # --- хранилище результатов ----------------------------------------------
 
@@ -228,7 +269,7 @@ class Settings(BaseSettings):
     # настройкой трек ищется на YouTube и SoundCloud через yt-dlp, лежит в
     # cache/music и отдаётся странице: фрагмент выбирается из всего трека.
     # Лицензии на такой звук нет — как и music_burn, это только для машины,
-    # где клипы режут для себя. В проде выключено: вкладка работает на превью.
+    # где клипы режут для себя. В публичном пилоте вся вкладка выключена.
     music_full: bool = False
 
     # Вкладка «Вставка»: залипательное видео под клипом или над ним
@@ -272,17 +313,33 @@ class Settings(BaseSettings):
             return self.cookie_secure
         return self.base_url.strip().lower().startswith("https://")
 
+    @property
+    def legal_published(self) -> bool:
+        """Whether the exact legal version and both public documents exist."""
+        if not self.legal_terms_version.strip():
+            return False
+        for value in (self.legal_terms_url, self.legal_privacy_url):
+            parsed = urlsplit(value.strip())
+            if parsed.scheme != "https" or not parsed.hostname:
+                return False
+        return True
+
     def service_problems(self) -> list[str]:
         """Настройки, с которыми сервис с аккаунтами поднимать нельзя.
 
-        Проверяется только режим сервиса (задана база). Локальный инструмент
-        без базы живёт как жил: ни аккаунтов, ни писем, ни чужих браузеров.
+        Локальный инструмент без базы живёт как жил лишь на локальном адресе:
+        при публичном адресе отсутствие базы открыло бы API без авторизации.
 
         Это единственное место, где приложение отказывается стартовать.
-        Причина у обоих пунктов одна: молчаливое умолчание здесь означает не
-        неудобство, а открытую дверь, и узнать о ней постфактум неоткуда.
+        Причина одна: небезопасное умолчание здесь может открыть доступ к API.
         """
         if not self.database_url:
+            local_hosts = {"localhost", "127.0.0.1", "::1"}
+            base_host = urlsplit(self.base_url).hostname
+            site_host = (urlsplit("//" + self.site_address).hostname
+                         if self.site_address else None)
+            if base_host not in local_hosts or (self.site_address and site_host not in local_hosts):
+                return ["Публичный адрес требует PEAKCLIP_DATABASE_URL: без базы API открыт без входа."]
             return []
         problems = []
         if "*" in self.cors_origins:
@@ -298,6 +355,148 @@ class Settings(BaseSettings):
                 "письма печатаются в журнал. Умолчания здесь нет намеренно: "
                 "письмо со ссылкой сброса пароля не должно уезжать в журнал "
                 "по недосмотру.")
+        base = urlsplit(self.base_url)
+        hostname = base.hostname
+        site = urlsplit("//" + self.site_address) if self.site_address else None
+        site_host = site.hostname if site else None
+        if not hostname or base.scheme not in {"http", "https"}:
+            problems.append("PEAKCLIP_BASE_URL должен быть полным http(s)-адресом сервиса.")
+        if site and not site_host:
+            problems.append("PEAKCLIP_SITE_ADDRESS должен содержать адрес Caddy.")
+        local_hosts = {"localhost", "127.0.0.1", "::1"}
+        public_address = hostname not in local_hosts or bool(
+            site and site_host not in local_hosts)
+        if public_address and os.environ.get("PEAKCLIP_PROD_STACK") == "true":
+            # The migration gate checks these first; repeat on API startup so
+            # replacing an old container cannot bypass a failed migration.
+            from prod_secrets import secret_problems
+            problems.extend(secret_problems(os.environ))
+        if public_address:
+            if not self.legal_terms_version.strip():
+                problems.append("PEAKCLIP_LEGAL_TERMS_VERSION обязателен на публичном сервисе.")
+            for option, value in (("PEAKCLIP_LEGAL_TERMS_URL", self.legal_terms_url),
+                                  ("PEAKCLIP_LEGAL_PRIVACY_URL", self.legal_privacy_url)):
+                parsed = urlsplit(value.strip())
+                if parsed.scheme != "https" or not parsed.hostname:
+                    problems.append(f"{option} должен быть полным HTTPS-адресом на публичном сервисе.")
+        if public_address and (base.path not in {"", "/"} or base.query or base.fragment
+                               or base.username or base.password):
+            problems.append(
+                "PEAKCLIP_BASE_URL должен быть адресом сайта без пути, параметров "
+                "или учётных данных: из него строятся ссылки в письмах.")
+        site_matches_base = not site_host
+        if site_host:
+            try:
+                base_port = base.port or (443 if base.scheme == "https" else 80)
+                site_port = site.port or 443
+            except ValueError:
+                base_port, site_port = None, None
+            site_matches_base = (
+                site_host.lower().rstrip(".") == (hostname or "").lower().rstrip(".")
+                and base_port is not None and base_port == site_port)
+            if not site_matches_base:
+                problems.append(
+                    "PEAKCLIP_BASE_URL и PEAKCLIP_SITE_ADDRESS должны указывать "
+                    "на один и тот же домен и порт.")
+        if public_address:
+            # A default port may be explicit in Caddy but omitted by the
+            # browser. When both addresses agree, CORS must match the actual
+            # BASE_URL origin; when they disagree, report the missing Caddy
+            # origin as well as the address mismatch.
+            origin_host = base.netloc if site_matches_base else site.netloc
+            origin = f"{base.scheme}://{origin_host}"
+            if origin not in self.cors_origins:
+                problems.append(
+                    "PEAKCLIP_CORS_ORIGINS должен включать публичный адрес "
+                    "PEAKCLIP_BASE_URL.")
+        if public_address and self.mail_backend == "log":
+            problems.append(
+                "PEAKCLIP_MAIL_BACKEND=log нельзя на публичном адресе: "
+                "ссылки подтверждения и сброса пароля попадают в журнал. "
+                "Настройте smtp или resend.")
+        if public_address and not self.storage_bucket.strip():
+            problems.append(
+                "Публичный пилот требует PEAKCLIP_STORAGE_BUCKET: "
+                "локальные файлы не подходят для хранения клипов приглашённых.")
+        if public_address:
+            try:
+                storage_public = urlsplit(self.storage_public_endpoint.strip())
+                storage_host = (storage_public.hostname or "").lower().rstrip(".")
+            except ValueError:
+                storage_public, storage_host = None, ""
+            try:
+                storage_host_public = ip_address(storage_host).is_global
+            except ValueError:
+                storage_host_public = ("." in storage_host and not storage_host.endswith(
+                    (".localhost", ".local", ".internal", ".lan")))
+            if (storage_public is None or storage_public.scheme != "https"
+                    or not storage_host_public):
+                problems.append(
+                    "PEAKCLIP_STORAGE_PUBLIC_ENDPOINT должен быть публичным "
+                    "HTTPS-адресом бакета для ссылок на клипы.")
+        if public_address and self.mail_backend == "smtp":
+            if not self.smtp_host:
+                problems.append("Для публичной SMTP-почты нужен PEAKCLIP_SMTP_HOST.")
+            if bool(self.smtp_username) != bool(self.smtp_password):
+                problems.append(
+                    "Для SMTP задайте PEAKCLIP_SMTP_USERNAME и "
+                    "PEAKCLIP_SMTP_PASSWORD вместе либо не задавайте оба.")
+        if public_address and (self.mail_backend == "smtp" or self.smtp_host):
+            if self.smtp_security == "none":
+                problems.append(
+                    "Публичная SMTP-почта требует PEAKCLIP_SMTP_SECURITY=starttls "
+                    "или ssl: письма приложения и Grafana нельзя отправлять без TLS.")
+        if public_address and self.mail_backend == "resend" and not self.resend_api_key:
+            problems.append("Для публичной почты Resend нужен PEAKCLIP_RESEND_API_KEY.")
+        if public_address and not self.secure_cookies:
+            problems.append("Публичный сервис требует HTTPS и Secure-куки.")
+        if public_address and self.dev_unlimited:
+            problems.append("PEAKCLIP_DEV_UNLIMITED нельзя включать в публичном сервисе.")
+        if public_address and self.candidate_cache_max_gib <= 0:
+            problems.append(
+                "Публичный пилот требует PEAKCLIP_CANDIDATE_CACHE_MAX_GIB > 0: "
+                "кэш аудио кандидатов иначе растёт без ограничений.")
+        if public_address and self.output_max_gib <= 0:
+            problems.append(
+                "Публичный пилот требует PEAKCLIP_OUTPUT_MAX_GIB > 0: "
+                "готовые клипы и версии иначе не ограничены по объёму.")
+        if public_address and self.candidate_cache_max_age_days <= 0:
+            problems.append(
+                "Публичный пилот требует PEAKCLIP_CANDIDATE_CACHE_MAX_AGE_DAYS > 0: "
+                "аудио и транскрипты иначе хранятся без предельного срока.")
+        if public_address and self.history_retention_days <= 0:
+            problems.append(
+                "Публичный пилот требует PEAKCLIP_HISTORY_RETENTION_DAYS > 0: "
+                "история заданий иначе хранится без предельного срока.")
+        if public_address and self.audit_retention_days <= 0:
+            problems.append(
+                "Публичный пилот требует PEAKCLIP_AUDIT_RETENTION_DAYS > 0: "
+                "журнал безопасности иначе хранится без предельного срока.")
+        if public_address and self.usage_retention_days <= 0:
+            problems.append(
+                "Публичный пилот требует PEAKCLIP_USAGE_RETENTION_DAYS > 0: "
+                "учёт минут иначе хранится без предельного срока.")
+        if public_address and self.deleted_account_retention_days <= 0:
+            problems.append(
+                "Публичный пилот требует PEAKCLIP_DELETED_ACCOUNT_RETENTION_DAYS > 0: "
+                "маркеры удалённых аккаунтов иначе хранятся бессрочно.")
+        if public_address and self.min_free_disk_gib <= 0:
+            problems.append(
+                "Публичный пилот требует PEAKCLIP_MIN_FREE_DISK_GIB > 0: "
+                "новые задачи иначе принимаются и при заполненном диске.")
+        if public_address and not self.invites_required:
+            problems.append("Публичный пилот требует PEAKCLIP_INVITES_REQUIRED=true.")
+        if public_address and self.lab:
+            problems.append("PEAKCLIP_LAB нельзя включать в публичном пилоте.")
+        for name, enabled in (
+            ("PEAKCLIP_MUSIC_TRENDS", self.music_trends),
+            ("PEAKCLIP_MUSIC_BURN", self.music_burn),
+            ("PEAKCLIP_MUSIC_FULL", self.music_full),
+            ("PEAKCLIP_FOOTAGE_PRESETS", self.footage_presets),
+            ("PEAKCLIP_FOOTAGE_LINKS", self.footage_links),
+        ):
+            if public_address and enabled:
+                problems.append(f"{name} нельзя включать в публичном пилоте.")
         return problems
 
     def service_warnings(self) -> list[str]:

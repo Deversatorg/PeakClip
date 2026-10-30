@@ -9,6 +9,17 @@ export async function forceDownload(url, filename = 'clip.mp4') {
   const timer = setTimeout(() => controller.abort(), 5000);
   try {
     const res = await fetch(url, { headers: { Range: 'bytes=0-0' }, signal: controller.signal });
+    // P 3ef4da0: сессия кончилась — окно входа, а не молчаливый отказ. Только
+    // для своего API: чужое хранилище 401 о нашей сессии ничего не говорит.
+    const requestUrl = new URL(url, window.location.href);
+    const responseUrl = new URL(res.url || url, window.location.href);
+    if (res.status === 401
+      && requestUrl.origin === window.location.origin
+      && requestUrl.pathname.startsWith('/api/')
+      && responseUrl.origin === window.location.origin) {
+      window.dispatchEvent(new CustomEvent('peakclip:need-account', { detail: { reason: 'download' } }));
+      return false;
+    }
     if (!res.ok) {
       console.warn(`Download refused: HTTP ${res.status}`);
       return false;

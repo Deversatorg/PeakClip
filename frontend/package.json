@@ -13,7 +13,8 @@
     "compare:legacy": "node --disable-warning=ExperimentalWarning tools/legacy-compare/run.mjs",
     "preview": "vite preview",
     "test:browser": "node --test --test-concurrency=1 ../app/tests/test_run_form_browser.cjs ../app/tests/test_clip_editor_browser.cjs ../app/tests/test_music_footage_browser.cjs ../app/tests/test_export_browser.cjs",
-    "measure:home": "node tools/measure-home.cjs"
+    "measure:home": "node tools/measure-home.cjs",
+    "test:legacy-node": "node --test tests/*.test.js"
   },
   "dependencies": {
     "jassub": "^2.5.18",

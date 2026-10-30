@@ -71,15 +71,53 @@ it('marks worker result failures terminal and retryable state errors nonterminal
   await expect(waitForRender('r', options(terminal))).rejects.toMatchObject({ renderTerminal: true })
 })
 
-it('keeps network and 404 failures nonterminal with their status metadata', async () => {
+it('keeps network failures nonterminal with their status metadata', async () => {
   const network = new Error('offline')
   const offline = harness([network, network, network, network, network])
   await expect(waitForRender('r', options(offline))).rejects.toMatchObject({
     message: 'offline', status: 0, errorType: 'network', renderTerminal: false,
   })
 
-  const missing = harness([response(404, { detail: 'missing', error_type: 'gone' })])
+})
+
+it('reports queued, running and done once per transition', async () => {
+  const h = harness([
+    response(200, { status: 'queued', position: 2 }),
+    response(200, { status: 'queued', position: 1 }),
+    response(200, { status: 'running' }),
+    response(200, { status: 'done', results: [{ ok: true, version_id: 7 }] }),
+  ])
+  const statuses: string[] = []
+  const observe = { ...options(h), onStatus: (status: string) => statuses.push(status) }
+  await expect(waitForRender('r', observe))
+    .resolves.toEqual({ ok: true, version_id: 7 })
+  expect(statuses).toEqual(['queued', 'running', 'done'])
+})
+
+it('backs off temporary Redis outages and eventually returns a retryable busy error', async () => {
+  const unavailable = response(503, { detail: 'render_queue_unavailable' })
+  const recovered = harness([unavailable, response(200, { status: 'done', results: [{ ok: true }] })])
+  const statuses: string[] = []
+  const observe = { ...options(recovered), onStatus: (status: string) => statuses.push(status) }
+  await expect(waitForRender('r', observe))
+    .resolves.toEqual({ ok: true })
+  expect(statuses).toEqual(['unavailable', 'done'])
+  expect(recovered.delay).toHaveBeenCalledWith(30_000)
+
+  const stopped = harness(Array.from({ length: 5 }, () => unavailable))
+  await expect(waitForRender('r', options(stopped))).rejects.toMatchObject({
+    message: 'render_queue_unavailable', status: 503, errorType: 'busy', renderTerminal: false,
+  })
+  expect(stopped.fetchImpl).toHaveBeenCalledTimes(5)
+})
+
+it('explains a lost accepted result as retryable while keeping 401 for sign-in', async () => {
+  const missing = harness([response(404, { detail: 'Перерисовка не найдена' })])
   await expect(waitForRender('r', options(missing))).rejects.toMatchObject({
-    message: 'missing', status: 404, errorType: 'gone', renderTerminal: false,
+    message: 'render_result_unavailable', status: 404, errorType: 'busy', renderTerminal: false,
+  })
+  const expired = harness([response(401, { detail: 'Нужно войти' })])
+  await expect(waitForRender('r', options(expired))).rejects.toMatchObject({
+    message: 'Нужно войти', status: 401, renderTerminal: false,
   })
 })

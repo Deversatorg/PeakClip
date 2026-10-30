@@ -209,6 +209,35 @@ class RerankerTests(unittest.TestCase):
         self.assertEqual(result[0]["rerank"]["fallback"],
                          "baseline:ollama_connection_lost")
 
+    def test_partial_ollama_failure_does_not_publish_endpoint_secret(self):
+        secret_url = "https://ollama.example/api/generate?token=private-key"
+        failure = requests.HTTPError(f"401 Client Error for url: {secret_url}")
+        client = FakeOllama([failure, failure, VALID_EDITORIAL])
+        items = [candidate(index, analysis_window={"start": 20, "end": 100})
+                 for index in (1, 2)]
+
+        result = OllamaReranker(client).rerank(items, RerankContext("123"))
+
+        self.assertEqual(client.calls, 3)
+        self.assertNotIn(secret_url, json.dumps(result))
+        failed = next(item for item in result if item["candidate_id"] == "candidate-1")
+        self.assertEqual(failed["rerank"]["fallback"], "heuristic")
+        self.assertEqual(failed["rerank"]["error"], "ollama_request_failed")
+        previous_job = dict(local_jobs._job)
+        try:
+            local_jobs._job.update(
+                id="job-ollama-secret", status="done", lines=[], error=None,
+                clips=[], result={"status": "ok", "candidates": items,
+                                  "reranked": result}, feedback_submitted=True,
+            )
+            with TestClient(webapp.app) as browser:
+                public = browser.get("/api/jobs/job-ollama-secret")
+            self.assertEqual(public.status_code, 200)
+            self.assertNotIn(secret_url, public.text)
+        finally:
+            local_jobs._job.clear()
+            local_jobs._job.update(previous_job)
+
 
 class MediaTests(unittest.TestCase):
     def test_acoustic_features_from_synthetic_wav(self):

@@ -34,6 +34,9 @@ import traceback
 # машин попадают в одну базу.
 _POSIX_PATH = re.compile(r"(?:/[\w.\-@+]+){2,}/?")
 _WINDOWS_PATH = re.compile(r"[A-Za-z]:\\[\w.\-\\ ]+")
+# yt-dlp and ffmpeg can include short-lived signed media URLs in diagnostics.
+# Even an owner-visible error must not copy those bearer links into Redis.
+_HTTP_URL = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 
 # Длина причины для человека. Дальше начинается не объяснение, а вываленный
 # внутренний текст: ffmpeg умеет печатать экран подряд.
@@ -61,12 +64,13 @@ _ENOSPC = 28
 
 
 def strip_paths(text: str) -> str:
-    """Убрать пути файловой системы, оставив остальной текст.
+    """Убрать пути файловой системы и URL, оставив остальной текст.
 
     Именно убрать, а не заменить весь текст общей фразой: «No space left on
     device» полезно и без пути, а «ошибка обработки» не полезно ничем.
     """
-    text = _WINDOWS_PATH.sub("…", str(text or ""))
+    text = _HTTP_URL.sub("…", str(text or ""))
+    text = _WINDOWS_PATH.sub("…", text)
     return _POSIX_PATH.sub("…", text)
 
 

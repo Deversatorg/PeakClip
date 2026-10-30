@@ -15,7 +15,7 @@ describe('HealthProvider', () => {
   it('shares one health request in StrictMode and updates flags after retry', async () => {
     const request = vi.fn<() => Promise<RawHealth>>()
       .mockRejectedValueOnce(new Error('offline'))
-      .mockResolvedValue({ ok: true, status: 200, data: { ok: true, lab: true, auth: true } })
+      .mockResolvedValue({ ok: true, status: 200, data: { ok: true, lab: true, auth: true, pilotPaused: false } })
     const store = new HealthStore(request, document)
     const view = render(<StrictMode><HealthProvider store={store}><Flags /></HealthProvider></StrictMode>)
     await screen.findByText('false:false')

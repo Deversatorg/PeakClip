@@ -7,6 +7,8 @@ import { useI18n } from '../../useI18n'
 import { formatTimelineTime, timelineSegments } from './timelineModel'
 
 type Props = { state: RunFormState; sourceInfo: SourceInfo | null; loading: boolean; error: string | null;
+  /** Своя подсказка шкалы вместо общей «введите вручную» (P b732e9c: почта не подтверждена). */
+  errorHint?: string | null
   onChange: (patch: Partial<RunFormState>) => void }
 
 function heatmapPath(raw: unknown, duration: number): string | null {
@@ -28,7 +30,7 @@ function heatmapPath(raw: unknown, duration: number): string | null {
 
 function getYoutubeApi(): any { return (window as any).YT }
 
-export default function SeqTimeline({ state, sourceInfo, loading, error, onChange }: Props) {
+export default function SeqTimeline({ state, sourceInfo, loading, error, errorHint, onChange }: Props) {
   const { t } = useI18n()
   const duration = typeof sourceInfo?.duration === 'number' ? sourceInfo.duration : 0
   const videoId = sourceInfo?.id || ''
@@ -168,7 +170,7 @@ export default function SeqTimeline({ state, sourceInfo, loading, error, onChang
   const detailStart = detailVisible ? Math.max(0, segments[0]!.start - Math.max((segments.at(-1)!.end - segments[0]!.start) * .08, 3)) : 0
   const detailEnd = detailVisible ? Math.min(duration, segments.at(-1)!.end + Math.max((segments.at(-1)!.end - segments[0]!.start) * .08, 3)) : 0
   const detailSpan = Math.max(1, detailEnd - detailStart)
-  const hint = error ? t('hint_seq_timeline_error', 'Не удалось получить данные видео. Время старта можно ввести вручную.')
+  const hint = error ? errorHint || t('hint_seq_timeline_error', 'Не удалось получить данные видео. Время старта можно ввести вручную.')
     : loading ? t('hint_seq_timeline_loading', 'Загружаю данные видео…')
       : !duration ? t('hint_seq_timeline_empty', 'Вставь ссылку на YouTube-видео выше — появится шкала для выбора точки старта.')
         : !heatPath ? t('hint_seq_timeline_no_heatmap', 'У видео нет шкалы активности — время старта можно выбрать на ленте.') : ''

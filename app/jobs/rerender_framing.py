@@ -34,7 +34,9 @@ import subtitles as subs
 import vertical
 from config import OUTPUT_DIR
 from jobs import clip_versions, rerender
-from jobs.rerender import RerenderError, _inside_output, _service, relative_clip_path
+from jobs.output_budget import OutputBudgetExceeded
+from jobs.rerender import RerenderError, _service
+from obs import failures
 from settings import settings
 
 
@@ -182,15 +184,7 @@ def locate_and_validate(item, user):
     if not clip_url or str(clip_url).strip() in ("", "undefined", "null"):
         raise RerenderError(400, "Не указан адрес клипа (clip_url)")
 
-    rel_sub = relative_clip_path(clip_url)
-    if _service():
-        from jobs.service import owns_folder
-        if not owns_folder(rel_sub.split("/", 1)[0], user):
-            raise RerenderError(404, "Файл клипа не найден")
-
-    target_file = os.path.normpath(os.path.join(OUTPUT_DIR, *rel_sub.split("/")))
-    if not _inside_output(target_file) or not os.path.isfile(target_file):
-        raise RerenderError(404, f"Файл клипа не найден: {os.path.basename(target_file)}")
+    target_file = rerender._find_clip(clip_url, user)
 
     folder = os.path.dirname(target_file)
     base_name = os.path.splitext(os.path.basename(target_file))[0]
@@ -248,9 +242,18 @@ def locate_and_validate(item, user):
     return clean_master, folder, clean_base, mode
 
 
-def render_framing(item, user):
+def _render_framing(item, user):
     """Выполнить перекадрирование клипа и сохранить новую версию."""
+    rerender.require_render_disk()
     clean_master, folder, clean_base, mode = locate_and_validate(item, user)
+    # Hold the clip lock while reading the source, preparing subtitles and
+    # publishing the new version. The rollback target must come from this
+    # locked snapshot, not a prior manifest read.
+    history_before_render = clip_versions.begin_render_update(folder, clean_base)
+    was_active = history_before_render.get("active")
+    previous_details = dict(clip_versions.entry_of(
+        history_before_render, was_active
+    ).get("details") or {})
 
     geom = vertical.probe_geometry(clean_master)
     crop = vertical.crop_geometry(geom)
@@ -378,7 +381,8 @@ def render_framing(item, user):
                 "-movflags", "+faststart",
                 temp_burned
             ]
-            proc = subprocess.run(cmd, capture_output=True, text=True, cwd=folder)
+            proc = rerender._run_render_ffmpeg(
+                cmd, capture_output=True, text=True, cwd=folder)
             if proc.returncode != 0 or not os.path.isfile(temp_burned) or os.path.getsize(temp_burned) == 0:
                 err_tail = (proc.stderr or "").strip().splitlines()[-2:]
                 raise RerenderError(500, f"Ошибка наложения субтитров и заголовка: {' '.join(err_tail) or 'ffmpeg failed'}")
@@ -412,8 +416,8 @@ def render_framing(item, user):
     # Тот же .ass лёг и на новую вертикаль — значит, вшито то же, что было.
     inherited = {}
     if report.get("subs_burned"):
-        inherited = {key: prev[key] for key in clip_versions.DECOR_FIELDS
-                     if prev.get(key) is not None}
+        inherited = {key: previous_details[key] for key in clip_versions.DECOR_FIELDS
+                     if previous_details.get(key) is not None}
     entry, history = clip_versions.add(folder, clean_base, "framing",
                                        changed=("vertical", "vertical_clean"), details={
         **inherited,
@@ -424,7 +428,7 @@ def render_framing(item, user):
             "reason": report.get("decision_reason", ""),
             "manual_crop": item.get("manual_crop") if mode == "manual" else None,
         },
-    })
+    }, prune=False)
     version_id = entry["id"]
     versions, active = clip_versions.public(history)
 
@@ -446,13 +450,24 @@ def render_framing(item, user):
             "subtitle": ass_path if os.path.isfile(ass_path) else None,
         }
         title = (entry.get("row") or {}).get("title") or item.get("title") or clean_base
-        files, urls = uploads.store_version(folder_name, paths, title)
-        clip_versions.set_blob(folder, clean_base, version_id, files)
-        if urls.get("vertical"):
-            active_vurl = urls["vertical"]
-        from jobs import store
-        store.rename_clip(folder_name, os.path.basename(orig_vertical), title, user, files=files)
+        try:
+            files, urls = clip_versions.upload_with_rollback(
+                lambda: uploads.store_version(
+                    folder_name, paths, title,
+                    publish_filename=os.path.basename(orig_vertical),
+                    publish_user_id=user.id,
+                    before_commit=lambda ids: clip_versions.set_blob(
+                        folder, clean_base, version_id, ids)),
+                folder, clean_base, version_id, was_active)
+        except OutputBudgetExceeded as exc:
+            raise RerenderError(402, str(exc), error_type="storage") from exc
+        # In S3 mode a missing signed URL means retention has reached its
+        # deadline; never fall back to the worker's local /files path.
+        active_vurl = urls.get("vertical")
 
+    clip_versions.finish_add(folder, clean_base)
+    clip_versions.finish_render_update(folder, clean_base)
+    versions, active = clip_versions.public(clip_versions.load(folder, clean_base))
     result = {
         "ok": True,
         "version_id": version_id,
@@ -471,6 +486,17 @@ def render_framing(item, user):
     return result
 
 
+def render_framing(item, user):
+    """Render and always release the clip recovery lock on return or error."""
+    try:
+        return _render_framing(item, user)
+    except Exception:
+        clip_versions.abort_current_render_update()
+        raise
+    finally:
+        clip_versions.release_current_render_update()
+
+
 def switch_version(item, user):
     """Переключить клип на одну из версий истории (прожиг или кадрирование)."""
     return clip_versions.switch(item, user)
@@ -483,19 +509,27 @@ def load_framing_versions(folder, clean_base):
     return versions
 
 
-def run_framing(item, user_id):
+def run_framing(item, user_id, render_id=None):
     """Точка входа для RQ-воркера."""
-    user = None
-    if _service():
-        from db import session_factory
-        from models import User
-        with session_factory()() as db:
-            user = db.get(User, user_id)
+    from jobs import render_requests, run_edit_claims
+
+    if render_id is None:
+        from rq import get_current_job
+        if get_current_job() is not None:
+            raise RuntimeError("render_admission_not_committed")
+    if render_id is not None and not render_requests.begin(render_id):
+        return {}
     try:
-        return render_framing(item, user)
+        if render_id is not None:
+            run_edit_claims.await_claims(render_id, item, user_id)
+        user = rerender.render_owner(user_id)
+        result = render_framing(item, user)
+        if render_id is not None:
+            render_requests.finish(render_id, result)
+        return result
     except RerenderError as exc:
-        if exc.status < 500:
-            error_msg = exc.message
+        if exc.status < 500 or exc.error_type == "capacity":
+            error_msg = failures.describe(exc)["human"]
             err_type = getattr(exc, "error_type", None) or "refusal"
             res_entry = {
                 "ok": False,
@@ -506,7 +540,7 @@ def run_framing(item, user_id):
                 "mode": item.get("mode") or item.get("framing_mode") or "auto",
                 "clip_url": item.get("clip_url"),
             }
-            return {
+            result = {
                 "ok": False,
                 "status": "done",
                 "http_status": exc.status,
@@ -515,4 +549,16 @@ def run_framing(item, user_id):
                 "refusal": error_msg,
                 "results": [res_entry],
             }
+            if render_id is not None:
+                render_requests.finish(render_id, result)
+            return result
+        if render_id is not None:
+            render_requests.fail(render_id)
         raise
+    except Exception:
+        if render_id is not None:
+            render_requests.fail(render_id)
+        raise
+    finally:
+        if render_id is not None:
+            run_edit_claims.release(render_id)

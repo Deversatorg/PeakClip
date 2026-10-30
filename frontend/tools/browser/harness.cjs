@@ -49,6 +49,10 @@ function fixture(route, scenario, source = 'm') {
   return JSON.parse(fs.readFileSync(path.join(root, record.file), 'utf8'));
 }
 
+function withPilotReady(record) {
+  return { ...record, response: { ...record.response, body: { ...record.response.body, pilotPaused: false } } };
+}
+
 async function mockHome(page, base, handlers = {}) {
   const seen = [];
   const unexpected = [];
@@ -57,7 +61,9 @@ async function mockHome(page, base, handlers = {}) {
   page.on('console', msg => { if (msg.text().startsWith('Legacy init:')) errors.push(msg.text()); });
   await page.addInitScript(() => { localStorage.setItem('ui_lang', 'ru'); localStorage.setItem('peakclip_dev_mode', '0'); });
   const routes = new Map([
-    ['/api/health', fixture('GET /api/health', 'guest')],
+    // Слитый сервер — production: health всегда сообщает pilotPaused (P 542d7c5),
+    // новая форма без него запуск не открывает. Снятый ответ M этого поля не знает.
+    ['/api/health', withPilotReady(fixture('GET /api/health', 'guest'))],
     ['/api/auth/me', fixture('GET /api/auth/me', 'owner')],
     ['/api/account/quota', fixture('GET /api/account/quota', 'owner')],
     ['/api/jobs/active', fixture('GET /api/jobs/active', 'none')],
@@ -79,6 +85,13 @@ async function mockHome(page, base, handlers = {}) {
       return route.fulfill({ status: answer.status, contentType: 'application/json',
         headers: answer.headers, body: JSON.stringify(answer.body) });
     }
+    // P 9d3f9e4: если JASSUB не запустился (медленная машина, нагрузка), плеер
+    // просит у сервера статичный кадр с субтитрами. Синтетическая картинка 1×1,
+    // а не эталон: сценарии проверяют панель, а не то, успела ли загрузиться wasm.
+    if (request.method() === 'GET' && url.pathname === '/api/clips/subtitles/frame') {
+      return route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64') });
+    }
     if (request.method() !== 'GET') { unexpected.push(request.method() + ' ' + url.pathname); return route.abort(); }
     let answer = routes.get(url.pathname)?.response;
     if (url.pathname === '/api/model/status') {
@@ -89,6 +102,9 @@ async function mockHome(page, base, handlers = {}) {
     // Явные синтетические ответы, не выдаваем их за эталоны сервера.
     if (url.pathname === '/api/lore/status') answer = { status: 200, body: { post_count: 0, fact_count: 0 }, headers: {} };
     if (url.pathname === '/api/title-style') answer = { status: 200, body: { profiles: {} }, headers: {} };
+    // Production account banner has a compact response; the absence of a job
+    // is synthetic because the catalog only has its queued-job fixture.
+    if (url.pathname === '/api/account/active-job') answer = { status: 200, body: { job: null }, headers: {} };
     if (!answer) { unexpected.push(request.method() + ' ' + url.pathname); return route.abort(); }
     return route.fulfill({ status: answer.status, contentType: 'application/json',
       headers: answer.headers, body: JSON.stringify(answer.body) });

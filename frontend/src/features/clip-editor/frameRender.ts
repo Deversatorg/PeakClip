@@ -15,6 +15,11 @@ export interface FrameRenderStatus {
 
 export interface FrameRenderMessages {
   processing: string
+  queued: string
+  queueFull: string
+  alreadyQueued: string
+  queueUnavailable: string
+  resultUnavailable: string
   done: string
   sessionExpired: string
   error: string
@@ -29,7 +34,7 @@ export interface FrameRenderOptions {
   cardForKey: (key: string) => Element | null
   twinCards: (card: HTMLElement) => HTMLElement[]
   payload: unknown
-  waitForRender: (renderId: string) => Promise<FrameRenderResult>
+  waitForRender: (renderId: string, onStatus: (status: string) => void) => Promise<FrameRenderResult>
   applyResult: (card: HTMLElement, result: FrameRenderResult) => void
   setUi: (status: FrameRenderStatus | null, busy?: boolean) => void
   hasState: () => boolean
@@ -49,7 +54,16 @@ export async function runFrameRender(options: FrameRenderOptions): Promise<void>
 
   options.setUi({ kind: 'busy', text: messages.processing }, true)
   try {
-    const data = await rerenderFraming<FrameRenderResult>(options.payload, options.waitForRender,
+    const data = await rerenderFraming<FrameRenderResult>(options.payload, id => {
+      if (current()) options.setUi({ kind: 'busy', text: messages.queued }, true)
+      return options.waitForRender(id, status => {
+        if (!current()) return
+        const text = status === 'queued' ? messages.queued
+          : status === 'running' ? messages.processing
+            : status === 'unavailable' ? messages.queueUnavailable : null
+        if (text) options.setUi({ kind: 'busy', text }, true)
+      })
+    },
       options.fetchImpl ?? fetch, options.actor)
     if (!current()) return
 
@@ -66,7 +80,13 @@ export async function runFrameRender(options: FrameRenderOptions): Promise<void>
       return
     }
     const isRefusal = err.errorType === 'refusal' || err.status === 400
-    const detail = err.message || String(error)
+    const admission = err.status === 503 && err.errorType === 'admission-busy'
+    const detail = err.status === 404 && err.errorType === 'busy' ? messages.resultUnavailable
+      : err.status === 503 && err.errorType === 'busy' ? messages.queueUnavailable
+        : admission && err.message === 'render_queue_full' ? messages.queueFull
+          : admission && err.message === 'render_already_queued' ? messages.alreadyQueued
+            : admission && err.message === 'render_queue_unavailable' ? messages.queueUnavailable
+              : err.message || String(error)
     options.setUi({ kind: isRefusal ? 'refusal' : 'error',
       text: isRefusal ? detail : `${messages.error}: ${detail}` })
   } finally {

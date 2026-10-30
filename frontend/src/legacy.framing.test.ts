@@ -67,6 +67,8 @@ interface FramingState {
 
 // Всё, что тест берёт у вырезанного legacy.js или подменяет в нём по ходу.
 interface Scope {
+  syncRestore: unknown
+  disarmRestore: unknown
   CLIP_STORE: Map<string, { url: string }>
   CURRENT_RUN_ID?: string | null
   framingState(key: string): FramingState
@@ -86,7 +88,7 @@ function createSandbox(): Scope {
   clipFileLinksStore.clearAll()
   clipTitleStore.clearAll()
   return sliceLegacy<Scope>(
-    ['clipTitle', 'setClipTitle', 'clipFileLinks', 'updateClipFileLinks', 'recoverClipUrl', 'storeClipData', 'applyBurnResult', 'applyFramingResult'],
+    ['clipTitle', 'setClipTitle', 'clipFileLinks', 'updateClipFileLinks', 'recoverClipUrl', 'storeClipData', 'syncRestore', 'disarmRestore', 'applyBurnResult', 'applyFramingResult'],
     {
       console,
       CLIP_STORE: new Map(),

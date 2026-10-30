@@ -38,7 +38,8 @@ PLATFORM = {"twitch", "kick", "youtube"}
 # Поля, которые читают ClipHistoryTab и шапка профиля. Лишнее — можно,
 # недостающее — пустое место на экране.
 RUN_FIELDS = {"runId", "vodId", "platform", "title", "startedAt", "vodDurationSec",
-              "status", "reranker", "elapsedSec", "expiresAt", "clips", "pinned", "pinnedAt"}
+              "sourceCredit", "status", "reranker", "elapsedSec", "expiresAt",
+              "clips", "pinned", "pinnedAt", "errorMessage", "errorKind"}
 CLIP_FIELDS = {"key", "favorite", "candidateId", "atSec", "durationSec", "title", "vertical",
                "subtitleStyle", "resolution", "burnSubs", "thumb", "url", "clipIds",
                # «Скачать» у клипа без вшитого оформления спрашивает (этап 6 субтитров).
@@ -55,13 +56,14 @@ def check(condition, message):
 
 
 def job(status="done", result=None, progress=None, params=None, finished=True, title="",
-        pinned_at=None, favorite_clips=None):
+        pinned_at=None, favorite_clips=None, error="", error_kind=""):
     started = datetime(2026, 9, 8, 19, 12, 4, tzinfo=timezone.utc)
     return SimpleNamespace(
         pinned_at=pinned_at, favorite_clips=favorite_clips or [],
         id="7d7c3f0e-0000-4000-8000-000000000001", vod_id="2859763958",
         platform="twitch", title=title, source_url="https://twitch.tv/videos/2859763958",
-        status=status, result=result or {}, progress=progress or {},
+        status=status, result=result or {}, progress=progress or {}, error=error,
+        error_kind=error_kind,
         params=params if params is not None else {"reranker": "local_ml", "vertical": "blur",
                                                   "subtitle_style": "neon_drop",
                                                   "resolution": "720p", "burn_subs": True},
@@ -72,6 +74,7 @@ def job(status="done", result=None, progress=None, params=None, finished=True, t
 clips = [
     {"candidate_id": "c1", "clip": "clip_1.mp4", "event_time": "1:25:45",
      "duration_s": 32.5, "title": "Момент", "vertical_mode": "smart",
+     "description": "twitch: ninja",
      "url": "https://storage/clip_1.mp4?X-Amz-Signature=1", "thumb_url": "https://storage/clip_1.jpg",
      "files": {"horizontal": "a", "thumb": "b"}},
     {"clip": "clip_2.mp4", "event_time": "25:45", "duration_s": 20},
@@ -86,6 +89,7 @@ check(run["status"] == "degraded", "статус пайплайна потеря
 check(run["reranker"] in RERANKER, f"метод отбора: {run['reranker']}")
 check(run["platform"] in PLATFORM, f"платформа: {run['platform']}")
 check(run["title"] == "Стрим", "название записи не взято из анализа")
+check(run["sourceCredit"] == "twitch: ninja", "подпись автора не дошла до истории")
 check(run["vodDurationSec"] > 0, "длительность записи не положительна")
 check(run["elapsedSec"] == 420, f"время прогона: {run['elapsedSec']}")
 check(run["startedAt"].startswith("2026-09-08T19:12:04"), f"дата старта: {run['startedAt']}")
@@ -116,10 +120,27 @@ early = history._run(job(status="cancelled", progress={}), [])
 check(early["status"] == "cancelled", f"отмена показана как {early['status']}")
 check(early["vodDurationSec"] > 0, "прогон без длительности дал бы NaN в отрезке")
 check(history._run(job(status="error"), [])["status"] == "error", "сбой не показан сбоем")
+check(history._run(job(status="error", error="Безопасная причина"), [])["errorMessage"]
+      == "Безопасная причина", "причина сбоя потеряна в истории")
+old_error = history._run(job(status="error", error=(
+    "Media https://usher.ttvnw.net/hls/demo.m3u8?sig=OLD-SECRET failed: HTTP 403")), [])
+check("OLD-SECRET" not in old_error["errorMessage"]
+      and "HTTP 403" in old_error["errorMessage"],
+      "старая ошибка раскрыла подписанную ссылку в истории")
+check(history._run(job(status="error", error_kind="NoMoments"), [])["errorKind"]
+      == "NoMoments", "код сбоя потерян в истории")
+check(history._run(job(status="done", error="внутренняя диагностика"), [])["errorMessage"] == "",
+      "успешный прогон не должен показывать старую ошибку")
 check(history._run(job(result={"status": "unknown_new"}), [])["status"] == "ok",
       "незнакомый статус пайплайна обязан сводиться к известному")
 check(history._run(job(params={}), clips)["reranker"] == "off",
       "прогон без параметров обязан показывать метод по умолчанию")
+partial_credit = history._run(job(), [{"description": ""},
+                                      {"description": "youtube: MrBeast"}])
+check(partial_credit["sourceCredit"] == "youtube: MrBeast",
+      "подпись автора из частичного результата потеряна")
+check(history._run(job(), [{"description": ""}])["sourceCredit"] == "",
+      "выключенная подпись автора не должна выдумываться")
 
 # Отметки человека (план 2026-10-05). Ключ клипа — uid, у старых прогонов —
 # имя файла: по нему же клип удаляют, и отметка обязана совпасть с ним.

@@ -2,10 +2,14 @@
 
 Лабораторные маршруты — в соседнем lab.py, и подключаются они отдельно.
 """
+import asyncio
+import hashlib
 import json
 import os
 import threading
 import time
+import uuid
+from contextlib import contextmanager
 from typing import Literal
 from urllib.parse import unquote
 
@@ -21,9 +25,11 @@ import music_full
 import music_trends
 import speech
 import subtitles as subs
-from api.deps import (accounts_enabled, current_user, optional_user, require_admin,
+from api.deps import (accounts_enabled, current_user, optional_user,
                       spend, verified_user)
-from jobs import clip_versions, rerender, store
+from api.footage_slots import capacity as footage_capacity, encode_slot as footage_encode_slot, live_owner_slot
+from jobs import clip_versions, output_budget, rerender, store
+from obs import failures
 import sources
 from api.helpers import _IMMUTABLE, _url_matches_platform  # noqa: F401 — имя зовут тесты
 from api.schemas import (
@@ -32,8 +38,11 @@ from api.schemas import (
     RerenderTitleBatchRequest, RerenderTitleRequest, RestoreTitleRequest, VersionRatingRequest,
 )
 from api.state import store as store_db
+from api.source_preview import slot as source_preview_slot
+from api import subtitle_frame
 from config import OUTPUT_DIR, missing_tools
 from obs.failures import strip_paths
+from disk_capacity import DiskCapacityError, require_free_disk
 from ml_inference import LocalCandidateRanker
 from reranker import OllamaClient
 from settings import settings
@@ -42,31 +51,53 @@ from youtube_analyzer import fetch_youtube_metadata
 router = APIRouter()
 
 
+def _render_http_error(exc):
+    """Preserve the refusal code without exposing an encoder or storage path."""
+    return HTTPException(exc.status, failures.describe(exc)["human"])
+
+
+def _require_pilot_open():
+    """Reject new work while preserving history, downloads and cancellation."""
+    if settings.pilot_paused:
+        raise HTTPException(503, "pilot_paused")
+    try:
+        require_free_disk()
+    except DiskCapacityError as exc:
+        raise HTTPException(503, exc.code, headers={"Retry-After": "300"}) from exc
+
+
+def _require_output_admission(user):
+    """Avoid starting GPU work for an account already at its storage limit."""
+    if not accounts_enabled():
+        return
+    try:
+        output_budget.require_admission(user.id)
+    except output_budget.OutputBudgetExceeded as exc:
+        raise HTTPException(402, {"code": "storage_exhausted",
+                                  "usedBytes": exc.used, "limitBytes": exc.limit}) from exc
+
+
+@router.get("/api/auth/legal")
+def legal_status():
+    """Expose only fully published legal URLs; never leak partial drafts."""
+    if not settings.legal_published:
+        return {"published": False, "termsVersion": None,
+                "termsUrl": None, "privacyUrl": None}
+    return {"published": True,
+            "termsVersion": settings.legal_terms_version,
+            "termsUrl": settings.legal_terms_url,
+            "privacyUrl": settings.legal_privacy_url}
+
+
 def _check_version_access(run_id, candidate_id):
     """Лабораторные версии кандидата: рецепты и оценки 0–3 из SQLite.
 
-    Кого пускать, решает require_admin на трёх маршрутах ниже. Без базы он
-    пропускает всех: это локальный инструмент одного человека, оценка пишется
-    под общим reviewer_id="local-user", и тут всё как было. Поэтому маршруты и
-    живут здесь, а не в lab.py: блок оценки в окне клипа нужен локальному
-    инструменту и без PEAKCLIP_LAB.
-
-    В режиме сервиса — только администратор. Раньше хватало входа, а
-    проверялось лишь, что кандидат есть в SQLite: любой вошедший, зная
-    лабораторный run_id чужого прогона (`<vod_id>-<12 hex>`), читал рецепты
-    его версий и дописывал оценки под тем же "local-user".
-
-    Владельца (run_id → candidate_runs.job_id → Job.user_id) не сверяем:
-    продуктовый интерфейс сюда больше не ходит — оценка беты теперь
-    PUT /api/runs/{run}/clips/{key}/rating (jobs/clip_feedback.py), а
-    лабораторную шкалу окно клипа у сервиса не рисует. Пустить владельца
-    значило бы оставить открытым вход, которым никто не пользуется, и смешать
-    оценки разных людей в лабораторной разметке под одним "local-user".
-    Отказ — 403 на любой прогон: свой, чужой и несуществующий неразличимы.
-
-    Версии слепого сравнения не отдаются никому — только через его
-    review-процесс.
+    У общей SQLite нет владельца. В сервисном режиме скрываем маршрут даже
+    от администратора: оценки продукта идут через owner-scoped clip rating.
+    Локальный инструмент одного человека сохраняет лабораторный доступ.
     """
+    if accounts_enabled():
+        raise HTTPException(404, "Кандидат не найден")
     session = store_db().review_session(run_id)
     if session:
         raise HTTPException(409, "Версии слепого сравнения доступны только через его review-процесс")
@@ -74,13 +105,13 @@ def _check_version_access(run_id, candidate_id):
         raise HTTPException(404, "Кандидат не найден")
 
 
-@router.get("/api/runs/{run_id}/candidates/{candidate_id}/versions", dependencies=[Depends(require_admin)])
+@router.get("/api/runs/{run_id}/candidates/{candidate_id}/versions", dependencies=[Depends(current_user)])
 def stored_clip_versions(run_id: str, candidate_id: str):
     _check_version_access(run_id, candidate_id)
     return {"versions": store_db().clip_versions(run_id, candidate_id)}
 
 
-@router.post("/api/runs/{run_id}/candidates/{candidate_id}/versions/{version_id}/ratings", dependencies=[Depends(require_admin)])
+@router.post("/api/runs/{run_id}/candidates/{candidate_id}/versions/{version_id}/ratings", dependencies=[Depends(current_user)])
 def rate_stored_clip_version(run_id: str, candidate_id: str, version_id: str, payload: VersionRatingRequest):
     _check_version_access(run_id, candidate_id)
     try:
@@ -91,7 +122,7 @@ def rate_stored_clip_version(run_id: str, candidate_id: str, version_id: str, pa
     return {"rating_id": rating_id, "version_id": version_id}
 
 
-@router.get("/api/runs/{run_id}/candidates/{candidate_id}/versions/{version_id}/ratings", dependencies=[Depends(require_admin)])
+@router.get("/api/runs/{run_id}/candidates/{candidate_id}/versions/{version_id}/ratings", dependencies=[Depends(current_user)])
 def stored_clip_ratings(run_id: str, candidate_id: str, version_id: str):
     _check_version_access(run_id, candidate_id)
     return {"ratings": store_db().clip_rating_history(run_id, candidate_id, version_id)}
@@ -129,11 +160,10 @@ def clip_file(path: str, user=Depends(current_user)):
         if not owns_folder(path.split("/", 1)[0], user):
             raise HTTPException(404, "Файл не найден")
 
-    target = os.path.normpath(os.path.join(OUTPUT_DIR, *path.split("/")))
-    root = os.path.abspath(OUTPUT_DIR)
-    # Сравнение с разделителем, а не по префиксу строки: иначе соседняя папка
-    # `output-что-нибудь` прошла бы проверку как «внутри output».
-    if not os.path.abspath(target).startswith(root + os.sep) or not os.path.isfile(target):
+    from jobs.file_access import output_file
+    target = output_file(path, expected_folder=path.split("/", 1)[0]
+                         if accounts_enabled() else None)
+    if target is None or not os.path.isfile(target):
         raise HTTPException(404, "Файл не найден")
     return FileResponse(target)
 
@@ -153,6 +183,8 @@ def clip_file(path: str, user=Depends(current_user)):
 OLLAMA_TTL = 30.0
 OLLAMA_FIRST_TIMEOUT = 0.5
 _ollama_state = {"value": None, "at": 0.0, "refreshing": False}
+_OLLAMA_UNAVAILABLE = {"provider": "ollama", "reachable": False,
+                       "model_available": False, "embedding_model_available": False}
 _ollama_lock = threading.Lock()
 
 
@@ -164,7 +196,9 @@ def _refresh_ollama(timeout=3):
     with _ollama_lock:
         if value is not None:
             _ollama_state["value"] = value
-            _ollama_state["at"] = time.monotonic()
+        # Cache even an unexpected failure. Otherwise every public /health
+        # request retries the network probe while Ollama is unavailable.
+        _ollama_state["at"] = time.monotonic()
         _ollama_state["refreshing"] = False
 
 
@@ -172,15 +206,16 @@ def _ollama_status():
     with _ollama_lock:
         value = _ollama_state["value"]
         stale = time.monotonic() - _ollama_state["at"] > OLLAMA_TTL
-        start = stale and value is not None and not _ollama_state["refreshing"]
+        start = stale and not _ollama_state["refreshing"]
         if start:
             _ollama_state["refreshing"] = True
+    if not start:
+        return value or _OLLAMA_UNAVAILABLE
     if value is None:
         _refresh_ollama(timeout=OLLAMA_FIRST_TIMEOUT)
         with _ollama_lock:
-            return _ollama_state["value"]
-    if start:
-        threading.Thread(target=_refresh_ollama, daemon=True).start()
+            return _ollama_state["value"] or _OLLAMA_UNAVAILABLE
+    threading.Thread(target=_refresh_ollama, daemon=True).start()
     return value
 
 
@@ -203,6 +238,7 @@ def ready(response: Response):
     нет — только да/нет и числа.
     """
     checks = {}
+    diagnostics = {}
 
     if settings.database_url:
         try:
@@ -227,10 +263,22 @@ def ready(response: Response):
     import blobs
     if blobs.enabled():
         try:
-            blobs.client().head_bucket(Bucket=settings.storage_bucket)
-            checks["storage"] = True
-        except Exception:  # noqa: BLE001
+            checks["storage"] = blobs.probe_write_delete()
+            if not checks["storage"]:
+                diagnostics["storage"] = (
+                    blobs.readiness_diagnostic() or "storage_probe_failed")
+        except blobs.StorageReadinessError as exc:
             checks["storage"] = False
+            diagnostics["storage"] = exc.code
+        except Exception:  # noqa: BLE001 — keep provider details out of public readiness
+            checks["storage"] = False
+            diagnostics["storage"] = "storage_probe_failed"
+
+    try:
+        require_free_disk()
+        checks["disk"] = True
+    except DiskCapacityError:
+        checks["disk"] = False
 
     required = [value for key, value in checks.items() if key != "workers"]
     workers = checks.get("workers")
@@ -241,7 +289,7 @@ def ready(response: Response):
     ok = all(required)
     if not ok:
         response.status_code = 503
-    return {"ok": ok, "checks": checks}
+    return {"ok": ok, "checks": checks, "diagnostics": diagnostics}
 
 
 def _live_workers():
@@ -295,6 +343,15 @@ def _sees_internals(user) -> bool:
     return bool(user is not None and getattr(user, "role", "") == "admin")
 
 
+def _public_model_reason(reason: str) -> str:
+    # Missing model files are an operator problem; their absolute paths must
+    # not travel to the guest UI or an invited account in an error response.
+    if reason.startswith(("Файл модели не найден:",
+                          "Препроцессор модели не найден:")):
+        return "Файлы модели недоступны на сервере. Повторите позже."
+    return reason
+
+
 @router.get("/api/health")
 def health(user=Depends(optional_user)):
     # `asr` is reported separately from `ok`: the pipeline still runs without
@@ -326,6 +383,7 @@ def health(user=Depends(optional_user)):
         # тем, чем было раньше. Интерфейс по этому полю решает, показывать ли
         # кнопку входа вообще.
         "auth": bool(settings.database_url),
+        "pilotPaused": settings.pilot_paused,
         # Можно ли войти через Google: заданы ли ключи клиента. Без них кнопки
         # в окне входа нет — она вела бы в отказ.
         "google": settings.google_enabled,
@@ -338,7 +396,7 @@ def health(user=Depends(optional_user)):
         # Причина — без путей: «Файл модели не найден: /app/models/…» иначе
         # отдавал бы постороннему ровно то, что здесь обещано не показывать.
         "local_ml": {"available": model.get("available", False),
-                     "reason": strip_paths(model.get("reason", ""))},
+                     "reason": _public_model_reason(model.get("reason", ""))},
         "reranker": {"reachable": ollama.get("reachable", False),
                      "model_available": ollama.get("model_available", False)},
     }
@@ -361,20 +419,22 @@ def health(user=Depends(optional_user)):
     return answer
 
 
-@router.get("/api/youtube/info", dependencies=[Depends(current_user)])
-def youtube_info(url: str):
+@router.get("/api/youtube/info")
+def youtube_info(url: str, request: Request, user=Depends(verified_user)):
     """Duration + Most-Replayed heatmap for a YouTube video, fetched (and
     cached, see fetch_youtube_metadata) ahead of a run so the 'Sequential'
     mode timeline can be drawn before the user commits to a job."""
+    spend(request, user, "source-info:minute", 5, window_seconds=60)
+    spend(request, user, "source-info", 30)
     try:
         url = sources.normalize(url, "youtube")
     except sources.SourceError as exc:
         raise HTTPException(400, str(exc)) from None
-    try:
-        data = fetch_youtube_metadata(url)
-    except Exception as e:
-        # Текст yt-dlp бывает с путями к кэшу и файлу cookies — их наружу не надо.
-        raise HTTPException(502, f"Не удалось получить данные видео: {strip_paths(e)}")
+    with source_preview_slot():
+        try:
+            data = fetch_youtube_metadata(url)
+        except Exception as exc:
+            raise HTTPException(502, "Не удалось получить данные видео. Проверьте ссылку или повторите позже") from exc
     return {
         "id": data.get("id"),
         "title": data.get("title"),
@@ -385,8 +445,8 @@ def youtube_info(url: str):
     }
 
 
-@router.get("/api/twitch/info", dependencies=[Depends(current_user)])
-def twitch_info(url: str):
+@router.get("/api/twitch/info")
+def twitch_info(url: str, request: Request, user=Depends(verified_user)):
     """Название и длительность Twitch-записи — до запуска.
 
     Нужен форме, чтобы сказать «этот стрим — 4 часа, у вас осталось 2 часа 10
@@ -395,52 +455,63 @@ def twitch_info(url: str):
     неё весь POST /api/jobs нельзя. Ответ кешируется на диске — прогон потом
     возьмёт его же, второго похода на площадку не будет.
     """
+    spend(request, user, "source-info:minute", 5, window_seconds=60)
+    spend(request, user, "source-info", 30)
     try:
         url = sources.normalize(url, "twitch")
     except sources.SourceError as exc:
         raise HTTPException(400, str(exc)) from None
     from utils import get_vod_info
-    try:
-        title, duration = get_vod_info(url)
-    except Exception as e:
-        raise HTTPException(502, f"Не удалось получить данные записи: {strip_paths(e)}")
+    with source_preview_slot():
+        try:
+            title, duration = get_vod_info(url)
+        except Exception as exc:
+            raise HTTPException(502, "Не удалось получить данные записи. Проверьте ссылку или повторите позже") from exc
     if not duration:
         raise HTTPException(502, "Площадка не отдала длительность записи")
     return {"title": title, "duration": duration}
 
 
-@router.get("/api/twitch/clip-info", dependencies=[Depends(current_user)])
-def twitch_clip_info(url: str):
+@router.get("/api/twitch/clip-info")
+def twitch_clip_info(url: str, request: Request, user=Depends(verified_user)):
     """Название, канал и длительность готового Twitch Clip — для формы.
 
     Тот же разговор, что /api/twitch/info: сколько минут уйдёт, человек видит
     до запуска. Ответ кешируется на диске, и прогон берёт его же.
     """
+    spend(request, user, "source-info:minute", 5, window_seconds=60)
+    spend(request, user, "source-info", 30)
     try:
         url = sources.normalize(url, "twitch_clip")
     except sources.SourceError as exc:
         raise HTTPException(400, str(exc)) from None
     from twitch_clip import TwitchClipError, metadata
-    try:
-        info = metadata(url)
-    except TwitchClipError as exc:
-        raise HTTPException(502, str(exc)) from None
+    with source_preview_slot():
+        try:
+            info = metadata(url)
+        except TwitchClipError as exc:
+            raise HTTPException(502, "Не удалось получить данные клипа Twitch. Повторите позже") from exc
     return {"title": info["title"], "duration": info["duration"],
             "channel": info["channel"]}
 
 
-@router.get("/api/kick/info", dependencies=[Depends(current_user)])
-def kick_info(url: str):
+@router.get("/api/kick/info")
+def kick_info(url: str, request: Request, user=Depends(verified_user)):
     """Validate a completed Kick VOD and return data for the quota preview."""
+    spend(request, user, "source-info:minute", 5, window_seconds=60)
+    spend(request, user, "source-info", 30)
     try:
         url = sources.normalize(url, "kick")
     except sources.SourceError as exc:
         raise HTTPException(400, str(exc)) from None
     from kick_vod import KickSourceError, metadata
-    try:
-        info = metadata(url)
-    except KickSourceError as exc:
-        raise HTTPException(502, str(exc)) from None
+    with source_preview_slot():
+        try:
+            info = metadata(url)
+        except KickSourceError as exc:
+            raise HTTPException(502, str(exc)) from None
+        except Exception as exc:
+            raise HTTPException(502, "Не удалось получить данные записи Kick. Повторите позже") from exc
     return {"title": info["title"], "duration": info["duration"]}
 
 
@@ -479,17 +550,46 @@ def _clip_ops(job_id, user, request, specs):
     if not store.service_mode():
         raise HTTPException(501, {"code": "local_mode",
                                   "message": "Дорезка клипов есть только в режиме сервиса"})
-    # Дорезка занимает видеокарту, как перерисовка: тот же часовой счётчик.
-    spend(request, user, "clip-ops", settings.renders_per_hour)
     from jobs import extend, quota
     from jobs.clip_manage import ClipManageError
+    raw_key = (request.headers.get("Idempotency-Key")
+               or request.headers.get("X-Idempotency-Key"))
     try:
-        return extend.request_ops(job_id, user, specs,
-                                  unlimited=quota.unlimited(user, request))
+        idempotency = extend.idempotency_for(job_id, specs, raw_key) if raw_key is not None else None
     except ClipManageError as exc:
         raise HTTPException(exc.status, exc.payload()) from exc
+    try:
+        replay = extend.lookup_request(user.id, idempotency)
+    except ClipManageError as exc:
+        raise HTTPException(exc.status, exc.payload()) from exc
+    if replay is not None:
+        replay.pop("_idempotent_replay", None)
+        return replay
+    _require_pilot_open()
+    _require_output_admission(user)
+    # Дорезка занимает видеокарту, как перерисовка: тот же часовой счётчик.
+    rate_token = spend(request, user, "clip-ops", settings.renders_per_hour)
+    try:
+        outcome = extend.request_ops(job_id, user, specs,
+                                     unlimited=quota.unlimited(user, request),
+                                     idempotency=idempotency)
+        replayed = bool(outcome.pop("_idempotent_replay", False))
+        if replayed:
+            from auth import ratelimit
+            ratelimit.refund(*rate_token)
+        return outcome
+    except ClipManageError as exc:
+        from auth import ratelimit
+        ratelimit.refund(*rate_token)
+        raise HTTPException(exc.status, exc.payload()) from exc
     except quota.QuotaError as exc:
+        from auth import ratelimit
+        ratelimit.refund(*rate_token)
         raise HTTPException(402, exc.payload()) from exc
+    except Exception:
+        from auth import ratelimit
+        ratelimit.refund(*rate_token)
+        raise
 
 
 @router.post("/api/jobs/{job_id}/clips", status_code=202)
@@ -526,6 +626,20 @@ def job_moments(job_id: str, user=Depends(current_user)):
 
 @router.post("/api/jobs", status_code=202)
 def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
+    idempotency_key = request.headers.get("Idempotency-Key") or request.headers.get("X-Idempotency-Key")
+    idempotency = None
+    if idempotency_key and accounts_enabled():
+        if len(idempotency_key) > 128:
+            raise HTTPException(400, "invalid_idempotency_key")
+        key_hash = hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()
+        request_bytes = json.dumps(req.model_dump(mode="json"), sort_keys=True,
+                                   separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        request_hash = hashlib.sha256(request_bytes).hexdigest()
+        idempotency = (key_hash, request_hash)
+        existing = store.idempotent_job(user, key_hash, request_hash)
+        if existing is not None:
+            return {"job_id": existing}
+
     if req.platform == "kick" and req.mode != "highlights":
         raise HTTPException(400, "Kick поддерживает только завершённые записи с поиском моментов по чату")
     if req.mode == "clip":
@@ -538,21 +652,16 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
             "top": 1, "reranker": "off", "comparison_mode": False,
             "ignore_start": 0, "ignore_end": 0, "dynamic_duration": False,
         })
+
+    # The invite-pilot UI hides this expensive development method, but clients
+    # can still post it directly. A full candidate pool triggers serial media
+    # enrichment and model calls, so enforce the same boundary at the API.
+    if req.reranker == "ollama" and not settings.lab:
+        raise HTTPException(400, "ollama_requires_lab")
+
     if req.reranker in ('local_ml', 'local_ml_only'):
         if req.platform not in {'twitch', 'kick'} or req.mode != 'highlights' or req.comparison_mode:
             raise HTTPException(400, 'Локальная ML: только Twitch/Kick highlights, не слепое A/B')
-        # Экспериментальная модель — служебная настройка: переключатель DEV
-        # виден любому посетителю, а пускает к ней сервер (jobs/quota).
-        if req.model_track != 'active':
-            from jobs import quota
-            if not quota.dev_options(user, request):
-                raise HTTPException(403, 'Экспериментальная модель умного отбора доступна '
-                                         'только в режиме разработчика')
-        from local_ml_output import ready_model
-        try:
-            ready_model(req.platform, req.model_track)
-        except ValueError as exc:
-            raise HTTPException(503, str(exc)) from exc
         min_pool, max_pool = 2 * req.top, 10 * req.top
         if not (min_pool <= req.candidate_count <= max_pool):
             raise HTTPException(
@@ -564,26 +673,6 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
         # что не влияет, и в параметрах прогона его быть не должно: иначе
         # прогон по чату потом читался бы как «отбирала graded v3».
         req = req.model_copy(update={'model_track': 'active'})
-    missing = missing_tools()
-    if missing:
-        raise HTTPException(503, f"Не хватает инструментов: {', '.join(missing)}. "
-                                 f"Пересоберите образ: docker compose up --build")
-
-    idempotency_key = request.headers.get("Idempotency-Key") or request.headers.get("X-Idempotency-Key")
-    redis_client = None
-    idempotency_cache_key = None
-    if idempotency_key and len(idempotency_key) <= 128 and accounts_enabled():
-        from jobs import bus
-        redis_client = bus.raw_client()
-        if redis_client:
-            user_prefix = str(user.id) if user else "anon"
-            idempotency_cache_key = f"idempotency:job:{user_prefix}:{idempotency_key}"
-            try:
-                cached_job_id = redis_client.get(idempotency_cache_key)
-                if cached_job_id:
-                    return {"job_id": cached_job_id.decode("utf-8") if isinstance(cached_job_id, bytes) else str(cached_job_id)}
-            except Exception:
-                pass
 
     # Разобранный и очищенный адрес заменяет присланный. Не «проверили и
     # пошли дальше со старой строкой»: именно расхождение между тем, что
@@ -604,35 +693,59 @@ def create_job(req: JobRequest, request: Request, user=Depends(verified_user)):
     # Режим разработчика (DEV в шапке плюс разрешение сервера) снимает все
     # лимиты тарифа, а остальное оставляет как есть: очередь, историю,
     # хранилище и запись расхода — её воркер пометит как «без счёта».
+    from jobs import quota
     unmetered = False
     if accounts_enabled():
-        from jobs import quota
         unmetered = quota.unlimited(user, request)
-        try:
-            quota.check_start(user, req, unlimited=unmetered)
-        except quota.QuotaError as exc:
-            raise HTTPException(402, exc.payload()) from exc
 
-    # Прогон занимает видеокарту, то есть стоит денег и места в очереди для
-    # остальных (8.5 плана). Часовой лимит защищает от перегрузки, минутный — от клик-спама.
-    # Считаются только запуски, прошедшие проверку адреса и тарифа: раньше
-    # счётчик шёл первым, и человек, подбиравший параметры после отказов
-    # тарифа («столько клипов тариф не даёт»), на шестой попытке получал
-    # «слишком часто», не запустив ни одного прогона. Повтор с тем же
-    # Idempotency-Key выше тоже не считается.
-    spend(request, user, "jobs:minute", settings.job_starts_per_minute, window_seconds=60)
-    spend(request, user, "jobs", settings.job_starts_per_hour)
+    admission_tokens = []
 
-    job_id = store.create(req, user, unmetered=unmetered)
+    def admit():
+        # The service rechecks the key under the owner row lock before this
+        # callback. A concurrent replay bypasses admission, including a pilot
+        # pause or low disk reached after the first job was accepted.
+        _require_pilot_open()
+        if req.reranker in ('local_ml', 'local_ml_only'):
+            # Staged ML is a DEV-only option even when the caller posts it directly.
+            if req.model_track != 'active':
+                if not quota.dev_options(user, request):
+                    raise HTTPException(403, 'Экспериментальная модель умного отбора доступна '
+                                             'только в режиме разработчика')
+            from local_ml_output import ready_model
+            try:
+                ready_model(req.platform, req.model_track)
+            except ValueError as exc:
+                reason = str(exc) if _sees_internals(user) else _public_model_reason(str(exc))
+                raise HTTPException(503, reason) from exc
+        missing = missing_tools()
+        if missing:
+            raise HTTPException(503, f"Не хватает инструментов: {', '.join(missing)}. "
+                                     f"Пересоберите образ: docker compose up --build")
+        _require_output_admission(user)
+        admission_tokens.append(spend(request, user, "jobs:minute",
+                                      settings.job_starts_per_minute,
+                                      window_seconds=60))
+        admission_tokens.append(spend(request, user, "jobs",
+                                      settings.job_starts_per_hour))
+        if accounts_enabled():
+            try:
+                quota.check_start(user, req, unlimited=unmetered)
+            except quota.QuotaError as exc:
+                raise HTTPException(402, exc.payload()) from exc
+
+    try:
+        job_id = store.create(req, user, unmetered=unmetered,
+                              idempotency=idempotency, admit=admit)
+    except Exception:
+        # Admission is charged before the DB write and Redis enqueue. A
+        # rejected launch must leave the user able to retry with the same key.
+        from auth import ratelimit
+        for token in admission_tokens:
+            ratelimit.refund(*token)
+        raise
     if job_id is None:
         # Локальный режим: прогон на машине один, и второй запуск ждёт первый.
         raise HTTPException(409, "Уже выполняется другой запуск. Дождись его завершения.")
-
-    if idempotency_cache_key and redis_client:
-        try:
-            redis_client.setex(idempotency_cache_key, 60, job_id)
-        except Exception:
-            pass
 
     # 202, а не 200: задача принята, но ещё не сделана. Ответ приходит до того,
     # как воркер вообще её увидел.
@@ -660,7 +773,7 @@ def model_status(request: Request, track: Literal["active", "staged_v3"] = "acti
         answer = dict(status)
     else:
         answer = {"available": status.get("available", False),
-                  "reason": strip_paths(status.get("reason", ""))}
+                  "reason": _public_model_reason(status.get("reason", ""))}
     if track != "active":
         # Выбрать экспериментальную модель можно не всем, кто видит DEV, —
         # форма спрашивает заранее, чтобы не предлагать то, от чего
@@ -684,7 +797,64 @@ def active_job(request: Request):
     user = optional_user(request)
     if accounts_enabled() and user is None:
         return {"job": None}
+    # The account banner has a separate compact `/account/active-job` shape.
+    # Resume on the main page needs the full public job descriptor (params and
+    # server start time), so use that service lookup when persistence is on.
+    if store.service_mode():
+        from jobs.service import resume_active_for
+        return {"job": resume_active_for(user)}
     return {"job": store.active_for(user)}
+
+
+@router.api_route("/api/jobs/{job_id}/clean/{filename}", methods=["GET", "HEAD"])
+def clean_clip_master(job_id: str, filename: str, user=Depends(current_user)):
+    """Private clean master for live subtitle and split preview in service mode."""
+    if user is None or filename != os.path.basename(filename) or "\\" in filename \
+            or not filename.endswith(".mp4") or filename.endswith(".clean.mp4"):
+        raise HTTPException(404, "Файл не найден")
+    try:
+        key = uuid.UUID(job_id)
+    except (ValueError, AttributeError):
+        raise HTTPException(404, "Файл не найден") from None
+
+    from auth.sessions import now
+    from db import session_factory
+    from jobs.file_access import output_file
+    from models import Clip, Job
+
+    with session_factory()() as db:
+        job = db.get(Job, key)
+        if (job is None or job.user_id != user.id or job.kind != "run"
+                or job.retention_state != "live"):
+            raise HTTPException(404, "Файл не найден")
+        allowed = False
+        for record in (job.result or {}).get("clips", []):
+            if not isinstance(record, dict) or not record.get("words"):
+                continue
+            for field, kind in (("clip", "horizontal"), ("vertical_file", "vertical")):
+                if record.get(field) != filename:
+                    continue
+                try:
+                    file_id = uuid.UUID(str((record.get("files") or {}).get(kind)))
+                except (ValueError, AttributeError, TypeError):
+                    continue
+                row = db.get(Clip, file_id)
+                if (row is not None and row.user_id == user.id and row.job_id == key
+                        and row.kind == kind and row.expires_at is not None
+                        and row.expires_at > now()
+                        and os.path.basename(row.storage_key) == filename):
+                    allowed = True
+                    break
+            if allowed:
+                break
+    if not allowed:
+        raise HTTPException(404, "Файл не найден")
+    clean_name = os.path.splitext(filename)[0] + ".clean.mp4"
+    target = output_file(f"{key}/{clean_name}", expected_folder=str(key))
+    if target is None or not os.path.isfile(target):
+        raise HTTPException(404, "Файл не найден")
+    return FileResponse(target, media_type="video/mp4",
+                        headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/api/jobs/{job_id}")
@@ -744,6 +914,7 @@ def job_status(job_id: str, request: Request, log_from: int = 0):
         "clips": clip_versions.attach(state["clips"], job_id) if state["clips"] else state["clips"],
         "plot_url": state["plot_url"],
         "error": state["error"],
+        "error_code": "queue_lost" if state.get("error_kind") == "QueueLost" else None,
         "run_status": result.get("status"),
         "degradation_reason": result.get("degradation_reason", ""),
         "comparison": comparison,
@@ -940,6 +1111,13 @@ def _footage_refusal(exc):
     return HTTPException(exc.status, exc.message)
 
 
+def _footage_cache_headers(item_id, max_age):
+    # A browser profile may switch accounts while retaining the same HTTP
+    # cache. Owner-specific URLs must be re-authorized on every request.
+    value = "private, no-store" if item_id.startswith("u_") else f"private, max-age={max_age}"
+    return {"Cache-Control": value}
+
+
 @router.get("/api/footage")
 def footage_catalog(user=Depends(current_user)):
     """Что можно поставить во вставку: свои ролики и, если разрешено, пресеты."""
@@ -947,12 +1125,16 @@ def footage_catalog(user=Depends(current_user)):
         owner = footage.owner_of(user)
     except footage.FootageError as exc:
         raise _footage_refusal(exc) from exc
-    # Отрывки для наведения на обложки готовятся в фоне, пока человек смотрит
-    # на сетку: первое наведение тогда не ждёт ffmpeg.
-    footage.warm_teasers(owner, settings.footage_presets)
+    # Browsing is allowed before email verification, but background FFmpeg
+    # work must wait until the account is verified.
+    if user is None or user.email_verified_at is not None:
+        footage.warm_teasers(owner, settings.footage_presets,
+                            guard=lambda: live_owner_slot(owner),
+                            encode_guard=footage_encode_slot)
     return {"items": footage.catalog(owner, settings.footage_presets),
             "presets": settings.footage_presets, "links": settings.footage_links,
-            "upload_mb": settings.footage_upload_mb, "own_limit": footage.OWN_LIMIT}
+            "upload_mb": settings.footage_upload_mb, "own_limit": footage.OWN_LIMIT,
+            "own_retention_days": footage.OWN_RETENTION_DAYS}
 
 
 @router.get("/api/footage/{item_id}/thumb")
@@ -961,7 +1143,7 @@ def footage_thumb(item_id: str, user=Depends(current_user)):
     if not path:
         raise HTTPException(404, "Обложки нет")
     return FileResponse(path, media_type="image/jpeg",
-                        headers={"Cache-Control": "private, max-age=3600"})
+                        headers=_footage_cache_headers(item_id, 3600))
 
 
 @router.get("/api/footage/{item_id}/preview")
@@ -972,24 +1154,28 @@ def footage_preview(item_id: str, user=Depends(current_user)):
     if not path:
         raise HTTPException(404, "Ролик не подготовлен")
     return FileResponse(path, media_type="video/mp4",
-                        headers={"Cache-Control": "private, max-age=3600"})
+                        headers=_footage_cache_headers(item_id, 3600))
 
 
 @router.get("/api/footage/{item_id}/teaser")
-def footage_teaser(item_id: str, user=Depends(current_user)):
+def footage_teaser(item_id: str, user=Depends(verified_user)):
     """Немой отрывок на шесть секунд — играет на обложке при наведении."""
     try:
-        path = footage.teaser_path(item_id, footage.owner_of(user), settings.footage_presets)
+        owner = footage.owner_of(user)
+        with live_owner_slot(owner):
+            path = footage.teaser_path(item_id, owner, settings.footage_presets,
+                                      encode_guard=footage_encode_slot)
     except footage.FootageError as exc:
         raise _footage_refusal(exc) from exc
     return FileResponse(path, media_type="video/mp4",
-                        headers={"Cache-Control": "private, max-age=86400"})
+                        headers=_footage_cache_headers(item_id, 86400))
 
 
-@router.post("/api/footage/{item_id}/prepare")
+@router.post("/api/footage/{item_id}/prepare", dependencies=[Depends(footage_capacity)])
 def footage_prepare(item_id: str, request: Request, user=Depends(verified_user)):
     """Подготовить рабочую копию и копию для предпросмотра. Пресет в 4K
     готовится до минуты — один раз, дальше ответ приходит с диска."""
+    _require_pilot_open()
     spend(request, user, "footage-prepare", 120)
     try:
         ready = footage.ensure(item_id, footage.owner_of(user), settings.footage_presets)
@@ -998,7 +1184,7 @@ def footage_prepare(item_id: str, request: Request, user=Depends(verified_user))
     return {key: ready[key] for key in ("id", "title", "duration", "has_audio")}
 
 
-@router.post("/api/footage/upload")
+@router.post("/api/footage/upload", dependencies=[Depends(footage_capacity)])
 async def footage_upload(request: Request, user=Depends(verified_user)):
     """Загрузить своё видео. Тело запроса и есть файл, название — в заголовке
     X-Footage-Name: разбор multipart потребовал бы новой зависимости в образе.
@@ -1006,6 +1192,7 @@ async def footage_upload(request: Request, user=Depends(verified_user)):
     Размер считается по пришедшим байтам, а не по заголовку Content-Length:
     заголовку верить нельзя, а диск у сервера один на всех.
     """
+    _require_pilot_open()
     spend(request, user, "footage-upload", 30)
     try:
         owner = footage.owner_of(user)
@@ -1018,34 +1205,59 @@ async def footage_upload(request: Request, user=Depends(verified_user)):
         raise too_big
     path = footage.new_upload_path()
     size = 0
+    digest = hashlib.sha256()
     try:
-        with open(path, "wb") as out:
-            async for chunk in request.stream():
-                size += len(chunk)
-                if size > limit:
-                    raise too_big
-                out.write(chunk)
+        async with asyncio.timeout(600):
+            with open(path, "wb") as out:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > limit:
+                        raise too_big
+                    out.write(chunk)
+                    digest.update(chunk)
         if not size:
             raise HTTPException(400, "Файл пустой")
-    except BaseException:
+    except BaseException as exc:
         try:
             os.remove(path)
         except OSError:
             pass
+        if isinstance(exc, TimeoutError):
+            raise HTTPException(408, "Загрузка заняла слишком много времени") from exc
         raise
     name = unquote(request.headers.get("x-footage-name", ""))
+    cancel_event = threading.Event() if callable(getattr(request, "is_disconnected", None)) else None
+
+    async def watch_disconnect():
+        try:
+            while not cancel_event.is_set():
+                if await request.is_disconnected():
+                    cancel_event.set()
+                    return
+                await asyncio.sleep(0.2)
+        except Exception:
+            # A failed disconnect probe must not abort an otherwise valid upload.
+            return
+
+    watcher = asyncio.create_task(watch_disconnect()) if cancel_event is not None else None
     try:
         return await run_in_threadpool(footage.add_own, owner, path,
-                                       os.path.splitext(os.path.basename(name))[0])
+                                       os.path.splitext(os.path.basename(name))[0],
+                                       source_digest=digest.hexdigest(),
+                                       cancel_event=cancel_event)
     except footage.FootageError as exc:
         raise _footage_refusal(exc) from exc
+    finally:
+        if watcher is not None:
+            watcher.cancel()
 
 
-@router.post("/api/footage/link")
+@router.post("/api/footage/link", dependencies=[Depends(footage_capacity)])
 def footage_link(payload: FootageLinkRequest, request: Request, user=Depends(verified_user)):
     """Своё видео по ссылке YouTube (PEAKCLIP_FOOTAGE_LINKS). Адрес проходит
     ту же проверку, что ссылка на запись для нарезки: хост из списка, и дальше
     идёт разобранный адрес, а не строка из запроса."""
+    _require_pilot_open()
     if not settings.footage_links:
         raise HTTPException(404, "Вставка по ссылке на этом сервере выключена")
     spend(request, user, "footage-link", 20)
@@ -1062,7 +1274,35 @@ def footage_link(payload: FootageLinkRequest, request: Request, user=Depends(ver
 @router.delete("/api/footage/{item_id}")
 def footage_delete(item_id: str, user=Depends(current_user)):
     try:
-        footage.remove_own(footage.owner_of(user), item_id)
+        owner = footage.owner_of(user)
+        # Upload, preparation and teaser generation hold this owner lease.
+        # Without it, a concurrent deletion can remove a file while FFmpeg
+        # is reading it or recreate a teaser after the delete response.
+        with live_owner_slot(owner):
+            if settings.database_url:
+                # Render admission takes the same User row lock. Hold it until
+                # the file is gone so a queued/running render cannot read a
+                # disappearing insert, and a new render cannot slip between
+                # the active-request check and deletion.
+                from db import session_factory
+                from models import RenderRequest, User
+                from sqlalchemy import select
+
+                with session_factory()() as db:
+                    account = db.execute(select(User).where(
+                        User.id == uuid.UUID(owner)).with_for_update()).scalar_one_or_none()
+                    if account is None or account.deleted_at is not None:
+                        raise HTTPException(401, "Нужно войти")
+                    active = db.execute(select(RenderRequest.id).where(
+                        RenderRequest.user_id == account.id,
+                        RenderRequest.status.in_(("pending", "queued", "running")),
+                    ).limit(1)).first()
+                    if active:
+                        raise HTTPException(409, "footage_render_busy")
+                    footage.remove_own(owner, item_id)
+                    db.commit()
+            else:
+                footage.remove_own(owner, item_id)
     except footage.FootageError as exc:
         raise _footage_refusal(exc) from exc
     return {"ok": True}
@@ -1121,7 +1361,7 @@ def clip_source(clip: str, request: Request,
     try:
         clip_file = rerender._find_clip(clip, user)
     except rerender.RerenderError as exc:
-        raise HTTPException(exc.status, exc.message) from exc
+        raise _render_http_error(exc) from exc
 
     folder = os.path.dirname(clip_file)
     cb = clip_versions.clean_base_of(clip_file)
@@ -1131,7 +1371,9 @@ def clip_source(clip: str, request: Request,
         path = os.path.join(folder, name)
         if os.path.isfile(path):
             return FileResponse(path, media_type="video/mp4",
-                                filename=f"{cb}{'_vertical' if target == 'vertical' else ''}.source.mp4")
+                                filename=f"{cb}{'_vertical' if target == 'vertical' else ''}.source.mp4",
+                                content_disposition_type="inline",
+                                headers={"Cache-Control": "private, no-store"})
     raise HTTPException(404, {"code": "no_source", "message": "Исходника у этого клипа нет"})
 
 
@@ -1157,12 +1399,14 @@ def clip_subtitles(clip: str, request: Request,
     user = optional_user(request)
     if accounts_enabled() and user is None:
         raise HTTPException(401, "Нужно войти")
+    spend(request, user, "subtitle-preview:minute", 60, window_seconds=60)
+    spend(request, user, "subtitle-preview", 600)
     if style not in subs.STYLES:
         raise HTTPException(422, "Неизвестный стиль субтитров")
     try:
         clip_file = rerender._find_clip(clip, user)
     except rerender.RerenderError as exc:
-        raise HTTPException(exc.status, exc.message) from exc
+        raise _render_http_error(exc) from exc
 
     base = os.path.splitext(os.path.basename(clip_file))[0]
     for suffix in (".clean", "_vertical"):
@@ -1181,15 +1425,45 @@ def clip_subtitles(clip: str, request: Request,
             "words": len(doc.get("words") or [])}
     # Ответ меняется, только если поменялись слова или код стилей: ETag по
     # самому тексту отдаёт повторный выбор стиля из кэша браузера.
-    import hashlib
     tag = '"' + hashlib.sha1(json.dumps(body, ensure_ascii=False).encode("utf-8")).hexdigest()[:20] + '"'
     if request.headers.get("if-none-match") == tag:
         return Response(status_code=304, headers={"ETag": tag})
     return JSONResponse(body, headers={"ETag": tag, "Cache-Control": "private, no-cache"})
 
 
-def _render_in_queue():
-    """Прожигать в очереди или на месте.
+@router.get("/api/clips/subtitles/frame")
+def clip_subtitle_frame(clip: str, request: Request, t: float,
+                        style: str = subs.DEFAULT_STYLE_ID,
+                        target: Literal["horizontal", "vertical"] = "vertical",
+                        position: Literal["auto", "bottom", "middle", "top"] = "auto",
+                        user=Depends(verified_user)):
+    """A single transparent subtitle frame for browsers without live libass."""
+    if style not in subs.STYLES:
+        raise HTTPException(422, "Неизвестный стиль субтитров")
+    try:
+        clip_file = rerender._find_clip(clip, user)
+    except rerender.RerenderError as exc:
+        raise _render_http_error(exc) from exc
+    base = os.path.splitext(os.path.basename(clip_file))[0]
+    for suffix in (".clean", "_vertical"):
+        if base.endswith(suffix):
+            base = base[:-len(suffix)]
+    doc = subs.load_words(os.path.join(os.path.dirname(clip_file), base + ".words.json"))
+    if doc is None:
+        raise HTTPException(404, {"code": "no_words",
+                                  "message": "У этого клипа нет слов для субтитров"})
+    seconds = subtitle_frame.preview_time(t, doc)
+    spend(request, user, "subtitle-frame:minute", 12, window_seconds=60)
+    spend(request, user, "subtitle-frame", 120)
+    with subtitle_frame.slot():
+        image = subtitle_frame.render(doc, style, target, position, seconds)
+    return Response(image, media_type="image/png",
+                    headers={"Cache-Control": "private, no-store",
+                             "X-Content-Type-Options": "nosniff"})
+
+
+def _render_in_queue(rate_token):
+    """Use RQ in service mode, or refuse work when its Redis is unavailable.
 
     Очередь есть только у сервиса: локальный инструмент прожигает, как прежде,
     в своём процессе — там человек один, и ждёт он ровно свою кнопку.
@@ -1197,7 +1471,112 @@ def _render_in_queue():
     if not accounts_enabled():
         return False
     from jobs import queue
-    return queue.available()
+    if not queue.available():
+        from auth import ratelimit
+        ratelimit.refund(*rate_token)
+        raise HTTPException(503, "render_queue_unavailable",
+                            headers={"Retry-After": "30"})
+    return True
+
+
+def _render_idempotency(request, kind, payload):
+    if not accounts_enabled():
+        return None
+    key = request.headers.get("Idempotency-Key") or request.headers.get("X-Idempotency-Key")
+    if not key:
+        raise HTTPException(400, "idempotency_key_required")
+    if len(key) > 128:
+        raise HTTPException(400, "invalid_idempotency_key")
+    request_bytes = json.dumps({"kind": kind, "payload": payload}, sort_keys=True,
+                               separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return (hashlib.sha256(key.encode("utf-8")).hexdigest(),
+            hashlib.sha256(request_bytes).hexdigest())
+
+
+@contextmanager
+def _render_key_slot(user, idempotency):
+    """Serialize same-key requests through replay lookup and rate charging."""
+    if idempotency is None:
+        yield
+        return
+    from sqlalchemy import text
+    from sqlalchemy.exc import OperationalError
+    from db import session_factory
+
+    digest = hashlib.sha256(f"{user.id}:{idempotency[0]}".encode("ascii")).digest()
+    key = int.from_bytes(digest[:8], "big", signed=True)
+    with session_factory()() as db:
+        try:
+            db.execute(text("SET LOCAL lock_timeout = '10s'"))
+            db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
+        except OperationalError as exc:
+            raise HTTPException(503, "render_queue_unavailable",
+                                headers={"Retry-After": "10"}) from exc
+        yield
+
+
+def _render_replay(user, idempotency, response):
+    if idempotency is None:
+        return None
+    from jobs import queue, render_requests
+    prior = render_requests.lookup(user.id, *idempotency)
+    if prior is None:
+        return None
+    render_id, _status = prior
+    response.status_code = 202
+    return _submit_render(queue.retry_render, None, render_id, user.id)
+
+
+def _submit_render(enqueue, rate_token, *args, idempotency=None):
+    """Give a retryable refusal when the shared render queue is saturated."""
+    from redis.exceptions import RedisError
+    from jobs.queue import (RenderOwnerDeleted, RenderQueueFull, RenderQueueUnavailable,
+                            RenderQueueUserBusy, RenderTargetDeleted)
+
+    try:
+        render_id = (enqueue(*args, idempotency=idempotency)
+                     if idempotency is not None else enqueue(*args))
+    except RenderOwnerDeleted as exc:
+        from auth import ratelimit
+        if rate_token is not None:
+            ratelimit.refund(*rate_token)
+        raise HTTPException(401, "Нужно войти") from exc
+    except RenderTargetDeleted as exc:
+        from auth import ratelimit
+        if rate_token is not None:
+            ratelimit.refund(*rate_token)
+        raise HTTPException(404, "Файл клипа не найден") from exc
+    except RenderQueueUserBusy as exc:
+        from auth import ratelimit
+        if rate_token is not None:
+            ratelimit.refund(*rate_token)
+        raise HTTPException(503, "render_already_queued",
+                            headers={"Retry-After": "120"}) from exc
+    except RenderQueueFull as exc:
+        from auth import ratelimit
+        if rate_token is not None:
+            ratelimit.refund(*rate_token)
+        raise HTTPException(503, "render_queue_full",
+                            headers={"Retry-After": "120"}) from exc
+    except (RedisError, RenderQueueUnavailable) as exc:
+        from auth import ratelimit
+        if rate_token is not None:
+            ratelimit.refund(*rate_token)
+        raise HTTPException(503, "render_queue_unavailable",
+                            headers={"Retry-After": "30"}) from exc
+    except HTTPException as exc:
+        if (rate_token is not None and exc.status_code == 409
+                and exc.detail == "idempotency_conflict"):
+            from auth import ratelimit
+            ratelimit.refund(*rate_token)
+        raise
+    if render_id is None:
+        from auth import ratelimit
+        if rate_token is not None:
+            ratelimit.refund(*rate_token)
+        raise HTTPException(503, "render_queue_unavailable",
+                            headers={"Retry-After": "30"})
+    return {"render_id": render_id}
 
 
 def _refuse_parallel_render(item, user):
@@ -1227,18 +1606,33 @@ def rerender_clip_title(payload: RerenderTitleRequest, request: Request, respons
     до очереди: ждать отказа через опрос незачем.
     """
     user = optional_user(request)
-    spend(request, user, "render", settings.renders_per_hour)
-    item = payload.model_dump()
-    try:
-        rerender.locate(item, user)
-        if _render_in_queue():
-            from jobs import queue
-            _refuse_parallel_render(item, user)
-            response.status_code = 202
-            return {"render_id": queue.enqueue_render([item], user.id)}
-        return rerender.burn(item, user)
-    except rerender.RerenderError as exc:
-        raise HTTPException(exc.status, exc.message) from exc
+    item = payload.model_dump(mode="json")
+    idempotency = _render_idempotency(request, "title", item)
+    with _render_key_slot(user, idempotency):
+        replay = _render_replay(user, idempotency, response)
+        if replay is not None:
+            return replay
+        _require_pilot_open()
+        _require_output_admission(user)
+        rate_token = spend(request, user, "render", settings.renders_per_hour)
+        try:
+            rerender.locate(item, user)
+            if _render_in_queue(rate_token):
+                from jobs import queue
+                response.status_code = 202
+                return _submit_render(queue.enqueue_render, rate_token, [item], user.id,
+                                      idempotency=idempotency)
+            return rerender.burn(item, user)
+        except rerender.RerenderError as exc:
+            raise _render_http_error(exc) from exc
+
+
+def _admit_clip_version_change(request: Request, user):
+    """Bound synchronous disk/S3 work shared by restore and version switching."""
+    _require_pilot_open()
+    _require_output_admission(user)
+    spend(request, user, "clip-version:minute", 12, window_seconds=60)
+    spend(request, user, "clip-version", 120)
 
 
 @router.post("/api/clips/restore-title", dependencies=[Depends(verified_user)])
@@ -1249,10 +1643,14 @@ def restore_clip_title(payload: RestoreTitleRequest, request: Request):
     (и выгрузка версии в хранилище), без ffmpeg, так что ждать нечего.
     """
     user = optional_user(request)
+    _admit_clip_version_change(request, user)
     try:
         return rerender.restore(payload.model_dump(), user)
     except rerender.RerenderError as exc:
-        raise HTTPException(exc.status, exc.message) from exc
+        raise _render_http_error(exc) from exc
+    except output_budget.OutputBudgetExceeded as exc:
+        raise HTTPException(402, {"code": "storage_exhausted",
+                                  "usedBytes": exc.used, "limitBytes": exc.limit}) from exc
 
 
 @router.post("/api/clips/rerender-title-batch", dependencies=[Depends(verified_user)])
@@ -1260,42 +1658,66 @@ def rerender_clip_title_batch(payload: RerenderTitleBatchRequest, request: Reque
                               response: Response):
     """Пакетное вшивание заголовков: одна задача очереди на всю пачку."""
     user = optional_user(request)
-    # У пачки свой счётчик и он строже: одна такая кнопка прожигает все клипы
-    # прогона разом, то есть стоит как десяток одиночных.
-    spend(request, user, "render-batch", max(1, settings.renders_per_hour // 10))
-    items = [item.model_dump() for item in payload.items]
-    if items and _render_in_queue():
-        from jobs import queue
-        response.status_code = 202
-        return {"render_id": queue.enqueue_render(items, user.id)}
-    return {"ok": True, "results": [rerender.attempt(item, user) for item in items]}
+    items = [item.model_dump(mode="json") for item in payload.items]
+    idempotency = _render_idempotency(request, "title-batch", items)
+    with _render_key_slot(user, idempotency):
+        replay = _render_replay(user, idempotency, response)
+        if replay is not None:
+            return replay
+        _require_pilot_open()
+        _require_output_admission(user)
+        if accounts_enabled() and items:
+            from jobs import quota
+            try:
+                quota.check_clip_count(user, len(items))
+            except quota.QuotaError as exc:
+                raise HTTPException(402, exc.payload()) from exc
+        # A batch is one RQ task, but can consume many clips.
+        rate_token = spend(request, user, "render-batch", max(1, settings.renders_per_hour // 10))
+        if items and _render_in_queue(rate_token):
+            from jobs import queue
+            response.status_code = 202
+            return _submit_render(queue.enqueue_render, rate_token, items, user.id,
+                                  idempotency=idempotency)
+        return {"ok": True, "results": [rerender.attempt(item, user) for item in items]}
 
 
 @router.post("/api/clips/rerender-framing", dependencies=[Depends(verified_user)])
 def rerender_clip_framing(payload: RerenderFramingRequest, request: Request, response: Response):
     """Перекадрировать клип: ручная рамка, ASD, smart, blur, layout и сохранение новой версии."""
     user = optional_user(request)
-    spend(request, user, "render", settings.renders_per_hour)
-    item = payload.model_dump()
-    try:
-        from jobs import rerender_framing
-        rerender_framing.locate_and_validate(item, user)
-        if _render_in_queue():
-            from jobs import queue
-            _refuse_parallel_render(item, user)
-            response.status_code = 202
-            return {"render_id": queue.enqueue_framing_render(item, user.id)}
-        return rerender_framing.render_framing(item, user)
-    except rerender_framing.RerenderError as exc:
-        raise HTTPException(exc.status, exc.message) from exc
+    item = payload.model_dump(mode="json")
+    idempotency = _render_idempotency(request, "framing", item)
+    with _render_key_slot(user, idempotency):
+        replay = _render_replay(user, idempotency, response)
+        if replay is not None:
+            return replay
+        _require_pilot_open()
+        _require_output_admission(user)
+        rate_token = spend(request, user, "render", settings.renders_per_hour)
+        try:
+            from jobs import rerender_framing
+            rerender_framing.locate_and_validate(item, user)
+            if _render_in_queue(rate_token):
+                from jobs import queue
+                response.status_code = 202
+                return _submit_render(queue.enqueue_framing_render, rate_token, item, user.id,
+                                      idempotency=idempotency)
+            return rerender_framing.render_framing(item, user)
+        except rerender_framing.RerenderError as exc:
+            raise _render_http_error(exc) from exc
 
 
 @router.post("/api/clips/switch-version", dependencies=[Depends(verified_user)])
 def switch_clip_version(payload: dict, request: Request):
     """Переключить активное видео клипа на ранее сохранённую версию."""
     user = optional_user(request)
+    _admit_clip_version_change(request, user)
     try:
         from jobs import rerender_framing
         return rerender_framing.switch_version(payload, user)
     except rerender_framing.RerenderError as exc:
-        raise HTTPException(exc.status, exc.message) from exc
+        raise _render_http_error(exc) from exc
+    except output_budget.OutputBudgetExceeded as exc:
+        raise HTTPException(402, {"code": "storage_exhausted",
+                                  "usedBytes": exc.used, "limitBytes": exc.limit}) from exc

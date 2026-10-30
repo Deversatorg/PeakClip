@@ -25,10 +25,12 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import threading
 import time
 import uuid
+from contextlib import nullcontext
 
 import encoder
 from config import BASE_DIR, CACHE_DIR, FFMPEG, FFPROBE, yt_dlp_cmd
@@ -38,11 +40,18 @@ PRESETS_DIR = os.path.abspath(os.environ.get(
 STORE_DIR = os.path.join(CACHE_DIR, "footage")
 
 MAX_SECONDS = 180          # длиннее трёх минут вставка не нужна: дальше она идёт по кругу
-OWN_LIMIT = 30             # своих роликов у одного владельца
+OWN_LIMIT = 30             # своих видео или фото у одного владельца
+OWN_RETENTION_DAYS = 10    # после 7 суток клипов ещё запас для позднего render
+INCOMING_RETENTION_HOURS = 24
 # Полоса вставки при наибольшей доле: 60% кадра 1080x1920. Рабочая копия
 # уменьшается так, чтобы покрывать её, — и никогда не увеличивается.
 WORK_W, WORK_H = 1080, 1152
 PREVIEW_SIDE = 360         # короткая сторона копии для предпросмотра
+MAX_SOURCE_SIDE = 8192     # сжатое фото может декодироваться в сотни МБ
+MAX_SOURCE_PIXELS = 36_000_000
+MAX_ASPECT_RATIO = 16
+MAX_WORK_SIDE = 4096
+MAX_PREVIEW_SIDE = 1280
 WORK_FPS = 30
 PREPARE_TIMEOUT = 600
 VIDEO_EXT = (".mp4", ".mov", ".webm", ".mkv", ".m4v")
@@ -119,10 +128,12 @@ def _scan_presets():
         item_id = "p_" + _slug(stem)
         if item_id in items or not ID_RE.match(item_id):
             return
+        is_image = os.path.splitext(path)[1].lower() in IMAGE_EXT
         thumb = os.path.join(os.path.dirname(path), stem + "_thumb.jpg")
         items[item_id] = {
             "id": item_id, "kind": "preset", "title": title, "source": path,
             "category": CATEGORIES.get(category, "other"), "duration": duration,
+            "media_type": "image" if is_image else "video",
             "thumb": thumb if os.path.isfile(thumb) else None,
         }
 
@@ -145,7 +156,8 @@ def _scan_presets():
         for name in sorted(os.listdir(os.path.join(PRESETS_DIR, folder))):
             path = os.path.join(PRESETS_DIR, folder, name)
             stem, ext = os.path.splitext(name)
-            if (ext.lower() not in VIDEO_EXT or name.startswith("temp_")
+            if (ext.lower() not in MEDIA_EXT or name.startswith("temp_")
+                    or stem.endswith("_thumb")
                     or os.path.abspath(path) in listed or not os.path.isfile(path)):
                 continue
             add(path, stem.replace("_", " ").strip().capitalize(), folder)
@@ -230,13 +242,90 @@ def _find(item_id, owner, with_presets):
     return {**meta, "id": item_id, "kind": "own", "category": "own"}
 
 
-def _probe(path):
+def available(item_id, owner, with_presets):
+    """Whether a queued render can still resolve this prepared insert."""
     try:
-        done = subprocess.run(
+        _find(item_id, owner, with_presets)
+    except FootageError:
+        return False
+    return True
+
+
+def _check_upload_cancel(cancel_event):
+    if cancel_event is not None and cancel_event.is_set():
+        raise FootageError(499, "Загрузка прервана")
+
+
+def _stop_upload_process(proc):
+    """A disconnected upload must not leave FFmpeg or its children running."""
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+            try:
+                os.killpg(proc.pid, 0)
+            except ProcessLookupError:
+                return
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=2)
+        else:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _run_media(command, *, timeout, check, text=False, cancel_event=None):
+    """Run upload media stages with a request-local cancellation signal."""
+    if cancel_event is None:
+        return subprocess.run(command, capture_output=True, text=text,
+                              timeout=timeout, check=check)
+    _check_upload_cancel(cancel_event)
+    options = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": text}
+    if os.name == "posix":
+        options["start_new_session"] = True
+    proc = subprocess.Popen(command, **options)
+    try:
+        deadline = time.monotonic() + timeout
+        while True:
+            _check_upload_cancel(cancel_event)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(command, timeout)
+            try:
+                stdout, stderr = proc.communicate(timeout=min(0.25, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        _check_upload_cancel(cancel_event)
+        result = subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
+        if check and result.returncode:
+            raise subprocess.CalledProcessError(result.returncode, command,
+                                                output=stdout, stderr=stderr)
+        return result
+    finally:
+        _stop_upload_process(proc)
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                stream.close()
+
+
+def _probe(path, cancel_event=None):
+    try:
+        done = _run_media(
             [FFPROBE, "-v", "error", "-show_entries",
              "stream=codec_type,codec_name,width,height:stream_tags=rotate:stream_side_data=rotation:"
              "format=duration,format_name", "-of", "json", path],
-            capture_output=True, text=True, timeout=30, check=True)
+            text=True, timeout=30, check=True, cancel_event=cancel_event)
         data = json.loads(done.stdout or "{}")
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         raise FootageError(400, "Файл не читается как видео или изображение") from exc
@@ -244,7 +333,15 @@ def _probe(path):
     video = next((s for s in streams if s.get("codec_type") == "video"), None)
     if not video or not video.get("width") or not video.get("height"):
         raise FootageError(400, "В файле нет видео или изображения")
-    width, height = int(video["width"]), int(video["height"])
+    try:
+        width, height = int(video["width"]), int(video["height"])
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise FootageError(400, "Некорректное разрешение файла") from exc
+    if (min(width, height) < 1 or max(width, height) > MAX_SOURCE_SIDE
+            or width * height > MAX_SOURCE_PIXELS
+            or max(width, height) > min(width, height) * MAX_ASPECT_RATIO):
+        raise FootageError(400, "Разрешение файла слишком велико: до 8192 пикселей по стороне, "
+                                "36 Мп и пропорций 16:1")
     # Ролик с телефона часто лежит боком с пометкой поворота: ffmpeg при
     # обработке повернёт его сам, и считать размеры надо уже повёрнутыми.
     turn = (video.get("tags") or {}).get("rotate")
@@ -277,18 +374,20 @@ def _probe(path):
 
 def work_size(width, height):
     """Размер рабочей копии: покрывает полосу WORK_W x WORK_H, без увеличения."""
-    factor = min(1.0, max(WORK_W / width, WORK_H / height))
+    factor = min(1.0, max(WORK_W / width, WORK_H / height),
+                 MAX_WORK_SIDE / max(width, height))
     return _even(width * factor), _even(height * factor)
 
 
 def preview_size(width, height):
-    factor = min(1.0, PREVIEW_SIDE / min(width, height))
+    factor = min(1.0, PREVIEW_SIDE / min(width, height),
+                 MAX_PREVIEW_SIDE / max(width, height))
     return _even(width * factor), _even(height * factor)
 
 
-def _prepare(source, folder, title, thumb=True):
+def _prepare(source, folder, title, thumb=True, source_digest=None, cancel_event=None):
     """Рабочая копия, копия для предпросмотра и описание — одним проходом ffmpeg."""
-    info = _probe(source)
+    info = _probe(source, cancel_event=cancel_event)
     is_image = info.get("media_type") == "image"
     work_w, work_h = work_size(info["width"], info["height"])
     prev_w, prev_h = preview_size(info["width"], info["height"])
@@ -320,19 +419,23 @@ def _prepare(source, folder, title, thumb=True):
         "-movflags", "+faststart", os.path.join(stage, "preview.mp4"),
     ]
     try:
-        subprocess.run(command, capture_output=True, timeout=PREPARE_TIMEOUT, check=True)
+        _run_media(command, timeout=PREPARE_TIMEOUT, check=True,
+                   cancel_event=cancel_event)
         if thumb:
             thumb_ss = "0" if is_image else "1"
-            subprocess.run(
+            _run_media(
                 [FFMPEG, "-y", "-v", "error", "-nostdin", "-ss", thumb_ss, "-i",
                  os.path.join(stage, "preview.mp4"), "-frames:v", "1", "-q:v", "4",
                  os.path.join(stage, "thumb.jpg")],
-                capture_output=True, timeout=60, check=False)
+                timeout=60, check=False, cancel_event=cancel_event)
+        _check_upload_cancel(cancel_event)
         meta = {"title": title, "width": work_w, "height": work_h,
                 "duration": round(min(info["duration"], MAX_SECONDS), 2),
                 "has_audio": info["has_audio"],
                 "media_type": info.get("media_type", "video"),
                 "created": int(time.time())}
+        if source_digest:
+            meta["source_digest"] = source_digest
         with open(os.path.join(stage, "meta.json"), "w", encoding="utf-8") as handle:
             json.dump(meta, handle, ensure_ascii=False)
         # Папка встаёт на место целиком: наполовину готового ролика в каталоге
@@ -403,7 +506,7 @@ TEASER_SIDE = 240
 _warming = threading.Lock()
 
 
-def teaser_path(item_id, owner, with_presets):
+def teaser_path(item_id, owner, with_presets, *, encode_guard=None):
     """Короткий немой отрывок ролика для обложки при наведении в библиотеке.
 
     Шесть секунд, короткая сторона 240 пикселей, без звука — сотня-другая
@@ -420,40 +523,44 @@ def teaser_path(item_id, owner, with_presets):
     with _item_lock(path):
         if os.path.isfile(path):
             return path
-        prepared = os.path.join(_prepared_dir(item["id"], owner), "preview.mp4")
-        source = prepared if os.path.isfile(prepared) else item.get("source")
-        if not source or not os.path.isfile(source):
-            raise FootageError(404, "Нет такого ролика")
-        info = _probe(source)
-        width, height = info["width"], info["height"]
-        factor = min(1.0, TEASER_SIDE / min(width, height))
-        is_image = info.get("media_type") == "image"
-        # Отрывок не с первого кадра: у роликов бывает заставка, а суть — дальше.
-        start = 0.0 if is_image else min(5.0, max(0.0, info["duration"] * 0.15))
-        os.makedirs(folder, exist_ok=True)
-        temporary = path + f".tmp{uuid.uuid4().hex[:6]}.mp4"
-        try:
-            loop_args = ["-loop", "1"] if is_image and not source.endswith(".mp4") else []
-            subprocess.run(
-                [FFMPEG, "-y", "-v", "error", "-nostdin", *loop_args, "-ss", f"{start:.2f}",
-                 "-t", str(TEASER_SECONDS), "-i", source, "-an",
-                 "-vf", f"fps=24,scale={_even(width * factor)}:{_even(height * factor)},"
-                        "setsar=1,format=yuv420p",
-                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "32",
-                 "-movflags", "+faststart", temporary],
-                capture_output=True, timeout=120, check=True)
-            os.replace(temporary, path)
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise FootageError(502, "Не удалось сделать отрывок") from exc
-        finally:
+        # Cached reads stay available while upload/encode slots are occupied.
+        # A cold teaser uses the same global capacity as other FFmpeg work.
+        with encode_guard() if encode_guard else nullcontext():
+            prepared = os.path.join(_prepared_dir(item["id"], owner), "preview.mp4")
+            source = prepared if os.path.isfile(prepared) else item.get("source")
+            if not source or not os.path.isfile(source):
+                raise FootageError(404, "Нет такого ролика")
+            info = _probe(source)
+            width, height = info["width"], info["height"]
+            factor = min(1.0, TEASER_SIDE / min(width, height))
+            is_image = item.get("media_type") == "image" or info.get("media_type") == "image"
+            # Отрывок не с первого кадра: у роликов бывает заставка, а суть — дальше.
+            start = 0.0 if is_image else min(5.0, max(0.0, info["duration"] * 0.15))
+            os.makedirs(folder, exist_ok=True)
+            temporary = path + f".tmp{uuid.uuid4().hex[:6]}.mp4"
             try:
-                os.remove(temporary)
-            except OSError:
-                pass
+                loop_args = (["-stream_loop", "-1"] if is_image and source.endswith(".mp4")
+                             else ["-loop", "1"] if is_image else [])
+                subprocess.run(
+                    [FFMPEG, "-y", "-v", "error", "-nostdin", *loop_args, "-ss", f"{start:.2f}",
+                     "-t", str(TEASER_SECONDS), "-i", source, "-an",
+                     "-vf", f"fps=24,scale={_even(width * factor)}:{_even(height * factor)},"
+                            "setsar=1,format=yuv420p",
+                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "32",
+                     "-movflags", "+faststart", temporary],
+                    capture_output=True, timeout=120, check=True)
+                os.replace(temporary, path)
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise FootageError(502, "Не удалось сделать отрывок") from exc
+            finally:
+                try:
+                    os.remove(temporary)
+                except OSError:
+                    pass
     return path
 
 
-def warm_teasers(owner, with_presets):
+def warm_teasers(owner, with_presets, guard=None, encode_guard=None):
     """Отрывки для всей библиотеки — в фоне, по одному. Первое наведение на
     обложку тогда не ждёт ffmpeg. Второй прогрев, пока идёт первый, не нужен."""
     if not _warming.acquire(blocking=False):
@@ -463,9 +570,20 @@ def warm_teasers(owner, with_presets):
         try:
             for item in catalog(owner, with_presets):
                 try:
-                    teaser_path(item["id"], owner, with_presets)
+                    if guard is None:
+                        teaser_path(item["id"], owner, with_presets,
+                                    encode_guard=encode_guard)
+                    else:
+                        with guard():
+                            teaser_path(item["id"], owner, with_presets,
+                                        encode_guard=encode_guard)
                 except FootageError:
                     pass
+                except Exception as exc:  # noqa: BLE001 — optional background warmup
+                    # A deleted account or a concurrent operation cancels
+                    # warmup. The next catalog visit can try again.
+                    print(f"Footage teaser warmup stopped ({type(exc).__name__})", flush=True)
+                    break
         finally:
             _warming.release()
 
@@ -479,19 +597,30 @@ def new_upload_path():
     return os.path.join(folder, uuid.uuid4().hex + ".upload")
 
 
-def add_own(owner, source, title):
+def add_own(owner, source, title, source_digest=None, cancel_event=None):
     """Принять свой ролик: проверить, подготовить копии, положить в библиотеку.
 
     Исходный файл удаляется в любом случае: хранить оригинал незачем, рабочая
     копия — всё, что нужно прожигу.
+
+    Caller holds the owner lease through lookup and atomic publication. Uploads
+    supply the SHA-256 computed while receiving the original body; transformed
+    working copies cannot identify retries of older items without this digest.
     """
     try:
-        if len(_own_items(owner)) >= OWN_LIMIT:
-            raise FootageError(409, f"В библиотеке уже {OWN_LIMIT} своих роликов. "
+        _check_upload_cancel(cancel_event)
+        title = " ".join(str(title or "").split())[:80] or "Свой файл"
+        items = _own_items(owner)
+        if source_digest:
+            for item in items:
+                if item.get("source_digest") == source_digest and item.get("title") == title:
+                    return _public(item, owner)
+        if len(items) >= OWN_LIMIT:
+            raise FootageError(409, f"В библиотеке уже {OWN_LIMIT} своих файлов. "
                                     "Удалите ненужные и повторите.")
         item_id = "u_" + uuid.uuid4().hex[:12]
-        title = " ".join(str(title or "").split())[:80] or "Свой файл"
-        _prepare(source, _prepared_dir(item_id, owner), title)
+        _prepare(source, _prepared_dir(item_id, owner), title,
+                 source_digest=source_digest, cancel_event=cancel_event)
         return _public(_find(item_id, owner, False), owner)
     finally:
         try:
@@ -540,3 +669,135 @@ def remove_own(owner, item_id):
         os.remove(os.path.join(STORE_DIR, "teasers", owner, item["id"] + ".mp4"))
     except OSError:
         pass
+
+
+def remove_owner(owner):
+    """Удалить все загруженные ролики удаляемого аккаунта, без preset/local."""
+    try:
+        owner = str(uuid.UUID(str(owner)))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise FootageError(400, "Неизвестный владелец") from exc
+    root = os.path.abspath(os.path.join(STORE_DIR, "users"))
+    target = os.path.abspath(os.path.join(root, owner))
+    if not target.startswith(root + os.sep):
+        raise FootageError(400, "Неизвестный владелец")
+    if os.path.isdir(target):
+        shutil.rmtree(target)
+    teaser_root = os.path.abspath(os.path.join(STORE_DIR, "teasers"))
+    teaser_target = os.path.abspath(os.path.join(teaser_root, owner))
+    if not teaser_target.startswith(teaser_root + os.sep):
+        raise FootageError(400, "Неизвестный владелец")
+    if os.path.isdir(teaser_target):
+        shutil.rmtree(teaser_target)
+
+
+def cleanup_expired(owner_guard=None):
+    """Удалить старые собственные ролики и брошенные временные загрузки.
+
+    Пресеты и локальная библиотека не относятся к данным аккаунтов. Имена
+    проверяются до удаления; симлинки и посторонние файлы не обходятся.
+    """
+    cutoff_own = time.time() - OWN_RETENTION_DAYS * 86400
+    cutoff_incoming = time.time() - INCOMING_RETENTION_HOURS * 3600
+    counts = {"own": 0, "temporary": 0, "errors": 0}
+
+    def entries(path):
+        try:
+            with os.scandir(path) as scanned:
+                return list(scanned)
+        except FileNotFoundError:
+            return []
+        except OSError as exc:
+            counts["errors"] += 1
+            print(f"Уборка footage: {path} не прочитан ({exc})", flush=True)
+            return []
+
+    def older(entry, cutoff):
+        try:
+            return entry.stat(follow_symlinks=False).st_mtime < cutoff
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            counts["errors"] += 1
+            print(f"Уборка footage: {entry.path} не проверен ({exc})", flush=True)
+            return False
+
+    def entry_is(entry, directory):
+        try:
+            return (entry.is_dir if directory else entry.is_file)(follow_symlinks=False)
+        except OSError as exc:
+            counts["errors"] += 1
+            print(f"Уборка footage: {entry.path} не проверен ({exc})", flush=True)
+            return False
+
+    def remove(path, directory, key):
+        try:
+            if directory:
+                shutil.rmtree(path)
+            else:
+                os.remove(path)
+            counts[key] += 1
+        except FileNotFoundError:
+            pass  # другой процесс уже закончил или убрал временный файл
+        except OSError as exc:
+            counts["errors"] += 1
+            print(f"Уборка footage: {path} не удалён ({exc})", flush=True)
+
+    incoming = os.path.join(STORE_DIR, "incoming")
+    if os.path.isdir(incoming):
+        for entry in entries(incoming):
+            if (re.fullmatch(r"[a-f0-9]{32}\.(?:upload|mp4|mp4\.part)", entry.name)
+                    and entry_is(entry, False)
+                    and older(entry, cutoff_incoming)):
+                remove(entry.path, False, "temporary")
+
+    users = os.path.join(STORE_DIR, "users")
+    if not os.path.isdir(users):
+        return counts
+    for owner in entries(users):
+        try:
+            valid_owner = str(uuid.UUID(owner.name)) == owner.name
+        except ValueError:
+            valid_owner = False
+        if not valid_owner or not entry_is(owner, True):
+            continue
+        try:
+            # The service guard excludes account uploads/deletion and keeps
+            # render admission fenced while old prepared files are removed.
+            with (owner_guard(owner.name) if owner_guard else nullcontext(True)) as safe:
+                if not safe:
+                    continue
+                for entry in entries(owner.path):
+                    if not entry_is(entry, True):
+                        continue
+                    if re.fullmatch(r"[a-f0-9]{12}\.tmp[a-f0-9]{6}", entry.name):
+                        if older(entry, cutoff_incoming):
+                            remove(entry.path, True, "temporary")
+                        continue
+                    if not re.fullmatch(r"[a-f0-9]{12}", entry.name):
+                        continue
+                    meta = _read_meta(entry.path)
+                    if meta is None:
+                        # После убийства процесса могла остаться папка без готовой
+                        # рабочей копии. За сутки новый ffmpeg не должен ещё работать.
+                        if older(entry, cutoff_incoming):
+                            remove(entry.path, True, "temporary")
+                        continue
+                    try:
+                        created = float(meta["created"])
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    if 0 < created < cutoff_own:
+                        remove(entry.path, True, "own")
+                        teaser = os.path.join(STORE_DIR, "teasers", owner.name,
+                                              entry.name + ".mp4")
+                        if os.path.isfile(teaser):
+                            remove(teaser, False, "own")
+        except Exception as exc:  # noqa: BLE001 — try other owners on an outage
+            if (getattr(exc, "status_code", None) == 503
+                    and getattr(exc, "detail", None) == "footage_busy"):
+                continue  # active upload/preparation; next sweep can retry
+            counts["errors"] += 1
+            print(f"Уборка footage: владелец {owner.name} пропущен "
+                  f"({type(exc).__name__})", flush=True)
+    return counts

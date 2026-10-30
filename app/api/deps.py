@@ -85,7 +85,7 @@ def verified_user(user: User | None = Depends(current_user)) -> User | None:
 
 
 def spend(request: Request, user: User | None, action: str, limit: int,
-          window_seconds: int = 3600) -> None:
+          window_seconds: int = 3600) -> tuple[str, str]:
     """Ограничение частоты для действий, которые стоят денег (8.5 плана).
 
     Вход защищён с этапа 2 — там считают попытки подобрать пароль. Здесь
@@ -100,8 +100,12 @@ def spend(request: Request, user: User | None, action: str, limit: int,
     from auth import ratelimit
     who = str(user.id) if user is not None else (request.client.host
                                                  if request.client else "local")
-    if not ratelimit.hit(f"{action}:{who}", limit, window_seconds):
-        raise HTTPException(429, "Слишком часто. Подождите немного и повторите.")
+    key = f"{action}:{who}"
+    allowed, backend = ratelimit.charge(key, limit, window_seconds)
+    if not allowed:
+        raise HTTPException(429, "Слишком часто. Подождите немного и повторите.",
+                            headers={"Retry-After": str(window_seconds)})
+    return key, backend
 
 
 def require_admin(user: User | None = Depends(current_user)) -> User | None:

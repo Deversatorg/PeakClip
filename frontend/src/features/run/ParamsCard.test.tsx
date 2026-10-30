@@ -12,6 +12,20 @@ function Harness({ initial = DEFAULT_FORM, onPatch = vi.fn() }: { initial?: RunF
 }
 
 describe('ParamsCard', () => {
+  it('plan limits cap clips and lock resolutions above the plan', () => {
+    const view = render(<ParamsCard state={{ ...DEFAULT_FORM, platform: 'twitch' }} onChange={vi.fn()}
+      limits={{ maxClips: 3, maxHeight: 720 }} />)
+    expect(screen.getByLabelText('Клипов за прогон')).toHaveAttribute('max', '3')
+    const full = screen.getByRole('radio', { name: /1080p/ })
+    expect(full).toBeDisabled()
+    expect(full.closest('label')).toHaveClass('is-locked')
+    expect(full.closest('label')).toHaveTextContent('в платном тарифе')
+    expect(screen.getByRole('radio', { name: /720p/ })).toBeEnabled()
+    view.rerender(<ParamsCard state={{ ...DEFAULT_FORM, platform: 'twitch' }} onChange={vi.fn()} />)
+    expect(screen.getByLabelText('Клипов за прогон')).toHaveAttribute('max', '20')
+    expect(screen.getByRole('radio', { name: /1080p/ })).toBeEnabled()
+  })
+
   it('renders controlled parameter defaults and optional source credit', () => {
     render(<Harness />)
     expect(screen.getByLabelText('Клипов за прогон')).toHaveValue(5)
@@ -72,7 +86,7 @@ describe('ParamsCard', () => {
 
   it('explains unavailable face tracking and speech recognition from health', async () => {
     const store = new HealthStore(async () => ({ ok: true, status: 200,
-      data: { ok: true, faces: false, faces_status: { opencv: true, model: false }, asr: false } }), null)
+      data: { ok: true, pilotPaused: false, faces: false, faces_status: { opencv: true, model: false }, asr: false } }), null)
     await store.load()
     render(<HealthContext.Provider value={store}><Harness /></HealthContext.Provider>)
     expect(document.getElementById('facesWarn')).toHaveTextContent('YuNet')

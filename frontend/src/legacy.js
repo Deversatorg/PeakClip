@@ -1,5 +1,5 @@
 import { createElement } from 'react';
-import { hideSubtitles, showSubtitles, subtitlesOn } from './subtitleOverlay.js';
+import { hideSubtitles, showSubtitles, showSubtitleFallback, subtitlesOn } from './subtitleOverlay.js';
 import { SubtitlePreviewController } from './features/clip-editor/subtitlePreview';
 import ConnectedSubtitlePanel from './features/clip-editor/ConnectedSubtitlePanel.jsx';
 import ConnectedTitlePanel from './features/clip-editor/ConnectedTitlePanel.jsx';
@@ -15,7 +15,9 @@ import {
   NEUTRAL_GRADE, changeCardColor, colorTabSummary, copyColorToTwins, resetCardColor,
 } from './features/clip-editor/colorGradeActions';
 import { deleteFootageItem, prepareFootageItem } from './shared/api/footageRequests';
+import { isWorkRefusalCode, workRefusalMessage } from './shared/workRefusal';
 import { switchClipVersion } from './shared/api/versionSwitch';
+import { restoreClipTitle } from './shared/api/restoreTitle';
 import ConnectedMusicCatalog from './features/clip-editor/ConnectedMusicCatalog.jsx';
 import { MusicCatalogController } from './features/clip-editor/musicCatalogController';
 import { ConnectedMusicPickHeader, ConnectedMusicPickActions } from './features/clip-editor/ConnectedMusicSelection.jsx';
@@ -62,7 +64,8 @@ import { GRADES, GRADE_HINT, gradeLabel } from './clipGrades.js';
 import {
   devHeaders, initQuotaForm, quotaBlock, quotaRefusal, refreshQuota,
 } from './quotaForm.js';
-import { loadAccount } from './useAccount.js';
+import { loadAccount, refreshAccount } from './useAccount.js';
+import { handleRenderSessionExpiry } from './renderSessionExpiry.js';
 import { errorText } from './components/auth/messages.js';
 import {
   RESEND_COOLDOWN, requestResend, resendButtonLabel, resendResultText,
@@ -1780,6 +1783,12 @@ function askToSignIn() {
   window.dispatchEvent(new CustomEvent('peakclip:need-account'));
 }
 
+/* 401 в редакторе: окно входа и перечитанный аккаунт (P 83c7006), чтобы шапка
+   и стор прогона узнали, что сессии больше нет. */
+function sessionExpired() {
+  handleRenderSessionExpiry({ status: 401 }, { askToSignIn, refreshAccount });
+}
+
 async function startJob() {
   // Раньше всех проверок формы: гостю исправлять в ней нечего, а строка «нет
   // ссылки» перед окном входа только сбила бы с толку.
@@ -1945,6 +1954,8 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   subtitleNotes.clear();
   if ($('clips-section')) hide('clips-section');
   if ($('plot-section')) hide('plot-section');
+  // Скрытый график — всё ещё картинка прошлого прогона (и прошлого аккаунта).
+  if ($('plotImg')) $('plotImg').removeAttribute('src');
   if ($('tabPeaks')) hide('tabPeaks');
   if ($('panePeaks')) hide('panePeaks');
   ['momentsTrack', 'momentsAxis', 'momentsPlot'].forEach(id => {
@@ -2989,7 +3000,7 @@ function clipSignature(c) {
           stablePart(c.subtitle_url), c.subtitle_style, c.subtitle_lines, c.duration_s,
           c.event_time, c.boundary_source, c.chat_rank, c.ml_rank,
           JSON.stringify(c.title_style || null), JSON.stringify(c.color_grade || null),
-          c.title || c.clip || ''].join('|');
+          c.title || c.clip || '', !!c.restorable].join('|');
 }
 
 /* Момент, вошедший в оба топа, — это один файл на диске, показанный дважды.
@@ -3220,6 +3231,8 @@ function clipCardModel(c, i, tr, domKey, opts = {}) {
     words: !!c.words,
     mainUrl: vert || wide,
     mainFmt: (vert || native) ? '9:16' : '16:9',
+    // P 37301d4: после открытия прогона «Вернуть» видна, если сервер так сказал.
+    restore: { visible: !!c.restorable, label: t(tr, 'js_restore_btn', 'Вернуть исходное видео') },
     tabs,
     activeTab: tabs.some(tab => tab.id === STAGE_TAB) ? STAGE_TAB : null,
     missingPanelText: t(tr, 'js_panel_unavailable', 'Настройки не загрузились. Обновите страницу.'),
@@ -3870,7 +3883,7 @@ function subtitlesForBurn(card) {
    Если в файл ничего не вшито (исходник после нарезки), он сам и есть
    чистая основа — плеер не перезагружается. */
 const subtitlePreview = new SubtitlePreviewController({
-  overlay: { show: showSubtitles, hide: hideSubtitles, isOn: subtitlesOn },
+  overlay: { show: showSubtitles, hide: hideSubtitles, isOn: subtitlesOn, fallback: showSubtitleFallback },
   isCurrent: card => card.dataset.clipKey === STAGE_KEY && stageCard(STAGE_KEY) === card,
   selection: key => subtitleStates.get(key) || normalizeSubState({}),
   hasBaseline: key => bakedDecor.has(key),
@@ -4585,7 +4598,7 @@ async function prepareFootage(card) {
   setFootageStatus(card, t(tr, 'js_foot_preparing', 'Готовлю ролик: у 4K это до минуты…'), 'busy');
   try {
     const reply = await prepareFootageItem(id);
-    if (reply.kind !== 'ready') throw new Error('prepare failed');
+    if (reply.kind !== 'ready') throw Object.assign(new Error('prepare failed'), { detail: reply.detail });
     const current = footageState(key).pick;
     if (!card.isConnected || !current || current.id !== id) return;   // пока ждали, выбрали другой ролик
     const duration = Number(reply.duration) || current.duration || 60;
@@ -4599,11 +4612,13 @@ async function prepareFootage(card) {
     if (item) { item.ready = true; item.duration = duration; }
     setFootageStatus(card, '');
     syncFootagePick(card);
-  } catch {
+  } catch (err) {
     const current = footageState(key).pick;
     if (card.isConnected && current && current.id === id) {
-      setFootageStatus(card, t(tr, 'js_foot_prepare_err',
-        'Не удалось подготовить ролик. Выберите другой или повторите позже.'), 'error');
+      // Пауза и занятые ролики (P e736932) объясняются; прочее — общим текстом.
+      setFootageStatus(card, isWorkRefusalCode(err?.detail)
+        ? workRefusalMessage(err.detail, (k, f) => t(tr, k, f), '')
+        : t(tr, 'js_foot_prepare_err', 'Не удалось подготовить ролик. Выберите другой или повторите позже.'), 'error');
     }
   }
 }
@@ -4660,8 +4675,11 @@ async function footageAdded(cardOrKey, item) {
    синхронизация всех карточек, где был выбран этот ролик. */
 async function deleteFootage(card, id) {
   const tr = currentTr();
-  if (!(await deleteFootageItem(id))) {
-    setFootageAddStatus(card, t(tr, 'js_foot_delete_err', 'Не удалось удалить ролик. Попробуйте ещё раз.'), 'error');
+  const deleted = await deleteFootageItem(id);
+  if (!deleted.ok) {
+    // P 5e1a19d: файл в обработке клипа — так и сказать.
+    setFootageAddStatus(card, workRefusalMessage(isWorkRefusalCode(deleted.detail) ? deleted.detail : null,
+      (k, f) => t(tr, k, f), t(tr, 'js_foot_delete_err', 'Не удалось удалить файл. Повторите позже.')), 'error');
     return false;
   }
   // Ролик мог стоять во вставке — и у этого клипа, и у других открытых.
@@ -5873,12 +5891,15 @@ async function requestClipOps(path, body) {
   if (jobId !== CURRENT_JOB) return data;
 
   const now = Date.now();
-  const fresh = (data.ops || []).map(op => Object.assign({}, op, { local: now }));
+  const currentOps = (EXTENSION && EXTENSION.ops) || [];
+  const seen = new Set(currentOps.map(op => op?.id));
+  const fresh = (data.ops || []).filter(op => !seen.has(op?.id))
+    .map(op => Object.assign({}, op, { local: now }));
   fresh.forEach(op => OP_STATES.set(op.id, op.state));
   EXTENSION = {
     id: data.extension_id,
     status: extensionActive(EXTENSION) ? EXTENSION.status : 'queued',
-    ops: ((EXTENSION && EXTENSION.ops) || []).concat(fresh),
+    ops: currentOps.concat(fresh),
   };
   EXT_SEEN = '';
   renderClips(LAST_CLIPS, LAST_PARTIAL);
@@ -6297,9 +6318,14 @@ async function rerenderSingleFraming(card, tr) {
     setUi: (status, busy) => setFramePanelUi(card, status, busy),
     hasState: () => framingStore.has(domKey),
     currentStatus: () => framingStore.get(domKey)?.status || null,
-    askToSignIn,
+    askToSignIn: sessionExpired,
     messages: {
       processing: t(tr, 'js_framing_processing', 'Рендер кадрирования в ffmpeg…'),
+      queued: t(tr, 'js_render_queued', 'Ожидает свободного GPU…'),
+      queueFull: t(tr, 'js_render_queue_full', 'Очередь обработки клипов заполнена. Повторите через несколько минут.'),
+      alreadyQueued: t(tr, 'js_render_already_queued', 'У вас уже ожидает перерисовка клипа. Дождитесь её начала и повторите.'),
+      queueUnavailable: t(tr, 'js_render_queue_unavailable', 'Очередь обработки клипов временно недоступна. Повторите позже.'),
+      resultUnavailable: t(tr, 'js_render_result_unavailable', 'Не удалось найти результат перерисовки. Обновите страницу и проверьте, сохранился ли клип, прежде чем повторить запрос.'),
       done: t(tr, 'js_framing_done', '✓ Готово: версия {version} ({mode})'),
       sessionExpired: t(tr, 'auth_err_session_expired', 'Сессия закончилась — войдите заново'),
       error: t(tr, 'js_framing_err', 'Ошибка'),
@@ -6351,6 +6377,7 @@ async function switchCardVersion(card, verId, tr) {
   const currentCard = () => currentRun() && card.isConnected !== false;
   versionStore.setUi(key, { busy: true, status: t(tr, 'js_ver_switching', 'Переключаю…'), error: null });
   let failure = '';
+  let note = '';
   try {
     const reply = await switchClipVersion(clipUrl, verId);
     if (!currentCard()) return;
@@ -6358,13 +6385,16 @@ async function switchCardVersion(card, verId, tr) {
     // Сверяемся с прогоном и ничего не повторяем сами (P08).
     if (reply.kind === 'lost') {
       const recovered = await reconcileClipVersion(card, verId, jobId, currentCard, tr);
+      // P 20e58ec: сервер успел переключить — так и сказать, а не промолчать.
+      if (recovered.matched) note = `✓ ${t(tr, 'js_framing_active_version', 'Активна версия')} ${verId}`;
       if (recovered.stale || recovered.authExpired || recovered.matched) return;
       failure = recovered.checked
         ? t(tr, 'js_ver_switch_err', 'Не удалось переключить') + (reply.status !== null ? `: HTTP ${reply.status}` : '')
         : t(tr, 'js_clip_result_unknown', 'Не удалось проверить результат. Обновите страницу.');
       return;
     }
-    if (reply.kind === 'refused') throw new Error(reply.detail ? String(reply.detail) : `HTTP ${reply.status}`);
+    if (reply.kind === 'refused') throw Object.assign(
+      new Error(reply.detail ? String(reply.detail) : `HTTP ${reply.status}`), { status: reply.status });
     const data = reply.data;
 
     // Название — той версии, на которую переключились (сервер уже записал его
@@ -6379,9 +6409,111 @@ async function switchCardVersion(card, verId, tr) {
     });
 
   } catch (err) {
-    failure = `${t(tr, 'js_ver_switch_err', 'Не удалось переключить')}: ${err.message || String(err)}`;
+    if (err.status === 401) sessionExpired();
+    failure = `${t(tr, 'js_ver_switch_err', 'Не удалось переключить')}: ${workRefusalText(err, tr) || err.message || String(err)}`;
   } finally {
-    if (currentRun()) versionStore.setUi(key, { busy: false, status: failure ? null : '', error: failure || null });
+    if (currentRun()) versionStore.setUi(key, { busy: false, status: failure ? null : note, error: failure || null });
+  }
+}
+
+/* «Вернуть исходное видео» (P 37301d4, 20e58ec, 6478259; перенос 7д). Видна,
+   когда у клипа есть исходник v1 и активна другая версия; сервер говорит это
+   полем restorable, а без него решают версии из ответа. */
+function syncRestore(card, data) {
+  const btn = card.querySelector('.clip__restore');
+  if (!btn) return;
+  const active = data.active_version || data.version_id;
+  const original = Array.isArray(data.versions)
+    && data.versions.some(version => (version.version_id || version.id) === 'v1');
+  const restorable = typeof data.restorable === 'boolean' ? data.restorable : original && active !== 'v1';
+  btn.classList.toggle('hidden', !restorable);
+  disarmRestore(card);
+}
+
+function disarmRestore(card) {
+  const btn = card.querySelector('.clip__restore');
+  if (!btn || btn.dataset.armed !== '1') return;
+  btn.dataset.armed = '';
+  btn.textContent = btn.dataset.idleText || btn.textContent;
+  btn.classList.remove('is-armed');
+}
+
+/* Возврат заменяет файл, как прожиг, и подтверждается так же: первый клик
+   говорит, что произойдёт, второй делает. Потерянный ответ сверяется с
+   прогоном (P08): успех — только если на сервере активна v1. */
+async function handleRestoreTitle(e) {
+  const btn = e.target.closest('.clip__restore');
+  if (!btn) return;
+  const card = btn.closest('.clip');
+  const key = card && card.dataset.clipKey;
+  if (!key || btn.disabled) return;
+  const tr = currentTr();
+  if (btn.dataset.armed !== '1') {
+    btn.dataset.armed = '1';
+    if (!btn.dataset.idleText) btn.dataset.idleText = btn.textContent.trim();
+    btn.textContent = t(tr, 'js_restore_confirm', 'Вернуть? Вшитый заголовок пропадёт, название станет прежним');
+    btn.classList.add('is-armed');
+    return;
+  }
+  if (card.dataset.burning || versionStore.getSnapshot(key)?.busy) return;
+  const statusEl = card.querySelector('.clip__title-status');
+  const show = (text, kind) => {
+    if (!statusEl) return;
+    statusEl.textContent = text;
+    statusEl.className = 'clip__title-status' + (kind ? ' is-' + kind : '');
+  };
+  const idle = () => {
+    btn.disabled = false;
+    btn.dataset.armed = '';
+    btn.classList.remove('is-armed');
+    btn.textContent = btn.dataset.idleText || t(tr, 'js_restore_btn', 'Вернуть исходное видео');
+  };
+  const links = clipFileLinks(card);
+  let clipUrl = links?.wideUrl;
+  if (!isValidClipUrl(clipUrl)) clipUrl = recoverClipUrl(card);
+  if (!isValidClipUrl(clipUrl)) {
+    show(t(tr, 'js_clip_url_damaged', 'Ссылка на исходный клип утеряна. Пожалуйста, обновите список клипов (перезагрузите страницу).'), 'error');
+    idle();
+    return;
+  }
+
+  const epoch = versionStore.generation();
+  const keyEpoch = versionStore.keyGeneration(key);
+  const jobId = CURRENT_JOB;
+  const currentCard = () => versionStore.generation() === epoch
+    && versionStore.keyGeneration(key) === keyEpoch && card.isConnected !== false;
+  btn.disabled = true;
+  btn.textContent = t(tr, 'js_restoring', 'Возвращаю…');
+  try {
+    const vertical = clipFileLinks(card)?.verticalUrl;
+    const reply = await restoreClipTitle(clipUrl, isValidClipUrl(vertical) ? vertical : null);
+    if (!currentCard()) return;
+    if (reply.kind === 'restored') {
+      const data = reply.data;
+      const title = typeof data.title === 'string' ? data.title : '';
+      [card].concat(twinCards(card)).forEach(target => applyBurnResult(target, data, title, tr));
+      show(t(tr, 'js_restored_ok', '✓ Возвращено исходное видео'), 'success');
+      return;
+    }
+    if (reply.kind === 'lost') {
+      const recovered = await reconcileClipVersion(card, 'v1', jobId, currentCard, tr);
+      if (recovered.stale) return;
+      if (recovered.authExpired) { show('', null); return; }
+      if (recovered.matched) { show(t(tr, 'js_restored_ok', '✓ Возвращено исходное видео'), 'success'); return; }
+      if (!recovered.checked) {
+        show(t(tr, 'js_clip_result_unknown', 'Не удалось проверить результат. Обновите страницу.'), 'error');
+        return;
+      }
+    }
+    const err = Object.assign(new Error(reply.kind === 'refused' && reply.detail ? String(reply.detail)
+      : `HTTP ${reply.status ?? 0}`), { status: reply.status });
+    if (err.status === 401) sessionExpired();
+    // 409 — точки возврата нет: это уже осмысленный текст сервера.
+    show(`${t(tr, 'js_restore_err', 'Не удалось вернуть')}: ` + (err.status === 409 ? err.message : burnErrorText(err, tr)), 'error');
+    if (statusEl) statusEl.title = err.message;
+    if (err.status === 409) btn.classList.add('hidden');
+  } finally {
+    if (card.isConnected !== false) idle();
   }
 }
 
@@ -6393,7 +6525,7 @@ async function reconcileClipVersion(card, expected, jobId, currentCard, tr) {
   if (!jobId || !card.dataset.serverKey) return { checked: false };
   const reply = await fetchJob(jobId, null, { timeoutMs: 8000 });
   if (!currentCard() || CURRENT_JOB !== jobId) return { stale: true };
-  if (reply.kind === 'signin') { askToSignIn(); return { authExpired: true }; }
+  if (reply.kind === 'signin') { sessionExpired(); return { authExpired: true }; }
   const clips = reply.kind === 'snapshot' && Array.isArray(reply.data.clips) ? reply.data.clips : [];
   const clip = clips.find(item => clipServerKey(item) === card.dataset.serverKey);
   if (!clip || !clip.active_version) return { checked: false };
@@ -6750,10 +6882,38 @@ function burnTicker(statusEl, label) {
 /* «Ошибка вшивания: HTTP 500» человеку, который правил название, не говорит
    ничего и не подсказывает, что делать. Код ответа переводится в понятную
    причину и понятное следующее действие; исходная строка остаётся в title. */
+/* Отказы работы с клипом, которые не зависят от действия (P fee811e, e929ede):
+   лимит хранения, частые запросы, пауза пилота, мало места на сервере. */
+function workRefusalText(err, tr) {
+  const status = err && err.status;
+  if (status === 402) return t(tr, 'quota_storage_empty',
+    'Лимит хранения готовых клипов исчерпан. Удалите старые нарезки или дождитесь их очистки.');
+  if (status === 429) return t(tr, 'js_ops_err_rate', 'Слишком часто — попробуйте через несколько минут.');
+  if (status === 503 && err.message === 'pilot_paused') return t(tr, 'js_pilot_paused',
+    'Новые задачи временно приостановлены. Готовые клипы и история доступны.');
+  if (status === 503 && err.message === 'disk_space_low') return t(tr, 'js_disk_space_low',
+    'На сервере мало свободного места. Новые задачи временно недоступны. Повторите позже.');
+  return null;
+}
+
 function burnErrorText(err, tr) {
   const status = err && err.status;
+  const refusal = workRefusalText(err, tr);
+  if (refusal) return refusal;
   // Ожидание упёрлось в предел (waitForRender): текст уже готов и переведён.
   if (err && err.errorType === 'stuck') return err.message;
+  if (err && err.errorType === 'busy' && status === 404) {
+    return t(tr, 'js_render_result_unavailable',
+      'Не удалось найти результат перерисовки. Обновите страницу и проверьте, сохранился ли клип, прежде чем повторить запрос.');
+  }
+  if (err && status === 503 && (err.errorType === 'busy' || err.errorType === 'admission-busy')) {
+    if (err.message === 'render_queue_full') return t(tr, 'js_render_queue_full',
+      'Очередь обработки клипов заполнена. Повторите через несколько минут.');
+    if (err.message === 'render_already_queued') return t(tr, 'js_render_already_queued',
+      'У вас уже ожидает перерисовка клипа. Дождитесь её начала и повторите.');
+    return t(tr, 'js_render_queue_unavailable',
+      'Очередь обработки клипов временно недоступна. Повторите позже.');
+  }
   if (status === 401) return t(tr, 'auth_err_session_expired', 'Сессия закончилась — войдите заново');
   if (!status) {
     return t(tr, 'js_burn_err_net',
@@ -6799,6 +6959,7 @@ function applyBurnResult(card, data, newTitle, tr) {
 
   // Прожиг, перекадрирование и переключение отвечают свежей историей версий.
   if (data.versions) setClipVersions(card, data.versions, data.active_version || data.version_id);
+  syncRestore(card, data);
 
   const player = card.querySelector('.clip__player');
   if (player) {
@@ -6863,9 +7024,9 @@ function applyBurnResult(card, data, newTitle, tr) {
   }
 }
 
-async function waitForRender(renderId) {
+async function waitForRender(renderId, onStatus) {
   return pollRender(renderId, { stuckMessage: t(currentTr(), 'js_render_stuck',
-    'перерисовка не началась: очередь не движется. Попробуйте позже.') });
+    'перерисовка не началась: очередь не движется. Попробуйте позже.'), onStatus });
 }
 
 async function burnSingleCard(card, tr) {
@@ -6932,8 +7093,18 @@ async function burnSingleCard(card, tr) {
   try {
     // One transport gives both local 200 and service 202 the same result and
     // keeps the request key when the server may already have accepted work.
+    const showRenderStatus = state => {
+      if (!current()) return;
+      const liveStatus = currentCard().querySelector('.clip__title-status');
+      if (!liveStatus) return;
+      if (state === 'queued') liveStatus.textContent = t(tr, 'js_render_queued', 'Ожидает свободного GPU…');
+      else if (state === 'running') liveStatus.textContent = t(tr, 'js_burning', 'Вшиваю…');
+      else if (state === 'unavailable') liveStatus.textContent = t(tr, 'js_render_queue_unavailable',
+        'Очередь обработки клипов временно недоступна. Повторите позже.');
+    };
     const data = await submitRenderRequest('title', '/api/clips/rerender-title', payload,
-      { waitForRender: id => waitForRender(id) });
+      { onAccepted: () => { stopTicker(); showRenderStatus('queued'); },
+        waitForRender: id => waitForRender(id, showRenderStatus) });
     if (!current()) return { ok: false, error: new Error('stale_card') };
 
     const target = currentCard();
@@ -6952,7 +7123,7 @@ async function burnSingleCard(card, tr) {
   } catch (err) {
     stopTicker();
     if (!current()) return { ok: false, error: err };
-    if (err.status === 401) askToSignIn();
+    if (err.status === 401) sessionExpired();
     const liveStatus = currentCard().querySelector('.clip__title-status');
     if (liveStatus) {
       liveStatus.textContent = `${t(tr, 'js_burn_err', 'Ошибка вшивания')}: ${burnErrorText(err, tr)}`;
@@ -7029,7 +7200,7 @@ async function handleBurnAllTitles(e) {
 // дольше: без снятия старых обработчиков «детали» переключались бы дважды
 // (то есть не открывались), а оценка уходила бы на сервер повторно.
 if (clipClickHandlers) clipClickHandlers.forEach(h => document.removeEventListener('click', h));
-clipClickHandlers = [handleBurnAllTitles,
+clipClickHandlers = [handleBurnAllTitles, handleRestoreTitle,
                      handleMomentClick,
                      handleRevealTab, handleTileClick,
                      handleClipManageClick,
@@ -7281,7 +7452,9 @@ function applyJobState(jobId, data) {
     settleRun(data);
 
     if (data.status === 'error') {
-      failStatus(tk('err_title'), tk('err_failed') + (data.error || tk('err_unknown')));
+      const explanation = data.error_code === 'queue_lost'
+        ? tk('err_queue_lost') : (data.error || tk('err_unknown'));
+      failStatus(tk('err_title'), tk('err_failed') + explanation);
       return;
     }
     renderPlot(data.plot_url);
@@ -7629,7 +7802,7 @@ function setPageSource(src, syncForm) {
    Играющее видео доигрывает, но перемотка или повтор делают новый запрос — и
    хранилище отвечает отказом. Плеер в этот момент получает событие error;
    тогда просим у сервера свежую ссылку на этот же файл и продолжаем с того же
-   места. Один раз: если и новая не открылась, дело не в сроке. */
+   места. После временного отказа API или новой ссылки повтор разрешён (P b414d15). */
 function refreshExpiredMedia(event) {
   const player = event.target;
   if (!(player instanceof HTMLVideoElement)) return;
@@ -7638,16 +7811,32 @@ function refreshExpiredMedia(event) {
   player.dataset.refreshed = '1';
   const at = player.currentTime || 0;
   fetch('/api/clips/' + encodeURIComponent(fileId) + '/url')
-    .then((response) => (response.ok ? response.json() : null))
-    .then((data) => {
-      if (!data || !data.url) return;
-      player.src = data.url + '#t=' + Math.max(0.1, at);
-      // Следующая протухшая ссылка — через 15 минут, и её тоже надо суметь
-      // обновить: отметка снимается, как только новая загрузилась.
-      player.addEventListener('loadeddata', () => { delete player.dataset.refreshed; },
-                              { once: true });
+    .then((response) => {
+      if (response.ok) return response.json();
+      delete player.dataset.refreshed;
+      return null;
     })
-    .catch(() => {});
+    .then((data) => {
+      if (!data || !data.url) {
+        delete player.dataset.refreshed;
+        return;
+      }
+      const clearRefreshMark = () => { delete player.dataset.refreshed; };
+      const clearOnLoad = () => {
+        player.removeEventListener('error', clearOnError);
+        clearRefreshMark();
+      };
+      const clearOnError = () => {
+        player.removeEventListener('loadeddata', clearOnLoad);
+        clearRefreshMark();
+      };
+      // Keep retrying if the replacement URL also fails. Once it loads, a
+      // later expiration may trigger another refresh as usual.
+      player.addEventListener('loadeddata', clearOnLoad, { once: true });
+      player.addEventListener('error', clearOnError, { once: true });
+      player.src = data.url + '#t=' + Math.max(0.1, at);
+    })
+    .catch(() => { delete player.dataset.refreshed; });
 }
 // Ошибки медиа не всплывают, поэтому слушаем на погружении.
 document.addEventListener('error', refreshExpiredMedia, true);

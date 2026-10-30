@@ -388,6 +388,30 @@ services:
     command: ["python", "worker.py", "render"]
     user: *peakclip-user
 
+  # Durable clip publication shares the output volume but never reserves a GPU.
+  # It resumes unfinished MinIO uploads after its container is restarted.
+  publisher:
+    image: peakclip-app:dev
+    pull_policy: never
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    volumes: *peakclip-volumes
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PEAKCLIP_DATABASE_URL=postgresql+psycopg://peakclip:peakclip@postgres:5432/peakclip
+      - PEAKCLIP_REDIS_URL=redis://redis:6379/0
+      - PEAKCLIP_STORAGE_BUCKET=peakclip
+      - PEAKCLIP_STORAGE_ENDPOINT=http://minio:9000
+      - PEAKCLIP_STORAGE_PUBLIC_ENDPOINT=http://localhost:9000
+      - PEAKCLIP_STORAGE_ACCESS_KEY=peakclip
+      - PEAKCLIP_STORAGE_SECRET_KEY=peakclip-dev-secret
+    command: ["python", "publication_worker.py"]
+    user: *peakclip-user
+
   # Уборка по сроку хранения: объекты в бакете, строки в базе, локальные папки.
   # Раз в час, а не раз в сутки: срок меряется днями, и час опоздания ничего
   # не стоит, зато сутки простоя уборки после сбоя стоили бы места на диске.

@@ -14,6 +14,7 @@ const TEXT = {
   name_short: ['auth_err_name_short', 'Имя из двух символов и длиннее'],
   name_long: ['auth_err_name_long', 'Имя не длиннее 40 символов'],
   terms_required: ['auth_err_terms_required', 'Без согласия аккаунт не создать'],
+  terms_outdated: ['auth_err_terms_outdated', 'Условия пилота изменились. Прочитайте их и подтвердите снова'],
   server_unreachable: ['auth_err_server', 'Сервер аккаунтов не ответил. Попробуйте ещё раз'],
 
   /* Дальше — коды, которые присылает сервер (app/api/routers/auth.py). Формы
@@ -46,6 +47,11 @@ const TEXT = {
 
   // Удаление аккаунта без пароля (вход через Google) подтверждается адресом.
   confirm_mismatch: ['auth_err_confirm_mismatch', 'Адрес почты не совпал'],
+  active_job: ['auth_err_active_job', 'Дождитесь завершения текущей нарезки или перерисовки клипа, затем повторите удаление'],
+  footage_busy: ['auth_err_footage_busy',
+    'Аккаунт не удалён: дождитесь завершения работы с видео или попробуйте позже'],
+  render_queue_unavailable: ['auth_err_render_queue_unavailable',
+    'Очередь обработки временно недоступна. Аккаунт не удалён; попробуйте позже'],
 
   /* Вход через Google. Эти коды приходят не ответом API, а в адресе возврата
      на окно входа (/login?auth_error=...): обмен с Google идёт переходами
@@ -58,7 +64,6 @@ const TEXT = {
     'Google не подтвердил вход. Попробуйте ещё раз через минуту'],
   google_unverified: ['auth_err_google_unverified',
     'У этого Google-аккаунта не подтверждён адрес почты'],
-
   /* Не коды сервера, а то, во что responseErrorCode превращает ответы без
      кода: отказ проверки формы (422) и истёкшую сессию (401). */
   password_long: ['auth_err_password_long', 'Не длиннее 128 символов'],
@@ -67,6 +72,8 @@ const TEXT = {
   session_expired: ['auth_err_session_expired', 'Сессия закончилась — войдите заново'],
   // credentials_invalid там, где спрашивают только пароль (SecretPrompt).
   current_password_invalid: ['auth_err_current_password', 'Пароль не подошёл'],
+  google_invite_required: ['auth_err_google_invite_required',
+    'Для первого входа нужен инвайт: создайте аккаунт по ссылке приглашения'],
 };
 
 export function errorText(t, code) {

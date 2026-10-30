@@ -11,7 +11,7 @@ import { passwordStrength } from './validation';
    продукта. */
 
 export default function SignupPane({
-  values, errors, onChange, onBlur, onSubmit, pending, onSwitch, t, titleId,
+  values, errors, onChange, onBlur, onSubmit, pending, onSwitch, t, titleId, legal,
 }) {
   const strength = passwordStrength(values.password);
 
@@ -20,7 +20,7 @@ export default function SignupPane({
       <h2 className="auth__title" id={titleId}>{t('auth_signup_title', 'Свой аккаунт')}</h2>
       <p className="auth__lede">
         {t('auth_signup_lede',
-          'Нужен, чтобы история нарезки и пресеты не терялись между запусками.')}
+          'Бесплатный пилот доступен по приглашению. Аккаунт сохраняет историю нарезки и настройки между запусками.')}
       </p>
 
       <div className="auth__fields">
@@ -58,7 +58,7 @@ export default function SignupPane({
         </div>
         <AuthField
           label={t('auth_invite_code', 'Код приглашения')}
-          placeholder={t('auth_invite_ph', 'Если у вас есть инвайт')}
+          placeholder={t('auth_invite_ph', 'Код приглашения обязателен')}
           value={values.inviteToken || ''}
           onChange={(value) => onChange('inviteToken', value)}
           onBlur={() => onBlur('inviteToken')}
@@ -66,24 +66,43 @@ export default function SignupPane({
         />
       </div>
 
-      <label className="auth__check" style={{ marginTop: 'var(--s4)' }}>
-        <input
-          type="checkbox"
-          checked={values.terms}
-          onChange={(event) => onChange('terms', event.target.checked)}
-          aria-invalid={errors.terms ? 'true' : undefined}
-        />
-        <span>
-          {t('auth_terms', 'Согласен с правилами и тем, что записи обрабатываются на моей машине')}
-        </span>
-      </label>
+      {legal.status === 'ready' ? (
+        <label className="auth__check" style={{ marginTop: 'var(--s4)' }}>
+          <input
+            type="checkbox"
+            checked={values.terms}
+            onChange={(event) => onChange('terms', event.target.checked)}
+            aria-invalid={errors.terms ? 'true' : undefined}
+          />
+          <span>
+            {legal.published ? (
+              <>
+                {t('auth_accept_prefix', 'Я принимаю')}{' '}
+                <a href={legal.termsUrl} target="_blank" rel="noopener noreferrer" onClick={(event) => event.stopPropagation()}>
+                  {t('auth_terms_link', 'условия пилота')}
+                </a>{' '}
+                {t('auth_accept_middle', 'и ознакомился с')}{' '}
+                <a href={legal.privacyUrl} target="_blank" rel="noopener noreferrer" onClick={(event) => event.stopPropagation()}>
+                  {t('auth_privacy_link', 'уведомлением об обработке данных')}
+                </a>.
+              </>
+            ) : t('auth_terms', 'Я понимаю, что в пилоте записи обрабатываются на сервере PeakClip')}
+          </span>
+        </label>
+      ) : null}
+      {legal.status === 'loading' ? (
+        <p className="auth__legal-status" role="status">{t('auth_legal_loading', 'Загружаю условия пилота…')}</p>
+      ) : null}
+      {legal.status === 'error' ? (
+        <p className="auth__legal-status" role="alert">{t('auth_legal_unavailable', 'Условия пилота пока недоступны. Обновите страницу позже.')}</p>
+      ) : null}
       {errors.terms ? (
         <span className="afield__err" style={{ marginTop: 'var(--s2)' }}>
           {errorText(t, errors.terms)}
         </span>
       ) : null}
 
-      <button className="auth__submit" type="submit" disabled={pending}>
+      <button className="auth__submit" type="submit" disabled={pending || legal.status !== 'ready'}>
         {pending ? <span className="auth__led" aria-hidden="true" /> : null}
         {pending ? t('auth_signup_pending', 'Создаю') : t('auth_signup_submit', 'Создать аккаунт')}
       </button>

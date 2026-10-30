@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 # стоял копией в двух формах, и новый профиль легко было добавить в одну.
 # Совпадение со STYLES проверяет tests/test_subtitles.py.
 SubtitleStyleId = Literal["tiktok_classic", "minimal_pop", "neon_drop",
-                          "marker_box", "editorial_serif",
+                          "marker_box", "hype_bounce", "editorial_serif",
                           "podcast_clean", "beast_mode", "impact_caps", "tiktok_box"]
 
 
@@ -206,7 +206,7 @@ class RerenderTitleRequest(BaseModel):
     clip_url: str
     vertical_url: str | None = None
     subtitle_url: str | None = None
-    new_title: str
+    new_title: str = Field(max_length=200)
     subtitle_style: SubtitleStyleId = "tiktok_classic"
     # Пусто — значит «как в профиле»: старый клиент и старые ссылки продолжают
     # работать ровно как раньше.
@@ -229,7 +229,9 @@ class FootageLinkRequest(BaseModel):
 
 
 class RerenderTitleBatchRequest(BaseModel):
-    items: list[RerenderTitleRequest]
+    # One RQ job encodes every item in sequence. Keep even a misconfigured
+    # plan from accepting an arbitrarily large GPU task.
+    items: list[RerenderTitleRequest] = Field(max_length=20)
 
 
 class RestoreTitleRequest(BaseModel):

@@ -25,6 +25,26 @@ function harness({ ready = Promise.resolve() } = {}) {
 }
 
 describe('subtitle overlay lifecycle', () => {
+  it('P 086a6c8: the footage layer gets its own canvas and replaces the plain renderer', async () => {
+    const { video, jassub, JASSUB, overlay } = harness();
+    await expect(overlay.show(video, { style: 'plain' })).resolves.toBe('shown');
+    const canvas = { isConnected: true, remove: vi.fn() };
+    const createCanvas = vi.fn(() => canvas);
+    await expect(overlay.show(video, { style: 'composite' }, createCanvas)).resolves.toBe('shown');
+    expect(jassub.destroy).toHaveBeenCalledOnce();
+    expect(createCanvas).toHaveBeenCalledOnce();
+    expect(JASSUB).toHaveBeenLastCalledWith(expect.objectContaining({ canvas, subContent: 'composite' }));
+    await expect(overlay.show(video, { style: 'next' }, createCanvas)).resolves.toBe('shown');
+    expect(createCanvas).toHaveBeenCalledOnce();
+  });
+
+  it('P 086a6c8: a renderer that fails on its canvas removes that canvas', async () => {
+    const { video, overlay } = harness({ ready: Promise.reject(new Error('no wasm')) });
+    const canvas = { isConnected: true, remove: vi.fn() };
+    await expect(overlay.show(video, { style: 'x' }, () => canvas)).resolves.toBe('failed');
+    expect(canvas.remove).toHaveBeenCalledOnce();
+  });
+
   it('waits for initial readiness before applying the latest same-video track', async () => {
     const ready = deferred();
     const { video, jassub, JASSUB, overlay } = harness({ ready: ready.promise });

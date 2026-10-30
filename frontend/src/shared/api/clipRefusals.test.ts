@@ -31,6 +31,8 @@ it('причина удаления берётся из словаря стра�
 it('отказы сервера — словами, лимиты тарифа с числом', () => {
   expect(clipOpsRefusal(402, { code: 'plan_clip_ops', allowed: 3 }, texts())).toMatch(/до 3 замен/)
   expect(clipOpsRefusal(409, { code: 'moment_unavailable' }, texts())).toMatch(/занят/)
+  // P 12f8a22: файлы прогона удаляются по сроку хранения.
+  expect(clipOpsRefusal(409, { code: 'run_expired' }, texts())).toMatch(/Срок хранения файлов прогона истёк/)
   expect(clipOpsRefusal(429, 'Слишком часто', texts())).toMatch(/несколько минут/)
   expect(clipOpsRefusal(500, null, texts())).toMatch(/попробуйте ещё раз/)
 })

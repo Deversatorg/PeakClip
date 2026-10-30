@@ -14,16 +14,51 @@
 начале ключа намеренно: удаление аккаунта — это удаление одного префикса, а не
 обход таблицы с надеждой ничего не забыть.
 """
-from urllib.parse import quote
+import hashlib
+import threading
+import time
+from urllib.parse import quote, urlsplit
 
 from settings import settings
 
 _client = None
 _signer = None
 
+# A stable, reserved key keeps a failed delete from creating a new orphan on
+# every readiness request. The users/ lifecycle covers the current object;
+# versioned buckets still require the separate deployment gate.
+_READINESS_PROBE_KEY = "users/__peakclip_readiness__/probe"
+_READINESS_PROBE_TTL_SECONDS = 300
+_READINESS_PROBE_FAILURE_TTL_SECONDS = 30
+_readiness_probe_lock = threading.Lock()
+_readiness_probe_checked_at = None
+_readiness_probe_result = False
+_readiness_probe_diagnostic = None
+
+
+class StorageReadinessError(RuntimeError):
+    """A safe, stable reason why public storage cannot serve the pilot."""
+
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
+
 
 def enabled() -> bool:
     return bool(settings.storage_bucket)
+
+
+def target_id() -> str:
+    """Stable, non-secret identity of the configured object-storage target.
+
+    A bucket name alone is insufficient: different S3 providers may use the
+    same name. Keep the internal endpoint and region out of database rows and
+    logs while allowing recovery to reject a changed destination.
+    """
+    if not enabled():
+        return ""
+    target = (settings.storage_endpoint.strip(), settings.storage_region.strip())
+    return hashlib.sha256("\0".join(target).encode("utf-8")).hexdigest()
 
 
 def key_for(user_id, job_id, filename) -> str:
@@ -32,6 +67,34 @@ def key_for(user_id, job_id, filename) -> str:
 
 def user_prefix(user_id) -> str:
     return f"users/{user_id}/"
+
+
+def _public_service() -> bool:
+    """Match the public-address boundary used by Settings.service_problems."""
+    local_hosts = {"localhost", "127.0.0.1", "::1"}
+    base_host = urlsplit(settings.base_url).hostname
+    site_host = (urlsplit("//" + settings.site_address).hostname
+                 if settings.site_address else None)
+    return base_host not in local_hosts or bool(
+        settings.site_address and site_host not in local_hosts)
+
+
+def _require_unversioned_public_bucket(s3):
+    """Reject bucket versioning where application deletes must erase bytes.
+
+    Local development can use S3-compatible emulators that omit this API, so
+    the deployment gate applies only when the service itself has a public URL.
+    """
+    if not _public_service():
+        return
+    try:
+        status = s3.get_bucket_versioning(Bucket=settings.storage_bucket).get("Status")
+    except Exception as exc:  # noqa: BLE001 — fail closed without exposing provider details
+        raise StorageReadinessError("versioning_check_unavailable") from exc
+    if status in {"Enabled", "Suspended"}:
+        raise StorageReadinessError("bucket_versioning_" + status.lower())
+    if status not in {None, ""}:
+        raise StorageReadinessError("bucket_versioning_unknown")
 
 
 def _make_client(endpoint):
@@ -45,8 +108,12 @@ def _make_client(endpoint):
         region_name=settings.storage_region or None,
         # Адресация путём, а не поддоменом: MinIO и локальные адреса
         # поддоменов не знают, а R2 и S3 понимают оба способа.
+        # A stalled provider must release the publisher's owner lock within a
+        # bounded attempt so cancellation and account deletion can proceed.
+        # The durable publication queue performs the longer-lived retries.
         config=Config(signature_version="s3v4", s3={"addressing_style": "path"},
-                      retries={"max_attempts": 3, "mode": "standard"}),
+                      connect_timeout=5, read_timeout=30,
+                      retries={"total_max_attempts": 2, "mode": "standard"}),
     )
 
 
@@ -73,11 +140,66 @@ def signer():
 
 def reset():
     """Забыть клиентов — для тестов, меняющих настройки на ходу."""
-    global _client, _signer
+    global _client, _signer, _readiness_probe_checked_at
+    global _readiness_probe_result, _readiness_probe_diagnostic
     _client, _signer = None, None
+    _readiness_probe_checked_at, _readiness_probe_result = None, False
+    _readiness_probe_diagnostic = None
+
+
+def readiness_diagnostic():
+    """Return a fixed, non-sensitive reason for the cached failed probe."""
+    return _readiness_probe_diagnostic
+
+
+def probe_write_delete() -> bool:
+    """Check the bucket operations required for uploading and deleting files.
+
+    The probe overwrites and removes one reserved key. Results are cached per
+    process briefly so frequent readiness polls do not create storage traffic
+    or object versions on every request. Public deployments also require
+    bucket versioning to be off, because deletes must remove user bytes.
+    """
+    global _readiness_probe_checked_at, _readiness_probe_result
+    global _readiness_probe_diagnostic
+    with _readiness_probe_lock:
+        now = time.monotonic()
+        ttl = (_READINESS_PROBE_TTL_SECONDS if _readiness_probe_result
+               else _READINESS_PROBE_FAILURE_TTL_SECONDS)
+        if (_readiness_probe_checked_at is not None
+                and now - _readiness_probe_checked_at < ttl):
+            return _readiness_probe_result
+
+        try:
+            s3 = client()
+            _require_unversioned_public_bucket(s3)
+            s3.head_bucket(Bucket=settings.storage_bucket)
+            s3.put_object(
+                Bucket=settings.storage_bucket,
+                Key=_READINESS_PROBE_KEY,
+                Body=b"peakclip storage readiness probe",
+                ContentType="text/plain",
+            )
+            s3.delete_object(Bucket=settings.storage_bucket, Key=_READINESS_PROBE_KEY)
+        except StorageReadinessError as exc:
+            _readiness_probe_checked_at = now
+            _readiness_probe_result = False
+            _readiness_probe_diagnostic = exc.code
+            raise
+        except Exception:
+            _readiness_probe_checked_at = now
+            _readiness_probe_result = False
+            _readiness_probe_diagnostic = "storage_probe_failed"
+            raise
+
+        _readiness_probe_checked_at = now
+        _readiness_probe_result = True
+        _readiness_probe_diagnostic = None
+        return True
 
 
 def put_file(key, path, content_type=None):
+    _require_unversioned_public_bucket(client())
     extra = {}
     if content_type:
         extra["ContentType"] = content_type
@@ -103,6 +225,7 @@ def signed_url(key, download_name=None, seconds=None, disposition="inline") -> s
 def delete_prefix(prefix) -> int:
     """Удалить всё под префиксом. Возвращает число удалённых объектов."""
     bucket = settings.storage_bucket
+    _require_unversioned_public_bucket(client())
     removed = 0
     paginator = client().get_paginator("list_objects_v2")
     for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
@@ -110,7 +233,9 @@ def delete_prefix(prefix) -> int:
         # Удаление пачками по тысяче — это предел одного запроса S3.
         for start in range(0, len(keys), 1000):
             batch = keys[start:start + 1000]
-            client().delete_objects(Bucket=bucket, Delete={"Objects": batch, "Quiet": True})
+            response = client().delete_objects(
+                Bucket=bucket, Delete={"Objects": batch, "Quiet": True})
+            _check_delete_response(response)
             removed += len(batch)
     return removed
 
@@ -123,11 +248,25 @@ def delete_keys(keys) -> int:
     Отсутствующий ключ ошибкой не считается — так ведёт себя и само S3.
     """
     keys = [key for key in dict.fromkeys(keys or []) if key]
+    if not keys:
+        return 0
     bucket = settings.storage_bucket
+    _require_unversioned_public_bucket(client())
     for start in range(0, len(keys), 1000):
         batch = [{"Key": key} for key in keys[start:start + 1000]]
-        client().delete_objects(Bucket=bucket, Delete={"Objects": batch, "Quiet": True})
+        response = client().delete_objects(
+            Bucket=bucket, Delete={"Objects": batch, "Quiet": True})
+        _check_delete_response(response)
     return len(keys)
+
+
+def _check_delete_response(response):
+    # Multi-Object Delete can return HTTP 200 while individual keys fail.
+    # With Quiet=True, successful keys are omitted and Errors is authoritative.
+    errors = (response or {}).get("Errors") or []
+    if errors:
+        codes = ", ".join(sorted({str(item.get("Code") or "unknown") for item in errors}))
+        raise RuntimeError(f"S3 deletion failed for {len(errors)} object(s): {codes}")
 
 
 def _longest_retention():
@@ -153,7 +292,7 @@ def _longest_retention():
 
 
 def ensure_bucket():
-    """Создать бакет, если его нет, и поставить правило жизненного цикла.
+    """Создать бакет при необходимости и добавить наше правило lifecycle.
 
     Правило — страховка, а не основной механизм уборки. Основной — задача
     cleanup-expired, которая знает про базу: удаляет и файлы, и строки, и
@@ -182,16 +321,48 @@ def ensure_bucket():
                 raise
 
     try:
-        s3.put_bucket_lifecycle_configuration(
-            Bucket=bucket,
-            LifecycleConfiguration={"Rules": [{
-                "ID": "peakclip-retention-safety-net",
-                "Status": "Enabled",
-                "Filter": {"Prefix": "users/"},
-                "Expiration": {"Days": _longest_retention() + 1},
-            }]},
-        )
+        response = s3.get_bucket_lifecycle_configuration(Bucket=bucket)
     except ClientError as exc:
-        # Не все совместимые хранилища понимают это правило. Без него сервис
-        # работает — просто без страховки, и об этом надо сказать.
-        print(f"Хранилище: правило жизненного цикла не поставлено ({exc})", flush=True)
+        code = exc.response.get("Error", {}).get("Code")
+        if code == "NoSuchLifecycleConfiguration":
+            rules = []
+        else:
+            # Lifecycle PUT replaces the whole policy. If we cannot read the
+            # current policy, do not risk erasing provider-owned rules.
+            raise RuntimeError(
+                "Не удалось прочитать lifecycle бакета; правило не обновлено"
+            ) from exc
+    else:
+        rules = response.get("Rules") if isinstance(response, dict) else None
+        if not isinstance(rules, list) or any(not isinstance(rule, dict) for rule in rules):
+            raise RuntimeError(
+                "Ответ lifecycle бакета не распознан; правило не обновлено"
+            )
+
+    managed_rule = {
+        "ID": "peakclip-retention-safety-net",
+        "Status": "Enabled",
+        "Filter": {"Prefix": "users/"},
+        "Expiration": {"Days": _longest_retention() + 1},
+    }
+    merged = []
+    inserted_managed = False
+    for rule in rules:
+        if rule.get("ID") == managed_rule["ID"]:
+            if not inserted_managed:
+                merged.append(managed_rule)
+                inserted_managed = True
+            continue
+        merged.append(rule)
+    if not inserted_managed:
+        merged.append(managed_rule)
+
+    if merged == rules:
+        return
+
+    # Propagate failures: an ambiguous lifecycle write must not be treated as
+    # successful startup. The caller can then keep this worker out of service.
+    s3.put_bucket_lifecycle_configuration(
+        Bucket=bucket,
+        LifecycleConfiguration={"Rules": merged},
+    )

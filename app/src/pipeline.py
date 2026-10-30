@@ -248,13 +248,18 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
                     preview_count=top if reranker == "off" else 0) or []
             elif platform == "youtube":
                 if mode == "sequential":
-                    from utils import get_vod_duration, get_vod_title
-                    total_dur = get_vod_duration(url)
-                    vod_title = get_vod_title(url) or ""
-                    if total_dur:
-                        progress.set_vod(vod_title, int(total_dur))
+                    from utils import get_vod_info
+                    title, duration = get_vod_info(url)
+                    try:
+                        duration = float(duration)
+                    except (TypeError, ValueError, OverflowError):
+                        duration = 0
+                    if not math.isfinite(duration) or duration <= 0:
+                        raise RuntimeError("Не удалось определить длительность записи YouTube")
+                    progress.set_vod(title, duration)
+                    progress.check_cancelled()
                     candidates = get_sequential_moments(
-                        seq_start, max_duration, top, total_duration=total_dur)
+                        seq_start, max_duration, top, total_duration=duration)
                 else:
                     # Пул шире числа клипов нужен только модели: без неё режим
                     # отдаёт ровно top моментов, как и до появления пула.
@@ -485,7 +490,11 @@ def run_pipeline(url, top=5, ignore_start=300, reaction_weight=4, delay_compensa
     except InterruptedError:
         # Отмена — не авария: InterruptedError наследует Exception, и раньше
         # отменённый прогон записывался в хранилище прогонов как error.
-        store.finish_run(run_id, "cancelled")
+        try:
+            store.finish_run(run_id, "cancelled")
+        except Exception as exc:
+            # Accounting must not turn a user cancellation into a job error.
+            print(f"Cancellation status unavailable: {type(exc).__name__}")
         raise
     except Exception:
         store.finish_run(run_id, "error")

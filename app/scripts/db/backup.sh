@@ -18,8 +18,19 @@ dump() {
 	tmp="/backups/.peakclip-$stamp.dump.part"
 	# Сначала во временный файл, потом переименование: оборванный дамп не
 	# должен выглядеть как готовый и уехать в хранилище.
-	pg_dump -h postgres -U peakclip -d peakclip --format=custom --file="$tmp"
-	mv "$tmp" "/backups/peakclip-$stamp.dump"
+	# `dump` вызывается внутри `if` в цикле ниже. В таком контексте `set -e`
+	# не останавливает функцию при ошибке pg_dump или mv: без явной проверки
+	# цикл объявляет несозданный дамп готовым и ждёт следующие сутки.
+	if ! pg_dump -h postgres -U peakclip -d peakclip --format=custom --file="$tmp"; then
+		rm -f "$tmp"
+		echo "Дамп не создан: pg_dump завершился с ошибкой" >&2
+		return 1
+	fi
+	if ! mv "$tmp" "/backups/peakclip-$stamp.dump"; then
+		rm -f "$tmp"
+		echo "Дамп не сохранён: не удалось переименовать временный файл" >&2
+		return 1
+	fi
 	echo "Дамп готов: peakclip-$stamp.dump ($(du -h "/backups/peakclip-$stamp.dump" | cut -f1))"
 	# Старше 14-го — удалить. Имена сортируются по времени сами: в них дата.
 	ls -1 /backups/peakclip-*.dump 2>/dev/null | sort -r | tail -n +$((KEEP + 1)) | xargs -r rm -f

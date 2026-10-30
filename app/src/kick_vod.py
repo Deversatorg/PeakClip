@@ -11,6 +11,7 @@ import math
 import os
 import re
 import tempfile
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
@@ -34,6 +35,175 @@ _HEADERS = {"Accept": "application/json", "User-Agent": "Mozilla/5.0 Peakclip/1.
 _SESSION = requests.Session()
 _EMOTE = re.compile(r"\[emote:[^:\]]+:([^\]]+)\]")
 
+# A Kick replay page is normally only a few hundred chat messages. These caps
+# leave room for that shape while preventing one active VOD from monopolizing
+# the worker or cache volume. Pilot plans allow up to 12-hour recordings.
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+MAX_REPLAY_PAGES = 5_000
+MAX_REPLAY_MESSAGES = 250_000
+MAX_REPLAY_BYTES = 64 * 1024 * 1024
+MAX_REPLAY_SECONDS = 15 * 60
+MAX_CACHE_FILE_BYTES = 64 * 1024 * 1024
+MAX_KICK_CACHE_BYTES = 1024 * 1024 * 1024
+KICK_CACHE_TTL_SECONDS = 14 * 24 * 60 * 60
+_CACHE_LOCK = threading.RLock()
+
+
+class KickReplayLimitError(KickSourceError):
+    """The replay exceeded a pilot safety bound; a partial replay is unusable."""
+
+
+class _ReplayBudget:
+    def __init__(self):
+        self.deadline = time.monotonic() + MAX_REPLAY_SECONDS
+        self.bytes_read = 0
+        self.messages_read = 0
+
+    def check_time(self):
+        progress.check_cancelled()
+        if time.monotonic() >= self.deadline:
+            raise KickReplayLimitError(
+                "Архив чата Kick обрабатывается слишком долго. Попробуйте более короткую запись.")
+
+    def add_bytes(self, count):
+        self.check_time()
+        if count > MAX_RESPONSE_BYTES:
+            raise KickReplayLimitError(
+                "Ответ Kick слишком велик для безопасной обработки. Попробуйте другую запись.")
+        self.bytes_read += count
+        if self.bytes_read > MAX_REPLAY_BYTES:
+            raise KickReplayLimitError(
+                "Архив чата Kick слишком велик для безопасной обработки. Попробуйте более короткую запись.")
+
+    def add_messages(self, count):
+        self.check_time()
+        self.messages_read += count
+        if self.messages_read > MAX_REPLAY_MESSAGES:
+            raise KickReplayLimitError(
+                "В архиве чата Kick слишком много сообщений для безопасной обработки. "
+                "Попробуйте менее активную или более короткую запись.")
+
+
+class _BoundedTextWriter:
+    """Count encoded output bytes while json.dump streams to its temp file."""
+
+    def __init__(self, handle, limit):
+        self.handle = handle
+        self.limit = limit
+        self.size = 0
+
+    def write(self, value):
+        encoded_size = len(value.encode("utf-8"))
+        self.size += encoded_size
+        if self.size > self.limit:
+            raise KickReplayLimitError(
+                "Архив чата Kick слишком велик для безопасного кэширования. "
+                "Попробуйте более короткую запись.")
+        if self.size % (1024 * 1024) < encoded_size:
+            progress.check_cancelled()
+        return self.handle.write(value)
+
+
+def _active_vod_ids():
+    """Return active source ids; None means the DB could not be checked safely."""
+    from settings import settings
+    if not settings.database_url:
+        return set()
+    try:
+        from sqlalchemy import select
+        from db import session_factory
+        from models import Job
+        with session_factory()() as db:
+            return {str(value).lower() for value in db.scalars(select(Job.vod_id).where(
+                Job.status.in_(("queued", "running")), Job.platform == "kick")) if value}
+    except Exception:
+        # A failed active-run check must not delete a cache another worker may
+        # be reading. Cache writes can be skipped until the DB is reachable.
+        return None
+
+
+def _cache_entries():
+    try:
+        names = os.listdir(CACHE_DIR)
+    except OSError:
+        return []
+    found = []
+    for name in names:
+        match = re.fullmatch(r"kick_(?:meta|chat)_([0-9a-fA-F-]{36})\.json", name)
+        if not match:
+            continue
+        path = os.path.join(CACHE_DIR, name)
+        try:
+            stat = os.stat(path)
+        except OSError:
+            continue
+        found.append((path, match.group(1).lower(), stat.st_size, stat.st_mtime))
+    return found
+
+
+def _prune_kick_cache(*, required_bytes=0, replacing=None, now=None, active_vods=None):
+    """Expire old Kick cache and make room without removing an active VOD."""
+    if active_vods is None:
+        active_vods = _active_vod_ids()
+    if active_vods is None:
+        return False
+    now = time.time() if now is None else now
+    active_vods = {str(value).lower() for value in active_vods}
+    replacing = os.path.abspath(replacing) if replacing else None
+    with _CACHE_LOCK:
+        entries = _cache_entries()
+        for path, vod_id, _size, modified in entries:
+            if now - modified > KICK_CACHE_TTL_SECONDS and vod_id not in active_vods:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+        entries = _cache_entries()
+        total = sum(size for _path, _vod, size, _modified in entries)
+        replacing_size = next((size for path, _vod, size, _mtime in entries
+                               if os.path.abspath(path) == replacing), 0)
+        projected = total - replacing_size + required_bytes
+        for path, vod_id, size, _modified in sorted(entries, key=lambda item: item[3]):
+            if projected <= MAX_KICK_CACHE_BYTES:
+                break
+            if vod_id in active_vods or os.path.abspath(path) == replacing:
+                continue
+            try:
+                os.remove(path)
+                projected -= size
+            except OSError:
+                pass
+        return projected <= MAX_KICK_CACHE_BYTES
+
+
+def _read_cache(path, vod_id):
+    """Read only bounded, fresh cache entries; leave active files alone."""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    active = _active_vod_ids()
+    is_active = active is None or vod_id.lower() in active
+    if stat.st_size > MAX_CACHE_FILE_BYTES:
+        if not is_active:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        return None
+    if time.time() - stat.st_mtime > KICK_CACHE_TTL_SECONDS:
+        if not is_active:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError, TypeError):
+        return None
+
 
 def _pause(seconds):
     until = time.monotonic() + seconds
@@ -42,31 +212,82 @@ def _pause(seconds):
         time.sleep(max(0, min(1.0, until - time.monotonic())))
 
 
-def _get(url, *, params=None):
+def _response_body(response, budget=None):
+    headers = getattr(response, "headers", {}) or {}
+    try:
+        content_length = int(headers.get("Content-Length", ""))
+    except (TypeError, ValueError):
+        content_length = 0
+    if content_length > MAX_RESPONSE_BYTES:
+        raise KickReplayLimitError(
+            "Ответ Kick слишком велик для безопасной обработки. Попробуйте другую запись.")
+
+    body = bytearray()
+    total = 0
+    iterator = getattr(response, "iter_content", None)
+    if callable(iterator):
+        for chunk in iterator(chunk_size=getattr(budget, "response_chunk_size", 64 * 1024)):
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > MAX_RESPONSE_BYTES:
+                raise KickReplayLimitError(
+                    "Ответ Kick слишком велик для безопасной обработки. Попробуйте другую запись.")
+            if budget is not None:
+                budget.add_bytes(len(chunk))
+            body.extend(chunk)
+            if budget is not None:
+                budget.check_time()
+        return bytes(body)
+
+    # Keeps small fake responses and older adapters usable; production
+    # requests always uses stream=True and the bounded byte reader above.
+    data = response.json()
+    body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+    if len(body) > MAX_RESPONSE_BYTES:
+        raise KickReplayLimitError(
+            "Ответ Kick слишком велик для безопасной обработки. Попробуйте другую запись.")
+    if budget is not None:
+        budget.add_bytes(len(body))
+    return body
+
+
+def _get(url, *, params=None, budget=None):
     last = None
-    for attempt in range(7):
+    for attempt in range(3):
         progress.check_cancelled()
+        if budget is not None:
+            budget.check_time()
+        response = None
         try:
+            timeout = (5, 15)
+            if budget is not None:
+                remaining = max(0.001, budget.deadline - time.monotonic())
+                timeout = (min(5, remaining), min(15, remaining))
             response = _SESSION.get(url, params=params, headers=_HEADERS,
-                                    timeout=(8, 30), allow_redirects=False)
+                                    timeout=timeout, allow_redirects=False, stream=True)
             if response.status_code in (403, 423):
                 raise KickSourceError("Kick ограничил доступ к записи или архиву чата")
             if response.status_code == 404:
                 raise KickVideoNotFound("Запись Kick не найдена или больше не доступна")
             if response.status_code == 429 or response.status_code >= 500:
                 last = f"HTTP {response.status_code}"
-                if response.status_code == 429:
-                    retry_after = response.headers.get("Retry-After", "")
-                    try:
-                        delay = float(retry_after)
-                    except ValueError:
-                        delay = 0
-                    _pause(min(60, max(delay, min(30, 2 ** attempt * 2))))
+                if attempt < 2:
+                    delay = min(15, 2 ** (attempt + 1))
+                    if response.status_code == 429:
+                        try:
+                            retry_after = float(response.headers.get("Retry-After", ""))
+                        except (TypeError, ValueError):
+                            retry_after = 0
+                        delay = min(15, max(delay, retry_after))
+                    if budget is not None:
+                        delay = min(delay, max(0, budget.deadline - time.monotonic()))
+                    _pause(delay)
                     continue
             elif response.status_code != 200:
                 raise KickSourceError(f"Kick не отдал данные записи (HTTP {response.status_code})")
             else:
-                data = response.json()
+                data = json.loads(_response_body(response, budget=budget))
                 if isinstance(data, dict):
                     return data
                 raise KickSourceError("Kick вернул данные неожиданного формата")
@@ -74,8 +295,15 @@ def _get(url, *, params=None):
             if isinstance(exc, KickSourceError):
                 raise
             last = type(exc).__name__
-        if attempt < 6:
-            _pause(min(8, 0.5 * 2 ** attempt))
+        finally:
+            close = getattr(response, "close", None)
+            if callable(close):
+                close()
+        if attempt < 2:
+            delay = min(4, 0.5 * 2 ** attempt)
+            if budget is not None:
+                delay = min(delay, max(0, budget.deadline - time.monotonic()))
+            _pause(delay)
     raise KickSourceError(f"Kick не ответил после повторных запросов ({last})")
 
 
@@ -118,43 +346,46 @@ def _atomic_json(path, value):
     os.makedirs(folder, exist_ok=True)
     temporary = None
     try:
-        with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=folder, prefix=".kick-",
-                suffix=".json", delete=False) as handle:
-            temporary = handle.name
-            json.dump(value, handle, ensure_ascii=False)
-        for attempt in range(10):
-            try:
-                os.replace(temporary, path)
-                break
-            except PermissionError:
-                if attempt == 9:
-                    raise
-                # Windows can briefly deny replacement while another request
-                # publishes the same cache entry.
-                time.sleep(0.02 * (attempt + 1))
+        with _CACHE_LOCK:
+            with tempfile.NamedTemporaryFile(
+                    mode="w", encoding="utf-8", dir=folder, prefix=".kick-",
+                    suffix=".json", delete=False) as handle:
+                temporary = handle.name
+                writer = _BoundedTextWriter(handle, MAX_CACHE_FILE_BYTES)
+                json.dump(value, writer, ensure_ascii=False)
+                handle.flush()
+            if not _prune_kick_cache(required_bytes=writer.size, replacing=path):
+                return False
+            for attempt in range(10):
+                try:
+                    os.replace(temporary, path)
+                    break
+                except PermissionError:
+                    if attempt == 9:
+                        raise
+                    # Windows can briefly deny replacement while another request
+                    # publishes the same cache entry.
+                    time.sleep(0.02 * (attempt + 1))
+        return True
     finally:
         if temporary and os.path.exists(temporary):
             os.unlink(temporary)
 
 
-def metadata(url, *, use_cache=True):
+def metadata(url, *, use_cache=True, budget=None):
     """Validated metadata with a stable recording-relative clock."""
     channel, video_id = _parts(url)
     path = _metadata_cache_path(video_id)
     if use_cache and os.path.exists(path):
-        try:
-            with open(path, encoding="utf-8") as handle:
-                cached = json.load(handle)
-            if (cached.get("id") == video_id and cached.get("channel", "").lower() == channel.lower()
-                    and cached.get("duration") and cached.get("start_time")):
-                return cached
-        except (OSError, ValueError, TypeError, AttributeError):
-            pass
+        cached = _read_cache(path, video_id)
+        if (isinstance(cached, dict) and cached.get("id") == video_id
+                and str(cached.get("channel", "")).lower() == channel.lower()
+                and cached.get("duration") and cached.get("start_time")):
+            return cached
 
     source = ""
     try:
-        legacy = _get(f"https://kick.com/api/v1/video/{video_id}")
+        legacy = _get(f"https://kick.com/api/v1/video/{video_id}", budget=budget)
     except KickVideoNotFound:
         legacy = None
     if legacy is not None:
@@ -171,11 +402,11 @@ def metadata(url, *, use_cache=True):
         title = stream.get("session_title") or channel
         source = legacy.get("source") or ""
     else:
-        channel_data = _get(f"https://kick.com/api/v2/channels/{channel}")
+        channel_data = _get(f"https://kick.com/api/v2/channels/{channel}", budget=budget)
         channel_id = channel_data.get("id")
         if channel_data.get("slug", "").lower() != channel.lower() or not str(channel_id).isdigit():
             raise KickSourceError("Kick вернул данные другого канала")
-        payload = _get(f"https://web.kick.com/api/v1/channels/{channel_id}/videos/{video_id}")
+        payload = _get(f"https://web.kick.com/api/v1/channels/{channel_id}/videos/{video_id}", budget=budget)
         video = payload.get("data") or {}
         owner = video.get("channel") or {}
         if (str(video.get("id", "")).lower() != video_id or
@@ -199,10 +430,10 @@ def metadata(url, *, use_cache=True):
     return result
 
 
-def _page(channel_id, cursor):
+def _page(channel_id, cursor, budget=None):
     try:
         payload = _get(f"https://kick.com/api/v2/channels/{channel_id}/messages",
-                       params={"cursor": cursor})
+                       params={"cursor": cursor}, budget=budget)
     except KickVideoNotFound as exc:
         raise KickSourceError("Архив чата Kick недоступен для этой записи") from exc
     data = payload.get("data")
@@ -241,40 +472,43 @@ def chat(url, info=None, *, use_cache=True):
     info = info or metadata(url)
     path = _chat_cache_path(info["id"])
     if use_cache and os.path.exists(path):
-        try:
-            with open(path, encoding="utf-8") as handle:
-                cached = json.load(handle)
-            if (cached.get("complete") is True and cached.get("start_time") == info["start_time"]
-                    and cached.get("duration") == info["duration"] and
-                    isinstance(cached.get("messages"), list)):
-                return cached["messages"]
-        except (OSError, ValueError, TypeError, AttributeError):
-            pass
+        cached = _read_cache(path, info["id"])
+        if (isinstance(cached, dict) and cached.get("complete") is True
+                and cached.get("start_time") == info["start_time"]
+                and cached.get("duration") == info["duration"]
+                and isinstance(cached.get("messages"), list)):
+            return cached["messages"]
 
     started = _date(info["start_time"])
     end = started + timedelta(seconds=info["duration"])
     cursor = str(int((end.timestamp() + 1) * 1_000_000))
     seen_cursors, seen_pages, messages = set(), set(), {}
+    budget = _ReplayBudget()
     pages = 0
     progress.set_stage("scanning")
     while True:
-        progress.check_cancelled()
+        budget.check_time()
+        if pages >= MAX_REPLAY_PAGES:
+            raise KickReplayLimitError(
+                "Архив чата Kick состоит из слишком большого числа страниц. "
+                "Попробуйте более короткую запись.")
         if cursor in seen_cursors:
             raise KickSourceError("Архив чата Kick повторил страницу; выгрузка неполная")
         seen_cursors.add(cursor)
-        rows, next_cursor = _page(info["channel_id"], cursor)
+        rows, next_cursor = _page(info["channel_id"], cursor, budget=budget)
         pages += 1
         if pages % 100 == 0:
             print(f"Kick chat: {pages} pages, {len(messages)} messages")
-        if pages > 100_000:
-            raise KickSourceError("Архив чата Kick превысил безопасный предел страниц")
+        budget.add_messages(len(rows))
         ids = frozenset(str(row.get("id")) for row in rows if isinstance(row, dict))
         if ids and ids in seen_pages:
             raise KickSourceError("Архив чата Kick повторил страницу; выгрузка неполная")
         if ids:
             seen_pages.add(ids)
         oldest = None
-        for raw in rows:
+        for index, raw in enumerate(rows):
+            if index % 1000 == 0:
+                budget.check_time()
             if not isinstance(raw, dict):
                 continue
             try:
