@@ -33,6 +33,7 @@ import { clipTileHost } from './features/clips/clipTileHost.jsx';
 import ClipHeader from './features/clip-editor/ClipHeader.jsx';
 import { clipFileLinksStore } from './features/clip-editor/clipFileLinksStore';
 import { clipTitleStore } from './features/clip-editor/clipTitleStore';
+import { clipTitleProfileStore } from './features/clip-editor/clipTitleProfileStore';
 import { titleOverlayViewStore } from './features/clip-editor/titleOverlayViewStore';
 import { titleStyleMetaStore } from './features/clip-editor/titleStyleMetaStore';
 import ClipTabs from './features/clip-editor/ClipTabs.jsx';
@@ -158,7 +159,7 @@ import {
 // Ссылки на файлы клипа — чистые проверки; legacy.js отдаёт их же странице как
 // window.isNonEmptyString и window.isValidClipUrl.
 import { isNonEmptyString, isValidClipUrl } from './shared/api/clipUrls';
-import { rerenderFraming } from './shared/api/framing';
+import { runFrameRender } from './features/clip-editor/frameRender';
 import { submitRenderRequest } from './shared/api/renderRequest';
 import { waitForRender as pollRender } from './shared/api/renderPolling';
 // Хранилище клипов страницы (CLIP_STORE) — чистые функции. storeClipData и
@@ -1932,7 +1933,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   // Ключи карточек теперь держатся за candidate_id прошлого прогона: без
   // очистки карта росла бы от запуска к запуску.
   titleStyles.clear(); titleOverlayViewStore.clearAll();
-  clipFileLinksStore.clearAll(); clipTitleStore.clearAll();
+  clipFileLinksStore.clearAll(); clipTitleStore.clearAll(); clipTitleProfileStore.clearAll();
   musicPicks.clear();
   footageSelectionStore.clearAll();
   versionStore.clearAll();
@@ -3001,6 +3002,10 @@ function setClipTitle(card, text) {
   if (input && input.value !== text) input.value = text;
 }
 
+function clipTitleProfile(card) {
+  return clipTitleProfileStore.getSnapshot(card?.dataset?.clipKey || '');
+}
+
 function clipFileLinks(card) {
   const input = card?.querySelector?.('.clip__title-input');
   const key = card?.dataset?.clipKey || input?.dataset?.clipId;
@@ -3481,7 +3486,6 @@ function renderClipMedia(card, entry) {
     bakedGrade: grade ? JSON.stringify(grade) : '',
     preload: hero ? 'metadata' : 'none',
     src: (vertical || wide) + '#t=0.1',
-    styleId: c.title_profile || c.subtitle_style || 'tiktok_classic',
     onVersionSwitch: id => switchCardVersion(card, id, currentTr()),
   }), { sync: true });
 }
@@ -3552,8 +3556,11 @@ function renderClipHeader(card, entry, wantVertical, fresh = false) {
   // key of a removed or replaced card. An existing card keeps local edits.
   // Название — так же: новая карточка берёт его из списка, сохранённая — своё.
   const serverTitle = clip.title || clip.clip || '';
+  const serverProfile = clip.title_profile ?? clip.subtitle_style ?? '';
   if (fresh) clipTitleStore.set(key, serverTitle);
   else clipTitleStore.ensure(key, input ? input.value : serverTitle);
+  if (fresh) clipTitleProfileStore.set(key, serverProfile);
+  else clipTitleProfileStore.ensure(key, serverProfile);
   if (fresh) clipFileLinksStore.patch(key, serverLinks);
   else clipFileLinksStore.ensure(key, {
     wideUrl: input?.dataset.url ?? wide,
@@ -3575,7 +3582,6 @@ function renderClipHeader(card, entry, wantVertical, fresh = false) {
     subtitleError: clip.subtitle_error,
     candidateId: input?.dataset.candidateId ?? clip.candidate_id ?? '',
     runId: input?.dataset.runId ?? clip.run_id ?? CURRENT_RUN_ID ?? '',
-    styleId: input?.dataset.style ?? clip.title_profile ?? clip.subtitle_style ?? '',
     onTitleInput: handleTitleInput,
     onTitleKeyDown: handleTitleKeydown,
   }), { sync: true });
@@ -3724,23 +3730,22 @@ function renderColorPanel(card) {
 
 function renderFramePanel(card) {
   const host = card && card.querySelector('.clip__framing-mount');
-  const input = card && card.querySelector('.clip__title-input');
-  const key = input && input.dataset.clipId;
+  const key = card?.dataset?.clipKey;
   if (!host || !key) return;
   framingState(key);
-  // The input already holds mediaUrl(c.url); encoding it again breaks signed file URLs.
-  const cleanWideUrl = clipFileLinks(card).wideUrl.replace('.mp4', '.clean.mp4');
+  // The panel derives the clean master from the card's links and follows them.
+  clipFileLinks(card);
   islands.mountIsland(card, 'frame', host, createElement(ConnectedFramePanel, {
-    store: framingStore, domKey: key, cleanWideUrl,
+    store: framingStore, domKey: key,
     onModeChange: () => syncTabSummary(card, 'frame'),
     onRerender: () => rerenderSingleFraming(card, currentTr()),
   }), { afterRelease: () => { if (framingStore.has(key)) framingStore.clearUi(key); } });
 }
 
 function setFramePanelUi(card, status, busy = false) {
-  const input = card && card.querySelector('.clip__title-input');
-  if (!input) return;
-  framingStore.setUi(input.dataset.clipId, status, busy);
+  const key = card?.dataset?.clipKey;
+  if (!key) return;
+  framingStore.setUi(key, status, busy);
 }
 
 function renderTitlePanel(card) {
@@ -3752,7 +3757,6 @@ function renderTitlePanel(card) {
   islands.mountIsland(card, 'title', host, createElement(ConnectedTitlePanel, {
     store: titleStyles, domKey: key, bounds: titleStyleMeta?.bounds || {},
     durationBounds: titleDurationBounds(host.dataset.clipSeconds),
-    presets: listPresets(),
     onChange: change => changeTitleStyle(card, change),
     onReturn: () => returnTitle(card),
     onReset: () => resetTitleStyle(card),
@@ -3760,12 +3764,11 @@ function renderTitlePanel(card) {
       const preset = listPresets().find(p => p.id === id);
       if (preset) applyPresetValues(card, preset.values);
     },
-    onPresetDelete: id => { deletePreset(id); refreshPresetLists(); },
+    onPresetDelete: id => { deletePreset(id); },
     onPresetSave: name => {
       const valuesToSave = titleStyles.get(key);
       if (!valuesToSave) return;
       savePreset(name, valuesToSave);
-      refreshPresetLists();
     },
   }));
 }
@@ -5029,7 +5032,7 @@ function decorParts(card) {
   const title = clipTitle(card).trim();
   return {
     title: title && !titleStyles.isOff(key)
-      ? { text: title, style: pickStyle(titleStyles.get(key)), profile: input.dataset.style || '' } : null,
+      ? { text: title, style: pickStyle(titleStyles.get(key)), profile: clipTitleProfile(card) } : null,
     subs: sub && sub.enabled ? { style: sub.style, position: sub.position } : null,
     color: graded ? grade : null,
     // Как в musicForBurn: трек, который сервер не вшивает, в файл не попадёт.
@@ -5457,6 +5460,7 @@ function renderClips(clips, partial) {
   const liveKeys = new Set(cards.map(card => card.key));
   clipFileLinksStore.retain(liveKeys);
   clipTitleStore.retain(liveKeys);
+  clipTitleProfileStore.retain(liveKeys);
   titleOverlayViewStore.retain(liveKeys);
   fresh.forEach(card => titleOverlayViewStore.reset(card.dataset.clipKey));
   if (deck) reconcileClips(deck, tiles, {
@@ -5758,7 +5762,7 @@ function resultSnapshot(jobId, data) {
     discardJobCards();
     titleStyles.clear(); titleOverlayViewStore.clearAll();
     versionStore.clearAll(); exportUiStore.clearAll();
-    clipFileLinksStore.clearAll(); clipTitleStore.clearAll();
+    clipFileLinksStore.clearAll(); clipTitleStore.clearAll(); clipTitleProfileStore.clearAll();
     exportUiStore.setBatchBusy(isBatchBurning); colorGrades.clear();
     musicPicks.clear();
     footageSelectionStore.clearAll();
@@ -6504,10 +6508,6 @@ function titleDurationBounds(clipSeconds) {
   return { min: bounds.min, max };
 }
 
-function refreshPresetLists() {
-  document.querySelectorAll('#clipsList .clip').forEach(renderTitlePanel);
-}
-
 /* Цветокор живёт отдельно по каждому файлу. В отличие от оформления
    заголовка он не запоминается как глобальный пресет: случайно перенести
    экспозицию одного фрагмента на весь прогон было бы слишком легко. */
@@ -6541,14 +6541,11 @@ function framingModeLabels(tr) {
 }
 
 async function rerenderSingleFraming(card, tr) {
-  const input = card.querySelector('.clip__title-input');
-  if (!input) return;
-  const domKey = input.dataset.clipId;
+  const domKey = card.dataset.clipKey;
+  if (!domKey) return;
   const fState = framingState(domKey);
   const jobId = CURRENT_JOB;
   const generation = framingStore.getGeneration();
-  const current = () => CURRENT_JOB === jobId && framingStore.getGeneration() === generation
-    && card.isConnected && stageCard(card.dataset.clipKey) === card;
 
   let links = clipFileLinks(card);
   let clipUrl = links?.wideUrl;
@@ -6570,34 +6567,23 @@ async function rerenderSingleFraming(card, tr) {
     color_grade: pickColorGrade(colorGrades.get(domKey))
   };
 
-  setFramePanelUi(card, { kind: 'busy', text: t(tr, 'js_framing_processing', 'Рендер кадрирования в ffmpeg…') }, true);
-
-  try {
-    const data = await rerenderFraming(payload, waitForRender);
-    if (!current()) return;
-
-    [card].concat(twinCards(card)).forEach(target => {
-      applyFramingResult(target, data, clipTitle(card).trim(), tr);
-    });
-
-    setFramePanelUi(card, { kind: 'success', text: t(tr, 'js_framing_done', '✓ Готово: версия {version} ({mode})')
-      .replace('{version}', data.version_id).replace('{mode}', data.template || data.mode) });
-  } catch (err) {
-    if (!current()) return;
-    if (err.status === 401) {
-      askToSignIn();
-      setFramePanelUi(card, { kind: 'refusal', text: t(tr, 'auth_err_session_expired',
-        'Сессия закончилась — войдите заново') });
-      return;
-    }
-    const isRefusal = err.errorType === 'refusal' || err.status === 400;
-    setFramePanelUi(card, { kind: isRefusal ? 'refusal' : 'error', text: isRefusal
-      ? err.message || String(err)
-      : `${t(tr, 'js_framing_err', 'Ошибка')}: ${err.message || String(err)}` });
-  } finally {
-    const ui = current() ? framingStore.get(domKey) : null;
-    if (ui) setFramePanelUi(card, ui.status, false);
-  }
+  await runFrameRender({
+    card, jobId, generation, payload, waitForRender,
+    currentJob: () => CURRENT_JOB,
+    currentGeneration: framingStore.getGeneration,
+    cardForKey: stageCard,
+    twinCards,
+    applyResult: (target, data) => applyFramingResult(target, data, clipTitle(card).trim(), tr),
+    setUi: (status, busy) => setFramePanelUi(card, status, busy),
+    currentStatus: () => framingStore.get(domKey)?.status || null,
+    askToSignIn,
+    messages: {
+      processing: t(tr, 'js_framing_processing', 'Рендер кадрирования в ffmpeg…'),
+      done: t(tr, 'js_framing_done', '✓ Готово: версия {version} ({mode})'),
+      sessionExpired: t(tr, 'auth_err_session_expired', 'Сессия закончилась — войдите заново'),
+      error: t(tr, 'js_framing_err', 'Ошибка'),
+    },
+  });
 }
 
 /* Что применено в версии — подписи с цветной меткой под номером: музыка,
@@ -6722,7 +6708,7 @@ function restoreVersionTitleStyle(card, style, tr) {
   const input = card.querySelector('.clip__title-input');
   const values = input && titleStyles.get(input.dataset.clipId);
   if (!values) return;
-  const defaults = defaultsFor(titleStyleMeta, input.dataset.style || 'tiktok_classic') || {};
+  const defaults = defaultsFor(titleStyleMeta, clipTitleProfile(card) || 'tiktok_classic') || {};
   const next = { ...defaults, ...pickStyle(style) };
   if (next.mode === 'off') {
     titleStyles.setOff(input.dataset.clipId, true);
@@ -6751,9 +6737,8 @@ function restoreVersionColorGrade(card, data) {
 }
 
 function applyFramingResult(card, data, title, tr) {
-  const input = card.querySelector('.clip__title-input');
-  if (!input) return;
-  const domKey = input.dataset.clipId;
+  const domKey = card.dataset.clipKey;
+  if (!domKey) return;
   const fState = framingState(domKey);
   const activeVer = data.version_id || data.active_version || fState.active_version;
   framingStore.update(domKey, {
@@ -6947,7 +6932,7 @@ function resetColorGrade(card) {
 function resetTitleStyle(card) {
   const input = card.querySelector('.clip__title-input');
   const values = input && titleStyles.get(input.dataset.clipId);
-  const fresh = input && defaultsFor(titleStyleMeta, input.dataset.style || 'tiktok_classic');
+  const fresh = input && defaultsFor(titleStyleMeta, clipTitleProfile(card) || 'tiktok_classic');
   if (!values || !fresh) return;
   const next = titleStyles.merge(input.dataset.clipId, fresh);
   card.dataset.touched = '1';
@@ -7220,7 +7205,7 @@ async function burnSingleCard(card, tr) {
     vertical_url: isValidClipUrl(links?.verticalUrl) ? decodeURI(links.verticalUrl) : null,
     subtitle_url: isValidClipUrl(links?.subtitleUrl) ? decodeURI(links.subtitleUrl) : null,
     new_title: newTitle,
-    subtitle_style: input.dataset.style || 'tiktok_classic',
+    subtitle_style: clipTitleProfile(card) || 'tiktok_classic',
     title_style: titleStyleForBurn(input.dataset.clipId),
     color_grade: pickColorGrade(colorGrades.get(input.dataset.clipId)),
     // Трек из вкладки «Музыка» — если выбран и сервер разрешает вшивание.
@@ -7230,7 +7215,7 @@ async function burnSingleCard(card, tr) {
     // Субтитры из вкладки «Субтитры» (у клипов со словами) и профиль
     // заголовка — отдельно от них: заголовок от субтитров не зависит.
     subtitles: subtitlesForBurn(card),
-    title_profile: input.dataset.style || null,
+    title_profile: clipTitleProfile(card) || null,
   };
 
   if (!current()) return { ok: false, error: new Error('stale_card') };
@@ -7945,7 +7930,7 @@ function setPageSource(src, syncForm) {
       discardJobCards();
       titleStyles.clear(); titleOverlayViewStore.clearAll();
       versionStore.clearAll(); exportUiStore.clearAll();
-      clipFileLinksStore.clearAll(); clipTitleStore.clearAll();
+      clipFileLinksStore.clearAll(); clipTitleStore.clearAll(); clipTitleProfileStore.clearAll();
       exportUiStore.setBatchBusy(isBatchBurning); colorGrades.clear();
       musicPicks.clear();
       footageSelectionStore.clearAll();

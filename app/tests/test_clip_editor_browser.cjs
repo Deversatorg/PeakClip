@@ -547,6 +547,157 @@ test('manual framing controls keep crop state in the rerender request', { timeou
   }
 });
 
+test('manual crop editor reads the clean master of a storage-signed clip from the server', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'clip-editor-signed-frame-job')
+      .replaceAll('<uuid:2>', 'clip-editor-signed-frame-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    // В сервисе ссылка клипа — подписанный адрес хранилища, а чистого мастера
+    // в хранилище нет: соседа *.clean.mp4 к такой ссылке не приписать.
+    const signed = 'https://storage.example/b/runs/7/v1/clip.mp4?X-Amz-Signature=abc';
+    reply.clips[0].url = signed;
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': { status: 202, body: { job_id: 'clip-editor-signed-frame-job' } },
+      'GET /api/jobs/clip-editor-signed-frame-job': { status: 200, body: reply },
+      'GET /api/clips/source': { status: 404, body: { detail: { code: 'no_source' } } },
+    });
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelector('#stagePct')?.textContent === '100%', null, { timeout: 10_000 });
+    await page.locator('#clipDeck .cliptile').first().click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    const card = page.locator('#clipStage .clip:not([hidden])');
+    await card.locator('.clip__tab[data-tab="frame"]').click();
+    await card.locator('.clip__framing-mode-btn[data-mode="manual"]').click();
+    const source = new URL(await card.locator('.clip__crop-source').getAttribute('src'), site.base);
+    assert.equal(source.pathname, '/api/clips/source', 'crop editor asks the server for the clean master');
+    assert.equal(source.searchParams.get('clip'), signed);
+    assert.equal(source.searchParams.get('target'), 'horizontal');
+    assert.equal(source.hash, '#t=0.1');
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
+test('framing render resolves queued success, refusal, error and expired session from API fixtures', { timeout: 90_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const jobId = 'frame-fixture-job';
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', jobId)
+      .replaceAll('<uuid:2>', `${jobId}-run`).replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    reply.ranking_groups = { mode: 'chat_ml_union' };
+    const ranks = { c1: [1, 2], c2: [2, null], c3: [null, 1] };
+    reply.clips.forEach(clip => Object.assign(clip, {
+      ranking_mode: 'chat_ml_union', chat_rank: ranks[clip.candidate_id][0], ml_rank: ranks[clip.candidate_id][1],
+    }));
+    const postFixture = fixture('POST /api/clips/rerender-framing', 'queued').response;
+    const pollFixture = name => fixture('GET /api/renders/{render_id}', name).response;
+    const prepared = name => JSON.parse(JSON.stringify(pollFixture(name).body)
+      .replaceAll('<uuid:1>', jobId).replaceAll('<uuid:2>', jobId).replaceAll('<ts>', '123'));
+    let posts = 0;
+    let polls = 0;
+    let releaseFirst;
+    const firstPost = new Promise(resolve => { releaseFirst = resolve; });
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': { status: 202, body: { job_id: jobId } },
+      [`GET /api/jobs/${jobId}`]: { status: 200, body: reply },
+      'POST /api/clips/rerender-framing': () => {
+        posts += 1;
+        if (posts === 1) return firstPost;
+        if (posts === 4) return { status: 401, body: fixture('POST /api/clips/rerender-framing', 'unauthorized').response.body };
+        return { status: postFixture.status, body: { render_id: 'frame-fixture-render' } };
+      },
+      'GET /api/renders/frame-fixture-render': () => {
+        polls += 1;
+        const name = posts === 1 ? (polls === 1 ? 'queued' : 'done')
+          : posts === 2 ? 'done_refusal' : 'error';
+        return { status: pollFixture(name).status, body: prepared(name) };
+      },
+    });
+    await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
+      body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length === 4);
+    await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]').first().click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    const card = page.locator('#clipStage .clip:not([hidden])');
+    await card.locator('.clip__tab[data-tab="frame"]').click();
+    await card.locator('.clip__framing-mode-btn[data-mode="manual"]').click();
+    await page.clock.install();
+    const button = card.locator('.btn--rerender-framing');
+    const initialPost = page.waitForRequest(request => request.method() === 'POST'
+      && request.url().includes('/api/clips/rerender-framing'));
+    await button.click();
+    await initialPost;
+    await card.locator('.clip__framing-status.is-busy').waitFor();
+    assert.equal(await button.isDisabled(), true);
+    await button.evaluate(element => element.click());
+    assert.equal(posts, 1, 'busy button does not submit a second render');
+    releaseFirst({ status: postFixture.status, body: { render_id: 'frame-fixture-render' } });
+    await page.clock.runFor(2_100);
+    await card.locator('.clip__framing-status.is-success').waitFor();
+    assert.match(await card.locator('.clip__framing-status').textContent(), /Готово: версия v2 \(manual\)/);
+    await page.waitForFunction(() => [...document.querySelectorAll('#clipsList .clip[data-server-key="uid-c1"]')]
+      .length === 2 && [...document.querySelectorAll('#clipsList .clip[data-server-key="uid-c1"]')]
+      .every(clip => clip.querySelector('.clip__ver.is-active')?.getAttribute('data-version-id') === 'v2'
+        && clip.querySelector('.clip__title-input')?.dataset.vurl?.includes('_vertical.mp4?t=123')));
+    assert.equal(polls, 2, 'queued followed by done');
+
+    await button.click();
+    await page.clock.runFor(1_100);
+    await card.locator('.clip__framing-status.is-refusal').waitFor();
+    assert.match(await card.locator('.clip__framing-status').textContent(), /Чистый исходный клип не найден/);
+
+    await button.click();
+    await page.clock.runFor(1_100);
+    await card.locator('.clip__framing-status.is-error').waitFor();
+    assert.match(await card.locator('.clip__framing-status').textContent(), /Перерисовка не завершилась/);
+
+    await button.click();
+    await page.locator('.auth--sheet [role="dialog"]').waitFor();
+    await card.locator('.clip__framing-status.is-refusal').waitFor();
+    assert.match(await card.locator('.clip__framing-status').textContent(), /Сессия закончилась/);
+    assert.equal(posts, 4);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
 test('stale framing response cannot update a clip after a new run starts', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен'); return; }
@@ -1462,9 +1613,11 @@ test('a replaced card reads the new file links after an extension update', { tim
     const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'links-job')
       .replaceAll('<uuid:2>', 'links-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
     reply.clips[0].vertical_url = null;
+    reply.clips[0].title_profile = 'tiktok_classic';
     const updated = structuredClone(reply);
     updated.clips[0].url = '/files/links-job/c1_v2.mp4';
     updated.clips[0].subtitle_url = '/files/links-job/c1_v2.ass';
+    updated.clips[0].title_profile = 'editorial_serif';
     const accepted = JSON.parse(JSON.stringify(fixture('POST /api/jobs/{job_id}/clips', 'ok').response)
       .replaceAll('<uuid:2>', 'links-ext').replaceAll('<op-id:1>', 'links-op-1').replaceAll('<op-id:2>', 'links-op-2'));
     let added = false;
@@ -1498,12 +1651,15 @@ test('a replaced card reads the new file links after an extension update', { tim
     assert.equal(await card.locator('.clip__title-input').getAttribute('data-url'), updated.clips[0].url);
     assert.equal(await card.locator('.clip__title-input').getAttribute('data-orig-url'), updated.clips[0].url);
     assert.equal(await card.locator('.clip__title-input').getAttribute('data-sub'), updated.clips[0].subtitle_url);
+    assert.equal(await card.locator('.clip__title-input').getAttribute('data-style'), updated.clips[0].title_profile);
     await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]').click();
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
     const burnRequest = page.waitForRequest(request => request.method() === 'POST' &&
       request.url().includes('/api/clips/rerender-title'));
     await card.locator('.clip__title-input').press('Control+Enter');
-    assert.equal((await burnRequest).postDataJSON().clip_url, updated.clips[0].url);
+    const payload = (await burnRequest).postDataJSON();
+    assert.equal(payload.clip_url, updated.clips[0].url);
+    assert.equal(payload.title_profile, updated.clips[0].title_profile);
     assert.deepEqual(state.errors, []);
   } finally {
     await browser?.close();
@@ -2053,6 +2209,146 @@ test('late title-style metadata updates an existing clip overlay', { timeout: 60
     assert.deepEqual(state.unexpected, []);
   } finally {
     releaseMeta?.();
+    await browser?.close();
+    await site.close();
+  }
+});
+
+// Recorded before replacing the imperative refreshPresetLists fan-out.
+test('title presets stay in sync across the chat/ml pair and all open panels', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'presets-job')
+      .replaceAll('<uuid:2>', 'presets-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    reply.ranking_groups = { mode: 'chat_ml_union' };
+    const ranks = { c1: [1, 2], c2: [2, null], c3: [null, 1] };
+    reply.clips.forEach(clip => Object.assign(clip, {
+      ranking_mode: 'chat_ml_union', chat_rank: ranks[clip.candidate_id][0], ml_rank: ranks[clip.candidate_id][1],
+    }));
+    const state = await mockHome(page, site.base, {
+      'GET /api/title-style': { status: 200, body: { profiles: { tiktok_classic: {
+        colour: '#ffffff', size: 1, outline: 4, shadow: 2, plate: false,
+        plate_colour: '#000000', plate_alpha: 0.55, plate_radius: 16, position: 'center',
+        duration: 2.5, mode: 'intro',
+      } }, bounds: {}, base_size: { tiktok_classic: 108 } } },
+      'POST /api/jobs': { status: 202, body: { job_id: 'presets-job' } },
+      'GET /api/jobs/presets-job': { status: 200, body: reply },
+    });
+    await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
+      body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length === 4, null, { timeout: 10_000 });
+    await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]').first().click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    const card = page.locator('#clipStage .clip:not([hidden])');
+    await card.locator('.clip__tab[data-tab="title"]').click();
+    const presetNames = () => page.locator('#clipsList .clip .clip__preset-list')
+      .evaluateAll(lists => lists.map(list => Array.from(list.querySelectorAll('.clip__preset-apply'))
+        .map(button => button.textContent.trim())));
+    assert.deepEqual(await presetNames(), [[], [], [], []]);
+
+    await card.locator('[data-knob="colour"]').fill('#00ff00');
+    await card.locator('.clip__preset-name').fill('Общий зелёный');
+    await card.locator('.clip__preset-save-btn').click();
+    await page.waitForFunction(() => {
+      const lists = Array.from(document.querySelectorAll('#clipsList .clip .clip__preset-list'));
+      return lists.length === 4 && lists.every(list => list.querySelector('.clip__preset-apply')?.textContent.trim() === 'Общий зелёный');
+    });
+    assert.deepEqual(await presetNames(), Array.from({ length: 4 }, () => ['Общий зелёный']),
+      'пресет появился в каждой панели, включая обе карточки пары');
+
+    await card.locator('[data-knob="colour"]').fill('#0000ff');
+    await card.locator('.clip__preset-apply').click();
+    await page.waitForFunction(() => {
+      const layers = Array.from(document.querySelectorAll('#clipsList .clip[data-server-key="uid-c1"] .clip__title-overlay'));
+      return layers.length === 2 && layers.every(layer => layer.style.getPropertyValue('--title-ink') === '#00ff00');
+    });
+    assert.equal(await card.locator('[data-knob="colour"]').inputValue(), '#00ff00');
+    await card.locator('.clip__preset-del').click();
+    await page.waitForFunction(() => Array.from(document.querySelectorAll('#clipsList .clip .clip__preset-list'))
+      .every(list => list.querySelectorAll('.clip__preset-apply').length === 0));
+    assert.deepEqual(await presetNames(), [[], [], [], []], 'удаление обновило каждую панель');
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
+// Record the profile field used by the existing input projection before moving it to a card store.
+test('title profile from the clip reaches the burn request', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'profile-job')
+      .replaceAll('<uuid:2>', 'profile-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    reply.clips[0].title_profile = 'editorial_serif';
+    reply.clips[0].subtitle_style = 'tiktok_classic';
+    const burns = [];
+    const state = await mockHome(page, site.base, {
+      'GET /api/title-style': { status: 200, body: { profiles: {
+        editorial_serif: { colour: '#123456', size: 1, outline: 4, shadow: 2, plate: false,
+          plate_colour: '#000000', plate_alpha: 0.55, plate_radius: 16, position: 'center',
+          duration: 2.5, mode: 'intro' },
+      }, bounds: {}, base_size: { editorial_serif: 108 } } },
+      'POST /api/jobs': { status: 202, body: { job_id: 'profile-job' } },
+      'GET /api/jobs/profile-job': { status: 200, body: reply },
+      'POST /api/clips/rerender-title': request => {
+        burns.push(request.postDataJSON());
+        return { status: 400, body: { detail: 'test refusal' } };
+      },
+    });
+    await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
+      body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length === 3, null, { timeout: 10_000 });
+    await page.locator('#clipDeck .cliptile').first().click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    const card = page.locator('#clipStage .clip:not([hidden])');
+    assert.equal(await card.locator('.clip__title-input').getAttribute('data-style'), 'editorial_serif');
+    const burnRequest = page.waitForRequest(request => request.method() === 'POST'
+      && request.url().includes('/api/clips/rerender-title'));
+    const burnResponse = page.waitForResponse(response => response.request().method() === 'POST'
+      && response.url().includes('/api/clips/rerender-title'));
+    await card.locator('.clip__title-input').press('Control+Enter');
+    const payload = (await burnRequest).postDataJSON();
+    await burnResponse;
+    assert.equal(payload.title_profile, 'editorial_serif');
+    assert.equal(payload.subtitle_style, 'editorial_serif');
+    assert.equal(burns.length, 1);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
     await browser?.close();
     await site.close();
   }

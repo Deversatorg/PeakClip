@@ -1,0 +1,113 @@
+{
+  "meta": {
+    "id": "m.renders.get__renders.render_id__done",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/renders/{render_id}",
+    "scenario": "done",
+    "capturedAt": "2026-10-27",
+    "notes": "Настоящий RQ SimpleWorker обработал секундное видео 1280x720 в режиме manual; .ass убран."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/renders/<uuid:1>",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "status": "done",
+      "ok": true,
+      "version_id": "v2",
+      "active_version": "v2",
+      "mode": "manual",
+      "template": "manual",
+      "confidence": 1.0,
+      "reason": "ручная рамка кадрирования",
+      "vertical_url": "/files/<uuid:2>/clip_1_0-01-00_Клип c1_vertical.mp4?t=<ts>",
+      "version_url": "/files/<uuid:2>/clip_1_0-01-00_Клип c1_vertical.mp4?t=<ts>",
+      "versions": [
+        {
+          "id": "v1",
+          "version_id": "v1",
+          "n": 1,
+          "kind": "original",
+          "active": false,
+          "created_at": "<ts>",
+          "title": "Клип c1",
+          "mode": null,
+          "music": false,
+          "footage": false,
+          "title_off": false,
+          "subtitles": null
+        },
+        {
+          "id": "v2",
+          "version_id": "v2",
+          "n": 2,
+          "kind": "framing",
+          "active": true,
+          "created_at": "<ts>",
+          "title": "Клип c1",
+          "mode": "manual",
+          "music": false,
+          "footage": false,
+          "title_off": false,
+          "subtitles": null
+        }
+      ],
+      "files": null,
+      "results": [
+        {
+          "ok": true,
+          "version_id": "v2",
+          "active_version": "v2",
+          "mode": "manual",
+          "template": "manual",
+          "confidence": 1.0,
+          "reason": "ручная рамка кадрирования",
+          "vertical_url": "/files/<uuid:2>/clip_1_0-01-00_Клип c1_vertical.mp4?t=<ts>",
+          "version_url": "/files/<uuid:2>/clip_1_0-01-00_Клип c1_vertical.mp4?t=<ts>",
+          "versions": [
+            {
+              "id": "v1",
+              "version_id": "v1",
+              "n": 1,
+              "kind": "original",
+              "active": false,
+              "created_at": "<ts>",
+              "title": "Клип c1",
+              "mode": null,
+              "music": false,
+              "footage": false,
+              "title_off": false,
+              "subtitles": null
+            },
+            {
+              "id": "v2",
+              "version_id": "v2",
+              "n": 2,
+              "kind": "framing",
+              "active": true,
+              "created_at": "<ts>",
+              "title": "Клип c1",
+              "mode": "manual",
+              "music": false,
+              "footage": false,
+              "title_off": false,
+              "subtitles": null
+            }
+          ],
+          "files": null
+        }
+      ]
+    }
+  }
+}

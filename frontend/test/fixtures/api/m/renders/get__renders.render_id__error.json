@@ -1,0 +1,30 @@
+{
+  "meta": {
+    "id": "m.renders.get__renders.render_id__error",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/renders/{render_id}",
+    "scenario": "error",
+    "capturedAt": "2026-10-27",
+    "notes": "После 202 clean.mp4 испорчен; настоящий RQ SimpleWorker получил ошибку ffmpeg."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/renders/<uuid:1>",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "status": "error",
+      "error": "Перерисовка не завершилась. Попробуйте ещё раз."
+    }
+  }
+}

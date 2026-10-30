@@ -2,6 +2,7 @@ import { useCallback, useSyncExternalStore } from 'react'
 import { useI18n } from '../../useI18n'
 import { clipFileLinksStore } from './clipFileLinksStore'
 import { clipTitleStore } from './clipTitleStore'
+import { clipTitleProfileStore } from './clipTitleProfileStore'
 
 const RANK_SRC = { chat: 'Чат', ml: 'ML' }
 
@@ -10,14 +11,14 @@ const RANK_SRC = { chat: 'Чат', ml: 'ML' }
  *   durationSeconds: number, subtitleLines?: number, hero?: boolean,
  *   twin?: {source: string, rank: number} | null, missedVertical?: boolean,
  *   subtitleWarning?: string | null, subtitleError?: string | null,
- *   candidateId?: string, runId?: string, styleId?: string,
+ *   candidateId?: string, runId?: string,
  *   onTitleInput?: import('react').ChangeEventHandler<HTMLInputElement>,
  *   onTitleKeyDown?: import('react').KeyboardEventHandler<HTMLInputElement>}} props
  */
 export default function ClipHeader({
   domKey, rank, source = null, eventTime, durationSeconds, subtitleLines = 0,
   hero = false, twin = null, missedVertical = false, subtitleWarning, subtitleError,
-  candidateId = '', runId = '', styleId = '', onTitleInput, onTitleKeyDown,
+  candidateId = '', runId = '', onTitleInput, onTitleKeyDown,
 }) {
   const { t } = useI18n()
   const subscribe = useCallback(listener => clipFileLinksStore.subscribe(domKey, listener), [domKey])
@@ -27,6 +28,9 @@ export default function ClipHeader({
   const subscribeTitle = useCallback(listener => clipTitleStore.subscribe(domKey, listener), [domKey])
   const readTitle = useCallback(() => clipTitleStore.getSnapshot(domKey), [domKey])
   const title = useSyncExternalStore(subscribeTitle, readTitle, readTitle)
+  const subscribeProfile = useCallback(listener => clipTitleProfileStore.subscribe(domKey, listener), [domKey])
+  const readProfile = useCallback(() => clipTitleProfileStore.getSnapshot(domKey), [domKey])
+  const styleId = useSyncExternalStore(subscribeProfile, readProfile, readProfile)
   const sourceLabel = source ? t(`js_rank_src_${source}`, RANK_SRC[source]) : ''
   const rankLabel = sourceLabel
     ? `${sourceLabel}, ${t('js_rank', 'Место')} ${rank}`

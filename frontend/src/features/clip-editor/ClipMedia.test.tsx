@@ -1,7 +1,8 @@
 import { act, fireEvent, render } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ClipMedia from './ClipMedia'
 import { clipTitleStore } from './clipTitleStore'
+import { clipTitleProfileStore } from './clipTitleProfileStore'
 import { titleStyleStore } from './titleStyleStore'
 import { titleOverlayViewStore } from './titleOverlayViewStore'
 import { titleStyleMetaStore } from './titleStyleMetaStore'
@@ -14,12 +15,12 @@ const props = {
   bakedGrade: '{"exposure":0.2}',
   preload: 'metadata' as const,
   src: '/media/clip.mp4',
-  styleId: 'bold',
 }
 
 describe('ClipMedia', () => {
+  beforeEach(() => { clipTitleProfileStore.ensure('clip-1', 'bold') })
   afterEach(() => {
-    versionStore.clearAll(); clipTitleStore.clearAll()
+    versionStore.clearAll(); clipTitleStore.clearAll(); clipTitleProfileStore.clearAll()
     titleStyleStore.clear(); titleOverlayViewStore.clearAll()
     titleStyleMetaStore.set(null)
   })

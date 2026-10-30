@@ -1,0 +1,29 @@
+{
+  "meta": {
+    "id": "m.renders.get__renders.render_id__not_a_render",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/renders/{render_id}",
+    "scenario": "not_a_render",
+    "capturedAt": "2026-10-27",
+    "notes": "RQ-задача другого типа с тем же форматом UUID и владельцем."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/renders/<uuid:1>",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Перерисовка не найдена"
+    }
+  }
+}
