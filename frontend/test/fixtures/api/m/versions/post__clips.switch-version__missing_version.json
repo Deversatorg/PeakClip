@@ -1,0 +1,33 @@
+{
+  "meta": {
+    "id": "m.versions.post__clips.switch-version__missing_version",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/clips/switch-version",
+    "scenario": "missing_version",
+    "capturedAt": "2026-10-28",
+    "notes": ""
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/clips/switch-version",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "clip_url": "/files/<uuid:1>/clip_1_0-01-00_Клип c1.mp4",
+      "version_id": ""
+    }
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Не указана версия (version_id)"
+    }
+  }
+}

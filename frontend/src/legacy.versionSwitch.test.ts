@@ -1,12 +1,16 @@
 // @vitest-environment node
 import { afterEach, expect, it, vi } from 'vitest'
 import * as versionStore from './features/clip-editor/versionStore'
+import { switchClipVersion } from './shared/api/versionSwitch'
 import { sliceLegacy } from './test/legacySlice'
 
-afterEach(() => versionStore.clearAll())
+afterEach(() => {
+  versionStore.clearAll()
+  vi.unstubAllGlobals()
+})
 
 interface Card {
-  dataset: { burning: string }
+  dataset: { burning: string; clipKey: string }
   isConnected: boolean
   querySelector: () => { dataset: { clipId: string; url: string }; value: string }
 }
@@ -20,14 +24,17 @@ function deferred<T>() {
 function setup() {
   const answer = deferred<Response>()
   const fetch = vi.fn((_url: string, _init?: RequestInit) => answer.promise)
+  // The request module runs outside the slice's sandbox and uses the real global fetch.
+  vi.stubGlobal('fetch', fetch)
   const apply = vi.fn()
   const restoreTitle = vi.fn()
   const restoreGrade = vi.fn()
   const input = { dataset: { clipId: 'clip-a', url: '/files/original.mp4' }, value: 'Draft title' }
-  const card: Card = { dataset: { burning: '' }, isConnected: true, querySelector: () => input }
+  // The card key and the title field id are the same domKey (clipCardShellHost).
+  const card: Card = { dataset: { burning: '', clipKey: 'clip-a' }, isConnected: true, querySelector: () => input }
   const scope = sliceLegacy<{ switchCardVersion: (card: Card, id: string, tr: object) => Promise<void> }>(
     ['switchCardVersion'], {
-      versionStore, fetch, isValidClipUrl: () => true, CURRENT_JOB: 'job-a',
+      versionStore, switchClipVersion, isValidClipUrl: () => true, CURRENT_JOB: 'job-a',
       clipFileLinks: (current: Card) => ({ wideUrl: current.querySelector().dataset.url }),
       recoverClipUrl: () => '', t: (_tr: object, _key: string, fallback: string) => fallback,
       twinCards: () => [], restoreVersionTitleStyle: restoreTitle,
@@ -83,4 +90,31 @@ it('clears busy when the card disappears before the switch response', async () =
   await pending
   expect(apply).not.toHaveBeenCalled()
   expect(versionStore.getSnapshot('clip-a')?.busy).toBe(false)
+})
+
+it('ignores a switch response after retain removes the old card key', async () => {
+  const { scope, card, answer, apply } = setup()
+  versionStore.ensure('clip-a', [{ version_id: 'v1', active: true }], 'v1')
+  const pending = scope.switchCardVersion(card, 'v2', {})
+  const epoch = versionStore.generation()
+  versionStore.retain(new Set())
+  const replacement = versionStore.reset('clip-a', [{ version_id: 'v3', active: true }], 'v3')
+  card.isConnected = false
+  answer.resolve(response({ title: 'Old card' }))
+  await pending
+  expect(versionStore.generation()).toBe(epoch)
+  expect(versionStore.getSnapshot('clip-a')).toBe(replacement)
+  expect(apply).not.toHaveBeenCalled()
+})
+
+it('ignores a switch response after a fresh card replaces the same key', async () => {
+  const { scope, card, answer, apply } = setup()
+  versionStore.ensure('clip-a', [{ version_id: 'v1', active: true }], 'v1')
+  const pending = scope.switchCardVersion(card, 'v2', {})
+  const replacement = versionStore.reset('clip-a', [{ version_id: 'v3', active: true }], 'v3')
+  card.isConnected = false
+  answer.resolve(response({ title: 'Old card' }))
+  await pending
+  expect(versionStore.getSnapshot('clip-a')).toBe(replacement)
+  expect(apply).not.toHaveBeenCalled()
 })

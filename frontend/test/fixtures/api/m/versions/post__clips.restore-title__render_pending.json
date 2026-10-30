@@ -1,0 +1,32 @@
+{
+  "meta": {
+    "id": "m.versions.post__clips.restore-title__render_pending",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/clips/restore-title",
+    "scenario": "render_pending",
+    "capturedAt": "2026-10-28",
+    "notes": "Активна v2; queue.render_touches подменён на True внутри вызова switch(v1)."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/clips/restore-title",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "clip_url": "/files/<uuid:1>/clip_1_0-01-00_Клип c1.mp4"
+    }
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Клип сейчас перерисовывается — переключите версию, когда перерисовка закончится"
+    }
+  }
+}

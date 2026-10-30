@@ -46,12 +46,12 @@ interface Fixture {
   response: { status: number; headers: Record<string, string | string[]> }
 }
 
-const AREAS = ['auth', 'runs', 'jobs', 'clips', 'renders', 'account', 'footage', 'music', 'lab', 'system']
+const AREAS = ['auth', 'runs', 'jobs', 'clips', 'renders', 'versions', 'account', 'footage', 'music', 'lab', 'system']
 const KINDS = ['json', 'text', 'binary', 'redirect', 'empty', 'pending']
 
 // Сколько осталось снять. Снял маршрут — уменьши число и поправь §5.7 документа:
 // тест нарочно не даёт числу уйти молча.
-const REMAINING = 73
+const REMAINING = 71
 
 // Строки каталога без собственного пути: они описывают одну и ту же запасную
 // страницу приложения (`/{path:path}`, spa.py). Ключ — ячейка как в документе.

@@ -15,6 +15,7 @@ import {
   NEUTRAL_GRADE, changeCardColor, colorTabSummary, copyColorToTwins, resetCardColor,
 } from './features/clip-editor/colorGradeActions';
 import { deleteFootageItem, prepareFootageItem } from './shared/api/footageRequests';
+import { switchClipVersion } from './shared/api/versionSwitch';
 import ConnectedMusicCatalog from './features/clip-editor/ConnectedMusicCatalog.jsx';
 import { MusicCatalogController } from './features/clip-editor/musicCatalogController';
 import { ConnectedMusicPickHeader, ConnectedMusicPickActions } from './features/clip-editor/ConnectedMusicSelection.jsx';
@@ -4407,7 +4408,7 @@ function cleanSourceUrl(card, player) {
   } catch {
     // ссылка уже в обычном виде
   }
-  const history = versionStore.getSnapshot(input.dataset.clipId);
+  const history = versionStore.getSnapshot(card.dataset.clipKey);
   return '/api/clips/source?' + new URLSearchParams({
     clip, target: vertical ? 'vertical' : 'horizontal', v: history?.activeVersion || '',
   }).toString();
@@ -4779,8 +4780,7 @@ function decorParts(card) {
    и вставку знает, есть ли они в ней; заголовок и цвет — такие, с какими
    карточка открылась: она открывается с тем, что записано в клип. */
 function bakedParts(card) {
-  const input = card.querySelector('.clip__title-input');
-  const entry = versionStore.getSnapshot(input.dataset.clipId);
+  const entry = versionStore.getSnapshot(card.dataset.clipKey);
   const version = entry && { versions: entry.versions, active: entry.activeVersion };
   return bakedDecorParts({ current: decorParts(card), activeVersion: activeDecorVersion(version),
     words: !!card.dataset.words });
@@ -5198,6 +5198,7 @@ function renderClips(clips, partial) {
   colorGrades.retain(liveKeys);
   colorPreviewStore.retain(liveKeys);
   musicLaneStore.retain(liveKeys);
+  versionStore.retain(liveKeys);
   // A replaced, untouched card is a fresh server snapshot. A retained card
   // keeps its local edit; the ML copy follows the chat card for the same file.
   const colorBase = colorDefaults(titleStyleMeta);
@@ -5210,6 +5211,17 @@ function renderClips(clips, partial) {
     colorGrades.set(key, chatGrade || {
       ...colorBase, ...parseColorGrade(entry.clip.color_grade),
     });
+  });
+  fresh.forEach(card => {
+    const key = card.dataset.clipKey;
+    const entry = cardEntries.get(key);
+    if (!entry) return;
+    const chatHistory = entry.opts.source === 'ml' && entry.opts.twin?.source === 'chat'
+      ? versionStore.getSnapshot('chat-' + key.slice(3)) : null;
+    const seed = versionStore.freshVersionSeed(
+      Array.isArray(entry.clip.versions) ? entry.clip.versions : [],
+      entry.clip.active_version ?? null, chatHistory);
+    versionStore.reset(key, seed.versions, seed.activeVersion);
   });
   fresh.forEach(card => titleOverlayViewStore.reset(card.dataset.clipKey));
   if (deck) reconcileClips(deck, tiles, {
@@ -6345,16 +6357,15 @@ function versionStrip(domKey, c) {
 
 function setClipVersions(card, versions, active) {
   if (!Array.isArray(versions)) return;
-  const input = card && card.querySelector('.clip__title-input');
-  if (!input) return;
+  const key = card?.dataset.clipKey;
+  if (!key) return;
   const current = active || (versions.find(v => v.active) || {}).version_id || null;
-  versionStore.setVersions(input.dataset.clipId, versions, current);
+  versionStore.setVersions(key, versions, current);
 }
 
 async function switchCardVersion(card, verId, tr) {
-  const input = card.querySelector('.clip__title-input');
-  if (!input) return;
-  const key = input.dataset.clipId;
+  const key = card.dataset.clipKey;
+  if (!key) return;
   // Пока идёт прожиг или другой запрос переключения, выбранный файл менять нельзя.
   if (card.dataset.burning || versionStore.getSnapshot(key)?.busy) return;
 
@@ -6369,36 +6380,28 @@ async function switchCardVersion(card, verId, tr) {
   }
 
   const epoch = versionStore.generation();
+  const keyEpoch = versionStore.keyGeneration(key);
   const jobId = CURRENT_JOB;
-  const currentRun = () => versionStore.generation() === epoch;
+  const currentRun = () => versionStore.generation() === epoch
+    && versionStore.keyGeneration(key) === keyEpoch;
   const currentCard = () => currentRun() && card.isConnected !== false;
   versionStore.setUi(key, { busy: true, status: t(tr, 'js_ver_switching', 'Переключаю…'), error: null });
   let failure = '';
   try {
-    let res = null;
-    try {
-      res = await fetch('/api/clips/switch-version', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          clip_url: decodeURI(clipUrl),
-          version_id: verId
-        })
-      });
-    } catch { /* ответ потерян — ниже */ }
-    const data = res ? await res.json().catch(() => null) : null;
+    const reply = await switchClipVersion(clipUrl, verId);
     if (!currentCard()) return;
     // Ответа нет (обрыв, 5xx, нечитаемое тело): сервер мог успеть переключить.
     // Сверяемся с прогоном и ничего не повторяем сами (P08).
-    if (!res || res.status >= 500 || !data) {
+    if (reply.kind === 'lost') {
       const recovered = await reconcileClipVersion(card, verId, jobId, currentCard, tr);
       if (recovered.stale || recovered.authExpired || recovered.matched) return;
       failure = recovered.checked
-        ? t(tr, 'js_ver_switch_err', 'Не удалось переключить') + (res ? `: HTTP ${res.status}` : '')
+        ? t(tr, 'js_ver_switch_err', 'Не удалось переключить') + (reply.status !== null ? `: HTTP ${reply.status}` : '')
         : t(tr, 'js_clip_result_unknown', 'Не удалось проверить результат. Обновите страницу.');
       return;
     }
-    if (!res.ok) throw new Error(data.detail ? String(data.detail) : `HTTP ${res.status}`);
+    if (reply.kind === 'refused') throw new Error(reply.detail ? String(reply.detail) : `HTTP ${reply.status}`);
+    const data = reply.data;
 
     // Название — той версии, на которую переключились (сервер уже записал его
     // в прогон), а не то, что набрано в поле: после «Исходника» поле
@@ -6430,8 +6433,7 @@ async function reconcileClipVersion(card, expected, jobId, currentCard, tr) {
   const clips = reply.kind === 'snapshot' && Array.isArray(reply.data.clips) ? reply.data.clips : [];
   const clip = clips.find(item => clipServerKey(item) === card.dataset.serverKey);
   if (!clip || !clip.active_version) return { checked: false };
-  const input = card.querySelector('.clip__title-input');
-  const shown = input && versionStore.getSnapshot(input.dataset.clipId)?.activeVersion;
+  const shown = versionStore.getSnapshot(card.dataset.clipKey)?.activeVersion;
   if (clip.active_version !== shown) {
     const active = (clip.versions || []).find(v => (v.version_id || v.id) === clip.active_version);
     const data = { ...clip, version_id: clip.active_version, restored: active?.kind === 'original' };

@@ -1,0 +1,32 @@
+{
+  "meta": {
+    "id": "m.versions.post__clips.switch-version__unauthorized",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/clips/switch-version",
+    "scenario": "unauthorized",
+    "capturedAt": "2026-10-28",
+    "notes": ""
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/clips/switch-version",
+    "query": {},
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "clip_url": "/files/<uuid:1>/clip_1_0-01-00_Клип c1.mp4",
+      "version_id": "v1"
+    }
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Нужно войти"
+    }
+  }
+}

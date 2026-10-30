@@ -1,0 +1,33 @@
+{
+  "meta": {
+    "id": "m.versions.post__clips.switch-version__empty_url",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/clips/switch-version",
+    "scenario": "empty_url",
+    "capturedAt": "2026-10-28",
+    "notes": ""
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/clips/switch-version",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "clip_url": "",
+      "version_id": "v1"
+    }
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Не указан адрес клипа (clip_url)"
+    }
+  }
+}

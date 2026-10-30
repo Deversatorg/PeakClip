@@ -257,6 +257,70 @@ test('legacy clip editor subtitle panel updates once and retains its preference'
   }
 });
 
+test('undoing deletion restores the server version instead of a removed card selection', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'undo-version-job')
+      .replaceAll('<uuid:2>', 'undo-version-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    const versions = [
+      { id: 'v1', version_id: 'v1', n: 1, kind: 'original', active: true },
+      { id: 'v2', version_id: 'v2', n: 2, kind: 'burn', active: false },
+    ];
+    reply.clips[0].versions = versions;
+    reply.clips[0].active_version = 'v1';
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': { status: 202, body: { job_id: 'undo-version-job' } },
+      'GET /api/jobs/undo-version-job': { status: 200, body: reply },
+      'POST /api/clips/switch-version': { status: 200, body: {
+        ok: true, version_id: 'v2', active_version: 'v2',
+        versions: versions.map(version => ({ ...version, active: version.version_id === 'v2' })),
+        title: reply.clips[0].title, url: reply.clips[0].url,
+        vertical_url: reply.clips[0].vertical_url, subtitle_url: reply.clips[0].subtitle_url,
+        title_style: null, color_grade: null, restored: false,
+      } },
+    });
+    await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
+      body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    const tile = page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]');
+    await tile.waitFor();
+    await tile.click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    const card = page.locator('#clipsList .clip[data-server-key="uid-c1"]');
+    await card.locator('.clip__ver[data-version-id="v2"]').click();
+    await page.waitForFunction(() => document.querySelector('#clipsList .clip[data-server-key="uid-c1"] .clip__ver.is-active')
+      ?.dataset.versionId === 'v2');
+    await page.locator('#clipStageClose').click();
+    await tile.hover();
+    await tile.locator('.cliptile__act--delete').click();
+    await card.waitFor({ state: 'detached' });
+    await page.locator('#clipToasts .cliptoast__undo').click();
+    await card.locator('.clip__ver.is-active').waitFor({ state: 'attached' });
+    assert.equal(await card.locator('.clip__ver.is-active').getAttribute('data-version-id'), 'v1',
+      'the restored card uses the last server snapshot rather than the removed card selection');
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
 test('switching clip versions restores baked subtitle controls and keeps live edits in the burn payload', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен'); return; }
@@ -1952,10 +2016,19 @@ test('a replaced card reads the new file links after an extension update', { tim
       .replaceAll('<uuid:2>', 'links-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
     reply.clips[0].vertical_url = null;
     reply.clips[0].title_profile = 'tiktok_classic';
+    reply.clips[0].versions = [
+      { id: 'v1', version_id: 'v1', n: 1, kind: 'original', active: true },
+      { id: 'v2', version_id: 'v2', n: 2, kind: 'burn', active: false },
+    ];
+    reply.clips[0].active_version = 'v1';
     const updated = structuredClone(reply);
     updated.clips[0].url = '/files/links-job/c1_v2.mp4';
     updated.clips[0].subtitle_url = '/files/links-job/c1_v2.ass';
     updated.clips[0].title_profile = 'editorial_serif';
+    updated.clips[0].active_version = 'v2';
+    updated.clips[0].versions = updated.clips[0].versions.map(version => ({
+      ...version, active: version.version_id === 'v2',
+    }));
     const accepted = JSON.parse(JSON.stringify(fixture('POST /api/jobs/{job_id}/clips', 'ok').response)
       .replaceAll('<uuid:2>', 'links-ext').replaceAll('<op-id:1>', 'links-op-1').replaceAll('<op-id:2>', 'links-op-2'));
     let added = false;
@@ -1983,6 +2056,7 @@ test('a replaced card reads the new file links after an extension update', { tim
       null, { timeout: 10_000 });
     const card = page.locator('#clipsList .clip[data-server-key="uid-c1"]');
     assert.notEqual(await card.locator('.clip__title-input').getAttribute('data-url'), updated.clips[0].url);
+    assert.equal(await card.locator('.clip__ver.is-active').getAttribute('data-version-id'), 'v1');
     await page.locator('#clipAddBtn').click();
     await page.waitForFunction(() => document.querySelector('#clipsList .clip[data-server-key="uid-c1"] .clip__player')
       ?.getAttribute('src')?.includes('c1_v2.mp4'), null, { timeout: 15_000 });
@@ -1990,6 +2064,8 @@ test('a replaced card reads the new file links after an extension update', { tim
     assert.equal(await card.locator('.clip__title-input').getAttribute('data-orig-url'), updated.clips[0].url);
     assert.equal(await card.locator('.clip__title-input').getAttribute('data-sub'), updated.clips[0].subtitle_url);
     assert.equal(await card.locator('.clip__title-input').getAttribute('data-style'), updated.clips[0].title_profile);
+    assert.equal(await card.locator('.clip__ver.is-active').getAttribute('data-version-id'), 'v2',
+      'a fresh replacement uses the active version from its server snapshot');
     await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]').click();
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
     const burnRequest = page.waitForRequest(request => request.method() === 'POST' &&
@@ -1999,6 +2075,7 @@ test('a replaced card reads the new file links after an extension update', { tim
     assert.equal(payload.clip_url, updated.clips[0].url);
     assert.equal(payload.title_profile, updated.clips[0].title_profile);
     assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
   } finally {
     await browser?.close();
     await site.close();

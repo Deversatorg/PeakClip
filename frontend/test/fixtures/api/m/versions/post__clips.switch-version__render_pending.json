@@ -1,0 +1,33 @@
+{
+  "meta": {
+    "id": "m.versions.post__clips.switch-version__render_pending",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/clips/switch-version",
+    "scenario": "render_pending",
+    "capturedAt": "2026-10-28",
+    "notes": "queue.render_touches подменён на True внутри запроса: отдельную RQ-задачу этот маршрут не создаёт."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/clips/switch-version",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "clip_url": "/files/<uuid:1>/clip_1_0-01-00_Клип c1.mp4",
+      "version_id": "v1"
+    }
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Клип сейчас перерисовывается — переключите версию, когда перерисовка закончится"
+    }
+  }
+}
