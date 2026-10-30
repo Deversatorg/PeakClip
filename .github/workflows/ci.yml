@@ -193,7 +193,7 @@ jobs:
       - run: node --test tests/auth-mutation-order.test.js tests/render-session-expiry.test.js
         working-directory: frontend
       # P's compatible Node contracts stay required during the React port.
-      - run: node --test tests/test_account_loader.cjs tests/test_account_ui.cjs tests/test_color_grade_ui.cjs tests/test_invite_link.cjs tests/test_retry_run.cjs tests/test_subtitle_cache.cjs tests/test_title_overlay.cjs tests/test_training_preview.cjs
+      - run: node --test tests/test_account_loader.cjs tests/test_account_ui.cjs tests/test_color_grade_ui.cjs tests/test_invite_link.cjs tests/test_retry_run.cjs tests/test_subtitle_cache.cjs tests/test_subtitle_fallback_ui.cjs tests/test_title_overlay.cjs tests/test_training_preview.cjs
         working-directory: app
       # The remaining P Node contracts include old-source imports and DOM
       # assumptions. Re-enable individually in portions 2–5 (92-merge-log.md).

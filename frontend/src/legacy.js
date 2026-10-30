@@ -1,5 +1,5 @@
 import { createElement } from 'react';
-import { hideSubtitles, showSubtitles, subtitlesOn } from './subtitleOverlay.js';
+import { hideSubtitles, showSubtitles, showSubtitleFallback, subtitlesOn } from './subtitleOverlay.js';
 import { SubtitlePreviewController } from './features/clip-editor/subtitlePreview';
 import ConnectedSubtitlePanel from './features/clip-editor/ConnectedSubtitlePanel.jsx';
 import ConnectedTitlePanel from './features/clip-editor/ConnectedTitlePanel.jsx';
@@ -3882,7 +3882,7 @@ function subtitlesForBurn(card) {
    Если в файл ничего не вшито (исходник после нарезки), он сам и есть
    чистая основа — плеер не перезагружается. */
 const subtitlePreview = new SubtitlePreviewController({
-  overlay: { show: showSubtitles, hide: hideSubtitles, isOn: subtitlesOn },
+  overlay: { show: showSubtitles, hide: hideSubtitles, isOn: subtitlesOn, fallback: showSubtitleFallback },
   isCurrent: card => card.dataset.clipKey === STAGE_KEY && stageCard(STAGE_KEY) === card,
   selection: key => subtitleStates.get(key) || normalizeSubState({}),
   hasBaseline: key => bakedDecor.has(key),

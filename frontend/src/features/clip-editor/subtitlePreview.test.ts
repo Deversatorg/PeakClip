@@ -53,7 +53,7 @@ describe('SubtitlePreviewController', () => {
     expect(f.card).toHaveClass('is-live')
     expect(f.overlay.show).toHaveBeenCalledWith(f.player, {
       clip: '%2Ffiles%2Fclip-a.mp4', style: 'marker_box', position: 'middle', target: 'vertical',
-    })
+    }, null)
     await f.controller.update(f.card)
     expect(f.overlay.show).toHaveBeenCalledTimes(1)
     expect(f.applyColor).toHaveBeenCalledTimes(2)
@@ -72,21 +72,49 @@ describe('SubtitlePreviewController', () => {
     expect(f.notes.at(-1)).toBe('')
   })
 
-  it('does not draw over a baked file when the clean master is unavailable or footage is shown', async () => {
+  it('does not draw over a baked file when the clean master is unavailable', async () => {
     const f = fixture()
     f.setClean(false)
     await f.controller.update(f.card)
     expect(f.overlay.show).not.toHaveBeenCalled()
     expect(f.notes.at(-1)).toContain('Не открылся исходник')
+  })
 
-    f.card.querySelector('.clip__preview-box')!.classList.add('has-footage')
+  it('P 086a6c8: footage draws even the burned style on its own layer over the composite', async () => {
+    const f = fixture()
+    const box = f.card.querySelector('.clip__preview-box')!
+    box.classList.add('has-footage')
+    box.innerHTML = '<div class="clip__title-overlay"></div>'
+    f.setClean(false)
+    f.setUnbaked(false)
+    f.overlay.show = vi.fn(async (_video, _params, createCanvas) => { createCanvas?.(); return 'shown' as const })
     await f.controller.update(f.card)
-    expect(f.overlay.show).not.toHaveBeenCalled()
-    expect(f.notes.at(-1)).toContain('Со вставкой')
+    expect(f.overlay.show).toHaveBeenCalledOnce()
+    const canvas = box.firstElementChild
+    expect(canvas).toHaveClass('clip__subtitle-composite')
+    expect(canvas).toHaveAttribute('aria-hidden', 'true')
+    expect(canvas?.nextElementSibling).toHaveClass('clip__title-overlay')
+    expect(f.notes.at(-1)).toBe('')
 
     f.setState({ enabled: false, style: 'marker_box', position: 'middle' })
     await f.controller.update(f.card)
+    expect(f.overlay.show).toHaveBeenCalledOnce()
     expect(f.notes.at(-1)).toBe('')
+  })
+
+  it.each([
+    ['shown', 'Статичный предпросмотр'],
+    ['failed', 'не загрузился'],
+  ] as const)('P 9d3f9e4: a failed renderer falls back to a server frame (%s)', async (frame, note) => {
+    const f = fixture()
+    f.overlay.show = vi.fn(async () => 'failed' as const)
+    const fallback = vi.fn(async (_v: HTMLVideoElement, _p: Record<string, string>, _b: HTMLElement,
+      onError: (failed: boolean) => void) => { onError(frame === 'failed'); return frame })
+    f.overlay.fallback = fallback
+    await f.controller.update(f.card)
+    expect(fallback).toHaveBeenCalledWith(f.player, expect.objectContaining({ style: 'marker_box' }),
+      f.card.querySelector('.clip__preview-box'), expect.any(Function))
+    expect(f.notes.at(-1)).toContain(note)
   })
 
   it('ignores a late overlay result after the editor closes', async () => {
