@@ -159,7 +159,7 @@ jobs:
 
   frontend:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -202,21 +202,14 @@ jobs:
         working-directory: app
       - run: npx playwright install --with-deps chromium
         working-directory: frontend
-      # P's invited pilot UI expects the old form and account lifecycle.
-      # Re-enable with React behavior coverage in portions 2 and 4.
-      - if: ${{ false }}
-        run: node --test app/tests/test_invited_pilot_browser.cjs
+      # P's invited pilot journey runs on the default React form (portion 4).
+      # Two editor scenarios carry their own skip until portion 5 (P08, P11).
+      - run: node --test app/tests/test_invited_pilot_browser.cjs
         env:
           PEAKCLIP_BROWSER_SMOKE_REQUIRED: "1"
           PEAKCLIP_PLAYWRIGHT_PATH: ${{ github.workspace }}/frontend/node_modules/playwright
       # Cross-tab auth ordering runs against the current React shell.
       - run: node --test app/tests/test_auth_response_order.cjs
-        env:
-          PEAKCLIP_BROWSER_SMOKE_REQUIRED: "1"
-          PEAKCLIP_PLAYWRIGHT_PATH: ${{ github.workspace }}/frontend/node_modules/playwright
-      # P03/P14: keep the profile history contracts while other scenarios in
-      # this P file still depend on the old launch form (portion 4).
-      - run: node --test --test-name-pattern='profile history shows retry|profile does not show a previous account|profile ignores an older same-account' app/tests/test_invited_pilot_browser.cjs
         env:
           PEAKCLIP_BROWSER_SMOKE_REQUIRED: "1"
           PEAKCLIP_PLAYWRIGHT_PATH: ${{ github.workspace }}/frontend/node_modules/playwright
