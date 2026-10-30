@@ -32,8 +32,8 @@ function setup() {
   const input = { dataset: { clipId: 'clip-a', url: '/files/original.mp4' }, value: 'Draft title' }
   // The card key and the title field id are the same domKey (clipCardShellHost).
   const card: Card = { dataset: { burning: '', clipKey: 'clip-a' }, isConnected: true, querySelector: () => input }
-  const scope = sliceLegacy<{ switchCardVersion: (card: Card, id: string, tr: object) => Promise<void> }>(
-    ['switchCardVersion'], {
+  const scope = sliceLegacy<{ switchCardVersion: (card: Card, id: string, tr: object) => Promise<void>; workRefusalText: unknown }>(
+    ['workRefusalText', 'switchCardVersion'], {
       versionStore, switchClipVersion, isValidClipUrl: () => true, CURRENT_JOB: 'job-a',
       clipFileLinks: (current: Card) => ({ wideUrl: current.querySelector().dataset.url }),
       recoverClipUrl: () => '', t: (_tr: object, _key: string, fallback: string) => fallback,
@@ -80,6 +80,20 @@ it('shows a failed switch and clears busy; ignores an answer after run reset', a
   expect(next.apply).not.toHaveBeenCalled()
   expect(apply).not.toHaveBeenCalled()
   expect(versionStore.getSnapshot('clip-a')).toBeUndefined()
+})
+
+it('P fee811e: a rate-limited or paused switch says why', async () => {
+  for (const [status, detail, text] of [[429, 'rate', 'Слишком часто'], [503, 'pilot_paused', 'временно приостановлены']] as const) {
+    const { scope, card, answer } = setup()
+    const failed = scope.switchCardVersion(card, 'v2', {})
+    answer.resolve(response({ detail }, status))
+    await failed
+    if (status === 503) {
+      // 5xx — потерянный ответ: сверка с прогоном, а не текст отказа.
+      expect(versionStore.getSnapshot('clip-a')?.error).not.toContain('приостановлены')
+    } else expect(versionStore.getSnapshot('clip-a')?.error).toContain(text)
+    versionStore.clearAll()
+  }
 })
 
 it('clears busy when the card disappears before the switch response', async () => {

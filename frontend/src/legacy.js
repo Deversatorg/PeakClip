@@ -16,6 +16,7 @@ import {
 } from './features/clip-editor/colorGradeActions';
 import { deleteFootageItem, prepareFootageItem } from './shared/api/footageRequests';
 import { switchClipVersion } from './shared/api/versionSwitch';
+import { restoreClipTitle } from './shared/api/restoreTitle';
 import ConnectedMusicCatalog from './features/clip-editor/ConnectedMusicCatalog.jsx';
 import { MusicCatalogController } from './features/clip-editor/musicCatalogController';
 import { ConnectedMusicPickHeader, ConnectedMusicPickActions } from './features/clip-editor/ConnectedMusicSelection.jsx';
@@ -62,7 +63,7 @@ import { GRADES, GRADE_HINT, gradeLabel } from './clipGrades.js';
 import {
   devHeaders, initQuotaForm, quotaBlock, quotaRefusal, refreshQuota,
 } from './quotaForm.js';
-import { loadAccount } from './useAccount.js';
+import { loadAccount, refreshAccount } from './useAccount.js';
 import { errorText } from './components/auth/messages.js';
 import {
   RESEND_COOLDOWN, requestResend, resendButtonLabel, resendResultText,
@@ -1780,6 +1781,13 @@ function askToSignIn() {
   window.dispatchEvent(new CustomEvent('peakclip:need-account'));
 }
 
+/* 401 в редакторе: окно входа и перечитанный аккаунт (P handleRenderSessionExpiry),
+   чтобы шапка и стор прогона узнали, что сессии больше нет. */
+function sessionExpired() {
+  askToSignIn();
+  void refreshAccount();
+}
+
 async function startJob() {
   // Раньше всех проверок формы: гостю исправлять в ней нечего, а строка «нет
   // ссылки» перед окном входа только сбила бы с толку.
@@ -2991,7 +2999,7 @@ function clipSignature(c) {
           stablePart(c.subtitle_url), c.subtitle_style, c.subtitle_lines, c.duration_s,
           c.event_time, c.boundary_source, c.chat_rank, c.ml_rank,
           JSON.stringify(c.title_style || null), JSON.stringify(c.color_grade || null),
-          c.title || c.clip || ''].join('|');
+          c.title || c.clip || '', !!c.restorable].join('|');
 }
 
 /* Момент, вошедший в оба топа, — это один файл на диске, показанный дважды.
@@ -3222,6 +3230,8 @@ function clipCardModel(c, i, tr, domKey, opts = {}) {
     words: !!c.words,
     mainUrl: vert || wide,
     mainFmt: (vert || native) ? '9:16' : '16:9',
+    // P 37301d4: после открытия прогона «Вернуть» видна, если сервер так сказал.
+    restore: { visible: !!c.restorable, label: t(tr, 'js_restore_btn', 'Вернуть исходное видео') },
     tabs,
     activeTab: tabs.some(tab => tab.id === STAGE_TAB) ? STAGE_TAB : null,
     missingPanelText: t(tr, 'js_panel_unavailable', 'Настройки не загрузились. Обновите страницу.'),
@@ -6361,6 +6371,7 @@ async function switchCardVersion(card, verId, tr) {
   const currentCard = () => currentRun() && card.isConnected !== false;
   versionStore.setUi(key, { busy: true, status: t(tr, 'js_ver_switching', 'Переключаю…'), error: null });
   let failure = '';
+  let note = '';
   try {
     const reply = await switchClipVersion(clipUrl, verId);
     if (!currentCard()) return;
@@ -6368,13 +6379,16 @@ async function switchCardVersion(card, verId, tr) {
     // Сверяемся с прогоном и ничего не повторяем сами (P08).
     if (reply.kind === 'lost') {
       const recovered = await reconcileClipVersion(card, verId, jobId, currentCard, tr);
+      // P 20e58ec: сервер успел переключить — так и сказать, а не промолчать.
+      if (recovered.matched) note = `✓ ${t(tr, 'js_framing_active_version', 'Активна версия')} ${verId}`;
       if (recovered.stale || recovered.authExpired || recovered.matched) return;
       failure = recovered.checked
         ? t(tr, 'js_ver_switch_err', 'Не удалось переключить') + (reply.status !== null ? `: HTTP ${reply.status}` : '')
         : t(tr, 'js_clip_result_unknown', 'Не удалось проверить результат. Обновите страницу.');
       return;
     }
-    if (reply.kind === 'refused') throw new Error(reply.detail ? String(reply.detail) : `HTTP ${reply.status}`);
+    if (reply.kind === 'refused') throw Object.assign(
+      new Error(reply.detail ? String(reply.detail) : `HTTP ${reply.status}`), { status: reply.status });
     const data = reply.data;
 
     // Название — той версии, на которую переключились (сервер уже записал его
@@ -6389,9 +6403,111 @@ async function switchCardVersion(card, verId, tr) {
     });
 
   } catch (err) {
-    failure = `${t(tr, 'js_ver_switch_err', 'Не удалось переключить')}: ${err.message || String(err)}`;
+    if (err.status === 401) sessionExpired();
+    failure = `${t(tr, 'js_ver_switch_err', 'Не удалось переключить')}: ${workRefusalText(err, tr) || err.message || String(err)}`;
   } finally {
-    if (currentRun()) versionStore.setUi(key, { busy: false, status: failure ? null : '', error: failure || null });
+    if (currentRun()) versionStore.setUi(key, { busy: false, status: failure ? null : note, error: failure || null });
+  }
+}
+
+/* «Вернуть исходное видео» (P 37301d4, 20e58ec, 6478259; перенос 7д). Видна,
+   когда у клипа есть исходник v1 и активна другая версия; сервер говорит это
+   полем restorable, а без него решают версии из ответа. */
+function syncRestore(card, data) {
+  const btn = card.querySelector('.clip__restore');
+  if (!btn) return;
+  const active = data.active_version || data.version_id;
+  const original = Array.isArray(data.versions)
+    && data.versions.some(version => (version.version_id || version.id) === 'v1');
+  const restorable = typeof data.restorable === 'boolean' ? data.restorable : original && active !== 'v1';
+  btn.classList.toggle('hidden', !restorable);
+  disarmRestore(card);
+}
+
+function disarmRestore(card) {
+  const btn = card.querySelector('.clip__restore');
+  if (!btn || btn.dataset.armed !== '1') return;
+  btn.dataset.armed = '';
+  btn.textContent = btn.dataset.idleText || btn.textContent;
+  btn.classList.remove('is-armed');
+}
+
+/* Возврат заменяет файл, как прожиг, и подтверждается так же: первый клик
+   говорит, что произойдёт, второй делает. Потерянный ответ сверяется с
+   прогоном (P08): успех — только если на сервере активна v1. */
+async function handleRestoreTitle(e) {
+  const btn = e.target.closest('.clip__restore');
+  if (!btn) return;
+  const card = btn.closest('.clip');
+  const key = card && card.dataset.clipKey;
+  if (!key || btn.disabled) return;
+  const tr = currentTr();
+  if (btn.dataset.armed !== '1') {
+    btn.dataset.armed = '1';
+    if (!btn.dataset.idleText) btn.dataset.idleText = btn.textContent.trim();
+    btn.textContent = t(tr, 'js_restore_confirm', 'Вернуть? Вшитый заголовок пропадёт, название станет прежним');
+    btn.classList.add('is-armed');
+    return;
+  }
+  if (card.dataset.burning || versionStore.getSnapshot(key)?.busy) return;
+  const statusEl = card.querySelector('.clip__title-status');
+  const show = (text, kind) => {
+    if (!statusEl) return;
+    statusEl.textContent = text;
+    statusEl.className = 'clip__title-status' + (kind ? ' is-' + kind : '');
+  };
+  const idle = () => {
+    btn.disabled = false;
+    btn.dataset.armed = '';
+    btn.classList.remove('is-armed');
+    btn.textContent = btn.dataset.idleText || t(tr, 'js_restore_btn', 'Вернуть исходное видео');
+  };
+  const links = clipFileLinks(card);
+  let clipUrl = links?.wideUrl;
+  if (!isValidClipUrl(clipUrl)) clipUrl = recoverClipUrl(card);
+  if (!isValidClipUrl(clipUrl)) {
+    show(t(tr, 'js_clip_url_damaged', 'Ссылка на исходный клип утеряна. Пожалуйста, обновите список клипов (перезагрузите страницу).'), 'error');
+    idle();
+    return;
+  }
+
+  const epoch = versionStore.generation();
+  const keyEpoch = versionStore.keyGeneration(key);
+  const jobId = CURRENT_JOB;
+  const currentCard = () => versionStore.generation() === epoch
+    && versionStore.keyGeneration(key) === keyEpoch && card.isConnected !== false;
+  btn.disabled = true;
+  btn.textContent = t(tr, 'js_restoring', 'Возвращаю…');
+  try {
+    const vertical = clipFileLinks(card)?.verticalUrl;
+    const reply = await restoreClipTitle(clipUrl, isValidClipUrl(vertical) ? vertical : null);
+    if (!currentCard()) return;
+    if (reply.kind === 'restored') {
+      const data = reply.data;
+      const title = typeof data.title === 'string' ? data.title : '';
+      [card].concat(twinCards(card)).forEach(target => applyBurnResult(target, data, title, tr));
+      show(t(tr, 'js_restored_ok', '✓ Возвращено исходное видео'), 'success');
+      return;
+    }
+    if (reply.kind === 'lost') {
+      const recovered = await reconcileClipVersion(card, 'v1', jobId, currentCard, tr);
+      if (recovered.stale) return;
+      if (recovered.authExpired) { show('', null); return; }
+      if (recovered.matched) { show(t(tr, 'js_restored_ok', '✓ Возвращено исходное видео'), 'success'); return; }
+      if (!recovered.checked) {
+        show(t(tr, 'js_clip_result_unknown', 'Не удалось проверить результат. Обновите страницу.'), 'error');
+        return;
+      }
+    }
+    const err = Object.assign(new Error(reply.kind === 'refused' && reply.detail ? String(reply.detail)
+      : `HTTP ${reply.status ?? 0}`), { status: reply.status });
+    if (err.status === 401) sessionExpired();
+    // 409 — точки возврата нет: это уже осмысленный текст сервера.
+    show(`${t(tr, 'js_restore_err', 'Не удалось вернуть')}: ` + (err.status === 409 ? err.message : burnErrorText(err, tr)), 'error');
+    if (statusEl) statusEl.title = err.message;
+    if (err.status === 409) btn.classList.add('hidden');
+  } finally {
+    if (card.isConnected !== false) idle();
   }
 }
 
@@ -6403,7 +6519,7 @@ async function reconcileClipVersion(card, expected, jobId, currentCard, tr) {
   if (!jobId || !card.dataset.serverKey) return { checked: false };
   const reply = await fetchJob(jobId, null, { timeoutMs: 8000 });
   if (!currentCard() || CURRENT_JOB !== jobId) return { stale: true };
-  if (reply.kind === 'signin') { askToSignIn(); return { authExpired: true }; }
+  if (reply.kind === 'signin') { sessionExpired(); return { authExpired: true }; }
   const clips = reply.kind === 'snapshot' && Array.isArray(reply.data.clips) ? reply.data.clips : [];
   const clip = clips.find(item => clipServerKey(item) === card.dataset.serverKey);
   if (!clip || !clip.active_version) return { checked: false };
@@ -6760,8 +6876,24 @@ function burnTicker(statusEl, label) {
 /* «Ошибка вшивания: HTTP 500» человеку, который правил название, не говорит
    ничего и не подсказывает, что делать. Код ответа переводится в понятную
    причину и понятное следующее действие; исходная строка остаётся в title. */
+/* Отказы работы с клипом, которые не зависят от действия (P fee811e, e929ede):
+   лимит хранения, частые запросы, пауза пилота, мало места на сервере. */
+function workRefusalText(err, tr) {
+  const status = err && err.status;
+  if (status === 402) return t(tr, 'quota_storage_empty',
+    'Лимит хранения готовых клипов исчерпан. Удалите старые нарезки или дождитесь их очистки.');
+  if (status === 429) return t(tr, 'js_ops_err_rate', 'Слишком часто — попробуйте через несколько минут.');
+  if (status === 503 && err.message === 'pilot_paused') return t(tr, 'js_pilot_paused',
+    'Новые задачи временно приостановлены. Готовые клипы и история доступны.');
+  if (status === 503 && err.message === 'disk_space_low') return t(tr, 'js_disk_space_low',
+    'На сервере мало свободного места. Новые задачи временно недоступны. Повторите позже.');
+  return null;
+}
+
 function burnErrorText(err, tr) {
   const status = err && err.status;
+  const refusal = workRefusalText(err, tr);
+  if (refusal) return refusal;
   // Ожидание упёрлось в предел (waitForRender): текст уже готов и переведён.
   if (err && err.errorType === 'stuck') return err.message;
   if (err && err.errorType === 'busy' && status === 404) {
@@ -6821,6 +6953,7 @@ function applyBurnResult(card, data, newTitle, tr) {
 
   // Прожиг, перекадрирование и переключение отвечают свежей историей версий.
   if (data.versions) setClipVersions(card, data.versions, data.active_version || data.version_id);
+  syncRestore(card, data);
 
   const player = card.querySelector('.clip__player');
   if (player) {
@@ -6984,7 +7117,7 @@ async function burnSingleCard(card, tr) {
   } catch (err) {
     stopTicker();
     if (!current()) return { ok: false, error: err };
-    if (err.status === 401) askToSignIn();
+    if (err.status === 401) sessionExpired();
     const liveStatus = currentCard().querySelector('.clip__title-status');
     if (liveStatus) {
       liveStatus.textContent = `${t(tr, 'js_burn_err', 'Ошибка вшивания')}: ${burnErrorText(err, tr)}`;
@@ -7061,7 +7194,7 @@ async function handleBurnAllTitles(e) {
 // дольше: без снятия старых обработчиков «детали» переключались бы дважды
 // (то есть не открывались), а оценка уходила бы на сервер повторно.
 if (clipClickHandlers) clipClickHandlers.forEach(h => document.removeEventListener('click', h));
-clipClickHandlers = [handleBurnAllTitles,
+clipClickHandlers = [handleBurnAllTitles, handleRestoreTitle,
                      handleMomentClick,
                      handleRevealTab, handleTileClick,
                      handleClipManageClick,

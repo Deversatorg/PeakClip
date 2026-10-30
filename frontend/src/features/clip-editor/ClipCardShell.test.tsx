@@ -16,6 +16,19 @@ const common = {
 }
 
 describe('ClipCardShell', () => {
+  it('renders the restore control in the footer, hidden unless the clip is restorable', () => {
+    const view = render(<article><ClipCardShell {...common} restore={{ visible: false, label: 'Вернуть исходное видео' }} /></article>)
+    const button = view.container.querySelector('.clip__foot .clip__restore')
+    expect(button).toHaveTextContent('Вернуть исходное видео')
+    expect(button).toHaveClass('hidden')
+    expect(button).toHaveAttribute('data-clip-id', 'clip-a')
+    view.unmount()
+    const shown = render(<article><ClipCardShell {...common} restore={{ visible: true, label: 'Вернуть' }} /></article>)
+    expect(shown.container.querySelector('.clip__restore')).not.toHaveClass('hidden')
+    shown.unmount()
+    expect(render(<article><ClipCardShell {...common} /></article>).container.querySelector('.clip__restore')).toBeNull()
+  })
+
   it('renders children for mounting into an existing article and preserves tab hosts and visibility', () => {
     const { container } = render(<article><ClipCardShell {...common} /></article>)
     const article = container.querySelector('article')

@@ -1399,9 +1399,7 @@ test('history editor ignores a delayed previous-account run response after accou
   }
 });
 
-test('restore and version switching offer sign-in when the editor session expires', {
-  skip: 'порция 5 — P08 («вернуть название» и версии в редакторе), 92-merge-log.md',
-}, async (t) => {
+test('restore and version switching offer sign-in when the editor session expires', async (t) => {
   const playwright = playwrightModule();
   if (!playwright) {
     if (process.env.PEAKCLIP_BROWSER_SMOKE_REQUIRED === '1') {

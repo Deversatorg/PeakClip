@@ -104,6 +104,6 @@ export default function VersionStrip({ domKey, versions, activeVersion, busy = f
         </button>
       })}
     </div>
-    <span className={`clip__vers-status${busy ? ' is-busy' : ''}${error ? ' is-error' : ''}`} aria-live="polite" role={error ? 'alert' : undefined}>{busy ? <span className="vh">{status || t('js_ver_switching', 'Переключаю…')}</span> : error || status || ''}</span>
+    <span className={`clip__vers-status${busy ? ' is-busy' : ''}${error ? ' is-error' : ''}${!busy && !error && status ? ' is-success' : ''}`} aria-live="polite" role={error ? 'alert' : undefined}>{busy ? <span className="vh">{status || t('js_ver_switching', 'Переключаю…')}</span> : error || status || ''}</span>
   </div>
 }
