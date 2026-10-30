@@ -16,11 +16,17 @@ PAGES = {
     # страницы, и словарь ступеней у них один файл на двоих.
     # ClipStage.jsx — окно правки клипа: общее для главной и истории в
     # профиле, но разметкой оно часть главной.
+    # ClipCardShell.jsx, ClipMedia.jsx и verdict.ts — разметка и тексты
+    # карточки клипа (оценка, слой заголовка, вердикт), которые React взял
+    # у legacy.js.
     "main": ["components/RunTool.jsx", "components/ClipStage.jsx", "legacy.js",
              "features/run/RunForm.tsx", "features/run/SourceCard.tsx",
              "features/run/YoutubePreview.tsx", "features/run/ParamsCard.tsx",
              "features/run/MethodCard.tsx", "features/run/SeqTimeline.tsx",
-             "features/run/formVersion.ts", "clipGrades.js"],
+             "features/run/formVersion.ts", "clipGrades.js",
+             "features/clip-editor/ClipCardShell.jsx",
+             "features/clip-editor/ClipMedia.jsx",
+             "features/clips/verdict.ts"],
     "training": ["pages/TrainingPage.jsx", "pages/TrainingPage.css", "training.js",
                  "trainingRating.js", "trainingPreview.js", "clipGrades.js"],
     "comparison": ["pages/ComparePage.jsx", "comparison.js"],
