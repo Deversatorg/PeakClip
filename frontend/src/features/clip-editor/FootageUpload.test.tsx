@@ -9,6 +9,7 @@ class MockXHR {
   status = 0
   responseText = ''
   onload?: () => void | Promise<void>
+  onerror?: () => void
   onabort?: () => void
   open = vi.fn()
   setRequestHeader = vi.fn((name: string, value: string) => { this.headers[name] = value })
@@ -29,6 +30,33 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('FootageUpload', () => {
+  it('P 83c7006: a dropped connection says the file may already be there', () => {
+    const { container } = render(<FootageUpload {...props} />)
+    fireEvent.change(container.querySelector<HTMLInputElement>('input[type="file"]')!,
+      { target: { files: [new File(['x'], 'clip.mp4')] } })
+    act(() => MockXHR.instances[0]!.onerror?.())
+    expect(props.onStatus).toHaveBeenLastCalledWith(expect.stringMatching(/файл мог уже добавиться.*безопасно выбрать тот же файл/), 'error')
+  })
+
+  it('P e736932: a busy footage refusal is explained, other server text is kept', async () => {
+    const { container } = render(<FootageUpload {...props} />)
+    const input = container.querySelector<HTMLInputElement>('input[type="file"]')!
+    for (const [detail, text] of [['footage_busy', 'Сейчас готовятся другие ролики'], ['Свой текст', 'Свой текст']] as const) {
+      fireEvent.change(input, { target: { files: [new File(['x'], 'a.mp4')] } })
+      const xhr = MockXHR.instances.at(-1)!
+      xhr.status = 503
+      xhr.responseText = JSON.stringify({ detail })
+      await act(async () => xhr.onload?.())
+      expect(props.onStatus).toHaveBeenLastCalledWith(expect.stringContaining(text), 'error')
+    }
+  })
+
+  it('P 55ecc73: the hint names the size, the own-file limit and the retention', () => {
+    render(<FootageUpload {...props} uploadMb={200} ownLimit={12} ownRetentionDays={5} />)
+    expect(screen.getByText(/до 200 МБ; до 12 своих файлов.*через 5 суток/)).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(/\{[nmd]\}/)
+  })
+
   it('uploads the raw file with the legacy headers and resets the input for retry', async () => {
     const { container } = render(<FootageUpload {...props} />)
     const input = container.querySelector<HTMLInputElement>('input[type="file"]')!

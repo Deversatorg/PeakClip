@@ -10,6 +10,9 @@ export interface FootageCatalogData {
   items?: FootageCatalogItem[]
   links?: boolean
   upload_mb?: number
+  /** P 55ecc73: сколько своих файлов и сколько суток они живут. */
+  own_limit?: number
+  own_retention_days?: number
   [key: string]: unknown
 }
 

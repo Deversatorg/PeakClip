@@ -456,9 +456,7 @@ test('verification link for another account does not unlock the active account',
   }
 });
 
-test('footage upload completion follows the current card after clip reconciliation', {
-  skip: 'порция 5 — P11 (загрузка ролика: неясный исход после обрыва), 92-merge-log.md',
-}, async (t) => {
+test('footage upload completion follows the current card after clip reconciliation', async (t) => {
   const playwright = playwrightModule();
   if (!playwright) {
     if (process.env.PEAKCLIP_BROWSER_SMOKE_REQUIRED === '1') {

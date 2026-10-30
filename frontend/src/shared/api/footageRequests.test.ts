@@ -58,7 +58,8 @@ it.each(named(PREPARE))('prepare, %s', async (scenario, fixture) => {
     const body = fixture.response.body as { duration: unknown; has_audio: unknown }
     expect(reply).toEqual({ kind: 'ready', duration: body.duration, hasAudio: !!body.has_audio })
   } else {
-    expect(reply).toEqual({ kind: 'failed' })
+    // Код отказа доходит до страницы (P e736932): пауза и занятые ролики объясняются.
+    expect(reply).toEqual({ kind: 'failed', detail: (fixture.response.body as { detail?: unknown } | null)?.detail })
   }
 })
 
@@ -66,7 +67,7 @@ it('prepare fails on a network error, a body that is not JSON and a JSON null', 
   answer(new TypeError('Failed to fetch'))
   expect(await prepareFootageItem('a')).toEqual({ kind: 'failed' })
   answer(new Response('<html>proxy</html>', { status: 502 }))
-  expect(await prepareFootageItem('a')).toEqual({ kind: 'failed' })
+  expect(await prepareFootageItem('a')).toEqual({ kind: 'failed', detail: undefined })
   answer(new Response('null', { status: 200 }))
   expect(await prepareFootageItem('a')).toEqual({ kind: 'failed' })
   answer(new Response('', { status: 200 }))
@@ -75,12 +76,20 @@ it('prepare fails on a network error, a body that is not JSON and a JSON null', 
 
 it.each(named(DELETE))('delete, %s', async (scenario, fixture) => {
   answer(replyOf(fixture))
-  expect(await deleteFootageItem('own 1')).toBe(scenario === 'ok')
+  const detail = (fixture.response.body as { detail?: unknown } | null)?.detail
+  expect(await deleteFootageItem('own 1')).toEqual(scenario === 'ok' ? { ok: true } : { ok: false, detail })
   expect(calls).toEqual([{ url: footageItemPath('own 1'), init: { method: 'DELETE' } }])
   expect(calls[0]!.url).toBe('/api/footage/own%201')
 })
 
 it('delete reports a network error as not deleted', async () => {
   answer(new TypeError('Failed to fetch'))
-  expect(await deleteFootageItem('own-1')).toBe(false)
+  expect(await deleteFootageItem('own-1')).toEqual({ ok: false })
+})
+
+it('P 5e1a19d / e736932: refusal codes reach the page', async () => {
+  answer(Response.json({ detail: 'footage_render_busy' }, { status: 409 }))
+  expect(await deleteFootageItem('own-1')).toEqual({ ok: false, detail: 'footage_render_busy' })
+  answer(Response.json({ detail: 'footage_busy' }, { status: 503 }))
+  expect(await prepareFootageItem('a')).toEqual({ kind: 'failed', detail: 'footage_busy' })
 })

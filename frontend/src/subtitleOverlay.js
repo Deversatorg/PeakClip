@@ -209,8 +209,9 @@ export function createSubtitleOverlay({ load = loadJassub, getTrack = subtitleTr
     if (entry.jassub._canvas?.isConnected) entry.jassub._canvas.remove();
   }
 
-  /* createCanvas (P 086a6c8): со вставкой JASSUB рисует на отдельном слое
-     поверх составного кадра, а не рядом с video. */
+  /** createCanvas (P 086a6c8): со вставкой JASSUB рисует на отдельном слое
+     поверх составного кадра, а не рядом с video.
+     @param {(() => any) | null} [createCanvas] */
   async function show(video, params, createCanvas = null) {
     const call = ++latest;
     stopFallback();

@@ -15,6 +15,7 @@ import {
   NEUTRAL_GRADE, changeCardColor, colorTabSummary, copyColorToTwins, resetCardColor,
 } from './features/clip-editor/colorGradeActions';
 import { deleteFootageItem, prepareFootageItem } from './shared/api/footageRequests';
+import { isWorkRefusalCode, workRefusalMessage } from './shared/workRefusal';
 import { switchClipVersion } from './shared/api/versionSwitch';
 import { restoreClipTitle } from './shared/api/restoreTitle';
 import ConnectedMusicCatalog from './features/clip-editor/ConnectedMusicCatalog.jsx';
@@ -64,6 +65,7 @@ import {
   devHeaders, initQuotaForm, quotaBlock, quotaRefusal, refreshQuota,
 } from './quotaForm.js';
 import { loadAccount, refreshAccount } from './useAccount.js';
+import { handleRenderSessionExpiry } from './renderSessionExpiry.js';
 import { errorText } from './components/auth/messages.js';
 import {
   RESEND_COOLDOWN, requestResend, resendButtonLabel, resendResultText,
@@ -1781,11 +1783,10 @@ function askToSignIn() {
   window.dispatchEvent(new CustomEvent('peakclip:need-account'));
 }
 
-/* 401 в редакторе: окно входа и перечитанный аккаунт (P handleRenderSessionExpiry),
-   чтобы шапка и стор прогона узнали, что сессии больше нет. */
+/* 401 в редакторе: окно входа и перечитанный аккаунт (P 83c7006), чтобы шапка
+   и стор прогона узнали, что сессии больше нет. */
 function sessionExpired() {
-  askToSignIn();
-  void refreshAccount();
+  handleRenderSessionExpiry({ status: 401 }, { askToSignIn, refreshAccount });
 }
 
 async function startJob() {
@@ -4597,7 +4598,7 @@ async function prepareFootage(card) {
   setFootageStatus(card, t(tr, 'js_foot_preparing', 'Готовлю ролик: у 4K это до минуты…'), 'busy');
   try {
     const reply = await prepareFootageItem(id);
-    if (reply.kind !== 'ready') throw new Error('prepare failed');
+    if (reply.kind !== 'ready') throw Object.assign(new Error('prepare failed'), { detail: reply.detail });
     const current = footageState(key).pick;
     if (!card.isConnected || !current || current.id !== id) return;   // пока ждали, выбрали другой ролик
     const duration = Number(reply.duration) || current.duration || 60;
@@ -4611,11 +4612,13 @@ async function prepareFootage(card) {
     if (item) { item.ready = true; item.duration = duration; }
     setFootageStatus(card, '');
     syncFootagePick(card);
-  } catch {
+  } catch (err) {
     const current = footageState(key).pick;
     if (card.isConnected && current && current.id === id) {
-      setFootageStatus(card, t(tr, 'js_foot_prepare_err',
-        'Не удалось подготовить ролик. Выберите другой или повторите позже.'), 'error');
+      // Пауза и занятые ролики (P e736932) объясняются; прочее — общим текстом.
+      setFootageStatus(card, isWorkRefusalCode(err?.detail)
+        ? workRefusalMessage(err.detail, (k, f) => t(tr, k, f), '')
+        : t(tr, 'js_foot_prepare_err', 'Не удалось подготовить ролик. Выберите другой или повторите позже.'), 'error');
     }
   }
 }
@@ -4672,8 +4675,11 @@ async function footageAdded(cardOrKey, item) {
    синхронизация всех карточек, где был выбран этот ролик. */
 async function deleteFootage(card, id) {
   const tr = currentTr();
-  if (!(await deleteFootageItem(id))) {
-    setFootageAddStatus(card, t(tr, 'js_foot_delete_err', 'Не удалось удалить ролик. Попробуйте ещё раз.'), 'error');
+  const deleted = await deleteFootageItem(id);
+  if (!deleted.ok) {
+    // P 5e1a19d: файл в обработке клипа — так и сказать.
+    setFootageAddStatus(card, workRefusalMessage(isWorkRefusalCode(deleted.detail) ? deleted.detail : null,
+      (k, f) => t(tr, k, f), t(tr, 'js_foot_delete_err', 'Не удалось удалить ролик. Попробуйте ещё раз.')), 'error');
     return false;
   }
   // Ролик мог стоять во вставке — и у этого клипа, и у других открытых.
@@ -6312,7 +6318,7 @@ async function rerenderSingleFraming(card, tr) {
     setUi: (status, busy) => setFramePanelUi(card, status, busy),
     hasState: () => framingStore.has(domKey),
     currentStatus: () => framingStore.get(domKey)?.status || null,
-    askToSignIn,
+    askToSignIn: sessionExpired,
     messages: {
       processing: t(tr, 'js_framing_processing', 'Рендер кадрирования в ffmpeg…'),
       queued: t(tr, 'js_render_queued', 'Ожидает свободного GPU…'),

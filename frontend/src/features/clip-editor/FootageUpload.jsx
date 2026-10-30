@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { useI18n } from '../../useI18n'
+import { workRefusalMessage } from '../../shared/workRefusal'
 
 const FILE_ACCEPT = 'video/mp4,video/quicktime,video/webm,video/x-matroska,image/jpeg,image/png,image/webp,.mp4,.mov,.webm,.mkv,.m4v,.jpg,.jpeg,.png,.webp'
 let accountEpoch = 0
 if (typeof window !== 'undefined') window.addEventListener('peakclip:account', () => { accountEpoch += 1 })
 
-/** @param {{domKey: string, visible?: boolean, linksAllowed?: boolean, uploadMb?: number, expanded?: boolean, onExpandedChange?: (expanded: boolean) => void, status?: {text?: string, kind?: string} | null, onStatus?: (text: string, kind: string) => void, onAdded?: (item: any) => Promise<void> | void}} props */
+/** @param {{domKey: string, visible?: boolean, linksAllowed?: boolean, uploadMb?: number, ownLimit?: number, ownRetentionDays?: number, expanded?: boolean, onExpandedChange?: (expanded: boolean) => void, status?: {text?: string, kind?: string} | null, onStatus?: (text: string, kind: string) => void, onAdded?: (item: any) => Promise<void> | void}} props */
 export default function FootageUpload({
-  domKey, visible = true, linksAllowed = false, uploadMb = 500, expanded = false,
+  domKey, visible = true, linksAllowed = false, uploadMb = 500, ownLimit = 30, ownRetentionDays = 10, expanded = false,
   onExpandedChange, status, onStatus, onAdded,
 }) {
   const { t } = useI18n()
@@ -24,7 +25,7 @@ export default function FootageUpload({
   const report = (text, kind) => {
     onStatus?.(text, kind)
   }
-  const fail = detail => report(detail || t('js_foot_add_err', 'Не удалось добавить файл.'), 'error')
+  const fail = detail => report(workRefusalMessage(detail, t, t('js_foot_add_err', 'Не удалось добавить файл.')), 'error')
 
   function upload(file, input) {
     const requestEpoch = accountEpoch
@@ -69,7 +70,9 @@ export default function FootageUpload({
     xhr.onerror = () => {
       if (xhrRef.current !== xhr) return
       xhrRef.current = null
-      if (requestEpoch === accountEpoch) fail('')
+      // P 83c7006: связь оборвалась после отправки — сервер мог уже сохранить файл.
+      if (requestEpoch === accountEpoch) report(t('js_foot_upload_uncertain',
+        'Связь прервалась: файл мог уже добавиться. Проверьте раздел «Своё»; если файла там нет, можно безопасно выбрать тот же файл ещё раз.'), 'error')
     }
     xhr.onabort = () => { if (xhrRef.current === xhr) xhrRef.current = null }
     report(t('js_foot_uploading', 'Загружаю: {n}%').replace('{n}', 0), 'busy')
@@ -99,7 +102,7 @@ export default function FootageUpload({
       if (requestEpoch === accountEpoch) report(t('js_foot_added', 'Добавлено в библиотеку.'), 'success')
     } catch (error) {
       if (requestEpoch === accountEpoch && error?.name !== 'AbortError') {
-        report(error?.message || t('js_foot_add_err', 'Не удалось добавить видео.'), 'error')
+        report(workRefusalMessage(error?.message, t, t('js_foot_add_err', 'Не удалось добавить видео.')), 'error')
       }
     } finally {
       if (alive.current) setLinkLoading(false)
@@ -116,7 +119,8 @@ export default function FootageUpload({
         <label className="clip__ghost clip__foot-filebtn" htmlFor={`footfile-${domKey}`}>
           {t('js_foot_file', 'Выбрать файл')}</label>
         <span className="clip__foot-filehint">
-          {t('js_foot_file_hint', 'Видео или фото (mp4, mov, webm, jpg, png, webp) до {n} МБ.').replace('{n}', uploadMb || 500)}
+          {t('js_foot_file_hint', 'Видео или фото (mp4, mov, webm, jpg, png, webp) до {n} МБ; до {m} своих файлов. Из длинного видео берутся первые три минуты. Свои файлы удаляются через {d} суток.')
+            .replace('{n}', uploadMb || 500).replace('{m}', ownLimit || 30).replace('{d}', ownRetentionDays || 10)}
         </span>
       </div>
       <form className="clip__foot-addrow clip__foot-linkrow" hidden={!linksAllowed} onSubmit={addLink}>
