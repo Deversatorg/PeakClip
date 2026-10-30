@@ -971,8 +971,23 @@ test('color controls update the preview and burn request, then reset to neutral'
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
     const card = page.locator('#clipStage .clip:not([hidden])');
     await card.locator('.clip__tab[data-tab="color"]').click();
+    const player = card.locator('.clip__player');
+    await page.waitForFunction(() => document.querySelector('#clipStage .clip:not([hidden]) .clip__player')?.readyState >= 1);
+    await player.evaluate(async video => {
+      window.__colorPreviewPlayer = video;
+      video.muted = true;
+      await video.play();
+    });
+    await page.waitForFunction(() => document.querySelector('#clipStage .clip:not([hidden]) .clip__player')?.currentTime >= 0.4,
+      null, { timeout: 5_000 });
+    const beforeEditTime = await player.evaluate(video => { video.pause(); return video.currentTime; });
     const brightness = card.locator('[data-grade="brightness"]');
     await brightness.fill('0.2');
+    assert.equal(await player.evaluate(video => video === window.__colorPreviewPlayer), true,
+      'editing color keeps the same video element');
+    const playbackTime = await player.evaluate(video => video.currentTime);
+    assert.ok(Math.abs(playbackTime - beforeEditTime) < 0.1,
+      `editing color keeps the playback position: ${playbackTime}`);
     assert.equal(await card.locator('[data-color-out="brightness"]').textContent(), '+0.20');
     assert.match(await card.locator('.clip__player').evaluate(video => video.style.filter), /brightness/);
     assert.match(await card.locator('.clip__tab[data-tab="color"] .clip__tab-val').textContent(), /Яркость|Brightness/i);
@@ -994,6 +1009,19 @@ test('color controls update the preview and burn request, then reset to neutral'
       'export points to the newly selected version');
     await brightness.fill('0.2');
     assert.equal(await card.locator('.clip__download').evaluate(button => button.classList.contains('is-burn')), true);
+    await page.waitForFunction(() => document.querySelector('#clipStage .clip:not([hidden]) .clip__player')
+      ?.style.filter.includes('brightness(0.923)'));
+    const filterBeforeListChange = await card.locator('.clip__player').evaluate(video => video.style.filter);
+    await page.locator('#clipStageClose').click();
+    const neighbor = page.locator('#clipDeck .cliptile[data-server-key="uid-c2"]');
+    await neighbor.hover();
+    await neighbor.locator('.cliptile__act--delete').click();
+    await page.locator('#clipToasts .cliptoast__undo').click();
+    await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]').click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    assert.equal(await card.locator('.clip__player').evaluate(video => video.style.filter), filterBeforeListChange,
+      'rebuilding the deck must preserve the active file’s baked color baseline');
+    assert.equal(JSON.parse(await card.locator('.clip__player').getAttribute('data-baked-grade')).brightness, 0.3);
     const primaryRequest = page.waitForRequest(req => req.method() === 'POST' && req.url().includes('/api/clips/rerender-title'));
     await card.locator('.clip__download').click();
     assert.equal((await primaryRequest).postDataJSON().color_grade.brightness, 0.2,
@@ -1052,6 +1080,268 @@ test('color edits stay in sync between the chat and ML cards for one clip', { ti
     await ml.locator('.clip__color-reset').click();
     await page.waitForFunction(() => document.querySelector('#clipsList .clip[data-clip-key^="chat-"] [data-grade="brightness"]')?.value === '0');
     assert.equal(await chat.locator('.clip__tab[data-tab="color"] .clip__tab-val').textContent(), '');
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
+// Baseline before moving color preview and version restoration out of legacy.js.
+test('color edits, version changes, and reset stay paired across chat and ML', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'color-version-job')
+      .replaceAll('<uuid:2>', 'color-version-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    const versions = [
+      { id: 'v1', version_id: 'v1', n: 1, kind: 'original', active: true, title: 'Клип c1' },
+      { id: 'v2', version_id: 'v2', n: 2, kind: 'burn', active: false, title: 'Клип c1' },
+    ];
+    reply.clips = [{ ...reply.clips[0], ranking_mode: 'chat_ml_union', chat_rank: 1, ml_rank: 1,
+      color_grade: null, versions, active_version: 'v1' }];
+    const state = await mockHome(page, site.base, {
+      'GET /api/title-style': { status: 200, body: { profiles: {}, bounds: {}, color_grade: {
+        defaults: { brightness: 0, contrast: 1, saturation: 1, gamma: 1 }, bounds: {},
+      } } },
+      'POST /api/jobs': { status: 202, body: { job_id: 'color-version-job' } },
+      'GET /api/jobs/color-version-job': { status: 200, body: reply },
+      'POST /api/clips/switch-version': request => {
+        const id = request.postDataJSON().version_id;
+        const original = id === 'v1';
+        return { status: 200, body: { ok: true, version_id: id, active_version: id,
+          versions: versions.map(version => ({ ...version, active: version.version_id === id })),
+          title: 'Клип c1', title_style: null, restored: original,
+          color_grade: original ? null : { brightness: 0.3, contrast: 1, saturation: 1, gamma: 1 },
+          music: null, footage: null, url: `/files/color-version-job/${id}.mp4`,
+          vertical_url: null, subtitle_url: null } };
+      },
+      'POST /api/clips/rerender-title': { status: 400, body: { detail: 'test refusal' } },
+    });
+    await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
+      body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length === 2);
+    await page.locator('#clipDeck .cliptile').first().click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    const chat = page.locator('#clipsList .clip[data-clip-key^="chat-"]');
+    const ml = page.locator('#clipsList .clip[data-clip-key^="ml-"]');
+    await chat.locator('.clip__tab[data-tab="color"]').click();
+    await chat.locator('[data-grade="brightness"]').fill('0.2');
+    await page.waitForFunction(() => document.querySelector('#clipsList .clip[data-clip-key^="ml-"] [data-grade="brightness"]')?.value === '0.2');
+    assert.match(await ml.locator('.clip__player').evaluate(video => video.style.filter), /brightness\(1\.2/);
+    const firstBurn = page.waitForRequest(req => req.method() === 'POST' && req.url().includes('/api/clips/rerender-title'));
+    await chat.locator('.clip__title-input').press('Control+Enter');
+    assert.equal((await firstBurn).postDataJSON().color_grade.brightness, 0.2);
+    await chat.locator('.clip__title-status.is-error').waitFor();
+    await chat.locator('.clip__ver[data-version-id="v2"]').click();
+    await page.waitForFunction(() => [...document.querySelectorAll('#clipsList .clip [data-grade="brightness"]')]
+      .length === 2 && [...document.querySelectorAll('#clipsList .clip [data-grade="brightness"]')]
+        .every(control => control.value === '0.3'));
+    for (const card of [chat, ml]) {
+      assert.match(await card.locator('.clip__player').evaluate(video => video.style.filter), /brightness\(1(?:\.000)?\)/);
+      assert.equal(JSON.parse(await card.locator('.clip__player').getAttribute('data-baked-grade')).brightness, 0.3);
+    }
+    await chat.locator('.clip__ver[data-version-id="v1"]').click();
+    await page.waitForFunction(() => [...document.querySelectorAll('#clipsList .clip [data-grade="brightness"]')]
+      .length === 2 && [...document.querySelectorAll('#clipsList .clip [data-grade="brightness"]')]
+        .every(control => control.value === '0'));
+    for (const card of [chat, ml]) {
+      assert.equal(await card.locator('.clip__player').getAttribute('data-baked-grade'), null);
+      assert.match(await card.locator('.clip__player').evaluate(video => video.style.filter), /brightness\(1(?:\.000)?\)/);
+    }
+    await page.locator('#clipStageNext').click();
+    await ml.locator('[data-grade="brightness"]').fill('0.2');
+    await page.waitForFunction(() => document.querySelector('#clipsList .clip[data-clip-key^="chat-"] [data-grade="brightness"]')?.value === '0.2');
+    await ml.locator('.clip__color-reset').click();
+    await page.waitForFunction(() => document.querySelector('#clipsList .clip[data-clip-key^="chat-"] [data-grade="brightness"]')?.value === '0');
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
+// Records the current late-metadata behavior before the separate color fix.
+test('color metadata arriving after a card initializes its panel and preview', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  let releaseMeta;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'late-color-job')
+      .replaceAll('<uuid:2>', 'late-color-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    const running = { ...reply, status: 'running' };
+    const metaGate = new Promise(resolve => { releaseMeta = resolve; });
+    let finishRun = false;
+    const state = await mockHome(page, site.base, {
+      'GET /api/title-style': async () => {
+        await metaGate;
+        return { status: 200, body: { profiles: {}, bounds: {}, color_grade: {
+          defaults: { brightness: 0, contrast: 1, saturation: 1, gamma: 1 }, bounds: {},
+        } } };
+      },
+      'POST /api/jobs': { status: 202, body: { job_id: 'late-color-job' } },
+      'GET /api/jobs/late-color-job': () => ({ status: 200, body: finishRun ? reply : running }),
+      'POST /api/clips/rerender-title': { status: 400, body: { detail: 'test refusal' } },
+    });
+    await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
+      body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    const card = page.locator('#clipsList .clip').first();
+    await card.waitFor({ state: 'attached' });
+    await card.evaluate(node => { window.__earlyColorCard = node; });
+    await card.locator('.clip__player').evaluate(node => { window.__earlyColorPlayer = node; });
+    assert.equal(await card.locator('.clip__color').count(), 0, 'no color state before metadata');
+    assert.equal(await card.locator('.clip__player').evaluate(video => video.style.filter), '');
+    const metaResponse = page.waitForResponse(response => response.url().endsWith('/api/title-style'));
+    releaseMeta();
+    await metaResponse;
+    await page.waitForFunction(async () => {
+      const { titleStyleMetaStore } = await import('/src/features/clip-editor/titleStyleMetaStore.ts');
+      return titleStyleMetaStore.getSnapshot()?.color_grade?.defaults?.brightness === 0;
+    });
+    await card.locator('.clip__color').waitFor({ state: 'attached', timeout: 5000 });
+    assert.equal(await card.locator('.clip__player').evaluate(node => node === window.__earlyColorPlayer), true,
+      'late metadata keeps the playing video element');
+    assert.notEqual(await card.locator('.clip__player').evaluate(video => video.style.filter), '',
+      'late metadata initializes the preview before another job poll');
+    const doneResponse = page.waitForResponse(async response =>
+      response.url().includes('/api/jobs/late-color-job') && (await response.json()).status === 'done');
+    finishRun = true;
+    await doneResponse;
+    await page.locator('#clipDeck .cliptile').first().click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    assert.equal(await card.evaluate(node => node === window.__earlyColorCard), true);
+    assert.equal(await card.locator('.clip__color').count(), 1, 'retained card keeps its color controls');
+    const request = page.waitForRequest(req => req.method() === 'POST' && req.url().includes('/api/clips/rerender-title'));
+    await card.locator('.clip__title-input').press('Control+Enter');
+    assert.deepEqual((await request).postDataJSON().color_grade,
+      { brightness: 0, contrast: 1, saturation: 1, gamma: 1 },
+      'later render uses the initialized color state');
+    await card.locator('.clip__title-status.is-error').waitFor();
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    releaseMeta?.();
+    await browser?.close();
+    await site.close();
+  }
+});
+
+test('a fresh card and a clip restored after undo take their color from the server', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'fresh-color-job')
+      .replaceAll('<uuid:2>', 'fresh-color-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    let serverGrade = null;
+    const state = await mockHome(page, site.base, {
+      'GET /api/title-style': { status: 200, body: { profiles: {}, bounds: {}, color_grade: {
+        defaults: { brightness: 0, contrast: 1, saturation: 1, gamma: 1 }, bounds: {},
+      } } },
+      'POST /api/jobs': { status: 202, body: { job_id: 'fresh-color-job' } },
+      'GET /api/jobs/fresh-color-job': () => ({ status: 200, body: { ...reply,
+        status: serverGrade ? 'done' : 'running',
+        clips: reply.clips.map((clip, index) => index < 2
+          ? { ...clip, color_grade: index === 0 ? serverGrade : serverGrade && {
+            brightness: 0.4, contrast: 1, saturation: 1, gamma: 1,
+          } } : clip) } }),
+    });
+    await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4',
+      body: fs.readFileSync(path.join(__dirname, '../../frontend/public/demo/hero-twitch.mp4')) }));
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.waitForFunction(async () => {
+      const { titleStyleMetaStore } = await import('/src/features/clip-editor/titleStyleMetaStore.ts');
+      return !!titleStyleMetaStore.getSnapshot()?.color_grade?.defaults;
+    });
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    const card = page.locator('#clipsList .clip').first();
+    await card.waitFor({ state: 'attached' });
+    await card.locator('[data-grade="brightness"]').waitFor({ state: 'attached' });
+    await card.evaluate(node => { window.__firstColorCard = node; });
+    assert.equal(await card.locator('[data-grade="brightness"]').inputValue(), '0');
+    const touched = page.locator('#clipsList .clip').nth(1);
+    await touched.evaluate(node => { window.__touchedColorCard = node; });
+    await page.locator('#clipDeck .cliptile[data-server-key="uid-c2"]').click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    await touched.locator('.clip__tab[data-tab="color"]').click();
+    await touched.locator('[data-grade="brightness"]').fill('0.2');
+    await page.locator('#clipStageClose').click();
+    const changedResponse = page.waitForResponse(async response => response.url().includes('/api/jobs/fresh-color-job')
+      && (await response.json()).clips?.[0]?.color_grade?.brightness === 0.3);
+    serverGrade = { brightness: 0.3, contrast: 1, saturation: 1, gamma: 1 };
+    await changedResponse;
+    await page.waitForFunction(() => {
+      const card = document.querySelector('#clipsList .clip');
+      return card && card !== window.__firstColorCard && card.querySelector('.clip__player')?.dataset.bakedGrade;
+    });
+    assert.equal(await card.locator('[data-grade="brightness"]').inputValue(), '0.3',
+      'the replacement takes the new server grade');
+    assert.equal(JSON.parse(await card.locator('.clip__player').getAttribute('data-baked-grade')).brightness, 0.3);
+    assert.match(await card.locator('.clip__player').evaluate(video => video.style.filter),
+      /brightness\(1(?:\.000)?\)/, 'the preview no longer darkens a file with baked brightness');
+    assert.equal(await touched.evaluate(node => node === window.__touchedColorCard), true,
+      'a card with a local color edit keeps its DOM node');
+    assert.equal(await touched.locator('[data-grade="brightness"]').inputValue(), '0.2',
+      'a touched card keeps its local grade despite a newer server grade');
+    await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]').click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    if (!await card.locator('.clip__panel[data-tab="color"]').isVisible()) {
+      await card.locator('.clip__tab[data-tab="color"]').click();
+    }
+    await card.locator('[data-grade="brightness"]').fill('0.2');
+    await page.locator('#clipStageClose').click();
+    const tile = page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]');
+    await tile.hover();
+    await tile.locator('.cliptile__act--delete').click();
+    await page.waitForFunction(() => !document.querySelector('#clipDeck .cliptile[data-server-key="uid-c1"]'));
+    await page.locator('#clipToasts .cliptoast__undo').click();
+    await page.waitForFunction(() => document.querySelector('#clipsList .clip .clip__color [data-grade="brightness"]'));
+    assert.equal(await card.locator('[data-grade="brightness"]').inputValue(), '0.3',
+      'undo creates a new card with the server grade, not the deleted edit');
     assert.deepEqual(state.errors, []);
     assert.deepEqual(state.unexpected, []);
   } finally {
@@ -1197,11 +1487,14 @@ test('footage selection controls persist layout and clear the preview', { timeou
       .replaceAll('<uuid:2>', 'clip-editor-footage-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
     reply.clips[0].vertical_url = '/files/clip-editor-footage-job/vertical.mp4';
     reply.clips[0].vertical_mode = 'split';
+    reply.clips[0].color_grade = { brightness: 0.3, contrast: 1, saturation: 1, gamma: 1 };
     let ownDeleted = false;
     let linked = false;
     let uploaded = false;
     let footageLoads = 0;
     const state = await mockHome(page, site.base, {
+      'GET /api/title-style': { status: 200, body: { profiles: {}, bounds: {},
+        color_grade: { defaults: { brightness: 0, contrast: 1, saturation: 1, gamma: 1 }, bounds: {} } } },
       'POST /api/jobs': { status: 202, body: { job_id: 'clip-editor-footage-job' } },
       'GET /api/jobs/clip-editor-footage-job': { status: 200, body: reply },
       'GET /api/footage': () => (++footageLoads === 1 ? { status: 500, body: { detail: 'temporary outage' } }
@@ -1253,6 +1546,43 @@ test('footage selection controls persist layout and clear the preview', { timeou
     await card.locator('.clip__foot-pick-name').waitFor();
     assert.equal(await card.locator('.clip__foot-pick-name').textContent(), 'Rain Loop');
     assert.equal(await card.locator('.clip__composite').count(), 1);
+    try {
+      await page.waitForFunction(() => {
+        const player = document.querySelector('#clipStage .clip:not([hidden]) .clip__player');
+        return !!player?.dataset.footBase && player.style.filter.includes('brightness(1.3)');
+      }, null, { timeout: 3_000 });
+    } catch (error) {
+      const playerState = await card.locator('.clip__player').evaluate(player => ({
+        src: player.getAttribute('src'), footBase: player.dataset.footBase, filter: player.style.filter,
+      }));
+      throw new Error(`Clean-base color was not active: ${JSON.stringify(playerState)}`, { cause: error });
+    }
+    await page.waitForFunction(() => document.querySelector('#clipStage .clip:not([hidden]) .clip__player')?.readyState >= 2);
+    await card.locator('.clip__composite').evaluate(canvas => {
+      const draw = CanvasRenderingContext2D.prototype.drawImage;
+      CanvasRenderingContext2D.prototype.drawImage = function (...args) {
+        if (this.canvas === canvas && args[0] === canvas.closest('.clip')?.querySelector('.clip__player')) {
+          window.__footageGradeFilter = this.filter;
+        }
+        return draw.apply(this, args);
+      };
+    });
+    await card.locator('.clip__player').evaluate(player => player.dispatchEvent(new Event('timeupdate')));
+    await page.waitForFunction(() => window.__footageGradeFilter?.startsWith('brightness(1.300)'));
+    const canvasFilterBeforeListChange = await page.evaluate(() => window.__footageGradeFilter);
+    await page.locator('#clipStageClose').click();
+    const neighboringTile = page.locator('#clipDeck .cliptile[data-server-key="uid-c2"]');
+    await neighboringTile.hover();
+    await neighboringTile.locator('.cliptile__act--delete').click();
+    await page.locator('#clipToasts .cliptoast__undo').click();
+    await page.locator('#clipDeck .cliptile[data-server-key="uid-c1"]').click();
+    await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
+    assert.equal(await card.locator('.clip__player').evaluate(player => player.style.filter.includes('brightness(1.3)')), true,
+      'rebuilding the deck keeps the clean-master color mode');
+    assert.notEqual(await card.locator('.clip__player').getAttribute('data-foot-base'), null);
+    await card.locator('.clip__player').evaluate(player => player.dispatchEvent(new Event('timeupdate')));
+    assert.equal(await page.evaluate(() => window.__footageGradeFilter), canvasFilterBeforeListChange,
+      'rebuilding the deck keeps the canvas clip band on the clean-master color');
     await card.locator('.clip__compplay').click();
     await page.waitForFunction(() => !document.querySelector('#clipStage .clip:not([hidden]) .clip__player')?.paused);
     assert.equal(await card.locator('.clip__compplay').getAttribute('aria-label'), 'Пауза');
@@ -1260,6 +1590,14 @@ test('footage selection controls persist layout and clear the preview', { timeou
     assert.equal(await card.locator('.clip__player').evaluate(video => video.muted), true);
     await card.locator('.clip__composite').click({ position: { x: 20, y: 20 } });
     await page.waitForFunction(() => document.querySelector('#clipStage .clip:not([hidden]) .clip__player')?.paused);
+    await card.locator('.clip__player').evaluate(player => player.dispatchEvent(new Event('timeupdate')));
+    await page.waitForFunction(() => window.__footageGradeFilter?.startsWith('brightness(1.300)'));
+    await card.locator('.clip__tab[data-tab="color"]').click();
+    // The player is paused, so no media event or animation frame follows the
+    // knob: the canvas must redraw from the color change itself.
+    await card.locator('[data-grade="brightness"]').fill('0.2');
+    await page.waitForFunction(() => window.__footageGradeFilter?.startsWith('brightness(1.200)'), null, { timeout: 3_000 });
+    await card.locator('.clip__tab[data-tab="footage"]').click();
     await card.locator('.clip__foot-posbtn[data-position="top"]').click();
     assert.equal(await card.locator('.clip__foot-posbtn[data-position="top"]').getAttribute('aria-pressed'), 'true');
     await card.locator('[data-foot="share"]').fill('0.5');
@@ -2088,7 +2426,12 @@ test('clip title is shared by twin cards and goes into the burn request', { time
     await card.locator('.clip__mode button[data-mode="intro"]').click();
     await page.clock.runFor(500);
     assert.equal(await overlay.evaluate(layer => layer.classList.contains('is-hidden')), true);
+    // Advance to a future browser time, then freeze it. A host-side Date can
+    // lag behind the clock after runFor and makes pauseAt reject a past time.
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 30_000)));
     await card.locator('.clip__title-input').fill('Общее имя');
+    await page.locator('#clipStage .clip:not([hidden]) .clip__title-overlay:not(.is-hidden)')
+      .waitFor({ timeout: 5_000 });
     // Карточка-пара, её наложение и плитки перерисовывает React по подписке на
     // хранилища — ждём их, а не читаем в тот же миг после ввода.
     await page.waitForFunction(() => {
@@ -2098,8 +2441,6 @@ test('clip title is shared by twin cards and goes into the burn request', { time
           && node.querySelector('.clip__title-overlay-text')?.textContent === 'ОБЩЕЕ ИМЯ')
         && tiles.length === 2 && tiles.every(name => name.textContent === 'Общее имя');
     }, null, { timeout: 5_000 });
-    await page.waitForFunction(() => !document.querySelector('#clipStage .clip:not([hidden]) .clip__title-overlay')
-      ?.classList.contains('is-hidden'), null, { timeout: 5_000 });
     assert.deepEqual(await twins(), [
       { key: 'chat', value: 'Общее имя', overlay: 'ОБЩЕЕ ИМЯ' },
       { key: 'ml', value: 'Общее имя', overlay: 'ОБЩЕЕ ИМЯ' },
@@ -2126,7 +2467,7 @@ test('clip title is shared by twin cards and goes into the burn request', { time
   }
 });
 
-test('late title-style metadata updates an existing clip overlay', { timeout: 60_000 }, async t => {
+test('late title-style metadata updates an existing clip overlay and controls', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен'); return; }
   const site = await startSite();
@@ -2169,6 +2510,9 @@ test('late title-style metadata updates an existing clip overlay', { timeout: 60
     const firstCard = page.locator('#clipsList .clip').first();
     await firstCard.waitFor({ state: 'attached' });
     await firstCard.evaluate(card => { window.__lateStyleCard = card; });
+    await firstCard.locator('.clip__player').evaluate(player => { window.__lateStylePlayer = player; });
+    assert.equal(await firstCard.locator('.clip__panel[data-tab="title"] input[data-knob="colour"]').count(), 0,
+      'the early card has no title controls before metadata');
     assert.equal(await firstCard.locator('.clip__title-overlay')
       .evaluate(layer => layer.style.getPropertyValue('--title-size')), '');
 
@@ -2181,6 +2525,8 @@ test('late title-style metadata updates an existing clip overlay', { timeout: 60
       const { titleStyleMetaStore } = await import('/src/features/clip-editor/titleStyleMetaStore.ts');
       return titleStyleMetaStore.getSnapshot()?.base_size?.tiktok_classic === 200;
     });
+    await firstCard.locator('.clip__panel[data-tab="title"] input[data-knob="colour"]')
+      .waitFor({ state: 'attached', timeout: 3_000 });
     const doneResponse = page.waitForResponse(async response =>
       response.url().includes('/api/jobs/late-style-job') && (await response.json()).status === 'done');
     finishRun = true;
@@ -2189,6 +2535,8 @@ test('late title-style metadata updates an existing clip overlay', { timeout: 60
     await page.waitForFunction(() => document.querySelector('#clipStage')?.open);
     assert.equal(await firstCard.evaluate(card => card === window.__lateStyleCard), true,
       'the same media node must survive the later server list');
+    assert.equal(await firstCard.locator('.clip__player').evaluate(player => player === window.__lateStylePlayer), true,
+      'the playing video element must survive the late title controls');
     try {
       await page.waitForFunction(() => {
         const card = document.querySelector('#clipsList .clip');
@@ -2209,6 +2557,43 @@ test('late title-style metadata updates an existing clip overlay', { timeout: 60
     assert.deepEqual(state.unexpected, []);
   } finally {
     releaseMeta?.();
+    await browser?.close();
+    await site.close();
+  }
+});
+
+test('title panel explains failed style metadata instead of going blank', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const done = fixture('GET /api/jobs/{job_id}', 'done').response.body;
+    const reply = JSON.parse(JSON.stringify(done).replaceAll('<uuid:1>', 'missing-style-job')
+      .replaceAll('<uuid:2>', 'missing-style-run').replaceAll('<ts>', '2026-10-21T19:00:00Z'));
+    const state = await mockHome(page, site.base, {
+      'GET /api/title-style': { status: 500, body: { detail: 'unavailable' } },
+      'POST /api/jobs': { status: 202, body: { job_id: 'missing-style-job' } },
+      'GET /api/jobs/missing-style-job': { status: 200, body: reply },
+    });
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await homeReady(page, state);
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="mode"][value="clip"]').check({ force: true });
+    await page.locator('#url').fill('https://www.twitch.tv/example/clip/TestClip');
+    for (const [name, value] of [['resolution', '720p'], ['vertical', 'off']]) {
+      await page.locator('label').filter({ has: page.locator(`input[name="${name}"][value="${value}"]`) }).click();
+    }
+    await page.waitForFunction(() => !document.querySelector('#startBtn')?.disabled);
+    await page.locator('#startBtn').click();
+    await page.locator('#clipDeck .cliptile').first().click();
+    const card = page.locator('#clipStage .clip:not([hidden])');
+    await card.locator('.clip__tab[data-tab="title"]').click();
+    await card.locator('.clip__panel[data-tab="title"] .clip__panel-empty')
+      .getByText(/Настройки не загрузились|Settings.*load/i).waitFor({ timeout: 3_000 });
+  } finally {
     await browser?.close();
     await site.close();
   }

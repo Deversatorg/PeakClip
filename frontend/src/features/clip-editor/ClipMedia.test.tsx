@@ -6,6 +6,8 @@ import { clipTitleProfileStore } from './clipTitleProfileStore'
 import { titleStyleStore } from './titleStyleStore'
 import { titleOverlayViewStore } from './titleOverlayViewStore'
 import { titleStyleMetaStore } from './titleStyleMetaStore'
+import { colorGradeStore } from './colorGradeStore'
+import { colorPreviewStore } from './colorPreviewStore'
 import * as versionStore from './versionStore'
 
 const props = {
@@ -22,6 +24,7 @@ describe('ClipMedia', () => {
   afterEach(() => {
     versionStore.clearAll(); clipTitleStore.clearAll(); clipTitleProfileStore.clearAll()
     titleStyleStore.clear(); titleOverlayViewStore.clearAll()
+    colorGradeStore.clear(); colorPreviewStore.clearAll()
     titleStyleMetaStore.set(null)
   })
 
@@ -68,6 +71,19 @@ describe('ClipMedia', () => {
 
     rerender(<ClipMedia {...props} />)
 
+    expect(container.querySelector('video')).toBe(video)
+  })
+
+  it('owns the video filter while color and baked file state change', () => {
+    colorGradeStore.set('clip-1', { brightness: 0.2, contrast: 1, saturation: 1, gamma: 1 })
+    colorPreviewStore.set('clip-1', { bakedGrade: '{"brightness":0.3}', cleanBase: false })
+    const { container } = render(<ClipMedia {...props} />)
+    const video = container.querySelector('video')!
+    expect(video.style.filter).toContain('brightness(0.923)')
+    act(() => colorPreviewStore.setCleanBase('clip-1', true))
+    expect(video.style.filter).toContain('brightness(1.200)')
+    act(() => colorGradeStore.change('clip-1', 'brightness', 0.3))
+    expect(video.style.filter).toContain('brightness(1.300)')
     expect(container.querySelector('video')).toBe(video)
   })
 

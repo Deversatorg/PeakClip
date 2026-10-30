@@ -1,0 +1,60 @@
+/* Color state and version restoration moved out of legacy.js. */
+
+const defaults = { brightness: 0, contrast: 1, saturation: 1, gamma: 1 }
+const grades = [null, undefined, {}, { brightness: 0.3 }, { brightness: -0.2, saturation: 1.5 },
+  '{"contrast":1.4}', 'broken', 0, false]
+
+function metadata(r) {
+  return r.pick([null, undefined, {}, { color_grade: null },
+    { color_grade: { defaults } }, { color_grade: { defaults: { ...defaults, gamma: 1.2 } } }])
+}
+
+function gradeStore(log) {
+  const entries = new Map()
+  return {
+    entries,
+    has(key) { log.push(['has', key]); return entries.has(key) },
+    get(key) { log.push(['get', key]); return entries.get(key) },
+    set(key, value) { log.push(['set', key, value]); entries.set(key, value); return value },
+  }
+}
+
+export default {
+  id: 10, title: 'состояние цвета и восстановление версии', base: '65417e7',
+  modules: ['colorGrade.js', 'features/clip-editor/colorGradeState.ts'],
+  oldModules: ['colorGrade.js'],
+  functions: ['colorGradeState', 'restoreVersionColorGrade'],
+  stubs({ cur }) {
+    const colorGrades = gradeStore(cur.log)
+    return {
+      colorGrades, titleStyleMeta: null,
+      syncColorControls(card) { cur.log.push(['sync', card?.key]) },
+    }
+  },
+  cases: {
+    colorGradeState(r, env) {
+      env.world.colorGrades.entries.clear()
+      const key = r.pick(['clip-1', 'chat-clip-1', '', null, 0])
+      const initial = r.pick(grades)
+      env.world.titleStyleMeta = metadata(r)
+      if (r.chance(0.35)) env.world.colorGrades.entries.set(key, r.pick(grades))
+      return { args: [key, initial], after: () => [...env.world.colorGrades.entries] }
+    },
+    restoreVersionColorGrade(r, env) {
+      env.world.colorGrades.entries.clear()
+      const key = r.pick(['clip-1', 'chat-clip-1', '', null])
+      const input = { dataset: { clipId: key } }
+      const card = r.chance(0.9) ? { key, dataset: { clipKey: key }, querySelector: () => input } : null
+      const data = r.chance(0.2) ? {} : { color_grade: r.pick(grades) }
+      env.world.titleStyleMeta = metadata(r)
+      if (r.chance(0.8)) env.world.colorGrades.entries.set(key, r.pick(grades))
+      return { args: [card, data], after: () => [...env.world.colorGrades.entries] }
+    },
+  },
+  mutations: [
+    { id: 'color-state-reinitializes-retained', file: 'features/clip-editor/colorGradeState.ts',
+      from: 'if (!store.has(key))', to: 'if (store.has(key))' },
+    { id: 'version-color-ignores-server', file: 'features/clip-editor/colorGradeState.ts',
+      from: 'parseColorGrade(raw) || {}', to: 'parseColorGrade(null) || {}' },
+  ],
+}

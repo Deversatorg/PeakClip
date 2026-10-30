@@ -66,6 +66,20 @@ it('две подписки делят один запрос активного 
   expect(get).toHaveBeenCalledOnce()
 })
 
+it('восстановление использует недавний ответ шапки до планового перезапроса', async () => {
+  const get = vi.fn(async (): Promise<ActiveReply> => active)
+  const store = makeStore({ active: get })
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(100_000)
+  try {
+    await store.discover()
+    clock.mockReturnValue(106_000)
+    expect(await store.recover()).toEqual({ kind: 'active', job })
+    expect(get).toHaveBeenCalledOnce()
+  } finally {
+    clock.mockRestore()
+  }
+})
+
 it('повторный монтаж подписчика не копит слушателей и запросы', async () => {
   const addWindow = vi.spyOn(window, 'addEventListener')
   const removeWindow = vi.spyOn(window, 'removeEventListener')

@@ -34,6 +34,7 @@ export function pickColorGrade(values) {
 /* CSS и FFmpeg используют разные формулы яркости/гаммы. Для интерактивного
    предпросмотра важны направление и величина изменения; финальный кадр точно
    считает FFmpeg. Гамма добавляется мягким множителем яркости средних тонов. */
+/** @param {object|null} [baked] */
 export function previewFilter(values, baked = null) {
   if (!values) return '';
   const base = baked || { brightness: 0, contrast: 1, saturation: 1, gamma: 1 };

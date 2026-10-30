@@ -74,4 +74,18 @@ describe('ColorGradeStore', () => {
     expect(firstListener).toHaveBeenCalledTimes(3)
     expect(secondListener).toHaveBeenCalledTimes(2)
   })
+
+  it('retains live clips and notifies a removed clip once', () => {
+    const store = new ColorGradeStore()
+    const removed = vi.fn()
+    store.set('live', { brightness: 0.2 })
+    store.set('gone', { brightness: 0.3 })
+    store.subscribe('gone', removed)
+    store.retain(new Set(['live']))
+    expect(store.get('live')).toEqual({ brightness: 0.2 })
+    expect(store.has('gone')).toBe(false)
+    expect(removed).toHaveBeenCalledTimes(1)
+    store.retain(new Set(['live']))
+    expect(removed).toHaveBeenCalledTimes(1)
+  })
 })

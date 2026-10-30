@@ -39,7 +39,7 @@ function setup(post: Reply, polls: Reply[]) {
     }
     throw new Error(`unexpected request: ${url}`)
   })
-  const setUi = vi.fn((next: FrameRenderStatus) => { status = next })
+  const setUi = vi.fn((next: FrameRenderStatus | null) => { status = next })
   const applyResult = vi.fn()
   const askToSignIn = vi.fn()
   const options: FrameRenderOptions = {
@@ -53,6 +53,7 @@ function setup(post: Reply, polls: Reply[]) {
       delay: async () => undefined, now: () => 0 }),
     applyResult,
     setUi,
+    hasState: () => true,
     currentStatus: () => status,
     askToSignIn,
     messages: { processing: 'Rendering', done: 'Done {version} ({mode})',
@@ -98,6 +99,13 @@ describe('runFrameRender with captured API responses', () => {
     await runFrameRender(h.options)
     expect(h.askToSignIn).toHaveBeenCalledOnce()
     expect(h.setUi).toHaveBeenLastCalledWith({ kind: 'refusal', text: 'Session expired' }, false)
+  })
+
+  it('clears busy while a retained framing state has no status', async () => {
+    const h = setup(queuedPost, [donePoll])
+    h.options.currentStatus = () => null
+    await runFrameRender(h.options)
+    expect(h.setUi).toHaveBeenLastCalledWith(null, false)
   })
 
   it('ignores a late result after a job change', async () => {
