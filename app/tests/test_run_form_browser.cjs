@@ -926,6 +926,42 @@ test('P f52b3c1: «Повторить» из истории заполняет �
   }
 });
 
+test('React-форма держит потолки тарифа в полях: клипы и качество', { timeout: 60_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) { t.skip('Playwright не установлен'); return; }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ serviceWorkers: 'block' });
+    const owner = fixture('GET /api/account/quota', 'owner').response;
+    let limited = false;
+    const plan = { ...owner.body.plan, maxClips: 3, maxHeight: 720 };
+    const state = await mockHome(page, site.base, {
+      'GET /api/account/quota': () => limited
+        ? { status: 200, body: { ...owner.body, unlimited: false, plan } } : owner,
+    });
+    await page.goto(site.base, { waitUntil: 'domcontentloaded' });
+    await page.locator('input[name="platform"][value="twitch"]').check({ force: true });
+    await page.locator('input[name="resolution"][value="1080p"]').check({ force: true });
+    assert.equal(await page.locator('#top').inputValue(), '5');
+    // Тариф пришёл после выбора (например, вход): поля следуют ему сразу.
+    limited = true;
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('peakclip:account',
+      { detail: { account: { email: 'owner@example.com' } } })));
+    await page.waitForFunction(() => document.querySelector('#top')?.max === '3');
+    await page.waitForFunction(() => document.querySelector('#top')?.value === '3', null, { timeout: 5_000 });
+    assert.equal(await page.locator('#top').inputValue(), '3');
+    assert.equal(await page.locator('input[name="resolution"][value="1080p"]').isDisabled(), true);
+    assert.equal(await page.locator('input[name="resolution"][value="720p"]').isChecked(), true);
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.unexpected, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});
+
 test('переключение legacy → React → legacy сохраняет активный прогон', { timeout: 60_000 }, async t => {
   const playwright = playwrightModule();
   if (!playwright) { t.skip('Playwright не установлен'); return; }

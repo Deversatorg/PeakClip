@@ -57,6 +57,17 @@ export default function RunForm() {
       return next
     })
   }, [devMode])
+  const { maxClips, maxHeight } = controller.limits
+  useEffect(() => {
+    // Потолки тарифа — прямо в полях (quotaForm.js applyLimits): лишние клипы
+    // срезаются, качество выше тарифа меняется на лучшее доступное.
+    // The plan arrives from the server; the form follows it once per change.
+    // oxlint-disable-next-line react/set-state-in-effect
+    if (state.top > maxClips) onChange({ top: maxClips })
+    // oxlint-disable-next-line react/set-state-in-effect
+    if (state.resolution && parseInt(state.resolution, 10) > maxHeight)
+      onChange({ resolution: (['1080p', '720p', '480p'] as const).find(value => parseInt(value, 10) <= maxHeight) ?? '' })
+  }, [maxClips, maxHeight, state.top, state.resolution, onChange])
   useEffect(() => writeSourceCredit(state.sourceCredit), [state.sourceCredit])
   useEffect(() => {
     if (previousPlatform.current === platform) return
@@ -87,7 +98,7 @@ export default function RunForm() {
         </div>
         <SourceCard state={state} onChange={onChange} onSubmit={controller.launch} onSourceInfo={onSourceInfo} />
         {state.platform && <div className="studio__row" id="studioRow">
-          <ParamsCard state={state} onChange={onChange} />
+          <ParamsCard state={state} onChange={onChange} limits={controller.limits} />
           {usesChatScan(state) && <MethodCard state={state} onChange={onChange}
             onStagedModelChange={controller.setStaged} />}
         </div>}

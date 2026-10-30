@@ -211,6 +211,6 @@ export function useRunController(form: RunFormState, youtubeDuration: number | n
 
   return { run, ready, sending, cancelling, error, resend, note, watchEvent, logs, cancelError,
     healthNote: healthNotice(health, t),
-    quotaHint: quota.hint?.text || null, launch, cancel, setStaged,
+    quotaHint: quota.hint?.text || null, limits: quota.limits, launch, cancel, setStaged,
   }
 }
