@@ -32,6 +32,11 @@ it('YouTube: последовательный режим, старт и озву
     DEFAULT_FORM, false)?.mode).toBe('highlights')
 })
 
+it('P 26a8e73: Kick восстанавливается, его режим — нарезка лучших моментов', () => {
+  expect(retryForm('error', { ...twitch, url: 'https://kick.com/video/1', platform: 'kick', mode: 'sequential' },
+    DEFAULT_FORM, false)).toMatchObject({ url: 'https://kick.com/video/1', platform: 'kick', mode: 'highlights' })
+})
+
 it('пул вне пределов метода заменяется автоматическим', () => {
   const form = retryForm('error', { ...twitch, candidate_count: 500 }, DEFAULT_FORM, false)!
   expect(form.candidateCount).toBe(24)
@@ -42,7 +47,7 @@ it.each([
   ['идущий прогон', 'running', twitch],
   ['нет настроек', 'error', null],
   ['нет адреса', 'error', { ...twitch, url: '' }],
-  ['платформа, которую повтор не поддерживает', 'error', { ...twitch, platform: 'kick' }],
+  ['площадка, которую запуск не принимает', 'error', { ...twitch, platform: 'vimeo' }],
 ] as const)('ничего не восстанавливает: %s', (_name, status, params) => {
   expect(retryForm(status, params, DEFAULT_FORM, false)).toBeNull()
 })

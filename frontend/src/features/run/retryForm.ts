@@ -1,5 +1,6 @@
 import { autoPool, poolBounds, reduceForm, rerankerValue, type Method, type RunFormState } from './formModel'
 import { formatTimelineTime } from './timelineModel'
+import { canRetryPlatform } from '../../retryRun'
 
 /** Сохранённые настройки законченного прогона (`job.retry_params`, P f52b3c1).
  * Сервер отдаёт их владельцу у законченного прогона: done, error, cancelled. */
@@ -36,7 +37,8 @@ export function retryForm(status: unknown, params: RetryParams | null | undefine
   base: RunFormState, devMode: boolean): RunFormState | null {
   if (!FINISHED.has(String(status)) || !params) return null
   const url = text(params.url)
-  const platform = params.platform === 'twitch' || params.platform === 'youtube' ? params.platform : null
+  // P 26a8e73: те же площадки, что принимает запуск, — и Kick.
+  const platform = canRetryPlatform(params.platform) ? params.platform as 'twitch' | 'youtube' | 'kick' : null
   if (!url || !platform) return null
 
   let next = reduceForm(base, { url, platform })
