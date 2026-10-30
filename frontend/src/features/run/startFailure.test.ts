@@ -28,8 +28,8 @@ describe('решение по отказу запуска', () => {
   it.each([
     [503, 'pilot_paused', 'js_pilot_paused'],
     [503, 'disk_space_low', 'js_disk_space_low'],
-    [503, 'queue_full', 'js_start_queue_full'],
-    [503, 'queue_unavailable', 'js_start_queue_unavailable'],
+    [503, 'queue_full', 'js_render_queue_full'],
+    [503, 'queue_unavailable', 'js_render_queue_unavailable'],
     [402, { code: 'storage_exhausted' }, 'js_start_storage_exhausted'],
   ] as const)('%s %j', (status, detail, key) => {
     expect(startFailure(refused(status, detail))).toMatchObject({ action: 'show', key })

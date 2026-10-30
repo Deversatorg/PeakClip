@@ -7,10 +7,11 @@ export type FailureDecision =
 
 /** One decision table for the old form and the new form's future start flow. */
 const CODE_TEXT: Record<string, { key: string; fallback: string }> = {
-  pilot_paused: { key: 'js_pilot_paused', fallback: 'Новые прогоны временно приостановлены. Попробуйте позже.' },
+  pilot_paused: { key: 'js_pilot_paused', fallback: 'Новые задачи временно приостановлены. Готовые клипы и история доступны.' },
   disk_space_low: { key: 'js_disk_space_low', fallback: 'Сейчас недостаточно места для обработки видео. Попробуйте позже.' },
-  queue_full: { key: 'js_start_queue_full', fallback: 'Очередь заполнена. Попробуйте позже.' },
-  queue_unavailable: { key: 'js_start_queue_unavailable', fallback: 'Очередь сейчас недоступна. Попробуйте позже.' },
+  // P ccb026e: отказ очереди при запуске говорит теми же словами, что и при перерисовке.
+  queue_full: { key: 'js_render_queue_full', fallback: 'Очередь обработки клипов заполнена. Повторите через несколько минут.' },
+  queue_unavailable: { key: 'js_render_queue_unavailable', fallback: 'Очередь обработки клипов временно недоступна. Повторите позже.' },
   storage_exhausted: { key: 'js_start_storage_exhausted', fallback: 'Не хватает места для новых клипов.' },
   email_not_verified: { key: 'auth_err_unverified', fallback: 'Сначала подтвердите адрес почты.' },
 }

@@ -9,7 +9,7 @@ const data = (patch: Record<string, unknown> = {}) => ({ ok: false, pilotPaused:
 it.each([
   ['ready', { status: 'ready', data: data({ ok: true }) }, null],
   ['unknown', { status: 'unknown', data: null }, null],
-  ['paused', { status: 'paused', data: data({ ok: true, pilotPaused: true }) }, 'Новые прогоны временно приостановлены'],
+  ['paused', { status: 'paused', data: data({ ok: true, pilotPaused: true }) }, 'Новые задачи временно приостановлены. Готовые клипы и история доступны'],
   ['unavailable', { status: 'unavailable', data: data() }, 'Сервис сейчас не может нарезать клипы'],
   ['unconfirmed', { status: 'unconfirmed', data: null }, 'Сервис сейчас не может нарезать клипы'],
   ['missing tools', { status: 'unavailable', data: data({ missing_tools: ['ffmpeg', 'yt-dlp'] }) },

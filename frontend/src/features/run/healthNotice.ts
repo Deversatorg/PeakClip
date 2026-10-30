@@ -6,7 +6,7 @@ type Translate = (key: string, fallback: string) => string
  * неизвестно (первый ответ в пути), причины нет: кнопка просто ждёт. */
 export function healthNotice(health: HealthState, t: Translate): string | null {
   if (health.status === 'paused')
-    return t('js_pilot_paused', 'Новые прогоны временно приостановлены. Попробуйте позже.')
+    return t('js_pilot_paused', 'Новые задачи временно приостановлены. Готовые клипы и история доступны.')
   if (health.status !== 'unavailable' && health.status !== 'unconfirmed') return null
   // Список недостающих программ сервер отдаёт только владельцу машины и администратору.
   const missing = health.data?.missing_tools
