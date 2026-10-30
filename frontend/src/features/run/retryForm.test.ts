@@ -37,6 +37,13 @@ it('P 26a8e73: Kick восстанавливается, его режим — н
     DEFAULT_FORM, false)).toMatchObject({ url: 'https://kick.com/video/1', platform: 'kick', mode: 'highlights' })
 })
 
+it('staging 2026-10-30: готовый клип Twitch восстанавливается в своём режиме', () => {
+  expect(retryForm('error', { url: 'https://clips.twitch.tv/Some-Clip', platform: 'twitch', mode: 'clip',
+    resolution: '720p', vertical: 'auto' }, DEFAULT_FORM, false)).toMatchObject({ platform: 'twitch', mode: 'clip' })
+  expect(retryForm('error', { url: 'https://kick.com/v/1', platform: 'kick', mode: 'clip' }, DEFAULT_FORM, false)?.mode)
+    .toBe('highlights')
+})
+
 it('пул вне пределов метода заменяется автоматическим', () => {
   const form = retryForm('error', { ...twitch, candidate_count: 500 }, DEFAULT_FORM, false)!
   expect(form.candidateCount).toBe(24)

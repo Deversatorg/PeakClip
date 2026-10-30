@@ -42,7 +42,10 @@ export function retryForm(status: unknown, params: RetryParams | null | undefine
   if (!url || !platform) return null
 
   let next = reduceForm(base, { url, platform })
-  next.mode = platform === 'youtube' && params.mode === 'sequential' ? 'sequential' : 'highlights'
+  // P знал только последовательный режим YouTube; «Готовый клип» Twitch (M
+  // 5b9bcad) иначе восстанавливался как нарезка лучших моментов и не запускался.
+  next.mode = platform === 'youtube' && params.mode === 'sequential' ? 'sequential'
+    : platform === 'twitch' && params.mode === 'clip' ? 'clip' : 'highlights'
   const numbers = {
     top: number(params.top), maxDuration: number(params.max_duration),
     ignoreStart: number(params.ignore_start), ignoreEnd: number(params.ignore_end),
