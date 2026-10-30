@@ -47,11 +47,13 @@ test('401 download requests sign-in without opening the protected URL', async (c
   const originalWarn = console.warn;
   console.warn = () => {};
   try {
+    // M 8в (owner decision): a refusal stays a refusal; the link is not opened
+    // inline. Production opened it here; only its 401 sign-in rule is ported.
     const signedResult = await forceDownload('https://storage.example/clip.mp4');
     assert.equal(signedResult, false);
     assert.equal(event?.detail?.reason, 'download');
     assert.equal(dispatches, 1);
-    assert.equal(clicks, 1);
+    assert.equal(clicks, 0);
 
     // The API redirects to signed S3 media. A storage-side 401 is not an
     // expired PeakClip session, even though the original route was /api/.
@@ -61,7 +63,7 @@ test('401 download requests sign-in without opening the protected URL', async (c
     const redirectedResult = await forceDownload('/api/clips/expired/download');
     assert.equal(redirectedResult, false);
     assert.equal(dispatches, 1);
-    assert.equal(clicks, 2);
+    assert.equal(clicks, 0);
   } finally {
     console.warn = originalWarn;
   }

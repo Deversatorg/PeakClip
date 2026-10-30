@@ -190,7 +190,7 @@ jobs:
       # Production's direct-Node contracts for download and media refresh belong
       # to portion 5; render-retry imports the pre-TypeScript bridge (portion 3).
       # They remain in the tree and in 92-merge-log.md until replaced by Vitest.
-      - run: node --test tests/auth-mutation-order.test.js tests/render-session-expiry.test.js
+      - run: node --test tests/auth-mutation-order.test.js tests/render-session-expiry.test.js tests/download.test.js tests/expired-media-refresh.test.js
         working-directory: frontend
       # P's compatible Node contracts stay required during the React port.
       - run: node --test tests/test_account_loader.cjs tests/test_account_ui.cjs tests/test_color_grade_ui.cjs tests/test_invite_link.cjs tests/test_retry_run.cjs tests/test_subtitle_cache.cjs tests/test_subtitle_fallback_ui.cjs tests/test_title_overlay.cjs tests/test_training_preview.cjs
