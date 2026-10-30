@@ -1,56 +1,40 @@
-/* Принудительное скачивание медиафайла.
-   В современных браузерах атрибут `download` у тегов <a> игнорируется для
-   cross-origin ссылок (например, MinIO на отдельном порту/домене), из-за чего
-   браузер открывал видео в новой вкладке.
-
-   Загрузка через blob() переносит файл в контекст текущей страницы и создаёт
-   same-origin blob:-ссылку, которая 100% заставляет браузер скачать файл.
-
-   Возвращает false, если файл не получен: тогда вызывающий говорит об этом
-   словами. Сервер, ответивший отказом (истёкшая подпись — 403 с XML
-   хранилища, нет исходника — 404, кончилась сессия — 401), — это именно
-   такой случай: раньше ссылка открывалась в новой вкладке и показывала
-   человеку этот XML или JSON. Запасная ссылка в новой вкладке осталась
-   только для сбоя самого запроса (CORS, сеть): файл там, скорее всего, есть.
-*/
+/* Проверить доступность файла коротким GET Range и передать скачивание
+   браузеру. У подписанного GET ссылка привязана к методу, поэтому HEAD
+   не подходит. Тело ответа сразу отменяется: MP4 не попадает в память JS.
+   Cross-origin имя задаёт Content-Disposition подписанной ссылки, а для
+   локального исходника работает атрибут download. */
 export async function forceDownload(url, filename = 'clip.mp4') {
   if (!url) return false;
-  let res;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
   try {
-    res = await fetch(url);
+    const res = await fetch(url, { headers: { Range: 'bytes=0-0' }, signal: controller.signal });
+    if (!res.ok) {
+      console.warn(`Download refused: HTTP ${res.status}`);
+      return false;
+    }
+    await res.body?.cancel();
   } catch (err) {
-    console.warn('Direct blob download failed, falling back to direct link:', err);
-    openDirect(url, filename);
-    return true;
+    // The check itself failed (CORS without Range, network, the 5 s timeout),
+    // not the file: hand the link to the browser as before. Callers pass only
+    // a fresh attachment link or a same-origin file here, so this never
+    // navigates the editor to an inline video. A refusal above stays a refusal.
+    console.warn('Download check failed, letting the browser download:', err);
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
   }
-  if (!res.ok) {
-    console.warn(`Download refused: HTTP ${res.status}`);
-    return false;
-  }
-  try {
-    const blob = await res.blob();
-    const objectUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = objectUrl;
-    a.download = filename || 'clip.mp4';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(objectUrl), 4000);
-    return true;
-  } catch (err) {
-    // Обрыв посреди тела: сам файл по ссылке есть, отдаём её браузеру.
-    console.warn('Blob read failed, falling back to direct link:', err);
-    openDirect(url, filename);
-    return true;
-  }
+  openDirect(url, filename);
+  return true;
 }
 
 function openDirect(url, filename) {
   const a = document.createElement('a');
   a.href = url;
   a.download = filename || 'clip.mp4';
-  a.target = '_blank';
+  // Общий обработчик document перехватывает a[download]. Временная ссылка
+  // уже прошла проверку и не должна снова вызывать startDownload.
+  a.addEventListener('click', event => event.stopPropagation(), { once: true });
   document.body.appendChild(a);
   a.click();
   a.remove();

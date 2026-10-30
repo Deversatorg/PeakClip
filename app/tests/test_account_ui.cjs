@@ -687,10 +687,12 @@ test('оценка беты: PUT несёт оценку целиком, сня�
     reply = { status: 200, body: { url: 'https://storage/clip.mp4?sig=1' } };
     assert.equal(await downloadUrl('f-1'), 'https://storage/clip.mp4?sig=1');
     assert.deepEqual([calls[0].url, calls[0].method], ['/api/clips/f-1/download', 'POST']);
+    assert.equal(await downloadUrl('f-1', 'Мой клип.mp4'), 'https://storage/clip.mp4?sig=1');
+    assert.deepEqual(calls[1].body, { filename: 'Мой клип.mp4' }, 'имя уходит серверу для Content-Disposition');
     reply = { status: 404, body: {} };
     assert.equal(await downloadUrl('f-1'), null, 'нет ссылки — вызывающий качает тем, что есть');
     assert.equal(await downloadUrl(''), null);
-    assert.equal(calls.length, 2, 'без id файла запроса нет');
+    assert.equal(calls.length, 3, 'без id файла запроса нет');
   } finally {
     globalThis.fetch = original;
   }

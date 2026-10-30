@@ -4,11 +4,11 @@
 без базы нет ни истории, ни владельцев, ни хранилища с подписанными ссылками.
 Роутер подключается вместе с аккаунтами (см. app.py).
 """
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 
 from api.deps import current_user, spend
-from api.schemas import ClipFavoriteRequest, ClipRatingRequest, RunPinRequest
+from api.schemas import ClipDownloadRequest, ClipFavoriteRequest, ClipRatingRequest, RunPinRequest
 from jobs import history, links
 from settings import settings
 
@@ -164,7 +164,8 @@ def download_clip(clip_id: str, user=Depends(current_user)):
 
 
 @router.post("/clips/{clip_id}/download")
-def start_clip_download(clip_id: str, user=Depends(current_user)):
+def start_clip_download(clip_id: str, payload: ClipDownloadRequest | None = Body(None),
+                        user=Depends(current_user)):
     """Свежая ссылка на скачивание — для кнопок «Скачать» в окне клипа и в истории.
 
     Скачанный клип — неявный сигнал беты «взял» (jobs/clip_feedback). Пишет
@@ -173,10 +174,12 @@ def start_clip_download(clip_id: str, user=Depends(current_user)):
     скачивание не оставляло следа вовсе.
 
     POST — потому что запрос записывает сигнал. Ответ — адрес, а не
-    перенаправление, как у GET выше: страница тянет файл сама (download.js),
-    тем же путём, что и до сигнала, и при сбое открывает этот адрес напрямую.
+    перенаправление, как у GET выше: страница проверяет ссылку коротким
+    запросом, после чего браузер скачивает файл напрямую без blob в JS.
+    Необязательное filename задаёт имя в Content-Disposition подписанной ссылки.
     """
-    url = links.clip_url(clip_id, user.id, disposition="attachment")
+    url = links.clip_url(clip_id, user.id, disposition="attachment",
+                         download_name=payload.filename if payload else None)
     if url is None:
         raise HTTPException(404, "Файл не найден")
     from jobs import clip_feedback

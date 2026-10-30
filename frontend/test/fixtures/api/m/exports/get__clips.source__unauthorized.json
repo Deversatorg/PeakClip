@@ -1,0 +1,30 @@
+{
+  "meta": {
+    "id": "m.exports.get__clips.source__unauthorized",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/clips/source",
+    "scenario": "unauthorized",
+    "capturedAt": "2026-10-28",
+    "notes": ""
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/clips/source",
+    "query": {
+      "clip": "/files/<uuid:1>/clip_1_0-01-00_Клип c1.mp4",
+      "target": "horizontal"
+    },
+    "headers": {},
+    "body": null
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Нужно войти"
+    }
+  }
+}

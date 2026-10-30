@@ -29,7 +29,7 @@ import FootageComposite from './features/clip-editor/FootageComposite.jsx';
 import * as versionStore from './features/clip-editor/versionStore';
 import ConnectedExportControls from './features/clip-editor/ConnectedExportControls.jsx';
 import { exportUiStore } from './features/clip-editor/exportUiStore';
-import { exportFilename } from './features/clip-editor/exportFilename';
+import { createExportActions } from './features/clip-editor/exportActions';
 import { clipCardShellHost } from './features/clip-editor/clipCardShellHost.jsx';
 import { clearMomentsPanel, renderMomentsPanel } from './features/clips/momentsHost.jsx';
 import { momentRows } from './features/clips/moments';
@@ -59,7 +59,6 @@ import {
 } from './colorGrade.js';
 import { GRADES, GRADE_HINT, gradeLabel } from './clipGrades.js';
 // Шкала беты — своя, с лабораторной (clipGrades.js выше) не путать: у беты 0 — сломанный клип.
-import { downloadUrl } from './clipRating.js';
 import {
   devHeaders, initQuotaForm, quotaBlock, quotaRefusal, refreshQuota,
 } from './quotaForm.js';
@@ -110,7 +109,6 @@ import { fetchModelStatus } from './shared/api/modelStatus';
 import { fetchSourceInfoResponse } from './shared/api/sourceInfo';
 import { fetchMe } from './shared/api/account';
 import { readSourceCredit, writeSourceCredit } from './shared/storage/sourceCredit';
-import { forceDownload } from './download.js';
 // Арифметика ленты музыки — чистые функции. Те, что читают карточку клипа
 // (trackDuration, clipDuration, clipPeak, musicFragment, slipBase, dropUnderPeak,
 // seatFragment), остаются здесь обёртками с прежними именами; чистые ядра
@@ -223,6 +221,10 @@ let resultsPortStop = null;
 
 export function initLegacy({ runForm = 'legacy' } = {}) {
   const translations = (typeof window !== 'undefined' && window.translations) ? window.translations : {};
+  const exportActions = createExportActions({
+    clipFileLinks, clipTitle, isValidClipUrl, t, unbakedDecor, unbakedCards,
+    burnSingleCard, stageCard, currentJob: () => CURRENT_JOB,
+  });
   // initLegacy запускается на главной (форма запуска + окно клипа) и во
   // вкладке истории профиля, где есть только окно клипа (ClipStage). Всё, что
   // вешается на поля формы при запуске, делается только там, где форма есть:
@@ -1960,7 +1962,7 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   footageSelectionStore.clearAll();
   versionStore.clearAll();
   exportUiStore.clearAll();
-  exportUiStore.setBatchBusy(isBatchBurning);
+  exportUiStore.setBatchBusy(exportActions.isBatchBurning);
   colorGrades.clear(); colorPreviewStore.clearAll();
   framingStore.clear();
   subtitleStates.clear();
@@ -4864,10 +4866,10 @@ function renderExportControls(card) {
     getOtherUnbakedCount: () => unbakedCards().length,
     hasUnbaked: !!now,
     decorNote,
-    onPrimary: () => burnAndDownload(card, currentTr()),
+    onPrimary: () => exportActions.burnAndDownload(card, currentTr()),
     onBurn: () => burnSingleCard(card, currentTr()),
-    onBurnAll: () => burnAllCards(currentTr(), card),
-    onSource: () => downloadSource(card, currentTr()),
+    onBurnAll: () => exportActions.burnAllCards(currentTr(), card),
+    onSource: () => exportActions.downloadSource(card, currentTr()),
   }), { afterRelease: () => exportUiStore.delete(key) });
 }
 
@@ -4907,44 +4909,6 @@ function unbakedCards() {
 
 function closeDownloadMenu(card) {
   if (card) setExportMenu(card, false);
-}
-
-/* Исходник: чистый мастер с сервера (GET /api/clips/source), той же формы,
-   что главная кнопка, — 9:16 или 16:9. */
-function downloadSource(card, tr) {
-  const input = card.querySelector('.clip__title-input');
-  const btn = card.querySelector('.clip__download');
-  if (!input || !btn) return;
-  const links = clipFileLinks(card);
-  const vertical = btn.dataset.fmt === '9:16' && isValidClipUrl(links?.verticalUrl);
-  const clip = vertical ? links.verticalUrl : links?.wideUrl;
-  const url = '/api/clips/source?' + new URLSearchParams({
-    clip: decodeURI(clip), target: vertical ? 'vertical' : 'horizontal' }).toString();
-  const title = clipTitle(card).trim() || 'clip';
-  const status = card.querySelector('.clip__title-status');
-  // Расширение — по адресу самого клипа: у маршрута исходника его нет.
-  forceDownload(url, exportFilename(`${title} — ${t(tr, 'js_dl_source_name', 'исходник')}`, clip))
-    .then(ok => {
-      if (ok || !status) return;
-      status.textContent = t(tr, 'js_dl_source_err', 'Исходник не скачался. Обновите страницу и попробуйте ещё раз.');
-      status.className = 'clip__title-status is-error';
-    });
-}
-
-/* Вшить всё, что видно в окне, и отдать получившийся файл. */
-async function burnAndDownload(card, tr) {
-  if (card.dataset.burning) return;
-  if (!unbakedDecor(card)) {
-    downloadCard(card);
-    return;
-  }
-  const res = await burnSingleCard(card, tr);
-  if (res.ok) downloadCard(stageCard(card.dataset.clipKey) || card);
-}
-
-function downloadCard(card) {
-  const btn = card && card.querySelector('.clip__download');
-  if (btn && btn.href) startDownload(btn);
 }
 
 /* Подпись кнопки следует за правками: любой клик или ввод в карточке может
@@ -5524,7 +5488,7 @@ function resultSnapshot(jobId, data) {
     titleStyles.clear(); titleOverlayViewStore.clearAll();
     versionStore.clearAll(); exportUiStore.clearAll();
     clipFileLinksStore.clearAll(); clipTitleStore.clearAll(); clipTitleProfileStore.clearAll();
-    exportUiStore.setBatchBusy(isBatchBurning); colorGrades.clear(); colorPreviewStore.clearAll();
+    exportUiStore.setBatchBusy(exportActions.isBatchBurning); colorGrades.clear(); colorPreviewStore.clearAll();
     musicPicks.clear(); musicLaneStore.clear();
     footageSelectionStore.clearAll();
     framingStore.clear();
@@ -7010,8 +6974,6 @@ async function burnSingleCard(card, tr) {
   }
 }
 
-let isBatchBurning = false;
-
 function disarmBurnAll(allBtns, restoreText = true) {
   allBtns.forEach(b => {
     b.dataset.armed = '';
@@ -7034,7 +6996,7 @@ async function handleBurnAllTitles(e) {
 
   const btn = e.target.closest('.btn--burn-all');
   if (!btn) return;
-  if (isBatchBurning) return;
+  if (exportActions.isBatchBurning) return;
 
   const tr = currentTr();
   const allBtns = Array.from(document.querySelectorAll('.btn--burn-all'));
@@ -7060,87 +7022,7 @@ async function handleBurnAllTitles(e) {
 
   // Второй клик запускает пакетный прожиг
   disarmBurnAll(allBtns, false);
-  await burnAllCards(tr, null);
-}
-
-/* Вшить оформление во все клипы прогона, где в файле не то, что в окне.
-   Уже вшитые не трогаются: прожиг стоит минут, а новая версия с тем же
-   содержимым никому не нужна. Ход виден на кнопке над колодой и, если
-   запуск из меню клипа, — в строке статуса этого клипа. */
-async function burnAllCards(tr, fromCard) {
-  if (isBatchBurning) return;
-  const jobId = CURRENT_JOB;
-  const allBtns = Array.from(document.querySelectorAll('.btn--burn-all'));
-  const cards = unbakedCards();
-  const note = fromCard && fromCard.querySelector('.clip__title-status');
-  const say = (text, cls = '') => {
-    if (!note) return;
-    note.textContent = text;
-    note.className = 'clip__title-status' + (cls ? ' ' + cls : '');
-  };
-  const progress = (done) => t(tr, 'js_burn_all_progress', 'Вшиваю ({done}/{total})…')
-    .replace('{done}', String(done)).replace('{total}', String(cards.length));
-
-  if (!cards.length) {
-    allBtns.forEach(b => {
-      b.textContent = t(tr, 'js_burn_all_none', 'Во всех клипах всё вшито');
-      setTimeout(() => {
-        b.textContent = b.dataset.idleText || t(tr, 'js_burn_all_btn', 'Вшить во все клипы');
-      }, 3000);
-    });
-    say(t(tr, 'js_burn_all_none', 'Во всех клипах всё вшито'));
-    return;
-  }
-
-  isBatchBurning = true;
-  exportUiStore.setBatchBusy(true);
-  allBtns.forEach(b => {
-    if (!b.dataset.idleText) b.dataset.idleText = b.textContent.trim();
-    b.disabled = true;
-    b.classList.add('is-burning');
-    b.textContent = progress(0);
-  });
-
-  let doneCount = 0;
-  let failedCount = 0;
-  for (let i = 0; i < cards.length; i++) {
-    if (CURRENT_JOB !== jobId) break;
-    allBtns.forEach(b => { b.textContent = progress(i + 1); });
-    if (cards[i] !== fromCard) say(progress(i + 1));
-    // Исключение одной карточки (кривая ссылка в decodeURI, испорченный
-    // выбор трека) не должно обрывать пачку: иначе isBatchBurning оставался
-    // true, а кнопки «Вшить во все» и меню «Скачать» — выключенными до
-    // перезагрузки страницы.
-    let res;
-    try {
-      res = await burnSingleCard(cards[i], tr);
-    } catch (err) {
-      console.error('Burn failed', err);
-      res = { ok: false, error: err };
-    }
-    if (res.ok) doneCount++;
-    else failedCount++;
-  }
-
-  isBatchBurning = false;
-  exportUiStore.setBatchBusy(false);
-  if (CURRENT_JOB !== jobId) return;
-  const summary = failedCount === 0
-    ? t(tr, 'js_burn_all_done', '✓ Вшито во все клипы') + ` (${doneCount})`
-    : t(tr, 'js_burn_all_partial', 'Вшито {done} из {total}')
-        .replace('{done}', String(doneCount)).replace('{total}', String(cards.length)) +
-      ` (${failedCount} ${t(tr, 'js_burn_all_failed', 'с ошибкой')})`;
-  say(summary, failedCount === 0 ? 'is-success' : 'is-error');
-  allBtns.forEach(b => {
-    b.disabled = false;
-    b.classList.remove('is-burning');
-    if (failedCount === 0) b.classList.add('is-success');
-    b.textContent = summary;
-    setTimeout(() => {
-      b.classList.remove('is-success');
-      b.textContent = b.dataset.idleText || t(tr, 'js_burn_all_btn', 'Вшить во все клипы');
-    }, 4500);
-  });
+  await exportActions.burnAllCards(tr, null);
 }
 
 // initLegacy запускается при каждом заходе на главную, а document живёт
@@ -7662,7 +7544,7 @@ function setPageSource(src, syncForm) {
       titleStyles.clear(); titleOverlayViewStore.clearAll();
       versionStore.clearAll(); exportUiStore.clearAll();
       clipFileLinksStore.clearAll(); clipTitleStore.clearAll(); clipTitleProfileStore.clearAll();
-      exportUiStore.setBatchBusy(isBatchBurning); colorGrades.clear(); colorPreviewStore.clearAll();
+      exportUiStore.setBatchBusy(exportActions.isBatchBurning); colorGrades.clear(); colorPreviewStore.clearAll();
       musicPicks.clear(); musicLaneStore.clear();
       footageSelectionStore.clearAll();
       framingStore.clear();
@@ -7689,7 +7571,7 @@ function setPageSource(src, syncForm) {
     // прожиг того, что окно показывает, и файл по готовности.
     const card = stageCard(key);
     if (card && intent === 'edit') openDecorTab(card, firstUnbakedTab(card));
-    else if (card && intent === 'burn') burnAndDownload(card, currentTr());
+    else if (card && intent === 'burn') exportActions.burnAndDownload(card, currentTr());
   }
 
   if (typeof window !== 'undefined') {
@@ -7723,6 +7605,20 @@ function setPageSource(src, syncForm) {
     settle: resultSettle,
   });
 
+  // initLegacy runs on every visit to the home page and history. Replace the
+  // previous handler so one click never starts several downloads.
+  if (downloadClickHandler) document.removeEventListener('click', downloadClickHandler);
+  downloadClickHandler = (event) => {
+    const btn = event.target.closest('.clip__download, a[download]');
+    if (!btn || !btn.href) return;
+    if (btn.href.startsWith('blob:') || btn.href.startsWith('data:')) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    exportActions.startDownload(btn);
+  };
+  document.addEventListener('click', downloadClickHandler);
+
   // Вкладка истории открывает окно правки этим вызовом (ClipHistoryTab).
   return { openRunForEditing };
 }
@@ -7755,73 +7651,4 @@ function refreshExpiredMedia(event) {
 }
 // Ошибки медиа не всплывают, поэтому слушаем на погружении.
 document.addEventListener('error', refreshExpiredMedia, true);
-
-/* Свежая подписанная ссылка на файл, который играет плеер карточки.
-
-   Ссылка в карточке живёт 15 минут, а окно клипа держат открытым часами.
-   Плеер обновляет её сам по ошибке загрузки (refreshExpiredMedia), а
-   скачивание раньше брало то, что лежало в href: хранилище отвечало
-   «Request has expired», и человеку открывалась страница с XML. Главная
-   «Скачать» качает тот же файл, что играет плеер, — его id и спрашиваем.
-   Спрашиваем POST /api/clips/{id}/download, а не /url: ссылка та же, но
-   сервер заодно отмечает, что клип взяли (сигнал беты, clipRating.js). */
-async function freshDownloadUrl(btn) {
-  if (!btn.classList.contains('clip__download')) return null;
-  const card = btn.closest('.clip');
-  const player = card && card.querySelector('.clip__player');
-  const fileId = player && player.dataset.fileId;
-  if (!fileId) return null;   // локальный инструмент: ссылки не подписаны и не протухают
-  return downloadUrl(fileId);
-}
-
-// Принудительное скачивание медиафайла вместо открытия в новой вкладке.
-// initLegacy зовут при каждом заходе на главную и в историю, а document
-// живёт дольше: без снятия прежнего обработчика один клик качал файл столько
-// раз, сколько раз открывали страницу.
-if (downloadClickHandler) document.removeEventListener('click', downloadClickHandler);
-downloadClickHandler = (event) => {
-  const btn = event.target.closest('.clip__download, a[download]');
-  if (!btn || !btn.href) return;
-  if (btn.href.startsWith('blob:') || btn.href.startsWith('data:')) return;
-
-  event.preventDefault();
-  event.stopPropagation();
-  startDownload(btn);
-};
-document.addEventListener('click', downloadClickHandler);
-
-function startDownload(btn) {
-  // Если кнопка не задаёт имя, берём его из адреса файла.
-  const filename = btn.getAttribute('download')
-    || decodeURIComponent(String(btn.href).split('?')[0].split('/').pop() || 'clip.mp4');
-  btn.style.pointerEvents = 'none';
-  btn.style.opacity = '0.7';
-
-  freshDownloadUrl(btn)
-    .then((fresh) => {
-      if (fresh) btn.href = fresh;
-      return forceDownload(fresh || btn.href, filename);
-    })
-    .then((ok) => {
-      // Отказ сервера (forceDownload больше не открывает его вкладкой с XML)
-      // — словами в строке статуса карточки, а не молча.
-      if (ok) return;
-      const card = btn.closest('.clip, .cliptile');
-      const status = card && card.querySelector('.clip__title-status');
-      const lang = localStorage.getItem('ui_lang') || 'ru';
-      const dict = (window.translations && window.translations[lang]) || {};
-      const text = dict.js_dl_err || 'Файл не скачался. Обновите страницу и попробуйте ещё раз.';
-      if (status) {
-        status.textContent = text;
-        status.className = 'clip__title-status is-error';
-      } else {
-        window.alert(text);
-      }
-    })
-    .finally(() => {
-      btn.style.pointerEvents = '';
-      btn.style.opacity = '';
-    });
-}
-
 

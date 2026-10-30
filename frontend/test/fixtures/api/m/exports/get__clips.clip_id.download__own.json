@@ -1,0 +1,27 @@
+{
+  "meta": {
+    "id": "m.exports.get__clips.clip_id.download__own",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/clips/{clip_id}/download",
+    "scenario": "own",
+    "capturedAt": "2026-10-28",
+    "notes": "Настоящая запись Clip и проверка владельца; только подпись S3 подменена на детерминированную ссылку fixture-storage.invalid. Бакет не затронут."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/clips/<uuid:1>/download",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 307,
+    "headers": {
+      "location": "https://fixture-storage.invalid/fixture-bucket/users/<uuid:2>/runs/<uuid:3>/clip_1_0-01-00_%D0%9A%D0%BB%D0%B8%D0%BF%20c1.mp4?response-content-disposition=attachment%3B%20filename%2A%3DUTF-8%27%27clip_1_0-01-00_%25D0%259A%25D0%25BB%25D0%25B8%25D0%25BF%2520c1.mp4"
+    },
+    "body": null
+  }
+}

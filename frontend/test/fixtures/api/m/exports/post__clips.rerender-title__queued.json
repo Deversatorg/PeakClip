@@ -1,0 +1,33 @@
+{
+  "meta": {
+    "id": "m.exports.post__clips.rerender-title__queued",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/clips/rerender-title",
+    "scenario": "queued",
+    "capturedAt": "2026-10-28",
+    "notes": "Настоящая задача RQ в Redis DB 15; воркер не запущен, задача удалена после ответа."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/clips/rerender-title",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "clip_url": "/files/<uuid:1>/clip_1_0-01-00_Клип c1.mp4",
+      "new_title": "Новое название"
+    }
+  },
+  "response": {
+    "status": 202,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "render_id": "<uuid:2>"
+    }
+  }
+}

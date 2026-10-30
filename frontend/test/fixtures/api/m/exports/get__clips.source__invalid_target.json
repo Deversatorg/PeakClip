@@ -1,0 +1,45 @@
+{
+  "meta": {
+    "id": "m.exports.get__clips.source__invalid_target",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/clips/source",
+    "scenario": "invalid_target",
+    "capturedAt": "2026-10-28",
+    "notes": ""
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/clips/source",
+    "query": {
+      "clip": "/files/<uuid:1>/clip_1_0-01-00_Клип c1.mp4",
+      "target": "square"
+    },
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 422,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": [
+        {
+          "type": "literal_error",
+          "loc": [
+            "query",
+            "target"
+          ],
+          "msg": "Input should be 'horizontal' or 'vertical'",
+          "input": "square",
+          "ctx": {
+            "expected": "'horizontal' or 'vertical'"
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "meta": {
+    "id": "m.exports.post__clips.rerender-title__missing_file",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/clips/rerender-title",
+    "scenario": "missing_file",
+    "capturedAt": "2026-10-28",
+    "notes": ""
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/clips/rerender-title",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "clip_url": "/files/<uuid:1>/absent.mp4",
+      "new_title": "Новое название"
+    }
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Файл клипа не найден: absent.mp4"
+    }
+  }
+}

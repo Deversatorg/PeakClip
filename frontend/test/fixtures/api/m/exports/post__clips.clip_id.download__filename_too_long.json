@@ -1,0 +1,45 @@
+{
+  "meta": {
+    "id": "m.exports.post__clips.clip_id.download__filename_too_long",
+    "source": "m",
+    "sha": "312db5f",
+    "route": "POST /api/clips/{clip_id}/download",
+    "scenario": "filename_too_long",
+    "capturedAt": "2026-10-28",
+    "notes": "Pydantic ограничивает имя для Content-Disposition 180 символами."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/clips/<uuid:1>/download",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "filename": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    }
+  },
+  "response": {
+    "status": 422,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": [
+        {
+          "type": "string_too_long",
+          "loc": [
+            "body",
+            "filename"
+          ],
+          "msg": "String should have at most 180 characters",
+          "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "ctx": {
+            "max_length": 180
+          }
+        }
+      ]
+    }
+  }
+}

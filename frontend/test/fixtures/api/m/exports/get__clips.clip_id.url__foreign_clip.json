@@ -1,0 +1,29 @@
+{
+  "meta": {
+    "id": "m.exports.get__clips.clip_id.url__foreign_clip",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/clips/{clip_id}/url",
+    "scenario": "foreign_clip",
+    "capturedAt": "2026-10-28",
+    "notes": ""
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/clips/<uuid:1>/url",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Файл не найден"
+    }
+  }
+}

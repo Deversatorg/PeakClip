@@ -1,0 +1,32 @@
+{
+  "meta": {
+    "id": "m.exports.post__clips.rerender-title-batch__email_not_verified",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/clips/rerender-title-batch",
+    "scenario": "email_not_verified",
+    "capturedAt": "2026-10-28",
+    "notes": ""
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/clips/rerender-title-batch",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>",
+      "content-type": "application/json"
+    },
+    "body": {
+      "items": []
+    }
+  },
+  "response": {
+    "status": 403,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "email_not_verified"
+    }
+  }
+}

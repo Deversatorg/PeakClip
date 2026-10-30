@@ -36,16 +36,17 @@ class Scenario:
     source: str       # m | p | synthetic
     notes: str
     run: object       # run(world) -> httpx.Response
+    sha: str | None = None  # если сценарий появился после общей базы каталога
 
 
-def scenario(route, name, status, *, area, code=None, source="m", notes=""):
+def scenario(route, name, status, *, area, code=None, source="m", notes="", sha=None):
     """Зарегистрировать сценарий. Функция получает мир (`world.World`) и
     возвращает ответ TestClient — тот самый, что станет эталоном."""
     def register(function):
         key = (source, route, name)
         if any((s.source, s.route, s.name) == key for s in SCENARIOS):
             raise ValueError(f"сценарий уже есть: {key}")
-        SCENARIOS.append(Scenario(route, name, status, code, area, source, notes, function))
+        SCENARIOS.append(Scenario(route, name, status, code, area, source, notes, function, sha))
         return function
     return register
 
@@ -270,7 +271,7 @@ def execute(sc, world, *, sha, captured_at):
         if response.status_code != sc.status or (sc.code is not None and code != sc.code):
             raise Mismatch(f"ждали {sc.status} {sc.code!r}, пришло {response.status_code} "
                            f"{code!r}: {response.text[:300]}")
-        return make_fixture(sc, response, sha=sha, captured_at=captured_at)
+        return make_fixture(sc, response, sha=sc.sha or sha, captured_at=captured_at)
     finally:
         world.reset()
 

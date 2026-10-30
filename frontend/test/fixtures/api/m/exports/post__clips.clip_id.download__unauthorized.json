@@ -1,0 +1,27 @@
+{
+  "meta": {
+    "id": "m.exports.post__clips.clip_id.download__unauthorized",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/clips/{clip_id}/download",
+    "scenario": "unauthorized",
+    "capturedAt": "2026-10-28",
+    "notes": ""
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/clips/<uuid:1>/download",
+    "query": {},
+    "headers": {},
+    "body": null
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Нужно войти"
+    }
+  }
+}
