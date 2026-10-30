@@ -1945,6 +1945,8 @@ function resetResultsView({ platform, burnSubs, vertical } = {}) {
   subtitleNotes.clear();
   if ($('clips-section')) hide('clips-section');
   if ($('plot-section')) hide('plot-section');
+  // Скрытый график — всё ещё картинка прошлого прогона (и прошлого аккаунта).
+  if ($('plotImg')) $('plotImg').removeAttribute('src');
   if ($('tabPeaks')) hide('tabPeaks');
   if ($('panePeaks')) hide('panePeaks');
   ['momentsTrack', 'momentsAxis', 'momentsPlot'].forEach(id => {
