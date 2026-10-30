@@ -25,7 +25,8 @@ export async function fetchSourceInfoResponse(platform: SourcePlatform, url: str
 
 export type SourceReply =
   | { kind: 'ok'; data: SourceInfo }
-  | { kind: 'unverified'; status: number }
+  /** 401/403. detail `email_not_verified` (P b732e9c): почта ещё не подтверждена. */
+  | { kind: 'unverified'; status: number; detail?: unknown }
   | { kind: 'limited' | 'busy'; status: number; retryAfter: number }
   | { kind: 'error'; status: number; reason: 'network' | 'body' | 'status'; detail?: unknown }
 
@@ -44,7 +45,10 @@ export async function fetchSourceInfo(platform: SourcePlatform, url: string, sig
     return { kind: 'error', reason: 'network', status: 0 }
   }
   const status = response.status
-  if (status === 401 || status === 403) return { kind: 'unverified', status }
+  if (status === 401 || status === 403) {
+    const body = await readJson(response) as { detail?: unknown } | null
+    return { kind: 'unverified', status, detail: body?.detail }
+  }
   if (status === 429 || status === 503) return {
     kind: status === 429 ? 'limited' : 'busy', status,
     retryAfter: sourceRetryAfter(response.headers.get('Retry-After'), status === 429 ? 60 : 10),
