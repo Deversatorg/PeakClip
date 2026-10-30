@@ -85,6 +85,13 @@ async function mockHome(page, base, handlers = {}) {
       return route.fulfill({ status: answer.status, contentType: 'application/json',
         headers: answer.headers, body: JSON.stringify(answer.body) });
     }
+    // P 9d3f9e4: если JASSUB не запустился (медленная машина, нагрузка), плеер
+    // просит у сервера статичный кадр с субтитрами. Синтетическая картинка 1×1,
+    // а не эталон: сценарии проверяют панель, а не то, успела ли загрузиться wasm.
+    if (request.method() === 'GET' && url.pathname === '/api/clips/subtitles/frame') {
+      return route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64') });
+    }
     if (request.method() !== 'GET') { unexpected.push(request.method() + ' ' + url.pathname); return route.abort(); }
     let answer = routes.get(url.pathname)?.response;
     if (url.pathname === '/api/model/status') {
