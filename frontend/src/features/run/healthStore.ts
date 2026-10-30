@@ -59,11 +59,11 @@ export class HealthStore {
     if (!force && this.lastRaw) return Promise.resolve(this.lastRaw)
     const flight = this.request().then(raw => {
       this.lastRaw = raw
-      this.setState(this.classify(raw))
+      this.settle(this.classify(raw))
       return raw
     }, error => {
       this.lastRaw = null
-      this.setState(UNCONFIRMED)
+      this.settle(UNCONFIRMED)
       throw error
     }).finally(() => {
       this.pending = null
@@ -85,6 +85,14 @@ export class HealthStore {
     // сервер, прокси) не подтверждает, что запускать можно, но флаги остаются.
     if (data.pilotPaused === undefined) return { status: 'unconfirmed', data: health }
     return { status: !health.ok ? 'unavailable' : health.pilotPaused ? 'paused' : 'ready', data: health }
+  }
+
+  /** P ade7c18/542d7c5: неподтверждённый ответ (обрыв, тело без нужных полей)
+   * не заменяет подтверждённую паузу или сбой — запуск и так закрыт, а причина
+   * остаётся прежней до следующего настоящего ответа. */
+  private settle(next: HealthState): void {
+    if (next.status === 'unconfirmed' && (this.state.status === 'paused' || this.state.status === 'unavailable')) return
+    this.setState(next)
   }
 
   private setState(next: HealthState): void {
