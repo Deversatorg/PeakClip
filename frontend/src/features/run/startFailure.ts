@@ -8,7 +8,7 @@ export type FailureDecision =
 /** One decision table for the old form and the new form's future start flow. */
 const CODE_TEXT: Record<string, { key: string; fallback: string }> = {
   pilot_paused: { key: 'js_pilot_paused', fallback: 'Новые задачи временно приостановлены. Готовые клипы и история доступны.' },
-  disk_space_low: { key: 'js_disk_space_low', fallback: 'Сейчас недостаточно места для обработки видео. Попробуйте позже.' },
+  disk_space_low: { key: 'js_disk_space_low', fallback: 'На сервере мало свободного места. Новые задачи временно недоступны. Повторите позже.' },
   // P ccb026e: отказ очереди при запуске говорит теми же словами, что и при перерисовке.
   queue_full: { key: 'js_render_queue_full', fallback: 'Очередь обработки клипов заполнена. Повторите через несколько минут.' },
   queue_unavailable: { key: 'js_render_queue_unavailable', fallback: 'Очередь обработки клипов временно недоступна. Повторите позже.' },

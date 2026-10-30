@@ -4679,7 +4679,7 @@ async function deleteFootage(card, id) {
   if (!deleted.ok) {
     // P 5e1a19d: файл в обработке клипа — так и сказать.
     setFootageAddStatus(card, workRefusalMessage(isWorkRefusalCode(deleted.detail) ? deleted.detail : null,
-      (k, f) => t(tr, k, f), t(tr, 'js_foot_delete_err', 'Не удалось удалить ролик. Попробуйте ещё раз.')), 'error');
+      (k, f) => t(tr, k, f), t(tr, 'js_foot_delete_err', 'Не удалось удалить файл. Повторите позже.')), 'error');
     return false;
   }
   // Ролик мог стоять во вставке — и у этого клипа, и у других открытых.

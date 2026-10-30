@@ -22,7 +22,7 @@ export default function RunActions({ ready, sending, platform, quotaHint, error,
       {sending ? t('js_run_starting', 'Запускаю…') : platform === 'youtube'
         ? t('btn_start_youtube', 'Нарезать видео') : t('btn_start', 'Нарезать стрим')}
     </button>
-    <span className="muted">{t('note_start', 'Первый прогон длинной записи — около минуты, повтор из кэша — секунды.')}</span>
+    <span className="muted">{t('note_start', 'Время зависит от записи и загрузки сервера. После запуска покажем статус очереди и ход обработки.')}</span>
     {quotaHint && <p className="quota-line" id="quotaLine" aria-live="polite">{quotaHint}</p>}
     {error && <p className="run-error" id="startError" role="alert">{error}
       {resend && <ResendVerification t={t} className="run-error__resend" onState={ignoreResendState} />}

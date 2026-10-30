@@ -527,7 +527,7 @@ test('React-форма объясняет production-отказы запуска
       fixture('POST /api/jobs', 'storage_exhausted', 'p').response,
       fixture('POST /api/jobs', 'pilot_paused', 'p').response,
     ];
-    const messages = [/60/, /очередь/i, /места для обработки/i,
+    const messages = [/60/, /очередь/i, /мало свободного места/i,
       /места для новых клипов/i, /приостановлен/i];
     let posts = 0;
     const state = await mockHome(page, site.base, {

@@ -41,8 +41,8 @@ it.each([
 
 it.each([
   ['footage_render_busy', 'используется при обработке клипа'],
-  ['Свой текст сервера', 'Не удалось удалить ролик'],
-  [undefined, 'Не удалось удалить ролик'],
+  ['Свой текст сервера', 'Не удалось удалить файл'],
+  [undefined, 'Не удалось удалить файл'],
 ])('delete refusal %s', async (detail, text) => {
   const { scope, card, statuses } = setup(null, { ok: false, detail })
   expect(await scope.deleteFootage(card, 'item-1')).toBe(false)

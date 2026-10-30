@@ -27,7 +27,10 @@ test('пилот: итоговые переводы входа и хранени
   assert.match(pl.gate_note, /zaproszenie/i);
   assert.match(pl.auth_login_lede, /na koncie/i);
   assert.match(pl.auth_terms, /serwerze Peakclip/i);
-  assert.match(pl.set_storage_lede, /Peakclip przechowuje klipy/i);
+  // M's settings show set_storage_lede_days / _service; the P key set_storage_lede
+  // is no longer used and was removed in portion 6 of the merge.
+  assert.match(pl.set_storage_lede_days, /przechowywane na serwerze/i);
+  assert.equal(pl.set_storage_lede, undefined);
   assert.match(pl.auth_invite_ph, /wymagany/i);
   assert.match(en.auth_invite_ph, /required/i);
   assert.match(ru.auth_err_invite_invalid, /код приглашения/i);
