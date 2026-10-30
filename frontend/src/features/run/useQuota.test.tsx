@@ -22,6 +22,13 @@ afterEach(() => {
 })
 
 describe('useQuota', () => {
+  it.each([{}, { unlimited: false }, { unlimited: false, plan: {} }])('an incomplete quota reply %j leaves the form without plan limits', async body => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(body), { status: 200 })))
+    render(<QuotaView url="" />)
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    expect(screen.getByRole('status')).toHaveTextContent(/\|20$/)
+  })
+
   it('loads quota and debounces a valid source duration lookup', async () => {
     vi.useFakeTimers()
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
