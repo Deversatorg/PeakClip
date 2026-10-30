@@ -1,0 +1,44 @@
+{
+  "meta": {
+    "id": "m.footage.get__footage__own",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/footage",
+    "scenario": "own",
+    "capturedAt": "2026-10-28",
+    "notes": "Один свой ролик после загрузки. Подмена: footage.uuid отдаёт постоянный UUID — идентификатор ролика иначе случаен и попадает в путь запроса. Подмена: footage.warm_teasers не запускается — фоновый ffmpeg не меняет ответ."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/footage",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "items": [
+        {
+          "id": "u_000000000000",
+          "kind": "own",
+          "title": "Мой ролик",
+          "category": "own",
+          "duration": 1.02,
+          "has_audio": true,
+          "media_type": "video",
+          "ready": true
+        }
+      ],
+      "presets": false,
+      "links": false,
+      "upload_mb": 500,
+      "own_limit": 30
+    }
+  }
+}

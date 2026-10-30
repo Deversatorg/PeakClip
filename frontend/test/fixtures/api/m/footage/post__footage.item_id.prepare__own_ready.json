@@ -1,0 +1,32 @@
+{
+  "meta": {
+    "id": "m.footage.post__footage.item_id.prepare__own_ready",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/footage/{item_id}/prepare",
+    "scenario": "own_ready",
+    "capturedAt": "2026-10-28",
+    "notes": "Свой ролик готов с загрузки: ответ приходит с диска. Подмена: footage.uuid отдаёт постоянный UUID — идентификатор ролика иначе случаен и попадает в путь запроса."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/footage/u_000000000000/prepare",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "id": "u_000000000000",
+      "title": "Мой ролик",
+      "duration": 1.02,
+      "has_audio": true
+    }
+  }
+}

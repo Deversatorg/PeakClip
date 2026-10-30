@@ -1,0 +1,33 @@
+{
+  "meta": {
+    "id": "m.footage.post__footage.upload__own_limit",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/footage/upload",
+    "scenario": "own_limit",
+    "capturedAt": "2026-10-28",
+    "notes": "Подмена: footage.OWN_LIMIT = 0 — потолок своих роликов уже достигнут."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/footage/upload",
+    "query": {},
+    "headers": {
+      "content-type": "application/octet-stream",
+      "x-footage-name": "%D0%9C%D0%BE%D0%B9%20%D1%80%D0%BE%D0%BB%D0%B8%D0%BA.mp4",
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": {
+      "raw_size": 3383
+    }
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "В библиотеке уже 0 своих роликов. Удалите ненужные и повторите."
+    }
+  }
+}

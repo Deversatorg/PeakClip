@@ -1,0 +1,29 @@
+{
+  "meta": {
+    "id": "m.music.get__music.track.track_id__unavailable",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/music/track/{track_id}",
+    "scenario": "unavailable",
+    "capturedAt": "2026-10-28",
+    "notes": "Подмена: music_trends._get_json отдаёт ответ в форме Deezer вместо сетевого запроса; разбор и фильтр ссылок — настоящие. Часы модуля (music_trends.time) стоят на 1800000000."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/music/track/3135551",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 503,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Трек сейчас недоступен: сеть недоступна"
+    }
+  }
+}

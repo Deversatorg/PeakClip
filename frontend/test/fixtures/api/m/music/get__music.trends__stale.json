@@ -1,0 +1,69 @@
+{
+  "meta": {
+    "id": "m.music.get__music.trends__stale",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/music/trends",
+    "scenario": "stale",
+    "capturedAt": "2026-10-28",
+    "notes": "Deezer не ответил, показан прошлый удачный чарт: stale = true. Возраст кэша сдвинут назад на семь часов (TTL шесть). Подмена: music_trends._get_json отдаёт ответ в форме Deezer вместо сетевого запроса; разбор и фильтр ссылок — настоящие. Часы модуля (music_trends.time) стоят на 1800000000."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/music/trends",
+    "query": {},
+    "headers": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "tracks": [
+        {
+          "id": "3135551",
+          "title": "Track 1",
+          "artist": "Artist 1",
+          "position": 1,
+          "duration": 181,
+          "explicit": false,
+          "cover": "https://e-cdns-images.dzcdn.net/images/cover/1/56x56.jpg",
+          "link": "https://www.deezer.com/track/3135551",
+          "preview": "https://cdnt-preview.dzcdn.net/api/1/1/1/preview.mp3",
+          "tiktok": "https://www.tiktok.com/search?q=Artist%201%20Track%201"
+        },
+        {
+          "id": "3135552",
+          "title": "Track 2",
+          "artist": "Artist 2",
+          "position": 2,
+          "duration": 182,
+          "explicit": true,
+          "cover": "https://e-cdns-images.dzcdn.net/images/cover/2/56x56.jpg",
+          "link": "https://www.deezer.com/track/3135552",
+          "preview": "https://cdnt-preview.dzcdn.net/api/1/1/2/preview.mp3",
+          "tiktok": "https://www.tiktok.com/search?q=Artist%202%20Track%202"
+        },
+        {
+          "id": "3135553",
+          "title": "Track 3",
+          "artist": "Artist 3",
+          "position": 3,
+          "duration": 183,
+          "explicit": false,
+          "cover": "https://e-cdns-images.dzcdn.net/images/cover/3/56x56.jpg",
+          "link": "",
+          "preview": "https://cdnt-preview.dzcdn.net/api/1/1/3/preview.mp3",
+          "tiktok": "https://www.tiktok.com/search?q=Artist%203%20Track%203"
+        }
+      ],
+      "updatedAt": 1799974800,
+      "stale": true,
+      "source": "deezer",
+      "burn": false,
+      "full": false
+    }
+  }
+}

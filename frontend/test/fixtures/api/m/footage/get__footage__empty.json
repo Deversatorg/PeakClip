@@ -1,0 +1,33 @@
+{
+  "meta": {
+    "id": "m.footage.get__footage__empty",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "GET /api/footage",
+    "scenario": "empty",
+    "capturedAt": "2026-10-28",
+    "notes": "Своих роликов нет, пресеты выключены (настройка по умолчанию). Подмена: footage.warm_teasers не запускается — фоновый ffmpeg не меняет ответ."
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/footage",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "items": [],
+      "presets": false,
+      "links": false,
+      "upload_mb": 500,
+      "own_limit": 30
+    }
+  }
+}

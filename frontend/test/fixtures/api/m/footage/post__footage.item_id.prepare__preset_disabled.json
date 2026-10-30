@@ -1,0 +1,29 @@
+{
+  "meta": {
+    "id": "m.footage.post__footage.item_id.prepare__preset_disabled",
+    "source": "m",
+    "sha": "4f67ed3",
+    "route": "POST /api/footage/{item_id}/prepare",
+    "scenario": "preset_disabled",
+    "capturedAt": "2026-10-28",
+    "notes": "Пресет при выключенных пресетах (настройка по умолчанию)."
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/footage/p_rain_loop/prepare",
+    "query": {},
+    "headers": {
+      "cookie": "peakclip_session=<redacted>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Нет такого ролика"
+    }
+  }
+}
