@@ -93,7 +93,6 @@ test('clip deck: tiles, open, rename, burn mark, delete shifts ranks and focus',
     // Вернувшийся к колоде взгляд находит плитку закрытого клипа по подсветке.
     await page.waitForFunction(() => document.querySelector('#clipDeck .cliptile[data-server-key="uid-c2"]')
       ?.classList.contains('is-flashed'), null, { timeout: 2_000 });
-    await page.waitForTimeout(600);
 
     // Удаление первой плитки: место и корона переходят к следующей, фокус — к соседу.
     await page.clock.install();
@@ -477,3 +476,41 @@ const EXPECTED = {
   focus: "uid-c2:cliptile__open"
  }
 };
+
+test('a clip opened right after closing the window stays open', { timeout: 90_000 }, async t => {
+  const playwright = playwrightModule();
+  if (!playwright) {
+    if (process.env.PEAKCLIP_BROWSER_SMOKE_REQUIRED === '1') throw new Error('Playwright is required');
+    t.skip('Playwright не установлен'); return;
+  }
+  const site = await startSite();
+  let browser;
+  try {
+    browser = await playwright.chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1365, height: 900 }, serviceWorkers: 'block' });
+    const state = await mockHome(page, site.base, {
+      'POST /api/jobs': { status: 202, body: { job_id: 'deck-job' } },
+      'GET /api/jobs/deck-job': { status: 200, body: finishedRun() },
+    });
+    await page.route('**/files/**', route => route.fulfill({ status: 200, contentType: 'video/mp4', body: VIDEO }));
+    await startRun(page, site.base, state, { url: 'https://www.twitch.tv/example/clip/TestClip', looks: LOOKS });
+    await page.waitForFunction(() => document.querySelectorAll('#clipDeck .cliptile').length === 3, null, { timeout: 15_000 });
+    // Закрытие и новое открытие в одном такте: событие close от первого
+    // закрытия приходит уже после второго открытия и не должно его закрыть.
+    const results = [];
+    for (const key of ['uid-c1', 'uid-c2', 'uid-c3']) {
+      await page.evaluate(key => {
+        if (document.querySelector('#clipStage').open) document.querySelector('#clipStageClose').click();
+        document.querySelector(`#clipDeck .cliptile[data-server-key="${key}"] .cliptile__open`).click();
+      }, key);
+      await page.waitForTimeout(150);
+      results.push(await page.evaluate(() => ({ open: document.querySelector('#clipStage').open,
+        clip: document.querySelector('#clipStage .clip:not([hidden])')?.dataset.serverKey ?? null })));
+    }
+    assert.deepEqual(results, [{ open: true, clip: 'uid-c1' }, { open: true, clip: 'uid-c2' }, { open: true, clip: 'uid-c3' }]);
+    assert.deepEqual(state.errors, []);
+  } finally {
+    await browser?.close();
+    await site.close();
+  }
+});

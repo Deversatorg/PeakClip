@@ -45,7 +45,12 @@ export default function ClipStage({ session = editorSession, commands = stageCom
   };
   return (
     <dialog ref={dialogRef} className="clipstage" id="clipStage" onClick={handleBackdropClick}
-            onKeyDown={handleKeyDown} onClose={() => commands.release()}>
+            onKeyDown={handleKeyDown} onClose={(event) => {
+              // Событие close приходит задачей позже закрытия. Если окно за это
+              // время открыли снова (другой клип), уборка прежнего не должна его
+              // закрыть: карточку и плеер уже сменил openStage.
+              if (!event.currentTarget.open) commands.release();
+            }}>
       <div className="clipstage__bar">
         {/* Место клипа названо в паспорте карточки. Здесь только положение в
              прогоне: «2 из 10» отвечает на другой вопрос, сколько ещё осталось

@@ -125,10 +125,6 @@ test('peak chart: curve, pins, readout, steps, hover, cursor, open clip, languag
     assert.equal(openedKey, '600');
     await page.locator('#clipStageClose').click();
     await page.waitForFunction(() => !document.querySelector('#clipStage')?.open);
-    // Окно, открытое в первые ~250 мс после закрытия, тут же закрывается снова —
-    // и с графика, и с плитки (находка 5.4 для окна, порция 5.6). Здесь
-    // проверяется график, поэтому ждём конца уборки окна.
-    await page.waitForTimeout(600);
     // Реакция на нажатие: событие на сам номер, без ожидания конца анимации
     // отметки (peak-pin-in покачивает её на 1–2 px, и «стабильной» она для
     // Playwright не становится).
