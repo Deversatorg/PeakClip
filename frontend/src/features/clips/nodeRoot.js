@@ -16,11 +16,11 @@ export function renderInto(node, element) {
   flushSync(() => root.render(element))
 }
 
+/* Очистка узла с корнем — через сам корень, без ручной правки разметки:
+   изнутри эффекта другого корня (сброс результатов в форме по умолчанию)
+   React откладывает работу, и вычищенный руками узел ломал бы её commit. */
 export function clearInto(node) {
   const root = roots.get(node)
-  if (root) {
-    root.unmount()
-    roots.delete(node)
-  }
-  node.textContent = ''
+  if (root) flushSync(() => root.render(null))
+  else node.textContent = ''
 }
