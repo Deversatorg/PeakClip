@@ -67,4 +67,46 @@ with tempfile.TemporaryDirectory(prefix="peakclip-chat-cache-") as folder:
         assert replaced.attempted == {50}
         assert len(replaced.messages) == 1
 
+        # The scan holds cache.intervals and appends to it between checkpoints
+        # (load_or_fetch_chat -> _scan_offsets). A checkpoint that rebinds the
+        # list cut every interval after the first one (~minute 20) out of
+        # scoring and out of the file: chat coverage ~10% on long streams.
+        live = analyzer.ChatCache("789")
+        held = live.intervals
+        held.append((0, 100))
+        live.save()
+        held.append((1200, 1300))
+        live.save()
+        assert live.intervals is held, "a checkpoint rebound the scan's interval list"
+        assert (1200, 1300) in live.intervals
+        reread = analyzer.ChatCache("789")
+        assert reread.load()
+        assert (1200, 1300) in reread.intervals
+
+        # Version 2 files were written by that checkpoint: offsets past the
+        # cut are marked attempted without intervals. Like v1, they keep only
+        # offsets inside observed intervals, so the next scan samples the
+        # rest once more; the rewritten file is version 3.
+        import json
+        poisoned = os.path.join(folder, "chat_901.json")
+        with open(poisoned, "w", encoding="utf-8") as f:
+            json.dump({"cache_version": 2, "messages": [],
+                       "intervals": [[0, 1170]], "attempted": [0, 600, 1170, 4000, 7650]}, f)
+        migrated = analyzer.ChatCache("901")
+        assert migrated.load()
+        assert migrated.attempted == {0, 600, 1170}
+        migrated.save()
+        with open(poisoned, encoding="utf-8") as f:
+            assert json.load(f)["cache_version"] == 3
+
+        # A version 3 file is trusted: a quiet stream end (attempted, empty
+        # pages, no intervals) is not sampled again on every run.
+        quiet = os.path.join(folder, "chat_902.json")
+        with open(quiet, "w", encoding="utf-8") as f:
+            json.dump({"cache_version": 3, "messages": [],
+                       "intervals": [[0, 1170]], "attempted": [0, 1170, 4000]}, f)
+        trusted = analyzer.ChatCache("902")
+        assert trusted.load()
+        assert trusted.attempted == {0, 1170, 4000}
+
 print("chat cache: stale checkpoint preserves both workers' samples")
