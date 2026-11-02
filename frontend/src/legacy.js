@@ -45,6 +45,7 @@ import { fetchMoments } from './shared/api/moments';
 import { renderVerdictFacts } from './features/clips/verdictHost.jsx';
 import { verdictFacts } from './features/clips/verdict';
 import { showToastIn } from './features/clips/toastHost.jsx';
+import { createClipDeletes } from './features/clips/clipDeletes';
 import { reconcileClips } from './features/clips/reconcileClips';
 import ClipHeader from './features/clip-editor/ClipHeader.jsx';
 import { clipFileLinksStore } from './features/clip-editor/clipFileLinksStore';
@@ -258,19 +259,15 @@ let STAGE_TAB = null;
 
 /* Управление набором клипов: удаление (план управления клипами, этап 2).
    Удаление навсегда, а «передумать» даёт задержка: запрос уходит через
-   DELETE_DELAY после нажатия, и «Отменить» в эти секунды его просто не шлёт.
-   Ключ клипа — серверный (uid, у старых прогонов — имя файла), а в картах
-   ниже перед ним стоит прогон: имя файла у двух прогонов одной записи
-   совпадает. */
+   DELETE_DELAY после нажатия, и «Отменить» в эти секунды его просто не шлёт
+   (features/clips/clipDeletes, ниже — clipDeletes). */
 const DELETE_DELAY = 5000;
 let SERVICE_MODE = false;     // аккаунты и база есть (/api/health → auth): удалять есть где
 let RUN_SETTLED = false;      // прогон закончен — набор больше не пополняется
 let RUN_COMPARISON = false;   // слепое сравнение: оценка идёт по всему набору, удалять нельзя
 let LAST_CLIPS = [];          // последний список клипов с сервера, как есть
 let LAST_PARTIAL = false;
-const PENDING_DELETES = new Map();  // «прогон:ключ» → {timer, toast}
-let deleteOwner;                    // отпечаток вошедшего (ownerTag); undefined — ещё не известен
-const GONE_CLIPS = new Set();       // «прогон:ключ» удалённых на сервере
+const clipDeletes = clipDeletesOfPage();
 
 /* Дорезка и замена (план управления клипами, этап 6). Правду о том, что
    режется, держит сервер — поле extension прогона: операции с состоянием
@@ -2832,7 +2829,7 @@ function renderClips(clips, partial) {
   placeholders.forEach(entry => tiles.push(entry));
   // Удалили всё: пустая колода без слов выглядела бы поломкой.
   if (!cards.length && !placeholders.length && (LAST_CLIPS.length ||
-      Array.from(GONE_CLIPS).some(k => k.startsWith(CURRENT_JOB + ':')))) {
+      Array.from(clipDeletes.gone).some(k => k.startsWith(CURRENT_JOB + ':')))) {
     tiles.push({ empty: t(tr, 'js_clips_all_deleted', 'Все клипы удалены') });
   }
 
@@ -3078,11 +3075,25 @@ function unmarkTileBurned(card) {
 }
 
 /* ---------------- Набор клипов: удаление ----------------
-   План управления клипами, этап 2. Сервер удаляет навсегда
-   (DELETE /api/jobs/{id}/clips/{ключ}); «передумать» живёт здесь: плитка
-   исчезает сразу, а запрос уходит через DELETE_DELAY. «Отменить» в эти
-   секунды не шлёт его вовсе — поэтому и закрытая до срока вкладка ничего не
-   удаляет. */
+   План управления клипами, этап 2. Ожидание, запрос и ответ на него —
+   features/clips/clipDeletes (порция 5.5в); здесь — то, что про страницу:
+   последний ответ сервера, окно клипа и фокус. */
+
+function clipDeletesOfPage() {
+  return createClipDeletes({
+    job: () => CURRENT_JOB,
+    delay: DELETE_DELAY,
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: timer => clearTimeout(timer),
+    deleteClip: (jobId, serverKey) => deleteClip(jobId, serverKey),
+    toast: (text, options) => showClipToast(text, options),
+    text: (key, fallback) => t(currentTr(), key, fallback),
+    refusal: code => deleteRefusalText(code),
+    rerender: () => renderClips(LAST_CLIPS, LAST_PARTIAL),
+    drop: serverKey => { LAST_CLIPS = LAST_CLIPS.filter(c => clipServerKey(c) !== serverKey); },
+    signIn: () => askToSignIn(),
+  });
+}
 
 /* Что страница знает о прогоне — это читают правила набора клипов
    (features/clips/clipRules): что можно удалять, дорезать и заменять. */
@@ -3100,7 +3111,7 @@ function runRules() {
 }
 
 function clipHidden(c) {
-  return clipHiddenOf(c, CURRENT_JOB, PENDING_DELETES, GONE_CLIPS);
+  return clipHiddenOf(c, CURRENT_JOB, clipDeletes.pending, clipDeletes.gone);
 }
 
 function manageAllowed() {
@@ -3259,10 +3270,7 @@ function deleteRefusalText(code) {
 
 
 function requestClipDelete(serverKey, fromTile) {
-  if (!serverKey || !manageAllowed()) return;
-  const jobId = CURRENT_JOB;
-  const pkey = jobId + ':' + serverKey;
-  if (PENDING_DELETES.has(pkey) || GONE_CLIPS.has(pkey)) return;
+  if (!serverKey || !manageAllowed() || clipDeletes.busy(serverKey)) return;
 
   // Открытый на сцене клип уступает место следующему, а если клип последний —
   // окно закрывается: показывать в нём больше нечего.
@@ -3282,73 +3290,19 @@ function requestClipDelete(serverKey, fromTile) {
   // Соседа запоминаем ключом, а не узлом: у него сменится место, и
   // перерисовка заменит его плитку новой — старый узел уйдёт со страницы.
   const neighbourKey = fromTile ? deckStore.neighbour(serverKey) : '';
-  const tr = currentTr();
-  const toast = showClipToast(t(tr, 'js_clip_deleted', 'Клип удалён'), { undoKey: pkey });
-  const timer = setTimeout(() => commitClipDelete(pkey, jobId, serverKey), DELETE_DELAY);
-  PENDING_DELETES.set(pkey, { timer, toast });
-  renderClips(LAST_CLIPS, LAST_PARTIAL);
+  clipDeletes.start(serverKey);
   if (neighbourKey) deckStore.focus(neighbourKey);
 }
 
-async function commitClipDelete(pkey, jobId, serverKey) {
-  const pending = PENDING_DELETES.get(pkey);
-  if (!pending) return;   // успели отменить
-  const owner = deleteOwner;
-  const reply = await deleteClip(jobId, serverKey);
-  PENDING_DELETES.delete(pkey);
-  pending.toast.remove();
-  // Пока шёл запрос, вошёл другой человек: отказ про чужой клип и окно входа
-  // ему ни к чему.
-  if (owner !== deleteOwner) {
-    if (reply.kind === 'gone') GONE_CLIPS.add(pkey);
-    return;
-  }
-  const here = jobId === CURRENT_JOB;
-
-  // Клипа на сервере больше нет — удалён сейчас или раньше, из другой вкладки:
-  // цель достигнута.
-  if (reply.kind === 'gone') {
-    GONE_CLIPS.add(pkey);
-    if (here) {
-      LAST_CLIPS = LAST_CLIPS.filter(c => clipServerKey(c) !== serverKey);
-      renderClips(LAST_CLIPS, LAST_PARTIAL);
-    }
-    return;
-  }
-
-  // Не удалён — клип возвращается на место, а причина — в сообщении.
-  if (here) renderClips(LAST_CLIPS, LAST_PARTIAL);
-  if (reply.kind === 'signin') { askToSignIn(); return; }
-  showClipToast(deleteRefusalText(await reply.readCode()), { error: true });
-}
-
-/* Удаление ждёт «Отменить» и принадлежит тому, кто нажал. Сменился человек —
-   запрос не уходит: с новой сессией сервер откажет, а отказ про чужой клип
-   увидел бы уже другой. Тот же человек после повторного входа — не смена. */
+/* Сменился человек — его отложенные удаления сняты, клипы вернулись. */
 function setDeleteOwner(owner) {
-  const changed = deleteOwner !== undefined && owner !== deleteOwner;
-  deleteOwner = owner;
-  if (!changed || !PENDING_DELETES.size) return;
-  for (const pending of PENDING_DELETES.values()) {
-    clearTimeout(pending.timer);
-    pending.toast.remove();
-  }
-  PENDING_DELETES.clear();
-  if (CURRENT_JOB) renderClips(LAST_CLIPS, LAST_PARTIAL);
+  if (clipDeletes.setOwner(owner) && CURRENT_JOB) renderClips(LAST_CLIPS, LAST_PARTIAL);
 }
 
 function undoClipDelete(pkey) {
-  const pending = PENDING_DELETES.get(pkey);
-  if (!pending) return;
-  clearTimeout(pending.timer);
-  PENDING_DELETES.delete(pkey);
-  pending.toast.remove();
-  const sep = pkey.indexOf(':');
-  const jobId = pkey.slice(0, sep);
-  if (jobId !== CURRENT_JOB) return;
-  renderClips(LAST_CLIPS, LAST_PARTIAL);
   // Фокус был на «Отменить», а она исчезла — он возвращается к клипу.
-  deckStore.focus(pkey.slice(sep + 1));
+  const serverKey = clipDeletes.undo(pkey);
+  if (serverKey) deckStore.focus(serverKey);
 }
 
 
@@ -4873,7 +4827,7 @@ function renderPlot(url) {
   if (deleteAccountHandler) window.removeEventListener('peakclip:account', deleteAccountHandler);
   deleteAccountHandler = event => setDeleteOwner(ownerTag(event && event.detail ? event.detail.account : null));
   window.addEventListener('peakclip:account', deleteAccountHandler);
-  loadAccount().then(account => { if (deleteOwner === undefined) deleteOwner = ownerTag(account); });
+  loadAccount().then(account => clipDeletes.knowOwner(ownerTag(account)));
 
   /* Правка клипа из истории. Окно то же, что сразу после нарезки: вкладка
      истории ставит у себя ClipStage и зовёт initLegacy — без формы запуска

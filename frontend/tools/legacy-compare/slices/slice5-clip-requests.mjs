@@ -1,11 +1,13 @@
 /* Срез 5: запросы к клипам прогона (shared/api/clipOps, shared/api/http).
 
-   Что сверяется: пять асинхронных функций. commitClipDelete, requestClipOps и
+   Что сверяется: четыре асинхронные функции. requestClipOps и
    requestClipReplace — те, из которых вынесены запросы; requestClipAdd и
    pickMoment — места вызова requestClipOps, в которых адрес дорезки теперь
-   берётся из модуля. Все пять остались в legacy.js (на новой стороне — вырезаны
-   оттуда же, из рабочей копии); сам запрос, его адрес, заголовки, тело и разбор
-   ответа — в модулях.
+   берётся из модуля. Все четыре остались в legacy.js (на новой стороне —
+   вырезаны оттуда же, из рабочей копии); сам запрос, его адрес, заголовки, тело
+   и разбор ответа — в модулях. commitClipDelete сверялся здесь до порции 5.5в:
+   удаление ушло в features/clips/clipDeletes и сверяется целиком срезом 14
+   (последний отчёт среза 5 с ним — на 9448f68).
 
    fetch. Модули грузятся в основном контуре, а не в песочнице, поэтому на время
    каждого случая подменяются глобальные fetch и console.error (hostScope), а
@@ -272,24 +274,6 @@ const snapshot = (env) => () => {
 
 /** @type {Record<string, (r: Rng, env: Env) => import('../lib/engine.mjs').Made>} */
 const cases = {
-  commitClipDelete(r, env) {
-    const jobId = r.pick(JOBS)
-    const key = r.pick(KEYS)
-    const pkey = r.chance(0.85) ? `${jobId}:${key}` : r.pick(['job-1:u1', 'x', ''])
-    const page = r.weighted([[jobId, 8], ['job-OTHER', 2], [null, 0.4], [undefined, 0.3], ['', 0.3]])
-    const answer = common(r, env, 'delete', page, key)
-    const pending = new Map()
-    const mode = r.f()
-    if (mode < 0.86) pending.set(pkey, { timer: 7, toast: { remove: () => env.cur.log.push(['toast.remove']) } })
-    else if (mode < 0.89) pending.set(pkey, { timer: 7, toast: {} })
-    else if (mode < 0.92) pending.set(pkey, { timer: 7 })
-    // иначе записи нет: успели отменить
-    if (r.chance(0.2)) pending.set('other:key', { timer: 1, toast: { remove: () => {} } })
-    env.world.PENDING_DELETES = pending
-    if (r.chance(0.2)) env.world.GONE_CLIPS.add(pkey)
-    return { args: [pkey, jobId, key], input: { pkey, jobId, key, page, answer: printable(answer) }, after: snapshot(env) }
-  },
-
   requestClipOps(r, env) {
     const job = r.weighted([...JOBS.map((j) => /** @type {[unknown, number]} */ ([j, 1])), [null, 0.5], [undefined, 0.3], [5, 0.2]])
     const key = r.pick(KEYS)
@@ -348,7 +332,7 @@ export default {
   base: '36d452c',
   modules: ['features/clips/clipRules.ts', 'shared/api/clipOps.ts'],
   oldModules: ['features/clips/clipRules.ts'],
-  functions: ['commitClipDelete', 'requestClipOps', 'requestClipReplace', 'requestClipAdd', 'pickMoment'],
+  functions: ['requestClipOps', 'requestClipReplace', 'requestClipAdd', 'pickMoment'],
   async: true,
   hostScope(side) {
     const realFetch = globalThis.fetch
@@ -434,29 +418,17 @@ export default {
   },
   check({ newSide }) {
     // Запрос ушёл в модуль целиком: в обёртках legacy.js не осталось своего fetch.
-    return ['commitClipDelete', 'requestClipOps', 'requestClipReplace']
+    return ['requestClipOps', 'requestClipReplace']
       .filter((name) => /\bfetch\s*\(/.test(String(newSide.sandbox[name])))
       .map((name) => `в новом legacy.js ${name} сам зовёт fetch: запрос должен быть в shared/api/clipOps`)
   },
   mutations: [
-    // --- clipOps.ts
-    {
-      id: 'ops-delete-404-refused',
-      file: 'shared/api/clipOps.ts',
-      from: '(res.status === 204 || res.status === 404)',
-      to: '(res.status === 204)',
-    },
+    // --- clipOps.ts (поломки запроса удаления — в срезе 14)
     {
       id: 'ops-body-before-401',
       file: 'shared/api/clipOps.ts',
       from: "  if (res && res.status === 401) {\n    clearClipOpsAttempt(attempt)\n    return { kind: 'signin' }\n  }\n  const data = (await readJson(res)) as ClipOpsAnswer | null\n",
       to: "  const data = (await readJson(res)) as ClipOpsAnswer | null\n  if (res && res.status === 401) {\n    clearClipOpsAttempt(attempt)\n    return { kind: 'signin' }\n  }\n",
-    },
-    {
-      id: 'ops-delete-reads-reason-early',
-      file: 'shared/api/clipOps.ts',
-      from: '  let code: Promise<string> | undefined\n',
-      to: '  let code: Promise<string> | undefined = refusalCode(res)\n',
     },
     {
       id: 'ops-replace-path-not-encoded',

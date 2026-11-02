@@ -280,6 +280,13 @@ export default {
       },
       esc: (/** @type {unknown} */ s) => { cur.log.push(['esc', s]); return rawEsc(s) },
       isNativeVertical: (/** @type {unknown} */ c) => { cur.log.push(['native']); return rawNative(c) },
+      // С 5.5в ожидающие и удалённые держит features/clips/clipDeletes, а
+      // clipHidden читает их у него. Здесь это те же наборы случая, что у
+      // старой стороны в PENDING_DELETES и GONE_CLIPS.
+      clipDeletes: {
+        get pending() { return sandbox.PENDING_DELETES },
+        get gone() { return sandbox.GONE_CLIPS },
+      },
       tk: function tk() {},
       quotaRefusal: (/** @type {any} */ d) => { cur.log.push(['quota', d]); return 'Q:' + (d && d.code) },
       errorText: (/** @type {unknown} */ a, /** @type {string} */ s) => {
