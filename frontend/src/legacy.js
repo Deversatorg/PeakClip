@@ -37,6 +37,7 @@ import { clearMomentsPanel, renderMomentsPanel } from './features/clips/momentsH
 // График пиков рисует React (PeaksIsland, порция 5.4б); здесь — сверка момента с карточкой.
 import { momentSeconds, toSeconds } from './features/clips/peakChart';
 import { peakChartStore } from './features/clips/peakChartStore';
+import { clipSignature, deckEntries, deckOrientation, fileIdOf } from './features/clips/deckModel';
 import { clock } from './shared/format/clock';
 import { momentRows } from './features/clips/moments';
 import { fetchMoments } from './shared/api/moments';
@@ -724,31 +725,8 @@ function mediaUrl(url) {
   return /^https?:\/\//i.test(url) ? url : encodeURI(url);
 }
 
-/* Подпись без строки запроса: подписанная ссылка меняется при каждом ответе
-   сервера (в ней дата подписи), и сравнение целиком перерисовывало бы
-   карточку вместе с играющим плеером на каждом опросе. */
-function stablePart(url) {
-  return (url || '').split('?')[0];
-}
 
-/* Какой файл показывает плеер карточки: вертикаль, если она есть. Нужен,
-   чтобы попросить свежую ссылку именно на него. */
-function fileIdOf(c) {
-  const files = c.files || {};
-  return files.vertical || files.horizontal || '';
-}
 
-/* Всё, что карточка рисует из ответа сервера. Совпали подписи — значит
-   пересобирать нечего, и узел можно оставить нетронутым вместе с плеером,
-   набранным названием и раскрытыми блоками. */
-function clipSignature(c) {
-  return [stablePart(c.url), stablePart(c.vertical_url), c.vertical_mode,
-          c.vertical_confidence, c.vertical_template, c.vertical_reason,
-          stablePart(c.subtitle_url), c.subtitle_style, c.subtitle_lines, c.duration_s,
-          c.event_time, c.boundary_source, c.chat_rank, c.ml_rank,
-          JSON.stringify(c.title_style || null), JSON.stringify(c.color_grade || null),
-          c.title || c.clip || '', !!c.restorable].join('|');
-}
 
 /* Момент, вошедший в оба топа, — это один файл на диске, показанный дважды.
    Всё, что пишется в файл (название, оформление заголовка, результат прожига),
@@ -2773,20 +2751,7 @@ function observeClipPlayers() {
   document.querySelectorAll(SEL).forEach(v => io.observe(v));
 }
 
-/* Шапка группы. Заголовки и пояснения были написаны строками прямо в разметке
-   и мимо словаря — на английской локали блок выходил наполовину русским.
-   Количество подставляется в {n}: порядок слов в переводе не наш. */
-const GROUP_TEXT = {
-  chat: ['js_group_chat', 'Топ-{n} чата',
-         'js_group_chat_note', 'Самые сильные пики реакции зрителей.'],
-  ml: ['js_group_ml', 'Топ-{n} ML',
-       'js_group_ml_note', 'Модель пересортировала тот же пул моментов по их клиповому потенциалу.'],
-};
 
-function groupHead(tr, source, count) {
-  const [titleKey, titleRu, noteKey, noteRu] = GROUP_TEXT[source];
-  return { group: { title: t(tr, titleKey, titleRu).replace('{n}', count), note: t(tr, noteKey, noteRu) } };
-}
 
 function renderClips(clips, partial) {
   // Список с сервера запоминается целиком: «Отменить» возвращает клип из
@@ -2822,63 +2787,26 @@ function renderClips(clips, partial) {
   // Список собирается один, а раскладывается в два места: в дек плитками и на
   // сцену карточками. Ключ у плитки и у её карточки общий — на нём держится и
   // открытие окна, и обновление названия в плитке после правки.
-  const entries = [];
-  const clipEntry = (c, rank, key, opts) => ({ key, clip: c, rank, opts: opts || {} });
-
-  // Клипы приходят отсортированными по силе всплеска, так что первый — не
-  // первый по времени, а самый сильный. Он и получает место героя.
-  if (clips.some(c => c.ranking_mode === 'chat_ml_union')) {
-    // Ранг выставляется бэкендом только тем клипам, что реально вошли в
-    // соответствующий топ (baseline/reranked_top всегда целиком в selected),
-    // так что длина каждой группы — это N без дополнительного среза.
-    const chatClips = clips.filter(c => c.chat_rank != null).sort((a,b) => a.chat_rank - b.chat_rank);
-    const mlClips = clips.filter(c => c.ml_rank != null).sort((a,b) => a.ml_rank - b.ml_rank);
-
-    // Оба топа режут один и тот же пул, поэтому момент может оказаться в обоих.
-    // Место в чужом списке — главное, что говорит эта пара групп, и оно
-    // проставляется обеим карточкам бейджем.
-    const chatRank = new Map();
-    chatClips.forEach(c => { if (c.candidate_id) chatRank.set(c.candidate_id, c.chat_rank); });
-    const mlRank = new Map();
-    mlClips.forEach(c => { if (c.candidate_id) mlRank.set(c.candidate_id, c.ml_rank); });
-
-    entries.push(groupHead(tr, 'chat', chatClips.length));
-    chatClips.forEach((c, i) => entries.push(clipEntry(c, c.chat_rank - 1,
-      'chat-' + clipDomKey(c, i), {
-        // Корона говорит «сильнейший сигнал зрителей» — это ровно то, чем
-        // ранжирует чат. В топе ML её быть не должно.
-        hero: c.chat_rank === 1,
-        source: 'chat',
-        twin: mlRank.has(c.candidate_id) ? { source: 'ml', rank: mlRank.get(c.candidate_id) } : null,
-      })));
-
-    entries.push(groupHead(tr, 'ml', mlClips.length));
-    mlClips.forEach((c, i) => {
-      const key = 'ml-' + clipDomKey(c, i);
-      // Оформление заголовка уходит в один и тот же файл, значит оно у пары
-      // общее: обе карточки получают одинаковые снимки, и правка ручки в
-      // любой из них обновляет обе. Связываем только на первом появлении карточки:
-      // позже у неё уже есть состояние, и перезаписать его значит стереть
-      // настройку, которую человек мог успеть сделать.
-      if (chatRank.has(c.candidate_id) && !titleStyles.has(key)) {
-        const chatKey = 'chat-' + clipDomKey(c, i);
-        titleStyleState(chatKey, c.title_profile || c.subtitle_style || 'tiktok_classic', c.title_style);
-        titleStyles.copy(key, chatKey);
-      }
-      if (chatRank.has(c.candidate_id) && !colorGrades.has(key)) {
-        const shared = colorGradeState('chat-' + clipDomKey(c, i), c.color_grade);
-        if (shared) colorGrades.set(key, shared);
-      }
-      entries.push(clipEntry(c, c.ml_rank - 1, key, {
-        hero: false,
-        source: 'ml',
-        twin: chatRank.has(c.candidate_id)
-          ? { source: 'chat', rank: chatRank.get(c.candidate_id) } : null,
-      }));
-    });
-  } else {
-    clips.forEach((c, i) => entries.push(clipEntry(c, i, clipDomKey(c, i))));
-  }
+  // Записи колоды — deckModel (порция 5.5а): заголовки групп, ключи, места и
+  // бейджи пары двух топов.
+  const entries = deckEntries(clips, (key, fallback) => t(tr, key, fallback));
+  // Оформление заголовка уходит в один и тот же файл, значит у пары двух топов
+  // оно общее: обе карточки получают одинаковые снимки, и правка ручки в любой
+  // из них обновляет обе. Связываем только на первом появлении карточки:
+  // позже у неё уже есть состояние, и перезаписать его значит стереть
+  // настройку, которую человек мог успеть сделать.
+  entries.forEach(entry => {
+    if (!entry.link) return;
+    const { clip: c, key } = entry;
+    if (!titleStyles.has(key)) {
+      titleStyleState(entry.link, c.title_profile || c.subtitle_style || 'tiktok_classic', c.title_style);
+      titleStyles.copy(key, entry.link);
+    }
+    if (!colorGrades.has(key)) {
+      const shared = colorGradeState(entry.link, c.color_grade);
+      if (shared) colorGrades.set(key, shared);
+    }
+  });
 
   // Одна подпись на плитку и карточку: opts входит в неё, потому что место в
   // чужом топе приходит отдельным клипом позже, и узел, отрисованный до этого,
@@ -2912,9 +2840,9 @@ function renderClips(clips, partial) {
   // задаёт тот формат, которого в деке больше.
   const deck = $('clipDeck');
   if (deck) {
-    const verticalCount = clips.filter(c => c.vertical_url || isNativeVertical(c)).length;
-    deck.classList.toggle('clipdeck--v', verticalCount * 2 > clips.length);
-    deck.classList.toggle('clipdeck--h', verticalCount * 2 <= clips.length);
+    const orientation = deckOrientation(clips, isNativeVertical);
+    deck.classList.toggle('clipdeck--v', orientation === 'v');
+    deck.classList.toggle('clipdeck--h', orientation === 'h');
   }
 
   // Панели карточки — её острова: reconcileClips снимает их вместе с ней.

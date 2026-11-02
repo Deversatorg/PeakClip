@@ -13,16 +13,17 @@ import slice9 from './slices/slice9-subtitles.mjs'
 import slice10 from './slices/slice10-color-state.mjs'
 import slice11 from './slices/slice11-color-actions.mjs'
 import slice12 from './slices/slice12-peak-chart.mjs'
+import slice13 from './slices/slice13-deck-model.mjs'
 
 // 6b, 7 и 8 сверяли функции старой формы запуска; она удалена в этапе 5
 // (порция 5.3), последний полный отчёт с ними — на 50bc558.
-const SLICES = [slice1, slice2, slice3, slice4, slice5, slice6, slice9, slice10, slice11, slice12]
+const SLICES = [slice1, slice2, slice3, slice4, slice5, slice6, slice9, slice10, slice11, slice12, slice13]
 const DEFAULT_RUNS = 2000
 const DEFAULT_SEED = 20261020
 
 const USAGE = `Сверка старого legacy.js с новым на случайных входах.
 
-  npm run compare:legacy -- [--slice 1|2|3|4|5|6|9|10|11|12|all] [--runs N] [--seed S] [--base <sha>]
+  npm run compare:legacy -- [--slice 1|2|3|4|5|6|9|10|11|12|13|all] [--runs N] [--seed S] [--base <sha>]
                             [--mutations] [--fn имя[,имя]] [--case N] [--strict-messages]
 
   --slice             какой срез сверять (по умолчанию all)
@@ -82,7 +83,7 @@ function intOption(name, fallback, min) {
 }
 
 const wanted = values.slice === 'all' ? SLICES : SLICES.filter((slice) => String(slice.id) === values.slice)
-if (!wanted.length) usageError(`--slice: 1, 2, 3, 4, 5, 6, 9, 10, 11, 12 или all, получено «${values.slice}»`)
+if (!wanted.length) usageError(`--slice: 1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13 или all, получено «${values.slice}»`)
 if (values.base && wanted.length > 1) usageError('--base задаётся для одного среза: у каждого среза своя база')
 if (values.mutations && values.case !== undefined) usageError('--case повторяет один случай сверки и с --mutations не совмещается')
 
