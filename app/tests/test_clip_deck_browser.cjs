@@ -30,7 +30,8 @@ const deck = page => page.evaluate(() => {
     classes: [...root.classList].filter(c => c !== 'clipdeck').sort(),
     items: [...root.children].map(node => node.classList.contains('cliptile') ? {
       key: node.dataset.clipKey, server: node.dataset.serverKey ?? null, rank: node.dataset.rank ?? null,
-      classes: [...node.classList].filter(c => c !== 'cliptile').sort(),
+      // Подсветку после закрытия окна (is-flashed) снимает таймер на 1,2 с — она проверяется отдельно.
+      classes: [...node.classList].filter(c => c !== 'cliptile' && c !== 'is-flashed').sort(),
       medal: node.querySelector('.cliptile__rank')?.textContent ?? null,
       medalTop: node.querySelector('.cliptile__rank')?.classList.contains('cliptile__rank--top') ?? null,
       name: node.querySelector('.cliptile__name')?.textContent ?? null,
@@ -89,6 +90,9 @@ test('clip deck: tiles, open, rename, burn mark, delete shifts ranks and focus',
 
     await page.locator('#clipStageClose').click();
     await page.waitForFunction(() => !document.querySelector('#clipStage')?.open);
+    // Вернувшийся к колоде взгляд находит плитку закрытого клипа по подсветке.
+    await page.waitForFunction(() => document.querySelector('#clipDeck .cliptile[data-server-key="uid-c2"]')
+      ?.classList.contains('is-flashed'), null, { timeout: 2_000 });
     await page.waitForTimeout(600);
 
     // Удаление первой плитки: место и корона переходят к следующей, фокус — к соседу.
@@ -386,8 +390,7 @@ const EXPECTED = {
     server: "uid-c2",
     rank: "1",
     classes: [
-     "cliptile--top",
-     "is-flashed"
+     "cliptile--top"
     ],
     medal: "1",
     medalTop: true,
@@ -435,8 +438,7 @@ const EXPECTED = {
     server: "uid-c2",
     rank: "1",
     classes: [
-     "cliptile--top",
-     "is-flashed"
+     "cliptile--top"
     ],
     medal: "1",
     medalTop: true,
