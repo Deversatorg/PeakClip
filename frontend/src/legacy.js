@@ -34,6 +34,10 @@ import { exportUiStore } from './features/clip-editor/exportUiStore';
 import { createExportActions } from './features/clip-editor/exportActions';
 import { clipCardShellHost } from './features/clip-editor/clipCardShellHost.jsx';
 import { clearMomentsPanel, renderMomentsPanel } from './features/clips/momentsHost.jsx';
+// График пиков: вычисления вынесены (этап 5, порция 5.4а), имена прежние.
+import {
+  chartGrid, chartMedian, chartPaths, chartY, clipWindows, momentLevels, momentSeconds, momentWindow, toSeconds,
+} from './features/clips/peakChart';
 import { momentRows } from './features/clips/moments';
 import { fetchMoments } from './shared/api/moments';
 import { renderVerdictFacts } from './features/clips/verdictHost.jsx';
@@ -67,10 +71,8 @@ import {
 import { loadAccount, refreshAccount } from './useAccount.js';
 import { handleRenderSessionExpiry } from './renderSessionExpiry.js';
 import { errorText } from './components/auth/messages.js';
-// Запросы к заданиям — запуск, состояние, активное задание, отмена: адрес,
-// заголовки, разбор ответа в shared/api/jobs. Страница получает результат и
-// решает, что показать. startJob в файле своя (обёртка над формой), поэтому
-// модульная — под именем launchJob.
+// Состояние задания (сверка версии, дорезка, открытие из истории): адрес,
+// заголовки и разбор ответа — в shared/api/jobs; страница решает, что показать.
 import { fetchJob } from './shared/api/jobs';
 import { runStore } from './features/run/runStore';
 import { registerResultsPort } from './features/run/resultsPort';
@@ -621,48 +623,8 @@ function setVodDuration(seconds) {
   if (_lastMoments) renderMoments(_lastMoments);
 }
 
-/* Таймкод в секунды. Момент и карточка клипа приходят из разных мест и
-   записывают время по-разному — «1:50:00» и число секунд встречаются оба, — а
-   связать их нужно. Общая единица снимает вопрос о формате. */
-function toSeconds(value) {
-  if (typeof value === 'number' && isFinite(value)) return value;
-  const parts = String(value == null ? '' : value).split(':').map(Number);
-  if (!parts.length || parts.some(n => !isFinite(n))) return 0;
-  return parts.reduce((acc, n) => acc * 60 + n, 0);
-}
 
-/* Секунды события. Анализатор отдаёт их числом в `at`; у старых прогонов и у
-   части источников есть только строка времени, поэтому она разбирается. */
-function momentSeconds(m) {
-  if (typeof m.at === 'number' && isFinite(m.at)) return m.at;
-  return toSeconds(m.time);
-}
 
-/* Сила момента ОТНОСИТЕЛЬНО остальных в этом же прогоне.
-
-   Абсолютная шкала здесь бесполезна, и это свойство самих данных, а не
-   оформления: z считается по центрированному окну (analyzer.py), всплеск
-   попадает внутрь собственного окна и поднимает свой же rolling_std, поэтому
-   сильные пики упираются в потолок и различаются во втором знаке. Ярлыки с
-   порогами 2.0/2.6/2.9 поверх такого распределения давали всем «Яркий момент».
-
-   Нормировка на размах прогона возвращает различимость: маркер во всю высоту
-   рядом с маркером в 60% читается мгновенно, «×2.9» рядом с «×2.6» — нет. */
-function momentLevels(list) {
-  const values = list.map(m => {
-    const z = typeof m.z === 'number' ? m.z : parseFloat(m.z) || 0;
-    return m.mode === 'sequential' ? 0 : z;
-  });
-  const max = Math.max.apply(null, values);
-  const min = Math.min.apply(null, values);
-  const span = max - min;
-  // Без разброса (хронологический режим, один момент) все маркеры равны —
-  // честнее, чем рисовать разницу, которой в данных нет.
-  if (!(span > 0.01)) return values.map(() => 1);
-  // Пол в 0.28: самый слабый момент всё равно попал в отбор, и маркер в ноль
-  // высотой сказал бы о нём неправду.
-  return values.map(v => 0.28 + 0.72 * ((v - min) / span));
-}
 
 function momentReadout(m, tr) {
   const bits = [`#${m.index}`, m.time];
@@ -684,93 +646,6 @@ function momentReadout(m, tr) {
   // показало бы «&amp;»), и в aria-label — но там экранируется целиком.
   if (m.chapter_title) bits.push(m.chapter_title);
   return bits.join(' · ');
-}
-
-/* Геометрия графика в единицах viewBox (0..1000 по x, 0..100 по y).
-
-   Номера моментов живут в своей полосе над кривой (.peakchart__pins), поэтому
-   сверху нужен только воздух под кружок самой высокой точки: он сидит НА
-   кривой, и без запаса его срезал бы край. Снизу столько же — под основание. */
-const CHART_TOP = 7;
-const CHART_BASE = 97;
-
-function chartY(value) {
-  const v = Math.max(0, Math.min(1, Number(value) || 0));
-  return CHART_BASE - v * (CHART_BASE - CHART_TOP);
-}
-
-/* Кривая строится ломаной по реально измеренным точкам, без сглаживания.
-   Сглаживание дорисовало бы промежуточные значения, которых не измеряли, и
-   сместило бы вершину относительно отметки пика над ней. */
-function chartPaths(values) {
-  if (!values || values.length < 2) return null;
-  const step = 1000 / (values.length - 1);
-  const points = values.map((v, i) => `${(i * step).toFixed(2)},${chartY(v).toFixed(2)}`);
-  const line = 'M' + points.join(' L');
-  const area = `${line} L1000,${CHART_BASE} L0,${CHART_BASE} Z`;
-  return { line, area };
-}
-
-/* Обычный уровень записи — медиана кривой. Без него «высоко» читается только
-   в сравнении с соседями, а с ним видно, насколько пик поднялся над фоном.
-   Медиана, а не среднее: среднее тянут вверх те самые пики, которые с ним и
-   сравнивают. */
-function chartMedian(values) {
-  const sorted = (values || []).map(Number).filter(v => isFinite(v)).sort((a, b) => a - b);
-  if (!sorted.length) return 0;
-  const mid = sorted.length >> 1;
-  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-}
-
-/* Шкала: основание, обычный уровень и три вертикали на четвертях записи — тех
-   же, что подписаны на оси времени. По вертикалям пик сопоставляется со временем
-   без наведения. Горизонтальной сетки нет: высоту читают относительно обычного
-   уровня, а лишние линии складывались бы в штриховку и спорили с кривой. */
-function chartGrid(median) {
-  const quarters = [250, 500, 750].map(x =>
-    `<line class="peakchart__grid" x1="${x}" y1="0" x2="${x}" y2="${CHART_BASE}"
-      vector-effect="non-scaling-stroke"/>`).join('');
-  const base = `<line class="peakchart__base" x1="0" y1="${CHART_BASE}" x2="1000" y2="${CHART_BASE}"
-      vector-effect="non-scaling-stroke"/>`;
-  if (!(median > 0)) return quarters + base;
-  const y = chartY(median).toFixed(2);
-  return quarters + base + `<line class="peakchart__typical" x1="0" y1="${y}" x2="1000" y2="${y}"
-      vector-effect="non-scaling-stroke"/>`;
-}
-
-/* Окно клипа: отрезок записи [from, to], который стал клипом.
-
-   Здесь была ловушка. Окно реакции (clip_start..clip_end) — настоящее
-   измерение, но сорок секунд на четырёхчасовой записи это 0.29% ширины:
-   честный отрезок уходил в пол видимости. Поэтому у окна есть наименьшая
-   видимая ширина CLIP_MIN — это метка места, а не длительность (её говорит
-   строка подробностей). Когда окно шире (короткая запись, длинный клип), оно
-   рисуется в настоящих границах. */
-const CLIP_MIN = 4;   // единицы viewBox: ~4px при ширине графика 1000
-
-function momentWindow(m, total) {
-  const at = momentSeconds(m);
-  let from = typeof m.from === 'number' ? m.from : null;
-  let to = typeof m.to === 'number' ? m.to : null;
-  if (from === null || to === null || !(to > from)) {
-    const span = Number(m.span) || 0;
-    from = at - span / 2;
-    to = at + span / 2;
-  }
-  const w = Math.max(CLIP_MIN, ((to - from) / total) * 1000);
-  const centre = ((from + to) / 2 / total) * 1000;
-  return { x: Math.max(0, Math.min(1000 - w, centre - w / 2)), w };
-}
-
-/* Окна клипов вырезают из кривой яркий дубль заливки и линии: на записи видно,
-   какие её куски стали клипами, и это та же кривая, а не полоса поверх неё. */
-function clipWindows(list, total) {
-  if (!(total > 0)) return '';
-  const rects = list.map(m => {
-    const { x, w } = momentWindow(m, total);
-    return `<rect x="${x.toFixed(2)}" y="0" width="${w.toFixed(2)}" height="100"/>`;
-  }).join('');
-  return `<defs><clipPath id="peakClipWin">${rects}</clipPath></defs>`;
 }
 
 /* Значение сигнала в момент времени — по нему точка пика садится на кривую. */
